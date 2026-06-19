@@ -1182,6 +1182,17 @@ pub const Window = struct {
             // consecutive BS_AUTORADIOBUTTONs between two WS_GROUP markers exclude each other. So WS_GROUP
             // belongs on the FIRST radio of a run (not every one — that makes each a group-of-one with no
             // exclusion) and on the first NON-radio control after a run (to close it). Adjust per realize order.
+            //
+            // NOTE (the clean long-term fix, if this ever misbehaves): this groups radios by ADJACENCY in
+            // realize order, which matches the tree for the normal case (a group's radios share a parent
+            // panel, so they're contiguous). It is WRONG only if two DISTINCT logical groups (different group
+            // Signals) are realized as immediate neighbours with no control between them — the OS would merge
+            // them into one exclusion run. prism already distinguishes groups by the shared `Signal(usize)`;
+            // the robust fix is to NOT rely on native auto-exclusion at all — drive each radio's BM_SETCHECK
+            // from its group Signal in `sync()` (which needs every radio `.subscribe()`d to the group so a
+            // sibling's change flags it `needs_render`; init deliberately doesn't auto-subscribe — the
+            // address-changes-on-copy caveat). That makes the group Signal the single source of truth across
+            // every projection, the way the cell/terminal render already works.
             var style = mapped[1];
             if (spec.kind == .radio) {
                 if (self.prev_radio) style &= ~WS_GROUP; // a continuing radio is NOT a group boundary
@@ -1227,7 +1238,15 @@ pub const Window = struct {
                         populateStrings(child, LB_ADDSTRING, spec.items);
                         if (spec.items.len > 0) _ = SendMessageW(child, LB_SETCURSEL, @min(spec.selected, spec.items.len - 1), 0);
                     },
-                    .tab => insertTabs(child, spec.items),
+                    .tab => {
+                        insertTabs(child, spec.items);
+                        // Restore the selected tab. rebuildBody() destroys + recreates the strip on every
+                        // page switch, and a fresh SysTabControl32 defaults to tab 0 — without this the strip
+                        // visually snaps back to tab 0 while the prism body shows the real page, and then a
+                        // click on the already-(falsely)-selected tab fires no TCN_SELCHANGE, wedging the
+                        // switch. Programmatic TCM_SETCURSEL does NOT re-fire TCN_SELCHANGE (no realize loop).
+                        _ = SendMessageW(child, TCM_SETCURSEL, spec.selected, 0);
+                    },
                     .statusbar => {
                         const sb: *const prism.StatusBar = @fieldParentPtr("control", c);
                         setStatusParts(child, sb);
