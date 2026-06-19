@@ -232,6 +232,52 @@ const TBM_GETPOS: UINT = 0x0400; // WM_USER+0 — returns the thumb's current po
 const TBS_NOTICKS: DWORD = 0x0010;
 const TRACKBAR_MAX: i32 = 1000; // we map the normalized value 0.0–1.0 onto 0–1000 like the progress bar
 
+// ── SCROLLBAR window class styles + messages (winuser.h). ────────────────────────────────────────
+// The "SCROLLBAR" class is a standard USER32 standalone scrollbar (distinct from the window-frame
+// scrollbars enabled by WS_HSCROLL/WS_VSCROLL). SBS_HORZ/SBS_VERT select the axis; the range +
+// page size are set/read via SetScrollInfo/GetScrollInfo with a SCROLLINFO struct.
+const SBS_HORZ: DWORD = 0x0000; // horizontal standalone scrollbar (winuser.h)
+const SBS_VERT: DWORD = 0x0001; // vertical standalone scrollbar (winuser.h)
+// Scroll codes carried in WM_HSCROLL/WM_VSCROLL LOWORD(wParam) for a scrollbar control (NOT the
+// same as a trackbar, which sends only SB_THUMBPOSITION via WM_HSCROLL):
+const SB_LINEUP: u16 = 0;       // one line/step toward the minimum (winuser.h)
+const SB_LINEDOWN: u16 = 1;     // one line/step toward the maximum (winuser.h)
+const SB_PAGEUP: u16 = 2;       // one page toward the minimum (winuser.h SB_PAGEUP)
+const SB_PAGEDOWN: u16 = 3;     // one page toward the maximum (winuser.h SB_PAGEDOWN)
+const SB_THUMBPOSITION: u16 = 4; // thumb released at the HIWORD position (absolute, winuser.h)
+const SB_THUMBTRACK: u16 = 5;   // thumb is being dragged; HIWORD = current track position (winuser.h)
+const SB_TOP: u16 = 6;          // scroll to minimum (keyboard Home, winuser.h)
+const SB_BOTTOM: u16 = 7;       // scroll to maximum (keyboard End, winuser.h)
+const SB_ENDSCROLL: u16 = 8;    // scroll complete (thumb released; winuser.h)
+// SIF_* flags for the SCROLLINFO.fMask field (winuser.h):
+const SIF_RANGE: UINT = 0x0001;  // nMin and nMax are valid
+const SIF_PAGE: UINT = 0x0002;   // nPage is valid
+const SIF_POS: UINT = 0x0004;    // nPos is valid
+const SIF_TRACKPOS: UINT = 0x0010; // nTrackPos is valid (read-only; set by OS during thumb drag)
+const SIF_ALL: UINT = SIF_RANGE | SIF_PAGE | SIF_POS; // set all three at once
+// The scrollbar's fixed integer range: we map value∈[0,1] onto 0–SCROLLBAR_MAX and derive
+// nPage = round(thumb_ratio * SCROLLBAR_MAX) so the thumb is proportionally sized.
+const SCROLLBAR_MAX: i32 = 1000;
+// The nMin/nMax we pass: 0 and SCROLLBAR_MAX. The OS sizes the thumb as nPage/(nMax−nMin+1), so
+// the effective travel is [0, SCROLLBAR_MAX − nPage]; we adjust nPos to stay in that range.
+const WM_VSCROLL: UINT = 0x0115; // vertical scroll — a vertical scrollbar thumb moved (winuser.h)
+// SetScrollInfo: set the scrollbar's range/page/position from a SCROLLINFO. Returns the final pos.
+// fRedraw (last arg) = 1 → repaint the control immediately.
+// GetScrollInfo: read the scrollbar's current state into a SCROLLINFO. Returns nonzero on success.
+const SCROLLINFO = extern struct {
+    cbSize: UINT = @sizeOf(SCROLLINFO),
+    fMask: UINT = 0,    // which fields to set/get (SIF_*)
+    nMin: i32 = 0,
+    nMax: i32 = 0,
+    nPage: UINT = 0,
+    nPos: i32 = 0,
+    nTrackPos: i32 = 0, // read-only; set by the OS during a SB_THUMBTRACK drag
+};
+extern "user32" fn SetScrollInfo(HWND, i32, *const SCROLLINFO, BOOL) callconv(.winapi) i32;
+extern "user32" fn GetScrollInfo(HWND, i32, *SCROLLINFO) callconv(.winapi) BOOL;
+const SB_CTL: i32 = 2; // the nBar arg to SetScrollInfo/GetScrollInfo for a standalone scrollbar control
+const cls_scrollbar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SCROLLBAR");
+
 // ── TAB control messages + TCITEMW (commctrl.h). ─────────────────────────────────────────────────────
 const TCM_FIRST: UINT = 0x1300;
 const TCM_INSERTITEMW: UINT = TCM_FIRST + 62; // 0x133E — insert a tab with a TCITEMW (the W form)
@@ -573,6 +619,37 @@ fn trackbarPos(value: f32) i32 {
     return @intFromFloat(v * @as(f32, @floatFromInt(TRACKBAR_MAX)));
 }
 
+/// Build a SCROLLINFO for a standalone SCROLLBAR from a normalized value∈[0,1] and thumb_ratio∈[0,1].
+/// Range is always 0–SCROLLBAR_MAX; nPage = clamp(round(thumb_ratio * SCROLLBAR_MAX), 1, SCROLLBAR_MAX).
+/// nPos is adjusted so the thumb stays within the effective travel [0, SCROLLBAR_MAX − nPage + 1].
+fn scrollbarInfo(value: f32, thumb_ratio: f32) SCROLLINFO {
+    const page_f = @max(1.0, @min(@as(f32, @floatFromInt(SCROLLBAR_MAX)), @round(thumb_ratio * @as(f32, @floatFromInt(SCROLLBAR_MAX)))));
+    const page: UINT = @intFromFloat(page_f);
+    // Effective travel = SCROLLBAR_MAX - nPage + 1; map value onto [0, travel].
+    const travel = SCROLLBAR_MAX - @as(i32, @intCast(page)) + 1;
+    const pos: i32 = if (travel <= 0) 0 else blk: {
+        const v = @max(0.0, @min(1.0, value));
+        break :blk @intFromFloat(@round(v * @as(f32, @floatFromInt(travel))));
+    };
+    return SCROLLINFO{
+        .fMask = SIF_ALL,
+        .nMin = 0,
+        .nMax = SCROLLBAR_MAX,
+        .nPage = page,
+        .nPos = pos,
+        .nTrackPos = 0,
+    };
+}
+
+/// Normalize a raw SCROLLBAR position (from GetScrollInfo.nPos or HIWORD on thumb-track) back to [0,1].
+/// Accounts for the effective travel = SCROLLBAR_MAX − nPage + 1 so value=1 means the thumb is at the end.
+fn scrollbarNormalize(pos: i32, page: UINT) f32 {
+    const travel = SCROLLBAR_MAX - @as(i32, @intCast(page)) + 1;
+    if (travel <= 0) return 0.0;
+    const clamped = @max(0, @min(pos, travel));
+    return @as(f32, @floatFromInt(clamped)) / @as(f32, @floatFromInt(travel));
+}
+
 // ── OS theme bridge ──────────────────────────────────────────────────────────────────────────────────
 // What win32 actually lets the app theme is NARROW: the window CLASS background brush (set at register
 // time, drawn behind the client area) and any control the app owner-draws / handles WM_CTLCOLOR* for.
@@ -718,12 +795,34 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         WM_HSCROLL => {
-            // A horizontal scroll — a trackbar (slider) thumb moved. lParam = the trackbar's HWND. Read
-            // its position and drive the bound Slider through the SAME reactive path the keyboard uses.
+            // A horizontal scroll event. Two sources share this message:
+            //   • a horizontal trackbar (`.slider`) — lParam is the trackbar HWND, route to onSliderScroll.
+            //   • a horizontal standalone scrollbar (`.scrollbar`) — lParam is the bar HWND,
+            //     route to onScrollBarScroll (passes wparam for the scroll code + HIWORD track pos).
+            // Route by the realized entry's `kind` so the two paths never mis-cast each other.
             if (windowFromHwnd(hwnd)) |w| {
                 const bar: HWND = @ptrFromInt(@as(usize, @bitCast(lparam)));
                 if (bar != null) {
-                    w.onSliderScroll(bar);
+                    if (w.widgetByHwnd(bar)) |e| {
+                        switch (e.kind) {
+                            .slider    => w.onSliderScroll(bar),
+                            .scrollbar => w.onScrollBarScroll(bar, wparam),
+                            else       => {},
+                        }
+                    }
+                    return 0;
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+        WM_VSCROLL => {
+            // A vertical standalone scrollbar (`.scrollbar`) thumb moved. lParam = the bar's HWND.
+            // (Vertical trackbars send WM_VSCROLL too, but we only create horizontal trackbars — TBS_VERT
+            // is unused — so only a `.scrollbar` kind appears here.)
+            if (windowFromHwnd(hwnd)) |w| {
+                const bar: HWND = @ptrFromInt(@as(usize, @bitCast(lparam)));
+                if (bar != null) {
+                    w.onScrollBarScroll(bar, wparam);
                     return 0;
                 }
             }
@@ -993,6 +1092,9 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
         .tree => .{ cls_treeview, WS_CHILD | WS_VISIBLE | WS_BORDER | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT },
         // A columned data grid in report mode; columns + rows inserted after create (LVM_INSERT*).
         .table => .{ cls_listview, WS_CHILD | WS_VISIBLE | WS_BORDER | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS },
+        // A standalone scrollbar; SBS_HORZ/SBS_VERT selected at realize time from spec.horizontal.
+        // Range + page set after create via SetScrollInfo. WM_HSCROLL/WM_VSCROLL drive the value.
+        .scrollbar => .{ cls_scrollbar, WS_CHILD | WS_VISIBLE }, // axis style added in realize
     };
 }
 
@@ -1205,6 +1307,11 @@ pub const Window = struct {
             // address-changes-on-copy caveat). That makes the group Signal the single source of truth across
             // every projection, the way the cell/terminal render already works.
             var style = mapped[1];
+            // A scrollbar's axis style isn't in mappedClass (the switch returns the bare base style so its
+            // exhaustiveness stays simple); inject it here from the descriptor's `horizontal` flag.
+            if (spec.kind == .scrollbar) {
+                style |= if (spec.horizontal) SBS_HORZ else SBS_VERT;
+            }
             if (spec.kind == .radio) {
                 if (self.prev_radio) style &= ~WS_GROUP; // a continuing radio is NOT a group boundary
                 // a run-opening radio keeps the WS_GROUP already in its mapped style
@@ -1264,6 +1371,12 @@ pub const Window = struct {
                     },
                     .tree => populateTree(child, spec.tree_nodes),
                     .table => populateTable(child, spec.columns, spec.table_rows, spec.selected),
+                    .scrollbar => {
+                        // Set range + page + initial position via SetScrollInfo (SIF_ALL). The control
+                        // redraws itself once positioned. The axis style was already injected above.
+                        const si = scrollbarInfo(spec.value, spec.thumb_ratio);
+                        _ = SetScrollInfo(child, SB_CTL, &si, 1);
+                    },
                 }
                 if (self.n_widgets < self.widgets.len) {
                     self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind };
@@ -1395,6 +1508,11 @@ pub const Window = struct {
                 // insert the forest/rows), which we don't incrementally diff here — a documented follow-on.
                 // For now selection-only is the common case + is OS-driven; we leave the realized content.
                 .tree, .table => {},
+                .scrollbar => {
+                    // Model value or thumb_ratio changed: update the native scrollbar's pos/page/range.
+                    const si = scrollbarInfo(spec.value, spec.thumb_ratio);
+                    _ = SetScrollInfo(e.hwnd, SB_CTL, &si, 1);
+                },
             }
             e.control.needs_render = false; // pushed ⇒ clean, so we don't re-push every tick
         }
@@ -1437,10 +1555,10 @@ pub const Window = struct {
                 // LBN_SELCHANGE decoded, but `List` has no selection field to drive — noted follow-on
                 // (List needs a selected-index + bindable Signal, like ComboBox). Ignore for now.
             },
-            // label/edit/progress/group aren't verb-activated leaves; slider is WM_HSCROLL, tab is
-            // WM_NOTIFY, statusbar panes are display-only; tree/table selection is OS-driven via WM_NOTIFY
-            // (NM_* / LVN_* / TVN_* — driving the prism cursor from those is a follow-on) — none use WM_COMMAND.
-            .label, .edit, .progress, .group, .slider, .tab, .statusbar, .tree, .table => {},
+            // label/edit/progress/group aren't verb-activated leaves; slider+scrollbar are WM_HSCROLL/
+            // WM_VSCROLL (not WM_COMMAND); tab is WM_NOTIFY; statusbar is display-only; tree/table
+            // selection is OS-driven via WM_NOTIFY (NM_*/LVN_*/TVN_*; driving prism cursor = follow-on).
+            .label, .edit, .progress, .group, .slider, .scrollbar, .tab, .statusbar, .tree, .table => {},
         }
     }
 
@@ -1458,19 +1576,74 @@ pub const Window = struct {
         self.rebuildBody(); // the live page changed ⇒ re-realize the child HWNDs for the new subtree
     }
 
-    /// A trackbar (slider) thumb moved (WM_HSCROLL). Find the Slider that owns this HWND, read its native
-    /// position (TBM_GETPOS), normalize to [0,1] → the slider's [min,max], and drive the bound value
-    /// through `setValue` — the SAME reactive path the keyboard uses (writes the Signal, fires on_change).
+    /// A trackbar (slider) thumb moved (WM_HSCROLL from a `.slider` kind). Find the Slider that owns this
+    /// HWND, read its native position (TBM_GETPOS), normalize to [0,1] → the slider's [min,max], and drive
+    /// the bound value through `setValue` — the SAME reactive path the keyboard uses.
     fn onSliderScroll(self: *Window, from: HWND) void {
         const e = self.widgetByHwnd(from) orelse return;
         if (e.kind != .slider) return;
-        // `.slider` is projected by BOTH Slider AND ScrollBar (it has no native scrollbar kind yet), so the
-        // kind check alone isn't enough — guard the cast on the real vtable. A ScrollBar's WM_HSCROLL skips
-        // here (it isn't value-bound to anything) instead of mis-casting to Slider and reading garbage.
+        // Guard the cast on the real vtable — a ScrollBar now has its own `.scrollbar` kind and is no longer
+        // mis-routed here, but the vtable guard is kept as a belt-and-suspenders defence.
         const sl = prism.Slider.fromControl(e.control) orelse return;
         const pos = SendMessageW(from, TBM_GETPOS, 0, 0); // 0..TRACKBAR_MAX
         const norm: f32 = @as(f32, @floatFromInt(@max(0, @min(pos, TRACKBAR_MAX)))) / @as(f32, @floatFromInt(TRACKBAR_MAX));
         sl.setValue(sl.min + norm * (sl.max - sl.min)); // de-normalize onto the slider's range, then drive
+    }
+
+    /// A standalone scrollbar thumb moved (WM_HSCROLL or WM_VSCROLL from a `.scrollbar` kind). Read the
+    /// new position from the scroll code + HIWORD, normalize to [0,1], and drive the bound ScrollBar value
+    /// through `setValue` (fires `on_change`, writes the Signal if bound — the same reactive path).
+    ///
+    /// Scroll codes: SB_THUMBTRACK (live drag) → HIWORD(wParam) is the drag position (direct);
+    ///               SB_THUMBPOSITION (drag released) → HIWORD(wParam) is the final position;
+    ///               SB_LINEUP/SB_LINEDOWN → step by one scroll-unit (small delta);
+    ///               SB_PAGEUP/SB_PAGEDOWN → step by nPage (one thumb's worth);
+    ///               SB_TOP/SB_BOTTOM → jump to min/max;
+    ///               SB_ENDSCROLL → no-op (drag complete, already at the right pos).
+    fn onScrollBarScroll(self: *Window, from: HWND, wparam: WPARAM) void {
+        const e = self.widgetByHwnd(from) orelse return;
+        if (e.kind != .scrollbar) return;
+        const sb: *prism.ScrollBar = @fieldParentPtr("control", e.control);
+
+        const code: u16 = @truncate(wparam);
+        const hi: i32 = @intCast(@as(i16, @truncate(@as(isize, @bitCast(wparam >> 16)))));
+
+        // For thumb-track/thumb-position the HIWORD is the absolute drag position — use it directly
+        // (a GetScrollInfo call is also correct here but the HIWORD is the authoritative live value).
+        // For all other codes we query the current nPos + nPage from GetScrollInfo to compute the new pos.
+        if (code == SB_THUMBTRACK or code == SB_THUMBPOSITION) {
+            // hi is the track position; read nPage to normalize over the right travel.
+            var si = SCROLLINFO{ .fMask = SIF_PAGE };
+            _ = GetScrollInfo(from, SB_CTL, &si);
+            const norm = scrollbarNormalize(hi, si.nPage);
+            sb.setValue(norm);
+            return;
+        }
+        if (code == SB_ENDSCROLL) return; // drag finished, position already committed
+
+        // For the discrete codes (line/page/top/bottom): read the current pos + page from GetScrollInfo,
+        // compute the step, then update. SetScrollInfo in `sync()` will push the new nPos on the next tick.
+        var si = SCROLLINFO{ .fMask = SIF_ALL };
+        if (GetScrollInfo(from, SB_CTL, &si) == 0) return;
+        const page_i: i32 = @intCast(si.nPage);
+        const new_pos: i32 = switch (code) {
+            SB_LINEUP   => si.nPos - 1,
+            SB_LINEDOWN => si.nPos + 1,
+            SB_PAGEUP   => si.nPos - page_i,
+            SB_PAGEDOWN => si.nPos + page_i,
+            SB_TOP      => 0,
+            SB_BOTTOM   => SCROLLBAR_MAX,
+            else        => si.nPos, // unknown code → no change
+        };
+        // Clamp to [0, SCROLLBAR_MAX − nPage + 1] (the effective travel).
+        const travel = SCROLLBAR_MAX - page_i + 1;
+        const clamped = @max(0, @min(new_pos, travel));
+        const norm = scrollbarNormalize(clamped, si.nPage);
+        sb.setValue(norm);
+        // Push the new position back to the native scrollbar immediately so the thumb moves without
+        // waiting for the next sync tick (the sync timer runs at 50 ms; the drag feels sluggish otherwise).
+        var push = SCROLLINFO{ .fMask = SIF_POS, .nPos = clamped };
+        _ = SetScrollInfo(from, SB_CTL, &push, 1);
     }
 
     /// Find the realized widget entry whose child HWND is `hwnd` (linear scan; the widget set is small).
