@@ -194,6 +194,14 @@ const CB_SETCURSEL: UINT = 0x014E; // select item wParam (−1 clears selection)
 const CB_GETCURSEL: UINT = 0x0147; // returns the selected index (CB_ERR = -1 if none)
 const CBN_SELCHANGE: u16 = 1; // WM_COMMAND HIWORD notify: the combo's selection changed (user-driven)
 const CBN_DROPDOWN: u16 = 7; // WM_COMMAND HIWORD notify: the combo's list is about to drop down
+// A CBS_DROPDOWNLIST combo's create/move height is the DROPPED-LIST height (the OS collapses the visible
+// window to the edit line when closed), so the one-cell arranged height leaves the dropdown ~no room and it
+// renders clipped. Add a generous fixed list height — WS_VSCROLL handles overflow and the OS caps the open
+// list to the item count, so an over-tall value just bounds the maximum, it doesn't pad short lists.
+const COMBO_DROP_PX: i32 = 160;
+fn widgetHeightPx(kind: prism.WidgetKind, cell_h: i32) i32 {
+    return if (kind == .combo) cell_h + COMBO_DROP_PX else cell_h;
+}
 // SetWindowPos: raise a combo to the top of the sibling z-order when it drops down, so the (non-v6) dropdown
 // list paints OVER later-created siblings (a GroupBox below it) instead of behind them. HWND_TOP = (HWND)0.
 const HWND_TOP: HWND = null; // (HWND)0 — top of the z-order (HWND is already nullable: ?*anyopaque)
@@ -1165,7 +1173,7 @@ pub const Window = struct {
                 @intCast(r.x),
                 @intCast(r.y),
                 @intCast(r.w),
-                @intCast(r.h),
+                widgetHeightPx(spec.kind, @intCast(r.h)), // combos need the dropped-list height, not one cell row
                 self.hwnd,
                 @ptrFromInt(id), // hMenu doubles as the child's control id
                 self.hinst,
@@ -1269,7 +1277,7 @@ pub const Window = struct {
                 continue;
             }
             const r = e.control.rect;
-            _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), @intCast(r.h), 1);
+            _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), widgetHeightPx(e.kind, @intCast(r.h)), 1);
             // An owner-draw child must re-rasterize at the new size: MoveWindow + the class's CS_HREDRAW|
             // CS_VREDRAW already invalidate it, but force a repaint so the cell grid re-tiles cleanly.
             if (e.owner_draw) _ = InvalidateRect(e.hwnd, null, 1);
