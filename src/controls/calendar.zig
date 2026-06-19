@@ -69,7 +69,10 @@ pub const Calendar = struct {
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
-        // widget = null — composite cell control; no WidgetKind variant added
+        // widget = null — composite cell control; no WidgetKind variant added. `owner_draw` ⇒ the native
+        // backend rasterizes its month-grid cell render to pixels rather than leaving it blank (display-only
+        // in native mode — keyboard day-navigation rides the focused control, not native clicks).
+        .owner_draw = true,
     };
 
     pub fn init(year: u16, month: u8) Calendar {

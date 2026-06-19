@@ -45,7 +45,9 @@ pub const PropertyGrid = struct {
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
-        // widget = null: no direct native mapping; read-only composite in v1
+        // widget = null: no direct native mapping; read-only composite in v1. `owner_draw` ⇒ the native
+        // backend rasterizes the 2-column name/value cell render to pixels rather than leaving it blank.
+        .owner_draw = true,
     };
 
     pub fn init(rows: []const PropertyRow) PropertyGrid {

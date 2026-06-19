@@ -35,13 +35,23 @@ pub const TableView = struct {
     alloc: std.mem.Allocator,
     items: []RowItem, // one `.listitem` child per data row
     kids: []*Control, // pointers into `items`
+    col_descs: []core.ColumnDesc, // the native `.table` descriptor's column schema (parallel to `columns`)
     /// Selected row (an index into `rows`) and column (into `columns`). Clamped to their lengths.
     row_cursor: usize = 0,
     col_cursor: usize = 0,
     /// Inter-column gutter (blank columns between a column's text and the next column's start).
     gutter: u16 = 1,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
+
+    /// The native `.table` descriptor: the column schema (titles + widths) + the data rows, for a
+    /// SysListView32 report-mode realization (header columns + report rows). The selected row rides
+    /// `selected` (the row cursor). Slices are caller/arena-backed and outlive the realize pass. The control
+    /// still renders its OWN cells when no native backend is present.
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const TableView = @fieldParentPtr("control", c);
+        return .{ .kind = .table, .columns = self.col_descs, .table_rows = self.rows, .selected = self.row_cursor };
+    }
 
     /// Build a TableView. Allocates one `.listitem` control per data row from `alloc` (caller-owned).
     /// `columns`/`rows`/cells must outlive the control. Fallible (it allocates), like `List.init`.
@@ -53,6 +63,9 @@ pub const TableView = struct {
             items[i] = RowItem.init(name);
             kids[i] = &items[i].control;
         }
+        // Mirror the column schema into the neutral descriptor type once (Column ≡ ColumnDesc in shape).
+        const col_descs = try alloc.alloc(core.ColumnDesc, columns.len);
+        for (columns, 0..) |col, i| col_descs[i] = .{ .title = col.title, .width = col.width };
         var self = TableView{
             .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey },
             .columns = columns,
@@ -60,6 +73,7 @@ pub const TableView = struct {
             .alloc = alloc,
             .items = items,
             .kids = kids,
+            .col_descs = col_descs,
         };
         self.refreshItemState();
         return self;
@@ -327,7 +341,9 @@ test "TableView: one `.listitem` per DATA row (header is not an item); selected 
 }
 
 test "TableView: an empty row set is a header-only, child-free control" {
-    var fba = std.heap.FixedBufferAllocator.init(&[_]u8{});
+    // zero data rows ⇒ no row allocations, but the column schema descriptor is still allocated (header).
+    var fba_buf: [256]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&fba_buf);
     var tbl = try TableView.init(fba.allocator(), &sample_cols, &.{});
     const d = tbl.control.measure(.{ .w = 30, .h = 10 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 1), d.h); // just the header line
@@ -335,10 +351,19 @@ test "TableView: an empty row set is a header-only, child-free control" {
     try testing.expect(!tbl.control.on_key.?(&tbl.control, 0x28)); // no rows ⇒ a key is not consumed
 }
 
-test "TableView: composite control leaves widget null (no native mapping this wave)" {
-    var fba_buf: [4096]u8 = undefined;
-    var fba = std.heap.FixedBufferAllocator.init(&fba_buf);
-    const rows = [_][]const []const u8{&.{ "x", "y" }};
-    const tbl = try TableView.init(fba.allocator(), &sample_cols, &rows);
-    try testing.expect(tbl.control.vtable.widget == null);
+test "TableView: maps to WidgetKind.table with a column schema + data rows descriptor" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rows = [_][]const []const u8{ &.{ "a.txt", "12" }, &.{ "b.zig", "340" } };
+    var tbl = try TableView.init(a, &sample_cols, &rows);
+    _ = tbl.control.on_key.?(&tbl.control, 0x28); // Down → row 1 selected
+    const wgt = tbl.control.vtable.widget.?(&tbl.control);
+    try testing.expectEqual(core.WidgetKind.table, wgt.kind);
+    try testing.expectEqual(@as(usize, 2), wgt.columns.len);
+    try testing.expectEqualStrings("Name", wgt.columns[0].title);
+    try testing.expectEqual(@as(u16, 6), wgt.columns[0].width);
+    try testing.expectEqual(@as(usize, 2), wgt.table_rows.len);
+    try testing.expectEqualStrings("a.txt", wgt.table_rows[0][0]);
+    try testing.expectEqual(@as(usize, 1), wgt.selected); // the row cursor rides `selected`
 }

@@ -46,7 +46,9 @@ pub const NumericUpDown = struct {
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
-        // widget = null — native msctls_updown32 / GtkSpinButton mapping is a follow-on
+        // widget = null — native msctls_updown32 / GtkSpinButton mapping is a follow-on; until then the
+        // native backend owner-draws it (the value + spinner glyphs rasterized to pixels) instead of blank.
+        .owner_draw = true,
     };
 
     pub fn init(min: f32, max: f32, step: f32, value: f32) NumericUpDown {

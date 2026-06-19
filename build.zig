@@ -91,7 +91,8 @@ pub fn build(b: *std.Build) void {
             });
             if (ex.win32 or (ex.app and is_windows)) {
                 mod.linkSystemLibrary("user32", .{}); // CreateWindowExW, messages, …
-                mod.linkSystemLibrary("gdi32", .{}); // GetStockObject (the GUI font)
+                mod.linkSystemLibrary("gdi32", .{}); // GetStockObject, the DIB blit (SetDIBitsToDevice)
+                mod.linkSystemLibrary("comctl32", .{}); // InitCommonControlsEx + the tab/tree/list/status classes
             }
             const exe = b.addExecutable(.{ .name = b.fmt("prism-{s}", .{ex.name}), .root_module = mod });
             b.installArtifact(exe);

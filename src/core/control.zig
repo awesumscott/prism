@@ -41,6 +41,28 @@ pub const WidgetKind = enum {
     tab, // tabbed page container (TabControl → win32 SysTabControl32 / GtkNotebook / NSTabView)
     listbox, // scrollable single-select row list (List → win32 LISTBOX / GtkListBox / NSTableView)
     statusbar, // bottom-docked strip of text panes (StatusBar → win32 msctls_statusbar32 / GtkStatusbar)
+    // ── native composite mappings (append-only) ──────────────────────────────────────────────────
+    tree, // hierarchical node forest (TreeView → win32 SysTreeView32 / GtkTreeView / NSOutlineView);
+    // the descriptor carries `tree_nodes` (a flat pre-order node list with depth + a has-children flag).
+    table, // columned data grid (TableView → win32 SysListView32 report mode / GtkTreeView / NSTableView);
+    // the descriptor carries `columns` (a title+width schema) + `table_rows` (row × cell-text).
+};
+
+/// One node of a `.tree` descriptor's flattened forest: its `label`, its `depth` (0 = a root), and whether
+/// it `has_children` (a branch). The flat pre-order list + per-node depth is what a native tree wants to
+/// rebuild the parent/child shape (win32 inserts under a depth-stack of `HTREEITEM` parents). Only the
+/// *projected* nodes appear — for a TreeView that's the visible (expanded) rows, matching its semantic face.
+pub const TreeNodeDesc = struct {
+    label: []const u8,
+    depth: u16 = 0,
+    has_children: bool = false,
+};
+
+/// One column of a `.table` descriptor: a header `title` and a `width` in the projection's layout unit
+/// (cells; a pixel backend scales it). Mirrors `TableView.Column` but kept neutral on the descriptor.
+pub const ColumnDesc = struct {
+    title: []const u8,
+    width: u16,
 };
 pub const NativeWidget = struct {
     kind: WidgetKind,
@@ -56,6 +78,14 @@ pub const NativeWidget = struct {
     items: []const []const u8 = &.{},
     /// The selected/active index into `items` (ComboBox selection, TabControl active page). 0 default.
     selected: usize = 0,
+    /// A `.tree` kind's flattened (pre-order, depth-tagged) projected node forest. Empty for non-tree
+    /// kinds. Caller/arena-backed; must outlive the realize pass (the native backend reads it once to build
+    /// the node tree). The backend reconstructs parent/child from `depth` (a child has `depth = parent+1`).
+    tree_nodes: []const TreeNodeDesc = &.{},
+    /// A `.table` kind's column schema (header titles + widths). Empty for non-table kinds.
+    columns: []const ColumnDesc = &.{},
+    /// A `.table` kind's data rows (row × cell-text). Empty for non-table kinds. Caller/arena-backed.
+    table_rows: []const []const []const u8 = &.{},
 };
 
 /// A capability id. `0` = public (no cap required — structural nodes, labels). Real caps are opaque
@@ -126,6 +156,14 @@ pub const Control = struct {
         /// (a panel/decorator that only positions its children — no widget of its own). Default null, so
         /// existing layout controls need no change; leaf controls set it.
         widget: ?*const fn (*const Control) NativeWidget = null,
+        /// Owner-draw opt-in for the native (USER32) backend. A COMPOSITE control draws its own cells but
+        /// has NO native-widget mapping (`widget == null`): in native mode the backend would otherwise leave
+        /// it BLANK. Setting `owner_draw = true` tells the backend to give it a pixel child window painted by
+        /// rasterizing its cell `Surface` (so "native where mapped, DRAWN where not"). LAYOUT-ONLY panels/
+        /// decorators leave this false (they paint nothing — they only position children, which the backend
+        /// descends into). A control must not set both a `widget` and `owner_draw` (the widget path wins; the
+        /// backend asserts the precedence). Default false ⇒ existing layout controls are unaffected.
+        owner_draw: bool = false,
     };
 
     pub fn measure(self: *Control, avail: Size, ctx: LayoutContext) Size {
