@@ -107,30 +107,27 @@ descriptors); the cell→DIB owner-draw fallback for composites; the exhaustiven
   `Color` bridge is in place; the draw path is not. Trigger: a theme that must override OS colors.
 - **Fonts / atlas** — build-time TTF→atlas per the theming doc's ruled rung; the pixel-backend convergence
   point (a pixel `LayoutContext` built from the theme font). Trigger: a pixel `Surface` backend (or M1-A).
-- **Wire `density` into default spacing** — a panel reads `theme.density.gap`/`.pad` to seed its default
-  `spacing` when left unset (the `classic` preset's pad/gap=1 is the first consumer-in-waiting).
-- **`fillBackground` from a region/window root** — call the helper before children render so `theme.bg`
-  actually paints (today it's a helper nothing invokes by default).
+- *(BUILT wave 8: `density`-seeds-default-spacing (StackPanel/Grid `spacing: ?u16`) + `fillBackground`
+  from a region root (panels paint `theme.bg` before children).)*
 - **Hover state** — compositor-rendered for the cell backend (it owns the pointer); the token + `Theme.hover`
   exist, the render path is the compositor's.
 - **Host-side theme delivery** — the netboot config path (theming.md §Ladder), so the 1000HA boots a chosen
   theme; pairs with the Enix adoption.
 
 ## Control follow-ons (per-control deepening)
+*(BUILT wave 8: ProgressBar indeterminate/marquee + vertical; Checkbox recessed/raised bevel.)*
 - **TextInput** — multi-line, selection (shift+arrow), clipboard, mid-text caret rendering.
-- **ProgressBar** — indeterminate / marquee mode, vertical orientation.
 - **TreeView / TableView** — column sort (clickable headers), virtualization (windowed visible-range render
   for large data; the flat row index already isolates the seam), richer per-cell `.field` semantic face.
 - **ScrollViewer** — visible scrollbar gutter (pair with the `ScrollBar` control → a `ScrolledPanel`
   composite that owns both); row-band scratch for very huge children (avoid a full-extent scratch alloc).
-- **Checkbox** — recessed mark-box bevel (the elevation follow-on; left flat in wave 5).
 - **MessageBox** — a cell-backend (non-terminal) modal input loop (the terminal one shipped); the overlay
-  layer the ContextMenu/Popup work introduces would host it.
+  layer (wave 7) can now host it.
 - **WrapPanel** — the arrange break-table is a fixed 128 lines / 256 children per pass; bump if overflowed.
 
 ## Reactivity / text / core — standalone tails
-- **Computed / derived signals** — a `Signal` that derives its value from other signals (memoized), and
-  two-way binding helpers — the ergonomic layer above the explicit-deps primitive.
+*(BUILT wave 8: computed/derived signals + two-way binding (`reactivity/computed.zig`, `two_way.zig`) +
+the `Control.on_invalidate` bridge.)*
 - **Multi-window support** — thread the measure font / theme through `measure` (a layout-protocol change) so
   the win32 backend's module-level `measure_font` global isn't a single-window assumption.
 - **Full UAX-#29 / drop-in Unicode lib** behind the `text/unicode.zig` seam; **per-subtree incremental

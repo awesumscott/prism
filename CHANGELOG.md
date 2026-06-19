@@ -8,6 +8,21 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism wave 8 — reactivity + theming deepening (2026-06-19, `arm-uconsole`)
+Host-fast deepening tails (gates green; 540→556 tests):
+- **Computed/derived signals + two-way binding** (`reactivity/computed.zig`, `reactivity/two_way.zig`) —
+  `Computed(T)` derives a memoized value from explicitly-declared source signals (recompute only on a
+  declared source change; itself subscribable, with teardown); `TwoWay(T)` keeps two `Signal(T)`s in sync
+  with a re-entrancy guard. Bridged by a minimal `Control.on_invalidate` hook (one nullable fn-pointer) so
+  non-Control reactive nodes are first-class without changing `Signal`'s subscriber type.
+- **Theming deepening** — `density` now seeds default panel spacing (StackPanel `spacing: ?u16`, Grid
+  `spacing_col/row: ?u16`; `null` resolves from `theme.density.gap`, an explicit value incl. 0 wins; panels
+  gained a `theme` field set before measure; the `classic` preset's gap=1 is the first consumer);
+  `theme.fillBackground(s, rect)` now actually paints `theme.bg` (panels call it before children render).
+- **Control follow-ons** — ProgressBar gains `indeterminate`/marquee mode (a `tick()`-advanced band) +
+  `.vertical` orientation; Checkbox gains a recessed/raised mark-box `elevation` bevel (`bevel_dark`/
+  `bevel_light` tokens; `.flat` default, ASCII marks only).
+
 ## prism wave 7 — overlay layer, runApp, Console/Repl, win32 native enrich + owner-draw (2026-06-19, `arm-uconsole`)
 The second fan-out wave: the first paint-above-tree subsystem, the multi-projection entry point, the
 shell's reusable core, and the native projection's completion. Host-tested + Windows cross-build green.
