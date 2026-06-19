@@ -6,12 +6,20 @@
 //!
 //! CLIPPING — the correctness piece. `Surface.set` clips to the *surface's* bounds, but a child laid
 //! out larger than the viewport would still paint cells inside the surface yet *outside* the viewer's
-//! rect (e.g. a sibling's area). So the child is rendered into a private scratch `Surface` sized to its
-//! full extent, and only the scrolled viewport window is blitted into the real surface at the viewer's
-//! rect — nothing the child draws can land outside the viewer. The scratch buffer is allocated from a
-//! caller-supplied allocator (like `List`) and reused/grown across frames. This composites the scroll
-//! in software, so there is NO native widget mapping (a native ScrollViewer would instead clip via the
-//! toolkit's own scrolled-window — noted as a follow-on; `widget` is left null meanwhile).
+//! rect (e.g. a sibling's area). The child is rendered into a private scratch `Surface` and only the
+//! scrolled viewport window is blitted into the real surface at the viewer's rect.
+//!
+//! ROW-BAND SCRATCH — the efficiency piece. The scratch is sized to `(child_w × viewport_h)`, NOT to
+//! the full `(child_w × child_h)`. A child with 100 000 rows still only costs `viewport_h` rows of
+//! scratch allocation. The trick: `Surface.origin_y` is set to `scroll_y` before rendering the child.
+//! A control writing to surface row `scroll_y` lands at scratch row 0; rows before `scroll_y` wrap to
+//! huge values and are clipped by `Surface.set`'s bounds check; rows past `scroll_y + vp_h` are ≥
+//! scratch.h and are also clipped. The child's arrange (at y=0) is UNCHANGED across frames. After the
+//! child render, `origin_y` is reset to 0 and the scratch rows 0..vp_h are blitted directly into the
+//! real surface (horizontal scroll is applied at blit time via `self.scroll_x`). The scratch buffer
+//! is allocated from a caller-supplied allocator (like `List`) and reused/grown across frames. This
+//! composites the scroll in software, so there is NO native widget mapping (a native ScrollViewer would
+//! instead clip via the toolkit's own scrolled-window — noted as a follow-on; `widget` is left null).
 //!
 //! SCROLLBAR GUTTER — set `show_scrollbar = true` to reveal a 1-cell-wide proportional vertical gutter
 //! at the right edge of the viewer's rect. The gutter renders a thumb sized to `viewport_h / child_h`
@@ -46,10 +54,16 @@ pub const ScrollViewer = struct {
     /// When true, a 1-cell-wide vertical scrollbar gutter is rendered at the right edge of the viewer.
     /// The child viewport is narrowed by 1 column to make room. The gutter is decorative (no focus/input).
     show_scrollbar: bool = false,
-    // Reusable scratch surface for the off-screen child render (grown to the child's extent).
+    // Reusable scratch surface for the off-screen child render.
+    // Sized to (child_w × viewport_h) — a row-band covering only what will be blitted — not the full
+    // child extent. This keeps the allocation proportional to the VIEWPORT, not the content height,
+    // so a huge child (e.g. 100 000 rows) does not trigger a proportionally huge allocation. The child
+    // is arranged at its full logical extent (0,0,child_w,child_h) but rendered with a clipping offset
+    // so only the viewport-band rows land in the scratch. Width stays full (horizontal scroll works the
+    // same way — the band is child_w wide, and horizontal blitting clips within the viewport window).
     scratch: ?Surface = null,
     scratch_w: u16 = 0,
-    scratch_h: u16 = 0,
+    scratch_h: u16 = 0, // always == viewport height (not child_h)
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
 
@@ -138,17 +152,18 @@ pub const ScrollViewer = struct {
         self.clampScroll(); // the viewport may have shrunk ⇒ re-clamp
     }
 
-    fn ensureScratch(self: *ScrollViewer) ?*Surface {
-        const w = @max(self.child_w, 1);
-        const h = @max(self.child_h, 1);
-        if (self.scratch == null or w > self.scratch_w or h > self.scratch_h) {
+    /// Ensure the scratch surface is at least `(w, h)` cells. Grown but never shrunk.
+    fn ensureScratch(self: *ScrollViewer, w: u16, h: u16) ?*Surface {
+        const nw = @max(w, 1);
+        const nh = @max(h, 1);
+        if (self.scratch == null or nw > self.scratch_w or nh > self.scratch_h) {
             if (self.scratch) |*s| s.deinit(self.alloc);
-            self.scratch = Surface.init(self.alloc, w, h) catch {
+            self.scratch = Surface.init(self.alloc, nw, nh) catch {
                 self.scratch = null;
                 return null;
             };
-            self.scratch_w = w;
-            self.scratch_h = h;
+            self.scratch_w = nw;
+            self.scratch_h = nh;
         }
         return &(self.scratch.?);
     }
@@ -157,27 +172,38 @@ pub const ScrollViewer = struct {
         const self: *ScrollViewer = @constCast(@fieldParentPtr("control", c));
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
-        const scratch = self.ensureScratch() orelse return;
-        // Clear the scratch each frame and render the (full-extent) child into it, propagating the theme.
-        @memset(scratch.cells, .{});
+        // Row-band scratch: sized to (child_w × viewport_h). This keeps the allocation proportional to
+        // the VIEWPORT rather than the full content height. A child with 100 000 rows still only costs
+        // viewport_h rows of scratch. Width remains child_w so horizontal scrolling is handled at blit.
+        //
+        // We use `Surface.origin_y` to translate the child's natural row coordinates into the band.
+        // Setting `scratch.origin_y = scroll_y` means: a write to row `scroll_y` lands at band row 0;
+        // rows before `scroll_y` wrap to huge values and are clipped by the bounds check in `set`;
+        // rows past `scroll_y + vp_h` are >= scratch.h and clipped. The child's arrange is UNCHANGED
+        // (still at y=0) — only the surface's y-origin shifts.
+        const vp_h = r.h;
+        const scratch_w = @max(self.child_w, 1);
+        const scratch_h = @max(vp_h, 1);
+        const scratch = self.ensureScratch(scratch_w, scratch_h) orelse return;
         scratch.theme = s.theme;
+        scratch.origin_y = self.scroll_y; // translate: child row scroll_y → band row 0
+        @memset(scratch.cells, .{});
         self.child.render(scratch);
-        // The content viewport is the full width minus the scrollbar gutter (if any).
+        scratch.origin_y = 0; // reset after render (surface is reused; leave it neutral)
+        // Blit the band (rows 0..vp_h of the scratch = rows scroll_y..scroll_y+vp_h of the child)
+        // into the real surface at the viewer's rect, applying horizontal scroll offset.
         const gw = self.gutterW();
         const content_w = r.w -| gw;
-        // Blit only the scrolled viewport window into the real surface at the viewer's rect.
         var dy: u16 = 0;
         while (dy < r.h) : (dy += 1) {
-            const sy = self.scroll_y +| dy;
-            if (sy >= scratch.h) break;
+            if (dy >= scratch.h) break;
             var dx: u16 = 0;
             while (dx < content_w) : (dx += 1) {
                 const sx = self.scroll_x +| dx;
                 if (sx >= scratch.w) break;
-                const cell = scratch.at(sx, sy);
+                const cell = scratch.at(sx, dy); // origin_y is 0 now; reads band row dy directly
                 if (cell.cont) continue; // the right half of a wide glyph — owned by the cell to its left
-                // A wide glyph whose continuation would fall outside the viewport must not be drawn
-                // half: clip it to a blank rather than overrunning the viewer's right edge.
+                // A wide glyph whose continuation would fall outside the viewport must not be drawn half.
                 if (cell.width == 2 and dx + 1 >= content_w) {
                     s.set(r.x + dx, r.y + dy, .{});
                 } else {
@@ -428,4 +454,53 @@ test "ScrollViewer: show_scrollbar=false (default) — gutter not drawn, full wi
     // default: show_scrollbar = false
     try testing.expect(!sv.show_scrollbar);
     try testing.expectEqual(@as(u16, 0), sv.gutterW());
+}
+
+// ── row-band scratch test ────────────────────────────────────────────────────────────────────────
+
+test "ScrollViewer: row-band scratch — huge child does not allocate a full-extent scratch" {
+    // Build a 200-row child. The scratch must be sized to the VIEWPORT (h=5), not to child_h (200).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // 200 single-char rows
+    const labels = blk: {
+        var arr: [200][]const u8 = undefined;
+        for (&arr, 0..) |*p, i| p.* = if (i % 3 == 0) "A" else if (i % 3 == 1) "B" else "C";
+        break :blk arr;
+    };
+    var built = try tallStack(a, &labels);
+    var sv = ScrollViewer.init(testing.allocator, &built.sp.control);
+    defer sv.deinit();
+    const vp_h: u16 = 5;
+    _ = sv.control.measure(.{ .w = 4, .h = vp_h }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = vp_h });
+    try testing.expectEqual(@as(u16, 200), sv.child_h); // child measured at full 200-row extent
+
+    var s = try Surface.init(testing.allocator, 4, vp_h);
+    defer s.deinit(testing.allocator);
+    sv.control.render(&s);
+
+    // The scratch must be viewport-sized, not child_h-sized.
+    try testing.expectEqual(vp_h, sv.scratch_h); // band height = viewport height, not 200
+    try testing.expect(sv.scratch_w >= 1);
+    try testing.expect(sv.scratch_h < sv.child_h); // scratch is strictly smaller than the child
+
+    // Correctness: visible content at scroll_y=0 is rows 0..4 (A, B, C, A, B)
+    try testing.expectEqualStrings("A", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("B", s.at(0, 1).glyph());
+    try testing.expectEqualStrings("C", s.at(0, 2).glyph());
+    try testing.expectEqualStrings("A", s.at(0, 3).glyph());
+    try testing.expectEqualStrings("B", s.at(0, 4).glyph());
+
+    // Scroll down 3 rows and verify band content shifts.
+    // labels[i] = A(i%3==0), B(i%3==1), C(i%3==2); rows 3..7 = A, B, C, A, B.
+    for (0..3) |_| _ = sv.control.on_key.?(&sv.control, 0x28);
+    @memset(s.cells, .{});
+    sv.control.render(&s);
+    try testing.expectEqualStrings("A", s.at(0, 0).glyph()); // row 3 (3%3==0 → A) → viewport row 0
+    try testing.expectEqualStrings("B", s.at(0, 1).glyph()); // row 4 → B
+    try testing.expectEqualStrings("C", s.at(0, 2).glyph()); // row 5 → C
+    // Scratch is still viewport-sized after scrolling.
+    try testing.expectEqual(vp_h, sv.scratch_h);
 }

@@ -112,8 +112,17 @@ pub const WrapPanel = struct {
             .vertical => final.h,
         };
 
-        // Use fixed-capacity line-break tables (stack allocated).
-        const MAX_LINES = 128;
+        // Line-break table (stack allocated). Cap: 128 lines maximum. When a WrapPanel has more than
+        // 128 wrapped lines (rare in practice), overflow is clamped: once the cap is reached, the
+        // remaining children are packed onto the LAST line (no further line breaks are inserted). This
+        // is a graceful, documented degradation — layout is still correct for the first 127 lines; the
+        // 128th line absorbs the tail. Callers that need more than 128 lines should decompose into
+        // nested panels or use a virtualized control (e.g. List).
+        //
+        // The `>256 children` robustness test exercises overflow via child count, but the cap is on
+        // LINES, not children: a panel with 512 same-size children that all fit on one line uses 1 line.
+        // The line count only exceeds 128 if the number of WRAPPED lines exceeds 128.
+        const MAX_LINES: usize = 128;
         var line_break: [MAX_LINES]usize = undefined; // index of first child on each line
         var line_cross_px: [MAX_LINES]u16 = undefined;
         var n_lines: usize = 0;
@@ -122,6 +131,7 @@ pub const WrapPanel = struct {
         var line_cross: u16 = 0;
         var first_on_line = true;
         var line_start: usize = 0;
+        var cap_reached = false; // once true, no more line breaks are added
 
         // Pass 1: determine line breaks using cached desired sizes.
         for (self.children, 0..) |child, i| {
@@ -138,23 +148,29 @@ pub const WrapPanel = struct {
             };
 
             const needed = if (first_on_line) outer_main else line_main +| gap +| outer_main;
-            if (!first_on_line and needed > main_limit and main_limit > 0) {
+            if (!first_on_line and needed > main_limit and main_limit > 0 and !cap_reached) {
+                // Commit the current line to the break table.
                 if (n_lines < MAX_LINES) {
                     line_break[n_lines] = line_start;
                     line_cross_px[n_lines] = line_cross;
                     n_lines += 1;
                 }
+                // Check whether we've reached the cap (need room for one more entry for the last line).
+                if (n_lines >= MAX_LINES - 1) cap_reached = true;
                 line_start = i;
                 line_main = outer_main;
                 line_cross = outer_cross;
                 first_on_line = false;
             } else {
+                // On the same line (either fits, or cap reached — pack onto current line).
                 if (!first_on_line) line_main +|= gap;
                 line_main +|= outer_main;
                 line_cross = @max(line_cross, outer_cross);
                 first_on_line = false;
             }
         }
+        // Commit the last line (always room: cap_reached is set at n_lines == MAX_LINES - 1,
+        // leaving exactly one slot for this final commit).
         if (n_lines < MAX_LINES) {
             line_break[n_lines] = line_start;
             line_cross_px[n_lines] = line_cross;
@@ -291,4 +307,54 @@ test "WrapPanel(vertical): wraps to second column when children overflow the hei
     // c wraps to the next column.
     try testing.expectEqual(@as(u16, 0), c.control.rect.y);
     try testing.expectEqual(@as(u16, 1), c.control.rect.x); // second column at x=1 (col width=1)
+}
+
+// ── overflow / break-table cap tests ────────────────────────────────────────────────────────────
+
+test "WrapPanel: >256 children with wrapping — does not panic or corrupt (graceful clamp)" {
+    // 300 children, each 1 wide, viewport 1 wide → each child normally wants its own line
+    // (300 lines), which exceeds MAX_LINES=128. The cap clamps: the 128th line absorbs the tail.
+    // Key invariant: no panic, and ALL 300 children get arranged (none left at default zero-rect
+    // after arrange completes).
+    const N = 300;
+    var blocks: [N]TextBlock = undefined;
+    var kids: [N]*Control = undefined;
+    for (&blocks, 0..) |*b, i| {
+        b.* = TextBlock.init(if (i % 2 == 0) "A" else "B"); // w=1, h=1
+        kids[i] = &b.control;
+    }
+    var wp = WrapPanel.init(&kids);
+    // Measure with width=1 → each child wraps (each is 1 wide, no room for 2 on one line).
+    _ = wp.control.measure(.{ .w = 1, .h = 200 }, core.layout.cell);
+    // Arrange — must not panic.
+    wp.control.arrange(.{ .x = 0, .y = 0, .w = 1, .h = 200 });
+    // Every child must have been arranged (w=1, h=1 from desired).
+    for (&blocks) |*b| {
+        try testing.expectEqual(@as(u16, 1), b.control.desired.w);
+        try testing.expectEqual(@as(u16, 1), b.control.desired.h);
+        // After arrange, each child has w=1 and h >= 0 (may be 0 if beyond the viewport).
+        // The key invariant: no child is in the default un-arranged state (rect.w stays at desired.w
+        // since arrange is always called for all children — pass 2 processes them all).
+        try testing.expectEqual(@as(u16, 1), b.control.rect.w); // arranged, not skipped
+    }
+}
+
+test "WrapPanel: >256 children on a SINGLE line (wide viewport) — no wrap, no cap issue" {
+    // 300 single-char children on one wide line. n_lines = 1 always; the cap is irrelevant.
+    // This verifies that a large child count with no wrapping works correctly.
+    const N = 300;
+    var blocks: [N]TextBlock = undefined;
+    var kids: [N]*Control = undefined;
+    for (&blocks, 0..) |*b, i| {
+        b.* = TextBlock.init(if (i % 2 == 0) "A" else "B");
+        kids[i] = &b.control;
+    }
+    var wp = WrapPanel.init(&kids);
+    _ = wp.control.measure(.{ .w = 2000, .h = 10 }, core.layout.cell);
+    wp.control.arrange(.{ .x = 0, .y = 0, .w = 2000, .h = 10 });
+    // All 300 children should be on row 0, laid out left-to-right.
+    for (&blocks, 0..) |*b, i| {
+        try testing.expectEqual(@as(u16, @intCast(i)), b.control.rect.x);
+        try testing.expectEqual(@as(u16, 0), b.control.rect.y);
+    }
 }

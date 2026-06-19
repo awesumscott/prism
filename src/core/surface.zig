@@ -18,6 +18,14 @@ pub const Surface = struct {
     /// `*Surface`, so a control reads `s.theme` during render (zero vtable churn). Defaults to the
     /// built-in black/green identity; swap it for a different window's appearance.
     theme: *const theme_mod.Theme = &theme_mod.default,
+    /// Vertical origin offset for row-band rendering. When non-zero, `set(x, y, c)` and `at(x, y)`
+    /// translate `y` by subtracting `origin_y` before the bounds check and cell index. A write to
+    /// row `origin_y` lands at row 0 in `cells`; rows before `origin_y` wrap to huge values and are
+    /// clipped. This allows the `ScrollViewer` to render into a viewport-sized scratch (h = vp_h)
+    /// without re-arranging the child tree: set `origin_y = scroll_y` and the child's naturally-placed
+    /// rows `[scroll_y, scroll_y + vp_h)` land in the band. Default 0 = no translation (transparent
+    /// to all existing controls).
+    origin_y: u16 = 0,
 
     pub fn init(alloc: std.mem.Allocator, w: u16, h: u16) !Surface {
         const cells = try alloc.alloc(Cell, @as(usize, w) * @as(usize, h));
@@ -28,21 +36,24 @@ pub const Surface = struct {
         alloc.free(self.cells);
     }
     pub fn set(self: *Surface, x: u16, y: u16, c: Cell) void {
-        if (x >= self.w or y >= self.h) return; // clip to bounds (the universal clip floor)
-        self.cells[@as(usize, y) * self.w + x] = c;
+        const ty = y -% self.origin_y; // wrapping: rows before origin_y become huge ⇒ clipped
+        if (x >= self.w or ty >= self.h) return; // clip to bounds (the universal clip floor)
+        self.cells[@as(usize, ty) * self.w + x] = c;
     }
     pub fn at(self: *const Surface, x: u16, y: u16) Cell {
-        if (x >= self.w or y >= self.h) return .{};
-        return self.cells[@as(usize, y) * self.w + x];
+        const ty = y -% self.origin_y;
+        if (x >= self.w or ty >= self.h) return .{};
+        return self.cells[@as(usize, ty) * self.w + x];
     }
     /// Write a grapheme cluster at (x, y), copying its bytes inline. A width-2 cluster also writes a
     /// continuation cell at x+1 (so nothing else paints into it and the diff skips it). The cluster's
     /// byte tail is zeroed so two equal glyphs compare equal (`std.meta.eql` over the whole cell).
+    /// Respects `origin_y` — the same translation applied by `set` is applied here.
     pub fn putCluster(self: *Surface, x: u16, y: u16, glyph: []const u8, width: u8, fg: Color, bg: Color) void {
         var c = Cell{ .len = @intCast(@min(glyph.len, MAX_CLUSTER_BYTES)), .width = width, .fg = fg, .bg = bg };
         @memset(&c.bytes, 0);
         @memcpy(c.bytes[0..c.len], glyph[0..c.len]);
-        self.set(x, y, c);
+        self.set(x, y, c); // set already applies origin_y translation + clip
         if (width == 2) self.set(x + 1, y, .{ .bytes = [_]u8{0} ** MAX_CLUSTER_BYTES, .len = 0, .width = 0, .cont = true, .fg = fg, .bg = bg });
     }
     /// Dump the surface row-by-row, bracketed so the laid-out width is visible (the verifiable demo
