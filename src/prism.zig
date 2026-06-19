@@ -122,6 +122,9 @@ pub const menu = controls.menu; // prism.menu.MenuItem / .parseMnemonic
 
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
 pub const FocusRing = @import("input/input.zig").FocusRing;
+pub const hitTest = @import("input/input.zig").hitTest; // pointer → topmost control under (x,y), or null
+pub const pointerDown = @import("input/input.zig").pointerDown; // hit-test + cap-checked .invoke route (click)
+pub const pointerMove = @import("input/input.zig").pointerMove; // hit-test + hover transition (returns hovered)
 pub const Scheduler = @import("scheduling/scheduling.zig").Scheduler;
 const semantic = @import("semantic/semantic.zig");
 pub const semanticView = semantic.semanticView;
