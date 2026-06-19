@@ -4,40 +4,32 @@ Forward-looking only — **what's not yet built.** Built, verified work is in `.
 design rationale lives beside this file (`rendering-projections.md`, `views.md`). One line per item:
 title + state/trigger + pointer. prism = the capability-shaped UI toolkit at `annex/prism`.
 
-## Native-widget projection — more control mappings (`rendering-projections.md`)
-- **List → native LISTBOX** — map `List` to a real LISTBOX instead of a column of STATIC rows.
-
-## Native-widget projection — win32 feature surface
+## Native-widget projection — win32 feature surface (still pending)
 Each is ideally a *neutral prism concept* + its win32 mapping (so a future GTK/Cocoa/cell backend maps the
 same), not a win32-only bolt-on.
 - **MessageBox** — a neutral modal-message API → `MessageBoxW` (and a cell/terminal equivalent).
 - **Menus + nested submenus, with hotkeys** — a neutral Menu model → win32 menu bar + popup `HMENU`s,
   mnemonics (`&File`) + an accelerator table.
-- **Theming from native OS colors** — drive the win32 backend's palette from the OS theme (`GetSysColor`),
-  bridging it to the neutral `Theme` seam now in `core/theme.zig`; the default win32 window/panel
-  background should be **`COLOR_BTNFACE`** (BUTTON_FACE), not `COLOR_WINDOW` (currently `COLOR_WINDOW + 1`
-  in `win32.zig`). Relates to the WM-side theme axis (`../../../docs/design/theming.md`).
 - **Status bar** — a prism StatusBar control → win32 `msctls_statusbar32` (STATUSCLASSNAME), bottom-docked
   with panes.
-- **GroupPanel / GroupBox** (VB6 Frame ≈ win32 `BUTTON` + `BS_GROUPBOX`) — a bordered, titled, layout-only
-  panel that ALSO maps to a native frame. Generalizes to: a **layout-only-but-themed region** maps to a
-  win32 sub-control (a themed child window) so a panel can carry its own background color / grouping.
+- **win32 native enrich** — TabControl page-content HWND swap on `TCN_SELCHANGE`; slider `WM_HSCROLL`
+  change events; combo/listbox `CBN_/LBN_SELCHANGE` selection-change routing; `TabControl.widget()`
+  populating `items` from its pages (one-line additive edit). Trigger: the next win32 polish pass.
 
-## Controls — VB6/WPF/Avalonia/GTK/Cocoa parity (neutral concept first, then per-backend mapping)
-- **RadioButton + radio group** (BS_AUTORADIOBUTTON / GtkRadioButton / NSButton radio) — mutual exclusion
-  via a group owner.
-- **ComboBox / DropDown** (COMBOBOX / GtkComboBox / NSPopUpButton) — selection from a list.
-- **Slider / TrackBar** (msctls_trackbar32 / GtkScale / NSSlider) — bound numeric value.
-- **TabControl** (SysTabControl32 / GtkNotebook / NSTabView) — tabbed page switching.
+## Controls — VB6/WPF/Avalonia/GTK/Cocoa parity (still pending)
 - **TreeView** (SysTreeView32 / GtkTreeView / NSOutlineView) — hierarchical, expand/collapse.
-- **TableView / DataGrid** (SysListView32 report mode / GtkTreeView columns / NSTableView).
-- **ScrollViewer + ScrollBar** — clip + scroll an oversized child; the layout dependency for the above.
-- **Image / Picture**, **Separator**, **ToolBar**, **NumericUpDown / Spinner** (msctls_updown32),
-  **Expander** — the long tail.
+- **TableView / DataGrid** (SysListView32 report mode / GtkTreeView columns / NSTableView) — columned rows.
+- **Image / Picture**, **Separator / Divider**, **ToolBar**, **NumericUpDown / Spinner** (msctls_updown32),
+  **Expander / Disclosure** — the long tail.
+- **ScrollBar** as a standalone control (the gutter) — ScrollViewer composites scrolling but draws no
+  visible scrollbar yet.
 
-## Panels — WPF/Avalonia layout containers (the StackPanel/Grid family)
-- **Canvas** (absolute x/y positioning), **DockPanel** (edge docking + fill), **WrapPanel** (flow), and
-  **UniformGrid** (equal cells) — neutral layout-only panels, each a measure/arrange combinator.
+## Theming — deepen the contract (`../../../docs/design/theming.md`)
+- **Owner-draw themed path** — standard win32 controls draw their own colors from the OS visual style;
+  to honor a *prism* theme natively needs owner-draw (WM_DRAWITEM / NM_CUSTOMDRAW). The `GetSysColor`→
+  prism-`Color` bridge is in place; the draw path is not. Trigger: a theme that must override OS colors.
+- **Fonts / atlas** — build-time TTF→atlas per the theming doc's ruled rung; the pixel-backend
+  convergence point (a pixel `LayoutContext` built from the theme font). Trigger: a pixel `Surface` backend.
 
 ## Reactivity / text — standalone tails
 - **GDI measurement is single-window** — the measure font lives in a module-level global (`win32.zig`);
@@ -46,6 +38,9 @@ same), not a win32-only bolt-on.
 - **Full UAX-#29 / drop-in Unicode lib** behind the `text/unicode.zig` seam; per-subtree incremental
   measure; a pixel `Surface` backend.
 - **TextInput** follow-ons: multi-line, selection (shift+arrow), clipboard, mid-text caret rendering.
+- **ScrollViewer** follow-ons: row-band scratch for very huge children (avoid a full-extent scratch alloc);
+  visible scrollbar gutter rendering.
+- **WrapPanel** arrange uses a fixed 128-line / 256-child break table per pass — bump if a consumer overflows.
 
 ## Enix adoption — the first real second consumer
 - **prism as the display-server DM4 foundation** — a window becomes a cap-gated semantic tree; the VGA
