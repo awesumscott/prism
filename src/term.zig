@@ -98,6 +98,7 @@ pub fn runLive() !void {
     defer back.deinit(alloc);
     var keys: usize = 0;
     var force_full = true;
+    var sched = prism.Scheduler.init(&panel.control); // slice 5c: only relayout/repaint when dirty
 
     while (true) {
         const ow = term.w;
@@ -108,33 +109,33 @@ pub fn runLive() !void {
             back.deinit(alloc);
             front = try prism.Surface.init(alloc, term.w, term.h);
             back = try prism.Surface.init(alloc, term.w, term.h);
+            sched.invalidateAll(); // resize ⇒ full relayout next frame
             force_full = true;
         }
 
-        _ = panel.control.measure(.{ .w = term.w, .h = term.h });
-        panel.control.arrange(.{ .x = 0, .y = 0, .w = term.w, .h = term.h });
-        @memset(back.cells, .{});
-        panel.control.render(&back);
+        // The scheduler renders into `back` only if something's dirty; an idle tick paints nothing and
+        // we skip the diff + present entirely (no per-tick relayout when the UI is quiescent).
+        if (sched.frame(&back, .{ .x = 0, .y = 0, .w = term.w, .h = term.h }) or force_full) {
+            if (force_full) {
+                term.present("\x1b[2J");
+                @memset(front.cells, .{}); // diff against a blank front ⇒ everything repaints
+                force_full = false;
+            }
+            var delta = prism.AnsiBuf{};
+            prism.diffToAnsi(&front, &back, &delta);
+            term.present(delta.slice());
 
-        if (force_full) {
-            term.present("\x1b[2J");
-            @memset(front.cells, .{}); // diff against a blank front ⇒ everything repaints
-            force_full = false;
+            const tmp = front; // swap (the just-presented frame becomes the new baseline)
+            front = back;
+            back = tmp;
         }
-        var delta = prism.AnsiBuf{};
-        prism.diffToAnsi(&front, &back, &delta);
-        term.present(delta.slice());
-
-        const tmp = front; // swap front/back (the just-presented frame becomes the new baseline)
-        front = back;
-        back = tmp;
 
         if (term.readByte()) |k| {
             if (k == 'q' or k == 27 or k == 3) break; // q / Esc / Ctrl-C
             keys += 1;
             const printable: u8 = if (k >= 0x20 and k < 0x7f) k else '?';
             const msg = std.fmt.bufPrint(&sbuf[sb], "key #{d}: '{c}' (0x{x:0>2}) - q to quit", .{ keys, printable, k }) catch "key";
-            status.set(msg);
+            status.set(msg); // a real change marks dirty ⇒ the next frame paints; a repeat is a no-op
             sb ^= 1;
         }
     }
