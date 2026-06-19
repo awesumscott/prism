@@ -188,6 +188,8 @@ pub const SemanticWire = semantic.SemanticWire; // structured-wire encoder sink 
 pub const SemEvent = semantic.SemEvent; // one typed projection event (open/tomb/close)
 pub const SemEventKind = semantic.SemEventKind;
 pub const SemWireReader = semantic.SemWireReader; // decode a serialized event stream (the agent/reader side)
+pub const A11yReader = semantic.A11yReader; // AT-style flat transcript consumer (screen-reader / agent overlay)
+pub const A11yEntry = semantic.A11yEntry; // one reading-order transcript entry (role + name + state + verbs)
 pub const invokeAction = semantic.invokeAction;
 pub const InvokeError = semantic.InvokeError;
 
