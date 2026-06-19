@@ -49,7 +49,7 @@ pub const ComboBox = struct {
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const ComboBox = @fieldParentPtr("control", c);
-        return .{ .kind = .combo, .text = self.selectedText() };
+        return .{ .kind = .combo, .text = self.selectedText(), .items = self.items, .selected = self.selectedIndex() };
     }
 
     /// Initialise with a named label (sets `control.name` so the semantic projection identifies it).
@@ -177,6 +177,17 @@ test "ComboBox: maps to WidgetKind.combo, selectedText readable" {
     const wgt = cb.control.vtable.widget.?(&cb.control);
     try testing.expectEqual(core.WidgetKind.combo, wgt.kind);
     try testing.expectEqualStrings("Apple", wgt.text); // index 0
+}
+
+test "ComboBox: widget descriptor carries items + selected index" {
+    var cb = ComboBox.initNamed("Fruit", &test_items);
+    cb.setIndex(2);
+    const wgt = cb.control.vtable.widget.?(&cb.control);
+    try testing.expectEqual(@as(usize, 3), wgt.items.len);
+    try testing.expectEqualStrings("Apple", wgt.items[0]);
+    try testing.expectEqualStrings("Cherry", wgt.items[2]);
+    try testing.expectEqual(@as(usize, 2), wgt.selected); // tracks the selected index
+    try testing.expectEqualStrings("Cherry", wgt.text);
 }
 
 test "ComboBox: selectedIndex defaults to 0, selectedText matches" {

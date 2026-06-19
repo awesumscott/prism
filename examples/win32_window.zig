@@ -1,7 +1,8 @@
 //! Example (Windows only): the win32 native-widget projection — resize + orientation + commands +
 //! REACTIVE SYNC. A 2×1 `Grid` (two equal star columns) holds two `StackPanel`s: a VERTICAL stack
-//! (a bound status label + buttons + a checkbox) on the left, a HORIZONTAL stack (three buttons) on the
-//! right. `present` maps each leaf to a real USER32 widget; the panels/grid are layout-only (no HWND) and
+//! (a bound status label + buttons + a checkbox) on the left, and on the right a vertical stack of the
+//! richer native kinds — a `ComboBox` (COMBOBOX), a `Slider` (trackbar), and a `GroupBox` (BS_GROUPBOX)
+//! framing two auto-radio buttons. `present` maps each leaf to a real USER32 widget; the panels/grid are layout-only (no HWND) and
 //! just position them. Resizing the window reflows the whole tree (WM_SIZE → relayout → MoveWindow), and
 //! clicking a button / toggling the checkbox routes a WM_COMMAND back through the control's cap-checked
 //! action — which here writes a `Signal`. The status label is BOUND to that signal, so the write marks it
@@ -14,6 +15,10 @@ const win32 = @import("prism_win32");
 
 // The view-model: one signal for the status line. Handlers write it; the bound label tracks it via sync.
 var status = prism.Signal([]const u8).init("Vertical stack (click below):");
+// A shared selection signal for the radio group (which option is current).
+var radio_group = prism.Signal(usize).init(0);
+
+const combo_items = [_][]const u8{ "Red", "Green", "Blue" };
 
 fn announce(ctx: ?*anyopaque, msg: []const u8) void {
     status.set(msg); // VM write ⇒ invalidates the bound status label ⇒ next sync() pushes it to the HWND
@@ -25,15 +30,6 @@ fn onTop(_: *prism.Control, ctx: ?*anyopaque) void {
 }
 fn onMiddle(_: *prism.Control, ctx: ?*anyopaque) void {
     announce(ctx, "clicked: Middle");
-}
-fn onA(_: *prism.Control, ctx: ?*anyopaque) void {
-    announce(ctx, "clicked: A");
-}
-fn onB(_: *prism.Control, ctx: ?*anyopaque) void {
-    announce(ctx, "clicked: B");
-}
-fn onC(_: *prism.Control, ctx: ?*anyopaque) void {
-    announce(ctx, "clicked: C");
 }
 fn onToggle(_: *prism.Control, on: bool, ctx: ?*anyopaque) void {
     announce(ctx, if (on) "checkbox: ON" else "checkbox: OFF");
@@ -50,12 +46,15 @@ pub fn main() !void {
     cb.on_change = onToggle;
     var left = prism.StackPanel.init(&.{ &l_left.control, &b_top.control, &b_mid.control, &cb.control });
 
-    // right cell — a HORIZONTAL StackPanel
-    var b_a = prism.Button.init("A", &.{.{ .verb = .invoke, .handler = onA }});
-    var b_b = prism.Button.init("B", &.{.{ .verb = .invoke, .handler = onB }});
-    var b_c = prism.Button.init("C", &.{.{ .verb = .invoke, .handler = onC }});
-    var right = prism.StackPanel.init(&.{ &b_a.control, &b_b.control, &b_c.control });
-    right.orientation = .horizontal;
+    // right cell — a VERTICAL StackPanel exercising the new native widget kinds: a combo (COMBOBOX),
+    // a slider (trackbar), and a groupbox (BS_GROUPBOX) framing two auto-radio buttons.
+    var combo = prism.ComboBox.initNamed("Color", &combo_items);
+    var slider = prism.Slider.initNamed("Level", 0, 1, 0.1, 0.5);
+    var radio_a = prism.RadioButton.init("Option A", 0, &radio_group);
+    var radio_b = prism.RadioButton.init("Option B", 1, &radio_group);
+    var radios = prism.StackPanel.init(&.{ &radio_a.control, &radio_b.control });
+    var group = prism.GroupBox.init("Pick one", &radios.control);
+    var right = prism.StackPanel.init(&.{ &combo.control, &slider.control, &group.control });
 
     // a 2×1 Grid: two equal star columns, one star row — each cell holds a StackPanel
     const cols = [_]prism.Track{ .{ .star = 1 }, .{ .star = 1 } };
@@ -66,7 +65,7 @@ pub fn main() !void {
 
     var w = try win32.Window.open("the enix annex · prism — resize me; click the buttons", 640, 360);
     // wire each interactive control's command context to the window (so handlers can retitle it)
-    for ([_]*prism.Control{ &b_top.control, &b_mid.control, &cb.control, &b_a.control, &b_b.control, &b_c.control }) |c| c.ctx = &w;
+    for ([_]*prism.Control{ &b_top.control, &b_mid.control, &cb.control }) |c| c.ctx = &w;
     try w.present(&grid.control);
     w.startSync(); // install the WM_TIMER tick that pushes Signal changes to the HWNDs — the live MVVM loop
     w.pumpUntilClosed();
