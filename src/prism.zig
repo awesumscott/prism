@@ -52,6 +52,10 @@ pub const default_theme = core.default_theme; // the ruled black/green hacker id
 
 // ── reactivity ──────────────────────────────────────────────────────────────────────────────────
 pub const Signal = @import("reactivity/reactivity.zig").Signal;
+pub const Computed = @import("reactivity/reactivity.zig").Computed;
+pub const subscribeComputed = @import("reactivity/reactivity.zig").subscribeComputed;
+pub const unsubscribeComputed = @import("reactivity/reactivity.zig").unsubscribeComputed;
+pub const TwoWay = @import("reactivity/reactivity.zig").TwoWay;
 
 // ── text: the unicode width/segmentation seam + CP437 encoding (for a VGA-text backend) ────────────
 pub const unicode = @import("text/unicode.zig");

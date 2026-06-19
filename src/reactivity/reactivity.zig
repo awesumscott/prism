@@ -2,7 +2,13 @@
 //! collections.
 
 pub const Signal = @import("signal.zig").Signal;
+pub const Computed = @import("computed.zig").Computed;
+pub const subscribeComputed = @import("computed.zig").subscribeComputed;
+pub const unsubscribeComputed = @import("computed.zig").unsubscribeComputed;
+pub const TwoWay = @import("two_way.zig").TwoWay;
 
 test {
     _ = @import("signal.zig");
+    _ = @import("computed.zig");
+    _ = @import("two_way.zig");
 }
