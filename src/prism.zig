@@ -119,6 +119,20 @@ pub const StatusBar = controls.StatusBar; // bottom-docked text-pane strip (→ 
 // Modal-message + menu neutral MODELS (transient interaction / command structures, not retained controls).
 pub const message_box = controls.message_box; // prism.message_box.Request / .Result / .messageBox-via-backend
 pub const menu = controls.menu; // prism.menu.MenuItem / .parseMnemonic
+// ── date/time/color composite cell controls (append-only) ────────────────────────────────────────
+pub const Calendar = controls.Calendar; // month grid: year/month → 7-col week grid + day selection
+pub const weekdayOf1st = controls.weekdayOf1st; // pure weekday of the 1st (Sakamoto)
+pub const daysInMonth = controls.daysInMonth; // days in a given month (leap-aware)
+pub const CAL_MIN_W = controls.CAL_MIN_W; // minimum calendar width (20 cols)
+pub const CAL_ROWS = controls.CAL_ROWS; // calendar row count (8: 1 header + 6 week rows + 1 spare)
+pub const DatePicker = controls.DatePicker; // YYYY-MM-DD field + embedded Calendar
+pub const DATE_PICKER_H = controls.DATE_PICKER_H; // DatePicker total height (1 + CAL_ROWS)
+pub const TimePicker = controls.TimePicker; // HH:MM spinner pair (24h, wraparound)
+pub const TIME_PICKER_W = controls.TIME_PICKER_W; // minimum TimePicker width (8 cols)
+pub const ColorPicker = controls.ColorPicker; // ANSI 8-color palette swatch grid
+pub const COLOR_PICKER_W = controls.COLOR_PICKER_W; // total ColorPicker width (24 cols)
+pub const COLOR_PICKER_H = controls.COLOR_PICKER_H; // total ColorPicker height (2 rows)
+pub const PALETTE = controls.PALETTE; // the 8 named ANSI colors shown by ColorPicker
 
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
 pub const FocusRing = @import("input/input.zig").FocusRing;

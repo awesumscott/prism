@@ -59,6 +59,20 @@ pub const StatusBar = @import("status_bar.zig").StatusBar;
 // Modal-message + menu MODELS (not retained controls — transient interaction / command structures).
 pub const message_box = @import("message_box.zig");
 pub const menu = @import("menu.zig");
+// ── date/time/color composite cell controls (append-only) ────────────────────────────────────────
+pub const Calendar = @import("calendar.zig").Calendar;
+pub const weekdayOf1st = @import("calendar.zig").weekdayOf1st;
+pub const daysInMonth = @import("calendar.zig").daysInMonth;
+pub const CAL_MIN_W = @import("calendar.zig").CAL_MIN_W;
+pub const CAL_ROWS = @import("calendar.zig").CAL_ROWS;
+pub const DatePicker = @import("date_picker.zig").DatePicker;
+pub const DATE_PICKER_H = @import("date_picker.zig").DATE_PICKER_H;
+pub const TimePicker = @import("time_picker.zig").TimePicker;
+pub const TIME_PICKER_W = @import("time_picker.zig").TIME_PICKER_W;
+pub const ColorPicker = @import("color_picker.zig").ColorPicker;
+pub const COLOR_PICKER_W = @import("color_picker.zig").COLOR_PICKER_W;
+pub const COLOR_PICKER_H = @import("color_picker.zig").COLOR_PICKER_H;
+pub const PALETTE = @import("color_picker.zig").PALETTE;
 
 test {
     _ = @import("text_block.zig");
@@ -86,4 +100,8 @@ test {
     _ = @import("status_bar.zig");
     _ = @import("message_box.zig");
     _ = @import("menu.zig");
+    _ = @import("calendar.zig");
+    _ = @import("date_picker.zig");
+    _ = @import("time_picker.zig");
+    _ = @import("color_picker.zig");
 }
