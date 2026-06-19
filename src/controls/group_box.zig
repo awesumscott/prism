@@ -1,0 +1,211 @@
+//! `GroupBox` — a bordered, titled, single-child layout container (VB6 Frame / WPF GroupBox /
+//! win32 BUTTON+BS_GROUPBOX / GtkFrame). It draws a one-cell box-drawing frame (the same approach as
+//! `Border`) with its `title` inset into the top edge, and lays its single child inside the frame's
+//! inner rect (honoring the one-cell border inset). It is a "layout-only-but-themed region": for the
+//! cell render it only computes geometry + paints the frame/title, but it carries a `widget()` returning
+//! `WidgetKind.group` so a native backend can map it to a real frame control (a later wave wires win32).
+//!
+//! Semantically it's a `.group` whose `name` is the title — the grouping is the affordance, not an
+//! action; the child subtree projects through it unchanged.
+
+const std = @import("std");
+const core = @import("../core/core.zig");
+const render = @import("../render/render.zig");
+const Control = core.Control;
+const Size = core.Size;
+const Rect = core.Rect;
+const Surface = core.Surface;
+const Color = core.Color;
+
+pub const GroupBox = struct {
+    /// The six pieces of a box frame (same glyph policy as `Border`).
+    const Glyphs = struct { tl: []const u8, tr: []const u8, bl: []const u8, br: []const u8, h: []const u8, v: []const u8 };
+    const light: Glyphs = .{ .tl = "┌", .tr = "┐", .bl = "└", .br = "┘", .h = "─", .v = "│" };
+    const ascii: Glyphs = .{ .tl = "+", .tr = "+", .bl = "+", .br = "+", .h = "-", .v = "|" };
+
+    control: Control,
+    child: *Control,
+    title: []const u8 = "",
+    fg: Color = .default, // per-instance frame/title override; .default ⇒ read the theme's border/fg
+    // Frame inset, resolved in measure (one glyph wide × one line tall), reused by arrange.
+    inset_w: u16 = 1,
+    inset_h: u16 = 1,
+
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
+
+    pub fn init(title: []const u8, child: *Control) GroupBox {
+        return .{
+            .control = .{ .vtable = &vtable, .role = .group, .name = title },
+            .child = child,
+            .title = title,
+        };
+    }
+
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const GroupBox = @fieldParentPtr("control", c);
+        return .{ .kind = .group, .text = self.title };
+    }
+
+    fn currentGlyphs() Glyphs {
+        return switch (core.glyphs.current()) {
+            .unicode, .cp437 => light,
+            .ascii7 => ascii,
+        };
+    }
+
+    fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
+        const self: *GroupBox = @fieldParentPtr("control", c);
+        self.inset_w = ctx.textWidth("│"); // one vertical-edge glyph wide (cell ⇒ 1)
+        self.inset_h = ctx.line_height; //    one line tall              (cell ⇒ 1)
+        const dw = 2 *| self.inset_w;
+        const dh = 2 *| self.inset_h;
+        const inner = Size{ .w = if (avail.w > dw) avail.w - dw else 0, .h = if (avail.h > dh) avail.h - dh else 0 };
+        const d = self.child.measure(inner, ctx);
+        // The frame must also be wide enough to show the title in its top edge ("─ title ─"): the
+        // title plus a one-glyph lead-in on each side. Take the max of child-driven and title-driven width.
+        const title_w: u16 = if (self.title.len == 0) 0 else ctx.textWidth(self.title) +| (2 *| self.inset_w);
+        const content_w = @max(d.w, title_w);
+        return .{ .w = content_w +| dw, .h = d.h +| dh };
+    }
+
+    fn arrangeFn(c: *Control, final: Rect) void {
+        const self: *GroupBox = @fieldParentPtr("control", c);
+        const dw = 2 *| self.inset_w;
+        const dh = 2 *| self.inset_h;
+        const inner = Rect{
+            .x = final.x +| self.inset_w,
+            .y = final.y +| self.inset_h,
+            .w = if (final.w > dw) final.w - dw else 0,
+            .h = if (final.h > dh) final.h - dh else 0,
+        };
+        self.child.arrange(inner);
+    }
+
+    fn renderFn(c: *const Control, s: *Surface) void {
+        const self: *const GroupBox = @fieldParentPtr("control", c);
+        const r = c.rect;
+        if (r.w < 2 or r.h < 2) {
+            self.child.render(s);
+            return;
+        }
+        const right = r.x + r.w - 1;
+        const bottom = r.y + r.h - 1;
+        const g = currentGlyphs();
+        const col: Color = if (self.fg == .default) s.theme.color(.border) else self.fg;
+        // Corners + the two vertical edges + the bottom edge are the plain frame.
+        s.putCluster(r.x, r.y, g.tl, 1, col, .default);
+        s.putCluster(right, r.y, g.tr, 1, col, .default);
+        s.putCluster(r.x, bottom, g.bl, 1, col, .default);
+        s.putCluster(right, bottom, g.br, 1, col, .default);
+        var y = r.y + 1;
+        while (y < bottom) : (y += 1) {
+            s.putCluster(r.x, y, g.v, 1, col, .default);
+            s.putCluster(right, y, g.v, 1, col, .default);
+        }
+        var x = r.x + 1;
+        while (x < right) : (x += 1) {
+            s.putCluster(x, bottom, g.h, 1, col, .default);
+        }
+        // The TOP edge: a one-glyph lead-in, the title inset (in the theme fg), then the rest of the
+        // edge. Clipped to the frame's interior span so a long title can't overrun the corners.
+        const title_col: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
+        const interior_end = right; // exclusive: cells [r.x+1, right) are the top edge's interior
+        var tx = r.x + 1;
+        // lead-in glyph
+        if (tx < interior_end) {
+            s.putCluster(tx, r.y, g.h, 1, col, .default);
+            tx += 1;
+        }
+        // the title text (clipped at the frame's far corner; drawText never half-draws a wide glyph)
+        if (self.title.len != 0 and tx < interior_end) {
+            tx = render.drawText(s, tx, r.y, interior_end, self.title, title_col);
+        }
+        // fill the remainder of the top edge with the horizontal glyph
+        while (tx < interior_end) : (tx += 1) {
+            s.putCluster(tx, r.y, g.h, 1, col, .default);
+        }
+        self.child.render(s);
+    }
+
+    fn childrenFn(c: *const Control) []const *Control {
+        const self: *const GroupBox = @fieldParentPtr("control", c);
+        return (&self.child)[0..1];
+    }
+};
+
+// ── tests ───────────────────────────────────────────────────────────────────────────────────────
+const testing = std.testing;
+const TextBlock = @import("text_block.zig").TextBlock;
+
+fn layoutAndRender(gb: *GroupBox, alloc: std.mem.Allocator, avail: Size) !Surface {
+    const d = gb.control.measure(avail, core.layout.cell);
+    gb.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    var s = try Surface.init(alloc, d.w, d.h);
+    gb.control.render(&s);
+    return s;
+}
+
+test "GroupBox: layout-only-but-themed — maps to a native group frame carrying its title" {
+    var t = TextBlock.init("x");
+    var gb = GroupBox.init("Opts", &t.control);
+    const wgt = gb.control.vtable.widget.?(&gb.control);
+    try testing.expectEqual(core.WidgetKind.group, wgt.kind);
+    try testing.expect(std.mem.eql(u8, "Opts", wgt.text));
+    try testing.expectEqual(core.Role.group, gb.control.role);
+    try testing.expect(std.mem.eql(u8, "Opts", gb.control.name)); // title is the semantic name
+}
+
+test "GroupBox: insets its single child inside the frame (one cell on every side)" {
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var t = TextBlock.init("hi"); // 2 wide, 1 tall
+    var gb = GroupBox.init("G", &t.control);
+    var s = try layoutAndRender(&gb, testing.allocator, .{ .w = 20, .h = 5 });
+    defer s.deinit(testing.allocator);
+    try testing.expectEqual(@as(u16, 1), t.control.rect.x); // child inset by one cell on the left
+    try testing.expectEqual(@as(u16, 1), t.control.rect.y); // …and one cell down (under the title edge)
+    try testing.expect(std.mem.eql(u8, s.at(1, 1).glyph(), "h")); // child content inside the frame
+}
+
+test "GroupBox: renders the title inset into the top edge after a lead-in glyph" {
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var t = TextBlock.init("body");
+    var gb = GroupBox.init("Title", &t.control);
+    var s = try layoutAndRender(&gb, testing.allocator, .{ .w = 30, .h = 5 });
+    defer s.deinit(testing.allocator);
+    try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "┌")); // top-left corner
+    try testing.expect(std.mem.eql(u8, s.at(1, 0).glyph(), "─")); // lead-in horizontal glyph
+    try testing.expect(std.mem.eql(u8, s.at(2, 0).glyph(), "T")); // title starts after the lead-in
+    try testing.expect(std.mem.eql(u8, s.at(6, 0).glyph(), "e")); // …"Title"
+    try testing.expect(std.mem.eql(u8, s.at(7, 0).glyph(), "─")); // edge resumes after the title
+}
+
+test "GroupBox: a narrow frame still fits the title (width is max of child + title-driven)" {
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var t = TextBlock.init("x"); // 1 wide — narrower than the title
+    var gb = GroupBox.init("WideTitle", &t.control); // 9 wide
+    const d = gb.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
+    // width must hold "WideTitle" (9) + a lead-in (1) + a trailing (1) inside the frame, + 2 frame cells
+    try testing.expect(d.w >= 9 + 2 + 2);
+}
+
+test "GroupBox: the frame inks from the theme's border token; title from fg" {
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var t = TextBlock.init("x");
+    var gb = GroupBox.init("T", &t.control);
+    const custom = core.Theme{
+        .bg = .black,        .fg = .cyan,    .accent = .yellow, .danger = .red,
+        .hover = .white,     .border = .magenta, .bevel_light = .white, .bevel_dark = .black,
+    };
+    const d = gb.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    gb.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    var s = try Surface.init(testing.allocator, d.w, d.h);
+    defer s.deinit(testing.allocator);
+    s.theme = &custom;
+    gb.control.render(&s);
+    try testing.expectEqual(core.Color.magenta, s.at(0, 0).fg); // ┌ inks the theme border
+    try testing.expectEqual(core.Color.cyan, s.at(2, 0).fg); // the title 'T' inks the theme fg
+}

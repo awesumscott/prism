@@ -349,6 +349,10 @@ pub const Window = struct {
                 .checkbox => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX },
                 .edit => .{ cls_edit, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_LEFT | ES_AUTOHSCROLL },
                 .progress => .{ cls_progress, WS_CHILD | WS_VISIBLE },
+                // INTERIM placeholder (STATIC, no new constants) — proper native mappings
+                // (radio→BS_AUTORADIOBUTTON, combo→COMBOBOX, slider→trackbar, group→BS_GROUPBOX,
+                // tab→SysTabControl32) land with the wave-2 win32 feature-surface agent.
+                .radio, .combo, .slider, .group, .tab => .{ cls_static, WS_CHILD | WS_VISIBLE | SS_LEFT },
             };
             var buf: [512]u16 = undefined;
             const id = self.n_widgets + 1; // control id = widget index + 1 (WM_COMMAND LOWORD)
@@ -419,6 +423,7 @@ pub const Window = struct {
                 .progress => {
                     _ = SendMessageW(e.hwnd, PBM_SETPOS, progressPos(spec.value), 0);
                 },
+                .radio, .combo, .slider, .group, .tab => {}, // INTERIM — sync lands with the win32 agent
             }
             e.control.needs_render = false; // pushed ⇒ clean, so we don't re-push every tick
         }
@@ -444,6 +449,7 @@ pub const Window = struct {
             .button => .invoke,
             .checkbox => .toggle, // the native auto-checkbox already flipped its own display; mirror it
             .label, .edit, .progress => return, // not WM_COMMAND-activated leaves (EDIT change handled elsewhere)
+            .radio, .combo, .slider, .group, .tab => return, // INTERIM — command routing lands with the win32 agent
         };
         prism.invokeAction(e.control, verb, .{}) catch {}; // denied (cap-gated) ⇒ no effect
     }

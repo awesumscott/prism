@@ -35,6 +35,8 @@ pub const WidgetKind = enum {
     radio, // mutually-exclusive toggle (RadioButton → win32 BS_AUTORADIOBUTTON / GtkRadioButton)
     combo, // single-selection dropdown (ComboBox → win32 COMBOBOX / GtkComboBox)
     slider, // bound numeric in [min,max] (Slider → win32 msctls_trackbar32 / GtkScale)
+    group, // titled frame region (GroupBox → win32 BUTTON+BS_GROUPBOX / GtkFrame)
+    tab, // tabbed page container (TabControl → win32 SysTabControl32 / GtkNotebook / NSTabView)
 };
 pub const NativeWidget = struct {
     kind: WidgetKind,

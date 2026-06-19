@@ -13,6 +13,11 @@ pub const ProgressBar = @import("progress_bar.zig").ProgressBar;
 pub const RadioButton = @import("radio_button.zig").RadioButton;
 pub const ComboBox = @import("combo_box.zig").ComboBox;
 pub const Slider = @import("slider.zig").Slider;
+// container controls (compose children): a titled frame, a tabbed page container, a scrolling viewport
+pub const GroupBox = @import("group_box.zig").GroupBox;
+pub const TabControl = @import("tab_control.zig").TabControl;
+pub const TabPage = @import("tab_control.zig").Page;
+pub const ScrollViewer = @import("scroll_viewer.zig").ScrollViewer;
 
 const panels = @import("panels/panels.zig");
 pub const StackPanel = panels.StackPanel;
@@ -37,6 +42,9 @@ test {
     _ = @import("radio_button.zig");
     _ = @import("combo_box.zig");
     _ = @import("slider.zig");
+    _ = @import("group_box.zig");
+    _ = @import("tab_control.zig");
+    _ = @import("scroll_viewer.zig");
     _ = panels;
     _ = decorators;
 }
