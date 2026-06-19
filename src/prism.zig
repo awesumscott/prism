@@ -69,6 +69,10 @@ pub const TextBlock = controls.TextBlock;
 pub const Button = controls.Button;
 pub const Checkbox = controls.Checkbox;
 pub const List = controls.List;
+// ── new controls (append-only; orchestrator may union-merge) ──────────────────────────────────────
+pub const TextInput = controls.TextInput;
+pub const TextInputTyped = controls.TextInputTyped;
+pub const ProgressBar = controls.ProgressBar;
 pub const StackPanel = controls.StackPanel;
 pub const Orientation = controls.Orientation;
 pub const ChildAttrs = controls.ChildAttrs; // per-child spacing/alignment attrs for StackPanel
