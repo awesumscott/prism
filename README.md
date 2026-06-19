@@ -38,6 +38,9 @@ Builds for Linux, macOS, and Windows from one tree — the library is platform-f
 cross-compiles, e.g. `zig build -Dlive -Dtarget=x86_64-windows-gnu`. Enix presents via the display
 server (future) or the VGA text-mode core (`render/vga_text.zig`, host-tested).
 
+The `-Dlive` demo is **confirmed running on Linux, macOS, and Windows** (2026-06-19; Windows in both
+`cmd` and PowerShell) — focus/arrows/activation and terminal-resize reflow all working.
+
 ## Status
 
 **Slice 1 — the layout keystone (done).** `Surface` (a cell buffer), the `Control`
