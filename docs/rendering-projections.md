@@ -1,0 +1,180 @@
+# prism rendering projections — cell, self-pixel, native-widget
+
+`[exploration]` — captures the design space for how prism's one retained tree reaches a screen, and what
+each path costs. Decision record, not a commitment. Companion to the toolkit thesis in
+`../../../docs/design/semantic-ui.md`. Red-teamed 2026-06-19 (record at the end); the body below is the
+post-red-team version.
+
+## Thesis recap
+
+prism is **one retained, declarative `Control` tree** with projections per node: a *render* projection
+and a capability-shaped *semantic* projection. Layout, reactivity (`Signal`), and the semantic/cap face
+are platform-free. This doc scopes the *render* projection — there is more than one, and they diverge
+more than first appears.
+
+## What actually generalizes across projections (and what doesn't)
+
+It's tempting to say "the layout algebra is unit-agnostic; only text measurement is unit-specific." That
+is **false as stated**, and the correction drives the rest of this doc. What's true:
+
+- **The layout *combinators* are unit-polymorphic** — `StackPanel` summing heights / taking max width,
+  `Grid` resolving fixed/auto/star, all work in any consistent integer unit (`stack_panel.zig`,
+  `grid.zig`). This part genuinely ports.
+- **Everything that produces a number for them is cell-shaped today:** leaf text width
+  (`displayWidth` → columns), the implicit per-line `height = 1` (`text_block.zig`), decorator insets
+  (`Border` `+2` / inset `1`), control chrome (`Button` `"[ ]"`+4, `checkbox.zig`'s `max(on,off)` column
+  count), the whole **glyph tier** (`ascii7/cp437/unicode` → characters), and — crucially — **app-authored
+  `Track.fixed` cell counts** (e.g. `.{ .fixed = 16 }` in app source). Plus two policies: measure-time
+  clamping (`@min(w, avail.w)`) and saturating u16 math, both cell habits. And `Cell`/`Color` are a
+  character grid + 9-value palette by construction.
+
+So "make layout unit-polymorphic" is not one injected function — it's re-sourcing **every baked spacing
+constant and the per-line height from a metric**, deciding what `Track.fixed`'s *unit* is (it lives in app
+code, out of any seam's reach), and accepting the glyph tier is **cell-only and does not port**.
+
+## The render projections
+
+### 1. Cell → terminal (BUILT)
+Controls paint grapheme-cluster cells into a `Surface`; the ANSI-diff compositor presents to a terminal.
+prism owns rendering. Unit = character cells. The library today.
+
+### 1b. Cell → framebuffer / VGA (PARTLY BUILT — the cheap Enix path)
+Same cell `Surface`, presented to memory instead of a terminal: the CP437 VGA-text encoder
+(`render/vga_text.zig`, host-tested) already does this for text-mode; a **bitmap-font framebuffer
+presenter** is the small remaining piece (draw each cell's glyph from a fixed font into a pixel buffer).
+This reuses the *entire* existing render path — no proportional metrics, no shaping, no font stack — and
+**serves Enix's console now**. It is the cheapest way to put prism on a framebuffer and the reason
+proportional self-pixel (below) is not on the Enix critical path.
+
+### 2. Self-rendered pixel — proportional (RESERVED, speculative)
+prism rasterizes **proportional** text and draws frames as strokes into a pixel target. prism owns the
+look, identical across OSes. Cost is large and threefold: (a) a font rasterization + shaping (+ eventually
+bidi) stack; (b) `Surface`/`Cell` is a character grid — there is no pixel target type, and the render
+vtable is `render(*const Control, *Surface)` with `Surface` concrete, so this needs a `RenderTarget`
+abstraction (cell + pixel impls) **or a second `paint(*Painter)` vtable method, and a second render body
+per control** (you can't rasterize a `Border` from its cluster output); (c) a frame clock for animation
+(the scheduler is pull-once-on-dirty with no time source). **Gate it on a consumer that actually needs
+proportional text** — until then 1b covers the framebuffer need at a fraction of the cost.
+
+### 3. Native widgets — USER32 / AppKit / GTK (EXPLORATION; a separate framework)
+Project the tree onto native OS widgets; the **OS paints**. prism's `Control` is the logical/view-model
+element, the native HWND is the view. This reuses prism's **layout arithmetic** and **semantic/cap
+model** — and almost nothing else. It is honest to call it *a separate per-toolkit host*, not a backend.
+
+What it reuses + supplies (the genuine value — these are what raw USER32 *lacks*):
+- **Layout** — Win32 has no layout manager; you `SetWindowPos` children in absolute pixels. prism's
+  Measure/Arrange is exactly that missing piece.
+- **Reactivity** — `Signal` → push to the HWND (`SetWindowText`, `BM_SETCHECK`).
+- **Semantic/cap face** — `invokeAction(verb)` maps cleanly to UIA `InvokePattern`/`TogglePattern` (the
+  strongest native binding). Caveat: UIA wants a *retained provider object per element* answering
+  navigation/property queries, and a richer `ControlType` vocabulary than prism's 8 `Role`s — so it's a
+  real bridge to write, not a free derive.
+
+What it **discards** (why it's a third framework, not cheap reuse):
+- **The event loop inverts.** `runLive` owns a poll loop; Win32 owns the message pump (`GetMessage`/
+  `DispatchMessage`) and paints on `WM_PAINT` asynchronously. The scheduler, the front/back `Surface`
+  swap + ANSI diff, and `runLive` itself are all **dead** here — Windows' own `InvalidateRect` replaces
+  the dirty-flag model.
+- **Focus conflicts.** prism's `FocusRing` owns tab order + `focused` state; Win32 has its own
+  `WM_SETFOCUS`/`IsDialogMessage` traversal. Two focus authorities must be reconciled.
+- **Measure must sometimes *defer*, not compute.** A native button sizes itself (`BCM_GETIDEALSIZE`),
+  which needs the live HWND — platform state a control must not hold. So native sizing is a
+  **backend-owned preferred-size pass keyed by control identity**, *not* the pure text-metric below.
+- **No z-order / clipping / scrolling / hit-testing / DPI** in prism today; native brings all of them
+  with its own rules. Coverage gaps: `Border`-as-frame, panels (pure layout), custom widgets → owner-draw
+  or container HWNDs. Per-toolkit (USER32/AppKit/GTK share little). **Irrelevant to Enix.**
+
+## The pivot: a layout-context (the backend-parameterized Measure), done right
+
+The decision that gates projections 1b/2/3 is **what produces layout numbers**. The right shape is a
+**`LayoutContext` threaded through `measure`** (and through the spacing constants), not a global:
+
+```
+// passed into measure; carries the metric + the unit's spacing tokens
+const LayoutContext = struct {
+    textExtent: *const fn (str: []const u8, style: TextStyle, avail: Size) Size, // wrapping/ellipsis-aware
+    lineHeight: *const fn (style: TextStyle) u16,
+    inset:      *const fn (kind: InsetKind) Thickness, // border/padding/chrome in THIS unit
+};
+```
+
+- **Cell** (default, in the library, pure): `textExtent` = `displayWidth`; `lineHeight` = 1; insets = the
+  current cell constants. Every terminal **and the cell-on-framebuffer** backend reuses it unchanged —
+  *this is the "most targets reuse one measurer" case.*
+- **Self-pixel**: a font measurer (glyph advances, line height) — shared across hosted pixel targets.
+- **Native (Win32)**: `textExtent` via `GetTextExtentPoint32`, **plus** the backend's separate
+  preferred-size pass for self-sizing controls (see above) — *this is the "Windows uses the Win32 API one"
+  case*, but note native needs both a metric **and** an identity-keyed deferral the function can't model.
+
+Why threaded, not global (the `glyphs` precedent cuts the other way): a global mutable metric (like
+`glyphs.mode`, a `pub var`) precludes **two projections / windows in one process** (multi-window, mixed
+DPI), is non-re-entrant if a measure triggers a signal that triggers a measure, and makes layout tests
+non-hermetic (the `glyphs` global already forces `defer mode = .auto` in tests). Threading it means
+**changing the `measure` vtable signature** — cheap now at 6 controls, expensive after Enix multiplies
+them, so this is the do-it-early call (`known-need-beats-speculation`). The `glyphs` tier is the
+*precedent for backend injection*, but is itself a cell-only policy that does **not** carry to pixel/native.
+
+`Track.fixed` is the seam's blind spot: it's an app literal. Lean toward authoring the whole tree in an
+**abstract unit** (`.dip(n)`) that the context scales (×1 for cells, ×N for pixels), so one tree serves
+all projections without per-projection app rewrites.
+
+## Platform-free purity rule (non-negotiable)
+
+The library core never gains a syscall or an HWND. All platform knowledge — detection, native widgets,
+native metrics, the injected `LayoutContext` — lives in `backends/`, which may pattern-match the
+(platform-free) control tree. A native backend knowing the control set is fine; a control knowing about
+`BUTTON` is not.
+
+## What each projection reuses
+
+| | combinators | reactivity | semantic/cap | prism renders? | needs |
+|---|---|---|---|---|---|
+| **Cell / terminal** | ✓ | ✓ | ✓ | yes (cells) | — (shipped) |
+| **Cell / framebuffer** | ✓ | ✓ | ✓ | yes (cells→bitmap) | a bitmap-font blit |
+| **Self-pixel** | ✓ | ✓ | ✓ | yes (rasterized) | font/shaping stack + `RenderTarget` + 2nd render body/control + frame clock |
+| **Native** | ✓ (drives `SetWindowPos`) | ✓ (Signal↔HWND) | ✓ (→ UIA, real bridge) | **no — OS paints** | a per-toolkit host: own pump, focus reconcile, preferred-size pass; discards scheduler/diff/FocusRing |
+
+## Recommendation + sequencing
+
+1. **Done:** cell/terminal + cross-platform terminal backends.
+2. **Introduce the `LayoutContext` protocol change now**, with the cell context as the pure default —
+   cheap at 6 controls, host-testable, and the pivot for everything else. As part of it, re-source the
+   baked constants (Border inset, Button chrome, per-line height) from the context and decide
+   `Track.fixed`'s unit (lean: abstract `.dip`).
+3. **Cell-on-framebuffer** is the Enix console path — reuses the whole render path, no font stack. Do
+   this for Enix rather than waiting on proportional pixels.
+4. **Proportional self-pixel** stays reserved, **gated on a consumer that needs proportional text** (it's
+   the only projection forcing a font/raster engine + a second per-control render body).
+5. **Native widgets** is a hosted, per-toolkit side-arc (native look on Win/mac/Linux), off the Enix
+   path — pursue if a native desktop app becomes a goal, budgeted as its own framework.
+
+## Known omissions (called out so they're not surprises)
+
+- **No pointer input at all** — no hit-testing, `Rect`-contains, hover, capture, or mouse. Both pixel and
+  native are mouse-first; this is a whole missing input axis (today: keyboard tab via `FocusRing` only).
+- **No time source** — the scheduler is pull-once-on-dirty; animation/blink/transitions need a frame clock.
+- **Multi-window / multi-surface** — the stack assumes one root/`Surface`; Enix display-server + "agents
+  own windows" is inherently multi-window, which a global metric/policy would block (→ thread, don't
+  globalize).
+- **RTL/bidi** — `drawText` is strictly L-to-R; cell can punt, proportional "real GUI" cannot.
+- **Color/theme model** — `Color` is a 9-value palette; pixel/native want truecolor / OS theme colors.
+- **Three+ divergent render paths cost maintenance + test surface** — weigh before committing each.
+
+## Red-team record (2026-06-19)
+
+Adversarial review (full findings folded above). Verdict: the original draft was **directionally right on
+timing and purity but overstated reuse**. The three biggest corrections, now applied:
+
+1. **"Only leaf text measurement is unit-specific" was false** — unit assumptions live in decorators,
+   control chrome, the implicit per-line height, the glyph tier, *and app-authored `Track.fixed`*; the
+   work is re-sourcing all of them, not injecting one `textExtent`.
+2. **Native is a separate per-toolkit framework**, not "WPF made literal with cheap reuse" — it discards
+   the scheduler, render/`Surface`/diff path, `FocusRing`, and loop ownership; native controls self-size
+   (a pure metric can't model it). Re-rated from "comparable/less code."
+3. **Cell-on-framebuffer was missing and is the cheaper Enix path**; proportional self-pixel is
+   speculative until a consumer needs it (it alone forces the font stack + a second render body/control).
+
+Preserved as correct: the platform-free purity rule; the honest native cost list; the *narrow*
+combinator unit-polymorphism; invoke-by-verb → UIA as the strongest native binding; and designing the
+metric seam early — corrected from "one pure function" to "a `LayoutContext` protocol change," which is
+the form of the backend-parameterized Measure worth committing to.
