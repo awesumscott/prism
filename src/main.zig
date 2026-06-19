@@ -1,37 +1,68 @@
-//! prism demo (slice 1): build a tree, Measure → Arrange against a fixed viewport, render to a cell
-//! Surface, and dump it. Proves the layout keystone without needing a live TTY (the interactive
-//! ANSI-diff loop + resize handling are slice 2). `zig build run`.
+//! prism demo. Slice 1: build a tree, Measure → Arrange, render to a cell Surface, dump it. Slice 2:
+//! a `Signal`-bound TextBlock — change the signal, observe the invalidation, re-render, and emit the
+//! MINIMAL ANSI delta between frames (shown escaped so it's legible, not interpreted). Headless: no
+//! live TTY needed (the interactive raw-mode loop + resize is slice 3). `zig build run`.
 
 const std = @import("std");
 const prism = @import("prism");
 
+fn printEscaped(s: []const u8) void {
+    for (s) |b| {
+        if (b == 0x1b) std.debug.print("\\e", .{}) else std.debug.print("{c}", .{b});
+    }
+    std.debug.print("\n", .{});
+}
+
 pub fn main() !void {
     const alloc = std.heap.page_allocator;
+    const W: u16 = 44;
+    const H: u16 = 6;
+
+    // A data signal bound into the view (explicit-deps: bindText subscribes the TextBlock).
+    var status = prism.Signal([]const u8).init("status: idle");
 
     var title = prism.TextBlock.init("the enix annex");
     title.fg = .green;
     var blank = prism.TextBlock.init("");
-    var sub = prism.TextBlock.init("prism - one tree, many faces");
-    var rule = prism.TextBlock.init("------------------------------");
-    var l1 = prism.TextBlock.init("Measure -> Arrange -> render to cells.");
-    var l2 = prism.TextBlock.init("(reactivity + ANSI-diff are slice 2)");
+    var sub = prism.TextBlock.init("prism - signal -> invalidate -> diff");
+    var line = prism.TextBlock.init("");
+    line.bindText(&status); // <-- the binding
 
-    var panel = prism.StackPanel.init(&.{
-        &title.control, &blank.control, &sub.control,
-        &rule.control,  &l1.control,    &l2.control,
-    });
+    var panel = prism.StackPanel.init(&.{ &title.control, &blank.control, &sub.control, &line.control });
 
-    const W: u16 = 44;
-    const H: u16 = 8;
-    _ = panel.control.measure(.{ .w = W, .h = H });
-    panel.control.arrange(.{ .x = 0, .y = 0, .w = W, .h = H });
+    // A minimal "frame": lay out + render into `dst`. (The dirty-flag-driven scheduler that skips
+    // unchanged work is slice 3; here we always lay out so the diff is the star.)
+    const frame = struct {
+        fn render(root: *prism.Control, dst: *prism.Surface, w: u16, h: u16) void {
+            _ = root.measure(.{ .w = w, .h = h });
+            root.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
+            @memset(dst.cells, .{});
+            root.render(dst);
+        }
+    }.render;
 
-    var surface = try prism.Surface.init(alloc, W, H);
-    defer surface.deinit(alloc);
-    panel.control.render(&surface);
+    var front = try prism.Surface.init(alloc, W, H);
+    defer front.deinit(alloc);
+    var back = try prism.Surface.init(alloc, W, H);
+    defer back.deinit(alloc);
 
-    std.debug.print("prism slice 1 - laid out {d}x{d}, desired {d}x{d}:\n", .{
-        W, H, panel.control.desired.w, panel.control.desired.h,
-    });
-    surface.dumpPlain();
+    // Frame 1.
+    frame(&panel.control, &front, W, H);
+    std.debug.print("frame 1:\n", .{});
+    front.dumpPlain();
+
+    // A data change. Note the binding invalidates the bound node's measure (its width may change).
+    line.control.needs_measure = false; // clear to observe the effect
+    status.set("status: 3 windows, 1 agent attached");
+    std.debug.print("\nafter status.set(): line.needs_measure = {}\n", .{line.control.needs_measure});
+
+    // Frame 2 + the minimal delta between them.
+    frame(&panel.control, &back, W, H);
+    std.debug.print("\nframe 2:\n", .{});
+    back.dumpPlain();
+
+    var delta = prism.AnsiBuf{};
+    prism.diffToAnsi(&front, &back, &delta);
+    std.debug.print("\nminimal ANSI delta ({d} cells, {d} bytes):\n", .{ delta.changed, delta.slice().len });
+    printEscaped(delta.slice());
 }

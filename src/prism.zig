@@ -62,10 +62,19 @@ pub const Surface = struct {
 // is the doc's fn-pointer model (Zig has no capturing closures) — extensible (a DataTemplate can
 // produce any Control subtree), unlike a closed tagged union.
 // =================================================================================================
+/// The three invalidation levels (WPF's InvalidateMeasure/Arrange/Visual). A measure change cascades
+/// to arrange + render (size moved ⇒ position + paint stale); arrange cascades to render; visual is
+/// paint-only. Most data changes are `visual` → re-paint one node's cells.
+pub const Invalidation = enum { measure, arrange, visual };
+
 pub const Control = struct {
     vtable: *const VTable,
     desired: Size = .{},
     rect: Rect = .{},
+    // Dirty flags consumed by the frame loop (start dirty so the first frame lays out + paints).
+    needs_measure: bool = true,
+    needs_arrange: bool = true,
+    needs_render: bool = true,
 
     pub const VTable = struct {
         /// Return the size the control wants within `avail` (WPF's MeasureOverride). Pure-ish; the
@@ -88,13 +97,75 @@ pub const Control = struct {
     pub fn render(self: *const Control, s: *Surface) void {
         self.vtable.render(self, s);
     }
+    /// Mark this control dirty at `level` (and the levels it cascades into). Called by `Signal.set`
+    /// on every subscriber, which is how a data change reaches the frame loop.
+    pub fn invalidate(self: *Control, level: Invalidation) void {
+        switch (level) {
+            .measure => {
+                self.needs_measure = true;
+                self.needs_arrange = true;
+                self.needs_render = true;
+            },
+            .arrange => {
+                self.needs_arrange = true;
+                self.needs_render = true;
+            },
+            .visual => self.needs_render = true,
+        }
+    }
 };
+
+// =================================================================================================
+// REACTIVITY — `Signal(T)` with EXPLICIT bind-time dependencies (the ruled model: deterministic,
+// allocation-light, no auto-tracking magic). A binding registers its sources via `subscribe`; a
+// `set` that actually changes the value invalidates every subscriber at the level the binding chose.
+// =================================================================================================
+pub fn Signal(comptime T: type) type {
+    return struct {
+        const Self = @This();
+        const MAX_SUBS = 8; // UI signals have a handful of bindings; fixed set ⇒ no allocation.
+
+        value: T,
+        subs: [MAX_SUBS]struct { control: *Control, level: Invalidation } = undefined,
+        n_subs: usize = 0,
+
+        pub fn init(v: T) Self {
+            return .{ .value = v };
+        }
+        pub fn get(self: *const Self) T {
+            return self.value;
+        }
+        /// Register an explicit dependency: when this signal changes, invalidate `c` at `level`.
+        pub fn subscribe(self: *Self, c: *Control, level: Invalidation) void {
+            if (self.n_subs < MAX_SUBS) {
+                self.subs[self.n_subs] = .{ .control = c, .level = level };
+                self.n_subs += 1;
+            }
+        }
+        /// Write a new value; if it actually changed, invalidate every subscriber (a no-op write does
+        /// NOT invalidate — the fine-grained "one field → one node" property).
+        pub fn set(self: *Self, v: T) void {
+            if (eql(self.value, v)) return;
+            self.value = v;
+            for (self.subs[0..self.n_subs]) |s| s.control.invalidate(s.level);
+        }
+
+        fn eql(a: T, b: T) bool {
+            return switch (@typeInfo(T)) {
+                // slices ([]const u8 etc.): compare contents so a same-text rebuild doesn't invalidate
+                .pointer => |p| if (p.size == .slice) std.mem.eql(p.child, a, b) else a == b,
+                else => std.meta.eql(a, b),
+            };
+        }
+    };
+}
 
 /// A single line of text. Slice 1 measures width as the byte length clipped to the available width
 /// (ASCII); the grapheme-cluster + East-Asian-width measure (the real correctness floor) is slice 2.
 pub const TextBlock = struct {
     control: Control,
     text: []const u8,
+    text_sig: ?*Signal([]const u8) = null, // bound source (explicit-deps); read through when set
     fg: Color = .default,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn };
@@ -102,10 +173,19 @@ pub const TextBlock = struct {
     pub fn init(text: []const u8) TextBlock {
         return .{ .control = .{ .vtable = &vtable }, .text = text };
     }
+    /// Bind the text to a signal: register the dependency (text width affects layout ⇒ `.measure`)
+    /// and read through it from then on. A `sig.set("...")` invalidates this control's measure.
+    pub fn bindText(self: *TextBlock, sig: *Signal([]const u8)) void {
+        self.text_sig = sig;
+        sig.subscribe(&self.control, .measure);
+    }
+    fn currentText(self: anytype) []const u8 {
+        return if (self.text_sig) |s| s.get() else self.text;
+    }
 
     fn measureFn(c: *Control, avail: Size) Size {
         const self: *TextBlock = @fieldParentPtr("control", c);
-        const w: u16 = @intCast(@min(self.text.len, avail.w));
+        const w: u16 = @intCast(@min(currentText(self).len, avail.w));
         return .{ .w = w, .h = if (avail.h == 0) 0 else 1 };
     }
     fn arrangeFn(c: *Control, final: Rect) void {
@@ -115,9 +195,10 @@ pub const TextBlock = struct {
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const TextBlock = @fieldParentPtr("control", c);
         const r = c.rect;
+        const text = currentText(self);
         var i: u16 = 0;
-        while (i < r.w and i < self.text.len) : (i += 1) {
-            s.set(r.x + i, r.y, .{ .rune = self.text[i], .fg = self.fg });
+        while (i < r.w and i < text.len) : (i += 1) {
+            s.set(r.x + i, r.y, .{ .rune = text[i], .fg = self.fg });
         }
     }
 };
@@ -165,7 +246,83 @@ pub const StackPanel = struct {
 };
 
 // =================================================================================================
-// HOST UNIT TESTS — the layout protocol (the slice-1 keystone), `zig build test`.
+// The ANSI-diff compositor — diff a freshly-rendered Surface against the previously-presented one and
+// emit ONLY the changed cells (cursor-move + SGR-on-change + rune): the "minimal delta" half of the
+// render loop. Writer-API-free (a fixed appender) to stay robust across std churn. A run-length /
+// adjacency optimization (drop the cursor-move when the prior emitted cell was adjacent) is later.
+// =================================================================================================
+const ESC = "\x1b";
+
+fn sgrCode(c: Color) u16 {
+    return switch (c) {
+        .default => 9, // SGR 39 = default foreground
+        .black => 0,
+        .red => 1,
+        .green => 2,
+        .yellow => 3,
+        .blue => 4,
+        .magenta => 5,
+        .cyan => 6,
+        .white => 7,
+    };
+}
+
+/// A fixed-capacity ANSI delta buffer (one screen's changed-cell escapes fit easily). `changed` is
+/// the count of cells the diff emitted — 0 means the frames were identical (nothing written).
+pub const AnsiBuf = struct {
+    bytes: [8192]u8 = undefined,
+    len: usize = 0,
+    changed: usize = 0,
+
+    fn put(self: *AnsiBuf, s: []const u8) void {
+        const n = @min(s.len, self.bytes.len - self.len);
+        @memcpy(self.bytes[self.len..][0..n], s[0..n]);
+        self.len += n;
+    }
+    fn num(self: *AnsiBuf, v: u16) void {
+        var t: [6]u8 = undefined;
+        self.put(std.fmt.bufPrint(&t, "{d}", .{v}) catch return);
+    }
+    pub fn slice(self: *const AnsiBuf) []const u8 {
+        return self.bytes[0..self.len];
+    }
+};
+
+/// Append the minimal ANSI delta turning `old` into `new` (same dimensions) into `out`. Cursor moves
+/// are `ESC[row;colH` (1-based); a foreground SGR is emitted only when it changes within the pass.
+pub fn diffToAnsi(old: *const Surface, new: *const Surface, out: *AnsiBuf) void {
+    var cur_fg: ?Color = null;
+    var y: u16 = 0;
+    while (y < new.h) : (y += 1) {
+        var x: u16 = 0;
+        while (x < new.w) : (x += 1) {
+            const nc = new.at(x, y);
+            if (std.meta.eql(old.at(x, y), nc)) continue;
+            out.put(ESC ++ "[");
+            out.num(y + 1);
+            out.put(";");
+            out.num(x + 1);
+            out.put("H");
+            if (cur_fg == null or cur_fg.? != nc.fg) {
+                out.put(ESC ++ "[3");
+                out.num(sgrCode(nc.fg));
+                out.put("m");
+                cur_fg = nc.fg;
+            }
+            var ub: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(nc.rune, &ub) catch blk: {
+                ub[0] = '?';
+                break :blk @as(u3, 1);
+            };
+            out.put(ub[0..n]);
+            out.changed += 1;
+        }
+    }
+}
+
+// =================================================================================================
+// HOST UNIT TESTS — the layout protocol (slice 1) + reactivity & the diff compositor (slice 2).
+// `zig build test`.
 // =================================================================================================
 const testing = std.testing;
 
@@ -229,4 +386,62 @@ test "StackPanel: arrange clamps children that overflow the vertical room" {
     try testing.expectEqual(@as(u16, 1), a.control.rect.h);
     try testing.expectEqual(@as(u16, 1), b.control.rect.h);
     try testing.expectEqual(@as(u16, 0), c.control.rect.h); // no room left
+}
+
+test "Signal: a changing set invalidates subscribers (cascading); a no-op set does not" {
+    var t = TextBlock.init("x");
+    var sig = Signal([]const u8).init("hello");
+    t.bindText(&sig); // subscribes at .measure
+    // clear the dirty flags so we observe set()'s effect in isolation
+    t.control.needs_measure = false;
+    t.control.needs_arrange = false;
+    t.control.needs_render = false;
+    sig.set("hello"); // same content ⇒ no invalidation
+    try testing.expect(!t.control.needs_measure);
+    try testing.expect(!t.control.needs_render);
+    sig.set("hi there"); // changed ⇒ .measure invalidation cascades to arrange + render
+    try testing.expect(t.control.needs_measure);
+    try testing.expect(t.control.needs_arrange);
+    try testing.expect(t.control.needs_render);
+}
+
+test "TextBlock: bound text is read through the signal in measure + render" {
+    var sig = Signal([]const u8).init("ab");
+    var t = TextBlock.init("UNUSED-FALLBACK");
+    t.bindText(&sig);
+    try testing.expectEqual(@as(u16, 2), t.control.measure(.{ .w = 40, .h = 1 }).w);
+    sig.set("abcd"); // a data change widens the measured size
+    try testing.expectEqual(@as(u16, 4), t.control.measure(.{ .w = 40, .h = 1 }).w);
+}
+
+test "Invalidation: visual is paint-only; arrange cascades to render but not measure" {
+    var t = TextBlock.init("x");
+    t.control.needs_measure = false;
+    t.control.needs_arrange = false;
+    t.control.needs_render = false;
+    t.control.invalidate(.visual);
+    try testing.expect(t.control.needs_render and !t.control.needs_arrange and !t.control.needs_measure);
+    t.control.needs_render = false;
+    t.control.invalidate(.arrange);
+    try testing.expect(t.control.needs_arrange and t.control.needs_render and !t.control.needs_measure);
+}
+
+test "diffToAnsi: emits only the changed cells; identical frames emit nothing" {
+    var a = try Surface.init(testing.allocator, 4, 1);
+    defer a.deinit(testing.allocator);
+    var b = try Surface.init(testing.allocator, 4, 1);
+    defer b.deinit(testing.allocator);
+    var out = AnsiBuf{};
+    diffToAnsi(&a, &b, &out); // identical ⇒ nothing
+    try testing.expectEqual(@as(usize, 0), out.changed);
+    try testing.expectEqual(@as(usize, 0), out.len);
+    // change one cell
+    b.set(2, 0, .{ .rune = 'Z', .fg = .red });
+    out = AnsiBuf{};
+    diffToAnsi(&a, &b, &out);
+    try testing.expectEqual(@as(usize, 1), out.changed);
+    // cursor move to row1/col3 (1-based), red foreground (SGR 31), the rune
+    try testing.expect(std.mem.indexOf(u8, out.slice(), ESC ++ "[1;3H") != null);
+    try testing.expect(std.mem.indexOf(u8, out.slice(), ESC ++ "[31m") != null);
+    try testing.expect(std.mem.indexOf(u8, out.slice(), "Z") != null);
 }

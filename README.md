@@ -10,19 +10,24 @@ Design + rationale: `../../docs/design/semantic-ui.md`. Lives in `annex/` (Enix'
 in-between projects); built standalone first, to be adopted into Enix as the GUI + automation-tree
 foundation (display-server DM4).
 
-## Status — slice 1 (the layout keystone)
+## Status
 
-- `Surface` (a cell buffer), the `Control` Measure/Arrange/render vtable protocol, `StackPanel`,
-  `TextBlock`, render-to-cells. Host-tested; `zig build run` lays out a tree and dumps it.
+**Slice 1 — the layout keystone (done).** `Surface` (a cell buffer), the `Control`
+Measure/Arrange/render vtable protocol, `StackPanel`, `TextBlock`, render-to-cells.
 
-## Next (slice 2)
+**Slice 2 — the dynamic loop (done).** `Signal(T)` with **explicit bind-time deps** (the ruled model)
++ the three-level invalidation (`measure`/`arrange`/`visual`, cascading); `TextBlock.bindText` reads
+through its signal and a changing `set` invalidates only the bound node. The **ANSI-diff compositor**
+(`diffToAnsi`) emits the minimal delta between two `Surface`s — only changed cells, skipping unchanged
+ones inside a changed region. 9 host tests; `zig build run` shows a `signal.set → invalidate → diff`.
 
-- Reactivity: `Signal(T)` with **explicit bind-time deps** (the ruled model) + the three-level
-  invalidation.
+## Next (slice 3)
+
+- The live raw-mode render loop + terminal resize (SIGWINCH → re-measure the root) — make it interactive.
 - Grapheme-cluster + East-Asian-width text measurement (the real `DesiredSize` correctness floor).
-- The live ANSI-diff compositor (diff two `Surface`s → minimal delta) + resize handling.
 - `Grid` (star/auto/fixed), `Border`, focus + routed input.
 - The semantic projection (`role`/`state`/`actions`) + `semanticView(cap_set)` with redaction/tombstones.
+- A dirty-flag-driven frame scheduler (skip Measure/Arrange when nothing's dirty).
 
 ```
 zig build test   # host unit tests
