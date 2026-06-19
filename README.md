@@ -21,13 +21,20 @@ through its signal and a changing `set` invalidates only the bound node. The **A
 (`diffToAnsi`) emits the minimal delta between two `Surface`s — only changed cells, skipping unchanged
 ones inside a changed region. 9 host tests; `zig build run` shows a `signal.set → invalidate → diff`.
 
-## Next (slice 3)
+**Slice 3 — the semantic projection (done).** Every `Control` carries a semantic face — `role`, `state`,
+and `{verb, cap}` `actions` — and `semanticView(cap_set)` walks the tree emitting only what a holder may
+observe + act on: **redaction-default** (unheld ⇒ omitted, with its subtree), **opt-in tombstones**
+(unheld-but-sealed ⇒ an acknowledged existence), and **per-action attenuation** (a visible node whose
+verbs are individually gated). Native vocabulary, DERIVEd from ARIA, not an interop interface. 11 host
+tests; `zig build run` projects one tree through an agent's cap-set and the user's.
+
+## Next (slice 4)
 
 - The live raw-mode render loop + terminal resize (SIGWINCH → re-measure the root) — make it interactive.
 - Grapheme-cluster + East-Asian-width text measurement (the real `DesiredSize` correctness floor).
 - `Grid` (star/auto/fixed), `Border`, focus + routed input.
-- The semantic projection (`role`/`state`/`actions`) + `semanticView(cap_set)` with redaction/tombstones.
 - A dirty-flag-driven frame scheduler (skip Measure/Arrange when nothing's dirty).
+- Semantic actions that actually *invoke* (an agent driving the UI by verb, cap-checked).
 
 ```
 zig build test   # host unit tests

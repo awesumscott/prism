@@ -65,4 +65,34 @@ pub fn main() !void {
     prism.diffToAnsi(&front, &back, &delta);
     std.debug.print("\nminimal ANSI delta ({d} cells, {d} bytes):\n", .{ delta.changed, delta.slice().len });
     printEscaped(delta.slice());
+
+    // --- slice 3: the semantic projection — the SAME tree seen through two cap-sets --------------
+    const ADMIN: prism.Cap = 1;
+    const SECRET: prism.Cap = 2;
+    var save = prism.TextBlock.init("Save");
+    save.control.role = .button;
+    save.control.name = "Save";
+    save.control.actions = &.{.{ .verb = .invoke }}; // public
+    var del = prism.TextBlock.init("Delete");
+    del.control.role = .button;
+    del.control.name = "Delete";
+    del.control.actions = &.{.{ .verb = .invoke, .cap = ADMIN }}; // gated
+    var key = prism.TextBlock.init("k");
+    key.control.role = .field;
+    key.control.name = "API key";
+    key.control.observe_cap = SECRET;
+    key.control.tombstone = true; // sealed, not omitted
+    var form = prism.StackPanel.init(&.{ &save.control, &del.control, &key.control });
+    form.control.role = .group;
+    form.control.name = "settings";
+
+    std.debug.print("\nsemantic view - untrusted agent (caps: none):\n", .{});
+    var agent = prism.SemanticText{};
+    prism.semanticView(&form.control, .{}, &agent);
+    std.debug.print("{s}", .{agent.slice()});
+
+    std.debug.print("\nsemantic view - the user (caps: admin + secret):\n", .{});
+    var owner = prism.SemanticText{};
+    prism.semanticView(&form.control, .{ .held = &.{ ADMIN, SECRET } }, &owner);
+    std.debug.print("{s}", .{owner.slice()});
 }

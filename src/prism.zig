@@ -62,6 +62,42 @@ pub const Surface = struct {
 // is the doc's fn-pointer model (Zig has no capturing closures) — extensible (a DataTemplate can
 // produce any Control subtree), unlike a closed tagged union.
 // =================================================================================================
+// =================================================================================================
+// SEMANTIC FACE — the capability-shaped projection (the distinctive bit; see semantic-ui.md). Every
+// Control carries a semantic role/state + a set of `{verb, cap}` ACTIONS. `semanticView(caps)` emits
+// only what a cap-set may observe + act on: redaction-default (unheld ⇒ omitted), opt-in tombstones
+// (unheld-but-sealed ⇒ an acknowledged existence), and per-action attenuation (a readable node whose
+// verbs are individually gated). Native vocabulary (DERIVEd from ARIA, not an interop interface).
+// =================================================================================================
+pub const Role = enum { group, region, label, button, field, toggle, list, listitem };
+pub const State = packed struct {
+    focused: bool = false,
+    disabled: bool = false,
+    checked: bool = false,
+    selected: bool = false,
+};
+pub const Verb = enum { invoke, toggle, set_value, focus, scroll };
+
+/// A capability id. `0` = public (no cap required — structural nodes, labels). Real caps are opaque
+/// tokens a grantor hands an agent membrane; here they're small ids for the standalone lib.
+pub const Cap = u16;
+pub const PUBLIC: Cap = 0;
+
+/// An action the node offers, gated by `cap`. Invoking it is how an agent/AT drives the UI by VERB
+/// (not by synthesizing keystrokes). A holder sees the action only if it holds `cap`.
+pub const Action = struct { verb: Verb, cap: Cap = PUBLIC };
+
+/// The set of caps a viewer holds. `PUBLIC` is always held. (A `[]const Cap` for the lib; a real
+/// holder's set rides the kernel cap-table.)
+pub const CapSet = struct {
+    held: []const Cap = &.{},
+    pub fn has(self: CapSet, c: Cap) bool {
+        if (c == PUBLIC) return true;
+        for (self.held) |h| if (h == c) return true;
+        return false;
+    }
+};
+
 /// The three invalidation levels (WPF's InvalidateMeasure/Arrange/Visual). A measure change cascades
 /// to arrange + render (size moved ⇒ position + paint stale); arrange cascades to render; visual is
 /// paint-only. Most data changes are `visual` → re-paint one node's cells.
@@ -75,6 +111,14 @@ pub const Control = struct {
     needs_measure: bool = true,
     needs_arrange: bool = true,
     needs_render: bool = true,
+    // Semantic face (the control tree IS the semantic tree — WPF's UIElement==AutomationPeer, but
+    // cap-shaped). Defaults make a plain structural node: a public `group` with no actions.
+    role: Role = .group,
+    name: []const u8 = "",
+    sem_state: State = .{},
+    actions: []const Action = &.{},
+    observe_cap: Cap = PUBLIC, // a viewer needs this cap to see the node at all (PUBLIC = always)
+    tombstone: bool = false, // if unobservable, emit an opaque seal instead of omitting
 
     pub const VTable = struct {
         /// Return the size the control wants within `avail` (WPF's MeasureOverride). Pure-ish; the
@@ -84,6 +128,8 @@ pub const Control = struct {
         arrange: *const fn (*Control, final: Rect) void,
         /// Paint the control's cells into `s`, clipped to its arranged `rect`.
         render: *const fn (*const Control, s: *Surface) void,
+        /// The child controls, for tree walks (semantic projection, hit-testing). Leaves return `&.{}`.
+        children: *const fn (*const Control) []const *Control,
     };
 
     pub fn measure(self: *Control, avail: Size) Size {
@@ -168,7 +214,7 @@ pub const TextBlock = struct {
     text_sig: ?*Signal([]const u8) = null, // bound source (explicit-deps); read through when set
     fg: Color = .default,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
 
     pub fn init(text: []const u8) TextBlock {
         return .{ .control = .{ .vtable = &vtable }, .text = text };
@@ -201,6 +247,10 @@ pub const TextBlock = struct {
             s.set(r.x + i, r.y, .{ .rune = text[i], .fg = self.fg });
         }
     }
+    fn childrenFn(c: *const Control) []const *Control {
+        _ = c;
+        return &.{}; // a leaf
+    }
 };
 
 /// Stacks its children top-to-bottom, each at its desired height across the panel's width — the
@@ -210,7 +260,7 @@ pub const StackPanel = struct {
     control: Control,
     children: []const *Control,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
 
     pub fn init(children: []const *Control) StackPanel {
         return .{ .control = .{ .vtable = &vtable }, .children = children };
@@ -242,6 +292,10 @@ pub const StackPanel = struct {
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const StackPanel = @fieldParentPtr("control", c);
         for (self.children) |child| child.render(s);
+    }
+    fn childrenFn(c: *const Control) []const *Control {
+        const self: *const StackPanel = @fieldParentPtr("control", c);
+        return self.children;
     }
 };
 
@@ -321,8 +375,72 @@ pub fn diffToAnsi(old: *const Surface, new: *const Surface, out: *AnsiBuf) void 
 }
 
 // =================================================================================================
-// HOST UNIT TESTS — the layout protocol (slice 1) + reactivity & the diff compositor (slice 2).
-// `zig build test`.
+// The SEMANTIC PROJECTION — walk the control tree, emitting to `sink` only what `caps` may observe +
+// act on. The capability-shaped payoff: the same tree yields a different view per holder, safely.
+// =================================================================================================
+
+/// Project `node` under `caps` into `sink`:
+///   sink.open(role, name, state, actions, caps) — an observable node (actions still cap-attenuated)
+///   sink.tomb(role)                              — an unobservable-but-tombstoned node (a sealed marker)
+///   sink.close(role)                             — end of an opened node's children
+/// Observable iff the viewer holds `observe_cap` (PUBLIC = always). Unobservable + untombstoned ⇒
+/// omitted entirely (silence), and its whole subtree with it.
+pub fn semanticView(node: *const Control, caps: CapSet, sink: anytype) void {
+    if (!caps.has(node.observe_cap)) {
+        if (node.tombstone) sink.tomb(node.role);
+        return; // redaction-default: silence (the subtree is not walked)
+    }
+    sink.open(node.role, node.name, node.sem_state, node.actions, caps);
+    for (node.vtable.children(node)) |child| semanticView(child, caps, sink);
+    sink.close(node.role);
+}
+
+/// A sink that renders the semantic projection as an indented tree (the verifiable demo output). An
+/// action shows only if the viewer holds its cap.
+pub const SemanticText = struct {
+    buf: AnsiBuf = .{},
+    depth: usize = 0,
+
+    fn indent(self: *SemanticText) void {
+        var i: usize = 0;
+        while (i < self.depth) : (i += 1) self.buf.put("  ");
+    }
+    pub fn open(self: *SemanticText, role: Role, name: []const u8, state: State, actions: []const Action, caps: CapSet) void {
+        self.indent();
+        self.buf.put(@tagName(role));
+        if (name.len > 0) {
+            self.buf.put(" \"");
+            self.buf.put(name);
+            self.buf.put("\"");
+        }
+        if (state.focused) self.buf.put(" *focused");
+        if (state.checked) self.buf.put(" *checked");
+        for (actions) |a| if (caps.has(a.cap)) {
+            self.buf.put(" {");
+            self.buf.put(@tagName(a.verb));
+            self.buf.put("}");
+        };
+        self.buf.put("\n");
+        self.depth += 1;
+    }
+    pub fn tomb(self: *SemanticText, role: Role) void {
+        self.indent();
+        self.buf.put("<sealed: ");
+        self.buf.put(@tagName(role));
+        self.buf.put(">\n");
+    }
+    pub fn close(self: *SemanticText, role: Role) void {
+        _ = role;
+        self.depth -= 1;
+    }
+    pub fn slice(self: *const SemanticText) []const u8 {
+        return self.buf.slice();
+    }
+};
+
+// =================================================================================================
+// HOST UNIT TESTS — layout (slice 1) + reactivity & the diff compositor (slice 2) + the semantic
+// projection (slice 3). `zig build test`.
 // =================================================================================================
 const testing = std.testing;
 
@@ -444,4 +562,58 @@ test "diffToAnsi: emits only the changed cells; identical frames emit nothing" {
     try testing.expect(std.mem.indexOf(u8, out.slice(), ESC ++ "[1;3H") != null);
     try testing.expect(std.mem.indexOf(u8, out.slice(), ESC ++ "[31m") != null);
     try testing.expect(std.mem.indexOf(u8, out.slice(), "Z") != null);
+}
+
+test "semanticView: redaction-default + opt-in tombstone + per-action attenuation" {
+    const ADMIN: Cap = 1;
+    const SECRET: Cap = 2;
+    var save = TextBlock.init("Save");
+    save.control.role = .button;
+    save.control.name = "Save";
+    save.control.actions = &.{.{ .verb = .invoke }}; // public action
+    var del = TextBlock.init("Delete");
+    del.control.role = .button;
+    del.control.name = "Delete";
+    del.control.actions = &.{.{ .verb = .invoke, .cap = ADMIN }}; // gated action
+    var pw = TextBlock.init("k");
+    pw.control.role = .field;
+    pw.control.name = "API key";
+    pw.control.observe_cap = SECRET;
+    pw.control.tombstone = true; // sealed, not omitted
+    var form = StackPanel.init(&.{ &save.control, &del.control, &pw.control });
+
+    // Viewer with no caps: Save{invoke} shown; Delete visible but its invoke attenuated; field SEALED.
+    var v1 = SemanticText{};
+    semanticView(&form.control, .{}, &v1);
+    try testing.expect(std.mem.indexOf(u8, v1.slice(), "button \"Save\" {invoke}") != null);
+    try testing.expect(std.mem.indexOf(u8, v1.slice(), "button \"Delete\"") != null);
+    try testing.expect(std.mem.indexOf(u8, v1.slice(), "Delete\" {invoke}") == null); // attenuated away
+    try testing.expect(std.mem.indexOf(u8, v1.slice(), "<sealed: field>") != null);
+    try testing.expect(std.mem.indexOf(u8, v1.slice(), "API key") == null); // sealed ⇒ name hidden
+
+    // Viewer holding both caps: Delete's invoke appears; the field is fully visible (no seal).
+    var v2 = SemanticText{};
+    semanticView(&form.control, .{ .held = &.{ ADMIN, SECRET } }, &v2);
+    try testing.expect(std.mem.indexOf(u8, v2.slice(), "Delete\" {invoke}") != null);
+    try testing.expect(std.mem.indexOf(u8, v2.slice(), "field \"API key\"") != null);
+    try testing.expect(std.mem.indexOf(u8, v2.slice(), "sealed") == null);
+}
+
+test "semanticView: a redacted (non-tombstoned) node is omitted with its whole subtree" {
+    const SECRET: Cap = 9;
+    var inner = TextBlock.init("x");
+    inner.control.role = .label;
+    inner.control.name = "inner-secret";
+    var hidden = StackPanel.init(&.{&inner.control});
+    hidden.control.observe_cap = SECRET; // NOT tombstoned ⇒ silence
+    var shown = TextBlock.init("x");
+    shown.control.role = .label;
+    shown.control.name = "shown";
+    var root = StackPanel.init(&.{ &shown.control, &hidden.control });
+
+    var v = SemanticText{};
+    semanticView(&root.control, .{}, &v);
+    try testing.expect(std.mem.indexOf(u8, v.slice(), "shown") != null);
+    try testing.expect(std.mem.indexOf(u8, v.slice(), "inner-secret") == null); // subtree gone, not walked
+    try testing.expect(std.mem.indexOf(u8, v.slice(), "sealed") == null); // not tombstoned ⇒ silent
 }
