@@ -6,6 +6,10 @@ pub const TextBlock = @import("text_block.zig").TextBlock;
 pub const Button = @import("button.zig").Button;
 pub const Checkbox = @import("checkbox.zig").Checkbox;
 pub const List = @import("list.zig").List;
+// ── new controls (append-only; orchestrator may union-merge) ──────────────────────────────────────
+pub const TextInput = @import("text_input.zig").TextInput;
+pub const TextInputTyped = @import("text_input.zig").TextInputTyped;
+pub const ProgressBar = @import("progress_bar.zig").ProgressBar;
 
 const panels = @import("panels/panels.zig");
 pub const StackPanel = panels.StackPanel;
@@ -25,6 +29,8 @@ test {
     _ = @import("button.zig");
     _ = @import("checkbox.zig");
     _ = @import("list.zig");
+    _ = @import("text_input.zig");
+    _ = @import("progress_bar.zig");
     _ = panels;
     _ = decorators;
 }

@@ -25,8 +25,21 @@ pub const Verb = enum { invoke, toggle, set_value, focus, scroll };
 /// they only compute the geometry that sizes + positions the inner widgets, so they leave `VTable.widget`
 /// null. A leaf control sets it and supplies its caption (and toggle state). The backend maps `kind` to
 /// its toolkit's class; this stays neutral.
-pub const WidgetKind = enum { label, button, checkbox };
-pub const NativeWidget = struct { kind: WidgetKind, text: []const u8 = "", checked: bool = false };
+pub const WidgetKind = enum {
+    label,
+    button,
+    checkbox,
+    edit, // single-line editable text field (TextInput → win32 EDIT / GTK Entry)
+    progress, // horizontal fill indicator (ProgressBar → win32 msctls_progress32 / GtkProgressBar)
+};
+pub const NativeWidget = struct {
+    kind: WidgetKind,
+    text: []const u8 = "",
+    checked: bool = false,
+    /// Numeric value in [0, 1] (used by ProgressBar; ignored by other kinds). Exposed here so an
+    /// agent can read the progress value through the semantic face without casting to the concrete type.
+    value: f32 = 0,
+};
 
 /// A capability id. `0` = public (no cap required — structural nodes, labels). Real caps are opaque
 /// tokens a grantor hands an agent membrane; here they're small ids for the standalone lib.
