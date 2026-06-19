@@ -10,6 +10,24 @@ Design + rationale: `../../docs/design/semantic-ui.md`. Lives in `annex/` (Enix'
 in-between projects); built standalone first, to be adopted into Enix as the GUI + automation-tree
 foundation (display-server DM4).
 
+## Source layout
+
+`src/prism.zig` is a thin **barrel** that re-exports the flat public API; each piece lives in its own
+file so the library grows control-by-control. Dependencies point inward (controls import `core.zig`,
+never the barrel back); tests live beside the code they cover.
+
+```
+core.zig        geometry · Cell/Surface · the Control protocol + semantic face · drawText
+signal.zig      Signal(T) — explicit-deps reactivity
+text_block.zig  stack_panel.zig  grid.zig  border.zig  button.zig    the controls
+focus.zig       FocusRing (tab order + routed input)
+scheduler.zig   the dirty-flag frame scheduler
+compositor.zig  the minimal ANSI diff (AnsiBuf · diffToAnsi)
+semantic.zig    semanticView · invokeAction · SemanticText
+unicode.zig     the grapheme/width seam (regenerate via tools/gen-unicode.py)
+term.zig        the POSIX raw-mode backend (-Dlive)   ·   main.zig  the demo
+```
+
 ## Status
 
 **Slice 1 — the layout keystone (done).** `Surface` (a cell buffer), the `Control`
