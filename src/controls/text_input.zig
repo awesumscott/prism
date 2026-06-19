@@ -15,11 +15,28 @@
 //!
 //! **Key bindings**: printable Unicode scalars insert at caret (UTF-8 encoded); Backspace (^H / 0x7F)
 //! deletes one scalar left; virtual Left (0xF004) / Right (0xF005) move caret; Home (0xF006) / End
-//! (0xF007) jump to bounds. Enter, Tab, Escape are NOT consumed so a FocusRing can act on them.
+//! (0xF007) jump to bounds. Shift+Left (0xF008) / Shift+Right (0xF009) / Shift+Home (0xF00A) /
+//! Shift+End (0xF00B) extend the selection. Ctrl-X (0x18) cuts, Ctrl-C (0x03) copies, Ctrl-V (0x16)
+//! pastes from the in-toolkit clipboard slot. Enter, Tab, Escape are NOT consumed so a FocusRing can
+//! act on them.
+//!
+//! **Selection model**: `sel_anchor` is set to the caret byte position when a shift-navigation key is
+//! pressed; subsequent shift-navigation extends from the anchor. Plain navigation collapses the selection.
+//! Selection is rendered with swapped fg/bg (inverse highlight) on the selected cells. Typing or
+//! Backspace with an active selection replaces / deletes the selected range.
+//!
+//! **Clipboard**: a static per-type buffer (`clipboard_buf` / `clipboard_len`). Shared across all
+//! instances of the same `TextInputTyped(N)` in the process — a single in-toolkit slot, no OS clipboard
+//! integration at this layer. Cut / Copy write to it; Paste reads from it. An OS clipboard bridge is
+//! a follow-on for the native backend.
+//!
+//! **Caret render**: mid-text caret is rendered by walking grapheme clusters to find the caret column,
+//! emitting "|" there, and rendering the remainder of the text shifted right by one column.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const text_mod = @import("../text/text.zig");
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
@@ -40,12 +57,23 @@ pub fn TextInputTyped(comptime cap: usize) type {
         len: usize = 0,
         /// Caret byte position (0 ≤ caret ≤ len). Always at a UTF-8 sequence boundary.
         caret: usize = 0,
+        /// Selection anchor byte position. Non-null while a selection is active.
+        /// The selected range is `[min(sel_anchor, caret), max(sel_anchor, caret))`.
+        /// Null means no selection.
+        sel_anchor: ?usize = null,
         /// Per-instance foreground override; `.default` ⇒ use `s.theme.color(.fg)`.
         fg: Color = .default,
         /// Optional callback fired on every edit. Receives the current text slice.
         on_change: ?*const fn (*Control, text: []const u8, ctx: ?*anyopaque) void = null,
         /// Optional outbound signal. Every edit calls `out_sig.set(current_text)`.
         out_sig: ?*Signal([]const u8) = null,
+
+        /// In-toolkit clipboard: a static slot shared across all `TextInputTyped(cap)` instances.
+        /// Cut/copy write here; paste reads from here. No heap, no OS clipboard at this layer.
+        /// An OS clipboard bridge (win32 `OpenClipboard`/`CF_UNICODETEXT`) is a native-backend
+        /// follow-on; this slot is the cell-backend primitive.
+        var clipboard_buf: [cap]u8 = undefined;
+        var clipboard_len: usize = 0;
 
         const vtable = Control.VTable{
             .measure = measureFn,
@@ -77,16 +105,39 @@ pub fn TextInputTyped(comptime cap: usize) type {
         }
 
         /// Replace the whole text (silent load — no callbacks fired). Clamps to `cap`. Caret → end.
-        pub fn setText(self: *Self, text: []const u8) void {
-            self.len = @min(text.len, cap);
-            @memcpy(self.buf[0..self.len], text[0..self.len]);
+        pub fn setText(self: *Self, txt: []const u8) void {
+            self.len = @min(txt.len, cap);
+            @memcpy(self.buf[0..self.len], txt[0..self.len]);
             self.caret = self.len;
+            self.sel_anchor = null;
             self.control.invalidate(.visual);
         }
 
         /// Wire an outbound signal: future edits call `sig.set(current_text)`.
         pub fn bindOutput(self: *Self, sig: *Signal([]const u8)) void {
             self.out_sig = sig;
+        }
+
+        // ── selection helpers ───────────────────────────────────────────────────────────────────────
+
+        /// Returns the normalized [lo, hi) byte range of the active selection, or null if none.
+        /// A zero-width selection (anchor == caret) returns null.
+        pub fn selRange(self: *const Self) ?struct { lo: usize, hi: usize } {
+            const anchor = self.sel_anchor orelse return null;
+            if (anchor == self.caret) return null;
+            const lo = @min(anchor, self.caret);
+            const hi = @max(anchor, self.caret);
+            return .{ .lo = lo, .hi = hi };
+        }
+
+        /// Set the selection anchor to the current caret if not already in shift-select mode.
+        fn startOrExtendSel(self: *Self) void {
+            if (self.sel_anchor == null) self.sel_anchor = self.caret;
+        }
+
+        /// Collapse the selection: clear the anchor, leave caret where it is.
+        fn collapseSel(self: *Self) void {
+            self.sel_anchor = null;
         }
 
         // ── editing primitives ──────────────────────────────────────────────────────────────────────
@@ -104,8 +155,32 @@ pub fn TextInputTyped(comptime cap: usize) type {
             self.notifyChange();
         }
 
-        /// Delete one UTF-8 scalar immediately left of the caret (Backspace).
+        /// Delete the active selection range and move caret to the left end. No-op if no selection.
+        /// Does NOT call notifyChange — callers handle that themselves.
+        fn deleteSelection(self: *Self) void {
+            const rng = self.selRange() orelse return;
+            const tail = self.len - rng.hi;
+            if (tail > 0)
+                std.mem.copyForwards(u8, self.buf[rng.lo..][0..tail], self.buf[rng.hi..][0..tail]);
+            self.len -= (rng.hi - rng.lo);
+            self.caret = rng.lo;
+            self.sel_anchor = null;
+        }
+
+        /// Replace the active selection (if any) with `encoded`, or insert at caret if none.
+        fn replaceSelection(self: *Self, encoded: []const u8) void {
+            if (self.selRange() != null) self.deleteSelection();
+            self.insertAt(encoded); // insertAt calls notifyChange
+        }
+
+        /// Delete one UTF-8 scalar immediately left of the caret (Backspace), or delete the
+        /// selection if one is active.
         fn deleteLeft(self: *Self) void {
+            if (self.selRange() != null) {
+                self.deleteSelection();
+                self.notifyChange();
+                return;
+            }
             if (self.caret == 0) return;
             var pos = self.caret - 1;
             while (pos > 0 and (self.buf[pos] & 0xC0) == 0x80) pos -= 1;
@@ -118,8 +193,15 @@ pub fn TextInputTyped(comptime cap: usize) type {
             self.notifyChange();
         }
 
-        /// Move caret one UTF-8 scalar left. Returns false if already at start (key not consumed).
+        /// Move caret one scalar left. Collapses any active selection to its left end.
+        /// Returns false if at start with no selection (key not consumed).
         fn caretLeft(self: *Self) bool {
+            if (self.selRange()) |rng| {
+                self.caret = rng.lo;
+                self.sel_anchor = null;
+                self.control.invalidate(.visual);
+                return true;
+            }
             if (self.caret == 0) return false;
             var pos = self.caret - 1;
             while (pos > 0 and (self.buf[pos] & 0xC0) == 0x80) pos -= 1;
@@ -128,8 +210,15 @@ pub fn TextInputTyped(comptime cap: usize) type {
             return true;
         }
 
-        /// Move caret one UTF-8 scalar right. Returns false if already at end (key not consumed).
+        /// Move caret one scalar right. Collapses any active selection to its right end.
+        /// Returns false if at end with no selection (key not consumed).
         fn caretRight(self: *Self) bool {
+            if (self.selRange()) |rng| {
+                self.caret = rng.hi;
+                self.sel_anchor = null;
+                self.control.invalidate(.visual);
+                return true;
+            }
             if (self.caret >= self.len) return false;
             const first = self.buf[self.caret];
             const seq: usize = if (first < 0x80) 1 else if (first < 0xE0) 2 else if (first < 0xF0) 3 else 4;
@@ -138,11 +227,65 @@ pub fn TextInputTyped(comptime cap: usize) type {
             return true;
         }
 
+        /// Extend selection one scalar left (Shift-Left). Always consumed.
+        fn selLeft(self: *Self) bool {
+            self.startOrExtendSel();
+            if (self.caret == 0) {
+                self.control.invalidate(.visual);
+                return true;
+            }
+            var pos = self.caret - 1;
+            while (pos > 0 and (self.buf[pos] & 0xC0) == 0x80) pos -= 1;
+            self.caret = pos;
+            self.control.invalidate(.visual);
+            return true;
+        }
+
+        /// Extend selection one scalar right (Shift-Right). Always consumed.
+        fn selRight(self: *Self) bool {
+            self.startOrExtendSel();
+            if (self.caret >= self.len) {
+                self.control.invalidate(.visual);
+                return true;
+            }
+            const first = self.buf[self.caret];
+            const seq: usize = if (first < 0x80) 1 else if (first < 0xE0) 2 else if (first < 0xF0) 3 else 4;
+            self.caret = @min(self.caret + seq, self.len);
+            self.control.invalidate(.visual);
+            return true;
+        }
+
+        // ── clipboard operations ────────────────────────────────────────────────────────────────────
+
+        /// Copy the active selection into the clipboard slot. No-op if no selection.
+        fn clipboardCopy(self: *const Self) void {
+            const rng = self.selRange() orelse return;
+            const n = @min(rng.hi - rng.lo, cap);
+            @memcpy(clipboard_buf[0..n], self.buf[rng.lo..][0..n]);
+            clipboard_len = n;
+        }
+
+        /// Cut: copy selection to clipboard, then delete it. No-op if no selection.
+        fn clipboardCut(self: *Self) void {
+            self.clipboardCopy();
+            if (self.selRange() != null) {
+                self.deleteSelection();
+                self.notifyChange();
+            }
+        }
+
+        /// Paste: replace selection (if any) with clipboard content, or insert at caret.
+        /// No-op if clipboard is empty.
+        fn clipboardPaste(self: *Self) void {
+            if (clipboard_len == 0) return;
+            self.replaceSelection(clipboard_buf[0..clipboard_len]);
+        }
+
         fn notifyChange(self: *Self) void {
             self.control.invalidate(.visual);
-            const text = self.slice();
-            if (self.on_change) |h| h(&self.control, text, self.control.ctx);
-            if (self.out_sig) |s| s.set(text);
+            const txt = self.slice();
+            if (self.on_change) |h| h(&self.control, txt, self.control.ctx);
+            if (self.out_sig) |s| s.set(txt);
         }
 
         // ── vtable implementations ──────────────────────────────────────────────────────────────────
@@ -154,16 +297,47 @@ pub fn TextInputTyped(comptime cap: usize) type {
                     self.deleteLeft();
                     break :blk true;
                 },
-                0xF004 => self.caretLeft(), // Left arrow (prism virtual key)
+                // ── plain navigation (collapses selection) ──────────────────────────────────────────
+                0xF004 => self.caretLeft(),  // Left arrow
                 0xF005 => self.caretRight(), // Right arrow
                 0xF006 => blk: { // Home
                     self.caret = 0;
+                    self.collapseSel();
                     self.control.invalidate(.visual);
                     break :blk true;
                 },
                 0xF007 => blk: { // End
                     self.caret = self.len;
+                    self.collapseSel();
                     self.control.invalidate(.visual);
+                    break :blk true;
+                },
+                // ── shift-navigation (extends selection) ───────────────────────────────────────────
+                0xF008 => self.selLeft(),  // Shift-Left
+                0xF009 => self.selRight(), // Shift-Right
+                0xF00A => blk: { // Shift-Home
+                    self.startOrExtendSel();
+                    self.caret = 0;
+                    self.control.invalidate(.visual);
+                    break :blk true;
+                },
+                0xF00B => blk: { // Shift-End
+                    self.startOrExtendSel();
+                    self.caret = self.len;
+                    self.control.invalidate(.visual);
+                    break :blk true;
+                },
+                // ── clipboard ──────────────────────────────────────────────────────────────────────
+                0x18 => blk: { // Ctrl-X — cut
+                    self.clipboardCut();
+                    break :blk true;
+                },
+                0x03 => blk: { // Ctrl-C — copy (terminal backend intercepts this; reachable in tests + native backends)
+                    self.clipboardCopy();
+                    break :blk true;
+                },
+                0x16 => blk: { // Ctrl-V — paste
+                    self.clipboardPaste();
                     break :blk true;
                 },
                 '\r', '\n', '\t', 0x1B => false, // Enter/Tab/Escape: pass through to caller
@@ -174,7 +348,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
                     if (key > 0x10FFFF) break :blk false;
                     var enc: [4]u8 = undefined;
                     const n = std.unicode.utf8Encode(@intCast(key), &enc) catch break :blk false;
-                    self.insertAt(enc[0..n]);
+                    self.replaceSelection(enc[0..n]);
                     break :blk true;
                 },
             };
@@ -193,6 +367,16 @@ pub fn TextInputTyped(comptime cap: usize) type {
             _ = final;
         }
 
+        /// Render the text + caret + selection highlight into the surface.
+        ///
+        /// When unfocused: render all text in the base fg color, no caret.
+        ///
+        /// When focused with an active selection: walk clusters, render pre-selection and
+        /// post-selection in the normal color, and selected cells with inverted colors
+        /// (fg = theme.bg, bg = theme.accent). No "|" caret while a selection is active.
+        ///
+        /// When focused without a selection: walk clusters up to the caret position, inject "|"
+        /// there, then continue rendering the rest. This places the caret mid-text correctly.
         fn renderFn(c: *const Control, s: *Surface) void {
             const self: *const Self = @fieldParentPtr("control", c);
             const r = c.rect;
@@ -200,10 +384,50 @@ pub fn TextInputTyped(comptime cap: usize) type {
             const end = r.x +| r.w;
             const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
             const col: Color = if (c.sem_state.focused) s.theme.color(.accent) else base;
-            const x_after = render.drawText(s, r.x, r.y, end, self.slice(), col);
-            // Show the caret when focused and there's still room
-            if (c.sem_state.focused and x_after < end) {
-                _ = render.drawText(s, x_after, r.y, end, "|", s.theme.color(.accent));
+
+            if (!c.sem_state.focused) {
+                // Unfocused: single-pass, no caret.
+                _ = render.drawText(s, r.x, r.y, end, self.slice(), col);
+                return;
+            }
+
+            // Focused — walk grapheme clusters to place caret mid-text or render selection.
+            const accent = s.theme.color(.accent);
+            const bg_col = s.theme.color(.bg);
+            const sel_rng = self.selRange();
+            var it = text_mod.GraphemeIterator.init(self.slice());
+            var byte_pos: usize = 0;
+            var x: u16 = r.x;
+            var caret_drawn = false;
+
+            while (it.next()) |cl| {
+                // Inject caret BEFORE this cluster when at the caret byte position (no selection).
+                if (sel_rng == null and !caret_drawn and byte_pos == self.caret) {
+                    if (x < end) {
+                        s.putCluster(x, r.y, "|", 1, accent, .default);
+                        x +|= 1;
+                        caret_drawn = true;
+                    }
+                }
+                if (x + cl.width > end) break;
+                if (sel_rng) |rng| {
+                    // Selection: invert colors on selected clusters.
+                    const in_sel = (byte_pos >= rng.lo and byte_pos < rng.hi);
+                    if (in_sel) {
+                        s.putCluster(x, r.y, cl.bytes, cl.width, bg_col, accent);
+                    } else {
+                        s.putCluster(x, r.y, cl.bytes, cl.width, col, .default);
+                    }
+                } else {
+                    s.putCluster(x, r.y, cl.bytes, cl.width, col, .default);
+                }
+                x +|= cl.width;
+                byte_pos += cl.bytes.len;
+            }
+
+            // After all text: caret at end (no selection) if not yet drawn.
+            if (sel_rng == null and !caret_drawn and x < end) {
+                s.putCluster(x, r.y, "|", 1, accent, .default);
             }
         }
 
@@ -262,14 +486,14 @@ test "TextInput: Left/Right move caret; Home/End jump to bounds" {
 
 test "TextInput: Left at start returns false (not consumed)" {
     var ti = TextInput.init();
-    // caret=0 already
+    // caret=0, no selection → Left not consumed
     try testing.expect(!ti.control.on_key.?(&ti.control, 0xF004));
 }
 
 test "TextInput: Right at end returns false (not consumed)" {
     var ti = TextInput.init();
     _ = ti.control.on_key.?(&ti.control, 'A');
-    // caret=1=len
+    // caret=1=len, no selection → Right not consumed
     try testing.expect(!ti.control.on_key.?(&ti.control, 0xF005));
 }
 
@@ -292,10 +516,10 @@ test "TextInput: Enter and Tab are not consumed" {
 var test_change_text_buf: [256]u8 = undefined;
 var test_change_text_len: usize = 0;
 var test_change_count: u32 = 0;
-fn testOnChange(_: *Control, text: []const u8, _: ?*anyopaque) void {
+fn testOnChange(_: *Control, txt: []const u8, _: ?*anyopaque) void {
     test_change_count += 1;
-    test_change_text_len = text.len;
-    @memcpy(test_change_text_buf[0..text.len], text);
+    test_change_text_len = txt.len;
+    @memcpy(test_change_text_buf[0..txt.len], txt);
 }
 fn lastChangeText() []const u8 {
     return test_change_text_buf[0..test_change_text_len];
@@ -336,7 +560,7 @@ test "TextInput: renders text, caret visible when focused" {
     ti.control.render(&s);
     try testing.expectEqualStrings("A", s.at(0, 0).glyph());
     try testing.expectEqualStrings("B", s.at(1, 0).glyph());
-    // focused: caret "|" appears after text
+    // focused: caret "|" appears after text (caret = 2 = len)
     ti.control.sem_state.focused = true;
     ti.control.render(&s);
     try testing.expectEqualStrings("A", s.at(0, 0).glyph());
@@ -374,4 +598,341 @@ test "TextInput: theme drives colors — focused ⇒ accent, unfocused ⇒ fg" {
     ti.control.sem_state.focused = true;
     ti.control.render(&s);
     try testing.expectEqual(core.Color.yellow, s.at(0, 0).fg); // default theme accent = yellow
+}
+
+// ── mid-text caret render tests ──────────────────────────────────────────────────────────────────
+
+test "TextInput: caret renders at mid-text position (not always at end)" {
+    // "ABC", caret at 1 (after A, before B): focused render → A | B C
+    var ti = TextInput.init();
+    ti.setText("ABC");
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home → caret=0
+    _ = ti.control.on_key.?(&ti.control, 0xF005); // Right → caret=1
+    try testing.expectEqual(@as(usize, 1), ti.caret);
+    ti.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    var s = try Surface.init(testing.allocator, 10, 1);
+    defer s.deinit(testing.allocator);
+    ti.control.sem_state.focused = true;
+    ti.control.render(&s);
+    // col 0 = A, col 1 = | (caret), col 2 = B, col 3 = C
+    try testing.expectEqualStrings("A", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("|", s.at(1, 0).glyph());
+    try testing.expectEqualStrings("B", s.at(2, 0).glyph());
+    try testing.expectEqualStrings("C", s.at(3, 0).glyph());
+}
+
+test "TextInput: caret at start (position 0) renders | before all text" {
+    var ti = TextInput.init();
+    ti.setText("XY");
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home → caret=0
+    ti.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    var s = try Surface.init(testing.allocator, 10, 1);
+    defer s.deinit(testing.allocator);
+    ti.control.sem_state.focused = true;
+    ti.control.render(&s);
+    try testing.expectEqualStrings("|", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("X", s.at(1, 0).glyph());
+    try testing.expectEqualStrings("Y", s.at(2, 0).glyph());
+}
+
+test "TextInput: caret at end renders | after all text (preserved behavior)" {
+    var ti = TextInput.init();
+    ti.setText("AB");
+    // caret = 2 = len after setText
+    ti.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    var s = try Surface.init(testing.allocator, 10, 1);
+    defer s.deinit(testing.allocator);
+    ti.control.sem_state.focused = true;
+    ti.control.render(&s);
+    try testing.expectEqualStrings("A", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("B", s.at(1, 0).glyph());
+    try testing.expectEqualStrings("|", s.at(2, 0).glyph());
+}
+
+// ── selection logic tests ────────────────────────────────────────────────────────────────────────
+
+test "TextInput: selRange null when no anchor" {
+    var ti = TextInput.init();
+    ti.setText("AB");
+    try testing.expect(ti.selRange() == null);
+}
+
+test "TextInput: selRange null when anchor == caret (zero-width)" {
+    var ti = TextInput.init();
+    ti.setText("AB");
+    ti.sel_anchor = ti.caret; // both = 2
+    try testing.expect(ti.selRange() == null);
+}
+
+test "TextInput: Shift-Right extends selection forward" {
+    var ti = TextInput.init();
+    ti.setText("ABCD");
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home → caret=0
+    _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right: anchor=0, caret=1
+    try testing.expectEqual(@as(usize, 0), ti.sel_anchor.?);
+    try testing.expectEqual(@as(usize, 1), ti.caret);
+    const rng = ti.selRange().?;
+    try testing.expectEqual(@as(usize, 0), rng.lo);
+    try testing.expectEqual(@as(usize, 1), rng.hi);
+}
+
+test "TextInput: Shift-Left extends selection backward" {
+    var ti = TextInput.init();
+    ti.setText("ABC");
+    // caret at end (3), shift-left twice → select BC (1..3)
+    _ = ti.control.on_key.?(&ti.control, 0xF008); // Shift-Left: anchor=3, caret=2
+    _ = ti.control.on_key.?(&ti.control, 0xF008); // Shift-Left: caret=1
+    try testing.expectEqual(@as(usize, 3), ti.sel_anchor.?);
+    try testing.expectEqual(@as(usize, 1), ti.caret);
+    const rng = ti.selRange().?;
+    try testing.expectEqual(@as(usize, 1), rng.lo);
+    try testing.expectEqual(@as(usize, 3), rng.hi);
+}
+
+test "TextInput: Shift-Home selects from caret to start" {
+    var ti = TextInput.init();
+    ti.setText("HELLO");
+    // caret=5 (end), shift-home → select all (0..5)
+    _ = ti.control.on_key.?(&ti.control, 0xF00A); // Shift-Home
+    try testing.expectEqual(@as(usize, 5), ti.sel_anchor.?);
+    try testing.expectEqual(@as(usize, 0), ti.caret);
+    const rng = ti.selRange().?;
+    try testing.expectEqual(@as(usize, 0), rng.lo);
+    try testing.expectEqual(@as(usize, 5), rng.hi);
+}
+
+test "TextInput: Shift-End selects from caret to end" {
+    var ti = TextInput.init();
+    ti.setText("HELLO");
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home → caret=0
+    _ = ti.control.on_key.?(&ti.control, 0xF00B); // Shift-End: anchor=0, caret=5
+    try testing.expectEqual(@as(usize, 0), ti.sel_anchor.?);
+    try testing.expectEqual(@as(usize, 5), ti.caret);
+    const rng = ti.selRange().?;
+    try testing.expectEqual(@as(usize, 0), rng.lo);
+    try testing.expectEqual(@as(usize, 5), rng.hi);
+}
+
+test "TextInput: plain Left collapses selection to left end" {
+    var ti = TextInput.init();
+    ti.setText("ABC");
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home → caret=0
+    _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right: sel 0..1
+    _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right: sel 0..2
+    _ = ti.control.on_key.?(&ti.control, 0xF004); // Left → collapse to lo=0
+    try testing.expect(ti.sel_anchor == null);
+    try testing.expectEqual(@as(usize, 0), ti.caret);
+}
+
+test "TextInput: plain Right collapses selection to right end" {
+    var ti = TextInput.init();
+    ti.setText("ABC");
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home → caret=0
+    _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right: sel 0..1
+    _ = ti.control.on_key.?(&ti.control, 0xF005); // Right → collapse to hi=1
+    try testing.expect(ti.sel_anchor == null);
+    try testing.expectEqual(@as(usize, 1), ti.caret);
+}
+
+test "TextInput: plain Home collapses selection, caret to 0" {
+    var ti = TextInput.init();
+    ti.setText("ABC");
+    _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right from end → sel 2..3
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home → collapse, caret=0
+    try testing.expect(ti.sel_anchor == null);
+    try testing.expectEqual(@as(usize, 0), ti.caret);
+}
+
+test "TextInput: plain End collapses selection, caret to len" {
+    var ti = TextInput.init();
+    ti.setText("ABC");
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home
+    _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right: sel 0..1
+    _ = ti.control.on_key.?(&ti.control, 0xF007); // End → collapse, caret=3
+    try testing.expect(ti.sel_anchor == null);
+    try testing.expectEqual(@as(usize, 3), ti.caret);
+}
+
+test "TextInput: typing replaces selection" {
+    var ti = TextInput.init();
+    ti.setText("ABCDE");
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home → caret=0
+    _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right: sel 0..1
+    _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right: sel 0..2
+    _ = ti.control.on_key.?(&ti.control, 'X');    // replace AB with X
+    try testing.expectEqualStrings("XCDE", ti.slice());
+    try testing.expectEqual(@as(usize, 1), ti.caret);
+    try testing.expect(ti.sel_anchor == null);
+}
+
+test "TextInput: Backspace with selection deletes selection" {
+    var ti = TextInput.init();
+    ti.setText("12345");
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home
+    _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right ×3 → sel 0..3 (123)
+    _ = ti.control.on_key.?(&ti.control, 0xF009);
+    _ = ti.control.on_key.?(&ti.control, 0xF009);
+    _ = ti.control.on_key.?(&ti.control, '\x08'); // Backspace → delete selection
+    try testing.expectEqualStrings("45", ti.slice());
+    try testing.expectEqual(@as(usize, 0), ti.caret);
+    try testing.expect(ti.sel_anchor == null);
+}
+
+test "TextInput: Shift-Left at caret=0 is consumed (sets anchor) but caret stays 0" {
+    var ti = TextInput.init();
+    ti.setText("AB");
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home → caret=0
+    const consumed = ti.control.on_key.?(&ti.control, 0xF008); // Shift-Left at start
+    try testing.expect(consumed); // key consumed (anchor was set)
+    try testing.expectEqual(@as(usize, 0), ti.caret);
+    try testing.expect(ti.selRange() == null); // anchor==caret → zero-width → no range
+}
+
+test "TextInput: Shift-Right at caret=len is consumed (sets anchor) but caret stays" {
+    var ti = TextInput.init();
+    ti.setText("AB");
+    // caret=2=len
+    const consumed = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right at end
+    try testing.expect(consumed);
+    try testing.expectEqual(@as(usize, 2), ti.caret);
+    try testing.expect(ti.selRange() == null); // anchor==caret → zero-width
+}
+
+// ── selection render tests ───────────────────────────────────────────────────────────────────────
+
+test "TextInput: selected cells have inverted colors (accent bg, bg-color fg)" {
+    var ti = TextInput.init();
+    ti.setText("ABC");
+    ti.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    var s = try Surface.init(testing.allocator, 10, 1);
+    defer s.deinit(testing.allocator);
+    ti.control.sem_state.focused = true;
+
+    // Position caret at 1, then Shift-Right → select B (bytes 1..2)
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home → 0
+    _ = ti.control.on_key.?(&ti.control, 0xF005); // Right → caret=1
+    _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right: anchor=1, caret=2 (B selected)
+    try testing.expectEqual(@as(usize, 1), ti.selRange().?.lo);
+    try testing.expectEqual(@as(usize, 2), ti.selRange().?.hi);
+
+    @memset(s.cells, .{});
+    ti.control.render(&s);
+
+    // A (col 0): not selected, focused → fg = accent (yellow), bg = default
+    try testing.expectEqualStrings("A", s.at(0, 0).glyph());
+    try testing.expectEqual(core.Color.yellow, s.at(0, 0).fg);
+
+    // B (col 1): selected → fg = bg-color (black), bg = accent (yellow)
+    try testing.expectEqualStrings("B", s.at(1, 0).glyph());
+    try testing.expectEqual(core.Color.black, s.at(1, 0).fg);
+    try testing.expectEqual(core.Color.yellow, s.at(1, 0).bg);
+
+    // C (col 2): not selected, focused → fg = accent (yellow)
+    try testing.expectEqualStrings("C", s.at(2, 0).glyph());
+    try testing.expectEqual(core.Color.yellow, s.at(2, 0).fg);
+}
+
+test "TextInput: no caret shown when selection is active" {
+    var ti = TextInput.init();
+    ti.setText("AB");
+    ti.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    var s = try Surface.init(testing.allocator, 10, 1);
+    defer s.deinit(testing.allocator);
+    ti.control.sem_state.focused = true;
+    // Select all (0..2)
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home
+    _ = ti.control.on_key.?(&ti.control, 0xF00B); // Shift-End → sel 0..2
+    @memset(s.cells, .{});
+    ti.control.render(&s);
+    // Verify no "|" appears anywhere in the 10-col surface
+    var found_caret = false;
+    var i: u16 = 0;
+    while (i < 10) : (i += 1) {
+        if (std.mem.eql(u8, s.at(i, 0).glyph(), "|")) found_caret = true;
+    }
+    try testing.expect(!found_caret);
+}
+
+// ── clipboard tests ──────────────────────────────────────────────────────────────────────────────
+
+test "TextInput: Ctrl-C copies selection; Ctrl-V pastes" {
+    TextInput.clipboard_len = 0;
+    var ti = TextInput.init();
+    ti.setText("HELLO");
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home → 0
+    _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right ×2 → sel 0..2 (HE)
+    _ = ti.control.on_key.?(&ti.control, 0xF009);
+    _ = ti.control.on_key.?(&ti.control, 0x03);   // Ctrl-C: copy "HE"
+
+    try testing.expectEqual(@as(usize, 2), TextInput.clipboard_len);
+    try testing.expectEqualStrings("HE", TextInput.clipboard_buf[0..TextInput.clipboard_len]);
+
+    // Move to end, paste
+    _ = ti.control.on_key.?(&ti.control, 0xF007); // End → caret=5, sel cleared
+    _ = ti.control.on_key.?(&ti.control, 0x16);   // Ctrl-V: paste "HE"
+    try testing.expectEqualStrings("HELLOHE", ti.slice());
+    try testing.expectEqual(@as(usize, 7), ti.caret);
+}
+
+test "TextInput: Ctrl-X cuts selection to clipboard" {
+    TextInput.clipboard_len = 0;
+    var ti = TextInput.init();
+    ti.setText("ABCDE");
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home
+    _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right ×3 → sel 0..3 (ABC)
+    _ = ti.control.on_key.?(&ti.control, 0xF009);
+    _ = ti.control.on_key.?(&ti.control, 0xF009);
+    _ = ti.control.on_key.?(&ti.control, 0x18);   // Ctrl-X: cut
+
+    try testing.expectEqualStrings("ABC", TextInput.clipboard_buf[0..TextInput.clipboard_len]);
+    try testing.expectEqualStrings("DE", ti.slice());
+    try testing.expectEqual(@as(usize, 0), ti.caret);
+    try testing.expect(ti.sel_anchor == null);
+}
+
+test "TextInput: Ctrl-V with selection replaces selection with clipboard" {
+    TextInput.clipboard_len = 0;
+    var ti = TextInput.init();
+    ti.setText("ZZZ");
+    // Copy ZZ (0..2)
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home
+    _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right ×2
+    _ = ti.control.on_key.?(&ti.control, 0xF009);
+    _ = ti.control.on_key.?(&ti.control, 0x03);   // Ctrl-C: clipboard = "ZZ"
+
+    // In a fresh input, select the middle char and paste
+    var ti2 = TextInput.init();
+    ti2.setText("ABC");
+    _ = ti2.control.on_key.?(&ti2.control, 0xF006); // Home → caret=0
+    _ = ti2.control.on_key.?(&ti2.control, 0xF005); // Right → caret=1
+    _ = ti2.control.on_key.?(&ti2.control, 0xF009); // Shift-Right: sel 1..2 (B)
+    _ = ti2.control.on_key.?(&ti2.control, 0x16);   // Ctrl-V: replace B with "ZZ"
+    try testing.expectEqualStrings("AZZC", ti2.slice());
+    try testing.expectEqual(@as(usize, 3), ti2.caret);
+}
+
+test "TextInput: Ctrl-V no-op when clipboard is empty" {
+    TextInput.clipboard_len = 0;
+    var ti = TextInput.init();
+    ti.setText("AB");
+    _ = ti.control.on_key.?(&ti.control, 0x16); // Ctrl-V with empty clipboard
+    try testing.expectEqualStrings("AB", ti.slice());
+    try testing.expectEqual(@as(usize, 2), ti.caret);
+}
+
+test "TextInput: Ctrl-C no-op when no selection (clipboard unchanged)" {
+    TextInput.clipboard_len = 0;
+    var ti = TextInput.init();
+    ti.setText("AB");
+    _ = ti.control.on_key.?(&ti.control, 0x03); // Ctrl-C with no selection
+    try testing.expectEqual(@as(usize, 0), TextInput.clipboard_len);
+}
+
+test "TextInput: Ctrl-X no-op when no selection (text unchanged)" {
+    TextInput.clipboard_len = 0;
+    var ti = TextInput.init();
+    ti.setText("AB");
+    _ = ti.control.on_key.?(&ti.control, 0x18); // Ctrl-X with no selection
+    try testing.expectEqualStrings("AB", ti.slice());
+    try testing.expectEqual(@as(usize, 0), TextInput.clipboard_len);
 }
