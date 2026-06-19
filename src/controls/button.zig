@@ -70,7 +70,9 @@ pub const Button = struct {
         // Theme-resolved: focus cue → the theme's accent (diff-visible); otherwise the theme's fg —
         // unless this button carries an explicit per-instance `fg` override (≠ .default).
         const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-        const col: Color = if (c.sem_state.focused) s.theme.color(.accent) else base;
+        // Precedence: focus (accent) wins, then pointer-hover (the theme's hover token), then base
+        // fg/override. `hovered` is set on `sem_state` by whoever owns the pointer (compositor/native).
+        const col: Color = if (c.sem_state.focused) s.theme.color(.accent) else if (c.sem_state.hovered) s.theme.color(.hover) else base;
         // The bracket chrome carries the bevel (a one-row button has no box frame): leading `[ ` in the
         // lit token, trailing ` ]` in the shadowed one. An explicit `fg` override forces both to it (the
         // escape hatch). The label always inks `col` (fg/accent) — content, not a bevel edge.
@@ -134,6 +136,18 @@ test "Button: the default theme inks fg from the theme, focus from its accent" {
     b.control.sem_state.focused = true;
     renderButton(&b, &s);
     try testing.expectEqual(core.Color.yellow, s.at(2, 0).fg); // focused ⇒ theme accent (yellow)
+}
+
+test "Button: pointer hover inks the theme's hover token; focus still wins over hover" {
+    var b = Button.init("Go", &.{});
+    var s = try Surface.init(testing.allocator, 6, 1); // default theme: hover = cyan, accent = yellow
+    defer s.deinit(testing.allocator);
+    b.control.sem_state.hovered = true; // pointer over the button (set by whoever owns the pointer)
+    renderButton(&b, &s);
+    try testing.expectEqual(core.Color.cyan, s.at(2, 0).fg); // hovered ⇒ theme hover (cyan)
+    b.control.sem_state.focused = true; // focus + hover both set
+    renderButton(&b, &s);
+    try testing.expectEqual(core.Color.yellow, s.at(2, 0).fg); // focus takes precedence over hover
 }
 
 test "Button: a SWAPPED theme drives the focus color end-to-end (the seam works)" {

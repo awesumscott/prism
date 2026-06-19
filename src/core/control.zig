@@ -17,6 +17,8 @@ pub const State = packed struct {
     disabled: bool = false,
     checked: bool = false,
     selected: bool = false,
+    hovered: bool = false, // pointer is over the control (set by whoever owns the pointer: compositor /
+    // native backend / a mouse-event router); the cell render inks the theme's `hover` token for it.
 };
 pub const Verb = enum { invoke, toggle, set_value, focus, scroll };
 
