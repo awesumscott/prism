@@ -221,6 +221,10 @@ const CB_ERR: isize = -1; // CB_GETCURSEL / LB_GETCURSEL "no selection" sentinel
 const TBM_SETPOS: UINT = 0x0405; // set the thumb position (wParam = redraw bool, lParam = pos)
 const TBM_SETRANGE: UINT = 0x0406; // set min/max (wParam = redraw, lParam = MAKELONG(min, max))
 const TBM_GETPOS: UINT = 0x0400; // WM_USER+0 — returns the thumb's current position (after a WM_HSCROLL)
+// TBS_NOTICKS: a COMPACT trackbar — channel + thumb only, no tick-mark gutter. Without it the default
+// trackbar reserves a tick row below the channel, so at one text-row height the channel + thumb squash to
+// a sliver (a few side pixels + a 1px thumb). The slider gets one line-height slot, so compact is correct.
+const TBS_NOTICKS: DWORD = 0x0010;
 const TRACKBAR_MAX: i32 = 1000; // we map the normalized value 0.0–1.0 onto 0–1000 like the progress bar
 
 // ── TAB control messages + TCITEMW (commctrl.h). ─────────────────────────────────────────────────────
@@ -956,7 +960,7 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
         // A captioned 3D frame; the caption is the window text (spec.text).
         .group => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_GROUPBOX },
         // A horizontal slider; range + pos set after create (TBM_SETRANGE/SETPOS).
-        .slider => .{ cls_trackbar, WS_CHILD | WS_VISIBLE },
+        .slider => .{ cls_trackbar, WS_CHILD | WS_VISIBLE | TBS_NOTICKS },
         // A non-editable dropdown; items added + selection set after create (CB_ADDSTRING/SETCURSEL).
         .combo => .{ cls_combo, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL },
         // A scrollable single-select row list; items added after create (LB_ADDSTRING).
