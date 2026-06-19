@@ -102,6 +102,13 @@ pub const WrapChildAttrs = controls.WrapChildAttrs;
 pub const UniformGrid = controls.UniformGrid;
 pub const UniformGridChildAttrs = controls.UniformGridChildAttrs;
 
+// ── long-tail controls (append-only; orchestrator may union-merge) ────────────────────────────────
+pub const Separator = controls.Separator;
+pub const NumericUpDown = controls.NumericUpDown;
+pub const Image = controls.Image;
+pub const Expander = controls.Expander;
+pub const ToolBar = controls.ToolBar;
+
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
 pub const FocusRing = @import("input/input.zig").FocusRing;
 pub const Scheduler = @import("scheduling/scheduling.zig").Scheduler;
