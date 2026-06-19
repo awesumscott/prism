@@ -1413,9 +1413,12 @@ pub const Window = struct {
     fn onSliderScroll(self: *Window, from: HWND) void {
         const e = self.widgetByHwnd(from) orelse return;
         if (e.kind != .slider) return;
+        // `.slider` is projected by BOTH Slider AND ScrollBar (it has no native scrollbar kind yet), so the
+        // kind check alone isn't enough — guard the cast on the real vtable. A ScrollBar's WM_HSCROLL skips
+        // here (it isn't value-bound to anything) instead of mis-casting to Slider and reading garbage.
+        const sl = prism.Slider.fromControl(e.control) orelse return;
         const pos = SendMessageW(from, TBM_GETPOS, 0, 0); // 0..TRACKBAR_MAX
         const norm: f32 = @as(f32, @floatFromInt(@max(0, @min(pos, TRACKBAR_MAX)))) / @as(f32, @floatFromInt(TRACKBAR_MAX));
-        const sl: *prism.Slider = @fieldParentPtr("control", e.control);
         sl.setValue(sl.min + norm * (sl.max - sl.min)); // de-normalize onto the slider's range, then drive
     }
 

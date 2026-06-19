@@ -120,6 +120,15 @@ pub const Slider = struct {
         }
     }
 
+    /// Recover the `*Slider` from its embedded control ONLY if `c` is genuinely a Slider (its vtable
+    /// matches). A DIFFERENT control mapped to the same native widget — e.g. `ScrollBar`, which also
+    /// projects `WidgetKind.slider` and so realizes as a trackbar — returns null, so a shared WM_HSCROLL
+    /// handler can't `@fieldParentPtr`-mis-cast it and read garbage `min`/`max` (a real crash on Windows).
+    pub fn fromControl(c: *Control) ?*Slider {
+        if (c.vtable != &vtable) return null;
+        return @fieldParentPtr("control", c);
+    }
+
     /// Adjust value by one step in the given direction (+1 or -1). Clamps at bounds.
     pub fn adjust(self: *Slider, direction: i32) void {
         const delta: f32 = self.step * @as(f32, @floatFromInt(direction));
@@ -222,6 +231,16 @@ test "Slider: maps to WidgetKind.slider, NativeWidget.value is normalized" {
     const wgt = sl.control.vtable.widget.?(&sl.control);
     try testing.expectEqual(core.WidgetKind.slider, wgt.kind);
     try testing.expectApproxEqAbs(@as(f32, 0.5), wgt.value, 1e-5);
+}
+
+test "Slider: fromControl is vtable-guarded — a non-Slider control returns null (no mis-cast)" {
+    var sl = Slider.init(0, 10, 1, 5);
+    try testing.expectEqual(&sl, Slider.fromControl(&sl.control).?);
+    // A different control type that shares WidgetKind.slider (ScrollBar) must NOT recover as a Slider —
+    // without the vtable guard `fromControl` would @fieldParentPtr it and read garbage min/max (the
+    // win32 WM_HSCROLL crash). Any non-Slider control proves the guard; use a TextBlock.
+    var tb = @import("text_block.zig").TextBlock.init("x");
+    try testing.expect(Slider.fromControl(&tb.control) == null);
 }
 
 test "Slider: setValue clamps to [min, max]" {
