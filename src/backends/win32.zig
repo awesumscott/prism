@@ -131,6 +131,14 @@ extern "user32" fn DestroyWindow(HWND) callconv(.winapi) BOOL;
 extern "user32" fn CreateAcceleratorTableW([*]ACCEL, i32) callconv(.winapi) HACCEL;
 extern "user32" fn TranslateAcceleratorW(HWND, HACCEL, *MSG) callconv(.winapi) i32;
 extern "user32" fn DestroyAcceleratorTable(HACCEL) callconv(.winapi) BOOL;
+// Owner-draw paint plumbing: BeginPaint/EndPaint bracket a WM_PAINT; SetDIBitsToDevice blits our cell-
+// rasterized DIB into the child's client DC; InvalidateRect re-queues a paint on resize; FillRect clears
+// the background. (winuser.h / wingdi.h.)
+extern "user32" fn BeginPaint(HWND, *PAINTSTRUCT) callconv(.winapi) HDC;
+extern "user32" fn EndPaint(HWND, *const PAINTSTRUCT) callconv(.winapi) BOOL;
+extern "user32" fn InvalidateRect(HWND, ?*const RECT, BOOL) callconv(.winapi) BOOL;
+extern "user32" fn FillRect(HDC, *const RECT, HBRUSH) callconv(.winapi) i32;
+extern "gdi32" fn SetDIBitsToDevice(HDC, i32, i32, DWORD, DWORD, i32, i32, UINT, UINT, ?*const anyopaque, *const BITMAPINFO, UINT) callconv(.winapi) i32;
 
 const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF0000; // caption + sysmenu + thickframe + min/max box
 const WS_CHILD: DWORD = 0x40000000;
@@ -154,6 +162,8 @@ const WM_TIMER: UINT = 0x0113;
 const WM_NOTIFY: UINT = 0x004E; // a common-control notification (NMHDR-carrying; tab strip TCN_*, etc.)
 const WM_HSCROLL: UINT = 0x0114; // a horizontal scroll/trackbar event (the slider's thumb moved)
 const BM_SETCHECK: UINT = 0x00F1;
+const WM_PAINT: UINT = 0x000F; // (winuser.h WM_PAINT = 15) — paint the invalid region (owner-draw children)
+const WM_ERASEBKGND: UINT = 0x0014; // (winuser.h = 20) — erase the bg; we own-paint, so we swallow it
 
 // ── MessageBoxW MB_* flags (winuser.h): a button-set flag OR'd with an icon flag; the return is an ID*. ─
 const MB_OK: UINT = 0x00000000;
@@ -233,6 +243,154 @@ const SB_SETPARTS: UINT = 0x0404; // WM_USER+4 — set the part boundaries: wPar
 const SB_SETTEXTW: UINT = 0x040B; // WM_USER+11 — set part text: wParam = part index (| draw flags), lParam = LPCWSTR
 const STATUS_MAX_PARTS = 8; // we cap a bar's panes (a status bar rarely has more); extra panes are dropped
 
+// ── TREEVIEW (SysTreeView32) styles, messages + structs (commctrl.h). ────────────────────────────────
+const TVS_HASBUTTONS: DWORD = 0x0001; // [+]/[-] expand buttons
+const TVS_HASLINES: DWORD = 0x0002; // connecting lines between items
+const TVS_LINESATROOT: DWORD = 0x0004; // lines/buttons at the root level too
+const TV_FIRST: UINT = 0x1100;
+const TVM_INSERTITEMW: UINT = TV_FIRST + 50; // 0x1132 — insert a node from a TVINSERTSTRUCTW
+const TVIF_TEXT: UINT = 0x0001; // the item's pszText is valid
+const TVIF_CHILDREN: UINT = 0x0040; // the item's cChildren is valid (shows the +/- button for a branch)
+const TVI_ROOT: HTREEITEM = @ptrFromInt(0xFFFF0000); // insert at the tree root
+const TVI_LAST: HTREEITEM = @ptrFromInt(0xFFFF0002); // insert after the parent's last child (append order)
+const HTREEITEM = ?*anyopaque;
+// TVITEMW — a tree item (commctrl.h). We set TVIF_TEXT|TVIF_CHILDREN; the rest must lay out correctly so
+// the OS reads the right offsets. GUESS-LIST item (transcribed from MinGW commctrl.h tagTVITEMW).
+const TVITEMW = extern struct {
+    mask: UINT = 0,
+    hItem: HTREEITEM = null,
+    state: UINT = 0,
+    stateMask: UINT = 0,
+    pszText: ?[*:0]u16 = null,
+    cchTextMax: i32 = 0,
+    iImage: i32 = 0,
+    iSelectedImage: i32 = 0,
+    cChildren: i32 = 0,
+    lParam: LPARAM = 0,
+};
+// TVINSERTSTRUCTW — where + what to insert (commctrl.h). The `_WIN32_IE >= 0x0400` layout makes `item` an
+// anonymous union of {TVITEMEXW, TVITEMW}; TVITEMEXW is TVITEMW + a trailing `int iIntegral`, so the union's
+// size/offset is governed by the larger TVITEMEXW. We embed a TVITEMW then pad the union tail with the extra
+// `iIntegral` int so the struct size matches the header (we only ever write the TVITEMW prefix). GUESS-LIST.
+const TVINSERTSTRUCTW = extern struct {
+    hParent: HTREEITEM = null,
+    hInsertAfter: HTREEITEM = null,
+    item: TVITEMW = .{},
+    iIntegral: i32 = 0, // the TVITEMEXW union-tail field (keeps the struct the header's size)
+};
+const TREE_MAX_DEPTH = 32; // the parent HTREEITEM stack depth for rebuilding the forest (deep enough)
+
+// ── LISTVIEW (SysListView32, report mode) styles, messages + structs (commctrl.h). ───────────────────
+const LVS_REPORT: DWORD = 0x0001; // report (details) view — columns + rows
+const LVS_SINGLESEL: DWORD = 0x0004; // single-row selection
+const LVS_SHOWSELALWAYS: DWORD = 0x0008; // keep the selection visible when focus leaves
+const LVM_FIRST: UINT = 0x1000;
+const LVM_INSERTCOLUMNW: UINT = LVM_FIRST + 97; // 0x1061 — insert a column from an LVCOLUMNW
+const LVM_INSERTITEMW: UINT = LVM_FIRST + 77; // 0x104D — insert a row (subitem 0) from an LVITEMW
+const LVM_SETITEMTEXTW: UINT = LVM_FIRST + 116; // 0x1074 — set a row's subitem text (columns 1..n)
+const LVCF_FMT: UINT = 0x0001;
+const LVCF_WIDTH: UINT = 0x0002;
+const LVCF_TEXT: UINT = 0x0004;
+const LVCF_SUBITEM: UINT = 0x0008;
+const LVIF_TEXT: UINT = 0x0001;
+const LV_COL_PX_PER_UNIT: i32 = 8; // a column's neutral cell-width → device px (the cell→px scale we use)
+// LVCOLUMNW — a column descriptor (commctrl.h tag _LVCOLUMNW). We set FMT|WIDTH|TEXT|SUBITEM. GUESS-LIST.
+const LVCOLUMNW = extern struct {
+    mask: UINT = 0,
+    fmt: i32 = 0,
+    cx: i32 = 0,
+    pszText: ?[*:0]u16 = null,
+    cchTextMax: i32 = 0,
+    iSubItem: i32 = 0,
+    iImage: i32 = 0,
+    iOrder: i32 = 0,
+};
+// LVITEMW — a row/subitem (commctrl.h tag _LVITEMW). We set iItem/iSubItem + (TEXT) pszText. The trailing
+// `_WIN32_WINNT >= 0x0501` fields (iGroupId/cColumns/puColumns) are included so the struct is the header's
+// size. GUESS-LIST item.
+const LVITEMW = extern struct {
+    mask: UINT = 0,
+    iItem: i32 = 0,
+    iSubItem: i32 = 0,
+    state: UINT = 0,
+    stateMask: UINT = 0,
+    pszText: ?[*:0]u16 = null,
+    cchTextMax: i32 = 0,
+    iImage: i32 = 0,
+    lParam: LPARAM = 0,
+    iIndent: i32 = 0,
+    iGroupId: i32 = 0,
+    cColumns: UINT = 0,
+    puColumns: ?*anyopaque = null,
+};
+const LVM_SETITEMSTATE: UINT = LVM_FIRST + 43; // 0x102B — set an item's state (we select the cursor row)
+const LVIS_SELECTED: UINT = 0x0002;
+const LVIS_FOCUSED: UINT = 0x0001;
+
+// ── owner-draw bridge (DIB blit of a composite's cell render) — GDI structs/consts (wingdi.h). ──────
+const BI_RGB: DWORD = 0; // an uncompressed RGB DIB
+const DIB_RGB_COLORS: UINT = 0; // bmiColors holds literal RGB (unused for 32bpp BI_RGB)
+const WHITE_BRUSH: i32 = 0; // a stock brush, used to clear the owner-draw bg before painting
+const BITMAPINFOHEADER = extern struct {
+    biSize: DWORD = @sizeOf(BITMAPINFOHEADER),
+    biWidth: i32 = 0,
+    biHeight: i32 = 0, // NEGATIVE ⇒ top-down (our row 0 = top), matching cell row 0
+    biPlanes: u16 = 1,
+    biBitCount: u16 = 32, // 32bpp; each pixel is the framebuffer's 0x00RRGGBB = BI_RGB BGRX in memory
+    biCompression: DWORD = BI_RGB,
+    biSizeImage: DWORD = 0, // 0 is valid for BI_RGB
+    biXPelsPerMeter: i32 = 0,
+    biYPelsPerMeter: i32 = 0,
+    biClrUsed: DWORD = 0,
+    biClrImportant: DWORD = 0,
+};
+// BITMAPINFO is a header + a color table; for 32bpp BI_RGB the table is unused, so a bare header suffices.
+const BITMAPINFO = extern struct {
+    bmiHeader: BITMAPINFOHEADER = .{},
+    bmiColors: [1]u32 = .{0}, // unused at 32bpp (kept so the struct has the header's trailing slot)
+};
+const PAINTSTRUCT = extern struct {
+    hdc: HDC = null,
+    fErase: BOOL = 0,
+    rcPaint: RECT = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 },
+    fRestore: BOOL = 0,
+    fIncUpdate: BOOL = 0,
+    rgbReserved: [32]u8 = [_]u8{0} ** 32,
+};
+extern "gdi32" fn CreateSolidBrush(DWORD) callconv(.winapi) HBRUSH;
+extern "gdi32" fn DeleteObject(HGDIOBJ) callconv(.winapi) BOOL;
+
+// ── common-control registration (comctl32) ───────────────────────────────────────────────────────
+// The tab/trackbar/status AND the new tree/list classes live in comctl32.dll; `InitCommonControlsEx`
+// loads + registers the requested class groups before any are created. Called once in `Window.open`. The
+// ICC_* flags select the class groups (commctrl.h). GUESS-LIST item for the flag values.
+const ICC_LISTVIEW_CLASSES: DWORD = 0x0001; // SysListView32 (+ header)
+const ICC_TREEVIEW_CLASSES: DWORD = 0x0002; // SysTreeView32
+const ICC_BAR_CLASSES: DWORD = 0x0004; // toolbar/status bar/trackbar
+const ICC_TAB_CLASSES: DWORD = 0x0008; // SysTabControl32
+const ICC_UPDOWN_CLASS: DWORD = 0x0010; // msctls_updown32 (for the deferred spinner mapping)
+const INITCOMMONCONTROLSEX = extern struct { dwSize: DWORD = @sizeOf(INITCOMMONCONTROLSEX), dwICC: DWORD = 0 };
+extern "comctl32" fn InitCommonControlsEx(*const INITCOMMONCONTROLSEX) callconv(.winapi) BOOL;
+var common_controls_inited = false;
+/// Register the common-control classes we map to (idempotent). Best-effort — a failure leaves the classes
+/// to whatever the OS auto-loaded (the legacy v5 behaviour), so the call never blocks window creation.
+fn ensureCommonControls() void {
+    if (common_controls_inited) return;
+    const icc = INITCOMMONCONTROLSEX{ .dwICC = ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES | ICC_BAR_CLASSES | ICC_TAB_CLASSES | ICC_UPDOWN_CLASS };
+    _ = InitCommonControlsEx(&icc);
+    common_controls_inited = true;
+}
+const cls_ownerdraw: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("PrismOwnerDraw");
+var ownerdraw_class_registered = false;
+const cls_treeview: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SysTreeView32"); // WC_TREEVIEW
+const cls_listview: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SysListView32"); // WC_LISTVIEW
+// The owner-draw rasterization font + palette: the library's built-in 8×8 cell font + the dim VGA palette
+// (`framebuffer.font8x8` / `default_palette`). A future backend can supply a fuller font; this is enough to
+// draw a composite's box-drawing chrome + ascii text legibly. Cell size 8×8 ⇒ the px→cell grid divides by 8.
+const od_font = prism.framebuffer.font8x8;
+const od_palette = &prism.framebuffer.default_palette;
+const OD_MAX_PX = 4096 * 4096; // a sanity cap on a single owner-draw child's pixel buffer (16 MP)
+
 // ── MENU (HMENU) — bar/popup builders + attach (winuser.h). ──────────────────────────────────────────
 const MF_STRING: UINT = 0x00000000; // a text menu item
 const MF_POPUP: UINT = 0x00000010; // the item opens a submenu (uIDNewItem is the submenu HMENU)
@@ -271,7 +429,16 @@ fn makeLong(low: i32, high: i32) LPARAM {
 }
 
 // A realized widget: the control it came from, its child HWND, and its kind (for resize + WM_COMMAND).
-const WidgetEntry = struct { control: *prism.Control, hwnd: HWND, kind: prism.WidgetKind };
+// `owner_draw` marks a composite painted via the DIB-blit fallback (no native widget): it has no
+// `WidgetKind` (the kind field is unused/`.label` placeholder), reflows by MoveWindow + an InvalidateRect
+// repaint, and routes no WM_COMMAND. `od_data` is its heap `OwnerDrawData` (freed on teardown).
+const WidgetEntry = struct {
+    control: *prism.Control,
+    hwnd: HWND,
+    kind: prism.WidgetKind,
+    owner_draw: bool = false,
+    od_data: ?*OwnerDrawData = null,
+};
 
 // A menu leaf's recorded command: the action to run + its opaque ctx. The id it lives at is its index in
 // the Window's `menu_cmds` table + MENU_ID_BASE, so a WM_COMMAND id ≥ MENU_ID_BASE indexes it directly.
@@ -594,6 +761,192 @@ fn setStatusParts(hwnd: HWND, sb: *const prism.StatusBar) void {
     }
 }
 
+// ── owner-draw: a pixel child window that paints a composite control's cell render ───────────────────
+// A composite control (`widget == null`, `vtable.owner_draw == true`) gets one of these children at its
+// arranged rect. Its USERDATA holds a heap `OwnerDrawData{ *Control }`. On WM_PAINT we measure/arrange the
+// control's OWN subtree into a cell Surface sized to (client_px / cell), render it, rasterize that to a
+// 32bpp top-down DIB (the framebuffer's `0x00RRGGBB` == BI_RGB pixels), and SetDIBitsToDevice it into the
+// client DC — so the composite appears in native mode as its cell rendering rasterized to pixels.
+const OwnerDrawData = struct { control: *prism.Control };
+
+/// Register the `PrismOwnerDraw` window class once (CS_HREDRAW|CS_VREDRAW so a resize triggers a full
+/// repaint). No class background brush — we clear + paint the whole client area ourselves in WM_PAINT.
+fn ensureOwnerDrawClass(hinst: HINSTANCE) void {
+    if (ownerdraw_class_registered) return;
+    const CS_HREDRAW: UINT = 0x0002;
+    const CS_VREDRAW: UINT = 0x0001;
+    const wc = WNDCLASSEXW{
+        .cbSize = @sizeOf(WNDCLASSEXW),
+        .style = CS_HREDRAW | CS_VREDRAW,
+        .lpfnWndProc = ownerDrawProc,
+        .hInstance = hinst,
+        .hCursor = LoadCursorW(null, @ptrFromInt(IDC_ARROW)),
+        .hbrBackground = null, // we own all painting (WM_ERASEBKGND swallowed)
+        .lpszClassName = cls_ownerdraw,
+    };
+    if (RegisterClassExW(&wc) != 0) ownerdraw_class_registered = true;
+}
+
+/// The owner-draw child's WndProc: paint the bound control's cell render as a DIB on WM_PAINT; swallow
+/// WM_ERASEBKGND (we clear in the paint). Everything else defaults.
+fn ownerDrawProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
+    switch (msg) {
+        WM_ERASEBKGND => return 1, // claim it: our WM_PAINT clears + fills, so no flicker from a default erase
+        WM_PAINT => {
+            const data = ownerDrawDataFrom(hwnd);
+            var ps: PAINTSTRUCT = .{};
+            const hdc = BeginPaint(hwnd, &ps);
+            defer _ = EndPaint(hwnd, &ps);
+            if (data) |d| paintOwnerDraw(hwnd, hdc, d.control);
+            return 0;
+        },
+        else => return DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn ownerDrawDataFrom(hwnd: HWND) ?*OwnerDrawData {
+    const p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (p == 0) return null;
+    return @ptrFromInt(@as(usize, @bitCast(p)));
+}
+
+/// Paint `control`'s cell render into `hdc` (the child's client DC). Measures/arranges the control's subtree
+/// into a transient cell Surface sized to the client area in cells (px / cell), renders it, rasterizes to a
+/// top-down 32bpp DIB, and blits. Transient buffers come from `page_allocator` (Windows-only path) and are
+/// freed before returning; on OOM (or a degenerate size) it clears to the window bg and returns (no crash).
+fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
+    var rc: RECT = undefined;
+    _ = GetClientRect(hwnd, &rc);
+    const w_px: u32 = @intCast(@max(0, rc.right - rc.left));
+    const h_px: u32 = @intCast(@max(0, rc.bottom - rc.top));
+    // Always clear first (so a smaller-than-rect surface leaves a clean bg, and OOM still looks intentional).
+    if (CreateSolidBrush(GetSysColor(@intCast(COLOR_BTNFACE)))) |brush| {
+        _ = FillRect(hdc, &rc, brush);
+        _ = DeleteObject(brush);
+    }
+    if (w_px == 0 or h_px == 0 or @as(usize, w_px) * @as(usize, h_px) > OD_MAX_PX) return;
+
+    const grid = prism.framebuffer.cellGridFor(w_px, h_px, od_font);
+    if (grid.cols == 0 or grid.rows == 0) return;
+
+    const alloc = std.heap.page_allocator;
+    var surface = prism.Surface.init(alloc, grid.cols, grid.rows) catch return;
+    defer surface.deinit(alloc);
+
+    // Lay the control out against the cell grid + render it into the surface (the control's OWN cell render).
+    _ = control.measure(.{ .w = grid.cols, .h = grid.rows }, prism.layout.cell);
+    control.arrange(.{ .x = 0, .y = 0, .w = grid.cols, .h = grid.rows });
+    control.render(&surface);
+
+    const npix = @as(usize, w_px) * @as(usize, h_px);
+    const pixels = alloc.alloc(u32, npix) catch return;
+    defer alloc.free(pixels);
+    @memset(pixels, 0); // black behind any unwritten edge cells (rare; the bg fill already covered it)
+    _ = prism.framebuffer.rasterizeToDib(&surface, pixels, w_px, h_px, od_font, od_palette);
+
+    var bmi = BITMAPINFO{ .bmiHeader = .{
+        .biWidth = @intCast(w_px),
+        .biHeight = -@as(i32, @intCast(h_px)), // top-down: our row 0 is the window top
+    } };
+    _ = SetDIBitsToDevice(hdc, 0, 0, w_px, h_px, 0, 0, 0, h_px, pixels.ptr, &bmi, DIB_RGB_COLORS);
+}
+
+/// Build a native SysTreeView32 forest from a `.tree` descriptor's flattened depth-tagged nodes. Walks the
+/// pre-order list maintaining a parent stack indexed by depth: a node at depth d is inserted under the last
+/// node seen at depth d-1 (TVI_ROOT for d=0). Best-effort per node (a UTF-16/insert failure skips it).
+fn populateTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc) void {
+    var parents: [TREE_MAX_DEPTH]HTREEITEM = undefined;
+    parents[0] = TVI_ROOT;
+    var buf: [512]u16 = undefined;
+    for (nodes) |node| {
+        const d = @min(node.depth, TREE_MAX_DEPTH - 1);
+        const wide = toWideMut(&buf, node.label) catch continue;
+        var item = TVINSERTSTRUCTW{
+            .hParent = parents[d],
+            .hInsertAfter = TVI_LAST,
+            .item = .{
+                .mask = TVIF_TEXT | TVIF_CHILDREN,
+                .pszText = wide,
+                .cChildren = if (node.has_children) 1 else 0,
+            },
+        };
+        const h: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(SendMessageW(hwnd, TVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&item))))));
+        // record this node as the parent for the next-deeper level (if any child follows in pre-order)
+        if (d + 1 < TREE_MAX_DEPTH) parents[d + 1] = h;
+    }
+}
+
+/// Build a native SysListView32 (report mode) from a `.table` descriptor: insert the columns, then a row
+/// per data row (subitem 0 = LVM_INSERTITEMW, subitems 1..n = LVM_SETITEMTEXTW), and select `selected`.
+fn populateTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const []const u8, selected: usize) void {
+    var buf: [512]u16 = undefined;
+    for (cols, 0..) |col, ci| {
+        const wide = toWideMut(&buf, col.title) catch continue;
+        var lvc = LVCOLUMNW{
+            .mask = LVCF_FMT | LVCF_WIDTH | LVCF_TEXT | LVCF_SUBITEM,
+            .fmt = 0, // LVCFMT_LEFT
+            .cx = @as(i32, @intCast(col.width)) * LV_COL_PX_PER_UNIT,
+            .pszText = wide,
+            .iSubItem = @intCast(ci),
+        };
+        _ = SendMessageW(hwnd, LVM_INSERTCOLUMNW, ci, @bitCast(@intFromPtr(&lvc)));
+    }
+    for (rows, 0..) |row, ri| {
+        // subitem 0 — insert the row with its first cell
+        const first: []const u8 = if (row.len != 0) row[0] else "";
+        const wide0 = toWideMut(&buf, first) catch continue;
+        var lvi = LVITEMW{ .mask = LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = 0, .pszText = wide0 };
+        _ = SendMessageW(hwnd, LVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&lvi)));
+        // subitems 1..n — set each remaining column's cell text
+        var ci: usize = 1;
+        while (ci < cols.len and ci < row.len) : (ci += 1) {
+            const wide = toWideMut(&buf, row[ci]) catch continue;
+            var sub = LVITEMW{ .mask = LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = @intCast(ci), .pszText = wide };
+            _ = SendMessageW(hwnd, LVM_SETITEMTEXTW, ri, @bitCast(@intFromPtr(&sub)));
+        }
+    }
+    // select the descriptor's selected row (the row cursor) so the native + cell selections agree
+    if (rows.len != 0 and selected < rows.len) {
+        var st = LVITEMW{ .state = LVIS_SELECTED | LVIS_FOCUSED, .stateMask = LVIS_SELECTED | LVIS_FOCUSED };
+        _ = SendMessageW(hwnd, LVM_SETITEMSTATE, selected, @bitCast(@intFromPtr(&st)));
+    }
+}
+
+/// Map a `WidgetKind` to its USER32 window class + style. A `switch` with NO `else` arm: this is the
+/// native projection's exhaustiveness guard — a future `WidgetKind` variant that nobody maps here is a
+/// COMPILE error on the Windows cross-build (the only gate on this path), never a silent blank widget. The
+/// realize-time population switch (checked/value/items/tree_nodes/…) is likewise else-less for the same
+/// reason. Returns `{ class_name, style_dword }`.
+fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
+    return switch (kind) {
+        .label => .{ cls_static, WS_CHILD | WS_VISIBLE | SS_LEFT },
+        .button => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON },
+        .checkbox => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX },
+        .edit => .{ cls_edit, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_LEFT | ES_AUTOHSCROLL },
+        .progress => .{ cls_progress, WS_CHILD | WS_VISIBLE },
+        // A self-managing radio (mutual exclusion within its WS_GROUP run); BM_SETCHECK syncs it.
+        .radio => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP },
+        // A captioned 3D frame; the caption is the window text (spec.text).
+        .group => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_GROUPBOX },
+        // A horizontal slider; range + pos set after create (TBM_SETRANGE/SETPOS).
+        .slider => .{ cls_trackbar, WS_CHILD | WS_VISIBLE },
+        // A non-editable dropdown; items added + selection set after create (CB_ADDSTRING/SETCURSEL).
+        .combo => .{ cls_combo, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL },
+        // A scrollable single-select row list; items added after create (LB_ADDSTRING).
+        .listbox => .{ cls_listbox, WS_CHILD | WS_VISIBLE | WS_BORDER | LBS_NOTIFY | WS_VSCROLL },
+        // A tab strip; one TCITEMW per page-title inserted after create.
+        .tab => .{ cls_tab, WS_CHILD | WS_VISIBLE },
+        // A bottom-docked status strip; parts + per-part text set after create (SB_SETPARTS/SETTEXTW).
+        // CCS_BOTTOM auto-docks it to the window's bottom (the OS sizes it across the width), so its
+        // arranged rect is advisory — the status bar ignores it and docks itself.
+        .statusbar => .{ cls_status, WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP | CCS_BOTTOM },
+        // A hierarchical node forest; the projected node tree is inserted after create (TVM_INSERTITEMW).
+        .tree => .{ cls_treeview, WS_CHILD | WS_VISIBLE | WS_BORDER | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT },
+        // A columned data grid in report mode; columns + rows inserted after create (LVM_INSERT*).
+        .table => .{ cls_listview, WS_CHILD | WS_VISIBLE | WS_BORDER | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS },
+    };
+}
+
 pub const Window = struct {
     hwnd: HWND,
     hinst: HINSTANCE,
@@ -617,6 +970,7 @@ pub const Window = struct {
     /// are the outer window size in pixels. Shows the window; call `pumpUntilClosed` to run it.
     pub fn open(title: []const u8, width: i32, height: i32) !Window {
         const hinst = GetModuleHandleW(null);
+        ensureCommonControls(); // load comctl32's tab/trackbar/status + tree/list classes before any create
         if (!class_registered) {
             const wc = WNDCLASSEXW{
                 .cbSize = @sizeOf(WNDCLASSEXW),
@@ -778,29 +1132,10 @@ pub const Window = struct {
         if (c.vtable.widget) |widgetFn| {
             const spec = widgetFn(c);
             const r = c.rect;
-            const mapped = switch (spec.kind) {
-                .label => .{ cls_static, WS_CHILD | WS_VISIBLE | SS_LEFT },
-                .button => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON },
-                .checkbox => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX },
-                .edit => .{ cls_edit, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_LEFT | ES_AUTOHSCROLL },
-                .progress => .{ cls_progress, WS_CHILD | WS_VISIBLE },
-                // A self-managing radio (mutual exclusion within its WS_GROUP run); BM_SETCHECK syncs it.
-                .radio => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP },
-                // A captioned 3D frame; the caption is the window text (spec.text).
-                .group => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_GROUPBOX },
-                // A horizontal slider; range + pos set after create (TBM_SETRANGE/SETPOS).
-                .slider => .{ cls_trackbar, WS_CHILD | WS_VISIBLE },
-                // A non-editable dropdown; items added + selection set after create (CB_ADDSTRING/SETCURSEL).
-                .combo => .{ cls_combo, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL },
-                // A scrollable single-select row list; items added after create (LB_ADDSTRING).
-                .listbox => .{ cls_listbox, WS_CHILD | WS_VISIBLE | WS_BORDER | LBS_NOTIFY | WS_VSCROLL },
-                // A tab strip; one TCITEMW per page-title inserted after create.
-                .tab => .{ cls_tab, WS_CHILD | WS_VISIBLE },
-                // A bottom-docked status strip; parts + per-part text set after create (SB_SETPARTS/SETTEXTW).
-                // CCS_BOTTOM auto-docks it to the window's bottom (the OS sizes it across the width), so its
-                // arranged rect is advisory — the status bar ignores it and docks itself.
-                .statusbar => .{ cls_status, WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP | CCS_BOTTOM },
-            };
+            // EXHAUSTIVENESS GUARD: `mappedClass` is a `switch` with NO `else` — a new `WidgetKind` variant
+            // breaks the WINDOWS cross-build here (a compile error, not a silent blank), so the native path
+            // can't fall out of sync with the enum. The post-create population switch below also has no else.
+            const mapped = mappedClass(spec.kind);
             var buf: [512]u16 = undefined;
             const id = self.n_widgets + 1; // control id = widget index + 1 (WM_COMMAND LOWORD)
             const child = CreateWindowExW(
@@ -820,6 +1155,7 @@ pub const Window = struct {
             if (child != null) {
                 if (GetStockObject(DEFAULT_GUI_FONT)) |font| _ = SendMessageW(child, WM_SETFONT, @intFromPtr(font), 1);
                 switch (spec.kind) {
+                    .label, .button, .edit, .group => {}, // caption-only: set by the window text already
                     .checkbox, .radio => if (spec.checked) {
                         _ = SendMessageW(child, BM_SETCHECK, 1, 0);
                     },
@@ -845,15 +1181,58 @@ pub const Window = struct {
                         const sb: *const prism.StatusBar = @fieldParentPtr("control", c);
                         setStatusParts(child, sb);
                     },
-                    else => {},
+                    .tree => populateTree(child, spec.tree_nodes),
+                    .table => populateTable(child, spec.columns, spec.table_rows, spec.selected),
                 }
                 if (self.n_widgets < self.widgets.len) {
                     self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind };
                     self.n_widgets += 1;
                 }
             }
+        } else if (c.vtable.owner_draw) {
+            // A COMPOSITE control with no native widget: owner-draw it (its cell render rasterized to pixels
+            // into a PrismOwnerDraw child). The whole subtree is painted by that child, so we do NOT recurse
+            // into its children (they're the composite's own internal cell structure, not native widgets).
+            try self.realizeOwnerDraw(c);
+            return;
         }
         for (c.vtable.children(c)) |child| try self.realize(child);
+    }
+
+    /// Create a `PrismOwnerDraw` child for a composite control at its arranged rect, store its `*Control` in
+    /// a heap `OwnerDrawData` (recorded for teardown), and record it as an owner-draw widget entry (so resize
+    /// reflows + repaints it). The child paints on WM_PAINT. On any failure it's skipped (no native window).
+    fn realizeOwnerDraw(self: *Window, c: *prism.Control) !void {
+        ensureOwnerDrawClass(self.hinst);
+        const r = c.rect;
+        const child = CreateWindowExW(
+            0,
+            cls_ownerdraw,
+            std.unicode.utf8ToUtf16LeStringLiteral(""),
+            WS_CHILD | WS_VISIBLE,
+            @intCast(r.x),
+            @intCast(r.y),
+            @intCast(r.w),
+            @intCast(r.h),
+            self.hwnd,
+            null, // no control id — owner-draw children don't route WM_COMMAND
+            self.hinst,
+            null,
+        );
+        if (child == null) return;
+        const data = std.heap.page_allocator.create(OwnerDrawData) catch {
+            _ = DestroyWindow(child);
+            return;
+        };
+        data.* = .{ .control = c };
+        _ = SetWindowLongPtrW(child, GWLP_USERDATA, @bitCast(@intFromPtr(data)));
+        if (self.n_widgets < self.widgets.len) {
+            self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .label, .owner_draw = true, .od_data = data };
+            self.n_widgets += 1;
+        } else {
+            std.heap.page_allocator.destroy(data);
+            _ = DestroyWindow(child);
+        }
     }
 
     /// Re-lay-out the tree for the current client size and move every child widget to its new rect. A
@@ -872,6 +1251,9 @@ pub const Window = struct {
             }
             const r = e.control.rect;
             _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), @intCast(r.h), 1);
+            // An owner-draw child must re-rasterize at the new size: MoveWindow + the class's CS_HREDRAW|
+            // CS_VREDRAW already invalidate it, but force a repaint so the cell grid re-tiles cleanly.
+            if (e.owner_draw) _ = InvalidateRect(e.hwnd, null, 1);
         }
     }
 
@@ -888,6 +1270,13 @@ pub const Window = struct {
     pub fn sync(self: *Window) void {
         for (self.widgets[0..self.n_widgets]) |e| {
             if (!e.control.needs_render) continue;
+            // An owner-draw composite re-rasterizes on a model change: just invalidate it (its WM_PAINT
+            // re-renders the cell Surface). It has no `widget()` descriptor to push.
+            if (e.owner_draw) {
+                _ = InvalidateRect(e.hwnd, null, 1);
+                e.control.needs_render = false;
+                continue;
+            }
             const spec = if (e.control.vtable.widget) |w| w(e.control) else continue;
             switch (e.kind) {
                 .label, .button, .edit, .group => {
@@ -920,6 +1309,10 @@ pub const Window = struct {
                     const sb: *const prism.StatusBar = @fieldParentPtr("control", e.control);
                     setStatusParts(e.hwnd, sb);
                 },
+                // A native tree/table's content/selection change is a structural re-population (clear + re-
+                // insert the forest/rows), which we don't incrementally diff here — a documented follow-on.
+                // For now selection-only is the common case + is OS-driven; we leave the realized content.
+                .tree, .table => {},
             }
             e.control.needs_render = false; // pushed ⇒ clean, so we don't re-push every tick
         }
@@ -963,8 +1356,9 @@ pub const Window = struct {
                 // (List needs a selected-index + bindable Signal, like ComboBox). Ignore for now.
             },
             // label/edit/progress/group aren't verb-activated leaves; slider is WM_HSCROLL, tab is
-            // WM_NOTIFY, statusbar panes are display-only — none route through WM_COMMAND.
-            .label, .edit, .progress, .group, .slider, .tab, .statusbar => {},
+            // WM_NOTIFY, statusbar panes are display-only; tree/table selection is OS-driven via WM_NOTIFY
+            // (NM_* / LVN_* / TVN_* — driving the prism cursor from those is a follow-on) — none use WM_COMMAND.
+            .label, .edit, .progress, .group, .slider, .tab, .statusbar, .tree, .table => {},
         }
     }
 
@@ -1002,12 +1396,19 @@ pub const Window = struct {
         return null;
     }
 
+    /// Destroy a realized widget entry's HWND and free its owner-draw heap data (if any). Used by teardown +
+    /// rebuild so an owner-draw composite's `OwnerDrawData` never leaks across a tab swap / window close.
+    fn destroyEntry(e: WidgetEntry) void {
+        _ = DestroyWindow(e.hwnd);
+        if (e.od_data) |d| std.heap.page_allocator.destroy(d);
+    }
+
     /// Tear down the realized child HWNDs and re-realize the current tree — used when the live subtree
     /// changes (a tab switch swaps which page's controls are present). Destroys the existing child windows
     /// (so the old page's widgets vanish), clears the map, and re-walks the (re-laid-out) tree.
     fn rebuildBody(self: *Window) void {
         const root = self.root orelse return;
-        for (self.widgets[0..self.n_widgets]) |e| _ = DestroyWindow(e.hwnd);
+        for (self.widgets[0..self.n_widgets]) |e| destroyEntry(e);
         self.n_widgets = 0;
         self.layoutTree(); // the selected page changed ⇒ re-measure/arrange before re-realizing
         self.realize(root) catch {};
@@ -1028,8 +1429,9 @@ pub const Window = struct {
         }
     }
 
-    /// Release the accelerator table + menu (the HWND's child windows + timer die with the window). Safe to
-    /// call after `pumpUntilClosed` returns; idempotent.
+    /// Release the accelerator table + menu (the HWND's child windows + timer die with the window). Frees any
+    /// owner-draw children's heap `OwnerDrawData` (the HWNDs die with the parent, but the heap data wouldn't).
+    /// Safe to call after `pumpUntilClosed` returns; idempotent.
     pub fn deinit(self: *Window) void {
         if (self.haccel) |h| {
             _ = DestroyAcceleratorTable(h);
@@ -1039,5 +1441,10 @@ pub const Window = struct {
             _ = DestroyMenu(m);
             self.hmenu = null;
         }
+        // Free owner-draw heap data (the parent window's destruction reaps the child HWNDs themselves).
+        for (self.widgets[0..self.n_widgets]) |e| {
+            if (e.od_data) |d| std.heap.page_allocator.destroy(d);
+        }
+        self.n_widgets = 0;
     }
 };

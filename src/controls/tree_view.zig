@@ -53,12 +53,22 @@ pub const TreeView = struct {
     rows: []Row, // flattened visible rows (depth-first; collapsed subtrees pruned)
     items: []TreeItem, // one `.listitem` child Control per visible row (parallel to `rows`)
     kids: []*Control, // pointers into `items`, for the tree walk / semantic projection
+    node_descs: []core.TreeNodeDesc, // the native `.tree` descriptor's flattened forest (parallel to `rows`)
     /// Selection cursor: an index into `rows` (the visible-row order). Clamped to `rows.len - 1`.
     cursor: usize = 0,
     /// Indentation per depth level, in the layout unit (cells). The marker + a space precede the label.
     indent: u16 = 2,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
+
+    /// The native `.tree` descriptor: the flattened (pre-order, depth-tagged) PROJECTED forest — exactly the
+    /// visible rows the cell render + the semantic face expose, so a SysTreeView32 enumerates the same nodes
+    /// (a collapsed branch is not projected, matching the control's ruling). The slices are arena-backed and
+    /// outlive the realize pass. The control still renders its OWN cells when no native backend is present.
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const TreeView = @fieldParentPtr("control", c);
+        return .{ .kind = .tree, .tree_nodes = self.node_descs, .selected = self.cursor };
+    }
 
     /// Build a TreeView over `roots`. Allocates the visible-row index + the per-row listitem controls
     /// from `alloc` (caller-owned; reset the arena on `rebuild`). `roots` and every node's `children`
@@ -71,6 +81,7 @@ pub const TreeView = struct {
             .rows = &.{},
             .items = &.{},
             .kids = &.{},
+            .node_descs = &.{},
         };
         try self.flatten();
         return self;
@@ -90,15 +101,18 @@ pub const TreeView = struct {
         const rows = try self.alloc.alloc(Row, n);
         const items = try self.alloc.alloc(TreeItem, n);
         const kids = try self.alloc.alloc(*Control, n);
+        const descs = try self.alloc.alloc(core.TreeNodeDesc, n);
         var i: usize = 0;
         appendVisible(self.roots, 0, rows, &i);
         for (rows, 0..) |row, k| {
             items[k] = TreeItem.init(row.node);
             kids[k] = &items[k].control;
+            descs[k] = .{ .label = row.node.label, .depth = row.depth, .has_children = row.node.isBranch() };
         }
         self.rows = rows;
         self.items = items;
         self.kids = kids;
+        self.node_descs = descs;
         self.refreshItemState();
     }
 
@@ -449,10 +463,28 @@ test "TreeView: an empty forest is a zero-size, child-free control" {
     try testing.expect(!tv.control.on_key.?(&tv.control, 0x28)); // a key on an empty tree is not consumed
 }
 
-test "TreeView: composite control leaves widget null (no native mapping this wave)" {
-    var roots = [_]TreeNode{.{ .label = "x" }};
-    var fba_buf: [4096]u8 = undefined;
-    var fba = std.heap.FixedBufferAllocator.init(&fba_buf);
-    const tv = try TreeView.init(fba.allocator(), &roots);
-    try testing.expect(tv.control.vtable.widget == null);
+test "TreeView: maps to WidgetKind.tree with a flattened depth-tagged node descriptor" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var src_kids = [_]TreeNode{ .{ .label = "a" }, .{ .label = "b" } };
+    var roots = [_]TreeNode{ .{ .label = "src", .children = &src_kids, .expanded = true }, .{ .label = "docs" } };
+    var tv = try TreeView.init(a, &roots);
+    const wgt = tv.control.vtable.widget.?(&tv.control);
+    try testing.expectEqual(core.WidgetKind.tree, wgt.kind);
+    // visible (expanded) forest, pre-order with depth: src(d0,branch), a(d1), b(d1), docs(d0)
+    try testing.expectEqual(@as(usize, 4), wgt.tree_nodes.len);
+    try testing.expectEqualStrings("src", wgt.tree_nodes[0].label);
+    try testing.expectEqual(@as(u16, 0), wgt.tree_nodes[0].depth);
+    try testing.expect(wgt.tree_nodes[0].has_children);
+    try testing.expectEqualStrings("a", wgt.tree_nodes[1].label);
+    try testing.expectEqual(@as(u16, 1), wgt.tree_nodes[1].depth);
+    try testing.expect(!wgt.tree_nodes[1].has_children); // leaf
+    try testing.expectEqualStrings("docs", wgt.tree_nodes[3].label);
+    try testing.expectEqual(@as(u16, 0), wgt.tree_nodes[3].depth);
+    // a collapsed branch projects only itself (the ruling) — re-flatten after collapsing "src"
+    src_kids[0].label = "a"; // (no-op; keep slice alive)
+    tv.setExpanded(&roots[0], false);
+    const wgt2 = tv.control.vtable.widget.?(&tv.control);
+    try testing.expectEqual(@as(usize, 2), wgt2.tree_nodes.len); // src(collapsed) + docs
 }

@@ -110,6 +110,49 @@ fn glyph8x8(cp: u21) [16]u8 {
 /// The built-in stub font (box-drawing + a tofu fallback). A real backend replaces it with a full font.
 pub const font8x8 = BitmapFont{ .cell_w = 8, .cell_h = 8, .glyph = glyph8x8 };
 
+// ── owner-draw bridge: a cell Surface → a 32-bit DIB pixel buffer ──────────────────────────────────
+// The native (USER32) backend owner-draws a composite control — one with NO native widget mapping but its
+// own cell render — by rasterizing its cell `Surface` to pixels and blitting that into a child window. The
+// rasterization is THIS file's `present` (a fixed-cell font → linear pixels), so the only owner-draw-
+// specific logic is *sizing the cell grid to a pixel rect* + *the DIB pixel format contract*. Both are pure
+// (no USER32), so they live here, host-tested; win32.zig wraps them with GDI/HWND plumbing.
+//
+// DIB FORMAT CONTRACT. `present` writes each pixel as a `u32` `0x00RRGGBB`. On little-endian x86/x64 that
+// stores in memory as bytes [BB, GG, RR, 00] — which is EXACTLY a 32-bit `BI_RGB` DIB scanline (the OS reads
+// blue, green, red, unused). So a `Framebuffer.pixels` buffer is byte-identical to a 32bpp top-down DIB; the
+// win32 side passes it to `SetDIBitsToDevice` with `biBitCount=32`, `biCompression=BI_RGB`, and a NEGATIVE
+// `biHeight` (top-down, so row 0 of our buffer is the top of the window — matching cell row 0). No per-pixel
+// swizzle is needed. (A big-endian host would need a byte swap; Enix's native target is x86, win32 is x86/
+// x64 only — asserted by the backend's `comptime` os-tag guard.)
+
+/// The cell-grid dimensions that tile a `w_px × h_px` pixel rect with `font` cells (rounded UP so the
+/// last partial cell still has a row/column to paint into; the pixel blit clips the overhang). Returned as
+/// `{ cols, rows }`. A zero pixel extent ⇒ zero cells.
+pub fn cellGridFor(w_px: u32, h_px: u32, font: BitmapFont) struct { cols: u16, rows: u16 } {
+    const cw = @max(@as(u32, 1), font.cell_w);
+    const ch = @max(@as(u32, 1), font.cell_h);
+    const cols = (w_px + cw - 1) / cw;
+    const rows = (h_px + ch - 1) / ch;
+    return .{
+        .cols = @intCast(@min(cols, std.math.maxInt(u16))),
+        .rows = @intCast(@min(rows, std.math.maxInt(u16))),
+    };
+}
+
+/// Rasterize `surface` into a caller-owned `pixels` buffer as a top-down 32bpp `BI_RGB` DIB of `w_px ×
+/// h_px` (the buffer is exactly `w_px*h_px` long, pitch = `w_px`). Cells tile the buffer at the font's
+/// cell size; cells past the surface's extent (or the buffer's edge) are simply not written, so the caller
+/// should pre-clear `pixels` to its window background first if the surface is smaller than the rect. This is
+/// the pure half of the owner-draw blit — win32.zig owns the DIB header + `SetDIBitsToDevice`. Returns the
+/// number of pixels the DIB occupies (`w_px*h_px`), for the caller's `biSizeImage`/bounds asserts.
+pub fn rasterizeToDib(surface: *const Surface, pixels: []u32, w_px: u32, h_px: u32, font: BitmapFont, palette: *const [8]u32) usize {
+    const n = @as(usize, w_px) * @as(usize, h_px);
+    if (pixels.len < n or n == 0) return 0;
+    const fb = Framebuffer{ .pixels = pixels[0..n], .width = w_px, .height = h_px, .pitch = w_px };
+    present(surface, fb, font, palette);
+    return n;
+}
+
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
 
@@ -132,4 +175,50 @@ test "present: blits a cell's glyph into the framebuffer with fg/bg colours" {
     while (x < 8) : (x += 1) try testing.expectEqual(black, pixels[0 * 16 + x]);
     // cell 1 is a blank space ⇒ all background, including on the line row
     try testing.expectEqual(black, pixels[3 * 16 + 8]);
+}
+
+test "cellGridFor: rounds the cell grid UP to cover a partial last cell" {
+    // 17×9 px with an 8×8 font ⇒ 3 cols (24px ≥ 17), 2 rows (16px ≥ 9) so the overhang still has a cell
+    const g = cellGridFor(17, 9, font8x8);
+    try testing.expectEqual(@as(u16, 3), g.cols);
+    try testing.expectEqual(@as(u16, 2), g.rows);
+    // exact multiples don't over-allocate a spare row/col
+    const exact = cellGridFor(16, 8, font8x8);
+    try testing.expectEqual(@as(u16, 2), exact.cols);
+    try testing.expectEqual(@as(u16, 1), exact.rows);
+    // a zero extent ⇒ zero cells
+    const zero = cellGridFor(0, 0, font8x8);
+    try testing.expectEqual(@as(u16, 0), zero.cols);
+    try testing.expectEqual(@as(u16, 0), zero.rows);
+}
+
+test "rasterizeToDib: fills a caller buffer as a 0x00RRGGBB DIB (the owner-draw blit source)" {
+    // one red ─ cell over a 8×8 px DIB; the DIB pixel is the same 0x00RRGGBB present() writes (the BI_RGB
+    // little-endian contract: stored bytes B,G,R,0). We assert the value, since the win32 side blits it raw.
+    var s = try Surface.init(testing.allocator, 1, 1);
+    defer s.deinit(testing.allocator);
+    s.putCluster(0, 0, "─", 1, .red, .default);
+
+    var pixels: [8 * 8]u32 = undefined;
+    const n = rasterizeToDib(&s, &pixels, 8, 8, font8x8, &default_palette);
+    try testing.expectEqual(@as(usize, 64), n);
+
+    const red = default_palette[paletteIndex(.red, false)];
+    const black = default_palette[paletteIndex(.default, true)];
+    // ─ draws on row 3 across all 8 columns ⇒ red; row 0 is background (black)
+    var x: u32 = 0;
+    while (x < 8) : (x += 1) try testing.expectEqual(red, pixels[3 * 8 + x]);
+    x = 0;
+    while (x < 8) : (x += 1) try testing.expectEqual(black, pixels[0 * 8 + x]);
+    // 0x00RRGGBB has a zero high byte (the DIB's unused/reserved byte) — the format the OS reads as BGRX
+    try testing.expectEqual(@as(u32, 0), red >> 24);
+}
+
+test "rasterizeToDib: refuses an undersized buffer (no OOB write)" {
+    var s = try Surface.init(testing.allocator, 1, 1);
+    defer s.deinit(testing.allocator);
+    var tiny: [4]u32 = .{ 0xDEAD, 0xDEAD, 0xDEAD, 0xDEAD };
+    const n = rasterizeToDib(&s, &tiny, 8, 8, font8x8, &default_palette); // needs 64, has 4
+    try testing.expectEqual(@as(usize, 0), n);
+    try testing.expectEqual(@as(u32, 0xDEAD), tiny[0]); // untouched (guarded)
 }

@@ -42,7 +42,10 @@ pub const Card = struct {
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
-        // widget = null — composite cell only; no native mapping in this wave
+        // widget = null — composite cell only; no native mapping. `owner_draw` ⇒ the native (USER32)
+        // backend paints it via the cell→DIB fallback (its frame + title + child rasterized to pixels)
+        // instead of leaving it blank.
+        .owner_draw = true,
     };
 
     pub fn init(title: []const u8, child: *Control) Card {

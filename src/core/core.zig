@@ -36,6 +36,8 @@ pub const Invalidation = control.Invalidation;
 pub const Control = control.Control;
 pub const WidgetKind = control.WidgetKind;
 pub const NativeWidget = control.NativeWidget;
+pub const TreeNodeDesc = control.TreeNodeDesc;
+pub const ColumnDesc = control.ColumnDesc;
 
 pub const FixedBuf = @import("buf.zig").FixedBuf;
 
