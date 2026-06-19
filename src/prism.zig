@@ -19,6 +19,9 @@
 const core = @import("core/core.zig");
 pub const Size = core.Size;
 pub const Rect = core.Rect;
+// ── layout polish (spacing / margins / alignment) — added slice 6 ─────────────────────────────────
+pub const Thickness = core.Thickness; // per-side margin in abstract layout units
+pub const Alignment = core.Alignment; // cross-axis alignment enum for StackPanel children
 pub const Color = core.Color;
 pub const Cell = core.Cell;
 pub const MAX_CLUSTER_BYTES = core.MAX_CLUSTER_BYTES;
@@ -62,10 +65,12 @@ pub const Checkbox = controls.Checkbox;
 pub const List = controls.List;
 pub const StackPanel = controls.StackPanel;
 pub const Orientation = controls.Orientation;
+pub const ChildAttrs = controls.ChildAttrs; // per-child spacing/alignment attrs for StackPanel
 pub const Grid = controls.Grid;
 pub const Track = controls.Track;
 pub const GridPos = controls.GridPos;
 pub const MAX_GRID_TRACKS = controls.MAX_GRID_TRACKS;
+pub const GridChildAttrs = controls.GridChildAttrs; // per-child margin attrs for Grid
 pub const Border = controls.Border;
 
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
