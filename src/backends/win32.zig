@@ -119,6 +119,12 @@ const WS_VISIBLE: DWORD = 0x10000000;
 const SS_LEFT: DWORD = 0x0000;
 const BS_PUSHBUTTON: DWORD = 0x0000;
 const BS_AUTOCHECKBOX: DWORD = 0x0003;
+const WS_BORDER: DWORD = 0x00800000;
+const ES_LEFT: DWORD = 0x0000;
+const ES_AUTOHSCROLL: DWORD = 0x0080;
+const PBM_SETRANGE32: UINT = 0x0406; // commctrl: set the progress range as two i32s (wParam=low, lParam=high)
+const PBM_SETPOS: UINT = 0x0402; // commctrl: set the progress position (wParam=pos)
+const PROGRESS_RANGE: i32 = 1000; // we map value 0.0–1.0 onto 0–1000 for smooth fill
 const CW_USEDEFAULT: i32 = @bitCast(@as(u32, 0x80000000));
 const SW_SHOW: i32 = 5;
 const WM_DESTROY: UINT = 0x0002;
@@ -141,6 +147,8 @@ const WidgetEntry = struct { control: *prism.Control, hwnd: HWND, kind: prism.Wi
 // The standard child-control window classes.
 const cls_static: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("STATIC");
 const cls_button: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("BUTTON");
+const cls_edit: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("EDIT");
+const cls_progress: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctls_progress32");
 
 // Pixel layout metrics. Native widgets are placed in pixels, so the layout pass runs with a pixel
 // `LayoutContext` (a control's `measure` returns pixel sizes) whose `textWidth` is REAL per-font GDI
@@ -197,6 +205,12 @@ fn primeMeasureFont() void {
 // /`unit_h` keep `Grid.Track.fixed` literals interpreted as device pixels for the native projection.
 fn layoutPx() prism.LayoutContext {
     return .{ .textWidth = gdiTextWidth, .line_height = pxLineHeight(), .unit_w = 1, .unit_h = 1 };
+}
+
+/// Map a ProgressBar's 0.0–1.0 `value` onto the native PROGRESS_RANGE (clamped) for `PBM_SETPOS`.
+fn progressPos(value: f32) usize {
+    const v = @max(0.0, @min(1.0, value));
+    return @intFromFloat(v * @as(f32, @floatFromInt(PROGRESS_RANGE)));
 }
 
 const class_name = std.unicode.utf8ToUtf16LeStringLiteral("PrismWindow");
@@ -333,6 +347,8 @@ pub const Window = struct {
                 .label => .{ cls_static, WS_CHILD | WS_VISIBLE | SS_LEFT },
                 .button => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON },
                 .checkbox => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX },
+                .edit => .{ cls_edit, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_LEFT | ES_AUTOHSCROLL },
+                .progress => .{ cls_progress, WS_CHILD | WS_VISIBLE },
             };
             var buf: [512]u16 = undefined;
             const id = self.n_widgets + 1; // control id = widget index + 1 (WM_COMMAND LOWORD)
@@ -353,6 +369,10 @@ pub const Window = struct {
             if (child != null) {
                 if (GetStockObject(DEFAULT_GUI_FONT)) |font| _ = SendMessageW(child, WM_SETFONT, @intFromPtr(font), 1);
                 if (spec.kind == .checkbox and spec.checked) _ = SendMessageW(child, BM_SETCHECK, 1, 0);
+                if (spec.kind == .progress) {
+                    _ = SendMessageW(child, PBM_SETRANGE32, 0, PROGRESS_RANGE);
+                    _ = SendMessageW(child, PBM_SETPOS, progressPos(spec.value), 0);
+                }
                 if (self.n_widgets < self.widgets.len) {
                     self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind };
                     self.n_widgets += 1;
@@ -387,7 +407,7 @@ pub const Window = struct {
             if (!e.control.needs_render) continue;
             const spec = if (e.control.vtable.widget) |w| w(e.control) else continue;
             switch (e.kind) {
-                .label, .button => {
+                .label, .button, .edit => {
                     var buf: [512]u16 = undefined;
                     if (toWide(&buf, spec.text)) |wide| {
                         _ = SetWindowTextW(e.hwnd, wide);
@@ -395,6 +415,9 @@ pub const Window = struct {
                 },
                 .checkbox => {
                     _ = SendMessageW(e.hwnd, BM_SETCHECK, if (spec.checked) 1 else 0, 0);
+                },
+                .progress => {
+                    _ = SendMessageW(e.hwnd, PBM_SETPOS, progressPos(spec.value), 0);
                 },
             }
             e.control.needs_render = false; // pushed ⇒ clean, so we don't re-push every tick
@@ -420,7 +443,7 @@ pub const Window = struct {
         const verb: prism.Verb = switch (e.kind) {
             .button => .invoke,
             .checkbox => .toggle, // the native auto-checkbox already flipped its own display; mirror it
-            .label => return,
+            .label, .edit, .progress => return, // not WM_COMMAND-activated leaves (EDIT change handled elsewhere)
         };
         prism.invokeAction(e.control, verb, .{}) catch {}; // denied (cap-gated) ⇒ no effect
     }
