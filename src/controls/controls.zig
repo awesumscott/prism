@@ -92,6 +92,11 @@ pub const ColorPicker = @import("color_picker.zig").ColorPicker;
 pub const COLOR_PICKER_W = @import("color_picker.zig").COLOR_PICKER_W;
 pub const COLOR_PICKER_H = @import("color_picker.zig").COLOR_PICKER_H;
 pub const PALETTE = @import("color_picker.zig").PALETTE;
+// ── overlay-layer controls (popups/flyouts/tooltips — float ABOVE the main tree via OverlayLayer) ─────
+pub const Tooltip = @import("tooltip.zig").Tooltip;
+pub const Popup = @import("popup.zig").Popup;
+pub const ContextMenu = @import("context_menu.zig").ContextMenu;
+pub const ContextMenuItem = @import("context_menu.zig").Item; // { menu_item: menu.MenuItem, cap }
 
 test {
     _ = @import("text_block.zig");
@@ -135,4 +140,7 @@ test {
     _ = @import("date_picker.zig");
     _ = @import("time_picker.zig");
     _ = @import("color_picker.zig");
+    _ = @import("tooltip.zig");
+    _ = @import("popup.zig");
+    _ = @import("context_menu.zig");
 }
