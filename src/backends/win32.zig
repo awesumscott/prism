@@ -71,6 +71,9 @@ extern "user32" fn LoadCursorW(HINSTANCE, LPCWSTR) callconv(.winapi) HCURSOR;
 extern "user32" fn SetWindowTextW(HWND, [*:0]const u16) callconv(.winapi) BOOL;
 extern "user32" fn GetClientRect(HWND, *RECT) callconv(.winapi) BOOL;
 extern "user32" fn SendMessageW(HWND, UINT, WPARAM, LPARAM) callconv(.winapi) LRESULT;
+extern "user32" fn MoveWindow(HWND, i32, i32, i32, i32, BOOL) callconv(.winapi) BOOL;
+extern "user32" fn SetWindowLongPtrW(HWND, i32, isize) callconv(.winapi) isize;
+extern "user32" fn GetWindowLongPtrW(HWND, i32) callconv(.winapi) isize;
 extern "gdi32" fn GetStockObject(i32) callconv(.winapi) ?*anyopaque;
 
 const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF0000; // caption + sysmenu + thickframe + min/max box
@@ -82,11 +85,18 @@ const BS_AUTOCHECKBOX: DWORD = 0x0003;
 const CW_USEDEFAULT: i32 = @bitCast(@as(u32, 0x80000000));
 const SW_SHOW: i32 = 5;
 const WM_DESTROY: UINT = 0x0002;
+const WM_SIZE: UINT = 0x0005;
+const WM_COMMAND: UINT = 0x0111;
 const WM_SETFONT: UINT = 0x0030;
 const BM_SETCHECK: UINT = 0x00F1;
 const COLOR_WINDOW: usize = 5;
 const IDC_ARROW: usize = 32512;
 const DEFAULT_GUI_FONT: i32 = 17;
+const GWLP_USERDATA: i32 = -21;
+const MAX_WIDGETS = 128;
+
+// A realized widget: the control it came from, its child HWND, and its kind (for resize + WM_COMMAND).
+const WidgetEntry = struct { control: *prism.Control, hwnd: HWND, kind: prism.WidgetKind };
 
 // The standard child-control window classes.
 const cls_static: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("STATIC");
@@ -115,8 +125,26 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             PostQuitMessage(0);
             return 0;
         },
+        WM_SIZE => {
+            // The client area changed ⇒ re-lay-out the tree and move the child widgets. (Before
+            // `present` runs, USERDATA is null and we skip — the OS default suffices.)
+            if (windowFromHwnd(hwnd)) |w| w.relayout();
+            return 0;
+        },
+        WM_COMMAND => {
+            // A child widget was activated (button click / checkbox toggle). LOWORD(wParam) is the
+            // control id we assigned = its widget index + 1 ⇒ drive the bound control by verb.
+            if (windowFromHwnd(hwnd)) |w| w.onCommand(@truncate(wparam));
+            return 0;
+        },
         else => return DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+fn windowFromHwnd(hwnd: HWND) ?*Window {
+    const p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (p == 0) return null;
+    return @ptrFromInt(@as(usize, @bitCast(p)));
 }
 
 /// A UTF-8 → null-terminated UTF-16 conversion into a caller buffer (Win32 `W` APIs take LPCWSTR).
@@ -129,6 +157,9 @@ fn toWide(buf: []u16, s: []const u8) ![*:0]const u16 {
 pub const Window = struct {
     hwnd: HWND,
     hinst: HINSTANCE,
+    root: ?*prism.Control = null, // the projected tree (for resize relayout)
+    n_widgets: usize = 0,
+    widgets: [MAX_WIDGETS]WidgetEntry = undefined, // control → child-HWND map (resize + WM_COMMAND)
 
     /// Open a top-level window with the native title bar. `title` is the caption text; `width`/`height`
     /// are the outer window size in pixels. Shows the window; call `pumpUntilClosed` to run it.
@@ -176,16 +207,24 @@ pub const Window = struct {
     /// Project a prism `Control` tree into native child widgets. Lay the tree out in pixels against the
     /// client area, then walk it: each control that maps to a native widget (`vtable.widget`) becomes a
     /// child HWND at its arranged rect; LAYOUT-ONLY controls (panels, decorators) make no HWND — they
-    /// only positioned their children. BASELINE: created once (no relayout on resize yet), no command
-    /// wiring (native checkboxes still self-toggle); both come in later slices.
+    /// only position their children. Records the control→HWND map so resize can reflow and WM_COMMAND can
+    /// route. Call once; resizing thereafter is handled by `relayout`.
     pub fn present(self: *Window, root: *prism.Control) !void {
+        self.root = root;
+        self.n_widgets = 0;
+        _ = SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, @bitCast(@intFromPtr(self)));
+        self.layoutTree();
+        try self.realize(root);
+    }
+
+    fn layoutTree(self: *Window) void {
+        const root = self.root orelse return;
         var rc: RECT = undefined;
         _ = GetClientRect(self.hwnd, &rc);
         const w: u16 = @intCast(@max(0, rc.right - rc.left));
         const h: u16 = @intCast(@max(0, rc.bottom - rc.top));
         _ = root.measure(.{ .w = w, .h = h }, layout_px);
         root.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
-        try self.realize(root);
     }
 
     fn realize(self: *Window, c: *prism.Control) !void {
@@ -198,6 +237,7 @@ pub const Window = struct {
                 .checkbox => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX },
             };
             var buf: [512]u16 = undefined;
+            const id = self.n_widgets + 1; // control id = widget index + 1 (WM_COMMAND LOWORD)
             const child = CreateWindowExW(
                 0,
                 mapped[0],
@@ -208,16 +248,43 @@ pub const Window = struct {
                 @intCast(r.w),
                 @intCast(r.h),
                 self.hwnd,
-                null,
+                @ptrFromInt(id), // hMenu doubles as the child's control id
                 self.hinst,
                 null,
             );
             if (child != null) {
                 if (GetStockObject(DEFAULT_GUI_FONT)) |font| _ = SendMessageW(child, WM_SETFONT, @intFromPtr(font), 1);
                 if (spec.kind == .checkbox and spec.checked) _ = SendMessageW(child, BM_SETCHECK, 1, 0);
+                if (self.n_widgets < self.widgets.len) {
+                    self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind };
+                    self.n_widgets += 1;
+                }
             }
         }
         for (c.vtable.children(c)) |child| try self.realize(child);
+    }
+
+    /// Re-lay-out the tree for the current client size and move every child widget to its new rect.
+    fn relayout(self: *Window) void {
+        if (self.root == null) return;
+        self.layoutTree();
+        for (self.widgets[0..self.n_widgets]) |e| {
+            const r = e.control.rect;
+            _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), @intCast(r.h), 1);
+        }
+    }
+
+    /// A child widget was activated: drive its control by verb (button → invoke, checkbox → toggle), so
+    /// the click runs the SAME cap-checked action path an agent or the keyboard would.
+    fn onCommand(self: *Window, id: u16) void {
+        if (id == 0 or id > self.n_widgets) return;
+        const e = self.widgets[id - 1];
+        const verb: prism.Verb = switch (e.kind) {
+            .button => .invoke,
+            .checkbox => .toggle, // the native auto-checkbox already flipped its own display; mirror it
+            .label => return,
+        };
+        prism.invokeAction(e.control, verb, .{}) catch {}; // denied (cap-gated) ⇒ no effect
     }
 
     /// Run the standard message loop until the window is closed (WM_QUIT). Blocks.

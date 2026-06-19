@@ -9,9 +9,15 @@ const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 
+/// Stacking axis. `vertical` (default) stacks top-to-bottom across the panel's width; `horizontal`
+/// stacks left-to-right down the panel's height — the cross axis gets the full extent, the main axis
+/// sums (WPF's StackPanel.Orientation).
+pub const Orientation = enum { vertical, horizontal };
+
 pub const StackPanel = struct {
     control: Control,
     children: []const *Control,
+    orientation: Orientation = .vertical,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
 
@@ -21,25 +27,53 @@ pub const StackPanel = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *StackPanel = @fieldParentPtr("control", c);
-        var w: u16 = 0;
-        var h: u16 = 0;
+        var main: u16 = 0; // along the stacking axis (sum); cross = max
+        var cross: u16 = 0;
         for (self.children) |child| {
-            const remaining = Size{ .w = avail.w, .h = if (avail.h > h) avail.h - h else 0 };
+            const remaining = switch (self.orientation) {
+                .vertical => Size{ .w = avail.w, .h = if (avail.h > main) avail.h - main else 0 },
+                .horizontal => Size{ .w = if (avail.w > main) avail.w - main else 0, .h = avail.h },
+            };
             const d = child.measure(remaining, ctx);
-            w = @max(w, d.w);
-            h +|= d.h; // saturating: a child wanting more than fits is clamped by Arrange, not here
+            switch (self.orientation) {
+                .vertical => {
+                    cross = @max(cross, d.w);
+                    main +|= d.h; // saturating: an overflowing child is clamped by Arrange, not here
+                },
+                .horizontal => {
+                    cross = @max(cross, d.h);
+                    main +|= d.w;
+                },
+            }
         }
-        return .{ .w = w, .h = h };
+        return switch (self.orientation) {
+            .vertical => .{ .w = cross, .h = main },
+            .horizontal => .{ .w = main, .h = cross },
+        };
     }
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *StackPanel = @fieldParentPtr("control", c);
-        var y = final.y;
-        const bottom = final.y +| final.h;
-        for (self.children) |child| {
-            if (y >= bottom) break; // out of vertical room — remaining children get a zero-height slot
-            const ch = @min(child.desired.h, bottom - y);
-            child.arrange(.{ .x = final.x, .y = y, .w = final.w, .h = ch });
-            y +|= ch;
+        switch (self.orientation) {
+            .vertical => {
+                var y = final.y;
+                const bottom = final.y +| final.h;
+                for (self.children) |child| {
+                    if (y >= bottom) break; // out of room — remaining children get a zero-size slot
+                    const ch = @min(child.desired.h, bottom - y);
+                    child.arrange(.{ .x = final.x, .y = y, .w = final.w, .h = ch });
+                    y +|= ch;
+                }
+            },
+            .horizontal => {
+                var x = final.x;
+                const right = final.x +| final.w;
+                for (self.children) |child| {
+                    if (x >= right) break;
+                    const cw = @min(child.desired.w, right - x);
+                    child.arrange(.{ .x = x, .y = final.y, .w = cw, .h = final.h });
+                    x +|= cw;
+                }
+            },
         }
     }
     fn renderFn(c: *const Control, s: *Surface) void {
@@ -59,6 +93,19 @@ const TextBlock = @import("../text_block.zig").TextBlock;
 test "StackPanel: layout-only — no native widget (it only positions its children)" {
     const sp = StackPanel.init(&.{});
     try testing.expect(sp.control.vtable.widget == null);
+}
+
+test "StackPanel(horizontal): measure sums widths + takes the max height; arrange flows left-to-right" {
+    var a = TextBlock.init("ab"); // 2 wide
+    var b = TextBlock.init("cdef"); // 4 wide
+    var sp = StackPanel.init(&.{ &a.control, &b.control });
+    sp.orientation = .horizontal;
+    const d = sp.control.measure(.{ .w = 40, .h = 3 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 6), d.w); // 2 + 4 along the main (x) axis
+    try testing.expectEqual(@as(u16, 1), d.h); // max child height on the cross axis
+    sp.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 1 });
+    try testing.expectEqual(@as(u16, 0), a.control.rect.x); // first child at the left
+    try testing.expectEqual(@as(u16, 2), b.control.rect.x); // second after a's width
 }
 
 test "StackPanel: measure sums child heights + takes the max width" {

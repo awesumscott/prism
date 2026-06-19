@@ -61,6 +61,7 @@ pub const Button = controls.Button;
 pub const Checkbox = controls.Checkbox;
 pub const List = controls.List;
 pub const StackPanel = controls.StackPanel;
+pub const Orientation = controls.Orientation;
 pub const Grid = controls.Grid;
 pub const Track = controls.Track;
 pub const GridPos = controls.GridPos;

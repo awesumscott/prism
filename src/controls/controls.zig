@@ -9,6 +9,7 @@ pub const List = @import("list.zig").List;
 
 const panels = @import("panels/panels.zig");
 pub const StackPanel = panels.StackPanel;
+pub const Orientation = panels.Orientation;
 pub const Grid = panels.Grid;
 pub const Track = panels.Track;
 pub const GridPos = panels.GridPos;
