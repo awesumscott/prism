@@ -47,7 +47,8 @@ cell grid (full UAX-#29 / a drop-in Unicode lib are the same swap).
 **5b — `Grid` + `Border` + focus/routed input.** `Grid` with per-axis `.fixed`/`.auto`/`.star` tracks
 (star = weighted share of the leftover) and (row, col) placement; `Border`, a one-cell box-drawing frame
 decorator; a `FocusRing` (explicit tab order) that owns the `focused` state and routes keys (Tab cycles,
-the rest go to the focused control's `on_key`).
+the rest go to the focused control's `on_key`). `Button` (an interactive leaf) ties these together: it's
+focusable, highlights while focused, and on Enter/Space invokes its own cap-checked action.
 
 **5c — dirty-flag frame scheduler.** `Scheduler.frame()` runs only the dirty passes and skips a fully
 idle frame entirely (no relayout, no paint, no present); the `-Dlive` loop and a resize drive it.
@@ -65,8 +66,11 @@ lib behind the seam), per-subtree incremental measure, a pixel `Surface` backend
 
 ```
 zig build test           # host unit tests (the library; slices 1-5)
-zig build run            # the headless demo (layout dump + live diff + semantic projection + agent-invoke)
-zig build run -Dlive     # the interactive raw-mode loop in your terminal (q/Esc/Ctrl-C quits)
+zig build run            # headless: ONE dashboard tree (Border▸StackPanel▸Grid of Buttons + bound
+                         #   value + Unicode clusters) shown as cell render, minimal diff, idle-skip,
+                         #   column widths, the two semantic projections, and drive-by-verb
+zig build run -Dlive     # interactive: the same dashboard in your terminal — Tab moves focus,
+                         #   Enter/Space invokes the focused button, the bound counter updates (q quits)
 python3 tools/gen-unicode.py <UCD-dir>   # regenerate the Unicode width tables for a new release
 ```
 On WSL, prefix builds with `ZIG_LOCAL_CACHE_DIR=/tmp/prism` (the `/mnt/c` `.zig-cache` can serve stale

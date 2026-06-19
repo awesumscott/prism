@@ -72,20 +72,27 @@ pub const Surface = struct {
         self.set(x, y, c);
         if (width == 2) self.set(x + 1, y, .{ .bytes = [_]u8{0} ** MAX_CLUSTER_BYTES, .len = 0, .width = 0, .cont = true, .fg = fg, .bg = bg });
     }
-    /// Deterministic dump (the verifiable slice-1 output; the live ANSI emit is slice 2). Each row is
-    /// bracketed so the laid-out width is visible. A non-ASCII cluster prints as one '?'; a continuation
-    /// cell prints nothing (its glyph belongs to the wide cell on its left).
+    /// Dump the surface row-by-row, bracketed so the laid-out width is visible (the verifiable demo
+    /// output; the live ANSI emit is slice 2). Emits each cell's actual cluster bytes — a UTF-8 terminal
+    /// renders wide glyphs at their two columns — and skips continuation cells (their glyph belongs to
+    /// the wide cell on their left). Control bytes are shown as '?'.
     pub fn dumpPlain(self: *const Surface) void {
         var y: u16 = 0;
         while (y < self.h) : (y += 1) {
-            var buf: [512]u8 = undefined;
+            var buf: [2048]u8 = undefined;
             var n: usize = 0;
             var x: u16 = 0;
-            while (x < self.w and n < buf.len) : (x += 1) {
+            while (x < self.w) : (x += 1) {
                 const c = self.at(x, y);
                 if (c.cont) continue; // covered by the wide glyph to the left
-                buf[n] = if (c.len == 1 and c.bytes[0] >= 0x20 and c.bytes[0] < 0x7f) c.bytes[0] else '?';
-                n += 1;
+                const g = c.glyph();
+                if (g.len == 1 and (g[0] < 0x20 or g[0] == 0x7f)) {
+                    if (n < buf.len) buf[n] = '?';
+                    n += 1;
+                } else if (n + g.len <= buf.len) {
+                    @memcpy(buf[n..][0..g.len], g);
+                    n += g.len;
+                }
             }
             std.debug.print("|{s}|\n", .{buf[0..n]});
         }
@@ -247,6 +254,20 @@ pub fn Signal(comptime T: type) type {
     };
 }
 
+/// Lay `str`'s grapheme clusters into row `y` starting at `x0`, clipped at column `end` (never
+/// half-drawing a wide glyph). Returns the next free column. The shared text-render primitive used by
+/// `TextBlock` and `Button`.
+pub fn drawText(s: *Surface, x0: u16, y: u16, end: u16, str: []const u8, fg: Color) u16 {
+    var it = unicode.GraphemeIterator.init(str);
+    var x = x0;
+    while (it.next()) |cl| {
+        if (x + cl.width > end) break;
+        s.putCluster(x, y, cl.bytes, cl.width, fg, .default);
+        x +|= cl.width;
+    }
+    return x;
+}
+
 /// A single line of text. Measures + renders by grapheme CLUSTER and display COLUMN (slice 5, via the
 /// `unicode` seam): the width is `displayWidth(text)` clipped to the available width, and render lays
 /// each cluster into its column (a wide glyph taking two), never splitting a multi-byte code point.
@@ -283,13 +304,7 @@ pub const TextBlock = struct {
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const TextBlock = @fieldParentPtr("control", c);
         const r = c.rect;
-        var it = unicode.GraphemeIterator.init(currentText(self));
-        var col: u16 = 0;
-        while (it.next()) |cl| {
-            if (col + cl.width > r.w) break; // no room for this (whole) glyph — never half-draw a wide one
-            s.putCluster(r.x + col, r.y, cl.bytes, cl.width, self.fg, .default);
-            col +|= cl.width;
-        }
+        _ = drawText(s, r.x, r.y, r.x +| r.w, currentText(self), self.fg);
     }
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
@@ -519,6 +534,60 @@ pub const Border = struct {
     fn childrenFn(c: *const Control) []const *Control {
         const self: *const Border = @fieldParentPtr("control", c);
         return (&self.child)[0..1];
+    }
+};
+
+// =================================================================================================
+// Button — an interactive leaf that ties together focus + routed input + the semantic action path. It
+// renders `[ label ]` (highlighted while focused), is focusable, and on Enter/Space invokes its own
+// `.invoke` action (cap-checked through `invokeAction`). Pass the action(s) at construction — typically
+// a static `&.{ .{ .verb = .invoke, .handler = ... } }` — so the slice stays valid (no self-pointer).
+// =================================================================================================
+pub const Button = struct {
+    control: Control,
+    label: []const u8,
+    fg: Color = .default,
+    invoke_caps: CapSet = .{}, // caps the button presents when the user activates it (PUBLIC by default)
+
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
+
+    pub fn init(label: []const u8, actions: []const Action) Button {
+        return .{
+            .control = .{ .vtable = &vtable, .role = .button, .name = label, .actions = actions, .on_key = onKey },
+            .label = label,
+        };
+    }
+
+    fn onKey(c: *Control, key: u21) bool {
+        if (key == '\r' or key == '\n' or key == ' ') { // Enter / Space activate
+            const self: *Button = @fieldParentPtr("control", c);
+            invokeAction(c, .invoke, self.invoke_caps) catch {}; // denied ⇒ no effect (cap-gated)
+            return true;
+        }
+        return false;
+    }
+
+    fn measureFn(c: *Control, avail: Size) Size {
+        const self: *Button = @fieldParentPtr("control", c);
+        const w: u16 = @min(unicode.displayWidth(self.label) +| 4, avail.w); // "[ " + label + " ]"
+        return .{ .w = w, .h = if (avail.h == 0) 0 else 1 };
+    }
+    fn arrangeFn(c: *Control, final: Rect) void {
+        _ = c;
+        _ = final;
+    }
+    fn renderFn(c: *const Control, s: *Surface) void {
+        const self: *const Button = @fieldParentPtr("control", c);
+        const r = c.rect;
+        const end = r.x +| r.w;
+        const col: Color = if (c.sem_state.focused) .yellow else self.fg; // focus cue (fg, diff-visible)
+        var x = drawText(s, r.x, r.y, end, "[ ", col);
+        x = drawText(s, x, r.y, end, self.label, col);
+        _ = drawText(s, x, r.y, end, " ]", col);
+    }
+    fn childrenFn(c: *const Control) []const *Control {
+        _ = c;
+        return &.{};
     }
 };
 
@@ -1142,4 +1211,21 @@ var invoke_sig: ?*Signal([]const u8) = null;
 fn flipSignalHandler(c: *Control) void {
     _ = c;
     if (invoke_sig) |s| s.set("after");
+}
+
+test "Button: focusable, renders [ label ], Enter invokes its action (cap-checked)" {
+    test_invoke_count = 0;
+    var b = Button.init("Go", &.{.{ .verb = .invoke, .handler = testInvokeHandler }});
+    _ = b.control.measure(.{ .w = 40, .h = 1 });
+    try testing.expectEqual(@as(u16, 6), b.control.desired.w); // "[ Go ]" = "[ " + Go + " ]"
+    b.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 1 });
+    var s = try Surface.init(testing.allocator, 6, 1);
+    defer s.deinit(testing.allocator);
+    b.control.render(&s);
+    try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "[")); // chrome
+    try testing.expect(std.mem.eql(u8, s.at(2, 0).glyph(), "G")); // label
+    // Enter routes through on_key → invokeAction (public action) → handler runs
+    try testing.expect(b.control.on_key.?(&b.control, '\r'));
+    try testing.expectEqual(@as(u32, 1), test_invoke_count);
+    try testing.expect(!b.control.on_key.?(&b.control, 'x')); // a non-activating key isn't consumed
 }

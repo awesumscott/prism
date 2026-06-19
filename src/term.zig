@@ -72,33 +72,86 @@ pub const Terminal = struct {
     }
 };
 
-/// The live loop: lay out + render to a back buffer, diff against the front, write the minimal delta,
-/// swap. Every keypress updates a bound `Signal` (so you watch reactivity + the minimal diff over a
-/// real TTY); the terminal is re-sized each frame (resize ⇒ full repaint). `q`/Esc/Ctrl-C quits.
+// ── live-demo state: the buttons' action handlers are plain fn pointers, so they reach the shared
+// counter + its bound signal through file-scope handles. The signal text is double-buffered because
+// `Signal.set` compares by CONTENT — the previous value must stay intact across the compare.
+var g_counter: i32 = 0;
+var g_count_sig: ?*prism.Signal([]const u8) = null;
+var g_count_buf: [2][32]u8 = undefined;
+var g_count_bi: u1 = 0;
+fn refreshCounter() void {
+    if (g_count_sig) |s| {
+        const t = std.fmt.bufPrint(&g_count_buf[g_count_bi], "counter: {d}", .{g_counter}) catch "counter";
+        s.set(t);
+        g_count_bi ^= 1;
+    }
+}
+fn onInc(_: *prism.Control) void {
+    g_counter += 1;
+    refreshCounter();
+}
+fn onDec(_: *prism.Control) void {
+    g_counter -= 1;
+    refreshCounter();
+}
+fn onReset(_: *prism.Control) void {
+    g_counter = 0;
+    refreshCounter();
+}
+
+/// The interactive showcase: a `Border` ▸ `StackPanel` ▸ `Grid` dashboard of focusable `Button`s and a
+/// `Signal`-bound counter, with Unicode cluster text. Tab cycles focus (the focused button highlights);
+/// Enter/Space invokes the focused button's cap-checked action, whose handler writes the bound signal,
+/// so you watch reactivity + focus + the minimal diff over a real TTY. The dirty-flag `Scheduler` means
+/// an idle tick paints nothing. The terminal is re-sized each frame. `q`/Esc/Ctrl-C quits.
 pub fn runLive() !void {
     const alloc = std.heap.page_allocator;
     var term = try Terminal.init();
     defer term.deinit();
 
-    var sbuf: [2][96]u8 = undefined; // double-buffer the status text (the Signal compares by content)
-    var sb: u1 = 0;
-    var status = prism.Signal([]const u8).init("press keys - q to quit");
+    var count = prism.Signal([]const u8).init("counter: 0");
+    g_count_sig = &count;
 
-    var title = prism.TextBlock.init("the enix annex - prism live");
+    var title = prism.TextBlock.init("the enix annex · prism — live");
     title.fg = .green;
     var blank = prism.TextBlock.init("");
-    var line = prism.TextBlock.init("");
-    line.bindText(&status);
-    var hint = prism.TextBlock.init("(Signal -> invalidate -> minimal diff, over a real TTY)");
-    var panel = prism.StackPanel.init(&.{ &title.control, &blank.control, &line.control, &hint.control });
+
+    // a Grid: column 0 = focusable buttons, column 1 = a bound value / sample text / the key hint.
+    var btn_inc = prism.Button.init("Increment", &.{.{ .verb = .invoke, .handler = onInc }});
+    var btn_dec = prism.Button.init("Decrement", &.{.{ .verb = .invoke, .handler = onDec }});
+    var btn_reset = prism.Button.init("Reset", &.{.{ .verb = .invoke, .handler = onReset }});
+    var v_count = prism.TextBlock.init("");
+    v_count.bindText(&count);
+    v_count.fg = .cyan;
+    var v_uni = prism.TextBlock.init("日本 café ☕ 😀 🇺🇸");
+    var v_hint = prism.TextBlock.init("Tab: move focus · Enter/Space: activate · q: quit");
+
+    const cols = [_]prism.Track{ .{ .fixed = 16 }, .{ .star = 1 } };
+    const rows = [_]prism.Track{ .auto, .auto, .auto };
+    const kids = [_]*prism.Control{
+        &btn_inc.control,   &v_count.control,
+        &btn_dec.control,   &v_uni.control,
+        &btn_reset.control, &v_hint.control,
+    };
+    const place = [_]prism.GridPos{
+        .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 1 },
+        .{ .row = 1, .col = 0 }, .{ .row = 1, .col = 1 },
+        .{ .row = 2, .col = 0 }, .{ .row = 2, .col = 1 },
+    };
+    var grid = prism.Grid.init(&cols, &rows, &kids, &place);
+    var stack = prism.StackPanel.init(&.{ &title.control, &blank.control, &grid.control });
+    var border = prism.Border.init(&stack.control);
+    border.fg = .blue;
+
+    const focus_items = [_]*prism.Control{ &btn_inc.control, &btn_dec.control, &btn_reset.control };
+    var ring = prism.FocusRing.init(&focus_items); // explicit tab order
 
     var front = try prism.Surface.init(alloc, term.w, term.h);
     var back = try prism.Surface.init(alloc, term.w, term.h);
     defer front.deinit(alloc);
     defer back.deinit(alloc);
-    var keys: usize = 0;
     var force_full = true;
-    var sched = prism.Scheduler.init(&panel.control); // slice 5c: only relayout/repaint when dirty
+    var sched = prism.Scheduler.init(&border.control);
 
     while (true) {
         const ow = term.w;
@@ -132,11 +185,9 @@ pub fn runLive() !void {
 
         if (term.readByte()) |k| {
             if (k == 'q' or k == 27 or k == 3) break; // q / Esc / Ctrl-C
-            keys += 1;
-            const printable: u8 = if (k >= 0x20 and k < 0x7f) k else '?';
-            const msg = std.fmt.bufPrint(&sbuf[sb], "key #{d}: '{c}' (0x{x:0>2}) - q to quit", .{ keys, printable, k }) catch "key";
-            status.set(msg); // a real change marks dirty ⇒ the next frame paints; a repeat is a no-op
-            sb ^= 1;
+            // Tab cycles focus; Enter/Space route to the focused button → its cap-checked invoke. A
+            // consumed key invalidated something (focus move or the bound signal) ⇒ the next frame paints.
+            _ = ring.handleKey(k);
         }
     }
 }

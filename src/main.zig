@@ -1,17 +1,21 @@
-//! prism demo. Slice 1: build a tree, Measure → Arrange, render to a cell Surface, dump it. Slice 2:
-//! a `Signal`-bound TextBlock — change the signal, observe the invalidation, re-render, and emit the
-//! MINIMAL ANSI delta between frames (shown escaped so it's legible, not interpreted). Headless: no
-//! live TTY needed (the interactive raw-mode loop + resize is slice 3). `zig build run`.
+//! prism demo. Headless (`zig build run`), it builds ONE dashboard tree out of every control —
+//! `Border` ▸ `StackPanel` ▸ `Grid` of `TextBlock`/`Button` rows, with a `Signal`-bound value and
+//! Unicode cluster text — and shows the tree's three projections: the cell render (dumped), the
+//! minimal ANSI diff after a reactive change (slice 5c scheduler skips an idle frame), and the
+//! capability-shaped semantic view + drive-by-verb. `-Dlive` runs the interactive version (term.zig).
 
 const std = @import("std");
 const prism = @import("prism");
 
-// slice 5d: an action handler is a plain fn pointer (no closures), so it reaches its effect target via
-// a file-scope handle set before invocation — here the bound status signal the agent's verb updates.
-var demo_status: ?*prism.Signal([]const u8) = null;
+const ADMIN: prism.Cap = 1; // a held cap that gates Delete + the API-key field
+const SECRET: prism.Cap = 2;
+
+// Action handlers are plain fn pointers (no closures), so they reach their effect via a file-scope
+// handle set before invocation — here the status signal a button's verb writes.
+var g_status: ?*prism.Signal([]const u8) = null;
 fn onSave(c: *prism.Control) void {
     _ = c;
-    if (demo_status) |s| s.set("status: saved by the agent (verb invoke)");
+    if (g_status) |s| s.set("status: saved by the agent (verb invoke)");
 }
 
 fn printEscaped(s: []const u8) void {
@@ -21,106 +25,118 @@ fn printEscaped(s: []const u8) void {
     std.debug.print("\n", .{});
 }
 
+/// A label cell — a `.label`-role TextBlock that also names itself in the semantic tree.
+fn label(text: []const u8) prism.TextBlock {
+    var t = prism.TextBlock.init(text);
+    t.control.role = .label;
+    t.control.name = text;
+    return t;
+}
+
 pub fn main() !void {
-    // `zig build run -Dlive` drives the interactive raw-mode loop (a real TTY); the default is the
-    // headless dump (verifiable without a TTY).
-    if (@import("build_options").live) {
-        return @import("term.zig").runLive();
-    }
+    if (@import("build_options").live) return @import("term.zig").runLive();
 
     const alloc = std.heap.page_allocator;
-    const W: u16 = 44;
-    const H: u16 = 6;
+    const W: u16 = 52;
+    const H: u16 = 9;
 
-    // A data signal bound into the view (explicit-deps: bindText subscribes the TextBlock).
     var status = prism.Signal([]const u8).init("status: idle");
+    g_status = &status;
 
-    var title = prism.TextBlock.init("the enix annex");
+    // ── the dashboard tree: Border ▸ StackPanel ▸ [ title, Grid form ] ──────────────────────────────
+    var title = prism.TextBlock.init("the enix annex · prism");
     title.fg = .green;
-    var blank = prism.TextBlock.init("");
-    var sub = prism.TextBlock.init("prism - signal -> invalidate -> diff");
-    var line = prism.TextBlock.init("");
-    line.bindText(&status); // <-- the binding
 
-    var panel = prism.StackPanel.init(&.{ &title.control, &blank.control, &sub.control, &line.control });
+    // a label/value form as a Grid: col 0 = fixed-width labels, col 1 = star (fills the rest).
+    var l_status = label("status");
+    var v_status = prism.TextBlock.init("");
+    v_status.bindText(&status); // the bound value (explicit-deps)
 
-    // A minimal "frame": lay out + render into `dst`. (The dirty-flag-driven scheduler that skips
-    // unchanged work is slice 3; here we always lay out so the diff is the star.)
-    const frame = struct {
-        fn render(root: *prism.Control, dst: *prism.Surface, w: u16, h: u16) void {
-            _ = root.measure(.{ .w = w, .h = h });
-            root.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
-            @memset(dst.cells, .{});
-            root.render(dst);
-        }
-    }.render;
+    var l_uni = label("unicode");
+    var v_uni = prism.TextBlock.init("日本 café ☕ 😀 🇺🇸"); // wide CJK + combining + emoji + a flag
+    v_uni.fg = .cyan;
 
+    var l_save = label("save");
+    var btn_save = prism.Button.init("Save", &.{.{ .verb = .invoke, .handler = onSave }}); // public
+    var l_del = label("delete");
+    var btn_del = prism.Button.init("Delete", &.{.{ .verb = .invoke, .cap = ADMIN }}); // gated
+
+    var l_key = label("api key");
+    var v_key = prism.TextBlock.init("sk-•••");
+    v_key.control.role = .field;
+    v_key.control.name = "API key";
+    v_key.control.observe_cap = SECRET; // unobservable without SECRET…
+    v_key.control.tombstone = true; // …but sealed (disclosed as existing), not silently omitted
+
+    const cols = [_]prism.Track{ .{ .fixed = 9 }, .{ .star = 1 } };
+    const rows = [_]prism.Track{ .auto, .auto, .auto, .auto, .auto };
+    const kids = [_]*prism.Control{
+        &l_status.control, &v_status.control,
+        &l_uni.control,    &v_uni.control,
+        &l_save.control,   &btn_save.control,
+        &l_del.control,    &btn_del.control,
+        &l_key.control,    &v_key.control,
+    };
+    const place = [_]prism.GridPos{
+        .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 1 },
+        .{ .row = 1, .col = 0 }, .{ .row = 1, .col = 1 },
+        .{ .row = 2, .col = 0 }, .{ .row = 2, .col = 1 },
+        .{ .row = 3, .col = 0 }, .{ .row = 3, .col = 1 },
+        .{ .row = 4, .col = 0 }, .{ .row = 4, .col = 1 },
+    };
+    var form = prism.Grid.init(&cols, &rows, &kids, &place);
+    form.control.role = .group;
+    form.control.name = "settings";
+
+    var stack = prism.StackPanel.init(&.{ &title.control, &form.control });
+    var border = prism.Border.init(&stack.control);
+    border.fg = .blue;
+
+    // ── projection 1: the cell render (driven by the dirty-flag Scheduler) ───────────────────────────
     var front = try prism.Surface.init(alloc, W, H);
     defer front.deinit(alloc);
     var back = try prism.Surface.init(alloc, W, H);
     defer back.deinit(alloc);
+    var sched = prism.Scheduler.init(&border.control);
+    const area = prism.Rect{ .x = 0, .y = 0, .w = W, .h = H };
 
-    // Frame 1.
-    frame(&panel.control, &front, W, H);
-    std.debug.print("frame 1:\n", .{});
+    _ = sched.frame(&front, area); // first frame: the tree starts dirty ⇒ lays out + paints
+    std.debug.print("one tree → cell render (Border ▸ StackPanel ▸ Grid; Button + Unicode clusters):\n", .{});
     front.dumpPlain();
 
-    // A data change. Note the binding invalidates the bound node's measure (its width may change).
-    line.control.needs_measure = false; // clear to observe the effect
-    status.set("status: 3 windows, 1 agent attached");
-    std.debug.print("\nafter status.set(): line.needs_measure = {}\n", .{line.control.needs_measure});
-
-    // Frame 2 + the minimal delta between them.
-    frame(&panel.control, &back, W, H);
-    std.debug.print("\nframe 2:\n", .{});
-    back.dumpPlain();
-
+    // ── projection 1b: a reactive change → the minimal ANSI diff; then an idle frame is skipped ──────
+    status.set("status: 3 windows · 1 agent attached"); // changing the bound signal invalidates v_status
+    const painted = sched.frame(&back, area);
     var delta = prism.AnsiBuf{};
     prism.diffToAnsi(&front, &back, &delta);
-    std.debug.print("\nminimal ANSI delta ({d} cells, {d} bytes):\n", .{ delta.changed, delta.slice().len });
+    std.debug.print("\nstatus signal changed → painted={}, minimal delta ({d} cells, {d} bytes):\n", .{ painted, delta.changed, delta.slice().len });
     printEscaped(delta.slice());
+    std.debug.print("next frame with no change → scheduler paints? {} (idle ⇒ skipped)\n", .{sched.frame(&back, area)});
 
-    // --- slice 3: the semantic projection — the SAME tree seen through two cap-sets --------------
-    const ADMIN: prism.Cap = 1;
-    const SECRET: prism.Cap = 2;
-    var save = prism.TextBlock.init("Save");
-    save.control.role = .button;
-    save.control.name = "Save";
-    save.control.actions = &.{.{ .verb = .invoke, .handler = onSave }}; // public, with an effect
-    var del = prism.TextBlock.init("Delete");
-    del.control.role = .button;
-    del.control.name = "Delete";
-    del.control.actions = &.{.{ .verb = .invoke, .cap = ADMIN }}; // gated
-    var key = prism.TextBlock.init("k");
-    key.control.role = .field;
-    key.control.name = "API key";
-    key.control.observe_cap = SECRET;
-    key.control.tombstone = true; // sealed, not omitted
-    var form = prism.StackPanel.init(&.{ &save.control, &del.control, &key.control });
-    form.control.role = .group;
-    form.control.name = "settings";
+    // ── projection 1c: column-accurate measurement (display width, not byte length) ──────────────────
+    std.debug.print("\ndisplay width (columns, not bytes):\n", .{});
+    inline for (.{ "café", "日本", "😀", "🇺🇸", "e\u{0301}" }) |sample| {
+        std.debug.print("  \"{s}\"  bytes={d}  columns={d}\n", .{ sample, sample.len, prism.unicode.displayWidth(sample) });
+    }
 
-    std.debug.print("\nsemantic view - untrusted agent (caps: none):\n", .{});
+    // ── projection 2: the capability-shaped semantic view — the SAME tree, two cap-sets ──────────────
+    std.debug.print("\nsemantic view — untrusted agent (caps: none):\n", .{});
     var agent = prism.SemanticText{};
     prism.semanticView(&form.control, .{}, &agent);
     std.debug.print("{s}", .{agent.slice()});
 
-    std.debug.print("\nsemantic view - the user (caps: admin + secret):\n", .{});
+    std.debug.print("\nsemantic view — the user (caps: admin + secret):\n", .{});
     var owner = prism.SemanticText{};
     prism.semanticView(&form.control, .{ .held = &.{ ADMIN, SECRET } }, &owner);
     std.debug.print("{s}", .{owner.slice()});
 
-    // --- slice 5d: the agent DRIVES the ui by verb, cap-checked ---------------------------------
-    // The untrusted agent (no caps) invokes Save by VERB — the bound `status` signal updates, exactly
-    // as if a person clicked it — then tries the gated Delete and is DENIED by the same cap that hid
-    // Delete's action from its projection above (the projection is discovery; the invoke is enforcement).
-    demo_status = &status;
+    // ── projection 2b: an agent DRIVES the tree by verb, cap-checked ─────────────────────────────────
     std.debug.print("\nagent drives the UI by verb (caps: none):\n", .{});
-    prism.invokeAction(&save.control, .invoke, .{}) catch |e| std.debug.print("  invoke(Save): {s}\n", .{@errorName(e)});
-    std.debug.print("  invoke(Save) -> status is now \"{s}\"\n", .{status.get()});
-    if (prism.invokeAction(&del.control, .invoke, .{})) {
-        std.debug.print("  invoke(Delete) -> invoked\n", .{});
+    prism.invokeAction(&btn_save.control, .invoke, .{}) catch |e| std.debug.print("  invoke(Save): {s}\n", .{@errorName(e)});
+    std.debug.print("  invoke(Save) → status is now \"{s}\"\n", .{status.get()});
+    if (prism.invokeAction(&btn_del.control, .invoke, .{})) {
+        std.debug.print("  invoke(Delete) → invoked\n", .{});
     } else |e| {
-        std.debug.print("  invoke(Delete) -> {s} (no ADMIN cap)\n", .{@errorName(e)});
+        std.debug.print("  invoke(Delete) → {s} (no ADMIN cap; same gate that hid it above)\n", .{@errorName(e)});
     }
 }
