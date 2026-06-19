@@ -10,10 +10,12 @@ pub const List = @import("list.zig").List;
 const panels = @import("panels/panels.zig");
 pub const StackPanel = panels.StackPanel;
 pub const Orientation = panels.Orientation;
+pub const ChildAttrs = panels.ChildAttrs;
 pub const Grid = panels.Grid;
 pub const Track = panels.Track;
 pub const GridPos = panels.GridPos;
 pub const MAX_GRID_TRACKS = panels.MAX_GRID_TRACKS;
+pub const GridChildAttrs = panels.GridChildAttrs;
 
 const decorators = @import("decorators/decorators.zig");
 pub const Border = decorators.Border;

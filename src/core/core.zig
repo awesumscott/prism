@@ -5,6 +5,8 @@
 const geometry = @import("geometry.zig");
 pub const Size = geometry.Size;
 pub const Rect = geometry.Rect;
+pub const Thickness = geometry.Thickness;
+pub const Alignment = geometry.Alignment;
 
 const cell = @import("cell.zig");
 pub const Color = cell.Color;
