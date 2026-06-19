@@ -113,6 +113,10 @@ pub const NumericUpDown = controls.NumericUpDown;
 pub const Image = controls.Image;
 pub const Expander = controls.Expander;
 pub const ToolBar = controls.ToolBar;
+pub const StatusBar = controls.StatusBar; // bottom-docked text-pane strip (→ win32 msctls_statusbar32)
+// Modal-message + menu neutral MODELS (transient interaction / command structures, not retained controls).
+pub const message_box = controls.message_box; // prism.message_box.Request / .Result / .messageBox-via-backend
+pub const menu = controls.menu; // prism.menu.MenuItem / .parseMnemonic
 
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
 pub const FocusRing = @import("input/input.zig").FocusRing;

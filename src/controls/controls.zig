@@ -53,6 +53,10 @@ pub const NumericUpDown = @import("numeric_up_down.zig").NumericUpDown;
 pub const Image = @import("image.zig").Image;
 pub const Expander = @import("expander.zig").Expander;
 pub const ToolBar = @import("tool_bar.zig").ToolBar;
+pub const StatusBar = @import("status_bar.zig").StatusBar;
+// Modal-message + menu MODELS (not retained controls — transient interaction / command structures).
+pub const message_box = @import("message_box.zig");
+pub const menu = @import("menu.zig");
 
 test {
     _ = @import("text_block.zig");
@@ -76,4 +80,7 @@ test {
     _ = @import("image.zig");
     _ = @import("expander.zig");
     _ = @import("tool_bar.zig");
+    _ = @import("status_bar.zig");
+    _ = @import("message_box.zig");
+    _ = @import("menu.zig");
 }

@@ -113,6 +113,15 @@ extern "gdi32" fn GetTextMetricsW(HDC, *TEXTMETRICW) callconv(.winapi) BOOL;
 extern "user32" fn SetTimer(HWND, UINT_PTR, UINT, ?*anyopaque) callconv(.winapi) UINT_PTR;
 extern "user32" fn KillTimer(HWND, UINT_PTR) callconv(.winapi) BOOL;
 extern "user32" fn GetSysColor(i32) callconv(.winapi) DWORD; // reads a COLOR_* system color as 0x00BBGGRR
+// MessageBoxW — the OS modal: title + text + a MB_* style (button set | icon), returns an ID* result code.
+extern "user32" fn MessageBoxW(HWND, LPCWSTR, LPCWSTR, UINT) callconv(.winapi) i32;
+// HMENU bar/popup builders (winuser.h): build a tree, then SetMenu attaches the bar to the window.
+extern "user32" fn CreateMenu() callconv(.winapi) HMENU;
+extern "user32" fn CreatePopupMenu() callconv(.winapi) HMENU;
+extern "user32" fn AppendMenuW(HMENU, UINT, UINT_PTR, LPCWSTR) callconv(.winapi) BOOL;
+extern "user32" fn SetMenu(HWND, HMENU) callconv(.winapi) BOOL;
+extern "user32" fn DestroyMenu(HMENU) callconv(.winapi) BOOL;
+extern "user32" fn DestroyWindow(HWND) callconv(.winapi) BOOL;
 
 const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF0000; // caption + sysmenu + thickframe + min/max box
 const WS_CHILD: DWORD = 0x40000000;
@@ -134,6 +143,21 @@ const WM_COMMAND: UINT = 0x0111;
 const WM_SETFONT: UINT = 0x0030;
 const WM_TIMER: UINT = 0x0113;
 const BM_SETCHECK: UINT = 0x00F1;
+
+// ── MessageBoxW MB_* flags (winuser.h): a button-set flag OR'd with an icon flag; the return is an ID*. ─
+const MB_OK: UINT = 0x00000000;
+const MB_OKCANCEL: UINT = 0x00000001;
+const MB_YESNOCANCEL: UINT = 0x00000003;
+const MB_YESNO: UINT = 0x00000004;
+const MB_ICONERROR: UINT = 0x00000010; // = MB_ICONHAND / MB_ICONSTOP
+const MB_ICONQUESTION: UINT = 0x00000020;
+const MB_ICONWARNING: UINT = 0x00000030; // = MB_ICONEXCLAMATION
+const MB_ICONINFORMATION: UINT = 0x00000040; // = MB_ICONASTERISK
+// The IDOK/… return codes MessageBoxW yields (winuser.h).
+const IDOK: i32 = 1;
+const IDCANCEL: i32 = 2;
+const IDYES: i32 = 6;
+const IDNO: i32 = 7;
 
 // ── BUTTON styles for the new BUTTON-family kinds (winuser.h). ───────────────────────────────────────
 const BS_AUTORADIOBUTTON: DWORD = 0x0009; // a self-managing radio button (mutual exclusion within a group)
@@ -174,6 +198,21 @@ const TCITEMW = extern struct {
     lParam: LPARAM = 0,
 };
 
+// ── STATUSBAR (msctls_statusbar32) styles + messages (commctrl.h). ───────────────────────────────────
+const SBARS_SIZEGRIP: DWORD = 0x0100; // a sizing grip at the bottom-right (matches an overlapped window)
+const CCS_BOTTOM: DWORD = 0x00000003; // auto-dock to the parent's bottom edge (the status-bar default)
+const SB_SETPARTS: UINT = 0x0404; // WM_USER+4 — set the part boundaries: wParam = nParts, lParam = *i32[nParts]
+const SB_SETTEXTW: UINT = 0x040B; // WM_USER+11 — set part text: wParam = part index (| draw flags), lParam = LPCWSTR
+const STATUS_MAX_PARTS = 8; // we cap a bar's panes (a status bar rarely has more); extra panes are dropped
+
+// ── MENU (HMENU) — bar/popup builders + attach (winuser.h). ──────────────────────────────────────────
+const MF_STRING: UINT = 0x00000000; // a text menu item
+const MF_POPUP: UINT = 0x00000010; // the item opens a submenu (uIDNewItem is the submenu HMENU)
+const MF_SEPARATOR: UINT = 0x00000800; // a separator line (uIDNewItem + lpNewItem ignored)
+const MENU_ID_BASE: u16 = 0x8000; // menu command ids live at 0x8000+ — ABOVE the child-control id range
+//   (child ids = widget index + 1, ≤ MAX_WIDGETS = 128), so menu + widget command ids never collide.
+const MAX_MENU_COMMANDS = 256; // the menu-id table size (command leaves we can route); excess leaves drop
+
 const SYNC_TIMER_ID: UINT_PTR = 1; // our reactive-sync tick (Window.startSync installs it)
 const SYNC_TIMER_MS: UINT = 50; // ~20 Hz: cheap, and sync only touches controls flagged dirty
 const COLOR_WINDOW: usize = 5; // window client-area background (white) — standard-control default
@@ -193,6 +232,17 @@ fn makeLong(low: i32, high: i32) LPARAM {
 // A realized widget: the control it came from, its child HWND, and its kind (for resize + WM_COMMAND).
 const WidgetEntry = struct { control: *prism.Control, hwnd: HWND, kind: prism.WidgetKind };
 
+// A menu leaf's recorded command: the action to run + its opaque ctx. The id it lives at is its index in
+// the Window's `menu_cmds` table + MENU_ID_BASE, so a WM_COMMAND id ≥ MENU_ID_BASE indexes it directly.
+const MenuCommand = struct { action: *const fn (ctx: ?*anyopaque) void, ctx: ?*anyopaque };
+
+// The neutral menu model the win32 bar builds from.
+const menu_mod = prism.menu;
+
+/// A do-nothing menu action — recorded for an action-less leaf so the table stays dense (the id still
+/// indexes a valid entry; firing it is a no-op).
+fn noopMenuAction(_: ?*anyopaque) void {}
+
 // The standard child-control window classes.
 const cls_static: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("STATIC");
 const cls_button: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("BUTTON");
@@ -202,6 +252,7 @@ const cls_combo: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("COMBOB
 const cls_listbox: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("LISTBOX");
 const cls_trackbar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctls_trackbar32"); // TRACKBAR_CLASS
 const cls_tab: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SysTabControl32"); // WC_TABCONTROL
+const cls_status: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctls_statusbar32"); // STATUSCLASSNAME
 
 // Pixel layout metrics. Native widgets are placed in pixels, so the layout pass runs with a pixel
 // `LayoutContext` (a control's `measure` returns pixel sizes) whose `textWidth` is REAL per-font GDI
@@ -321,6 +372,52 @@ fn nearestPalette(r: u8, g: u8, b: u8) prism.Color {
 const class_name = std.unicode.utf8ToUtf16LeStringLiteral("PrismWindow");
 var class_registered = false;
 
+// ── MessageBox: the neutral modal mapped onto the OS modal (MessageBoxW) ─────────────────────────────
+const mb = prism.message_box;
+
+/// Map the neutral `Buttons` set onto the MB_* button-style flag.
+fn mbButtonFlag(b: mb.Buttons) UINT {
+    return switch (b) {
+        .ok => MB_OK,
+        .ok_cancel => MB_OKCANCEL,
+        .yes_no => MB_YESNO,
+        .yes_no_cancel => MB_YESNOCANCEL,
+    };
+}
+/// Map the neutral `Icon` severity onto the MB_ICON* flag (none ⇒ no icon).
+fn mbIconFlag(i: mb.Icon) UINT {
+    return switch (i) {
+        .none => 0,
+        .info => MB_ICONINFORMATION,
+        .warning => MB_ICONWARNING,
+        .err => MB_ICONERROR,
+    };
+}
+/// Map the MessageBoxW ID* return onto the neutral `Result` (0 / unknown ⇒ `closed`).
+fn mbResult(id: i32) mb.Result {
+    return switch (id) {
+        IDOK => .ok,
+        IDCANCEL => .cancel,
+        IDYES => .yes,
+        IDNO => .no,
+        else => .closed, // 0 = the call failed (e.g. out of resources) or an unrecognized id
+    };
+}
+
+/// Show the OS modal for a neutral `message_box.Request` and return the neutral `Result`. `owner` is the
+/// modal's parent window (so it disables the right window + centers on it), or `null` for an app-modal box
+/// with no owner. This is the win32 backend's realization of the backend-neutral `messageBox` concept —
+/// the SAME `Request` the cell renderer draws drives the OS modal here.
+pub fn messageBox(owner: ?*Window, req: mb.Request) mb.Result {
+    var title_buf: [256]u16 = undefined;
+    var text_buf: [1024]u16 = undefined;
+    const title = toWide(&title_buf, req.title) catch return .closed;
+    const text = toWide(&text_buf, req.text) catch return .closed;
+    const flags = mbButtonFlag(req.buttons) | mbIconFlag(req.icon);
+    const hwnd: HWND = if (owner) |w| w.hwnd else null;
+    return mbResult(MessageBoxW(hwnd, text, title, flags));
+}
+
 /// The baseline WndProc: the only message we handle is WM_DESTROY (window closed) → post WM_QUIT so the
 /// message loop ends. Everything else (incl. WM_CLOSE → default destroy, paint, resize) is the OS
 /// default. As the projection grows this dispatches commands/relayout to the bound tree.
@@ -337,9 +434,14 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             return 0;
         },
         WM_COMMAND => {
-            // A child widget was activated (button click / checkbox toggle). LOWORD(wParam) is the
-            // control id we assigned = its widget index + 1 ⇒ drive the bound control by verb.
-            if (windowFromHwnd(hwnd)) |w| w.onCommand(@truncate(wparam));
+            // LOWORD(wParam) is the command id. Menu commands live at MENU_ID_BASE+ (above the widget id
+            // range = widget index + 1, ≤ MAX_WIDGETS), so the two never collide: route by range. A child
+            // widget activation (button click / checkbox toggle) drives the bound control by verb; a menu
+            // selection runs the recorded MenuItem action.
+            if (windowFromHwnd(hwnd)) |w| {
+                const id: u16 = @truncate(wparam);
+                if (id >= MENU_ID_BASE) w.onMenuCommand(id) else w.onCommand(id);
+            }
             return 0;
         },
         WM_TIMER => {
@@ -396,12 +498,41 @@ fn insertTabs(hwnd: HWND, titles: []const []const u8) void {
     }
 }
 
+/// Set a status bar's parts + each part's text. `SB_SETPARTS` takes an array of right-edge x-coordinates
+/// (the last = -1 means "extend to the bar's right edge"); we divide the bar's client width into equal
+/// panes. Then `SB_SETTEXTW` sets each part's text. Panes beyond STATUS_MAX_PARTS are dropped (rare).
+fn setStatusParts(hwnd: HWND, panes: []const []const u8) void {
+    const n = @min(panes.len, STATUS_MAX_PARTS);
+    if (n == 0) return;
+    var rc: RECT = undefined;
+    _ = GetClientRect(hwnd, &rc);
+    const total: i32 = @max(0, rc.right - rc.left);
+    var edges: [STATUS_MAX_PARTS]i32 = undefined;
+    const share = @divTrunc(total, @as(i32, @intCast(n)));
+    for (0..n) |i| {
+        edges[i] = if (i + 1 == n) -1 else share * @as(i32, @intCast(i + 1)); // last part fills to the edge
+    }
+    _ = SendMessageW(hwnd, SB_SETPARTS, n, @bitCast(@intFromPtr(&edges)));
+    var buf: [512]u16 = undefined;
+    for (panes[0..n], 0..) |pane, i| {
+        if (toWide(&buf, pane)) |wide| {
+            _ = SendMessageW(hwnd, SB_SETTEXTW, i, @bitCast(@intFromPtr(wide)));
+        } else |_| {}
+    }
+}
+
 pub const Window = struct {
     hwnd: HWND,
     hinst: HINSTANCE,
     root: ?*prism.Control = null, // the projected tree (for resize relayout)
     n_widgets: usize = 0,
     widgets: [MAX_WIDGETS]WidgetEntry = undefined, // control → child-HWND map (resize + WM_COMMAND)
+    // Menu command table: index = (menu command id − MENU_ID_BASE). A leaf MenuItem's {action, ctx} is
+    // recorded at its assigned id when the bar is built, so a WM_COMMAND whose id ≥ MENU_ID_BASE routes
+    // to its action. Menu ids live ABOVE the widget id range, so the two never collide.
+    n_menu_cmds: usize = 0,
+    menu_cmds: [MAX_MENU_COMMANDS]MenuCommand = undefined,
+    hmenu: HMENU = null, // the attached menu bar (for teardown)
 
     /// Open a top-level window with the native title bar. `title` is the caption text; `width`/`height`
     /// are the outer window size in pixels. Shows the window; call `pumpUntilClosed` to run it.
@@ -440,10 +571,73 @@ pub const Window = struct {
         return .{ .hwnd = hwnd, .hinst = hinst };
     }
 
+    /// Close the window (destroy it ⇒ WM_DESTROY ⇒ the message loop ends). Used by a menu/command that
+    /// quits (e.g. File ▸ Exit after a confirm MessageBox).
+    pub fn close(self: *Window) void {
+        _ = DestroyWindow(self.hwnd);
+    }
+
     /// Update the title-bar caption text.
     pub fn setTitle(self: *Window, title: []const u8) !void {
         var buf: [256]u16 = undefined;
         _ = SetWindowTextW(self.hwnd, try toWide(&buf, title));
+    }
+
+    /// Build a native HMENU bar from the neutral `menu.MenuItem` forest (the top-level items are the bar's
+    /// entries; each branch becomes a popup submenu, each leaf a command). Attaches it via `SetMenu`. Leaf
+    /// command ids are namespaced at MENU_ID_BASE+ (above the widget id range) and routed by `onMenuCommand`
+    /// on WM_COMMAND. A leaf with no `action` is still shown but does nothing (id reserved, action null →
+    /// not recorded, so it's inert). Call after `open`; safe to call once (rebuild = a noted follow-on —
+    /// `DestroyMenu` the old bar first). Returns `error.MenuFull` if the model exceeds MAX_MENU_COMMANDS.
+    pub fn setMenu(self: *Window, items: []const menu_mod.MenuItem) !void {
+        self.n_menu_cmds = 0;
+        const bar = CreateMenu() orelse return error.CreateMenuFailed;
+        try self.appendItems(bar, items);
+        if (SetMenu(self.hwnd, bar) == 0) {
+            _ = DestroyMenu(bar);
+            return error.SetMenuFailed;
+        }
+        self.hmenu = bar;
+    }
+
+    /// Append the neutral `items` into the win32 `hmenu` (preorder): a separator → MF_SEPARATOR; a branch →
+    /// a CreatePopupMenu recursed into, then MF_POPUP|MF_STRING; a leaf → MF_STRING with a fresh command id.
+    /// USER32 parses the raw `&`-bearing label natively (so Alt-mnemonics work), so we pass `label` straight
+    /// through. The neutral `parseMnemonic` stays available for backends that draw their own menus.
+    fn appendItems(self: *Window, hmenu: HMENU, items: []const menu_mod.MenuItem) !void {
+        var buf: [256]u16 = undefined;
+        for (items) |it| {
+            if (it.isSeparator()) {
+                _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, null);
+                continue;
+            }
+            const label = toWide(&buf, it.label) catch continue; // a bad label ⇒ skip this item
+            if (it.isBranch()) {
+                const popup = CreatePopupMenu() orelse return error.CreateMenuFailed;
+                try self.appendItems(popup, it.children); // recurse: nested submenus supported
+                _ = AppendMenuW(hmenu, MF_POPUP | MF_STRING, @intFromPtr(popup), label);
+            } else {
+                // a leaf: assign a command id (MENU_ID_BASE + table index); record its action for routing
+                if (self.n_menu_cmds >= MAX_MENU_COMMANDS) return error.MenuFull;
+                const id: UINT_PTR = MENU_ID_BASE + self.n_menu_cmds;
+                if (it.action) |act| {
+                    self.menu_cmds[self.n_menu_cmds] = .{ .action = act, .ctx = it.ctx };
+                } else {
+                    self.menu_cmds[self.n_menu_cmds] = .{ .action = noopMenuAction, .ctx = null };
+                }
+                self.n_menu_cmds += 1;
+                _ = AppendMenuW(hmenu, MF_STRING, id, label);
+            }
+        }
+    }
+
+    /// A menu command id (≥ MENU_ID_BASE) fired: run its recorded action. Out-of-range ⇒ ignored.
+    fn onMenuCommand(self: *Window, id: u16) void {
+        if (id < MENU_ID_BASE) return;
+        const idx: usize = id - MENU_ID_BASE;
+        if (idx >= self.n_menu_cmds) return;
+        const cmd = self.menu_cmds[idx];
+        cmd.action(cmd.ctx);
     }
 
     /// Project a prism `Control` tree into native child widgets. Lay the tree out in pixels against the
@@ -495,6 +689,10 @@ pub const Window = struct {
                 .listbox => .{ cls_listbox, WS_CHILD | WS_VISIBLE | WS_BORDER | LBS_NOTIFY | WS_VSCROLL },
                 // A tab strip; one TCITEMW per page-title inserted after create.
                 .tab => .{ cls_tab, WS_CHILD | WS_VISIBLE },
+                // A bottom-docked status strip; parts + per-part text set after create (SB_SETPARTS/SETTEXTW).
+                // CCS_BOTTOM auto-docks it to the window's bottom (the OS sizes it across the width), so its
+                // arranged rect is advisory — the status bar ignores it and docks itself.
+                .statusbar => .{ cls_status, WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP | CCS_BOTTOM },
             };
             var buf: [512]u16 = undefined;
             const id = self.n_widgets + 1; // control id = widget index + 1 (WM_COMMAND LOWORD)
@@ -536,6 +734,7 @@ pub const Window = struct {
                         if (spec.items.len > 0) _ = SendMessageW(child, LB_SETCURSEL, @min(spec.selected, spec.items.len - 1), 0);
                     },
                     .tab => insertTabs(child, spec.items),
+                    .statusbar => setStatusParts(child, spec.items),
                     else => {},
                 }
                 if (self.n_widgets < self.widgets.len) {
@@ -597,6 +796,8 @@ pub const Window = struct {
                 // The tab strip's selected page is OS-driven; the page-content HWND swap on TCN_SELCHANGE
                 // is the noted follow-on (we realize the strip, not the page swap), so no sync push here.
                 .tab => {},
+                // Re-push the pane texts (a bound pane Signal changed) — re-divides parts + sets each text.
+                .statusbar => setStatusParts(e.hwnd, spec.items),
             }
             e.control.needs_render = false; // pushed ⇒ clean, so we don't re-push every tick
         }
@@ -625,7 +826,8 @@ pub const Window = struct {
             .label, .edit, .progress, .group => return, // not WM_COMMAND-activated leaves (group is decorative)
             // combo/listbox selection (CBN_SELCHANGE / LBN_SELCHANGE) carries the HIWORD notify code, not yet
             // decoded — selection change routing is a noted follow-on; slider change is WM_HSCROLL (deferred).
-            .combo, .listbox, .slider, .tab => return,
+            // statusbar isn't WM_COMMAND-activated (its panes are display-only).
+            .combo, .listbox, .slider, .tab, .statusbar => return,
         };
         prism.invokeAction(e.control, verb, .{}) catch {}; // denied (cap-gated) ⇒ no effect
     }
