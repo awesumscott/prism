@@ -13,7 +13,7 @@
 //!   input/        FocusRing + routed input
 //!   scheduling/   the dirty-flag frame scheduler
 //!   semantic/     semanticView · invokeAction · the text sink
-//!   backends/     term.zig — the POSIX raw-mode backend (-Dlive);   main.zig — the demo
+//!   backends/     terminal — the `prism_terminal` runtime (separate module; demos live in examples/)
 
 // ── core substrate ────────────────────────────────────────────────────────────────────────────────
 const core = @import("core/core.zig");

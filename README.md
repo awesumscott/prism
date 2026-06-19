@@ -28,15 +28,17 @@ controls/     text_block · button · checkbox · list  the widgets (list = dyna
 input/        focus — FocusRing + routed input
 scheduling/   scheduler — the dirty-flag frame scheduler
 semantic/     projection (semanticView · invokeAction) · text_sink (SemanticText)
-backends/     terminal — dispatcher + the shared live loop (-Dlive); selects per target:
+backends/     terminal — the `prism_terminal` runtime (Terminal dispatcher + the frame loop `run`):
                 term_posix (Linux/macOS/BSD) · term_windows (Win32 console) · enix (seam → render.vga_text)
-main.zig      the demo (headless + -Dlive)
+
+examples/     standalone programs (each its own exe + `zig build run-<name>`):
+                projections (headless tour — the default `zig build run`) · dashboard (interactive, needs a TTY)
 ```
 
 Builds for Linux, macOS, and Windows from one tree — the library is platform-free, so only the
 `backends/` terminal struct differs per OS (comptime-selected by `@import("builtin").os.tag`). Zig
-cross-compiles, e.g. `zig build -Dlive -Dtarget=x86_64-windows-gnu`. Enix presents via the display
-server (future) or the VGA text-mode core (`render/vga_text.zig`, host-tested).
+cross-compiles, e.g. `zig build -Dtarget=x86_64-windows-gnu`. Enix presents via the display server
+(future) or the VGA text-mode core (`render/vga_text.zig`, host-tested).
 
 The `-Dlive` demo is **confirmed running on Linux, macOS, and Windows** (2026-06-19; Windows in both
 `cmd` and PowerShell) — focus/arrows/activation and terminal-resize reflow all working.

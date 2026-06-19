@@ -1,37 +1,58 @@
 const std = @import("std");
 
+// Each example program in `examples/` is built as its own executable + a `run-<name>` step. Add one by
+// appending here (set `.terminal` if it drives an interactive TTY via the `prism_terminal` runtime).
+// Examples may share code via a plain relative `@import("foo.zig")` — the imported file joins the
+// example's module and inherits its `prism`/`prism_terminal` imports.
+const examples = [_]struct { name: []const u8, terminal: bool }{
+    .{ .name = "projections", .terminal = false }, // headless projections tour (default `run`)
+    .{ .name = "dashboard", .terminal = true }, // interactive dashboard (needs a real TTY)
+};
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
-    // The library module, importable by other annex projects / the eventual Enix adoption.
+    // The platform-free library, importable by other annex projects / the eventual Enix adoption.
     const prism = b.addModule("prism", .{
         .root_source_file = b.path("src/prism.zig"),
         .target = target,
         .optimize = optimize,
     });
 
-    // `-Dlive` selects the interactive raw-mode loop over the headless demo.
-    const options = b.addOptions();
-    options.addOption(bool, "live", b.option(bool, "live", "Run the interactive raw-mode loop (a real TTY) instead of the headless demo") orelse false);
-
-    const demo = b.addExecutable(.{
-        .name = "prism-demo",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "prism", .module = prism },
-                .{ .name = "build_options", .module = options.createModule() },
-            },
-        }),
+    // The hosted-terminal app runtime (Terminal dispatcher + the frame loop). Depends on `prism`; kept
+    // separate so the library stays platform-free + host-tested.
+    const prism_terminal = b.addModule("prism_terminal", .{
+        .root_source_file = b.path("src/backends/terminal.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = prism }},
     });
-    b.installArtifact(demo);
 
-    const run = b.addRunArtifact(demo);
-    if (b.args) |args| run.addArgs(args);
-    b.step("run", "Run the prism demo").dependOn(&run.step);
+    inline for (examples) |ex| {
+        var imports: []const std.Build.Module.Import = &.{.{ .name = "prism", .module = prism }};
+        if (ex.terminal) imports = &.{
+            .{ .name = "prism", .module = prism },
+            .{ .name = "prism_terminal", .module = prism_terminal },
+        };
+        const exe = b.addExecutable(.{
+            .name = b.fmt("prism-{s}", .{ex.name}),
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(b.fmt("examples/{s}.zig", .{ex.name})),
+                .target = target,
+                .optimize = optimize,
+                .imports = imports,
+            }),
+        });
+        b.installArtifact(exe);
+        const run = b.addRunArtifact(exe);
+        if (b.args) |args| run.addArgs(args);
+        b.step(b.fmt("run-{s}", .{ex.name}), b.fmt("Run the {s} example", .{ex.name})).dependOn(&run.step);
+        // `zig build run` ⇒ the first (headless) example, which runs anywhere.
+        if (std.mem.eql(u8, ex.name, examples[0].name)) {
+            b.step("run", "Run the default (headless) example").dependOn(&run.step);
+        }
+    }
 
     const unit = b.addTest(.{ .root_module = prism });
     b.step("test", "Run prism unit tests").dependOn(&b.addRunArtifact(unit).step);

@@ -1,8 +1,9 @@
-//! prism demo. Headless (`zig build run`), it builds ONE dashboard tree out of every control —
-//! `Border` ▸ `StackPanel` ▸ `Grid` of `TextBlock`/`Button` rows, with a `Signal`-bound value and
-//! Unicode cluster text — and shows the tree's three projections: the cell render (dumped), the
-//! minimal ANSI diff after a reactive change (slice 5c scheduler skips an idle frame), and the
-//! capability-shaped semantic view + drive-by-verb. `-Dlive` runs the interactive version (term.zig).
+//! Example: the projections tour (headless — `zig build run`, runs anywhere, no TTY). Builds ONE
+//! dashboard tree out of every control — `Border` ▸ `StackPanel` ▸ `Grid` of `TextBlock`/`Button`/
+//! `Checkbox` rows, with a `Signal`-bound value and Unicode cluster text — and shows the tree's
+//! projections: the cell render (dumped), the minimal ANSI diff after a reactive change (the scheduler
+//! skips an idle frame), display-width measurement, and the capability-shaped semantic view +
+//! drive-by-verb. For the interactive version see `dashboard.zig` (`zig build run-dashboard`).
 
 const std = @import("std");
 const prism = @import("prism");
@@ -33,8 +34,6 @@ fn label(text: []const u8) prism.TextBlock {
 }
 
 pub fn main() !void {
-    if (@import("build_options").live) return @import("backends/terminal.zig").runLive();
-
     const alloc = std.heap.page_allocator;
     const W: u16 = 52;
     const H: u16 = 10;
