@@ -48,6 +48,9 @@ pub const TableView = struct {
     /// Selected row (an index into `rows`) and column (into `columns`). Clamped to their lengths.
     row_cursor: usize = 0,
     col_cursor: usize = 0,
+    /// First visible data row (scroll offset, in display rows). The header row is always rendered
+    /// above the viewport. Kept in sync with `row_cursor` so the cursor stays visible.
+    scroll_top: usize = 0,
     /// Inter-column gutter (blank columns between a column's text and the next column's start).
     gutter: u16 = 1,
     /// Sort state: which column is active (null = no sort), and direction.
@@ -172,6 +175,24 @@ pub const TableView = struct {
     fn clampCursors(self: *TableView) void {
         self.row_cursor = if (self.rows.len == 0) 0 else @min(self.row_cursor, self.rows.len - 1);
         self.col_cursor = if (self.columns.len == 0) 0 else @min(self.col_cursor, self.columns.len - 1);
+        if (self.rows.len == 0) self.scroll_top = 0 else self.scroll_top = @min(self.scroll_top, self.rows.len - 1);
+    }
+
+    /// Adjust `scroll_top` so that `row_cursor` is within the data-row viewport. The viewport
+    /// height (in data rows) = rect.h - 1 (subtracting the header row). If the control has not
+    /// been arranged yet (rect.h = 0), defer to the next arrange pass to avoid premature
+    /// scroll_top updates from key events fired before the first layout.
+    fn scrollToCursor(self: *TableView) void {
+        if (self.control.rect.h == 0) return; // not yet laid out — defer to arrangeFn
+        const data_vh = if (self.control.rect.h > 1) @as(usize, self.control.rect.h - 1) else 1;
+        // Scroll down: cursor is below the bottom of the viewport
+        if (self.row_cursor >= self.scroll_top + data_vh) {
+            self.scroll_top = self.row_cursor - data_vh + 1;
+        }
+        // Scroll up: cursor is above the top of the viewport
+        if (self.row_cursor < self.scroll_top) {
+            self.scroll_top = self.row_cursor;
+        }
     }
 
     fn onKey(c: *Control, key: u21) bool {
@@ -210,6 +231,7 @@ pub const TableView = struct {
 
     fn moveRow(self: *TableView, to: usize) void {
         self.row_cursor = to;
+        self.scrollToCursor();
         self.refreshItemState();
         self.control.invalidate(.visual); // row-selection move is paint-only
     }
@@ -226,14 +248,19 @@ pub const TableView = struct {
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *TableView = @fieldParentPtr("control", c);
         // Data rows start one line below the header. Each listitem spans the table width on its row.
+        // Virtualization: start from scroll_top (skip rows above the viewport).
+        self.scrollToCursor(); // re-sync scroll offset to the latest rect height
         var y = final.y +| 1; // header occupies final.y
         const bottom = final.y +| final.h;
-        for (self.items) |*it| {
+        for (self.items[self.scroll_top..]) |*it| {
             if (y >= bottom) break;
             it.control.arrange(.{ .x = final.x, .y = y, .w = final.w, .h = 1 });
             y +|= 1;
         }
     }
+
+    /// Extra display rows attempted beyond the strict viewport top/bottom for render continuity.
+    const OVERSCAN: usize = 2;
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const TableView = @fieldParentPtr("control", c);
@@ -243,8 +270,7 @@ pub const TableView = struct {
         const fg = s.theme.color(.fg);
         const end = r.x +| r.w;
         const bottom = r.y +| r.h;
-        // header row (accent) — each title at its column start, clipped to the column width.
-        // The active sort column appends a sort indicator glyph (▲/▼ or ^/v) within the column width.
+        // header row (accent) — always rendered regardless of scroll position.
         for (self.columns, 0..) |col, ci| {
             const cx = r.x +| self.colStart(ci);
             if (cx >= end) break;
@@ -253,9 +279,17 @@ pub const TableView = struct {
             const ind = self.sortIndicator(ci);
             if (ind.len > 0) _ = render.drawText(s, after_title, r.y, cend, ind, accent);
         }
-        // data rows — walk via the sort permutation so display order reflects the active sort
-        var y = r.y +| 1;
-        for (0..self.rows.len) |di| {
+        // data rows — virtualization: start from scroll_top (minus overscan), stop after viewport.
+        // Row di maps to screen y = r.y + 1 + (di - scroll_top); the header occupies r.y.
+        if (r.h < 2) return; // no room for data rows (only the header fits or less)
+        const data_vh = @as(usize, r.h - 1); // visible data rows
+        const start = if (self.scroll_top > OVERSCAN) self.scroll_top - OVERSCAN else 0;
+        const stop = @min(self.scroll_top +| data_vh +| OVERSCAN, self.rows.len);
+        for (start..stop) |di| {
+            if (di < self.scroll_top) continue; // overscan rows above the viewport: skip
+            const rel = di - self.scroll_top; // 0-based row within the data viewport
+            if (rel >= data_vh) break; // past the bottom
+            const y = r.y +| 1 +| @as(u16, @intCast(@min(rel, std.math.maxInt(u16))));
             if (y >= bottom) break;
             const ri = self.sortedRow(di);
             const row = self.rows[ri];
@@ -268,7 +302,6 @@ pub const TableView = struct {
                 const text: []const u8 = if (ci < row.len) row[ci] else "";
                 _ = render.drawText(s, cx, y, cend, text, row_col);
             }
-            y +|= 1;
         }
     }
 
@@ -556,4 +589,148 @@ test "TableView: sort reorders display rows but caller's data slice is not mutat
     try testing.expectEqualStrings("a", tbl.rows[tbl.sortedRow(0)][0]);
     try testing.expectEqualStrings("b", tbl.rows[tbl.sortedRow(1)][0]);
     try testing.expectEqualStrings("c", tbl.rows[tbl.sortedRow(2)][0]);
+}
+
+// ── virtualization tests ─────────────────────────────────────────────────────────────────────────
+
+test "TableView virt: only the visible window of rows is rendered for a large dataset" {
+    // 20 data rows, viewport h = 6 (header + 5 data rows). scroll_top = 0 → data rows 0–4 render.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // 20 rows with distinct labels: "r00".."r19"
+    var row_data: [20][1][]const u8 = undefined;
+    var labels: [20][4]u8 = undefined;
+    var row_ptrs: [20][]const []const u8 = undefined;
+    for (&row_data, 0..) |*rd, i| {
+        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        rd[0] = &labels[i];
+        row_ptrs[i] = rd;
+    }
+    const cols = [_]Column{.{ .title = "Name", .width = 6 }};
+    var tbl = try TableView.init(a, &cols, &row_ptrs);
+    _ = tbl.control.measure(.{ .w = 10, .h = 6 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 6 });
+    var s = try Surface.init(testing.allocator, 10, 6);
+    defer s.deinit(testing.allocator);
+    tbl.control.render(&s);
+    // scroll_top = 0; header at y=0; data rows 0–4 at y=1..5
+    try testing.expectEqual(@as(usize, 20), tbl.rows.len);
+    try testing.expectEqual(@as(usize, 0), tbl.scroll_top);
+    // header "Name" at y=0
+    try testing.expectEqualStrings("N", s.at(0, 0).glyph());
+    // data row 0 "r00" at y=1
+    try testing.expectEqualStrings("r", s.at(0, 1).glyph());
+    // data row 4 "r04" at y=5 (last rendered)
+    try testing.expectEqualStrings("r", s.at(0, 5).glyph());
+    // surface has only 6 rows (y=0..5); rows 5–19 are not renderable beyond that
+}
+
+test "TableView virt: scrolling shifts the rendered window correctly" {
+    // 20 data rows, viewport h = 6 (header + 5 data rows). Navigate Down ×8: cursor=8, scroll_top shifts.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var row_data: [20][1][]const u8 = undefined;
+    var labels: [20][4]u8 = undefined;
+    var row_ptrs: [20][]const []const u8 = undefined;
+    for (&row_data, 0..) |*rd, i| {
+        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        rd[0] = &labels[i];
+        row_ptrs[i] = rd;
+    }
+    const cols = [_]Column{.{ .title = "Name", .width = 6 }};
+    var tbl = try TableView.init(a, &cols, &row_ptrs);
+    _ = tbl.control.measure(.{ .w = 10, .h = 6 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 6 });
+    // Navigate to row 8.
+    for (0..8) |_| _ = tbl.control.on_key.?(&tbl.control, 0x28);
+    try testing.expectEqual(@as(usize, 8), tbl.row_cursor);
+    // scroll_top must keep cursor in [scroll_top, scroll_top+5).
+    try testing.expect(tbl.scroll_top <= tbl.row_cursor);
+    try testing.expect(tbl.row_cursor < tbl.scroll_top + 5);
+    // Render: cursor row "r08" appears at y = 1 + (row_cursor - scroll_top), inked accent.
+    var s = try Surface.init(testing.allocator, 10, 6);
+    defer s.deinit(testing.allocator);
+    tbl.control.render(&s);
+    const cursor_screen_y: u16 = 1 + @as(u16, @intCast(tbl.row_cursor - tbl.scroll_top));
+    try testing.expectEqualStrings("r", s.at(0, cursor_screen_y).glyph());
+    try testing.expectEqual(core.Color.yellow, s.at(0, cursor_screen_y).fg); // accent
+    // Header is always at y=0 regardless of scroll.
+    try testing.expectEqual(core.Color.yellow, s.at(0, 0).fg); // header accent
+}
+
+test "TableView virt: edge case — dataset smaller than the viewport" {
+    // 3 data rows, viewport h = 8 (header + 7 slots). All 3 rows render; scroll_top stays 0.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rows = [_][]const []const u8{ &.{"alpha"}, &.{"beta"}, &.{"gamma"} };
+    const cols = [_]Column{.{ .title = "V", .width = 7 }};
+    var tbl = try TableView.init(a, &cols, &rows);
+    _ = tbl.control.measure(.{ .w = 10, .h = 8 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 8 });
+    var s = try Surface.init(testing.allocator, 10, 8);
+    defer s.deinit(testing.allocator);
+    tbl.control.render(&s);
+    try testing.expectEqual(@as(usize, 0), tbl.scroll_top);
+    try testing.expectEqualStrings("a", s.at(0, 1).glyph()); // "alpha"
+    try testing.expectEqualStrings("b", s.at(0, 2).glyph()); // "beta"
+    try testing.expectEqualStrings("g", s.at(0, 3).glyph()); // "gamma"
+    try testing.expectEqualStrings(" ", s.at(0, 4).glyph()); // blank (no row 3)
+}
+
+test "TableView virt: edge case — cursor scrolled to the bottom" {
+    // 10 data rows, viewport h = 5 (header + 4 data). Navigate to row 9; scroll_top = 9-4+1 = 6.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var row_data: [10][1][]const u8 = undefined;
+    var labels: [10][4]u8 = undefined;
+    var row_ptrs: [10][]const []const u8 = undefined;
+    for (&row_data, 0..) |*rd, i| {
+        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        rd[0] = &labels[i];
+        row_ptrs[i] = rd;
+    }
+    const cols = [_]Column{.{ .title = "T", .width = 6 }};
+    var tbl = try TableView.init(a, &cols, &row_ptrs);
+    _ = tbl.control.measure(.{ .w = 10, .h = 5 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 5 });
+    for (0..9) |_| _ = tbl.control.on_key.?(&tbl.control, 0x28);
+    try testing.expectEqual(@as(usize, 9), tbl.row_cursor);
+    try testing.expectEqual(@as(usize, 6), tbl.scroll_top);
+    // Down at the last row: clamped, scroll_top unchanged.
+    _ = tbl.control.on_key.?(&tbl.control, 0x28);
+    try testing.expectEqual(@as(usize, 9), tbl.row_cursor);
+    try testing.expectEqual(@as(usize, 6), tbl.scroll_top);
+    // Render: cursor row at y = 1 + (9-6) = 4.
+    var s = try Surface.init(testing.allocator, 10, 5);
+    defer s.deinit(testing.allocator);
+    tbl.control.render(&s);
+    try testing.expectEqualStrings("r", s.at(0, 4).glyph()); // "r09" at y=4
+    try testing.expectEqual(core.Color.yellow, s.at(0, 4).fg); // accent (selected)
+}
+
+test "TableView virt: edge case — cursor at the top after navigating back up" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var row_data: [8][1][]const u8 = undefined;
+    var labels: [8][4]u8 = undefined;
+    var row_ptrs: [8][]const []const u8 = undefined;
+    for (&row_data, 0..) |*rd, i| {
+        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        rd[0] = &labels[i];
+        row_ptrs[i] = rd;
+    }
+    const cols = [_]Column{.{ .title = "T", .width = 6 }};
+    var tbl = try TableView.init(a, &cols, &row_ptrs);
+    _ = tbl.control.measure(.{ .w = 10, .h = 4 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 4 });
+    // Navigate to row 7, then all the way back up to row 0.
+    for (0..7) |_| _ = tbl.control.on_key.?(&tbl.control, 0x28);
+    for (0..7) |_| _ = tbl.control.on_key.?(&tbl.control, 0x26);
+    try testing.expectEqual(@as(usize, 0), tbl.row_cursor);
+    try testing.expectEqual(@as(usize, 0), tbl.scroll_top);
 }

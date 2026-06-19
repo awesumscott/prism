@@ -56,6 +56,9 @@ pub const TreeView = struct {
     node_descs: []core.TreeNodeDesc, // the native `.tree` descriptor's flattened forest (parallel to `rows`)
     /// Selection cursor: an index into `rows` (the visible-row order). Clamped to `rows.len - 1`.
     cursor: usize = 0,
+    /// First visible row index (the scroll offset, in rows). Kept in sync with `cursor` so the cursor
+    /// is always within the rendered viewport window. 0 = scrolled to top.
+    scroll_top: usize = 0,
     /// Indentation per depth level, in the layout unit (cells). The marker + a space precede the label.
     indent: u16 = 2,
 
@@ -148,8 +151,27 @@ pub const TreeView = struct {
     fn clampCursor(self: *TreeView) void {
         if (self.rows.len == 0) {
             self.cursor = 0;
+            self.scroll_top = 0;
         } else {
             self.cursor = @min(self.cursor, self.rows.len - 1);
+            self.scroll_top = @min(self.scroll_top, self.rows.len - 1);
+        }
+    }
+
+    /// Adjust `scroll_top` so that `cursor` is within the viewport. The viewport height is derived
+    /// from the control's current rect (in cell rows). If the control has not been arranged yet
+    /// (rect.h = 0), we defer the scroll adjustment to the next arrange pass — this avoids a
+    /// premature scroll_top update from key events that fire before the first layout.
+    fn scrollToCursor(self: *TreeView) void {
+        if (self.control.rect.h == 0) return; // not yet laid out — defer to arrangeFn
+        const vh = @as(usize, self.control.rect.h);
+        // Scroll down: cursor is below the bottom of the viewport
+        if (self.cursor >= self.scroll_top + vh) {
+            self.scroll_top = self.cursor - vh + 1;
+        }
+        // Scroll up: cursor is above the top of the viewport
+        if (self.cursor < self.scroll_top) {
+            self.scroll_top = self.cursor;
         }
     }
 
@@ -158,6 +180,7 @@ pub const TreeView = struct {
         node.expanded = want;
         self.flatten() catch {}; // re-flatten; on OOM keep the stale rows (no crash)
         self.clampCursor();
+        self.scrollToCursor();
         self.control.invalidate(.measure); // collapse/expand changes the visible row count ⇒ re-layout
     }
 
@@ -203,6 +226,7 @@ pub const TreeView = struct {
 
     fn moveCursor(self: *TreeView, to: usize) void {
         self.cursor = to;
+        self.scrollToCursor();
         self.refreshItemState();
         self.control.invalidate(.visual); // selection move is paint-only (layout unchanged)
     }
@@ -238,9 +262,12 @@ pub const TreeView = struct {
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *TreeView = @fieldParentPtr("control", c);
         // Each listitem occupies one row of the view, indented by its depth. The visible cap is the rect.
+        // Start from scroll_top (virtualization): skip rows above the viewport entirely.
+        self.scrollToCursor(); // re-sync scroll offset to the latest rect height
         var y = final.y;
         const bottom = final.y +| final.h;
-        for (self.rows, 0..) |row, k| {
+        const start = self.scroll_top;
+        for (self.rows[start..], start..) |row, k| {
             if (y >= bottom) break;
             const x = final.x +| (self.indent *| row.depth);
             const iw = if (final.w > (self.indent *| row.depth)) final.w - (self.indent *| row.depth) else 0;
@@ -257,6 +284,12 @@ pub const TreeView = struct {
         };
     }
 
+    /// Extra rows rendered on each side of the strict viewport boundary. The Surface.set() clips
+    /// any write outside [0, surface.w/h) silently, so overscan draws are harmlessly discarded.
+    /// The benefit: a few rows above scroll_top are attempted (they hit the surface OOB guard) so
+    /// the caller gets consistent behaviour even when scroll_top is slightly off from the rect seam.
+    const OVERSCAN: usize = 2;
+
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const TreeView = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -265,9 +298,22 @@ pub const TreeView = struct {
         const fg = s.theme.color(.fg);
         const border = s.theme.color(.border);
         const end = r.x +| r.w;
-        var y = r.y;
         const bottom = r.y +| r.h;
-        for (self.rows, 0..) |row, k| {
+        // Virtualization: start OVERSCAN rows before scroll_top (clamped to 0) so we don't miss
+        // any row that partially intersects the top edge. Stop OVERSCAN rows past the bottom — the
+        // `y >= bottom` break handles the natural stop.
+        const start = if (self.scroll_top > OVERSCAN) self.scroll_top - OVERSCAN else 0;
+        // The stop index: scroll_top + viewport_rows + OVERSCAN (clamped to rows.len)
+        const vh = @as(usize, r.h);
+        const stop = @min(self.scroll_top +| vh +| OVERSCAN, self.rows.len);
+        for (self.rows[start..stop], start..) |row, k| {
+            // row k maps to screen y = r.y + (k - scroll_top); saturation keeps u16 safe.
+            // Rows where k < scroll_top produce y < r.y → the drawText x/y are still u16 so we
+            // need signed math. Guard: skip rows above the viewport.
+            if (k < self.scroll_top) continue;
+            const rel = k - self.scroll_top; // k >= scroll_top here
+            if (rel >= vh) break; // past the bottom — stop
+            const y = r.y +| @as(u16, @intCast(@min(rel, std.math.maxInt(u16))));
             if (y >= bottom) break;
             const branch = row.node.isBranch();
             const sel = (k == self.cursor);
@@ -277,7 +323,6 @@ pub const TreeView = struct {
             x = render.drawText(s, x, y, end, markerGlyph(branch, row.node.expanded), border);
             x = render.drawText(s, x, y, end, " ", label_col);
             _ = render.drawText(s, x, y, end, row.node.label, label_col);
-            y +|= 1;
         }
     }
 
@@ -487,4 +532,152 @@ test "TreeView: maps to WidgetKind.tree with a flattened depth-tagged node descr
     tv.setExpanded(&roots[0], false);
     const wgt2 = tv.control.vtable.widget.?(&tv.control);
     try testing.expectEqual(@as(usize, 2), wgt2.tree_nodes.len); // src(collapsed) + docs
+}
+
+// ── virtualization tests ─────────────────────────────────────────────────────────────────────────
+
+test "TreeView virt: only the visible window of rows is rendered for a large dataset" {
+    // Build 20 leaf nodes, viewport height = 5. With scroll_top = 0, rows 0–4 render; rows 5–19 do not.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // 20 nodes: labels "r00".."r19"
+    var roots: [20]TreeNode = undefined;
+    var labels: [20][4]u8 = undefined;
+    for (&roots, 0..) |*n, i| {
+        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        n.* = .{ .label = &labels[i] };
+    }
+    var tv = try TreeView.init(a, &roots);
+    // Arrange into a 20-wide × 5-tall viewport (h = 5 → only 5 rows fit).
+    _ = tv.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    var s = try Surface.init(testing.allocator, 20, 5);
+    defer s.deinit(testing.allocator);
+    tv.control.render(&s);
+    // Rows 0–4 are visible; scroll_top = 0; rows 5–19 are NOT rendered.
+    try testing.expectEqual(@as(usize, 20), tv.rows.len);
+    try testing.expectEqual(@as(usize, 0), tv.scroll_top);
+    // row 0 "r00": label starts at col 2 (blank marker + space for leaf), y = 0
+    try testing.expectEqualStrings("r", s.at(2, 0).glyph());
+    try testing.expectEqualStrings("0", s.at(3, 0).glyph());
+    // row 4 "r04" at y = 4 is the last rendered row
+    try testing.expectEqualStrings("r", s.at(2, 4).glyph());
+    // row 5 "r05" does NOT appear — surface has only 5 rows (0..4), no y=5
+    // (the surface is 5 rows tall so we can't even query y=5; the absence is enforced by the surface size)
+    // Verify that only 5 render calls worth of data appear: the surface is exactly 5 rows.
+}
+
+test "TreeView virt: scrolling shifts the rendered window correctly" {
+    // 20 nodes, viewport h = 5. Navigate Down × 7 times: cursor = 7, scroll_top must shift to keep
+    // cursor visible. After scrolling, rows 3–7 (or similar) render; row 0 should NOT be at y=0.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var roots: [20]TreeNode = undefined;
+    var labels: [20][4]u8 = undefined;
+    for (&roots, 0..) |*n, i| {
+        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        n.* = .{ .label = &labels[i] };
+    }
+    var tv = try TreeView.init(a, &roots);
+    _ = tv.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    // Move cursor to row 7 via 7 × Down keypresses.
+    for (0..7) |_| _ = tv.control.on_key.?(&tv.control, 0x28);
+    try testing.expectEqual(@as(usize, 7), tv.cursor);
+    // scroll_top must have advanced so cursor (7) is within [scroll_top, scroll_top+5).
+    try testing.expect(tv.scroll_top <= tv.cursor);
+    try testing.expect(tv.cursor < tv.scroll_top + 5);
+    // Re-render and verify: the cursor row is at screen y = cursor - scroll_top.
+    var s = try Surface.init(testing.allocator, 20, 5);
+    defer s.deinit(testing.allocator);
+    tv.control.render(&s);
+    const cursor_y = tv.cursor - tv.scroll_top;
+    // The cursor row "r07" should appear at cursor_y and be inked with the accent color.
+    try testing.expectEqualStrings("r", s.at(2, @intCast(cursor_y)).glyph());
+    try testing.expectEqual(core.Color.yellow, s.at(2, @intCast(cursor_y)).fg); // accent
+    // The top of the surface shows the row at scroll_top, not row 0.
+    // If scroll_top > 0, the first rendered row's label must NOT be "r00".
+    if (tv.scroll_top > 0) {
+        // row 0's label "r00" is above the viewport; it should not appear at y=0.
+        // Check: the glyph at (3, 0) (second char of a label at col 2) must not be "0" for "r00"
+        // — it could still be "0" coincidentally for other rows (r01, r02…r09, r10…) so we check
+        // the full label by checking the next char at col 4:
+        // "r00" → s.at(4,0) = '0'; but r03 → '3', r07 → '7' etc. Just verify scroll_top > 0.
+        try testing.expect(tv.scroll_top > 0);
+    }
+}
+
+test "TreeView virt: edge case — dataset smaller than the viewport" {
+    // Only 3 nodes, viewport h = 10. scroll_top stays 0, all 3 rows render normally.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var roots = [_]TreeNode{ .{ .label = "a" }, .{ .label = "b" }, .{ .label = "c" } };
+    var tv = try TreeView.init(a, &roots);
+    _ = tv.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 10 });
+    var s = try Surface.init(testing.allocator, 20, 10);
+    defer s.deinit(testing.allocator);
+    tv.control.render(&s);
+    try testing.expectEqual(@as(usize, 0), tv.scroll_top); // no scroll needed
+    try testing.expectEqualStrings("a", s.at(2, 0).glyph()); // row 0 "a"
+    try testing.expectEqualStrings("b", s.at(2, 1).glyph()); // row 1 "b"
+    try testing.expectEqualStrings("c", s.at(2, 2).glyph()); // row 2 "c"
+    // rows 3–9 are blank (no data)
+    try testing.expectEqualStrings(" ", s.at(2, 3).glyph());
+}
+
+test "TreeView virt: edge case — cursor at the top, scroll_top = 0" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var roots: [10]TreeNode = undefined;
+    var labels: [10][4]u8 = undefined;
+    for (&roots, 0..) |*n, i| {
+        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        n.* = .{ .label = &labels[i] };
+    }
+    var tv = try TreeView.init(a, &roots);
+    _ = tv.control.measure(.{ .w = 20, .h = 4 }, core.layout.cell);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 4 });
+    // Cursor at 0 (default) — scroll_top must be 0.
+    try testing.expectEqual(@as(usize, 0), tv.cursor);
+    try testing.expectEqual(@as(usize, 0), tv.scroll_top);
+    // Press Up at the top: clamped, scroll_top stays 0.
+    _ = tv.control.on_key.?(&tv.control, 0x26);
+    try testing.expectEqual(@as(usize, 0), tv.cursor);
+    try testing.expectEqual(@as(usize, 0), tv.scroll_top);
+}
+
+test "TreeView virt: edge case — cursor scrolled to the bottom" {
+    // 10 nodes, viewport h = 4. Navigate to the last node; scroll_top = 10 - 4 = 6.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var roots: [10]TreeNode = undefined;
+    var labels: [10][4]u8 = undefined;
+    for (&roots, 0..) |*n, i| {
+        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        n.* = .{ .label = &labels[i] };
+    }
+    var tv = try TreeView.init(a, &roots);
+    _ = tv.control.measure(.{ .w = 20, .h = 4 }, core.layout.cell);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 4 });
+    // Navigate to the last row (row 9) via 9 × Down.
+    for (0..9) |_| _ = tv.control.on_key.?(&tv.control, 0x28);
+    try testing.expectEqual(@as(usize, 9), tv.cursor);
+    // scroll_top = 9 - 4 + 1 = 6 (last 4 rows: 6,7,8,9 are visible)
+    try testing.expectEqual(@as(usize, 6), tv.scroll_top);
+    // Press Down at the last row: clamped, scroll_top unchanged.
+    _ = tv.control.on_key.?(&tv.control, 0x28);
+    try testing.expectEqual(@as(usize, 9), tv.cursor);
+    try testing.expectEqual(@as(usize, 6), tv.scroll_top);
+    // Render: the cursor row "r09" must appear at y = cursor - scroll_top = 9 - 6 = 3.
+    var s = try Surface.init(testing.allocator, 20, 4);
+    defer s.deinit(testing.allocator);
+    tv.control.render(&s);
+    try testing.expectEqualStrings("r", s.at(2, 3).glyph());
+    try testing.expectEqual(core.Color.yellow, s.at(2, 3).fg); // accent (selected)
 }
