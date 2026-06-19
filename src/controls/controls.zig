@@ -65,6 +65,14 @@ pub const Breadcrumb = @import("breadcrumb.zig").Breadcrumb;
 pub const BreadcrumbSegment = @import("breadcrumb.zig").Segment;
 pub const Pagination = @import("pagination.zig").Pagination;
 pub const Stepper = @import("stepper.zig").Stepper;
+// ── composite cell controls (append-only; orchestrator may union-merge) ───────────────────────────
+pub const Accordion = @import("accordion.zig").Accordion;
+pub const AccordionSection = @import("accordion.zig").Section;
+pub const AccordionMaxSections = @import("accordion.zig").MAX_SECTIONS;
+pub const Card = @import("card.zig").Card;
+pub const Badge = @import("badge.zig").Badge;
+pub const Tag = @import("tag.zig").Tag;
+pub const Avatar = @import("avatar.zig").Avatar;
 
 test {
     _ = @import("text_block.zig");
@@ -96,4 +104,9 @@ test {
     _ = @import("breadcrumb.zig");
     _ = @import("pagination.zig");
     _ = @import("stepper.zig");
+    _ = @import("accordion.zig");
+    _ = @import("card.zig");
+    _ = @import("badge.zig");
+    _ = @import("tag.zig");
+    _ = @import("avatar.zig");
 }

@@ -125,6 +125,14 @@ pub const Breadcrumb = controls.Breadcrumb;
 pub const BreadcrumbSegment = controls.BreadcrumbSegment; // { label, action } — one step in the trail
 pub const Pagination = controls.Pagination;
 pub const Stepper = controls.Stepper;
+// ── composite cell controls (append-only; orchestrator may union-merge) ───────────────────────────
+pub const Accordion = controls.Accordion;
+pub const AccordionSection = controls.AccordionSection; // a titled expandable section (title + *Control)
+pub const AccordionMaxSections = controls.AccordionMaxSections; // comptime cap (16 sections)
+pub const Card = controls.Card; // bordered container with optional title row + single child
+pub const Badge = controls.Badge; // inline accent-colored count/status pill
+pub const Tag = controls.Tag; // labeled chip with optional close affordance
+pub const Avatar = controls.Avatar; // 1–2 char initials in an inverted accent-colored cell
 
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
 pub const FocusRing = @import("input/input.zig").FocusRing;
