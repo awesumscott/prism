@@ -39,6 +39,10 @@ pub const TabControl = struct {
     selected_sig: ?*Signal(usize) = null,
     /// Height of the tab strip in lines (cell ⇒ 1). Resolved in measure from the layout context.
     strip_h: u16 = 1,
+    /// Bottom/side inset reserved for a native tab control's FRAME border so the page content sits inside
+    /// the frame, not lapping its bottom edge. Zero in the cell render (no frame); a few px in a pixel
+    /// projection. Resolved in measure from the layout context (like `strip_h`); read by arrange.
+    frame_pad: u16 = 0,
     /// Scratch the descriptor's `items` slice points at — the page titles, repacked from `pages` on each
     /// `widget()` read (the descriptor needs a contiguous `[]const []const u8`; `pages` is a `[]const Page`,
     /// so the titles aren't contiguous). The native backend reads this to `TCM_INSERTITEMW` each tab.
@@ -129,15 +133,19 @@ pub const TabControl = struct {
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *TabControl = @fieldParentPtr("control", c);
         self.strip_h = ctx.line_height;
+        // A native tab control draws a frame with a border; reserve a few px at the bottom (+ sides) so the
+        // content sits inside it. Zero in the cell render (unit_h == 1 ⇒ no frame).
+        self.frame_pad = if (ctx.unit_h > 1) 3 else 0;
         // Tab strip width = sum of "[ title ]"-style cells across all titles (so a native strip /
-        // the cell strip both fit); the page area gets the avail minus the strip height.
+        // the cell strip both fit); the page area gets the avail minus the strip height + frame inset.
         var strip_w: u16 = 0;
         for (self.pages) |p| {
             strip_w +|= tabCellWidth(ctx, p.title);
         }
+        const reserve_h = self.strip_h +| self.frame_pad;
         const page_avail = Size{
-            .w = avail.w,
-            .h = if (avail.h > self.strip_h) avail.h - self.strip_h else 0,
+            .w = if (avail.w > self.frame_pad) avail.w - self.frame_pad else 0,
+            .h = if (avail.h > reserve_h) avail.h - reserve_h else 0,
         };
         var page_w: u16 = 0;
         var page_h: u16 = 0;
@@ -146,7 +154,7 @@ pub const TabControl = struct {
             page_w = d.w;
             page_h = d.h;
         }
-        return .{ .w = @max(strip_w, page_w), .h = self.strip_h +| page_h };
+        return .{ .w = @max(strip_w, page_w +| self.frame_pad), .h = reserve_h +| page_h };
     }
 
     /// Width one tab occupies in the strip: " title " (a space pad on each side), in the ctx unit.
@@ -158,11 +166,12 @@ pub const TabControl = struct {
         const self: *TabControl = @fieldParentPtr("control", c);
         // The page occupies everything below the strip; only the selected page is arranged.
         if (self.selectedPage()) |pg| {
+            const reserve_h = self.strip_h +| self.frame_pad;
             const page_rect = Rect{
                 .x = final.x,
                 .y = final.y +| self.strip_h,
-                .w = final.w,
-                .h = if (final.h > self.strip_h) final.h - self.strip_h else 0,
+                .w = if (final.w > self.frame_pad) final.w - self.frame_pad else 0,
+                .h = if (final.h > reserve_h) final.h - reserve_h else 0,
             };
             pg.arrange(page_rect);
         }
