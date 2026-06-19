@@ -119,9 +119,12 @@ pub const RadioButton = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *RadioButton = @fieldParentPtr("control", c);
-        // Prefix "( ) " = 4 cols (ASCII) or "◯ " = 2 cols (Unicode), kept at ASCII 4 to match
-        // Checkbox's shape (avoids reflow on glyph-tier change when both are in the same column).
-        const prefix_w: u16 = 4; // "( ) "
+        // Reserve the "( ) " marker by MEASURING it through ctx (like Checkbox measures its mark box), so
+        // it's right in every projection: 4 columns in the cell render, AND ~one circle-width of pixels in
+        // the native projection (a raw `4` would be 4 DEVICE PIXELS there — far too narrow for the native
+        // radio circle, truncating the label). Measuring the fixed ASCII "( ) " keeps the no-reflow-on-
+        // glyph-tier-change property the cell render wants.
+        const prefix_w: u16 = ctx.textWidth("( ) ");
         const w: u16 = @min(prefix_w +| ctx.textWidth(self.label), avail.w);
         return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
     }
