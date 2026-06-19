@@ -1,10 +1,12 @@
 //! prism — a capability-shaped UI tree (one tree, three projections: cell/pixel render + a semantic
-//! face). See `docs/design/semantic-ui.md` for the design. THIS is slice 1: the layout keystone —
-//! the Measure/Arrange protocol + a cell `Surface` + `StackPanel`/`TextBlock` + render-to-cells. The
-//! reactivity (`Signal` + explicit-deps binding + invalidation), grapheme/East-Asian-width text
-//! measurement, the live ANSI-diff compositor, and the semantic projection are slice 2+.
+//! face). See `docs/design/semantic-ui.md` for the design. The platform-free, host-tested library:
+//! the Measure/Arrange layout protocol + a cell `Surface`, `StackPanel`/`TextBlock`, reactivity
+//! (`Signal` + explicit-deps binding + invalidation), the minimal ANSI-diff compositor, the
+//! capability-shaped semantic projection, and (slice 5) grapheme-cluster + display-width text via the
+//! `unicode` seam (cells hold whole clusters). The POSIX-coupled interactive loop lives in `term.zig`.
 
 const std = @import("std");
+pub const unicode = @import("unicode.zig"); // the width/segmentation seam (slice 5)
 
 pub const Size = struct { w: u16 = 0, h: u16 = 0 };
 pub const Rect = struct { x: u16 = 0, y: u16 = 0, w: u16 = 0, h: u16 = 0 };
@@ -12,7 +14,29 @@ pub const Rect = struct { x: u16 = 0, y: u16 = 0, w: u16 = 0, h: u16 = 0 };
 /// A 4-bit palette for slice 1 (truecolor + the theme system are later). `default` = the terminal's.
 pub const Color = enum(u8) { default, black, red, green, yellow, blue, magenta, cyan, white };
 
-pub const Cell = struct { rune: u21 = ' ', fg: Color = .default, bg: Color = .default };
+/// The longest grapheme cluster a cell stores inline (base + a few combining marks / a short ZWJ
+/// sequence). Longer clusters (e.g. a multi-person emoji) clamp — the documented v1 tail. Inline (not a
+/// slice into source text) so a cell outlives the text it was rendered from — the diff compares two
+/// frames whose source buffers may already have been reused.
+pub const MAX_CLUSTER_BYTES = 16;
+
+/// One screen column. Holds a whole grapheme CLUSTER as UTF-8 (slice-5 ruling: the cell is the cluster,
+/// not a single `u21`, so combining marks + emoji render correctly on a terminal). A width-2 cluster
+/// occupies this cell plus a `cont` cell to its right (which paints nothing and the diff skips). The
+/// default `.{}` is a single space, so `@memset(cells, .{})` clears to blanks as before.
+pub const Cell = struct {
+    bytes: [MAX_CLUSTER_BYTES]u8 = [_]u8{' '} ++ [_]u8{0} ** (MAX_CLUSTER_BYTES - 1),
+    len: u8 = 1, // UTF-8 byte length of the cluster in `bytes` (0 for a continuation cell)
+    width: u8 = 1, // display columns: 0 (continuation/combining) / 1 / 2
+    cont: bool = false, // the right half of a wide cluster — owned by the cell to its left
+    fg: Color = .default,
+    bg: Color = .default,
+
+    /// The cluster's UTF-8 bytes (the glyph). Empty for a continuation cell.
+    pub fn glyph(self: *const Cell) []const u8 {
+        return self.bytes[0..self.len];
+    }
+};
 
 /// A cell buffer — the render target. Slice 1 renders into it; slice 2 diffs two of these into the
 /// minimal ANSI delta. (For a pixel backend, the same controls render into a pixel Surface instead —
@@ -38,8 +62,19 @@ pub const Surface = struct {
         if (x >= self.w or y >= self.h) return .{};
         return self.cells[@as(usize, y) * self.w + x];
     }
-    /// Deterministic ASCII dump (the verifiable slice-1 output; the live ANSI emit is slice 2). Each
-    /// row is bracketed so the laid-out width is visible.
+    /// Write a grapheme cluster at (x, y), copying its bytes inline. A width-2 cluster also writes a
+    /// continuation cell at x+1 (so nothing else paints into it and the diff skips it). The cluster's
+    /// byte tail is zeroed so two equal glyphs compare equal (`std.meta.eql` over the whole cell).
+    pub fn putCluster(self: *Surface, x: u16, y: u16, glyph: []const u8, width: u8, fg: Color, bg: Color) void {
+        var c = Cell{ .len = @intCast(@min(glyph.len, MAX_CLUSTER_BYTES)), .width = width, .fg = fg, .bg = bg };
+        @memset(&c.bytes, 0);
+        @memcpy(c.bytes[0..c.len], glyph[0..c.len]);
+        self.set(x, y, c);
+        if (width == 2) self.set(x + 1, y, .{ .bytes = [_]u8{0} ** MAX_CLUSTER_BYTES, .len = 0, .width = 0, .cont = true, .fg = fg, .bg = bg });
+    }
+    /// Deterministic dump (the verifiable slice-1 output; the live ANSI emit is slice 2). Each row is
+    /// bracketed so the laid-out width is visible. A non-ASCII cluster prints as one '?'; a continuation
+    /// cell prints nothing (its glyph belongs to the wide cell on its left).
     pub fn dumpPlain(self: *const Surface) void {
         var y: u16 = 0;
         while (y < self.h) : (y += 1) {
@@ -47,8 +82,9 @@ pub const Surface = struct {
             var n: usize = 0;
             var x: u16 = 0;
             while (x < self.w and n < buf.len) : (x += 1) {
-                const r = self.at(x, y).rune;
-                buf[n] = if (r >= 0x20 and r < 0x7f) @intCast(r) else ' ';
+                const c = self.at(x, y);
+                if (c.cont) continue; // covered by the wide glyph to the left
+                buf[n] = if (c.len == 1 and c.bytes[0] >= 0x20 and c.bytes[0] < 0x7f) c.bytes[0] else '?';
                 n += 1;
             }
             std.debug.print("|{s}|\n", .{buf[0..n]});
@@ -206,8 +242,9 @@ pub fn Signal(comptime T: type) type {
     };
 }
 
-/// A single line of text. Slice 1 measures width as the byte length clipped to the available width
-/// (ASCII); the grapheme-cluster + East-Asian-width measure (the real correctness floor) is slice 2.
+/// A single line of text. Measures + renders by grapheme CLUSTER and display COLUMN (slice 5, via the
+/// `unicode` seam): the width is `displayWidth(text)` clipped to the available width, and render lays
+/// each cluster into its column (a wide glyph taking two), never splitting a multi-byte code point.
 pub const TextBlock = struct {
     control: Control,
     text: []const u8,
@@ -231,7 +268,7 @@ pub const TextBlock = struct {
 
     fn measureFn(c: *Control, avail: Size) Size {
         const self: *TextBlock = @fieldParentPtr("control", c);
-        const w: u16 = @intCast(@min(currentText(self).len, avail.w));
+        const w: u16 = @min(unicode.displayWidth(currentText(self)), avail.w);
         return .{ .w = w, .h = if (avail.h == 0) 0 else 1 };
     }
     fn arrangeFn(c: *Control, final: Rect) void {
@@ -241,10 +278,12 @@ pub const TextBlock = struct {
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const TextBlock = @fieldParentPtr("control", c);
         const r = c.rect;
-        const text = currentText(self);
-        var i: u16 = 0;
-        while (i < r.w and i < text.len) : (i += 1) {
-            s.set(r.x + i, r.y, .{ .rune = text[i], .fg = self.fg });
+        var it = unicode.GraphemeIterator.init(currentText(self));
+        var col: u16 = 0;
+        while (it.next()) |cl| {
+            if (col + cl.width > r.w) break; // no room for this (whole) glyph — never half-draw a wide one
+            s.putCluster(r.x + col, r.y, cl.bytes, cl.width, self.fg, .default);
+            col +|= cl.width;
         }
     }
     fn childrenFn(c: *const Control) []const *Control {
@@ -352,6 +391,7 @@ pub fn diffToAnsi(old: *const Surface, new: *const Surface, out: *AnsiBuf) void 
         while (x < new.w) : (x += 1) {
             const nc = new.at(x, y);
             if (std.meta.eql(old.at(x, y), nc)) continue;
+            if (nc.cont) continue; // a wide glyph's right half — emitted with the cell to its left
             out.put(ESC ++ "[");
             out.num(y + 1);
             out.put(";");
@@ -363,12 +403,7 @@ pub fn diffToAnsi(old: *const Surface, new: *const Surface, out: *AnsiBuf) void 
                 out.put("m");
                 cur_fg = nc.fg;
             }
-            var ub: [4]u8 = undefined;
-            const n = std.unicode.utf8Encode(nc.rune, &ub) catch blk: {
-                ub[0] = '?';
-                break :blk @as(u3, 1);
-            };
-            out.put(ub[0..n]);
+            out.put(nc.glyph()); // the cluster's UTF-8 (the terminal advances the cursor by its width)
             out.changed += 1;
         }
     }
@@ -444,6 +479,10 @@ pub const SemanticText = struct {
 // =================================================================================================
 const testing = std.testing;
 
+test {
+    _ = @import("unicode.zig"); // pull in the width/segmentation seam's tests
+}
+
 test "TextBlock: measures its text width, clipped to available; one row" {
     var t = TextBlock.init("hello");
     const d = t.control.measure(.{ .w = 80, .h = 24 });
@@ -487,11 +526,35 @@ test "render: a laid-out tree paints text into the surface at its arranged rects
     var s = try Surface.init(testing.allocator, 10, 4);
     defer s.deinit(testing.allocator);
     panel.control.render(&s);
-    try testing.expectEqual(@as(u21, 'h'), s.at(0, 0).rune);
-    try testing.expectEqual(@as(u21, 'i'), s.at(1, 0).rune);
-    try testing.expectEqual(@as(u21, 'y'), s.at(0, 1).rune);
-    try testing.expectEqual(@as(u21, 'o'), s.at(1, 1).rune);
-    try testing.expectEqual(@as(u21, ' '), s.at(2, 0).rune); // past the text ⇒ blank
+    try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "h"));
+    try testing.expect(std.mem.eql(u8, s.at(1, 0).glyph(), "i"));
+    try testing.expect(std.mem.eql(u8, s.at(0, 1).glyph(), "y"));
+    try testing.expect(std.mem.eql(u8, s.at(1, 1).glyph(), "o"));
+    try testing.expect(std.mem.eql(u8, s.at(2, 0).glyph(), " ")); // past the text ⇒ blank
+}
+
+test "render: a wide glyph occupies two columns (cluster cell + continuation)" {
+    var t = TextBlock.init("日本"); // two width-2 CJK glyphs
+    var panel = StackPanel.init(&.{&t.control});
+    _ = panel.control.measure(.{ .w = 10, .h = 1 });
+    try testing.expectEqual(@as(u16, 4), t.control.desired.w); // 2 glyphs × 2 columns
+    panel.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    var s = try Surface.init(testing.allocator, 10, 1);
+    defer s.deinit(testing.allocator);
+    panel.control.render(&s);
+    try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "日"));
+    try testing.expect(s.at(1, 0).cont); // 日's right half
+    try testing.expect(std.mem.eql(u8, s.at(2, 0).glyph(), "本"));
+    try testing.expect(s.at(3, 0).cont);
+    // a 3-column box can't fit the second glyph's two columns ⇒ only the first renders
+    var narrow = TextBlock.init("日本");
+    _ = narrow.control.measure(.{ .w = 3, .h = 1 });
+    narrow.control.arrange(.{ .x = 0, .y = 0, .w = 3, .h = 1 });
+    var s2 = try Surface.init(testing.allocator, 3, 1);
+    defer s2.deinit(testing.allocator);
+    narrow.control.render(&s2);
+    try testing.expect(std.mem.eql(u8, s2.at(0, 0).glyph(), "日"));
+    try testing.expect(std.mem.eql(u8, s2.at(2, 0).glyph(), " ")); // 本 didn't fit, left blank
 }
 
 test "StackPanel: arrange clamps children that overflow the vertical room" {
@@ -554,7 +617,7 @@ test "diffToAnsi: emits only the changed cells; identical frames emit nothing" {
     try testing.expectEqual(@as(usize, 0), out.changed);
     try testing.expectEqual(@as(usize, 0), out.len);
     // change one cell
-    b.set(2, 0, .{ .rune = 'Z', .fg = .red });
+    b.putCluster(2, 0, "Z", 1, .red, .default);
     out = AnsiBuf{};
     diffToAnsi(&a, &b, &out);
     try testing.expectEqual(@as(usize, 1), out.changed);

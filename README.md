@@ -34,10 +34,18 @@ re-sizing each frame; every keypress updates a bound `Signal`, so you watch reac
 diff over a real terminal; `q`/Esc/Ctrl-C quits. Kept *out* of `prism.zig` so the library stays
 platform-free + host-tested; compiled only under `-Dlive` (the default build/tests don't touch it).
 
-## Next (slice 5)
+## Slice 5 — correctness floor + the invocation half (in progress)
 
-- Grapheme-cluster + East-Asian-width text measurement (the real `DesiredSize` correctness floor — still
-  byte-length today).
+**5a — grapheme-cluster + display-width text (done).** `src/unicode.zig` is the **seam**: a
+`GraphemeIterator` + `charWidth`/`displayWidth` over isolated, regeneration-friendly range tables. A
+`Cell` now holds a whole **grapheme cluster** (not one `u21`), so combining marks + wide CJK + emoji
+(ZWJ sequences, flags) render correctly; a width-2 glyph owns its cell plus a continuation cell. Measure
+counts columns, not bytes. The Unicode data is hand-seeded v1 (Unicode 15.1, common cases) behind the
+seam; `tools/gen-unicode.py <UCD-dir>` regenerates the tables to track a Unicode release without
+touching the cell grid (full UAX-#29 / a drop-in Unicode lib are the same swap). 5 seam tests + a
+wide-glyph render test.
+
+Still to come in slice 5:
 - `Grid` (star/auto/fixed), `Border`, focus + routed input.
 - A dirty-flag-driven frame scheduler (skip Measure/Arrange when nothing's dirty).
 - Semantic actions that actually *invoke* (an agent driving the UI by verb, cap-checked).
