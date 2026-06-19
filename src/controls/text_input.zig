@@ -67,6 +67,11 @@ pub fn TextInputTyped(comptime cap: usize) type {
         on_change: ?*const fn (*Control, text: []const u8, ctx: ?*anyopaque) void = null,
         /// Optional outbound signal. Every edit calls `out_sig.set(current_text)`.
         out_sig: ?*Signal([]const u8) = null,
+        /// Multi-line mode. When false (default), Enter passes through; the control is a single visual
+        /// row. When true, Enter inserts `\n`; Up/Down (0xF002/0xF003) navigate across lines; the
+        /// render lays out one cell row per text line; selection naturally spans lines (same byte model).
+        /// Home/End in multiline mode move to the current line's start/end (not the buffer's bounds).
+        multiline: bool = false,
 
         /// In-toolkit clipboard: a static slot shared across all `TextInputTyped(cap)` instances.
         /// Cut/copy write here; paste reads from here. No heap, no OS clipboard at this layer.
@@ -255,6 +260,85 @@ pub fn TextInputTyped(comptime cap: usize) type {
             return true;
         }
 
+        // ── multi-line navigation ───────────────────────────────────────────────────────────────────
+
+        /// Return the byte offset of the first byte of the line that contains `pos`.
+        /// A line starts at byte 0 or at the byte after a `\n`.
+        fn lineStart(self: *const Self, pos: usize) usize {
+            if (pos == 0) return 0;
+            var p = pos;
+            // Walk backward past non-newline bytes (i.e., past the current line's content)
+            // but stop at p=0 or when we find a '\n' (that '\n' belongs to the previous line).
+            while (p > 0) {
+                p -= 1;
+                if (self.buf[p] == '\n') return p + 1;
+            }
+            return 0;
+        }
+
+        /// Return the byte offset of the `\n` terminator of the line containing `pos` (or `self.len`
+        /// if the line has no terminator, i.e. it is the last line).
+        fn lineEnd(self: *const Self, pos: usize) usize {
+            var p = pos;
+            while (p < self.len and self.buf[p] != '\n') p += 1;
+            return p;
+        }
+
+        /// The visual column (byte offset from the line start) of `caret`.
+        fn caretCol(self: *const Self) usize {
+            return self.caret - self.lineStart(self.caret);
+        }
+
+        /// Move caret Up one line, preserving the visual column as closely as possible (byte clamped).
+        /// Returns false if already on the first line (not consumed).
+        fn caretUp(self: *Self) bool {
+            const ls = self.lineStart(self.caret);
+            if (ls == 0) return false; // already on line 0
+            // `ls - 1` is the '\n' that ends the previous line.
+            const prev_ls = self.lineStart(ls - 1);
+            const prev_le = ls - 1; // the '\n' IS the end of the prev line
+            const col = self.caret - ls; // desired col in previous line
+            // Clamp to the previous line's length
+            const prev_len = prev_le - prev_ls;
+            const new_col = @min(col, prev_len);
+            // Walk forward in the previous line to find a valid UTF-8 boundary ≤ new_col
+            self.caret = self.clampToUtf8Boundary(prev_ls, prev_le, prev_ls + new_col);
+            self.collapseSel();
+            self.control.invalidate(.visual);
+            return true;
+        }
+
+        /// Move caret Down one line, preserving the visual column as closely as possible.
+        /// Returns false if already on the last line (not consumed).
+        fn caretDown(self: *Self) bool {
+            const le = self.lineEnd(self.caret);
+            if (le >= self.len) return false; // no '\n' after current position → last line
+            const next_ls = le + 1; // first byte of the next line
+            const next_le = self.lineEnd(next_ls);
+            const col = self.caret - self.lineStart(self.caret); // desired col
+            const next_len = next_le - next_ls;
+            const new_col = @min(col, next_len);
+            self.caret = self.clampToUtf8Boundary(next_ls, next_le, next_ls + new_col);
+            self.collapseSel();
+            self.control.invalidate(.visual);
+            return true;
+        }
+
+        /// Clamp `desired` to a valid UTF-8 sequence start in `buf[ls..le]`, returning a byte offset
+        /// in [ls, le]. Walks forward from `ls` to find the largest valid start ≤ desired.
+        fn clampToUtf8Boundary(self: *const Self, ls: usize, le: usize, desired: usize) usize {
+            if (desired >= le) return le;
+            var pos = ls;
+            while (pos < desired) {
+                const first = self.buf[pos];
+                const seq: usize = if (first < 0x80) 1 else if (first < 0xE0) 2 else if (first < 0xF0) 3 else 4;
+                const next = @min(pos + seq, le);
+                if (next > desired) break;
+                pos = next;
+            }
+            return pos;
+        }
+
         // ── clipboard operations ────────────────────────────────────────────────────────────────────
 
         /// Copy the active selection into the clipboard slot. No-op if no selection.
@@ -300,14 +384,14 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 // ── plain navigation (collapses selection) ──────────────────────────────────────────
                 0xF004 => self.caretLeft(),  // Left arrow
                 0xF005 => self.caretRight(), // Right arrow
-                0xF006 => blk: { // Home
-                    self.caret = 0;
+                0xF006 => blk: { // Home: start of buffer in single-line; start of current line in multi-line
+                    self.caret = if (self.multiline) self.lineStart(self.caret) else 0;
                     self.collapseSel();
                     self.control.invalidate(.visual);
                     break :blk true;
                 },
-                0xF007 => blk: { // End
-                    self.caret = self.len;
+                0xF007 => blk: { // End: end of buffer in single-line; end of current line in multi-line
+                    self.caret = if (self.multiline) self.lineEnd(self.caret) else self.len;
                     self.collapseSel();
                     self.control.invalidate(.visual);
                     break :blk true;
@@ -315,17 +399,26 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 // ── shift-navigation (extends selection) ───────────────────────────────────────────
                 0xF008 => self.selLeft(),  // Shift-Left
                 0xF009 => self.selRight(), // Shift-Right
-                0xF00A => blk: { // Shift-Home
+                0xF00A => blk: { // Shift-Home: to line-start in multiline; buffer-start in single-line
                     self.startOrExtendSel();
-                    self.caret = 0;
+                    self.caret = if (self.multiline) self.lineStart(self.caret) else 0;
                     self.control.invalidate(.visual);
                     break :blk true;
                 },
-                0xF00B => blk: { // Shift-End
+                0xF00B => blk: { // Shift-End: to line-end in multiline; buffer-end in single-line
                     self.startOrExtendSel();
-                    self.caret = self.len;
+                    self.caret = if (self.multiline) self.lineEnd(self.caret) else self.len;
                     self.control.invalidate(.visual);
                     break :blk true;
+                },
+                // ── multi-line navigation (only consumed when multiline = true) ─────────────────────
+                0xF002 => blk: { // Up arrow
+                    if (!self.multiline) break :blk false;
+                    break :blk self.caretUp();
+                },
+                0xF003 => blk: { // Down arrow
+                    if (!self.multiline) break :blk false;
+                    break :blk self.caretDown();
                 },
                 // ── clipboard ──────────────────────────────────────────────────────────────────────
                 0x18 => blk: { // Ctrl-X — cut
@@ -340,7 +433,12 @@ pub fn TextInputTyped(comptime cap: usize) type {
                     self.clipboardPaste();
                     break :blk true;
                 },
-                '\r', '\n', '\t', 0x1B => false, // Enter/Tab/Escape: pass through to caller
+                '\r', '\n' => blk: { // Enter: pass through in single-line mode; insert '\n' in multi-line mode
+                    if (!self.multiline) break :blk false;
+                    self.replaceSelection("\n");
+                    break :blk true;
+                },
+                '\t', 0x1B => false, // Tab/Escape: always pass through to caller
                 else => blk: {
                     // Reject control characters (< 0x20 excluding handled ones above, and C1 0x80-0x9F)
                     if (key < 0x20) break :blk false;
@@ -356,10 +454,29 @@ pub fn TextInputTyped(comptime cap: usize) type {
 
         fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
             const self: *Self = @fieldParentPtr("control", c);
-            // Width = content display width + 1 for the caret; minimum 2 so an empty field is visible.
+            if (avail.h == 0) return .{ .w = 0, .h = 0 };
+            if (self.multiline) {
+                // Width = widest line + 1 (caret); minimum 2. Height = line_count * line_height.
+                const txt = self.slice();
+                var max_line_w: u16 = 0;
+                var line_count: u16 = 1; // at least one line even for empty text
+                var line_start_b: usize = 0;
+                for (0..txt.len + 1) |i| {
+                    if (i == txt.len or txt[i] == '\n') {
+                        const lw = ctx.textWidth(txt[line_start_b..i]);
+                        if (lw > max_line_w) max_line_w = lw;
+                        if (i < txt.len) line_count +|= 1;
+                        line_start_b = i + 1;
+                    }
+                }
+                const w: u16 = @min(@max(max_line_w +| 1, 2), avail.w);
+                const h: u16 = @min(line_count *| ctx.line_height, avail.h);
+                return .{ .w = w, .h = h };
+            }
+            // Single-line: width = content width + 1 (caret); minimum 2 so an empty field is visible.
             const content_w = ctx.textWidth(self.slice());
             const w: u16 = @min(@max(content_w +| 1, 2), avail.w);
-            return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
+            return .{ .w = w, .h = ctx.line_height };
         }
 
         fn arrangeFn(c: *Control, final: Rect) void {
@@ -385,6 +502,11 @@ pub fn TextInputTyped(comptime cap: usize) type {
             const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
             const col: Color = if (c.sem_state.focused) s.theme.color(.accent) else base;
 
+            if (self.multiline) {
+                self.renderMultiLine(c, s, r, end, col);
+                return;
+            }
+
             if (!c.sem_state.focused) {
                 // Unfocused: single-pass, no caret.
                 _ = render.drawText(s, r.x, r.y, end, self.slice(), col);
@@ -392,42 +514,91 @@ pub fn TextInputTyped(comptime cap: usize) type {
             }
 
             // Focused — walk grapheme clusters to place caret mid-text or render selection.
+            self.renderSingleRow(s, r.x, r.y, end, col);
+        }
+
+        /// Render one text row (a line in multiline; the whole buffer in single-line focused mode).
+        /// `byte_start`/`byte_end` delimit the slice into `buf` for this row (excluding the '\n').
+        /// `row_byte_offset` is the byte offset of `byte_start` from the buffer start, used to
+        /// compare against `caret` and `sel_anchor` for per-row caret/selection placement.
+        /// Only called when `c.sem_state.focused = true`.
+        fn renderRow(
+            self: *const Self,
+            s: *Surface,
+            x0: u16, y: u16, end: u16,
+            col: Color,
+            byte_start: usize,
+            byte_end: usize,
+        ) void {
             const accent = s.theme.color(.accent);
             const bg_col = s.theme.color(.bg);
             const sel_rng = self.selRange();
-            var it = text_mod.GraphemeIterator.init(self.slice());
-            var byte_pos: usize = 0;
-            var x: u16 = r.x;
+            const line_slice = self.buf[byte_start..byte_end];
+            var it = text_mod.GraphemeIterator.init(line_slice);
+            var rel_pos: usize = 0; // byte offset within `line_slice`
+            var x: u16 = x0;
             var caret_drawn = false;
 
             while (it.next()) |cl| {
-                // Inject caret BEFORE this cluster when at the caret byte position (no selection).
-                if (sel_rng == null and !caret_drawn and byte_pos == self.caret) {
+                const abs_pos = byte_start + rel_pos;
+                // Inject caret BEFORE this cluster if needed (no selection).
+                if (sel_rng == null and !caret_drawn and abs_pos == self.caret) {
                     if (x < end) {
-                        s.putCluster(x, r.y, "|", 1, accent, .default);
+                        s.putCluster(x, y, "|", 1, accent, .default);
                         x +|= 1;
                         caret_drawn = true;
                     }
                 }
                 if (x + cl.width > end) break;
                 if (sel_rng) |rng| {
-                    // Selection: invert colors on selected clusters.
-                    const in_sel = (byte_pos >= rng.lo and byte_pos < rng.hi);
+                    const in_sel = (abs_pos >= rng.lo and abs_pos < rng.hi);
                     if (in_sel) {
-                        s.putCluster(x, r.y, cl.bytes, cl.width, bg_col, accent);
+                        s.putCluster(x, y, cl.bytes, cl.width, bg_col, accent);
                     } else {
-                        s.putCluster(x, r.y, cl.bytes, cl.width, col, .default);
+                        s.putCluster(x, y, cl.bytes, cl.width, col, .default);
                     }
                 } else {
-                    s.putCluster(x, r.y, cl.bytes, cl.width, col, .default);
+                    s.putCluster(x, y, cl.bytes, cl.width, col, .default);
                 }
                 x +|= cl.width;
-                byte_pos += cl.bytes.len;
+                rel_pos += cl.bytes.len;
             }
 
-            // After all text: caret at end (no selection) if not yet drawn.
-            if (sel_rng == null and !caret_drawn and x < end) {
-                s.putCluster(x, r.y, "|", 1, accent, .default);
+            // Caret at end-of-line — only when caret is exactly at byte_end (end of this line,
+            // before the '\n' or EOF) and it has not been drawn yet.
+            if (sel_rng == null and !caret_drawn and self.caret == byte_end and x < end) {
+                s.putCluster(x, y, "|", 1, accent, .default);
+            }
+        }
+
+        /// Single-row focused render (single-line mode). Delegates to `renderRow` for the whole buffer.
+        fn renderSingleRow(self: *const Self, s: *Surface, x0: u16, y: u16, end: u16, col: Color) void {
+            self.renderRow(s, x0, y, end, col, 0, self.len);
+        }
+
+        /// Multi-line render: split on '\n', render each line on a separate cell row.
+        /// Unfocused: use `drawText` per row (no caret).
+        /// Focused: delegate to `renderRow` per line so the caret + selection land on the right row.
+        /// Each line occupies exactly 1 cell row (the layout system has already sized us via measureFn
+        /// using `ctx.line_height`; for cell surfaces `line_height = 1`, so we step y by 1 per line).
+        fn renderMultiLine(self: *const Self, c: *const Control, s: *Surface, r: Rect, end: u16, col: Color) void {
+            const txt = self.slice();
+            var line_start_b: usize = 0;
+            var row: u16 = r.y;
+            const row_max = r.y +| r.h;
+
+            var i: usize = 0;
+            while (i <= txt.len and row < row_max) : (i += 1) {
+                const at_end = (i == txt.len);
+                if (at_end or txt[i] == '\n') {
+                    if (c.sem_state.focused) {
+                        self.renderRow(s, r.x, row, end, col, line_start_b, i);
+                    } else {
+                        _ = render.drawText(s, r.x, row, end, txt[line_start_b..i], col);
+                    }
+                    row +|= 1; // each text line = 1 cell row (line_height=1 in cell surface)
+                    line_start_b = i + 1;
+                }
             }
         }
 
@@ -935,4 +1106,173 @@ test "TextInput: Ctrl-X no-op when no selection (text unchanged)" {
     _ = ti.control.on_key.?(&ti.control, 0x18); // Ctrl-X with no selection
     try testing.expectEqualStrings("AB", ti.slice());
     try testing.expectEqual(@as(usize, 0), TextInput.clipboard_len);
+}
+
+// ── multi-line tests ─────────────────────────────────────────────────────────────────────────────
+
+test "TextInput multiline: Enter inserts newline; single-line Enter passes through" {
+    // Single-line (default): Enter is NOT consumed.
+    {
+        var ti = TextInput.init();
+        ti.setText("AB");
+        const consumed = ti.control.on_key.?(&ti.control, '\r');
+        try testing.expect(!consumed);
+        try testing.expectEqualStrings("AB", ti.slice()); // unchanged
+    }
+    // Multiline: Enter is consumed and inserts '\n'.
+    {
+        var ti = TextInput.init();
+        ti.multiline = true;
+        ti.setText("AB");
+        const consumed = ti.control.on_key.?(&ti.control, '\r');
+        try testing.expect(consumed);
+        try testing.expectEqualStrings("AB\n", ti.slice());
+        try testing.expectEqual(@as(usize, 3), ti.caret);
+    }
+}
+
+test "TextInput multiline: newline at mid-text splits content across lines" {
+    var ti = TextInput.init();
+    ti.multiline = true;
+    // Type "AB", move home, then enter → newline at start, creating two lines
+    _ = ti.control.on_key.?(&ti.control, 'A');
+    _ = ti.control.on_key.?(&ti.control, 'B');
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home (line-start in multiline) → caret=0
+    _ = ti.control.on_key.?(&ti.control, '\n'); // insert '\n' at 0
+    try testing.expectEqualStrings("\nAB", ti.slice()); // line 0 = "", line 1 = "AB"
+    try testing.expectEqual(@as(usize, 1), ti.caret);
+}
+
+test "TextInput multiline: Up/Down caret navigation across lines" {
+    // Buffer: "Hello\nWorld\nEnd"
+    // Lines:  0="Hello" (0..5), 1="World" (6..11), 2="End" (12..15)
+    var ti = TextInput.init();
+    ti.multiline = true;
+    ti.setText("Hello\nWorld\nEnd");
+    // Start at end of buffer (caret=15)
+    try testing.expectEqual(@as(usize, 15), ti.caret);
+
+    // Up from "End" → should land on "World" at col=3 (min(3, 5))
+    _ = ti.control.on_key.?(&ti.control, 0xF002); // Up
+    try testing.expectEqual(@as(usize, 6 + 3), ti.caret); // "Worl" → offset 9 from start
+
+    // Up again from "World" (col was 3, now we're at 9 = "Worl|d") → land on "Hello" at col=3
+    _ = ti.control.on_key.?(&ti.control, 0xF002); // Up
+    try testing.expectEqual(@as(usize, 3), ti.caret); // "Hel|lo" col=3
+
+    // Down from "Hello" col=3 → "World" col=3 → byte 6+3=9
+    _ = ti.control.on_key.?(&ti.control, 0xF003); // Down
+    try testing.expectEqual(@as(usize, 9), ti.caret);
+
+    // Down from "World" col=3 → "End" col=min(3,3)=3 → byte 12+3=15
+    _ = ti.control.on_key.?(&ti.control, 0xF003); // Down
+    try testing.expectEqual(@as(usize, 15), ti.caret);
+
+    // Down from last line → NOT consumed, caret unchanged
+    const consumed = ti.control.on_key.?(&ti.control, 0xF003);
+    try testing.expect(!consumed);
+    try testing.expectEqual(@as(usize, 15), ti.caret);
+}
+
+test "TextInput multiline: Up caret clamps column to shorter prev line" {
+    // Buffer: "Hi\nLongerLine"
+    // Lines:  0="Hi" (0..2), 1="LongerLine" (3..13)
+    var ti = TextInput.init();
+    ti.multiline = true;
+    ti.setText("Hi\nLongerLine");
+    // caret at end of "LongerLine" = 13
+    try testing.expectEqual(@as(usize, 13), ti.caret);
+
+    // Up: col=10 in "LongerLine"; "Hi" has len=2 → clamp to 2
+    _ = ti.control.on_key.?(&ti.control, 0xF002); // Up
+    try testing.expectEqual(@as(usize, 2), ti.caret); // end of "Hi"
+
+    // Up from line 0 → NOT consumed, caret unchanged
+    const consumed = ti.control.on_key.?(&ti.control, 0xF002);
+    try testing.expect(!consumed);
+    try testing.expectEqual(@as(usize, 2), ti.caret);
+}
+
+test "TextInput multiline: Home/End are line-scoped in multiline mode" {
+    // Buffer: "AB\nCD"
+    // Line 0 = "AB" (bytes 0..2), '\n' at 2, line 1 = "CD" (bytes 3..5)
+    var ti = TextInput.init();
+    ti.multiline = true;
+    ti.setText("AB\nCD");
+    // caret at end (5)
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home → line start of "CD" = 3
+    try testing.expectEqual(@as(usize, 3), ti.caret);
+    _ = ti.control.on_key.?(&ti.control, 0xF007); // End → line end of "CD" = 5
+    try testing.expectEqual(@as(usize, 5), ti.caret);
+}
+
+test "TextInput multiline: selection spanning lines via Shift-Home/End still works" {
+    // Selection is flat byte-range; spanning a '\n' is legal (the '\n' is in the selected range).
+    var ti = TextInput.init();
+    ti.multiline = true;
+    ti.setText("AB\nCD");
+    // caret at end (5); Shift-Home → anchor=5, caret=3 (line start)
+    _ = ti.control.on_key.?(&ti.control, 0xF00A); // Shift-Home
+    try testing.expectEqual(@as(usize, 3), ti.caret);
+    try testing.expectEqual(@as(usize, 5), ti.sel_anchor.?);
+    const rng = ti.selRange().?;
+    try testing.expectEqual(@as(usize, 3), rng.lo);
+    try testing.expectEqual(@as(usize, 5), rng.hi);
+}
+
+test "TextInput multiline: measure returns height = line_count * line_height" {
+    // With line_count = 3 and cell line_height = 1, measure should return h = 3.
+    const ctx = core.layout.cell; // line_height = 1, textWidth = unicode display width
+    var ti = TextInput.init();
+    ti.multiline = true;
+    ti.setText("A\nB\nC"); // 3 lines
+    const sz = ti.control.vtable.measure(&ti.control, .{ .w = 80, .h = 40 }, ctx);
+    try testing.expectEqual(@as(u16, 3), sz.h);
+    try testing.expectEqual(@as(u16, 2), sz.w); // widest line = "A" or "B" or "C" = 1; +1 caret = 2
+}
+
+test "TextInput multiline: render lays out N lines — each line appears on its own surface row" {
+    // A 40×5 surface; fill a 3-line multiline control and check that each line's chars land on
+    // the expected row (y=0, y=1, y=2).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var s = try core.Surface.init(testing.allocator, 40, 5);
+    defer s.deinit(testing.allocator);
+
+    var ti = TextInput.init();
+    ti.multiline = true;
+    ti.setText("Foo\nBar\nBaz");
+    ti.control.rect = .{ .x = 0, .y = 0, .w = 40, .h = 5 };
+    ti.control.sem_state.focused = false; // unfocused: no caret, simplest render path
+    ti.control.vtable.render(&ti.control, &s);
+
+    // Row 0 should have 'F', 'o', 'o' at x=0,1,2
+    try testing.expectEqualStrings("F", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("o", s.at(1, 0).glyph());
+    try testing.expectEqualStrings("o", s.at(2, 0).glyph());
+    // Row 1 should have 'B', 'a', 'r'
+    try testing.expectEqualStrings("B", s.at(0, 1).glyph());
+    try testing.expectEqualStrings("a", s.at(1, 1).glyph());
+    try testing.expectEqualStrings("r", s.at(2, 1).glyph());
+    // Row 2 should have 'B', 'a', 'z'
+    try testing.expectEqualStrings("B", s.at(0, 2).glyph());
+    try testing.expectEqualStrings("a", s.at(1, 2).glyph());
+    try testing.expectEqualStrings("z", s.at(2, 2).glyph());
+    // Row 3 should be blank (no 4th line)
+    try testing.expectEqualStrings(" ", s.at(0, 3).glyph());
+}
+
+test "TextInput multiline: caret bounds — empty last line after trailing newline" {
+    // "AB\n" has two lines: line 0="AB", line 1="" (empty after trailing '\n').
+    // Down from line 0 should land at the empty line (caret = 3 = len).
+    // Up from empty line should return to line 0 at col 0 (empty line → col=0 clamps to 0).
+    var ti = TextInput.init();
+    ti.multiline = true;
+    ti.setText("AB\n");
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home (line-start of line 1, the empty one) → 3
+    try testing.expectEqual(@as(usize, 3), ti.caret); // already at 3 (setText → caret=end=3)
+    _ = ti.control.on_key.?(&ti.control, 0xF002); // Up → land on "AB" at col min(0, 2) = 0
+    try testing.expectEqual(@as(usize, 0), ti.caret);
+    _ = ti.control.on_key.?(&ti.control, 0xF003); // Down → back to empty line, caret = 3
+    try testing.expectEqual(@as(usize, 3), ti.caret);
 }

@@ -109,6 +109,7 @@ pub const TreeView = struct {
         appendVisible(self.roots, 0, rows, &i);
         for (rows, 0..) |row, k| {
             items[k] = TreeItem.init(row.node);
+            items[k].fixup(); // re-point field_kid after copy-in-place
             kids[k] = &items[k].control;
             descs[k] = .{ .label = row.node.label, .depth = row.depth, .has_children = row.node.isBranch() };
         }
@@ -335,26 +336,80 @@ pub const TreeView = struct {
 /// A leaf `.listitem` peer Control for one visible tree row — it carries the semantic name/state for the
 /// projection (the cell render is the TreeView's own; this control paints nothing). Mirrors how `List`
 /// gives each row a child Control; here the child is state-only (no own glyphs).
+///
+/// SEMANTIC FACE (`.field` projection): exposes one inline `LabelField` child with `role = .field` and
+/// `name = "label"`, whose `widget().text` is the node's label. An a11y/agent consumer reading the tree
+/// sees each visible row as a `.listitem` whose child is a labelled `.field` — so a consumer knows what
+/// the cell *is* (a `label` field) not just the row blob. After array copy-in-place, call `fixup()` to
+/// re-seat the `field_kid` pointer (self-referential struct pattern).
 pub const TreeItem = struct {
     control: Control,
     node: *TreeNode,
+    /// Inline `.field` control projecting this node's label. Stored inline (no allocation).
+    label_field: LabelField,
+    /// Single-element slice backing the `childrenFn` return. Points into `label_field`.
+    field_kid: [1]*Control,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
 
     fn init(node: *TreeNode) TreeItem {
-        return .{
+        var item = TreeItem{
             .control = .{ .vtable = &vtable, .role = .listitem, .name = node.label },
             .node = node,
+            .label_field = LabelField.init(node.label),
+            .field_kid = undefined,
         };
+        // field_kid will be fixed up by `fixup()` after copy-in-place into the arena slice
+        item.field_kid[0] = &item.label_field.control;
+        return item;
     }
+
+    /// Re-point `field_kid[0]` after a copy into an array slot (self-referential pointer fix).
+    /// Must be called after `items[k] = TreeItem.init(node)` in `flatten`.
+    pub fn fixup(self: *TreeItem) void {
+        self.field_kid[0] = &self.label_field.control;
+    }
+
     fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size {
         return .{ .w = 0, .h = 1 };
     }
     fn arrangeFn(_: *Control, _: Rect) void {}
     fn renderFn(_: *const Control, _: *Surface) void {} // the TreeView paints the row; the item is state-only
-    fn childrenFn(_: *const Control) []const *Control {
-        return &.{};
+    fn childrenFn(c: *const Control) []const *Control {
+        const self: *const TreeItem = @fieldParentPtr("control", c);
+        return &self.field_kid;
     }
+};
+
+/// An inline `.field` Control that projects a tree node's label for the semantic face.
+/// `name = "label"` (the field's role label); `widget().text` = the node's label text.
+/// Paints nothing; measure returns zero; no children. Stored inline inside `TreeItem` (no allocation).
+pub const LabelField = struct {
+    control: Control,
+    text: []const u8,
+
+    const vtable = Control.VTable{
+        .measure = measureFn,
+        .arrange = arrangeFn,
+        .render = renderFn,
+        .children = childrenFn,
+        .widget = widgetFn,
+    };
+
+    fn init(label: []const u8) LabelField {
+        return .{
+            .control = .{ .vtable = &vtable, .role = .field, .name = "label" },
+            .text = label,
+        };
+    }
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const LabelField = @fieldParentPtr("control", c);
+        return .{ .kind = .label, .text = self.text };
+    }
+    fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size { return .{}; }
+    fn arrangeFn(_: *Control, _: Rect) void {}
+    fn renderFn(_: *const Control, _: *Surface) void {}
+    fn childrenFn(_: *const Control) []const *Control { return &.{}; }
 };
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
@@ -680,4 +735,74 @@ test "TreeView virt: edge case — cursor scrolled to the bottom" {
     tv.control.render(&s);
     try testing.expectEqualStrings("r", s.at(2, 3).glyph());
     try testing.expectEqual(core.Color.yellow, s.at(2, 3).fg); // accent (selected)
+}
+
+// ── .field semantic face tests ───────────────────────────────────────────────────────────────────
+
+test "TreeView: each visible listitem exposes one .field child with name='label' and the node text" {
+    // A TreeView with two visible roots. Each TreeItem (listitem) should have exactly one child:
+    // a LabelField with role=.field, name="label", and widget().text = the node's label.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var roots = [_]TreeNode{ .{ .label = "alpha" }, .{ .label = "beta" } };
+    var tv = try TreeView.init(a, &roots);
+
+    const kids = tv.control.vtable.children(&tv.control);
+    try testing.expectEqual(@as(usize, 2), kids.len); // two visible listitems
+
+    // First listitem (alpha) → one .field child with name="label", widget().text="alpha"
+    try testing.expectEqual(core.Role.listitem, kids[0].role);
+    try testing.expectEqualStrings("alpha", kids[0].name);
+    const alpha_fields = kids[0].vtable.children(kids[0]);
+    try testing.expectEqual(@as(usize, 1), alpha_fields.len);
+    try testing.expectEqual(core.Role.field, alpha_fields[0].role);
+    try testing.expectEqualStrings("label", alpha_fields[0].name);
+    const alpha_wgt = alpha_fields[0].vtable.widget.?(alpha_fields[0]);
+    try testing.expectEqual(core.WidgetKind.label, alpha_wgt.kind);
+    try testing.expectEqualStrings("alpha", alpha_wgt.text);
+
+    // Second listitem (beta) → one .field child with name="label", widget().text="beta"
+    try testing.expectEqual(core.Role.listitem, kids[1].role);
+    try testing.expectEqualStrings("beta", kids[1].name);
+    const beta_fields = kids[1].vtable.children(kids[1]);
+    try testing.expectEqual(@as(usize, 1), beta_fields.len);
+    try testing.expectEqual(core.Role.field, beta_fields[0].role);
+    try testing.expectEqualStrings("label", beta_fields[0].name);
+    const beta_wgt = beta_fields[0].vtable.widget.?(beta_fields[0]);
+    try testing.expectEqualStrings("beta", beta_wgt.text);
+}
+
+test "TreeView: .field children survive expand/collapse (re-flatten re-seats pointers)" {
+    // Expand a branch: the re-flatten regenerates TreeItems; verify the new field children
+    // still carry the correct label text (the fixup() call in flatten must have run).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var kids_nodes = [_]TreeNode{ .{ .label = "child_a" }, .{ .label = "child_b" } };
+    var roots = [_]TreeNode{.{ .label = "root", .children = &kids_nodes }};
+    var tv = try TreeView.init(a, &roots);
+
+    // Before expand: one visible listitem ("root"), one .field child with "root"
+    {
+        const visible = tv.control.vtable.children(&tv.control);
+        try testing.expectEqual(@as(usize, 1), visible.len);
+        const root_fields = visible[0].vtable.children(visible[0]);
+        try testing.expectEqual(@as(usize, 1), root_fields.len);
+        const wgt = root_fields[0].vtable.widget.?(root_fields[0]);
+        try testing.expectEqualStrings("root", wgt.text);
+    }
+
+    // Expand "root" → 3 visible rows: root, child_a, child_b
+    _ = tv.control.on_key.?(&tv.control, 0x27); // Right expands
+    try testing.expectEqual(@as(usize, 3), tv.rows.len);
+    {
+        const visible = tv.control.vtable.children(&tv.control);
+        try testing.expectEqual(@as(usize, 3), visible.len);
+        // row 1 = "child_a" listitem → .field with "child_a"
+        const ca_fields = visible[1].vtable.children(visible[1]);
+        try testing.expectEqual(@as(usize, 1), ca_fields.len);
+        const wgt = ca_fields[0].vtable.widget.?(ca_fields[0]);
+        try testing.expectEqualStrings("child_a", wgt.text);
+    }
 }

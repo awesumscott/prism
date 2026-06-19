@@ -71,14 +71,24 @@ pub const TableView = struct {
         return .{ .kind = .table, .columns = self.col_descs, .table_rows = self.rows, .selected = self.row_cursor };
     }
 
-    /// Build a TableView. Allocates one `.listitem` control per data row from `alloc` (caller-owned).
+    /// Build a TableView. Allocates one `.listitem` control per data row (with one `.field` child per
+    /// column cell for the semantic face) from `alloc` (caller-owned arena).
     /// `columns`/`rows`/cells must outlive the control. Fallible (it allocates), like `List.init`.
     pub fn init(alloc: std.mem.Allocator, columns: []const Column, rows: []const []const []const u8) !TableView {
+        const ncols = columns.len;
         const items = try alloc.alloc(RowItem, rows.len);
         const kids = try alloc.alloc(*Control, rows.len);
         for (rows, 0..) |row, i| {
             const name: []const u8 = if (row.len != 0) row[0] else "";
-            items[i] = RowItem.init(name);
+            // Allocate `ncols` CellField controls for the per-cell .field semantic face.
+            const cell_fields = try alloc.alloc(CellField, ncols);
+            const field_kids = try alloc.alloc(*Control, ncols);
+            for (columns, 0..) |col, ci| {
+                const cell_text: []const u8 = if (ci < row.len) row[ci] else "";
+                cell_fields[ci] = CellField.init(col.title, cell_text);
+                field_kids[ci] = &cell_fields[ci].control;
+            }
+            items[i] = RowItem.init(name, field_kids);
             kids[i] = &items[i].control;
         }
         // Mirror the column schema into the neutral descriptor type once (Column ≡ ColumnDesc in shape).
@@ -313,22 +323,64 @@ pub const TableView = struct {
 
 /// A state-only `.listitem` peer Control for one data row — it carries the row's name + selected state
 /// for the semantic projection; the TableView paints the row, so this control renders nothing.
+///
+/// SEMANTIC FACE (`.field` projection): exposes one `.field` child per column via `fields` — a slice of
+/// `*Control` pointing into arena-allocated `CellField` items built in `TableView.init`. Each `CellField`
+/// carries `role = .field, name = column.title` and `widget().text = cell_text`, so an a11y/agent consumer
+/// reading the semantic tree sees per-cell labelled fields, not just a named row blob.
 pub const RowItem = struct {
     control: Control,
+    /// Per-cell `.field` children (arena-allocated, parallel to `TableView.columns`). Set by `TableView.init`.
+    fields: []*Control,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
 
-    fn init(name: []const u8) RowItem {
-        return .{ .control = .{ .vtable = &vtable, .role = .listitem, .name = name } };
+    fn init(name: []const u8, field_kids: []*Control) RowItem {
+        return .{
+            .control = .{ .vtable = &vtable, .role = .listitem, .name = name },
+            .fields = field_kids,
+        };
     }
     fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size {
         return .{ .w = 0, .h = 1 };
     }
     fn arrangeFn(_: *Control, _: Rect) void {}
     fn renderFn(_: *const Control, _: *Surface) void {}
-    fn childrenFn(_: *const Control) []const *Control {
-        return &.{};
+    fn childrenFn(c: *const Control) []const *Control {
+        const self: *const RowItem = @fieldParentPtr("control", c);
+        return self.fields;
     }
+};
+
+/// An arena-allocated `.field` Control for one table cell in the semantic face.
+/// `name = column.title` (the field label); `widget().text = cell_text` (the field value).
+/// Paints nothing; measure returns zero; no children. Allocated by `TableView.init`.
+pub const CellField = struct {
+    control: Control,
+    text: []const u8,
+
+    const vtable = Control.VTable{
+        .measure = measureFn,
+        .arrange = arrangeFn,
+        .render = renderFn,
+        .children = childrenFn,
+        .widget = widgetFn,
+    };
+
+    fn init(col_title: []const u8, cell_text: []const u8) CellField {
+        return .{
+            .control = .{ .vtable = &vtable, .role = .field, .name = col_title },
+            .text = cell_text,
+        };
+    }
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const CellField = @fieldParentPtr("control", c);
+        return .{ .kind = .edit, .text = self.text };
+    }
+    fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size { return .{}; }
+    fn arrangeFn(_: *Control, _: Rect) void {}
+    fn renderFn(_: *const Control, _: *Surface) void {}
+    fn childrenFn(_: *const Control) []const *Control { return &.{}; }
 };
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
@@ -733,4 +785,74 @@ test "TableView virt: edge case — cursor at the top after navigating back up" 
     for (0..7) |_| _ = tbl.control.on_key.?(&tbl.control, 0x26);
     try testing.expectEqual(@as(usize, 0), tbl.row_cursor);
     try testing.expectEqual(@as(usize, 0), tbl.scroll_top);
+}
+
+// ── .field semantic face tests ───────────────────────────────────────────────────────────────────
+
+test "TableView: each listitem exposes .field children, one per column (name=title, widget.text=cell)" {
+    // A 2-column, 2-row table. Each RowItem (listitem) should expose exactly 2 .field children:
+    // one per column, with name = column.title and widget().text = cell value.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cols = [_]Column{ .{ .title = "Name", .width = 8 }, .{ .title = "Size", .width = 5 } };
+    const rows = [_][]const []const u8{
+        &.{ "a.txt", "12" },
+        &.{ "b.zig", "340" },
+    };
+    var tbl = try TableView.init(a, &cols, &rows);
+
+    const listitems = tbl.control.vtable.children(&tbl.control);
+    try testing.expectEqual(@as(usize, 2), listitems.len); // two data rows
+
+    // Row 0: "a.txt" / "12"
+    {
+        const row0 = listitems[0];
+        try testing.expectEqual(core.Role.listitem, row0.role);
+        try testing.expectEqualStrings("a.txt", row0.name); // name = first cell (existing behavior)
+        const fields = row0.vtable.children(row0);
+        try testing.expectEqual(@as(usize, 2), fields.len); // one field per column
+        // Field 0: name="Name", widget().text="a.txt"
+        try testing.expectEqual(core.Role.field, fields[0].role);
+        try testing.expectEqualStrings("Name", fields[0].name);
+        const f0_wgt = fields[0].vtable.widget.?(fields[0]);
+        try testing.expectEqual(core.WidgetKind.edit, f0_wgt.kind);
+        try testing.expectEqualStrings("a.txt", f0_wgt.text);
+        // Field 1: name="Size", widget().text="12"
+        try testing.expectEqual(core.Role.field, fields[1].role);
+        try testing.expectEqualStrings("Size", fields[1].name);
+        const f1_wgt = fields[1].vtable.widget.?(fields[1]);
+        try testing.expectEqualStrings("12", f1_wgt.text);
+    }
+
+    // Row 1: "b.zig" / "340"
+    {
+        const row1 = listitems[1];
+        const fields = row1.vtable.children(row1);
+        try testing.expectEqual(@as(usize, 2), fields.len);
+        try testing.expectEqualStrings("Name", fields[0].name);
+        const f0_wgt = fields[0].vtable.widget.?(fields[0]);
+        try testing.expectEqualStrings("b.zig", f0_wgt.text);
+        try testing.expectEqualStrings("Size", fields[1].name);
+        const f1_wgt = fields[1].vtable.widget.?(fields[1]);
+        try testing.expectEqualStrings("340", f1_wgt.text);
+    }
+}
+
+test "TableView: .field child carries empty text for missing cells (ragged rows)" {
+    // A row with fewer cells than columns: missing cell → field.widget().text = "".
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cols = [_]Column{ .{ .title = "A", .width = 4 }, .{ .title = "B", .width = 4 }, .{ .title = "C", .width = 4 } };
+    // row 0 has only 2 cells (missing "C")
+    const rows = [_][]const []const u8{&.{ "x", "y" }};
+    var tbl = try TableView.init(a, &cols, &rows);
+    const listitems = tbl.control.vtable.children(&tbl.control);
+    try testing.expectEqual(@as(usize, 1), listitems.len);
+    const fields = listitems[0].vtable.children(listitems[0]);
+    try testing.expectEqual(@as(usize, 3), fields.len); // one field per column, even if cell is absent
+    try testing.expectEqualStrings("x", fields[0].vtable.widget.?(fields[0]).text); // present
+    try testing.expectEqualStrings("y", fields[1].vtable.widget.?(fields[1]).text); // present
+    try testing.expectEqualStrings("",  fields[2].vtable.widget.?(fields[2]).text); // missing → ""
 }
