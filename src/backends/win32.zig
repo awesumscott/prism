@@ -251,8 +251,12 @@ const TV_FIRST: UINT = 0x1100;
 const TVM_INSERTITEMW: UINT = TV_FIRST + 50; // 0x1132 — insert a node from a TVINSERTSTRUCTW
 const TVIF_TEXT: UINT = 0x0001; // the item's pszText is valid
 const TVIF_CHILDREN: UINT = 0x0040; // the item's cChildren is valid (shows the +/- button for a branch)
-const TVI_ROOT: HTREEITEM = @ptrFromInt(0xFFFF0000); // insert at the tree root
-const TVI_LAST: HTREEITEM = @ptrFromInt(0xFFFF0002); // insert after the parent's last child (append order)
+// The TVI_* sentinels are `(HTREEITEM)(ULONG_PTR)-0xNNNN` (commctrl.h) — NEGATIVE offsets that SIGN-EXTEND
+// to the high pointer range, so on x64 they're 0xFFFFFFFFFFFF_0000/_0002, NOT the low-32-bit 0xFFFF0000.
+// (Truncating to 0xFFFF0000 makes COMCTL32 mistake the root sentinel for a real HTREEITEM and dereference
+// 0xFFFF0000 → segfault. The 2's-complement form below is correct on both 32- and 64-bit.)
+const TVI_ROOT: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(@as(isize, -0x10000)))); // insert at the tree root
+const TVI_LAST: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(@as(isize, -0x0FFFE)))); // append after the parent's last child
 const HTREEITEM = ?*anyopaque;
 // TVITEMW — a tree item (commctrl.h). We set TVIF_TEXT|TVIF_CHILDREN; the rest must lay out correctly so
 // the OS reads the right offsets. GUESS-LIST item (transcribed from MinGW commctrl.h tagTVITEMW).
