@@ -48,6 +48,46 @@ title + state/trigger + pointer. prism = the capability-shaped UI toolkit at `an
   `Theme` + controls so the SSD title bar / tabs are prism-drawn: one theme contract, two consumers (the
   `earn-binding-status` recurrence). The pane-offset bar renderer DM24b wants could be a prism layout.
 
+## Multi-projection entry point — one program, pick the projection (`runApp(buildTree, mode)`)
+The founding thesis ("one retained tree, many projections per node") made a *runtime option*: the SAME
+prism program runs in a terminal, as a graphical window, or as native OS widgets, chosen by a flag — not a
+build-time fork. The bones already exist: `LayoutContext` is threaded through `measure` (not a global)
+*precisely* so multiple projections can coexist in one process (see its doc-comment), and the tree is
+unit-polymorphic (only text-shaped numbers are unit-specific).
+- **What's already shared vs. what differs.** The `Control` tree + the VM/`Signal`s/handlers + the semantic
+  face ARE the whole program — platform-free, byte-identical across every backend. Only the ~10-line *driver*
+  differs (which runtime you hand the tree to + its loop). Today the examples just don't share a file
+  (`dashboard.zig` imports `prism_terminal`; `win32_window.zig` imports `prism_win32`) — lift the
+  tree-building into one `buildTree` fn both call and the duplication is gone.
+- **The entry point: `runApp(buildTree, .{ .mode = … })`** — a small dispatcher that **comptime-gates the
+  backends the target supports** (win32 compiles only on Windows; the host TTY needs std.os; Enix uses its own
+  present path) and **picks among the available ones at runtime** (a `--mode {terminal,window,native}` flag).
+  The program author writes the tree once and never names a backend.
+- **The clean, free toggle is cell ↔ framebuffer.** These are the SAME render path rasterized two ways — the
+  cell `Surface` either becomes ANSI text (`prism_terminal`) or pixels-via-bitmap-font
+  (`prism.framebuffer.present`). So **every** control works in both with ZERO per-control effort and the UI is
+  genuinely the same. This pair is the "run in a terminal OR as a graphical window, same binary, one flag" —
+  basically free once `runApp` exists. (On Enix this is the cell console vs. the M1 windowed-pixel present.)
+- **Native-widget (HWND) mode is the special projection — best-effort-native, not pixel-identical.** It does
+  NOT rasterize the cell render; it DELEGATES to the OS (the OS draws the button). Consequences: (a) it's
+  "looks native," not "looks identical" — usually what you want (native on Windows, themed-cell in a
+  terminal), so *semantic* parity is the goal, not pixel parity; (b) it only covers controls with a native
+  mapping — the composite controls (`widget = null`: TreeView/TableView/Expander/ScrollViewer/…) currently
+  create no HWND and would render **blank** in native mode. To make native mode complete needs a **cell→
+  owner-draw pixel fallback** for unmapped controls (a child window the framebuffer path fills) — otherwise
+  accept partial native. So native mode = "native where mapped, drawn where not."
+- **What a clean `--mode` needs, in order:** (1) the `runApp(buildTree, mode)` dispatcher above; (2) **mouse
+  hit-testing** — terminal mode is keys-only, but window/native modes are pointer-driven and the shared
+  handlers need `hitTest(root, x, y) → ?*Control` (the M1.5 item in the Enix-adoption ladder above — shared
+  prereq); (3) the **cell→owner-draw fallback** in the native backend for composite controls (or ship native
+  mode as best-effort).
+- **The payoff.** Combined with the semantic projection, ONE prism source is already presentable **four
+  ways** — terminal, framebuffer/GUI, native widgets, and a cap-gated agent tree — from one tree. `runApp`'s
+  `--mode` just turns choosing among the *render* ones into a runtime decision instead of a build-time one;
+  the agent projection rides alongside any of them. A `runApp` is also the natural home for the prism-shell
+  and a multi-projection demo (the same gallery shown three ways). Trigger: after M1 (so `window` mode has a
+  present path) + the hit-test piece; `native` completeness rides the cell-fallback.
+
 ## The prism shell — "a shell in / for prism" (new arc)
 - **A `Console` / scrollback control** — a prism widget owning a ring of text lines + an input line, with
   wrapping, a scroll offset (reuse `ScrollViewer`/`ScrollBar`), and a bound input `Signal`. The reusable
