@@ -58,7 +58,9 @@ pub const TextBlock = struct {
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const TextBlock = @fieldParentPtr("control", c);
         const r = c.rect;
-        _ = render.drawText(s, r.x, r.y, r.x +| r.w, currentText(self), self.fg);
+        // Body text inks in the theme's fg unless this block sets an explicit per-instance `fg`.
+        const col: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
+        _ = render.drawText(s, r.x, r.y, r.x +| r.w, currentText(self), col);
     }
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;

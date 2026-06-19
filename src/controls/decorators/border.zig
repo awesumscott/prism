@@ -82,19 +82,22 @@ pub const Border = struct {
         const right = r.x + r.w - 1;
         const bottom = r.y + r.h - 1;
         const g = self.currentGlyphs();
-        s.putCluster(r.x, r.y, g.tl, 1, self.fg, .default);
-        s.putCluster(right, r.y, g.tr, 1, self.fg, .default);
-        s.putCluster(r.x, bottom, g.bl, 1, self.fg, .default);
-        s.putCluster(right, bottom, g.br, 1, self.fg, .default);
+        // The frame inks in the theme's `border` token (visible borders are the ruled identity) unless
+        // this Border carries an explicit per-instance `fg` override (≠ .default).
+        const col: Color = if (self.fg == .default) s.theme.color(.border) else self.fg;
+        s.putCluster(r.x, r.y, g.tl, 1, col, .default);
+        s.putCluster(right, r.y, g.tr, 1, col, .default);
+        s.putCluster(r.x, bottom, g.bl, 1, col, .default);
+        s.putCluster(right, bottom, g.br, 1, col, .default);
         var x = r.x + 1;
         while (x < right) : (x += 1) {
-            s.putCluster(x, r.y, g.h, 1, self.fg, .default);
-            s.putCluster(x, bottom, g.h, 1, self.fg, .default);
+            s.putCluster(x, r.y, g.h, 1, col, .default);
+            s.putCluster(x, bottom, g.h, 1, col, .default);
         }
         var y = r.y + 1;
         while (y < bottom) : (y += 1) {
-            s.putCluster(r.x, y, g.v, 1, self.fg, .default);
-            s.putCluster(right, y, g.v, 1, self.fg, .default);
+            s.putCluster(r.x, y, g.v, 1, col, .default);
+            s.putCluster(right, y, g.v, 1, col, .default);
         }
         self.child.render(s);
     }
@@ -149,6 +152,31 @@ test "Border: thickness >= 2 draws the double frame on .unicode and .cp437" {
         try testing.expect(std.mem.eql(u8, s.at(1, 0).glyph(), "═"));
         try testing.expect(std.mem.eql(u8, s.at(0, 1).glyph(), "║"));
     }
+}
+
+test "Border: the frame inks from the theme's border token; a swapped theme drives it" {
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var t = TextBlock.init("hi");
+    var bd = Border.init(&t.control);
+    // default theme ⇒ green border
+    {
+        var s = try renderBox(&bd, testing.allocator);
+        defer s.deinit(testing.allocator);
+        try testing.expectEqual(core.Color.green, s.at(0, 0).fg); // ┌ inks the theme border (green)
+    }
+    // a swapped theme ⇒ its border color reaches the frame cells (the seam, end-to-end)
+    const custom = core.Theme{
+        .bg = .black,    .fg = .white, .accent = .yellow, .danger = .red,
+        .hover = .cyan,  .border = .magenta, .bevel_light = .white, .bevel_dark = .black,
+    };
+    const d = bd.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    bd.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    var s = try Surface.init(testing.allocator, d.w, d.h);
+    defer s.deinit(testing.allocator);
+    s.theme = &custom;
+    bd.control.render(&s);
+    try testing.expectEqual(core.Color.magenta, s.at(0, 0).fg); // ┌ now the custom border color
 }
 
 test "Border: .ascii7 falls back to + - | (single) and + = | (double)" {

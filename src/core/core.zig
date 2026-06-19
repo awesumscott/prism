@@ -13,6 +13,13 @@ pub const MAX_CLUSTER_BYTES = cell.MAX_CLUSTER_BYTES;
 
 pub const Surface = @import("surface.zig").Surface;
 
+const theme = @import("theme.zig");
+pub const Theme = theme.Theme;
+pub const ColorToken = theme.ColorToken;
+pub const Density = theme.Density;
+/// The built-in default theme (the ruled black/green hacker identity); `Surface.theme` defaults to it.
+pub const default_theme = &theme.default;
+
 const control = @import("control.zig");
 pub const Role = control.Role;
 pub const State = control.State;
@@ -39,6 +46,7 @@ test {
     _ = @import("surface.zig");
     _ = @import("control.zig");
     _ = @import("buf.zig");
+    _ = @import("theme.zig");
     _ = glyphs;
     _ = layout;
 }

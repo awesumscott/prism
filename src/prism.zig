@@ -39,6 +39,12 @@ pub const glyphs = core.glyphs; // library-wide glyph-tier policy (e.g. prism.gl
 pub const layout = core.layout; // per-projection layout metrics (prism.layout.cell is the default)
 pub const LayoutContext = core.LayoutContext;
 
+// ── theming (APPEND-ONLY block; the orchestrator may union-merge this file) ──────────────────────
+pub const Theme = core.Theme; // appearance contract: semantic role/token → rendering tokens
+pub const ColorToken = core.ColorToken; // the narrow color-token vocabulary (focus→accent, danger, border…)
+pub const Density = core.Density; // pad/gap defaults a theme sets (minimal by default)
+pub const default_theme = core.default_theme; // the ruled black/green hacker identity; Surface.theme's default
+
 // ── reactivity ──────────────────────────────────────────────────────────────────────────────────
 pub const Signal = @import("reactivity/reactivity.zig").Signal;
 

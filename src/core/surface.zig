@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const cell = @import("cell.zig");
+const theme_mod = @import("theme.zig");
 const Cell = cell.Cell;
 const Color = cell.Color;
 const MAX_CLUSTER_BYTES = cell.MAX_CLUSTER_BYTES;
@@ -12,11 +13,16 @@ pub const Surface = struct {
     cells: []Cell,
     w: u16,
     h: u16,
+    /// Appearance policy for everything rendered into this surface — the per-window theme contract
+    /// (`docs/design/theming.md`). Held here, NOT shipped by each control: `render` already takes
+    /// `*Surface`, so a control reads `s.theme` during render (zero vtable churn). Defaults to the
+    /// built-in black/green identity; swap it for a different window's appearance.
+    theme: *const theme_mod.Theme = &theme_mod.default,
 
     pub fn init(alloc: std.mem.Allocator, w: u16, h: u16) !Surface {
         const cells = try alloc.alloc(Cell, @as(usize, w) * @as(usize, h));
         @memset(cells, .{});
-        return .{ .cells = cells, .w = w, .h = h };
+        return .{ .cells = cells, .w = w, .h = h, .theme = &theme_mod.default };
     }
     pub fn deinit(self: *Surface, alloc: std.mem.Allocator) void {
         alloc.free(self.cells);

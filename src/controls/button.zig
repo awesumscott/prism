@@ -59,7 +59,10 @@ pub const Button = struct {
         const self: *const Button = @fieldParentPtr("control", c);
         const r = c.rect;
         const end = r.x +| r.w;
-        const col: Color = if (c.sem_state.focused) .yellow else self.fg; // focus cue (fg, diff-visible)
+        // Theme-resolved: focus cue → the theme's accent (diff-visible); otherwise the theme's fg —
+        // unless this button carries an explicit per-instance `fg` override (≠ .default).
+        const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
+        const col: Color = if (c.sem_state.focused) s.theme.color(.accent) else base;
         var x = render.drawText(s, r.x, r.y, end, "[ ", col);
         x = render.drawText(s, x, r.y, end, self.label, col);
         _ = render.drawText(s, x, r.y, end, " ]", col);
@@ -100,4 +103,55 @@ test "Button: focusable, renders [ label ], Enter invokes its action (cap-checke
     try testing.expect(b.control.on_key.?(&b.control, '\r'));
     try testing.expectEqual(@as(u32, 1), test_invoke_count);
     try testing.expect(!b.control.on_key.?(&b.control, 'x')); // a non-activating key isn't consumed
+}
+
+fn renderButton(b: *Button, s: *Surface) void {
+    _ = b.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
+    b.control.arrange(.{ .x = 0, .y = 0, .w = s.w, .h = 1 });
+    b.control.render(s);
+}
+
+test "Button: the default theme inks fg from the theme, focus from its accent" {
+    var b = Button.init("Go", &.{});
+    var s = try Surface.init(testing.allocator, 6, 1); // default theme (black/green hacker identity)
+    defer s.deinit(testing.allocator);
+    renderButton(&b, &s);
+    try testing.expectEqual(core.Color.green, s.at(2, 0).fg); // unfocused ⇒ theme fg (green)
+    b.control.sem_state.focused = true;
+    renderButton(&b, &s);
+    try testing.expectEqual(core.Color.yellow, s.at(2, 0).fg); // focused ⇒ theme accent (yellow)
+}
+
+test "Button: a SWAPPED theme drives the focus color end-to-end (the seam works)" {
+    // Build a Surface carrying a custom theme whose accent ≠ the default's, render a focused Button,
+    // and assert the focused cell carries the CUSTOM accent — proving the theme seam end-to-end.
+    const custom = core.Theme{
+        .bg = .blue,
+        .fg = .cyan,
+        .accent = .magenta, // ≠ default's .yellow
+        .danger = .red,
+        .hover = .white,
+        .border = .cyan,
+        .bevel_light = .white,
+        .bevel_dark = .blue,
+    };
+    var b = Button.init("Go", &.{});
+    var s = try Surface.init(testing.allocator, 6, 1);
+    defer s.deinit(testing.allocator);
+    s.theme = &custom; // swap the per-window appearance policy
+    b.control.sem_state.focused = true;
+    renderButton(&b, &s);
+    try testing.expectEqual(core.Color.magenta, s.at(2, 0).fg); // the custom accent reached the cell
+    b.control.sem_state.focused = false;
+    renderButton(&b, &s);
+    try testing.expectEqual(core.Color.cyan, s.at(2, 0).fg); // unfocused ⇒ the custom fg
+}
+
+test "Button: an explicit per-instance fg overrides the theme (escape hatch)" {
+    var b = Button.init("Go", &.{});
+    b.fg = .red; // explicit override (≠ .default) wins over the theme's fg
+    var s = try Surface.init(testing.allocator, 6, 1);
+    defer s.deinit(testing.allocator);
+    renderButton(&b, &s);
+    try testing.expectEqual(core.Color.red, s.at(2, 0).fg);
 }
