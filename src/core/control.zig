@@ -49,6 +49,10 @@ pub const WidgetKind = enum {
     scrollbar, // proportional scrollbar with a sized thumb (ScrollBar → win32 "SCROLLBAR" / GtkScrollbar);
     // the descriptor carries `value` (position in [0,1]), `thumb_ratio` ([0,1] page/content fraction),
     // and `horizontal` (false = vertical / SBS_VERT, true = horizontal / SBS_HORZ).
+    numericupdown, // bounded numeric value with ± spinner (NumericUpDown → win32 msctls_updown32+EDIT buddy /
+    // GtkSpinButton); the descriptor carries `value` (current raw value), `nud_min`/`nud_max` (range bounds),
+    // and `nud_step`. Two HWNDs per control: a buddy EDIT (at the arranged rect) + the updown spinner
+    // (auto-positioned alongside the EDIT by UDM_SETBUDDY; stored as WidgetEntry.buddy_hwnd).
 };
 
 /// One node of a `.tree` descriptor's flattened forest: its `label`, its `depth` (0 = a root), and whether
@@ -95,6 +99,11 @@ pub const NativeWidget = struct {
     columns: []const ColumnDesc = &.{},
     /// A `.table` kind's data rows (row × cell-text). Empty for non-table kinds. Caller/arena-backed.
     table_rows: []const []const []const u8 = &.{},
+    /// Range bounds for a `.numericupdown` kind (raw f32, same units as `value`). 0 for other kinds.
+    nud_min: f32 = 0,
+    nud_max: f32 = 0,
+    /// Step delta per ± click for a `.numericupdown` kind. 0 for other kinds.
+    nud_step: f32 = 0,
 };
 
 /// A capability id. `0` = public (no cap required — structural nodes, labels). Real caps are opaque

@@ -459,6 +459,38 @@ const cls_ownerdraw: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("Pr
 var ownerdraw_class_registered = false;
 const cls_treeview: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SysTreeView32"); // WC_TREEVIEW
 const cls_listview: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SysListView32"); // WC_LISTVIEW
+
+// ── UPDOWN (msctls_updown32) messages + notifications (commctrl.h). ─────────────────────────────────
+// The updown spinner is a companion to a "buddy" EDIT control: UDM_SETBUDDY links them (the OS auto-
+// positions the spinner adjacent to the EDIT and resizes both). UDM_SETRANGE32 sets the integer range;
+// UDM_SETPOS32 / UDM_GETPOS32 read/write the current position. WM_NOTIFY / UDN_DELTAPOS fires BEFORE
+// a ± click changes the value, letting us intercept and drive the prism model.
+//
+// GUESS-LIST: UDM_SETBUDDY, UDM_SETRANGE32, UDM_SETPOS32, UDM_GETPOS32, UDN_DELTAPOS, UDS_ARROWKEYS,
+// UDS_SETBUDDYINT, NMUPDOWN layout — transcribed from commctrl.h / WinSDK docs; not verified on real
+// Windows. Flag for the next metal pass.
+const WM_USER: UINT = 0x0400; // base for private control messages (winuser.h)
+const UDM_SETBUDDY: UINT = WM_USER + 105; // 0x0469 — set the buddy HWND (wParam = buddy HWND, lParam = 0)
+const UDM_SETRANGE32: UINT = WM_USER + 111; // 0x046F — set int32 range (wParam = low, lParam = high)
+const UDM_SETPOS32: UINT = WM_USER + 113; // 0x0471 — set the position as int32 (wParam = 0, lParam = pos)
+const UDM_GETPOS32: UINT = WM_USER + 114; // 0x0472 — returns the current int32 position
+const UDS_SETBUDDYINT: DWORD = 0x0002; // auto-write the value into the buddy EDIT as a number string
+const UDS_ARROWKEYS: DWORD = 0x0020;   // intercept Up/Down arrow keys and change the value
+const UDS_ALIGNRIGHT: DWORD = 0x0004;  // place the spinner to the RIGHT of the buddy
+const UDS_AUTOBUDDY: DWORD = 0x0010;   // auto-select the previous window in z-order as the buddy
+// UDN_FIRST = (0U - 721) = 0xFFFFFD2F (commctrl.h); UDN_DELTAPOS = UDN_FIRST - 1 = 0xFFFFFD2E.
+// Fires as WM_NOTIFY BEFORE the position changes; lParam → NMUPDOWN lets us drive the prism value.
+const UDN_FIRST: UINT = 0xFFFFFD2F; // (0U - 721) — updown notification base
+const UDN_DELTAPOS: UINT = 0xFFFFFD2E; // UDN_FIRST - 1 — position about to change
+// NMUPDOWN — the WM_NOTIFY payload for UDN_DELTAPOS (commctrl.h _NM_UPDOWN):
+//   hdr: NMHDR (hwndFrom + idFrom + code), iPos: current position, iDelta: signed delta (+1 or -1).
+// GUESS-LIST: field order + sizes match commctrl.h tagNM_UPDOWN.
+const NMUPDOWN = extern struct {
+    hdr: NMHDR,   // standard NMHDR prefix (hwndFrom, idFrom, code)
+    iPos: i32,    // current position before the change
+    iDelta: i32,  // the signed delta (positive = up/increment, negative = down/decrement)
+};
+const cls_updown: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctls_updown32"); // UPDOWN_CLASS
 // The owner-draw rasterization font + palette: the library's built-in 8×8 cell font + the dim VGA palette
 // (`framebuffer.font8x8` / `default_palette`). A future backend can supply a fuller font; this is enough to
 // draw a composite's box-drawing chrome + ascii text legibly. Cell size 8×8 ⇒ the px→cell grid divides by 8.
@@ -507,12 +539,15 @@ fn makeLong(low: i32, high: i32) LPARAM {
 // `owner_draw` marks a composite painted via the DIB-blit fallback (no native widget): it has no
 // `WidgetKind` (the kind field is unused/`.label` placeholder), reflows by MoveWindow + an InvalidateRect
 // repaint, and routes no WM_COMMAND. `od_data` is its heap `OwnerDrawData` (freed on teardown).
+// `buddy_hwnd` is used by `.numericupdown`: `hwnd` is the buddy EDIT (for MoveWindow resize), and
+// `buddy_hwnd` is the updown spinner HWND (auto-positioned by UDM_SETBUDDY; destroyed with `hwnd`).
 const WidgetEntry = struct {
     control: *prism.Control,
     hwnd: HWND,
     kind: prism.WidgetKind,
     owner_draw: bool = false,
     od_data: ?*OwnerDrawData = null,
+    buddy_hwnd: HWND = null, // companion HWND for multi-HWND controls (.numericupdown updown spinner)
 };
 
 // A menu leaf's recorded command: the action to run + its opaque ctx. The id it lives at is its index in
@@ -789,14 +824,23 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             return 0;
         },
         WM_NOTIFY => {
-            // A common-control notification (lParam → NMHDR). We handle the tab strip's TCN_SELCHANGE:
-            // the user picked a different tab ⇒ drive the prism TabControl's selection so the right page
-            // realizes + the bound Signal updates. Everything else falls through to the OS default.
+            // A common-control notification (lParam → NMHDR). We handle:
+            //   • TCN_SELCHANGE — tab strip user picked a different tab → drive the TabControl + rebuildBody.
+            //   • UDN_DELTAPOS  — updown spinner about to step → drive the NumericUpDown value.
+            // Everything else falls through to the OS default.
             if (windowFromHwnd(hwnd)) |w| {
                 const nm: *const NMHDR = @ptrFromInt(@as(usize, @bitCast(lparam)));
                 if (nm.code == TCN_SELCHANGE) {
                     w.onTabSelChange(nm.hwndFrom);
                     return 0;
+                }
+                if (nm.code == UDN_DELTAPOS) {
+                    // UDN_DELTAPOS fires BEFORE the position changes: lParam → NMUPDOWN.
+                    // hwndFrom is the msctls_updown32 spinner (no control id); look it up via buddy_hwnd.
+                    // Apply the delta (iDelta is signed: +1 = up/increment, -1 = down/decrement) scaled by
+                    // the control's nud_step and drive the NumericUpDown via setValue.
+                    w.onNudDelta(nm.hwndFrom, lparam);
+                    return 0; // return 0 to allow the position change (non-zero would reject it)
                 }
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -942,8 +986,13 @@ fn ensureOwnerDrawClass(hinst: HINSTANCE) void {
     if (RegisterClassExW(&wc) != 0) ownerdraw_class_registered = true;
 }
 
+// WM_LBUTTONDOWN: left button down inside the owner-draw child's client area (winuser.h = 0x0201).
+const WM_LBUTTONDOWN: UINT = 0x0201;
+
 /// The owner-draw child's WndProc: paint the bound control's cell render as a DIB on WM_PAINT; swallow
-/// WM_ERASEBKGND (we clear in the paint). Everything else defaults.
+/// WM_ERASEBKGND (we clear in the paint); forward a left-click as an `.invoke` action on the prism control
+/// so click-driven owner-draw composites (ContextMenu items, toggle composites, etc.) reach the prism tree.
+/// Everything else defaults.
 fn ownerDrawProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
     switch (msg) {
         WM_ERASEBKGND => return 1, // claim it: our WM_PAINT clears + fills, so no flicker from a default erase
@@ -953,6 +1002,16 @@ fn ownerDrawProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv
             const hdc = BeginPaint(hwnd, &ps);
             defer _ = EndPaint(hwnd, &ps);
             if (data) |d| paintOwnerDraw(hwnd, hdc, d.control);
+            return 0;
+        },
+        WM_LBUTTONDOWN => {
+            // Hit-test the DIB child → forward a click as `.invoke` on the bound control (cap = PUBLIC so
+            // any viewer can click). The pixel-level hit-test (which sub-cell was clicked) is a noted
+            // follow-on (M1.5 prism hit-test); this fires on any click anywhere in the composite's rect,
+            // which is correct for top-level composites (e.g. a ContextMenu item, a toggle composite).
+            if (ownerDrawDataFrom(hwnd)) |d| {
+                prism.invokeAction(d.control, .invoke, .{}) catch {};
+            }
             return 0;
         },
         else => return DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -1102,6 +1161,10 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
         // A standalone scrollbar; SBS_HORZ/SBS_VERT selected at realize time from spec.horizontal.
         // Range + page set after create via SetScrollInfo. WM_HSCROLL/WM_VSCROLL drive the value.
         .scrollbar => .{ cls_scrollbar, WS_CHILD | WS_VISIBLE }, // axis style added in realize
+        // A NumericUpDown: two HWNDs (buddy EDIT + msctls_updown32 spinner). `mappedClass` returns the
+        // EDIT class so the standard realize path creates the buddy at the arranged rect; realize then
+        // creates the updown SEPARATELY and calls UDM_SETBUDDY to link + auto-position them.
+        .numericupdown => .{ cls_edit, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_LEFT },
     };
 }
 
@@ -1391,12 +1454,55 @@ pub const Window = struct {
                         const si = scrollbarInfo(spec.value, spec.thumb_ratio);
                         _ = SetScrollInfo(child, SB_CTL, &si, 1);
                     },
+                    .numericupdown => {}, // handled below (multi-HWND path)
                 }
-                if (self.n_widgets < self.widgets.len) {
-                    self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind };
-                    self.n_widgets += 1;
+                // NumericUpDown needs a companion updown spinner HWND: create it separately, link it to
+                // the buddy EDIT via UDM_SETBUDDY (auto-positions the spinner, resizes both), and record
+                // both HWNDs in one WidgetEntry. All other kinds use the standard single-HWND push below.
+                if (spec.kind == .numericupdown) {
+                    const nud_range_lo: i32 = @intFromFloat(@round(spec.nud_min));
+                    const nud_range_hi: i32 = @intFromFloat(@round(spec.nud_max));
+                    const nud_pos: i32 = @intFromFloat(@round(spec.value));
+                    // The spinner is NOT given a control id (hMenu = null); WM_NOTIFY/UDN_DELTAPOS carries
+                    // hwndFrom so we identify it via widgetByBuddyHwnd and drive the prism model.
+                    // UDS_SETBUDDYINT: auto-formats the integer into the buddy EDIT on each step.
+                    // UDS_ARROWKEYS: Up/Down arrow keys drive the value; UDS_ALIGNRIGHT: spinner to the right.
+                    const spinner = CreateWindowExW(
+                        0,
+                        cls_updown,
+                        std.unicode.utf8ToUtf16LeStringLiteral(""),
+                        WS_CHILD | WS_VISIBLE | UDS_SETBUDDYINT | UDS_ARROWKEYS | UDS_ALIGNRIGHT,
+                        0, 0, 0, 0, // size/position auto-set by UDM_SETBUDDY
+                        self.hwnd,
+                        null, // no control id — identified by hwndFrom in WM_NOTIFY
+                        self.hinst,
+                        null,
+                    );
+                    if (spinner != null) {
+                        _ = SendMessageW(spinner, UDM_SETRANGE32, @bitCast(@as(isize, @intCast(nud_range_lo))), @intCast(nud_range_hi));
+                        _ = SendMessageW(spinner, UDM_SETBUDDY, @intFromPtr(child), 0);
+                        _ = SendMessageW(spinner, UDM_SETPOS32, 0, @intCast(nud_pos));
+                        if (self.n_widgets < self.widgets.len) {
+                            self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind, .buddy_hwnd = spinner };
+                            self.n_widgets += 1;
+                        } else {
+                            _ = DestroyWindow(spinner); // widget table full: drop the spinner, keep the EDIT
+                        }
+                    } else {
+                        // Spinner creation failed: record a plain EDIT entry (the value text still shows).
+                        if (self.n_widgets < self.widgets.len) {
+                            self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind };
+                            self.n_widgets += 1;
+                        }
+                    }
+                    self.prev_radio = false;
+                } else {
+                    if (self.n_widgets < self.widgets.len) {
+                        self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind };
+                        self.n_widgets += 1;
+                    }
+                    self.prev_radio = (spec.kind == .radio); // track for the next widget's WS_GROUP decision
                 }
-                self.prev_radio = (spec.kind == .radio); // track for the next widget's WS_GROUP decision
             }
         } else if (c.vtable.owner_draw) {
             // A COMPOSITE control with no native widget: owner-draw it (its cell render rasterized to pixels
@@ -1460,6 +1566,11 @@ pub const Window = struct {
             }
             const r = e.control.rect;
             _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), @intCast(r.h), 1);
+            // For a numericupdown, re-issue UDM_SETBUDDY so the spinner auto-repositions alongside the
+            // newly moved EDIT (UDS_ALIGNRIGHT positions it on initial link; a re-link re-positions it).
+            if (e.kind == .numericupdown) {
+                if (e.buddy_hwnd) |sp| _ = SendMessageW(sp, UDM_SETBUDDY, @intFromPtr(e.hwnd), 0);
+            }
             // An owner-draw child must re-rasterize at the new size: MoveWindow + the class's CS_HREDRAW|
             // CS_VREDRAW already invalidate it, but force a repaint so the cell grid re-tiles cleanly.
             if (e.owner_draw) _ = InvalidateRect(e.hwnd, null, 1);
@@ -1527,6 +1638,12 @@ pub const Window = struct {
                     const si = scrollbarInfo(spec.value, spec.thumb_ratio);
                     _ = SetScrollInfo(e.hwnd, SB_CTL, &si, 1);
                 },
+                .numericupdown => {
+                    // Push the new value to the updown spinner via UDM_SETPOS32. UDS_SETBUDDYINT will
+                    // auto-format the integer into the buddy EDIT, so the visible text stays in sync.
+                    const nud_pos: i32 = @intFromFloat(@round(spec.value));
+                    if (e.buddy_hwnd) |sp| _ = SendMessageW(sp, UDM_SETPOS32, 0, @intCast(nud_pos));
+                },
             }
             e.control.needs_render = false; // pushed ⇒ clean, so we don't re-push every tick
         }
@@ -1546,8 +1663,9 @@ pub const Window = struct {
     /// A child widget sent a WM_COMMAND: `id` = its control id, `notify` = the HIWORD notification code.
     /// A button click / checkbox-radio toggle drives the bound control BY VERB (the same cap-checked path
     /// an agent or the keyboard uses). A combo's CBN_SELCHANGE reads the new index off the HWND and drives
-    /// the ComboBox's selection (reactive). A listbox's LBN_SELCHANGE is decoded but `List` carries no
-    /// selection field yet — noted follow-on (give List a selection model); we ignore it rather than fake.
+    /// the ComboBox's selection (reactive). A listbox's LBN_SELCHANGE drives `list.setSelected` (reactive).
+    /// A numericupdown's EN_CHANGE on the buddy EDIT is not the primary path (UDN_DELTAPOS in WM_NOTIFY
+    /// drives the value); we ignore EN_CHANGE here since the sync path pushes UDM_SETPOS32 anyway.
     fn onCommand(self: *Window, id: u16, notify: u16) void {
         if (id == 0 or id > self.n_widgets) return;
         const e = self.widgets[id - 1];
@@ -1566,9 +1684,20 @@ pub const Window = struct {
                 }
             },
             .listbox => {
-                // LBN_SELCHANGE decoded, but `List` has no selection field to drive — noted follow-on
-                // (List needs a selected-index + bindable Signal, like ComboBox). Ignore for now.
+                // LBN_SELCHANGE: the user selected a row. Read the native selection and drive List.setSelected
+                // (reactive: writes the bound Signal(usize) if one is set, fires on_change, invalidates).
+                if (notify == LBN_SELCHANGE) {
+                    const sel = SendMessageW(e.hwnd, LB_GETCURSEL, 0, 0);
+                    if (sel != CB_ERR) { // CB_ERR == LB_ERR (-1) — no selection
+                        const lst: *prism.List = @fieldParentPtr("control", e.control);
+                        lst.setSelected(@intCast(sel), false); // false = move without confirm (no on_confirm)
+                    }
+                }
             },
+            // numericupdown: the buddy EDIT may send EN_CHANGE on every keystroke. The authoritative path
+            // is UDN_DELTAPOS (WM_NOTIFY) which we handle in wndProc; ignore EN_CHANGE here to avoid
+            // double-driving the model (the sync tick pushes the canonical value back via UDM_SETPOS32).
+            .numericupdown => {},
             // label/edit/progress/group aren't verb-activated leaves; slider+scrollbar are WM_HSCROLL/
             // WM_VSCROLL (not WM_COMMAND); tab is WM_NOTIFY; statusbar is display-only; tree/table
             // selection is OS-driven via WM_NOTIFY (NM_*/LVN_*/TVN_*; driving prism cursor = follow-on).
@@ -1668,9 +1797,36 @@ pub const Window = struct {
         return null;
     }
 
+    /// Find a realized widget entry by its `buddy_hwnd` (the companion HWND, e.g. the updown spinner for
+    /// a `.numericupdown` entry). Used to route `WM_NOTIFY`/`UDN_DELTAPOS` from the spinner back to the
+    /// prism `NumericUpDown` (the spinner has no control id, so `widgetByHwnd` on `hwndFrom` won't match
+    /// the EDIT entry — we match by `buddy_hwnd` instead).
+    fn widgetByBuddyHwnd(self: *Window, hwnd: HWND) ?*WidgetEntry {
+        for (self.widgets[0..self.n_widgets]) |*e| {
+            if (e.buddy_hwnd != null and e.buddy_hwnd == hwnd) return e;
+        }
+        return null;
+    }
+
+    /// An updown spinner fired UDN_DELTAPOS (lParam → NMUPDOWN). Find the NumericUpDown entry whose
+    /// buddy_hwnd is `spinner`, then adjust the prism value by `iDelta * nud_step`. The updown's native
+    /// position is ALSO stepped by the OS (return 0 = allow it) so UDS_SETBUDDYINT writes the new integer
+    /// into the EDIT; the sync tick then re-pushes via UDM_SETPOS32 to keep the native + model in sync.
+    fn onNudDelta(self: *Window, spinner: HWND, lp: LPARAM) void {
+        const e = self.widgetByBuddyHwnd(spinner) orelse return;
+        if (e.kind != .numericupdown) return;
+        const nm: *const NMUPDOWN = @ptrFromInt(@as(usize, @bitCast(lp)));
+        const nud: *prism.NumericUpDown = @fieldParentPtr("control", e.control);
+        // iDelta is positive for ↑ (increment) and negative for ↓ (decrement).
+        nud.adjust(nm.iDelta); // adjust clamps to [min, max] and fires on_change + invalidates
+    }
+
     /// Destroy a realized widget entry's HWND and free its owner-draw heap data (if any). Used by teardown +
     /// rebuild so an owner-draw composite's `OwnerDrawData` never leaks across a tab swap / window close.
     fn destroyEntry(e: WidgetEntry) void {
+        // For a `.numericupdown`, `buddy_hwnd` is the updown spinner; destroy it first so it's
+        // unlinked before the buddy EDIT goes away (avoids a stale-buddy notification on teardown).
+        if (e.buddy_hwnd) |bh| _ = DestroyWindow(bh);
         _ = DestroyWindow(e.hwnd);
         if (e.od_data) |d| std.heap.page_allocator.destroy(d);
     }

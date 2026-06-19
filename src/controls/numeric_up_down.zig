@@ -46,9 +46,9 @@ pub const NumericUpDown = struct {
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
-        // widget = null — native msctls_updown32 / GtkSpinButton mapping is a follow-on; until then the
-        // native backend owner-draws it (the value + spinner glyphs rasterized to pixels) instead of blank.
-        .owner_draw = true,
+        .widget = widgetFn,
+        // owner_draw = false (default): a native backend maps this to msctls_updown32+EDIT; a non-native
+        // backend (cell/terminal) uses renderFn (the value + spinner glyphs). Both paths are covered.
     };
 
     pub fn init(min: f32, max: f32, step: f32, value: f32) NumericUpDown {
@@ -224,6 +224,20 @@ pub const NumericUpDown = struct {
         _ = c;
         return &.{};
     }
+
+    /// Native widget descriptor: maps to `.numericupdown` so a native backend (win32) creates a
+    /// msctls_updown32+EDIT buddy pair. `value` = current raw value; `nud_min`/`nud_max`/`nud_step`
+    /// carry the range + step so the backend can configure UDM_SETRANGE32 and step the value correctly.
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const NumericUpDown = @fieldParentPtr("control", c);
+        return .{
+            .kind = .numericupdown,
+            .value = self.currentValue(),
+            .nud_min = self.min,
+            .nud_max = self.max,
+            .nud_step = self.step,
+        };
+    }
 };
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
@@ -306,11 +320,17 @@ test "NumericUpDown: signal binding — sig.set drives value + invalidates; unbi
     try testing.expect(!nud.control.needs_render);
 }
 
-test "NumericUpDown: role = .field, focusable, no native widget" {
-    const nud = NumericUpDown.init(0, 10, 1, 0);
+test "NumericUpDown: role = .field, focusable; widget fn maps to .numericupdown with range" {
+    const nud = NumericUpDown.init(0, 10, 1, 5);
     try testing.expectEqual(core.Role.field, nud.control.role);
     try testing.expect(nud.control.on_key != null);
-    try testing.expect(nud.control.vtable.widget == null);
+    try testing.expect(nud.control.vtable.widget != null);
+    const wgt = nud.control.vtable.widget.?(&nud.control);
+    try testing.expectEqual(core.WidgetKind.numericupdown, wgt.kind);
+    try testing.expectApproxEqAbs(@as(f32, 5), wgt.value, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0), wgt.nud_min, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 10), wgt.nud_max, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 1), wgt.nud_step, 1e-5);
 }
 
 test "NumericUpDown: renders value text + spinner glyphs (ascii7)" {
