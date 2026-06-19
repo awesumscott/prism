@@ -2,6 +2,13 @@
 
 pub const FocusRing = @import("focus.zig").FocusRing;
 
+// Pointer hit-testing + routing (mouse → semantic action). Pure functions over the arranged tree.
+const hit_test = @import("hit_test.zig");
+pub const hitTest = hit_test.hitTest; // topmost control under (x,y), or null
+pub const pointerDown = hit_test.pointerDown; // hit-test + cap-checked .invoke route
+pub const pointerMove = hit_test.pointerMove; // hit-test + hover transition (returns new hovered)
+
 test {
     _ = @import("focus.zig");
+    _ = hit_test;
 }

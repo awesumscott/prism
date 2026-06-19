@@ -2,7 +2,21 @@
 //! alignment enums, etc.
 
 pub const Size = struct { w: u16 = 0, h: u16 = 0 };
-pub const Rect = struct { x: u16 = 0, y: u16 = 0, w: u16 = 0, h: u16 = 0 };
+pub const Rect = struct {
+    x: u16 = 0,
+    y: u16 = 0,
+    w: u16 = 0,
+    h: u16 = 0,
+
+    /// Does the rect cover cell/pixel `(px, py)`? HALF-OPEN on both axes — `[x, x+w) × [y, y+h)` — so
+    /// a control of width `w` covers exactly `w` columns and abutting rects never double-claim the shared
+    /// edge (the cell at `x+w` belongs to the next rect, not this one). A zero-extent rect contains
+    /// nothing. Saturating bounds so an `x+w` at the u16 ceiling can't wrap.
+    pub fn contains(self: Rect, px: u16, py: u16) bool {
+        return px >= self.x and px < self.x +| self.w and
+            py >= self.y and py < self.y +| self.h;
+    }
+};
 
 /// Per-side margin in **abstract layout units** — the same units as `Grid.Track.fixed` and
 /// `StackPanel.spacing`. A panel scales these by `LayoutContext.unit_w`/`unit_h` during Measure +
