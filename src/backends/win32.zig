@@ -97,6 +97,7 @@ extern "user32" fn CreateWindowExW(DWORD, LPCWSTR, LPCWSTR, DWORD, i32, i32, i32
 extern "user32" fn DefWindowProcW(HWND, UINT, WPARAM, LPARAM) callconv(.winapi) LRESULT;
 extern "user32" fn ShowWindow(HWND, i32) callconv(.winapi) BOOL;
 extern "user32" fn UpdateWindow(HWND) callconv(.winapi) BOOL;
+extern "user32" fn RedrawWindow(HWND, ?*const RECT, ?*anyopaque, UINT) callconv(.winapi) BOOL;
 extern "user32" fn GetMessageW(*MSG, HWND, UINT, UINT) callconv(.winapi) i32;
 extern "user32" fn TranslateMessage(*const MSG) callconv(.winapi) BOOL;
 extern "user32" fn DispatchMessageW(*const MSG) callconv(.winapi) LRESULT;
@@ -144,6 +145,16 @@ extern "gdi32" fn SetDIBitsToDevice(HDC, i32, i32, DWORD, DWORD, i32, i32, UINT,
 const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF0000; // caption + sysmenu + thickframe + min/max box
 const WS_CHILD: DWORD = 0x40000000;
 const WS_VISIBLE: DWORD = 0x10000000;
+const WS_CLIPCHILDREN: DWORD = 0x02000000; // parent doesn't paint under child rects → far less flicker
+// WM_SETREDRAW + RedrawWindow: batch a multi-HWND rebuild so the window paints ONCE (no intermediate
+// flicker), then force a full child repaint (RDW_ALLCHILDREN) so freshly-created children — notably a
+// COMBOBOX, which otherwise may not paint until interacted with — show immediately.
+const WM_SETREDRAW: UINT = 0x000B;
+const RDW_INVALIDATE: UINT = 0x0001;
+const RDW_ERASE: UINT = 0x0004;
+const RDW_ALLCHILDREN: UINT = 0x0080;
+const RDW_UPDATENOW: UINT = 0x0100;
+const RDW_FRAME: UINT = 0x0400;
 const SS_LEFT: DWORD = 0x0000;
 const BS_PUSHBUTTON: DWORD = 0x0000;
 const BS_AUTOCHECKBOX: DWORD = 0x0003;
@@ -1027,7 +1038,7 @@ pub const Window = struct {
             0,
             class_name,
             try toWide(&title_buf, title),
-            WS_OVERLAPPEDWINDOW,
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             width,
@@ -1482,11 +1493,18 @@ pub const Window = struct {
     /// (so the old page's widgets vanish), clears the map, and re-walks the (re-laid-out) tree.
     fn rebuildBody(self: *Window) void {
         const root = self.root orelse return;
+        // Suppress painting across the whole destroy→recreate so the window flips ONCE instead of flickering
+        // through every intermediate state (the destroyed-then-recreated child set).
+        _ = SendMessageW(self.hwnd, WM_SETREDRAW, 0, 0);
         for (self.widgets[0..self.n_widgets]) |e| destroyEntry(e);
         self.n_widgets = 0;
         self.layoutTree(); // the selected page changed ⇒ re-measure/arrange before re-realizing
         self.realize(root) catch {};
         for (self.widgets[0..self.n_widgets]) |e| e.control.needs_render = false;
+        // Re-enable drawing and force ONE full repaint INCLUDING children — RDW_ALLCHILDREN makes the
+        // freshly-created widgets (esp. a COMBOBOX, which otherwise stays blank until interacted with) paint.
+        _ = SendMessageW(self.hwnd, WM_SETREDRAW, 1, 0);
+        _ = RedrawWindow(self.hwnd, null, null, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
     }
 
     /// Run the standard message loop until the window is closed (WM_QUIT). Blocks. If a menu accelerator
