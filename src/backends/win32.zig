@@ -991,6 +991,7 @@ pub const Window = struct {
     root: ?*prism.Control = null, // the projected tree (for resize relayout)
     n_widgets: usize = 0,
     widgets: [MAX_WIDGETS]WidgetEntry = undefined, // control → child-HWND map (resize + WM_COMMAND)
+    prev_radio: bool = false, // realize-walk state: was the previous HWND-creating widget a radio? (WS_GROUP)
     // Menu command table: index = (menu command id − MENU_ID_BASE). A leaf MenuItem's {action, ctx} is
     // recorded at its assigned id when the bar is built, so a WM_COMMAND whose id ≥ MENU_ID_BASE routes
     // to its action. Menu ids live ABOVE the widget id range, so the two never collide.
@@ -1147,6 +1148,7 @@ pub const Window = struct {
     pub fn present(self: *Window, root: *prism.Control) !void {
         self.root = root;
         self.n_widgets = 0;
+        self.prev_radio = false;
         _ = SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, @bitCast(@intFromPtr(self)));
         primeMeasureFont(); // prime the module-level GDI measure font (single-window assumption) before layout
         self.layoutTree();
@@ -1176,11 +1178,22 @@ pub const Window = struct {
             const mapped = mappedClass(spec.kind);
             var buf: [512]u16 = undefined;
             const id = self.n_widgets + 1; // control id = widget index + 1 (WM_COMMAND LOWORD)
+            // WS_GROUP bounds an auto-radio mutual-exclusion run: it marks the FIRST control of a group, and
+            // consecutive BS_AUTORADIOBUTTONs between two WS_GROUP markers exclude each other. So WS_GROUP
+            // belongs on the FIRST radio of a run (not every one — that makes each a group-of-one with no
+            // exclusion) and on the first NON-radio control after a run (to close it). Adjust per realize order.
+            var style = mapped[1];
+            if (spec.kind == .radio) {
+                if (self.prev_radio) style &= ~WS_GROUP; // a continuing radio is NOT a group boundary
+                // a run-opening radio keeps the WS_GROUP already in its mapped style
+            } else if (self.prev_radio) {
+                style |= WS_GROUP; // first control after a radio run closes the group
+            }
             const child = CreateWindowExW(
                 0,
                 mapped[0],
                 try toWide(&buf, spec.text),
-                mapped[1],
+                style,
                 @intCast(r.x),
                 @intCast(r.y),
                 @intCast(r.w),
@@ -1226,6 +1239,7 @@ pub const Window = struct {
                     self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind };
                     self.n_widgets += 1;
                 }
+                self.prev_radio = (spec.kind == .radio); // track for the next widget's WS_GROUP decision
             }
         } else if (c.vtable.owner_draw) {
             // A COMPOSITE control with no native widget: owner-draw it (its cell render rasterized to pixels
