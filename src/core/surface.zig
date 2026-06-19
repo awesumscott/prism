@@ -71,3 +71,22 @@ pub const Surface = struct {
         }
     }
 };
+
+// ── tests ───────────────────────────────────────────────────────────────────────────────────────
+const testing = std.testing;
+const geometry = @import("geometry.zig");
+
+test "fillBackground: paints a region in the theme's bg token (the bg consumer)" {
+    var s = try Surface.init(testing.allocator, 4, 3);
+    defer s.deinit(testing.allocator);
+    // a theme whose bg ≠ .default so the fill is observable
+    const t = theme_mod.Theme{
+        .bg = .blue, .fg = .white, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .white, .bevel_light = .white, .bevel_dark = .black,
+    };
+    t.fillBackground(&s, geometry.Rect{ .x = 1, .y = 1, .w = 2, .h = 1 });
+    try testing.expectEqual(Color.blue, s.at(1, 1).bg); // inside the rect ⇒ theme bg
+    try testing.expectEqual(Color.blue, s.at(2, 1).bg);
+    try testing.expectEqual(Color.default, s.at(0, 0).bg); // outside ⇒ untouched (blank default)
+    try testing.expect(std.mem.eql(u8, s.at(1, 1).glyph(), " ")); // a blank cell on the bg
+}

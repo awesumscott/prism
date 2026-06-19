@@ -27,6 +27,10 @@ pub const GroupBox = struct {
     child: *Control,
     title: []const u8 = "",
     fg: Color = .default, // per-instance frame/title override; .default ⇒ read the theme's border/fg
+    /// Bevel affordance (theming.md elevation), same contract as `Border`: `.flat` (default) keeps the
+    /// plain `border`-token frame (today's look); `.raised`/`.recessed` ink top/left vs bottom/right in
+    /// the theme's bevel tokens. The title always inks the `fg` token (it's content, not a bevel edge).
+    elevation: core.Elevation = .flat,
     // Frame inset, resolved in measure (one glyph wide × one line tall), reused by arrange.
     inset_w: u16 = 1,
     inset_h: u16 = 1,
@@ -91,29 +95,36 @@ pub const GroupBox = struct {
         const right = r.x + r.w - 1;
         const bottom = r.y + r.h - 1;
         const g = currentGlyphs();
-        const col: Color = if (self.fg == .default) s.theme.color(.border) else self.fg;
-        // Corners + the two vertical edges + the bottom edge are the plain frame.
-        s.putCluster(r.x, r.y, g.tl, 1, col, .default);
-        s.putCluster(right, r.y, g.tr, 1, col, .default);
-        s.putCluster(r.x, bottom, g.bl, 1, col, .default);
-        s.putCluster(right, bottom, g.br, 1, col, .default);
+        // Edge colors — same bevel contract as `Border`. An explicit `fg` (≠ .default) forces a single
+        // color; otherwise `.flat` is the plain `border` token (today's look) and `.raised`/`.recessed`
+        // light the top/left vs shadow the bottom/right via the theme's bevel tokens.
+        const explicit = self.fg != .default;
+        const bv = s.theme.bevel(self.elevation);
+        const lit: Color = if (explicit) self.fg else bv.light; // top + left edges (incl. the title edge)
+        const shadow: Color = if (explicit) self.fg else bv.dark; // bottom + right edges
+        // Corners + the two vertical edges + the bottom edge.
+        s.putCluster(r.x, r.y, g.tl, 1, lit, .default);
+        s.putCluster(right, r.y, g.tr, 1, lit, .default);
+        s.putCluster(r.x, bottom, g.bl, 1, shadow, .default);
+        s.putCluster(right, bottom, g.br, 1, shadow, .default);
         var y = r.y + 1;
         while (y < bottom) : (y += 1) {
-            s.putCluster(r.x, y, g.v, 1, col, .default);
-            s.putCluster(right, y, g.v, 1, col, .default);
+            s.putCluster(r.x, y, g.v, 1, lit, .default); // left edge: lit
+            s.putCluster(right, y, g.v, 1, shadow, .default); // right edge: shadowed
         }
         var x = r.x + 1;
         while (x < right) : (x += 1) {
-            s.putCluster(x, bottom, g.h, 1, col, .default);
+            s.putCluster(x, bottom, g.h, 1, shadow, .default); // bottom edge: shadowed
         }
-        // The TOP edge: a one-glyph lead-in, the title inset (in the theme fg), then the rest of the
-        // edge. Clipped to the frame's interior span so a long title can't overrun the corners.
+        // The TOP edge (lit): a one-glyph lead-in, the title inset (always in the theme fg — content, not
+        // a bevel edge), then the rest of the edge. Clipped to the frame's interior so a long title can't
+        // overrun the corners.
         const title_col: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
         const interior_end = right; // exclusive: cells [r.x+1, right) are the top edge's interior
         var tx = r.x + 1;
         // lead-in glyph
         if (tx < interior_end) {
-            s.putCluster(tx, r.y, g.h, 1, col, .default);
+            s.putCluster(tx, r.y, g.h, 1, lit, .default);
             tx += 1;
         }
         // the title text (clipped at the frame's far corner; drawText never half-draws a wide glyph)
@@ -122,7 +133,7 @@ pub const GroupBox = struct {
         }
         // fill the remainder of the top edge with the horizontal glyph
         while (tx < interior_end) : (tx += 1) {
-            s.putCluster(tx, r.y, g.h, 1, col, .default);
+            s.putCluster(tx, r.y, g.h, 1, lit, .default);
         }
         self.child.render(s);
     }
@@ -208,4 +219,21 @@ test "GroupBox: the frame inks from the theme's border token; title from fg" {
     gb.control.render(&s);
     try testing.expectEqual(core.Color.magenta, s.at(0, 0).fg); // ┌ inks the theme border
     try testing.expectEqual(core.Color.cyan, s.at(2, 0).fg); // the title 'T' inks the theme fg
+}
+
+test "GroupBox: a raised bevel lights the top/left frame, shadows bottom/right; title stays fg" {
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var t = TextBlock.init("x");
+    var gb = GroupBox.init("T", &t.control);
+    gb.elevation = .raised; // default theme: bevel_light=white, bevel_dark=black, fg=green
+    var s = try layoutAndRender(&gb, testing.allocator, .{ .w = 20, .h = 5 });
+    defer s.deinit(testing.allocator);
+    const right = s.w - 1;
+    const bottom = s.h - 1;
+    try testing.expectEqual(core.Color.white, s.at(0, 0).fg); // ┌ tl lit
+    try testing.expectEqual(core.Color.white, s.at(0, 1).fg); // left edge lit
+    try testing.expectEqual(core.Color.black, s.at(right, bottom).fg); // ┘ br shadowed
+    try testing.expectEqual(core.Color.black, s.at(1, bottom).fg); // bottom edge shadowed
+    try testing.expectEqual(core.Color.green, s.at(2, 0).fg); // the title 'T' still inks fg, not a bevel edge
 }
