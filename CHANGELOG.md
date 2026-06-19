@@ -1,0 +1,231 @@
+# prism — Changelog
+
+The record of completed, verified work in the prism UI toolkit (`annex/prism`). prism is a
+standalone host-tested library, so its gate is **`zig build test` (host unit tests) + the
+`-Dtarget=x86_64-windows-gnu` cross-build**, not the Enix QEMU boot suite. Forward-looking work is
+in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-projections,views}.md` +
+`../../docs/design/semantic-ui.md`. The Enix-side *adoption* of prism (DM4 M0: the `prismdemo`/
+`prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
+`../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
+
+## annex/prism — the semantic-UI substrate as a standalone Zig TUI library, slices 1–5 (2026-06-19, `arm-uconsole`)
+The [[semantic-ui]] arc's sequencing ("prove it as a standalone Zig cell-backend TUI library first, then
+adopt into Enix as the display-server DM4 GUI + automation-tree foundation") starts landing as real code.
+Lives at `annex/prism/` (`annex/` = Enix's home for standalone in-between projects); own `build.zig`, host-
+tested, needs Zig 0.16, route the WSL cache to `/tmp`. Design + rationale: `docs/design/semantic-ui.md`.
+- **Slice 1 — the layout keystone.** `Surface` (a cell buffer) + the `Control` Measure/Arrange/render
+  vtable protocol + `StackPanel`/`TextBlock` + render-to-cells.
+- **Slice 2 — the dynamic loop.** `Signal(T)` with the ruled **explicit bind-time deps** + three-level
+  invalidation (measure/arrange/visual, cascading) — a changing signal invalidates only the bound node;
+  plus the **`diffToAnsi` ANSI-diff compositor** emitting the minimal cell delta between two `Surface`s.
+- **Slice 3 — the capability-shaped semantic projection.** Every `Control` carries `role`/`state`/`{verb,
+  cap}` actions; `semanticView(cap_set)` walks the tree emitting only what a holder may observe + act on —
+  **redaction-default** (unheld ⇒ omitted with its subtree), **opt-in tombstones**, **per-action
+  attenuation**. Native vocabulary DERIVEd from ARIA, not an interop interface — the distinctive payoff.
+- **Slice 4 — the interactive raw-mode loop.** `term.zig`: raw mode + alt-screen + window-size query +
+  the live lay-out→render→diff→present-minimal-delta→swap loop, re-sizing each frame, every keypress
+  updating a bound `Signal`. Kept *out* of `prism.zig` (the library stays platform-free + host-tested);
+  compiled only under `-Dlive`. 20 host tests across slices 1–3; `zig build run` / `run -Dlive` demos.
+- **Slice 5 — the correctness floor + the invocation half.** (a) **Grapheme/width text** — `unicode.zig`
+  is the segmentation/width **seam** (`GraphemeIterator` + `charWidth`/`displayWidth` over isolated,
+  comptime-checked range tables); a `Cell` now holds a whole grapheme cluster (not one `u21`), so
+  combining marks + wide CJK + emoji (ZWJ sequences, regional-indicator flags) render correctly and
+  measure counts columns not bytes. Hand-seeded v1 (Unicode 15.1) behind the seam; `tools/gen-unicode.py`
+  regenerates the tables for a new Unicode release without touching the cell grid (the
+  **cluster-cell ruling**: the representation is the expensive-to-retrofit decision, made now; the
+  algorithm stays swappable). (b) **`Grid`** (`.fixed`/`.auto`/`.star` tracks, (row,col) placement) +
+  **`Border`** (box-drawing decorator) + **focus/routed input** (`FocusRing` explicit tab order + a
+  `Control.on_key` hook) + **`Button`** (a focusable interactive leaf that highlights when focused and
+  invokes its cap-checked action on Enter/Space). (c) **Dirty-flag `Scheduler`** — runs only the dirty
+  passes, skips a fully idle frame (no relayout/paint/present); drives the `-Dlive` loop. (d)
+  **`invokeAction(node, verb, caps)`** — an agent drives the UI by verb; the cap that the projection uses
+  to *hide* an action is re-checked on invoke, so a guessed hidden verb is still `Denied` (projection =
+  discovery, invoke = enforcement). Committed as 5a–5d; ~18 new host tests. The `prism-demo` builds one
+  dashboard tree (Border▸StackPanel▸Grid of Buttons + a bound value + Unicode clusters) and shows all
+  three projections headless; `-Dlive` makes it interactive (Tab/Enter drive the focused button).
+
+This satisfies the first half of the doc's promotion trigger ("a running cell-backend slice lands"); the
+second half (a second consumer — the Enix compositor or a shell program — adopts the tree) is still open,
+and so is the red-team gate (fires when the semantic vocabulary / cap-projection first *binds*, i.e. at
+the Enix DM4 adoption, not the standalone demo).
+
+**Post-slice-5 (2026-06-19):** (1) the library was reorganized into per-subsystem directories (the barrel
+pattern: `core/ reactivity/ text/ render/ controls/{,panels/,decorators/} input/ scheduling/ semantic/
+backends/`, root `prism.zig` re-exports; deps point inward), structured for a growing control set — no
+behaviour change, public API byte-identical. (2) First control added in the new structure: **`Checkbox`**
+(`controls/checkbox.zig`) — a focusable `[x] label` toggle whose flip runs through the same cap-checked
+`.toggle` semantic action an agent invokes (`Role.toggle`/`State.checked`/`Verb.toggle`), mirrored into
+`sem_state.checked` with an `on_change` callback; in both demo modes. (3) **Glyph-tier capability**
+(`core/glyphs.zig`): a library-wide policy `ascii7 ⊂ cp437 ⊂ unicode` (`.auto` follows detection,
+default; `force(tier)` overrides). Controls with multiple glyph forms map the tier: **`Border`** (now
+glyph-tier-aware) draws box-drawing on `.unicode`/`.cp437` — single vs double by a numeric `thickness`
+(GUI line-weight) — and falls back to `+ - |` / `+ = |` on `.ascii7`; **`Checkbox`** uses `☐`/`☑` only on
+`.unicode` (CP437 has no ballot box). The terminal backend auto-detects the tier in `Terminal.init`
+(reads the locale via `/proc/self/environ` — this Zig has no `posix.getenv`), so a non-UTF-8 terminal
+downgrades to ASCII with no app code. `text/cp437.zig` is the (host-tested) Unicode→CP437 byte encoder a
+future VGA-text backend uses on its present path (the cells stay Unicode; only serialization differs).
+(4) **Cross-platform backends.** `backends/` reorganized into a comptime dispatcher
+(`terminal.zig`, selected by `@import("builtin").os.tag`) + the shared live loop, over per-OS terminal
+structs: **`term_posix.zig`** (Linux/macOS/BSD — termios + ANSI; per-OS `TIOCGWINSZ`; Linux reads the
+locale, macOS/BSD assume UTF-8) and **`term_windows.zig`** (Win32 console via raw `kernel32` externs —
+`SetConsoleMode` raw + `ENABLE_VIRTUAL_TERMINAL_PROCESSING` so the same ANSI output renders, `WaitFor-
+SingleObject`+`ReadFile` for the read-with-timeout the loop needs). The library is platform-free, so only
+the ~5-method terminal struct differs per OS; the demo cross-compiles to Linux/macOS/Windows (x86_64 +
+aarch64) from one tree — and the `-Dlive` demo is **runtime-confirmed on Linux, macOS, and Windows**
+(Windows in both `cmd` and PowerShell): focus/arrows/activation + terminal-resize reflow all working
+(the Windows path reads console input *records* — `ReadConsoleInputW` — so resize arrives as a
+`WINDOW_BUFFER_SIZE_EVENT` and keys are translated to the shared VT sequences). Enix isn't a terminal —
+`render/vga_text.zig` is its (host-tested) VGA text-mode
+present core (`Surface` → CP437 char+attribute words); `backends/enix.zig` is the seam pending the Enix
+display server / syscalls.
+(5) **Backend-parameterized Measure (`LayoutContext`).** `measure` now takes a `core.LayoutContext`
+(by value), threaded to children, so a projection's text metrics are injected not hard-coded; `layout.cell`
+is the pure default (display columns × 1-row lines), behaviour-preserving. Controls measure text + drawn
+chrome via `ctx.textWidth` and height via `ctx.line_height`; `Border` derives its frame inset from `ctx`.
+Threaded, not global (a global would block multi-window + non-hermetic tests). `Grid.Track.fixed` is now
+an **abstract unit** scaled by `ctx.unit_w`/`unit_h` (cells = ×1), so one tree's fixed sizes serve every
+projection. (6) **Cell-on-framebuffer present** (`render/framebuffer.zig`, host-tested) — rasterizes a
+`Surface` into a linear pixel framebuffer with a bitmap font (8-colour palette; a built-in stub 8×8 font);
+the cheap Enix graphical-console path (reuses the whole cell render path, no proportional/shaping stack).
+`backends/enix.zig` re-exports both VGA-text and framebuffer present cores.
+(7) **Views + MVVM + reactive lifecycle.** A **View** is a struct that owns its control subtree, stores a
+typed `*VM` (received, not an ambient DataContext), exposes `root() *Control`, binds to the VM's
+`Signal`s, and routes commands back to it — the WPF/MVVM heritage made literal (design + red-team:
+`annex/prism/docs/views.md`). Landed with the library support the red-team showed it needed:
+**`Signal.unsubscribe`** + idempotent `subscribe` + `TextBlock.unbind` (clean View teardown → swap
+unblocked); an **opaque-context handler** (`Action.handler`/`Checkbox.on_change` carry `Control.ctx:
+?*anyopaque` set at wire time) so commands reach the View regardless of nesting — no `@fieldParentPtr`
+walks, no globals; and the dynamic **`List`** control (`controls/list.zig`, arena-allocated rows — the
+first allocator-as-service). The `-Dlive` demo is rebuilt as a `DashboardView`/`DashboardVM`, removing
+all file-scope `g_*` state with no library change. 58 host tests; demos + Linux/macOS/Windows
+cross-compile green.
+(8) **Examples moved to `examples/`.** The demo split out of `src/` into standalone example programs
+(each its own exe + `zig build run-<name>`, no more `-Dlive` flag): `examples/projections.zig` (the
+headless projections tour — the default `zig build run`) and `examples/dashboard.zig` (the interactive
+`DashboardView`/`DashboardVM`). The reusable terminal frame loop is promoted out of the demo into a
+`prism_terminal` module (`src/backends/terminal.zig`: `Terminal` dispatcher + a generic
+`run(root, focus_items)`); an app now just builds its tree + focus order and calls `terminal.run(...)`.
+`build.zig` data-drives the example list (one line to add another; examples share code via plain
+relative `@import`). 58 host tests; both examples build for Linux/macOS/Windows.
+(9) **Win32 native-widget baseline.** First slice of prism's fourth projection (native USER32 widgets,
+not a cell `Surface`): `src/backends/win32.zig` = the `prism_win32` module (Windows-only) with a `Window`
+wrapper that registers a class, creates an overlapped top-level window (the OS title bar — caption,
+system menu, min/max/close, resize frame), shows it, and pumps messages until closed (`setTitle` updates
+the caption). Raw user32/kernel32 externs (no std.os.windows dependence). `examples/win32_window.zig`
+opens it (`zig build run-win32_window`); build.zig builds it only for `-windows` targets (links USER32),
+skipped elsewhere. Body controls (child HWNDs mapped from the Control tree) are deliberately out of scope
+for this baseline. Cross-compiles for x86_64-windows-gnu; Linux host build + 58 tests unaffected.
+(10) **Win32 native-widget projection — leaf controls.** prism leaf controls now map to real USER32
+widgets. A platform-neutral `Control.VTable.widget` descriptor (default null ⇒ LAYOUT-ONLY) that the
+leaves set — TextBlock→`.label`, Button→`.button`, Checkbox→`.checkbox` (caption + toggle state) — and
+`win32.present(window, root)` lays the tree out in pixels (a pixel `LayoutContext`) then walks it,
+creating a child HWND (STATIC / BUTTON / auto-checkbox, GUI-fonted) per widget at its arranged rect.
+LAYOUT controls (StackPanel/Grid/Border) create no HWND — they only size + position the inner widgets
+(the key split). Baseline: realized once (no resize relayout yet) and commands aren't wired to the tree
+yet (the native auto-checkbox self-toggles). `examples/win32_window.zig` presents a StackPanel of
+label+button+checkbox. 62 host tests (widget-mapping + layout-only-has-no-widget asserts); cross-compiles
+for windows; Linux build + tests unaffected.
+(11) **StackPanel.Orientation + win32 resize & command wiring.** `StackPanel` gains an `orientation`
+(`.vertical` default / `.horizontal`): the main axis sums child extents, the cross axis takes the max +
+stretches (exposed as `prism.Orientation`). The win32 backend now (a) **reflows on resize** — WM_SIZE
+re-measures/arranges the tree and `MoveWindow`s each child to its new rect (the control→HWND map +
+`*Window` stashed in GWLP_USERDATA), and (b) **routes commands** — each child gets a control id, and
+WM_COMMAND drives the bound control by verb (button → `.invoke`, auto-checkbox → `.toggle`) through the
+SAME cap-checked `invokeAction` path the keyboard/an agent uses. `examples/win32_window.zig` is now a 2×1
+Grid of a vertical + a horizontal StackPanel; resizing reflows both, and clicks/toggles retitle the
+window. 63 host tests (+horizontal-orientation); cross-compiles for windows; Linux build + tests
+unaffected.
+(12) **prism wave 1 — theme contract, layout polish, two controls, win32 MVVM + GDI.** Five tracks landed
+(host-tested; win32 cross-compiled): **(a) theme contract** — `src/core/theme.zig`: a `Theme` mapping
+semantic roles to tokens `{bg,fg,accent,danger,hover,border,bevel_light,bevel_dark}` + `Density{pad,gap}`,
+carried per-window on `Surface.theme` (zero vtable churn — `render` already takes `*Surface`), default =
+the ruled black/green hacker identity; Button/Checkbox/TextBlock/Border cell renders now resolve colors
+through `s.theme` (an explicit non-`.default` fg is the legible escape hatch). Red-teamed: theme is NOT
+folded into `LayoutContext` (per-projection measurement *mechanism* vs per-user appearance *policy* —
+different authority + lifetime; a pixel backend BUILDS its LayoutContext font metrics FROM the theme,
+composition not merge). **(b) layout polish** — StackPanel/Grid gain `spacing` (inter-child gap in abstract
+units) + per-side `Thickness` margins (panel-local parallel `child_attrs` slices, mirroring `GridPos`, so
+the Control base stays lean); StackPanel gains per-child cross-axis `Alignment` (stretch default /
+start/center/end). **(c) TextInput** — a neutral single-line editable field (role `.field`, caret,
+insert/backspace/arrow keys, write-through `out_sig`/`on_change`) → new `WidgetKind.edit`. **(d)
+ProgressBar** — value 0–1 display control (role `.region`, value readable via `NativeWidget.value` for
+agents) → new `WidgetKind.progress`. **(e) win32 MVVM + GDI** — `Window.sync()` + a WM_TIMER tick push
+bound-Signal changes to native HWNDs (`SetWindowTextW`/`BM_SETCHECK`), closing the native MVVM loop;
+real per-font text measurement via `GetTextExtentPoint32W` + `tmHeight` replaces the fixed cell→pixel
+approximation; and `WidgetKind.edit`→EDIT / `.progress`→msctls_progress32 mappings (PBM_SETRANGE32/SETPOS).
+~38 new host tests (110 total); Windows cross-build + host tests green. Follow-ons: List→LISTBOX, theme→
+GetSysColor, multi-window measurement-font threading.
+(13) **prism wave 2 — the control + panel build-out (VB6/WPF/Avalonia/GTK/Cocoa parity).** Ten new
+neutral controls/panels + their win32 native mappings (host-tested; Windows cross-compiled): **form
+controls** — `RadioButton` (mutual exclusion via a shared `Signal(usize)` group), `ComboBox`
+(dropdown selection from `[]const []const u8`), `Slider` (bound numeric in [min,max] with a thumb);
+**container controls** — `GroupBox` (titled frame, layout-only-but-themed → `WidgetKind.group`),
+`TabControl` (page switching; only the selected page is measured/arranged/a child — red-teamed as the
+correct default for focus + semantic projection), `ScrollViewer` (clips an oversized child via a private
+scratch surface blitted to the viewport — clipping made structurally impossible, red-teamed); **layout
+panels** — `Canvas` (absolute x/y), `DockPanel` (edge docking + fill), `WrapPanel` (flow with wrap),
+`UniformGrid` (equal cells, auto rows/cols). All panels honor per-child `Thickness` margins via the
+panel-local `child_attrs` parallel-slice pattern (Control base stays lean). **win32:** the five new
+`WidgetKind`s map to real USER32/commctrl widgets (radio→BS_AUTORADIOBUTTON, group→BS_GROUPBOX,
+slider→msctls_trackbar32 with TBM_SETRANGE/SETPOS, combo→COMBOBOX with CB_ADDSTRING/SETCURSEL,
+tab→SysTabControl32 with TCM_INSERTITEMW), plus **List→native LISTBOX** (new `WidgetKind.listbox`,
+LB_ADDSTRING); `NativeWidget` gained `items`/`selected` (additive) so item-bearing controls populate the
+native list; and the class background moved to **COLOR_BTNFACE** with a `GetSysColor`→prism-`Color`
+bridge (honest note: standard controls draw their own colors from the OS visual style — the bridge READS
+system colors for a future owner-draw path). ~89 new host tests (199 total); Windows cross-build + host
+tests green. Win32 guess-lists (interpolated commctrl constants/TCITEMW layout) recorded in the wave's
+agent reports for targeted Windows validation. Follow-ons: tab page-HWND swap on TCN_SELCHANGE, slider
+WM_HSCROLL change events, MessageBox/Menu/StatusBar.
+(14) **prism wave 3 — data controls, the long tail, and the dialog/menu/status surface.** Ten more
+controls (host-tested; win32 cross-compiled): **data controls** — `TreeView` (hierarchical, indented,
+expand/collapse; collapsed children excluded from `children()` — the "project only the visible subtree"
+rule, now affirmed in a second control after TabControl) and `TableView` (columned header + rows, the
+DataGrid/ListView-report shape); **long tail** — `Separator`, `NumericUpDown` (bound int/float with
+spinner + min/max/step), `Image` (cell-projection placeholder: bordered box + alt-text, real pixels
+await a pixel `Surface`), `Expander` (collapsible header+content, content hidden when collapsed), `ToolBar`
+(themed horizontal strip of children); **the win32 feature surface** — `MessageBox` (neutral
+`Request→Result` value API in `controls/message_box.zig` + a cell modal renderer + `MessageBoxW`), `Menu`
+(neutral `MenuItem` tree with `&File` mnemonic parsing in `controls/menu.zig` → win32 HMENU bar via
+CreateMenu/AppendMenuW/SetMenu, WM_COMMAND menu ids namespaced at 0x8000+ to avoid child-id collision),
+and `StatusBar` (N-pane bottom-docked control → new `WidgetKind.statusbar` → msctls_statusbar32 with
+SB_SETPARTS/SB_SETTEXTW). The data/long-tail controls are composite (`widget` null — native TreeView/
+ListView/updown mapping is a noted follow-on). ~54 new host tests (250 total); Windows cross-build + host
+tests green; win32 guess-lists (MB_*/MF_*/HMENU/STATUSCLASSNAME/SB_* constants) in the agent reports.
+Follow-ons: native composite-control mappings, menu accelerator table, terminal modal input loop,
+per-pane status widths. **Also produced: a concrete Enix-adoption plan (M0–M2)** — prism core verified
+freestanding-safe (only `backends/terminal.zig` uses `std.os`; one debug-only print sits in a test block).
+(15) **prism wave 4 — win32 native enrich + ScrollBar + a control gallery.** The deferred win32
+interaction wiring (Windows cross-compiled): **TabControl** page-content HWND swap on
+`WM_NOTIFY`/`TCN_SELCHANGE` (destroy old page's children, re-realize the selected subtree) +
+`widget()` now populates the tab titles; **Slider** `WM_HSCROLL`→`TBM_GETPOS`→`setValue` (the same
+reactive path as keys); **ComboBox** `CBN_SELCHANGE`→`CB_GETCURSEL`→`setIndex` (WM_COMMAND HIWORD
+decode); a **menu accelerator table** built from the neutral Menu's `&`-mnemonics
+(`CreateAcceleratorTableW`/`TranslateAcceleratorW`); **StatusBar** per-pane widths with `SB_SETPARTS`
+re-divide on `WM_SIZE`. Plus a neutral **`ScrollBar`** control (the visible gutter — proportional thumb
+from a value/viewport ratio, bound `Signal`, theme-colored) and **`examples/gallery.zig`** — a headless
+72×50 cell render composing ~20 control kinds in one tree (`zig build run-gallery`), proving the surface
+composes + lays out together. Win32 guess-list constants now header-verified (TCN_/TCM_/TBM_/CBN_/
+WM_NOTIFY/ACCEL). ~21 new host tests (~275 total); host + Windows cross-build green.
+(16) **Enix adopts prism — display-server DM4 M0 (QEMU-verified).** The prism UI toolkit
+(`annex/prism`) now compiles into an Enix ring-3 ELF and RUNS: `build.zig` wires a `prism` module
+(the platform-free core barrel — `backends/` excluded) to a new `prismdemo` user program. `prismdemo`
+builds a `Border ▸ StackPanel(TextBlock, Button, Checkbox, ProgressBar)` tree, lays it out + renders
+into a static-`.bss` cell `Surface` with **no allocator** (ascii7 glyph tier for the freestanding
+console), and dumps it. A new QEMU-TAP case (`shellCase`) execs it and asserts the `[prismdemo] ok`
+marker — printed only after the full prism layout+render path ran in ring 3 without faulting. The
+suite is **259 ok / 0 not-ok (1..259), gate PASS**; the rendered UI (framed title, `[ Run ]` button,
+`[x] ready` checkbox, half-filled `█/░` progress bar) lands in serial as visible proof. M0 = static
+render done; M1 (route the Surface through `presentVgaText`/framebuffer), M2 (cap-gated `semanticView`
+over the window protocol) follow. (`docs/design/display-server.md` DM4.)
+(17) **prism wave 5 — theming deepening + interactive terminal demos.** Four preset themes
+(`default` black/green, `light`, `high_contrast` accessibility, `classic` Win9x) + `presetByName`;
+the carried-but-unused tokens now consumed — `bevel_light`/`bevel_dark` drive raised/recessed
+**elevation** on Border/Button/GroupBox (per-control field, red-teamed vs a Control-base field — bevel
+is only meaningful where there's an edge-pair), `theme.bg` via a `Surface.fillBackground` helper.
+Plus the **MessageBox terminal input loop** (a host-tested button-focus state machine — `classifyKey`/
+`moveFocus`/`resultAt` — + `messageBoxModal` in the terminal runtime) and **`examples/live_gallery`**
+(`run-live_gallery`): an interactive terminal dashboard with a FocusRing over Button/Checkbox/Slider/
+RadioButton-group/TextInput/ComboBox driving a live bound counter+progress, `m` pops the modal. ~21 new
+host tests (~301 total); host + Windows cross-build + all examples (gallery/live_gallery, Linux+Windows)
+green. The Enix `-Dtest` integration suite re-verified green (259 ok / 1..259, gate PASS) with the
+deepened prism core linked in.

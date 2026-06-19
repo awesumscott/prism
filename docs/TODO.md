@@ -1,7 +1,8 @@
 # prism — TODO
 
-Forward-looking only — **what's not yet built.** Built, verified work is in `../../../docs/CHANGELOG.md`;
-design rationale lives beside this file (`rendering-projections.md`, `views.md`). One line per item:
+Forward-looking only — **what's not yet built.** Built, verified work is in **`../CHANGELOG.md`** (prism's
+own changelog; the Enix-side adoption is in `../../../docs/CHANGELOG.md`); design rationale lives beside this
+file (`rendering-projections.md`, `views.md`). One line per item:
 title + state/trigger + pointer. prism = the capability-shaped UI toolkit at `annex/prism`.
 
 ## Enix adoption — display-server DM4 (M0 DONE, metal-confirmed)
