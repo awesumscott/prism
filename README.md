@@ -34,28 +34,40 @@ re-sizing each frame; every keypress updates a bound `Signal`, so you watch reac
 diff over a real terminal; `q`/Esc/Ctrl-C quits. Kept *out* of `prism.zig` so the library stays
 platform-free + host-tested; compiled only under `-Dlive` (the default build/tests don't touch it).
 
-## Slice 5 — correctness floor + the invocation half (in progress)
+## Slice 5 — correctness floor + the invocation half (done)
 
-**5a — grapheme-cluster + display-width text (done).** `src/unicode.zig` is the **seam**: a
-`GraphemeIterator` + `charWidth`/`displayWidth` over isolated, regeneration-friendly range tables. A
-`Cell` now holds a whole **grapheme cluster** (not one `u21`), so combining marks + wide CJK + emoji
-(ZWJ sequences, flags) render correctly; a width-2 glyph owns its cell plus a continuation cell. Measure
-counts columns, not bytes. The Unicode data is hand-seeded v1 (Unicode 15.1, common cases) behind the
-seam; `tools/gen-unicode.py <UCD-dir>` regenerates the tables to track a Unicode release without
-touching the cell grid (full UAX-#29 / a drop-in Unicode lib are the same swap). 5 seam tests + a
-wide-glyph render test.
+**5a — grapheme-cluster + display-width text.** `src/unicode.zig` is the **seam**: a `GraphemeIterator`
++ `charWidth`/`displayWidth` over isolated, regeneration-friendly range tables. A `Cell` now holds a
+whole **grapheme cluster** (not one `u21`), so combining marks + wide CJK + emoji (ZWJ sequences, flags)
+render correctly; a width-2 glyph owns its cell plus a continuation cell. Measure counts columns, not
+bytes. The Unicode data is hand-seeded v1 (Unicode 15.1, common cases) behind the seam;
+`tools/gen-unicode.py <UCD-dir>` regenerates the tables to track a Unicode release without touching the
+cell grid (full UAX-#29 / a drop-in Unicode lib are the same swap).
 
-Still to come in slice 5:
-- `Grid` (star/auto/fixed), `Border`, focus + routed input.
-- A dirty-flag-driven frame scheduler (skip Measure/Arrange when nothing's dirty).
-- Semantic actions that actually *invoke* (an agent driving the UI by verb, cap-checked).
+**5b — `Grid` + `Border` + focus/routed input.** `Grid` with per-axis `.fixed`/`.auto`/`.star` tracks
+(star = weighted share of the leftover) and (row, col) placement; `Border`, a one-cell box-drawing frame
+decorator; a `FocusRing` (explicit tab order) that owns the `focused` state and routes keys (Tab cycles,
+the rest go to the focused control's `on_key`).
+
+**5c — dirty-flag frame scheduler.** `Scheduler.frame()` runs only the dirty passes and skips a fully
+idle frame entirely (no relayout, no paint, no present); the `-Dlive` loop and a resize drive it.
+
+**5d — invocable cap-checked actions.** `invokeAction(node, verb, caps)` drives the UI by verb: the cap
+that the semantic projection uses to *hide* an action is re-checked on invoke, so a guessed hidden verb
+is still `Denied`. Handlers write `Signal`s, so a verb produces a reactive update.
+
+**Next:** adoption into Enix as the display-server **DM4** foundation — a window becomes a cap-gated
+semantic tree. That's the first *real* second consumer, which fires the design's red-team (see
+`docs/design/semantic-ui.md`). Standalone tails: full UAX-#29 (regenerate the Unicode tables / drop in a
+lib behind the seam), per-subtree incremental measure, a pixel `Surface` backend.
 
 ## Run
 
 ```
-zig build test           # host unit tests (slices 1-3)
-zig build run            # the headless demo (layout dump + live diff + semantic projection)
+zig build test           # host unit tests (the library; slices 1-5)
+zig build run            # the headless demo (layout dump + live diff + semantic projection + agent-invoke)
 zig build run -Dlive     # the interactive raw-mode loop in your terminal (q/Esc/Ctrl-C quits)
+python3 tools/gen-unicode.py <UCD-dir>   # regenerate the Unicode width tables for a new release
 ```
 On WSL, prefix builds with `ZIG_LOCAL_CACHE_DIR=/tmp/prism` (the `/mnt/c` `.zig-cache` can serve stale
 binaries). Needs Zig 0.16.
