@@ -73,6 +73,11 @@ pub const Card = @import("card.zig").Card;
 pub const Badge = @import("badge.zig").Badge;
 pub const Tag = @import("tag.zig").Tag;
 pub const Avatar = @import("avatar.zig").Avatar;
+pub const TextArea = @import("text_area.zig").TextArea;
+pub const TextAreaTyped = @import("text_area.zig").TextAreaTyped;
+pub const PropertyGrid = @import("property_grid.zig").PropertyGrid;
+pub const PropertyRow = @import("property_grid.zig").PropertyRow;
+pub const Spinner = @import("spinner.zig").Spinner;
 
 test {
     _ = @import("text_block.zig");
@@ -109,4 +114,7 @@ test {
     _ = @import("badge.zig");
     _ = @import("tag.zig");
     _ = @import("avatar.zig");
+    _ = @import("text_area.zig");
+    _ = @import("property_grid.zig");
+    _ = @import("spinner.zig");
 }
