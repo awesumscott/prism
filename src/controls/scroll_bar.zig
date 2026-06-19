@@ -20,9 +20,9 @@
 //! Horizontal: `◀`/`▶` arrows, `█` thumb, `─` track. Falls back to `^`/`v` / `<`/`>` / `#` / `-`
 //! on ascii7 tier. Arrows are colored `fg`, track with `border`, thumb with `accent`.
 //!
-//! **role = .field** (value is agent-readable). `NativeWidget.kind = .slider`, `value = self.value`
-//! (position-in-[0,1]; the same ABI as Win32 TBM_SETPOS). A backend wanting a distinct `.scrollbar`
-//! kind can extend `WidgetKind` later; `.slider` is the closest neutral fit now.
+//! **role = .field** (value is agent-readable). `NativeWidget.kind = .scrollbar`, `value = self.value`
+//! (position-in-[0,1]), `thumb_ratio` (the page/content fraction → native `nPage`), `horizontal`
+//! (axis → `SBS_HORZ`/`SBS_VERT`). Win32 maps it to the built-in `"SCROLLBAR"` window class.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -62,7 +62,12 @@ pub const ScrollBar = struct {
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const ScrollBar = @fieldParentPtr("control", c);
-        return .{ .kind = .slider, .value = self.currentValue() };
+        return .{
+            .kind = .scrollbar,
+            .value = self.currentValue(),
+            .thumb_ratio = self.thumb_ratio,
+            .horizontal = (self.orientation == .horizontal),
+        };
     }
 
     /// Initialise a scrollbar on the given axis.
@@ -254,12 +259,19 @@ test "ScrollBar: role is .field, focusable (on_key set)" {
     try testing.expect(sb.control.on_key != null);
 }
 
-test "ScrollBar: maps to WidgetKind.slider; NativeWidget.value equals currentValue" {
+test "ScrollBar: maps to WidgetKind.scrollbar; NativeWidget carries value, thumb_ratio, horizontal" {
     var sb = ScrollBar.init(.vertical);
     sb.value = 0.5;
+    sb.thumb_ratio = 0.25;
     const wgt = sb.control.vtable.widget.?(&sb.control);
-    try testing.expectEqual(core.WidgetKind.slider, wgt.kind);
+    try testing.expectEqual(core.WidgetKind.scrollbar, wgt.kind);
     try testing.expectApproxEqAbs(@as(f32, 0.5), wgt.value, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0.25), wgt.thumb_ratio, 1e-5);
+    try testing.expect(!wgt.horizontal); // vertical → horizontal = false
+
+    var sbh = ScrollBar.init(.horizontal);
+    const wgth = sbh.control.vtable.widget.?(&sbh.control);
+    try testing.expect(wgth.horizontal); // horizontal → horizontal = true
 }
 
 test "ScrollBar: setValue clamps to [0, 1]" {

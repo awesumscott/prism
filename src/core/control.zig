@@ -46,6 +46,9 @@ pub const WidgetKind = enum {
     // the descriptor carries `tree_nodes` (a flat pre-order node list with depth + a has-children flag).
     table, // columned data grid (TableView → win32 SysListView32 report mode / GtkTreeView / NSTableView);
     // the descriptor carries `columns` (a title+width schema) + `table_rows` (row × cell-text).
+    scrollbar, // proportional scrollbar with a sized thumb (ScrollBar → win32 "SCROLLBAR" / GtkScrollbar);
+    // the descriptor carries `value` (position in [0,1]), `thumb_ratio` ([0,1] page/content fraction),
+    // and `horizontal` (false = vertical / SBS_VERT, true = horizontal / SBS_HORZ).
 };
 
 /// One node of a `.tree` descriptor's flattened forest: its `label`, its `depth` (0 = a root), and whether
@@ -68,9 +71,15 @@ pub const NativeWidget = struct {
     kind: WidgetKind,
     text: []const u8 = "",
     checked: bool = false,
-    /// Numeric value in [0, 1] (used by ProgressBar + Slider; ignored by other kinds). Exposed here so
-    /// an agent can read the value through the semantic face without casting to the concrete type.
+    /// Numeric value in [0, 1] (used by ProgressBar + Slider + ScrollBar; ignored by other kinds). Exposed
+    /// here so an agent can read the value through the semantic face without casting to the concrete type.
     value: f32 = 0,
+    /// Thumb size as a fraction of the track ([0,1]) for a `.scrollbar` kind. Determines the native page
+    /// size (`nPage` in SCROLLINFO): `nPage = thumb_ratio * (nMax - nMin)`. 0 for non-scrollbar kinds.
+    thumb_ratio: f32 = 0,
+    /// Axis for a `.scrollbar` kind: false = vertical (SBS_VERT), true = horizontal (SBS_HORZ).
+    /// Ignored for other kinds (default false keeps existing descriptors valid).
+    horizontal: bool = false,
     /// The selectable rows of an item-bearing widget (List → LISTBOX, ComboBox → COMBOBOX, TabControl →
     /// the tab strip titles). Empty for non-item kinds, so every existing descriptor stays valid. The
     /// native backend populates the control's items from this slice (it must outlive the realize pass —
