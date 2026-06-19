@@ -28,6 +28,10 @@ pub const Border = struct {
     /// encodings incl. the double set — but that's an encoding-translation concern for a CP437/VGA
     /// backend, which would map the Unicode `─`/`═` cells to their CP437 bytes and keep real frames.)
     thickness: u8 = 1,
+    // Frame thickness in the layout unit, resolved in measure (one glyph wide × one line tall) and
+    // reused by arrange. Cell ⇒ 1×1 (the current behaviour); a pixel context ⇒ the glyph/line size.
+    inset_w: u16 = 1,
+    inset_h: u16 = 1,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
 
@@ -46,19 +50,25 @@ pub const Border = struct {
         };
     }
 
-    fn measureFn(c: *Control, avail: Size) Size {
+    fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Border = @fieldParentPtr("control", c);
-        const inner = Size{ .w = if (avail.w > 2) avail.w - 2 else 0, .h = if (avail.h > 2) avail.h - 2 else 0 };
-        const d = self.child.measure(inner);
-        return .{ .w = d.w +| 2, .h = d.h +| 2 };
+        self.inset_w = ctx.textWidth("│"); // one vertical-edge glyph wide (cell ⇒ 1)
+        self.inset_h = ctx.line_height; //    one line tall          (cell ⇒ 1)
+        const dw = 2 *| self.inset_w;
+        const dh = 2 *| self.inset_h;
+        const inner = Size{ .w = if (avail.w > dw) avail.w - dw else 0, .h = if (avail.h > dh) avail.h - dh else 0 };
+        const d = self.child.measure(inner, ctx);
+        return .{ .w = d.w +| dw, .h = d.h +| dh };
     }
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *Border = @fieldParentPtr("control", c);
+        const dw = 2 *| self.inset_w;
+        const dh = 2 *| self.inset_h;
         const inner = Rect{
-            .x = final.x +| 1,
-            .y = final.y +| 1,
-            .w = if (final.w > 2) final.w - 2 else 0,
-            .h = if (final.h > 2) final.h - 2 else 0,
+            .x = final.x +| self.inset_w,
+            .y = final.y +| self.inset_h,
+            .w = if (final.w > dw) final.w - dw else 0,
+            .h = if (final.h > dh) final.h - dh else 0,
         };
         self.child.arrange(inner);
     }
@@ -99,7 +109,7 @@ const testing = std.testing;
 const TextBlock = @import("../text_block.zig").TextBlock;
 
 fn renderBox(bd: *Border, alloc: std.mem.Allocator) !Surface {
-    const d = bd.control.measure(.{ .w = 20, .h = 5 });
+    const d = bd.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     bd.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
     var s = try Surface.init(alloc, d.w, d.h);
     bd.control.render(&s);
@@ -111,7 +121,7 @@ test "Border: single (light) frame by default; child is inset; content drawn" {
     defer core.glyphs.mode = .auto;
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
-    const d = bd.control.measure(.{ .w = 20, .h = 5 });
+    const d = bd.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 4), d.w); // "hi" (2) + 2
     try testing.expectEqual(@as(u16, 3), d.h); // 1 + 2
     var s = try renderBox(&bd, testing.allocator);

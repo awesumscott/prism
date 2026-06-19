@@ -8,6 +8,7 @@ const geometry = @import("geometry.zig");
 const Size = geometry.Size;
 const Rect = geometry.Rect;
 const Surface = @import("surface.zig").Surface;
+const LayoutContext = @import("layout.zig").LayoutContext;
 
 // ── the capability-shaped semantic face (data; the consuming functions live in semantic/) ────────────
 pub const Role = enum { group, region, label, button, field, toggle, list, listitem };
@@ -67,9 +68,10 @@ pub const Control = struct {
     on_key: ?*const fn (*Control, key: u21) bool = null,
 
     pub const VTable = struct {
-        /// Return the size the control wants within `avail` (WPF's MeasureOverride). Pure-ish; the
-        /// base caches the result in `desired` for Arrange.
-        measure: *const fn (*Control, avail: Size) Size,
+        /// Return the size the control wants within `avail`, measuring text through `ctx` (WPF's
+        /// MeasureOverride). Pure-ish; the base caches the result in `desired` for Arrange. Pass `ctx`
+        /// down to children's `measure` so the whole pass shares one projection's metrics.
+        measure: *const fn (*Control, avail: Size, ctx: LayoutContext) Size,
         /// Place the control (and lay out any children) within `final` (WPF's ArrangeOverride).
         arrange: *const fn (*Control, final: Rect) void,
         /// Paint the control's cells into `s`, clipped to its arranged `rect`.
@@ -78,8 +80,8 @@ pub const Control = struct {
         children: *const fn (*const Control) []const *Control,
     };
 
-    pub fn measure(self: *Control, avail: Size) Size {
-        self.desired = self.vtable.measure(self, avail);
+    pub fn measure(self: *Control, avail: Size, ctx: LayoutContext) Size {
+        self.desired = self.vtable.measure(self, avail, ctx);
         return self.desired;
     }
     pub fn arrange(self: *Control, final: Rect) void {

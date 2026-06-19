@@ -4,7 +4,6 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const text = @import("../text/text.zig");
 const render = @import("../render/render.zig");
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
@@ -34,10 +33,10 @@ pub const TextBlock = struct {
         return if (self.text_sig) |s| s.get() else self.text;
     }
 
-    fn measureFn(c: *Control, avail: Size) Size {
+    fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *TextBlock = @fieldParentPtr("control", c);
-        const w: u16 = @min(text.displayWidth(currentText(self)), avail.w);
-        return .{ .w = w, .h = if (avail.h == 0) 0 else 1 };
+        const w: u16 = @min(ctx.textWidth(currentText(self)), avail.w);
+        return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
     }
     fn arrangeFn(c: *Control, final: Rect) void {
         _ = c;
@@ -59,17 +58,17 @@ const testing = std.testing;
 
 test "TextBlock: measures its text width, clipped to available; one row" {
     var t = TextBlock.init("hello");
-    const d = t.control.measure(.{ .w = 80, .h = 24 });
+    const d = t.control.measure(.{ .w = 80, .h = 24 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 5), d.w);
     try testing.expectEqual(@as(u16, 1), d.h);
     var t2 = TextBlock.init("a very long line");
-    try testing.expectEqual(@as(u16, 6), t2.control.measure(.{ .w = 6, .h = 1 }).w); // clipped
-    try testing.expectEqual(@as(u16, 0), t.control.measure(.{ .w = 80, .h = 0 }).h); // no height ⇒ no rows
+    try testing.expectEqual(@as(u16, 6), t2.control.measure(.{ .w = 6, .h = 1 }, core.layout.cell).w); // clipped
+    try testing.expectEqual(@as(u16, 0), t.control.measure(.{ .w = 80, .h = 0 }, core.layout.cell).h); // no height ⇒ no rows
 }
 
 test "TextBlock: a wide glyph occupies two columns (cluster cell + continuation)" {
     var t = TextBlock.init("日本"); // two width-2 CJK glyphs
-    _ = t.control.measure(.{ .w = 10, .h = 1 });
+    _ = t.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 4), t.control.desired.w); // 2 glyphs × 2 columns
     t.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
     var s = try Surface.init(testing.allocator, 10, 1);
@@ -81,7 +80,7 @@ test "TextBlock: a wide glyph occupies two columns (cluster cell + continuation)
     try testing.expect(s.at(3, 0).cont);
     // a 3-column box can't fit the second glyph's two columns ⇒ only the first renders
     var narrow = TextBlock.init("日本");
-    _ = narrow.control.measure(.{ .w = 3, .h = 1 });
+    _ = narrow.control.measure(.{ .w = 3, .h = 1 }, core.layout.cell);
     narrow.control.arrange(.{ .x = 0, .y = 0, .w = 3, .h = 1 });
     var s2 = try Surface.init(testing.allocator, 3, 1);
     defer s2.deinit(testing.allocator);
@@ -94,9 +93,9 @@ test "TextBlock: bound text is read through the signal in measure + render" {
     var sig = Signal([]const u8).init("ab");
     var t = TextBlock.init("UNUSED-FALLBACK");
     t.bindText(&sig);
-    try testing.expectEqual(@as(u16, 2), t.control.measure(.{ .w = 40, .h = 1 }).w);
+    try testing.expectEqual(@as(u16, 2), t.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell).w);
     sig.set("abcd"); // a data change widens the measured size
-    try testing.expectEqual(@as(u16, 4), t.control.measure(.{ .w = 40, .h = 1 }).w);
+    try testing.expectEqual(@as(u16, 4), t.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell).w);
 }
 
 test "Signal binding: a changing set invalidates the bound control (cascading); a no-op does not" {

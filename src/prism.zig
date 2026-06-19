@@ -34,6 +34,8 @@ pub const Invalidation = core.Invalidation;
 pub const Control = core.Control;
 pub const FixedBuf = core.FixedBuf;
 pub const glyphs = core.glyphs; // library-wide glyph-tier policy (e.g. prism.glyphs.force(.ascii7))
+pub const layout = core.layout; // per-projection layout metrics (prism.layout.cell is the default)
+pub const LayoutContext = core.LayoutContext;
 
 // ── reactivity ──────────────────────────────────────────────────────────────────────────────────
 pub const Signal = @import("reactivity/reactivity.zig").Signal;

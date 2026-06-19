@@ -56,7 +56,7 @@ test "presentVgaText: cells become CP437 char + VGA attribute words" {
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
     bd.fg = .cyan;
-    _ = bd.control.measure(.{ .w = 10, .h = 5 });
+    _ = bd.control.measure(.{ .w = 10, .h = 5 }, core.layout.cell);
     bd.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 3 });
     var s = try Surface.init(testing.allocator, 4, 3);
     defer s.deinit(testing.allocator);

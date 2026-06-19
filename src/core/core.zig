@@ -29,9 +29,14 @@ pub const FixedBuf = @import("buf.zig").FixedBuf;
 /// Library-wide glyph policy (Unicode vs ASCII fallback); see `glyphs.zig`.
 pub const glyphs = @import("glyphs.zig");
 
+/// Per-projection layout metrics, threaded through `measure`; see `layout.zig`.
+pub const layout = @import("layout.zig");
+pub const LayoutContext = layout.LayoutContext;
+
 test {
     _ = @import("surface.zig");
     _ = @import("control.zig");
     _ = @import("buf.zig");
     _ = glyphs;
+    _ = layout;
 }

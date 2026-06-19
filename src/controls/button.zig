@@ -5,7 +5,6 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const text = @import("../text/text.zig");
 const render = @import("../render/render.zig");
 const invokeAction = @import("../semantic/semantic.zig").invokeAction;
 const Control = core.Control;
@@ -40,10 +39,12 @@ pub const Button = struct {
         return false;
     }
 
-    fn measureFn(c: *Control, avail: Size) Size {
+    fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Button = @fieldParentPtr("control", c);
-        const w: u16 = @min(text.displayWidth(self.label) +| 4, avail.w); // "[ " + label + " ]"
-        return .{ .w = w, .h = if (avail.h == 0) 0 else 1 };
+        // measure the chrome it actually draws ("[ " + label + " ]") through the context, so the unit
+        // scales (cell: 2 + label + 2; pixel: the font advance of the whole string).
+        const w: u16 = @min(ctx.textWidth("[ ") +| ctx.textWidth(self.label) +| ctx.textWidth(" ]"), avail.w);
+        return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
     }
     fn arrangeFn(c: *Control, final: Rect) void {
         _ = c;
@@ -75,7 +76,7 @@ fn testInvokeHandler(_: *Control) void {
 test "Button: focusable, renders [ label ], Enter invokes its action (cap-checked)" {
     test_invoke_count = 0;
     var b = Button.init("Go", &.{.{ .verb = .invoke, .handler = testInvokeHandler }});
-    _ = b.control.measure(.{ .w = 40, .h = 1 });
+    _ = b.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 6), b.control.desired.w); // "[ Go ]" = "[ " + Go + " ]"
     b.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 1 });
     var s = try Surface.init(testing.allocator, 6, 1);

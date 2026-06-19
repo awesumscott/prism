@@ -39,9 +39,9 @@ pub const Grid = struct {
         return m;
     }
 
-    fn measureFn(c: *Control, avail: Size) Size {
+    fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Grid = @fieldParentPtr("control", c);
-        for (self.children) |child| _ = child.measure(avail); // cache each child's desired for auto/render
+        for (self.children) |child| _ = child.measure(avail, ctx); // cache each child's desired for auto/render
         var w: u16 = 0;
         for (self.cols, 0..) |t, i| {
             self.col_px[i] = switch (t) {
@@ -132,7 +132,7 @@ test "Grid: fixed + star columns resolve; children land in their cells" {
     const kids = [_]*Control{ &a.control, &b.control };
     const place = [_]GridPos{ .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 1 } };
     var g = Grid.init(&cols, &rows, &kids, &place);
-    _ = g.control.measure(.{ .w = 40, .h = 5 });
+    _ = g.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
     g.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 5 });
     try testing.expectEqual(@as(u16, 0), a.control.rect.x); // col0 at x=0
     try testing.expectEqual(@as(u16, 10), a.control.rect.w); // fixed 10
@@ -148,7 +148,7 @@ test "Grid: two star columns split the space by weight" {
     const kids = [_]*Control{ &a.control, &b.control };
     const place = [_]GridPos{ .{ .col = 0 }, .{ .col = 1 } };
     var g = Grid.init(&cols, &rows, &kids, &place);
-    _ = g.control.measure(.{ .w = 40, .h = 2 });
+    _ = g.control.measure(.{ .w = 40, .h = 2 }, core.layout.cell);
     g.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 2 });
     try testing.expectEqual(@as(u16, 10), a.control.rect.w); // 1/4 of 40
     try testing.expectEqual(@as(u16, 30), b.control.rect.w); // 3/4 of 40

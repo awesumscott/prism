@@ -54,7 +54,7 @@ const testing = std.testing;
 test "Signal: a real change notifies subscribers; a no-op set is silent; get returns the value" {
     // a bare control to receive invalidations (no concrete control needed to test the Signal itself)
     const Stub = struct {
-        fn measure(_: *Control, _: core.Size) core.Size {
+        fn measure(_: *Control, _: core.Size, _: core.LayoutContext) core.Size {
             return .{};
         }
         fn arrange(_: *Control, _: core.Rect) void {}

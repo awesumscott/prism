@@ -106,6 +106,15 @@ const LayoutContext = struct {
   preferred-size pass for self-sizing controls (see above) — *this is the "Windows uses the Win32 API one"
   case*, but note native needs both a metric **and** an identity-keyed deferral the function can't model.
 
+**Built 2026-06-19 (v1).** The protocol change landed: `measure` now takes a `LayoutContext` by value
+(`core/layout.zig`), threaded through every control to its children; `core.layout.cell` is the pure
+default (`textWidth` = `displayWidth`, `line_height` = 1), so all behaviour is preserved exactly (52
+tests unchanged). `TextBlock`/`Button`/`Checkbox` measure their text *and drawn chrome* via
+`ctx.textWidth`; `Border` derives its frame inset from `ctx` (one glyph wide × one line tall) and stores
+it for arrange. v1 carries just `textWidth` + `line_height`; the richer signature below (style + avail
+for wrapping/ellipsis, explicit `inset`/`lineHeight` queries) is the tail, added when a pixel/native
+context needs it.
+
 Why threaded, not global (the `glyphs` precedent cuts the other way): a global mutable metric (like
 `glyphs.mode`, a `pub var`) precludes **two projections / windows in one process** (multi-window, mixed
 DPI), is non-re-entrant if a measure triggers a signal that triggers a measure, and makes layout tests

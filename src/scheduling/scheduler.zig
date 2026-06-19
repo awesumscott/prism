@@ -33,6 +33,9 @@ fn clearDirty(c: *Control, level: Invalidation) void {
 
 pub const Scheduler = struct {
     root: *Control,
+    /// The projection's layout metrics, passed into every measure pass. Default = character cells; a
+    /// pixel/native driver sets this to a font/native context.
+    ctx: core.LayoutContext = core.layout.cell,
 
     pub fn init(root: *Control) Scheduler {
         return .{ .root = root };
@@ -44,7 +47,7 @@ pub const Scheduler = struct {
     pub fn frame(self: *Scheduler, dst: *Surface, area: Rect) bool {
         if (!anyDirty(self.root, .visual)) return false; // fully idle ⇒ no work, no present
         if (anyDirty(self.root, .measure)) {
-            _ = self.root.measure(.{ .w = area.w, .h = area.h });
+            _ = self.root.measure(.{ .w = area.w, .h = area.h }, self.ctx);
             clearDirty(self.root, .measure);
         }
         if (anyDirty(self.root, .arrange)) {

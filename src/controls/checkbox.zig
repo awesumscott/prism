@@ -7,7 +7,6 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
-const text = @import("../text/text.zig");
 const render = @import("../render/render.zig");
 const invokeAction = @import("../semantic/semantic.zig").invokeAction;
 const Control = core.Control;
@@ -89,13 +88,13 @@ pub const Checkbox = struct {
         return false;
     }
 
-    fn measureFn(c: *Control, avail: Size) Size {
+    fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Checkbox = @fieldParentPtr("control", c);
         const m = self.currentMarks();
         // reserve the wider of the two marks so a toggle never reflows (handles uneven custom marks too)
-        const box_w = @max(text.displayWidth(m.off), text.displayWidth(m.on));
-        const w: u16 = @min(text.displayWidth(self.label) +| box_w, avail.w);
-        return .{ .w = w, .h = if (avail.h == 0) 0 else 1 };
+        const box_w = @max(ctx.textWidth(m.off), ctx.textWidth(m.on));
+        const w: u16 = @min(ctx.textWidth(self.label) +| box_w, avail.w);
+        return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
     }
     fn arrangeFn(c: *Control, final: Rect) void {
         _ = c;
@@ -130,7 +129,7 @@ fn testOnChange(_: *Control, v: bool) void {
 test "Checkbox: renders the box + label, measures '[x] ' + label" {
     var cb = Checkbox.init("Wrap", false);
     cb.marks = Checkbox.ascii; // pin ASCII (the default now follows the library-wide glyph policy)
-    _ = cb.control.measure(.{ .w = 40, .h = 1 });
+    _ = cb.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 8), cb.control.desired.w); // "[ ] " (4) + "Wrap" (4)
     cb.control.arrange(.{ .x = 0, .y = 0, .w = 8, .h = 1 });
     var s = try Surface.init(testing.allocator, 8, 1);
@@ -182,7 +181,7 @@ test "Checkbox: set() only fires/invalidates on an actual change" {
 test "Checkbox: follows the glyph tier — only .unicode gets the ballot box" {
     defer core.glyphs.mode = .auto;
     var cb = Checkbox.init("Wrap", true);
-    _ = cb.control.measure(.{ .w = 40, .h = 1 });
+    _ = cb.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
     cb.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 1 });
     var s = try Surface.init(testing.allocator, 12, 1);
     defer s.deinit(testing.allocator);
@@ -200,7 +199,7 @@ test "Checkbox: follows the glyph tier — only .unicode gets the ballot box" {
 test "Checkbox: Unicode marks measure 2 cols (vs ASCII's 4) and render the ballot box" {
     var cb = Checkbox.init("Wrap", false);
     cb.marks = Checkbox.unicode; // ☐ /☑ are width-1 ⇒ a 2-col prefix
-    _ = cb.control.measure(.{ .w = 40, .h = 1 });
+    _ = cb.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 6), cb.control.desired.w); // "☐ " (2) + "Wrap" (4)
     cb.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 1 });
     var s = try Surface.init(testing.allocator, 6, 1);
