@@ -57,6 +57,7 @@ const controls = @import("controls/controls.zig");
 pub const TextBlock = controls.TextBlock;
 pub const Button = controls.Button;
 pub const Checkbox = controls.Checkbox;
+pub const List = controls.List;
 pub const StackPanel = controls.StackPanel;
 pub const Grid = controls.Grid;
 pub const Track = controls.Track;

@@ -32,7 +32,7 @@ pub const Checkbox = struct {
     marks: ?Marks = null,
     fg: Color = .default,
     invoke_caps: CapSet = .{}, // caps the keyboard presents when the user toggles (PUBLIC by default)
-    on_change: ?*const fn (*Control, checked: bool) void = null, // app reaction to a committed toggle
+    on_change: ?*const fn (*Control, checked: bool, ctx: ?*anyopaque) void = null, // reaction to a toggle
 
     /// The marks this checkbox renders: its per-instance override, else the library policy's choice.
     /// Only `.unicode` has ballot boxes; `.cp437` (no ballot box) and `.ascii7` use `[ ]`/`[x]`.
@@ -71,10 +71,10 @@ pub const Checkbox = struct {
         self.checked = v;
         self.control.sem_state.checked = v;
         self.control.invalidate(.visual); // same width either way ⇒ repaint only
-        if (self.on_change) |h| h(&self.control, v);
+        if (self.on_change) |h| h(&self.control, v, self.control.ctx);
     }
 
-    fn toggleHandler(c: *Control) void {
+    fn toggleHandler(c: *Control, _: ?*anyopaque) void {
         const self: *Checkbox = @fieldParentPtr("control", c);
         self.set(!self.checked);
     }
@@ -121,7 +121,7 @@ const testing = std.testing;
 
 var test_change_count: u32 = 0;
 var test_last_value: bool = false;
-fn testOnChange(_: *Control, v: bool) void {
+fn testOnChange(_: *Control, v: bool, _: ?*anyopaque) void {
     test_change_count += 1;
     test_last_value = v;
 }

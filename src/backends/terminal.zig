@@ -119,6 +119,11 @@ const DashboardView = struct {
         self.stack = prism.StackPanel.init(&self.stack_kids);
         self.border = prism.Border.init(&self.stack.control);
         self.border.fg = .blue;
+        // hand each interactive control its owner (the View) so its callback reaches the VM via ctx
+        self.btn_inc.control.ctx = self;
+        self.btn_dec.control.ctx = self;
+        self.btn_reset.control.ctx = self;
+        self.cb_wrap.control.ctx = self;
         // explicit tab order, matching the visual top-to-bottom layout
         self.focus_items = .{ &self.btn_inc.control, &self.btn_dec.control, &self.cb_wrap.control, &self.btn_reset.control };
     }
@@ -126,22 +131,22 @@ const DashboardView = struct {
         return &self.border.control;
     }
 
-    // commands: recover the View from the invoked control (immediately-enclosing field), then call the VM
-    fn onInc(c: *prism.Control) void {
-        const self: *DashboardView = @fieldParentPtr("btn_inc", @as(*prism.Button, @fieldParentPtr("control", c)));
-        self.vm.increment();
+    // commands: each control carries `ctx = self` (set at wire time), so the handler reaches the View
+    // directly — no position-coupled @fieldParentPtr, works regardless of nesting.
+    fn onInc(_: *prism.Control, ctx: ?*anyopaque) void {
+        view(ctx).vm.increment();
     }
-    fn onDec(c: *prism.Control) void {
-        const self: *DashboardView = @fieldParentPtr("btn_dec", @as(*prism.Button, @fieldParentPtr("control", c)));
-        self.vm.decrement();
+    fn onDec(_: *prism.Control, ctx: ?*anyopaque) void {
+        view(ctx).vm.decrement();
     }
-    fn onReset(c: *prism.Control) void {
-        const self: *DashboardView = @fieldParentPtr("btn_reset", @as(*prism.Button, @fieldParentPtr("control", c)));
-        self.vm.reset();
+    fn onReset(_: *prism.Control, ctx: ?*anyopaque) void {
+        view(ctx).vm.reset();
     }
-    fn onWrap(c: *prism.Control, on: bool) void {
-        const self: *DashboardView = @fieldParentPtr("cb_wrap", @as(*prism.Checkbox, @fieldParentPtr("control", c)));
-        self.vm.setWrap(on);
+    fn onWrap(_: *prism.Control, on: bool, ctx: ?*anyopaque) void {
+        view(ctx).vm.setWrap(on);
+    }
+    inline fn view(ctx: ?*anyopaque) *DashboardView {
+        return @ptrCast(@alignCast(ctx.?));
     }
 };
 

@@ -5,6 +5,7 @@
 pub const TextBlock = @import("text_block.zig").TextBlock;
 pub const Button = @import("button.zig").Button;
 pub const Checkbox = @import("checkbox.zig").Checkbox;
+pub const List = @import("list.zig").List;
 
 const panels = @import("panels/panels.zig");
 pub const StackPanel = panels.StackPanel;
@@ -20,6 +21,7 @@ test {
     _ = @import("text_block.zig");
     _ = @import("button.zig");
     _ = @import("checkbox.zig");
+    _ = @import("list.zig");
     _ = panels;
     _ = decorators;
 }

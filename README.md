@@ -22,7 +22,7 @@ core/         geometry · cell (Color/Cell) · surface · control (protocol + se
 reactivity/   signal — explicit-deps Signal(T)
 text/         unicode — grapheme segmentation + display width (regen via tools/gen-unicode.py) · cp437 (VGA-text encoding)
 render/       draw (paint) · compositor (ANSI diff) · vga_text (CP437 text-mode) · framebuffer (cell→pixels)
-controls/     text_block · button · checkbox       the widgets…
+controls/     text_block · button · checkbox · list  the widgets (list = dynamic, arena-built)…
   panels/       stack_panel · grid                 …layout containers
   decorators/   border                             …single-child wrappers
 input/        focus — FocusRing + routed input

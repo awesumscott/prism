@@ -35,7 +35,7 @@ pub fn invokeAction(node: *Control, verb: Verb, caps: CapSet) InvokeError!void {
     for (node.actions) |a| {
         if (a.verb != verb) continue;
         if (!caps.has(a.cap)) return error.Denied; // holds for a hidden action AND a guessed one
-        if (a.handler) |h| h(node);
+        if (a.handler) |h| h(node, node.ctx);
         return;
     }
     return error.ActionNotFound;
@@ -105,7 +105,7 @@ test "semanticView: a redacted (non-tombstoned) node is omitted with its whole s
 }
 
 var test_invoke_count: u32 = 0;
-fn testInvokeHandler(_: *Control) void {
+fn testInvokeHandler(_: *Control, _: ?*anyopaque) void {
     test_invoke_count += 1;
 }
 
@@ -139,7 +139,7 @@ test "invokeAction enforces the cap the projection hides: a guessed hidden verb 
 }
 
 var invoke_sig: ?*Signal([]const u8) = null;
-fn flipSignalHandler(_: *Control) void {
+fn flipSignalHandler(_: *Control, _: ?*anyopaque) void {
     if (invoke_sig) |s| s.set("after");
 }
 

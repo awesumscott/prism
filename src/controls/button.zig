@@ -69,7 +69,7 @@ pub const Button = struct {
 const testing = std.testing;
 
 var test_invoke_count: u32 = 0;
-fn testInvokeHandler(_: *Control) void {
+fn testInvokeHandler(_: *Control, _: ?*anyopaque) void {
     test_invoke_count += 1;
 }
 

@@ -27,9 +27,11 @@ pub const PUBLIC: Cap = 0;
 
 /// An action the node offers, gated by `cap`. Invoking it is how an agent/AT drives the UI by VERB
 /// (not by synthesizing keystrokes). A holder sees the action only if it holds `cap` (the projection),
-/// AND `invokeAction` re-checks `cap` before calling `handler` (the enforcement). `handler` runs the
-/// effect — typically writing a `Signal`, which invalidates the bound view.
-pub const Action = struct { verb: Verb, cap: Cap = PUBLIC, handler: ?*const fn (*Control) void = null };
+/// AND `invokeAction` re-checks `cap` before calling `handler` (the enforcement). `handler` receives the
+/// control + the control's `ctx` (an opaque owner pointer set at wire time — typically the owning View),
+/// so it reaches its target without position-coupled `@fieldParentPtr` walks. It runs the effect —
+/// typically a VM method that writes a `Signal`, which invalidates the bound view.
+pub const Action = struct { verb: Verb, cap: Cap = PUBLIC, handler: ?*const fn (*Control, ctx: ?*anyopaque) void = null };
 
 /// The set of caps a viewer holds. `PUBLIC` is always held. (A `[]const Cap` for the lib; a real
 /// holder's set rides the kernel cap-table.)
@@ -66,6 +68,10 @@ pub const Control = struct {
     // Routed input: a focusable control sets `on_key`; the FocusRing dispatches a keypress to the
     // focused control's handler (returns true if it consumed the key). null ⇒ not interactive.
     on_key: ?*const fn (*Control, key: u21) bool = null,
+    // An opaque owner pointer (typically the View that built this control), set at wire time and handed
+    // to the control's callbacks (`Action.handler`, `Checkbox.on_change`) so they reach their context
+    // without `@fieldParentPtr` position-coupling. null ⇒ no owner.
+    ctx: ?*anyopaque = null,
 
     pub const VTable = struct {
         /// Return the size the control wants within `avail`, measuring text through `ctx` (WPF's

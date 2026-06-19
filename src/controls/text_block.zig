@@ -29,6 +29,14 @@ pub const TextBlock = struct {
         self.text_sig = sig;
         sig.subscribe(&self.control, .measure);
     }
+    /// Drop the binding (unsubscribe from the bound signal) — call on View teardown before the control's
+    /// memory goes away, so the signal never invalidates a dangling control.
+    pub fn unbind(self: *TextBlock) void {
+        if (self.text_sig) |s| {
+            s.unsubscribe(&self.control);
+            self.text_sig = null;
+        }
+    }
     fn currentText(self: anytype) []const u8 {
         return if (self.text_sig) |s| s.get() else self.text;
     }
@@ -112,6 +120,16 @@ test "Signal binding: a changing set invalidates the bound control (cascading); 
     try testing.expect(t.control.needs_measure);
     try testing.expect(t.control.needs_arrange);
     try testing.expect(t.control.needs_render);
+}
+
+test "TextBlock: unbind stops the signal from invalidating the control (View teardown)" {
+    var sig = Signal([]const u8).init("a");
+    var t = TextBlock.init("");
+    t.bindText(&sig);
+    t.unbind();
+    t.control.needs_measure = false;
+    sig.set("b"); // no longer subscribed ⇒ no invalidation
+    try testing.expect(!t.control.needs_measure);
 }
 
 test "Invalidation: visual is paint-only; arrange cascades to render but not measure" {

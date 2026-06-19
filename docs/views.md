@@ -2,8 +2,14 @@
 
 `[exploration]` — how a chunk of UI becomes a reusable unit written in its own file, bound to a typed
 view-model. Decision record, not a commitment. Companion to `../../../docs/design/semantic-ui.md` (the
-thesis) and `rendering-projections.md`. Red-teamed 2026-06-19 (record at the end); the body is the
-post-red-team version.
+thesis) and `rendering-projections.md`. Red-teamed 2026-06-19 (record at the end).
+
+**Follow-ups BUILT 2026-06-19** (the red-team's three blockers/seriouses): `Signal.unsubscribe` +
+idempotent `subscribe` + `TextBlock.unbind` (View teardown is now possible → swap unblocked); the
+**opaque-context `Action.handler`** (`fn(*Control, ?*anyopaque)` + `Control.ctx` set at wire time, and
+`Checkbox.on_change` likewise) — so commands reach the View *regardless of nesting*, retiring the
+two-hop `@fieldParentPtr`; and the dynamic **`List`** control (arena-allocated rows — the first
+allocator-as-service consumer). The body below reflects these as built.
 
 ## The goal + how it refines an existing ruling
 
@@ -48,14 +54,14 @@ pub const CounterView = struct {
         self.vm = vm;
         self.value = prism.TextBlock.init("");
         self.value.bindText(&vm.text);          // typed binding to the VM's signal
-        self.inc = prism.Button.init("+", &.{.{ .verb = .invoke, .handler = onInc }}); // comptime slice!
+        self.inc = prism.Button.init("+", &.{.{ .verb = .invoke, .handler = onInc }}); // comptime-const slice
+        self.inc.control.ctx = self;            // hand the control its owner (the View) — set at wire time
         self.panel = prism.StackPanel.init(&.{ &self.inc.control, &self.value.control }); // built last
     }
     pub fn root(self: *CounterView) *prism.Control { return &self.panel.control; }
 
-    fn onInc(c: *prism.Control) void {          // command: recover the View, reach its VM — no closure
-        const btn: *prism.Button = @fieldParentPtr("control", c);
-        const self: *CounterView = @fieldParentPtr("inc", btn); // ⚠ immediately-enclosing struct only
+    fn onInc(_: *prism.Control, ctx: ?*anyopaque) void { // ctx = the View (no closure, no nesting coupling)
+        const self: *CounterView = @ptrCast(@alignCast(ctx.?));
         self.vm.increment();
     }
 };
@@ -77,13 +83,12 @@ shared state moves into the VM, reached via `@fieldParentPtr`.
   needs a *runtime* value in an action (e.g. `.cap = self.admin_cap`), that literal becomes a stack
   temporary in `init` and `control.actions` **dangles** when `init` returns — store such actions as a
   View field instead.
-- **Recovery reaches the immediately-enclosing struct only.** `@fieldParentPtr("inc", btn)` works because
-  `inc` is a *direct field* of `CounterView`. If the button lived in a sub-view (`self.toolbar.inc`),
-  the recovery yields a `*Toolbar`, not the `*CounterView` — so a command always targets the VM of the
-  struct that directly owns the control. Cross-level commands need an explicit VM→VM reference (a child
-  VM holding `*ParentVM`). The field-name string is also unchecked: rename the field, miss the string,
-  and you get UB, not a compile error. This is the real motivation for a future opaque-context handler
-  (below), not a cosmetic nit.
+- **Commands reach the View via `ctx` (built).** Each interactive control gets `control.ctx = self` at
+  wire time; its `Action.handler` (`fn(*Control, ?*anyopaque)`) and `Checkbox.on_change` receive that
+  opaque pointer and `@ptrCast`/`@alignCast` it back to the View. So a command reaches the right View
+  **regardless of where the control is nested**, with no position-coupled `@fieldParentPtr` walk and no
+  field-name string. (This replaced the draft's two-hop recovery, which only reached the
+  immediately-enclosing struct and was UB-on-typo — the red-team's finding.)
 - **Checkbox does NOT use the action path.** `Checkbox.init(label, checked)` takes no actions slice — it
   auto-wires its own `.toggle` action + built-in handler and exposes the change via `on_change:
   fn(*Control, bool)` (checkbox.zig). So a View attaches a checkbox command by setting `cb.on_change`
@@ -127,24 +132,20 @@ the bundle is explicit, not ambient — it must not re-grow a `DataContext` by a
 
 This is where the primitives bite, and the first draft overclaimed.
 
-- **No unsubscribe.** `Signal.subscribe` only ever appends into a fixed `subs[MAX_SUBS=8]`
-  (signal.zig); there is no removal. So a control bound via `bindText` stays subscribed for the signal's
-  life. **Consequence:** the VM must outlive the View, and the View's controls must outlive the VM's
-  signals — i.e. **VM and View live and die together.** State this as the invariant.
-- **`init` runs exactly once per (View, VM).** Re-running it re-subscribes every binding (a second entry
-  per control), double-invalidating and, past 8 subscribers, **silently dropping** new subscriptions.
-  Re-init/"refresh" is unsupported.
-- **"Swappable" is therefore qualified.** A View is interchangeable *at compose time* by its
-  `root() *Control` (and `View(comptime VM: type)` makes a *reusable* View — that's comptime
-  monomorphization, not a runtime interface). But a **live runtime swap** is NOT just repointing
-  `root()`: you'd have to rewrite the parent's `children` slice (often a comptime literal), re-`init` the
-  new View, re-subscribe its controls, and **tear down the old View's still-live signal subscriptions**
-  — which the reactivity layer can't do (no unsubscribe → dangling `*Control` → use-after-free on the
-  next `set`). So realistic swap today = **swap the View together with its VM** (the dead controls'
-  signals die with their VM), or **whole-window** swap (the WM hot-swap, which replaces a window + its
-  own surface — a different problem from swapping a sub-view inside a live parent). A true in-place
-  sub-view swap **earns an `unsubscribe` on `Signal`** first (a core change: stable removal from the
-  fixed array, or a different sub structure).
+- **Teardown via unsubscribe (built).** `Signal.unsubscribe(control)` swap-removes a control's
+  subscriptions, and `TextBlock.unbind` drops a binding; `subscribe` is now idempotent (no double-entry
+  on re-wire) and a genuine overflow past `MAX_SUBS` is asserted, not silently dropped. So a View can be
+  torn down cleanly: unbind its controls before its memory goes away, and the VM's signals no longer
+  hold dangling `*Control`. **Invariant still recommended:** the VM outlives the View (the View stores
+  `*VM`); with explicit `unbind`, a View *can* now die before its VM.
+- **`init` runs once per (View, VM)** — idempotent `subscribe` makes a stray re-wire harmless rather than
+  duplicating, but a clean teardown (`unbind`) before re-init is the intended path.
+- **Swap is now mechanically supported.** A View is interchangeable by its `root() *Control` (and
+  `View(comptime VM: type)` is comptime monomorphization, not a runtime interface). A live in-place swap
+  is: `unbind` the old View's controls (drop its subscriptions), rewrite the parent's child slice to the
+  new View's `root()`, `init` the new View in place, and `sched.invalidateAll()`. The reactivity layer
+  no longer dangles (the prior blocker). A `View.deinit` that walks its controls calling `unbind` is the
+  natural convenience to add when the first real swap consumer lands.
 
 ## Host-testing a View (a real strength)
 
@@ -175,17 +176,19 @@ the View at a fixed address, drive a command (`vm.increment()`), and assert via 
 
 ## Open questions / sequencing
 
-1. **Command→VM ergonomics** — keep two-hop `@fieldParentPtr` (immediately-enclosing only, field-name
-   coupled), or evolve `Action.handler` to `fn(*Control, *anyopaque)` carrying a context set at wire
-   time? The nested-control and field-rename hazards make this more warranted than the draft implied —
-   but it touches the core action model, so earn it with the second painful case.
-- **Signal teardown** — add `unsubscribe` (and a non-silent `MAX_SUBS`) before any true in-place View
-  swap; until then, View lifetime is VM-coupled.
-- **The list allocator** is the near-term service (decoupled from the speculative router/bus).
-- **Sequencing** — land the View *pattern* (struct + stored VM + `root()` + recovery) as a documented
-  convention (no library change), and **prove it by refactoring the demo onto it** (relocating the `g_*`
-  state into a VM). Defer the bundle, the action-handler change, and `unsubscribe` until a consumer
-  forces them.
+1. **Command→VM ergonomics** — ✅ RESOLVED: `Action.handler`/`on_change` carry `Control.ctx`
+   (`?*anyopaque`), set at wire time; the View `@ptrCast`s it. No `@fieldParentPtr`, nesting-safe.
+- **Signal teardown** — ✅ BUILT: `Signal.unsubscribe` + `TextBlock.unbind` + idempotent `subscribe` +
+  asserted overflow. (A `View.deinit` that walks its controls calling `unbind` is the convenience to add
+  with the first swap consumer.)
+- **The list allocator** — ✅ BUILT as `List` (arena-allocated rows; the first allocator-as-service). The
+  broader `Context{ vm, services }` bundle stays deferred until a *second* service (router/command bus).
+- **Still open:** reusable generic Views — `View(comptime VM: type)` + a duck-typed VM interface for
+  library-provided Views (a generic `Form`, a richer `List(comptime T)` with a per-item row factory), vs
+  always app-authored.
+- **Sequencing** — the View *pattern* is landed and proven (the `-Dlive` demo is built as a
+  `DashboardView`/`DashboardVM`, no `g_*` globals). Remaining: a `View.deinit`/swap convenience and the
+  generic-View shape, each when a consumer forces it.
 
 ## Red-team record (2026-06-19)
 

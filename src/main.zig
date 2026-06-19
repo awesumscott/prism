@@ -10,12 +10,11 @@ const prism = @import("prism");
 const ADMIN: prism.Cap = 1; // a held cap that gates Delete + the API-key field
 const SECRET: prism.Cap = 2;
 
-// Action handlers are plain fn pointers (no closures), so they reach their effect via a file-scope
-// handle set before invocation — here the status signal a button's verb writes.
-var g_status: ?*prism.Signal([]const u8) = null;
-fn onSave(c: *prism.Control) void {
-    _ = c;
-    if (g_status) |s| s.set("status: saved by the agent (verb invoke)");
+// An action handler reaches its effect through the control's `ctx` (set at wire time) — here the status
+// signal a button's verb writes. No file-scope handle.
+fn onSave(_: *prism.Control, ctx: ?*anyopaque) void {
+    const s: *prism.Signal([]const u8) = @ptrCast(@alignCast(ctx.?));
+    s.set("status: saved by the agent (verb invoke)");
 }
 
 fn printEscaped(s: []const u8) void {
@@ -43,7 +42,6 @@ pub fn main() !void {
     // (No glyph wiring: Checkbox follows prism.glyphs, which defaults to Unicode. A terminal app gets
     // auto-detection via Terminal.init; to force ASCII anywhere, call prism.glyphs.force(.ascii7).)
     var status = prism.Signal([]const u8).init("status: idle");
-    g_status = &status;
 
     // ── the dashboard tree: Border ▸ StackPanel ▸ [ title, Grid form ] ──────────────────────────────
     var title = prism.TextBlock.init("the enix annex · prism");
@@ -60,6 +58,7 @@ pub fn main() !void {
 
     var l_save = label("save");
     var btn_save = prism.Button.init("Save", &.{.{ .verb = .invoke, .handler = onSave }}); // public
+    btn_save.control.ctx = &status; // onSave reaches the status signal through ctx (no global)
     var l_del = label("delete");
     var btn_del = prism.Button.init("Delete", &.{.{ .verb = .invoke, .cap = ADMIN }}); // gated
 
