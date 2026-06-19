@@ -47,6 +47,12 @@ pub const UniformGridChildAttrs = panels.UniformGridChildAttrs;
 
 const decorators = @import("decorators/decorators.zig");
 pub const Border = decorators.Border;
+// ── long-tail controls (append-only; orchestrator may union-merge) ────────────────────────────────
+pub const Separator = @import("separator.zig").Separator;
+pub const NumericUpDown = @import("numeric_up_down.zig").NumericUpDown;
+pub const Image = @import("image.zig").Image;
+pub const Expander = @import("expander.zig").Expander;
+pub const ToolBar = @import("tool_bar.zig").ToolBar;
 
 test {
     _ = @import("text_block.zig");
@@ -65,4 +71,9 @@ test {
     _ = @import("table_view.zig");
     _ = panels;
     _ = decorators;
+    _ = @import("separator.zig");
+    _ = @import("numeric_up_down.zig");
+    _ = @import("image.zig");
+    _ = @import("expander.zig");
+    _ = @import("tool_bar.zig");
 }
