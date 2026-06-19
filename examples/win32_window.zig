@@ -8,6 +8,10 @@
 //! action — which here writes a `Signal`. The status label is BOUND to that signal, so the write marks it
 //! dirty and the `WM_TIMER`-driven `sync()` tick (`startSync`) pushes the new caption to the STATIC HWND
 //! live — the MVVM loop closed natively, no manual per-widget update. (It also retitles the window.)
+//!
+//! INTERACTION wiring: picking from the combo (CBN_SELCHANGE) and dragging the slider (WM_HSCROLL) fire
+//! their `on_change` → announce; the menu's mnemonics build an accelerator table (Alt-O fires File▸Open);
+//! and the status bar uses per-pane widths (`initWidths`) that re-divide on resize.
 //! Build/run on Windows: `zig build run-win32_window` (cross-compile: `zig build -Dtarget=…-windows-gnu`).
 
 const prism = @import("prism");
@@ -33,6 +37,18 @@ fn onMiddle(_: *prism.Control, ctx: ?*anyopaque) void {
 }
 fn onToggle(_: *prism.Control, on: bool, ctx: ?*anyopaque) void {
     announce(ctx, if (on) "checkbox: ON" else "checkbox: OFF");
+}
+// The combo's selection changed (driven by CBN_SELCHANGE from the native dropdown) — announce the pick.
+fn onCombo(_: *prism.Control, index: usize, ctx: ?*anyopaque) void {
+    announce(ctx, switch (index) {
+        0 => "combo: Red",
+        1 => "combo: Green",
+        else => "combo: Blue",
+    });
+}
+// The slider's value changed (driven by WM_HSCROLL from the trackbar) — announce low/mid/high.
+fn onSlider(_: *prism.Control, value: f32, ctx: ?*anyopaque) void {
+    announce(ctx, if (value < 0.34) "slider: low" else if (value < 0.67) "slider: mid" else "slider: high");
 }
 
 // Menu actions (ctx = the Window, wired below). File▸Exit shows a native confirm MessageBox; the others
@@ -64,7 +80,9 @@ pub fn main() !void {
     // right cell — a VERTICAL StackPanel exercising the new native widget kinds: a combo (COMBOBOX),
     // a slider (trackbar), and a groupbox (BS_GROUPBOX) framing two auto-radio buttons.
     var combo = prism.ComboBox.initNamed("Color", &combo_items);
+    combo.on_change = onCombo; // fires on a native CBN_SELCHANGE (the user picked from the dropdown)
     var slider = prism.Slider.initNamed("Level", 0, 1, 0.1, 0.5);
+    slider.on_change = onSlider; // fires on a native WM_HSCROLL (the user dragged the trackbar thumb)
     var radio_a = prism.RadioButton.init("Option A", 0, &radio_group);
     var radio_b = prism.RadioButton.init("Option B", 1, &radio_group);
     var radios = prism.StackPanel.init(&.{ &radio_a.control, &radio_b.control });
@@ -81,13 +99,15 @@ pub fn main() !void {
     // a StatusBar (msctls_statusbar32) bottom-docked with three panes; a DockPanel docks it under the grid
     // (win32 auto-docks the bar via CCS_BOTTOM too — the DockPanel keeps the cell projection consistent).
     const panes = [_][]const u8{ "Ready", "prism · annex", "UTF-8" };
-    var status_bar = prism.StatusBar.init(&panes);
+    const pane_widths = [_]u16{ 120, 220, 0 }; // first two panes fixed-width (px); the last fills the rest
+    var status_bar = prism.StatusBar.initWidths(&panes, &pane_widths);
     var dock = prism.DockPanel.init(&.{ &status_bar.control, &grid.control });
     dock.docks = &.{.bottom}; // first child docks bottom; the grid (last) fills the rest
 
     var w = try win32.Window.open("the enix annex · prism — resize me; click the buttons", 640, 360);
-    // wire each interactive control's command context to the window (so handlers can retitle it)
-    for ([_]*prism.Control{ &b_top.control, &b_mid.control, &cb.control }) |c| c.ctx = &w;
+    // wire each interactive control's command context to the window (so handlers can retitle it). The
+    // combo + slider are wired too, so their CBN_SELCHANGE / WM_HSCROLL on_change handlers reach the window.
+    for ([_]*prism.Control{ &b_top.control, &b_mid.control, &cb.control, &combo.control, &slider.control }) |c| c.ctx = &w;
 
     // a native menu bar: File ▸ {Open, ─, Exit}, Help ▸ About. Mnemonics via `&` (Alt-F / Alt-H). Each
     // leaf's action routes back through WM_COMMAND (menu ids namespaced at 0x8000+, never colliding with
@@ -109,4 +129,5 @@ pub fn main() !void {
     try w.present(&dock.control);
     w.startSync(); // install the WM_TIMER tick that pushes Signal changes to the HWNDs — the live MVVM loop
     w.pumpUntilClosed();
+    w.deinit(); // release the accelerator table + menu (child HWNDs + timer die with the window)
 }
