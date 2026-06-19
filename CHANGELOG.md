@@ -8,6 +8,16 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — control-deepening tails: TableView sort, ScrollViewer gutter, MessageBox modal (2026-06-19, `arm-uconsole`)
+- **TableView column sort** — clickable headers (`clickHeader`/`'s'` key) toggle asc/desc, building a stable
+  row-index permutation (`std.sort.block`; caller `rows` never mutated); the active header shows a `▲`/`▼`
+  (`^`/`v` ascii7) indicator.
+- **ScrollViewer scrollbar gutter** — `show_scrollbar` renders an inline proportional vertical thumb (the
+  `ScrollBar` glyph convention) from the scroll offset/extent, narrowing the content blit; default off.
+- **MessageBox `ModalState`** — a cell-backend (non-terminal) modal state machine (`init`/`render`/`step`/
+  `isDone`) over the existing `classifyKey`/`moveFocus`/`resultAt` helpers, so a cell/framebuffer app pops a
+  modal via the wave-7 `OverlayLayer` (no TTY). 15 new host tests.
+
 ## prism — the structured-wire semantic encoder (`SemanticWire`) (2026-06-19, `arm-uconsole`)
 `semantic/wire_sink.zig` — a structured-wire encoder sink (sibling to the test-only `SemanticText`): it
 emits TYPED `open`/`tomb`/`close` events (role/state/name + cap-attenuated verbs as enum values, not

@@ -116,14 +116,14 @@ descriptors); the cell→DIB owner-draw fallback for composites; the exhaustiven
   theme; pairs with the Enix adoption.
 
 ## Control follow-ons (per-control deepening)
-*(BUILT wave 8: ProgressBar indeterminate/marquee + vertical; Checkbox recessed/raised bevel.)*
+*(BUILT wave 8: ProgressBar indeterminate/marquee + vertical; Checkbox bevel. BUILT tails: TableView column
+sort (permutation + ▲/▼); ScrollViewer `show_scrollbar` gutter; MessageBox `ModalState` cell-backend modal.)*
 - **TextInput** — multi-line, selection (shift+arrow), clipboard, mid-text caret rendering.
-- **TreeView / TableView** — column sort (clickable headers), virtualization (windowed visible-range render
-  for large data; the flat row index already isolates the seam), richer per-cell `.field` semantic face.
-- **ScrollViewer** — visible scrollbar gutter (pair with the `ScrollBar` control → a `ScrolledPanel`
-  composite that owns both); row-band scratch for very huge children (avoid a full-extent scratch alloc).
-- **MessageBox** — a cell-backend (non-terminal) modal input loop (the terminal one shipped); the overlay
-  layer (wave 7) can now host it.
+- **TreeView / TableView** — virtualization (windowed visible-range render for large data; the flat row index
+  already isolates the seam), richer per-cell `.field` semantic face. (Column sort: done on TableView.)
+- **ScrollViewer** — row-band scratch for very huge children (avoid a full-extent scratch alloc). (Gutter: done.)
+- **MessageBox** — wire `ModalState` into the `OverlayLayer` host loop (the step/render hook exists; the
+  overlay-host integration is the short remaining piece).
 - **WrapPanel** — the arrange break-table is a fixed 128 lines / 256 children per pass; bump if overflowed.
 
 ## Reactivity / text / core — standalone tails
