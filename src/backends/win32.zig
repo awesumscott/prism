@@ -106,6 +106,7 @@ extern "user32" fn SetWindowTextW(HWND, [*:0]const u16) callconv(.winapi) BOOL;
 extern "user32" fn GetClientRect(HWND, *RECT) callconv(.winapi) BOOL;
 extern "user32" fn SendMessageW(HWND, UINT, WPARAM, LPARAM) callconv(.winapi) LRESULT;
 extern "user32" fn MoveWindow(HWND, i32, i32, i32, i32, BOOL) callconv(.winapi) BOOL;
+extern "user32" fn SetWindowPos(HWND, HWND, i32, i32, i32, i32, UINT) callconv(.winapi) BOOL;
 extern "user32" fn SetWindowLongPtrW(HWND, i32, isize) callconv(.winapi) isize;
 extern "user32" fn GetWindowLongPtrW(HWND, i32) callconv(.winapi) isize;
 extern "gdi32" fn GetStockObject(i32) callconv(.winapi) ?*anyopaque;
@@ -192,6 +193,13 @@ const CB_ADDSTRING: UINT = 0x0143; // append an item; returns its index
 const CB_SETCURSEL: UINT = 0x014E; // select item wParam (−1 clears selection)
 const CB_GETCURSEL: UINT = 0x0147; // returns the selected index (CB_ERR = -1 if none)
 const CBN_SELCHANGE: u16 = 1; // WM_COMMAND HIWORD notify: the combo's selection changed (user-driven)
+const CBN_DROPDOWN: u16 = 7; // WM_COMMAND HIWORD notify: the combo's list is about to drop down
+// SetWindowPos: raise a combo to the top of the sibling z-order when it drops down, so the (non-v6) dropdown
+// list paints OVER later-created siblings (a GroupBox below it) instead of behind them. HWND_TOP = (HWND)0.
+const HWND_TOP: HWND = null; // (HWND)0 — top of the z-order (HWND is already nullable: ?*anyopaque)
+const SWP_NOSIZE: UINT = 0x0001;
+const SWP_NOMOVE: UINT = 0x0002;
+const SWP_NOACTIVATE: UINT = 0x0010;
 
 // ── LISTBOX styles + messages (winuser.h). ───────────────────────────────────────────────────────────
 const LBS_NOTIFY: DWORD = 0x0001; // send WM_COMMAND on selection change / double-click
@@ -655,6 +663,13 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             if (windowFromHwnd(hwnd)) |w| {
                 const id: u16 = @truncate(wparam);
                 const notify: u16 = @truncate(wparam >> 16);
+                // A combobox dropping its list: raise it to the top of the sibling z-order so the legacy
+                // (non-v6) dropdown paints OVER later-created siblings (e.g. a GroupBox below it) rather than
+                // behind them. lParam is the combo's HWND; act only on the drop (it re-orders nothing else).
+                if (notify == CBN_DROPDOWN) {
+                    const combo: HWND = @ptrFromInt(@as(usize, @bitCast(lparam)));
+                    if (combo != null) _ = SetWindowPos(combo, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
                 if (id >= MENU_ID_BASE) w.onMenuCommand(id) else w.onCommand(id, notify);
             }
             return 0;
