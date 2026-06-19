@@ -1,12 +1,12 @@
-//! The dirty-flag frame scheduler (slice 5c). The frame loop should not re-measure / re-arrange /
-//! repaint when nothing changed — `Signal.set` already marks the dirty level (and a no-op set marks
-//! nothing). The scheduler reads those flags and runs ONLY the passes that are dirty, skipping a fully
-//! idle frame entirely. v1 runs each pass over the whole tree from the root (a dirty node triggers a
-//! full pass); per-subtree incremental measure is a later optimization behind this same entry point.
-//! Invariant (from `Control.invalidate`'s cascade): render-dirty ⊇ arrange-dirty ⊇ measure-dirty.
+//! The dirty-flag frame scheduler. The frame loop should not re-measure / re-arrange / repaint when
+//! nothing changed — `Signal.set` already marks the dirty level (and a no-op set marks nothing). The
+//! scheduler reads those flags and runs ONLY the passes that are dirty, skipping a fully idle frame.
+//! v1 runs each pass over the whole tree from the root (a dirty node triggers a full pass); per-subtree
+//! incremental measure is a later optimization behind this same entry point. Grows here: animation
+//! ticks, layout passes. Invariant (from `Control.invalidate`'s cascade): render⊇arrange⊇measure dirty.
 
 const std = @import("std");
-const core = @import("core.zig");
+const core = @import("../core/core.zig");
 const Control = core.Control;
 const Surface = core.Surface;
 const Rect = core.Rect;
@@ -66,9 +66,10 @@ pub const Scheduler = struct {
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
-const TextBlock = @import("text_block.zig").TextBlock;
-const StackPanel = @import("stack_panel.zig").StackPanel;
-const Signal = @import("signal.zig").Signal;
+const controls = @import("../controls/controls.zig");
+const TextBlock = controls.TextBlock;
+const StackPanel = controls.StackPanel;
+const Signal = @import("../reactivity/reactivity.zig").Signal;
 
 test "Scheduler: paints when dirty, skips an idle frame, repaints on a real change" {
     var status = Signal([]const u8).init("idle");

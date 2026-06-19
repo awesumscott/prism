@@ -1,9 +1,10 @@
-//! Reactivity — `Signal(T)` with EXPLICIT bind-time dependencies (the ruled model: deterministic,
-//! allocation-light, no auto-tracking magic). A binding registers its sources via `subscribe`; a `set`
-//! that actually changes the value invalidates every subscriber at the level the binding chose.
+//! `Signal(T)` with EXPLICIT bind-time dependencies (the ruled model: deterministic, allocation-light,
+//! no auto-tracking magic). A binding registers its sources via `subscribe`; a `set` that actually
+//! changes the value invalidates every subscriber at the level the binding chose. Grows here: computed
+//! signals, effects, observable collections.
 
 const std = @import("std");
-const core = @import("core.zig");
+const core = @import("../core/core.zig");
 const Control = core.Control;
 const Invalidation = core.Invalidation;
 

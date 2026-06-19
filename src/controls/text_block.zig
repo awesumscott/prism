@@ -1,11 +1,12 @@
 //! `TextBlock` — a single line of text. Measures + renders by grapheme CLUSTER and display COLUMN (via
-//! the `unicode` seam): width is `displayWidth(text)` clipped to the available width, and render lays
-//! each cluster into its column (a wide glyph taking two), never splitting a multi-byte code point.
+//! the `text` seam): width is `displayWidth(text)` clipped to the available width, and render lays each
+//! cluster into its column (a wide glyph taking two), never splitting a multi-byte code point.
 
 const std = @import("std");
-const core = @import("core.zig");
-const unicode = @import("unicode.zig");
-const Signal = @import("signal.zig").Signal;
+const core = @import("../core/core.zig");
+const text = @import("../text/text.zig");
+const render = @import("../render/render.zig");
+const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -20,8 +21,8 @@ pub const TextBlock = struct {
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
 
-    pub fn init(text: []const u8) TextBlock {
-        return .{ .control = .{ .vtable = &vtable }, .text = text };
+    pub fn init(str: []const u8) TextBlock {
+        return .{ .control = .{ .vtable = &vtable }, .text = str };
     }
     /// Bind the text to a signal: register the dependency (text width affects layout ⇒ `.measure`)
     /// and read through it from then on. A `sig.set("...")` invalidates this control's measure.
@@ -35,7 +36,7 @@ pub const TextBlock = struct {
 
     fn measureFn(c: *Control, avail: Size) Size {
         const self: *TextBlock = @fieldParentPtr("control", c);
-        const w: u16 = @min(unicode.displayWidth(currentText(self)), avail.w);
+        const w: u16 = @min(text.displayWidth(currentText(self)), avail.w);
         return .{ .w = w, .h = if (avail.h == 0) 0 else 1 };
     }
     fn arrangeFn(c: *Control, final: Rect) void {
@@ -45,7 +46,7 @@ pub const TextBlock = struct {
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const TextBlock = @fieldParentPtr("control", c);
         const r = c.rect;
-        _ = core.drawText(s, r.x, r.y, r.x +| r.w, currentText(self), self.fg);
+        _ = render.drawText(s, r.x, r.y, r.x +| r.w, currentText(self), self.fg);
     }
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
@@ -61,11 +62,9 @@ test "TextBlock: measures its text width, clipped to available; one row" {
     const d = t.control.measure(.{ .w = 80, .h = 24 });
     try testing.expectEqual(@as(u16, 5), d.w);
     try testing.expectEqual(@as(u16, 1), d.h);
-    // clipped to available width
     var t2 = TextBlock.init("a very long line");
-    try testing.expectEqual(@as(u16, 6), t2.control.measure(.{ .w = 6, .h = 1 }).w);
-    // zero available height ⇒ wants no rows
-    try testing.expectEqual(@as(u16, 0), t.control.measure(.{ .w = 80, .h = 0 }).h);
+    try testing.expectEqual(@as(u16, 6), t2.control.measure(.{ .w = 6, .h = 1 }).w); // clipped
+    try testing.expectEqual(@as(u16, 0), t.control.measure(.{ .w = 80, .h = 0 }).h); // no height ⇒ no rows
 }
 
 test "TextBlock: a wide glyph occupies two columns (cluster cell + continuation)" {

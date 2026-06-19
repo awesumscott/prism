@@ -1,0 +1,67 @@
+//! `Surface` — a cell buffer, the render target. Controls render into it; the compositor diffs two of
+//! these into the minimal ANSI delta. (For a pixel backend, the same controls render into a pixel
+//! Surface instead — the layout protocol is render-target-agnostic.)
+
+const std = @import("std");
+const cell = @import("cell.zig");
+const Cell = cell.Cell;
+const Color = cell.Color;
+const MAX_CLUSTER_BYTES = cell.MAX_CLUSTER_BYTES;
+
+pub const Surface = struct {
+    cells: []Cell,
+    w: u16,
+    h: u16,
+
+    pub fn init(alloc: std.mem.Allocator, w: u16, h: u16) !Surface {
+        const cells = try alloc.alloc(Cell, @as(usize, w) * @as(usize, h));
+        @memset(cells, .{});
+        return .{ .cells = cells, .w = w, .h = h };
+    }
+    pub fn deinit(self: *Surface, alloc: std.mem.Allocator) void {
+        alloc.free(self.cells);
+    }
+    pub fn set(self: *Surface, x: u16, y: u16, c: Cell) void {
+        if (x >= self.w or y >= self.h) return; // clip to bounds (the universal clip floor)
+        self.cells[@as(usize, y) * self.w + x] = c;
+    }
+    pub fn at(self: *const Surface, x: u16, y: u16) Cell {
+        if (x >= self.w or y >= self.h) return .{};
+        return self.cells[@as(usize, y) * self.w + x];
+    }
+    /// Write a grapheme cluster at (x, y), copying its bytes inline. A width-2 cluster also writes a
+    /// continuation cell at x+1 (so nothing else paints into it and the diff skips it). The cluster's
+    /// byte tail is zeroed so two equal glyphs compare equal (`std.meta.eql` over the whole cell).
+    pub fn putCluster(self: *Surface, x: u16, y: u16, glyph: []const u8, width: u8, fg: Color, bg: Color) void {
+        var c = Cell{ .len = @intCast(@min(glyph.len, MAX_CLUSTER_BYTES)), .width = width, .fg = fg, .bg = bg };
+        @memset(&c.bytes, 0);
+        @memcpy(c.bytes[0..c.len], glyph[0..c.len]);
+        self.set(x, y, c);
+        if (width == 2) self.set(x + 1, y, .{ .bytes = [_]u8{0} ** MAX_CLUSTER_BYTES, .len = 0, .width = 0, .cont = true, .fg = fg, .bg = bg });
+    }
+    /// Dump the surface row-by-row, bracketed so the laid-out width is visible (the verifiable demo
+    /// output). Emits each cell's actual cluster bytes — a UTF-8 terminal renders wide glyphs at their
+    /// two columns — and skips continuation cells (their glyph belongs to the wide cell on their left).
+    /// Control bytes are shown as '?'.
+    pub fn dumpPlain(self: *const Surface) void {
+        var y: u16 = 0;
+        while (y < self.h) : (y += 1) {
+            var buf: [2048]u8 = undefined;
+            var n: usize = 0;
+            var x: u16 = 0;
+            while (x < self.w) : (x += 1) {
+                const c = self.at(x, y);
+                if (c.cont) continue; // covered by the wide glyph to the left
+                const g = c.glyph();
+                if (g.len == 1 and (g[0] < 0x20 or g[0] == 0x7f)) {
+                    if (n < buf.len) buf[n] = '?';
+                    n += 1;
+                } else if (n + g.len <= buf.len) {
+                    @memcpy(buf[n..][0..g.len], g);
+                    n += g.len;
+                }
+            }
+            std.debug.print("|{s}|\n", .{buf[0..n]});
+        }
+    }
+};

@@ -1,0 +1,108 @@
+//! The layout/render protocol + the semantic face it carries. `Control` is a vtable + the fields the
+//! base owns (geometry, dirty flags, the cap-shaped semantic data); concrete controls EMBED a `Control`
+//! and recover themselves via `@fieldParentPtr` — the fn-pointer model (Zig has no capturing closures),
+//! extensible (a DataTemplate can produce any Control subtree) unlike a closed tagged union. The
+//! projection + invocation FUNCTIONS that consume the semantic face live in `semantic/`.
+
+const geometry = @import("geometry.zig");
+const Size = geometry.Size;
+const Rect = geometry.Rect;
+const Surface = @import("surface.zig").Surface;
+
+// ── the capability-shaped semantic face (data; the consuming functions live in semantic/) ────────────
+pub const Role = enum { group, region, label, button, field, toggle, list, listitem };
+pub const State = packed struct {
+    focused: bool = false,
+    disabled: bool = false,
+    checked: bool = false,
+    selected: bool = false,
+};
+pub const Verb = enum { invoke, toggle, set_value, focus, scroll };
+
+/// A capability id. `0` = public (no cap required — structural nodes, labels). Real caps are opaque
+/// tokens a grantor hands an agent membrane; here they're small ids for the standalone lib.
+pub const Cap = u16;
+pub const PUBLIC: Cap = 0;
+
+/// An action the node offers, gated by `cap`. Invoking it is how an agent/AT drives the UI by VERB
+/// (not by synthesizing keystrokes). A holder sees the action only if it holds `cap` (the projection),
+/// AND `invokeAction` re-checks `cap` before calling `handler` (the enforcement). `handler` runs the
+/// effect — typically writing a `Signal`, which invalidates the bound view.
+pub const Action = struct { verb: Verb, cap: Cap = PUBLIC, handler: ?*const fn (*Control) void = null };
+
+/// The set of caps a viewer holds. `PUBLIC` is always held. (A `[]const Cap` for the lib; a real
+/// holder's set rides the kernel cap-table.)
+pub const CapSet = struct {
+    held: []const Cap = &.{},
+    pub fn has(self: CapSet, c: Cap) bool {
+        if (c == PUBLIC) return true;
+        for (self.held) |h| if (h == c) return true;
+        return false;
+    }
+};
+
+/// The three invalidation levels (WPF's InvalidateMeasure/Arrange/Visual). A measure change cascades
+/// to arrange + render (size moved ⇒ position + paint stale); arrange cascades to render; visual is
+/// paint-only. Most data changes are `visual` → re-paint one node's cells.
+pub const Invalidation = enum { measure, arrange, visual };
+
+pub const Control = struct {
+    vtable: *const VTable,
+    desired: Size = .{},
+    rect: Rect = .{},
+    // Dirty flags consumed by the frame loop (start dirty so the first frame lays out + paints).
+    needs_measure: bool = true,
+    needs_arrange: bool = true,
+    needs_render: bool = true,
+    // Semantic face (the control tree IS the semantic tree — WPF's UIElement==AutomationPeer, but
+    // cap-shaped). Defaults make a plain structural node: a public `group` with no actions.
+    role: Role = .group,
+    name: []const u8 = "",
+    sem_state: State = .{},
+    actions: []const Action = &.{},
+    observe_cap: Cap = PUBLIC, // a viewer needs this cap to see the node at all (PUBLIC = always)
+    tombstone: bool = false, // if unobservable, emit an opaque seal instead of omitting
+    // Routed input: a focusable control sets `on_key`; the FocusRing dispatches a keypress to the
+    // focused control's handler (returns true if it consumed the key). null ⇒ not interactive.
+    on_key: ?*const fn (*Control, key: u21) bool = null,
+
+    pub const VTable = struct {
+        /// Return the size the control wants within `avail` (WPF's MeasureOverride). Pure-ish; the
+        /// base caches the result in `desired` for Arrange.
+        measure: *const fn (*Control, avail: Size) Size,
+        /// Place the control (and lay out any children) within `final` (WPF's ArrangeOverride).
+        arrange: *const fn (*Control, final: Rect) void,
+        /// Paint the control's cells into `s`, clipped to its arranged `rect`.
+        render: *const fn (*const Control, s: *Surface) void,
+        /// The child controls, for tree walks (semantic projection, hit-testing). Leaves return `&.{}`.
+        children: *const fn (*const Control) []const *Control,
+    };
+
+    pub fn measure(self: *Control, avail: Size) Size {
+        self.desired = self.vtable.measure(self, avail);
+        return self.desired;
+    }
+    pub fn arrange(self: *Control, final: Rect) void {
+        self.rect = final;
+        self.vtable.arrange(self, final);
+    }
+    pub fn render(self: *const Control, s: *Surface) void {
+        self.vtable.render(self, s);
+    }
+    /// Mark this control dirty at `level` (and the levels it cascades into). Called by `Signal.set`
+    /// on every subscriber, which is how a data change reaches the frame loop.
+    pub fn invalidate(self: *Control, level: Invalidation) void {
+        switch (level) {
+            .measure => {
+                self.needs_measure = true;
+                self.needs_arrange = true;
+                self.needs_render = true;
+            },
+            .arrange => {
+                self.needs_arrange = true;
+                self.needs_render = true;
+            },
+            .visual => self.needs_render = true,
+        }
+    }
+};

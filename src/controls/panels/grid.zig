@@ -4,7 +4,7 @@
 //! `children` (so the tree walk / semantic projection still gets a plain `[]const *Control`).
 
 const std = @import("std");
-const core = @import("core.zig");
+const core = @import("../../core/core.zig");
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -122,7 +122,7 @@ pub const Grid = struct {
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
-const TextBlock = @import("text_block.zig").TextBlock;
+const TextBlock = @import("../text_block.zig").TextBlock;
 
 test "Grid: fixed + star columns resolve; children land in their cells" {
     var a = TextBlock.init("A");

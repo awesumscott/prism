@@ -1,12 +1,14 @@
 //! The ANSI-diff compositor — diff a freshly-rendered Surface against the previously-presented one and
 //! emit ONLY the changed cells (cursor-move + SGR-on-change + cluster bytes): the "minimal delta" half
-//! of the render loop. Writer-API-free (a fixed appender) to stay robust across std churn. A run-length
-//! / adjacency optimization (drop the cursor-move when the prior emitted cell was adjacent) is later.
+//! of the render loop. Writer-API-free (builds on `core.FixedBuf`) to stay robust across std churn. A
+//! run-length / adjacency optimization (drop the cursor-move when the prior emitted cell was adjacent)
+//! is later.
 
 const std = @import("std");
-const core = @import("core.zig");
+const core = @import("../core/core.zig");
 const Surface = core.Surface;
 const Color = core.Color;
+const FixedBuf = core.FixedBuf;
 
 const ESC = "\x1b";
 
@@ -24,25 +26,20 @@ fn sgrCode(c: Color) u16 {
     };
 }
 
-/// A fixed-capacity byte buffer for ANSI output (one screen's changed-cell escapes fit easily).
-/// `changed` is the count of cells the diff emitted — 0 means the frames were identical. `put` is
-/// public so other emitters (the semantic-tree text sink) can reuse it as a simple appender.
+/// A fixed-capacity ANSI delta buffer (one screen's changed-cell escapes fit easily) over a `FixedBuf`.
+/// `changed` is the count of cells the diff emitted — 0 means the frames were identical.
 pub const AnsiBuf = struct {
-    bytes: [8192]u8 = undefined,
-    len: usize = 0,
+    buf: FixedBuf(8192) = .{},
     changed: usize = 0,
 
     pub fn put(self: *AnsiBuf, s: []const u8) void {
-        const n = @min(s.len, self.bytes.len - self.len);
-        @memcpy(self.bytes[self.len..][0..n], s[0..n]);
-        self.len += n;
+        self.buf.put(s);
     }
     fn num(self: *AnsiBuf, v: u16) void {
-        var t: [6]u8 = undefined;
-        self.put(std.fmt.bufPrint(&t, "{d}", .{v}) catch return);
+        self.buf.putNum(v);
     }
     pub fn slice(self: *const AnsiBuf) []const u8 {
-        return self.bytes[0..self.len];
+        return self.buf.slice();
     }
 };
 
@@ -85,7 +82,7 @@ test "diffToAnsi: emits only the changed cells; identical frames emit nothing" {
     var out = AnsiBuf{};
     diffToAnsi(&a, &b, &out); // identical ⇒ nothing
     try testing.expectEqual(@as(usize, 0), out.changed);
-    try testing.expectEqual(@as(usize, 0), out.len);
+    try testing.expectEqual(@as(usize, 0), out.slice().len);
     // change one cell
     b.putCluster(2, 0, "Z", 1, .red, .default);
     out = AnsiBuf{};

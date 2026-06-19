@@ -4,9 +4,10 @@
 //! typically a static `&.{ .{ .verb = .invoke, .handler = ... } }` — so the slice stays valid.
 
 const std = @import("std");
-const core = @import("core.zig");
-const unicode = @import("unicode.zig");
-const invokeAction = @import("semantic.zig").invokeAction;
+const core = @import("../core/core.zig");
+const text = @import("../text/text.zig");
+const render = @import("../render/render.zig");
+const invokeAction = @import("../semantic/semantic.zig").invokeAction;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -41,7 +42,7 @@ pub const Button = struct {
 
     fn measureFn(c: *Control, avail: Size) Size {
         const self: *Button = @fieldParentPtr("control", c);
-        const w: u16 = @min(unicode.displayWidth(self.label) +| 4, avail.w); // "[ " + label + " ]"
+        const w: u16 = @min(text.displayWidth(self.label) +| 4, avail.w); // "[ " + label + " ]"
         return .{ .w = w, .h = if (avail.h == 0) 0 else 1 };
     }
     fn arrangeFn(c: *Control, final: Rect) void {
@@ -53,9 +54,9 @@ pub const Button = struct {
         const r = c.rect;
         const end = r.x +| r.w;
         const col: Color = if (c.sem_state.focused) .yellow else self.fg; // focus cue (fg, diff-visible)
-        var x = core.drawText(s, r.x, r.y, end, "[ ", col);
-        x = core.drawText(s, x, r.y, end, self.label, col);
-        _ = core.drawText(s, x, r.y, end, " ]", col);
+        var x = render.drawText(s, r.x, r.y, end, "[ ", col);
+        x = render.drawText(s, x, r.y, end, self.label, col);
+        _ = render.drawText(s, x, r.y, end, " ]", col);
     }
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;

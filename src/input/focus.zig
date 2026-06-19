@@ -1,9 +1,10 @@
 //! Focus + routed input — an explicit tab-order ring (the app declares the order, matching prism's
 //! explicit-deps grain). The ring owns the `focused` semantic state (so the visual + the projection
-//! agree) and routes a keypress to the focused control's `on_key` handler.
+//! agree) and routes a keypress to the focused control's `on_key` handler. Grows here: mouse
+//! hit-testing, keyboard maps, gestures.
 
 const std = @import("std");
-const core = @import("core.zig");
+const core = @import("../core/core.zig");
 const Control = core.Control;
 
 pub const FocusRing = struct {
@@ -52,7 +53,7 @@ pub const FocusRing = struct {
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
-const TextBlock = @import("text_block.zig").TextBlock;
+const TextBlock = @import("../controls/controls.zig").TextBlock;
 
 var test_key_hits: u32 = 0;
 fn testKeyHandler(_: *Control, _: u21) bool {

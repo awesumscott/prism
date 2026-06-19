@@ -1,0 +1,51 @@
+//! `SemanticText` — a projection sink that renders the semantic tree as an indented text outline (the
+//! verifiable demo/test output). An action shows only if the viewer holds its cap. Other sinks (an
+//! automation/AT bridge, a structured-wire encoder) implement the same open/tomb/close shape.
+
+const core = @import("../core/core.zig");
+const Role = core.Role;
+const State = core.State;
+const Action = core.Action;
+const CapSet = core.CapSet;
+const FixedBuf = core.FixedBuf;
+
+pub const SemanticText = struct {
+    buf: FixedBuf(8192) = .{},
+    depth: usize = 0,
+
+    fn indent(self: *SemanticText) void {
+        var i: usize = 0;
+        while (i < self.depth) : (i += 1) self.buf.put("  ");
+    }
+    pub fn open(self: *SemanticText, role: Role, name: []const u8, state: State, actions: []const Action, caps: CapSet) void {
+        self.indent();
+        self.buf.put(@tagName(role));
+        if (name.len > 0) {
+            self.buf.put(" \"");
+            self.buf.put(name);
+            self.buf.put("\"");
+        }
+        if (state.focused) self.buf.put(" *focused");
+        if (state.checked) self.buf.put(" *checked");
+        for (actions) |a| if (caps.has(a.cap)) {
+            self.buf.put(" {");
+            self.buf.put(@tagName(a.verb));
+            self.buf.put("}");
+        };
+        self.buf.put("\n");
+        self.depth += 1;
+    }
+    pub fn tomb(self: *SemanticText, role: Role) void {
+        self.indent();
+        self.buf.put("<sealed: ");
+        self.buf.put(@tagName(role));
+        self.buf.put(">\n");
+    }
+    pub fn close(self: *SemanticText, role: Role) void {
+        _ = role;
+        self.depth -= 1;
+    }
+    pub fn slice(self: *const SemanticText) []const u8 {
+        return self.buf.slice();
+    }
+};

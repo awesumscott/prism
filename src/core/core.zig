@@ -1,0 +1,33 @@
+//! core — the substrate every control builds on (sub-barrel). Geometry, the cell `Surface`, the
+//! Measure/Arrange/render `Control` protocol (with the cap-shaped semantic face), and `FixedBuf`. No
+//! control depends on another; controls depend on this. See `docs/design/semantic-ui.md`.
+
+const geometry = @import("geometry.zig");
+pub const Size = geometry.Size;
+pub const Rect = geometry.Rect;
+
+const cell = @import("cell.zig");
+pub const Color = cell.Color;
+pub const Cell = cell.Cell;
+pub const MAX_CLUSTER_BYTES = cell.MAX_CLUSTER_BYTES;
+
+pub const Surface = @import("surface.zig").Surface;
+
+const control = @import("control.zig");
+pub const Role = control.Role;
+pub const State = control.State;
+pub const Verb = control.Verb;
+pub const Cap = control.Cap;
+pub const PUBLIC = control.PUBLIC;
+pub const Action = control.Action;
+pub const CapSet = control.CapSet;
+pub const Invalidation = control.Invalidation;
+pub const Control = control.Control;
+
+pub const FixedBuf = @import("buf.zig").FixedBuf;
+
+test {
+    _ = @import("surface.zig");
+    _ = @import("control.zig");
+    _ = @import("buf.zig");
+}

@@ -1,17 +1,22 @@
-//! prism — a capability-shaped UI tree (one tree, three projections: cell/pixel render + a semantic
-//! face). See `docs/design/semantic-ui.md` for the design. The platform-free, host-tested library: the
-//! Measure/Arrange layout protocol + a cell `Surface`, the controls (`TextBlock`/`StackPanel`/`Grid`/
-//! `Border`/`Button`), reactivity (`Signal` + explicit-deps binding + invalidation), the dirty-flag
-//! `Scheduler`, the minimal ANSI-diff compositor, the capability-shaped semantic projection +
-//! `invokeAction`, and grapheme-cluster + display-width text via the `unicode` seam. The POSIX-coupled
-//! interactive loop lives in `term.zig`.
+//! prism — a capability-shaped UI tree in Zig (one tree, three projections: cell/pixel render + a
+//! semantic face). See `docs/design/semantic-ui.md` for the design.
 //!
-//! THIS is the BARREL: each piece lives in its own file (so the library can grow control-by-control);
-//! this root re-exports the flat public API. Dependencies point inward — controls import `core.zig`
-//! (and a sibling or two), never this barrel back.
+//! THIS is the root BARREL: it re-exports the flat public API. The library is organized by subsystem,
+//! one directory each (so it grows control-by-control without this file churning); dependencies point
+//! inward — every subsystem imports `core/`, never this barrel back. Source map:
+//!
+//!   core/         geometry · Cell/Surface · the Control protocol + semantic face · FixedBuf
+//!   reactivity/   Signal(T) — explicit-deps reactivity
+//!   text/         grapheme segmentation + display width (the unicode seam)
+//!   render/       paint (drawText) + present (the minimal ANSI diff)
+//!   controls/     the widgets — leaves here, panels/ (layout), decorators/ (single-child wrappers)
+//!   input/        FocusRing + routed input
+//!   scheduling/   the dirty-flag frame scheduler
+//!   semantic/     semanticView · invokeAction · the text sink
+//!   backends/     term.zig — the POSIX raw-mode backend (-Dlive);   main.zig — the demo
 
-// ── core substrate (geometry, Cell/Surface, the Control protocol + semantic face, drawText) ─────────
-const core = @import("core.zig");
+// ── core substrate ────────────────────────────────────────────────────────────────────────────────
+const core = @import("core/core.zig");
 pub const Size = core.Size;
 pub const Rect = core.Rect;
 pub const Color = core.Color;
@@ -27,51 +32,48 @@ pub const Action = core.Action;
 pub const CapSet = core.CapSet;
 pub const Invalidation = core.Invalidation;
 pub const Control = core.Control;
-pub const drawText = core.drawText;
+pub const FixedBuf = core.FixedBuf;
 
 // ── reactivity ──────────────────────────────────────────────────────────────────────────────────
-pub const Signal = @import("signal.zig").Signal;
+pub const Signal = @import("reactivity/reactivity.zig").Signal;
 
-// ── controls ────────────────────────────────────────────────────────────────────────────────────
-pub const TextBlock = @import("text_block.zig").TextBlock;
-pub const StackPanel = @import("stack_panel.zig").StackPanel;
-const grid = @import("grid.zig");
-pub const Grid = grid.Grid;
-pub const Track = grid.Track;
-pub const GridPos = grid.GridPos;
-pub const MAX_GRID_TRACKS = grid.MAX_GRID_TRACKS;
-pub const Border = @import("border.zig").Border;
-pub const Button = @import("button.zig").Button;
+// ── text (the unicode width/segmentation seam) ────────────────────────────────────────────────────
+pub const unicode = @import("text/unicode.zig");
 
-// ── focus / scheduling / compositing ────────────────────────────────────────────────────────────
-pub const FocusRing = @import("focus.zig").FocusRing;
-pub const Scheduler = @import("scheduler.zig").Scheduler;
-const compositor = @import("compositor.zig");
-pub const AnsiBuf = compositor.AnsiBuf;
-pub const diffToAnsi = compositor.diffToAnsi;
+// ── render (paint + present) ──────────────────────────────────────────────────────────────────────
+const render = @import("render/render.zig");
+pub const drawText = render.drawText;
+pub const AnsiBuf = render.AnsiBuf;
+pub const diffToAnsi = render.diffToAnsi;
 
-// ── the capability-shaped semantic projection ─────────────────────────────────────────────────────
-const semantic = @import("semantic.zig");
+// ── controls (leaves + panels/ + decorators/) ─────────────────────────────────────────────────────
+const controls = @import("controls/controls.zig");
+pub const TextBlock = controls.TextBlock;
+pub const Button = controls.Button;
+pub const StackPanel = controls.StackPanel;
+pub const Grid = controls.Grid;
+pub const Track = controls.Track;
+pub const GridPos = controls.GridPos;
+pub const MAX_GRID_TRACKS = controls.MAX_GRID_TRACKS;
+pub const Border = controls.Border;
+
+// ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
+pub const FocusRing = @import("input/input.zig").FocusRing;
+pub const Scheduler = @import("scheduling/scheduling.zig").Scheduler;
+const semantic = @import("semantic/semantic.zig");
 pub const semanticView = semantic.semanticView;
 pub const SemanticText = semantic.SemanticText;
 pub const invokeAction = semantic.invokeAction;
 pub const InvokeError = semantic.InvokeError;
 
-// ── the Unicode width/segmentation seam ─────────────────────────────────────────────────────────
-pub const unicode = @import("unicode.zig");
-
-// Pull every module's tests into `zig build test` (each control's tests live beside its code).
+// Pull every subsystem's tests into `zig build test` (each subsystem's tests live beside its code).
 test {
     _ = core;
-    _ = @import("signal.zig");
-    _ = @import("text_block.zig");
-    _ = @import("stack_panel.zig");
-    _ = grid;
-    _ = @import("border.zig");
-    _ = @import("button.zig");
-    _ = @import("focus.zig");
-    _ = @import("scheduler.zig");
-    _ = compositor;
+    _ = @import("reactivity/reactivity.zig");
+    _ = @import("text/text.zig");
+    _ = render;
+    _ = controls;
+    _ = @import("input/input.zig");
+    _ = @import("scheduling/scheduling.zig");
     _ = semantic;
-    _ = unicode;
 }

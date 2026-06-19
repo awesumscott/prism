@@ -12,20 +12,24 @@ foundation (display-server DM4).
 
 ## Source layout
 
-`src/prism.zig` is a thin **barrel** that re-exports the flat public API; each piece lives in its own
-file so the library grows control-by-control. Dependencies point inward (controls import `core.zig`,
-never the barrel back); tests live beside the code they cover.
+`src/prism.zig` is a thin **barrel** that re-exports the flat public API. The library is organized by
+subsystem, one directory each, so it grows control-by-control. Dependencies point inward — every
+subsystem imports `core/`, never the barrel back — and each directory has a sub-barrel (`<dir>.zig`);
+tests live beside the code they cover.
 
 ```
-core.zig        geometry · Cell/Surface · the Control protocol + semantic face · drawText
-signal.zig      Signal(T) — explicit-deps reactivity
-text_block.zig  stack_panel.zig  grid.zig  border.zig  button.zig    the controls
-focus.zig       FocusRing (tab order + routed input)
-scheduler.zig   the dirty-flag frame scheduler
-compositor.zig  the minimal ANSI diff (AnsiBuf · diffToAnsi)
-semantic.zig    semanticView · invokeAction · SemanticText
-unicode.zig     the grapheme/width seam (regenerate via tools/gen-unicode.py)
-term.zig        the POSIX raw-mode backend (-Dlive)   ·   main.zig  the demo
+core/         geometry · cell (Color/Cell) · surface · control (protocol + semantic face) · buf
+reactivity/   signal — explicit-deps Signal(T)
+text/         unicode — grapheme segmentation + display width (regenerate via tools/gen-unicode.py)
+render/       draw (paint into a Surface) · compositor (the minimal ANSI diff)
+controls/     text_block · button                 the widgets…
+  panels/       stack_panel · grid                 …layout containers
+  decorators/   border                             …single-child wrappers
+input/        focus — FocusRing + routed input
+scheduling/   scheduler — the dirty-flag frame scheduler
+semantic/     projection (semanticView · invokeAction) · text_sink (SemanticText)
+backends/     term — the POSIX raw-mode backend (-Dlive)
+main.zig      the demo (headless + -Dlive)
 ```
 
 ## Status

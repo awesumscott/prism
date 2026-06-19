@@ -4,14 +4,9 @@
 //! RE-CHECKS the same cap (enforcement), so hiding alone never gates.
 
 const std = @import("std");
-const core = @import("core.zig");
-const AnsiBuf = @import("compositor.zig").AnsiBuf; // reused as a byte appender for the text sink
+const core = @import("../core/core.zig");
 const Control = core.Control;
-const Role = core.Role;
-const State = core.State;
-const Action = core.Action;
 const Verb = core.Verb;
-const Cap = core.Cap;
 const CapSet = core.CapSet;
 
 /// Project `node` under `caps` into `sink`:
@@ -30,11 +25,11 @@ pub fn semanticView(node: *const Control, caps: CapSet, sink: anytype) void {
     sink.close(node.role);
 }
 
-/// Drive the UI by VERB, cap-checked (slice 5d) — how an agent/AT acts on the tree instead of
-/// synthesizing keystrokes. Find `node`'s action for `verb`; require `caps` to hold its cap; then call
-/// its handler. The cap check here is the **enforcement** — the same cap the semantic projection uses
-/// to *hide* the action (discovery). So an agent that guesses a hidden verb is still `Denied`: the
-/// projection is the boundary, and the invoke path re-checks it (never trusts that hiding alone gates).
+/// Drive the UI by VERB, cap-checked — how an agent/AT acts on the tree instead of synthesizing
+/// keystrokes. Find `node`'s action for `verb`; require `caps` to hold its cap; then call its handler.
+/// The cap check here is the **enforcement** — the same cap the semantic projection uses to *hide* the
+/// action (discovery). So an agent that guesses a hidden verb is still `Denied`: the projection is the
+/// boundary, and the invoke path re-checks it (never trusts that hiding alone gates).
 pub const InvokeError = error{ ActionNotFound, Denied };
 pub fn invokeAction(node: *Control, verb: Verb, caps: CapSet) InvokeError!void {
     for (node.actions) |a| {
@@ -46,54 +41,14 @@ pub fn invokeAction(node: *Control, verb: Verb, caps: CapSet) InvokeError!void {
     return error.ActionNotFound;
 }
 
-/// A sink that renders the semantic projection as an indented tree (the verifiable demo output). An
-/// action shows only if the viewer holds its cap.
-pub const SemanticText = struct {
-    buf: AnsiBuf = .{},
-    depth: usize = 0,
-
-    fn indent(self: *SemanticText) void {
-        var i: usize = 0;
-        while (i < self.depth) : (i += 1) self.buf.put("  ");
-    }
-    pub fn open(self: *SemanticText, role: Role, name: []const u8, state: State, actions: []const Action, caps: CapSet) void {
-        self.indent();
-        self.buf.put(@tagName(role));
-        if (name.len > 0) {
-            self.buf.put(" \"");
-            self.buf.put(name);
-            self.buf.put("\"");
-        }
-        if (state.focused) self.buf.put(" *focused");
-        if (state.checked) self.buf.put(" *checked");
-        for (actions) |a| if (caps.has(a.cap)) {
-            self.buf.put(" {");
-            self.buf.put(@tagName(a.verb));
-            self.buf.put("}");
-        };
-        self.buf.put("\n");
-        self.depth += 1;
-    }
-    pub fn tomb(self: *SemanticText, role: Role) void {
-        self.indent();
-        self.buf.put("<sealed: ");
-        self.buf.put(@tagName(role));
-        self.buf.put(">\n");
-    }
-    pub fn close(self: *SemanticText, role: Role) void {
-        _ = role;
-        self.depth -= 1;
-    }
-    pub fn slice(self: *const SemanticText) []const u8 {
-        return self.buf.slice();
-    }
-};
-
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
-const TextBlock = @import("text_block.zig").TextBlock;
-const StackPanel = @import("stack_panel.zig").StackPanel;
-const Signal = @import("signal.zig").Signal;
+const SemanticText = @import("text_sink.zig").SemanticText;
+const controls = @import("../controls/controls.zig");
+const TextBlock = controls.TextBlock;
+const StackPanel = controls.StackPanel;
+const Signal = @import("../reactivity/reactivity.zig").Signal;
+const Cap = core.Cap;
 
 test "semanticView: redaction-default + opt-in tombstone + per-action attenuation" {
     const ADMIN: Cap = 1;

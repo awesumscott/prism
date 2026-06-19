@@ -3,7 +3,7 @@
 //! MeasureOverride/ArrangeOverride shape.
 
 const std = @import("std");
-const core = @import("core.zig");
+const core = @import("../../core/core.zig");
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -54,7 +54,7 @@ pub const StackPanel = struct {
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
-const TextBlock = @import("text_block.zig").TextBlock;
+const TextBlock = @import("../text_block.zig").TextBlock;
 
 test "StackPanel: measure sums child heights + takes the max width" {
     var a = TextBlock.init("hello"); // 5 wide

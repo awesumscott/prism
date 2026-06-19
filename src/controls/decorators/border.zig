@@ -3,7 +3,7 @@
 //! frame around the child's rect. (Unicode box-drawing glyphs — width 1 — exercise the cluster cells.)
 
 const std = @import("std");
-const core = @import("core.zig");
+const core = @import("../../core/core.zig");
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -70,7 +70,7 @@ pub const Border = struct {
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
-const TextBlock = @import("text_block.zig").TextBlock;
+const TextBlock = @import("../text_block.zig").TextBlock;
 
 test "Border: adds a one-cell frame; child is inset; corners + content drawn" {
     var t = TextBlock.init("hi");
