@@ -1,11 +1,14 @@
-//! `PropertyGrid` — a 2-column name/value display grid.
+//! `PropertyGrid` — a 2-column name/value display grid with inline editing.
 //!
 //! Renders caller-owned rows of `{name, value}` pairs: the name column on the left (dimmed with the
 //! theme `border` token) and the value column on the right (theme `fg`). A `selected` row index
 //! highlights the selected row with the `accent` token.
 //!
-//! **v1 is read-only**. Inline editing is a follow-on (the selected row would become a focusable
-//! TextInput inlay). The control is not currently interactive — `on_key` is null.
+//! **Inline editing**: Press Enter (or `\r`/`\n`) when a row is selected to enter edit mode. The
+//! value column becomes an inlay `TextInput` seeded with the current value. Keys are routed to it.
+//! Pressing Enter again commits (fires `on_commit` with the row index and new value, then exits
+//! edit mode). Pressing Escape cancels without firing `on_commit`. Tab is passed through so a
+//! FocusRing can change focus. Enter with no row selected is a no-op.
 //!
 //! **Layout**: fixed column split: `name_width` cells for the name column (including one trailing
 //! space separator), then `value` fills the remainder. Defaults to `name_width = 12`.
@@ -14,11 +17,12 @@
 //! annotates them by position rather than materialising child controls. `widget = null`.
 //!
 //! **Storage**: the `rows` slice and the strings within are caller-owned and must outlive the
-//! control. No copies are made.
+//! control. No copies are made; `on_commit` receives the edited text from the inline buffer.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const TextInputTyped = @import("text_input.zig").TextInputTyped;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -39,14 +43,22 @@ pub const PropertyGrid = struct {
     selected: ?usize = null,
     /// Width of the name column in cell units (includes one trailing separator space). Default 12.
     name_width: u16 = 12,
+    /// True when the selected row is being edited inline.
+    editing: bool = false,
+    /// Inline text-input buffer for editing the value of the selected row.
+    /// Only active while `editing == true`; seeded from `rows[selected].value` on edit entry.
+    edit_field: TextInputTyped(256) = TextInputTyped(256).init(),
+    /// Optional commit callback: fired when the user presses Enter to confirm an edit.
+    /// Receives the `PropertyGrid`'s control, the selected row index, the new value slice
+    /// (into the inline buffer — copy it if you need it to outlive the callback), and `control.ctx`.
+    on_commit: ?*const fn (*Control, row: usize, new_value: []const u8, ctx: ?*anyopaque) void = null,
 
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
-        // widget = null: no direct native mapping; read-only composite in v1. `owner_draw` ⇒ the native
-        // backend rasterizes the 2-column name/value cell render to pixels rather than leaving it blank.
+        // widget = null: no direct native mapping; composite cell render.
         .owner_draw = true,
     };
 
@@ -55,11 +67,73 @@ pub const PropertyGrid = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .group,
-                // on_key null: read-only in v1; editing is a follow-on
+                .on_key = onKey,
             },
             .rows = rows,
         };
     }
+
+    // ── editing helpers ─────────────────────────────────────────────────────────────────────────────
+
+    /// Enter inline edit mode for the currently selected row. Seeds the edit field with the row's
+    /// current value and marks the control dirty for a repaint.
+    pub fn beginEdit(self: *PropertyGrid) void {
+        const sel = self.selected orelse return;
+        if (sel >= self.rows.len) return;
+        self.edit_field = TextInputTyped(256).init();
+        self.edit_field.setText(self.rows[sel].value);
+        self.editing = true;
+        self.control.invalidate(.visual);
+    }
+
+    /// Commit the current edit: fire `on_commit` and exit edit mode.
+    pub fn commitEdit(self: *PropertyGrid) void {
+        if (!self.editing) return;
+        const sel = self.selected orelse { self.editing = false; return; };
+        if (self.on_commit) |h| {
+            h(&self.control, sel, self.edit_field.slice(), self.control.ctx);
+        }
+        self.editing = false;
+        self.control.invalidate(.visual);
+    }
+
+    /// Cancel the current edit without firing `on_commit`.
+    pub fn cancelEdit(self: *PropertyGrid) void {
+        if (!self.editing) return;
+        self.editing = false;
+        self.control.invalidate(.visual);
+    }
+
+    // ── key handler ─────────────────────────────────────────────────────────────────────────────────
+
+    fn onKey(c: *Control, key: u21) bool {
+        const self: *PropertyGrid = @fieldParentPtr("control", c);
+        if (self.editing) {
+            // Route keys to the inline TextInput first.
+            switch (key) {
+                '\r', '\n' => { self.commitEdit(); return true; },
+                0x1B => { self.cancelEdit(); return true; }, // Escape
+                '\t' => return false, // let FocusRing act on Tab
+                else => {
+                    // All other keys go to the text input (including Backspace, arrows, etc.)
+                    const consumed = self.edit_field.control.on_key.?(&self.edit_field.control, key);
+                    if (consumed) self.control.invalidate(.visual);
+                    return consumed;
+                },
+            }
+        } else {
+            // Not editing: Enter on a selected row starts edit.
+            switch (key) {
+                '\r', '\n' => {
+                    if (self.selected != null) { self.beginEdit(); return true; }
+                    return false;
+                },
+                else => return false,
+            }
+        }
+    }
+
+    // ── vtable ──────────────────────────────────────────────────────────────────────────────────────
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *const PropertyGrid = @fieldParentPtr("control", c);
@@ -109,7 +183,18 @@ pub const PropertyGrid = struct {
 
             // Value column: remainder of the row
             if (name_end_x < end) {
-                _ = render.drawText(s, name_end_x, y, end, row.value, row_val_col);
+                if (is_selected and self.editing) {
+                    // Inline edit: render the TextInput content + caret.
+                    const val_start = name_end_x;
+                    const text = self.edit_field.slice();
+                    const x_after = render.drawText(s, val_start, y, end, text, accent);
+                    // Draw the caret after the text.
+                    if (x_after < end) {
+                        _ = render.drawText(s, x_after, y, end, "|", accent);
+                    }
+                } else {
+                    _ = render.drawText(s, name_end_x, y, end, row.value, row_val_col);
+                }
             }
         }
     }
@@ -226,8 +311,139 @@ test "PropertyGrid: zero rows renders nothing (no panic)" {
     pg.control.render(&s); // must not panic
 }
 
-test "PropertyGrid: no children, not focusable" {
+test "PropertyGrid: has on_key (now interactive)" {
     const pg = PropertyGrid.init(&.{});
     try testing.expectEqual(@as(usize, 0), pg.control.vtable.children(&pg.control).len);
-    try testing.expect(pg.control.on_key == null);
+    try testing.expect(pg.control.on_key != null); // interactive since editing landed
+}
+
+// ── inline editing ────────────────────────────────────────────────────────────────────────────────
+
+test "PropertyGrid: Enter with selection enters edit mode seeded with current value" {
+    const rows = [_]PropertyRow{
+        .{ .name = "Width", .value = "100" },
+    };
+    var pg = PropertyGrid.init(&rows);
+    pg.selected = 0;
+    // Press Enter to enter edit mode.
+    try testing.expect(pg.control.on_key.?(&pg.control, '\r'));
+    try testing.expect(pg.editing);
+    // Edit field should be seeded with the current value.
+    try testing.expectEqualStrings("100", pg.edit_field.slice());
+}
+
+test "PropertyGrid: Enter with no selection is a no-op" {
+    const rows = [_]PropertyRow{
+        .{ .name = "Width", .value = "100" },
+    };
+    var pg = PropertyGrid.init(&rows);
+    pg.selected = null;
+    try testing.expect(!pg.control.on_key.?(&pg.control, '\r'));
+    try testing.expect(!pg.editing);
+}
+
+// File-scope state for on_commit capture (Zig closures can't capture locals across namespace boundaries).
+var pg_commit_row: usize = 999;
+var pg_commit_val_buf: [64]u8 = undefined;
+var pg_commit_val_len: usize = 0;
+var pg_commit_count: u32 = 0;
+fn pgCommitCapture(c: *Control, row: usize, val: []const u8, ctx: ?*anyopaque) void {
+    _ = c;
+    _ = ctx;
+    pg_commit_count += 1;
+    pg_commit_row = row;
+    const n = @min(val.len, pg_commit_val_buf.len);
+    @memcpy(pg_commit_val_buf[0..n], val[0..n]);
+    pg_commit_val_len = n;
+}
+fn pgLastCommitVal() []const u8 {
+    return pg_commit_val_buf[0..pg_commit_val_len];
+}
+
+test "PropertyGrid: editing — keys routed to TextInput, Enter commits via on_commit" {
+    pg_commit_count = 0;
+    pg_commit_row = 999;
+    pg_commit_val_len = 0;
+
+    const rows = [_]PropertyRow{
+        .{ .name = "Width", .value = "100" },
+    };
+    var pg = PropertyGrid.init(&rows);
+    pg.selected = 0;
+    pg.on_commit = pgCommitCapture;
+
+    // Enter edit mode.
+    _ = pg.control.on_key.?(&pg.control, '\r');
+    try testing.expect(pg.editing);
+    try testing.expectEqualStrings("100", pg.edit_field.slice());
+
+    // Overwrite value: Backspace three times then type "200".
+    _ = pg.control.on_key.?(&pg.control, '\x08'); // delete '0'
+    _ = pg.control.on_key.?(&pg.control, '\x08'); // delete '0'
+    _ = pg.control.on_key.?(&pg.control, '\x08'); // delete '1'
+    _ = pg.control.on_key.?(&pg.control, '2');
+    _ = pg.control.on_key.?(&pg.control, '0');
+    _ = pg.control.on_key.?(&pg.control, '0');
+    try testing.expectEqualStrings("200", pg.edit_field.slice());
+
+    // Commit with Enter.
+    _ = pg.control.on_key.?(&pg.control, '\r');
+    try testing.expect(!pg.editing);
+    try testing.expectEqual(@as(u32, 1), pg_commit_count);
+    try testing.expectEqual(@as(usize, 0), pg_commit_row);
+    try testing.expectEqualStrings("200", pgLastCommitVal());
+}
+
+test "PropertyGrid: editing — Escape cancels without commit" {
+    pg_commit_count = 0;
+
+    const rows = [_]PropertyRow{
+        .{ .name = "Width", .value = "100" },
+    };
+    var pg = PropertyGrid.init(&rows);
+    pg.selected = 0;
+    pg.on_commit = pgCommitCapture;
+
+    // Enter edit mode.
+    _ = pg.control.on_key.?(&pg.control, '\r');
+    try testing.expect(pg.editing);
+    // Type something then cancel.
+    _ = pg.control.on_key.?(&pg.control, 'X');
+    // Escape cancels without committing.
+    try testing.expect(pg.control.on_key.?(&pg.control, 0x1B));
+    try testing.expect(!pg.editing);
+    try testing.expectEqual(@as(u32, 0), pg_commit_count);
+}
+
+test "PropertyGrid: editing — renders TextInput content in value column" {
+    const saved = core.glyphs.mode;
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = saved;
+
+    const rows = [_]PropertyRow{
+        .{ .name = "X", .value = "old" },
+    };
+    var pg = PropertyGrid.init(&rows);
+    pg.name_width = 4;
+    pg.selected = 0;
+    _ = pg.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    pg.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+
+    // Enter edit mode and type new content.
+    _ = pg.control.on_key.?(&pg.control, '\r');
+    _ = pg.control.on_key.?(&pg.control, '\x08'); // 'd'
+    _ = pg.control.on_key.?(&pg.control, '\x08'); // 'l'
+    _ = pg.control.on_key.?(&pg.control, '\x08'); // 'o'
+    _ = pg.control.on_key.?(&pg.control, 'N');
+    _ = pg.control.on_key.?(&pg.control, 'E');
+    _ = pg.control.on_key.?(&pg.control, 'W');
+
+    var s = try Surface.init(testing.allocator, 20, 5);
+    defer s.deinit(testing.allocator);
+    pg.control.render(&s);
+    // Value column (start = name_width=4) should show "NEW" then caret.
+    try testing.expectEqualStrings("N", s.at(4, 0).glyph());
+    try testing.expectEqualStrings("E", s.at(5, 0).glyph());
+    try testing.expectEqualStrings("W", s.at(6, 0).glyph());
+    try testing.expectEqualStrings("|", s.at(7, 0).glyph()); // caret
 }

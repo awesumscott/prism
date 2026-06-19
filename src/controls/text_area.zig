@@ -11,8 +11,10 @@
 //! left, joining lines at col 0; Enter splits the line at caret; Left/Right move within a line;
 //! Up/Down move across lines with column clamping; Home/End jump to line bounds.
 //!
-//! **Reactivity**: `on_change` callback fires on every mutation. An `out_sig` is omitted — a
-//! `Signal([]const u8)` only covers a single line; multi-line content is exposed via `lineSlice`.
+//! **Reactivity**: `on_change` callback fires on every mutation. `out_sig` (`Signal([]const u8)`)
+//! carries the full multi-line content on every change: all lines joined with `\n`, written into an
+//! inline `sig_buf` owned by the control. Bind via `bindOutput`. The signal slice is valid until
+//! the next mutation. Single-line access is via `lineSlice`.
 //!
 //! **Semantic face**: `role = .field`, focusable. No native widget (`widget = null`) — multi-line
 //! EDIT mapping is a later track.
@@ -22,6 +24,7 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -49,6 +52,13 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         fg: Color = .default,
         /// Optional callback fired on every edit. Receives the control and its opaque ctx.
         on_change: ?*const fn (*Control, ctx: ?*anyopaque) void = null,
+        /// Optional outbound signal. Every edit serialises all lines (joined by `\n`) into `sig_buf`
+        /// and calls `out_sig.set(sig_buf[0..sig_len])`. Bind via `bindOutput`.
+        out_sig: ?*Signal([]const u8) = null,
+        /// Internal buffer for the signal value: max_lines × (line_cap + 1) bytes (line + '\n').
+        sig_buf: [max_lines * (line_cap + 1)]u8 = undefined,
+        /// Valid byte count in `sig_buf` (updated on every notifyChange that has an out_sig).
+        sig_len: usize = 0,
 
         const vtable = Control.VTable{
             .measure = measureFn,
@@ -75,6 +85,12 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         /// Byte slice for line `row` (read-only).
         pub fn lineSlice(self: *const Self, row: usize) []const u8 {
             return self.lines[row][0..self.line_len[row]];
+        }
+
+        /// Wire an outbound signal: future edits serialise all lines into the internal `sig_buf`
+        /// (lines joined by `\n`) and call `sig.set(current_content)`.
+        pub fn bindOutput(self: *Self, sig: *Signal([]const u8)) void {
+            self.out_sig = sig;
         }
 
         // ── UTF-8 helpers ────────────────────────────────────────────────────────────────────────────
@@ -237,6 +253,23 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         fn notifyChange(self: *Self) void {
             self.control.invalidate(.visual);
             if (self.on_change) |h| h(&self.control, self.control.ctx);
+            if (self.out_sig) |sig| {
+                // Serialise all active lines into sig_buf, separated by '\n'.
+                var pos: usize = 0;
+                for (0..self.num_lines) |ri| {
+                    const line = self.lineSlice(ri);
+                    const room = self.sig_buf.len - pos;
+                    const n = @min(line.len, room);
+                    @memcpy(self.sig_buf[pos..][0..n], line[0..n]);
+                    pos += n;
+                    if (ri + 1 < self.num_lines and pos < self.sig_buf.len) {
+                        self.sig_buf[pos] = '\n';
+                        pos += 1;
+                    }
+                }
+                self.sig_len = pos;
+                sig.set(self.sig_buf[0..pos]);
+            }
         }
 
         // ── vtable ────────────────────────────────────────────────────────────────────────────────────
@@ -505,4 +538,35 @@ test "TextArea: role = .field, focusable, no native widget" {
     try testing.expectEqual(core.Role.field, ta.control.role);
     try testing.expect(ta.control.on_key != null);
     try testing.expect(ta.control.vtable.widget == null);
+}
+
+// ── out_sig ──────────────────────────────────────────────────────────────────────────────────────
+
+test "TextArea: out_sig fires on single-line insert with current content" {
+    var sig = Signal([]const u8).init("");
+    var ta = TextArea.init();
+    ta.bindOutput(&sig);
+    _ = ta.control.on_key.?(&ta.control, 'A');
+    _ = ta.control.on_key.?(&ta.control, 'B');
+    try testing.expectEqualStrings("AB", sig.get());
+    _ = ta.control.on_key.?(&ta.control, '\x08'); // Backspace: "A"
+    try testing.expectEqualStrings("A", sig.get());
+}
+
+test "TextArea: out_sig carries multi-line content joined by newline" {
+    var sig = Signal([]const u8).init("");
+    var ta = TextArea.init();
+    ta.bindOutput(&sig);
+    _ = ta.control.on_key.?(&ta.control, 'X');
+    _ = ta.control.on_key.?(&ta.control, '\r'); // split: line 0 = "X", line 1 = ""
+    // After the split, signal should be "X\n" (two lines: "X" + "").
+    try testing.expectEqualStrings("X\n", sig.get());
+    _ = ta.control.on_key.?(&ta.control, 'Y'); // line 1 = "Y" → signal = "X\nY"
+    try testing.expectEqualStrings("X\nY", sig.get());
+}
+
+test "TextArea: out_sig not set → no crash on edit" {
+    var ta = TextArea.init(); // out_sig = null
+    _ = ta.control.on_key.?(&ta.control, 'Z'); // must not panic
+    try testing.expectEqualStrings("Z", ta.lineSlice(0));
 }
