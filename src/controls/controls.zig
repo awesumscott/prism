@@ -59,6 +59,10 @@ pub const StatusBar = @import("status_bar.zig").StatusBar;
 // Modal-message + menu MODELS (not retained controls — transient interaction / command structures).
 pub const message_box = @import("message_box.zig");
 pub const menu = @import("menu.zig");
+pub const Breadcrumb = @import("breadcrumb.zig").Breadcrumb;
+pub const BreadcrumbSegment = @import("breadcrumb.zig").Segment;
+pub const Pagination = @import("pagination.zig").Pagination;
+pub const Stepper = @import("stepper.zig").Stepper;
 
 test {
     _ = @import("text_block.zig");
@@ -86,4 +90,7 @@ test {
     _ = @import("status_bar.zig");
     _ = @import("message_box.zig");
     _ = @import("menu.zig");
+    _ = @import("breadcrumb.zig");
+    _ = @import("pagination.zig");
+    _ = @import("stepper.zig");
 }
