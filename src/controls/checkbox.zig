@@ -31,6 +31,13 @@ pub const Checkbox = struct {
     /// forced or when the backend detected a non-UTF-8 terminal. Set it to override one checkbox.
     marks: ?Marks = null,
     fg: Color = .default,
+    /// Bevel affordance for the mark-box (the `[ ]`/`[x]` frame). `.flat` (default) keeps the current
+    /// single-color brackets — no change for existing callers. `.recessed` inks the `[` in the theme's
+    /// `bevel_dark` token and `]` in `bevel_light` — the sunken-inset read that signals "this is a
+    /// pressable input field". `.raised` inverts (rarely useful, but symmetric with Button/Border).
+    /// Unicode marks (☐/☑) draw no brackets so the bevel only applies to ASCII marks.
+    /// The label always inks its own `col` (fg/accent), unaffected by the bevel — per Button/Border.
+    elevation: core.Elevation = .flat,
     invoke_caps: CapSet = .{}, // caps the keyboard presents when the user toggles (PUBLIC by default)
     on_change: ?*const fn (*Control, checked: bool, ctx: ?*anyopaque) void = null, // reaction to a toggle
 
@@ -115,8 +122,31 @@ pub const Checkbox = struct {
         const col: Color = if (c.sem_state.focused) s.theme.color(.accent) else base;
         const m = self.currentMarks();
         const box = if (self.checked) m.on else m.off;
-        const x = render.drawText(s, r.x, r.y, end, box, col);
-        _ = render.drawText(s, x, r.y, end, self.label, col);
+
+        // Bevel: only meaningful on ASCII marks which have explicit `[` and `]` brackets. Unicode
+        // ballot boxes (☐/☑) draw a single glyph with no separable frame edges — bevel is a no-op
+        // on those. Discriminate by the first byte: ASCII `[` vs UTF-8 leading byte of ☐ (0xE2).
+        const apply_bevel = self.elevation != .flat and m.off.len >= 4 and m.off[0] == '[';
+        if (apply_bevel) {
+            // Render `[` in lit color, inner mark + space in col, `]` in shadow color, trailing space in col.
+            // `bv.light` = the "lit edge" color (top+left for raised, bottom+right for recessed per the
+            // Elevation contract); the left bracket IS the left edge.
+            const bv = s.theme.bevel(self.elevation);
+            // `[` = left edge → lit color (raised: bevel_light; recessed: bevel_dark)
+            var x = render.drawText(s, r.x, r.y, end, "[", bv.light);
+            // inner mark: the char between [ and ] — `' '` (unchecked) or `'x'` (checked)
+            const inner: []const u8 = if (self.checked) "x" else " ";
+            x = render.drawText(s, x, r.y, end, inner, col);
+            // `]` = right edge → shadow color (raised: bevel_dark; recessed: bevel_light)
+            x = render.drawText(s, x, r.y, end, "]", bv.dark);
+            // trailing space in col (part of the box prefix, separates from label)
+            x = render.drawText(s, x, r.y, end, " ", col);
+            _ = render.drawText(s, x, r.y, end, self.label, col);
+        } else {
+            // Default / Unicode marks: render the whole box string in col (no bevel = no bracket split).
+            const x = render.drawText(s, r.x, r.y, end, box, col);
+            _ = render.drawText(s, x, r.y, end, self.label, col);
+        }
     }
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
@@ -225,4 +255,95 @@ test "Checkbox: Unicode marks measure 2 cols (vs ASCII's 4) and render the ballo
     cb.set(true);
     cb.control.render(&s);
     try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "☑")); // checked ballot box
+}
+
+// ── bevel tests ───────────────────────────────────────────────────────────────────────────────────
+
+test "Checkbox: .recessed bevel inks `[` in bevel_dark and `]` in bevel_light (ASCII marks)" {
+    // default theme: bevel_light=white, bevel_dark=black.
+    // .recessed: lit = bevel_dark (black), dark = bevel_light (white).
+    // `[` = left edge = lit → bevel_dark = black.
+    // `]` = right edge = shadow → bevel_light = white.
+    core.glyphs.force(.ascii7); // ensure ASCII marks are used
+    defer core.glyphs.mode = .auto;
+    var cb = Checkbox.init("On", false);
+    cb.elevation = .recessed;
+    _ = cb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
+    cb.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    var s = try Surface.init(testing.allocator, 10, 1);
+    defer s.deinit(testing.allocator);
+    cb.control.render(&s);
+    // `[` at cell 0: lit edge for recessed = bevel_dark = black
+    try testing.expectEqualStrings("[", s.at(0, 0).glyph());
+    try testing.expectEqual(core.Color.black, s.at(0, 0).fg); // bevel_dark
+    // `]` at cell 2: shadow edge for recessed = bevel_light = white
+    try testing.expectEqualStrings("]", s.at(2, 0).glyph());
+    try testing.expectEqual(core.Color.white, s.at(2, 0).fg); // bevel_light
+}
+
+test "Checkbox: .raised bevel inks `[` in bevel_light and `]` in bevel_dark (ASCII marks)" {
+    // .raised: lit = bevel_light (white), dark = bevel_dark (black).
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = .auto;
+    var cb = Checkbox.init("On", false);
+    cb.elevation = .raised;
+    _ = cb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
+    cb.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    var s = try Surface.init(testing.allocator, 10, 1);
+    defer s.deinit(testing.allocator);
+    cb.control.render(&s);
+    try testing.expectEqual(core.Color.white, s.at(0, 0).fg); // `[` = lit = bevel_light
+    try testing.expectEqual(core.Color.black, s.at(2, 0).fg); // `]` = shadow = bevel_dark
+}
+
+test "Checkbox: .flat bevel keeps single-color brackets (no bevel, backward-compatible)" {
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = .auto;
+    var cb = Checkbox.init("On", false);
+    // elevation = .flat (default): no bevel applied
+    _ = cb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
+    cb.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    var s = try Surface.init(testing.allocator, 10, 1);
+    defer s.deinit(testing.allocator);
+    cb.control.render(&s);
+    // both brackets use the theme fg (same color, no bevel split)
+    const fg = core.default_theme.color(.fg); // green
+    try testing.expectEqual(fg, s.at(0, 0).fg); // `[` = fg color (no bevel)
+    try testing.expectEqual(fg, s.at(2, 0).fg); // `]` = fg color (no bevel)
+}
+
+test "Checkbox: bevel is no-op on Unicode marks (no brackets to split)" {
+    // Unicode marks (☐/☑) don't have `[`/`]` brackets; elevation should not crash or corrupt.
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var cb = Checkbox.init("On", false);
+    cb.elevation = .recessed; // recessed on Unicode: no-op (no brackets detected)
+    _ = cb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
+    cb.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    var s = try Surface.init(testing.allocator, 10, 1);
+    defer s.deinit(testing.allocator);
+    cb.control.render(&s);
+    // The Unicode ballot box renders at cell 0 (not '[')
+    try testing.expectEqualStrings("☐", s.at(0, 0).glyph());
+}
+
+test "Checkbox: bevel theme tokens come from the surface theme (theme drives bevel)" {
+    // Swap to a custom theme with distinct bevel tokens; the bevel must use those.
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = .auto;
+    var cb = Checkbox.init("Ok", false);
+    cb.elevation = .raised;
+    _ = cb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
+    cb.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    var s = try Surface.init(testing.allocator, 10, 1);
+    defer s.deinit(testing.allocator);
+    const custom = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .magenta, .bevel_dark = .blue,
+    };
+    s.theme = &custom;
+    cb.control.render(&s);
+    // raised: lit = bevel_light = magenta (for `[`); shadow = bevel_dark = blue (for `]`)
+    try testing.expectEqual(core.Color.magenta, s.at(0, 0).fg); // `[` lit = magenta
+    try testing.expectEqual(core.Color.blue, s.at(2, 0).fg);    // `]` shadow = blue
 }
