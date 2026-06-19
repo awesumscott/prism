@@ -3,6 +3,14 @@
 //! GtkTreeView columns / NSTableView). Arrow Up/Down move the selected row; Left/Right move the selected
 //! cell within the row. The selected row inks the accent; cells are clipped to their column width.
 //!
+//! COLUMN SORT — `clickHeader(col_index)` toggles ascending/descending sort on that column (or switches
+//! to a new column). Pressing 's' applies the same sort-toggle on `col_cursor`. The active header renders
+//! a sort indicator glyph trailing the title (▲/▼ on unicode/cp437, `^`/`v` on ascii7). The sort is
+//! implemented as a row-index PERMUTATION (`perm`) stored alongside the data — the caller's `rows` slice
+//! is NEVER mutated. `sortedRow(i)` maps display index i to the caller's data row. `perm = null` means
+//! identity order (no active sort). The sort is stable (std.sort.stable). On OOM the sort is skipped
+//! (display falls back to unsorted order, no crash).
+//!
 //! SEMANTIC FACE — role `.list`, with one `.listitem` child per DATA row (the header is chrome, not a
 //! semantic item — it labels the columns, it isn't a selectable record). Each listitem's `name` is its
 //! row's first cell (the record's primary text); its `selected` state tracks the row cursor. So an agent
@@ -11,9 +19,9 @@
 //! list shape that the projection + a native LISTVIEW both already understand.)
 //!
 //! DATA OWNERSHIP — `columns`, `rows`, and every cell string are CALLER-SUPPLIED + caller-owned and must
-//! outlive the control (slice- or arena-backed, like `List`). The control allocates only the per-row
-//! `.listitem` child controls from a caller-supplied allocator; it does NOT free (its lifetime is the
-//! allocator's). `init` is fallible.
+//! outlive the control (slice- or arena-backed, like `List`). The control allocates the per-row `.listitem`
+//! child controls + the sort permutation from a caller-supplied allocator; it does NOT free (its lifetime
+//! is the allocator's). `init` is fallible.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -23,6 +31,7 @@ const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const glyphs = core.glyphs;
 
 /// A column: a header `title` and a fixed `width` (in the layout unit — cells). Cell text is clipped to
 /// `width` (less a one-column gutter) so columns never bleed into each other.
@@ -41,6 +50,12 @@ pub const TableView = struct {
     col_cursor: usize = 0,
     /// Inter-column gutter (blank columns between a column's text and the next column's start).
     gutter: u16 = 1,
+    /// Sort state: which column is active (null = no sort), and direction.
+    sort_col: ?usize = null,
+    sort_asc: bool = true,
+    /// Row-index permutation for the active sort. perm[display_i] = data_row_i. null = identity order.
+    /// Allocated from `alloc`; leaks into the arena like the other allocations (by design).
+    perm: ?[]usize = null,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
 
@@ -77,6 +92,63 @@ pub const TableView = struct {
         };
         self.refreshItemState();
         return self;
+    }
+
+    /// Map a display row index to the underlying data row index (accounts for an active sort permutation).
+    pub fn sortedRow(self: *const TableView, display_i: usize) usize {
+        if (self.perm) |p| {
+            if (display_i < p.len) return p[display_i];
+        }
+        return display_i;
+    }
+
+    /// Toggle sort on `col_index`: if already sorting on that column, flip asc/desc; otherwise activate
+    /// it ascending. Builds/rebuilds the permutation. On OOM falls back to no-sort silently.
+    pub fn clickHeader(self: *TableView, col_index: usize) void {
+        if (col_index >= self.columns.len) return;
+        if (self.sort_col == col_index) {
+            self.sort_asc = !self.sort_asc;
+        } else {
+            self.sort_col = col_index;
+            self.sort_asc = true;
+        }
+        self.rebuildPerm();
+        self.control.invalidate(.visual);
+    }
+
+    /// Rebuild the sort permutation for the current sort_col / sort_asc. Identity if sort_col is null.
+    fn rebuildPerm(self: *TableView) void {
+        const n = self.rows.len;
+        if (n == 0) { self.perm = null; return; }
+        const sc = self.sort_col orelse { self.perm = null; return; };
+        // Allocate (arena-backed; leaks intentionally, like items/kids).
+        const p = self.alloc.alloc(usize, n) catch { self.perm = null; return; };
+        for (p, 0..) |*v, i| v.* = i;
+        const SortCtx = struct {
+            asc: bool,
+            col: usize,
+            rows: []const []const []const u8,
+            fn lt(ctx: @This(), a: usize, b: usize) bool {
+                const ra = ctx.rows[a];
+                const rb = ctx.rows[b];
+                const ca: []const u8 = if (ctx.col < ra.len) ra[ctx.col] else "";
+                const cb: []const u8 = if (ctx.col < rb.len) rb[ctx.col] else "";
+                const ord = std.mem.order(u8, ca, cb);
+                return if (ctx.asc) ord == .lt else ord == .gt;
+            }
+        };
+        const ctx = SortCtx{ .asc = self.sort_asc, .col = sc, .rows = self.rows };
+        std.sort.block(usize, p, ctx, SortCtx.lt);
+        self.perm = p;
+    }
+
+    /// Sort-indicator glyph for a column header. Empty string if not the active sort column.
+    fn sortIndicator(self: *const TableView, col_index: usize) []const u8 {
+        if (self.sort_col != col_index) return "";
+        return switch (glyphs.current()) {
+            .ascii7 => if (self.sort_asc) "^" else "v",
+            .cp437, .unicode => if (self.sort_asc) "\u{25b2}" else "\u{25bc}", // ▲ / ▼
+        };
     }
 
     /// Total width across all columns (each column = its `width` + the gutter).
@@ -128,6 +200,10 @@ pub const TableView = struct {
                 }
                 return true;
             },
+            's' => { // Sort — toggle sort on the active column cursor
+                self.clickHeader(self.col_cursor);
+                return true;
+            },
             else => return false,
         }
     }
@@ -167,19 +243,24 @@ pub const TableView = struct {
         const fg = s.theme.color(.fg);
         const end = r.x +| r.w;
         const bottom = r.y +| r.h;
-        // header row (accent) — each title at its column start, clipped to the column width
+        // header row (accent) — each title at its column start, clipped to the column width.
+        // The active sort column appends a sort indicator glyph (▲/▼ or ^/v) within the column width.
         for (self.columns, 0..) |col, ci| {
             const cx = r.x +| self.colStart(ci);
             if (cx >= end) break;
             const cend = @min(end, cx +| col.width);
-            _ = render.drawText(s, cx, r.y, cend, col.title, accent);
+            const after_title = render.drawText(s, cx, r.y, cend, col.title, accent);
+            const ind = self.sortIndicator(ci);
+            if (ind.len > 0) _ = render.drawText(s, after_title, r.y, cend, ind, accent);
         }
-        // data rows
+        // data rows — walk via the sort permutation so display order reflects the active sort
         var y = r.y +| 1;
-        for (self.rows, 0..) |row, ri| {
+        for (0..self.rows.len) |di| {
             if (y >= bottom) break;
-            const sel = (ri == self.row_cursor);
-            const row_col: Color = if (sel) accent else fg; // the selected row inks the accent
+            const ri = self.sortedRow(di);
+            const row = self.rows[ri];
+            const sel = (di == self.row_cursor);
+            const row_col: Color = if (sel) accent else fg;
             for (self.columns, 0..) |col, ci| {
                 const cx = r.x +| self.colStart(ci);
                 if (cx >= end) break;
@@ -366,4 +447,113 @@ test "TableView: maps to WidgetKind.table with a column schema + data rows descr
     try testing.expectEqual(@as(usize, 2), wgt.table_rows.len);
     try testing.expectEqualStrings("a.txt", wgt.table_rows[0][0]);
     try testing.expectEqual(@as(usize, 1), wgt.selected); // the row cursor rides `selected`
+}
+
+// ── sort tests ──────────────────────────────────────────────────────────────────────────────────
+
+test "TableView: clickHeader sorts ascending on first click; descending on second; switches column" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cols = [_]Column{ .{ .title = "Name", .width = 8 }, .{ .title = "Score", .width = 5 } };
+    const rows = [_][]const []const u8{
+        &.{ "charlie", "30" },
+        &.{ "alice",   "10" },
+        &.{ "bob",     "20" },
+    };
+    var tbl = try TableView.init(a, &cols, &rows);
+    // no sort by default: display order = data order
+    try testing.expect(tbl.sort_col == null);
+    try testing.expectEqual(@as(usize, 0), tbl.sortedRow(0)); // identity
+    try testing.expectEqual(@as(usize, 1), tbl.sortedRow(1));
+    try testing.expectEqual(@as(usize, 2), tbl.sortedRow(2));
+
+    // click col 0 → ascending sort on "Name"
+    tbl.clickHeader(0);
+    try testing.expectEqual(@as(usize, 0), tbl.sort_col.?);
+    try testing.expect(tbl.sort_asc);
+    // alice(1) < bob(2) < charlie(0)
+    try testing.expectEqual(@as(usize, 1), tbl.sortedRow(0)); // alice
+    try testing.expectEqual(@as(usize, 2), tbl.sortedRow(1)); // bob
+    try testing.expectEqual(@as(usize, 0), tbl.sortedRow(2)); // charlie
+
+    // click col 0 again → descending
+    tbl.clickHeader(0);
+    try testing.expect(!tbl.sort_asc);
+    try testing.expectEqual(@as(usize, 0), tbl.sortedRow(0)); // charlie
+    try testing.expectEqual(@as(usize, 2), tbl.sortedRow(1)); // bob
+    try testing.expectEqual(@as(usize, 1), tbl.sortedRow(2)); // alice
+
+    // switch to col 1 → ascending sort on "Score"
+    tbl.clickHeader(1);
+    try testing.expectEqual(@as(usize, 1), tbl.sort_col.?);
+    try testing.expect(tbl.sort_asc);
+    // lexicographic: "10"(1) < "20"(2) < "30"(0)
+    try testing.expectEqual(@as(usize, 1), tbl.sortedRow(0)); // "10" alice
+    try testing.expectEqual(@as(usize, 2), tbl.sortedRow(1)); // "20" bob
+    try testing.expectEqual(@as(usize, 0), tbl.sortedRow(2)); // "30" charlie
+}
+
+test "TableView: 's' key sorts on the col_cursor column" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cols = [_]Column{ .{ .title = "A", .width = 4 }, .{ .title = "B", .width = 4 } };
+    const rows = [_][]const []const u8{ &.{ "z", "1" }, &.{ "a", "2" } };
+    var tbl = try TableView.init(a, &cols, &rows);
+    try testing.expect(tbl.sort_col == null);
+    // 's' on col_cursor 0 → ascending sort on col 0
+    _ = tbl.control.on_key.?(&tbl.control, 's');
+    try testing.expectEqual(@as(usize, 0), tbl.sort_col.?);
+    try testing.expect(tbl.sort_asc);
+    try testing.expectEqual(@as(usize, 1), tbl.sortedRow(0)); // "a" < "z"
+    try testing.expectEqual(@as(usize, 0), tbl.sortedRow(1));
+}
+
+test "TableView: sort indicator renders in the active header (ascii7 tier)" {
+    const saved = core.glyphs.mode;
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = saved;
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Column widths large enough that the indicator fits: "Name" (4 chars) + "^" = 5 chars in width 8
+    const cols = [_]Column{ .{ .title = "Name", .width = 8 }, .{ .title = "Size", .width = 5 } };
+    const rows = [_][]const []const u8{ &.{ "b", "2" }, &.{ "a", "1" } };
+    var tbl = try TableView.init(a, &cols, &rows);
+    tbl.clickHeader(0); // ascending sort on col 0
+
+    var s = try layoutAndRender(&tbl, testing.allocator, 20, 5);
+    defer s.deinit(testing.allocator);
+    // header y=0: "Name" starts at col 0, indicator "^" follows at col 4
+    try testing.expectEqualStrings("N", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("a", s.at(1, 0).glyph()); // "Name"[1]
+    try testing.expectEqualStrings("^", s.at(4, 0).glyph()); // asc indicator
+    // col 1 "Size" has no indicator
+    try testing.expectEqualStrings("S", s.at(9, 0).glyph()); // "Size" at col 9 (8+1)
+
+    // descending sort → "v" indicator
+    tbl.clickHeader(0);
+    var s2 = try layoutAndRender(&tbl, testing.allocator, 20, 5);
+    defer s2.deinit(testing.allocator);
+    try testing.expectEqualStrings("v", s2.at(4, 0).glyph());
+}
+
+test "TableView: sort reorders display rows but caller's data slice is not mutated" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var data_rows = [_][]const []const u8{ &.{"c"}, &.{"a"}, &.{"b"} };
+    const cols = [_]Column{.{ .title = "V", .width = 4 }};
+    var tbl = try TableView.init(a, &cols, &data_rows);
+    tbl.clickHeader(0); // ascending
+    // data_rows is unchanged
+    try testing.expectEqualStrings("c", data_rows[0][0]);
+    try testing.expectEqualStrings("a", data_rows[1][0]);
+    try testing.expectEqualStrings("b", data_rows[2][0]);
+    // display order: a(1), b(2), c(0)
+    try testing.expectEqualStrings("a", tbl.rows[tbl.sortedRow(0)][0]);
+    try testing.expectEqualStrings("b", tbl.rows[tbl.sortedRow(1)][0]);
+    try testing.expectEqualStrings("c", tbl.rows[tbl.sortedRow(2)][0]);
 }

@@ -194,6 +194,73 @@ pub fn classifyKey(key: u21) ModalAction {
 // the `Terminal` type without pulling platform I/O into the platform-free library.
 // It calls `renderModal`, `classifyKey`, `moveFocus`, and `resultAt` from this file.
 
+/// A cell/framebuffer-backend modal state machine — the non-terminal modal loop counterpart.
+///
+/// A host that renders to a cell Surface (wave 7 `OverlayLayer`, a framebuffer app, or any non-TTY
+/// backend) can drive a message box modal WITHOUT a TTY input loop by:
+///
+///   1. Creating a `ModalState` from the `Request` it wants to ask.
+///   2. Each frame: calling `render(surface)` to paint the box + the current focused button.
+///   3. On each user keypress / virtual key: calling `step(key)` — it returns `null` while the modal
+///      is open, and a `Result` the moment the user confirms or cancels.
+///
+/// Design: `ModalState` reuses all the existing pure helpers (`classifyKey`, `moveFocus`, `resultAt`,
+/// `renderModal`) — it is purely ADDITIVE. No WidgetKind variant, no retained Control in the tree.
+/// The host owns the surface + overlay layer; this struct holds only the transient focus state.
+///
+/// Example (cell overlay host):
+///
+///     var ms = ModalState.init(req);
+///     // in the event loop:
+///     const result = ms.step(key_pressed);
+///     ms.render(&surface);           // renders over the host surface at each frame
+///     if (result) |r| handleResult(r);
+pub const ModalState = struct {
+    req: Request,
+    /// Index of the currently focused button within `buttonResults(req.buttons)`.
+    focused: usize = 0,
+    /// True once a result has been produced — prevents double-processing.
+    done: bool = false,
+
+    pub fn init(req: Request) ModalState {
+        return .{ .req = req };
+    }
+
+    /// Render the modal box onto `s`, with the current focused button highlighted.
+    /// Idempotent — safe to call every frame while the modal is open.
+    pub fn render(self: *const ModalState, s: *Surface) core.Rect {
+        return renderModal(s, self.req, self.focused);
+    }
+
+    /// Feed a keypress into the state machine. Returns `null` while the modal is open (focus
+    /// moved or key ignored). Returns a `Result` on confirm (Enter/Space) or cancel (Esc).
+    /// After returning a non-null result, further calls return `.closed` (idempotent).
+    pub fn step(self: *ModalState, key: u21) ?Result {
+        if (self.done) return .closed;
+        const action = classifyKey(key);
+        switch (action) {
+            .move => |delta| {
+                self.focused = moveFocus(self.req.buttons, self.focused, delta);
+                return null;
+            },
+            .confirm => {
+                self.done = true;
+                return resultAt(self.req.buttons, self.focused);
+            },
+            .cancel => {
+                self.done = true;
+                return .closed;
+            },
+            .ignore => return null,
+        }
+    }
+
+    /// True if the modal has produced a result and is now closed.
+    pub fn isDone(self: *const ModalState) bool {
+        return self.done;
+    }
+};
+
 fn drawBox(s: *Surface, r: core.Rect, fg: Color, bg: Color) void {
     if (r.w < 2 or r.h < 2) return;
     const tl = box("┌", "+");
@@ -367,4 +434,78 @@ test "state machine round-trip: navigate yes_no_cancel by key sequence, confirm"
         .confirm => try testing.expectEqual(Result.no, resultAt(buttons, focus)),
         else     => return error.WrongVariant,
     }
+}
+
+// ── ModalState (cell-backend non-terminal modal) tests ───────────────────────────────────────────
+
+test "ModalState: starts on the first button; Enter returns its result" {
+    var ms = ModalState.init(.{ .title = "Q", .text = "?", .buttons = .yes_no });
+    try testing.expectEqual(@as(usize, 0), ms.focused);
+    try testing.expect(!ms.isDone());
+    // Enter on the focused (first) button → Yes
+    const r = ms.step('\r');
+    try testing.expectEqual(Result.yes, r.?);
+    try testing.expect(ms.isDone());
+}
+
+test "ModalState: Tab moves focus; Enter returns the newly focused button" {
+    var ms = ModalState.init(.{ .title = "Q", .text = "?", .buttons = .yes_no_cancel });
+    // Tab → focus 1 (No)
+    try testing.expect(ms.step('\t') == null);
+    try testing.expectEqual(@as(usize, 1), ms.focused);
+    // Tab again → focus 2 (Cancel)
+    try testing.expect(ms.step('\t') == null);
+    try testing.expectEqual(@as(usize, 2), ms.focused);
+    // Enter → Cancel
+    const r = ms.step('\r');
+    try testing.expectEqual(Result.cancel, r.?);
+}
+
+test "ModalState: Esc returns .closed" {
+    var ms = ModalState.init(.{ .title = "Q", .text = "?", .buttons = .ok_cancel });
+    const r = ms.step(0x1B); // Esc
+    try testing.expectEqual(Result.closed, r.?);
+    try testing.expect(ms.isDone());
+}
+
+test "ModalState: after done, further step calls return .closed (idempotent)" {
+    var ms = ModalState.init(.{ .title = "Q", .text = "?", .buttons = .ok });
+    _ = ms.step('\r'); // confirm → done
+    try testing.expect(ms.isDone());
+    // calling step again returns .closed without changing state
+    const r2 = ms.step('\r');
+    try testing.expectEqual(Result.closed, r2.?);
+}
+
+test "ModalState: Space confirms; arrow keys move focus (virtual keys)" {
+    var ms = ModalState.init(.{ .title = "Q", .text = "?", .buttons = .ok_cancel });
+    // Right arrow (0xF005) → move +1 → Cancel (index 1)
+    try testing.expect(ms.step(0xF005) == null);
+    try testing.expectEqual(@as(usize, 1), ms.focused);
+    // Space confirms
+    const r = ms.step(' ');
+    try testing.expectEqual(Result.cancel, r.?);
+}
+
+test "ModalState: render draws the modal onto a surface without crashing" {
+    var s = try Surface.init(testing.allocator, 40, 12);
+    defer s.deinit(testing.allocator);
+    const ms = ModalState.init(.{ .title = "Delete?", .text = "This cannot be undone.", .buttons = .yes_no, .icon = .warning });
+    const frame = ms.render(&s);
+    // frame is within the surface bounds
+    try testing.expect(frame.w >= 2 and frame.h == 7);
+    try testing.expect(frame.x + frame.w <= s.w);
+    try testing.expect(frame.y + frame.h <= s.h);
+    // The body text appears at the interior x (frame.x + 2), body row (frame.y + 3)
+    const bx = frame.x + 2;
+    try testing.expectEqualStrings("T", s.at(bx, frame.y + 3).glyph()); // "This…"
+}
+
+test "ModalState: focus wraps around (Tab past the last button → first)" {
+    var ms = ModalState.init(.{ .title = "Q", .text = "?", .buttons = .yes_no });
+    // yes_no has 2 buttons. Tab from 0 → 1 → 0 (wrap)
+    _ = ms.step('\t'); // → 1
+    try testing.expectEqual(@as(usize, 1), ms.focused);
+    _ = ms.step('\t'); // → 0 (wrap)
+    try testing.expectEqual(@as(usize, 0), ms.focused);
 }

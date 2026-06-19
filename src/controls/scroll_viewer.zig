@@ -12,9 +12,17 @@
 //! caller-supplied allocator (like `List`) and reused/grown across frames. This composites the scroll
 //! in software, so there is NO native widget mapping (a native ScrollViewer would instead clip via the
 //! toolkit's own scrolled-window — noted as a follow-on; `widget` is left null meanwhile).
+//!
+//! SCROLLBAR GUTTER — set `show_scrollbar = true` to reveal a 1-cell-wide proportional vertical gutter
+//! at the right edge of the viewer's rect. The gutter renders a thumb sized to `viewport_h / child_h`
+//! using the same glyphs as `ScrollBar` (▲/▼ arrows, █ thumb, ` ` track — or ascii7 equivalents). The
+//! child viewport is narrowed by 1 cell. The gutter is decorative (it does not accept focus or input;
+//! the ScrollViewer's own arrow keys scroll the content). When `child_h <= viewport_h` (no overflow),
+//! the gutter still renders but the thumb fills the full track (ratio = 1.0), signalling no scroll needed.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const render = @import("../render/render.zig");
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
@@ -35,6 +43,9 @@ pub const ScrollViewer = struct {
     child_h: u16 = 0,
     /// Per-keypress step (lines/cols for arrows). PageUp/Down move by the viewport height.
     step: u16 = 1,
+    /// When true, a 1-cell-wide vertical scrollbar gutter is rendered at the right edge of the viewer.
+    /// The child viewport is narrowed by 1 column to make room. The gutter is decorative (no focus/input).
+    show_scrollbar: bool = false,
     // Reusable scratch surface for the off-screen child render (grown to the child's extent).
     scratch: ?Surface = null,
     scratch_w: u16 = 0,
@@ -51,8 +62,21 @@ pub const ScrollViewer = struct {
         self.scratch = null;
     }
 
+    /// The width of the scrollbar gutter: 1 when show_scrollbar is true and there's room, else 0.
+    fn gutterW(self: *const ScrollViewer) u16 {
+        if (!self.show_scrollbar) return 0;
+        const vp = self.control.rect;
+        return if (vp.w >= 2) 1 else 0;
+    }
+
+    /// The child viewport width (viewer width minus the gutter, if any).
+    fn childViewW(self: *const ScrollViewer) u16 {
+        const vp = self.control.rect;
+        return vp.w -| self.gutterW();
+    }
+
     fn viewport(self: *const ScrollViewer) Size {
-        return .{ .w = self.control.rect.w, .h = self.control.rect.h };
+        return .{ .w = self.childViewW(), .h = self.control.rect.h };
     }
 
     /// Clamp the scroll offset so the viewport never scrolls past the child's content.
@@ -138,24 +162,76 @@ pub const ScrollViewer = struct {
         @memset(scratch.cells, .{});
         scratch.theme = s.theme;
         self.child.render(scratch);
+        // The content viewport is the full width minus the scrollbar gutter (if any).
+        const gw = self.gutterW();
+        const content_w = r.w -| gw;
         // Blit only the scrolled viewport window into the real surface at the viewer's rect.
         var dy: u16 = 0;
         while (dy < r.h) : (dy += 1) {
             const sy = self.scroll_y +| dy;
             if (sy >= scratch.h) break;
             var dx: u16 = 0;
-            while (dx < r.w) : (dx += 1) {
+            while (dx < content_w) : (dx += 1) {
                 const sx = self.scroll_x +| dx;
                 if (sx >= scratch.w) break;
                 const cell = scratch.at(sx, sy);
                 if (cell.cont) continue; // the right half of a wide glyph — owned by the cell to its left
                 // A wide glyph whose continuation would fall outside the viewport must not be drawn
                 // half: clip it to a blank rather than overrunning the viewer's right edge.
-                if (cell.width == 2 and dx + 1 >= r.w) {
+                if (cell.width == 2 and dx + 1 >= content_w) {
                     s.set(r.x + dx, r.y + dy, .{});
                 } else {
                     s.set(r.x + dx, r.y + dy, cell);
                 }
+            }
+        }
+        // Draw the scrollbar gutter (if enabled and there's room).
+        if (gw > 0 and r.h >= 1) {
+            renderGutter(self, s, r);
+        }
+    }
+
+    /// Render a 1-cell-wide vertical gutter at the right edge of the viewer rect.
+    /// Uses the same glyph convention as `ScrollBar` (▲/▼/█ or ascii7 fallbacks).
+    fn renderGutter(self: *const ScrollViewer, s: *Surface, r: Rect) void {
+        const gx = r.x + r.w - 1; // rightmost column
+        const vp_h = r.h;
+        const accent    = s.theme.color(.accent);
+        const track_col = s.theme.color(.border);
+        const fg_col    = s.theme.color(.fg);
+        const uni = core.glyphs.current() == .unicode or core.glyphs.current() == .cp437;
+        const up_g:    []const u8 = if (uni) "▲" else "^";
+        const dn_g:    []const u8 = if (uni) "▼" else "v";
+        const thumb_g: []const u8 = if (uni) "█" else "#";
+
+        _ = render.drawText(s, gx, r.y, gx + 1, up_g, fg_col);
+        if (vp_h >= 2)
+            _ = render.drawText(s, gx, r.y + vp_h - 1, gx + 1, dn_g, fg_col);
+
+        if (vp_h >= 3) {
+            const track_h: u16 = vp_h - 2;
+            // thumb_ratio = min(viewport_h, child_h) / max(child_h, 1)
+            const child_h_f: f32 = @floatFromInt(@max(self.child_h, 1));
+            const view_h_f: f32  = @floatFromInt(vp_h);
+            const ratio: f32     = std.math.clamp(view_h_f / child_h_f, 0.0, 1.0);
+            // Thumb length: round(ratio * track_h), minimum 1, at most track_h.
+            const raw_len: u16 = @intFromFloat(@max(1.0, @round(ratio * @as(f32, @floatFromInt(track_h)))));
+            const thumb_h: u16 = @min(raw_len, track_h);
+            const travel: u16  = track_h - thumb_h;
+            // Position the thumb based on scroll_y / max_scroll_y.
+            const vp = self.viewport();
+            const max_scroll: u16 = if (self.child_h > vp.h) self.child_h - vp.h else 0;
+            const scroll_frac: f32 = if (max_scroll > 0)
+                @as(f32, @floatFromInt(self.scroll_y)) / @as(f32, @floatFromInt(max_scroll))
+            else 0.0;
+            const start: u16 = @intFromFloat(@round(scroll_frac * @as(f32, @floatFromInt(travel))));
+            var row: u16 = 0;
+            while (row < track_h) : (row += 1) {
+                const gy = r.y + 1 + row;
+                const is_t = row >= start and row < start + thumb_h;
+                _ = render.drawText(s, gx, gy, gx + 1,
+                    if (is_t) thumb_g else " ",
+                    if (is_t) accent   else track_col);
             }
         }
     }
@@ -256,4 +332,100 @@ test "ScrollViewer: the single child is the only tree child" {
     const kids = sv.control.vtable.children(&sv.control);
     try testing.expectEqual(@as(usize, 1), kids.len);
     try testing.expectEqual(&t.control, kids[0]);
+}
+
+// ── scrollbar gutter tests ───────────────────────────────────────────────────────────────────────
+
+test "ScrollViewer: show_scrollbar narrows the child viewport by 1 column" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // 3 rows of content, viewport 3 wide + gutter
+    var built = try tallStack(a, &.{ "A", "B", "C", "D", "E" });
+    var sv = ScrollViewer.init(testing.allocator, &built.sp.control);
+    defer sv.deinit();
+    sv.show_scrollbar = true;
+    // Arrange at 5-wide, 3-tall → content area = 4 wide, gutter at col 4
+    _ = sv.control.measure(.{ .w = 5, .h = 3 }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 5, .h = 3 });
+    // child viewport width should be 4 (viewer width 5 - gutter 1)
+    try testing.expectEqual(@as(u16, 4), sv.childViewW());
+    // content must not bleed into the gutter column (col 4)
+    var s = try Surface.init(testing.allocator, 6, 4);
+    defer s.deinit(testing.allocator);
+    sv.control.render(&s);
+    // "A" at col 0, gutter at col 4 (not blank — it's the scrollbar arrow or thumb)
+    try testing.expectEqualStrings("A", s.at(0, 0).glyph());
+    // The gutter column (col 4) must not be blank (it has scrollbar glyphs)
+    try testing.expect(!std.mem.eql(u8, s.at(4, 0).glyph(), "A")); // "A" never painted into gutter
+}
+
+test "ScrollViewer: gutter thumb is proportional to viewport/content ratio (ascii7 tier)" {
+    const saved = core.glyphs.mode;
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = saved;
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // 10-row content, 5-row viewport → ratio = 0.5 → thumb fills ~50% of track
+    // Track height = viewport_h - 2 (arrows) = 3; thumb_h = round(0.5 * 3) = 2 (min 1)
+    var built = try tallStack(a, &.{ "A", "B", "C", "D", "E", "F", "G", "H", "I", "J" });
+    var sv = ScrollViewer.init(testing.allocator, &built.sp.control);
+    defer sv.deinit();
+    sv.show_scrollbar = true;
+    _ = sv.control.measure(.{ .w = 4, .h = 5 }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 5 });
+    // scroll_y = 0 → thumb at top of track
+    var s = try Surface.init(testing.allocator, 5, 6);
+    defer s.deinit(testing.allocator);
+    sv.control.render(&s);
+    // gutter at col 3: row 0 = "^" (up arrow), row 4 = "v" (down arrow)
+    try testing.expectEqualStrings("^", s.at(3, 0).glyph()); // up arrow
+    try testing.expectEqualStrings("v", s.at(3, 4).glyph()); // down arrow
+    // At scroll_y=0, thumb is at the top of the track (rows 1..thumb_h inclusive).
+    // With ratio≈0.5 and track_h=3, thumb_h≈2 → rows 1 and 2 should be "#" (thumb).
+    try testing.expectEqualStrings("#", s.at(3, 1).glyph()); // thumb
+    try testing.expectEqualStrings("#", s.at(3, 2).glyph()); // thumb
+    // Track below the thumb (row 3) should be " " (track space).
+    try testing.expectEqualStrings(" ", s.at(3, 3).glyph()); // track (no thumb here)
+}
+
+test "ScrollViewer: gutter thumb moves down when scrolled to the bottom" {
+    const saved = core.glyphs.mode;
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = saved;
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var built = try tallStack(a, &.{ "A", "B", "C", "D", "E", "F", "G", "H", "I", "J" });
+    var sv = ScrollViewer.init(testing.allocator, &built.sp.control);
+    defer sv.deinit();
+    sv.show_scrollbar = true;
+    _ = sv.control.measure(.{ .w = 4, .h = 5 }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 5 });
+    // scroll to the bottom (max_scroll = 10 - 4 = 6, since show_scrollbar reduces child viewport by 1 col
+    // but NOT height — height is still 5; actual vp_h = 5)
+    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, 0x28); // scroll past end
+    var s = try Surface.init(testing.allocator, 5, 6);
+    defer s.deinit(testing.allocator);
+    sv.control.render(&s);
+    // At max scroll, the thumb is at the bottom of the track.
+    // track_h = 3, thumb_h ≈ 2, travel = 1; start = 1 → thumb at rows 2..3.
+    try testing.expectEqualStrings(" ", s.at(3, 1).glyph()); // track (above thumb)
+    try testing.expectEqualStrings("#", s.at(3, 2).glyph()); // thumb
+    try testing.expectEqualStrings("#", s.at(3, 3).glyph()); // thumb
+}
+
+test "ScrollViewer: show_scrollbar=false (default) — gutter not drawn, full width used" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var built = try tallStack(a, &.{ "A", "B", "C" });
+    var sv = ScrollViewer.init(testing.allocator, &built.sp.control);
+    defer sv.deinit();
+    // default: show_scrollbar = false
+    try testing.expect(!sv.show_scrollbar);
+    try testing.expectEqual(@as(u16, 0), sv.gutterW());
 }
