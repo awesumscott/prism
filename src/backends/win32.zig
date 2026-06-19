@@ -144,6 +144,10 @@ extern "gdi32" fn SetDIBitsToDevice(HDC, i32, i32, DWORD, DWORD, i32, i32, UINT,
 const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF0000; // caption + sysmenu + thickframe + min/max box
 const WS_CHILD: DWORD = 0x40000000;
 const WS_VISIBLE: DWORD = 0x10000000;
+// WS_CLIPSIBLINGS — clip a child's painting to exclude regions covered by z-above siblings, so overlapping
+// children (e.g. the tall dropdown-height combo over the slider/group below it) don't corrupt each other's
+// paint. Standard for child controls; OR'd into every child at create.
+const WS_CLIPSIBLINGS: DWORD = 0x04000000;
 const SS_LEFT: DWORD = 0x0000;
 const BS_PUSHBUTTON: DWORD = 0x0000;
 const BS_AUTOCHECKBOX: DWORD = 0x0003;
@@ -1173,7 +1177,7 @@ pub const Window = struct {
                 0,
                 mapped[0],
                 try toWide(&buf, spec.text),
-                mapped[1],
+                mapped[1] | WS_CLIPSIBLINGS, // clip overlapping siblings (the tall combo over the slider/group)
                 @intCast(r.x),
                 @intCast(r.y),
                 @intCast(r.w),
