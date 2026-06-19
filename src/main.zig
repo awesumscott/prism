@@ -146,4 +146,9 @@ pub fn main() !void {
     }
     prism.invokeAction(&cb_wrap.control, .toggle, .{}) catch {}; // the same verb the keyboard's Space uses
     std.debug.print("  toggle(wrap text) → checked = {}\n", .{cb_wrap.checked});
+
+    // the toggle invalidated the checkbox ⇒ re-render the tree (the box flips to [x] in place).
+    std.debug.print("\nre-render after the agent's edits (status + the checkbox flip):\n", .{});
+    _ = sched.frame(&front, area);
+    front.dumpPlain();
 }
