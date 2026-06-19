@@ -97,6 +97,8 @@ pub const Tooltip = @import("tooltip.zig").Tooltip;
 pub const Popup = @import("popup.zig").Popup;
 pub const ContextMenu = @import("context_menu.zig").ContextMenu;
 pub const ContextMenuItem = @import("context_menu.zig").Item; // { menu_item: menu.MenuItem, cap }
+pub const CompletionPopup = @import("completion_popup.zig").CompletionPopup;
+pub const COMPLETION_POPUP_MAX_VISIBLE = @import("completion_popup.zig").DEFAULT_MAX_VISIBLE;
 
 // ── terminal/REPL controls (append-only) ─────────────────────────────────────────────────────────
 pub const Console = @import("console.zig").Console;
@@ -150,6 +152,7 @@ test {
     _ = @import("tooltip.zig");
     _ = @import("popup.zig");
     _ = @import("context_menu.zig");
+    _ = @import("completion_popup.zig");
     _ = @import("console.zig");
     _ = @import("repl.zig");
 }
