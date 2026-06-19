@@ -155,6 +155,9 @@ pub const Control = struct {
     actions: []const Action = &.{},
     observe_cap: Cap = PUBLIC, // a viewer needs this cap to see the node at all (PUBLIC = always)
     tombstone: bool = false, // if unobservable, emit an opaque seal instead of omitting
+    // Routed input (slice 5b): a focusable control sets `on_key`; the FocusRing dispatches a keypress
+    // to the focused control's handler (returns true if it consumed the key). null ⇒ not interactive.
+    on_key: ?*const fn (*Control, key: u21) bool = null,
 
     pub const VTable = struct {
         /// Return the size the control wants within `avail` (WPF's MeasureOverride). Pure-ish; the
@@ -335,6 +338,234 @@ pub const StackPanel = struct {
     fn childrenFn(c: *const Control) []const *Control {
         const self: *const StackPanel = @fieldParentPtr("control", c);
         return self.children;
+    }
+};
+
+// =================================================================================================
+// Grid — track-sized layout (the WPF `Grid`). Each axis is a list of tracks: `.fixed` (a column count),
+// `.auto` (the max desired size of the children in that track), or `.star` (a weighted share of the
+// space left after fixed+auto). Children are placed by (row, col); `placement` is parallel to
+// `children` (so the tree walk / semantic projection still gets a plain `[]const *Control`).
+// =================================================================================================
+pub const Track = union(enum) { fixed: u16, auto, star: u16 };
+pub const GridPos = struct { row: u16 = 0, col: u16 = 0 };
+pub const MAX_GRID_TRACKS = 16;
+
+pub const Grid = struct {
+    control: Control,
+    cols: []const Track,
+    rows: []const Track,
+    children: []const *Control,
+    placement: []const GridPos, // placement[i] = the cell of children[i]
+    col_px: [MAX_GRID_TRACKS]u16 = [_]u16{0} ** MAX_GRID_TRACKS, // resolved track sizes (measure→arrange)
+    row_px: [MAX_GRID_TRACKS]u16 = [_]u16{0} ** MAX_GRID_TRACKS,
+
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
+
+    pub fn init(cols: []const Track, rows: []const Track, children: []const *Control, placement: []const GridPos) Grid {
+        return .{ .control = .{ .vtable = &vtable }, .cols = cols, .rows = rows, .children = children, .placement = placement };
+    }
+
+    /// The max desired extent of the children in track `t` along one axis (for `.auto` resolution).
+    fn autoExtent(self: *const Grid, axis_is_col: bool, t: u16) u16 {
+        var m: u16 = 0;
+        for (self.children, self.placement) |child, p| {
+            const in_track = if (axis_is_col) p.col == t else p.row == t;
+            if (in_track) m = @max(m, if (axis_is_col) child.desired.w else child.desired.h);
+        }
+        return m;
+    }
+
+    fn measureFn(c: *Control, avail: Size) Size {
+        const self: *Grid = @fieldParentPtr("control", c);
+        for (self.children) |child| _ = child.measure(avail); // cache each child's desired for auto/render
+        var w: u16 = 0;
+        for (self.cols, 0..) |t, i| {
+            self.col_px[i] = switch (t) {
+                .fixed => |v| v,
+                .auto => self.autoExtent(true, @intCast(i)),
+                .star => 0, // resolved against the final width in arrange
+            };
+            w +|= self.col_px[i];
+        }
+        var h: u16 = 0;
+        for (self.rows, 0..) |t, i| {
+            self.row_px[i] = switch (t) {
+                .fixed => |v| v,
+                .auto => self.autoExtent(false, @intCast(i)),
+                .star => 0,
+            };
+            h +|= self.row_px[i];
+        }
+        return .{ .w = @min(w, avail.w), .h = @min(h, avail.h) };
+    }
+
+    /// Distribute `space` left over after fixed+auto among the `.star` tracks by weight, writing the
+    /// resolved sizes back into `px`. (Equal split of any rounding remainder to the first star tracks.)
+    fn resolveStars(tracks: []const Track, px: []u16, total: u16) void {
+        var used: u16 = 0;
+        var weight: u32 = 0;
+        for (tracks, 0..) |t, i| {
+            used +|= px[i];
+            if (t == .star) weight += t.star;
+        }
+        if (weight == 0) return;
+        const leftover: u16 = if (total > used) total - used else 0;
+        for (tracks, 0..) |t, i| {
+            if (t != .star) continue;
+            const share: u16 = @intCast(@as(u32, leftover) * t.star / weight);
+            px[i] = share;
+        }
+        // hand any rounding remainder to the first star track so the tracks fill `total` exactly
+        var assigned: u16 = 0;
+        for (tracks, 0..) |t, i| {
+            if (t == .star) assigned +|= px[i];
+        }
+        if (total > used and assigned < (total - used)) {
+            for (tracks, 0..) |t, i| {
+                if (t == .star) {
+                    px[i] +|= (total - used) - assigned;
+                    break;
+                }
+            }
+        }
+    }
+
+    fn arrangeFn(c: *Control, final: Rect) void {
+        const self: *Grid = @fieldParentPtr("control", c);
+        resolveStars(self.cols, self.col_px[0..self.cols.len], final.w);
+        resolveStars(self.rows, self.row_px[0..self.rows.len], final.h);
+        for (self.children, self.placement) |child, p| {
+            if (p.col >= self.cols.len or p.row >= self.rows.len) continue;
+            var x = final.x;
+            var ci: u16 = 0;
+            while (ci < p.col) : (ci += 1) x +|= self.col_px[ci];
+            var y = final.y;
+            var ri: u16 = 0;
+            while (ri < p.row) : (ri += 1) y +|= self.row_px[ri];
+            child.arrange(.{ .x = x, .y = y, .w = self.col_px[p.col], .h = self.row_px[p.row] });
+        }
+    }
+
+    fn renderFn(c: *const Control, s: *Surface) void {
+        const self: *const Grid = @fieldParentPtr("control", c);
+        for (self.children) |child| child.render(s);
+    }
+    fn childrenFn(c: *const Control) []const *Control {
+        const self: *const Grid = @fieldParentPtr("control", c);
+        return self.children;
+    }
+};
+
+// =================================================================================================
+// Border — a single-child decorator: a one-cell box-drawing frame (+ a one-cell interior inset). Its
+// desired size is the child's plus 2 on each axis; it arranges the child inset by one and paints the
+// frame around the child's rect. (Unicode box-drawing glyphs — width 1 — exercise the cluster cells.)
+// =================================================================================================
+pub const Border = struct {
+    control: Control,
+    child: *Control,
+    fg: Color = .default,
+
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
+
+    pub fn init(child: *Control) Border {
+        return .{ .control = .{ .vtable = &vtable }, .child = child };
+    }
+
+    fn measureFn(c: *Control, avail: Size) Size {
+        const self: *Border = @fieldParentPtr("control", c);
+        const inner = Size{ .w = if (avail.w > 2) avail.w - 2 else 0, .h = if (avail.h > 2) avail.h - 2 else 0 };
+        const d = self.child.measure(inner);
+        return .{ .w = d.w +| 2, .h = d.h +| 2 };
+    }
+    fn arrangeFn(c: *Control, final: Rect) void {
+        const self: *Border = @fieldParentPtr("control", c);
+        const inner = Rect{
+            .x = final.x +| 1,
+            .y = final.y +| 1,
+            .w = if (final.w > 2) final.w - 2 else 0,
+            .h = if (final.h > 2) final.h - 2 else 0,
+        };
+        self.child.arrange(inner);
+    }
+    fn renderFn(c: *const Control, s: *Surface) void {
+        const self: *const Border = @fieldParentPtr("control", c);
+        const r = c.rect;
+        if (r.w < 2 or r.h < 2) {
+            self.child.render(s);
+            return;
+        }
+        const right = r.x + r.w - 1;
+        const bottom = r.y + r.h - 1;
+        s.putCluster(r.x, r.y, "┌", 1, self.fg, .default);
+        s.putCluster(right, r.y, "┐", 1, self.fg, .default);
+        s.putCluster(r.x, bottom, "└", 1, self.fg, .default);
+        s.putCluster(right, bottom, "┘", 1, self.fg, .default);
+        var x = r.x + 1;
+        while (x < right) : (x += 1) {
+            s.putCluster(x, r.y, "─", 1, self.fg, .default);
+            s.putCluster(x, bottom, "─", 1, self.fg, .default);
+        }
+        var y = r.y + 1;
+        while (y < bottom) : (y += 1) {
+            s.putCluster(r.x, y, "│", 1, self.fg, .default);
+            s.putCluster(right, y, "│", 1, self.fg, .default);
+        }
+        self.child.render(s);
+    }
+    fn childrenFn(c: *const Control) []const *Control {
+        const self: *const Border = @fieldParentPtr("control", c);
+        return (&self.child)[0..1];
+    }
+};
+
+// =================================================================================================
+// Focus + routed input — an explicit tab-order ring (the app declares the order, matching prism's
+// explicit-deps grain). The ring owns the `focused` semantic state (so the visual + the projection
+// agree) and routes a keypress to the focused control's `on_key` handler.
+// =================================================================================================
+pub const FocusRing = struct {
+    items: []const *Control,
+    idx: usize = 0,
+
+    pub fn init(items: []const *Control) FocusRing {
+        if (items.len > 0) {
+            items[0].sem_state.focused = true;
+            items[0].invalidate(.visual);
+        }
+        return .{ .items = items };
+    }
+    pub fn focused(self: *const FocusRing) ?*Control {
+        return if (self.items.len == 0) null else self.items[self.idx];
+    }
+    /// Move focus by `delta` (+1 next, -1 prev), wrapping; repaint the controls losing/gaining focus.
+    pub fn move(self: *FocusRing, delta: isize) void {
+        if (self.items.len == 0) return;
+        self.items[self.idx].sem_state.focused = false;
+        self.items[self.idx].invalidate(.visual);
+        const n: isize = @intCast(self.items.len);
+        var ni: isize = @as(isize, @intCast(self.idx)) + delta;
+        ni = @mod(ni, n);
+        self.idx = @intCast(ni);
+        self.items[self.idx].sem_state.focused = true;
+        self.items[self.idx].invalidate(.visual);
+    }
+    /// Route a keypress: Tab / Shift-Tab (encoded as the back-tab 0x19) cycle focus; anything else goes
+    /// to the focused control's handler. Returns true if the key was consumed.
+    pub fn handleKey(self: *FocusRing, key: u21) bool {
+        if (key == '\t') {
+            self.move(1);
+            return true;
+        }
+        if (key == 0x19) { // shift-tab (our back-tab code)
+            self.move(-1);
+            return true;
+        }
+        if (self.focused()) |f| {
+            if (f.on_key) |h| return h(f, key);
+        }
+        return false;
     }
 };
 
@@ -679,4 +910,81 @@ test "semanticView: a redacted (non-tombstoned) node is omitted with its whole s
     try testing.expect(std.mem.indexOf(u8, v.slice(), "shown") != null);
     try testing.expect(std.mem.indexOf(u8, v.slice(), "inner-secret") == null); // subtree gone, not walked
     try testing.expect(std.mem.indexOf(u8, v.slice(), "sealed") == null); // not tombstoned ⇒ silent
+}
+
+// ── slice 5b: Grid / Border / focus + routed input ────────────────────────────────────────────────
+var test_key_hits: u32 = 0;
+fn testKeyHandler(c: *Control, k: u21) bool {
+    _ = c;
+    _ = k;
+    test_key_hits += 1;
+    return true;
+}
+
+test "Grid: fixed + star columns resolve; children land in their cells" {
+    var a = TextBlock.init("A");
+    var b = TextBlock.init("B");
+    const cols = [_]Track{ .{ .fixed = 10 }, .{ .star = 1 } };
+    const rows = [_]Track{.auto};
+    const kids = [_]*Control{ &a.control, &b.control };
+    const place = [_]GridPos{ .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 1 } };
+    var g = Grid.init(&cols, &rows, &kids, &place);
+    _ = g.control.measure(.{ .w = 40, .h = 5 });
+    g.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 5 });
+    try testing.expectEqual(@as(u16, 0), a.control.rect.x); // col0 at x=0
+    try testing.expectEqual(@as(u16, 10), a.control.rect.w); // fixed 10
+    try testing.expectEqual(@as(u16, 10), b.control.rect.x); // col1 starts after the fixed col
+    try testing.expectEqual(@as(u16, 30), b.control.rect.w); // the star column takes the remaining 30
+}
+
+test "Grid: two star columns split the space by weight" {
+    var a = TextBlock.init("A");
+    var b = TextBlock.init("B");
+    const cols = [_]Track{ .{ .star = 1 }, .{ .star = 3 } };
+    const rows = [_]Track{.auto};
+    const kids = [_]*Control{ &a.control, &b.control };
+    const place = [_]GridPos{ .{ .col = 0 }, .{ .col = 1 } };
+    var g = Grid.init(&cols, &rows, &kids, &place);
+    _ = g.control.measure(.{ .w = 40, .h = 2 });
+    g.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 2 });
+    try testing.expectEqual(@as(u16, 10), a.control.rect.w); // 1/4 of 40
+    try testing.expectEqual(@as(u16, 30), b.control.rect.w); // 3/4 of 40
+}
+
+test "Border: adds a one-cell frame; child is inset; corners + content drawn" {
+    var t = TextBlock.init("hi");
+    var bd = Border.init(&t.control);
+    const d = bd.control.measure(.{ .w = 20, .h = 5 });
+    try testing.expectEqual(@as(u16, 4), d.w); // "hi" (2) + 2
+    try testing.expectEqual(@as(u16, 3), d.h); // 1 + 2
+    bd.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 3 });
+    try testing.expectEqual(@as(u16, 1), t.control.rect.x); // child inset by one cell
+    try testing.expectEqual(@as(u16, 1), t.control.rect.y);
+    var s = try Surface.init(testing.allocator, 4, 3);
+    defer s.deinit(testing.allocator);
+    bd.control.render(&s);
+    try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "┌"));
+    try testing.expect(std.mem.eql(u8, s.at(3, 0).glyph(), "┐"));
+    try testing.expect(std.mem.eql(u8, s.at(0, 2).glyph(), "└"));
+    try testing.expect(std.mem.eql(u8, s.at(3, 2).glyph(), "┘"));
+    try testing.expect(std.mem.eql(u8, s.at(1, 1).glyph(), "h")); // child content inside the frame
+}
+
+test "FocusRing: tab cycles focus + routes other keys to the focused control" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    a.control.on_key = testKeyHandler;
+    b.control.on_key = testKeyHandler;
+    const items = [_]*Control{ &a.control, &b.control };
+    var ring = FocusRing.init(&items);
+    try testing.expect(a.control.sem_state.focused);
+    try testing.expect(!b.control.sem_state.focused);
+    test_key_hits = 0;
+    try testing.expect(ring.handleKey('x')); // routed to the focused control (a)
+    try testing.expectEqual(@as(u32, 1), test_key_hits);
+    try testing.expect(ring.handleKey('\t')); // Tab → focus moves to b
+    try testing.expect(!a.control.sem_state.focused);
+    try testing.expect(b.control.sem_state.focused);
+    try testing.expect(ring.handleKey(0x19)); // Shift-Tab → back to a (wraps)
+    try testing.expect(a.control.sem_state.focused);
 }
