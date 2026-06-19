@@ -8,6 +8,15 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — the structured-wire semantic encoder (`SemanticWire`) (2026-06-19, `arm-uconsole`)
+`semantic/wire_sink.zig` — a structured-wire encoder sink (sibling to the test-only `SemanticText`): it
+emits TYPED `open`/`tomb`/`close` events (role/state/name + cap-attenuated verbs as enum values, not
+`@tagName` strings) with `serialize`/`Reader` for a paged byte stream. Allocator-free (`.bss` + `FixedBuf`
+clamp). The cross-process projection format — the wire-side answer to "don't flatten structure at a
+boundary" (the text sink stays a debug/test projection). Host-tested; re-exported as `prism.SemanticWire`/
+`SemEvent`/`SemEventKind`/`SemWireReader`. (Landed with the Enix M2 slice-1 adoption — the compositor runs
+`semanticView(caps, SemanticWire)` and pages it over `WIN_SEM_READ`.)
+
 ## prism — legible `font8x8` (2026-06-19, `arm-uconsole`)
 `render/framebuffer.font8x8` now ships the full printable-ASCII set (0x20–0x7E) — the public-domain
 `font8x8_basic` VGA-ROM glyphs (Daniel Hepper's PD project / Marcel Sondaar's PD VGA ROM), transcribed

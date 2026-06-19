@@ -27,10 +27,11 @@ title + state/trigger + pointer. prism = the capability-shaped UI toolkit at `an
   window-relative `WIN_EV_CLICK` into `pointerDown`, set `hovered` from `pointerMove`. Completes the
   `hovered` affordance AND unblocks any click-driven prism app; retires `user/progman_hit.zig`. Also
   underpins the overlay-layer controls (ContextMenu/Popup/Tooltip).
-- **M2 — the cap-gated semantic tree over the window protocol** — expose `semanticView(cap_set)` over the
-  display-server's DM24a channel so an agent reads/invokes the window by verb (no scraping). **Fires the
-  parked semantic-UI red-team** (`../../../docs/design/semantic-ui.md`) — run it before the cap-projection
-  BINDS. See `../../../docs/design/display-server.md`.
+- **M2 slice-1 — cap-gated semantic READ over the wire — DONE (QEMU `ok 31/32/33`, 2026-06-19).** The
+  `SemanticWire` structured encoder + the Enix `WIN_SEM_READ` op project a window's tree over DM24a,
+  enforcement keyed on `m.source` (red-team RULED before the bind — `../../../docs/design/semantic-ui.md`).
+  **Slice-2 (deferred):** cross-process `WIN_SEM_INVOKE` (drive a verb, re-check the cap, Denied-on-guess);
+  rich policy; relocate the tree from the compositor into each app. See `../../../docs/design/display-server.md`.
 - **M2-FLAGSHIP — rewrite `progman` with prism** (the real first consumer; `display-server.md` §DM24c). progman
   IS two lists (LAUNCH set + RUNNING pane) + a selection cursor + click hit-testing + launch/focus actions —
   prism's exact primitives, hand-rolled today (pixel rows, glyph loop, `progman_hit.zig`, render-every-frame).
