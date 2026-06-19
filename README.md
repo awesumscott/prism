@@ -22,9 +22,12 @@ core/         geometry · cell (Color/Cell) · surface · control (protocol + se
 reactivity/   signal — explicit-deps Signal(T)
 text/         unicode — grapheme segmentation + display width (regen via tools/gen-unicode.py) · cp437 (VGA-text encoding)
 render/       draw (paint) · compositor (ANSI diff) · vga_text (CP437 text-mode) · framebuffer (cell→pixels)
-controls/     text_block · button · checkbox · list  the widgets (list = dynamic, arena-built)…
-  panels/       stack_panel · grid                 …layout containers
-  decorators/   border                             …single-child wrappers
+controls/     leaves — text_block · button · checkbox · list · text_input · progress_bar · radio_button ·
+                combo_box · slider · numeric_up_down · separator · image · scroll_bar; composites —
+                group_box · tab_control · scroll_viewer · expander · tool_bar · tree_view · table_view ·
+                status_bar; value APIs — message_box · menu  (a neutral concept + per-backend mapping each)
+  panels/       stack_panel · grid · canvas · dock_panel · wrap_panel · uniform_grid   …layout containers
+  decorators/   border                                                                 …single-child wrappers
 input/        focus — FocusRing + routed input
 scheduling/   scheduler — the dirty-flag frame scheduler
 semantic/     projection (semanticView · invokeAction) · text_sink (SemanticText)
@@ -93,10 +96,32 @@ idle frame entirely (no relayout, no paint, no present); the `-Dlive` loop and a
 that the semantic projection uses to *hide* an action is re-checked on invoke, so a guessed hidden verb
 is still `Denied`. Handlers write `Signal`s, so a verb produces a reactive update.
 
-**Next:** adoption into Enix as the display-server **DM4** foundation — a window becomes a cap-gated
-semantic tree. That's the first *real* second consumer, which fires the design's red-team (see
-`docs/design/semantic-ui.md`). Standalone tails: full UAX-#29 (regenerate the Unicode tables / drop in a
-lib behind the seam), per-subtree incremental measure, a pixel `Surface` backend.
+## Slice 6+ — the control surface, theming, and Enix adoption (done)
+
+**A broad control set** (`controls/`): the leaves, composites, layout panels, and value APIs listed in the
+source map above — the VB6/WPF/Avalonia/GTK/Cocoa parity set. Each is a *neutral prism concept* with a cell
+render + semantic face, and (where it's a native widget) a `WidgetKind` the win32 backend maps to a real
+USER32/commctrl control. The `examples/gallery` (headless) and `examples/live_gallery` (`run-live_gallery`,
+interactive terminal) compose ~20 of them in one tree.
+
+**Theming** (`core/theme.zig`): a `Theme` is a function from semantic role → tokens
+(`{bg,fg,accent,danger,hover,border,bevel_light,bevel_dark}` + `Density`), carried per-window on
+`Surface.theme` — **not** folded into `LayoutContext` (per-projection measurement *mechanism* vs per-user
+appearance *policy*: a different authority + lifetime; a pixel backend BUILDS its LayoutContext font metrics
+*from* the theme — composition, not merge). Presets: `default` (black/green hacker), `light`,
+`high_contrast`, `classic`. Controls resolve colors through `s.theme`; bevel tokens drive raised/recessed
+elevation. (`docs/design/theming.md`.)
+
+**Win32 native projection** (`backends/win32.zig`): the fourth projection — the same `Control` tree drives
+real USER32 widgets (an HWND per leaf) with GDI text measurement, reactive `sync()`, native menus
+(HMENU + accelerators), MessageBox, a status bar, and change-event wiring (tab swap, slider/combo events).
+Windows-only; cross-compiles `-Dtarget=x86_64-windows-gnu`.
+
+**Enix adoption — DM4 M0 (done):** prism compiles into an Enix ring-3 ELF and renders a `Control` tree to a
+cell `Surface` (`user/prismdemo.zig`, QEMU-TAP asserted). **Next:** M1 (present the Surface to the screen via
+`render/vga_text.zig` / `render/framebuffer.zig` + keyboard input), M2 (the cap-gated `semanticView` over the
+display-server window protocol — the design's red-team trigger, `docs/design/semantic-ui.md`). Standalone
+tails: full UAX-#29 behind the unicode seam, per-subtree incremental measure, a pixel `Surface` backend.
 
 ## Run
 
