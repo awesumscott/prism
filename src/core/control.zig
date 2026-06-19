@@ -31,6 +31,10 @@ pub const WidgetKind = enum {
     checkbox,
     edit, // single-line editable text field (TextInput → win32 EDIT / GTK Entry)
     progress, // horizontal fill indicator (ProgressBar → win32 msctls_progress32 / GtkProgressBar)
+    // ── append-only (sibling agents may add variants on distinct lines) ──────────────────────────
+    radio, // mutually-exclusive toggle (RadioButton → win32 BS_AUTORADIOBUTTON / GtkRadioButton)
+    combo, // single-selection dropdown (ComboBox → win32 COMBOBOX / GtkComboBox)
+    slider, // bound numeric in [min,max] (Slider → win32 msctls_trackbar32 / GtkScale)
 };
 pub const NativeWidget = struct {
     kind: WidgetKind,

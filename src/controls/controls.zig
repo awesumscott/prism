@@ -10,6 +10,9 @@ pub const List = @import("list.zig").List;
 pub const TextInput = @import("text_input.zig").TextInput;
 pub const TextInputTyped = @import("text_input.zig").TextInputTyped;
 pub const ProgressBar = @import("progress_bar.zig").ProgressBar;
+pub const RadioButton = @import("radio_button.zig").RadioButton;
+pub const ComboBox = @import("combo_box.zig").ComboBox;
+pub const Slider = @import("slider.zig").Slider;
 
 const panels = @import("panels/panels.zig");
 pub const StackPanel = panels.StackPanel;
@@ -31,6 +34,9 @@ test {
     _ = @import("list.zig");
     _ = @import("text_input.zig");
     _ = @import("progress_bar.zig");
+    _ = @import("radio_button.zig");
+    _ = @import("combo_box.zig");
+    _ = @import("slider.zig");
     _ = panels;
     _ = decorators;
 }
