@@ -8,6 +8,37 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism wave 7 — overlay layer, runApp, Console/Repl, win32 native enrich + owner-draw (2026-06-19, `arm-uconsole`)
+The second fan-out wave: the first paint-above-tree subsystem, the multi-projection entry point, the
+shell's reusable core, and the native projection's completion. Host-tested + Windows cross-build green.
+- **Overlay / z-layer** (`render/overlay.zig` → `prism.OverlayLayer`) — a fixed-depth stack of
+  `{ control, rect }` entries rendered OVER an already-painted Surface (last-painted-wins) and hit-tested
+  top-down BEFORE the main tree; absolute coordinates (same space as arranged rects); the layer is a pure
+  mechanism, dismiss/modality policy stays with the host. First consumers: **ContextMenu**
+  (`context_menu.zig`, over the neutral `menu.MenuItem` model, cap-checked activate), **Popup/Flyout**
+  (`popup.zig`, anchored transient container, host-owned light-dismiss), **Tooltip** (`tooltip.zig`,
+  hover-triggered label, edge-flip + clamp).
+- **`runApp` — the multi-projection entry point** (`backends/run_app.zig` → a new backend-layer `prism_app`
+  module; core stays backend-free). `runApp(buildTree, .{ .mode })` builds the platform-free tree once and
+  dispatches to `Mode.{terminal,window,native,semantic}`, comptime-gating backends per target (win32 only
+  on Windows; an Enix present seam stubbed for a later wave). `window` mode = cell→pixels via
+  `framebuffer.present` to an in-memory `Framebuffer` (the exact path Enix M1 reuses; `--ppm` dumps it).
+  `examples/app_tree.zig` lifts ONE shared tree; `dashboard` + `runapp_demo` both drive it; the same source
+  is now presentable terminal / framebuffer / native / cap-gated-agent — four ways from one tree.
+- **Console + Repl** (`controls/console.zig`, `controls/repl.zig`) — the shell's reusable core: a
+  fixed-capacity scrollback ring + an editable input line (submit→`on_submit`, scroll Up/Down/PgUp/PgDn,
+  auto-follow unless scrolled up) and a Repl wrapping it (command-history ring with Up/Down recall, a
+  suffix-only Tab completion seam, `on_eval`). No allocator dep — freestanding-safe for the Enix shell.
+- **win32 native enrich + owner-draw fallback** — TreeView→`SysTreeView32` + TableView→`SysListView32`
+  report mode (new `.tree`/`.table` `WidgetKind` + node-forest/column-schema descriptors); and the
+  **"drawn-controls-within-native"** owner-draw fallback: a composite (`widget == null`, `vtable.owner_draw`)
+  gets a `PrismOwnerDraw` child whose WM_PAINT rasterizes the control's cell Surface to a top-down BI_RGB DIB
+  (`SetDIBitsToDevice`) — "native where mapped, DRAWN where not", completing the native projection (the
+  cell→DIB logic is host-tested in `render/framebuffer.zig`; win32 owns only the GDI plumbing). Flagged on
+  Card/Calendar/PropertyGrid/NumericUpDown (one line each to opt more in). An **exhaustiveness guard**
+  (else-less `WidgetKind` switches → a new variant is a compile error, never a silent blank) + the missing
+  `InitCommonControlsEx`/comctl32 link landed too. Win32 struct-layout guess-list recorded for a Windows run.
+
 ## prism wave 6 — control breadth + the hit-test primitive (2026-06-19, `arm-uconsole`)
 A fan-out wave adding 17 new cell-composite controls (each its own file, `widget = null` — no native
 mapping yet; that's a separate win32 track) plus the pointer/hit-test core. Host-tested + Windows

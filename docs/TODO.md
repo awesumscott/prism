@@ -49,50 +49,22 @@ title + state/trigger + pointer. prism = the capability-shaped UI toolkit at `an
   `Theme` + controls so the SSD title bar / tabs are prism-drawn: one theme contract, two consumers (the
   `earn-binding-status` recurrence). The pane-offset bar renderer DM24b wants could be a prism layout.
 
-## Multi-projection entry point — one program, pick the projection (`runApp(buildTree, mode)`)
-The founding thesis ("one retained tree, many projections per node") made a *runtime option*: the SAME
-prism program runs in a terminal, as a graphical window, or as native OS widgets, chosen by a flag — not a
-build-time fork. The bones already exist: `LayoutContext` is threaded through `measure` (not a global)
-*precisely* so multiple projections can coexist in one process (see its doc-comment), and the tree is
-unit-polymorphic (only text-shaped numbers are unit-specific).
-- **What's already shared vs. what differs.** The `Control` tree + the VM/`Signal`s/handlers + the semantic
-  face ARE the whole program — platform-free, byte-identical across every backend. Only the ~10-line *driver*
-  differs (which runtime you hand the tree to + its loop). Today the examples just don't share a file
-  (`dashboard.zig` imports `prism_terminal`; `win32_window.zig` imports `prism_win32`) — lift the
-  tree-building into one `buildTree` fn both call and the duplication is gone.
-- **The entry point: `runApp(buildTree, .{ .mode = … })`** — a small dispatcher that **comptime-gates the
-  backends the target supports** (win32 compiles only on Windows; the host TTY needs std.os; Enix uses its own
-  present path) and **picks among the available ones at runtime** (a `--mode {terminal,window,native}` flag).
-  The program author writes the tree once and never names a backend.
-- **The clean, free toggle is cell ↔ framebuffer.** These are the SAME render path rasterized two ways — the
-  cell `Surface` either becomes ANSI text (`prism_terminal`) or pixels-via-bitmap-font
-  (`prism.framebuffer.present`). So **every** control works in both with ZERO per-control effort and the UI is
-  genuinely the same. This pair is the "run in a terminal OR as a graphical window, same binary, one flag" —
-  basically free once `runApp` exists. (On Enix this is the cell console vs. the M1 windowed-pixel present.)
-- **Native-widget (HWND) mode is the special projection — best-effort-native, not pixel-identical.** It does
-  NOT rasterize the cell render; it DELEGATES to the OS (the OS draws the button). Consequences: (a) it's
-  "looks native," not "looks identical" — usually what you want (native on Windows, themed-cell in a
-  terminal), so *semantic* parity is the goal, not pixel parity; (b) it only covers controls with a native
-  mapping — the composite controls (`widget = null`: TreeView/TableView/Expander/ScrollViewer/…) currently
-  create no HWND and would render **blank** in native mode. To make native mode complete needs a **cell→
-  owner-draw pixel fallback** for unmapped controls (a child window the framebuffer path fills) — otherwise
-  accept partial native. So native mode = "native where mapped, drawn where not."
-- **What a clean `--mode` needs, in order:** (1) the `runApp(buildTree, mode)` dispatcher above; (2) **mouse
-  hit-testing** — terminal mode is keys-only, but window/native modes are pointer-driven and the shared
-  handlers need `hitTest(root, x, y) → ?*Control` (the M1.5 item in the Enix-adoption ladder above — shared
-  prereq); (3) the **cell→owner-draw fallback** in the native backend for composite controls (or ship native
-  mode as best-effort).
-- **The payoff.** Combined with the semantic projection, ONE prism source is already presentable **four
-  ways** — terminal, framebuffer/GUI, native widgets, and a cap-gated agent tree — from one tree. `runApp`'s
-  `--mode` just turns choosing among the *render* ones into a runtime decision instead of a build-time one;
-  the agent projection rides alongside any of them. A `runApp` is also the natural home for the prism-shell
-  and a multi-projection demo (the same gallery shown three ways). Trigger: after M1 (so `window` mode has a
-  present path) + the hit-test piece; `native` completeness rides the cell-fallback.
+## Multi-projection entry point — `runApp(buildTree, mode)` — BUILT (wave 7)
+ONE prism source is now presentable **four ways** — terminal / framebuffer-GUI / native-widgets /
+cap-gated-agent — from one tree. `runApp(buildTree, .{ .mode })` (`backends/run_app.zig`, the `prism_app`
+backend-layer module — core stays backend-free) comptime-gates backends per target + picks at runtime;
+`examples/app_tree.zig` lifts one shared tree (`dashboard` + `runapp_demo` drive it); the cell↔framebuffer
+toggle + the native owner-draw fallback (wave 7 win32) + `hitTest` (wave 6) all landed. **Remaining:**
+- **The Enix present seam** — `window` mode on Enix routes to the M1 windowed-pixel present (Enix-adoption
+  ladder above); the `run_app.zig` Enix arm is a stub today. Rides Enix M1.
+- **Native-mode pointer wiring** — window/native modes are pointer-driven; the `hitTest`/`pointerDown`
+  primitives exist (wave 6) but the win32/native loop isn't yet routing them into the tree (the M1.5 shape,
+  on the native side). Owner-draw composites are display-only until then (their clicks aren't forwarded).
 
 ## The prism shell — "a shell in / for prism" (new arc)
-- **A `Console` / scrollback control** — a prism widget owning a ring of text lines + an input line, with
-  wrapping, a scroll offset (reuse `ScrollViewer`/`ScrollBar`), and a bound input `Signal`. The reusable
-  piece both a terminal-emulator window and a REPL pane need.
+- *(BUILT wave 7: the `Console`/scrollback control (`controls/console.zig`) + a `Repl` pane
+  (`controls/repl.zig`, history + completion seam) — the reusable core. `out_sig`/bound-input + Unicode
+  caret-width correction are documented follow-ons.)*
 - **A prism-based Enix shell front-end** — a TUI shell built on prism (the `Console` control + a command
   input + optionally a `TreeView` file browser over the VFS + a status bar), augmenting/replacing `user/
   sh.zig`'s bare line UI. Rides M1 (it needs a present path). The dogfood consumer that exercises the whole
@@ -104,27 +76,30 @@ unit-polymorphic (only text-shaped numbers are unit-specific).
 *(Wave 6 built the bulk as cell-composites — SplitView, Accordion, DatePicker/Calendar/TimePicker,
 ColorPicker, TextArea, Card, Badge, Tag, Avatar, Breadcrumb, Pagination, Stepper, PropertyGrid, Spinner;
 see CHANGELOG. Remaining below need the overlay layer or are deepening follow-ons.)*
-- **ContextMenu** (right-click popup) + **Popup / Flyout** — reuse the neutral `Menu` model; needs a
-  z-ordered overlay layer (the first prism concept that paints ABOVE the main tree).
-- **Tooltip** — hover-triggered transient label (rides the overlay layer + the theme `hover` token).
+- *(BUILT wave 7: the overlay/z-layer (`render/overlay.zig` → `prism.OverlayLayer`) + ContextMenu + Popup/
+  Flyout + Tooltip. Remaining overlay follow-ons: ContextMenu submenu expansion (a branch item fires
+  nothing today); a completion-candidates popup (Popup+List); native popup mappings — ContextMenu→
+  `TrackPopupMenu`, Tooltip→`TTM_*`, Popup→a layered window.)*
 - **SplitView pointer-drag** — hit-test the divider cell + drag to a new ratio via `setRatio` (keyboard
   divider shipped); rides the hit-test primitive. **PropertyGrid inline editing** (inlay a TextInput on the
   selected row) + **TextArea `out_sig`** (a multi-line value carrier) + **RichText / styled-run** variant —
   per-control deepening follow-ons.
 
 ## Native-widget projection — win32 enrich
-- **Native mappings for the composite controls** — TreeView→SysTreeView32, TableView→SysListView32
-  (report mode), NumericUpDown→msctls_updown32, ToolBar→a rebar/toolbar, ScrollBar→native scrollbar.
-  Render compositely today (`widget` null or reusing `.slider`); native mapping needs new `WidgetKind`
-  variants + richer descriptors (the node forest / column schema). Trigger: a native-fidelity pass.
+*(BUILT wave 7: TreeView→SysTreeView32 + TableView→SysListView32 (`.tree`/`.table` + node-forest/column
+descriptors); the cell→DIB owner-draw fallback for composites; the exhaustiveness guard (else-less switches
+→ a new variant is a compile error); InitCommonControlsEx/comctl32. Remaining below.)*
+- **Native mappings — the rest** — NumericUpDown→msctls_updown32 (needs a multi-HWND-per-control realize
+  map for the buddy EDIT), ToolBar→a rebar/toolbar, ScrollBar→native scrollbar (currently `.slider`).
+- **Owner-draw composites → interactive** — owner-draw children are display-only today; hit-test the DIB
+  child → `invokeAction` to forward clicks; a fuller owner-draw font than the built-in 8×8; flag `owner_draw`
+  on the remaining composites (one line each); incremental tree/table content diff in `sync()` (re-population
+  isn't incremental today; selection is OS-driven) + drive the prism cursor from `WM_NOTIFY` (`TVN_*`/`LVN_*`).
 - **List selection model** — give `List` a `selected` index + bindable `Signal(usize)` (like ComboBox),
   then wire the win32 `LBN_SELCHANGE` notify (decoded but unrouted today — no target).
 - **TabControl native polish** — `rebuildBody` re-realizes the whole subtree on each switch (a per-page
   show/hide HWND cache avoids the churn); `title_cache` is capped at 32 + uses `@constCast` (the documented
   single-window assumption).
-- **Win32 exhaustive-switch fragility** — every new `WidgetKind` breaks `win32.zig`'s three exhaustive
-  switches at compile time (caught every wave by the integration gate). Add a coverage test or a default arm
-  so a new neutral control can't silently break the native build.
 
 ## Theming — deepen the contract (`../../../docs/design/theming.md`)
 - **Owner-draw themed path** — standard win32 controls draw their own colors from the OS visual style; to
