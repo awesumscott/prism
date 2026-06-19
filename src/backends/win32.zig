@@ -542,25 +542,31 @@ const cls_status: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctl
 // measurement (GetTextExtentPoint32W against the window's DEFAULT_GUI_FONT) and whose `line_height` is
 // the font's tmHeight.
 //
-// SINGLE-WINDOW ASSUMPTION: `LayoutContext.textWidth` is a plain `fn([]const u8) u16` with no context
-// pointer, so the measure fn reads MODULE-LEVEL state — the GUI font + a screen DC + the cached line
-// height, all set by `Window.present` for the current window. The win32 backend is single-window-at-a-
-// time today, so one global measure font is correct; a future multi-window backend must thread the
-// font through `measure` (the LayoutContext lives in the layout protocol, so that's a protocol change,
-// not a win32-local one — noted in docs/rendering-projections.md's multi-window omission).
+// MULTI-WINDOW: `LayoutContext.textWidthFn` takes an opaque `?*const anyopaque` context (the new
+// protocol). The win32 backend passes a `*const WinMeasureCtx` so each window carries its own font
+// metrics with no module-level globals shared between windows. The font is primed once per `present`
+// and stored in `Window.measure_ctx` (on-stack in the window object). See `LayoutContext` in
+// `core/layout.zig` for the protocol design.
 const FALLBACK_CHAR_W: u16 = 8; // used only before `present` primes the GDI font (e.g. a stray measure)
 const FALLBACK_CHAR_H: u16 = 20;
-var measure_font: HFONT = null; // the DEFAULT_GUI_FONT children use; set in `present`
-var measure_line_h: u16 = FALLBACK_CHAR_H; // tmHeight of `measure_font`, cached in `present`
-var measure_char_w: u16 = FALLBACK_CHAR_W; // tmAveCharWidth of `measure_font` — the px-per-cell unit width
 
-/// Real GDI text width: get a screen DC, select the GUI font, measure the UTF-16 string, restore +
-/// release. Falls back to the cell-approximation if the font isn't primed yet or any GDI call fails.
-fn gdiTextWidth(s: []const u8) u16 {
-    if (measure_font == null) return prism.unicode.displayWidth(s) *| FALLBACK_CHAR_W;
+/// Per-window GDI font metrics. Stored in `Window.measure_ctx` and passed as `text_ctx` in the pixel
+/// `LayoutContext` so each window carries independent metrics (no module-level globals between windows).
+pub const WinMeasureCtx = struct {
+    font: HFONT = null,
+    line_h: u16 = FALLBACK_CHAR_H,
+    char_w: u16 = FALLBACK_CHAR_W,
+};
+
+/// Real GDI text width: reads the font from the `WinMeasureCtx` in `ctx`, gets a screen DC, selects
+/// the font, measures the UTF-16 string, restores + releases. Falls back to the cell-approximation if
+/// the font isn't primed yet or any GDI call fails.
+fn gdiTextWidth(ctx: ?*const anyopaque, s: []const u8) u16 {
+    const mc: *const WinMeasureCtx = if (ctx) |p| @ptrCast(@alignCast(p)) else return prism.unicode.displayWidth(s) *| FALLBACK_CHAR_W;
+    if (mc.font == null) return prism.unicode.displayWidth(s) *| FALLBACK_CHAR_W;
     const dc = GetDC(null) orelse return prism.unicode.displayWidth(s) *| FALLBACK_CHAR_W;
     defer _ = ReleaseDC(null, dc);
-    const prev = SelectObject(dc, measure_font);
+    const prev = SelectObject(dc, mc.font);
     defer _ = SelectObject(dc, prev); // restore the DC's original font
     var buf: [512]u16 = undefined;
     const n = std.unicode.utf8ToUtf16Le(buf[0..], s) catch return prism.unicode.displayWidth(s) *| FALLBACK_CHAR_W;
@@ -576,35 +582,36 @@ fn gdiTextWidth(s: []const u8) u16 {
 // slot by the standard control chrome so each native widget gets its real height (text still draws at the
 // font size; this only sizes the slot, and only in the win32 pixel projection — the cell path is unaffected).
 const CONTROL_CHROME_PX: u16 = 8;
-fn pxLineHeight() u16 {
-    return measure_line_h +| CONTROL_CHROME_PX;
+fn pxLineHeightOf(mc: WinMeasureCtx) u16 {
+    return mc.line_h +| CONTROL_CHROME_PX;
 }
 
-/// Prime `measure_font` + `measure_line_h` from the window's GUI font (DEFAULT_GUI_FONT — the same font
-/// `realize` sends children via WM_SETFONT). Call once in `present`, before laying out.
-fn primeMeasureFont() void {
-    measure_font = @ptrCast(GetStockObject(DEFAULT_GUI_FONT));
-    measure_line_h = FALLBACK_CHAR_H;
-    measure_char_w = FALLBACK_CHAR_W;
-    if (measure_font == null) return;
+/// Prime GDI font metrics from the DEFAULT_GUI_FONT (the same font `realize` sends children via
+/// WM_SETFONT). Returns a `WinMeasureCtx` stored in `Window.measure_ctx` before laying out — each
+/// window gets its own metrics with no shared module-level globals between windows.
+fn primeMeasureFont() WinMeasureCtx {
+    var mc = WinMeasureCtx{};
+    mc.font = @ptrCast(GetStockObject(DEFAULT_GUI_FONT));
+    if (mc.font == null) return mc;
     if (GetDC(null)) |dc| {
         defer _ = ReleaseDC(null, dc);
-        const prev = SelectObject(dc, measure_font);
+        const prev = SelectObject(dc, mc.font);
         defer _ = SelectObject(dc, prev);
         var tm: TEXTMETRICW = undefined;
         if (GetTextMetricsW(dc, &tm) != 0 and tm.tmHeight > 0) {
-            measure_line_h = @intCast(tm.tmHeight);
-            if (tm.tmAveCharWidth > 0) measure_char_w = @intCast(tm.tmAveCharWidth);
+            mc.line_h = @intCast(tm.tmHeight);
+            if (tm.tmAveCharWidth > 0) mc.char_w = @intCast(tm.tmAveCharWidth);
         }
     }
+    return mc;
 }
 
-// The pixel layout context is built per-`present` (so it reads the freshly-primed metrics). `Grid.Track.
+// The pixel layout context is built per-`present` from the window's own `WinMeasureCtx`. `Grid.Track.
 // fixed` is an ABSTRACT (cell) unit — `fixed = 12` means "12 character-cells wide", scaled to pixels by
 // `unit_w`/`unit_h`. So unit_w = the font's average char width and unit_h = its line height (NOT 1 — that
 // made a 12-cell label column 12 device pixels, ~2 chars, clipping cell-authored trees like the gallery).
-fn layoutPx() prism.LayoutContext {
-    return .{ .textWidth = gdiTextWidth, .line_height = pxLineHeight(), .unit_w = measure_char_w, .unit_h = measure_line_h };
+fn layoutPx(mc: *const WinMeasureCtx) prism.LayoutContext {
+    return .{ .textWidthFn = gdiTextWidth, .text_ctx = mc, .line_height = pxLineHeightOf(mc.*), .unit_w = mc.char_w, .unit_h = mc.line_h };
 }
 
 /// Map a ProgressBar's 0.0–1.0 `value` onto the native PROGRESS_RANGE (clamped) for `PBM_SETPOS`.
@@ -1105,6 +1112,10 @@ pub const Window = struct {
     n_widgets: usize = 0,
     widgets: [MAX_WIDGETS]WidgetEntry = undefined, // control → child-HWND map (resize + WM_COMMAND)
     prev_radio: bool = false, // realize-walk state: was the previous HWND-creating widget a radio? (WS_GROUP)
+    /// Per-window GDI font metrics — primed once in `present` from DEFAULT_GUI_FONT and stored here
+    /// so `layoutTree` can build a `LayoutContext` with `text_ctx = &self.measure_ctx` (no globals).
+    /// Each `Window` instance carries its own metrics, enabling independent multi-window measurement.
+    measure_ctx: WinMeasureCtx = .{},
     // Menu command table: index = (menu command id − MENU_ID_BASE). A leaf MenuItem's {action, ctx} is
     // recorded at its assigned id when the bar is built, so a WM_COMMAND whose id ≥ MENU_ID_BASE routes
     // to its action. Menu ids live ABOVE the widget id range, so the two never collide.
@@ -1263,7 +1274,10 @@ pub const Window = struct {
         self.n_widgets = 0;
         self.prev_radio = false;
         _ = SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, @bitCast(@intFromPtr(self)));
-        primeMeasureFont(); // prime the module-level GDI measure font (single-window assumption) before layout
+        // Prime this window's GDI font metrics and store them in `self.measure_ctx`. The pixel
+        // LayoutContext carries a pointer to `self.measure_ctx`, so each window measures with its
+        // own font — no module-level globals shared between windows.
+        self.measure_ctx = primeMeasureFont();
         self.layoutTree();
         try self.realize(root);
         // The realize pass paints the initial state; clear render-dirty so the first `sync()` tick is a
@@ -1277,7 +1291,7 @@ pub const Window = struct {
         _ = GetClientRect(self.hwnd, &rc);
         const w: u16 = @intCast(@max(0, rc.right - rc.left));
         const h: u16 = @intCast(@max(0, rc.bottom - rc.top));
-        _ = root.measure(.{ .w = w, .h = h }, layoutPx());
+        _ = root.measure(.{ .w = w, .h = h }, layoutPx(&self.measure_ctx));
         root.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
     }
 
