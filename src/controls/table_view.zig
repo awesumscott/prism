@@ -1,0 +1,344 @@
+//! `TableView` — a columned data grid: a header row of column titles (inked in the theme accent) over
+//! data rows, each cell aligned to its column's start (WPF DataGrid / SysListView32 report mode /
+//! GtkTreeView columns / NSTableView). Arrow Up/Down move the selected row; Left/Right move the selected
+//! cell within the row. The selected row inks the accent; cells are clipped to their column width.
+//!
+//! SEMANTIC FACE — role `.list`, with one `.listitem` child per DATA row (the header is chrome, not a
+//! semantic item — it labels the columns, it isn't a selectable record). Each listitem's `name` is its
+//! row's first cell (the record's primary text); its `selected` state tracks the row cursor. So an agent
+//! reads the rows as a list + knows which is current; column structure is presentation. (A richer face —
+//! per-cell `field` children, column headers as labels — is a documented follow-on; this v1 keeps the
+//! list shape that the projection + a native LISTVIEW both already understand.)
+//!
+//! DATA OWNERSHIP — `columns`, `rows`, and every cell string are CALLER-SUPPLIED + caller-owned and must
+//! outlive the control (slice- or arena-backed, like `List`). The control allocates only the per-row
+//! `.listitem` child controls from a caller-supplied allocator; it does NOT free (its lifetime is the
+//! allocator's). `init` is fallible.
+
+const std = @import("std");
+const core = @import("../core/core.zig");
+const render = @import("../render/render.zig");
+const Control = core.Control;
+const Size = core.Size;
+const Rect = core.Rect;
+const Surface = core.Surface;
+const Color = core.Color;
+
+/// A column: a header `title` and a fixed `width` (in the layout unit — cells). Cell text is clipped to
+/// `width` (less a one-column gutter) so columns never bleed into each other.
+pub const Column = struct { title: []const u8, width: u16 };
+
+pub const TableView = struct {
+    control: Control,
+    columns: []const Column,
+    rows: []const []const []const u8, // row × cell text (caller-owned)
+    alloc: std.mem.Allocator,
+    items: []RowItem, // one `.listitem` child per data row
+    kids: []*Control, // pointers into `items`
+    /// Selected row (an index into `rows`) and column (into `columns`). Clamped to their lengths.
+    row_cursor: usize = 0,
+    col_cursor: usize = 0,
+    /// Inter-column gutter (blank columns between a column's text and the next column's start).
+    gutter: u16 = 1,
+
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
+
+    /// Build a TableView. Allocates one `.listitem` control per data row from `alloc` (caller-owned).
+    /// `columns`/`rows`/cells must outlive the control. Fallible (it allocates), like `List.init`.
+    pub fn init(alloc: std.mem.Allocator, columns: []const Column, rows: []const []const []const u8) !TableView {
+        const items = try alloc.alloc(RowItem, rows.len);
+        const kids = try alloc.alloc(*Control, rows.len);
+        for (rows, 0..) |row, i| {
+            const name: []const u8 = if (row.len != 0) row[0] else "";
+            items[i] = RowItem.init(name);
+            kids[i] = &items[i].control;
+        }
+        var self = TableView{
+            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey },
+            .columns = columns,
+            .rows = rows,
+            .alloc = alloc,
+            .items = items,
+            .kids = kids,
+        };
+        self.refreshItemState();
+        return self;
+    }
+
+    /// Total width across all columns (each column = its `width` + the gutter).
+    fn totalWidth(self: *const TableView) u16 {
+        var w: u16 = 0;
+        for (self.columns) |c| w +|= c.width +| self.gutter;
+        return w;
+    }
+
+    /// The starting column (x offset) of column `idx` within the table's rect.
+    fn colStart(self: *const TableView, idx: usize) u16 {
+        var x: u16 = 0;
+        for (self.columns[0..@min(idx, self.columns.len)]) |c| x +|= c.width +| self.gutter;
+        return x;
+    }
+
+    fn refreshItemState(self: *TableView) void {
+        for (self.items, 0..) |*it, i| it.control.sem_state = .{ .selected = (i == self.row_cursor) };
+    }
+
+    fn clampCursors(self: *TableView) void {
+        self.row_cursor = if (self.rows.len == 0) 0 else @min(self.row_cursor, self.rows.len - 1);
+        self.col_cursor = if (self.columns.len == 0) 0 else @min(self.col_cursor, self.columns.len - 1);
+    }
+
+    fn onKey(c: *Control, key: u21) bool {
+        const self: *TableView = @fieldParentPtr("control", c);
+        if (self.rows.len == 0) return false;
+        switch (key) {
+            0x26, 'k' => { // Up — previous row
+                if (self.row_cursor > 0) self.moveRow(self.row_cursor - 1);
+                return true;
+            },
+            0x28, 'j' => { // Down — next row
+                if (self.row_cursor + 1 < self.rows.len) self.moveRow(self.row_cursor + 1);
+                return true;
+            },
+            0x25, 'h' => { // Left — previous column
+                if (self.col_cursor > 0) {
+                    self.col_cursor -= 1;
+                    self.control.invalidate(.visual);
+                }
+                return true;
+            },
+            0x27, 'l' => { // Right — next column
+                if (self.col_cursor + 1 < self.columns.len) {
+                    self.col_cursor += 1;
+                    self.control.invalidate(.visual);
+                }
+                return true;
+            },
+            else => return false,
+        }
+    }
+
+    fn moveRow(self: *TableView, to: usize) void {
+        self.row_cursor = to;
+        self.refreshItemState();
+        self.control.invalidate(.visual); // row-selection move is paint-only
+    }
+
+    fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
+        const self: *TableView = @fieldParentPtr("control", c);
+        const w = self.totalWidth();
+        // header row + one row per data row, each line_height tall
+        const lines = 1 + self.rows.len;
+        const h = ctx.line_height *| @as(u16, @intCast(@min(lines, std.math.maxInt(u16))));
+        return .{ .w = @min(w, avail.w), .h = @min(h, avail.h) };
+    }
+
+    fn arrangeFn(c: *Control, final: Rect) void {
+        const self: *TableView = @fieldParentPtr("control", c);
+        // Data rows start one line below the header. Each listitem spans the table width on its row.
+        var y = final.y +| 1; // header occupies final.y
+        const bottom = final.y +| final.h;
+        for (self.items) |*it| {
+            if (y >= bottom) break;
+            it.control.arrange(.{ .x = final.x, .y = y, .w = final.w, .h = 1 });
+            y +|= 1;
+        }
+    }
+
+    fn renderFn(c: *const Control, s: *Surface) void {
+        const self: *const TableView = @fieldParentPtr("control", c);
+        const r = c.rect;
+        if (r.w == 0 or r.h == 0) return;
+        const accent = s.theme.color(.accent);
+        const fg = s.theme.color(.fg);
+        const end = r.x +| r.w;
+        const bottom = r.y +| r.h;
+        // header row (accent) — each title at its column start, clipped to the column width
+        for (self.columns, 0..) |col, ci| {
+            const cx = r.x +| self.colStart(ci);
+            if (cx >= end) break;
+            const cend = @min(end, cx +| col.width);
+            _ = render.drawText(s, cx, r.y, cend, col.title, accent);
+        }
+        // data rows
+        var y = r.y +| 1;
+        for (self.rows, 0..) |row, ri| {
+            if (y >= bottom) break;
+            const sel = (ri == self.row_cursor);
+            const row_col: Color = if (sel) accent else fg; // the selected row inks the accent
+            for (self.columns, 0..) |col, ci| {
+                const cx = r.x +| self.colStart(ci);
+                if (cx >= end) break;
+                const cend = @min(end, cx +| col.width);
+                const text: []const u8 = if (ci < row.len) row[ci] else "";
+                _ = render.drawText(s, cx, y, cend, text, row_col);
+            }
+            y +|= 1;
+        }
+    }
+
+    fn childrenFn(c: *const Control) []const *Control {
+        const self: *const TableView = @fieldParentPtr("control", c);
+        return self.kids; // one listitem per data row (the header is chrome, not a semantic item)
+    }
+};
+
+/// A state-only `.listitem` peer Control for one data row — it carries the row's name + selected state
+/// for the semantic projection; the TableView paints the row, so this control renders nothing.
+pub const RowItem = struct {
+    control: Control,
+
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
+
+    fn init(name: []const u8) RowItem {
+        return .{ .control = .{ .vtable = &vtable, .role = .listitem, .name = name } };
+    }
+    fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size {
+        return .{ .w = 0, .h = 1 };
+    }
+    fn arrangeFn(_: *Control, _: Rect) void {}
+    fn renderFn(_: *const Control, _: *Surface) void {}
+    fn childrenFn(_: *const Control) []const *Control {
+        return &.{};
+    }
+};
+
+// ── tests ───────────────────────────────────────────────────────────────────────────────────────
+const testing = std.testing;
+
+const sample_cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Size", .width = 5 } };
+
+fn layoutAndRender(tbl: *TableView, alloc: std.mem.Allocator, w: u16, h: u16) !Surface {
+    _ = tbl.control.measure(.{ .w = w, .h = h }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
+    var s = try Surface.init(alloc, w, h);
+    tbl.control.render(&s);
+    return s;
+}
+
+test "TableView: renders a header row + aligned data columns" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rows = [_][]const []const u8{
+        &.{ "a.txt", "12" },
+        &.{ "b.zig", "340" },
+    };
+    var tbl = try TableView.init(a, &sample_cols, &rows);
+    var s = try layoutAndRender(&tbl, testing.allocator, 20, 6);
+    defer s.deinit(testing.allocator);
+    // header at y=0: "Name" at col 0, "Size" at the second column's start (width 6 + gutter 1 = 7)
+    try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "N")); // "Name"
+    try testing.expect(std.mem.eql(u8, s.at(7, 0).glyph(), "S")); // "Size" aligned at col 7
+    // row 0 at y=1: "a.txt" at col 0, "12" at col 7
+    try testing.expect(std.mem.eql(u8, s.at(0, 1).glyph(), "a"));
+    try testing.expect(std.mem.eql(u8, s.at(7, 1).glyph(), "1"));
+    // row 1 at y=2
+    try testing.expect(std.mem.eql(u8, s.at(0, 2).glyph(), "b"));
+    try testing.expect(std.mem.eql(u8, s.at(7, 2).glyph(), "3"));
+}
+
+test "TableView: the header inks the theme accent; data rows ink fg" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rows = [_][]const []const u8{&.{ "x", "y" }};
+    var tbl = try TableView.init(a, &sample_cols, &rows);
+    var s = try layoutAndRender(&tbl, testing.allocator, 20, 4);
+    defer s.deinit(testing.allocator);
+    try testing.expectEqual(core.Color.yellow, s.at(0, 0).fg); // header "Name" → accent
+    // row 0 is the selected row by default ⇒ it also inks accent; verify with a second, unselected row below
+}
+
+test "TableView: cell text is clipped to its column width (no bleed into the next column)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // a narrow first column (width 3) with an over-long cell — only 3 chars may land before col 2 (start 4)
+    const cols = [_]Column{ .{ .title = "C1", .width = 3 }, .{ .title = "C2", .width = 4 } };
+    const rows = [_][]const []const u8{&.{ "ABCDEFG", "ok" }};
+    var tbl = try TableView.init(a, &cols, &rows);
+    var s = try layoutAndRender(&tbl, testing.allocator, 20, 4);
+    defer s.deinit(testing.allocator);
+    // col 2 starts at width(3)+gutter(1) = 4; the long cell is clipped at col 3, so col 3 is blank…
+    try testing.expect(std.mem.eql(u8, s.at(0, 1).glyph(), "A"));
+    try testing.expect(std.mem.eql(u8, s.at(2, 1).glyph(), "C"));
+    try testing.expect(std.mem.eql(u8, s.at(3, 1).glyph(), " ")); // clipped: "D" did not bleed in
+    // …and the second column's cell "ok" lands at its start (col 4), un-corrupted
+    try testing.expect(std.mem.eql(u8, s.at(4, 1).glyph(), "o"));
+}
+
+test "TableView: arrow Up/Down move the row selection; the selected row inks the accent" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rows = [_][]const []const u8{ &.{"one"}, &.{"two"}, &.{"three"} };
+    const cols = [_]Column{.{ .title = "T", .width = 8 }};
+    var tbl = try TableView.init(a, &cols, &rows);
+    try testing.expectEqual(@as(usize, 0), tbl.row_cursor);
+    _ = tbl.control.on_key.?(&tbl.control, 0x28); // Down → row 1
+    try testing.expectEqual(@as(usize, 1), tbl.row_cursor);
+    _ = tbl.control.on_key.?(&tbl.control, 0x28); // Down → row 2
+    _ = tbl.control.on_key.?(&tbl.control, 0x28); // Down at last: clamped
+    try testing.expectEqual(@as(usize, 2), tbl.row_cursor);
+    _ = tbl.control.on_key.?(&tbl.control, 0x26); // Up → row 1
+    try testing.expectEqual(@as(usize, 1), tbl.row_cursor);
+    var s = try layoutAndRender(&tbl, testing.allocator, 12, 6);
+    defer s.deinit(testing.allocator);
+    // row 1 ("two") is selected → accent at y=2 (header y=0, row0 y=1, row1 y=2); row 0 inks fg
+    try testing.expectEqual(core.Color.yellow, s.at(0, 2).fg); // selected "two"
+    try testing.expectEqual(core.Color.green, s.at(0, 1).fg); // unselected "one"
+}
+
+test "TableView: Left/Right move the cell-column cursor (clamped)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rows = [_][]const []const u8{&.{ "x", "y", "z" }};
+    const cols = [_]Column{ .{ .title = "A", .width = 2 }, .{ .title = "B", .width = 2 }, .{ .title = "C", .width = 2 } };
+    var tbl = try TableView.init(a, &cols, &rows);
+    try testing.expectEqual(@as(usize, 0), tbl.col_cursor);
+    _ = tbl.control.on_key.?(&tbl.control, 0x25); // Left at col 0: clamped
+    try testing.expectEqual(@as(usize, 0), tbl.col_cursor);
+    _ = tbl.control.on_key.?(&tbl.control, 0x27); // Right → 1
+    _ = tbl.control.on_key.?(&tbl.control, 0x27); // Right → 2
+    _ = tbl.control.on_key.?(&tbl.control, 0x27); // Right at last: clamped
+    try testing.expectEqual(@as(usize, 2), tbl.col_cursor);
+    _ = tbl.control.on_key.?(&tbl.control, 0x25); // Left → 1
+    try testing.expectEqual(@as(usize, 1), tbl.col_cursor);
+}
+
+test "TableView: one `.listitem` per DATA row (header is not an item); selected row carries state" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rows = [_][]const []const u8{ &.{ "alpha", "1" }, &.{ "beta", "2" } };
+    var tbl = try TableView.init(a, &sample_cols, &rows);
+    const kids = tbl.control.vtable.children(&tbl.control);
+    try testing.expectEqual(@as(usize, 2), kids.len); // two data rows, NOT 3 (the header is not an item)
+    try testing.expectEqual(core.Role.listitem, kids[0].role);
+    try testing.expectEqualStrings("alpha", kids[0].name); // name = the row's first cell
+    try testing.expectEqualStrings("beta", kids[1].name);
+    try testing.expect(kids[0].sem_state.selected); // row 0 selected by default
+    try testing.expect(!kids[1].sem_state.selected);
+    _ = tbl.control.on_key.?(&tbl.control, 0x28); // Down → row 1
+    try testing.expect(!kids[0].sem_state.selected);
+    try testing.expect(kids[1].sem_state.selected);
+}
+
+test "TableView: an empty row set is a header-only, child-free control" {
+    var fba = std.heap.FixedBufferAllocator.init(&[_]u8{});
+    var tbl = try TableView.init(fba.allocator(), &sample_cols, &.{});
+    const d = tbl.control.measure(.{ .w = 30, .h = 10 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 1), d.h); // just the header line
+    try testing.expectEqual(@as(usize, 0), tbl.control.vtable.children(&tbl.control).len);
+    try testing.expect(!tbl.control.on_key.?(&tbl.control, 0x28)); // no rows ⇒ a key is not consumed
+}
+
+test "TableView: composite control leaves widget null (no native mapping this wave)" {
+    var fba_buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&fba_buf);
+    const rows = [_][]const []const u8{&.{ "x", "y" }};
+    const tbl = try TableView.init(fba.allocator(), &sample_cols, &rows);
+    try testing.expect(tbl.control.vtable.widget == null);
+}

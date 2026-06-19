@@ -1,0 +1,458 @@
+//! `TreeView` — a hierarchical list of nodes, each `{label, children, expanded}`, rendered as an
+//! indented, depth-stepped list with an expand/collapse marker per branch (WPF TreeView /
+//! SysTreeView32 / GtkTreeView / NSOutlineView). Arrow Up/Down move a selection cursor over the
+//! *visible* rows; Left collapses (or steps to the parent), Right expands (or steps to the first
+//! child); Enter/Space toggle. The cursor row inks the theme accent; branch markers ink the border
+//! token (▸ collapsed / ▾ expanded, or `+`/`-` on an ascii7 tier).
+//!
+//! DECISION — collapsed children are NOT projected (confirming TabControl's "only the visible page is a
+//! child" ruling). The semantic face walks `children()`; this control returns ONE `.listitem` child per
+//! *visible* node (depth-first, pruning the subtree under any collapsed node). So an agent reads exactly
+//! the rows on screen — never a hidden action reached "through" a collapsed branch — and `expand` is the
+//! first-class act (Right / the listitem's `selected`+`expanded` state) that brings a subtree into view.
+//! This makes the semantic tree match the visual tree (a collapsed branch is not in the interactive tree,
+//! exactly like SysTreeView32 only enumerates expanded items). The trade-off — an AT can't observe a
+//! collapsed subtree without expanding — is the correct default (revealing it IS the act of expanding).
+//!
+//! DATA OWNERSHIP — the `[]TreeNode` tree is CALLER-SUPPLIED and caller-owned (slice- or arena-backed),
+//! and must outlive the control. `expanded` is mutated IN PLACE on the caller's nodes (so the caller can
+//! seed an initial expansion + read it back). The control allocates its flat visible-row index + the
+//! per-row `.listitem` child controls from a caller-supplied allocator (like `List`) and does NOT free —
+//! its lifetime is the allocator's; `rebuild()` re-flattens after the caller mutates the tree shape.
+
+const std = @import("std");
+const core = @import("../core/core.zig");
+const render = @import("../render/render.zig");
+const Control = core.Control;
+const Size = core.Size;
+const Rect = core.Rect;
+const Surface = core.Surface;
+const Color = core.Color;
+const glyphs = core.glyphs;
+
+/// A node in the caller-supplied tree. `children` is the (caller-owned) sub-node slice; a leaf has an
+/// empty slice. `expanded` is mutated in place by the control (and seedable by the caller).
+pub const TreeNode = struct {
+    label: []const u8,
+    children: []TreeNode = &.{},
+    expanded: bool = false,
+
+    fn isBranch(self: *const TreeNode) bool {
+        return self.children.len != 0;
+    }
+};
+
+/// A flattened visible row: a pointer to the source node + its depth (for indentation). Built by
+/// `flatten`, depth-first, pruning under collapsed nodes.
+const Row = struct { node: *TreeNode, depth: u16 };
+
+pub const TreeView = struct {
+    control: Control,
+    roots: []TreeNode, // the caller-supplied forest (mutable: `expanded` toggles in place)
+    alloc: std.mem.Allocator,
+    rows: []Row, // flattened visible rows (depth-first; collapsed subtrees pruned)
+    items: []TreeItem, // one `.listitem` child Control per visible row (parallel to `rows`)
+    kids: []*Control, // pointers into `items`, for the tree walk / semantic projection
+    /// Selection cursor: an index into `rows` (the visible-row order). Clamped to `rows.len - 1`.
+    cursor: usize = 0,
+    /// Indentation per depth level, in the layout unit (cells). The marker + a space precede the label.
+    indent: u16 = 2,
+
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
+
+    /// Build a TreeView over `roots`. Allocates the visible-row index + the per-row listitem controls
+    /// from `alloc` (caller-owned; reset the arena on `rebuild`). `roots` and every node's `children`
+    /// slice must outlive the control. Fallible (it allocates), like `List.init`.
+    pub fn init(alloc: std.mem.Allocator, roots: []TreeNode) !TreeView {
+        var self = TreeView{
+            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey },
+            .roots = roots,
+            .alloc = alloc,
+            .rows = &.{},
+            .items = &.{},
+            .kids = &.{},
+        };
+        try self.flatten();
+        return self;
+    }
+
+    /// Re-flatten the visible rows after the caller mutated the tree's shape (added/removed nodes, or
+    /// changed expansion outside the control). Allocates a fresh row set from `alloc` (old one leaks into
+    /// the arena — reset it on the caller's side if churn matters). The cursor is re-clamped.
+    pub fn rebuild(self: *TreeView) !void {
+        try self.flatten();
+        self.clampCursor();
+        self.control.invalidate(.measure);
+    }
+
+    fn flatten(self: *TreeView) !void {
+        const n = countVisible(self.roots);
+        const rows = try self.alloc.alloc(Row, n);
+        const items = try self.alloc.alloc(TreeItem, n);
+        const kids = try self.alloc.alloc(*Control, n);
+        var i: usize = 0;
+        appendVisible(self.roots, 0, rows, &i);
+        for (rows, 0..) |row, k| {
+            items[k] = TreeItem.init(row.node);
+            kids[k] = &items[k].control;
+        }
+        self.rows = rows;
+        self.items = items;
+        self.kids = kids;
+        self.refreshItemState();
+    }
+
+    /// Count the visible (= reachable without crossing a collapsed node) nodes in the forest.
+    fn countVisible(nodes: []TreeNode) usize {
+        var n: usize = 0;
+        for (nodes) |*node| {
+            n += 1;
+            if (node.expanded and node.isBranch()) n += countVisible(node.children);
+        }
+        return n;
+    }
+
+    /// Append the visible nodes depth-first into `rows`, pruning under collapsed branches.
+    fn appendVisible(nodes: []TreeNode, depth: u16, rows: []Row, i: *usize) void {
+        for (nodes) |*node| {
+            rows[i.*] = .{ .node = node, .depth = depth };
+            i.* += 1;
+            if (node.expanded and node.isBranch()) appendVisible(node.children, depth +| 1, rows, i);
+        }
+    }
+
+    /// Sync each listitem's `selected`/`expanded` semantic state to the current cursor + node state.
+    fn refreshItemState(self: *TreeView) void {
+        for (self.items, 0..) |*it, k| {
+            it.control.sem_state = .{
+                .selected = (k == self.cursor),
+                .checked = it.node.expanded and it.node.isBranch(), // `checked` carries expanded in the State face
+            };
+        }
+    }
+
+    fn clampCursor(self: *TreeView) void {
+        if (self.rows.len == 0) {
+            self.cursor = 0;
+        } else {
+            self.cursor = @min(self.cursor, self.rows.len - 1);
+        }
+    }
+
+    fn setExpanded(self: *TreeView, node: *TreeNode, want: bool) void {
+        if (!node.isBranch() or node.expanded == want) return;
+        node.expanded = want;
+        self.flatten() catch {}; // re-flatten; on OOM keep the stale rows (no crash)
+        self.clampCursor();
+        self.control.invalidate(.measure); // collapse/expand changes the visible row count ⇒ re-layout
+    }
+
+    fn onKey(c: *Control, key: u21) bool {
+        const self: *TreeView = @fieldParentPtr("control", c);
+        if (self.rows.len == 0) return false;
+        const node = self.rows[self.cursor].node;
+        switch (key) {
+            // Up / 'k' — previous visible row (clamped, no wrap)
+            0x26, 'k' => {
+                if (self.cursor > 0) self.moveCursor(self.cursor - 1);
+                return true;
+            },
+            // Down / 'j' — next visible row
+            0x28, 'j' => {
+                if (self.cursor + 1 < self.rows.len) self.moveCursor(self.cursor + 1);
+                return true;
+            },
+            // Right / 'l' — expand a collapsed branch; if already expanded, step into the first child
+            0x27, 'l' => {
+                if (node.isBranch() and !node.expanded) {
+                    self.setExpanded(node, true);
+                } else if (self.cursor + 1 < self.rows.len) {
+                    self.moveCursor(self.cursor + 1);
+                }
+                return true;
+            },
+            // Left / 'h' — collapse an expanded branch; if already collapsed (or a leaf), step to parent
+            0x25, 'h' => {
+                if (node.isBranch() and node.expanded) {
+                    self.setExpanded(node, false);
+                } else self.moveToParent();
+                return true;
+            },
+            // Enter (0x0D) / Space (0x20) — toggle the branch
+            0x0D, 0x20 => {
+                if (node.isBranch()) self.setExpanded(node, !node.expanded);
+                return true;
+            },
+            else => return false,
+        }
+    }
+
+    fn moveCursor(self: *TreeView, to: usize) void {
+        self.cursor = to;
+        self.refreshItemState();
+        self.control.invalidate(.visual); // selection move is paint-only (layout unchanged)
+    }
+
+    /// Step the cursor to the parent of the current row (the nearest preceding row of lesser depth).
+    fn moveToParent(self: *TreeView) void {
+        const depth = self.rows[self.cursor].depth;
+        if (depth == 0 or self.cursor == 0) return;
+        var k = self.cursor;
+        while (k > 0) {
+            k -= 1;
+            if (self.rows[k].depth < depth) {
+                self.moveCursor(k);
+                return;
+            }
+        }
+    }
+
+    fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
+        const self: *TreeView = @fieldParentPtr("control", c);
+        const row_h = ctx.line_height;
+        var w: u16 = 0;
+        for (self.rows) |row| {
+            // row width = indent*depth + marker(1) + space(1) + label
+            const lead = (self.indent *| row.depth) +| ctx.textWidth("+") +| ctx.textWidth(" ");
+            const rw = lead +| ctx.textWidth(row.node.label);
+            w = @max(w, rw);
+        }
+        const h = row_h *| @as(u16, @intCast(@min(self.rows.len, std.math.maxInt(u16))));
+        return .{ .w = @min(w, avail.w), .h = @min(h, avail.h) };
+    }
+
+    fn arrangeFn(c: *Control, final: Rect) void {
+        const self: *TreeView = @fieldParentPtr("control", c);
+        // Each listitem occupies one row of the view, indented by its depth. The visible cap is the rect.
+        var y = final.y;
+        const bottom = final.y +| final.h;
+        for (self.rows, 0..) |row, k| {
+            if (y >= bottom) break;
+            const x = final.x +| (self.indent *| row.depth);
+            const iw = if (final.w > (self.indent *| row.depth)) final.w - (self.indent *| row.depth) else 0;
+            self.items[k].control.arrange(.{ .x = x, .y = y, .w = iw, .h = 1 });
+            y +|= 1;
+        }
+    }
+
+    fn markerGlyph(branch: bool, expanded: bool) []const u8 {
+        if (!branch) return " ";
+        return switch (glyphs.current()) {
+            .ascii7 => if (expanded) "-" else "+",
+            .cp437, .unicode => if (expanded) "\u{25BE}" else "\u{25B8}", // ▾ / ▸
+        };
+    }
+
+    fn renderFn(c: *const Control, s: *Surface) void {
+        const self: *const TreeView = @fieldParentPtr("control", c);
+        const r = c.rect;
+        if (r.w == 0 or r.h == 0) return;
+        const accent = s.theme.color(.accent);
+        const fg = s.theme.color(.fg);
+        const border = s.theme.color(.border);
+        const end = r.x +| r.w;
+        var y = r.y;
+        const bottom = r.y +| r.h;
+        for (self.rows, 0..) |row, k| {
+            if (y >= bottom) break;
+            const branch = row.node.isBranch();
+            const sel = (k == self.cursor);
+            const label_col: Color = if (sel) accent else fg; // the cursor row inks the accent
+            var x = r.x +| (self.indent *| row.depth);
+            // marker (branch only) inks the border token; a leaf gets a blank lead cell
+            x = render.drawText(s, x, y, end, markerGlyph(branch, row.node.expanded), border);
+            x = render.drawText(s, x, y, end, " ", label_col);
+            _ = render.drawText(s, x, y, end, row.node.label, label_col);
+            y +|= 1;
+        }
+    }
+
+    fn childrenFn(c: *const Control) []const *Control {
+        const self: *const TreeView = @fieldParentPtr("control", c);
+        return self.kids; // exactly the visible rows — collapsed subtrees are NOT here (the ruling)
+    }
+};
+
+/// A leaf `.listitem` peer Control for one visible tree row — it carries the semantic name/state for the
+/// projection (the cell render is the TreeView's own; this control paints nothing). Mirrors how `List`
+/// gives each row a child Control; here the child is state-only (no own glyphs).
+pub const TreeItem = struct {
+    control: Control,
+    node: *TreeNode,
+
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
+
+    fn init(node: *TreeNode) TreeItem {
+        return .{
+            .control = .{ .vtable = &vtable, .role = .listitem, .name = node.label },
+            .node = node,
+        };
+    }
+    fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size {
+        return .{ .w = 0, .h = 1 };
+    }
+    fn arrangeFn(_: *Control, _: Rect) void {}
+    fn renderFn(_: *const Control, _: *Surface) void {} // the TreeView paints the row; the item is state-only
+    fn childrenFn(_: *const Control) []const *Control {
+        return &.{};
+    }
+};
+
+// ── tests ───────────────────────────────────────────────────────────────────────────────────────
+const testing = std.testing;
+
+fn layoutAndRender(tv: *TreeView, alloc: std.mem.Allocator, w: u16, h: u16) !Surface {
+    _ = tv.control.measure(.{ .w = w, .h = h }, core.layout.cell);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
+    var s = try Surface.init(alloc, w, h);
+    tv.control.render(&s);
+    return s;
+}
+
+test "TreeView: renders one row per top-level node, collapsed by default" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var src_kids = [_]TreeNode{ .{ .label = "a" }, .{ .label = "b" } };
+    var roots = [_]TreeNode{
+        .{ .label = "src", .children = &src_kids },
+        .{ .label = "docs" },
+    };
+    var tv = try TreeView.init(a, &roots);
+    var s = try layoutAndRender(&tv, testing.allocator, 20, 10);
+    defer s.deinit(testing.allocator);
+    // collapsed: only the two roots are rows; "a"/"b" are pruned
+    try testing.expectEqual(@as(usize, 2), tv.rows.len);
+    // "src" is a branch ⇒ a collapse marker precedes it at col 0; label starts at col 2 (marker+space)
+    try testing.expect(std.mem.eql(u8, s.at(2, 0).glyph(), "s")); // "src" label after "▸ "
+    // "docs" is a leaf: its marker cell is blank (no ▸), but the marker+space lead still aligns it at col 2
+    try testing.expect(std.mem.eql(u8, s.at(0, 1).glyph(), " ")); // blank marker (leaf)
+    try testing.expect(std.mem.eql(u8, s.at(2, 1).glyph(), "d")); // "docs" label aligned at col 2
+}
+
+test "TreeView: indentation steps by depth when a branch is expanded" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var src_kids = [_]TreeNode{ .{ .label = "a" }, .{ .label = "b" } };
+    var roots = [_]TreeNode{.{ .label = "src", .children = &src_kids, .expanded = true }};
+    var tv = try TreeView.init(a, &roots);
+    var s = try layoutAndRender(&tv, testing.allocator, 20, 10);
+    defer s.deinit(testing.allocator);
+    // expanded: rows are src(d0), a(d1), b(d1)
+    try testing.expectEqual(@as(usize, 3), tv.rows.len);
+    try testing.expectEqual(@as(u16, 0), tv.rows[0].depth); // src at depth 0
+    try testing.expectEqual(@as(u16, 1), tv.rows[1].depth); // child "a" at depth 1
+    // child "a" label is indented by indent(2) + marker(1) + space(1) = col 4 (it's a leaf: blank marker)
+    try testing.expect(std.mem.eql(u8, s.at(4, 1).glyph(), "a"));
+    try testing.expect(std.mem.eql(u8, s.at(4, 2).glyph(), "b"));
+}
+
+test "TreeView: expand/collapse toggles the visible row count" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var src_kids = [_]TreeNode{ .{ .label = "a" }, .{ .label = "b" } };
+    var roots = [_]TreeNode{.{ .label = "src", .children = &src_kids }};
+    var tv = try TreeView.init(a, &roots);
+    _ = tv.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
+    try testing.expectEqual(@as(usize, 1), tv.rows.len); // collapsed: just "src"
+    // cursor on "src"; Right expands ⇒ 3 rows
+    try testing.expect(tv.control.on_key.?(&tv.control, 0x27));
+    try testing.expectEqual(@as(usize, 3), tv.rows.len);
+    try testing.expect(roots[0].expanded);
+    // Left on the (still-selected) "src" collapses ⇒ back to 1 row
+    try testing.expectEqual(@as(usize, 0), tv.cursor); // expand kept the cursor on src
+    try testing.expect(tv.control.on_key.?(&tv.control, 0x25));
+    try testing.expectEqual(@as(usize, 1), tv.rows.len);
+    try testing.expect(!roots[0].expanded);
+}
+
+test "TreeView: collapsed children are NOT in children() (the ruling); expanding reveals them" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var src_kids = [_]TreeNode{ .{ .label = "a" }, .{ .label = "b" } };
+    var roots = [_]TreeNode{.{ .label = "src", .children = &src_kids }};
+    var tv = try TreeView.init(a, &roots);
+    // collapsed: children() exposes only the single visible root (the listitem for "src")
+    const kids0 = tv.control.vtable.children(&tv.control);
+    try testing.expectEqual(@as(usize, 1), kids0.len);
+    try testing.expectEqual(core.Role.listitem, kids0[0].role);
+    try testing.expectEqualStrings("src", kids0[0].name);
+    // expand ⇒ the two children become visible listitems (now reachable to the semantic projection)
+    _ = tv.control.on_key.?(&tv.control, 0x27);
+    const kids1 = tv.control.vtable.children(&tv.control);
+    try testing.expectEqual(@as(usize, 3), kids1.len);
+    try testing.expectEqualStrings("a", kids1[1].name);
+    try testing.expectEqualStrings("b", kids1[2].name);
+}
+
+test "TreeView: arrow Up/Down move the selection cursor; the selected row inks the accent" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var roots = [_]TreeNode{ .{ .label = "one" }, .{ .label = "two" }, .{ .label = "three" } };
+    var tv = try TreeView.init(a, &roots);
+    try testing.expectEqual(@as(usize, 0), tv.cursor);
+    _ = tv.control.on_key.?(&tv.control, 0x28); // Down → row 1
+    try testing.expectEqual(@as(usize, 1), tv.cursor);
+    _ = tv.control.on_key.?(&tv.control, 0x28); // Down → row 2
+    try testing.expectEqual(@as(usize, 2), tv.cursor);
+    _ = tv.control.on_key.?(&tv.control, 0x28); // Down at the last row: clamped
+    try testing.expectEqual(@as(usize, 2), tv.cursor);
+    _ = tv.control.on_key.?(&tv.control, 0x26); // Up → row 1
+    try testing.expectEqual(@as(usize, 1), tv.cursor);
+    // render: the selected row (row 1, "two", a leaf at col 1) inks the accent (yellow); row 0 inks fg
+    var s = try layoutAndRender(&tv, testing.allocator, 12, 6);
+    defer s.deinit(testing.allocator);
+    try testing.expectEqual(core.Color.yellow, s.at(1, 1).fg); // "two" selected → accent
+    try testing.expectEqual(core.Color.green, s.at(1, 0).fg); // "one" not selected → fg
+}
+
+test "TreeView: the selected listitem carries `selected` state; an expanded branch carries `checked`" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var src_kids = [_]TreeNode{.{ .label = "a" }};
+    var roots = [_]TreeNode{ .{ .label = "src", .children = &src_kids, .expanded = true }, .{ .label = "docs" } };
+    var tv = try TreeView.init(a, &roots);
+    const kids = tv.control.vtable.children(&tv.control);
+    // cursor at row 0 ("src"): its listitem is selected, AND it's an expanded branch ⇒ checked
+    try testing.expect(kids[0].sem_state.selected);
+    try testing.expect(kids[0].sem_state.checked); // expanded branch
+    try testing.expect(!kids[1].sem_state.selected); // child "a" not selected
+    try testing.expect(!kids[1].sem_state.checked); // leaf ⇒ not "expanded"
+}
+
+test "TreeView: Enter/Space toggle the branch under the cursor" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var src_kids = [_]TreeNode{.{ .label = "a" }};
+    var roots = [_]TreeNode{.{ .label = "src", .children = &src_kids }};
+    var tv = try TreeView.init(a, &roots);
+    _ = tv.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
+    try testing.expect(!roots[0].expanded);
+    try testing.expect(tv.control.on_key.?(&tv.control, 0x0D)); // Enter expands
+    try testing.expect(roots[0].expanded);
+    try testing.expect(tv.control.on_key.?(&tv.control, 0x20)); // Space collapses
+    try testing.expect(!roots[0].expanded);
+}
+
+test "TreeView: an empty forest is a zero-size, child-free control" {
+    var fba = std.heap.FixedBufferAllocator.init(&[_]u8{});
+    var tv = try TreeView.init(fba.allocator(), &.{});
+    const d = tv.control.measure(.{ .w = 10, .h = 10 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 0), d.h);
+    try testing.expectEqual(@as(usize, 0), tv.control.vtable.children(&tv.control).len);
+    try testing.expect(!tv.control.on_key.?(&tv.control, 0x28)); // a key on an empty tree is not consumed
+}
+
+test "TreeView: composite control leaves widget null (no native mapping this wave)" {
+    var roots = [_]TreeNode{.{ .label = "x" }};
+    var fba_buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&fba_buf);
+    const tv = try TreeView.init(fba.allocator(), &roots);
+    try testing.expect(tv.control.vtable.widget == null);
+}

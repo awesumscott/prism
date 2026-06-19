@@ -90,6 +90,11 @@ pub const GroupBox = controls.GroupBox;
 pub const TabControl = controls.TabControl;
 pub const TabPage = controls.TabPage; // a TabControl page: { title, *Control }
 pub const ScrollViewer = controls.ScrollViewer;
+// data controls: a hierarchical tree, a columned data grid (composite — custom render, no native widget)
+pub const TreeView = controls.TreeView;
+pub const TreeNode = controls.TreeNode; // a TreeView node: { label, children, expanded }
+pub const TableView = controls.TableView;
+pub const Column = controls.Column; // a TableView column: { title, width }
 // ── new panels (append-only; orchestrator may union-merge) ───────────────────────────────────────
 pub const Canvas = controls.Canvas;
 pub const CanvasPos = controls.CanvasPos; // absolute (x,y) position for a Canvas child
