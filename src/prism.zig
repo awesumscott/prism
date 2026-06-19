@@ -33,12 +33,14 @@ pub const CapSet = core.CapSet;
 pub const Invalidation = core.Invalidation;
 pub const Control = core.Control;
 pub const FixedBuf = core.FixedBuf;
+pub const glyphs = core.glyphs; // library-wide glyph-tier policy (e.g. prism.glyphs.force(.ascii7))
 
 // ── reactivity ──────────────────────────────────────────────────────────────────────────────────
 pub const Signal = @import("reactivity/reactivity.zig").Signal;
 
-// ── text (the unicode width/segmentation seam) ────────────────────────────────────────────────────
+// ── text: the unicode width/segmentation seam + CP437 encoding (for a VGA-text backend) ────────────
 pub const unicode = @import("text/unicode.zig");
+pub const cp437 = @import("text/cp437.zig");
 
 // ── render (paint + present) ──────────────────────────────────────────────────────────────────────
 const render = @import("render/render.zig");

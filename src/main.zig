@@ -40,6 +40,8 @@ pub fn main() !void {
     const W: u16 = 52;
     const H: u16 = 10;
 
+    // (No glyph wiring: Checkbox follows prism.glyphs, which defaults to Unicode. A terminal app gets
+    // auto-detection via Terminal.init; to force ASCII anywhere, call prism.glyphs.force(.ascii7).)
     var status = prism.Signal([]const u8).init("status: idle");
     g_status = &status;
 

@@ -18,9 +18,9 @@ subsystem imports `core/`, never the barrel back — and each directory has a su
 tests live beside the code they cover.
 
 ```
-core/         geometry · cell (Color/Cell) · surface · control (protocol + semantic face) · buf
+core/         geometry · cell (Color/Cell) · surface · control (protocol + semantic face) · buf · glyphs (tier policy)
 reactivity/   signal — explicit-deps Signal(T)
-text/         unicode — grapheme segmentation + display width (regenerate via tools/gen-unicode.py)
+text/         unicode — grapheme segmentation + display width (regen via tools/gen-unicode.py) · cp437 (VGA-text encoding)
 render/       draw (paint into a Surface) · compositor (the minimal ANSI diff)
 controls/     text_block · button · checkbox       the widgets…
   panels/       stack_panel · grid                 …layout containers

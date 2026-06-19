@@ -18,12 +18,32 @@ const Color = core.Color;
 const CapSet = core.CapSet;
 
 pub const Checkbox = struct {
+    /// The box glyphs (full prefix incl. trailing space). `on`/`off` should be equal display width so a
+    /// toggle never reflows layout — measure reserves `max(on,off)` columns regardless. Unicode ballot
+    /// boxes are width-1 (so the Unicode prefix is 2 cols vs ASCII's 4) — measure adapts automatically.
+    pub const Marks = struct { off: []const u8, on: []const u8 };
+    pub const ascii: Marks = .{ .off = "[ ] ", .on = "[x] " };
+    pub const unicode: Marks = .{ .off = "☐ ", .on = "☑ " }; // U+2610 BALLOT BOX / U+2611 …WITH CHECK
+
     control: Control,
     label: []const u8,
     checked: bool = false,
+    /// `null` ⇒ follow the library-wide glyph policy (`prism.glyphs`) — Unicode by default, ASCII when
+    /// forced or when the backend detected a non-UTF-8 terminal. Set it to override one checkbox.
+    marks: ?Marks = null,
     fg: Color = .default,
     invoke_caps: CapSet = .{}, // caps the keyboard presents when the user toggles (PUBLIC by default)
     on_change: ?*const fn (*Control, checked: bool) void = null, // app reaction to a committed toggle
+
+    /// The marks this checkbox renders: its per-instance override, else the library policy's choice.
+    /// Only `.unicode` has ballot boxes; `.cp437` (no ballot box) and `.ascii7` use `[ ]`/`[x]`.
+    fn currentMarks(self: anytype) Marks {
+        if (self.marks) |m| return m;
+        return switch (core.glyphs.current()) {
+            .unicode => unicode,
+            .cp437, .ascii7 => ascii,
+        };
+    }
 
     // The toggle is auto-wired as a public `.toggle` action whose handler flips the state — so an agent
     // can drive the checkbox by verb, and the keyboard routes through the same action (below).
@@ -71,7 +91,10 @@ pub const Checkbox = struct {
 
     fn measureFn(c: *Control, avail: Size) Size {
         const self: *Checkbox = @fieldParentPtr("control", c);
-        const w: u16 = @min(text.displayWidth(self.label) +| 4, avail.w); // "[x] " + label
+        const m = self.currentMarks();
+        // reserve the wider of the two marks so a toggle never reflows (handles uneven custom marks too)
+        const box_w = @max(text.displayWidth(m.off), text.displayWidth(m.on));
+        const w: u16 = @min(text.displayWidth(self.label) +| box_w, avail.w);
         return .{ .w = w, .h = if (avail.h == 0) 0 else 1 };
     }
     fn arrangeFn(c: *Control, final: Rect) void {
@@ -83,7 +106,8 @@ pub const Checkbox = struct {
         const r = c.rect;
         const end = r.x +| r.w;
         const col: Color = if (c.sem_state.focused) .yellow else self.fg; // focus cue (fg, diff-visible)
-        const box = if (self.checked) "[x] " else "[ ] ";
+        const m = self.currentMarks();
+        const box = if (self.checked) m.on else m.off;
         const x = render.drawText(s, r.x, r.y, end, box, col);
         _ = render.drawText(s, x, r.y, end, self.label, col);
     }
@@ -105,6 +129,7 @@ fn testOnChange(_: *Control, v: bool) void {
 
 test "Checkbox: renders the box + label, measures '[x] ' + label" {
     var cb = Checkbox.init("Wrap", false);
+    cb.marks = Checkbox.ascii; // pin ASCII (the default now follows the library-wide glyph policy)
     _ = cb.control.measure(.{ .w = 40, .h = 1 });
     try testing.expectEqual(@as(u16, 8), cb.control.desired.w); // "[ ] " (4) + "Wrap" (4)
     cb.control.arrange(.{ .x = 0, .y = 0, .w = 8, .h = 1 });
@@ -152,4 +177,38 @@ test "Checkbox: set() only fires/invalidates on an actual change" {
     cb.set(true); // no change ⇒ silent
     try testing.expect(!cb.control.needs_render);
     try testing.expectEqual(@as(u32, 0), test_change_count);
+}
+
+test "Checkbox: follows the glyph tier — only .unicode gets the ballot box" {
+    defer core.glyphs.mode = .auto;
+    var cb = Checkbox.init("Wrap", true);
+    _ = cb.control.measure(.{ .w = 40, .h = 1 });
+    cb.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 1 });
+    var s = try Surface.init(testing.allocator, 12, 1);
+    defer s.deinit(testing.allocator);
+    core.glyphs.force(.unicode);
+    cb.control.render(&s);
+    try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "☑"));
+    core.glyphs.force(.cp437); // CP437 has no ballot box ⇒ ASCII [x]
+    cb.control.render(&s);
+    try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "["));
+    core.glyphs.force(.ascii7);
+    cb.control.render(&s);
+    try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "["));
+}
+
+test "Checkbox: Unicode marks measure 2 cols (vs ASCII's 4) and render the ballot box" {
+    var cb = Checkbox.init("Wrap", false);
+    cb.marks = Checkbox.unicode; // ☐ /☑ are width-1 ⇒ a 2-col prefix
+    _ = cb.control.measure(.{ .w = 40, .h = 1 });
+    try testing.expectEqual(@as(u16, 6), cb.control.desired.w); // "☐ " (2) + "Wrap" (4)
+    cb.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 1 });
+    var s = try Surface.init(testing.allocator, 6, 1);
+    defer s.deinit(testing.allocator);
+    cb.control.render(&s);
+    try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "☐")); // unchecked ballot box
+    try testing.expect(std.mem.eql(u8, s.at(2, 0).glyph(), "W")); // label after "☐ "
+    cb.set(true);
+    cb.control.render(&s);
+    try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "☑")); // checked ballot box
 }

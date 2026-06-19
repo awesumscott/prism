@@ -18,6 +18,44 @@ fn writeAll(fd: posix.fd_t, bytes: []const u8) void {
 
 const TIOCGWINSZ: u32 = 0x5413; // linux: get window size (avoids std-version constant churn)
 
+/// Is the terminal a UTF-8 one? Heuristic on the POSIX locale env (the standard tell), so the app can
+/// pick Unicode glyphs where they'll render and fall back to ASCII otherwise. Lives in the backend
+/// because the platform-free library can't read the environment — and this Zig has no `posix.getenv`,
+/// so we read `/proc/self/environ` directly (Linux; this backend is Linux-only anyway). Precedence
+/// LC_ALL ▸ LC_CTYPE ▸ LANG; a set-but-non-UTF-8 (or unset) locale ⇒ ASCII (the safe baseline).
+pub fn unicodeAvailable() bool {
+    var buf: [16384]u8 = undefined;
+    const fd = posix.openat(posix.AT.FDCWD, "/proc/self/environ", .{}, 0) catch return false;
+    defer _ = posix.system.close(fd);
+    var len: usize = 0;
+    while (len < buf.len) {
+        const n = posix.read(fd, buf[len..]) catch break;
+        if (n == 0) break;
+        len += n;
+    }
+    const env = buf[0..len]; // NUL-separated KEY=VALUE entries
+    for ([_][]const u8{ "LC_ALL=", "LC_CTYPE=", "LANG=" }) |prefix| {
+        const val = findEnv(env, prefix) orelse continue;
+        if (val.len == 0) continue; // empty ⇒ fall through to the next-precedence var
+        return containsUtf8(val);
+    }
+    return false;
+}
+fn findEnv(env: []const u8, prefix: []const u8) ?[]const u8 {
+    var it = std.mem.splitScalar(u8, env, 0);
+    while (it.next()) |entry| {
+        if (std.mem.startsWith(u8, entry, prefix)) return entry[prefix.len..];
+    }
+    return null;
+}
+fn containsUtf8(v: []const u8) bool {
+    var i: usize = 0;
+    while (i < v.len) : (i += 1) {
+        if (std.ascii.startsWithIgnoreCase(v[i..], "utf-8") or std.ascii.startsWithIgnoreCase(v[i..], "utf8")) return true;
+    }
+    return false;
+}
+
 pub const Terminal = struct {
     in: posix.fd_t,
     out: posix.fd_t,
@@ -40,6 +78,10 @@ pub const Terminal = struct {
         raw.cc[@intFromEnum(posix.V.MIN)] = 0;
         raw.cc[@intFromEnum(posix.V.TIME)] = 1;
         try posix.tcsetattr(in, .FLUSH, raw);
+        // Tell the library what this terminal can render, so `.auto` glyph controls downgrade to ASCII
+        // on a non-UTF-8 terminal with no app code (an app can still force a tier via `prism.glyphs`).
+        // (An ANSI terminal is UTF-8 or 7-bit here; the `.cp437` tier is for a VGA-text backend.)
+        prism.glyphs.setDetected(if (unicodeAvailable()) .unicode else .ascii7);
         var t = Terminal{ .in = in, .out = out, .orig = orig };
         t.querySize();
         writeAll(out, "\x1b[?1049h\x1b[?25l\x1b[2J"); // alt screen + hide cursor + clear
@@ -113,6 +155,7 @@ pub fn runLive() !void {
     var term = try Terminal.init();
     defer term.deinit();
 
+    // (Glyph mode was auto-detected in Terminal.init — Checkbox follows it with no wiring here.)
     var count = prism.Signal([]const u8).init("counter: 0");
     g_count_sig = &count;
     var wrap = prism.Signal([]const u8).init("wrap: off");

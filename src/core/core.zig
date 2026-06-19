@@ -26,8 +26,12 @@ pub const Control = control.Control;
 
 pub const FixedBuf = @import("buf.zig").FixedBuf;
 
+/// Library-wide glyph policy (Unicode vs ASCII fallback); see `glyphs.zig`.
+pub const glyphs = @import("glyphs.zig");
+
 test {
     _ = @import("surface.zig");
     _ = @import("control.zig");
     _ = @import("buf.zig");
+    _ = glyphs;
 }
