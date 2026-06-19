@@ -20,10 +20,30 @@ title + state/trigger + pointer. prism = the capability-shaped UI toolkit at `an
     loop can't drive it (prismtui scrolls a frame per key as the stop-gap). With a `SYS_CONSOLE_*`
     (clear + position + cell blit) an **Enix terminal backend for prism** (`backends/enix_term.zig`) gives an
     in-place TUI on the bare console. Pairs with raw key reads from fd 0 + **arrow-key escape decoding**.
+- **M1.5 — pointer hit-testing + the click→invoke wiring** — add `hitTest(root, x, y) → ?*Control` walking
+  the arranged rects (prism has keyboard/FocusRing but no pointer path yet). The compositor already forwards
+  a window-relative `WIN_EV_CLICK`; feed it to `hitTest` → set `hovered`/invoke the control under it. This
+  completes the `hovered`-state affordance (Button hover already lands the color) AND is the prereq for any
+  click-driven prism app. It also retires bespoke per-app hit-test math (e.g. `user/progman_hit.zig`). Also
+  underpins the overlay-layer controls (ContextMenu/Popup/Tooltip).
 - **M2 — the cap-gated semantic tree over the window protocol** — expose `semanticView(cap_set)` over the
   display-server's DM24a channel so an agent reads/invokes the window by verb (no scraping). **Fires the
   parked semantic-UI red-team** (`../../../docs/design/semantic-ui.md`) — run it before the cap-projection
   BINDS. See `../../../docs/design/display-server.md`.
+- **M2-FLAGSHIP — rewrite `progman` with prism** (the real first consumer; `display-server.md` §DM24c). progman
+  IS two lists (LAUNCH set + RUNNING pane) + a selection cursor + click hit-testing + launch/focus actions —
+  prism's exact primitives, hand-rolled today (pixel rows, glyph loop, `progman_hit.zig`, render-every-frame).
+  Port it to a prism `Control` tree (two `List`/`TableView`s in a DockPanel + a status bar), themed, with the
+  RUNNING set bound to a `Signal` (refreshed off `WIN_LIST_REQ`) so it re-renders only on change. **The
+  payoffs that make it more than a refactor:** (1) it renders through the user's `Theme` (the chrome
+  convergence, made real in an app); (2) its LAUNCH/RUNNING rows + verbs (launch/focus/close) become the M2
+  cap-gated `semanticView` — **an agent drives the launcher by verb** (the agent-substrate / `loadable-
+  programs.md` vision in a real app, not a demo). **Prereqs (in order):** M1 (windowed pixel present) →
+  M1.5 (hit-testing + click→invoke) → M2 (semantic-over-wire). **Constraint:** behavior-preserving — keep the
+  DM24a channel protocol (`WIN_LIST_REQ`/`WIN_FOCUS_REQ`/`WIN_CLOSE`) bit-identical; swap only rendering +
+  input internals; gate against the existing DM24c suite cases (launch / WIN_LIST / focus / click-forward /
+  force-close). Do it AFTER the throwaway `prismdemo -w` M1 proof — don't make the load-bearing launcher the
+  windowed-present guinea pig.
 - **prism as the compositor's chrome renderer** — converge `user/theme.zig` (`renderBar`) with prism's
   `Theme` + controls so the SSD title bar / tabs are prism-drawn: one theme contract, two consumers (the
   `earn-binding-status` recurrence). The pane-offset bar renderer DM24b wants could be a prism layout.
