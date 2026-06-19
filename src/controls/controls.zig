@@ -59,6 +59,8 @@ pub const StatusBar = @import("status_bar.zig").StatusBar;
 // Modal-message + menu MODELS (not retained controls — transient interaction / command structures).
 pub const message_box = @import("message_box.zig");
 pub const menu = @import("menu.zig");
+pub const SplitView = @import("split_view.zig").SplitView;
+pub const SplitViewOrientation = @import("split_view.zig").Orientation;
 
 test {
     _ = @import("text_block.zig");
@@ -86,4 +88,5 @@ test {
     _ = @import("status_bar.zig");
     _ = @import("message_box.zig");
     _ = @import("menu.zig");
+    _ = @import("split_view.zig");
 }
