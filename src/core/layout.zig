@@ -16,6 +16,11 @@ pub const LayoutContext = struct {
     textWidth: *const fn (str: []const u8) u16,
     /// Height of one text line in this unit (cell: 1 row; pixel: the font's line height).
     line_height: u16 = 1,
+    /// Size of one **abstract layout unit** in this projection's measure-units — what `Grid.Track.fixed`
+    /// (and future spacing tokens) are authored in, so one tree's fixed sizes serve every projection.
+    /// Cells: 1×1 (a fixed of 16 = 16 columns); a pixel context scales by these (16 = 16 unit-widths).
+    unit_w: u16 = 1,
+    unit_h: u16 = 1,
 };
 
 fn cellTextWidth(str: []const u8) u16 {

@@ -10,6 +10,8 @@ const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 
+/// A track's size: `.fixed` in **abstract layout units** (scaled by the layout context's `unit_w`/
+/// `unit_h`; 1 unit = 1 cell), `.auto` = max child desired, `.star` = a weighted share of the leftover.
 pub const Track = union(enum) { fixed: u16, auto, star: u16 };
 pub const GridPos = struct { row: u16 = 0, col: u16 = 0 };
 pub const MAX_GRID_TRACKS = 16;
@@ -45,7 +47,7 @@ pub const Grid = struct {
         var w: u16 = 0;
         for (self.cols, 0..) |t, i| {
             self.col_px[i] = switch (t) {
-                .fixed => |v| v,
+                .fixed => |v| v *| ctx.unit_w, // abstract units → this projection's measure-units
                 .auto => self.autoExtent(true, @intCast(i)),
                 .star => 0, // resolved against the final width in arrange
             };
@@ -54,7 +56,7 @@ pub const Grid = struct {
         var h: u16 = 0;
         for (self.rows, 0..) |t, i| {
             self.row_px[i] = switch (t) {
-                .fixed => |v| v,
+                .fixed => |v| v *| ctx.unit_h,
                 .auto => self.autoExtent(false, @intCast(i)),
                 .star => 0,
             };
@@ -138,6 +140,22 @@ test "Grid: fixed + star columns resolve; children land in their cells" {
     try testing.expectEqual(@as(u16, 10), a.control.rect.w); // fixed 10
     try testing.expectEqual(@as(u16, 10), b.control.rect.x); // col1 starts after the fixed col
     try testing.expectEqual(@as(u16, 30), b.control.rect.w); // the star column takes the remaining 30
+}
+
+test "Grid: a fixed track is in abstract units, scaled by the layout context" {
+    var a = TextBlock.init("A");
+    var b = TextBlock.init("B");
+    const cols = [_]Track{ .{ .fixed = 10 }, .{ .star = 1 } };
+    const rows = [_]Track{.auto};
+    const kids = [_]*Control{ &a.control, &b.control };
+    const place = [_]GridPos{ .{ .col = 0 }, .{ .col = 1 } };
+    var g = Grid.init(&cols, &rows, &kids, &place);
+    // a context where one abstract unit is 2 measure-units wide (e.g. a pixel projection)
+    const ctx = core.LayoutContext{ .textWidth = core.layout.cell.textWidth, .unit_w = 2 };
+    _ = g.control.measure(.{ .w = 60, .h = 5 }, ctx);
+    g.control.arrange(.{ .x = 0, .y = 0, .w = 60, .h = 5 });
+    try testing.expectEqual(@as(u16, 20), a.control.rect.w); // fixed 10 units × unit_w 2 = 20
+    try testing.expectEqual(@as(u16, 40), b.control.rect.w); // star takes the remaining 40
 }
 
 test "Grid: two star columns split the space by weight" {

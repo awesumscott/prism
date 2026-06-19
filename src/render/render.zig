@@ -11,8 +11,12 @@ pub const diffToAnsi = compositor.diffToAnsi;
 // VGA text-mode present (for a bare-metal / Enix console), the sibling of the ANSI compositor.
 pub const presentVgaText = @import("vga_text.zig").presentVgaText;
 
+// Cell → pixel framebuffer present (bitmap font) — the cheap Enix graphical-console path.
+pub const framebuffer = @import("framebuffer.zig");
+
 test {
     _ = @import("draw.zig");
     _ = compositor;
     _ = @import("vga_text.zig");
+    _ = framebuffer;
 }

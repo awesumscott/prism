@@ -3,21 +3,28 @@
 //! exist yet (the DM4 adoption arc):
 //!   (a) display-server client — hand the cell `Surface` (or the cap-shaped semantic tree) to the
 //!       compositor over IPC;
-//!   (b) VGA text-mode console — write the cells straight to text-mode video memory.
+//!   (b) VGA text-mode console — write the cells straight to text-mode video memory; or
+//!   (c) pixel framebuffer console (GOP/VESA) — rasterize the cells with a bitmap font.
 //!
-//! The reusable, host-tested CORE of (b) already exists: `prism.presentVgaText` (see
-//! `render/vga_text.zig`) encodes a `Surface` into CP437 char+attribute words. The Enix-specific part is
-//! only mapping video memory and copying — a few lines that can't be exercised off-Enix:
+//! The reusable, host-tested CORES of (b) and (c) already exist — `prism.presentVgaText`
+//! (`render/vga_text.zig`, `Surface` → CP437 char+attribute words) and `prism.framebuffer.present`
+//! (`render/framebuffer.zig`, `Surface` → linear pixels via a bitmap font). The Enix-specific part is
+//! only mapping the hardware and copying — a few lines that can't be exercised off-Enix:
 //!
-//!     // pair the glyph tier with the console once, at startup:
+//!     // (b) VGA text-mode: pair the glyph tier with the console, then each frame:
 //!     prism.glyphs.force(.cp437);
-//!     // then each frame, after the scheduler renders into `surface`:
 //!     const vram: []u16 = @as([*]u16, @ptrFromInt(0xB8000))[0 .. 80 * 25]; // Enix maps this
 //!     prism.presentVgaText(&surface, vram);
 //!
-//! This file stays a thin marker re-exporting the core until those syscalls land.
+//!     // (c) pixel framebuffer: point it at the mapped GOP/VESA framebuffer + a console font:
+//!     const fb = prism.framebuffer.Framebuffer{ .pixels = mapped, .width = w, .height = h, .pitch = w };
+//!     prism.framebuffer.present(&surface, fb, console_font, &prism.framebuffer.default_palette);
+//!
+//! This file stays a thin marker re-exporting the cores until those syscalls land.
 
 const prism = @import("prism");
 
-/// The VGA text-mode present core a future Enix console backend writes to video memory.
+/// VGA text-mode present core (Surface → CP437 char+attribute words).
 pub const presentVgaText = prism.presentVgaText;
+/// Pixel-framebuffer present core (Surface → linear pixels via a bitmap font).
+pub const framebuffer = prism.framebuffer;

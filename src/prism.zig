@@ -50,6 +50,7 @@ pub const drawText = render.drawText;
 pub const AnsiBuf = render.AnsiBuf;
 pub const diffToAnsi = render.diffToAnsi;
 pub const presentVgaText = render.presentVgaText; // VGA text-mode present (Enix / bare-metal console)
+pub const framebuffer = render.framebuffer; // cell → pixel framebuffer present (prism.framebuffer.present)
 
 // ── controls (leaves + panels/ + decorators/) ─────────────────────────────────────────────────────
 const controls = @import("controls/controls.zig");
