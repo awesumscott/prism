@@ -6,9 +6,9 @@ capability-gated *semantic* projection (role / state / `{verb, cap}` actions). T
 GUI, shell TUI programs, accessibility, and agent control — without scraping. A WPF/MVVM × SpectreConsole
 mash-up, but the semantic face is first-class and the actions are capabilities.
 
-Design + rationale: `../../docs/design/semantic-ui.md`. Lives in `annex/` (Enix's home for standalone
-in-between projects); built standalone first, to be adopted into Enix as the GUI + automation-tree
-foundation (display-server DM4).
+Design + rationale: `../../docs/design/semantic-ui.md` + `docs/` (the projection + Views notes); backlog
+in `docs/TODO.md`. Lives in `annex/` (Enix's home for standalone in-between projects); built standalone
+first, to be adopted into Enix as the GUI + automation-tree foundation (display-server DM4).
 
 ## Source layout
 
