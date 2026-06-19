@@ -125,7 +125,11 @@ pub const RadioButton = struct {
         // radio circle, truncating the label). Measuring the fixed ASCII "( ) " keeps the no-reflow-on-
         // glyph-tier-change property the cell render wants.
         const prefix_w: u16 = ctx.textWidth("( ) ");
-        const w: u16 = @min(prefix_w +| ctx.textWidth(self.label), avail.w);
+        // Native button controls add internal padding around the label beyond its raw text extent, so the
+        // exact text width truncates the last glyph. Add ~one char-cell of slack in a pixel projection
+        // (unit_w > 1); zero in the cell render (unit_w == 1) so cell layout is unchanged.
+        const native_pad: u16 = if (ctx.unit_w > 1) ctx.unit_w else 0;
+        const w: u16 = @min(prefix_w +| ctx.textWidth(self.label) +| native_pad, avail.w);
         return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
     }
 
