@@ -91,7 +91,28 @@ see CHANGELOG. Remaining below need the overlay layer or are deepening follow-on
 descriptors); the cell→DIB owner-draw fallback for composites; the exhaustiveness guard (else-less switches
 → a new variant is a compile error); InitCommonControlsEx/comctl32. Remaining below.)*
 - **Native mappings — the rest** — NumericUpDown→msctls_updown32 (needs a multi-HWND-per-control realize
-  map for the buddy EDIT), ToolBar→a rebar/toolbar, ScrollBar→native scrollbar (currently `.slider`).
+  map for the buddy EDIT), ToolBar→a rebar/toolbar.
+- **ScrollBar → a native `SCROLLBAR` (its own `WidgetKind.scrollbar`).** Today `ScrollBar.widgetFn` returns
+  `WidgetKind.slider` ("the closest neutral fit now"), so in the win32 projection a ScrollBar realizes as an
+  `msctls_trackbar32` — **visually indistinguishable from a Slider** (e.g. the gallery's "Scrollbars:" row
+  looks like two Volume sliders) and inert (its `WM_HSCROLL` is vtable-guarded out of `onSliderScroll` so it
+  can't mis-cast — see `Slider.fromControl`). To do it right:
+  - Add a `scrollbar` variant to `WidgetKind` (`core/control.zig`) on a distinct line — this trips the
+    else-less exhaustive switches in `backends/win32.zig` (`mappedClass` + the realize population switch +
+    `sync`), which is the intended compile-time guard; handle the variant in each.
+  - `ScrollBar.widgetFn` → `.kind = .scrollbar` (instead of `.slider`); carry `value` + `thumb_ratio` +
+    `orientation` in the descriptor (a horizontal vs vertical scrollbar needs `SBS_HORZ`/`SBS_VERT`).
+  - `mappedClass(.scrollbar)` → the `"SCROLLBAR"` window class with `SBS_HORZ`/`SBS_VERT` per orientation.
+  - At realize + in `sync`, set position/range/page via **`SetScrollInfo`** (`SCROLLINFO{ nMin, nMax, nPage,
+    nPos }`) — map the normalized `value`∈[0,1] onto a fixed range (e.g. 0–1000 like the trackbar) and derive
+    `nPage` from `thumb_ratio` so the thumb is proportional.
+  - Handle the scrollbar's `WM_HSCROLL`/`WM_VSCROLL` in `wndProc` (a scrollbar's scroll codes are
+    `SB_THUMBPOSITION`/`SB_THUMBTRACK`/`SB_LINEUP`/… — DIFFERENT from a trackbar's `TBM_GETPOS`): read the new
+    pos (`GetScrollInfo` / the `HIWORD` for thumb-track), normalize, and drive the bound value through the same
+    reactive path. NOTE `WM_HSCROLL` is shared with the trackbar — route by the realized entry's `kind`
+    (`.scrollbar` vs `.slider`), like `onSliderScroll`/`onScrollBarScroll`.
+  - prism-side: `ScrollBar` is currently display-only (`value`/`thumb_ratio` set by the app); give it an
+    `on_change`/bound `Signal` if the native thumb should drive a value (mirror `Slider.bindValue`).
 - **Owner-draw composites → interactive** — owner-draw children are display-only today; hit-test the DIB
   child → `invokeAction` to forward clicks; a fuller owner-draw font than the built-in 8×8; flag `owner_draw`
   on the remaining composites (one line each); incremental tree/table content diff in `sync()` (re-population
