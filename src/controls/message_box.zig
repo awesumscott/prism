@@ -154,6 +154,46 @@ pub fn resultAt(buttons: Buttons, focused: usize) Result {
     return results[focused];
 }
 
+/// Move button focus by `delta` (+1 next, -1 prev), wrapping within the button count.
+/// Returns the new focused index.  Degenerate (zero buttons) ⇒ 0.
+pub fn moveFocus(buttons: Buttons, current: usize, delta: isize) usize {
+    const n: usize = buttonResults(buttons).len;
+    if (n == 0) return 0;
+    const ni: isize = @mod(@as(isize, @intCast(current)) + delta, @as(isize, @intCast(n)));
+    return @intCast(ni);
+}
+
+/// The action a modal input loop should take in response to a keypress.
+pub const ModalAction = union(enum) {
+    /// Move button focus by this signed delta (+1 next, -1 prev).
+    move: isize,
+    /// Activate the currently focused button (Enter / Space).
+    confirm,
+    /// Dismiss the modal without pressing a button (Esc).
+    cancel,
+    /// Ignore the key (pass through / do nothing).
+    ignore,
+};
+
+/// Classify a keycode (raw byte or prism virtual key) into a `ModalAction`.
+/// Arrow virtual keys 0xF002–0xF005 come from the VT escape-sequence parser in the terminal backend.
+/// Pure: no terminal state read or written — tests may call this directly.
+pub fn classifyKey(key: u21) ModalAction {
+    return switch (key) {
+        '\r', '\n', ' ' => .confirm,         // Enter / Space: confirm focused button
+        0x1B            => .cancel,           // Esc: close without pressing a button
+        '\t'            => .{ .move = 1 },   // Tab: next button
+        0x19            => .{ .move = -1 },  // Shift-Tab / back-tab code
+        0xF005, 0xF003  => .{ .move = 1 },   // Right / Down arrow (prism virtual)
+        0xF004, 0xF002  => .{ .move = -1 },  // Left / Up arrow (prism virtual)
+        else            => .ignore,
+    };
+}
+
+// The actual I/O modal loop (`messageBoxModal`) lives in `backends/terminal.zig` so it can import
+// the `Terminal` type without pulling platform I/O into the platform-free library.
+// It calls `renderModal`, `classifyKey`, `moveFocus`, and `resultAt` from this file.
+
 fn drawBox(s: *Surface, r: core.Rect, fg: Color, bg: Color) void {
     if (r.w < 2 or r.h < 2) return;
     const tl = box("┌", "+");
@@ -234,4 +274,97 @@ test "cell renderer: clamps to a narrow surface without overflowing bounds" {
     const req = Request{ .title = "A very long title that exceeds the surface", .text = "body", .buttons = .ok };
     const frame = renderModal(&s, req, 0);
     try testing.expect(frame.x + frame.w <= s.w); // never wider than the surface
+}
+
+// ── button-focus state machine tests ─────────────────────────────────────────────────────────────
+
+test "moveFocus: wraps forward and backward through a button set" {
+    // yes_no_cancel has 3 buttons (indices 0, 1, 2)
+    try testing.expectEqual(@as(usize, 1), moveFocus(.yes_no_cancel, 0, 1));  // 0 → 1
+    try testing.expectEqual(@as(usize, 2), moveFocus(.yes_no_cancel, 1, 1));  // 1 → 2
+    try testing.expectEqual(@as(usize, 0), moveFocus(.yes_no_cancel, 2, 1));  // 2 → 0 (wrap)
+    try testing.expectEqual(@as(usize, 2), moveFocus(.yes_no_cancel, 0, -1)); // 0 → 2 (wrap back)
+    try testing.expectEqual(@as(usize, 0), moveFocus(.yes_no_cancel, 1, -1)); // 1 → 0
+}
+
+test "moveFocus: single-button set stays at 0 regardless of delta" {
+    try testing.expectEqual(@as(usize, 0), moveFocus(.ok, 0, 1));
+    try testing.expectEqual(@as(usize, 0), moveFocus(.ok, 0, -1));
+}
+
+test "classifyKey: Enter and Space confirm; Esc cancels" {
+    try testing.expectEqual(ModalAction.confirm, classifyKey('\r'));
+    try testing.expectEqual(ModalAction.confirm, classifyKey('\n'));
+    try testing.expectEqual(ModalAction.confirm, classifyKey(' '));
+    try testing.expectEqual(ModalAction.cancel,  classifyKey(0x1B));
+}
+
+test "classifyKey: Tab moves +1, Shift-Tab moves -1" {
+    switch (classifyKey('\t')) {
+        .move => |d| try testing.expectEqual(@as(isize, 1), d),
+        else  => return error.WrongVariant,
+    }
+    switch (classifyKey(0x19)) {
+        .move => |d| try testing.expectEqual(@as(isize, -1), d),
+        else  => return error.WrongVariant,
+    }
+}
+
+test "classifyKey: arrow virtual keys move focus (Left/Up back, Right/Down forward)" {
+    switch (classifyKey(0xF005)) { // Right
+        .move => |d| try testing.expectEqual(@as(isize, 1), d),
+        else  => return error.WrongVariant,
+    }
+    switch (classifyKey(0xF004)) { // Left
+        .move => |d| try testing.expectEqual(@as(isize, -1), d),
+        else  => return error.WrongVariant,
+    }
+    switch (classifyKey(0xF003)) { // Down
+        .move => |d| try testing.expectEqual(@as(isize, 1), d),
+        else  => return error.WrongVariant,
+    }
+    switch (classifyKey(0xF002)) { // Up
+        .move => |d| try testing.expectEqual(@as(isize, -1), d),
+        else  => return error.WrongVariant,
+    }
+}
+
+test "classifyKey: alphanumeric keys and other codes ⇒ ignore" {
+    try testing.expectEqual(ModalAction.ignore, classifyKey('a'));
+    try testing.expectEqual(ModalAction.ignore, classifyKey('Q'));
+    try testing.expectEqual(ModalAction.ignore, classifyKey('m'));
+    try testing.expectEqual(ModalAction.ignore, classifyKey(0x00));
+}
+
+test "state machine round-trip: navigate yes_no_cancel by key sequence, confirm" {
+    // Simulate: start at 0 (Yes), Tab → No, Tab → Cancel, Shift-Tab → No, Enter → No
+    const buttons: Buttons = .yes_no_cancel;
+    var focus: usize = 0; // start on Yes
+
+    const tab = classifyKey('\t');
+    switch (tab) {
+        .move => |d| focus = moveFocus(buttons, focus, d),
+        else  => {},
+    }
+    try testing.expectEqual(@as(usize, 1), focus); // now on No
+
+    const tab2 = classifyKey('\t');
+    switch (tab2) {
+        .move => |d| focus = moveFocus(buttons, focus, d),
+        else  => {},
+    }
+    try testing.expectEqual(@as(usize, 2), focus); // now on Cancel
+
+    const shift_tab = classifyKey(0x19);
+    switch (shift_tab) {
+        .move => |d| focus = moveFocus(buttons, focus, d),
+        else  => {},
+    }
+    try testing.expectEqual(@as(usize, 1), focus); // back on No
+
+    const enter = classifyKey('\r');
+    switch (enter) {
+        .confirm => try testing.expectEqual(Result.no, resultAt(buttons, focus)),
+        else     => return error.WrongVariant,
+    }
 }

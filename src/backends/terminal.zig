@@ -93,3 +93,75 @@ pub fn run(root: *prism.Control, focus_items: []const *prism.Control) !void {
         }
     }
 }
+
+/// Run a self-contained modal message-box loop over an already-open terminal.
+/// Renders the modal onto the terminal's current size, focuses the first button, and loops until the
+/// user presses Enter/Space (confirm focused button), Esc (closed), or Left/Right/Tab/Shift-Tab
+/// (move focus). Returns the neutral `Result`. The terminal must already be in raw mode (i.e. this
+/// is called from inside `run`'s outer scope, or the caller has already called `Terminal.init`).
+///
+/// Layout strategy: the loop allocates a scratch `Surface` the size of the terminal, renders the
+/// modal centred on it via `message_box.renderModal`, then presents it as a full repaint on entry
+/// and a redraw-only-focused-button-row on each focus move. A simple full repaint per event is fine
+/// for a modal (it's not in the hot path).
+pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.message_box.Result {
+    const alloc = std.heap.page_allocator;
+    const mb = prism.message_box;
+
+    term.querySize();
+    var focused: usize = 0;
+
+    // Full surface for the modal render.
+    var surf = try prism.Surface.init(alloc, term.w, term.h);
+    defer surf.deinit(alloc);
+    var prev = try prism.Surface.init(alloc, term.w, term.h);
+    defer prev.deinit(alloc);
+
+    // Full clear on entry so the background tree doesn't bleed through.
+    term.present("\x1b[2J");
+
+    while (true) {
+        // Rerender on every frame (surface is small; diff keeps the delta minimal).
+        @memset(surf.cells, .{});
+        _ = mb.renderModal(&surf, req, focused);
+
+        var delta = prism.AnsiBuf{};
+        prism.diffToAnsi(&prev, &surf, &delta);
+        term.present(delta.slice());
+
+        // swap so next diff is against the frame we just presented
+        const tmp = surf;
+        surf = prev;
+        prev = tmp;
+
+        // Read next key.
+        const raw = term.readByte() orelse continue;
+        const key: u21 = blk: {
+            if (raw == 27) {
+                // ESC or VT arrow sequence — peek ahead.
+                const k2 = term.readByte() orelse break :blk 0x1B;
+                if (k2 == '[' or k2 == 'O') {
+                    var fin = term.readByte() orelse 0;
+                    while (fin >= 0x30 and fin <= 0x3F) fin = term.readByte() orelse 0;
+                    break :blk switch (fin) {
+                        'A' => @as(u21, 0xF002), // Up
+                        'B' => @as(u21, 0xF003), // Down
+                        'C' => @as(u21, 0xF005), // Right
+                        'D' => @as(u21, 0xF004), // Left
+                        else => 0, // unknown sequence ⇒ ignore
+                    };
+                }
+                // ESC + something not CSI ⇒ treat as lone ESC
+                break :blk 0x1B;
+            }
+            break :blk @as(u21, raw);
+        };
+
+        switch (mb.classifyKey(key)) {
+            .confirm => return mb.resultAt(req.buttons, focused),
+            .cancel  => return .closed,
+            .move    => |d| focused = mb.moveFocus(req.buttons, focused, d),
+            .ignore  => {},
+        }
+    }
+}

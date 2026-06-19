@@ -9,6 +9,7 @@ const examples = [_]struct { name: []const u8, terminal: bool = false, win32: bo
     .{ .name = "dashboard", .terminal = true }, // interactive dashboard (needs a real TTY)
     .{ .name = "win32_window", .win32 = true }, // native USER32 window baseline (Windows targets only)
     .{ .name = "gallery" }, // headless control gallery — all controls in one tree (`zig build run-gallery`)
+    .{ .name = "live_gallery", .terminal = true }, // interactive gallery — full control breadth in a real TTY
 };
 
 pub fn build(b: *std.Build) void {
