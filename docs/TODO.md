@@ -21,11 +21,11 @@ title + state/trigger + pointer. prism = the capability-shaped UI toolkit at `an
     loop can't drive it (prismtui scrolls a frame per key as the stop-gap). With a `SYS_CONSOLE_*`
     (clear + position + cell blit) an **Enix terminal backend for prism** (`backends/enix_term.zig`) gives an
     in-place TUI on the bare console. Pairs with raw key reads from fd 0 + **arrow-key escape decoding**.
-- **M1.5 — pointer hit-testing + the click→invoke wiring** — add `hitTest(root, x, y) → ?*Control` walking
-  the arranged rects (prism has keyboard/FocusRing but no pointer path yet). The compositor already forwards
-  a window-relative `WIN_EV_CLICK`; feed it to `hitTest` → set `hovered`/invoke the control under it. This
-  completes the `hovered`-state affordance (Button hover already lands the color) AND is the prereq for any
-  click-driven prism app. It also retires bespoke per-app hit-test math (e.g. `user/progman_hit.zig`). Also
+- **M1.5 — pointer hit-testing + the click→invoke wiring.** **LIBRARY HALF DONE (wave 6):**
+  `prism.hitTest(root, x, y) → ?*Control` + `pointerDown(root, x, y, caps)` (cap-checked invoke) +
+  `pointerMove` (hover) in `input/hit_test.zig`. **Remaining = the ENIX-WIRING half:** feed the compositor's
+  window-relative `WIN_EV_CLICK` into `pointerDown`, set `hovered` from `pointerMove`. Completes the
+  `hovered` affordance AND unblocks any click-driven prism app; retires `user/progman_hit.zig`. Also
   underpins the overlay-layer controls (ContextMenu/Popup/Tooltip).
 - **M2 — the cap-gated semantic tree over the window protocol** — expose `semanticView(cap_set)` over the
   display-server's DM24a channel so an agent reads/invokes the window by verb (no scraping). **Fires the
@@ -101,18 +101,16 @@ unit-polymorphic (only text-shaped numbers are unit-specific).
   (`uvrepl`, `one-value.md`) or a shell could host.
 
 ## New controls — the remaining breadth (neutral concept first, then per-backend mapping)
-- **SplitView / GridSplitter** — resizable panes (a draggable divider between two children; the Dock/Grid
-  companion). High value for a shell/IDE layout.
+*(Wave 6 built the bulk as cell-composites — SplitView, Accordion, DatePicker/Calendar/TimePicker,
+ColorPicker, TextArea, Card, Badge, Tag, Avatar, Breadcrumb, Pagination, Stepper, PropertyGrid, Spinner;
+see CHANGELOG. Remaining below need the overlay layer or are deepening follow-ons.)*
 - **ContextMenu** (right-click popup) + **Popup / Flyout** — reuse the neutral `Menu` model; needs a
   z-ordered overlay layer (the first prism concept that paints ABOVE the main tree).
 - **Tooltip** — hover-triggered transient label (rides the overlay layer + the theme `hover` token).
-- **Accordion** — a stack of mutually-or-independently expandable `Expander`s (group semantics).
-- **DatePicker / Calendar** + **TimePicker** — a month grid + selection (uses CMOS RTC date on Enix).
-- **ColorPicker / palette swatch** — pairs with the theme work.
-- **TextArea / multi-line editor** — the multi-line TextInput (see follow-on) promoted to a control; a
-  `RichText`/styled-run variant later.
-- **Card**, **Badge**, **Tag / Chip**, **Avatar**, **Breadcrumb**, **Pagination**, **Stepper / Wizard**,
-  **PropertyGrid**, **Busy / Spinner indicator** — the long-tail application controls, as demand surfaces.
+- **SplitView pointer-drag** — hit-test the divider cell + drag to a new ratio via `setRatio` (keyboard
+  divider shipped); rides the hit-test primitive. **PropertyGrid inline editing** (inlay a TextInput on the
+  selected row) + **TextArea `out_sig`** (a multi-line value carrier) + **RichText / styled-run** variant —
+  per-control deepening follow-ons.
 
 ## Native-widget projection — win32 enrich
 - **Native mappings for the composite controls** — TreeView→SysTreeView32, TableView→SysListView32

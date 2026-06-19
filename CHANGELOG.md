@@ -8,6 +8,34 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism wave 6 — control breadth + the hit-test primitive (2026-06-19, `arm-uconsole`)
+A fan-out wave adding 17 new cell-composite controls (each its own file, `widget = null` — no native
+mapping yet; that's a separate win32 track) plus the pointer/hit-test core. Host-tested + Windows
+cross-build green throughout; gallery example unaffected.
+- **Layout / navigation** — `SplitView` (`split_view.zig`: two panes + a keyboard-driven divider, both
+  orientations, `setRatio` API for the pointer-drag follow-on), `Accordion` (`accordion.zig`: a stack of
+  expandable sections, single-expand or independent), `Breadcrumb` (`breadcrumb.zig`: a path trail with
+  per-segment invoke actions), `Pagination` (`pagination.zig`: a bound `Signal(usize)` page strip),
+  `Stepper` (`stepper.zig`: a wizard step indicator with done/current/pending states).
+- **Display / chrome** — `Card` (`card.zig`: elevated bordered container w/ title), `Badge`
+  (`badge.zig`: accent-colored count pill), `Tag` (`tag.zig`: a chip, optionally closable via a
+  cap-checked action), `Avatar` (`avatar.zig`: initials box), `PropertyGrid` (`property_grid.zig`: a
+  2-column name/value grid, read-only v1), `Spinner` (`spinner.zig`: a `tick()`-driven busy indicator,
+  braille/ascii glyph tiers).
+- **Editing / input** — `TextArea` (`text_area.zig`: `TextAreaTyped(max_lines, line_cap)` multi-line
+  field — caret, insert/backspace/split/join, arrow+Home/End navigation, `on_change`).
+- **Pickers** — `Calendar` (`calendar.zig`: a month grid; pure Sakamoto weekday math, never reads a
+  clock; bound `Signal(u8)` selected day), `DatePicker` (`date_picker.zig`: `YYYY-MM-DD` header +
+  embedded Calendar, `[`/`]` month step), `TimePicker` (`time_picker.zig`: HH:MM spinner pair, bound),
+  `ColorPicker` (`color_picker.zig`: a palette swatch grid over the named ANSI colors).
+- **Hit-test + pointer routing** (`input/hit_test.zig`, the library half of Enix M1.5 + the `runApp`
+  window/native pointer modes) — `hitTest(root, x, y) → ?*Control` (topmost-under-point, depth-first over
+  `children()` so hidden subtrees are excluded for free; structural groups absorb hits — red-teamed),
+  `pointerDown(root, x, y, caps)` (hit-test → cap-checked `invokeAction`, never bypassing the cap), and
+  `pointerMove(root, x, y, prev)` (moves the `hovered` flag, `invalidate(.visual)` on transition).
+  `Rect.contains` (half-open) added to `core/geometry.zig`. Consumer contract: run measure+arrange
+  before hit-testing.
+
 ## annex/prism — the semantic-UI substrate as a standalone Zig TUI library, slices 1–5 (2026-06-19, `arm-uconsole`)
 The [[semantic-ui]] arc's sequencing ("prove it as a standalone Zig cell-backend TUI library first, then
 adopt into Enix as the display-server DM4 GUI + automation-tree foundation") starts landing as real code.
