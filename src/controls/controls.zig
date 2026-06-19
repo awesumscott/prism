@@ -28,6 +28,17 @@ pub const Track = panels.Track;
 pub const GridPos = panels.GridPos;
 pub const MAX_GRID_TRACKS = panels.MAX_GRID_TRACKS;
 pub const GridChildAttrs = panels.GridChildAttrs;
+// ── new panels (append-only; orchestrator may union-merge) ───────────────────────────────────────
+pub const Canvas = panels.Canvas;
+pub const CanvasPos = panels.CanvasPos;
+pub const CanvasChildAttrs = panels.CanvasChildAttrs;
+pub const DockPanel = panels.DockPanel;
+pub const Dock = panels.Dock;
+pub const DockChildAttrs = panels.DockChildAttrs;
+pub const WrapPanel = panels.WrapPanel;
+pub const WrapChildAttrs = panels.WrapChildAttrs;
+pub const UniformGrid = panels.UniformGrid;
+pub const UniformGridChildAttrs = panels.UniformGridChildAttrs;
 
 const decorators = @import("decorators/decorators.zig");
 pub const Border = decorators.Border;
