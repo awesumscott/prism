@@ -8,7 +8,14 @@ pub const InvokeError = projection.InvokeError;
 
 pub const SemanticText = @import("text_sink.zig").SemanticText;
 
+const wire_sink = @import("wire_sink.zig");
+pub const SemanticWire = wire_sink.SemanticWire;
+pub const SemEvent = wire_sink.Event;
+pub const SemEventKind = wire_sink.EventKind;
+pub const SemWireReader = wire_sink.Reader;
+
 test {
     _ = projection;
     _ = @import("text_sink.zig");
+    _ = wire_sink;
 }

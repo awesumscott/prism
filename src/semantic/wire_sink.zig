@@ -1,0 +1,381 @@
+//! `SemanticWire` — a projection sink that emits the cap-gated semantic tree as TYPED, structured
+//! events (NOT a flat text outline, unlike `text_sink.zig`'s `SemanticText`). This is the sink that
+//! crosses a process boundary: an agent reads the PROJECTED events (which nodes/verbs it may see),
+//! never the raw tree and never a cap id it could replay. The structural payoff that makes this safe
+//! to put on a wire is inherited unchanged from `projection.semanticView`: an unobservable + un-
+//! tombstoned subtree is NEVER walked, so its bytes NEVER enter this sink — redaction happens BEFORE
+//! serialization, by construction (the omit-before-serialize property the host tests below pin).
+//!
+//! Wire shape (the "structured, not text" requirement): the sink buffers a sequence of fixed-layout
+//! `Event`s. Each carries a typed tag (`open`/`tomb`/`close`), the node's `role`/`state` (packed
+//! enums/bits, not their `@tagName`), a length-prefixed `name`, and the cap-ATTENUATED verb set (only
+//! the verbs the viewer's caps satisfy — the same attenuation `SemanticText` does, but as enum values).
+//! `serialize` packs the buffered events into a byte stream a transport pages; `Reader` walks that
+//! stream back into typed events. The Enix side (`wire/display.zig` `WIN_SEM_READ`) pages this byte
+//! stream one chunk per round-trip because a whole tree overflows the 56-byte IPC payload — exactly
+//! the paging `WIN_LIST_REQ` already does for the 8-window list.
+
+const std = @import("std");
+const core = @import("../core/core.zig");
+const Role = core.Role;
+const State = core.State;
+const Action = core.Action;
+const CapSet = core.CapSet;
+const Verb = core.Verb;
+const FixedBuf = core.FixedBuf;
+
+/// The typed event tag. A projection is a pre-order stream of these, mirroring the open/tomb/close
+/// shape `semanticView` drives — but as a value an agent reads, not a rendered line.
+pub const EventKind = enum(u8) { open = 1, tomb = 2, close = 3 };
+
+/// One structured projection event. `name` is a SLICE into the sink's own name arena (valid for the
+/// sink's lifetime); the byte serializer length-prefixes it. `verbs` are the cap-ATTENUATED verbs the
+/// viewer may invoke — the viewer never sees a verb whose cap it doesn't hold (the projection IS the
+/// boundary). `tomb`/`close` carry only `role`; `open` carries the full descriptor.
+pub const Event = struct {
+    kind: EventKind,
+    role: Role = .group,
+    state: State = .{},
+    name: []const u8 = "",
+    verbs: []const Verb = &.{},
+};
+
+/// Wire-encoded verb id: the `Verb` enum's integer tag, stable on the wire. Kept as a distinct u8 so
+/// a serializer never leaks the prism in-process enum layout assumption to a reader on the other side.
+pub fn verbId(v: Verb) u8 {
+    return @intFromEnum(v);
+}
+pub fn verbFromId(id: u8) ?Verb {
+    return checkedEnum(Verb, id);
+}
+
+/// Convert an int to enum `E` only if it names a defined tag, else null (Zig 0.16 dropped
+/// `std.meta.intToEnum`). A reader validates every byte off the wire through this — a garbage tag
+/// never `@enumFromInt`s into illegal-behavior territory.
+fn checkedEnum(comptime E: type, v: u8) ?E {
+    inline for (@typeInfo(E).@"enum".fields) |f| {
+        if (f.value == v) return @enumFromInt(v);
+    }
+    return null;
+}
+
+/// Pack the `State` bitfields into a single wire byte (the packed struct is <8 bits; the wire carries a
+/// full byte so the layout stays fixed even if a bit is added). `stateFromByte` is the inverse.
+pub fn stateByte(s: State) u8 {
+    const Backing = @typeInfo(State).@"struct".backing_integer.?;
+    return @as(u8, @as(Backing, @bitCast(s)));
+}
+pub fn stateFromByte(b: u8) State {
+    const Backing = @typeInfo(State).@"struct".backing_integer.?;
+    return @bitCast(@as(Backing, @truncate(b)));
+}
+
+/// The structured-wire sink. Buffers typed events (the `open`/`tomb`/`close` calls the projection
+/// drives) plus a name arena, all in fixed `.bss` (no allocator — every prism consumer is allocator-
+/// free). `MAX_EVENTS`/`NAME_CAP`/`MAX_VERBS` bound a tree; an overflow clamps (drops the surplus tail)
+/// rather than faulting, the `FixedBuf` discipline. `serialize` writes the buffered events into a byte
+/// stream the wire pages; the bytes of a redacted subtree are never present because the projection
+/// never `open`ed it.
+pub const MAX_EVENTS = 64;
+pub const NAME_CAP = 1024;
+pub const MAX_VERBS = 4; // a node offers at most this many attenuated verbs on the wire
+
+pub const SemanticWire = struct {
+    events: [MAX_EVENTS]Event = undefined,
+    n: usize = 0,
+    names: FixedBuf(NAME_CAP) = .{},
+    // Per-event verb storage (flat, indexed by event): a small fixed scratch so `Event.verbs` points
+    // into stable backing for the sink's lifetime (the projection's `actions` slice is transient).
+    verb_buf: [MAX_EVENTS][MAX_VERBS]Verb = undefined,
+    overflowed: bool = false, // an event/name/verb didn't fit — the projection exceeded the bounds
+
+    /// Project-sink: an observable node. Records a typed `open` event with the role/state/name and the
+    /// cap-ATTENUATED verbs (only those `caps` satisfies). The name is copied into the arena so the
+    /// event outlives the walk; a clamp on any bound sets `overflowed` (the reader can see truncation).
+    pub fn open(self: *SemanticWire, role: Role, name: []const u8, state: State, actions: []const Action, caps: CapSet) void {
+        if (self.n >= MAX_EVENTS) {
+            self.overflowed = true;
+            return;
+        }
+        // Copy the name into the arena (the projection's `name` slice is the live tree's, transient).
+        const start = self.names.len;
+        self.names.put(name);
+        const stored = self.names.slice()[start..self.names.len];
+        if (stored.len != name.len) self.overflowed = true; // the arena clamped
+
+        // Attenuate verbs by cap — the SAME rule SemanticText applies, but as typed enum values: a
+        // verb whose cap the viewer doesn't hold is NEVER emitted (so a hidden action can't be replayed).
+        var vbuf = &self.verb_buf[self.n];
+        var vn: usize = 0;
+        for (actions) |a| {
+            if (!caps.has(a.cap)) continue; // unheld ⇒ omit (attenuation = part of the projection)
+            if (vn >= MAX_VERBS) {
+                self.overflowed = true;
+                break;
+            }
+            vbuf[vn] = a.verb;
+            vn += 1;
+        }
+        self.events[self.n] = .{ .kind = .open, .role = role, .state = state, .name = stored, .verbs = vbuf[0..vn] };
+        self.n += 1;
+    }
+
+    /// Project-sink: an unobservable-but-tombstoned node — a sealed marker (role only; NO name, the
+    /// secret stays hidden). This is the ONLY thing a redacted node may emit, and only when it opted in
+    /// to existence-disclosure via `tombstone`; a redacted+untombstoned node emits nothing (silence).
+    pub fn tomb(self: *SemanticWire, role: Role) void {
+        if (self.n >= MAX_EVENTS) {
+            self.overflowed = true;
+            return;
+        }
+        self.events[self.n] = .{ .kind = .tomb, .role = role };
+        self.n += 1;
+    }
+
+    /// Project-sink: end of an opened node's children.
+    pub fn close(self: *SemanticWire, role: Role) void {
+        if (self.n >= MAX_EVENTS) {
+            self.overflowed = true;
+            return;
+        }
+        self.events[self.n] = .{ .kind = .close, .role = role };
+        self.n += 1;
+    }
+
+    pub fn slice(self: *const SemanticWire) []const Event {
+        return self.events[0..self.n];
+    }
+
+    /// Serialize the buffered events into `out` as a compact byte stream the transport pages. Per event:
+    ///   [kind:u8][role:u8][state:u8][name_len:u8][name…][verb_count:u8][verb:u8…]
+    /// (tomb/close carry name_len=0, verb_count=0). Returns the byte count written, clamped to `out.len`
+    /// — a stream longer than one chunk is the wire's to page (it serializes once, then ships windows of
+    /// the result). The crucial property: this only ever writes events the projection RECORDED, so a
+    /// redacted subtree's bytes are absent because they were never `open`ed (omit-before-serialize).
+    pub fn serialize(self: *const SemanticWire, out: []u8) usize {
+        var w: usize = 0;
+        const put = struct {
+            fn b(buf: []u8, at: *usize, v: u8) void {
+                if (at.* < buf.len) buf[at.*] = v;
+                at.* += 1;
+            }
+        }.b;
+        for (self.events[0..self.n]) |e| {
+            put(out, &w, @intFromEnum(e.kind));
+            put(out, &w, @intFromEnum(e.role));
+            put(out, &w, stateByte(e.state));
+            const nl: u8 = @intCast(@min(e.name.len, 255));
+            put(out, &w, nl);
+            var i: usize = 0;
+            while (i < nl) : (i += 1) put(out, &w, e.name[i]);
+            put(out, &w, @intCast(e.verbs.len));
+            for (e.verbs) |v| put(out, &w, verbId(v));
+        }
+        return @min(w, out.len); // bytes actually written (clamped); the true length is tracked by w
+    }
+
+    /// The serialized length WITHOUT a clamp — what the transport needs to size its paging. Same layout
+    /// as `serialize`, computed not written.
+    pub fn serializedLen(self: *const SemanticWire) usize {
+        var w: usize = 0;
+        for (self.events[0..self.n]) |e| {
+            w += 4; // kind, role, state, name_len
+            w += @min(e.name.len, 255);
+            w += 1; // verb_count
+            w += e.verbs.len;
+        }
+        return w;
+    }
+};
+
+/// A reader that walks a serialized event stream back into typed `Event`s — the consuming twin of
+/// `SemanticWire.serialize`, for the agent/test side. Names point INTO the source buffer (no copy).
+pub const Reader = struct {
+    buf: []const u8,
+    pos: usize = 0,
+    verb_scratch: [MAX_VERBS]Verb = undefined,
+
+    pub fn init(buf: []const u8) Reader {
+        return .{ .buf = buf };
+    }
+
+    /// Decode the next event, or null at end / on a truncated record. The returned `Event.verbs` points
+    /// into this reader's own `verb_scratch`, so consume it before the next `next()`.
+    pub fn next(self: *Reader) ?Event {
+        if (self.pos + 4 > self.buf.len) return null;
+        const kind = checkedEnum(EventKind, self.buf[self.pos]) orelse return null;
+        const role = checkedEnum(Role, self.buf[self.pos + 1]) orelse return null;
+        const state: State = stateFromByte(self.buf[self.pos + 2]);
+        const nl: usize = self.buf[self.pos + 3];
+        var p = self.pos + 4;
+        if (p + nl > self.buf.len) return null;
+        const name = self.buf[p .. p + nl];
+        p += nl;
+        if (p >= self.buf.len) return null;
+        const vc: usize = self.buf[p];
+        p += 1;
+        if (p + vc > self.buf.len or vc > self.verb_scratch.len) return null;
+        var vn: usize = 0;
+        while (vn < vc) : (vn += 1) {
+            self.verb_scratch[vn] = verbFromId(self.buf[p + vn]) orelse return null;
+        }
+        p += vc;
+        self.pos = p;
+        return .{ .kind = kind, .role = role, .state = state, .name = name, .verbs = self.verb_scratch[0..vn] };
+    }
+};
+
+// ── tests ───────────────────────────────────────────────────────────────────────────────────────
+const testing = std.testing;
+const semanticView = @import("projection.zig").semanticView;
+const controls = @import("../controls/controls.zig");
+const TextBlock = controls.TextBlock;
+const StackPanel = controls.StackPanel;
+const Cap = core.Cap;
+const Control = core.Control;
+
+// A small fixture mirroring prismdemo's tree: a Run button (public invoke) plus a SECRET-gated field
+// whose mere NAME must never reach a viewer without the cap (the redaction-before-serialize property).
+// `kids` is CALLER-OWNED backing for the StackPanel's child slice — it must outlive `form`, so the
+// fixture can't allocate an `&.{…}` temporary (it would dangle on return). The caller passes a `[2]`.
+fn buildFixture(save: *TextBlock, secret: *TextBlock, kids: *[2]*Control, form: *StackPanel, secret_cap: Cap) void {
+    save.* = TextBlock.init("Run");
+    save.control.role = .button;
+    save.control.name = "Run";
+    save.control.actions = &.{.{ .verb = .invoke }}; // PUBLIC action
+    secret.* = TextBlock.init("k");
+    secret.control.role = .field;
+    secret.control.name = "API key"; // the secret name that must be redacted
+    secret.control.observe_cap = secret_cap; // unobservable without SECRET; NOT tombstoned ⇒ silence
+    kids.* = .{ &save.control, &secret.control };
+    form.* = StackPanel.init(kids);
+}
+
+test "SemanticWire: an owner/full-cap projection emits the button + its invoke verb structurally" {
+    const SECRET: Cap = 7;
+    var save: TextBlock = undefined;
+    var secret: TextBlock = undefined;
+    var kids: [2]*Control = undefined;
+    var form: StackPanel = undefined;
+    buildFixture(&save, &secret, &kids, &form, SECRET);
+
+    var sink = SemanticWire{};
+    semanticView(&form.control, .{ .held = &.{SECRET} }, &sink); // full authority
+
+    // Find the button open event + assert it carries the .invoke verb as a TYPED value (not a string).
+    var saw_button = false;
+    var saw_secret = false;
+    for (sink.slice()) |e| {
+        if (e.kind == .open and e.role == .button and std.mem.eql(u8, e.name, "Run")) {
+            saw_button = true;
+            try testing.expectEqual(@as(usize, 1), e.verbs.len);
+            try testing.expectEqual(Verb.invoke, e.verbs[0]);
+        }
+        if (e.kind == .open and e.role == .field and std.mem.eql(u8, e.name, "API key")) saw_secret = true;
+    }
+    try testing.expect(saw_button);
+    try testing.expect(saw_secret); // the holder DOES see the secret field (it holds SECRET)
+}
+
+test "SemanticWire: redaction BEFORE serialize — a PUBLIC-only viewer's bytes never carry the secret name" {
+    const SECRET: Cap = 7;
+    var save: TextBlock = undefined;
+    var secret: TextBlock = undefined;
+    var kids: [2]*Control = undefined;
+    var form: StackPanel = undefined;
+    buildFixture(&save, &secret, &kids, &form, SECRET);
+
+    var sink = SemanticWire{};
+    semanticView(&form.control, .{}, &sink); // PUBLIC-only: holds no caps
+
+    // The structural claim: the secret node was never `open`ed, so no event carries its name…
+    for (sink.slice()) |e| {
+        try testing.expect(!std.mem.eql(u8, e.name, "API key"));
+    }
+    // …and therefore its NAME bytes are absent from the serialized stream (omit-before-serialize). This
+    // is the load-bearing property for crossing the wire: redaction is structural, not a post-filter.
+    var buf: [512]u8 = undefined;
+    const n = sink.serialize(&buf);
+    try testing.expect(std.mem.indexOf(u8, buf[0..n], "API key") == null);
+    // The public button's name + invoke verb DID make it onto the wire.
+    try testing.expect(std.mem.indexOf(u8, buf[0..n], "Run") != null);
+
+    // REVERT-PROOF (the omit-before-serialize guard): projecting the SAME tree with the SECRET cap puts
+    // "API key" into the stream — so a green redaction test isn't a vacuous "the name was never there."
+    var full = SemanticWire{};
+    semanticView(&form.control, .{ .held = &.{SECRET} }, &full);
+    var fbuf: [512]u8 = undefined;
+    const fn_ = full.serialize(&fbuf);
+    try testing.expect(std.mem.indexOf(u8, fbuf[0..fn_], "API key") != null);
+}
+
+test "SemanticWire: an attenuated verb is omitted from the wire (a hidden action can't be replayed)" {
+    const ADMIN: Cap = 9;
+    var btn = TextBlock.init("Delete");
+    btn.control.role = .button;
+    btn.control.name = "Delete";
+    btn.control.actions = &.{.{ .verb = .invoke, .cap = ADMIN }}; // gated action
+
+    var capless = SemanticWire{};
+    semanticView(&btn.control, .{}, &capless);
+    // The node is observable (PUBLIC) so it appears (open + close = 2 events for a leaf) — but the open
+    // carries ZERO verbs (the invoke is attenuated away).
+    try testing.expectEqual(@as(usize, 2), capless.n); // open, close
+    try testing.expectEqual(EventKind.open, capless.events[0].kind);
+    try testing.expectEqual(EventKind.close, capless.events[1].kind);
+    try testing.expectEqual(@as(usize, 0), capless.events[0].verbs.len);
+
+    var holder = SemanticWire{};
+    semanticView(&btn.control, .{ .held = &.{ADMIN} }, &holder);
+    try testing.expectEqual(@as(usize, 1), holder.events[0].verbs.len);
+    try testing.expectEqual(Verb.invoke, holder.events[0].verbs[0]);
+}
+
+test "SemanticWire: a tombstoned redacted node emits a sealed marker (role only, no name)" {
+    const SECRET: Cap = 3;
+    var pw = TextBlock.init("k");
+    pw.control.role = .field;
+    pw.control.name = "password";
+    pw.control.observe_cap = SECRET;
+    pw.control.tombstone = true; // opted into existence-disclosure
+
+    var sink = SemanticWire{};
+    semanticView(&pw.control, .{}, &sink); // capless
+    try testing.expectEqual(@as(usize, 1), sink.n);
+    try testing.expectEqual(EventKind.tomb, sink.events[0].kind);
+    try testing.expectEqual(Role.field, sink.events[0].role);
+    // The seal carries no name — the secret stays hidden even while its existence is disclosed.
+    var buf: [128]u8 = undefined;
+    const n = sink.serialize(&buf);
+    try testing.expect(std.mem.indexOf(u8, buf[0..n], "password") == null);
+}
+
+test "SemanticWire: serialize → Reader round-trips the typed event stream" {
+    const SECRET: Cap = 7;
+    var save: TextBlock = undefined;
+    var secret: TextBlock = undefined;
+    var kids: [2]*Control = undefined;
+    var form: StackPanel = undefined;
+    buildFixture(&save, &secret, &kids, &form, SECRET);
+
+    var sink = SemanticWire{};
+    semanticView(&form.control, .{ .held = &.{SECRET} }, &sink);
+    var buf: [512]u8 = undefined;
+    const n = sink.serialize(&buf);
+    try testing.expectEqual(sink.serializedLen(), n); // it fit; len matches
+
+    // Decode it back and assert the button + its verb survive the byte trip as typed values.
+    var rd = Reader.init(buf[0..n]);
+    var saw_button_invoke = false;
+    var count: usize = 0;
+    while (rd.next()) |e| {
+        count += 1;
+        if (e.kind == .open and e.role == .button and std.mem.eql(u8, e.name, "Run")) {
+            try testing.expectEqual(@as(usize, 1), e.verbs.len);
+            try testing.expectEqual(Verb.invoke, e.verbs[0]);
+            saw_button_invoke = true;
+        }
+    }
+    try testing.expectEqual(sink.n, count); // every emitted event decoded
+    try testing.expect(saw_button_invoke);
+}

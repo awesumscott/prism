@@ -183,6 +183,10 @@ pub const Scheduler = @import("scheduling/scheduling.zig").Scheduler;
 const semantic = @import("semantic/semantic.zig");
 pub const semanticView = semantic.semanticView;
 pub const SemanticText = semantic.SemanticText;
+pub const SemanticWire = semantic.SemanticWire; // structured-wire encoder sink (M2: cap-gated tree over IPC)
+pub const SemEvent = semantic.SemEvent; // one typed projection event (open/tomb/close)
+pub const SemEventKind = semantic.SemEventKind;
+pub const SemWireReader = semantic.SemWireReader; // decode a serialized event stream (the agent/reader side)
 pub const invokeAction = semantic.invokeAction;
 pub const InvokeError = semantic.InvokeError;
 
