@@ -8,6 +8,14 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — legible `font8x8` (2026-06-19, `arm-uconsole`)
+`render/framebuffer.font8x8` now ships the full printable-ASCII set (0x20–0x7E) — the public-domain
+`font8x8_basic` VGA-ROM glyphs (Daniel Hepper's PD project / Marcel Sondaar's PD VGA ROM), transcribed
+verbatim + bit-reversed once for this `BitmapFont`'s MSB-first `present`. Box-drawing glyphs + the tofu
+fallback retained. Makes the cell→framebuffer present (host `runApp` window mode + Enix M1 windowed prism)
+render readable labels instead of tofu blocks. Host-tested glyph assertions; both gates green. (Landed
+with the Enix M1.5 adoption.)
+
 ## prism wave 8 — reactivity + theming deepening (2026-06-19, `arm-uconsole`)
 Host-fast deepening tails (gates green; 540→556 tests):
 - **Computed/derived signals + two-way binding** (`reactivity/computed.zig`, `reactivity/two_way.zig`) —
