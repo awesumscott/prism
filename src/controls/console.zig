@@ -1,0 +1,569 @@
+//! `Console` — a scrollback terminal-pane control.
+//!
+//! **Buffer model**: a fixed-capacity RING of output text lines — no allocator, all inline storage.
+//! Use `ConsoleTyped(max_lines, line_cap, input_cap)` for custom capacities; `Console` is the default
+//! (64 output lines × 256 bytes each, 256-byte input line).
+//!
+//! **Scrollback ring**: `appendLine(text)` writes a whole line and advances the head.  `append(text)`
+//! appends to the current partial line and wraps to a new slot when `line_cap` would be exceeded.
+//! The ring overwrites the oldest entry when full, keeping a rolling `max_lines` window.
+//!
+//! **Input line**: an editable bottom row — printable Unicode inserts at caret; Backspace deletes
+//! one scalar left; Enter submits the content to `on_submit` (with the line slice) then clears it;
+//! Left/Right move the caret; Home/End jump to bounds.
+//!
+//! **Scroll**: Up/Down arrow and PageUp/PageDown scroll the scrollback viewport.  The view
+//! auto-follows new output UNLESS the user has scrolled up (the `scroll_held` flag clears on a
+//! scroll-to-bottom event).
+//!
+//! **Render**: scrollback lines above, then the input row (prompt + text + caret when focused).
+//!
+//! **Semantic face**: `role = .region`, focusable; no native widget (`widget = null`).
+
+const std = @import("std");
+const core = @import("../core/core.zig");
+const render = @import("../render/render.zig");
+const Control = core.Control;
+const Size = core.Size;
+const Rect = core.Rect;
+const Surface = core.Surface;
+const Color = core.Color;
+
+/// A scrollback console pane with a fixed inline ring buffer.
+/// `max_lines` = scrollback ring capacity; `line_cap` = max bytes per output line;
+/// `input_cap`  = max bytes in the input field.
+pub fn ConsoleTyped(
+    comptime max_lines: usize,
+    comptime line_cap: usize,
+    comptime input_cap: usize,
+) type {
+    comptime std.debug.assert(max_lines >= 1);
+    comptime std.debug.assert(line_cap >= 1);
+    comptime std.debug.assert(input_cap >= 1);
+
+    return struct {
+        const Self = @This();
+
+        control: Control,
+
+        // ── scrollback ring ──────────────────────────────────────────────────────────────────────────
+
+        /// Fixed line buffers, indexed via `ringSlot(i)`.
+        lines: [max_lines][line_cap]u8 = undefined,
+        /// Valid byte length for each slot.
+        line_len: [max_lines]usize = [_]usize{0} ** max_lines,
+        /// Total lines COMMITTED to the ring (monotonic).  The live count = min(committed, max_lines).
+        /// Head (next write target) = committed % max_lines (wraps on overflow).
+        committed: usize = 0,
+        /// True when the head slot has uncommitted bytes (partial line in progress via `append`).
+        partial: bool = false,
+
+        // ── input line ───────────────────────────────────────────────────────────────────────────────
+
+        input: [input_cap]u8 = undefined,
+        input_len: usize = 0,
+        /// Byte caret in `input` (0 ≤ caret ≤ input_len, always at a UTF-8 boundary).
+        input_caret: usize = 0,
+        /// Prompt shown before the input text; caller-assigned, read-only.
+        prompt: []const u8 = "> ",
+        /// Called on Enter; receives the current input slice (borrowed, valid until return).
+        on_submit: ?*const fn (*Control, line: []const u8, ctx: ?*anyopaque) void = null,
+
+        // ── scroll state ─────────────────────────────────────────────────────────────────────────────
+
+        /// Lines scrolled UP from the bottom (0 = auto-follow bottom).
+        scroll_up: usize = 0,
+        /// True after the user scrolls up manually; cleared by scrollDown-to-zero.
+        scroll_held: bool = false,
+
+        // ── appearance ───────────────────────────────────────────────────────────────────────────────
+
+        fg: Color = .default,          // output text; `.default` → theme `.fg`
+        prompt_fg: Color = .default,   // prompt string; `.default` → theme `.accent`
+
+        const vtable = Control.VTable{
+            .measure  = measureFn,
+            .arrange  = arrangeFn,
+            .render   = renderFn,
+            .children = childrenFn,
+            // widget = null — cell-composite only
+        };
+
+        // ── init ─────────────────────────────────────────────────────────────────────────────────────
+
+        pub fn init() Self {
+            var self: Self = .{
+                .control = .{
+                    .vtable = &vtable,
+                    .role   = .region,
+                    .on_key = onKey,
+                },
+            };
+            // Zero the first slot so `append` sees a clean buffer.
+            self.lines[0] = [_]u8{0} ** line_cap;
+            return self;
+        }
+
+        // ── public scrollback API ────────────────────────────────────────────────────────────────────
+
+        /// Append `text` to the current partial line, wrapping to a new slot when full.
+        pub fn append(self: *Self, text: []const u8) void {
+            var remaining = text;
+            while (remaining.len > 0) {
+                const slot = self.headSlot();
+                // If we are starting fresh on this slot (not mid-partial), zero it out.
+                // This is the correct moment to evict an old entry: only when we're about to write.
+                if (!self.partial) {
+                    self.lines[slot] = [_]u8{0} ** line_cap;
+                    self.line_len[slot] = 0;
+                }
+                const avail = line_cap -| self.line_len[slot];
+                if (avail == 0) {
+                    self.flushLine();
+                    continue;
+                }
+                const chunk = @min(remaining.len, avail);
+                @memcpy(self.lines[slot][self.line_len[slot]..][0..chunk], remaining[0..chunk]);
+                self.line_len[slot] += chunk;
+                self.partial = true;
+                remaining = remaining[chunk..];
+            }
+            self.autoFollow();
+            self.control.invalidate(.visual);
+        }
+
+        /// Write `text` as a complete, standalone line.
+        /// If a partial line is in progress it is committed first; after writing `text` the new
+        /// line is committed immediately so the next call starts fresh.
+        pub fn appendLine(self: *Self, text: []const u8) void {
+            if (self.partial) self.flushLine(); // flush any partial line
+            self.append(text);                   // write into the fresh head slot
+            self.flushLine();                   // commit it as a complete line
+        }
+
+        /// Number of live (committed) lines in the ring (≤ max_lines).
+        pub fn lineCount(self: *const Self) usize {
+            return @min(self.committed, max_lines);
+        }
+
+        /// Get committed line `i` counting oldest=0 to newest=lineCount()-1.
+        pub fn lineSlice(self: *const Self, i: usize) []const u8 {
+            const count = self.lineCount();
+            if (i >= count) return "";
+            const oldest: usize = if (self.committed > max_lines) self.committed - max_lines else 0;
+            const slot = (oldest + i) % max_lines;
+            return self.lines[slot][0..self.line_len[slot]];
+        }
+
+        /// Scroll up by `n` lines (clamped; sets `scroll_held`).
+        pub fn scrollUp(self: *Self, n: usize) void {
+            const count = self.lineCount();
+            const max_up = if (count > 0) count - 1 else 0;
+            self.scroll_up = @min(self.scroll_up +| n, max_up);
+            if (self.scroll_up > 0) self.scroll_held = true;
+            self.control.invalidate(.visual);
+        }
+
+        /// Scroll down by `n` lines; clears `scroll_held` when reaching the bottom.
+        pub fn scrollDown(self: *Self, n: usize) void {
+            if (n >= self.scroll_up) {
+                self.scroll_up  = 0;
+                self.scroll_held = false;
+            } else {
+                self.scroll_up -= n;
+            }
+            self.control.invalidate(.visual);
+        }
+
+        /// Current input buffer as a const slice.
+        pub fn inputSlice(self: *const Self) []const u8 {
+            return self.input[0..self.input_len];
+        }
+
+        // ── ring internals ───────────────────────────────────────────────────────────────────────────
+
+        fn headSlot(self: *const Self) usize {
+            return self.committed % max_lines;
+        }
+
+        /// Mark the head slot as committed.  The next head slot is zeroed lazily in `append`
+        /// so we do not clobber ring entries that are still live.
+        /// Flush the current partial head line as a committed entry.  No-op when not partial.
+        pub fn flushLine(self: *Self) void {
+            self.committed += 1;
+            self.partial = false;
+        }
+
+        fn autoFollow(self: *Self) void {
+            if (!self.scroll_held) self.scroll_up = 0;
+        }
+
+        // ── input helpers ────────────────────────────────────────────────────────────────────────────
+
+        fn nextScalar(buf: []const u8, pos: usize, len: usize) usize {
+            if (pos >= len) return pos;
+            const first = buf[pos];
+            const seq: usize = if (first < 0x80) 1 else if (first < 0xE0) 2 else if (first < 0xF0) 3 else 4;
+            return @min(pos + seq, len);
+        }
+
+        fn prevScalar(buf: []const u8, pos: usize) usize {
+            if (pos == 0) return 0;
+            var p = pos - 1;
+            while (p > 0 and (buf[p] & 0xC0) == 0x80) p -= 1;
+            return p;
+        }
+
+        fn inputInsert(self: *Self, encoded: []const u8) void {
+            if (self.input_len + encoded.len > input_cap) return;
+            const col = self.input_caret;
+            if (col < self.input_len) {
+                const tail = self.input_len - col;
+                std.mem.copyBackwards(u8, self.input[col + encoded.len ..][0..tail], self.input[col..][0..tail]);
+            }
+            @memcpy(self.input[col..][0..encoded.len], encoded);
+            self.input_len     += encoded.len;
+            self.input_caret   += encoded.len;
+            self.control.invalidate(.visual);
+        }
+
+        fn inputDeleteLeft(self: *Self) void {
+            if (self.input_caret == 0) return;
+            const new_caret = prevScalar(&self.input, self.input_caret);
+            const seq_len   = self.input_caret - new_caret;
+            const tail      = self.input_len - self.input_caret;
+            if (tail > 0) {
+                std.mem.copyForwards(u8, self.input[new_caret..][0..tail], self.input[self.input_caret..][0..tail]);
+            }
+            self.input_len   -= seq_len;
+            self.input_caret  = new_caret;
+            self.control.invalidate(.visual);
+        }
+
+        fn inputSubmit(self: *Self) void {
+            if (self.on_submit) |h| h(&self.control, self.inputSlice(), self.control.ctx);
+            self.input_len   = 0;
+            self.input_caret = 0;
+            self.control.invalidate(.visual);
+        }
+
+        // ── vtable ───────────────────────────────────────────────────────────────────────────────────
+
+        fn onKey(c: *Control, key: u21) bool {
+            const self: *Self = @fieldParentPtr("control", c);
+            return switch (key) {
+                0xF002 => blk: { self.scrollUp(1);   break :blk true; }, // Up
+                0xF003 => blk: { self.scrollDown(1); break :blk true; }, // Down
+                0x21   => blk: { self.scrollUp(10);  break :blk true; }, // PageUp
+                0x22   => blk: { self.scrollDown(10);break :blk true; }, // PageDown
+                '\x08', '\x7F' => blk: { self.inputDeleteLeft(); break :blk true; }, // Backspace
+                '\r', '\n'     => blk: { self.inputSubmit();     break :blk true; }, // Enter
+                0xF004 => blk: { // Left
+                    if (self.input_caret > 0) {
+                        self.input_caret = prevScalar(&self.input, self.input_caret);
+                        self.control.invalidate(.visual);
+                    }
+                    break :blk true;
+                },
+                0xF005 => blk: { // Right
+                    if (self.input_caret < self.input_len) {
+                        self.input_caret = nextScalar(&self.input, self.input_caret, self.input_len);
+                        self.control.invalidate(.visual);
+                    }
+                    break :blk true;
+                },
+                0xF006 => blk: { // Home
+                    self.input_caret = 0;
+                    self.control.invalidate(.visual);
+                    break :blk true;
+                },
+                0xF007 => blk: { // End
+                    self.input_caret = self.input_len;
+                    self.control.invalidate(.visual);
+                    break :blk true;
+                },
+                '\t', 0x1B => false, // Tab/Escape: pass to FocusRing
+                else => blk: {
+                    if (key < 0x20) break :blk false;
+                    if (key >= 0x80 and key < 0xA0) break :blk false;
+                    if (key > 0x10FFFF) break :blk false;
+                    var enc: [4]u8 = undefined;
+                    const n = std.unicode.utf8Encode(@intCast(key), &enc) catch break :blk false;
+                    self.inputInsert(enc[0..n]);
+                    break :blk true;
+                },
+            };
+        }
+
+        fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
+            _ = c;
+            _ = ctx;
+            if (avail.w == 0 or avail.h == 0) return .{ .w = 0, .h = 0 };
+            return avail; // Console takes all available space
+        }
+
+        fn arrangeFn(c: *Control, final: Rect) void {
+            _ = c;
+            _ = final;
+        }
+
+        fn renderFn(c: *const Control, s: *Surface) void {
+            const self: *const Self = @fieldParentPtr("control", c);
+            const r = c.rect;
+            if (r.w == 0 or r.h == 0) return;
+
+            const base_col: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
+            const prm_col: Color  = if (self.prompt_fg == .default) s.theme.color(.accent) else self.prompt_fg;
+            const end_x = r.x +| r.w;
+
+            // The input row occupies the bottom-most cell row.
+            const input_y = r.y +| (r.h - 1);
+            // Scrollback rows: everything above the input row.
+            const sb_rows: u16 = r.h - 1;
+
+            // ── scrollback ──────────────────────────────────────────────────────────────────────────
+            const count = self.lineCount();
+            const view_end: usize   = if (self.scroll_up >= count) 0 else count - self.scroll_up;
+            const view_start: usize = if (view_end > sb_rows) view_end - sb_rows else 0;
+            const view_count        = view_end - view_start;
+
+            var di: usize = 0;
+            while (di < view_count) : (di += 1) {
+                const y = r.y +| @as(u16, @intCast(di));
+                if (y >= input_y) break;
+                _ = render.drawText(s, r.x, y, end_x, self.lineSlice(view_start + di), base_col);
+            }
+
+            // ── input row ───────────────────────────────────────────────────────────────────────────
+            const x_after_prompt = render.drawText(s, r.x, input_y, end_x, self.prompt, prm_col);
+            _ = render.drawText(s, x_after_prompt, input_y, end_x, self.inputSlice(), base_col);
+
+            if (c.sem_state.focused) {
+                // Compute the caret's render column: prompt width + bytes-before-caret.
+                // (Single-byte-per-cell approximation for ASCII; the unicode width seam is a follow-on.)
+                const caret_x = x_after_prompt +| @as(u16, @intCast(self.input_caret));
+                if (caret_x < end_x) {
+                    _ = render.drawText(s, caret_x, input_y, end_x, "|", s.theme.color(.accent));
+                }
+            }
+        }
+
+        fn childrenFn(c: *const Control) []const *Control {
+            _ = c;
+            return &.{};
+        }
+    };
+}
+
+/// Default Console: 64 output lines × 256 bytes each, 256-byte input field.
+pub const Console = ConsoleTyped(64, 256, 256);
+
+/// Documentation stub for common capacity choices (not stored in any control).
+pub const ConsoleConfig = struct {
+    max_lines: usize = 64,
+    line_cap:  usize = 256,
+    input_cap: usize = 256,
+};
+
+// ── tests ──────────────────────────────────────────────────────────────────────────────────────────
+const testing = std.testing;
+
+test "Console: init — empty ring, no input, no scroll" {
+    const c = Console.init();
+    try testing.expectEqual(@as(usize, 0), c.lineCount());
+    try testing.expectEqualStrings("", c.inputSlice());
+    try testing.expectEqual(@as(usize, 0), c.input_caret);
+    try testing.expectEqual(@as(usize, 0), c.scroll_up);
+    try testing.expect(!c.scroll_held);
+}
+
+test "Console: appendLine adds committed lines, lineSlice oldest→newest" {
+    var c = Console.init();
+    c.appendLine("hello");
+    c.appendLine("world");
+    try testing.expectEqual(@as(usize, 2), c.lineCount());
+    try testing.expectEqualStrings("hello", c.lineSlice(0));
+    try testing.expectEqualStrings("world", c.lineSlice(1));
+}
+
+test "Console: append accumulates in the partial head line" {
+    var c = ConsoleTyped(4, 32, 32).init();
+    c.append("foo");
+    c.append("bar");
+    // Head is partial — committed = 0, lineCount = 0
+    try testing.expectEqual(@as(usize, 0), c.lineCount());
+    // Commit by calling appendLine which flushes partial first
+    c.appendLine("baz");
+    // Now: "foobar" committed (slot 0), "baz" committed (slot 1)
+    try testing.expectEqual(@as(usize, 2), c.lineCount());
+    try testing.expectEqualStrings("foobar", c.lineSlice(0));
+    try testing.expectEqualStrings("baz",    c.lineSlice(1));
+}
+
+test "Console: ring wraps — oldest entry overwritten" {
+    var c = ConsoleTyped(3, 16, 16).init();
+    c.appendLine("A");
+    c.appendLine("B");
+    c.appendLine("C");
+    try testing.expectEqual(@as(usize, 3), c.lineCount());
+    c.appendLine("D"); // overwrites A
+    try testing.expectEqual(@as(usize, 3), c.lineCount()); // cap stays at 3
+    try testing.expectEqualStrings("B", c.lineSlice(0)); // oldest surviving
+    try testing.expectEqualStrings("C", c.lineSlice(1));
+    try testing.expectEqualStrings("D", c.lineSlice(2));
+}
+
+test "Console: ring wrap — many lines stabilise at max_lines" {
+    var c = ConsoleTyped(4, 8, 8).init();
+    for (0..10) |i| {
+        var buf: [4]u8 = undefined;
+        const sl = std.fmt.bufPrint(&buf, "L{d}", .{i}) catch unreachable;
+        c.appendLine(sl);
+    }
+    try testing.expectEqual(@as(usize, 4), c.lineCount());
+    try testing.expectEqualStrings("L6", c.lineSlice(0));
+    try testing.expectEqualStrings("L9", c.lineSlice(3));
+}
+
+test "Console: input submit → callback receives line, input cleared" {
+    const Ctx = struct { buf: [32]u8 = undefined, len: usize = 0 };
+    var ctx_val = Ctx{};
+    const onSubmit = struct {
+        fn f(ctrl: *Control, line: []const u8, ctx: ?*anyopaque) void {
+            _ = ctrl;
+            const p: *Ctx = @ptrCast(@alignCast(ctx.?));
+            @memcpy(p.buf[0..line.len], line);
+            p.len = line.len;
+        }
+    }.f;
+
+    var c = Console.init();
+    c.control.ctx = &ctx_val;
+    c.on_submit = onSubmit;
+    _ = c.control.on_key.?(&c.control, 'h');
+    _ = c.control.on_key.?(&c.control, 'i');
+    try testing.expectEqualStrings("hi", c.inputSlice());
+    _ = c.control.on_key.?(&c.control, '\r');
+    try testing.expectEqualStrings("hi", ctx_val.buf[0..ctx_val.len]);
+    try testing.expectEqualStrings("", c.inputSlice());
+    try testing.expectEqual(@as(usize, 0), c.input_caret);
+}
+
+test "Console: Backspace deletes one scalar left in input" {
+    var c = Console.init();
+    _ = c.control.on_key.?(&c.control, 'A');
+    _ = c.control.on_key.?(&c.control, 'B');
+    _ = c.control.on_key.?(&c.control, '\x08');
+    try testing.expectEqualStrings("A", c.inputSlice());
+    try testing.expectEqual(@as(usize, 1), c.input_caret);
+}
+
+test "Console: input Left/Right/Home/End navigate caret" {
+    var c = Console.init();
+    _ = c.control.on_key.?(&c.control, 'X');
+    _ = c.control.on_key.?(&c.control, 'Y');
+    _ = c.control.on_key.?(&c.control, 0xF004); // Left → 1
+    try testing.expectEqual(@as(usize, 1), c.input_caret);
+    _ = c.control.on_key.?(&c.control, 0xF005); // Right → 2
+    try testing.expectEqual(@as(usize, 2), c.input_caret);
+    _ = c.control.on_key.?(&c.control, 0xF006); // Home → 0
+    try testing.expectEqual(@as(usize, 0), c.input_caret);
+    _ = c.control.on_key.?(&c.control, 0xF007); // End → 2
+    try testing.expectEqual(@as(usize, 2), c.input_caret);
+}
+
+test "Console: Tab and Escape not consumed" {
+    var c = Console.init();
+    try testing.expect(!c.control.on_key.?(&c.control, '\t'));
+    try testing.expect(!c.control.on_key.?(&c.control, 0x1B));
+}
+
+test "Console: auto-follow — new output stays at bottom" {
+    var c = ConsoleTyped(8, 32, 32).init();
+    c.appendLine("A");
+    c.appendLine("B");
+    try testing.expectEqual(@as(usize, 0), c.scroll_up);
+    try testing.expect(!c.scroll_held);
+}
+
+test "Console: scroll_held — manual scroll up prevents auto-follow" {
+    var c = ConsoleTyped(8, 32, 32).init();
+    c.appendLine("A");
+    c.appendLine("B");
+    c.appendLine("C");
+    c.scrollUp(1);
+    try testing.expect(c.scroll_held);
+    try testing.expectEqual(@as(usize, 1), c.scroll_up);
+    // New output does NOT move scroll_up
+    c.appendLine("D");
+    try testing.expectEqual(@as(usize, 1), c.scroll_up);
+    // Scroll back to bottom clears held
+    c.scrollDown(100);
+    try testing.expect(!c.scroll_held);
+    try testing.expectEqual(@as(usize, 0), c.scroll_up);
+}
+
+test "Console: Up/Down arrow keys scroll the viewport" {
+    var c = ConsoleTyped(8, 32, 32).init();
+    for (0..5) |_| c.appendLine("line");
+    _ = c.control.on_key.?(&c.control, 0xF002); // Up
+    _ = c.control.on_key.?(&c.control, 0xF002); // Up
+    try testing.expectEqual(@as(usize, 2), c.scroll_up);
+    _ = c.control.on_key.?(&c.control, 0xF003); // Down
+    try testing.expectEqual(@as(usize, 1), c.scroll_up);
+}
+
+test "Console: scroll clamps — cannot scroll past lineCount-1" {
+    var c = ConsoleTyped(4, 8, 8).init();
+    c.appendLine("A");
+    c.appendLine("B");
+    c.appendLine("C");
+    // Hammer Up past the end
+    for (0..20) |_| c.scrollUp(1);
+    try testing.expect(c.scroll_up <= 2); // capped at lineCount-1
+}
+
+test "Console: render — scrollback above, input row at bottom" {
+    const saved = core.glyphs.mode;
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = saved;
+
+    var c = ConsoleTyped(8, 32, 32).init();
+    c.prompt = "$ ";
+    c.appendLine("output");
+    _ = c.control.on_key.?(&c.control, 'c');
+    _ = c.control.on_key.?(&c.control, 'm');
+    _ = c.control.on_key.?(&c.control, 'd');
+
+    _ = c.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    c.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    var s = try Surface.init(testing.allocator, 20, 5);
+    defer s.deinit(testing.allocator);
+    c.control.sem_state.focused = true;
+    c.control.render(&s);
+
+    // Row 0: "output" in scrollback
+    try testing.expectEqualStrings("o", s.at(0, 0).glyph());
+    // Row 4 (last): prompt then "cmd"
+    try testing.expectEqualStrings("$", s.at(0, 4).glyph());
+    try testing.expectEqualStrings(" ", s.at(1, 4).glyph());
+    try testing.expectEqualStrings("c", s.at(2, 4).glyph());
+    try testing.expectEqualStrings("m", s.at(3, 4).glyph());
+    try testing.expectEqualStrings("d", s.at(4, 4).glyph());
+}
+
+test "Console: render — w=0 or h=0 is a no-op" {
+    var c = Console.init();
+    c.control.arrange(.{ .x = 0, .y = 0, .w = 0, .h = 0 });
+    var s = try Surface.init(testing.allocator, 4, 4);
+    defer s.deinit(testing.allocator);
+    c.control.render(&s); // must not panic or write
+    try testing.expectEqualStrings(" ", s.at(0, 0).glyph());
+}
+
+test "Console: role = .region, focusable, no native widget" {
+    const c = Console.init();
+    try testing.expectEqual(core.Role.region, c.control.role);
+    try testing.expect(c.control.on_key != null);
+    try testing.expect(c.control.vtable.widget == null);
+}

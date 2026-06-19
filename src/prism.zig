@@ -161,6 +161,12 @@ pub const Tooltip = controls.Tooltip; // hover-triggered transient bordered labe
 pub const Popup = controls.Popup; // generic anchored transient container wrapping one *Control child
 pub const ContextMenu = controls.ContextMenu; // right-click popup over menu.MenuItem; cap-checked activate
 pub const ContextMenuItem = controls.ContextMenuItem; // a ContextMenu entry: { menu_item, cap }
+// ── terminal/REPL controls (append-only) ─────────────────────────────────────────────────────────
+pub const Console = controls.Console; // scrollback ring + input line — the shared core for terminal/REPL panes
+pub const ConsoleTyped = controls.ConsoleTyped; // parameterised by (max_lines, line_cap, input_cap)
+pub const ConsoleConfig = controls.ConsoleConfig; // capacity documentation stub
+pub const Repl = controls.Repl; // Console + command history + completion hook
+pub const ReplTyped = controls.ReplTyped; // parameterised by (max_lines, line_cap, input_cap, hist_cap, hist_line_cap)
 
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
 pub const FocusRing = @import("input/input.zig").FocusRing;
