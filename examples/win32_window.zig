@@ -109,7 +109,9 @@ pub fn main() !void {
         &.{ "README", "5 KB" },
     };
     var table = try prism.TableView.init(a, &table_cols, &table_rows);
-    var card_body = prism.TextBlock.init("owner-drawn (cell→DIB)");
+    // ASCII arrow: the owner-draw rasterizer uses the 8x8 ASCII+box font (no U+2192), so "->" renders
+    // identically across every projection (a Unicode arrow tofus in the framebuffer/owner-draw font).
+    var card_body = prism.TextBlock.init("owner-drawn (cell->DIB)");
     var card = prism.Card.init("Composite", &card_body.control);
     var third = prism.StackPanel.init(&.{ &tree.control, &table.control, &card.control });
 
