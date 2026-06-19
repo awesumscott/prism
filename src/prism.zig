@@ -120,8 +120,10 @@ pub const Cap = u16;
 pub const PUBLIC: Cap = 0;
 
 /// An action the node offers, gated by `cap`. Invoking it is how an agent/AT drives the UI by VERB
-/// (not by synthesizing keystrokes). A holder sees the action only if it holds `cap`.
-pub const Action = struct { verb: Verb, cap: Cap = PUBLIC };
+/// (not by synthesizing keystrokes). A holder sees the action only if it holds `cap` (the projection),
+/// AND `invokeAction` re-checks `cap` before calling `handler` (the enforcement). `handler` runs the
+/// effect — typically writing a `Signal`, which invalidates the bound view.
+pub const Action = struct { verb: Verb, cap: Cap = PUBLIC, handler: ?*const fn (*Control) void = null };
 
 /// The set of caps a viewer holds. `PUBLIC` is always held. (A `[]const Cap` for the lib; a real
 /// holder's set rides the kernel cap-table.)
@@ -721,6 +723,22 @@ pub fn semanticView(node: *const Control, caps: CapSet, sink: anytype) void {
     sink.close(node.role);
 }
 
+/// Drive the UI by VERB, cap-checked (slice 5d) — how an agent/AT acts on the tree instead of
+/// synthesizing keystrokes. Find `node`'s action for `verb`; require `caps` to hold its cap; then call
+/// its handler. The cap check here is the **enforcement** — the same cap the semantic projection uses
+/// to *hide* the action (discovery). So an agent that guesses a hidden verb is still `Denied`: the
+/// projection is the boundary, and the invoke path re-checks it (never trusts that hiding alone gates).
+pub const InvokeError = error{ ActionNotFound, Denied };
+pub fn invokeAction(node: *Control, verb: Verb, caps: CapSet) InvokeError!void {
+    for (node.actions) |a| {
+        if (a.verb != verb) continue;
+        if (!caps.has(a.cap)) return error.Denied; // holds for a hidden action AND a guessed one
+        if (a.handler) |h| h(node);
+        return;
+    }
+    return error.ActionNotFound;
+}
+
 /// A sink that renders the semantic projection as an indented tree (the verifiable demo output). An
 /// action shows only if the viewer holds its cap.
 pub const SemanticText = struct {
@@ -1068,4 +1086,60 @@ test "Scheduler: paints when dirty, skips an idle frame, repaints on a real chan
     try testing.expect(sched.frame(&s, area));
     try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "b"));
     try testing.expect(!sched.frame(&s, area)); // and idle again afterwards
+}
+
+// ── slice 5d: invocable cap-checked semantic actions ──────────────────────────────────────────────
+var test_invoke_count: u32 = 0;
+fn testInvokeHandler(c: *Control) void {
+    _ = c;
+    test_invoke_count += 1;
+}
+
+test "invokeAction: held cap invokes the handler, unheld is Denied, unknown verb errors" {
+    const ADMIN: Cap = 1;
+    var btn = TextBlock.init("Delete");
+    btn.control.role = .button;
+    btn.control.actions = &.{.{ .verb = .invoke, .cap = ADMIN, .handler = testInvokeHandler }};
+    test_invoke_count = 0;
+    try testing.expectError(error.Denied, invokeAction(&btn.control, .invoke, .{})); // no caps
+    try testing.expectEqual(@as(u32, 0), test_invoke_count); // denied ⇒ handler NOT run
+    try invokeAction(&btn.control, .invoke, .{ .held = &.{ADMIN} }); // holds ADMIN ⇒ invoked
+    try testing.expectEqual(@as(u32, 1), test_invoke_count);
+    try testing.expectError(error.ActionNotFound, invokeAction(&btn.control, .toggle, .{ .held = &.{ADMIN} }));
+}
+
+test "invokeAction enforces the cap the projection hides: a guessed hidden verb is still Denied" {
+    const ADMIN: Cap = 7;
+    var btn = TextBlock.init("Delete");
+    btn.control.role = .button;
+    btn.control.name = "Delete";
+    btn.control.actions = &.{.{ .verb = .invoke, .cap = ADMIN, .handler = testInvokeHandler }};
+    // a capless viewer's projection hides the action entirely (discovery)…
+    var v = SemanticText{};
+    semanticView(&btn.control, .{}, &v);
+    try testing.expect(std.mem.indexOf(u8, v.slice(), "{invoke}") == null);
+    // …and even if the agent guesses the verb anyway, the invoke is Denied (enforcement, not just hiding)
+    test_invoke_count = 0;
+    try testing.expectError(error.Denied, invokeAction(&btn.control, .invoke, .{}));
+    try testing.expectEqual(@as(u32, 0), test_invoke_count);
+}
+
+test "invokeAction handler can write a Signal, invalidating the bound view (verb → reactive update)" {
+    var sig = Signal([]const u8).init("before");
+    var label = TextBlock.init("");
+    label.bindText(&sig); // subscribes at .measure
+    // a button whose handler flips the signal; share the signal via a file-scope pointer (no closures)
+    invoke_sig = &sig;
+    var btn = TextBlock.init("Go");
+    btn.control.role = .button;
+    btn.control.actions = &.{.{ .verb = .invoke, .handler = flipSignalHandler }}; // public action
+    label.control.needs_measure = false; // clear to observe the invalidation
+    try invokeAction(&btn.control, .invoke, .{});
+    try testing.expect(std.mem.eql(u8, sig.get(), "after"));
+    try testing.expect(label.control.needs_measure); // the bound label was invalidated by the verb
+}
+var invoke_sig: ?*Signal([]const u8) = null;
+fn flipSignalHandler(c: *Control) void {
+    _ = c;
+    if (invoke_sig) |s| s.set("after");
 }

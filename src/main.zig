@@ -6,6 +6,14 @@
 const std = @import("std");
 const prism = @import("prism");
 
+// slice 5d: an action handler is a plain fn pointer (no closures), so it reaches its effect target via
+// a file-scope handle set before invocation — here the bound status signal the agent's verb updates.
+var demo_status: ?*prism.Signal([]const u8) = null;
+fn onSave(c: *prism.Control) void {
+    _ = c;
+    if (demo_status) |s| s.set("status: saved by the agent (verb invoke)");
+}
+
 fn printEscaped(s: []const u8) void {
     for (s) |b| {
         if (b == 0x1b) std.debug.print("\\e", .{}) else std.debug.print("{c}", .{b});
@@ -78,7 +86,7 @@ pub fn main() !void {
     var save = prism.TextBlock.init("Save");
     save.control.role = .button;
     save.control.name = "Save";
-    save.control.actions = &.{.{ .verb = .invoke }}; // public
+    save.control.actions = &.{.{ .verb = .invoke, .handler = onSave }}; // public, with an effect
     var del = prism.TextBlock.init("Delete");
     del.control.role = .button;
     del.control.name = "Delete";
@@ -101,4 +109,18 @@ pub fn main() !void {
     var owner = prism.SemanticText{};
     prism.semanticView(&form.control, .{ .held = &.{ ADMIN, SECRET } }, &owner);
     std.debug.print("{s}", .{owner.slice()});
+
+    // --- slice 5d: the agent DRIVES the ui by verb, cap-checked ---------------------------------
+    // The untrusted agent (no caps) invokes Save by VERB — the bound `status` signal updates, exactly
+    // as if a person clicked it — then tries the gated Delete and is DENIED by the same cap that hid
+    // Delete's action from its projection above (the projection is discovery; the invoke is enforcement).
+    demo_status = &status;
+    std.debug.print("\nagent drives the UI by verb (caps: none):\n", .{});
+    prism.invokeAction(&save.control, .invoke, .{}) catch |e| std.debug.print("  invoke(Save): {s}\n", .{@errorName(e)});
+    std.debug.print("  invoke(Save) -> status is now \"{s}\"\n", .{status.get()});
+    if (prism.invokeAction(&del.control, .invoke, .{})) {
+        std.debug.print("  invoke(Delete) -> invoked\n", .{});
+    } else |e| {
+        std.debug.print("  invoke(Delete) -> {s} (no ADMIN cap)\n", .{@errorName(e)});
+    }
 }
