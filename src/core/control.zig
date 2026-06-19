@@ -37,14 +37,22 @@ pub const WidgetKind = enum {
     slider, // bound numeric in [min,max] (Slider → win32 msctls_trackbar32 / GtkScale)
     group, // titled frame region (GroupBox → win32 BUTTON+BS_GROUPBOX / GtkFrame)
     tab, // tabbed page container (TabControl → win32 SysTabControl32 / GtkNotebook / NSTabView)
+    listbox, // scrollable single-select row list (List → win32 LISTBOX / GtkListBox / NSTableView)
 };
 pub const NativeWidget = struct {
     kind: WidgetKind,
     text: []const u8 = "",
     checked: bool = false,
-    /// Numeric value in [0, 1] (used by ProgressBar; ignored by other kinds). Exposed here so an
-    /// agent can read the progress value through the semantic face without casting to the concrete type.
+    /// Numeric value in [0, 1] (used by ProgressBar + Slider; ignored by other kinds). Exposed here so
+    /// an agent can read the value through the semantic face without casting to the concrete type.
     value: f32 = 0,
+    /// The selectable rows of an item-bearing widget (List → LISTBOX, ComboBox → COMBOBOX, TabControl →
+    /// the tab strip titles). Empty for non-item kinds, so every existing descriptor stays valid. The
+    /// native backend populates the control's items from this slice (it must outlive the realize pass —
+    /// the controls hold caller-owned/arena-backed item storage).
+    items: []const []const u8 = &.{},
+    /// The selected/active index into `items` (ComboBox selection, TabControl active page). 0 default.
+    selected: usize = 0,
 };
 
 /// A capability id. `0` = public (no cap required — structural nodes, labels). Real caps are opaque

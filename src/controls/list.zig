@@ -16,11 +16,13 @@ pub const List = struct {
     control: Control,
     rows: []TextBlock, // one per item, allocated (stable addresses for the kid pointers)
     kids: []*Control, // parallel pointers into `rows`, for the tree walk / layout
+    items: []const []const u8, // the source item strings (caller-owned; for the native LISTBOX descriptor)
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
 
     /// Build a row per item into `alloc`. The allocation is the caller's to free (e.g. reset the arena
-    /// on rebuild); `List` doesn't free — its lifetime is the allocator's.
+    /// on rebuild); `List` doesn't free — its lifetime is the allocator's. The `items` slice itself is
+    /// also caller-owned and must outlive the control (the native LISTBOX descriptor exposes it directly).
     pub fn init(alloc: std.mem.Allocator, items: []const []const u8) !List {
         const rows = try alloc.alloc(TextBlock, items.len);
         const kids = try alloc.alloc(*Control, items.len);
@@ -28,7 +30,15 @@ pub const List = struct {
             rows[i] = TextBlock.init(item);
             kids[i] = &rows[i].control;
         }
-        return .{ .control = .{ .vtable = &vtable }, .rows = rows, .kids = kids };
+        return .{ .control = .{ .vtable = &vtable, .role = .list }, .rows = rows, .kids = kids, .items = items };
+    }
+
+    /// Native projection: a scrollable single-select row list. The cell render stays a stack of text rows
+    /// (unchanged); only the native-widget backend consults this. Items come straight from the caller's
+    /// slice (which `List.init` retained) so the backend can `LB_ADDSTRING` each row.
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const List = @fieldParentPtr("control", c);
+        return .{ .kind = .listbox, .items = self.items };
     }
 
     // Vertical stack over the dynamic child set (the StackPanel algebra, unit-polymorphic via `ctx`).
@@ -91,4 +101,17 @@ test "List: an empty item set is a zero-size, child-free control" {
     const d = list.control.measure(.{ .w = 10, .h = 10 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 0), d.h);
     try testing.expectEqual(@as(usize, 0), list.control.vtable.children(&list.control).len);
+}
+
+test "List: maps to WidgetKind.listbox, descriptor carries the source items" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "one", "two", "three" };
+    var list = try List.init(fba.allocator(), &items);
+    const wgt = list.control.vtable.widget.?(&list.control);
+    try testing.expectEqual(core.WidgetKind.listbox, wgt.kind);
+    try testing.expectEqual(@as(usize, 3), wgt.items.len);
+    try testing.expectEqualStrings("one", wgt.items[0]);
+    try testing.expectEqualStrings("three", wgt.items[2]);
+    try testing.expectEqual(core.Role.list, list.control.role); // semantic role set in init
 }

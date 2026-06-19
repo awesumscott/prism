@@ -112,6 +112,7 @@ extern "gdi32" fn GetTextExtentPoint32W(HDC, [*]const u16, i32, *SIZE) callconv(
 extern "gdi32" fn GetTextMetricsW(HDC, *TEXTMETRICW) callconv(.winapi) BOOL;
 extern "user32" fn SetTimer(HWND, UINT_PTR, UINT, ?*anyopaque) callconv(.winapi) UINT_PTR;
 extern "user32" fn KillTimer(HWND, UINT_PTR) callconv(.winapi) BOOL;
+extern "user32" fn GetSysColor(i32) callconv(.winapi) DWORD; // reads a COLOR_* system color as 0x00BBGGRR
 
 const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF0000; // caption + sysmenu + thickframe + min/max box
 const WS_CHILD: DWORD = 0x40000000;
@@ -133,13 +134,61 @@ const WM_COMMAND: UINT = 0x0111;
 const WM_SETFONT: UINT = 0x0030;
 const WM_TIMER: UINT = 0x0113;
 const BM_SETCHECK: UINT = 0x00F1;
+
+// ── BUTTON styles for the new BUTTON-family kinds (winuser.h). ───────────────────────────────────────
+const BS_AUTORADIOBUTTON: DWORD = 0x0009; // a self-managing radio button (mutual exclusion within a group)
+const BS_GROUPBOX: DWORD = 0x0007; // a captioned frame (the title comes from the window text)
+const WS_GROUP: DWORD = 0x00020000; // starts a new control group — bounds an auto-radio mutual-exclusion run
+
+// ── COMBOBOX styles + messages (winuser.h). ──────────────────────────────────────────────────────────
+const CBS_DROPDOWNLIST: DWORD = 0x0003; // a non-editable dropdown (pick from the list, no free text)
+const WS_VSCROLL: DWORD = 0x00200000; // vertical scrollbar (the combo's dropdown list scrolls)
+const CB_ADDSTRING: UINT = 0x0143; // append an item; returns its index
+const CB_SETCURSEL: UINT = 0x014E; // select item wParam (−1 clears selection)
+const CB_GETCURSEL: UINT = 0x0147; // returns the selected index (CB_ERR = -1 if none)
+
+// ── LISTBOX styles + messages (winuser.h). ───────────────────────────────────────────────────────────
+const LBS_NOTIFY: DWORD = 0x0001; // send WM_COMMAND on selection change / double-click
+const LB_ADDSTRING: UINT = 0x0180; // append an item; returns its index
+const LB_SETCURSEL: UINT = 0x0186; // select item wParam (−1 clears)
+const LB_GETCURSEL: UINT = 0x0188; // returns the selected index (LB_ERR = -1 if none)
+
+// ── TRACKBAR (slider) class messages (commctrl.h). ───────────────────────────────────────────────────
+const TBM_SETPOS: UINT = 0x0405; // set the thumb position (wParam = redraw bool, lParam = pos)
+const TBM_SETRANGE: UINT = 0x0406; // set min/max (wParam = redraw, lParam = MAKELONG(min, max))
+const TRACKBAR_MAX: i32 = 1000; // we map the normalized value 0.0–1.0 onto 0–1000 like the progress bar
+
+// ── TAB control messages + TCITEMW (commctrl.h). ─────────────────────────────────────────────────────
+const TCM_FIRST: UINT = 0x1300;
+const TCM_INSERTITEMW: UINT = TCM_FIRST + 62; // 0x133E — insert a tab with a TCITEMW (the W form)
+const TCIF_TEXT: UINT = 0x0001; // the TCITEMW.pszText field is valid
+// TCITEMW — the tab item descriptor (commctrl.h). We only set TCIF_TEXT/pszText; the rest must still be
+// laid out correctly so TCM_INSERTITEMW reads the right offsets. GUESS-LIST item.
+const TCITEMW = extern struct {
+    mask: UINT = 0,
+    dwState: DWORD = 0,
+    dwStateMask: DWORD = 0,
+    pszText: ?[*:0]u16 = null,
+    cchTextMax: i32 = 0,
+    iImage: i32 = -1,
+    lParam: LPARAM = 0,
+};
+
 const SYNC_TIMER_ID: UINT_PTR = 1; // our reactive-sync tick (Window.startSync installs it)
 const SYNC_TIMER_MS: UINT = 50; // ~20 Hz: cheap, and sync only touches controls flagged dirty
-const COLOR_WINDOW: usize = 5;
+const COLOR_WINDOW: usize = 5; // window client-area background (white) — standard-control default
+const COLOR_BTNFACE: usize = 15; // 3D face / dialog + panel background — the correct panel default
 const IDC_ARROW: usize = 32512;
 const DEFAULT_GUI_FONT: i32 = 17;
 const GWLP_USERDATA: i32 = -21;
 const MAX_WIDGETS = 128;
+
+/// Pack two i16 range endpoints into the LPARAM TBM_SETRANGE expects (MAKELONG(min, max)).
+fn makeLong(low: i32, high: i32) LPARAM {
+    const lo: u32 = @as(u16, @bitCast(@as(i16, @intCast(low))));
+    const hi: u32 = @as(u16, @bitCast(@as(i16, @intCast(high))));
+    return @as(LPARAM, @intCast(lo | (hi << 16)));
+}
 
 // A realized widget: the control it came from, its child HWND, and its kind (for resize + WM_COMMAND).
 const WidgetEntry = struct { control: *prism.Control, hwnd: HWND, kind: prism.WidgetKind };
@@ -149,6 +198,10 @@ const cls_static: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("STATI
 const cls_button: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("BUTTON");
 const cls_edit: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("EDIT");
 const cls_progress: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctls_progress32");
+const cls_combo: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("COMBOBOX");
+const cls_listbox: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("LISTBOX");
+const cls_trackbar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctls_trackbar32"); // TRACKBAR_CLASS
+const cls_tab: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SysTabControl32"); // WC_TABCONTROL
 
 // Pixel layout metrics. Native widgets are placed in pixels, so the layout pass runs with a pixel
 // `LayoutContext` (a control's `measure` returns pixel sizes) whose `textWidth` is REAL per-font GDI
@@ -213,6 +266,58 @@ fn progressPos(value: f32) usize {
     return @intFromFloat(v * @as(f32, @floatFromInt(PROGRESS_RANGE)));
 }
 
+/// Map a normalized 0.0–1.0 value onto the trackbar's 0–TRACKBAR_MAX (clamped) for `TBM_SETPOS`.
+fn trackbarPos(value: f32) i32 {
+    const v = @max(0.0, @min(1.0, value));
+    return @intFromFloat(v * @as(f32, @floatFromInt(TRACKBAR_MAX)));
+}
+
+// ── OS theme bridge ──────────────────────────────────────────────────────────────────────────────────
+// What win32 actually lets the app theme is NARROW: the window CLASS background brush (set at register
+// time, drawn behind the client area) and any control the app owner-draws / handles WM_CTLCOLOR* for.
+// STANDARD controls (BUTTON/EDIT/COMBOBOX/LISTBOX/trackbar/tab) draw THEMSELVES from the OS visual style
+// + system colors — the app does NOT pick their text/fill colors without owner-draw (BS_OWNERDRAW etc.),
+// which is out of this slice. So the honest contract: the window/panel bg follows COLOR_BTNFACE (done at
+// class registration), and this bridge READS the OS system colors so a FUTURE owner-draw / themed-draw
+// path can consult them. It does not push app colors INTO standard controls.
+
+/// A system color read from `GetSysColor`: the raw 0x00BBGGRR plus its nearest match in prism's 16-color
+/// `Color` palette (prism's cell `Color` is a 4-bit ANSI enum, not true-color, so a future themed-draw
+/// path that paints cells uses `palette`; one that paints pixels can use the raw `r`/`g`/`b`).
+pub const SysColor = struct {
+    r: u8,
+    g: u8,
+    b: u8,
+    palette: prism.Color,
+};
+
+/// Read `GetSysColor(index)` (a `COLOR_*` constant) into a `SysColor`. `index` is the raw COLOR_* value
+/// (e.g. `COLOR_BTNFACE`). The OS returns 0x00BBGGRR.
+pub fn sysColor(index: usize) SysColor {
+    const raw = GetSysColor(@intCast(index));
+    const r: u8 = @truncate(raw & 0xFF);
+    const g: u8 = @truncate((raw >> 8) & 0xFF);
+    const b: u8 = @truncate((raw >> 16) & 0xFF);
+    return .{ .r = r, .g = g, .b = b, .palette = nearestPalette(r, g, b) };
+}
+
+/// Nearest of prism's 8 nameable ANSI colors (default excluded) to an RGB triple — a bit per channel
+/// thresholded at mid-gray, which the 8 primaries partition cleanly (black/red/green/yellow/blue/
+/// magenta/cyan/white). Coarse by design: the cell palette is 4-bit, so this is the best honest fit.
+fn nearestPalette(r: u8, g: u8, b: u8) prism.Color {
+    const hr = r >= 128;
+    const hg = g >= 128;
+    const hb = b >= 128;
+    if (!hr and !hg and !hb) return .black;
+    if (hr and !hg and !hb) return .red;
+    if (!hr and hg and !hb) return .green;
+    if (hr and hg and !hb) return .yellow;
+    if (!hr and !hg and hb) return .blue;
+    if (hr and !hg and hb) return .magenta;
+    if (!hr and hg and hb) return .cyan;
+    return .white;
+}
+
 const class_name = std.unicode.utf8ToUtf16LeStringLiteral("PrismWindow");
 var class_registered = false;
 
@@ -262,6 +367,35 @@ fn toWide(buf: []u16, s: []const u8) ![*:0]const u16 {
     return buf[0..n :0].ptr;
 }
 
+/// Same as `toWide` but returns a MUTABLE `[*:0]u16` (TCITEMW.pszText is non-const in the header).
+fn toWideMut(buf: []u16, s: []const u8) ![*:0]u16 {
+    const n = try std.unicode.utf8ToUtf16Le(buf[0 .. buf.len - 1], s);
+    buf[n] = 0;
+    return buf[0..n :0].ptr;
+}
+
+/// Append each string in `items` to a list-bearing control via `add_msg` (CB_ADDSTRING for a combo,
+/// LB_ADDSTRING for a listbox). A string that fails UTF-16 conversion is skipped (best-effort).
+fn populateStrings(hwnd: HWND, add_msg: UINT, items: []const []const u8) void {
+    var buf: [512]u16 = undefined;
+    for (items) |item| {
+        if (toWide(&buf, item)) |wide| {
+            _ = SendMessageW(hwnd, add_msg, 0, @bitCast(@intFromPtr(wide)));
+        } else |_| {}
+    }
+}
+
+/// Insert one tab (a TCITEMW with TCIF_TEXT) per title into a SysTabControl32. Best-effort per title.
+fn insertTabs(hwnd: HWND, titles: []const []const u8) void {
+    var buf: [512]u16 = undefined;
+    for (titles, 0..) |title, i| {
+        if (toWideMut(&buf, title)) |wide| {
+            var item = TCITEMW{ .mask = TCIF_TEXT, .pszText = wide };
+            _ = SendMessageW(hwnd, TCM_INSERTITEMW, i, @bitCast(@intFromPtr(&item)));
+        } else |_| {}
+    }
+}
+
 pub const Window = struct {
     hwnd: HWND,
     hinst: HINSTANCE,
@@ -279,7 +413,7 @@ pub const Window = struct {
                 .lpfnWndProc = wndProc,
                 .hInstance = hinst,
                 .hCursor = LoadCursorW(null, @ptrFromInt(IDC_ARROW)),
-                .hbrBackground = @ptrFromInt(COLOR_WINDOW + 1), // the standard window-background brush
+                .hbrBackground = @ptrFromInt(COLOR_BTNFACE + 1), // 3D-face brush: the correct dialog/panel default (OS-themed)
                 .lpszClassName = class_name,
             };
             if (RegisterClassExW(&wc) == 0) return error.RegisterClassFailed;
@@ -349,10 +483,18 @@ pub const Window = struct {
                 .checkbox => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX },
                 .edit => .{ cls_edit, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_LEFT | ES_AUTOHSCROLL },
                 .progress => .{ cls_progress, WS_CHILD | WS_VISIBLE },
-                // INTERIM placeholder (STATIC, no new constants) — proper native mappings
-                // (radio→BS_AUTORADIOBUTTON, combo→COMBOBOX, slider→trackbar, group→BS_GROUPBOX,
-                // tab→SysTabControl32) land with the wave-2 win32 feature-surface agent.
-                .radio, .combo, .slider, .group, .tab => .{ cls_static, WS_CHILD | WS_VISIBLE | SS_LEFT },
+                // A self-managing radio (mutual exclusion within its WS_GROUP run); BM_SETCHECK syncs it.
+                .radio => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP },
+                // A captioned 3D frame; the caption is the window text (spec.text).
+                .group => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_GROUPBOX },
+                // A horizontal slider; range + pos set after create (TBM_SETRANGE/SETPOS).
+                .slider => .{ cls_trackbar, WS_CHILD | WS_VISIBLE },
+                // A non-editable dropdown; items added + selection set after create (CB_ADDSTRING/SETCURSEL).
+                .combo => .{ cls_combo, WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL },
+                // A scrollable single-select row list; items added after create (LB_ADDSTRING).
+                .listbox => .{ cls_listbox, WS_CHILD | WS_VISIBLE | WS_BORDER | LBS_NOTIFY | WS_VSCROLL },
+                // A tab strip; one TCITEMW per page-title inserted after create.
+                .tab => .{ cls_tab, WS_CHILD | WS_VISIBLE },
             };
             var buf: [512]u16 = undefined;
             const id = self.n_widgets + 1; // control id = widget index + 1 (WM_COMMAND LOWORD)
@@ -372,10 +514,29 @@ pub const Window = struct {
             );
             if (child != null) {
                 if (GetStockObject(DEFAULT_GUI_FONT)) |font| _ = SendMessageW(child, WM_SETFONT, @intFromPtr(font), 1);
-                if (spec.kind == .checkbox and spec.checked) _ = SendMessageW(child, BM_SETCHECK, 1, 0);
-                if (spec.kind == .progress) {
-                    _ = SendMessageW(child, PBM_SETRANGE32, 0, PROGRESS_RANGE);
-                    _ = SendMessageW(child, PBM_SETPOS, progressPos(spec.value), 0);
+                switch (spec.kind) {
+                    .checkbox, .radio => if (spec.checked) {
+                        _ = SendMessageW(child, BM_SETCHECK, 1, 0);
+                    },
+                    .progress => {
+                        _ = SendMessageW(child, PBM_SETRANGE32, 0, PROGRESS_RANGE);
+                        _ = SendMessageW(child, PBM_SETPOS, progressPos(spec.value), 0);
+                    },
+                    .slider => {
+                        // TBM_SETRANGE lParam packs min(low word)/max(high word); we map [0,1]→0–TRACKBAR_MAX.
+                        _ = SendMessageW(child, TBM_SETRANGE, 1, makeLong(0, TRACKBAR_MAX));
+                        _ = SendMessageW(child, TBM_SETPOS, 1, trackbarPos(spec.value));
+                    },
+                    .combo => {
+                        populateStrings(child, CB_ADDSTRING, spec.items);
+                        if (spec.items.len > 0) _ = SendMessageW(child, CB_SETCURSEL, @min(spec.selected, spec.items.len - 1), 0);
+                    },
+                    .listbox => {
+                        populateStrings(child, LB_ADDSTRING, spec.items);
+                        if (spec.items.len > 0) _ = SendMessageW(child, LB_SETCURSEL, @min(spec.selected, spec.items.len - 1), 0);
+                    },
+                    .tab => insertTabs(child, spec.items),
+                    else => {},
                 }
                 if (self.n_widgets < self.widgets.len) {
                     self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind };
@@ -411,19 +572,31 @@ pub const Window = struct {
             if (!e.control.needs_render) continue;
             const spec = if (e.control.vtable.widget) |w| w(e.control) else continue;
             switch (e.kind) {
-                .label, .button, .edit => {
+                .label, .button, .edit, .group => {
+                    // `group` caption + the text leaves: SetWindowTextW (a groupbox's title IS its window text).
                     var buf: [512]u16 = undefined;
                     if (toWide(&buf, spec.text)) |wide| {
                         _ = SetWindowTextW(e.hwnd, wide);
                     } else |_| {}
                 },
-                .checkbox => {
+                .checkbox, .radio => {
                     _ = SendMessageW(e.hwnd, BM_SETCHECK, if (spec.checked) 1 else 0, 0);
                 },
                 .progress => {
                     _ = SendMessageW(e.hwnd, PBM_SETPOS, progressPos(spec.value), 0);
                 },
-                .radio, .combo, .slider, .group, .tab => {}, // INTERIM — sync lands with the win32 agent
+                .slider => {
+                    _ = SendMessageW(e.hwnd, TBM_SETPOS, 1, trackbarPos(spec.value));
+                },
+                .combo => {
+                    _ = SendMessageW(e.hwnd, CB_SETCURSEL, spec.selected, 0);
+                },
+                .listbox => {
+                    _ = SendMessageW(e.hwnd, LB_SETCURSEL, spec.selected, 0);
+                },
+                // The tab strip's selected page is OS-driven; the page-content HWND swap on TCN_SELCHANGE
+                // is the noted follow-on (we realize the strip, not the page swap), so no sync push here.
+                .tab => {},
             }
             e.control.needs_render = false; // pushed ⇒ clean, so we don't re-push every tick
         }
@@ -448,8 +621,11 @@ pub const Window = struct {
         const verb: prism.Verb = switch (e.kind) {
             .button => .invoke,
             .checkbox => .toggle, // the native auto-checkbox already flipped its own display; mirror it
-            .label, .edit, .progress => return, // not WM_COMMAND-activated leaves (EDIT change handled elsewhere)
-            .radio, .combo, .slider, .group, .tab => return, // INTERIM — command routing lands with the win32 agent
+            .radio => .toggle, // the native auto-radio already selected itself; mirror it (like checkbox)
+            .label, .edit, .progress, .group => return, // not WM_COMMAND-activated leaves (group is decorative)
+            // combo/listbox selection (CBN_SELCHANGE / LBN_SELCHANGE) carries the HIWORD notify code, not yet
+            // decoded — selection change routing is a noted follow-on; slider change is WM_HSCROLL (deferred).
+            .combo, .listbox, .slider, .tab => return,
         };
         prism.invokeAction(e.control, verb, .{}) catch {}; // denied (cap-gated) ⇒ no effect
     }
