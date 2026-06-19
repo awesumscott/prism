@@ -20,6 +20,14 @@ pub const Button = struct {
     label: []const u8,
     fg: Color = .default,
     invoke_caps: CapSet = .{}, // caps the button presents when the user activates it (PUBLIC by default)
+    /// Bevel affordance (theming.md elevation). A one-row button has no box frame, so the bevel rides the
+    /// bracket chrome: the leading `[ ` inks in the lit token, the trailing ` ]` in the shadowed one —
+    /// the cell-grid analogue of a raised 3-D button. Default is `.raised` (the INTENTIONAL default-look
+    /// change vs the old flat brackets) so a button reads as pressable; `.recessed` (the pressed look)
+    /// inverts the two; `.flat` keeps the old single-color brackets. The label itself always inks fg/
+    /// accent (it's content, not a bevel edge), so an explicit `fg` override and the focus cue are
+    /// unaffected. Per-control by the red-team verdict.
+    elevation: core.Elevation = .raised,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
 
@@ -63,9 +71,15 @@ pub const Button = struct {
         // unless this button carries an explicit per-instance `fg` override (≠ .default).
         const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
         const col: Color = if (c.sem_state.focused) s.theme.color(.accent) else base;
-        var x = render.drawText(s, r.x, r.y, end, "[ ", col);
+        // The bracket chrome carries the bevel (a one-row button has no box frame): leading `[ ` in the
+        // lit token, trailing ` ]` in the shadowed one. An explicit `fg` override forces both to it (the
+        // escape hatch). The label always inks `col` (fg/accent) — content, not a bevel edge.
+        const bv = s.theme.bevel(self.elevation);
+        const lead: Color = if (self.fg != .default) self.fg else bv.light;
+        const trail: Color = if (self.fg != .default) self.fg else bv.dark;
+        var x = render.drawText(s, r.x, r.y, end, "[ ", lead);
         x = render.drawText(s, x, r.y, end, self.label, col);
-        _ = render.drawText(s, x, r.y, end, " ]", col);
+        _ = render.drawText(s, x, r.y, end, " ]", trail);
     }
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
@@ -145,6 +159,21 @@ test "Button: a SWAPPED theme drives the focus color end-to-end (the seam works)
     b.control.sem_state.focused = false;
     renderButton(&b, &s);
     try testing.expectEqual(core.Color.cyan, s.at(2, 0).fg); // unfocused ⇒ the custom fg
+}
+
+test "Button: raised by default bevels the brackets (lead lit, trail shadowed); label unaffected" {
+    var b = Button.init("Go", &.{}); // default elevation = .raised
+    var s = try Surface.init(testing.allocator, 6, 1); // default theme: bevel_light=white, bevel_dark=black
+    defer s.deinit(testing.allocator);
+    renderButton(&b, &s);
+    try testing.expectEqual(core.Color.white, s.at(0, 0).fg); // '[' leading bracket = lit (bevel_light)
+    try testing.expectEqual(core.Color.black, s.at(5, 0).fg); // ']' trailing bracket = shadow (bevel_dark)
+    try testing.expectEqual(core.Color.green, s.at(2, 0).fg); // label still inks the theme fg (green)
+    // recessed (the pressed look) inverts the brackets
+    b.elevation = .recessed;
+    renderButton(&b, &s);
+    try testing.expectEqual(core.Color.black, s.at(0, 0).fg); // '[' now shadowed
+    try testing.expectEqual(core.Color.white, s.at(5, 0).fg); // ']' now lit
 }
 
 test "Button: an explicit per-instance fg overrides the theme (escape hatch)" {

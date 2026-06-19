@@ -19,6 +19,8 @@ const theme = @import("theme.zig");
 pub const Theme = theme.Theme;
 pub const ColorToken = theme.ColorToken;
 pub const Density = theme.Density;
+pub const Elevation = theme.Elevation;
+pub const Bevel = theme.Bevel;
 /// The built-in default theme (the ruled black/green hacker identity); `Surface.theme` defaults to it.
 pub const default_theme = &theme.default;
 

@@ -22,6 +22,13 @@ pub const Border = struct {
     control: Control,
     child: *Control,
     fg: Color = .default,
+    /// Bevel affordance (theming.md's elevation). `.flat` (the default) keeps today's look: a plain frame
+    /// in the theme's `border` token. `.raised`/`.recessed` ink the frame's edges in the theme's
+    /// bevel_light vs bevel_dark tokens (top/left lit, bottom/right shadowed for raised; inverted for
+    /// recessed) so a cell-grid frame reads as elevated/sunken. An explicit `fg` override still wins (it
+    /// forces a single-color frame — the escape hatch beats the bevel). Per-control by design (the
+    /// red-team verdict): only bevel-drawers carry it.
+    elevation: core.Elevation = .flat,
     /// Line weight. A GUI backend reads it as a numeric stroke width; on the terminal it selects single
     /// (`1`, the `┌─│` box) vs double (`≥2`, the `╔═║` box). The fallback is 7-bit ASCII `+ - |`, which
     /// has no box-drawing, so single/double collapse there. (Box-drawing also exists in CP437/8-bit
@@ -82,22 +89,28 @@ pub const Border = struct {
         const right = r.x + r.w - 1;
         const bottom = r.y + r.h - 1;
         const g = self.currentGlyphs();
-        // The frame inks in the theme's `border` token (visible borders are the ruled identity) unless
-        // this Border carries an explicit per-instance `fg` override (≠ .default).
-        const col: Color = if (self.fg == .default) s.theme.color(.border) else self.fg;
-        s.putCluster(r.x, r.y, g.tl, 1, col, .default);
-        s.putCluster(right, r.y, g.tr, 1, col, .default);
-        s.putCluster(r.x, bottom, g.bl, 1, col, .default);
-        s.putCluster(right, bottom, g.br, 1, col, .default);
+        // Edge colors. An explicit per-instance `fg` override (≠ .default) forces a single-color frame
+        // (the escape hatch beats the bevel). Otherwise `.flat` inks the plain `border` token (today's
+        // look — visible borders are the ruled identity), and `.raised`/`.recessed` ink the top/left edge
+        // in the theme's lit token and the bottom/right edge in the shadowed one (bevel as affordance).
+        const explicit = self.fg != .default;
+        const bv = s.theme.bevel(self.elevation);
+        const lit: Color = if (explicit) self.fg else bv.light; // top + left edges
+        const shadow: Color = if (explicit) self.fg else bv.dark; // bottom + right edges
+        // Corners follow their dominant edge: tl + tr ride the top (lit), bl + br ride the bottom (shadow).
+        s.putCluster(r.x, r.y, g.tl, 1, lit, .default);
+        s.putCluster(right, r.y, g.tr, 1, lit, .default);
+        s.putCluster(r.x, bottom, g.bl, 1, shadow, .default);
+        s.putCluster(right, bottom, g.br, 1, shadow, .default);
         var x = r.x + 1;
         while (x < right) : (x += 1) {
-            s.putCluster(x, r.y, g.h, 1, col, .default);
-            s.putCluster(x, bottom, g.h, 1, col, .default);
+            s.putCluster(x, r.y, g.h, 1, lit, .default); // top edge: lit
+            s.putCluster(x, bottom, g.h, 1, shadow, .default); // bottom edge: shadowed
         }
         var y = r.y + 1;
         while (y < bottom) : (y += 1) {
-            s.putCluster(r.x, y, g.v, 1, col, .default);
-            s.putCluster(right, y, g.v, 1, col, .default);
+            s.putCluster(r.x, y, g.v, 1, lit, .default); // left edge: lit
+            s.putCluster(right, y, g.v, 1, shadow, .default); // right edge: shadowed
         }
         self.child.render(s);
     }
@@ -177,6 +190,69 @@ test "Border: the frame inks from the theme's border token; a swapped theme driv
     s.theme = &custom;
     bd.control.render(&s);
     try testing.expectEqual(core.Color.magenta, s.at(0, 0).fg); // ┌ now the custom border color
+}
+
+test "Border: a raised bevel lights top/left in bevel_light, shadows bottom/right in bevel_dark" {
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var t = TextBlock.init("hi");
+    var bd = Border.init(&t.control);
+    bd.elevation = .raised; // opt in to the bevel
+    var s = try renderBox(&bd, testing.allocator); // default theme: bevel_light=white, bevel_dark=black
+    defer s.deinit(testing.allocator);
+    const right = s.w - 1;
+    const bottom = s.h - 1;
+    // top edge + left edge (incl. tl) are LIT (white)
+    try testing.expectEqual(core.Color.white, s.at(0, 0).fg); // ┌ tl
+    try testing.expectEqual(core.Color.white, s.at(1, 0).fg); // top edge
+    try testing.expectEqual(core.Color.white, s.at(0, 1).fg); // left edge
+    // bottom edge + right edge (incl. br) are SHADOWED (black)
+    try testing.expectEqual(core.Color.black, s.at(right, bottom).fg); // ┘ br
+    try testing.expectEqual(core.Color.black, s.at(1, bottom).fg); // bottom edge
+    try testing.expectEqual(core.Color.black, s.at(right, 1).fg); // right edge
+}
+
+test "Border: a recessed bevel inverts the raised inking (sunken affordance)" {
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var t = TextBlock.init("hi");
+    var bd = Border.init(&t.control);
+    bd.elevation = .recessed;
+    var s = try renderBox(&bd, testing.allocator);
+    defer s.deinit(testing.allocator);
+    const right = s.w - 1;
+    const bottom = s.h - 1;
+    // recessed: top/left now SHADOWED (black), bottom/right now LIT (white) — the inversion
+    try testing.expectEqual(core.Color.black, s.at(0, 0).fg); // ┌ tl now dark
+    try testing.expectEqual(core.Color.white, s.at(right, bottom).fg); // ┘ br now lit
+}
+
+test "Border: theme swap drives the bevel — two presets ink their own bevel tokens end-to-end" {
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var t = TextBlock.init("hi");
+    var bd = Border.init(&t.control);
+    bd.elevation = .raised;
+    const d = bd.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    bd.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    // Two presets with DISTINCT bevel palettes: a custom dark vs a custom bright. The lit (top-left)
+    // edge must carry each preset's bevel_light, proving the contract drives appearance, not the control.
+    const dark = core.Theme{
+        .bg = .black,        .fg = .green,   .accent = .yellow, .danger = .red,
+        .hover = .cyan,      .border = .green, .bevel_light = .cyan, .bevel_dark = .blue,
+    };
+    const bright = core.Theme{
+        .bg = .white,        .fg = .black,   .accent = .blue, .danger = .red,
+        .hover = .cyan,      .border = .black, .bevel_light = .yellow, .bevel_dark = .magenta,
+    };
+    inline for (.{ .{ &dark, core.Color.cyan, core.Color.blue }, .{ &bright, core.Color.yellow, core.Color.magenta } }) |case| {
+        var s = try Surface.init(testing.allocator, d.w, d.h);
+        defer s.deinit(testing.allocator);
+        s.theme = case[0];
+        bd.control.render(&s);
+        try testing.expectEqual(case[1], s.at(0, 0).fg); // tl lit = this preset's bevel_light
+        try testing.expectEqual(case[2], s.at(s.w - 1, s.h - 1).fg); // br shadow = its bevel_dark
+    }
 }
 
 test "Border: .ascii7 falls back to + - | (single) and + = | (double)" {
