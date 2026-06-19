@@ -59,6 +59,14 @@ pub const StatusBar = @import("status_bar.zig").StatusBar;
 // Modal-message + menu MODELS (not retained controls — transient interaction / command structures).
 pub const message_box = @import("message_box.zig");
 pub const menu = @import("menu.zig");
+// ── composite cell controls (append-only; orchestrator may union-merge) ───────────────────────────
+pub const Accordion = @import("accordion.zig").Accordion;
+pub const AccordionSection = @import("accordion.zig").Section;
+pub const AccordionMaxSections = @import("accordion.zig").MAX_SECTIONS;
+pub const Card = @import("card.zig").Card;
+pub const Badge = @import("badge.zig").Badge;
+pub const Tag = @import("tag.zig").Tag;
+pub const Avatar = @import("avatar.zig").Avatar;
 
 test {
     _ = @import("text_block.zig");
@@ -86,4 +94,9 @@ test {
     _ = @import("status_bar.zig");
     _ = @import("message_box.zig");
     _ = @import("menu.zig");
+    _ = @import("accordion.zig");
+    _ = @import("card.zig");
+    _ = @import("badge.zig");
+    _ = @import("tag.zig");
+    _ = @import("avatar.zig");
 }

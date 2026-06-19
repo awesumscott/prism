@@ -119,6 +119,14 @@ pub const StatusBar = controls.StatusBar; // bottom-docked text-pane strip (→ 
 // Modal-message + menu neutral MODELS (transient interaction / command structures, not retained controls).
 pub const message_box = controls.message_box; // prism.message_box.Request / .Result / .messageBox-via-backend
 pub const menu = controls.menu; // prism.menu.MenuItem / .parseMnemonic
+// ── composite cell controls (append-only; orchestrator may union-merge) ───────────────────────────
+pub const Accordion = controls.Accordion;
+pub const AccordionSection = controls.AccordionSection; // a titled expandable section (title + *Control)
+pub const AccordionMaxSections = controls.AccordionMaxSections; // comptime cap (16 sections)
+pub const Card = controls.Card; // bordered container with optional title row + single child
+pub const Badge = controls.Badge; // inline accent-colored count/status pill
+pub const Tag = controls.Tag; // labeled chip with optional close affordance
+pub const Avatar = controls.Avatar; // 1–2 char initials in an inverted accent-colored cell
 
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
 pub const FocusRing = @import("input/input.zig").FocusRing;
