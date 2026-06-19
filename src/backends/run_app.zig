@@ -1,0 +1,263 @@
+//! `runApp` — the multi-projection entry point (the `prism_app` module). The founding thesis ("one
+//! retained tree, many projections per node") made a *runtime* option: the SAME prism program runs in a
+//! terminal, as a graphical (framebuffer) window, as native OS widgets, or as a cap-gated agent tree —
+//! chosen by a `--mode` flag, NOT a build-time fork. The author writes the tree once (a `buildTree` fn)
+//! and never names a backend.
+//!
+//! Why this lives in the backend layer (NOT `prism.zig`): it references the backend modules
+//! (`prism_terminal`, `prism_win32`, the framebuffer present), so putting it in the platform-free core
+//! would give the core a hard dep on a backend and break the freestanding-safe guarantee. `runApp` is a
+//! backend-layer convenience, exactly like `terminal.run` — an app `@import("prism_app")` separately.
+//!
+//! Comptime-gating: each backend is reachable only on a target that supports it. `win32` is `@import`ed
+//! only when `builtin.os.tag == .windows` (it `@compileError`s elsewhere), so a Linux/macOS build never
+//! pulls the Windows-only module. The host TTY (`terminal`) is available on the hosted OSes. The Enix
+//! present path is a clear stub here (`error.Unsupported`) — the real Enix present is a later wave in the
+//! Enix repo (see `enix.zig`), not implemented in this host library.
+//!
+//! See docs/rendering-projections.md and docs/TODO.md §"Multi-projection entry point".
+
+const std = @import("std");
+const builtin = @import("builtin");
+const prism = @import("prism");
+const terminal = @import("prism_terminal");
+
+// The win32 backend is Windows-only (its body `@compileError`s on any other target). Importing it
+// unconditionally would break every non-Windows build, so gate the `@import` itself on the target OS.
+// `void` on non-Windows ⇒ the `native` arm below is a stub there.
+const win32 = if (builtin.os.tag == .windows) @import("prism_win32") else void;
+
+/// The presentation projection to drive the one tree through. The *render* modes (`terminal`/`window`)
+/// rasterize the SAME cell `Surface` two ways; `native` delegates to the OS widgets; `semantic` is the
+/// cap-gated agent projection that rides alongside any of them (it's offered as a standalone mode here so
+/// a headless agent harness can pick it, but a real app typically exposes it over a channel).
+pub const Mode = enum {
+    terminal, // cell Surface → ANSI over the host TTY (prism_terminal.run)
+    window, // cell Surface → pixels via a bitmap font (framebuffer.present)
+    native, // OS-drawn widgets (prism_win32; Windows only)
+    semantic, // the cap-gated semantic tree (agent projection)
+
+    pub fn parse(s: []const u8) ?Mode {
+        return std.meta.stringToEnum(Mode, s);
+    }
+};
+
+/// What the host `window` mode does with the pixels it rasterizes. On a real OS there's no compositor to
+/// hand them to, so the present is *render-to-buffer*: the cell Surface becomes a `Framebuffer` and we
+/// either keep it in-process (the test path) or dump it as a PPM to stdout (so the mode is observable
+/// from a shell). On Enix this is where the M1 windowed-pixel present hooks in.
+pub const WindowSink = enum { summary, ppm };
+
+pub const Options = struct {
+    /// The mode to run when no `--mode` flag is supplied (or `args` is null, e.g. freestanding/Enix).
+    mode: Mode = .terminal,
+    /// The process args to parse a `--mode {terminal,window,native,semantic}` flag from. Pass
+    /// `init.args` from a `main(init: std.process.Init.Minimal)` (Zig 0.16's capability-passed args). Null
+    /// ⇒ no flag parse, `mode` is used verbatim (a test or a fixed-projection / freestanding embed).
+    args: ?std.process.Args = null,
+    /// The cell grid the non-terminal render modes lay the tree out on (`terminal` queries the real TTY).
+    width: u16 = 60,
+    height: u16 = 20,
+    /// Focus order for `terminal` mode (Tab/arrows). The other modes don't keyboard-cycle on the host.
+    /// Usually empty when the tree is built inside `runApp` (the focus pointers live in the freshly-built
+    /// tree, so use `focus_from` instead); a fixed-projection embed can pass them directly.
+    focus_items: []const *prism.Control = &.{},
+    /// Resolve the `terminal` focus order FROM the built root (the focus pointers live inside the tree
+    /// `buildTree` just allocated). When set, it takes precedence over `focus_items`. The returned slice
+    /// must outlive the loop (it points into the tree).
+    focus_from: ?*const fn (*prism.Control) []const *prism.Control = null,
+    /// Cap-set the `semantic` projection is rendered against (an agent's held caps).
+    caps: prism.CapSet = .{},
+    /// What `window` mode emits on the host (no compositor): a one-line summary or a PPM image to stdout.
+    window_sink: WindowSink = .summary,
+    /// Window title for `native` mode.
+    title: []const u8 = "prism",
+};
+
+/// Build the platform-free `*Control` tree (the WHOLE program — VM/Signals/handlers/semantic face) and
+/// drive it through the chosen projection. The author writes the tree once; `runApp` picks the backend.
+///
+/// `buildTree` is a function that, given an allocator, returns the tree root. It owns the tree's storage
+/// (typically a struct it allocates + wires in place); `runApp` does not free it (the program exits when
+/// the loop ends). The signature is generic so the caller can pass any builder
+/// (`fn(Allocator) anyerror!*Control`).
+pub fn runApp(buildTree: *const fn (std.mem.Allocator) anyerror!*prism.Control, opts: Options) !void {
+    const alloc = std.heap.page_allocator;
+    const root = try buildTree(alloc);
+
+    const mode = if (opts.args) |a| (try modeFromArgs(alloc, a)) orelse opts.mode else opts.mode;
+
+    switch (mode) {
+        .terminal => {
+            const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
+            try terminal.run(root, focus);
+        },
+        .window => try runWindow(alloc, root, opts),
+        .native => try runNative(root, opts),
+        .semantic => try runSemantic(root, opts),
+    }
+}
+
+/// Parse `--mode <x>` / `--mode=<x>` from the process args, ignoring everything else. Returns null when no
+/// `--mode` is present (⇒ the caller's default applies). No args library: a hand walk so the dispatcher
+/// stays dependency-light and the same shape can later run on a thin Enix arg vector.
+fn modeFromArgs(alloc: std.mem.Allocator, args: std.process.Args) !?Mode {
+    var it = try args.iterateAllocator(alloc);
+    defer it.deinit();
+    _ = it.next(); // argv[0]
+    while (it.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--mode")) {
+            const val = it.next() orelse return error.MissingModeValue;
+            return Mode.parse(val) orelse error.UnknownMode;
+        }
+        if (std.mem.startsWith(u8, arg, "--mode=")) {
+            return Mode.parse(arg["--mode=".len..]) orelse error.UnknownMode;
+        }
+    }
+    return null;
+}
+
+/// `window` mode on the host: rasterize the cell render into an in-memory pixel `Framebuffer` (the EXACT
+/// path the Enix M1 windowed present uses), then emit it. No compositor on a host OS ⇒ render-to-buffer.
+fn runWindow(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !void {
+    var fb_store = try renderToFramebuffer(alloc, root, opts.width, opts.height);
+    defer fb_store.deinit(alloc);
+    const fb = fb_store.framebuffer();
+
+    // Output goes through `std.debug.print` (stderr) — the repo's example convention (see gallery/
+    // projections); a PPM dump is still redirectable (`2>frame.ppm`). On Enix this whole arm is replaced
+    // by the real windowed-pixel present (M1) — the framebuffer is handed to the compositor, not printed.
+    switch (opts.window_sink) {
+        .summary => std.debug.print(
+            "prism window mode (host render-to-buffer): {d}x{d} cells -> {d}x{d} px ({d} pixels)\n",
+            .{ opts.width, opts.height, fb.width, fb.height, fb.pixels.len },
+        ),
+        .ppm => writePpm(fb),
+    }
+}
+
+/// The reusable host render-to-buffer: lay the tree out on a `width×height` cell Surface, then blit it to
+/// a freshly-allocated 32-bit `Framebuffer` with the built-in 8×8 font. Returned owned so a test can
+/// inspect the pixels. This is the cell↔framebuffer toggle's framebuffer half, host-exercised.
+pub const RenderedFramebuffer = struct {
+    pixels: []u32,
+    width: u32,
+    height: u32,
+
+    pub fn framebuffer(self: *RenderedFramebuffer) prism.framebuffer.Framebuffer {
+        return .{ .pixels = self.pixels, .width = self.width, .height = self.height, .pitch = self.width };
+    }
+    pub fn deinit(self: *RenderedFramebuffer, alloc: std.mem.Allocator) void {
+        alloc.free(self.pixels);
+    }
+};
+
+pub fn renderToFramebuffer(alloc: std.mem.Allocator, root: *prism.Control, w: u16, h: u16) !RenderedFramebuffer {
+    var surf = try prism.Surface.init(alloc, w, h);
+    defer surf.deinit(alloc);
+    var sched = prism.Scheduler.init(root);
+    _ = sched.frame(&surf, .{ .x = 0, .y = 0, .w = w, .h = h }); // first frame: tree starts dirty ⇒ paints
+
+    const font = prism.framebuffer.font8x8;
+    const px_w: u32 = @as(u32, w) * font.cell_w;
+    const px_h: u32 = @as(u32, h) * font.cell_h;
+    const pixels = try alloc.alloc(u32, px_w * px_h);
+    var rf = RenderedFramebuffer{ .pixels = pixels, .width = px_w, .height = px_h };
+    prism.framebuffer.present(&surf, rf.framebuffer(), font, &prism.framebuffer.default_palette);
+    return rf;
+}
+
+fn writePpm(fb: prism.framebuffer.Framebuffer) void {
+    std.debug.print("P3\n{d} {d}\n255\n", .{ fb.width, fb.height });
+    var y: u32 = 0;
+    while (y < fb.height) : (y += 1) {
+        var x: u32 = 0;
+        while (x < fb.width) : (x += 1) {
+            const p = fb.pixels[y * fb.pitch + x];
+            std.debug.print("{d} {d} {d}\n", .{ (p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF });
+        }
+    }
+}
+
+/// `native` mode: delegate to the OS widgets. Windows-only — on any other host it's a clear, loud stub
+/// (the OS widget set doesn't exist), so the demo still cross-compiles everywhere.
+fn runNative(root: *prism.Control, opts: Options) !void {
+    if (builtin.os.tag != .windows) {
+        std.debug.print("prism: `native` mode is Windows-only (build for a -windows target)\n", .{});
+        return error.Unsupported;
+    }
+    var w = try win32.Window.open(opts.title, @as(i32, opts.width) * 8, @as(i32, opts.height) * 16);
+    try w.present(root);
+    w.startSync();
+    w.pumpUntilClosed();
+    w.deinit();
+}
+
+/// `semantic` mode: render the cap-gated agent projection of the tree to stdout. The agent face is the
+/// same tree, read by verb under a cap-set — no scraping. Rides alongside any render mode in a real app
+/// (over a channel); offered standalone here for a headless agent harness.
+fn runSemantic(root: *prism.Control, opts: Options) !void {
+    var sink = prism.SemanticText{};
+    prism.semanticView(root, opts.caps, &sink);
+    std.debug.print("{s}", .{sink.slice()});
+}
+
+// ── tests (host) — the dispatcher's render-to-buffer half + the mode parse ──────────────────────────
+const testing = std.testing;
+
+const TestHolder = struct {
+    text: prism.TextBlock,
+    border: prism.Border,
+};
+
+fn buildSmallTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
+    // A tiny tree the test owns: a bordered text block. Heap-allocated so it outlives the builder frame
+    // (mirrors how a real `buildTree` allocates + wires a View struct).
+    const h = try alloc.create(TestHolder);
+    h.text = prism.TextBlock.init("hi");
+    h.border = prism.Border.init(&h.text.control);
+    return &h.border.control;
+}
+
+fn destroySmallTree(alloc: std.mem.Allocator, root: *prism.Control) void {
+    const border: *prism.Border = @fieldParentPtr("control", root);
+    const holder: *TestHolder = @fieldParentPtr("border", border);
+    alloc.destroy(holder);
+}
+
+test "Mode.parse: maps the flag strings and rejects junk" {
+    try testing.expectEqual(Mode.terminal, Mode.parse("terminal").?);
+    try testing.expectEqual(Mode.window, Mode.parse("window").?);
+    try testing.expectEqual(Mode.native, Mode.parse("native").?);
+    try testing.expectEqual(Mode.semantic, Mode.parse("semantic").?);
+    try testing.expect(Mode.parse("nope") == null);
+}
+
+test "renderToFramebuffer: cell render rasterizes into a non-blank pixel buffer" {
+    const root = try buildSmallTree(testing.allocator);
+    defer destroySmallTree(testing.allocator, root);
+    var rf = try renderToFramebuffer(testing.allocator, root, 10, 3);
+    defer rf.deinit(testing.allocator);
+    // 10×3 cells × 8×8 font = 80×24 px.
+    try testing.expectEqual(@as(u32, 80), rf.width);
+    try testing.expectEqual(@as(u32, 24), rf.height);
+    try testing.expectEqual(@as(usize, 80 * 24), rf.pixels.len);
+    // The border draws box-drawing glyphs ⇒ at least one foreground pixel differs from the bg corner.
+    const bg = prism.framebuffer.default_palette[prism.framebuffer.paletteIndex(.default, true)];
+    var any_fg = false;
+    for (rf.pixels) |p| {
+        if (p != bg) {
+            any_fg = true;
+            break;
+        }
+    }
+    try testing.expect(any_fg);
+}
+
+test "semantic mode projects the tree under a cap-set (smoke)" {
+    const root = try buildSmallTree(testing.allocator);
+    defer destroySmallTree(testing.allocator, root);
+    var sink = prism.SemanticText{};
+    prism.semanticView(root, .{}, &sink);
+    try testing.expect(sink.slice().len > 0);
+}

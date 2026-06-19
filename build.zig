@@ -4,12 +4,13 @@ const std = @import("std");
 // appending here (set `.terminal` if it drives an interactive TTY via the `prism_terminal` runtime).
 // Examples may share code via a plain relative `@import("foo.zig")` — the imported file joins the
 // example's module and inherits its `prism`/`prism_terminal` imports.
-const examples = [_]struct { name: []const u8, terminal: bool = false, win32: bool = false }{
+const examples = [_]struct { name: []const u8, terminal: bool = false, win32: bool = false, app: bool = false }{
     .{ .name = "projections" }, // headless projections tour (default `run`)
     .{ .name = "dashboard", .terminal = true }, // interactive dashboard (needs a real TTY)
     .{ .name = "win32_window", .win32 = true }, // native USER32 window baseline (Windows targets only)
     .{ .name = "gallery" }, // headless control gallery — all controls in one tree (`zig build run-gallery`)
     .{ .name = "live_gallery", .terminal = true }, // interactive gallery — full control breadth in a real TTY
+    .{ .name = "runapp_demo", .app = true }, // multi-projection entry point: one tree, `--mode {terminal,window,native,semantic}`
 };
 
 pub fn build(b: *std.Build) void {
@@ -40,6 +41,30 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
 
+    // The multi-projection entry point (`runApp(buildTree, .{ .mode = … })`). Lives in the backend layer,
+    // NOT the platform-free core — it references the backends, so the core stays freestanding-safe. It
+    // imports `prism_win32` only on Windows targets (the win32 module body `@compileError`s elsewhere; the
+    // `@import` inside `run_app.zig` is comptime-gated to match, so a non-Windows build never reaches it).
+    const is_windows = target.result.os.tag == .windows;
+    const app_imports: []const std.Build.Module.Import = if (is_windows) &.{
+        .{ .name = "prism", .module = prism },
+        .{ .name = "prism_terminal", .module = prism_terminal },
+        .{ .name = "prism_win32", .module = prism_win32 },
+    } else &.{
+        .{ .name = "prism", .module = prism },
+        .{ .name = "prism_terminal", .module = prism_terminal },
+    };
+    const prism_app = b.addModule("prism_app", .{
+        .root_source_file = b.path("src/backends/run_app.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = app_imports,
+    });
+    if (is_windows) {
+        prism_app.linkSystemLibrary("user32", .{}); // the native arm delegates to USER32 widgets
+        prism_app.linkSystemLibrary("gdi32", .{});
+    }
+
     inline for (examples) |ex| {
         // The Win32 example links USER32, so build it only for Windows targets (runtime os check ⇒
         // guard the body, not `continue`, which would be comptime control flow in an inline for).
@@ -53,13 +78,18 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "prism", .module = prism },
                 .{ .name = "prism_win32", .module = prism_win32 },
             };
+            // The multi-projection demo imports the `prism_app` dispatcher (+ prism for the shared tree).
+            if (ex.app) imports = &.{
+                .{ .name = "prism", .module = prism },
+                .{ .name = "prism_app", .module = prism_app },
+            };
             const mod = b.createModule(.{
                 .root_source_file = b.path(b.fmt("examples/{s}.zig", .{ex.name})),
                 .target = target,
                 .optimize = optimize,
                 .imports = imports,
             });
-            if (ex.win32) {
+            if (ex.win32 or (ex.app and is_windows)) {
                 mod.linkSystemLibrary("user32", .{}); // CreateWindowExW, messages, …
                 mod.linkSystemLibrary("gdi32", .{}); // GetStockObject (the GUI font)
             }
@@ -75,6 +105,11 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    const test_step = b.step("test", "Run prism unit tests");
     const unit = b.addTest(.{ .root_module = prism });
-    b.step("test", "Run prism unit tests").dependOn(&b.addRunArtifact(unit).step);
+    test_step.dependOn(&b.addRunArtifact(unit).step);
+    // The `runApp` dispatcher's host-testable half (mode parse + cell→framebuffer render-to-buffer +
+    // the semantic projection smoke). A separate test root since it pulls the backend modules.
+    const app_unit = b.addTest(.{ .root_module = prism_app }); // inherits prism_app's user32/gdi32 link on Windows
+    test_step.dependOn(&b.addRunArtifact(app_unit).step);
 }
