@@ -119,6 +119,8 @@ pub const StatusBar = controls.StatusBar; // bottom-docked text-pane strip (→ 
 // Modal-message + menu neutral MODELS (transient interaction / command structures, not retained controls).
 pub const message_box = controls.message_box; // prism.message_box.Request / .Result / .messageBox-via-backend
 pub const menu = controls.menu; // prism.menu.MenuItem / .parseMnemonic
+pub const SplitView = controls.SplitView; // two-pane layout with a draggable 1-cell divider
+pub const SplitViewOrientation = controls.SplitViewOrientation; // .horizontal (side-by-side) / .vertical (stacked)
 
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
 pub const FocusRing = @import("input/input.zig").FocusRing;
