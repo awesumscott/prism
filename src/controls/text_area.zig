@@ -1,0 +1,508 @@
+//! `TextArea` — a multi-line editable text field.
+//!
+//! **Buffer model**: owns a fixed-capacity inline store: `max_lines` lines, each up to `line_cap`
+//! bytes of UTF-8. No heap allocation. Use `TextAreaTyped(max_lines, line_cap)` for custom sizes;
+//! `TextArea` is the default (16 lines × 128 bytes each).
+//!
+//! **Caret**: `(row, col)` in byte coordinates — `col` is a byte offset within the current line,
+//! always at a UTF-8 sequence boundary.
+//!
+//! **Editing**: printable Unicode inserts at caret; Backspace (`^H` / `0x7F`) deletes one scalar
+//! left, joining lines at col 0; Enter splits the line at caret; Left/Right move within a line;
+//! Up/Down move across lines with column clamping; Home/End jump to line bounds.
+//!
+//! **Reactivity**: `on_change` callback fires on every mutation. An `out_sig` is omitted — a
+//! `Signal([]const u8)` only covers a single line; multi-line content is exposed via `lineSlice`.
+//!
+//! **Semantic face**: `role = .field`, focusable. No native widget (`widget = null`) — multi-line
+//! EDIT mapping is a later track.
+//!
+//! **Keys not consumed**: Tab, Escape (so a FocusRing can act on them).
+
+const std = @import("std");
+const core = @import("../core/core.zig");
+const render = @import("../render/render.zig");
+const Control = core.Control;
+const Size = core.Size;
+const Rect = core.Rect;
+const Surface = core.Surface;
+const Color = core.Color;
+
+/// A multi-line editable text field with a fixed inline buffer.
+/// `max_lines` = maximum number of lines; `line_cap` = max bytes per line.
+pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
+    return struct {
+        const Self = @This();
+
+        control: Control,
+        /// Line storage: fixed array of fixed-capacity line buffers.
+        lines: [max_lines][line_cap]u8 = undefined,
+        /// Valid byte count for each line.
+        line_len: [max_lines]usize = [_]usize{0} ** max_lines,
+        /// Number of active lines (≥ 1; starts at 1 with one empty line).
+        num_lines: usize = 1,
+        /// Caret row (0-based, < num_lines).
+        caret_row: usize = 0,
+        /// Caret byte offset within the current line (0 ≤ caret_col ≤ line_len[caret_row]).
+        caret_col: usize = 0,
+        /// Per-instance foreground override; `.default` ⇒ use `s.theme.color(.fg)`.
+        fg: Color = .default,
+        /// Optional callback fired on every edit. Receives the control and its opaque ctx.
+        on_change: ?*const fn (*Control, ctx: ?*anyopaque) void = null,
+
+        const vtable = Control.VTable{
+            .measure = measureFn,
+            .arrange = arrangeFn,
+            .render = renderFn,
+            .children = childrenFn,
+            // widget = null: multi-line native EDIT mapping is a later track
+        };
+
+        /// Initialise with one empty line.
+        pub fn init() Self {
+            var self: Self = .{
+                .control = .{
+                    .vtable = &vtable,
+                    .role = .field,
+                    .on_key = onKey,
+                },
+            };
+            // zero-init the first line
+            self.lines[0] = [_]u8{0} ** line_cap;
+            return self;
+        }
+
+        /// Byte slice for line `row` (read-only).
+        pub fn lineSlice(self: *const Self, row: usize) []const u8 {
+            return self.lines[row][0..self.line_len[row]];
+        }
+
+        // ── UTF-8 helpers ────────────────────────────────────────────────────────────────────────────
+
+        /// Advance `pos` past one UTF-8 scalar in `buf[0..len]`. Returns new pos.
+        fn nextScalar(buf: []const u8, pos: usize, len: usize) usize {
+            if (pos >= len) return pos;
+            const first = buf[pos];
+            const seq: usize = if (first < 0x80) 1 else if (first < 0xE0) 2 else if (first < 0xF0) 3 else 4;
+            return @min(pos + seq, len);
+        }
+
+        /// Step one UTF-8 scalar left from `pos` in `buf`. Returns new pos.
+        fn prevScalar(buf: []const u8, pos: usize) usize {
+            if (pos == 0) return 0;
+            var p = pos - 1;
+            while (p > 0 and (buf[p] & 0xC0) == 0x80) p -= 1;
+            return p;
+        }
+
+        // ── editing primitives ────────────────────────────────────────────────────────────────────────
+
+        /// Insert UTF-8 encoded bytes at caret within the current line. Silently ignores if buffer full.
+        fn lineInsert(self: *Self, encoded: []const u8) void {
+            const row = self.caret_row;
+            const col = self.caret_col;
+            const cur_len = self.line_len[row];
+            if (cur_len + encoded.len > line_cap) return;
+            // shift tail right
+            if (col < cur_len) {
+                const tail = cur_len - col;
+                std.mem.copyBackwards(u8, self.lines[row][col + encoded.len ..][0..tail], self.lines[row][col..][0..tail]);
+            }
+            @memcpy(self.lines[row][col..][0..encoded.len], encoded);
+            self.line_len[row] += encoded.len;
+            self.caret_col += encoded.len;
+            self.notifyChange();
+        }
+
+        /// Backspace at caret: delete one scalar left (or join with previous line at col 0).
+        fn deleteLeft(self: *Self) void {
+            const row = self.caret_row;
+            const col = self.caret_col;
+            if (col == 0) {
+                // Join with the previous line
+                if (row == 0) return;
+                const prev_row = row - 1;
+                const prev_len = self.line_len[prev_row];
+                const cur_len = self.line_len[row];
+                // Only join if the combined length fits
+                if (prev_len + cur_len > line_cap) return;
+                // Append current line to previous
+                @memcpy(self.lines[prev_row][prev_len..][0..cur_len], self.lines[row][0..cur_len]);
+                self.line_len[prev_row] += cur_len;
+                // Shift lines up
+                var r = row;
+                while (r + 1 < self.num_lines) : (r += 1) {
+                    @memcpy(self.lines[r][0..line_cap], &self.lines[r + 1]);
+                    self.line_len[r] = self.line_len[r + 1];
+                }
+                self.num_lines -= 1;
+                self.caret_row = prev_row;
+                self.caret_col = prev_len;
+            } else {
+                // Delete one scalar left within the line
+                const new_col = prevScalar(&self.lines[row], col);
+                const seq_len = col - new_col;
+                const tail = self.line_len[row] - col;
+                if (tail > 0)
+                    std.mem.copyForwards(u8, self.lines[row][new_col..][0..tail], self.lines[row][col..][0..tail]);
+                self.line_len[row] -= seq_len;
+                self.caret_col = new_col;
+            }
+            self.notifyChange();
+        }
+
+        /// Enter: split the current line at caret, inserting a new line below.
+        fn splitLine(self: *Self) void {
+            if (self.num_lines >= max_lines) return; // no room
+            const row = self.caret_row;
+            const col = self.caret_col;
+            const cur_len = self.line_len[row];
+            const tail_len = cur_len - col;
+            // Shift lines down to make room
+            var r = self.num_lines;
+            while (r > row + 1) : (r -= 1) {
+                @memcpy(self.lines[r][0..line_cap], &self.lines[r - 1]);
+                self.line_len[r] = self.line_len[r - 1];
+            }
+            // New line = tail of current
+            @memcpy(self.lines[row + 1][0..tail_len], self.lines[row][col..][0..tail_len]);
+            self.line_len[row + 1] = tail_len;
+            // Current line = head (up to col)
+            self.line_len[row] = col;
+            self.num_lines += 1;
+            self.caret_row = row + 1;
+            self.caret_col = 0;
+            self.notifyChange();
+        }
+
+        /// Move caret left one scalar (or wrap to end of previous line). Returns false at doc start.
+        fn caretLeft(self: *Self) bool {
+            if (self.caret_col == 0) {
+                if (self.caret_row == 0) return false;
+                self.caret_row -= 1;
+                self.caret_col = self.line_len[self.caret_row];
+            } else {
+                self.caret_col = prevScalar(&self.lines[self.caret_row], self.caret_col);
+            }
+            self.control.invalidate(.visual);
+            return true;
+        }
+
+        /// Move caret right one scalar (or wrap to start of next line). Returns false at doc end.
+        fn caretRight(self: *Self) bool {
+            const row = self.caret_row;
+            if (self.caret_col >= self.line_len[row]) {
+                if (row + 1 >= self.num_lines) return false;
+                self.caret_row += 1;
+                self.caret_col = 0;
+            } else {
+                self.caret_col = nextScalar(&self.lines[row], self.caret_col, self.line_len[row]);
+            }
+            self.control.invalidate(.visual);
+            return true;
+        }
+
+        /// Move caret up one row, clamping column to line end. Returns false if already on row 0.
+        fn caretUp(self: *Self) bool {
+            if (self.caret_row == 0) return false;
+            self.caret_row -= 1;
+            self.caret_col = clampCol(self, self.caret_row, self.caret_col);
+            self.control.invalidate(.visual);
+            return true;
+        }
+
+        /// Move caret down one row, clamping column to line end. Returns false if on last row.
+        fn caretDown(self: *Self) bool {
+            if (self.caret_row + 1 >= self.num_lines) return false;
+            self.caret_row += 1;
+            self.caret_col = clampCol(self, self.caret_row, self.caret_col);
+            self.control.invalidate(.visual);
+            return true;
+        }
+
+        /// Clamp a desired byte offset to a valid UTF-8 boundary in `row`, ≤ line_len.
+        fn clampCol(self: *const Self, row: usize, desired: usize) usize {
+            const len = self.line_len[row];
+            if (desired >= len) return len;
+            // Walk forward to find the largest boundary ≤ desired
+            var pos: usize = 0;
+            while (pos < desired) {
+                const next = nextScalar(&self.lines[row], pos, len);
+                if (next > desired) break;
+                pos = next;
+            }
+            return pos;
+        }
+
+        fn notifyChange(self: *Self) void {
+            self.control.invalidate(.visual);
+            if (self.on_change) |h| h(&self.control, self.control.ctx);
+        }
+
+        // ── vtable ────────────────────────────────────────────────────────────────────────────────────
+
+        fn onKey(c: *Control, key: u21) bool {
+            const self: *Self = @fieldParentPtr("control", c);
+            return switch (key) {
+                '\x08', '\x7F' => blk: { // Backspace (^H) and DEL
+                    self.deleteLeft();
+                    break :blk true;
+                },
+                '\r', '\n' => blk: { // Enter: split line
+                    self.splitLine();
+                    break :blk true;
+                },
+                0xF002 => self.caretUp(), // Up arrow
+                0xF003 => self.caretDown(), // Down arrow
+                0xF004 => self.caretLeft(), // Left arrow
+                0xF005 => self.caretRight(), // Right arrow
+                0xF006 => blk: { // Home
+                    self.caret_col = 0;
+                    self.control.invalidate(.visual);
+                    break :blk true;
+                },
+                0xF007 => blk: { // End
+                    self.caret_col = self.line_len[self.caret_row];
+                    self.control.invalidate(.visual);
+                    break :blk true;
+                },
+                '\t', 0x1B => false, // Tab/Escape: pass through to FocusRing
+                else => blk: {
+                    if (key < 0x20) break :blk false;
+                    if (key >= 0x80 and key < 0xA0) break :blk false;
+                    if (key > 0x10FFFF) break :blk false;
+                    var enc: [4]u8 = undefined;
+                    const n = std.unicode.utf8Encode(@intCast(key), &enc) catch break :blk false;
+                    self.lineInsert(enc[0..n]);
+                    break :blk true;
+                },
+            };
+        }
+
+        fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
+            const self: *const Self = @fieldParentPtr("control", c);
+            if (avail.h == 0 or avail.w == 0) return .{ .w = 0, .h = 0 };
+            // Width: widest line + 1 for caret; minimum 2
+            var max_w: u16 = 0;
+            for (0..self.num_lines) |r| {
+                const lw = ctx.textWidth(self.lineSlice(r));
+                if (lw > max_w) max_w = lw;
+            }
+            const w: u16 = @min(@max(max_w +| 1, 2), avail.w);
+            // Height: one cell row per line
+            const h: u16 = @min(@as(u16, @intCast(self.num_lines)) *| ctx.line_height, avail.h);
+            return .{ .w = w, .h = h };
+        }
+
+        fn arrangeFn(c: *Control, final: Rect) void {
+            _ = c;
+            _ = final;
+        }
+
+        fn renderFn(c: *const Control, s: *Surface) void {
+            const self: *const Self = @fieldParentPtr("control", c);
+            const r = c.rect;
+            if (r.w == 0 or r.h == 0) return;
+            const end = r.x +| r.w;
+            const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
+            const col: Color = if (c.sem_state.focused) s.theme.color(.accent) else base;
+            const rows_avail: u16 = r.h;
+            for (0..self.num_lines) |ri| {
+                if (ri >= rows_avail) break;
+                const y = r.y +| @as(u16, @intCast(ri));
+                const line = self.lineSlice(ri);
+                const x_after = render.drawText(s, r.x, y, end, line, col);
+                // Draw caret on the active row when focused
+                if (c.sem_state.focused and ri == self.caret_row and x_after < end) {
+                    _ = render.drawText(s, x_after, y, end, "|", s.theme.color(.accent));
+                }
+            }
+        }
+
+        fn childrenFn(c: *const Control) []const *Control {
+            _ = c;
+            return &.{};
+        }
+    };
+}
+
+/// Default TextArea: 16 lines × 128 bytes per line.
+pub const TextArea = TextAreaTyped(16, 128);
+
+// ── tests ─────────────────────────────────────────────────────────────────────────────────────────
+const testing = std.testing;
+
+test "TextArea: init has one empty line, caret at (0,0)" {
+    const ta = TextArea.init();
+    try testing.expectEqual(@as(usize, 1), ta.num_lines);
+    try testing.expectEqual(@as(usize, 0), ta.caret_row);
+    try testing.expectEqual(@as(usize, 0), ta.caret_col);
+    try testing.expectEqualStrings("", ta.lineSlice(0));
+}
+
+test "TextArea: printable char inserts into first line" {
+    var ta = TextArea.init();
+    _ = ta.control.on_key.?(&ta.control, 'A');
+    _ = ta.control.on_key.?(&ta.control, 'B');
+    _ = ta.control.on_key.?(&ta.control, 'C');
+    try testing.expectEqualStrings("ABC", ta.lineSlice(0));
+    try testing.expectEqual(@as(usize, 3), ta.caret_col);
+}
+
+test "TextArea: Enter splits the line at caret" {
+    var ta = TextArea.init();
+    _ = ta.control.on_key.?(&ta.control, 'A');
+    _ = ta.control.on_key.?(&ta.control, 'B');
+    _ = ta.control.on_key.?(&ta.control, 0xF004); // Left: caret_col = 1
+    _ = ta.control.on_key.?(&ta.control, '\r'); // split: line 0 = "A", line 1 = "B"
+    try testing.expectEqual(@as(usize, 2), ta.num_lines);
+    try testing.expectEqualStrings("A", ta.lineSlice(0));
+    try testing.expectEqualStrings("B", ta.lineSlice(1));
+    try testing.expectEqual(@as(usize, 1), ta.caret_row);
+    try testing.expectEqual(@as(usize, 0), ta.caret_col);
+}
+
+test "TextArea: Backspace joins lines at col 0" {
+    var ta = TextArea.init();
+    _ = ta.control.on_key.?(&ta.control, 'A');
+    _ = ta.control.on_key.?(&ta.control, '\r'); // split → 2 lines
+    try testing.expectEqual(@as(usize, 2), ta.num_lines);
+    _ = ta.control.on_key.?(&ta.control, '\x08'); // Backspace at row 1 col 0 → join
+    try testing.expectEqual(@as(usize, 1), ta.num_lines);
+    try testing.expectEqualStrings("A", ta.lineSlice(0));
+    try testing.expectEqual(@as(usize, 0), ta.caret_row);
+    try testing.expectEqual(@as(usize, 1), ta.caret_col);
+}
+
+test "TextArea: Backspace deletes char within a line" {
+    var ta = TextArea.init();
+    _ = ta.control.on_key.?(&ta.control, 'A');
+    _ = ta.control.on_key.?(&ta.control, 'B');
+    _ = ta.control.on_key.?(&ta.control, '\x08');
+    try testing.expectEqualStrings("A", ta.lineSlice(0));
+    try testing.expectEqual(@as(usize, 1), ta.caret_col);
+}
+
+test "TextArea: Left/Right navigate within a line" {
+    var ta = TextArea.init();
+    _ = ta.control.on_key.?(&ta.control, 'X');
+    _ = ta.control.on_key.?(&ta.control, 'Y');
+    try testing.expect(ta.control.on_key.?(&ta.control, 0xF004)); // Left → col 1
+    try testing.expectEqual(@as(usize, 1), ta.caret_col);
+    try testing.expect(ta.control.on_key.?(&ta.control, 0xF005)); // Right → col 2
+    try testing.expectEqual(@as(usize, 2), ta.caret_col);
+}
+
+test "TextArea: Left at document start returns false (not consumed)" {
+    var ta = TextArea.init();
+    try testing.expect(!ta.control.on_key.?(&ta.control, 0xF004));
+}
+
+test "TextArea: Right at document end returns false (not consumed)" {
+    var ta = TextArea.init();
+    _ = ta.control.on_key.?(&ta.control, 'Z');
+    try testing.expect(!ta.control.on_key.?(&ta.control, 0xF005));
+}
+
+test "TextArea: Up/Down navigate rows with column clamping" {
+    var ta = TextArea.init();
+    _ = ta.control.on_key.?(&ta.control, 'A');
+    _ = ta.control.on_key.?(&ta.control, 'B');
+    _ = ta.control.on_key.?(&ta.control, 'C');
+    _ = ta.control.on_key.?(&ta.control, '\r'); // line 0: "ABC", line 1: ""
+    // caret is at row 1, col 0; go up
+    try testing.expect(ta.control.on_key.?(&ta.control, 0xF002)); // Up → row 0
+    try testing.expectEqual(@as(usize, 0), ta.caret_row);
+    try testing.expectEqual(@as(usize, 0), ta.caret_col); // desired 0, valid in "ABC"
+    // Move to End of line 0 then Down
+    _ = ta.control.on_key.?(&ta.control, 0xF007); // End → col 3
+    try testing.expect(ta.control.on_key.?(&ta.control, 0xF003)); // Down → row 1
+    try testing.expectEqual(@as(usize, 1), ta.caret_row);
+    try testing.expectEqual(@as(usize, 0), ta.caret_col); // line 1 empty, clamped to 0
+}
+
+test "TextArea: Up at top returns false, Down at bottom returns false" {
+    var ta = TextArea.init();
+    try testing.expect(!ta.control.on_key.?(&ta.control, 0xF002)); // Up at row 0
+    try testing.expect(!ta.control.on_key.?(&ta.control, 0xF003)); // Down (1 line)
+}
+
+test "TextArea: Home/End jump to line bounds" {
+    var ta = TextArea.init();
+    _ = ta.control.on_key.?(&ta.control, 'A');
+    _ = ta.control.on_key.?(&ta.control, 'B');
+    _ = ta.control.on_key.?(&ta.control, 0xF006); // Home → col 0
+    try testing.expectEqual(@as(usize, 0), ta.caret_col);
+    _ = ta.control.on_key.?(&ta.control, 0xF007); // End → col 2
+    try testing.expectEqual(@as(usize, 2), ta.caret_col);
+}
+
+test "TextArea: Tab and Escape are not consumed" {
+    var ta = TextArea.init();
+    try testing.expect(!ta.control.on_key.?(&ta.control, '\t'));
+    try testing.expect(!ta.control.on_key.?(&ta.control, 0x1B));
+}
+
+test "TextArea: on_change fires on insert, delete, and split" {
+    var change_count: u32 = 0;
+    const onChange = struct {
+        fn f(c: *Control, ctx: ?*anyopaque) void {
+            _ = c;
+            const cnt: *u32 = @ptrCast(@alignCast(ctx.?));
+            cnt.* += 1;
+        }
+    }.f;
+    var ta = TextArea.init();
+    ta.control.ctx = &change_count;
+    ta.on_change = onChange;
+    _ = ta.control.on_key.?(&ta.control, 'X');
+    try testing.expectEqual(@as(u32, 1), change_count);
+    _ = ta.control.on_key.?(&ta.control, '\r');
+    try testing.expectEqual(@as(u32, 2), change_count);
+    _ = ta.control.on_key.?(&ta.control, '\x08');
+    try testing.expectEqual(@as(u32, 3), change_count);
+}
+
+test "TextArea: measures height = num_lines, width = widest line + 1 caret" {
+    var ta = TextArea.init();
+    _ = ta.control.on_key.?(&ta.control, 'A');
+    _ = ta.control.on_key.?(&ta.control, 'B');
+    _ = ta.control.on_key.?(&ta.control, '\r');
+    _ = ta.control.on_key.?(&ta.control, 'C');
+    // 2 lines: "AB" (len 2), "C" (len 1)
+    const d = ta.control.measure(.{ .w = 40, .h = 20 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 2), d.h);
+    try testing.expectEqual(@as(u16, 3), d.w); // widest "AB" = 2 cols + 1 caret
+}
+
+test "TextArea: renders all lines; caret on active row when focused" {
+    const saved = core.glyphs.mode;
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = saved;
+
+    var ta = TextArea.init();
+    _ = ta.control.on_key.?(&ta.control, 'H');
+    _ = ta.control.on_key.?(&ta.control, 'i');
+    _ = ta.control.on_key.?(&ta.control, '\r');
+    _ = ta.control.on_key.?(&ta.control, 'J');
+    // Two lines: "Hi" (row 0), "J" (row 1); caret at row 1, col 1
+    _ = ta.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    ta.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    var s = try Surface.init(testing.allocator, 20, 5);
+    defer s.deinit(testing.allocator);
+    ta.control.sem_state.focused = true;
+    ta.control.render(&s);
+    // Row 0: "Hi" (no caret — not the active row)
+    try testing.expectEqualStrings("H", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("i", s.at(1, 0).glyph());
+    // Row 1: "J" then caret "|"
+    try testing.expectEqualStrings("J", s.at(0, 1).glyph());
+    try testing.expectEqualStrings("|", s.at(1, 1).glyph());
+}
+
+test "TextArea: role = .field, focusable, no native widget" {
+    const ta = TextArea.init();
+    try testing.expectEqual(core.Role.field, ta.control.role);
+    try testing.expect(ta.control.on_key != null);
+    try testing.expect(ta.control.vtable.widget == null);
+}

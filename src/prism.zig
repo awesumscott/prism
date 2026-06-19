@@ -133,6 +133,11 @@ pub const Card = controls.Card; // bordered container with optional title row + 
 pub const Badge = controls.Badge; // inline accent-colored count/status pill
 pub const Tag = controls.Tag; // labeled chip with optional close affordance
 pub const Avatar = controls.Avatar; // 1–2 char initials in an inverted accent-colored cell
+pub const TextArea = controls.TextArea; // multi-line editable text field (cell-composite, no native widget)
+pub const TextAreaTyped = controls.TextAreaTyped; // parameterised by (max_lines, line_cap)
+pub const PropertyGrid = controls.PropertyGrid; // 2-column name/value read-only display grid
+pub const PropertyRow = controls.PropertyRow; // a PropertyGrid row: { name, value: []const u8 }
+pub const Spinner = controls.Spinner; // busy/activity indicator — caller drives tick()
 
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
 pub const FocusRing = @import("input/input.zig").FocusRing;
