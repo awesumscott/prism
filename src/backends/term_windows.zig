@@ -106,7 +106,7 @@ pub const Terminal = struct {
         _ = SetConsoleOutputCP(CP_UTF8);
         prism.glyphs.setDetected(.unicode); // modern conhost / Windows Terminal renders Unicode
         var t = Terminal{ .in = in, .out = out, .orig_in = orig_in, .orig_out = orig_out };
-        t.querySize();
+        t.fetchSize(); // initial size; thereafter resize records keep it current
         writeAll(out, "\x1b[?1049h\x1b[?25l\x1b[2J"); // alt screen + hide cursor + clear
         return t;
     }
@@ -117,7 +117,9 @@ pub const Terminal = struct {
         _ = SetConsoleMode(self.out, self.orig_out);
     }
 
-    pub fn querySize(self: *Terminal) void {
+    /// Read the current viewport once (for init). Not polled in the loop — under ConPTY this can lag a
+    /// live resize, so the size is kept current by `WINDOW_BUFFER_SIZE_EVENT` records instead.
+    fn fetchSize(self: *Terminal) void {
         var info: CONSOLE_SCREEN_BUFFER_INFO = undefined;
         if (GetConsoleScreenBufferInfo(self.out, &info) != 0) {
             const w = info.srWindow.Right - info.srWindow.Left + 1;
@@ -127,6 +129,13 @@ pub const Terminal = struct {
                 self.h = @intCast(h);
             }
         }
+    }
+
+    /// The shared loop polls this; on Windows it's a no-op — the size is event-driven (set in `init`,
+    /// then updated by resize records in `readByte`), and re-reading here could clobber the authoritative
+    /// event size with a stale viewport.
+    pub fn querySize(self: *Terminal) void {
+        _ = self;
     }
 
     /// One input byte if available within the tick window, else null. Reads console *records*: a resize
@@ -144,7 +153,11 @@ pub const Terminal = struct {
         if (ReadConsoleInputW(self.in, &rec, 1, &n) == 0 or n == 0) return null;
         switch (rec.EventType) {
             WINDOW_BUFFER_SIZE_EVENT => {
-                self.querySize(); // re-read the viewport (authoritative, fresh right after the resize)
+                const sz = rec.Event.size.dwSize; // the new size is carried IN the record (authoritative)
+                if (sz.X > 0 and sz.Y > 0) {
+                    self.w = @intCast(sz.X);
+                    self.h = @intCast(sz.Y);
+                }
                 return null;
             },
             KEY_EVENT => {

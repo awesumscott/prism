@@ -109,16 +109,21 @@ pub fn runLive() !void {
     defer back.deinit(alloc);
     var force_full = true;
     var sched = prism.Scheduler.init(&border.control);
+    // The last size we laid out for. We compare against THIS (not a per-iteration snapshot) so a size
+    // change is caught no matter where it was applied — the POSIX poll (querySize, top of loop) or a
+    // Windows resize record (in readByte, bottom of loop).
+    var last_w = term.w;
+    var last_h = term.h;
 
     while (true) {
-        const ow = term.w;
-        const oh = term.h;
         term.querySize();
-        if (term.w != ow or term.h != oh) {
+        if (term.w != last_w or term.h != last_h) {
             front.deinit(alloc);
             back.deinit(alloc);
             front = try prism.Surface.init(alloc, term.w, term.h);
             back = try prism.Surface.init(alloc, term.w, term.h);
+            last_w = term.w;
+            last_h = term.h;
             sched.invalidateAll(); // resize ⇒ full relayout next frame
             force_full = true;
         }
