@@ -35,6 +35,21 @@ fn onToggle(_: *prism.Control, on: bool, ctx: ?*anyopaque) void {
     announce(ctx, if (on) "checkbox: ON" else "checkbox: OFF");
 }
 
+// Menu actions (ctx = the Window, wired below). File▸Exit shows a native confirm MessageBox; the others
+// announce via the status signal, proving menu WM_COMMANDs route to the neutral item action.
+fn onMenuOpen(ctx: ?*anyopaque) void {
+    announce(ctx, "menu: File ▸ Open");
+}
+fn onMenuExit(ctx: ?*anyopaque) void {
+    const win: *win32.Window = @ptrCast(@alignCast(ctx.?));
+    const r = win32.messageBox(win, .{ .title = "Quit", .text = "Close the window?", .buttons = .yes_no, .icon = .warning });
+    if (r == .yes) win.close();
+}
+fn onMenuAbout(ctx: ?*anyopaque) void {
+    const win: *win32.Window = @ptrCast(@alignCast(ctx.?));
+    _ = win32.messageBox(win, .{ .title = "About", .text = "the enix annex · prism", .buttons = .ok, .icon = .info });
+}
+
 pub fn main() !void {
     // left cell — a VERTICAL StackPanel (the default orientation). Its first child is a status label
     // BOUND to `status`, so the timer-driven sync() pushes signal writes to its STATIC HWND live.
@@ -63,10 +78,35 @@ pub fn main() !void {
     const place = [_]prism.GridPos{ .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 1 } };
     var grid = prism.Grid.init(&cols, &rows, &kids, &place);
 
+    // a StatusBar (msctls_statusbar32) bottom-docked with three panes; a DockPanel docks it under the grid
+    // (win32 auto-docks the bar via CCS_BOTTOM too — the DockPanel keeps the cell projection consistent).
+    const panes = [_][]const u8{ "Ready", "prism · annex", "UTF-8" };
+    var status_bar = prism.StatusBar.init(&panes);
+    var dock = prism.DockPanel.init(&.{ &status_bar.control, &grid.control });
+    dock.docks = &.{.bottom}; // first child docks bottom; the grid (last) fills the rest
+
     var w = try win32.Window.open("the enix annex · prism — resize me; click the buttons", 640, 360);
     // wire each interactive control's command context to the window (so handlers can retitle it)
     for ([_]*prism.Control{ &b_top.control, &b_mid.control, &cb.control }) |c| c.ctx = &w;
-    try w.present(&grid.control);
+
+    // a native menu bar: File ▸ {Open, ─, Exit}, Help ▸ About. Mnemonics via `&` (Alt-F / Alt-H). Each
+    // leaf's action routes back through WM_COMMAND (menu ids namespaced at 0x8000+, never colliding with
+    // the child-control ids). Exit + About pop a native MessageBox.
+    const file_items = [_]prism.menu.MenuItem{
+        .{ .label = "&Open", .action = onMenuOpen, .ctx = &w },
+        .{ .separator = true },
+        .{ .label = "E&xit", .action = onMenuExit, .ctx = &w },
+    };
+    const help_items = [_]prism.menu.MenuItem{
+        .{ .label = "&About", .action = onMenuAbout, .ctx = &w },
+    };
+    const menu_bar = [_]prism.menu.MenuItem{
+        .{ .label = "&File", .children = &file_items },
+        .{ .label = "&Help", .children = &help_items },
+    };
+    try w.setMenu(&menu_bar);
+
+    try w.present(&dock.control);
     w.startSync(); // install the WM_TIMER tick that pushes Signal changes to the HWNDs — the live MVVM loop
     w.pumpUntilClosed();
 }

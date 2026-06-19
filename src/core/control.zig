@@ -38,6 +38,7 @@ pub const WidgetKind = enum {
     group, // titled frame region (GroupBox → win32 BUTTON+BS_GROUPBOX / GtkFrame)
     tab, // tabbed page container (TabControl → win32 SysTabControl32 / GtkNotebook / NSTabView)
     listbox, // scrollable single-select row list (List → win32 LISTBOX / GtkListBox / NSTableView)
+    statusbar, // bottom-docked strip of text panes (StatusBar → win32 msctls_statusbar32 / GtkStatusbar)
 };
 pub const NativeWidget = struct {
     kind: WidgetKind,

@@ -1,0 +1,237 @@
+//! `message_box` — a backend-NEUTRAL modal-message concept. The idea: ask the user a short question with
+//! a fixed button set + an icon, get back which button they chose. This is deliberately NOT a `Control`
+//! in the retained tree — a message box is a transient *modal interaction*, not a node you lay out and
+//! keep; the neutral API is a value request (`Request`) and a value answer (`Result`). Each backend maps
+//! it to its native modal: win32 → `MessageBoxW` (the OS draws + runs its own modal loop), a cell/terminal
+//! backend → a drawn box + a focus-ring over its buttons (the `cell` renderer here sketches the draw half;
+//! the modal input loop is a noted follow-on). The point of the split is that the SAME `Request`/`Result`
+//! drives any backend — so an agent (the semantic face) and the keyboard and the mouse all answer the same
+//! question, and a future GTK/Cocoa backend maps the same neutral shape.
+
+const std = @import("std");
+const core = @import("../core/core.zig");
+const render = @import("../render/render.zig");
+const unicode = @import("../text/unicode.zig");
+const Surface = core.Surface;
+const Color = core.Color;
+
+/// Pick the box-drawing form for the current glyph tier: a real frame on cp437/unicode, ASCII `+ - |` on
+/// ascii7. (The library's `core.glyphs` only holds the tier DECISION; controls own their own glyph sets.)
+fn box(unicode_form: []const u8, ascii_form: []const u8) []const u8 {
+    return switch (core.glyphs.current()) {
+        .ascii7 => ascii_form,
+        .cp437, .unicode => unicode_form,
+    };
+}
+
+/// The fixed button sets a modal may offer. Kept SMALL + closed (the recurring real choices) so every
+/// backend can map all of them; a free-form custom-button modal is a deliberate non-goal of this concept
+/// (that's a regular window with buttons, which the retained tree already does).
+pub const Buttons = enum { ok, ok_cancel, yes_no, yes_no_cancel };
+
+/// The advisory icon — semantic severity, not a bitmap choice. A cell backend maps it to a glyph + the
+/// theme's color token (info→accent, warning→danger-ish, error→danger); win32 maps it to the MB_ICON* flag.
+pub const Icon = enum { none, info, warning, err };
+
+/// The neutral answer: which button the user chose. `closed` is the modal being dismissed without a button
+/// (Esc / the window's close box) — distinct from `cancel`, which is an explicit Cancel press, so a caller
+/// can tell "declined" from "abandoned" if it cares (most treat both as not-OK).
+pub const Result = enum { ok, cancel, yes, no, closed };
+
+/// A modal request: the value a caller hands a backend's `messageBox`. Title + body text + the button set
+/// + the icon. No geometry — the backend sizes the modal.
+pub const Request = struct {
+    title: []const u8,
+    text: []const u8,
+    buttons: Buttons = .ok,
+    icon: Icon = .none,
+};
+
+/// The buttons a `Buttons` set presents, left→right, as neutral `Result`s. The default (first/Enter) is the
+/// first entry; the cancel-equivalent (Esc / close box ⇒ `Result.closed` maps to) is the last. A backend
+/// walks this to lay out / order its native buttons, and the cell renderer draws them in this order.
+pub fn buttonResults(b: Buttons) []const Result {
+    return switch (b) {
+        .ok => &.{.ok},
+        .ok_cancel => &.{ .ok, .cancel },
+        .yes_no => &.{ .yes, .no },
+        .yes_no_cancel => &.{ .yes, .no, .cancel },
+    };
+}
+
+/// The label a neutral button result carries (what a backend that draws its own buttons paints). win32's
+/// MessageBoxW labels these itself from the MB_* style, so this is for the cell/terminal backend + tests.
+pub fn buttonLabel(r: Result) []const u8 {
+    return switch (r) {
+        .ok => "OK",
+        .cancel => "Cancel",
+        .yes => "Yes",
+        .no => "No",
+        .closed => "", // never a drawn button — it's the "dismissed" sentinel
+    };
+}
+
+/// A single advisory glyph for an icon severity (ASCII-7 safe: works in every glyph tier). `none` ⇒ no
+/// leading glyph. The cell renderer prefixes the title with this; a richer tier could swap in a symbol.
+pub fn iconGlyph(i: Icon) []const u8 {
+    return switch (i) {
+        .none => "",
+        .info => "(i)",
+        .warning => "/!\\",
+        .err => "[X]",
+    };
+}
+
+/// The color token an icon severity inks in (resolved against the surface theme by the cell renderer).
+fn iconToken(i: Icon) core.ColorToken {
+    return switch (i) {
+        .none, .info => .accent,
+        .warning => .danger,
+        .err => .danger,
+    };
+}
+
+/// The cell/terminal EQUIVALENT (the draw half): render a modal box for `req` into `s`, centered, with a
+/// bordered frame, the icon+title line, the body text, and the button row drawn left→right with the
+/// `focused`-th button highlighted in the theme accent. This proves the concept is backend-neutral — the
+/// same `Request` that win32 hands `MessageBoxW` draws here. The full terminal modal *input* loop (route
+/// arrows/Tab over the buttons, Enter = focused, Esc = closed, return a `Result`) is a noted follow-on;
+/// this is the present + a pure `resultAt` helper a loop would call.
+///
+/// Returns the drawn frame rect (so a follow-on input loop can hit-test mouse clicks against the buttons).
+pub fn renderModal(s: *Surface, req: Request, focused: usize) core.Rect {
+    const results = buttonResults(req.buttons);
+    // Width: the widest of {icon+title, body, the button row}, clamped to the surface. Height is fixed:
+    // border(2) + title + blank + body + blank + button row.
+    const ig = iconGlyph(req.icon);
+    const title_w: u16 = @intCast(@min(0xFFFF, ig.len + (if (ig.len > 0) @as(usize, 1) else 0) + req.title.len));
+    const body_w = unicode.displayWidth(req.text);
+    var btn_w: u16 = 0;
+    for (results, 0..) |r, i| {
+        btn_w +|= @intCast(buttonLabel(r).len + 2); // "[Label]"
+        if (i + 1 < results.len) btn_w +|= 1; // a gap between buttons
+    }
+    const inner = @max(@max(title_w, body_w), btn_w);
+    const box_w: u16 = @min(s.w, inner +| 4); // +2 border, +2 interior pad
+    const box_h: u16 = 7;
+    const x0: u16 = (s.w -| box_w) / 2;
+    const y0: u16 = (s.h -| box_h) / 2;
+    const frame = core.Rect{ .x = x0, .y = y0, .w = box_w, .h = box_h };
+
+    const border = s.theme.color(.border);
+    const fg = s.theme.color(.fg);
+    const bg = s.theme.color(.bg);
+    drawBox(s, frame, border, bg);
+
+    const ix = x0 + 2;
+    // title row (icon prefix inks the severity token; the title in fg)
+    var tx = ix;
+    if (ig.len > 0) {
+        tx = render.drawText(s, tx, y0 + 1, x0 + box_w - 1, ig, s.theme.color(iconToken(req.icon)));
+        tx += 1;
+    }
+    _ = render.drawText(s, tx, y0 + 1, x0 + box_w - 1, req.title, fg);
+    // body row
+    _ = render.drawText(s, ix, y0 + 3, x0 + box_w - 1, req.text, fg);
+    // button row
+    var bx = ix;
+    for (results, 0..) |r, i| {
+        const lbl = buttonLabel(r);
+        const col: Color = if (i == focused) s.theme.color(.accent) else fg;
+        bx = render.drawText(s, bx, y0 + 5, x0 + box_w - 1, "[", col);
+        bx = render.drawText(s, bx, y0 + 5, x0 + box_w - 1, lbl, col);
+        bx = render.drawText(s, bx, y0 + 5, x0 + box_w - 1, "]", col);
+        bx += 1;
+    }
+    return frame;
+}
+
+/// What a modal input loop returns when the `focused`-th button is activated (Enter / click). A pure
+/// mapping, so the loop and tests agree. Out-of-range focus ⇒ `closed` (defensive).
+pub fn resultAt(buttons: Buttons, focused: usize) Result {
+    const results = buttonResults(buttons);
+    if (focused >= results.len) return .closed;
+    return results[focused];
+}
+
+fn drawBox(s: *Surface, r: core.Rect, fg: Color, bg: Color) void {
+    if (r.w < 2 or r.h < 2) return;
+    const tl = box("┌", "+");
+    const tr = box("┐", "+");
+    const bl = box("└", "+");
+    const br = box("┘", "+");
+    const h = box("─", "-");
+    const v = box("│", "|");
+    const x1 = r.x + r.w - 1;
+    const y1 = r.y + r.h - 1;
+    // fill interior with bg blanks first
+    var yy: u16 = r.y + 1;
+    while (yy < y1) : (yy += 1) {
+        var xx: u16 = r.x + 1;
+        while (xx < x1) : (xx += 1) s.putCluster(xx, yy, " ", 1, fg, bg);
+    }
+    s.putCluster(r.x, r.y, tl, 1, fg, bg);
+    s.putCluster(x1, r.y, tr, 1, fg, bg);
+    s.putCluster(r.x, y1, bl, 1, fg, bg);
+    s.putCluster(x1, y1, br, 1, fg, bg);
+    var x: u16 = r.x + 1;
+    while (x < x1) : (x += 1) {
+        s.putCluster(x, r.y, h, 1, fg, bg);
+        s.putCluster(x, y1, h, 1, fg, bg);
+    }
+    var y: u16 = r.y + 1;
+    while (y < y1) : (y += 1) {
+        s.putCluster(r.x, y, v, 1, fg, bg);
+        s.putCluster(x1, y, v, 1, fg, bg);
+    }
+}
+
+// ── tests ───────────────────────────────────────────────────────────────────────────────────────
+const testing = std.testing;
+
+test "Buttons → ordered neutral results (default first, cancel-equivalent last)" {
+    try testing.expectEqualSlices(Result, &.{.ok}, buttonResults(.ok));
+    try testing.expectEqualSlices(Result, &.{ .ok, .cancel }, buttonResults(.ok_cancel));
+    try testing.expectEqualSlices(Result, &.{ .yes, .no }, buttonResults(.yes_no));
+    try testing.expectEqualSlices(Result, &.{ .yes, .no, .cancel }, buttonResults(.yes_no_cancel));
+}
+
+test "resultAt maps a focused index to its button result; out-of-range ⇒ closed" {
+    try testing.expectEqual(Result.yes, resultAt(.yes_no_cancel, 0));
+    try testing.expectEqual(Result.no, resultAt(.yes_no_cancel, 1));
+    try testing.expectEqual(Result.cancel, resultAt(.yes_no_cancel, 2));
+    try testing.expectEqual(Result.closed, resultAt(.yes_no_cancel, 3)); // past the end
+    try testing.expectEqual(Result.ok, resultAt(.ok, 0));
+}
+
+test "button labels + icon glyphs are ASCII-7 safe (every glyph tier)" {
+    try testing.expectEqualStrings("OK", buttonLabel(.ok));
+    try testing.expectEqualStrings("Cancel", buttonLabel(.cancel));
+    try testing.expectEqualStrings("", buttonLabel(.closed)); // sentinel, never drawn
+    try testing.expectEqualStrings("", iconGlyph(.none));
+    try testing.expect(iconGlyph(.err).len > 0);
+}
+
+test "cell renderer: draws a centered bordered modal with the body text + a button row" {
+    var s = try Surface.init(testing.allocator, 40, 12);
+    defer s.deinit(testing.allocator);
+    const req = Request{ .title = "Save?", .text = "Keep changes?", .buttons = .yes_no_cancel, .icon = .warning };
+    const frame = renderModal(&s, req, 0);
+    // the frame is centered and within bounds
+    try testing.expect(frame.w >= 2 and frame.h == 7);
+    try testing.expect(frame.x + frame.w <= s.w);
+    try testing.expect(frame.y + frame.h <= s.h);
+    // the body text appears on its row (row y0+3), starting at the interior x (x0+2)
+    const bx = frame.x + 2;
+    try testing.expectEqualStrings("K", s.at(bx, frame.y + 3).glyph()); // "Keep…"
+    // a corner glyph got drawn (border present)
+    try testing.expect(s.at(frame.x, frame.y).len > 0);
+}
+
+test "cell renderer: clamps to a narrow surface without overflowing bounds" {
+    var s = try Surface.init(testing.allocator, 10, 9);
+    defer s.deinit(testing.allocator);
+    const req = Request{ .title = "A very long title that exceeds the surface", .text = "body", .buttons = .ok };
+    const frame = renderModal(&s, req, 0);
+    try testing.expect(frame.x + frame.w <= s.w); // never wider than the surface
+}
