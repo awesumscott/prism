@@ -77,7 +77,7 @@ pub fn runLive() !void {
     var v_wrap = prism.TextBlock.init("");
     v_wrap.bindText(&wrap);
     v_wrap.fg = .cyan;
-    var v_hint = prism.TextBlock.init("Tab: move focus · Enter/Space: activate · q: quit");
+    var v_hint = prism.TextBlock.init("Tab/arrows: move · Enter/Space: activate · q/Esc: quit");
 
     const cols = [_]prism.Track{ .{ .fixed = 16 }, .{ .star = 1 } };
     const rows = [_]prism.Track{ .auto, .auto, .auto, .auto };
@@ -140,10 +140,28 @@ pub fn runLive() !void {
         }
 
         if (term.readByte()) |k| {
-            if (k == 'q' or k == 27 or k == 3) break; // q / Esc / Ctrl-C
-            // Tab cycles focus; Enter/Space route to the focused control → its cap-checked action. A
-            // consumed key invalidated something (focus move or the bound signal) ⇒ the next frame paints.
-            _ = ring.handleKey(k);
+            if (k == 'q' or k == 3) break; // q / Ctrl-C
+            if (k == 27) {
+                // ESC is ambiguous: a lone press is Escape (quit), but arrow/function keys arrive as a
+                // VT sequence `ESC [ <params> <final>` (or `ESC O <final>`). Read the follow-on: nothing
+                // ⇒ a real Escape; otherwise consume the whole sequence so its bytes never leak to the
+                // screen, and map the arrows to focus movement.
+                const k2 = term.readByte() orelse break; // no continuation ⇒ lone Escape ⇒ quit
+                if (k2 == '[' or k2 == 'O') {
+                    var fin = term.readByte() orelse 0;
+                    while (fin >= 0x30 and fin <= 0x3F) fin = term.readByte() orelse 0; // skip params (e.g. 1;5)
+                    switch (fin) {
+                        'A', 'D' => ring.move(-1), // Up / Left ⇒ previous control
+                        'B', 'C' => ring.move(1), //  Down / Right ⇒ next control
+                        else => {}, // Home/End/F-keys/… ignored for now (but consumed, not leaked)
+                    }
+                }
+                // ESC + a non-CSI byte (e.g. an Alt-combo) is consumed and ignored — neither quits nor leaks.
+            } else {
+                // Tab cycles focus; Enter/Space activate the focused control's cap-checked action. A
+                // consumed key invalidated something (focus move or the bound signal) ⇒ next frame paints.
+                _ = ring.handleKey(k);
+            }
         }
     }
 }
