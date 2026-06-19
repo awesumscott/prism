@@ -18,7 +18,12 @@ pub const TextBlock = struct {
     text_sig: ?*Signal([]const u8) = null, // bound source (explicit-deps); read through when set
     fg: Color = .default,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
+
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const TextBlock = @fieldParentPtr("control", c);
+        return .{ .kind = .label, .text = self.currentText() }; // STATIC label; reflects the bound signal
+    }
 
     pub fn init(str: []const u8) TextBlock {
         return .{ .control = .{ .vtable = &vtable }, .text = str };
@@ -120,6 +125,13 @@ test "Signal binding: a changing set invalidates the bound control (cascading); 
     try testing.expect(t.control.needs_measure);
     try testing.expect(t.control.needs_arrange);
     try testing.expect(t.control.needs_render);
+}
+
+test "TextBlock: maps to a native label widget carrying its (live) text" {
+    var t = TextBlock.init("hi");
+    const wgt = t.control.vtable.widget.?(&t.control);
+    try testing.expectEqual(core.WidgetKind.label, wgt.kind);
+    try testing.expect(std.mem.eql(u8, "hi", wgt.text));
 }
 
 test "TextBlock: unbind stops the signal from invalidating the control (View teardown)" {

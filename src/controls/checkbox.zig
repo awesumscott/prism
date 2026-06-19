@@ -47,7 +47,12 @@ pub const Checkbox = struct {
     // The toggle is auto-wired as a public `.toggle` action whose handler flips the state — so an agent
     // can drive the checkbox by verb, and the keyboard routes through the same action (below).
     const actions = [_]core.Action{.{ .verb = .toggle, .handler = toggleHandler }};
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
+
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const Checkbox = @fieldParentPtr("control", c);
+        return .{ .kind = .checkbox, .text = self.label, .checked = self.checked };
+    }
 
     pub fn init(label: []const u8, checked: bool) Checkbox {
         return .{
@@ -124,6 +129,13 @@ var test_last_value: bool = false;
 fn testOnChange(_: *Control, v: bool, _: ?*anyopaque) void {
     test_change_count += 1;
     test_last_value = v;
+}
+
+test "Checkbox: maps to a native checkbox widget carrying its label + checked state" {
+    var cb = Checkbox.init("On", true);
+    const wgt = cb.control.vtable.widget.?(&cb.control);
+    try testing.expectEqual(core.WidgetKind.checkbox, wgt.kind);
+    try testing.expect(wgt.checked);
 }
 
 test "Checkbox: renders the box + label, measures '[x] ' + label" {

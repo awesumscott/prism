@@ -20,6 +20,14 @@ pub const State = packed struct {
 };
 pub const Verb = enum { invoke, toggle, set_value, focus, scroll };
 
+/// A platform-neutral descriptor of the native widget a control maps to, for a native-widget backend
+/// (USER32 today; GTK/Cocoa conceivable). LAYOUT-ONLY controls (panels, decorators) have NO widget —
+/// they only compute the geometry that sizes + positions the inner widgets, so they leave `VTable.widget`
+/// null. A leaf control sets it and supplies its caption (and toggle state). The backend maps `kind` to
+/// its toolkit's class; this stays neutral.
+pub const WidgetKind = enum { label, button, checkbox };
+pub const NativeWidget = struct { kind: WidgetKind, text: []const u8 = "", checked: bool = false };
+
 /// A capability id. `0` = public (no cap required — structural nodes, labels). Real caps are opaque
 /// tokens a grantor hands an agent membrane; here they're small ids for the standalone lib.
 pub const Cap = u16;
@@ -84,6 +92,10 @@ pub const Control = struct {
         render: *const fn (*const Control, s: *Surface) void,
         /// The child controls, for tree walks (semantic projection, hit-testing). Leaves return `&.{}`.
         children: *const fn (*const Control) []const *Control,
+        /// The native widget this control maps to (native-widget backend), or `null` if it's LAYOUT-ONLY
+        /// (a panel/decorator that only positions its children — no widget of its own). Default null, so
+        /// existing layout controls need no change; leaf controls set it.
+        widget: ?*const fn (*const Control) NativeWidget = null,
     };
 
     pub fn measure(self: *Control, avail: Size, ctx: LayoutContext) Size {

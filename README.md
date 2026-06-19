@@ -30,11 +30,12 @@ scheduling/   scheduler — the dirty-flag frame scheduler
 semantic/     projection (semanticView · invokeAction) · text_sink (SemanticText)
 backends/     terminal — the `prism_terminal` runtime (Terminal dispatcher + the frame loop `run`):
                 term_posix (Linux/macOS/BSD) · term_windows (Win32 console) · enix (seam → render.vga_text)
-              win32 — the `prism_win32` native-widget backend (USER32; baseline = window + title bar)
+              win32 — the `prism_win32` native-widget backend (USER32): window/title bar + `present`
+                maps leaf controls → STATIC/BUTTON child HWNDs (layout controls just position them)
 
 examples/     standalone programs (each its own exe + `zig build run-<name>`):
                 projections (headless tour — the default `zig build run`) · dashboard (interactive, needs a TTY)
-                win32_window (native USER32 window — Windows targets only)
+                win32_window (native USER32 widgets from a prism tree — Windows targets only)
 ```
 
 Builds for Linux, macOS, and Windows from one tree — the library is platform-free, so only the

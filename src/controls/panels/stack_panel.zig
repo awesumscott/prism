@@ -56,6 +56,11 @@ pub const StackPanel = struct {
 const testing = std.testing;
 const TextBlock = @import("../text_block.zig").TextBlock;
 
+test "StackPanel: layout-only — no native widget (it only positions its children)" {
+    const sp = StackPanel.init(&.{});
+    try testing.expect(sp.control.vtable.widget == null);
+}
+
 test "StackPanel: measure sums child heights + takes the max width" {
     var a = TextBlock.init("hello"); // 5 wide
     var b = TextBlock.init("worldwide"); // 9 wide

@@ -30,11 +30,12 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
 
-    // The Win32 native-widget backend (Windows-only; baseline = the window + title bar wrapper).
+    // The Win32 native-widget backend (Windows-only). Depends on `prism` (it projects a Control tree).
     const prism_win32 = b.addModule("prism_win32", .{
         .root_source_file = b.path("src/backends/win32.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = prism }},
     });
 
     inline for (examples) |ex| {
@@ -46,14 +47,20 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "prism", .module = prism },
                 .{ .name = "prism_terminal", .module = prism_terminal },
             };
-            if (ex.win32) imports = &.{.{ .name = "prism_win32", .module = prism_win32 }};
+            if (ex.win32) imports = &.{
+                .{ .name = "prism", .module = prism },
+                .{ .name = "prism_win32", .module = prism_win32 },
+            };
             const mod = b.createModule(.{
                 .root_source_file = b.path(b.fmt("examples/{s}.zig", .{ex.name})),
                 .target = target,
                 .optimize = optimize,
                 .imports = imports,
             });
-            if (ex.win32) mod.linkSystemLibrary("user32", .{});
+            if (ex.win32) {
+                mod.linkSystemLibrary("user32", .{}); // CreateWindowExW, messages, …
+                mod.linkSystemLibrary("gdi32", .{}); // GetStockObject (the GUI font)
+            }
             const exe = b.addExecutable(.{ .name = b.fmt("prism-{s}", .{ex.name}), .root_module = mod });
             b.installArtifact(exe);
             const run = b.addRunArtifact(exe);

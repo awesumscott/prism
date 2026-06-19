@@ -21,7 +21,12 @@ pub const Button = struct {
     fg: Color = .default,
     invoke_caps: CapSet = .{}, // caps the button presents when the user activates it (PUBLIC by default)
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
+
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const Button = @fieldParentPtr("control", c);
+        return .{ .kind = .button, .text = self.label };
+    }
 
     pub fn init(label: []const u8, actions: []const Action) Button {
         return .{
@@ -71,6 +76,13 @@ const testing = std.testing;
 var test_invoke_count: u32 = 0;
 fn testInvokeHandler(_: *Control, _: ?*anyopaque) void {
     test_invoke_count += 1;
+}
+
+test "Button: maps to a native button widget carrying its label" {
+    var b = Button.init("Go", &.{});
+    const wgt = b.control.vtable.widget.?(&b.control);
+    try testing.expectEqual(core.WidgetKind.button, wgt.kind);
+    try testing.expect(std.mem.eql(u8, "Go", wgt.text));
 }
 
 test "Button: focusable, renders [ label ], Enter invokes its action (cap-checked)" {

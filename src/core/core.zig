@@ -23,6 +23,8 @@ pub const Action = control.Action;
 pub const CapSet = control.CapSet;
 pub const Invalidation = control.Invalidation;
 pub const Control = control.Control;
+pub const WidgetKind = control.WidgetKind;
+pub const NativeWidget = control.NativeWidget;
 
 pub const FixedBuf = @import("buf.zig").FixedBuf;
 
