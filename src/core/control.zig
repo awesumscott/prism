@@ -140,6 +140,11 @@ pub const Control = struct {
     // to the control's callbacks (`Action.handler`, `Checkbox.on_change`) so they reach their context
     // without `@fieldParentPtr` position-coupling. null ⇒ no owner.
     ctx: ?*anyopaque = null,
+    // Optional hook called AFTER the dirty bits are set by `invalidate`. Lets non-Control reactive
+    // nodes (e.g. `Computed`, `TwoWay`) embed a synthetic stub Control and respond synchronously to
+    // source changes without requiring a heap allocation or a separate notification mechanism.
+    // Null by default — every existing Control literal is unaffected (the field has a default).
+    on_invalidate: ?*const fn (*Control) void = null,
 
     pub const VTable = struct {
         /// Return the size the control wants within `avail`, measuring text through `ctx` (WPF's
@@ -178,7 +183,8 @@ pub const Control = struct {
         self.vtable.render(self, s);
     }
     /// Mark this control dirty at `level` (and the levels it cascades into). Called by `Signal.set`
-    /// on every subscriber, which is how a data change reaches the frame loop.
+    /// on every subscriber, which is how a data change reaches the frame loop. If `on_invalidate` is
+    /// set (used by `Computed` stubs) it is called after the dirty bits are written.
     pub fn invalidate(self: *Control, level: Invalidation) void {
         switch (level) {
             .measure => {
@@ -192,5 +198,6 @@ pub const Control = struct {
             },
             .visual => self.needs_render = true,
         }
+        if (self.on_invalidate) |cb| cb(self);
     }
 };
