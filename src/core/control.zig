@@ -31,6 +31,8 @@ pub const WidgetKind = enum {
     checkbox,
     edit, // single-line editable text field (TextInput → win32 EDIT / GTK Entry)
     progress, // horizontal fill indicator (ProgressBar → win32 msctls_progress32 / GtkProgressBar)
+    group, // titled frame region (GroupBox → win32 BUTTON+BS_GROUPBOX / GtkFrame)
+    tab, // tabbed page container (TabControl → win32 SysTabControl32 / GtkNotebook / NSTabView)
 };
 pub const NativeWidget = struct {
     kind: WidgetKind,

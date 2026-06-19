@@ -10,6 +10,11 @@ pub const List = @import("list.zig").List;
 pub const TextInput = @import("text_input.zig").TextInput;
 pub const TextInputTyped = @import("text_input.zig").TextInputTyped;
 pub const ProgressBar = @import("progress_bar.zig").ProgressBar;
+// container controls (compose children): a titled frame, a tabbed page container, a scrolling viewport
+pub const GroupBox = @import("group_box.zig").GroupBox;
+pub const TabControl = @import("tab_control.zig").TabControl;
+pub const TabPage = @import("tab_control.zig").Page;
+pub const ScrollViewer = @import("scroll_viewer.zig").ScrollViewer;
 
 const panels = @import("panels/panels.zig");
 pub const StackPanel = panels.StackPanel;
@@ -31,6 +36,9 @@ test {
     _ = @import("list.zig");
     _ = @import("text_input.zig");
     _ = @import("progress_bar.zig");
+    _ = @import("group_box.zig");
+    _ = @import("tab_control.zig");
+    _ = @import("scroll_viewer.zig");
     _ = panels;
     _ = decorators;
 }
