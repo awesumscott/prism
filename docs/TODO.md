@@ -4,25 +4,17 @@ Forward-looking only — **what's not yet built.** Built, verified work is in `.
 design rationale lives beside this file (`rendering-projections.md`, `views.md`). One line per item:
 title + state/trigger + pointer. prism = the capability-shaped UI toolkit at `annex/prism`.
 
-## Native-widget projection — win32 feature surface (still pending)
-Each is ideally a *neutral prism concept* + its win32 mapping (so a future GTK/Cocoa/cell backend maps the
-same), not a win32-only bolt-on.
-- **MessageBox** — a neutral modal-message API → `MessageBoxW` (and a cell/terminal equivalent).
-- **Menus + nested submenus, with hotkeys** — a neutral Menu model → win32 menu bar + popup `HMENU`s,
-  mnemonics (`&File`) + an accelerator table.
-- **Status bar** — a prism StatusBar control → win32 `msctls_statusbar32` (STATUSCLASSNAME), bottom-docked
-  with panes.
-- **win32 native enrich** — TabControl page-content HWND swap on `TCN_SELCHANGE`; slider `WM_HSCROLL`
-  change events; combo/listbox `CBN_/LBN_SELCHANGE` selection-change routing; `TabControl.widget()`
-  populating `items` from its pages (one-line additive edit). Trigger: the next win32 polish pass.
-
-## Controls — VB6/WPF/Avalonia/GTK/Cocoa parity (still pending)
-- **TreeView** (SysTreeView32 / GtkTreeView / NSOutlineView) — hierarchical, expand/collapse.
-- **TableView / DataGrid** (SysListView32 report mode / GtkTreeView columns / NSTableView) — columned rows.
-- **Image / Picture**, **Separator / Divider**, **ToolBar**, **NumericUpDown / Spinner** (msctls_updown32),
-  **Expander / Disclosure** — the long tail.
-- **ScrollBar** as a standalone control (the gutter) — ScrollViewer composites scrolling but draws no
-  visible scrollbar yet.
+## Native-widget projection — win32 enrich (still pending)
+- **Native mappings for the composite controls** — TreeView→SysTreeView32, TableView→SysListView32
+  (report mode), NumericUpDown→msctls_updown32, ToolBar→a rebar/toolbar. These render compositely today
+  (`widget` null); a native mapping needs new `WidgetKind` variants + richer descriptors (the node forest /
+  column schema). Trigger: a native-fidelity pass.
+- **win32 control enrich** — TabControl page-content HWND swap on `TCN_SELCHANGE`; slider `WM_HSCROLL`
+  change events; combo/listbox `CBN_/LBN_SELCHANGE` selection routing; `TabControl.widget()` populating
+  `items` from its pages (one-line additive edit); Menu accelerator table; per-pane StatusBar widths +
+  `SB_SETPARTS` re-divide on WM_SIZE; terminal modal *input* loop for MessageBox (draw half shipped).
+- **ScrollBar** as a standalone control (the visible gutter) — ScrollViewer composites scrolling but draws
+  no scrollbar gutter yet.
 
 ## Theming — deepen the contract (`../../../docs/design/theming.md`)
 - **Owner-draw themed path** — standard win32 controls draw their own colors from the OS visual style;
