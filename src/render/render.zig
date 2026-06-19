@@ -14,9 +14,16 @@ pub const presentVgaText = @import("vga_text.zig").presentVgaText;
 // Cell → pixel framebuffer present (bitmap font) — the cheap Enix graphical-console path.
 pub const framebuffer = @import("framebuffer.zig");
 
+// The overlay/z-layer primitive: composite a control subtree ABOVE the main tree, hit-tested first.
+const overlay = @import("overlay.zig");
+pub const OverlayLayer = overlay.OverlayLayer;
+pub const OverlayEntry = overlay.Entry;
+pub const MAX_OVERLAYS = overlay.MAX_OVERLAYS;
+
 test {
     _ = @import("draw.zig");
     _ = compositor;
     _ = @import("vga_text.zig");
     _ = framebuffer;
+    _ = overlay;
 }

@@ -62,6 +62,10 @@ pub const AnsiBuf = render.AnsiBuf;
 pub const diffToAnsi = render.diffToAnsi;
 pub const presentVgaText = render.presentVgaText; // VGA text-mode present (Enix / bare-metal console)
 pub const framebuffer = render.framebuffer; // cell → pixel framebuffer present (prism.framebuffer.present)
+// The overlay/z-layer primitive: float a control subtree ABOVE the main tree, hit-tested first (popups, tooltips).
+pub const OverlayLayer = render.OverlayLayer;
+pub const OverlayEntry = render.OverlayEntry; // { control: *Control, rect: Rect } — one floating entry
+pub const MAX_OVERLAYS = render.MAX_OVERLAYS; // the fixed overlay-stack depth cap
 
 // ── controls (leaves + panels/ + decorators/) ─────────────────────────────────────────────────────
 const controls = @import("controls/controls.zig");
@@ -152,6 +156,11 @@ pub const ColorPicker = controls.ColorPicker; // ANSI 8-color palette swatch gri
 pub const COLOR_PICKER_W = controls.COLOR_PICKER_W; // total ColorPicker width (24 cols)
 pub const COLOR_PICKER_H = controls.COLOR_PICKER_H; // total ColorPicker height (2 rows)
 pub const PALETTE = controls.PALETTE; // the 8 named ANSI colors shown by ColorPicker
+// ── overlay-layer controls (popups/flyouts/tooltips — float ABOVE the main tree via OverlayLayer) ─────
+pub const Tooltip = controls.Tooltip; // hover-triggered transient bordered label (rectFor anchors it)
+pub const Popup = controls.Popup; // generic anchored transient container wrapping one *Control child
+pub const ContextMenu = controls.ContextMenu; // right-click popup over menu.MenuItem; cap-checked activate
+pub const ContextMenuItem = controls.ContextMenuItem; // a ContextMenu entry: { menu_item, cap }
 
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
 pub const FocusRing = @import("input/input.zig").FocusRing;
