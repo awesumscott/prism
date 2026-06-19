@@ -90,6 +90,17 @@ pub const GroupBox = controls.GroupBox;
 pub const TabControl = controls.TabControl;
 pub const TabPage = controls.TabPage; // a TabControl page: { title, *Control }
 pub const ScrollViewer = controls.ScrollViewer;
+// ── new panels (append-only; orchestrator may union-merge) ───────────────────────────────────────
+pub const Canvas = controls.Canvas;
+pub const CanvasPos = controls.CanvasPos; // absolute (x,y) position for a Canvas child
+pub const CanvasChildAttrs = controls.CanvasChildAttrs;
+pub const DockPanel = controls.DockPanel;
+pub const Dock = controls.Dock; // edge enum for DockPanel children (left/top/right/bottom)
+pub const DockChildAttrs = controls.DockChildAttrs;
+pub const WrapPanel = controls.WrapPanel;
+pub const WrapChildAttrs = controls.WrapChildAttrs;
+pub const UniformGrid = controls.UniformGrid;
+pub const UniformGridChildAttrs = controls.UniformGridChildAttrs;
 
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
 pub const FocusRing = @import("input/input.zig").FocusRing;

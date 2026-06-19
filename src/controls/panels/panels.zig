@@ -12,7 +12,30 @@ pub const GridPos = grid.GridPos;
 pub const MAX_GRID_TRACKS = grid.MAX_GRID_TRACKS;
 pub const GridChildAttrs = grid.GridChildAttrs;
 
+// ── new panels (append-only; orchestrator may union-merge) ───────────────────────────────────────
+const canvas = @import("canvas.zig");
+pub const Canvas = canvas.Canvas;
+pub const CanvasPos = canvas.CanvasPos;
+pub const CanvasChildAttrs = canvas.CanvasChildAttrs;
+
+const dock_panel = @import("dock_panel.zig");
+pub const DockPanel = dock_panel.DockPanel;
+pub const Dock = dock_panel.Dock;
+pub const DockChildAttrs = dock_panel.DockChildAttrs;
+
+const wrap_panel = @import("wrap_panel.zig");
+pub const WrapPanel = wrap_panel.WrapPanel;
+pub const WrapChildAttrs = wrap_panel.WrapChildAttrs;
+
+const uniform_grid = @import("uniform_grid.zig");
+pub const UniformGrid = uniform_grid.UniformGrid;
+pub const UniformGridChildAttrs = uniform_grid.UniformGridChildAttrs;
+
 test {
     _ = stack_panel;
     _ = grid;
+    _ = canvas;
+    _ = dock_panel;
+    _ = wrap_panel;
+    _ = uniform_grid;
 }
