@@ -121,20 +121,19 @@ descriptors); the cell→DIB owner-draw fallback for composites; the exhaustiven
 ## Control follow-ons (per-control deepening)
 *(BUILT wave 8: ProgressBar indeterminate/marquee + vertical; Checkbox bevel. BUILT tails: TableView column
 sort (permutation + ▲/▼); ScrollViewer `show_scrollbar` gutter; MessageBox `ModalState` cell-backend modal.)*
-- **TextInput** — multi-line, selection (shift+arrow), clipboard, mid-text caret rendering.
-- **TreeView / TableView** — virtualization (windowed visible-range render for large data; the flat row index
-  already isolates the seam), richer per-cell `.field` semantic face. (Column sort: done on TableView.)
-- **ScrollViewer** — row-band scratch for very huge children (avoid a full-extent scratch alloc). (Gutter: done.)
+- *(BUILT fan-out wave 9: TextInput mid-text caret + shift-selection + clipboard + multi-line; TreeView/
+  TableView virtualization + per-cell `.field` semantic face; ScrollViewer row-band scratch; WrapPanel
+  cap-graceful break-table. CHANGELOG.)*
 - **MessageBox** — wire `ModalState` into the `OverlayLayer` host loop (the step/render hook exists; the
   overlay-host integration is the short remaining piece).
-- **WrapPanel** — the arrange break-table is a fixed 128 lines / 256 children per pass; bump if overflowed.
 
 ## Reactivity / text / core — standalone tails
 *(BUILT wave 8: computed/derived signals + two-way binding (`reactivity/computed.zig`, `two_way.zig`) +
 the `Control.on_invalidate` bridge.)*
-- **Multi-window support** — thread the measure font / theme through `measure` (a layout-protocol change) so
-  the win32 backend's module-level `measure_font` global isn't a single-window assumption.
-- **Full UAX-#29 / drop-in Unicode lib** behind the `text/unicode.zig` seam; **per-subtree incremental
+- *(BUILT: Multi-window measure-font threading (`LayoutContext` carries `(textWidthFn, text_ctx)`, the win32
+  `measure_font` global retired); Full UAX-#29 grapheme segmentation (`text/unicode.zig`, Unicode 15.1);
+  pixel `Surface` backend (`render/pixel_surface.zig`). CHANGELOG.)*
+- **per-subtree incremental
   measure**; a **pixel `Surface` backend** (full-fidelity framebuffer present, not cell→pixel via a font).
 - **Accessibility consumer** — prove the a11y thesis by driving an actual AT-style consumer off
   `semanticView` (a screen-reader-like reader, or the agent substrate), not just the projection tests.

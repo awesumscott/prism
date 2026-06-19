@@ -8,6 +8,16 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — fan-out wave 3: TextInput multi-line, TreeView/TableView `.field`, NumericUpDown native (2026-06-19, `arm-uconsole`)
+- **TextInput multi-line** — `multiline` mode: Enter inserts `\n`, Up/Down navigate lines preserving visual
+  column, line-scoped Home/End, `measure`/`render` lay out N rows; single-line path preserved.
+- **TreeView / TableView `.field` semantic face** — each tree node / table cell projects a `.field`
+  (role/name/value) in `semanticView`, so an a11y/agent consumer reads labelled fields, not a row blob.
+- **NumericUpDown → native msctls_updown32** — the multi-HWND buddy-EDIT realize map (`buddy_hwnd`,
+  `UDM_SETBUDDY`/`UDM_SETPOS32`, `UDN_DELTAPOS` routing); **List native selection** (`LBN_SELCHANGE` →
+  `setSelected`); **owner-draw composite click** (`WM_LBUTTONDOWN` → `invokeAction`). (ToolBar + sub-cell
+  owner-draw hit-test deferred; updown constants in the guess-list for the next real-Windows pass.)
+
 ## prism — fan-out campaign: virtualization, full Unicode, pixel backend, a11y, native scrollbar, control deepening (2026-06-19, `arm-uconsole`)
 A parallel fan-out wave of library tails (all host-tested + `-Dtarget=x86_64-windows-gnu` cross-build green):
 - **TreeView / TableView virtualization** — windowed visible-range render (`scroll_top` + overscan; full
