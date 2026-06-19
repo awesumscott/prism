@@ -32,6 +32,36 @@ const LPCWSTR = ?[*:0]const u16;
 
 const POINT = extern struct { x: i32, y: i32 };
 const RECT = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
+const SIZE = extern struct { cx: i32, cy: i32 };
+const HDC = ?*anyopaque;
+const HFONT = ?*anyopaque;
+const HGDIOBJ = ?*anyopaque;
+const UINT_PTR = usize; // SetTimer's nIDEvent + its return id are UINT_PTR
+// TEXTMETRICW (filled by GetTextMetricsW). We only consult tmHeight for the line height, but the WHOLE
+// struct must be laid out correctly so the OS writes the right bytes. Fields are LONG (i32) until the
+// trailing run (tmFirstChar..tmCharSet are WCHAR/BYTE). GUESS-LIST item — transcribed from wingdi.h.
+const TEXTMETRICW = extern struct {
+    tmHeight: i32,
+    tmAscent: i32,
+    tmDescent: i32,
+    tmInternalLeading: i32,
+    tmExternalLeading: i32,
+    tmAveCharWidth: i32,
+    tmMaxCharWidth: i32,
+    tmWeight: i32,
+    tmOverhang: i32,
+    tmDigitizedAspectX: i32,
+    tmDigitizedAspectY: i32,
+    tmFirstChar: u16,
+    tmLastChar: u16,
+    tmDefaultChar: u16,
+    tmBreakChar: u16,
+    tmItalic: u8,
+    tmUnderlined: u8,
+    tmStruckOut: u8,
+    tmPitchAndFamily: u8,
+    tmCharSet: u8,
+};
 const MSG = extern struct {
     hwnd: HWND,
     message: UINT,
@@ -75,6 +105,13 @@ extern "user32" fn MoveWindow(HWND, i32, i32, i32, i32, BOOL) callconv(.winapi) 
 extern "user32" fn SetWindowLongPtrW(HWND, i32, isize) callconv(.winapi) isize;
 extern "user32" fn GetWindowLongPtrW(HWND, i32) callconv(.winapi) isize;
 extern "gdi32" fn GetStockObject(i32) callconv(.winapi) ?*anyopaque;
+extern "user32" fn GetDC(HWND) callconv(.winapi) HDC;
+extern "user32" fn ReleaseDC(HWND, HDC) callconv(.winapi) i32;
+extern "gdi32" fn SelectObject(HDC, HGDIOBJ) callconv(.winapi) HGDIOBJ;
+extern "gdi32" fn GetTextExtentPoint32W(HDC, [*]const u16, i32, *SIZE) callconv(.winapi) BOOL;
+extern "gdi32" fn GetTextMetricsW(HDC, *TEXTMETRICW) callconv(.winapi) BOOL;
+extern "user32" fn SetTimer(HWND, UINT_PTR, UINT, ?*anyopaque) callconv(.winapi) UINT_PTR;
+extern "user32" fn KillTimer(HWND, UINT_PTR) callconv(.winapi) BOOL;
 
 const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF0000; // caption + sysmenu + thickframe + min/max box
 const WS_CHILD: DWORD = 0x40000000;
@@ -88,7 +125,10 @@ const WM_DESTROY: UINT = 0x0002;
 const WM_SIZE: UINT = 0x0005;
 const WM_COMMAND: UINT = 0x0111;
 const WM_SETFONT: UINT = 0x0030;
+const WM_TIMER: UINT = 0x0113;
 const BM_SETCHECK: UINT = 0x00F1;
+const SYNC_TIMER_ID: UINT_PTR = 1; // our reactive-sync tick (Window.startSync installs it)
+const SYNC_TIMER_MS: UINT = 50; // ~20 Hz: cheap, and sync only touches controls flagged dirty
 const COLOR_WINDOW: usize = 5;
 const IDC_ARROW: usize = 32512;
 const DEFAULT_GUI_FONT: i32 = 17;
@@ -102,16 +142,62 @@ const WidgetEntry = struct { control: *prism.Control, hwnd: HWND, kind: prism.Wi
 const cls_static: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("STATIC");
 const cls_button: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("BUTTON");
 
-// BASELINE pixel layout metrics. Native widgets are placed in pixels, so the layout pass runs with a
-// pixel `LayoutContext` (a control's `measure` then returns pixel sizes). This is a fixed cell→pixel
-// approximation (no GDI text measurement yet — that's the noted hard cost); real per-font measurement
-// via GetTextExtentPoint32W is a later refinement.
-const CHAR_W: u16 = 8;
-const CHAR_H: u16 = 20;
-fn pxTextWidth(s: []const u8) u16 {
-    return prism.unicode.displayWidth(s) *| CHAR_W;
+// Pixel layout metrics. Native widgets are placed in pixels, so the layout pass runs with a pixel
+// `LayoutContext` (a control's `measure` returns pixel sizes) whose `textWidth` is REAL per-font GDI
+// measurement (GetTextExtentPoint32W against the window's DEFAULT_GUI_FONT) and whose `line_height` is
+// the font's tmHeight.
+//
+// SINGLE-WINDOW ASSUMPTION: `LayoutContext.textWidth` is a plain `fn([]const u8) u16` with no context
+// pointer, so the measure fn reads MODULE-LEVEL state — the GUI font + a screen DC + the cached line
+// height, all set by `Window.present` for the current window. The win32 backend is single-window-at-a-
+// time today, so one global measure font is correct; a future multi-window backend must thread the
+// font through `measure` (the LayoutContext lives in the layout protocol, so that's a protocol change,
+// not a win32-local one — noted in docs/rendering-projections.md's multi-window omission).
+const FALLBACK_CHAR_W: u16 = 8; // used only before `present` primes the GDI font (e.g. a stray measure)
+const FALLBACK_CHAR_H: u16 = 20;
+var measure_font: HFONT = null; // the DEFAULT_GUI_FONT children use; set in `present`
+var measure_line_h: u16 = FALLBACK_CHAR_H; // tmHeight of `measure_font`, cached in `present`
+
+/// Real GDI text width: get a screen DC, select the GUI font, measure the UTF-16 string, restore +
+/// release. Falls back to the cell-approximation if the font isn't primed yet or any GDI call fails.
+fn gdiTextWidth(s: []const u8) u16 {
+    if (measure_font == null) return prism.unicode.displayWidth(s) *| FALLBACK_CHAR_W;
+    const dc = GetDC(null) orelse return prism.unicode.displayWidth(s) *| FALLBACK_CHAR_W;
+    defer _ = ReleaseDC(null, dc);
+    const prev = SelectObject(dc, measure_font);
+    defer _ = SelectObject(dc, prev); // restore the DC's original font
+    var buf: [512]u16 = undefined;
+    const n = std.unicode.utf8ToUtf16Le(buf[0..], s) catch return prism.unicode.displayWidth(s) *| FALLBACK_CHAR_W;
+    if (n == 0) return 0;
+    var sz: SIZE = undefined;
+    if (GetTextExtentPoint32W(dc, &buf, @intCast(n), &sz) == 0) return prism.unicode.displayWidth(s) *| FALLBACK_CHAR_W;
+    return @intCast(@max(0, sz.cx));
 }
-const layout_px = prism.LayoutContext{ .textWidth = pxTextWidth, .line_height = CHAR_H, .unit_w = CHAR_W, .unit_h = CHAR_H };
+
+fn pxLineHeight() u16 {
+    return measure_line_h;
+}
+
+/// Prime `measure_font` + `measure_line_h` from the window's GUI font (DEFAULT_GUI_FONT — the same font
+/// `realize` sends children via WM_SETFONT). Call once in `present`, before laying out.
+fn primeMeasureFont() void {
+    measure_font = @ptrCast(GetStockObject(DEFAULT_GUI_FONT));
+    measure_line_h = FALLBACK_CHAR_H;
+    if (measure_font == null) return;
+    if (GetDC(null)) |dc| {
+        defer _ = ReleaseDC(null, dc);
+        const prev = SelectObject(dc, measure_font);
+        defer _ = SelectObject(dc, prev);
+        var tm: TEXTMETRICW = undefined;
+        if (GetTextMetricsW(dc, &tm) != 0 and tm.tmHeight > 0) measure_line_h = @intCast(tm.tmHeight);
+    }
+}
+
+// The pixel layout context is built per-`present` (so it reads the freshly-primed line height). `unit_w`
+// /`unit_h` keep `Grid.Track.fixed` literals interpreted as device pixels for the native projection.
+fn layoutPx() prism.LayoutContext {
+    return .{ .textWidth = gdiTextWidth, .line_height = pxLineHeight(), .unit_w = 1, .unit_h = 1 };
+}
 
 const class_name = std.unicode.utf8ToUtf16LeStringLiteral("PrismWindow");
 var class_registered = false;
@@ -136,6 +222,14 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             // control id we assigned = its widget index + 1 ⇒ drive the bound control by verb.
             if (windowFromHwnd(hwnd)) |w| w.onCommand(@truncate(wparam));
             return 0;
+        },
+        WM_TIMER => {
+            // Our reactive-sync tick: push any model changes (Signal-driven dirty controls) to the HWNDs.
+            if (wparam == SYNC_TIMER_ID) {
+                if (windowFromHwnd(hwnd)) |w| w.sync();
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         else => return DefWindowProcW(hwnd, msg, wparam, lparam),
     }
@@ -213,8 +307,12 @@ pub const Window = struct {
         self.root = root;
         self.n_widgets = 0;
         _ = SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, @bitCast(@intFromPtr(self)));
+        primeMeasureFont(); // prime the module-level GDI measure font (single-window assumption) before layout
         self.layoutTree();
         try self.realize(root);
+        // The realize pass paints the initial state; clear render-dirty so the first `sync()` tick is a
+        // no-op (every control starts `needs_render = true`).
+        for (self.widgets[0..self.n_widgets]) |e| e.control.needs_render = false;
     }
 
     fn layoutTree(self: *Window) void {
@@ -223,7 +321,7 @@ pub const Window = struct {
         _ = GetClientRect(self.hwnd, &rc);
         const w: u16 = @intCast(@max(0, rc.right - rc.left));
         const h: u16 = @intCast(@max(0, rc.bottom - rc.top));
-        _ = root.measure(.{ .w = w, .h = h }, layout_px);
+        _ = root.measure(.{ .w = w, .h = h }, layoutPx());
         root.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
     }
 
@@ -272,6 +370,46 @@ pub const Window = struct {
             const r = e.control.rect;
             _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), @intCast(r.h), 1);
         }
+    }
+
+    /// Push reactive model changes to the native widgets — the MVVM loop's native half. A bound `Signal`
+    /// change updates the prism `Control` (sets `needs_render`); this walks the realized widget map and,
+    /// for each control flagged dirty, RE-READS its `widget()` descriptor and pushes it to the HWND:
+    /// `SetWindowTextW` for a label/button caption, `BM_SETCHECK` for a checkbox whose `checked` flipped.
+    /// The control's render-dirty flag is cleared after pushing, so a clean tick costs only the scan.
+    ///
+    /// The app calls this from its message loop — here a `WM_TIMER` tick (see `startSync`) drives it, but
+    /// it can also be called after dispatching input. It does NOT relayout (a caption change that would
+    /// resize the widget is out of scope — the native widget keeps its arranged rect; a measure-affecting
+    /// change should also `relayout`, a noted follow-on).
+    pub fn sync(self: *Window) void {
+        for (self.widgets[0..self.n_widgets]) |e| {
+            if (!e.control.needs_render) continue;
+            const spec = if (e.control.vtable.widget) |w| w(e.control) else continue;
+            switch (e.kind) {
+                .label, .button => {
+                    var buf: [512]u16 = undefined;
+                    if (toWide(&buf, spec.text)) |wide| {
+                        _ = SetWindowTextW(e.hwnd, wide);
+                    } else |_| {}
+                },
+                .checkbox => {
+                    _ = SendMessageW(e.hwnd, BM_SETCHECK, if (spec.checked) 1 else 0, 0);
+                },
+            }
+            e.control.needs_render = false; // pushed ⇒ clean, so we don't re-push every tick
+        }
+    }
+
+    /// Install a `WM_TIMER` tick that calls `sync()` on its own cadence — the live demonstration that a
+    /// `Signal` change reaches the HWND without the app threading a manual sync call. `pumpUntilClosed`
+    /// can run unattended and the UI still tracks the model. `present` must have run first (USERDATA set).
+    pub fn startSync(self: *Window) void {
+        _ = SetTimer(self.hwnd, SYNC_TIMER_ID, SYNC_TIMER_MS, null);
+    }
+    /// Stop the sync tick (optional; the timer dies with the window anyway).
+    pub fn stopSync(self: *Window) void {
+        _ = KillTimer(self.hwnd, SYNC_TIMER_ID);
     }
 
     /// A child widget was activated: drive its control by verb (button → invoke, checkbox → toggle), so
