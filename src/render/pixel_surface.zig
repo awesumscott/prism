@@ -1,0 +1,672 @@
+//! `PixelSurface` — a pixel-native render target for prism controls. Controls measure via a
+//! pixel `LayoutContext` (font-metric-based) and draw into this surface at pixel fidelity —
+//! no cell grid, no cell→pixel font blit at present time. The companion to `framebuffer.zig`
+//! (which converts a CELL surface to pixels); this is the OTHER direction: controls draw INTO
+//! pixels directly, for full-fidelity graphical rendering.
+//!
+//! Format: linear 32-bit `0x00RRGGBB`, pitch pixels per row (stride ≥ width). Same format as
+//! `Framebuffer` in `framebuffer.zig` so the two can share palettes and DIB contracts.
+//!
+//! **Font-metrics hook.** `FontMetrics` is the seam for a future TTF/atlas rasterizer. Today
+//! the default (`font8x8_metrics`) wraps the existing `BitmapFont` for measurement + glyph draw.
+//! A TTF-atlas backend replaces `FontMetrics.textWidth`/`glyphDraw` here without touching
+//! control code. (Building the TTF atlas is a follow-on: see TODO.md "Fonts / atlas".)
+//!
+//! **`LayoutContext` factory.** `layoutContext(metrics)` returns a `core.LayoutContext` whose
+//! `textWidth` and `line_height` are pixel-based. Pass this into `control.measure()` to get
+//! pixel-unit desired sizes; `Rect` coordinates from `arrange()` are then pixel coordinates, and
+//! controls render into the `CellAdapter`-backed cell surface.
+//!
+//! **Render adapter.** The existing control `render` vtable takes a `*Surface` (the cell
+//! surface). To drive controls into a `PixelSurface`, use `CellAdapter`: it wraps a cell
+//! `Surface` that controls write into normally, then `flush()` rasterizes each cell into the
+//! pixel buffer via the `FontMetrics.glyphDraw` hook. This keeps all control render bodies
+//! untouched (surface.zig's promise: "the same controls render into a pixel Surface instead").
+//!
+//! A richer per-control native-draw path (proportional text, stroked frames) is the deep
+//! follow-on — rendering-projections.md §2 "Self-rendered pixel". TTF atlas: TODO.md "Fonts/atlas".
+//!
+//! See `docs/rendering-projections.md` + `docs/design/theming.md` for the design context.
+
+const std = @import("std");
+const core = @import("../core/core.zig");
+const fb = @import("framebuffer.zig");
+
+const BitmapFont = fb.BitmapFont;
+pub const font8x8 = fb.font8x8;
+pub const default_palette = fb.default_palette;
+pub const paletteIndex = fb.paletteIndex;
+
+// ── Rgba ────────────────────────────────────────────────────────────────────────────────────────
+
+/// A 32-bit `0x00RRGGBB` pixel value (the format `PixelSurface` and `Framebuffer` both use).
+pub const Rgba = u32;
+
+/// Build an `Rgba` from 8-bit channels.
+pub inline fn rgba(r: u8, g: u8, b: u8) Rgba {
+    return (@as(u32, r) << 16) | (@as(u32, g) << 8) | @as(u32, b);
+}
+
+// ── PixelTheme ──────────────────────────────────────────────────────────────────────────────────
+
+/// A pixel-resolution theme: maps the same semantic `ColorToken` vocabulary to `Rgba` values so
+/// controls drawn into a `PixelSurface` respect the user's appearance contract. The 8-color ANSI
+/// theme palette is the default convergence (same visual identity, full-fidelity pixels). Users
+/// may supply any truecolor values.
+pub const PixelTheme = struct {
+    bg: Rgba,
+    fg: Rgba,
+    accent: Rgba,
+    danger: Rgba,
+    hover: Rgba,
+    border: Rgba,
+    bevel_light: Rgba,
+    bevel_dark: Rgba,
+
+    pub fn color(self: *const PixelTheme, token: core.ColorToken) Rgba {
+        return switch (token) {
+            .bg => self.bg,
+            .fg => self.fg,
+            .accent => self.accent,
+            .danger => self.danger,
+            .hover => self.hover,
+            .border => self.border,
+            .bevel_light => self.bevel_light,
+            .bevel_dark => self.bevel_dark,
+        };
+    }
+
+    /// Resolve a cell `Color` through this pixel theme's palette. `.default` resolves as `fg`
+    /// for foreground positions and `bg` for background positions (same semantics as the cell
+    /// backend's `paletteIndex`).
+    pub fn resolveCell(self: *const PixelTheme, c: core.Color, is_bg: bool) Rgba {
+        return switch (c) {
+            .default => if (is_bg) self.bg else self.fg,
+            else => default_palette[paletteIndex(c, is_bg)],
+        };
+    }
+};
+
+/// The ruled default pixel theme — black/green hacker identity, same as `theme.default` but
+/// in truecolor. Derived from the `default_palette` (the classic dim 8-colour ANSI set) so the
+/// visual identity matches the cell projection exactly.
+pub const default_pixel_theme = PixelTheme{
+    .bg = 0x000000, // black
+    .fg = 0x00AA00, // green (ANSI 2)
+    .accent = 0xAA5500, // yellow (ANSI 3)
+    .danger = 0xAA0000, // red (ANSI 1)
+    .hover = 0x00AAAA, // cyan (ANSI 6)
+    .border = 0x00AA00, // green
+    .bevel_light = 0xAAAAAA, // white (ANSI 7)
+    .bevel_dark = 0x000000, // black
+};
+
+// ── FontMetrics ─────────────────────────────────────────────────────────────────────────────────
+
+/// The font-metrics seam. Today the default wraps `BitmapFont` (fixed 8×8 cells). A TTF atlas
+/// replaces `textWidth`, `line_height`, and `glyphDraw` here without touching control code.
+/// (Follow-on: `docs/TODO.md` "Fonts / atlas".)
+pub const FontMetrics = struct {
+    /// Width of `str` in pixels (for the pixel `LayoutContext`). The default sums glyph advances
+    /// at the bitmap font's fixed cell width; a TTF atlas does shaped advance widths.
+    textWidth: *const fn (str: []const u8) u16,
+    /// Height of one text line in pixels.
+    line_height: u16,
+    /// Draw one Unicode codepoint's glyph at pixel `(dx, dy)` into `pixels` (stride `pitch`).
+    /// Clips to `clip_w × clip_h` pixels from the draw origin (the control's cell boundary).
+    /// The default blits from the `BitmapFont` glyph table.
+    glyphDraw: *const fn (
+        pixels: []u32,
+        pitch: u32,
+        dx: u32,
+        dy: u32,
+        clip_w: u32,
+        clip_h: u32,
+        cp: u21,
+        fg: Rgba,
+        bg: Rgba,
+        font: BitmapFont,
+    ) void,
+    /// The backing `BitmapFont` (used by the default `glyphDraw`; a TTF metrics impl ignores it).
+    font: BitmapFont,
+};
+
+fn bitmapTextWidth(str: []const u8) u16 {
+    // Fixed cell width: count Unicode codepoints × the bitmap font's cell_w (8 pixels each).
+    // Reports in PIXELS (the pixel LayoutContext unit).
+    const w: u16 = font8x8.cell_w;
+    var n: u16 = 0;
+    var i: usize = 0;
+    while (i < str.len) {
+        const len = std.unicode.utf8ByteSequenceLength(str[i]) catch 1;
+        n +|= w;
+        i += len;
+    }
+    return n;
+}
+
+fn bitmapGlyphDraw(
+    pixels: []u32,
+    pitch: u32,
+    dx: u32,
+    dy: u32,
+    clip_w: u32,
+    clip_h: u32,
+    cp: u21,
+    fg: Rgba,
+    bg: Rgba,
+    font: BitmapFont,
+) void {
+    const rows = font.glyph(cp);
+    const glyph_w = @as(u32, font.cell_w);
+    const glyph_h = @as(u32, font.cell_h);
+    // Clip to both the glyph's own dimensions AND the caller's clip rect
+    const draw_w = @min(glyph_w, clip_w);
+    const draw_h = @min(glyph_h, clip_h);
+    var gy: u32 = 0;
+    while (gy < draw_h) : (gy += 1) {
+        const py = dy + gy;
+        const row = rows[@intCast(gy)];
+        var gx: u32 = 0;
+        while (gx < draw_w) : (gx += 1) {
+            const px = dx + gx;
+            const on = (row >> @intCast(7 - gx)) & 1 != 0;
+            pixels[py * pitch + px] = if (on) fg else bg;
+        }
+    }
+}
+
+/// Default font metrics wrapping `font8x8` (the 8×8 bitmap font from `framebuffer.zig`).
+/// Cell width = 8 px; line height = 8 px. Identical to the cell→framebuffer present path's
+/// glyph rendering — same visual result, different entry point.
+pub const font8x8_metrics = FontMetrics{
+    .textWidth = bitmapTextWidth,
+    .line_height = 8, // font8x8.cell_h = 8
+    .glyphDraw = bitmapGlyphDraw,
+    .font = font8x8,
+};
+
+/// Build a pixel `LayoutContext` from `FontMetrics`. Thread this into `control.measure()` so
+/// the control tree produces pixel-coordinate desired sizes and arrange rects.
+///
+/// Example:
+/// ```zig
+/// const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
+/// const desired = root.measure(avail_px, pctx);
+/// root.arrange(.{ .x = 0, .y = 0, .w = desired.w, .h = desired.h });
+/// var adapter = try CellAdapter.init(alloc, &ps);
+/// root.render(&adapter.surface);
+/// adapter.flush(); // rasterizes cells → pixel buffer
+/// ```
+pub fn layoutContext(metrics: FontMetrics) core.LayoutContext {
+    return .{
+        .textWidth = metrics.textWidth,
+        .line_height = metrics.line_height,
+        // unit_w / unit_h: abstract layout units map 1:1 to pixels for the pixel projection.
+        // A Grid.Track.fixed of N means N pixels with this context.
+        .unit_w = 1,
+        .unit_h = 1,
+    };
+}
+
+// ── PixelRect ───────────────────────────────────────────────────────────────────────────────────
+
+/// A pixel-coordinate rectangle (half-open: `[x, x+w) × [y, y+h)`). Uses `u32` coordinates
+/// to cover full framebuffer extents without u16 overflow (a 1920×1080 surface requires u32
+/// for per-axis extent; u16 saturates at 65535 px which a 4K display exceeds per axis).
+pub const PixelRect = struct {
+    x: u32 = 0,
+    y: u32 = 0,
+    w: u32 = 0,
+    h: u32 = 0,
+
+    /// Does the rect cover pixel `(px, py)`? Half-open: `[x, x+w) × [y, y+h)`. Saturating
+    /// bounds so a rect at the u32 ceiling can't wrap.
+    pub fn contains(self: PixelRect, px: u32, py: u32) bool {
+        return px >= self.x and px < self.x +| self.w and
+            py >= self.y and py < self.y +| self.h;
+    }
+};
+
+// ── PixelSurface ────────────────────────────────────────────────────────────────────────────────
+
+/// A pixel-native render surface. Direct draw primitives (`fillRect`, `blit`, `drawTextPixel`)
+/// work on the raw pixel buffer. Controls render through `CellAdapter` (rasterize-per-flush).
+pub const PixelSurface = struct {
+    pixels: []u32,
+    width: u32,
+    height: u32,
+    /// Stride in pixels per row (≥ width). Supports sub-rect views into a larger buffer.
+    pitch: u32,
+    /// The pixel theme governing this surface.
+    theme: *const PixelTheme = &default_pixel_theme,
+    /// The font metrics in use for `drawTextPixel` and the `CellAdapter`.
+    metrics: FontMetrics = font8x8_metrics,
+
+    /// Allocate a new `PixelSurface` with its own pixel buffer (`pitch = width`).
+    pub fn init(alloc: std.mem.Allocator, width: u32, height: u32) !PixelSurface {
+        const pixels = try alloc.alloc(u32, @as(usize, width) * @as(usize, height));
+        @memset(pixels, 0);
+        return .{ .pixels = pixels, .width = width, .height = height, .pitch = width };
+    }
+
+    pub fn deinit(self: *PixelSurface, alloc: std.mem.Allocator) void {
+        alloc.free(self.pixels);
+    }
+
+    /// Write one pixel at `(x, y)`. No-op if out of bounds (the universal clip floor).
+    pub fn put(self: *PixelSurface, x: u32, y: u32, color: Rgba) void {
+        if (x >= self.width or y >= self.height) return;
+        self.pixels[y * self.pitch + x] = color;
+    }
+
+    /// Read one pixel at `(x, y)`. Returns 0 if out of bounds.
+    pub fn get(self: *const PixelSurface, x: u32, y: u32) Rgba {
+        if (x >= self.width or y >= self.height) return 0;
+        return self.pixels[y * self.pitch + x];
+    }
+
+    /// Fill the rectangle `r` (pixel coords, half-open) with `color`. Clips to surface bounds.
+    /// Saturating arithmetic prevents wrap-around when `r.x + r.w` overflows u32.
+    pub fn fillRect(self: *PixelSurface, r: PixelRect, color: Rgba) void {
+        const x0 = r.x;
+        const y0 = r.y;
+        const x1 = @min(x0 +| r.w, self.width);
+        const y1 = @min(y0 +| r.h, self.height);
+        if (x0 >= x1 or y0 >= y1) return;
+        var y = y0;
+        while (y < y1) : (y += 1) {
+            const row_start = y * self.pitch;
+            @memset(self.pixels[row_start + x0 .. row_start + x1], color);
+        }
+    }
+
+    /// Blit a source pixel slice into this surface at `(dx, dy)`. `src_pitch` is the source
+    /// stride (pixels per row). Clips source and destination — no OOB writes.
+    pub fn blit(
+        self: *PixelSurface,
+        dx: u32,
+        dy: u32,
+        src: []const u32,
+        src_w: u32,
+        src_h: u32,
+        src_pitch: u32,
+    ) void {
+        if (dx >= self.width or dy >= self.height) return;
+        const copy_w = @min(src_w, self.width - dx);
+        const copy_h = @min(src_h, self.height - dy);
+        var sy: u32 = 0;
+        while (sy < copy_h) : (sy += 1) {
+            const src_off = sy * src_pitch;
+            if (src_off + copy_w > src.len) break; // guard undersized src
+            const dst_start = (dy + sy) * self.pitch + dx;
+            @memcpy(self.pixels[dst_start..][0..copy_w], src[src_off..][0..copy_w]);
+        }
+    }
+
+    /// Draw a UTF-8 string at pixel position `(x, y)`, right-clipped at `clip_x1`, bottom-clipped
+    /// at `clip_y1`. Uses `self.metrics` (the `FontMetrics` seam). Each codepoint occupies
+    /// `metrics.font.cell_w` pixels. Clips mid-glyph at the clip boundary.
+    pub fn drawTextPixel(
+        self: *PixelSurface,
+        x: u32,
+        y: u32,
+        clip_x1: u32,
+        clip_y1: u32,
+        str: []const u8,
+        fg: Rgba,
+        bg: Rgba,
+    ) void {
+        const cw = @as(u32, self.metrics.font.cell_w);
+        const ch = @as(u32, self.metrics.line_height);
+        const avail_h = if (clip_y1 > y and y < self.height)
+            @min(clip_y1 - y, self.height - y)
+        else
+            return;
+        if (avail_h == 0) return;
+        var cx = x;
+        var i: usize = 0;
+        while (i < str.len) {
+            if (cx >= clip_x1 or cx >= self.width) break;
+            const seq_len = std.unicode.utf8ByteSequenceLength(str[i]) catch 1;
+            const end = @min(i + seq_len, str.len);
+            const cp = std.unicode.utf8Decode(str[i..end]) catch '?';
+            const avail_w = @min(clip_x1 - cx, self.width - cx);
+            self.metrics.glyphDraw(
+                self.pixels, self.pitch,
+                cx, y, avail_w, @min(ch, avail_h),
+                cp, fg, bg, self.metrics.font,
+            );
+            cx +|= cw;
+            i += seq_len;
+        }
+    }
+};
+
+// ── CellAdapter ─────────────────────────────────────────────────────────────────────────────────
+
+/// `CellAdapter` — bridge between the existing control `render(*Surface)` vtable and a
+/// `PixelSurface`. Initialize one, pass `&adapter.surface` to `control.render()`, then call
+/// `flush()` to rasterize each cell into the pixel buffer.
+///
+/// Coordinates: cell `(cx, cy)` maps to pixel `(cx * cell_w, cy * cell_h)` where `cell_w` and
+/// `cell_h` come from `ps.metrics.font`. The cell `Surface` is sized to tile the pixel surface
+/// (ceiling division so a partial last row/col still has a cell slot).
+///
+/// This is the zero-change-to-controls approach: no new render vtable, no second render body
+/// per control. Cost: a cell→pixel transcription per glyph at `flush()` — fine for a fixed
+/// bitmap font. Proportional text with advance widths requires per-control render bodies
+/// (rendering-projections.md §2 "Self-rendered pixel", the deep follow-on).
+pub const CellAdapter = struct {
+    ps: *PixelSurface,
+    surface: core.Surface,
+
+    /// Initialize a `CellAdapter` targeting `ps`. Allocates the cell buffer (sized to tile the
+    /// pixel surface: ceiling `ps.width / cell_w` cols, `ps.height / cell_h` rows).
+    ///
+    /// **Coordinate contract:** use the **cell `LayoutContext`** (`core.layout.cell`) when
+    /// measuring + arranging the control tree. Cell coordinates from `arrange()` are then cell
+    /// coordinates, and `flush()` maps cell `(cx, cy)` → pixel `(cx * cell_w, cy * cell_h)`.
+    /// This is the same coordinate space as `framebuffer.present()` — the CellAdapter is a
+    /// buffered version of that path.
+    ///
+    /// The pixel `LayoutContext` (`layoutContext(metrics)`) produces PIXEL-unit desired sizes
+    /// and is intended for a future per-control pixel render vtable (rendering-projections.md §2).
+    /// It is NOT compatible with `CellAdapter` (pixel positions written to a cell Surface at
+    /// cell-stride offsets would alias). Use `drawTextPixel`/`fillRect`/`blit` directly if you
+    /// need pixel-coordinate drawing today.
+    pub fn init(alloc: std.mem.Allocator, ps: *PixelSurface) !CellAdapter {
+        const cw = @as(u32, ps.metrics.font.cell_w);
+        const ch = @as(u32, ps.metrics.line_height);
+        // Ceiling division: a partial last cell still needs a cell slot.
+        const cols: u16 = @intCast(@min((ps.width + cw - 1) / cw, std.math.maxInt(u16)));
+        const rows: u16 = @intCast(@min((ps.height + ch - 1) / ch, std.math.maxInt(u16)));
+        const s = try core.Surface.init(alloc, cols, rows);
+        return .{ .ps = ps, .surface = s };
+    }
+
+    pub fn deinit(self: *CellAdapter, alloc: std.mem.Allocator) void {
+        self.surface.deinit(alloc);
+    }
+
+    /// Flush the cell buffer to the pixel surface. Call AFTER `control.render(&adapter.surface)`.
+    ///
+    /// Cell `(cx, cy)` maps to pixel origin `(cx * cell_w, cy * cell_h)` where `cell_w` and
+    /// `cell_h` come from `ps.metrics.font`. `glyphDraw` rasterizes the glyph into a
+    /// `cell_w × cell_h` pixel block from that origin, painting both lit and background pixels.
+    pub fn flush(self: *CellAdapter) void {
+        const ps = self.ps;
+        const cw = @as(u32, ps.metrics.font.cell_w);
+        const ch_px = @as(u32, ps.metrics.line_height);
+        var cy: u16 = 0;
+        while (cy < self.surface.h) : (cy += 1) {
+            var cx: u16 = 0;
+            while (cx < self.surface.w) : (cx += 1) {
+                const cell = self.surface.at(cx, cy);
+                if (cell.cont) continue; // covered by the wide-glyph to its left
+                const px = @as(u32, cx) * cw;
+                const py = @as(u32, cy) * ch_px;
+                if (px >= ps.width or py >= ps.height) continue;
+                // Resolve cell colors through the pixel theme (bridges ANSI enum → truecolor)
+                const fg = ps.theme.resolveCell(cell.fg, false);
+                const bg = ps.theme.resolveCell(cell.bg, true);
+                // Decode the first codepoint from the cluster
+                const glyph_bytes = cell.glyph();
+                const cp: u21 = blk: {
+                    if (glyph_bytes.len == 0) break :blk ' ';
+                    const n = std.unicode.utf8ByteSequenceLength(glyph_bytes[0]) catch break :blk '?';
+                    const seq = glyph_bytes[0..@min(n, glyph_bytes.len)];
+                    break :blk std.unicode.utf8Decode(seq) catch '?';
+                };
+                const avail_w = ps.width - px;
+                const avail_h = ps.height - py;
+                ps.metrics.glyphDraw(
+                    ps.pixels, ps.pitch,
+                    px, py, avail_w, avail_h,
+                    cp, fg, bg, ps.metrics.font,
+                );
+            }
+        }
+    }
+};
+
+// ── tests ────────────────────────────────────────────────────────────────────────────────────────
+const testing = std.testing;
+
+test "fillRect: fills the rect, clips to surface bounds, no OOB write" {
+    var ps = try PixelSurface.init(testing.allocator, 8, 8);
+    defer ps.deinit(testing.allocator);
+
+    // Fill a 4×2 rect at (2, 3) with red
+    ps.fillRect(.{ .x = 2, .y = 3, .w = 4, .h = 2 }, 0xFF0000);
+    // Inside the rect
+    try testing.expectEqual(@as(Rgba, 0xFF0000), ps.get(2, 3));
+    try testing.expectEqual(@as(Rgba, 0xFF0000), ps.get(5, 3)); // x=5: last column (2+4-1=5)
+    try testing.expectEqual(@as(Rgba, 0xFF0000), ps.get(2, 4));
+    try testing.expectEqual(@as(Rgba, 0xFF0000), ps.get(5, 4));
+    // Outside: above the rect
+    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 2));
+    // Outside: one column past the right edge
+    try testing.expectEqual(@as(Rgba, 0), ps.get(6, 3));
+    // Outside: below the rect
+    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 5));
+}
+
+test "fillRect: clips when the rect extends past the surface edge" {
+    var ps = try PixelSurface.init(testing.allocator, 4, 4);
+    defer ps.deinit(testing.allocator);
+
+    // Rect wider/taller than the surface — must clip, not write past bounds
+    ps.fillRect(.{ .x = 2, .y = 2, .w = 10, .h = 10 }, 0x00FF00);
+    try testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(2, 2));
+    try testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(3, 3)); // last valid pixel
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0)); // outside the rect, untouched
+}
+
+test "fillRect: a zero-extent rect writes nothing" {
+    var ps = try PixelSurface.init(testing.allocator, 4, 4);
+    defer ps.deinit(testing.allocator);
+    ps.fillRect(.{ .x = 1, .y = 1, .w = 0, .h = 2 }, 0xFF0000);
+    ps.fillRect(.{ .x = 1, .y = 1, .w = 2, .h = 0 }, 0xFF0000);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "fillRect: saturating bounds — a rect at u32 max doesn't wrap" {
+    var ps = try PixelSurface.init(testing.allocator, 4, 4);
+    defer ps.deinit(testing.allocator);
+    // x=3, w=maxInt(u32) — x+w saturates, clamped to surface width (4), so only col 3 written
+    ps.fillRect(.{ .x = 3, .y = 0, .w = std.math.maxInt(u32), .h = 1 }, 0x0000FF);
+    try testing.expectEqual(@as(Rgba, 0x0000FF), ps.get(3, 0));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0)); // untouched
+}
+
+test "blit: copies a source buffer into the destination, clipped correctly" {
+    var ps = try PixelSurface.init(testing.allocator, 8, 4);
+    defer ps.deinit(testing.allocator);
+
+    // 3×2 source (pitch=3)
+    const src = [_]u32{
+        0xAA0000, 0xAA0000, 0xAA0000,
+        0xBB0000, 0xBB0000, 0xBB0000,
+    };
+    ps.blit(2, 1, &src, 3, 2, 3);
+
+    try testing.expectEqual(@as(Rgba, 0xAA0000), ps.get(2, 1));
+    try testing.expectEqual(@as(Rgba, 0xAA0000), ps.get(4, 1)); // x=2+2
+    try testing.expectEqual(@as(Rgba, 0xBB0000), ps.get(2, 2));
+    // Untouched: row 0 and column 5+
+    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 0));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(5, 1));
+}
+
+test "blit: clips when source would extend past destination edge" {
+    var ps = try PixelSurface.init(testing.allocator, 4, 4);
+    defer ps.deinit(testing.allocator);
+
+    // 6×1 source at (2, 0) — only first 2 columns fit (surface width 4 - dx 2 = 2)
+    const src = [_]u32{ 0x111111, 0x222222, 0x333333, 0x444444, 0x555555, 0x666666 };
+    ps.blit(2, 0, &src, 6, 1, 6);
+    try testing.expectEqual(@as(Rgba, 0x111111), ps.get(2, 0));
+    try testing.expectEqual(@as(Rgba, 0x222222), ps.get(3, 0));
+    // Columns 0..1 untouched
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(1, 0));
+}
+
+test "blit: out-of-bounds origin is a no-op" {
+    var ps = try PixelSurface.init(testing.allocator, 4, 4);
+    defer ps.deinit(testing.allocator);
+    const src = [_]u32{0xDEADBEEF} ** 4;
+    ps.blit(4, 0, &src, 1, 1, 1); // dx == width → skip
+    ps.blit(0, 4, &src, 1, 1, 1); // dy == height → skip
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "put/get: single pixel write + read, out-of-bounds is a no-op" {
+    var ps = try PixelSurface.init(testing.allocator, 2, 2);
+    defer ps.deinit(testing.allocator);
+    ps.put(1, 1, 0xCAFEBA);
+    try testing.expectEqual(@as(Rgba, 0xCAFEBA), ps.get(1, 1));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0)); // untouched
+    // OOB writes must not crash
+    ps.put(2, 0, 0xDEAD);
+    ps.put(0, 2, 0xDEAD);
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0)); // still untouched
+}
+
+test "drawTextPixel: paints glyphs at the expected pixel columns" {
+    // 24×8 surface fits 3 glyphs of font8x8 (8px × 3 = 24)
+    var ps = try PixelSurface.init(testing.allocator, 24, 8);
+    defer ps.deinit(testing.allocator);
+
+    const green: Rgba = 0x00AA00;
+    const black: Rgba = 0x000000;
+    // Draw "AB" at (0, 0); each glyph 8 px wide
+    ps.drawTextPixel(0, 0, 24, 8, "AB", green, black);
+
+    // 'A' (0x41) row 0 = 0x30 (MSB-first): bit 2 and bit 3 from the left are set → cols 2 and 3
+    // (bit 7 = col 0, bit 6 = col 1, bit 5 = col 2, bit 4 = col 3)
+    // 0x30 = 0b00110000: bit 5 (col 2) and bit 4 (col 3) set → pixel cols 2 and 3 are green
+    try testing.expectEqual(green, ps.get(2, 0)); // 'A' col 2 (bit 5 of 0x30)
+    try testing.expectEqual(green, ps.get(3, 0)); // 'A' col 3 (bit 4 of 0x30)
+    try testing.expectEqual(black, ps.get(0, 0)); // 'A' col 0 = background (bit 7 unset)
+    // 'B' starts at pixel col 8 — its row 0 = 0xFC = 0b11111100: cols 0..5 lit
+    try testing.expectEqual(green, ps.get(8, 0)); // 'B' col 0 = lit (bit 7 set in 0xFC)
+}
+
+test "drawTextPixel: clips at clip_x1" {
+    // Surface 8×8; draw '─' (row 3 = 0xFF) with clip_x1=4 → only cols 0..3 written
+    var ps = try PixelSurface.init(testing.allocator, 8, 8);
+    defer ps.deinit(testing.allocator);
+    ps.drawTextPixel(0, 0, 4, 8, "─", 0xFFFFFF, 0x000000);
+    // Columns 0..3 on row 3 should be white (the '─' mid-line)
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(0, 3));
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(3, 3));
+    // Columns 4..7 must be 0 (unwritten — past the clip, the surface was zeroed at init)
+    try testing.expectEqual(@as(Rgba, 0), ps.get(4, 3));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(7, 3));
+}
+
+test "CellAdapter: flush rasterizes a cell surface into the pixel buffer" {
+    // 16×8 pixel surface = 2×1 cell grid at 8×8
+    var ps = try PixelSurface.init(testing.allocator, 16, 8);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    // Render a red '─' into cell (0, 0); blank space in cell (1, 0)
+    adapter.surface.putCluster(0, 0, "─", 1, .red, .default);
+    adapter.flush();
+
+    // '─' row 3 = 0xFF → all 8 columns at y=3 are red (ANSI red = 0xAA0000)
+    const red = default_palette[paletteIndex(.red, false)]; // 0xAA0000
+    var x: u32 = 0;
+    while (x < 8) : (x += 1) {
+        try testing.expectEqual(red, ps.get(x, 3)); // cell 0, row 3
+    }
+    // '─' row 0 = 0x00 → background (black) on row 0
+    x = 0;
+    while (x < 8) : (x += 1) {
+        try testing.expectEqual(@as(Rgba, 0x000000), ps.get(x, 0));
+    }
+    // Cell 1 (x=8..15): blank ' ' → all background (black)
+    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(8, 0));
+    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(15, 7));
+}
+
+test "CellAdapter + Border + TextBlock: pixel render of a framed label (cell layout)" {
+    // End-to-end path: measure with the CELL LayoutContext → arrange → render → flush → pixel.
+    // CellAdapter uses cell coordinates; flush maps cell (cx,cy) → pixel (cx*8, cy*8).
+    const ctrls = @import("../controls/controls.zig");
+    const deco = @import("../controls/decorators/decorators.zig");
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var label = ctrls.TextBlock.init("hi");
+    var bd = deco.Border.init(&label.control);
+
+    // Cell LayoutContext: "hi" = 2 cols, border = 1 cell inset each side ⇒ 4 wide × 3 tall cells
+    const desired = bd.control.measure(.{ .w = 40, .h = 20 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 4), desired.w); // 2 text + 2 border
+    try testing.expectEqual(@as(u16, 3), desired.h); // 1 text + 2 border
+    bd.control.arrange(.{ .x = 0, .y = 0, .w = desired.w, .h = desired.h });
+
+    // Pixel surface: 4 cells × 8px = 32px wide, 3 cells × 8px = 24px tall
+    var ps = try PixelSurface.init(testing.allocator, 32, 24);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    bd.control.render(&adapter.surface);
+    adapter.flush();
+
+    // Border top-left corner '┌' at cell (0,0) → pixel (0,0).
+    // '┌' glyph: rows 0–2 = 0x00; row 3 = 0x1F = 0b00011111 → cols 3..7 lit (green border).
+    const green = default_pixel_theme.border; // 0x00AA00
+    // pixel (3, 3): glyph col 3 (bit 4 of 0x1F set) at pixel row 3 of cell (0,0)
+    try testing.expectEqual(green, ps.get(3, 3)); // '┌' join pixel
+
+    // '┌' row 0 = 0x00 → all background (black) at pixel row 0 of the cell
+    const black: Rgba = 0x000000;
+    try testing.expectEqual(black, ps.get(0, 0));
+    try testing.expectEqual(black, ps.get(7, 0));
+
+    // Text 'h' is at cell (1, 1) → pixel origin (8, 8).
+    // 'h' row 0 = 0xE0 = 0b11100000: cols 0, 1, 2 lit (bits 7,6,5 set) → pixels (8,8),(9,8),(10,8) = fg.
+    const fg_color = default_pixel_theme.fg; // 0x00AA00 (green — theme fg resolves via resolveCell(.green, false))
+    try testing.expectEqual(fg_color, ps.get(8, 8)); // 'h' col 0 of row 0 = lit
+    try testing.expectEqual(fg_color, ps.get(9, 8)); // 'h' col 1 of row 0 = lit
+    try testing.expectEqual(fg_color, ps.get(10, 8)); // 'h' col 2 of row 0 = lit
+    // 'h' col 3 of row 0: 0xE0 = 0b11100000, bit 4 (col 3 from MSB) = 0 → background
+    try testing.expectEqual(black, ps.get(11, 8)); // 'h' col 3 of row 0 = background
+}
+
+test "layoutContext: pixel metrics produce pixel-coordinate desired sizes" {
+    const ctrls = @import("../controls/controls.zig");
+    var tb = ctrls.TextBlock.init("hello");
+    const pctx = layoutContext(font8x8_metrics);
+    const d = tb.control.measure(.{ .w = 200, .h = 200 }, pctx);
+    try testing.expectEqual(@as(u16, 40), d.w); // 5 chars × 8px
+    try testing.expectEqual(@as(u16, 8), d.h); // 1 × 8px line_height
+}
+
+test "PixelTheme: resolveCell maps ANSI colors to palette Rgba values" {
+    const pt = default_pixel_theme;
+    // .red → ANSI palette index 1 = 0xAA0000
+    try testing.expectEqual(@as(Rgba, 0xAA0000), pt.resolveCell(.red, false));
+    // .default foreground → theme.fg (green = 0x00AA00)
+    try testing.expectEqual(pt.fg, pt.resolveCell(.default, false));
+    // .default background → theme.bg (black = 0x000000)
+    try testing.expectEqual(pt.bg, pt.resolveCell(.default, true));
+    // .blue → ANSI palette index 4 = 0x0000AA
+    try testing.expectEqual(@as(Rgba, 0x0000AA), pt.resolveCell(.blue, false));
+}
+
+test "rgba: builds a packed pixel from channels" {
+    try testing.expectEqual(@as(Rgba, 0xFF8000), rgba(0xFF, 0x80, 0x00));
+    try testing.expectEqual(@as(Rgba, 0x000000), rgba(0, 0, 0));
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), rgba(0xFF, 0xFF, 0xFF));
+}
