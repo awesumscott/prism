@@ -95,6 +95,11 @@ pub fn build(b: *std.Build) void {
                 mod.linkSystemLibrary("comctl32", .{}); // InitCommonControlsEx + the tab/tree/list/status classes
             }
             const exe = b.addExecutable(.{ .name = b.fmt("prism-{s}", .{ex.name}), .root_module = mod });
+            // Embed the comctl32-v6 manifest so the native controls use the modern themed implementations
+            // (floating combo dropdown — no overlap with siblings). Windows targets that link USER32 only.
+            if (target.result.os.tag == .windows and (ex.win32 or ex.app)) {
+                mod.addWin32ResourceFile(.{ .file = b.path("examples/win32.rc") });
+            }
             b.installArtifact(exe);
             const run = b.addRunArtifact(exe);
             if (b.args) |args| run.addArgs(args);

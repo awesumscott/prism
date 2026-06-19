@@ -1,0 +1,3 @@
+/* Embed the application manifest as RT_MANIFEST (24) at id 1 (CREATEPROCESS_MANIFEST_RESOURCE_ID),
+   the id Windows reads at process start to activate the comctl32 v6 assembly. */
+1 24 "win32.manifest"
