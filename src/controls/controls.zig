@@ -4,6 +4,7 @@
 
 pub const TextBlock = @import("text_block.zig").TextBlock;
 pub const Button = @import("button.zig").Button;
+pub const Checkbox = @import("checkbox.zig").Checkbox;
 
 const panels = @import("panels/panels.zig");
 pub const StackPanel = panels.StackPanel;
@@ -18,6 +19,7 @@ pub const Border = decorators.Border;
 test {
     _ = @import("text_block.zig");
     _ = @import("button.zig");
+    _ = @import("checkbox.zig");
     _ = panels;
     _ = decorators;
 }

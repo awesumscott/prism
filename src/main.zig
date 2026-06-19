@@ -38,7 +38,7 @@ pub fn main() !void {
 
     const alloc = std.heap.page_allocator;
     const W: u16 = 52;
-    const H: u16 = 9;
+    const H: u16 = 10;
 
     var status = prism.Signal([]const u8).init("status: idle");
     g_status = &status;
@@ -68,14 +68,18 @@ pub fn main() !void {
     v_key.control.observe_cap = SECRET; // unobservable without SECRET…
     v_key.control.tombstone = true; // …but sealed (disclosed as existing), not silently omitted
 
+    var l_opt = label("options");
+    var cb_wrap = prism.Checkbox.init("wrap text", false); // a toggle: role .toggle, verb .toggle
+
     const cols = [_]prism.Track{ .{ .fixed = 9 }, .{ .star = 1 } };
-    const rows = [_]prism.Track{ .auto, .auto, .auto, .auto, .auto };
+    const rows = [_]prism.Track{ .auto, .auto, .auto, .auto, .auto, .auto };
     const kids = [_]*prism.Control{
         &l_status.control, &v_status.control,
         &l_uni.control,    &v_uni.control,
         &l_save.control,   &btn_save.control,
         &l_del.control,    &btn_del.control,
         &l_key.control,    &v_key.control,
+        &l_opt.control,    &cb_wrap.control,
     };
     const place = [_]prism.GridPos{
         .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 1 },
@@ -83,6 +87,7 @@ pub fn main() !void {
         .{ .row = 2, .col = 0 }, .{ .row = 2, .col = 1 },
         .{ .row = 3, .col = 0 }, .{ .row = 3, .col = 1 },
         .{ .row = 4, .col = 0 }, .{ .row = 4, .col = 1 },
+        .{ .row = 5, .col = 0 }, .{ .row = 5, .col = 1 },
     };
     var form = prism.Grid.init(&cols, &rows, &kids, &place);
     form.control.role = .group;
@@ -139,4 +144,6 @@ pub fn main() !void {
     } else |e| {
         std.debug.print("  invoke(Delete) → {s} (no ADMIN cap; same gate that hid it above)\n", .{@errorName(e)});
     }
+    prism.invokeAction(&cb_wrap.control, .toggle, .{}) catch {}; // the same verb the keyboard's Space uses
+    std.debug.print("  toggle(wrap text) → checked = {}\n", .{cb_wrap.checked});
 }

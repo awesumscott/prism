@@ -98,6 +98,10 @@ fn onReset(_: *prism.Control) void {
     g_counter = 0;
     refreshCounter();
 }
+var g_wrap_sig: ?*prism.Signal([]const u8) = null;
+fn onWrap(_: *prism.Control, on: bool) void {
+    if (g_wrap_sig) |s| s.set(if (on) "wrap: on" else "wrap: off"); // distinct literals ⇒ no double-buffer
+}
 
 /// The interactive showcase: a `Border` ▸ `StackPanel` ▸ `Grid` dashboard of focusable `Button`s and a
 /// `Signal`-bound counter, with Unicode cluster text. Tab cycles focus (the focused button highlights);
@@ -111,40 +115,50 @@ pub fn runLive() !void {
 
     var count = prism.Signal([]const u8).init("counter: 0");
     g_count_sig = &count;
+    var wrap = prism.Signal([]const u8).init("wrap: off");
+    g_wrap_sig = &wrap;
 
     var title = prism.TextBlock.init("the enix annex · prism — live");
     title.fg = .green;
     var blank = prism.TextBlock.init("");
 
-    // a Grid: column 0 = focusable buttons, column 1 = a bound value / sample text / the key hint.
+    // a Grid: column 0 = focusable controls (buttons + a checkbox), column 1 = a bound value / sample.
     var btn_inc = prism.Button.init("Increment", &.{.{ .verb = .invoke, .handler = onInc }});
     var btn_dec = prism.Button.init("Decrement", &.{.{ .verb = .invoke, .handler = onDec }});
     var btn_reset = prism.Button.init("Reset", &.{.{ .verb = .invoke, .handler = onReset }});
+    var cb_wrap = prism.Checkbox.init("Wrap text", false);
+    cb_wrap.on_change = onWrap;
     var v_count = prism.TextBlock.init("");
     v_count.bindText(&count);
     v_count.fg = .cyan;
     var v_uni = prism.TextBlock.init("日本 café ☕ 😀 🇺🇸");
+    var v_wrap = prism.TextBlock.init("");
+    v_wrap.bindText(&wrap);
+    v_wrap.fg = .cyan;
     var v_hint = prism.TextBlock.init("Tab: move focus · Enter/Space: activate · q: quit");
 
     const cols = [_]prism.Track{ .{ .fixed = 16 }, .{ .star = 1 } };
-    const rows = [_]prism.Track{ .auto, .auto, .auto };
+    const rows = [_]prism.Track{ .auto, .auto, .auto, .auto };
     const kids = [_]*prism.Control{
         &btn_inc.control,   &v_count.control,
         &btn_dec.control,   &v_uni.control,
+        &cb_wrap.control,   &v_wrap.control,
         &btn_reset.control, &v_hint.control,
     };
     const place = [_]prism.GridPos{
         .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 1 },
         .{ .row = 1, .col = 0 }, .{ .row = 1, .col = 1 },
         .{ .row = 2, .col = 0 }, .{ .row = 2, .col = 1 },
+        .{ .row = 3, .col = 0 }, .{ .row = 3, .col = 1 },
     };
     var grid = prism.Grid.init(&cols, &rows, &kids, &place);
     var stack = prism.StackPanel.init(&.{ &title.control, &blank.control, &grid.control });
     var border = prism.Border.init(&stack.control);
     border.fg = .blue;
 
-    const focus_items = [_]*prism.Control{ &btn_inc.control, &btn_dec.control, &btn_reset.control };
-    var ring = prism.FocusRing.init(&focus_items); // explicit tab order
+    // explicit tab order: the three buttons then the checkbox (Space toggles it)
+    const focus_items = [_]*prism.Control{ &btn_inc.control, &btn_dec.control, &btn_reset.control, &cb_wrap.control };
+    var ring = prism.FocusRing.init(&focus_items);
 
     var front = try prism.Surface.init(alloc, term.w, term.h);
     var back = try prism.Surface.init(alloc, term.w, term.h);

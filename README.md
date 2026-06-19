@@ -22,7 +22,7 @@ core/         geometry · cell (Color/Cell) · surface · control (protocol + se
 reactivity/   signal — explicit-deps Signal(T)
 text/         unicode — grapheme segmentation + display width (regenerate via tools/gen-unicode.py)
 render/       draw (paint into a Surface) · compositor (the minimal ANSI diff)
-controls/     text_block · button                 the widgets…
+controls/     text_block · button · checkbox       the widgets…
   panels/       stack_panel · grid                 …layout containers
   decorators/   border                             …single-child wrappers
 input/        focus — FocusRing + routed input
