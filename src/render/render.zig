@@ -8,7 +8,11 @@ const compositor = @import("compositor.zig");
 pub const AnsiBuf = compositor.AnsiBuf;
 pub const diffToAnsi = compositor.diffToAnsi;
 
+// VGA text-mode present (for a bare-metal / Enix console), the sibling of the ANSI compositor.
+pub const presentVgaText = @import("vga_text.zig").presentVgaText;
+
 test {
     _ = @import("draw.zig");
     _ = compositor;
+    _ = @import("vga_text.zig");
 }

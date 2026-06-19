@@ -21,16 +21,22 @@ tests live beside the code they cover.
 core/         geometry · cell (Color/Cell) · surface · control (protocol + semantic face) · buf · glyphs (tier policy)
 reactivity/   signal — explicit-deps Signal(T)
 text/         unicode — grapheme segmentation + display width (regen via tools/gen-unicode.py) · cp437 (VGA-text encoding)
-render/       draw (paint into a Surface) · compositor (the minimal ANSI diff)
+render/       draw (paint) · compositor (the minimal ANSI diff) · vga_text (CP437 text-mode present)
 controls/     text_block · button · checkbox       the widgets…
   panels/       stack_panel · grid                 …layout containers
   decorators/   border                             …single-child wrappers
 input/        focus — FocusRing + routed input
 scheduling/   scheduler — the dirty-flag frame scheduler
 semantic/     projection (semanticView · invokeAction) · text_sink (SemanticText)
-backends/     term — the POSIX raw-mode backend (-Dlive)
+backends/     terminal — dispatcher + the shared live loop (-Dlive); selects per target:
+                term_posix (Linux/macOS/BSD) · term_windows (Win32 console) · enix (seam → render.vga_text)
 main.zig      the demo (headless + -Dlive)
 ```
+
+Builds for Linux, macOS, and Windows from one tree — the library is platform-free, so only the
+`backends/` terminal struct differs per OS (comptime-selected by `@import("builtin").os.tag`). Zig
+cross-compiles, e.g. `zig build -Dlive -Dtarget=x86_64-windows-gnu`. Enix presents via the display
+server (future) or the VGA text-mode core (`render/vga_text.zig`, host-tested).
 
 ## Status
 

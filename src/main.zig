@@ -34,7 +34,7 @@ fn label(text: []const u8) prism.TextBlock {
 }
 
 pub fn main() !void {
-    if (@import("build_options").live) return @import("backends/term.zig").runLive();
+    if (@import("build_options").live) return @import("backends/terminal.zig").runLive();
 
     const alloc = std.heap.page_allocator;
     const W: u16 = 52;
