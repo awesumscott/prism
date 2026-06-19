@@ -216,7 +216,7 @@ test "Grid: a fixed track is in abstract units, scaled by the layout context" {
     const place = [_]GridPos{ .{ .col = 0 }, .{ .col = 1 } };
     var g = Grid.init(&cols, &rows, &kids, &place);
     // a context where one abstract unit is 2 measure-units wide (e.g. a pixel projection)
-    const ctx = core.LayoutContext{ .textWidth = core.layout.cell.textWidth, .unit_w = 2 };
+    const ctx = core.LayoutContext{ .textWidthFn = core.layout.cell.textWidthFn, .unit_w = 2 };
     _ = g.control.measure(.{ .w = 60, .h = 5 }, ctx);
     g.control.arrange(.{ .x = 0, .y = 0, .w = 60, .h = 5 });
     try testing.expectEqual(@as(u16, 20), a.control.rect.w); // fixed 10 units × unit_w 2 = 20

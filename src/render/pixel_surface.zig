@@ -109,7 +109,8 @@ pub const default_pixel_theme = PixelTheme{
 pub const FontMetrics = struct {
     /// Width of `str` in pixels (for the pixel `LayoutContext`). The default sums glyph advances
     /// at the bitmap font's fixed cell width; a TTF atlas does shaped advance widths.
-    textWidth: *const fn (str: []const u8) u16,
+    /// The first argument is the opaque `text_ctx` from `LayoutContext` (null for stateless impls).
+    textWidth: *const fn (ctx: ?*const anyopaque, str: []const u8) u16,
     /// Height of one text line in pixels.
     line_height: u16,
     /// Draw one Unicode codepoint's glyph at pixel `(dx, dy)` into `pixels` (stride `pitch`).
@@ -131,7 +132,7 @@ pub const FontMetrics = struct {
     font: BitmapFont,
 };
 
-fn bitmapTextWidth(str: []const u8) u16 {
+fn bitmapTextWidth(_: ?*const anyopaque, str: []const u8) u16 {
     // Fixed cell width: count Unicode codepoints × the bitmap font's cell_w (8 pixels each).
     // Reports in PIXELS (the pixel LayoutContext unit).
     const w: u16 = font8x8.cell_w;
@@ -200,7 +201,10 @@ pub const font8x8_metrics = FontMetrics{
 /// ```
 pub fn layoutContext(metrics: FontMetrics) core.LayoutContext {
     return .{
-        .textWidth = metrics.textWidth,
+        .textWidthFn = metrics.textWidth,
+        // text_ctx: null — the bitmap font implementation is stateless (reads font8x8 at comptime).
+        // A per-window font impl (e.g. the win32 GDI backend) supplies a non-null text_ctx here.
+        .text_ctx = null,
         .line_height = metrics.line_height,
         // unit_w / unit_h: abstract layout units map 1:1 to pixels for the pixel projection.
         // A Grid.Track.fixed of N means N pixels with this context.
