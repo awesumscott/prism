@@ -18,6 +18,8 @@ const STD_OUTPUT_HANDLE: DWORD = 0xFFFFFFF5; // (DWORD)-11
 const ENABLE_PROCESSED_INPUT: DWORD = 0x0001;
 const ENABLE_LINE_INPUT: DWORD = 0x0002;
 const ENABLE_ECHO_INPUT: DWORD = 0x0004;
+const ENABLE_WINDOW_INPUT: DWORD = 0x0008; // resize records → input queue (we DON'T want them there)
+const ENABLE_MOUSE_INPUT: DWORD = 0x0010; // mouse records → input queue (likewise)
 const ENABLE_VIRTUAL_TERMINAL_INPUT: DWORD = 0x0200;
 // output modes
 const ENABLE_PROCESSED_OUTPUT: DWORD = 0x0001;
@@ -69,7 +71,11 @@ pub const Terminal = struct {
         var orig_out: DWORD = 0;
         if (GetConsoleMode(in, &orig_in) == 0 or GetConsoleMode(out, &orig_out) == 0) return error.NotATerminal;
         // raw input: no line buffering / echo / Ctrl-C processing; deliver special keys as VT sequences.
-        const raw_in = (orig_in & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT)) | ENABLE_VIRTUAL_TERMINAL_INPUT;
+        // Also clear mouse + window-resize input so only keystrokes wake `readByte` — otherwise those
+        // events signal the handle and `ReadFile` blocks on a non-character record, so the size poll
+        // (and thus resize redraw) wouldn't run until the next keypress.
+        const clear = ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT | ENABLE_MOUSE_INPUT | ENABLE_WINDOW_INPUT;
+        const raw_in = (orig_in & ~clear) | ENABLE_VIRTUAL_TERMINAL_INPUT;
         _ = SetConsoleMode(in, raw_in);
         // output: enable VT processing so the same ANSI escapes the compositor emits render.
         _ = SetConsoleMode(out, orig_out | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);

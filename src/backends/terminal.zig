@@ -98,8 +98,9 @@ pub fn runLive() !void {
     var border = prism.Border.init(&stack.control);
     border.fg = .blue;
 
-    // explicit tab order: the three buttons then the checkbox (Space toggles it)
-    const focus_items = [_]*prism.Control{ &btn_inc.control, &btn_dec.control, &btn_reset.control, &cb_wrap.control };
+    // explicit tab order, matching the visual top-to-bottom layout (Increment, Decrement, the checkbox,
+    // then Reset — the order they sit in column 0 of the grid).
+    const focus_items = [_]*prism.Control{ &btn_inc.control, &btn_dec.control, &cb_wrap.control, &btn_reset.control };
     var ring = prism.FocusRing.init(&focus_items);
 
     var front = try prism.Surface.init(alloc, term.w, term.h);
