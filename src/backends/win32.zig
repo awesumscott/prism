@@ -495,6 +495,7 @@ const FALLBACK_CHAR_W: u16 = 8; // used only before `present` primes the GDI fon
 const FALLBACK_CHAR_H: u16 = 20;
 var measure_font: HFONT = null; // the DEFAULT_GUI_FONT children use; set in `present`
 var measure_line_h: u16 = FALLBACK_CHAR_H; // tmHeight of `measure_font`, cached in `present`
+var measure_char_w: u16 = FALLBACK_CHAR_W; // tmAveCharWidth of `measure_font` — the px-per-cell unit width
 
 /// Real GDI text width: get a screen DC, select the GUI font, measure the UTF-16 string, restore +
 /// release. Falls back to the cell-approximation if the font isn't primed yet or any GDI call fails.
@@ -527,20 +528,26 @@ fn pxLineHeight() u16 {
 fn primeMeasureFont() void {
     measure_font = @ptrCast(GetStockObject(DEFAULT_GUI_FONT));
     measure_line_h = FALLBACK_CHAR_H;
+    measure_char_w = FALLBACK_CHAR_W;
     if (measure_font == null) return;
     if (GetDC(null)) |dc| {
         defer _ = ReleaseDC(null, dc);
         const prev = SelectObject(dc, measure_font);
         defer _ = SelectObject(dc, prev);
         var tm: TEXTMETRICW = undefined;
-        if (GetTextMetricsW(dc, &tm) != 0 and tm.tmHeight > 0) measure_line_h = @intCast(tm.tmHeight);
+        if (GetTextMetricsW(dc, &tm) != 0 and tm.tmHeight > 0) {
+            measure_line_h = @intCast(tm.tmHeight);
+            if (tm.tmAveCharWidth > 0) measure_char_w = @intCast(tm.tmAveCharWidth);
+        }
     }
 }
 
-// The pixel layout context is built per-`present` (so it reads the freshly-primed line height). `unit_w`
-// /`unit_h` keep `Grid.Track.fixed` literals interpreted as device pixels for the native projection.
+// The pixel layout context is built per-`present` (so it reads the freshly-primed metrics). `Grid.Track.
+// fixed` is an ABSTRACT (cell) unit — `fixed = 12` means "12 character-cells wide", scaled to pixels by
+// `unit_w`/`unit_h`. So unit_w = the font's average char width and unit_h = its line height (NOT 1 — that
+// made a 12-cell label column 12 device pixels, ~2 chars, clipping cell-authored trees like the gallery).
 fn layoutPx() prism.LayoutContext {
-    return .{ .textWidth = gdiTextWidth, .line_height = pxLineHeight(), .unit_w = 1, .unit_h = 1 };
+    return .{ .textWidth = gdiTextWidth, .line_height = pxLineHeight(), .unit_w = measure_char_w, .unit_h = measure_line_h };
 }
 
 /// Map a ProgressBar's 0.0–1.0 `value` onto the native PROGRESS_RANGE (clamped) for `PBM_SETPOS`.
