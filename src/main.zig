@@ -14,6 +14,12 @@ fn printEscaped(s: []const u8) void {
 }
 
 pub fn main() !void {
+    // `zig build run -Dlive` drives the interactive raw-mode loop (a real TTY); the default is the
+    // headless dump (verifiable without a TTY).
+    if (@import("build_options").live) {
+        return @import("term.zig").runLive();
+    }
+
     const alloc = std.heap.page_allocator;
     const W: u16 = 44;
     const H: u16 = 6;

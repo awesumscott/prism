@@ -28,15 +28,26 @@ observe + act on: **redaction-default** (unheld ⇒ omitted, with its subtree), 
 verbs are individually gated). Native vocabulary, DERIVEd from ARIA, not an interop interface. 11 host
 tests; `zig build run` projects one tree through an agent's cap-set and the user's.
 
-## Next (slice 4)
+**Slice 4 — the interactive loop (done; runs in a real TTY).** `term.zig`: raw mode + alt-screen +
+window-size query + the live render loop (lay out → render → diff → present the minimal delta → swap),
+re-sizing each frame; every keypress updates a bound `Signal`, so you watch reactivity + the minimal
+diff over a real terminal; `q`/Esc/Ctrl-C quits. Kept *out* of `prism.zig` so the library stays
+platform-free + host-tested; compiled only under `-Dlive` (the default build/tests don't touch it).
 
-- The live raw-mode render loop + terminal resize (SIGWINCH → re-measure the root) — make it interactive.
-- Grapheme-cluster + East-Asian-width text measurement (the real `DesiredSize` correctness floor).
+## Next (slice 5)
+
+- Grapheme-cluster + East-Asian-width text measurement (the real `DesiredSize` correctness floor — still
+  byte-length today).
 - `Grid` (star/auto/fixed), `Border`, focus + routed input.
 - A dirty-flag-driven frame scheduler (skip Measure/Arrange when nothing's dirty).
 - Semantic actions that actually *invoke* (an agent driving the UI by verb, cap-checked).
 
+## Run
+
 ```
-zig build test   # host unit tests
-zig build run    # the layout demo
+zig build test           # host unit tests (slices 1-3)
+zig build run            # the headless demo (layout dump + live diff + semantic projection)
+zig build run -Dlive     # the interactive raw-mode loop in your terminal (q/Esc/Ctrl-C quits)
 ```
+On WSL, prefix builds with `ZIG_LOCAL_CACHE_DIR=/tmp/prism` (the `/mnt/c` `.zig-cache` can serve stale
+binaries). Needs Zig 0.16.

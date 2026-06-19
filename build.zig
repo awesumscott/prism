@@ -11,13 +11,20 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    // `-Dlive` selects the interactive raw-mode loop over the headless demo.
+    const options = b.addOptions();
+    options.addOption(bool, "live", b.option(bool, "live", "Run the interactive raw-mode loop (a real TTY) instead of the headless demo") orelse false);
+
     const demo = b.addExecutable(.{
         .name = "prism-demo",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{.{ .name = "prism", .module = prism }},
+            .imports = &.{
+                .{ .name = "prism", .module = prism },
+                .{ .name = "build_options", .module = options.createModule() },
+            },
         }),
     });
     b.installArtifact(demo);
