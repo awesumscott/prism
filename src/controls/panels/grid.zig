@@ -33,10 +33,18 @@ pub const Grid = struct {
     col_px: [MAX_GRID_TRACKS]u16 = [_]u16{0} ** MAX_GRID_TRACKS, // resolved track sizes (measure→arrange)
     row_px: [MAX_GRID_TRACKS]u16 = [_]u16{0} ** MAX_GRID_TRACKS,
     /// Inter-column gap in abstract layout units (gap between adjacent columns, not before the first
-    /// or after the last). Scaled by `LayoutContext.unit_w`.
-    spacing_col: u16 = 0,
-    /// Inter-row gap in abstract layout units. Scaled by `LayoutContext.unit_h`.
-    spacing_row: u16 = 0,
+    /// or after the last). Scaled by `LayoutContext.unit_w`. `null` (default) seeds from
+    /// `theme.density.gap`. An explicit value (including 0) always wins.
+    spacing_col: ?u16 = null,
+    /// Inter-row gap in abstract layout units. Scaled by `LayoutContext.unit_h`. `null` (default)
+    /// seeds from `theme.density.gap`. An explicit value (including 0) always wins.
+    spacing_row: ?u16 = null,
+    /// Resolved gaps (set once per measureFn; arrangeFn reads these since Arrange has no ctx).
+    spacing_col_resolved: u16 = 0,
+    spacing_row_resolved: u16 = 0,
+    /// Theme pointer for density resolution when spacing fields are null. Defaults to the built-in
+    /// default theme (density 0/0). Set to `s.theme` before measure for density to flow through.
+    theme: *const core.Theme = core.default_theme,
     /// Per-child margin attributes, parallel to `children`. Missing entries use zero margin.
     child_attrs: []const GridChildAttrs = &.{},
 
@@ -68,8 +76,13 @@ pub const Grid = struct {
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Grid = @fieldParentPtr("control", c);
         for (self.children) |child| _ = child.measure(avail, ctx); // cache desired for auto/render
-        const gap_col = self.spacing_col *| ctx.unit_w;
-        const gap_row = self.spacing_row *| ctx.unit_h;
+        // Resolve spacing: explicit value wins; null falls back to theme.density.gap.
+        const sc_abs: u16 = self.spacing_col orelse self.theme.density.gap;
+        const sr_abs: u16 = self.spacing_row orelse self.theme.density.gap;
+        self.spacing_col_resolved = sc_abs;
+        self.spacing_row_resolved = sr_abs;
+        const gap_col = sc_abs *| ctx.unit_w;
+        const gap_row = sr_abs *| ctx.unit_h;
         var w: u16 = 0;
         for (self.cols, 0..) |t, i| {
             self.col_px[i] = switch (t) {
@@ -131,8 +144,9 @@ pub const Grid = struct {
         const self: *Grid = @fieldParentPtr("control", c);
         // NOTE: LayoutContext not threaded to Arrange; spacing_col/row is stored in abstract units
         // and equals measure-units directly for the cell context (unit=1). See StackPanel note.
-        const gap_col = self.spacing_col;
-        const gap_row = self.spacing_row;
+        // Use the resolved values (set by measureFn) so explicit + density-seeded agree.
+        const gap_col = self.spacing_col_resolved;
+        const gap_row = self.spacing_row_resolved;
         resolveStars(self.cols, self.col_px[0..self.cols.len], final.w, gap_col);
         resolveStars(self.rows, self.row_px[0..self.rows.len], final.h, gap_row);
         for (self.children, self.placement, 0..) |child, p, i| {
@@ -163,6 +177,8 @@ pub const Grid = struct {
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Grid = @fieldParentPtr("control", c);
+        // Fill the panel's background before children (the `theme.bg` consumer for a region root).
+        if (c.rect.w > 0 and c.rect.h > 0) s.theme.fillBackground(s, c.rect);
         for (self.children) |child| child.render(s);
     }
     fn childrenFn(c: *const Control) []const *Control {
@@ -290,4 +306,83 @@ test "Grid: per-child margin insets child within its cell" {
     try testing.expectEqual(@as(u16, 1), a.control.rect.y);
     try testing.expectEqual(@as(u16, 7), a.control.rect.w); // 10 - 1 - 2 = 7
     try testing.expectEqual(@as(u16, 3), a.control.rect.h); // 5 - 1 - 1 = 3
+}
+
+// ── density seeding tests ────────────────────────────────────────────────────────────────────────
+
+const grid_dense_theme = core.Theme{
+    .bg = .white, .fg = .black, .accent = .blue, .danger = .red,
+    .hover = .cyan, .border = .black, .bevel_light = .white, .bevel_dark = .black,
+    .density = .{ .pad = 1, .gap = 1 },
+};
+
+test "Grid: null spacing_col seeds gap from theme.density.gap" {
+    var a = TextBlock.init("A");
+    var b = TextBlock.init("B");
+    const cols = [_]Track{ .{ .fixed = 5 }, .{ .fixed = 5 } };
+    const rows = [_]Track{.auto};
+    const kids = [_]*Control{ &a.control, &b.control };
+    const place = [_]GridPos{ .{ .col = 0 }, .{ .col = 1 } };
+    var g = Grid.init(&cols, &rows, &kids, &place);
+    g.theme = &grid_dense_theme; // density.gap = 1
+    // spacing_col is null ⇒ seeded to 1
+    _ = g.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
+    g.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 5 });
+    try testing.expectEqual(@as(u16, 0), a.control.rect.x); // col0 at x=0
+    try testing.expectEqual(@as(u16, 6), b.control.rect.x); // col0_w=5 + gap=1
+}
+
+test "Grid: null spacing_row seeds gap from theme.density.gap" {
+    var a = TextBlock.init("A");
+    var b = TextBlock.init("B");
+    const cols = [_]Track{.auto};
+    const rows = [_]Track{ .{ .fixed = 3 }, .{ .fixed = 3 } };
+    const kids = [_]*Control{ &a.control, &b.control };
+    const place = [_]GridPos{ .{ .row = 0, .col = 0 }, .{ .row = 1, .col = 0 } };
+    var g = Grid.init(&cols, &rows, &kids, &place);
+    g.theme = &grid_dense_theme; // density.gap = 1
+    _ = g.control.measure(.{ .w = 20, .h = 40 }, core.layout.cell);
+    g.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 40 });
+    try testing.expectEqual(@as(u16, 0), a.control.rect.y); // row0 at y=0
+    try testing.expectEqual(@as(u16, 4), b.control.rect.y); // row0_h=3 + gap=1
+}
+
+test "Grid: explicit spacing_col=0 wins over theme density (non-breaking)" {
+    var a = TextBlock.init("A");
+    var b = TextBlock.init("B");
+    const cols = [_]Track{ .{ .fixed = 5 }, .{ .fixed = 5 } };
+    const rows = [_]Track{.auto};
+    const kids = [_]*Control{ &a.control, &b.control };
+    const place = [_]GridPos{ .{ .col = 0 }, .{ .col = 1 } };
+    var g = Grid.init(&cols, &rows, &kids, &place);
+    g.theme = &grid_dense_theme; // density.gap = 1
+    g.spacing_col = 0; // explicit wins: no gap
+    _ = g.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
+    g.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 5 });
+    try testing.expectEqual(@as(u16, 5), b.control.rect.x); // col0_w=5 + gap=0
+}
+
+// ── fillBackground test ──────────────────────────────────────────────────────────────────────────
+
+const grid_blue_theme = core.Theme{
+    .bg = .blue, .fg = .white, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .white, .bevel_light = .white, .bevel_dark = .black,
+};
+
+test "Grid: render fills background with surface theme.bg before children" {
+    var a = TextBlock.init("A");
+    const cols = [_]Track{ .{ .fixed = 5 } };
+    const rows = [_]Track{ .{ .fixed = 3 } };
+    const kids = [_]*Control{&a.control};
+    const place = [_]GridPos{.{ .col = 0, .row = 0 }};
+    var g = Grid.init(&cols, &rows, &kids, &place);
+    _ = g.control.measure(.{ .w = 10, .h = 5 }, core.layout.cell);
+    g.control.arrange(.{ .x = 0, .y = 0, .w = 5, .h = 3 });
+    var s = try Surface.init(testing.allocator, 5, 3);
+    defer s.deinit(testing.allocator);
+    s.theme = &grid_blue_theme;
+    g.control.render(&s);
+    // Row 1 is background (text only at row 0, col 0); should carry bg = .blue
+    try testing.expectEqual(core.Color.blue, s.at(1, 1).bg);
+    try testing.expectEqual(core.Color.blue, s.at(4, 2).bg);
 }

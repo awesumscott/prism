@@ -34,7 +34,18 @@ pub const StackPanel = struct {
     orientation: Orientation = .vertical,
     /// Gap between successive children along the stacking axis, in abstract layout units.
     /// Scaled by `unit_h` (vertical) or `unit_w` (horizontal) during Measure/Arrange.
-    spacing: u16 = 0,
+    /// `null` (the default) seeds the gap from `theme.density.gap` at measure time — the theme
+    /// seeded via the `theme` field below. An explicit value (including 0) always wins, preserving
+    /// the non-breaking contract for callers that set it today.
+    spacing: ?u16 = null,
+    /// Theme pointer used to resolve `density.gap` when `spacing` is null. Defaults to the built-in
+    /// default theme (density 0/0). Set it to `s.theme` before measure if you want the theme's gap to
+    /// flow through without setting `spacing` explicitly. The surface's own theme governs colors;
+    /// this field only governs the layout gap seeding.
+    theme: *const core.Theme = core.default_theme,
+    /// Resolved spacing in abstract units, set once per `measureFn` call. `arrangeFn` reads it
+    /// (Arrange has no ctx, and the cell-context unit scale is 1 so no scaling is needed there).
+    spacing_resolved: u16 = 0,
     /// Per-child layout attributes, parallel to `children`. Entries past `.len` use defaults.
     child_attrs: []const ChildAttrs = &.{},
 
@@ -50,9 +61,14 @@ pub const StackPanel = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *StackPanel = @fieldParentPtr("control", c);
+        // Resolve spacing: explicit value wins; null falls back to the density gap from `self.theme`.
+        // Callers that want theme-driven density set `panel.theme = s.theme` before calling measure.
+        // The zero default theme has density 0/0, so existing tests with no theme set are unaffected.
+        const sp_abs: u16 = self.spacing orelse self.theme.density.gap;
+        self.spacing_resolved = sp_abs;
         const gap = switch (self.orientation) {
-            .vertical => self.spacing *| ctx.unit_h,
-            .horizontal => self.spacing *| ctx.unit_w,
+            .vertical => sp_abs *| ctx.unit_h,
+            .horizontal => sp_abs *| ctx.unit_w,
         };
         var main: u16 = 0;
         var cross: u16 = 0;
@@ -104,6 +120,8 @@ pub const StackPanel = struct {
         // NOTE: LayoutContext is not threaded to Arrange in this protocol. For the cell context
         // (unit_w = unit_h = 1) the spacing value in abstract units equals the pixel count, which
         // is correct. A pixel-projection adoption that threads ctx to Arrange can scale here.
+        // We use `spacing_resolved` (set by measureFn) so explicit + density-seeded agree.
+        const sp = self.spacing_resolved;
         switch (self.orientation) {
             .vertical => {
                 var y = final.y;
@@ -111,7 +129,7 @@ pub const StackPanel = struct {
                 for (self.children, 0..) |child, i| {
                     if (y >= bottom) break;
                     const attrs = self.attrsAt(i);
-                    if (i > 0) y +|= self.spacing;
+                    if (i > 0) y +|= sp;
                     if (y >= bottom) break;
                     y +|= attrs.margin.top;
                     if (y >= bottom) {
@@ -135,7 +153,7 @@ pub const StackPanel = struct {
                 for (self.children, 0..) |child, i| {
                     if (x >= right) break;
                     const attrs = self.attrsAt(i);
-                    if (i > 0) x +|= self.spacing;
+                    if (i > 0) x +|= sp;
                     if (x >= right) break;
                     x +|= attrs.margin.left;
                     if (x >= right) {
@@ -177,6 +195,10 @@ pub const StackPanel = struct {
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const StackPanel = @fieldParentPtr("control", c);
+        // Fill the panel's background before children render (the `theme.bg` consumer for a region
+        // root). Uses the surface's theme, not self.theme, so the rendering theme governs color.
+        // Only paint if the rect is non-zero (guard: w==0/h==0 means not arranged yet).
+        if (c.rect.w > 0 and c.rect.h > 0) s.theme.fillBackground(s, c.rect);
         for (self.children) |child| child.render(s);
     }
     fn childrenFn(c: *const Control) []const *Control {
@@ -381,4 +403,104 @@ test "StackPanel(vertical): Center alignment applies on the width (cross) axis" 
     panel.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 10 });
     try testing.expectEqual(@as(u16, 2), a.control.rect.w); // sized to desired w=2
     try testing.expectEqual(@as(u16, 4), a.control.rect.x); // centered in 10: (10-2)/2 = 4
+}
+
+// ── density seeding tests ────────────────────────────────────────────────────────────────────────
+
+// A theme with density.gap = 1 (mirroring the `classic` preset's contract).
+const sp_dense_theme = core.Theme{
+    .bg = .white, .fg = .black, .accent = .blue, .danger = .red,
+    .hover = .cyan, .border = .black, .bevel_light = .white, .bevel_dark = .black,
+    .density = .{ .pad = 1, .gap = 1 },
+};
+
+test "StackPanel: null spacing seeds gap from theme.density.gap (vertical)" {
+    // With null spacing and a theme that has density.gap=1, children are spaced 1 apart.
+    var a = TextBlock.init("a"); // desired h=1
+    var b = TextBlock.init("b"); // desired h=1
+    var panel = StackPanel.init(&.{ &a.control, &b.control });
+    panel.theme = &sp_dense_theme; // density.gap = 1
+    const d = panel.control.measure(.{ .w = 20, .h = 30 }, core.layout.cell);
+    // total h = 1 (a) + gap=1 + 1 (b) = 3
+    try testing.expectEqual(@as(u16, 3), d.h);
+    panel.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 30 });
+    try testing.expectEqual(@as(u16, 0), a.control.rect.y);
+    try testing.expectEqual(@as(u16, 2), b.control.rect.y); // h=1 + gap=1
+}
+
+test "StackPanel: null spacing seeds gap from theme.density.gap (horizontal)" {
+    var a = TextBlock.init("a"); // desired w=1
+    var b = TextBlock.init("b"); // desired w=1
+    var panel = StackPanel.init(&.{ &a.control, &b.control });
+    panel.orientation = .horizontal;
+    panel.theme = &sp_dense_theme; // density.gap = 1
+    const d = panel.control.measure(.{ .w = 30, .h = 5 }, core.layout.cell);
+    // total w = 1 + gap=1 + 1 = 3
+    try testing.expectEqual(@as(u16, 3), d.w);
+    panel.control.arrange(.{ .x = 0, .y = 0, .w = 30, .h = 5 });
+    try testing.expectEqual(@as(u16, 0), a.control.rect.x);
+    try testing.expectEqual(@as(u16, 2), b.control.rect.x); // w=1 + gap=1
+}
+
+test "StackPanel: explicit spacing=0 wins over theme density (non-breaking)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var panel = StackPanel.init(&.{ &a.control, &b.control });
+    panel.theme = &sp_dense_theme; // density.gap = 1
+    panel.spacing = 0; // explicit override: 0 gap, beats the theme
+    const d = panel.control.measure(.{ .w = 20, .h = 30 }, core.layout.cell);
+    // spacing=0 explicit ⇒ total h = 1 + 0 + 1 = 2 (theme density NOT used)
+    try testing.expectEqual(@as(u16, 2), d.h);
+    panel.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 30 });
+    try testing.expectEqual(@as(u16, 0), a.control.rect.y);
+    try testing.expectEqual(@as(u16, 1), b.control.rect.y); // no gap: explicit wins
+}
+
+test "StackPanel: explicit spacing=2 wins over theme density (non-breaking)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var panel = StackPanel.init(&.{ &a.control, &b.control });
+    panel.theme = &sp_dense_theme; // density.gap = 1
+    panel.spacing = 2; // explicit override: 2 gap beats the theme's 1
+    const d = panel.control.measure(.{ .w = 20, .h = 30 }, core.layout.cell);
+    // spacing=2 explicit ⇒ total h = 1 + 2 + 1 = 4
+    try testing.expectEqual(@as(u16, 4), d.h);
+    panel.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 30 });
+    try testing.expectEqual(@as(u16, 3), b.control.rect.y); // h=1 + gap=2
+}
+
+// ── fillBackground tests ─────────────────────────────────────────────────────────────────────────
+
+const sp_blue_theme = core.Theme{
+    .bg = .blue, .fg = .white, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .white, .bevel_light = .white, .bevel_dark = .black,
+};
+
+test "StackPanel: render fills background with surface theme.bg before children" {
+    // Cells not written by text should carry the theme.bg color after render.
+    var a = TextBlock.init("hi"); // renders at (0,0), length 2
+    var panel = StackPanel.init(&.{&a.control});
+    _ = panel.control.measure(.{ .w = 5, .h = 3 }, core.layout.cell);
+    panel.control.arrange(.{ .x = 0, .y = 0, .w = 5, .h = 3 });
+    var s = try Surface.init(testing.allocator, 5, 3);
+    defer s.deinit(testing.allocator);
+    s.theme = &sp_blue_theme; // bg = .blue
+    panel.control.render(&s);
+    // Row 1 and row 2 are pure background (no text there): must be .blue
+    try testing.expectEqual(core.Color.blue, s.at(0, 1).bg);
+    try testing.expectEqual(core.Color.blue, s.at(4, 2).bg);
+    // Text renders on top at row 0 (cell 0 has 'h'); the glyph is still there
+    try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "h"));
+}
+
+test "StackPanel: no fillBackground when rect is zero (zero-size guard)" {
+    var a = TextBlock.init("x");
+    var panel = StackPanel.init(&.{&a.control});
+    _ = panel.control.measure(.{ .w = 5, .h = 3 }, core.layout.cell);
+    panel.control.arrange(.{ .x = 0, .y = 0, .w = 0, .h = 0 }); // zero size = not arranged
+    var s = try Surface.init(testing.allocator, 5, 3);
+    defer s.deinit(testing.allocator);
+    s.theme = &sp_blue_theme;
+    panel.control.render(&s); // must not panic or write
+    try testing.expectEqual(core.Color.default, s.at(0, 0).bg); // untouched
 }
