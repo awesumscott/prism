@@ -8,6 +8,35 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — fan-out campaign: virtualization, full Unicode, pixel backend, a11y, native scrollbar, control deepening (2026-06-19, `arm-uconsole`)
+A parallel fan-out wave of library tails (all host-tested + `-Dtarget=x86_64-windows-gnu` cross-build green):
+- **TreeView / TableView virtualization** — windowed visible-range render (`scroll_top` + overscan; full
+  content extent still reported to `ScrollViewer`); large datasets render only the viewport. 10 host tests.
+- **Full UAX-#29 grapheme segmentation** (`text/unicode.zig`, Unicode 15.1) — all rules GB1–GB13 + GB999,
+  Hangul LV/LVT, InCB Indic conjuncts (GB9c), Extended_Pictographic ZWJ (GB11); the `charWidth`/
+  `GraphemeIterator` seam unchanged. 22 vectors (20 verbatim from GraphemeBreakTest). Property-table gaps
+  (rarer Indic scripts, full ext-pic set) ride a `gen-unicode.py` resync — conservative-correct meanwhile.
+- **Pixel `Surface` backend** (`render/pixel_surface.zig`) — pixel-native `fillRect`/`blit`/`drawTextPixel`
+  + a `CellAdapter` bridging the cell render vtable to pixels + a `FontMetrics` seam for a future TTF atlas.
+- **`A11yReader`** (`semantic/a11y_reader.zig`) — an AT-style consumer over `semanticView`: a flat
+  reading-order transcript (role/name/state/cap-attenuated verbs); load-bearing structural-redaction guard
+  (a secret subtree's name never reaches the sink). Proves a11y + agent-substrate share one cap-gate.
+- **ScrollBar → native `SCROLLBAR`** (win32, the named open native item) — own `WidgetKind.scrollbar`
+  (exhaustiveness-guarded across `mappedClass`/realize/`sync`/`wndProc`), `SetScrollInfo` proportional thumb,
+  `WM_HSCROLL`/`WM_VSCROLL` routed by kind. (SBS_*/SB_*/SIF_* guess-list recorded for the next real-Windows
+  pass; NumericUpDown/ToolBar deferred — need a multi-HWND buddy realize map.)
+- **TextInput** — mid-text caret, shift-selection (inverted render), in-toolkit cut/copy/paste (Ctrl-X/C/V).
+  Multi-line + OS-clipboard bridge deferred.
+- **SplitView pointer-drag**, **PropertyGrid inline editing** (TextInput inlay + commit/cancel),
+  **TextArea `out_sig`** (multi-line value carrier).
+- **ContextMenu submenu expansion** (branch items → nested overlay menu) + new **`CompletionPopup`**
+  (floating candidate list, the Repl/completion seam).
+- **Multi-window measure-font threading** — `LayoutContext` now carries a `(textWidthFn, text_ctx)` pair;
+  the win32 backend's module-level `measure_font` global is gone (per-window `WinMeasureCtx`). Layout-protocol
+  change, all call sites swept; `ctx.textWidth(str)` call-shape preserved via a method.
+- **List selection model** (`selected` + `Signal(usize)`, up/down + confirm), **ScrollViewer row-band scratch**
+  (viewport-sized, not full-extent), **WrapPanel** cap-graceful break-table (>256 children).
+
 ## prism — control-deepening tails: TableView sort, ScrollViewer gutter, MessageBox modal (2026-06-19, `arm-uconsole`)
 - **TableView column sort** — clickable headers (`clickHeader`/`'s'` key) toggle asc/desc, building a stable
   row-index permutation (`std.sort.block`; caller `rows` never mutated); the active header shows a `▲`/`▼`
