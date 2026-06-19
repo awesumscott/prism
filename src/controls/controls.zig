@@ -78,6 +78,20 @@ pub const TextAreaTyped = @import("text_area.zig").TextAreaTyped;
 pub const PropertyGrid = @import("property_grid.zig").PropertyGrid;
 pub const PropertyRow = @import("property_grid.zig").PropertyRow;
 pub const Spinner = @import("spinner.zig").Spinner;
+// ── date/time/color composite cell controls (append-only) ────────────────────────────────────────
+pub const Calendar = @import("calendar.zig").Calendar;
+pub const weekdayOf1st = @import("calendar.zig").weekdayOf1st;
+pub const daysInMonth = @import("calendar.zig").daysInMonth;
+pub const CAL_MIN_W = @import("calendar.zig").CAL_MIN_W;
+pub const CAL_ROWS = @import("calendar.zig").CAL_ROWS;
+pub const DatePicker = @import("date_picker.zig").DatePicker;
+pub const DATE_PICKER_H = @import("date_picker.zig").DATE_PICKER_H;
+pub const TimePicker = @import("time_picker.zig").TimePicker;
+pub const TIME_PICKER_W = @import("time_picker.zig").TIME_PICKER_W;
+pub const ColorPicker = @import("color_picker.zig").ColorPicker;
+pub const COLOR_PICKER_W = @import("color_picker.zig").COLOR_PICKER_W;
+pub const COLOR_PICKER_H = @import("color_picker.zig").COLOR_PICKER_H;
+pub const PALETTE = @import("color_picker.zig").PALETTE;
 
 test {
     _ = @import("text_block.zig");
@@ -117,4 +131,8 @@ test {
     _ = @import("text_area.zig");
     _ = @import("property_grid.zig");
     _ = @import("spinner.zig");
+    _ = @import("calendar.zig");
+    _ = @import("date_picker.zig");
+    _ = @import("time_picker.zig");
+    _ = @import("color_picker.zig");
 }
