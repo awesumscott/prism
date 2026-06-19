@@ -18,6 +18,11 @@ pub const GroupBox = @import("group_box.zig").GroupBox;
 pub const TabControl = @import("tab_control.zig").TabControl;
 pub const TabPage = @import("tab_control.zig").Page;
 pub const ScrollViewer = @import("scroll_viewer.zig").ScrollViewer;
+// data controls (compose children + custom render): a hierarchical tree, a columned grid
+pub const TreeView = @import("tree_view.zig").TreeView;
+pub const TreeNode = @import("tree_view.zig").TreeNode;
+pub const TableView = @import("table_view.zig").TableView;
+pub const Column = @import("table_view.zig").Column;
 
 const panels = @import("panels/panels.zig");
 pub const StackPanel = panels.StackPanel;
@@ -56,6 +61,8 @@ test {
     _ = @import("group_box.zig");
     _ = @import("tab_control.zig");
     _ = @import("scroll_viewer.zig");
+    _ = @import("tree_view.zig");
+    _ = @import("table_view.zig");
     _ = panels;
     _ = decorators;
 }
