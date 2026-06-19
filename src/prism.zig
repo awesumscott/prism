@@ -121,6 +121,10 @@ pub const message_box = controls.message_box; // prism.message_box.Request / .Re
 pub const menu = controls.menu; // prism.menu.MenuItem / .parseMnemonic
 pub const SplitView = controls.SplitView; // two-pane layout with a draggable 1-cell divider
 pub const SplitViewOrientation = controls.SplitViewOrientation; // .horizontal (side-by-side) / .vertical (stacked)
+pub const Breadcrumb = controls.Breadcrumb;
+pub const BreadcrumbSegment = controls.BreadcrumbSegment; // { label, action } — one step in the trail
+pub const Pagination = controls.Pagination;
+pub const Stepper = controls.Stepper;
 
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
 pub const FocusRing = @import("input/input.zig").FocusRing;

@@ -61,6 +61,10 @@ pub const message_box = @import("message_box.zig");
 pub const menu = @import("menu.zig");
 pub const SplitView = @import("split_view.zig").SplitView;
 pub const SplitViewOrientation = @import("split_view.zig").Orientation;
+pub const Breadcrumb = @import("breadcrumb.zig").Breadcrumb;
+pub const BreadcrumbSegment = @import("breadcrumb.zig").Segment;
+pub const Pagination = @import("pagination.zig").Pagination;
+pub const Stepper = @import("stepper.zig").Stepper;
 
 test {
     _ = @import("text_block.zig");
@@ -89,4 +93,7 @@ test {
     _ = @import("message_box.zig");
     _ = @import("menu.zig");
     _ = @import("split_view.zig");
+    _ = @import("breadcrumb.zig");
+    _ = @import("pagination.zig");
+    _ = @import("stepper.zig");
 }
