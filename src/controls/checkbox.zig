@@ -109,7 +109,10 @@ pub const Checkbox = struct {
         const self: *const Checkbox = @fieldParentPtr("control", c);
         const r = c.rect;
         const end = r.x +| r.w;
-        const col: Color = if (c.sem_state.focused) .yellow else self.fg; // focus cue (fg, diff-visible)
+        // Theme-resolved: focus → accent, otherwise the theme's fg (an explicit per-instance `fg`
+        // override, ≠ .default, still wins).
+        const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
+        const col: Color = if (c.sem_state.focused) s.theme.color(.accent) else base;
         const m = self.currentMarks();
         const box = if (self.checked) m.on else m.off;
         const x = render.drawText(s, r.x, r.y, end, box, col);
