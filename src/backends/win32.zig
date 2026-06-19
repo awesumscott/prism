@@ -512,8 +512,14 @@ fn gdiTextWidth(s: []const u8) u16 {
     return @intCast(@max(0, sz.cx));
 }
 
+// A native control's box is TALLER than the bare glyph cell — an edit/combo/button carries border + 3D
+// padding (the VB6 "a combobox is a few px taller than a textbox" observation), so a slot of just the
+// font's tmHeight makes the combo overflow downward onto the control below it. Pad the per-control layout
+// slot by the standard control chrome so each native widget gets its real height (text still draws at the
+// font size; this only sizes the slot, and only in the win32 pixel projection — the cell path is unaffected).
+const CONTROL_CHROME_PX: u16 = 8;
 fn pxLineHeight() u16 {
-    return measure_line_h;
+    return measure_line_h +| CONTROL_CHROME_PX;
 }
 
 /// Prime `measure_font` + `measure_line_h` from the window's GUI font (DEFAULT_GUI_FONT — the same font
