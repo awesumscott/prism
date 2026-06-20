@@ -53,6 +53,9 @@ pub const WidgetKind = enum {
     // GtkSpinButton); the descriptor carries `value` (current raw value), `nud_min`/`nud_max` (range bounds),
     // and `nud_step`. Two HWNDs per control: a buddy EDIT (at the arranged rect) + the updown spinner
     // (auto-positioned alongside the EDIT by UDM_SETBUDDY; stored as WidgetEntry.buddy_hwnd).
+    toolbar, // horizontal button strip (ToolBar → win32 ToolbarWindow32 via TB_ADDBUTTONS; the descriptor
+    // carries `items` (the button labels, one per child with a non-empty text); clicking a button id fires
+    // .invoke on the matching child. GUESS-LIST: TB_* / TBBUTTON constants for the next real-Windows pass.
 };
 
 /// One node of a `.tree` descriptor's flattened forest: its `label`, its `depth` (0 = a root), and whether
