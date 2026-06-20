@@ -34,6 +34,7 @@ const fb = @import("framebuffer.zig");
 
 const BitmapFont = fb.BitmapFont;
 pub const font8x8 = fb.font8x8;
+pub const font8x16 = fb.font8x16;
 pub const default_palette = fb.default_palette;
 pub const paletteIndex = fb.paletteIndex;
 
@@ -132,19 +133,25 @@ pub const FontMetrics = struct {
     font: BitmapFont,
 };
 
-fn bitmapTextWidth(_: ?*const anyopaque, str: []const u8) u16 {
-    // Fixed cell width: count Unicode codepoints × the bitmap font's cell_w (8 pixels each).
-    // Reports in PIXELS (the pixel LayoutContext unit).
-    const w: u16 = font8x8.cell_w;
-    var n: u16 = 0;
-    var i: usize = 0;
-    while (i < str.len) {
-        const len = std.unicode.utf8ByteSequenceLength(str[i]) catch 1;
-        n +|= w;
-        i += len;
-    }
-    return n;
+/// Generic fixed-cell text width: count Unicode codepoints × `cell_w` pixels. The `cell_w` is a
+/// comptime parameter so each font's `textWidth` is a distinct, monomorphized function pointer.
+/// Reports in PIXELS (the pixel LayoutContext unit).
+fn fixedTextWidth(comptime cell_w: u16) *const fn (?*const anyopaque, []const u8) u16 {
+    return struct {
+        fn f(_: ?*const anyopaque, str: []const u8) u16 {
+            var n: u16 = 0;
+            var i: usize = 0;
+            while (i < str.len) {
+                const len = std.unicode.utf8ByteSequenceLength(str[i]) catch 1;
+                n +|= cell_w;
+                i += len;
+            }
+            return n;
+        }
+    }.f;
 }
+
+const bitmapTextWidth = fixedTextWidth(font8x8.cell_w);
 
 fn bitmapGlyphDraw(
     pixels: []u32,
@@ -185,6 +192,17 @@ pub const font8x8_metrics = FontMetrics{
     .line_height = 8, // font8x8.cell_h = 8
     .glyphDraw = bitmapGlyphDraw,
     .font = font8x8,
+};
+
+/// Font metrics wrapping `font8x16` (the larger 8×16 bitmap font from `framebuffer.zig`) — the
+/// legibility upgrade: same 8-px advance, DOUBLE the line height (16 px). A selectable drop-in for
+/// `font8x8_metrics` at any `PixelSurface`/`LayoutContext` seam; `glyphDraw` is the same
+/// `bitmapGlyphDraw` (it reads `cell_w`/`cell_h` from the passed font, so it rasterizes all 16 rows).
+pub const font8x16_metrics = FontMetrics{
+    .textWidth = fixedTextWidth(font8x16.cell_w),
+    .line_height = 16, // font8x16.cell_h = 16
+    .glyphDraw = bitmapGlyphDraw,
+    .font = font8x16,
 };
 
 /// Build a pixel `LayoutContext` from `FontMetrics`. Thread this into `control.measure()` so
@@ -673,4 +691,70 @@ test "rgba: builds a packed pixel from channels" {
     try testing.expectEqual(@as(Rgba, 0xFF8000), rgba(0xFF, 0x80, 0x00));
     try testing.expectEqual(@as(Rgba, 0x000000), rgba(0, 0, 0));
     try testing.expectEqual(@as(Rgba, 0xFFFFFF), rgba(0xFF, 0xFF, 0xFF));
+}
+
+test "font8x16_metrics: a selectable larger FontMetrics (8-px advance, 16-px line)" {
+    // Same width seam (8 px/glyph) but DOUBLE the line height — the legibility upgrade. textWidth
+    // counts codepoints × 8; line_height is 16; the backing font is the 8×16 BitmapFont.
+    try testing.expectEqual(@as(u16, 16), font8x16_metrics.line_height);
+    try testing.expectEqual(@as(u8, 16), font8x16_metrics.font.cell_h);
+    try testing.expectEqual(@as(u8, 8), font8x16_metrics.font.cell_w);
+    // "hello" → 5 × 8 = 40 px wide (advance matches font8x8; only height grew).
+    try testing.expectEqual(@as(u16, 40), font8x16_metrics.textWidth(null, "hello"));
+    // Multibyte codepoints still count as one cell each (a box glyph is 3 UTF-8 bytes).
+    try testing.expectEqual(@as(u16, 8), font8x16_metrics.textWidth(null, "─"));
+}
+
+test "font8x16_metrics: layoutContext yields a 16-px line height" {
+    const ctrls = @import("../controls/controls.zig");
+    var tb = ctrls.TextBlock.init("hi");
+    const pctx = layoutContext(font8x16_metrics);
+    const d = tb.control.measure(.{ .w = 200, .h = 200 }, pctx);
+    try testing.expectEqual(@as(u16, 16), d.w); // 2 chars × 8 px
+    try testing.expectEqual(@as(u16, 16), d.h); // 1 line × 16-px line_height
+}
+
+test "font8x16_metrics: PixelSurface draws the taller glyph pattern" {
+    // Select the larger metrics on the surface and draw '─'. The mid row (7) of the 16-tall cell is
+    // lit across all 8 columns; the same glyph under font8x8 lights row 3 of an 8-tall cell — so this
+    // both proves selection works AND that the pattern is the LARGER one.
+    var ps = try PixelSurface.init(testing.allocator, 8, 16);
+    defer ps.deinit(testing.allocator);
+    ps.metrics = font8x16_metrics;
+
+    const white: Rgba = 0xFFFFFF;
+    const black: Rgba = 0x000000;
+    ps.drawTextPixel(0, 0, 8, 16, "─", white, black);
+
+    // Mid row (7) lit across all columns; the 8×8 font's row 3 is NOT specially lit here.
+    var x: u32 = 0;
+    while (x < 8) : (x += 1) try testing.expectEqual(white, ps.get(x, 7));
+    try testing.expectEqual(black, ps.get(0, 0)); // top row background
+    try testing.expectEqual(black, ps.get(0, 15)); // bottom row background
+}
+
+test "font8x16_metrics: CellAdapter tiles cells at the 16-tall pitch" {
+    // A 16×32 px surface = 2×2 cell grid at 8×16. Render a glyph into cell (1,1) → pixel origin (8,16),
+    // confirming the adapter uses the metrics' 16-px cell height (not 8).
+    var ps = try PixelSurface.init(testing.allocator, 16, 32);
+    defer ps.deinit(testing.allocator);
+    ps.metrics = font8x16_metrics;
+    ps.theme = &default_pixel_theme;
+
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+    // 16/8 = 2 cols, 32/16 = 2 rows
+    try testing.expectEqual(@as(u16, 2), adapter.surface.w);
+    try testing.expectEqual(@as(u16, 2), adapter.surface.h);
+
+    adapter.surface.putCluster(1, 1, "█", 1, .red, .default); // full block in the bottom-right cell
+    adapter.flush();
+
+    const red = default_palette[paletteIndex(.red, false)];
+    // Cell (1,1) origin = (8,16); the full block fills it — check a pixel well inside it.
+    try testing.expectEqual(red, ps.get(12, 24));
+    try testing.expectEqual(red, ps.get(8, 16)); // top-left of that cell
+    try testing.expectEqual(red, ps.get(15, 31)); // bottom-right corner of the surface
+    // Cell (0,0) is blank → background.
+    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(0, 0));
 }
