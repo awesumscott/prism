@@ -178,8 +178,14 @@ pub const NumericUpDown = struct {
             break :blk ctx.textWidth(tmp.formatValue(&buf));
         };
         const val_w: u16 = @max(fmt_max, fmt_min);
-        // + 1 space + 2 spinner glyphs (▲▼ or ^v, each 1 column in cell context)
-        const total: u16 = val_w +| 1 +| 2;
+        // Spinner glyph widths: measure through ctx so the pixel projection gets real px widths,
+        // not the raw cell-unit constant 2 that was here before (the owner-draw cross-projection bug:
+        // a raw count == device-pixels only in the cell unit; in px mode each glyph may be 8+ px wide).
+        const tier = glyphs.current();
+        const up_g: []const u8 = if (tier == .ascii7) "^" else "\xe2\x96\xb2"; // ▲
+        const dn_g: []const u8 = if (tier == .ascii7) "v" else "\xe2\x96\xbc"; // ▼
+        const spin_w: u16 = ctx.textWidth(up_g) +| ctx.textWidth(dn_g);
+        const total: u16 = val_w +| ctx.textWidth(" ") +| spin_w;
         return .{
             .w = @min(total, avail.w),
             .h = if (avail.h == 0) 0 else ctx.line_height,
@@ -349,4 +355,34 @@ test "NumericUpDown: renders value text + spinner glyphs (ascii7)" {
     try testing.expectEqualStrings(" ", s.at(2, 0).glyph());
     try testing.expectEqualStrings("^", s.at(3, 0).glyph());
     try testing.expectEqualStrings("v", s.at(4, 0).glyph());
+}
+
+// ── REVERT-PROOF: owner-draw ctx routing ─────────────────────────────────────────────────────────
+// This test proves that `measureFn` routes the spinner glyph widths through `ctx.textWidth` rather
+// than using a raw cell-unit constant (the `+| 1 +| 2` that was here before the fix). A pixel-native
+// projection supplies a scaled `LayoutContext` where each character is 4 units wide; the measured
+// width MUST reflect the actual glyph widths, not the raw cell count of 2.
+//
+// REVERT-PROOF: revert the measureFn to use `+| 1 +| 2` instead of `ctx.textWidth(...)` and this
+// test fails: with the scaled ctx, the spinner contribution should be 4+4=8 but the old code gives 2.
+test "NumericUpDown REVERT-PROOF: measureFn routes spinner glyphs through ctx.textWidth (not raw constants)" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7); // ascii7 glyphs: "^" and "v" are each 1 cell column (but N px in pixel ctx)
+    defer glyphs.mode = saved;
+
+    // A scaled layout context: every character is 4 units wide (simulates a pixel backend with 4px/char).
+    const scaled_textWidth = struct {
+        fn f(s: []const u8) u16 {
+            return @as(u16, @intCast(s.len)) *| 4;
+        }
+    }.f;
+    const px_ctx = core.LayoutContext{ .textWidth = scaled_textWidth, .line_height = 8 };
+
+    var nud = NumericUpDown.init(0, 9, 1, 5); // value "5" → 1 char × 4 = 4 units wide
+    const d = nud.control.measure(.{ .w = 200, .h = 8 }, px_ctx);
+    // Expected: textWidth("5")=4 + textWidth(" ")=4 + textWidth("^")=4 + textWidth("v")=4 = 16.
+    // With the OLD raw `+| 1 +| 2` the result would be 4 + 1 + 2 = 7. The ctx-routed fix gives 16.
+    try testing.expectEqual(@as(u16, 16), d.w);
+    // Height must also follow ctx.line_height = 8, not the raw cell height 1.
+    try testing.expectEqual(@as(u16, 8), d.h);
 }
