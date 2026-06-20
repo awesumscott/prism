@@ -8,6 +8,24 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — win32 control gallery ported to the Views format (2026-06-20, `arm-uconsole`)
+- **The win32 control gallery is now a View** (`examples/gallery_view.zig` + thinned `examples/win32_gallery.zig`).
+  Ports the gallery demo from the inline/file-scope-`g_*` style to the **View + typed view-model** format
+  (`docs/views.md`): a `GalleryVM` (typed signals + command methods, the double-buffered text-signal pattern)
+  + a `GalleryView` that owns the whole control subtree, stores the received `*VM`, exposes `root()`, and has
+  a `deinit()` that unbinds every subscription (zero dangling subs after teardown — proven). The interactive
+  units (counter buttons, checkbox, slider+progress on a shared signal, radio group, combo) became VM
+  signals + commands bound in the View; commands reach the VM via the opaque `control.ctx`/`Action.handler`
+  wiring (no `@fieldParentPtr`). `win32_gallery.zig` is reduced to a thin native host: `init` the View,
+  `present(view.root())`, pump — the win32 native projection (manifest/rc, owner-draw, comctl32-v6) unchanged.
+  **The View imports only `prism` — projection-agnostic**, so the cell/framebuffer hosts can reuse it
+  verbatim. Host-tested via a new `gallery_view` test root (examples aren't otherwise in the test build),
+  incl. a **revert-proof**: invoking the +button's action reaches the VM through `control.ctx` — remove the
+  ctx wire and it can't. 779/779 host tests, `-Dtarget=x86_64-windows-gnu` cross-build clean.
+  **Deferred:** `win32_window.zig` (its handlers retitle the host `Window`, so `ctx=the Window` fights the
+  View's `ctx=self` contract — needs the host `Window` threaded through the VM); hosting `gallery_view` from
+  the cell + framebuffer projections too (to prove "one View, all hosts" beyond win32).
+
 ## prism — glyph-atlas font backend (proportional text) (2026-06-20, `arm-uconsole`)
 - **Glyph-atlas font backend** (`render/glyph_atlas.zig`) — the variable-advance follow-on to the 8×16
   bitmap font, plugging into the live `FontMetrics`/`PixelSurface` seam. A pre-baked u8 **coverage sheet**
