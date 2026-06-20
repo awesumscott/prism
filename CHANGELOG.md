@@ -8,6 +8,20 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — win32_window is now a thin host over WindowView + dynamic controls (2026-06-20, `arm-uconsole`)
+- **`win32_window.zig` rewritten as a thin host over `WindowView`/`WindowVM`** (~160 lines of inline handlers +
+  file-scope globals → ~75 lines of pure host wiring): `try view.init(&vm, alloc)`, wire the retitle callback
+  (`vm.retitle_fn`/`retitle_ctx = &window`), `present(view.root())`, pump, `view.deinit()` before
+  `w.deinit()` (correct lifetime — the View releases subscriptions + its arena before the window). All layout/
+  handlers/bindings now live in the View; menus (native `MessageBox`, own the HWND) stay a host concern.
+- **`WindowView.init` made fallible with an allocator** (`init(self, vm, alloc) !void`, all call sites updated)
+  + the **third grid cell populated with a real `TreeView`** (src/ expanded, 4 rows) **+ `TableView`** (Name/Size,
+  2 rows), backed by a View-owned inline `ArenaAllocator` (freed in `deinit`); node data is View-inline so the
+  controls' caller-supplied slices outlive them without extra heap. Two new revert-proofs guard the dynamic-
+  control wiring (remove it → `rows.len == 0` → fail), incl. a semantic-face check (the TableView exposes 2
+  `.listitem`s). 785/785 host tests, cross-build clean. **Deferred:** thread `vm` to the host so `onMenuOpen`
+  can `vm.announce` (currently a no-op, was decoration); re-add the `Card` owner-draw control to the third cell.
+
 ## prism — win32 GUI exes default to the Windows subsystem (no console window) (2026-06-20, `arm-uconsole`)
 - **`build.zig`:** the win32 GUI executables (`win32_window`, `win32_gallery`) now build with the **`.Windows`
   linker subsystem by default** — no spurious console window pops up beside the GUI (`exe.subsystem = .Windows`,
