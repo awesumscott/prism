@@ -21,6 +21,12 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
+    // Win32 GUI executables default to the WINDOWS subsystem (no console window beside the GUI).
+    // Pass `-Dwin32console=true` to switch them to CONSOLE — useful when you want stdout/stderr or
+    // `std.debug.print` output during development.  Non-win32 exes (cell, fb, terminal, test) are
+    // unaffected; they stay console-subsystem unconditionally.
+    const win32console = b.option(bool, "win32console", "Win32 GUI exes: use CONSOLE subsystem (default: false = WINDOWS)") orelse false;
+
     // The platform-free library, importable by other annex projects / the eventual Enix adoption.
     const prism = b.addModule("prism", .{
         .root_source_file = b.path("src/prism.zig"),
@@ -99,6 +105,11 @@ pub fn build(b: *std.Build) void {
                 mod.linkSystemLibrary("comctl32", .{}); // InitCommonControlsEx + the tab/tree/list/status classes
             }
             const exe = b.addExecutable(.{ .name = b.fmt("prism-{s}", .{ex.name}), .root_module = mod });
+            // Win32 GUI exes: suppress the console window by default (WINDOWS subsystem).
+            // -Dwin32console=true restores CONSOLE so stdout/debug output flows in the terminal.
+            if (ex.win32 and target.result.os.tag == .windows) {
+                exe.subsystem = if (win32console) .Console else .Windows;
+            }
             // Embed the comctl32-v6 manifest so the native controls use the modern themed implementations
             // (floating combo dropdown — no overlap with siblings). Windows targets that link USER32 only.
             if (target.result.os.tag == .windows and (ex.win32 or ex.app)) {
