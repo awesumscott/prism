@@ -7,9 +7,20 @@
 //! bytes.  Up arrow navigates older entries; Down arrow returns towards the live edit buffer.  The
 //! live buffer is preserved when navigating (restored on Down past the newest entry).
 //!
-//! **Completion**: an optional `on_complete` callback receives the current input prefix and may return
-//! a suffix to append.  Bound to Tab (which `Console` normally passes through to FocusRing; `Repl`
-//! intercepts it here and does NOT forward to FocusRing when a completion fires).
+//! **Completion — two seams**:
+//!
+//!   1. **Suffix seam** (`on_complete`): a callback that receives the current input prefix and returns
+//!      a suffix string to append inline.  Simple, no overlay needed.  Tab fires it.
+//!
+//!   2. **Popup seam** (`on_candidates` + `popup` + `popup_layer`): a callback that returns a slice
+//!      of candidate strings; Tab shows a `CompletionPopup` in an `OverlayLayer` above the pane.
+//!      The user navigates the popup (Up/Down/Enter/Esc); on accept, the chosen candidate replaces
+//!      the current input via `applyCompletion`.  The host wires `popup` and `popup_layer` before
+//!      use; the Repl drives the popup lifecycle (show on Tab, route keys while open, hide on
+//!      accept/dismiss).
+//!
+//!   Only one seam fires per Tab press: if `on_candidates` + `popup` + `popup_layer` are all set,
+//!   the popup seam takes priority; otherwise `on_complete` is tried.
 //!
 //! **Submit echo**: when the user submits a command, the REPL echoes it to the scrollback as
 //! `<prompt><command>`, then invokes `on_eval`; the returned slice (if any) is appended to the
@@ -24,11 +35,14 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const console_mod = @import("console.zig");
+const completion_popup_mod = @import("completion_popup.zig");
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const OverlayLayer = render.OverlayLayer;
+const CompletionPopup = completion_popup_mod.CompletionPopup;
 
 /// A REPL pane wrapping a `ConsoleTyped` ring.
 ///
@@ -81,9 +95,32 @@ pub fn ReplTyped(
         /// `null` return (or returning an empty slice) means no output.
         on_eval: ?*const fn (*Control, cmd: []const u8, ctx: ?*anyopaque) ?[]const u8 = null,
 
-        /// Optional completion hook: given the current input prefix, return a suffix to append
-        /// (or null / empty to do nothing).  Bound to Tab.
+        /// Suffix-completion hook (seam 1): given the current input prefix, return a suffix to
+        /// append inline (or null / empty to do nothing).  Fires on Tab when the popup seam is not
+        /// wired.  If both seams are set, the popup seam takes priority.
         on_complete: ?*const fn (prefix: []const u8) ?[]const u8 = null,
+
+        // ── popup-completion seam (seam 2) ───────────────────────────────────────────────────────────
+        //
+        // Wire all three fields to enable the popup flow:
+        //   repl.popup       = &my_completion_popup;   // caller-owned CompletionPopup
+        //   repl.popup_layer = &my_overlay_layer;       // caller-owned OverlayLayer
+        //   repl.on_candidates = &myCandidatesFn;       // returns []const []const u8 for a prefix
+        //
+        // On Tab: calls on_candidates(prefix), updates popup.candidates, shows + pushes the popup.
+        // While the popup is open, keys are routed to it first (Up/Down navigate, Enter accepts,
+        // Esc closes without accepting).  On accept, `applyCompletion` replaces the current input
+        // with the chosen candidate string.  The popup is removed from the overlay on close.
+
+        /// Caller-owned `CompletionPopup` to display on Tab (popup seam).  Null = popup seam off.
+        popup: ?*CompletionPopup = null,
+
+        /// Caller-owned `OverlayLayer` the popup is pushed into.  Null = popup seam off.
+        popup_layer: ?*OverlayLayer = null,
+
+        /// Returns the candidate strings for the current input prefix (popup seam).  The returned
+        /// slice must be stable for the lifetime of the popup (caller-owned, not copied).
+        on_candidates: ?*const fn (prefix: []const u8) ?[]const []const u8 = null,
 
         // ── vtable for the outer Repl control ────────────────────────────────────────────────────────
 
@@ -147,6 +184,34 @@ pub fn ReplTyped(
             const oldest: usize = if (self.hist_total > hist_cap) self.hist_total - hist_cap else 0;
             const slot = (oldest + i) % hist_cap;
             return self.hist[slot][0..self.hist_len[slot]];
+        }
+
+        /// Replace the current input buffer with `text` (clamped to `input_cap`), moving the
+        /// caret to the end.  Used by the popup seam's `on_accept` to apply the chosen candidate.
+        pub fn applyCompletion(self: *Self, text: []const u8) void {
+            const n = @min(text.len, input_cap);
+            @memcpy(self.console.input[0..n], text[0..n]);
+            self.console.input_len   = n;
+            self.console.input_caret = n;
+            self.control.invalidate(.visual);
+        }
+
+        /// Is the completion popup currently open? True iff `popup` is set and `popup.open`.
+        pub fn isPopupOpen(self: *const Self) bool {
+            if (self.popup) |p| return p.open;
+            return false;
+        }
+
+        /// Dismiss the popup (if open) and remove it from the overlay layer.  Safe to call when
+        /// no popup is wired or when it is already closed.
+        pub fn closePopup(self: *Self) void {
+            if (self.popup) |p| {
+                if (p.open) {
+                    p.hide();
+                    if (self.popup_layer) |l| _ = l.remove(&p.control);
+                    self.control.invalidate(.visual);
+                }
+            }
         }
 
         // ── history internals ────────────────────────────────────────────────────────────────────────
@@ -224,10 +289,44 @@ pub fn ReplTyped(
             self.control.invalidate(.visual);
         }
 
+        // ── popup-seam accept callback (static; recovers Repl via popup.ctx) ───────────────────────
+        //
+        // The CompletionPopup fires on_accept(ctx, chosen_string) when the user accepts a candidate.
+        // We set popup.ctx = self (the Repl) so this static fn can recover it and call applyCompletion.
+
+        fn popupOnAccept(ctx: ?*anyopaque, chosen: []const u8) void {
+            const self: *Self = @ptrCast(@alignCast(ctx.?));
+            self.applyCompletion(chosen);
+            // popup.hide() was already called by CompletionPopup.accept(); remove from the overlay.
+            if (self.popup_layer) |l| {
+                if (self.popup) |p| _ = l.remove(&p.control);
+            }
+        }
+
         // ── vtable ───────────────────────────────────────────────────────────────────────────────────
 
         fn onKey(c: *Control, key: u21) bool {
             const self: *Self = @fieldParentPtr("control", c);
+
+            // ── popup seam: route keys to the popup while it is open ─────────────────────────────
+            if (self.popup) |p| {
+                if (p.open) {
+                    switch (key) {
+                        0x1B => { // Esc: dismiss without accepting
+                            self.closePopup();
+                            return true; // consumed
+                        },
+                        else => {
+                            // Route to the popup; if it accepts (returns true), the on_accept
+                            // callback already applied the completion and removed the popup.
+                            _ = p.onKey(key);
+                            self.control.invalidate(.visual);
+                            return true; // all keys consumed while popup is open
+                        },
+                    }
+                }
+            }
+
             // Intercept Up/Down for history navigation (before Console sees them as scroll).
             switch (key) {
                 0xF002 => { // Up — older history
@@ -238,7 +337,39 @@ pub fn ReplTyped(
                     self.histNavigate(-1);
                     return true;
                 },
-                '\t' => { // Tab — completion
+                '\t' => { // Tab — completion (popup seam takes priority over suffix seam)
+                    // ── popup seam ────────────────────────────────────────────────────────────────
+                    if (self.on_candidates != null and self.popup != null and self.popup_layer != null) {
+                        const candidates_opt = self.on_candidates.?(self.console.inputSlice());
+                        if (candidates_opt) |candidates| {
+                            if (candidates.len > 0) {
+                                const p = self.popup.?;
+                                // Update the candidates slice and show the popup.
+                                p.candidates = candidates;
+                                p.ctx = self;
+                                p.on_accept = popupOnAccept;
+                                p.show(); // resets selected + accepted
+                                // Anchor the popup below the input row (the Repl's bottom edge).
+                                // Use the Repl's own rect for anchoring; pass a large bounds so
+                                // the popup is not clipped (the host can adjust if it knows the
+                                // exact screen dimensions, but 0xFFFF is safe for the unit test).
+                                const pr = self.control.rect;
+                                const bounds = core.Size{ .w = 0xFFFF, .h = 0xFFFF };
+                                const popup_rect = CompletionPopup.rectFor(
+                                    candidates,
+                                    p.max_visible,
+                                    pr.x,
+                                    pr.y +| pr.h, // below the Repl
+                                    bounds,
+                                );
+                                _ = self.popup_layer.?.push(&p.control, popup_rect) catch {};
+                                self.control.invalidate(.visual);
+                                return true; // consumed
+                            }
+                        }
+                        return true; // Tab consumed by the popup seam even with no candidates
+                    }
+                    // ── suffix seam ───────────────────────────────────────────────────────────────
                     if (self.on_complete) |complete| {
                         if (complete(self.console.inputSlice())) |suffix| {
                             if (suffix.len > 0) {
@@ -475,4 +606,194 @@ test "Repl: Backspace in input works through delegation" {
     _ = r.control.on_key.?(&r.control, 'B');
     _ = r.control.on_key.?(&r.control, '\x08');
     try testing.expectEqualStrings("A", r.console.inputSlice());
+}
+
+// ── CompletionPopup seam tests ────────────────────────────────────────────────────────────────────
+//
+// These tests exercise the popup-seam wiring: Tab fires on_candidates, shows the CompletionPopup
+// in an OverlayLayer, keys navigate and accept the popup, and the accepted candidate replaces the
+// Repl's input via applyCompletion.
+
+// Fixed candidate list stable for the lifetime of the test (satisfies the caller-owned contract).
+const popup_test_candidates = [_][]const u8{ "alpha", "beta", "gamma" };
+
+fn candidatesFn(prefix: []const u8) ?[]const []const u8 {
+    _ = prefix;
+    return &popup_test_candidates;
+}
+
+fn noCandidatesFn(prefix: []const u8) ?[]const []const u8 {
+    _ = prefix;
+    return null; // no candidates for this prefix
+}
+
+test "Repl popup seam: applyCompletion replaces the input buffer" {
+    var r = TestRepl.init();
+    inline for ("he") |ch| _ = r.control.on_key.?(&r.control, ch);
+    try testing.expectEqualStrings("he", r.console.inputSlice());
+    r.applyCompletion("hello");
+    try testing.expectEqualStrings("hello", r.console.inputSlice());
+    try testing.expectEqual(@as(usize, 5), r.console.input_caret); // caret at end
+}
+
+test "Repl popup seam: applyCompletion clamps to input_cap" {
+    var r = ReplTyped(4, 16, 4, 2, 16).init(); // input_cap = 4
+    r.applyCompletion("toolong");
+    try testing.expectEqualStrings("tool", r.console.inputSlice()); // clamped to 4
+}
+
+test "Repl popup seam: isPopupOpen — false with no popup wired" {
+    var r = TestRepl.init();
+    try testing.expect(!r.isPopupOpen());
+}
+
+test "Repl popup seam: Tab opens popup when all seam fields are wired" {
+    var r = TestRepl.init();
+    var popup = CompletionPopup.init(&popup_test_candidates);
+    var layer = OverlayLayer{};
+
+    r.popup         = &popup;
+    r.popup_layer   = &layer;
+    r.on_candidates = candidatesFn;
+
+    // Arrange the Repl so it has a rect (the popup anchors relative to it).
+    _ = r.control.measure(.{ .w = 40, .h = 8 }, core.layout.cell);
+    r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
+
+    // Tab should open the popup and push it into the layer.
+    const consumed = r.control.on_key.?(&r.control, '\t');
+    try testing.expect(consumed); // Tab consumed by popup seam
+    try testing.expect(popup.open); // popup is now open
+    try testing.expectEqual(@as(usize, 1), layer.count); // pushed onto the layer
+}
+
+test "Repl popup seam: Tab with no candidates does not open popup" {
+    var r = TestRepl.init();
+    var popup = CompletionPopup.init(&.{});
+    var layer = OverlayLayer{};
+
+    r.popup         = &popup;
+    r.popup_layer   = &layer;
+    r.on_candidates = noCandidatesFn; // returns null
+
+    _ = r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
+    _ = r.control.on_key.?(&r.control, '\t'); // Tab: candidates = null → no show
+    try testing.expect(!popup.open);
+    try testing.expectEqual(@as(usize, 0), layer.count);
+}
+
+test "Repl popup seam: keys routed to popup while open; Enter accepts + replaces input" {
+    var r = TestRepl.init();
+    // Pre-fill input with "al" so the prefix makes semantic sense.
+    inline for ("al") |ch| _ = r.control.on_key.?(&r.control, ch);
+
+    var popup = CompletionPopup.init(&popup_test_candidates);
+    var layer = OverlayLayer{};
+    r.popup         = &popup;
+    r.popup_layer   = &layer;
+    r.on_candidates = candidatesFn;
+
+    _ = r.control.measure(.{ .w = 40, .h = 8 }, core.layout.cell);
+    r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
+
+    // Open the popup via Tab.
+    _ = r.control.on_key.?(&r.control, '\t');
+    try testing.expect(popup.open);
+    try testing.expectEqual(@as(usize, 0), popup.selected); // "alpha" is first
+
+    // Down-arrow: move to "beta" (index 1).
+    _ = r.control.on_key.?(&r.control, 0xF003);
+    try testing.expectEqual(@as(usize, 1), popup.selected);
+
+    // Enter: accept "beta" — input becomes "beta", popup closes, removed from layer.
+    _ = r.control.on_key.?(&r.control, '\r');
+    try testing.expect(!popup.open);
+    try testing.expectEqual(@as(usize, 0), layer.count); // removed from overlay
+    try testing.expectEqualStrings("beta", r.console.inputSlice());
+}
+
+test "Repl popup seam: Esc closes popup without changing input" {
+    var r = TestRepl.init();
+    inline for ("ga") |ch| _ = r.control.on_key.?(&r.control, ch);
+
+    var popup = CompletionPopup.init(&popup_test_candidates);
+    var layer = OverlayLayer{};
+    r.popup         = &popup;
+    r.popup_layer   = &layer;
+    r.on_candidates = candidatesFn;
+
+    _ = r.control.measure(.{ .w = 40, .h = 8 }, core.layout.cell);
+    r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
+
+    _ = r.control.on_key.?(&r.control, '\t'); // open
+    try testing.expect(popup.open);
+
+    _ = r.control.on_key.?(&r.control, 0x1B); // Esc: dismiss without accepting
+    try testing.expect(!popup.open);
+    try testing.expectEqual(@as(usize, 0), layer.count);
+    try testing.expectEqualStrings("ga", r.console.inputSlice()); // input unchanged
+}
+
+test "Repl popup seam: suffix seam still works when popup fields are not wired" {
+    const completeFn = struct {
+        fn f(prefix: []const u8) ?[]const u8 {
+            if (std.mem.startsWith(u8, "world", prefix)) return "world"[prefix.len..];
+            return null;
+        }
+    }.f;
+    var r = TestRepl.init();
+    r.on_complete = completeFn;
+    // popup/popup_layer/on_candidates are null → suffix seam fires
+    inline for ("wo") |ch| _ = r.control.on_key.?(&r.control, ch);
+    _ = r.control.on_key.?(&r.control, '\t');
+    try testing.expectEqualStrings("world", r.console.inputSlice());
+}
+
+test "Repl popup seam: closePopup dismisses an open popup" {
+    var r = TestRepl.init();
+    var popup = CompletionPopup.init(&popup_test_candidates);
+    var layer = OverlayLayer{};
+    r.popup         = &popup;
+    r.popup_layer   = &layer;
+    r.on_candidates = candidatesFn;
+
+    _ = r.control.measure(.{ .w = 40, .h = 8 }, core.layout.cell);
+    r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
+
+    _ = r.control.on_key.?(&r.control, '\t'); // open
+    try testing.expect(popup.open);
+
+    r.closePopup(); // explicit close (e.g. outside-click handler)
+    try testing.expect(!popup.open);
+    try testing.expectEqual(@as(usize, 0), layer.count);
+}
+
+test "Repl popup seam: closePopup is a no-op when no popup is wired" {
+    var r = TestRepl.init();
+    r.closePopup(); // should not crash
+}
+
+test "Repl popup seam: popup seam takes priority over suffix seam on Tab" {
+    const completeFn = struct {
+        fn f(prefix: []const u8) ?[]const u8 {
+            _ = prefix;
+            return "suffix_result"; // would fire if popup seam is off
+        }
+    }.f;
+    var r = TestRepl.init();
+    r.on_complete   = completeFn;  // suffix seam set
+    r.on_candidates = candidatesFn; // popup seam ALSO set → wins
+    var popup = CompletionPopup.init(&popup_test_candidates);
+    var layer = OverlayLayer{};
+    r.popup       = &popup;
+    r.popup_layer = &layer;
+
+    _ = r.control.measure(.{ .w = 40, .h = 8 }, core.layout.cell);
+    r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
+
+    _ = r.control.on_key.?(&r.control, '\t');
+    // Popup opened (popup seam won).
+    try testing.expect(popup.open);
+    // The input was NOT changed by the suffix seam.
+    try testing.expectEqualStrings("", r.console.inputSlice());
 }

@@ -509,3 +509,123 @@ test "ModalState: focus wraps around (Tab past the last button → first)" {
     _ = ms.step('\t'); // → 0 (wrap)
     try testing.expectEqual(@as(usize, 0), ms.focused);
 }
+
+// ── ModalState + OverlayLayer host-loop integration ───────────────────────────────────────────────
+//
+// The host-loop pattern for a cell-backend modal: the `OverlayLayer` holds normal floating controls
+// (tooltips, context menus); the `ModalState` renders OVER the fully-composited surface each frame
+// (it is a surface painter, not an overlay *entry* — it blocks the entire scene).
+//
+//   frame loop:
+//     main_root.render(&s)
+//     layer.render(&s, ctx)           // non-modal overlays (tooltips, menus)
+//     if (modal) _ = modal.render(&s) // modal paints last → wins every cell it covers
+//   key handler:
+//     if (modal) { if (modal.step(k)) |r| { modal = null; handle(r); } return; }
+//     else { /* route to tree */ }
+//
+// These tests exercise the overlay-host glue: modal renders over main tree + overlays, keypresses
+// step it, result is produced, host clears and the normal rendering resumes.
+
+const controls_barrel = @import("controls.zig");
+const TextBlock = controls_barrel.TextBlock;
+const OverlayLayer = @import("../render/overlay.zig").OverlayLayer;
+
+test "ModalState + OverlayLayer: modal renders OVER the main tree and overlay stack each frame" {
+    const saved = core.glyphs.mode;
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = saved;
+
+    // Main tree: a label in the top-left corner.
+    var main = TextBlock.init("BACKGROUND");
+    _ = main.control.measure(.{ .w = 40, .h = 12 }, core.layout.cell);
+    main.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 12 });
+
+    // A non-modal overlay entry already in the layer (tooltip-like).
+    var tip = TextBlock.init("tip");
+    var layer = OverlayLayer{};
+    _ = try layer.push(&tip.control, .{ .x = 35, .y = 0, .w = 3, .h = 1 });
+
+    var s = try Surface.init(testing.allocator, 40, 12);
+    defer s.deinit(testing.allocator);
+
+    // ── frame 1: modal not yet open — main tree and overlay visible ────────────────────
+    main.control.render(&s);
+    layer.render(&s, core.layout.cell);
+    try testing.expectEqualStrings("B", s.at(0, 0).glyph()); // "BACKGROUND" at (0,0)
+    try testing.expectEqualStrings("t", s.at(35, 0).glyph()); // tooltip overlay painted
+
+    // ── open the modal ───────────────────────────────────────────────────────────────────
+    var modal: ?ModalState = ModalState.init(.{
+        .title   = "Confirm",
+        .text    = "Save changes?",
+        .buttons = .yes_no,
+        .icon    = .warning,
+    });
+
+    // ── frame 2: modal open — renders OVER everything ──────────────────────────────────
+    var s2 = try Surface.init(testing.allocator, 40, 12);
+    defer s2.deinit(testing.allocator);
+    main.control.render(&s2);
+    layer.render(&s2, core.layout.cell);
+    const frame = modal.?.render(&s2); // modal paints last → wins every cell it covers
+
+    // Modal box is centered and in bounds.
+    try testing.expect(frame.w >= 2 and frame.h == 7);
+    try testing.expect(frame.x + frame.w <= s2.w);
+    try testing.expect(frame.y + frame.h <= s2.h);
+    // Border corner was painted by the modal (over whatever was underneath).
+    try testing.expectEqualStrings("+", s2.at(frame.x, frame.y).glyph());
+    // Body text "Save changes?" appears inside the modal.
+    try testing.expectEqualStrings("S", s2.at(frame.x + 2, frame.y + 3).glyph());
+
+    // ── key routing: keys go to the modal while it is open ─────────────────────────────
+    // Initial focus = 0 (Yes). Tab → focus 1 (No).
+    try testing.expectEqual(@as(?Result, null), modal.?.step('\t')); // still open
+    try testing.expect(!modal.?.isDone());
+    try testing.expectEqual(@as(usize, 1), modal.?.focused);
+
+    // Enter on "No".
+    const r = modal.?.step('\r');
+    try testing.expectEqual(Result.no, r.?);
+    try testing.expect(modal.?.isDone());
+
+    // Host dismisses: stop passing keys + rendering the modal.
+    modal = null;
+
+    // ── frame 3: after dismissal — main tree and overlay resume ────────────────────────
+    var s3 = try Surface.init(testing.allocator, 40, 12);
+    defer s3.deinit(testing.allocator);
+    main.control.render(&s3);
+    layer.render(&s3, core.layout.cell);
+    // Main tree back at (0,0).
+    try testing.expectEqualStrings("B", s3.at(0, 0).glyph());
+    // The non-modal tooltip overlay is still in the layer.
+    try testing.expectEqualStrings("t", s3.at(35, 0).glyph());
+}
+
+test "ModalState host-loop: Esc closes modal as .closed; non-binding keys are swallowed" {
+    var modal = ModalState.init(.{ .title = "T", .text = "?", .buttons = .ok_cancel });
+    // Non-binding key is ignored while open (stays open, no result).
+    try testing.expectEqual(@as(?Result, null), modal.step('z'));
+    try testing.expect(!modal.isDone());
+    // Esc → .closed (abandoned, not the Cancel button).
+    const r = modal.step(0x1B);
+    try testing.expectEqual(Result.closed, r.?);
+    try testing.expect(modal.isDone());
+}
+
+test "ModalState host-loop: single-button ok — Space confirms on first press" {
+    var modal = ModalState.init(.{ .title = "Info", .text = "Done.", .buttons = .ok });
+    const r = modal.step(' ');
+    try testing.expectEqual(Result.ok, r.?);
+    try testing.expect(modal.isDone());
+}
+
+test "ModalState host-loop: post-done step returns .closed (idempotent host guard)" {
+    var modal = ModalState.init(.{ .title = "X", .text = "?", .buttons = .ok });
+    _ = modal.step('\r'); // done
+    // Extra step calls after done return .closed — safe if the host loops an extra time.
+    try testing.expectEqual(Result.closed, modal.step('x').?);
+    try testing.expectEqual(Result.closed, modal.step('\r').?);
+}

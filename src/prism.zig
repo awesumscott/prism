@@ -168,11 +168,14 @@ pub const Tooltip = controls.Tooltip; // hover-triggered transient bordered labe
 pub const Popup = controls.Popup; // generic anchored transient container wrapping one *Control child
 pub const ContextMenu = controls.ContextMenu; // right-click popup over menu.MenuItem; cap-checked activate
 pub const ContextMenuItem = controls.ContextMenuItem; // a ContextMenu entry: { menu_item, cap }
+pub const CompletionPopup = controls.CompletionPopup; // floating candidate-list popup (Tab→overlay, Enter accepts)
+pub const COMPLETION_POPUP_MAX_VISIBLE = controls.COMPLETION_POPUP_MAX_VISIBLE; // default visible-row cap (8)
+pub const ModalState = controls.message_box.ModalState; // cell-backend non-terminal modal state machine
 // ── terminal/REPL controls (append-only) ─────────────────────────────────────────────────────────
 pub const Console = controls.Console; // scrollback ring + input line — the shared core for terminal/REPL panes
 pub const ConsoleTyped = controls.ConsoleTyped; // parameterised by (max_lines, line_cap, input_cap)
 pub const ConsoleConfig = controls.ConsoleConfig; // capacity documentation stub
-pub const Repl = controls.Repl; // Console + command history + completion hook
+pub const Repl = controls.Repl; // Console + command history + completion hook (suffix + popup seams)
 pub const ReplTyped = controls.ReplTyped; // parameterised by (max_lines, line_cap, input_cap, hist_cap, hist_line_cap)
 
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
