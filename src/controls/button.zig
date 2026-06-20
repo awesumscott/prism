@@ -28,12 +28,17 @@ pub const Button = struct {
     /// accent (it's content, not a bevel edge), so an explicit `fg` override and the focus cue are
     /// unaffected. Per-control by the red-team verdict.
     elevation: core.Elevation = .raised,
+    /// Optional prism `Theme` override for the native-widget draw path. When set, a native backend that
+    /// supports owner-draw (win32 BS_OWNERDRAW + WM_DRAWITEM) paints the button using this theme's color
+    /// tokens instead of the OS visual style. `null` (default) = OS draws with the system visual style.
+    /// Pointer must outlive the realize pass; typically `&theme.default`, `&theme.classic`, etc.
+    theme: ?*const core.Theme = null,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const Button = @fieldParentPtr("control", c);
-        return .{ .kind = .button, .text = self.label };
+        return .{ .kind = .button, .text = self.label, .theme = self.theme };
     }
 
     pub fn init(label: []const u8, actions: []const Action) Button {

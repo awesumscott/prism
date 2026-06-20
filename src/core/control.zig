@@ -9,6 +9,7 @@ const Size = geometry.Size;
 const Rect = geometry.Rect;
 const Surface = @import("surface.zig").Surface;
 const LayoutContext = @import("layout.zig").LayoutContext;
+const Theme = @import("theme.zig").Theme;
 
 // ── the capability-shaped semantic face (data; the consuming functions live in semantic/) ────────────
 pub const Role = enum { group, region, label, button, field, toggle, list, listitem };
@@ -107,6 +108,12 @@ pub const NativeWidget = struct {
     nud_max: f32 = 0,
     /// Step delta per ± click for a `.numericupdown` kind. 0 for other kinds.
     nud_step: f32 = 0,
+    /// Optional prism `Theme` override for the native-widget draw path. When non-null, a native backend
+    /// that supports owner-draw (win32 WM_DRAWITEM / BS_OWNERDRAW for buttons) paints the control using
+    /// this theme's color tokens instead of the OS visual style, overriding system colors. `null` means
+    /// "draw with the OS visual style" (the default for all kinds). Pointer must outlive the realize pass;
+    /// typically points at a long-lived theme constant (`&theme.default`, `&theme.classic`, etc.).
+    theme: ?*const Theme = null,
 };
 
 /// A capability id. `0` = public (no cap required — structural nodes, labels). Real caps are opaque

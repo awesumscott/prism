@@ -51,6 +51,10 @@ pub const Density = core.Density; // pad/gap defaults a theme sets (minimal by d
 pub const default_theme = core.default_theme; // the ruled black/green hacker identity; Surface.theme's default
 pub const ChromeGeometry = core.ChromeGeometry; // shared compositor bar geometry (bar_h + glyph pad)
 pub const default_chrome_geometry = core.default_chrome_geometry; // bar_h=20, pad=2
+/// The theme preset namespace: `prism.theme.default`, `.light`, `.high_contrast`, `.classic`, and the
+/// `presetByName` resolver. A convenience re-export so backends that reference theme presets (e.g.
+/// `win32.zig` owner-draw tests) don't need a separate import of the internal theme module.
+pub const theme = @import("core/theme.zig");
 
 // ── reactivity ──────────────────────────────────────────────────────────────────────────────────
 pub const Signal = @import("reactivity/reactivity.zig").Signal;
