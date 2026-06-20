@@ -46,7 +46,13 @@ pub const Mode = enum {
 /// hand them to, so the present is *render-to-buffer*: the cell Surface becomes a `Framebuffer` and we
 /// either keep it in-process (the test path) or dump it as a PPM to stdout (so the mode is observable
 /// from a shell). On Enix this is where the M1 windowed-pixel present hooks in.
-pub const WindowSink = enum { summary, ppm };
+pub const WindowSink = enum {
+    summary, // a one-line summary of the rasterized buffer's extent
+    ppm, // a PPM image dump to stdout (redirectable)
+    pixel, // M1-A: rasterize through the prism PixelSurface backend (truecolor, theme-resolved) — the
+    // Enix windowed-PIXEL present path, host-exercised. The convergence point for the TTF atlas +
+    // the TitleBar chrome (rendering-projections.md §2). Emits the same one-line summary as `summary`.
+};
 
 pub const Options = struct {
     /// The mode to run when no `--mode` flag is supplied (or `args` is null, e.g. freestanding/Enix).
@@ -120,6 +126,20 @@ fn modeFromArgs(alloc: std.mem.Allocator, args: std.process.Args) !?Mode {
 /// `window` mode on the host: rasterize the cell render into an in-memory pixel `Framebuffer` (the EXACT
 /// path the Enix M1 windowed present uses), then emit it. No compositor on a host OS ⇒ render-to-buffer.
 fn runWindow(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !void {
+    // The PIXEL sink (M1-A): rasterize through the prism PixelSurface backend — the same present path the
+    // Enix `window` arm drives (Control tree → cell render → CellAdapter → truecolor pixel buffer,
+    // theme-resolved). On Enix the resulting pixel buffer is handed to the compositor window backing;
+    // here (no compositor) we emit the one-line summary, the buffer host-exercised + test-inspectable.
+    if (opts.window_sink == .pixel) {
+        var ps_store = try renderToPixelSurface(alloc, root, opts.width, opts.height);
+        defer ps_store.deinit(alloc);
+        std.debug.print(
+            "prism window mode (host PixelSurface render-to-buffer): {d}x{d} cells -> {d}x{d} px ({d} pixels)\n",
+            .{ opts.width, opts.height, ps_store.width, ps_store.height, ps_store.pixels.len },
+        );
+        return;
+    }
+
     var fb_store = try renderToFramebuffer(alloc, root, opts.width, opts.height);
     defer fb_store.deinit(alloc);
     const fb = fb_store.framebuffer();
@@ -133,6 +153,7 @@ fn runWindow(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !voi
             .{ opts.width, opts.height, fb.width, fb.height, fb.pixels.len },
         ),
         .ppm => writePpm(fb),
+        .pixel => unreachable, // handled above
     }
 }
 
@@ -165,6 +186,50 @@ pub fn renderToFramebuffer(alloc: std.mem.Allocator, root: *prism.Control, w: u1
     var rf = RenderedFramebuffer{ .pixels = pixels, .width = px_w, .height = px_h };
     prism.framebuffer.present(&surf, rf.framebuffer(), font, &prism.framebuffer.default_palette);
     return rf;
+}
+
+/// The M1-A windowed-PIXEL render-to-buffer: lay the tree out on a cell `Surface`, render it, then
+/// rasterize that cell render into a truecolor `PixelSurface` via the `CellAdapter` (theme-resolved
+/// colors, the `FontMetrics` glyphDraw hook — font8x8 today, a TTF atlas drops in without touching this).
+/// This is the SAME path the Enix `window` arm drives (prismdemo's `-Dpixel`): the pixel buffer is the
+/// convergence point for the TTF atlas + the TitleBar chrome. Returned owned so a test can inspect pixels.
+pub const RenderedPixelSurface = struct {
+    pixels: []u32,
+    width: u32,
+    height: u32,
+
+    pub fn deinit(self: *RenderedPixelSurface, alloc: std.mem.Allocator) void {
+        alloc.free(self.pixels);
+    }
+};
+
+pub fn renderToPixelSurface(alloc: std.mem.Allocator, root: *prism.Control, w: u16, h: u16) !RenderedPixelSurface {
+    // Lay out + render on a cell Surface (cell coordinates — the CellAdapter's coordinate contract).
+    var surf = try prism.Surface.init(alloc, w, h);
+    defer surf.deinit(alloc);
+    var sched = prism.Scheduler.init(root);
+    _ = sched.frame(&surf, .{ .x = 0, .y = 0, .w = w, .h = h }); // first frame: tree starts dirty ⇒ paints
+
+    // The pixel surface tiles the cell grid at the font's cell size (8×8): w*8 × h*8 pixels.
+    const psx = prism.pixel_surface;
+    const font = psx.font8x8;
+    const px_w: u32 = @as(u32, w) * font.cell_w;
+    const px_h: u32 = @as(u32, h) * font.cell_h;
+    const pixels = try alloc.alloc(u32, px_w * px_h);
+    @memset(pixels, 0);
+    var ps = psx.PixelSurface{
+        .pixels = pixels,
+        .width = px_w,
+        .height = px_h,
+        .pitch = px_w,
+        .theme = &psx.default_pixel_theme,
+        .metrics = psx.font8x8_metrics,
+    };
+    // Wrap the already-rendered cell surface as a CellAdapter (the cell grid tiles `ps` exactly), then
+    // flush: each cell → a truecolor glyph block in the pixel buffer, color-resolved through the theme.
+    var adapter = psx.CellAdapter{ .ps = &ps, .surface = surf };
+    adapter.flush();
+    return .{ .pixels = pixels, .width = px_w, .height = px_h };
 }
 
 fn writePpm(fb: prism.framebuffer.Framebuffer) void {
@@ -252,6 +317,30 @@ test "renderToFramebuffer: cell render rasterizes into a non-blank pixel buffer"
         }
     }
     try testing.expect(any_fg);
+}
+
+test "renderToPixelSurface: cell render rasterizes into a truecolor pixel buffer (M1-A)" {
+    const root = try buildSmallTree(testing.allocator);
+    defer destroySmallTree(testing.allocator, root);
+    prism.glyphs.force(.unicode);
+    defer prism.glyphs.mode = .auto;
+    var ps = try renderToPixelSurface(testing.allocator, root, 10, 3);
+    defer ps.deinit(testing.allocator);
+    // 10×3 cells × 8×8 font = 80×24 px (same extent as the framebuffer path).
+    try testing.expectEqual(@as(u32, 80), ps.width);
+    try testing.expectEqual(@as(u32, 24), ps.height);
+    try testing.expectEqual(@as(usize, 80 * 24), ps.pixels.len);
+    // The bordered tree draws box-drawing glyphs resolved through the truecolor PixelTheme ⇒ at least
+    // one pixel is the theme's border green (0x00AA00), distinct from the black bg the buffer zeroed to.
+    const border_green = prism.pixel_surface.default_pixel_theme.border;
+    var any_border = false;
+    for (ps.pixels) |p| {
+        if (p == border_green) {
+            any_border = true;
+            break;
+        }
+    }
+    try testing.expect(any_border);
 }
 
 test "semantic mode projects the tree under a cap-set (smoke)" {

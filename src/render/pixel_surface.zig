@@ -648,6 +648,49 @@ test "CellAdapter + Border + TextBlock: pixel render of a framed label (cell lay
     try testing.expectEqual(black, ps.get(11, 8)); // 'h' col 3 of row 0 = background
 }
 
+test "CellAdapter present path: a StackPanel scene (the prismdemo -w tree) rasterizes to pixels" {
+    // The M1-A windowed PIXEL present, host-exercised: the same tree shape prismdemo's `-w` builds —
+    // a StackPanel of (TextBlock, Checkbox) inside a Border — laid out on a CELL LayoutContext, rendered
+    // into a CellAdapter-backed cell surface, then flushed into a truecolor PixelSurface. Asserts the
+    // border frame + the label glyphs land where the cell layout puts them (the convergence the Enix
+    // present relies on). This is the present path prismdemo `-Dpixel` drives via `presentPixel`.
+    const ctrls = @import("../controls/controls.zig");
+    const deco = @import("../controls/decorators/decorators.zig");
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+
+    var title = ctrls.TextBlock.init("hi");
+    var chk = ctrls.Checkbox.init("ok", true);
+    var kids = [_]*core.Control{ &title.control, &chk.control };
+    var panel = ctrls.StackPanel.init(&kids);
+    var frame = deco.Border.init(&panel.control);
+
+    // Cell layout: StackPanel stacks 2 rows; "hi"=2, "[x] ok"=6 wide ⇒ content 6×2, +border ⇒ 8×4 cells.
+    const desired = frame.control.measure(.{ .w = 40, .h = 20 }, core.layout.cell);
+    frame.control.arrange(.{ .x = 0, .y = 0, .w = desired.w, .h = desired.h });
+
+    // Pixel surface tiles the cell grid at 8px/cell.
+    const pw: u32 = @as(u32, desired.w) * 8;
+    const ph: u32 = @as(u32, desired.h) * 8;
+    var ps = try PixelSurface.init(testing.allocator, pw, ph);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+    frame.control.render(&adapter.surface);
+    adapter.flush();
+
+    // Border top-left '┌' at cell (0,0): row 3 = 0x1F → cols 3..7 lit (border green). Pixel (3,3) lit.
+    const green = default_pixel_theme.border; // 0x00AA00
+    try testing.expectEqual(green, ps.get(3, 3));
+    // Cell (0,0) row 0 is all background (the '┌' glyph's top rows are blank).
+    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(0, 0));
+    // The interior (below the top border, inside the frame) has at least one lit label pixel — the
+    // StackPanel's first child "hi" rendered at cell (1,1) → pixel origin (8,8); 'h' row 0 = 0xE0, col 0 lit.
+    try testing.expectEqual(default_pixel_theme.fg, ps.get(8, 8));
+}
+
 test "layoutContext: pixel metrics produce pixel-coordinate desired sizes" {
     const ctrls = @import("../controls/controls.zig");
     var tb = ctrls.TextBlock.init("hello");
