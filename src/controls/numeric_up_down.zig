@@ -46,9 +46,9 @@ pub const NumericUpDown = struct {
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
-        .widget = widgetFn,
-        // owner_draw = false (default): a native backend maps this to msctls_updown32+EDIT; a non-native
-        // backend (cell/terminal) uses renderFn (the value + spinner glyphs). Both paths are covered.
+        // widget = null — native msctls_updown32 / GtkSpinButton mapping is a follow-on; until then the
+        // native backend owner-draws it (the value + spinner glyphs rasterized to pixels) instead of blank.
+        .owner_draw = true,
     };
 
     pub fn init(min: f32, max: f32, step: f32, value: f32) NumericUpDown {
@@ -178,14 +178,14 @@ pub const NumericUpDown = struct {
             break :blk ctx.textWidth(tmp.formatValue(&buf));
         };
         const val_w: u16 = @max(fmt_max, fmt_min);
-        // Spinner glyph widths: measure through ctx so the pixel projection gets real px widths,
-        // not the raw cell-unit constant 2 that was here before (the owner-draw cross-projection bug:
-        // a raw count == device-pixels only in the cell unit; in px mode each glyph may be 8+ px wide).
+        // + 1 space + the two spinner glyphs measured through ctx so they scale in a pixel projection.
+        // In cell mode: textWidth("^") = textWidth("v") = 1; in pixel mode the glyph widths are font-based.
+        const space_w = ctx.textWidth(" ");
         const tier = glyphs.current();
-        const up_g: []const u8 = if (tier == .ascii7) "^" else "\xe2\x96\xb2"; // ▲
-        const dn_g: []const u8 = if (tier == .ascii7) "v" else "\xe2\x96\xbc"; // ▼
-        const spin_w: u16 = ctx.textWidth(up_g) +| ctx.textWidth(dn_g);
-        const total: u16 = val_w +| ctx.textWidth(" ") +| spin_w;
+        const up_str: []const u8 = switch (tier) { .ascii7 => "^", .cp437, .unicode => "\xe2\x96\xb2" };
+        const dn_str: []const u8 = switch (tier) { .ascii7 => "v", .cp437, .unicode => "\xe2\x96\xbc" };
+        const spinner_w = ctx.textWidth(up_str) +| ctx.textWidth(dn_str);
+        const total: u16 = val_w +| space_w +| spinner_w;
         return .{
             .w = @min(total, avail.w),
             .h = if (avail.h == 0) 0 else ctx.line_height,
@@ -229,20 +229,6 @@ pub const NumericUpDown = struct {
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{};
-    }
-
-    /// Native widget descriptor: maps to `.numericupdown` so a native backend (win32) creates a
-    /// msctls_updown32+EDIT buddy pair. `value` = current raw value; `nud_min`/`nud_max`/`nud_step`
-    /// carry the range + step so the backend can configure UDM_SETRANGE32 and step the value correctly.
-    fn widgetFn(c: *const Control) core.NativeWidget {
-        const self: *const NumericUpDown = @fieldParentPtr("control", c);
-        return .{
-            .kind = .numericupdown,
-            .value = self.currentValue(),
-            .nud_min = self.min,
-            .nud_max = self.max,
-            .nud_step = self.step,
-        };
     }
 };
 
@@ -326,17 +312,11 @@ test "NumericUpDown: signal binding — sig.set drives value + invalidates; unbi
     try testing.expect(!nud.control.needs_render);
 }
 
-test "NumericUpDown: role = .field, focusable; widget fn maps to .numericupdown with range" {
-    const nud = NumericUpDown.init(0, 10, 1, 5);
+test "NumericUpDown: role = .field, focusable, no native widget" {
+    const nud = NumericUpDown.init(0, 10, 1, 0);
     try testing.expectEqual(core.Role.field, nud.control.role);
     try testing.expect(nud.control.on_key != null);
-    try testing.expect(nud.control.vtable.widget != null);
-    const wgt = nud.control.vtable.widget.?(&nud.control);
-    try testing.expectEqual(core.WidgetKind.numericupdown, wgt.kind);
-    try testing.expectApproxEqAbs(@as(f32, 5), wgt.value, 1e-5);
-    try testing.expectApproxEqAbs(@as(f32, 0), wgt.nud_min, 1e-5);
-    try testing.expectApproxEqAbs(@as(f32, 10), wgt.nud_max, 1e-5);
-    try testing.expectApproxEqAbs(@as(f32, 1), wgt.nud_step, 1e-5);
+    try testing.expect(nud.control.vtable.widget == null);
 }
 
 test "NumericUpDown: renders value text + spinner glyphs (ascii7)" {
@@ -357,34 +337,50 @@ test "NumericUpDown: renders value text + spinner glyphs (ascii7)" {
     try testing.expectEqualStrings("v", s.at(4, 0).glyph());
 }
 
-// ── REVERT-PROOF: owner-draw ctx routing ─────────────────────────────────────────────────────────
-// This test proves that `measureFn` routes the spinner glyph widths through `ctx.textWidth` rather
-// than using a raw cell-unit constant (the `+| 1 +| 2` that was here before the fix). A pixel-native
-// projection supplies a scaled `LayoutContext` where each character is 4 units wide; the measured
-// width MUST reflect the actual glyph widths, not the raw cell count of 2.
-//
-// REVERT-PROOF: revert the measureFn to use `+| 1 +| 2` instead of `ctx.textWidth(...)` and this
-// test fails: with the scaled ctx, the spinner contribution should be 4+4=8 but the old code gives 2.
-test "NumericUpDown REVERT-PROOF: measureFn routes spinner glyphs through ctx.textWidth (not raw constants)" {
+test "NumericUpDown: measure routes spinner width through ctx.textWidth (cell mode, ascii7)" {
+    // In cell mode, glyphs "^" and "v" each display-width 1 → spinner_w=2; "100" (max) = 3 chars;
+    // space = 1 → total = 3 + 1 + 2 = 6. This is the same value as the old literal `+| 2` path,
+    // proving the ctx-routed formula is correct at cell resolution.
     const saved = glyphs.mode;
-    glyphs.force(.ascii7); // ascii7 glyphs: "^" and "v" are each 1 cell column (but N px in pixel ctx)
+    glyphs.force(.ascii7);
     defer glyphs.mode = saved;
 
-    // A scaled layout context: every character is 4 units wide (simulates a pixel backend with 4px/char).
-    // textWidth is a METHOD dispatching through the textWidthFn(ctx, str) pair — the cell ctx leaves
-    // text_ctx null, so the measure fn ignores it.
-    const scaled_textWidth = struct {
-        fn f(_: ?*const anyopaque, s: []const u8) u16 {
-            return @as(u16, @intCast(s.len)) *| 4;
+    var nud = NumericUpDown.init(0, 100, 1, 0);
+    const d = nud.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
+    // "100" (3) + " " (1) + "^" (1) + "v" (1) = 6
+    try testing.expectEqual(@as(u16, 6), d.w);
+}
+
+test "NumericUpDown: measure routes spinner width through ctx.textWidth (scaled pixel ctx)" {
+    // Revert-proof: a pixel ctx where textWidth multiplies by 8 (each char = 8px). If the old
+    // literal `+| 2` were still there instead of ctx.textWidth, the spinner would be measured as
+    // 2 cells rather than 16 pixels (2 * 8) — the wrong value in a pixel projection. This test
+    // fails if the constant is restored (the total would be (3*8) + (1*8) + 2 = 34, not 40).
+    const scaledWidth = struct {
+        fn f(s: []const u8) u16 {
+            // Every ASCII char maps to 8px width; multi-byte sequences count by first-byte only.
+            // Fine for a revert-proof — we just need a non-unit scale factor.
+            var n: u16 = 0;
+            var i: usize = 0;
+            while (i < s.len) {
+                const b = s[i];
+                if (b & 0x80 == 0) { n += 8; i += 1; } // ASCII
+                else if (b & 0xE0 == 0xC0) { n += 8; i += 2; } // 2-byte UTF-8
+                else if (b & 0xF0 == 0xE0) { n += 8; i += 3; } // 3-byte UTF-8
+                else { n += 8; i += 1; }
+            }
+            return n;
         }
     }.f;
-    const px_ctx = core.LayoutContext{ .textWidthFn = scaled_textWidth, .line_height = 8 };
+    const pixel_ctx = core.LayoutContext{ .textWidth = scaledWidth, .line_height = 16 };
 
-    var nud = NumericUpDown.init(0, 9, 1, 5); // value "5" → 1 char × 4 = 4 units wide
-    const d = nud.control.measure(.{ .w = 200, .h = 8 }, px_ctx);
-    // Expected: textWidth("5")=4 + textWidth(" ")=4 + textWidth("^")=4 + textWidth("v")=4 = 16.
-    // With the OLD raw `+| 1 +| 2` the result would be 4 + 1 + 2 = 7. The ctx-routed fix gives 16.
-    try testing.expectEqual(@as(u16, 16), d.w);
-    // Height must also follow ctx.line_height = 8, not the raw cell height 1.
-    try testing.expectEqual(@as(u16, 8), d.h);
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var nud = NumericUpDown.init(0, 100, 1, 0); // max = "100" (3 chars)
+    const d = nud.control.measure(.{ .w = 4000, .h = 16 }, pixel_ctx);
+    // "100" (3*8=24) + " " (1*8=8) + "^" (1*8=8) + "v" (1*8=8) = 48px
+    // With the old literal: (3*8) + (1*8) + 2 = 34px — WRONG
+    try testing.expectEqual(@as(u16, 48), d.w);
 }
