@@ -8,6 +8,22 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — glyph-atlas font backend (proportional text) (2026-06-20, `arm-uconsole`)
+- **Glyph-atlas font backend** (`render/glyph_atlas.zig`) — the variable-advance follow-on to the 8×16
+  bitmap font, plugging into the live `FontMetrics`/`PixelSurface` seam. A pre-baked u8 **coverage sheet**
+  (0=transparent…255=opaque, anti-aliased) + a per-glyph `GlyphEntry` metrics table (codepoint, atlas
+  u_start, w/h, bearing_x/y, advance). `drawTextPixelAtlas` renders proportional text (the pen advances by
+  each glyph's own `advance`, not a fixed cell), `measureText` sums advances, `blendRgba` blends coverage
+  against fg/bg. The atlas is a `[]const u8` comptime-const — a caller pre-bakes it (by hand or a future TTF
+  rasterizer); **no runtime rasterizer, no allocation** at the atlas level. Behavior-preserving: the
+  `FontMetrics` interface + the existing `font8x8`/`font8x16` bitmap path + `CellAdapter` are untouched
+  (atlas is documented as cell-grid-incompatible — variable advance and a fixed cell stride don't compose).
+  13 host tests incl. the revert-proof (`"iW"` measures 13 px proportional vs 16 px fixed-cell — fails if
+  the fixed path is restored). 771/771 host tests, `-Dtarget=x86_64-windows-gnu` cross-build clean.
+  **Deferred (seam documented):** the runtime TrueType rasterizer (`GlyphAtlas.init(alloc, ttf_bytes,
+  size)` fills the same struct; every call site unchanged), a `FontMetrics.glyphDraw` ctx pointer for
+  in-seam atlas draws, multi-row atlas packing, and a binary-search glyph lookup.
+
 ## prism — 8×16 font, owner-draw themed Button, chrome geometry bridge (2026-06-20, `arm-uconsole`)
 A fan-out wave (host-tested + `-Dtarget=x86_64-windows-gnu` cross-build green):
 - **8×16 bitmap font + selectable `font8x16_metrics`** — a taller, legible glyph set past the 8×8 default,
