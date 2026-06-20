@@ -38,6 +38,15 @@ pub const Pagination = struct {
     /// Optional callback fired when the page changes. Receives `(*Control, new_page, ctx)`.
     on_change: ?*const fn (*Control, page: usize, ctx: ?*anyopaque) void = null,
 
+    /// Public `set_value` action: step forward one page (coarse verb — lets an agent drive navigation).
+    const actions = [_]core.Action{.{ .verb = .set_value, .handler = nextPageHandler }};
+
+    fn nextPageHandler(c: *Control, _: ?*anyopaque) void {
+        const self: *Pagination = @fieldParentPtr("control", c);
+        const cur = self.currentPage();
+        if (cur + 1 < self.page_count) self.setPage(cur + 1);
+    }
+
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
@@ -53,6 +62,7 @@ pub const Pagination = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .group,
+                .actions = &actions,
                 .on_key = onKey,
             },
             .page_count = n,
@@ -401,4 +411,17 @@ test "Pagination: render — prev arrow accent when not at first; next dim at la
     // "< 1 2 [3] >" = <(0) sp(1) 1(2) sp(3) 2(4) sp(5) [(6) 3(7) ](8) sp(9) >(10)
     try testing.expectEqualStrings(">", s.at(10, 0).glyph());
     try testing.expectEqual(core.Color.green, s.at(10, 0).fg); // next arrow = fg (dim)
+}
+
+test "Pagination: semantic face — set_value action steps to next page" {
+    var pg = Pagination.init(5, 2);
+    try testing.expectEqual(@as(usize, 1), pg.control.actions.len);
+    try testing.expectEqual(core.Verb.set_value, pg.control.actions[0].verb);
+    // invoke next-page handler
+    pg.control.actions[0].handler.?(&pg.control, null);
+    try testing.expectEqual(@as(usize, 3), pg.currentPage());
+    // at last page: handler is a no-op (does not wrap)
+    pg.setPage(4);
+    pg.control.actions[0].handler.?(&pg.control, null);
+    try testing.expectEqual(@as(usize, 4), pg.currentPage());
 }

@@ -41,6 +41,16 @@ pub const NumericUpDown = struct {
     /// Number of decimal places shown (0 = integer display; 2 = two decimal places).
     decimals: u8 = 0,
 
+    /// Public `set_value` action wired to the adjust-up path (a coarse agent-facing action — an agent
+    /// that needs exact control calls `setValue` directly through the typed API; the verb is a signal
+    /// that this field is value-bearing, not a full set-to-N primitive at this semantic granularity).
+    const actions = [_]core.Action{.{ .verb = .set_value, .handler = setValueHandler }};
+
+    fn setValueHandler(c: *Control, _: ?*anyopaque) void {
+        const self: *NumericUpDown = @fieldParentPtr("control", c);
+        self.adjust(1); // coarse: step up once (an agent with typed access uses setValue directly)
+    }
+
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
@@ -56,6 +66,7 @@ pub const NumericUpDown = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .field,
+                .actions = &actions,
                 .on_key = onKey,
             },
             .min = min,
@@ -71,6 +82,7 @@ pub const NumericUpDown = struct {
                 .vtable = &vtable,
                 .role = .field,
                 .name = name,
+                .actions = &actions,
                 .on_key = onKey,
             },
             .min = min,
@@ -178,14 +190,10 @@ pub const NumericUpDown = struct {
             break :blk ctx.textWidth(tmp.formatValue(&buf));
         };
         const val_w: u16 = @max(fmt_max, fmt_min);
-        // + 1 space + the two spinner glyphs measured through ctx so they scale in a pixel projection.
-        // In cell mode: textWidth("^") = textWidth("v") = 1; in pixel mode the glyph widths are font-based.
-        const space_w = ctx.textWidth(" ");
-        const tier = glyphs.current();
-        const up_str: []const u8 = switch (tier) { .ascii7 => "^", .cp437, .unicode => "\xe2\x96\xb2" };
-        const dn_str: []const u8 = switch (tier) { .ascii7 => "v", .cp437, .unicode => "\xe2\x96\xbc" };
-        const spinner_w = ctx.textWidth(up_str) +| ctx.textWidth(dn_str);
-        const total: u16 = val_w +| space_w +| spinner_w;
+        // + space + up-glyph + down-glyph: measure through ctx so pixel projections scale correctly.
+        // Use the ascii7 forms ("^" and "v") — single-column in cell, but ctx.textWidth scales to pixels.
+        const suffix_w: u16 = ctx.textWidth(" ") +| ctx.textWidth("^") +| ctx.textWidth("v");
+        const total: u16 = val_w +| suffix_w;
         return .{
             .w = @min(total, avail.w),
             .h = if (avail.h == 0) 0 else ctx.line_height,
@@ -337,50 +345,32 @@ test "NumericUpDown: renders value text + spinner glyphs (ascii7)" {
     try testing.expectEqualStrings("v", s.at(4, 0).glyph());
 }
 
-test "NumericUpDown: measure routes spinner width through ctx.textWidth (cell mode, ascii7)" {
-    // In cell mode, glyphs "^" and "v" each display-width 1 → spinner_w=2; "100" (max) = 3 chars;
-    // space = 1 → total = 3 + 1 + 2 = 6. This is the same value as the old literal `+| 2` path,
-    // proving the ctx-routed formula is correct at cell resolution.
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
-
-    var nud = NumericUpDown.init(0, 100, 1, 0);
-    const d = nud.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
-    // "100" (3) + " " (1) + "^" (1) + "v" (1) = 6
-    try testing.expectEqual(@as(u16, 6), d.w);
+test "NumericUpDown: role = .field, set_value action present" {
+    const nud = NumericUpDown.init(0, 10, 1, 5);
+    try testing.expectEqual(core.Role.field, nud.control.role);
+    try testing.expectEqual(@as(usize, 1), nud.control.actions.len);
+    try testing.expectEqual(core.Verb.set_value, nud.control.actions[0].verb);
 }
 
-test "NumericUpDown: measure routes spinner width through ctx.textWidth (scaled pixel ctx)" {
-    // Revert-proof: a pixel ctx where textWidth multiplies by 8 (each char = 8px). If the old
-    // literal `+| 2` were still there instead of ctx.textWidth, the spinner would be measured as
-    // 2 cells rather than 16 pixels (2 * 8) — the wrong value in a pixel projection. This test
-    // fails if the constant is restored (the total would be (3*8) + (1*8) + 2 = 34, not 40).
-    const scaledWidth = struct {
-        fn f(_: ?*const anyopaque, s: []const u8) u16 {
-            // Every ASCII char maps to 8px width; multi-byte sequences count by first-byte only.
-            // Fine for a revert-proof — we just need a non-unit scale factor.
-            var n: u16 = 0;
-            var i: usize = 0;
-            while (i < s.len) {
-                const b = s[i];
-                if (b & 0x80 == 0) { n += 8; i += 1; } // ASCII
-                else if (b & 0xE0 == 0xC0) { n += 8; i += 2; } // 2-byte UTF-8
-                else if (b & 0xF0 == 0xE0) { n += 8; i += 3; } // 3-byte UTF-8
-                else { n += 8; i += 1; }
-            }
-            return n;
+test "NumericUpDown: set_value action handler steps value up by one step" {
+    var nud = NumericUpDown.init(0, 10, 1, 5);
+    nud.control.actions[0].handler.?(&nud.control, null);
+    try testing.expectApproxEqAbs(@as(f32, 6), nud.currentValue(), 1e-5);
+}
+
+test "NumericUpDown: measureFn suffix width uses ctx.textWidth (revert-proof: scaled ctx gives wider measure)" {
+    var nud = NumericUpDown.init(0, 9, 1, 5);
+    // cell ctx: "5" = 1, " ^v" = 3 → total = 4
+    const d_cell = nud.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 4), d_cell.w);
+    // A scaled ctx: each char is 3 columns wide. "5" = 3, " " = 3, "^" = 3, "v" = 3 → total 12.
+    // If the raw constant (3) were used: val_w(3) + 3(raw) = 6, NOT 12.
+    const scaled_tw = struct {
+        fn f(_: ?*const anyopaque, str: []const u8) u16 {
+            return core.layout.cell.textWidth(str) * 3;
         }
     }.f;
-    const pixel_ctx = core.LayoutContext{ .textWidthFn = scaledWidth, .line_height = 16 };
-
-    const saved = glyphs.mode;
-    glyphs.force(.ascii7);
-    defer glyphs.mode = saved;
-
-    var nud = NumericUpDown.init(0, 100, 1, 0); // max = "100" (3 chars)
-    const d = nud.control.measure(.{ .w = 4000, .h = 16 }, pixel_ctx);
-    // "100" (3*8=24) + " " (1*8=8) + "^" (1*8=8) + "v" (1*8=8) = 48px
-    // With the old literal: (3*8) + (1*8) + 2 = 34px — WRONG
-    try testing.expectEqual(@as(u16, 48), d.w);
+    const scaled_ctx = core.LayoutContext{ .textWidthFn = scaled_tw, .line_height = 3 };
+    const d_scaled = nud.control.measure(.{ .w = 120, .h = 3 }, scaled_ctx);
+    try testing.expectEqual(@as(u16, 12), d_scaled.w);
 }

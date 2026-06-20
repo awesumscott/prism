@@ -54,6 +54,9 @@ pub const Breadcrumb = struct {
                 .role = .group,
                 // No on_key: breadcrumbs are not keyboard-interactive (navigation is triggered via
                 // the semantic invoke action, not the key route). Tab-focus falls to the container.
+                // `name` = last segment label (the active/current location in the trail), so an agent
+                // reading the semantic projection knows where the user is without inspecting children.
+                .name = if (segments.len > 0) segments[segments.len - 1].label else "",
             },
             .segments = segments,
         };
@@ -252,4 +255,24 @@ test "Breadcrumb: render clips gracefully at rect boundary (narrow rect)" {
     defer s.deinit(testing.allocator);
     bc.control.render(&s);
     try testing.expectEqualStrings("A", s.at(0, 0).glyph());
+}
+
+test "Breadcrumb: semantic face — name = last segment label (current location)" {
+    const bc = Breadcrumb.init(&.{
+        .{ .label = "Home" },
+        .{ .label = "Products" },
+        .{ .label = "Widget" },
+    });
+    // The semantic projection uses `name` to identify WHERE the user is in the trail.
+    try testing.expectEqualStrings("Widget", bc.control.name);
+}
+
+test "Breadcrumb: semantic face — empty segments gives empty name" {
+    const bc = Breadcrumb.init(&.{});
+    try testing.expectEqualStrings("", bc.control.name);
+}
+
+test "Breadcrumb: semantic face — single segment name is that segment" {
+    const bc = Breadcrumb.init(&.{.{ .label = "Root" }});
+    try testing.expectEqualStrings("Root", bc.control.name);
 }

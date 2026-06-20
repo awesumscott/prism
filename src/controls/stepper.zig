@@ -70,6 +70,15 @@ pub const Stepper = struct {
     /// Optional callback on step change.
     on_change: ?*const fn (*Control, step: usize, ctx: ?*anyopaque) void = null,
 
+    /// Public `set_value` action: advance one step (coarse agent-facing verb for wizard-step navigation).
+    const actions = [_]core.Action{.{ .verb = .set_value, .handler = nextStepHandler }};
+
+    fn nextStepHandler(c: *Control, _: ?*anyopaque) void {
+        const self: *Stepper = @fieldParentPtr("control", c);
+        const cur = self.currentStep();
+        if (cur + 1 < self.step_count) self.setCurrent(cur + 1);
+    }
+
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
@@ -84,6 +93,7 @@ pub const Stepper = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .group,
+                .actions = &actions,
                 .on_key = onKey,
             },
             .step_count = n,
@@ -386,4 +396,16 @@ test "Stepper: single step renders without connector" {
     // Just "(1)" at accent
     try testing.expectEqualStrings("(", s.at(0, 0).glyph());
     try testing.expectEqual(core.Color.yellow, s.at(0, 0).fg);
+}
+
+test "Stepper: semantic face — set_value action advances one step" {
+    var st = Stepper.init(4, 1);
+    try testing.expectEqual(@as(usize, 1), st.control.actions.len);
+    try testing.expectEqual(core.Verb.set_value, st.control.actions[0].verb);
+    st.control.actions[0].handler.?(&st.control, null);
+    try testing.expectEqual(@as(usize, 2), st.currentStep());
+    // at last step: no-op (no wrap)
+    st.setCurrent(3);
+    st.control.actions[0].handler.?(&st.control, null);
+    try testing.expectEqual(@as(usize, 3), st.currentStep());
 }
