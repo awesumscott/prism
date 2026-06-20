@@ -8,6 +8,24 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — 8×16 font, owner-draw themed Button, chrome geometry bridge (2026-06-20, `arm-uconsole`)
+A fan-out wave (host-tested + `-Dtarget=x86_64-windows-gnu` cross-build green):
+- **8×16 bitmap font + selectable `font8x16_metrics`** — a taller, legible glyph set past the 8×8 default,
+  selected through the live `FontMetrics` seam (the pixel `Surface` backend's metrics indirection). `present`
+  rasterizes at the 16-tall pitch; the `CellAdapter` tiles at the 16-px cell height. The Enix consumer is
+  `prismdemo -Dbigfont` (recorded Enix-side). The TTF→atlas backend is the named follow-on the seam exists for.
+- **owner-draw themed Button (`WM_DRAWITEM`)** — the native win32 Button now has a themed owner-draw path: the
+  control's prism `Theme` paints the button face/border/pressed state instead of the default comctl32 chrome,
+  so a native projection matches the cell/framebuffer projections' theme. (Distinct from wave-3's owner-draw
+  *composite click* hit-test.)
+- **chrome geometry bridge (the SAFE half of chrome convergence)** — a shared `ChromeGeometry` contract +
+  `theme_bridge` so the compositor's SSD title-bar geometry and prism's `Theme` derive from one source
+  (`defaultFromPrism()` == the Enix `user/theme.zig` default, host-bridge-tested). Behavior-preserving: the
+  compositor chrome renderer is untouched this wave; the full TitleBar-rendered-through-prism convergence is
+  the follow-on (now unblocked by the pixel-Surface present path).
+- **richer prismsh `Repl` reuse** — the prism `Repl` control's history/completion is reused by the Enix
+  windowed shell (the Enix wiring is recorded in `../../docs/CHANGELOG.md`).
+
 ## prism — fan-out wave 3: TextInput multi-line, TreeView/TableView `.field`, NumericUpDown native (2026-06-19, `arm-uconsole`)
 - **TextInput multi-line** — `multiline` mode: Enter inserts `\n`, Up/Down navigate lines preserving visual
   column, line-scoped Home/End, `measure`/`render` lay out N rows; single-line path preserved.
