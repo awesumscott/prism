@@ -13,6 +13,8 @@ const examples = [_]struct { name: []const u8, terminal: bool = false, win32: bo
     .{ .name = "live_gallery", .terminal = true }, // interactive gallery — full control breadth in a real TTY
     .{ .name = "runapp_demo", .app = true }, // multi-projection entry point: one tree, `--mode {terminal,window,native,semantic}`
     .{ .name = "a11y_reader" }, // AT-style accessibility consumer — A11yReader over the shared app tree
+    .{ .name = "cell_gallery" },     // GalleryView via the cell projection (headless, runs anywhere)
+    .{ .name = "fb_gallery" },       // GalleryView via the framebuffer projection (headless, renders to heap buffer)
 };
 
 pub fn build(b: *std.Build) void {
@@ -132,4 +134,15 @@ pub fn build(b: *std.Build) void {
     });
     const gallery_view_unit = b.addTest(.{ .root_module = gallery_view_mod });
     test_step.dependOn(&b.addRunArtifact(gallery_view_unit).step);
+
+    // The win32_window View+VM (`examples/win32_window_view.zig`) is also projection-agnostic, so its
+    // host tests run anywhere. Separate test root for the same reason as gallery_view.
+    const win32_window_view_mod = b.createModule(.{
+        .root_source_file = b.path("examples/win32_window_view.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = prism }},
+    });
+    const win32_window_view_unit = b.addTest(.{ .root_module = win32_window_view_mod });
+    test_step.dependOn(&b.addRunArtifact(win32_window_view_unit).step);
 }
