@@ -50,6 +50,112 @@ pub const ChromeGeometry = struct {
 /// `user/theme_bridge.zig` comptime-asserts these match the compositor's literal constants.
 pub const default_chrome_geometry: ChromeGeometry = .{ .bar_h = 20, .pad = 2 };
 
+// ── chrome bar LAYOUT (the convergence: where the regions are, computed in ONE place) ─────────────
+// The chrome-convergence point. `user/theme.zig`'s `renderBar`/`renderBarH`/`renderTabs` (the SSD
+// title bar + tab strip the compositor draws) and the owning-mode CSD bar in `chrome.zig` USED to
+// hand-roll their region maths from raw constants (`xbtn_x0 = w - bar_h`, `tab_w = area/ntabs`,
+// `gx0 = pad + 1`). That math is now derived HERE, from `ChromeGeometry`, so the geometry decisions —
+// where the ✕ button sits, how wide a tab is, where a title's glyphs start — live in prism and are
+// shared with the compositor (the `earn-binding-status` SECOND consumer of the geometry contract,
+// the win32-gallery lesson: a marker reserving space goes through the layout ctx, not raw counts).
+// The pixel PACKING + glyph blit stay on the renderer side (native `display.Info` format + font8x16,
+// behavior-preserving); only the REGIONS converge here. `glyph_inset` is the ✕-glyph box inset
+// inside the close button (theme.zig's old local `inset = 6`), carried so the diagonal-draw box is a
+// layout decision too.
+pub const chrome_glyph_inset: u32 = 6;
+
+/// One title-bar's regions for a screen-wide single-window bar (`renderBar`/`renderBarH`). All in
+/// pixel coordinates. `close` is the ✕ button square at the right; `glyph_inset` insets the ✕ glyph
+/// box inside it; `title_x0` is the first title-glyph column (clear of the left bevel). Pure.
+pub const BarLayout = struct {
+    bar_h: u32, // the bar height (rows 0..bar_h)
+    close_x0: u32, // left edge of the ✕ button (button spans [close_x0, width))
+    close_w: u32, // the ✕ button width (a bar_h-square; 0 only if the screen is narrower than bar_h)
+    glyph_inset: u32, // ✕-glyph box inset inside the button
+    title_x0: u32, // first title-glyph column
+    title_top: u32, // first title-glyph row (= pad)
+
+    /// Is pixel `(x,y)` inside the ✕ button? Matches `theme.closeHit`/`chrome.hitClose`.
+    pub fn closeHit(self: BarLayout, x: u32, y: u32) bool {
+        return self.close_w != 0 and y < self.bar_h and x >= self.close_x0;
+    }
+};
+
+/// Compute the single-window title-bar regions for a `width`-px screen through `g`. The ✕ button is
+/// a `bar_h`-square at the top-right (degrading to width-0 when the screen is narrower than `bar_h`,
+/// exactly as `renderBarH` did). The title starts one px right of the left bevel (`pad + 1`).
+pub fn barLayout(g: ChromeGeometry, width: u32) BarLayout {
+    const btn_w: u32 = g.bar_h; // square button
+    const close_x0: u32 = if (width > btn_w) width - btn_w else 0;
+    const close_w: u32 = if (width > btn_w) btn_w else 0;
+    return .{
+        .bar_h = g.bar_h,
+        .close_x0 = close_x0,
+        .close_w = close_w,
+        .glyph_inset = chrome_glyph_inset,
+        .title_x0 = g.pad + 1,
+        .title_top = g.pad,
+    };
+}
+
+/// A single tab's box within the tab strip (`renderTabs`). `x0` is its left edge, `w` its width,
+/// `glyph_x0` the first label-glyph column inside it. `separator` is true when a left-edge separator
+/// rule should be drawn (every tab but the first).
+pub const TabBox = struct {
+    x0: u32,
+    w: u32,
+    glyph_x0: u32,
+    separator: bool,
+};
+
+/// The tab strip's regions for `ntabs` equal-width tabs left of a `bar_h`-square ✕ button on a
+/// `width`-px screen, through `g`. Mirrors `renderTabs`'s old maths exactly: the tab AREA is
+/// everything left of the ✕ button; `tab_w = area/ntabs` (clamped to ≥1, and to 1 if the area can't
+/// hold one column per tab); the integer-division remainder rides the LAST tab (`tabIndex` clamps).
+/// `close` is the same `BarLayout.close*`. Pure — host-pinned beside `barLayout`.
+pub const TabStripLayout = struct {
+    bar_h: u32,
+    ntabs: u32,
+    tab_w: u32, // each tab's nominal width (the last tab absorbs the remainder)
+    area_w: u32, // the tab area width (left of the ✕ button) = close_x0
+    close_x0: u32,
+    close_w: u32,
+    glyph_inset: u32,
+    title_top: u32,
+    pad: u32,
+
+    /// Which tab covers column `x` (clamped to the last tab so the integer-division remainder, and
+    /// the ✕ button's columns if mis-queried, ride the last tab — matching `renderTabs`).
+    pub fn tabIndex(self: TabStripLayout, x: u32) u32 {
+        if (self.ntabs == 0) return 0;
+        const ti = x / self.tab_w;
+        return if (ti >= self.ntabs) self.ntabs - 1 else ti;
+    }
+
+    /// The box for tab `i` (`i < ntabs`). `glyph_x0 = x0 + pad + 1`; `separator` for every tab but 0.
+    pub fn tabBox(self: TabStripLayout, i: u32) TabBox {
+        const x0 = i * self.tab_w;
+        return .{ .x0 = x0, .w = self.tab_w, .glyph_x0 = x0 + self.pad + 1, .separator = i > 0 };
+    }
+};
+
+pub fn tabStripLayout(g: ChromeGeometry, width: u32, ntabs: u32) TabStripLayout {
+    const bl = barLayout(g, width);
+    const area: u32 = bl.close_x0; // the tab area is everything left of the ✕ button
+    const tab_w: u32 = if (area >= ntabs and ntabs > 0) area / ntabs else 1;
+    return .{
+        .bar_h = g.bar_h,
+        .ntabs = ntabs,
+        .tab_w = tab_w,
+        .area_w = area,
+        .close_x0 = bl.close_x0,
+        .close_w = bl.close_w,
+        .glyph_inset = chrome_glyph_inset,
+        .title_top = g.pad,
+        .pad = g.pad,
+    };
+}
+
 /// Elevation — the affordance a bevel-drawing control requests of the theme. `flat` draws no bevel (a
 /// plain border in the `border` token, today's look); `raised` lights the top/left edge and shadows the
 /// bottom/right (a control that pops toward you — an unpressed button); `recessed` inverts that (a sunken
@@ -267,4 +373,54 @@ test "ChromeGeometry: default constants are the ruled bar height + glyph inset" 
     // user/theme_bridge.zig comptime-asserts that user/theme.default matches these same values.
     try testing.expectEqual(@as(u32, 20), default_chrome_geometry.bar_h);
     try testing.expectEqual(@as(u32, 2), default_chrome_geometry.pad);
+}
+
+test "barLayout: the ✕ button is a bar_h-square at the right; the title clears the left bevel" {
+    const g = default_chrome_geometry; // bar_h=20, pad=2
+    const bl = barLayout(g, 1024);
+    try testing.expectEqual(@as(u32, 20), bl.bar_h);
+    try testing.expectEqual(@as(u32, 1024 - 20), bl.close_x0); // ✕ at the right, bar_h wide
+    try testing.expectEqual(@as(u32, 20), bl.close_w);
+    try testing.expectEqual(@as(u32, 6), bl.glyph_inset);
+    try testing.expectEqual(@as(u32, 3), bl.title_x0); // pad + 1
+    try testing.expectEqual(@as(u32, 2), bl.title_top); // pad
+    // closeHit matches the old theme.closeHit / chrome.hitClose region exactly.
+    try testing.expect(bl.closeHit(1023, 0)); // top-right corner
+    try testing.expect(bl.closeHit(1024 - 20, 0)); // left edge of the button (inclusive)
+    try testing.expect(bl.closeHit(1023, 19)); // bottom-right inside
+    try testing.expect(!bl.closeHit(1024 - 21, 0)); // one px left of the button
+    try testing.expect(!bl.closeHit(1023, 20)); // first row below the bar
+}
+
+test "barLayout: a screen narrower than bar_h degrades to a width-0 button (no underflow)" {
+    const bl = barLayout(default_chrome_geometry, 10); // 10 < bar_h 20
+    try testing.expectEqual(@as(u32, 0), bl.close_x0);
+    try testing.expectEqual(@as(u32, 0), bl.close_w);
+    try testing.expect(!bl.closeHit(9, 0)); // no button at all
+}
+
+test "tabStripLayout: equal-width tabs left of the ✕; the remainder rides the last tab" {
+    // width=64, bar_h=20 → area=44; ntabs=2 → tab_w=22 (mirrors theme.renderTabs's host case).
+    const ts = tabStripLayout(default_chrome_geometry, 64, 2);
+    try testing.expectEqual(@as(u32, 2), ts.ntabs);
+    try testing.expectEqual(@as(u32, 22), ts.tab_w);
+    try testing.expectEqual(@as(u32, 44), ts.area_w);
+    try testing.expectEqual(@as(u32, 64 - 20), ts.close_x0);
+    const t0 = ts.tabBox(0);
+    try testing.expectEqual(@as(u32, 0), t0.x0);
+    try testing.expectEqual(@as(u32, 3), t0.glyph_x0); // x0 + pad + 1
+    try testing.expect(!t0.separator); // no separator before the first tab
+    const t1 = ts.tabBox(1);
+    try testing.expectEqual(@as(u32, 22), t1.x0);
+    try testing.expectEqual(@as(u32, 25), t1.glyph_x0);
+    try testing.expect(t1.separator); // a separator before every tab but the first
+    // tabIndex: mid of tab0 = 11 → 0, mid of tab1 = 33 → 1; the remainder column (43) clamps to 1.
+    try testing.expectEqual(@as(u32, 0), ts.tabIndex(11));
+    try testing.expectEqual(@as(u32, 1), ts.tabIndex(33));
+    try testing.expectEqual(@as(u32, 1), ts.tabIndex(43)); // remainder rides the last tab
+}
+
+test "tabStripLayout: degenerate area (more tabs than columns) falls to tab_w=1" {
+    const ts = tabStripLayout(default_chrome_geometry, 64, 100); // area 44 < ntabs 100
+    try testing.expectEqual(@as(u32, 1), ts.tab_w);
 }
