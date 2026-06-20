@@ -8,6 +8,31 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — win32 GUI exes default to the Windows subsystem (no console window) (2026-06-20, `arm-uconsole`)
+- **`build.zig`:** the win32 GUI executables (`win32_window`, `win32_gallery`) now build with the **`.Windows`
+  linker subsystem by default** — no spurious console window pops up beside the GUI (`exe.subsystem = .Windows`,
+  scoped to `.win32` examples on a Windows target). Add **`-Dwin32console=true`** to flip them back to
+  `.Console` so a developer gets a console for `std.debug.print`/stdout debug output. Verified by reading the
+  PE subsystem byte (offset PE+0x5c): 2=WINDOWS by default, 3=CONSOLE under the flag; the headless/cell/fb/
+  terminal tools (`projections`, `gallery`, `cell_gallery`, `fb_gallery`, `dashboard`, `live_gallery`,
+  `runapp_demo`, `a11y_reader`) correctly stay CONSOLE. (The runtime `AllocConsole()` opt-in is noted as a
+  future "attach-on-demand debug overlay", not a replacement for the build-time knob.)
+
+## prism — Views across three projections + win32_window factored (2026-06-20, `arm-uconsole`)
+- **One View, all three hosts.** New thin hosts `examples/cell_gallery.zig` + `examples/fb_gallery.zig`
+  render the SAME projection-agnostic `GalleryView` (from `gallery_view.zig`) through the **cell** and
+  **framebuffer** projections — `var vm = GalleryVM.init(); view.init(&vm, alloc); <projection>(view.root())`,
+  no per-control plumbing, the View file unchanged — proving the Views format is projection-agnostic beyond
+  win32 (the "one View, all hosts" claim).
+- **`win32_window` factored into a View** (`examples/win32_window_view.zig`: `WindowVM` + `WindowView` + 4
+  host tests). Resolves the deferred case where a handler retitles the host `Window` (which fought a View's
+  `ctx = self` contract): the VM holds an **opaque retitle callback** (`retitle_fn: ?*const fn(?*anyopaque,
+  []const u8) void` + `retitle_ctx`), wired by the host after `view.init` — so a command reaches both the
+  View state AND the window, and the View stays platform-free (no `win32` import, host-testable). Revert-proof:
+  null the callback → the retitle can't reach the window → the test fails. 783/783 host tests, cross-build 21/21.
+  **Deferred:** make `win32_window.zig` itself a thin host over `WindowView` (2-line wiring); add
+  `TreeView`/`TableView` to `WindowView`'s third cell (needs `init(…, alloc) !void`).
+
 ## prism — win32 control gallery ported to the Views format (2026-06-20, `arm-uconsole`)
 - **The win32 control gallery is now a View** (`examples/gallery_view.zig` + thinned `examples/win32_gallery.zig`).
   Ports the gallery demo from the inline/file-scope-`g_*` style to the **View + typed view-model** format
