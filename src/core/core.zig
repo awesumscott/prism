@@ -26,6 +26,14 @@ pub const default_theme = &theme.default;
 /// Chrome geometry — the authoritative pixel dimensions of a compositor title bar (bar_h + glyph pad).
 pub const ChromeGeometry = theme.ChromeGeometry;
 pub const default_chrome_geometry = theme.default_chrome_geometry;
+// The chrome bar LAYOUT calculators — the convergence point: where the ✕/tab/title regions are,
+// computed once from ChromeGeometry and shared by user/theme.zig's renderers + the compositor.
+pub const BarLayout = theme.BarLayout;
+pub const barLayout = theme.barLayout;
+pub const TabBox = theme.TabBox;
+pub const TabStripLayout = theme.TabStripLayout;
+pub const tabStripLayout = theme.tabStripLayout;
+pub const chrome_glyph_inset = theme.chrome_glyph_inset;
 
 const control = @import("control.zig");
 pub const Role = control.Role;
