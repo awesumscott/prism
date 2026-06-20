@@ -68,6 +68,7 @@ pub const AnsiBuf = render.AnsiBuf;
 pub const diffToAnsi = render.diffToAnsi;
 pub const presentVgaText = render.presentVgaText; // VGA text-mode present (Enix / bare-metal console)
 pub const framebuffer = render.framebuffer; // cell → pixel framebuffer present (prism.framebuffer.present)
+pub const ttf = render.ttf; // TrueType runtime rasterizer (prism.ttf.TtfFont / .rasterizeGlyph / .cellFont)
 // The overlay/z-layer primitive: float a control subtree ABOVE the main tree, hit-tested first (popups, tooltips).
 pub const OverlayLayer = render.OverlayLayer;
 pub const OverlayEntry = render.OverlayEntry; // { control: *Control, rect: Rect } — one floating entry
