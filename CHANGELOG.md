@@ -8,6 +8,16 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — chrome bar/tab layout calculators (the convergence geometry source) (2026-06-20, `arm-uconsole`)
+- **`core/theme.zig` chrome layout calculators** — `barLayout(ChromeGeometry, width) → BarLayout` (✕ button
+  square, title-glyph origin, glyph inset) + `tabStripLayout(ChromeGeometry, width, ntabs) → TabStripLayout`
+  (equal-width tab boxes, `tabIndex`, remainder rides the last tab) + `chrome_glyph_inset`. Pure region
+  functions, 5 host tests, exported via `core/core.zig` + the `prism.zig` barrel. These are the SINGLE
+  authoritative source for the compositor's SSD title-bar geometry — Enix's `user/theme.zig` mirrors them
+  (prism-free, since theme.zig links into prism-free binaries) and `user/theme_bridge.zig` host-asserts the
+  mirror agrees region-for-region (the geometry half of chrome convergence; the token half converged earlier
+  via `defaultFromPrism`). Width-parametric, so pane-offset (DM24b b-1c) geometry is already supported.
+
 ## prism — win32_window is now a thin host over WindowView + dynamic controls (2026-06-20, `arm-uconsole`)
 - **`win32_window.zig` rewritten as a thin host over `WindowView`/`WindowVM`** (~160 lines of inline handlers +
   file-scope globals → ~75 lines of pure host wiring): `try view.init(&vm, alloc)`, wire the retitle callback
