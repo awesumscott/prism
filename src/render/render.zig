@@ -17,6 +17,9 @@ pub const framebuffer = @import("framebuffer.zig");
 // Pixel-native surface + CellAdapter — controls draw directly into a pixel buffer (full fidelity).
 pub const pixel_surface = @import("pixel_surface.zig");
 
+// Glyph-atlas font backend — pre-baked variable-advance bitmap sheet plugging into FontMetrics.
+pub const glyph_atlas = @import("glyph_atlas.zig");
+
 // The overlay/z-layer primitive: composite a control subtree ABOVE the main tree, hit-tested first.
 const overlay = @import("overlay.zig");
 pub const OverlayLayer = overlay.OverlayLayer;
@@ -30,4 +33,5 @@ test {
     _ = framebuffer;
     _ = pixel_surface;
     _ = overlay;
+    _ = glyph_atlas;
 }
