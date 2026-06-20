@@ -11,7 +11,7 @@ const Surface = @import("surface.zig").Surface;
 const LayoutContext = @import("layout.zig").LayoutContext;
 
 // ── the capability-shaped semantic face (data; the consuming functions live in semantic/) ────────────
-pub const Role = enum { group, region, label, button, field, toggle, list, listitem };
+pub const Role = enum { group, region, label, button, field, toggle, list, listitem, menuitem };
 pub const State = packed struct {
     focused: bool = false,
     disabled: bool = false,

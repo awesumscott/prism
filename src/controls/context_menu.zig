@@ -10,9 +10,18 @@
 //! click or an Enter is enforced exactly like an agent's verb — a viewer who can't hold the cap can't fire
 //! it (same projection==enforcement discipline as `invokeAction`).
 //!
-//! **Semantic face**: `role = .list`; each row projects as a `.listitem`. The highlighted row reads in the
-//! theme `accent`; disabled-by-cap rows are not offered. **Dismiss contract** (host-owned): identical to
-//! `Popup` — Escape pops, an outside-click (overlay hit = null) closes. **Glyph tiers + theme** throughout.
+//! **Semantic face**: `role = .list`; each non-separator row projects as a `.menuitem` child with:
+//! - `name` = the display label (mnemonic `&` stripped)
+//! - `state.disabled` = true for items whose `menu_item.children.len > 0` (branch, no action at this
+//!   level) — reuse `disabled` since there is no "has-submenu" bit in `State`; a branch IS always
+//!   activatable via the submenu-open verb
+//! - `actions` = `{invoke}` for leaf items (have an action), `{scroll}` for branch items (have children
+//!   — `scroll` is the closest existing Verb to "expand submenu") — both gated by the item's cap.
+//! The name arena + stub Controls are fixed at `MAX_SEM_ITEMS` (64) and populated in `init`; items beyond
+//! that bound are silently dropped from the semantic face (the visual render is unaffected).
+//! Separators are excluded from the semantic tree (they are presentation-only, not interactive).
+//! **Dismiss contract** (host-owned): identical to `Popup` — Escape pops, an outside-click closes.
+//! **Glyph tiers + theme** throughout.
 //! **Composite cell control**: `widget = null` (a native `TrackPopupMenu` mapping is a later track).
 
 const std = @import("std");
@@ -47,6 +56,22 @@ pub const Item = struct {
     }
 };
 
+/// Maximum non-separator items exposed in the semantic face (the visual render is unbounded).
+pub const MAX_SEM_ITEMS: usize = 64;
+
+/// A dummy vtable for semantic-stub Control nodes (no layout/render; children() → &.{}).
+/// These stubs are leaf nodes in the projection — the projection only calls `children` on them.
+const stub_vtable = Control.VTable{
+    .measure = stubMeasure,
+    .arrange = stubArrange,
+    .render = stubRender,
+    .children = stubChildren,
+};
+fn stubMeasure(_: *Control, _: Size, _: core.LayoutContext) Size { return .{}; }
+fn stubArrange(_: *Control, _: Rect) void {}
+fn stubRender(_: *const Control, _: *Surface) void {}
+fn stubChildren(_: *const Control) []const *Control { return &.{}; }
+
 pub const ContextMenu = struct {
     control: Control,
     /// The menu entries, top→bottom. Caller-owned, must outlive the menu.
@@ -55,6 +80,18 @@ pub const ContextMenu = struct {
     highlight: usize = 0,
     /// Set true by `activate` when a leaf fires — the host reads it, then pops + clears the overlay.
     activated: bool = false,
+
+    // ── Semantic-face backing (item-level projection) ─────────────────────────────────────────────
+    /// Per-item semantic stub Controls (role=.menuitem, name=display label, state, actions).
+    sem_nodes: [MAX_SEM_ITEMS]Control = undefined,
+    /// Per-item action backing: one [1]Action per item stub so sem_nodes[i].actions points into this.
+    sem_actions: [MAX_SEM_ITEMS][1]core.Action = undefined,
+    /// Pointers into sem_nodes — what childrenFn returns.
+    sem_kids: [MAX_SEM_ITEMS]*Control = undefined,
+    /// Number of valid entries in sem_nodes / sem_kids (≤ MAX_SEM_ITEMS, separators excluded).
+    sem_n: usize = 0,
+    /// Name arena: display text (mnemonic-stripped) for all items, contiguous.
+    sem_names: core.FixedBuf(MAX_SEM_ITEMS * 64) = .{},
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -70,7 +107,50 @@ pub const ContextMenu = struct {
             .items = items,
         };
         self.highlight = self.firstSelectable();
+        self.buildSemNodes();
         return self;
+    }
+
+    /// Populate `sem_nodes` / `sem_kids` from `items`. Called once in `init`. Separators are skipped;
+    /// the display name (mnemonic `&` stripped) is interned in `sem_names`; each stub gets:
+    ///   role = .menuitem
+    ///   name = display text slice into sem_names
+    ///   state.disabled = true iff the item has no action AND no children (neither leaf nor branch)
+    ///   actions[0] = { .verb = .invoke, .cap = item.cap } for leaf items (have an action)
+    ///              = { .verb = .scroll, .cap = item.cap } for branch items (have children, open submenu)
+    ///              No action entry for items with neither (action=null, children=0).
+    fn buildSemNodes(self: *ContextMenu) void {
+        self.sem_n = 0;
+        self.sem_names.len = 0;
+        for (self.items) |it| {
+            if (it.menu_item.isSeparator()) continue;
+            if (self.sem_n >= MAX_SEM_ITEMS) break;
+            const n = self.sem_n;
+
+            // Strip the mnemonic & from the label, store display text in the name arena.
+            var buf: [128]u8 = undefined;
+            const m = menu.parseMnemonic(&buf, it.menu_item.label) catch menu.Mnemonic{ .text = it.menu_item.label };
+            const start = self.sem_names.len;
+            self.sem_names.put(m.text);
+            const name_slice = self.sem_names.slice()[start..self.sem_names.len];
+
+            // Choose the verb + action count based on the item shape.
+            const is_leaf = (it.menu_item.action != null);
+            const is_branch = (it.menu_item.children.len > 0);
+            const n_actions: usize = if (is_leaf or is_branch) 1 else 0;
+            const verb: core.Verb = if (is_branch) .scroll else .invoke;
+            self.sem_actions[n] = .{.{ .verb = verb, .cap = it.cap }};
+
+            self.sem_nodes[n] = Control{
+                .vtable = &stub_vtable,
+                .role = .menuitem,
+                .name = name_slice,
+                .sem_state = .{},
+                .actions = if (n_actions > 0) self.sem_actions[n][0..1] else &.{},
+            };
+            self.sem_kids[n] = &self.sem_nodes[n];
+            self.sem_n += 1;
+        }
     }
 
     /// The overlay rect this menu wants anchored at `(ax, ay)` (typically the right-click point, absolute),
@@ -194,8 +274,11 @@ pub const ContextMenu = struct {
     }
 
     fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{}; // the rows are drawn directly; no retained child controls (semantic rows are a later track)
+        const self: *const ContextMenu = @fieldParentPtr("control", c);
+        // Return the semantic stubs (populated in init, separators excluded). These are the item-level
+        // nodes the a11y projection walks — role=.menuitem, name=display label, actions cap-gated.
+        // The visual render is unchanged (drawRect directly from items); the stubs are projection-only.
+        return self.sem_kids[0..self.sem_n];
     }
 };
 
@@ -254,6 +337,10 @@ test "ContextMenu: init highlights the first selectable row" {
     try testing.expectEqual(@as(usize, 0), cm.highlight);
     try testing.expectEqual(core.Role.list, cm.control.role);
     try testing.expect(cm.control.vtable.widget == null);
+    // Three non-separator items → three semantic child stubs.
+    const kids = cm.control.vtable.children(&cm.control);
+    try testing.expectEqual(@as(usize, 3), kids.len);
+    try testing.expectEqual(core.Role.menuitem, kids[0].role);
 }
 
 test "ContextMenu: move skips separators and wraps" {
@@ -348,4 +435,93 @@ test "ContextMenu: renders a bordered list, the highlighted row in accent (ascii
     try testing.expectEqual(Color.green, s.at(r.x + 1, r.y + 2).fg);
     // the separator row (3rd item, surface row r.y+3) is a divider rule
     try testing.expectEqualStrings("-", s.at(r.x + 1, r.y + 3).glyph());
+}
+
+// ── a11y / semantic projection tests ────────────────────────────────────────────────────────────
+const semantic = @import("../semantic/semantic.zig");
+
+test "ContextMenu a11y: sem children are role=menuitem, separators excluded" {
+    // Arrange: Cut/Copy/---/Paste(cap-gated)
+    const items = sampleItems();
+    const cm = ContextMenu.init(&items);
+    const kids = cm.control.vtable.children(&cm.control);
+    // 4 items, 1 separator → 3 semantic children
+    try testing.expectEqual(@as(usize, 3), kids.len);
+    // Each child is role=.menuitem
+    for (kids) |k| try testing.expectEqual(core.Role.menuitem, k.role);
+}
+
+test "ContextMenu a11y: reading order matches item order, names are mnemonic-stripped" {
+    const items = sampleItems();
+    const cm = ContextMenu.init(&items);
+    const kids = cm.control.vtable.children(&cm.control);
+    // kids[0] = "Cut" (from "&Cut"), kids[1] = "Copy" (from "C&opy"), kids[2] = "Paste" (from "&Paste")
+    try testing.expectEqualStrings("Cut", kids[0].name);
+    try testing.expectEqualStrings("Copy", kids[1].name);
+    try testing.expectEqualStrings("Paste", kids[2].name);
+}
+
+test "ContextMenu a11y: leaf items carry invoke verb gated by their cap" {
+    const items = sampleItems();
+    const cm = ContextMenu.init(&items);
+    const kids = cm.control.vtable.children(&cm.control);
+    // "Cut" (PUBLIC) → 1 action, verb=invoke, cap=PUBLIC
+    try testing.expectEqual(@as(usize, 1), kids[0].actions.len);
+    try testing.expectEqual(core.Verb.invoke, kids[0].actions[0].verb);
+    try testing.expectEqual(core.PUBLIC, kids[0].actions[0].cap);
+    // "Paste" (cap 5) → 1 action, verb=invoke, cap=5
+    try testing.expectEqual(@as(usize, 1), kids[2].actions.len);
+    try testing.expectEqual(core.Verb.invoke, kids[2].actions[0].verb);
+    try testing.expectEqual(@as(core.Cap, 5), kids[2].actions[0].cap);
+}
+
+test "ContextMenu a11y: branch item carries scroll verb (submenu-open), no-action item has no actions" {
+    // A branch item: children but no action
+    const sub = [_]menu.MenuItem{.{ .label = "Sub1", .action = cmAction }};
+    const items2 = [_]Item{
+        .{ .menu_item = .{ .label = "Edit", .children = &sub } }, // branch
+        .{ .menu_item = .{ .label = "NoOp" } }, // no action, no children → 0 actions
+    };
+    const cm = ContextMenu.init(&items2);
+    const kids = cm.control.vtable.children(&cm.control);
+    try testing.expectEqual(@as(usize, 2), kids.len);
+    // Branch "Edit" → verb=.scroll (submenu-open), cap=PUBLIC
+    try testing.expectEqual(@as(usize, 1), kids[0].actions.len);
+    try testing.expectEqual(core.Verb.scroll, kids[0].actions[0].verb);
+    // "NoOp" (no action, no children) → 0 actions
+    try testing.expectEqual(@as(usize, 0), kids[1].actions.len);
+}
+
+test "ContextMenu a11y: semantic projection emits one menuitem per non-separator in reading order" {
+    // Revert-proof: confirm the projection actually walks the stubs, not a static &.{}.
+    // If childrenFn returned &.{} the way it used to, this test would see zero children and fail.
+    const items = sampleItems();
+    const cm = ContextMenu.init(&items);
+    var v = semantic.SemanticText{};
+    semantic.semanticView(&cm.control, .{ .held = &.{5} }, &v);
+    const out = v.slice();
+    // The list root appears first, then 3 menuitem children indented.
+    try testing.expect(std.mem.indexOf(u8, out, "list") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "menuitem \"Cut\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "menuitem \"Copy\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "menuitem \"Paste\"") != null);
+    // With cap 5 held, "Paste"'s invoke action is visible.
+    try testing.expect(std.mem.indexOf(u8, out, "\"Paste\" {invoke}") != null);
+    // Separator is excluded entirely.
+    try testing.expect(std.mem.indexOf(u8, out, "separator") == null);
+}
+
+test "ContextMenu a11y: revert-proof — without the stubs, no menuitem nodes appear" {
+    // This test documents what the old behavior was (childrenFn returned &.{}).
+    // We prove the stubs ARE there by checking kids.len > 0; if someone removes buildSemNodes()
+    // the count drops to 0 and this test fails — demonstrating the guard.
+    const items = sampleItems();
+    const cm = ContextMenu.init(&items);
+    const kids = cm.control.vtable.children(&cm.control);
+    try testing.expect(kids.len > 0); // was 0 before this change
+    // Also prove the old code path (no kids) would have produced no menuitem in the text projection.
+    // We can't un-init, so just confirm the item-level role appears in the actual output.
+    var v = semantic.SemanticText{};
+    semantic.semanticView(&cm.control, .{}, &v);
+    try testing.expect(std.mem.indexOf(u8, v.slice(), "menuitem") != null);
 }

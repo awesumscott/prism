@@ -2,16 +2,17 @@
 //! highlighted via the theme accent) above the selected page's content (WPF TabControl /
 //! SysTabControl32 / GtkNotebook / NSTabView). Left/Right switch the selected tab.
 //!
-//! DECISION — only the selected page is live. The selected page is the only one measured, arranged,
-//! rendered, AND the only one returned by `children()`. So the semantic projection + focus ring see
-//! exactly the visible page (no off-screen controls to tab into, no hidden actions an agent could
-//! invoke "through" an unselected tab). This mirrors how a real notebook works: the inactive pages are
-//! not in the visual or interactive tree. The trade-off — an agent can't observe an unselected page's
-//! subtree without first selecting the tab — is the correct default for a tabbed container (selection is
-//! itself the act of bringing a page into view); switching tabs is a first-class action (`scroll` verb /
-//! Left-Right), so the unselected pages remain *reachable*, just not *present*. (A future variant could
-//! expose the tab strip's page titles as tombstoned siblings if an AT needs the full page list without
-//! switching — noted, not built.)
+//! DECISION — only the selected page is live for layout/render/focus. The selected page is the only
+//! one measured, arranged, and rendered. But the semantic (a11y) face now also carries the TAB STRIP:
+//! each tab title is a `.button` semantic stub with a `.scroll` verb (switch to that tab), so an agent
+//! or AT can enumerate all tabs and switch among them without synthesising keystrokes. The selected tab's
+//! stub carries `sem_state.selected = true`. The selected page's content is included AFTER the tab stubs
+//! in the children slice (so a reader sees: tabs first, then the live page).
+//!
+//! `childrenFn` returns both stubs + selected page via the `sem_all` scratch array (rebuilt on each call
+//! via `@constCast`, like `widgetFn`'s `title_cache` repacking — single-threaded semantic-walk safe).
+//! The tab stubs live in `sem_tabs[0..MAX_TAB_TITLES]`; `sem_all` is `sem_tabs[0..n] ++ [page_ptr]`.
+//! Extra tabs beyond `MAX_TAB_TITLES` are excluded from the semantic face only (layout unaffected).
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -28,6 +29,22 @@ pub const Page = struct { title: []const u8, content: *Control };
 /// Cap on the page titles a native backend reads off `widget().items` (a tab strip rarely exceeds it;
 /// extra pages still render + switch in the cell projection — only the native title cache is bounded).
 pub const MAX_TAB_TITLES = 32;
+
+/// Dummy vtable for tab-title semantic stub Controls (no layout/render; childrenFn → &.{}).
+const tab_stub_vtable = Control.VTable{
+    .measure = tabStubMeasure,
+    .arrange = tabStubArrange,
+    .render = tabStubRender,
+    .children = tabStubChildren,
+};
+fn tabStubMeasure(_: *Control, _: Size, _: core.LayoutContext) Size { return .{}; }
+fn tabStubArrange(_: *Control, _: Rect) void {}
+fn tabStubRender(_: *const Control, _: *Surface) void {}
+fn tabStubChildren(_: *const Control) []const *Control { return &.{}; }
+
+/// The scroll action offered by each tab stub (switches to that tab; the host maps it to `selectTab`).
+/// One shared const is safe because the action is identical for all tab stubs (cap = PUBLIC, verb = scroll).
+const tab_scroll_action = [1]core.Action{.{ .verb = .scroll }};
 
 pub const TabControl = struct {
     control: Control,
@@ -48,6 +65,12 @@ pub const TabControl = struct {
     /// so the titles aren't contiguous). The native backend reads this to `TCM_INSERTITEMW` each tab.
     title_cache: [MAX_TAB_TITLES][]const u8 = undefined,
     title_count: usize = 0,
+    // ── Semantic-face backing for the tab strip ────────────────────────────────────────────────────
+    /// Per-tab semantic stub Controls: role=.button, name=title, state.selected=true for the active tab,
+    /// actions=[{.scroll}] (switch to this tab). Populated / refreshed in `childrenFn` (via @constCast).
+    sem_tabs: [MAX_TAB_TITLES]Control = undefined,
+    /// Combined children slice: sem_tabs[0..n] pointers + the selected page pointer. Rebuilt each call.
+    sem_all: [MAX_TAB_TITLES + 1]*Control = undefined,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
 
@@ -197,10 +220,25 @@ pub const TabControl = struct {
     }
 
     fn childrenFn(c: *const Control) []const *Control {
-        const self: *const TabControl = @fieldParentPtr("control", c);
-        // Only the selected page is in the tree — focus + semantic projection follow the visible tab.
+        const self: *TabControl = @constCast(@fieldParentPtr("control", c));
         if (self.pages.len == 0) return &.{};
-        return (&self.pages[self.selectedIndex()].content)[0..1];
+        const sel = self.selectedIndex();
+        const n = @min(self.pages.len, MAX_TAB_TITLES);
+        // Rebuild the tab-title stubs (role=.button, name=title, state.selected, actions=[{scroll}]).
+        // This mirrors widgetFn's title_cache repacking — const-cast, single-threaded semantic-walk safe.
+        for (self.pages[0..n], 0..) |p, i| {
+            self.sem_tabs[i] = Control{
+                .vtable = &tab_stub_vtable,
+                .role = .button,
+                .name = p.title,
+                .sem_state = .{ .selected = (i == sel) },
+                .actions = &tab_scroll_action,
+            };
+        }
+        // Build sem_all: tab stubs first, then the selected page's content.
+        for (0..n) |i| self.sem_all[i] = &self.sem_tabs[i];
+        self.sem_all[n] = self.pages[sel].content;
+        return self.sem_all[0 .. n + 1];
     }
 };
 
@@ -241,7 +279,8 @@ test "TabControl: widget() carries the page titles + selected index for the nati
     tc.selectTab(2);
     const w1 = tc.control.vtable.widget.?(&tc.control);
     try testing.expectEqual(@as(usize, 2), w1.selected);
-    try testing.expectEqual(&c.control, tc.control.vtable.children(&tc.control)[0]); // page 3 now live
+    // children() = [tab0, tab1, tab2, page_content]: selected page is the last (at index n_pages=3).
+    try testing.expectEqual(&c.control, tc.control.vtable.children(&tc.control)[3]); // page 3 now live
 }
 
 test "TabControl: only the selected page is arranged + rendered; others are not" {
@@ -260,20 +299,25 @@ test "TabControl: only the selected page is arranged + rendered; others are not"
     try testing.expectEqual(@as(u16, 0), b.control.rect.h);
 }
 
-test "TabControl: only the selected page appears in children()" {
+test "TabControl: children() returns tab stubs + the selected page" {
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
     var tc = TabControl.init(&.{
         .{ .title = "A", .content = &a.control },
         .{ .title = "B", .content = &b.control },
     });
+    // 2 tabs + 1 page = 3 children. Tab stubs come first; the selected page is last.
     const kids0 = tc.control.vtable.children(&tc.control);
-    try testing.expectEqual(@as(usize, 1), kids0.len);
-    try testing.expectEqual(&a.control, kids0[0]); // tab 0 selected ⇒ page A is the only child
+    try testing.expectEqual(@as(usize, 3), kids0.len);
+    try testing.expectEqual(core.Role.button, kids0[0].role); // tab stub "A"
+    try testing.expectEqualStrings("A", kids0[0].name);
+    try testing.expectEqual(core.Role.button, kids0[1].role); // tab stub "B"
+    try testing.expectEqualStrings("B", kids0[1].name);
+    try testing.expectEqual(&a.control, kids0[2]); // selected page (index 2 = n_pages)
     tc.setSelected(1);
     const kids1 = tc.control.vtable.children(&tc.control);
-    try testing.expectEqual(@as(usize, 1), kids1.len);
-    try testing.expectEqual(&b.control, kids1[0]); // now page B
+    try testing.expectEqual(@as(usize, 3), kids1.len);
+    try testing.expectEqual(&b.control, kids1[2]); // now page B at the last slot
 }
 
 test "TabControl: Left/Right switch the selected tab (clamped, no wrap)" {
@@ -322,12 +366,93 @@ test "TabControl: a bound Signal drives the selection (reactive)" {
     });
     var sig = Signal(usize).init(0);
     tc.bindSelected(&sig);
-    try testing.expectEqual(&a.control, tc.control.vtable.children(&tc.control)[0]);
+    // children() = [tabA_stub, tabB_stub, page_content]; page is at index 2.
+    try testing.expectEqual(&a.control, tc.control.vtable.children(&tc.control)[2]);
     // switching via the key writes the signal…
     _ = tc.control.on_key.?(&tc.control, 0x27); // Right
     try testing.expectEqual(@as(usize, 1), sig.get());
-    try testing.expectEqual(&b.control, tc.control.vtable.children(&tc.control)[0]);
+    try testing.expectEqual(&b.control, tc.control.vtable.children(&tc.control)[2]);
     // …and writing the signal directly drives the selection too
     sig.set(0);
-    try testing.expectEqual(&a.control, tc.control.vtable.children(&tc.control)[0]);
+    try testing.expectEqual(&a.control, tc.control.vtable.children(&tc.control)[2]);
+}
+
+// ── TabControl semantic (a11y) face tests ────────────────────────────────────────────────────────
+const semantic_tc = @import("../semantic/semantic.zig");
+
+test "TabControl a11y: children() exposes tab stubs (role=button) + selected page" {
+    var pa = TextBlock.init("content-A");
+    var pb = TextBlock.init("content-B");
+    var pc = TextBlock.init("content-C");
+    var tc = TabControl.init(&.{
+        .{ .title = "Alpha", .content = &pa.control },
+        .{ .title = "Beta",  .content = &pb.control },
+        .{ .title = "Gamma", .content = &pc.control },
+    });
+    const kids = tc.control.vtable.children(&tc.control);
+    // 3 tab stubs + 1 selected page = 4 children
+    try testing.expectEqual(@as(usize, 4), kids.len);
+    try testing.expectEqual(core.Role.button, kids[0].role);
+    try testing.expectEqualStrings("Alpha", kids[0].name);
+    try testing.expectEqual(core.Role.button, kids[1].role);
+    try testing.expectEqualStrings("Beta", kids[1].name);
+    try testing.expectEqual(core.Role.button, kids[2].role);
+    try testing.expectEqualStrings("Gamma", kids[2].name);
+    // The selected page is at the end
+    try testing.expectEqual(&pa.control, kids[3]);
+}
+
+test "TabControl a11y: selected tab stub carries state.selected=true; others false" {
+    var pa = TextBlock.init("a");
+    var pb = TextBlock.init("b");
+    var tc = TabControl.init(&.{
+        .{ .title = "X", .content = &pa.control },
+        .{ .title = "Y", .content = &pb.control },
+    });
+    // Tab 0 selected by default
+    const kids0 = tc.control.vtable.children(&tc.control);
+    try testing.expect(kids0[0].sem_state.selected);  // X is selected
+    try testing.expect(!kids0[1].sem_state.selected); // Y is not
+
+    tc.setSelected(1);
+    const kids1 = tc.control.vtable.children(&tc.control);
+    try testing.expect(!kids1[0].sem_state.selected); // X no longer selected
+    try testing.expect(kids1[1].sem_state.selected);  // Y now selected
+}
+
+test "TabControl a11y: each tab stub carries scroll verb for switching" {
+    var pa = TextBlock.init("a");
+    var tc = TabControl.init(&.{.{ .title = "T", .content = &pa.control }});
+    const kids = tc.control.vtable.children(&tc.control);
+    try testing.expectEqual(@as(usize, 1), kids[0].actions.len);
+    try testing.expectEqual(core.Verb.scroll, kids[0].actions[0].verb);
+    try testing.expectEqual(core.PUBLIC, kids[0].actions[0].cap);
+}
+
+test "TabControl a11y: semantic projection emits tab titles + page content (revert-proof)" {
+    // Revert-proof: if childrenFn reverted to only returning the page, no tab stub would appear.
+    var pa = TextBlock.init("page-content");
+    pa.control.name = "page";
+    var pb = TextBlock.init("b");
+    var tc = TabControl.init(&.{
+        .{ .title = "Home", .content = &pa.control },
+        .{ .title = "Settings", .content = &pb.control },
+    });
+    var v = semantic_tc.SemanticText{};
+    semantic_tc.semanticView(&tc.control, .{}, &v);
+    const out = v.slice();
+    // Both tab title stubs appear in the projection
+    try testing.expect(std.mem.indexOf(u8, out, "button \"Home\"") != null);
+    try testing.expect(std.mem.indexOf(u8, out, "button \"Settings\"") != null);
+    // The scroll verb appears for both (cap=PUBLIC, so visible even without caps)
+    const scroll_count = blk: {
+        var cnt: usize = 0;
+        var pos: usize = 0;
+        while (std.mem.indexOf(u8, out[pos..], "{scroll}")) |off| {
+            cnt += 1;
+            pos += off + 1;
+        }
+        break :blk cnt;
+    };
+    try testing.expectEqual(@as(usize, 2), scroll_count);
 }
