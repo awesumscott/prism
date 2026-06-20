@@ -26,6 +26,10 @@ pub const OverlayLayer = overlay.OverlayLayer;
 pub const OverlayEntry = overlay.Entry;
 pub const MAX_OVERLAYS = overlay.MAX_OVERLAYS;
 
+// TrueType (.ttf) runtime rasterizer: parse a real font + rasterize glyphs to grayscale coverage; bridges
+// down to the fixed-cell `framebuffer.BitmapFont` for the existing pixel-present path (prism.ttf.*).
+pub const ttf = @import("ttf.zig");
+
 test {
     _ = @import("draw.zig");
     _ = compositor;
@@ -34,4 +38,5 @@ test {
     _ = pixel_surface;
     _ = overlay;
     _ = glyph_atlas;
+    _ = ttf;
 }
