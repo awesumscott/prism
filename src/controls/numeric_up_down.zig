@@ -357,7 +357,7 @@ test "NumericUpDown: measure routes spinner width through ctx.textWidth (scaled 
     // 2 cells rather than 16 pixels (2 * 8) — the wrong value in a pixel projection. This test
     // fails if the constant is restored (the total would be (3*8) + (1*8) + 2 = 34, not 40).
     const scaledWidth = struct {
-        fn f(s: []const u8) u16 {
+        fn f(_: ?*const anyopaque, s: []const u8) u16 {
             // Every ASCII char maps to 8px width; multi-byte sequences count by first-byte only.
             // Fine for a revert-proof — we just need a non-unit scale factor.
             var n: u16 = 0;
@@ -372,7 +372,7 @@ test "NumericUpDown: measure routes spinner width through ctx.textWidth (scaled 
             return n;
         }
     }.f;
-    const pixel_ctx = core.LayoutContext{ .textWidth = scaledWidth, .line_height = 16 };
+    const pixel_ctx = core.LayoutContext{ .textWidthFn = scaledWidth, .line_height = 16 };
 
     const saved = glyphs.mode;
     glyphs.force(.ascii7);
