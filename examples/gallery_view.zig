@@ -1,0 +1,459 @@
+//! The control-gallery as a **View + view-model** (prism Views format, `docs/views.md`).
+//!
+//! This file is the gallery's content factored into a self-contained, *projection-agnostic* unit: a
+//! `GalleryVM` (typed signals + command methods) and a `GalleryView` (the control subtree that binds
+//! to it). It imports ONLY `prism` — no backend — so it builds + host-tests anywhere and renders to
+//! ANY projection unchanged. `win32_gallery.zig` is now a thin host: it `init`s this View and hands
+//! `view.root()` to the win32 native `Window` (the cell/framebuffer hosts could do the same).
+//!
+//! Format notes (see `docs/views.md`):
+//!   - The View RECEIVES a typed `*VM` (stored, not closure-captured), so the same View is authored in
+//!     its own file independent of the program's globals — retiring `win32_gallery`'s file-scope `g_*`.
+//!   - Commands reach the View via the opaque-context `Action.handler`/`on_change` (`ctx = self` set at
+//!     wire time), so a handler reaches the right VM regardless of nesting. The ctx wiring is the
+//!     load-bearing binding the revert-proof test below guards.
+//!   - `Signal([]const u8)` compares by CONTENT, so each text signal double-buffers its formatted bytes
+//!     in the VM (the prior value must survive the compare) — the `*_buf`/`*_bi` pattern from views.md.
+//!   - Display-only decoration (tree/table/status/toolbar) is owned by the View as a static subtree; it
+//!     carries no VM binding, so it stays a plain part of `root()`.
+
+const std = @import("std");
+const prism = @import("prism");
+
+// ── view-model: typed signals + command methods (no file-scope globals) ──────────────────────────
+
+pub const GalleryVM = struct {
+    // counter — three buttons drive it; the bound value cell tracks `count_sig`
+    count: i32 = 0,
+    count_sig: prism.Signal([]const u8),
+    count_buf: [2][32]u8 = undefined,
+    count_bi: u1 = 0,
+
+    // checkbox flag
+    flag: bool = false,
+    flag_sig: prism.Signal([]const u8),
+
+    // slider value — shared with the ProgressBar via one signal
+    slider_val: prism.Signal(f32),
+
+    // radio selection + its label
+    radio_sel: usize = 0,
+    radio_sig: prism.Signal(usize),
+    radio_label_sig: prism.Signal([]const u8),
+    radio_label_buf: [2][32]u8 = undefined,
+    radio_label_bi: u1 = 0,
+
+    // combo selection display
+    combo_label_sig: prism.Signal([]const u8),
+    combo_label_buf: [2][32]u8 = undefined,
+    combo_label_bi: u1 = 0,
+
+    pub fn init() GalleryVM {
+        return .{
+            .count_sig = prism.Signal([]const u8).init("counter: 0"),
+            .flag_sig = prism.Signal([]const u8).init("flag: off"),
+            .slider_val = prism.Signal(f32).init(0.4),
+            .radio_sig = prism.Signal(usize).init(0),
+            .radio_label_sig = prism.Signal([]const u8).init("align: Left"),
+            .combo_label_sig = prism.Signal([]const u8).init("fruit: Apples"),
+        };
+    }
+
+    fn refreshCount(self: *GalleryVM) void {
+        const t = std.fmt.bufPrint(&self.count_buf[self.count_bi], "counter: {d}", .{self.count}) catch "counter";
+        self.count_sig.set(t);
+        self.count_bi ^= 1;
+    }
+
+    pub fn increment(self: *GalleryVM) void {
+        self.count += 1;
+        self.refreshCount();
+    }
+    pub fn decrement(self: *GalleryVM) void {
+        self.count -= 1;
+        self.refreshCount();
+    }
+    pub fn reset(self: *GalleryVM) void {
+        self.count = 0;
+        self.refreshCount();
+    }
+
+    pub fn setFlag(self: *GalleryVM, on: bool) void {
+        self.flag = on;
+        self.flag_sig.set(if (on) "flag: on" else "flag: off");
+    }
+
+    pub fn setRadio(self: *GalleryVM, idx: usize) void {
+        self.radio_sel = idx;
+        const labels = [_][]const u8{ "Left", "Centre", "Right" };
+        const lbl = if (idx < labels.len) labels[idx] else "?";
+        const t = std.fmt.bufPrint(&self.radio_label_buf[self.radio_label_bi], "align: {s}", .{lbl}) catch "align";
+        self.radio_label_sig.set(t);
+        self.radio_label_bi ^= 1;
+    }
+
+    pub fn setCombo(self: *GalleryVM, idx: usize, items: []const []const u8) void {
+        const lbl = if (idx < items.len) items[idx] else "?";
+        const t = std.fmt.bufPrint(&self.combo_label_buf[self.combo_label_bi], "fruit: {s}", .{lbl}) catch "fruit";
+        self.combo_label_sig.set(t);
+        self.combo_label_bi ^= 1;
+    }
+};
+
+// ── static layout tables (comptime-constant — no self-pointers, safe at file scope) ──────────────
+
+const combo_items = [_][]const u8{ "Apples", "Oranges", "Bananas", "Grapes" };
+
+// main form: col 0 labels (fixed 14), col 1 controls (star). 7 auto rows.
+const form_cols = [_]prism.Track{ .{ .fixed = 14 }, .{ .star = 1 } };
+const form_rows = [_]prism.Track{ .auto, .auto, .auto, .auto, .auto, .auto, .auto };
+const form_place = [_]prism.GridPos{
+    .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 1 }, // buttons
+    .{ .row = 1, .col = 0 }, .{ .row = 1, .col = 1 }, // counter value
+    .{ .row = 2, .col = 0 }, .{ .row = 2, .col = 1 }, // checkbox
+    .{ .row = 3, .col = 0 }, .{ .row = 3, .col = 1 }, // slider
+    .{ .row = 4, .col = 0 }, .{ .row = 4, .col = 1 }, // progress
+    .{ .row = 5, .col = 0 }, .{ .row = 5, .col = 1 }, // radio group
+    .{ .row = 6, .col = 0 }, .{ .row = 6, .col = 1 }, // combo
+};
+const btn_cols = [_]prism.Track{ .auto, .auto, .auto };
+const btn_rows = [_]prism.Track{.auto};
+const btn_place = [_]prism.GridPos{ .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 1 }, .{ .row = 0, .col = 2 } };
+const rb_cols = [_]prism.Track{ .auto, .auto, .auto };
+const rb_rows = [_]prism.Track{.auto};
+const rb_place = [_]prism.GridPos{ .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 1 }, .{ .row = 0, .col = 2 } };
+
+// ── the View: owns its control subtree, stores `*VM`, exposes `root()` ────────────────────────────
+
+pub const GalleryView = struct {
+    vm: *GalleryVM,
+
+    // header
+    heading: prism.TextBlock,
+    sub: prism.TextBlock,
+    sep0: prism.Separator,
+
+    // form labels (col 0)
+    lbl_btns: prism.TextBlock,
+    lbl_count: prism.TextBlock,
+    lbl_check: prism.TextBlock,
+    lbl_slide: prism.TextBlock,
+    lbl_prog: prism.TextBlock,
+    lbl_radio: prism.TextBlock,
+    lbl_combo: prism.TextBlock,
+
+    // bound display value (col 1)
+    v_count: prism.TextBlock,
+    v_radio: prism.TextBlock,
+    v_combo: prism.TextBlock,
+
+    // interactive controls (col 1)
+    btn_inc: prism.Button,
+    btn_dec: prism.Button,
+    btn_reset: prism.Button,
+    cb_flag: prism.Checkbox,
+    slider: prism.Slider,
+    progress: prism.ProgressBar,
+    rb0: prism.RadioButton,
+    rb1: prism.RadioButton,
+    rb2: prism.RadioButton,
+    combo: prism.ComboBox,
+
+    // sub-layouts
+    btn_kids: [3]*prism.Control,
+    btn_grid: prism.Grid,
+    rb_kids: [3]*prism.Control,
+    rb_box: prism.GroupBox,
+    rb_grid: prism.Grid,
+    form_kids: [14]*prism.Control,
+    form: prism.Grid,
+
+    // display-only decoration (a static subtree the View owns; no VM binding)
+    toolbar_new: prism.Button,
+    toolbar_open: prism.Button,
+    toolbar_save: prism.Button,
+    toolbar_kids: [3]*prism.Control,
+    toolbar: prism.ToolBar,
+    tree: prism.TreeView,
+    tree_label: prism.TextBlock,
+    status_bar: prism.StatusBar,
+
+    // composition
+    body_kids: [4]*prism.Control,
+    body: prism.StackPanel,
+    dock_kids: [3]*prism.Control,
+    dock: prism.DockPanel,
+    outer_kids: [4]*prism.Control,
+    outer: prism.StackPanel,
+    border: prism.Border,
+
+    // focus ring (the interactive controls, in tab order)
+    focus_items: [8]*prism.Control,
+
+    // The tree's row arena (a dynamic control needs an allocator — held so it outlives the View).
+    arena: std.heap.ArenaAllocator,
+
+    /// Wire the whole subtree in place over `vm`. Run ONCE; the View must not move after (controls hold
+    /// pointers to each other + `self.vm`). `init` is fallible because `TreeView` allocates its rows.
+    pub fn init(self: *GalleryView, vm: *GalleryVM, gpa: std.mem.Allocator) !void {
+        self.vm = vm;
+        self.arena = std.heap.ArenaAllocator.init(gpa);
+        const a = self.arena.allocator();
+
+        // header
+        self.heading = prism.TextBlock.init("prism control gallery");
+        self.heading.fg = .green;
+        self.sub = prism.TextBlock.init("one tree · many controls · View+VM");
+        self.sub.fg = .cyan;
+        self.sep0 = prism.Separator.initOriented(.horizontal);
+
+        // labels
+        self.lbl_btns = prism.TextBlock.init("Buttons");
+        self.lbl_count = prism.TextBlock.init("Counter");
+        self.lbl_check = prism.TextBlock.init("Checkbox");
+        self.lbl_slide = prism.TextBlock.init("Slider");
+        self.lbl_prog = prism.TextBlock.init("Progress");
+        self.lbl_radio = prism.TextBlock.init("Alignment");
+        self.lbl_combo = prism.TextBlock.init("Fruit");
+
+        // bound display values
+        self.v_count = prism.TextBlock.init("");
+        self.v_count.bindText(&vm.count_sig);
+        self.v_count.fg = .yellow;
+        self.v_radio = prism.TextBlock.init("");
+        self.v_radio.bindText(&vm.radio_label_sig);
+        self.v_radio.fg = .yellow;
+        self.v_combo = prism.TextBlock.init("");
+        self.v_combo.bindText(&vm.combo_label_sig);
+        self.v_combo.fg = .yellow;
+
+        // buttons — opaque-ctx command handlers
+        self.btn_inc = prism.Button.init("  +  ", &.{.{ .verb = .invoke, .handler = onInc }});
+        self.btn_dec = prism.Button.init("  -  ", &.{.{ .verb = .invoke, .handler = onDec }});
+        self.btn_reset = prism.Button.init("Reset", &.{.{ .verb = .invoke, .handler = onReset }});
+        self.btn_inc.control.ctx = self;
+        self.btn_dec.control.ctx = self;
+        self.btn_reset.control.ctx = self;
+
+        // checkbox (uses on_change, not an action — see views.md)
+        self.cb_flag = prism.Checkbox.init("Enable flag", false);
+        self.cb_flag.on_change = onFlag;
+        self.cb_flag.control.ctx = self;
+
+        // slider + progress share one signal
+        self.slider = prism.Slider.initNamed("Volume", 0, 1, 0.05, 0.4);
+        self.slider.bindValue(&vm.slider_val);
+        self.slider.control.ctx = self;
+        self.progress = prism.ProgressBar.init("Loading");
+        self.progress.bindValue(&vm.slider_val);
+
+        // radio group
+        self.rb0 = prism.RadioButton.init("Left", 0, &vm.radio_sig);
+        self.rb1 = prism.RadioButton.init("Centre", 1, &vm.radio_sig);
+        self.rb2 = prism.RadioButton.init("Right", 2, &vm.radio_sig);
+        self.rb0.on_change = onRadio;
+        self.rb1.on_change = onRadio;
+        self.rb2.on_change = onRadio;
+        self.rb0.control.ctx = self;
+        self.rb1.control.ctx = self;
+        self.rb2.control.ctx = self;
+        self.rb0.bindGroup();
+        self.rb1.bindGroup();
+        self.rb2.bindGroup();
+
+        // combo
+        self.combo = prism.ComboBox.initNamed("Fruit", &combo_items);
+        self.combo.on_change = onCombo;
+        self.combo.control.ctx = self;
+
+        // button row + radio row Grids
+        self.btn_kids = .{ &self.btn_inc.control, &self.btn_dec.control, &self.btn_reset.control };
+        self.btn_grid = prism.Grid.init(&btn_cols, &btn_rows, &self.btn_kids, &btn_place);
+        self.rb_kids = .{ &self.rb0.control, &self.rb1.control, &self.rb2.control };
+        self.rb_grid = prism.Grid.init(&rb_cols, &rb_rows, &self.rb_kids, &rb_place);
+        self.rb_box = prism.GroupBox.init("Alignment", &self.rb_grid.control);
+
+        // main form Grid (7 rows × 2 cols)
+        self.form_kids = .{
+            &self.lbl_btns.control,  &self.btn_grid.control,
+            &self.lbl_count.control, &self.v_count.control,
+            &self.lbl_check.control, &self.cb_flag.control,
+            &self.lbl_slide.control, &self.slider.control,
+            &self.lbl_prog.control,  &self.progress.control,
+            &self.lbl_radio.control, &self.rb_box.control,
+            &self.lbl_combo.control, &self.combo.control,
+        };
+        self.form = prism.Grid.init(&form_cols, &form_rows, &self.form_kids, &form_place);
+
+        // display-only decoration: toolbar (top), tree, status (bottom)
+        self.toolbar_new = prism.Button.init("[New]", &.{.{ .verb = .invoke }});
+        self.toolbar_open = prism.Button.init("[Open]", &.{.{ .verb = .invoke }});
+        self.toolbar_save = prism.Button.init("[Save]", &.{.{ .verb = .invoke }});
+        self.toolbar_kids = .{ &self.toolbar_new.control, &self.toolbar_open.control, &self.toolbar_save.control };
+        self.toolbar = prism.ToolBar.init(&self.toolbar_kids);
+
+        var tree_children = try a.alloc(prism.TreeNode, 3);
+        tree_children[0] = .{ .label = "kernel", .children = &.{} };
+        tree_children[1] = .{ .label = "user", .children = &.{} };
+        tree_children[2] = .{ .label = "annex", .children = &.{} };
+        var tree_roots = try a.alloc(prism.TreeNode, 3);
+        tree_roots[0] = .{ .label = "src", .children = tree_children, .expanded = true };
+        tree_roots[1] = .{ .label = "docs", .children = &.{} };
+        tree_roots[2] = .{ .label = "tools", .children = &.{} };
+        self.tree = try prism.TreeView.init(a, tree_roots);
+        self.tree_label = prism.TextBlock.init("Files:");
+
+        const panes = [_][]const u8{ "Ready", "Ln 1, Col 1", "UTF-8" };
+        self.status_bar = prism.StatusBar.init(&panes);
+
+        // body stack: tree label + tree + the form
+        self.body_kids = .{ &self.tree_label.control, &self.tree.control, &self.sep0.control, &self.form.control };
+        self.body = prism.StackPanel.init(&self.body_kids);
+
+        // dock: toolbar top, status bottom, body centre
+        self.dock_kids = .{ &self.toolbar.control, &self.status_bar.control, &self.body.control };
+        self.dock = prism.DockPanel.init(&self.dock_kids);
+        self.dock.docks = &.{ .top, .bottom, .top };
+
+        // outer: heading + sub + dock
+        self.outer_kids = .{ &self.heading.control, &self.sub.control, &self.v_radio.control, &self.dock.control };
+        self.outer = prism.StackPanel.init(&self.outer_kids);
+        self.border = prism.Border.init(&self.outer.control);
+        self.border.fg = .blue;
+
+        // focus ring
+        self.focus_items = .{
+            &self.btn_inc.control,
+            &self.btn_dec.control,
+            &self.btn_reset.control,
+            &self.cb_flag.control,
+            &self.slider.control,
+            &self.rb0.control,
+            &self.rb1.control,
+            &self.combo.control,
+        };
+    }
+
+    pub fn root(self: *GalleryView) *prism.Control {
+        return &self.border.control;
+    }
+
+    /// Tear down: drop every bound control's subscription so the VM's signals never invalidate a freed
+    /// control after the View goes away, then free the tree's row arena (views.md "View.deinit").
+    pub fn deinit(self: *GalleryView) void {
+        self.v_count.unbind();
+        self.v_radio.unbind();
+        self.v_combo.unbind();
+        self.slider.unbind();
+        self.progress.unbind();
+        // RadioButton has no unbindGroup helper; drop each one's subscription from the group signal
+        // directly (it's a plain Signal(usize) the View bound via bindGroup).
+        self.vm.radio_sig.unsubscribe(&self.rb0.control);
+        self.vm.radio_sig.unsubscribe(&self.rb1.control);
+        self.vm.radio_sig.unsubscribe(&self.rb2.control);
+        self.arena.deinit();
+    }
+
+    // ── command handlers (ctx → GalleryView → vm) ─────────────────────────────────────────────────
+
+    fn onInc(_: *prism.Control, ctx: ?*anyopaque) void {
+        view(ctx).vm.increment();
+    }
+    fn onDec(_: *prism.Control, ctx: ?*anyopaque) void {
+        view(ctx).vm.decrement();
+    }
+    fn onReset(_: *prism.Control, ctx: ?*anyopaque) void {
+        view(ctx).vm.reset();
+    }
+    fn onFlag(_: *prism.Control, on: bool, ctx: ?*anyopaque) void {
+        view(ctx).vm.setFlag(on);
+    }
+    fn onRadio(_: *prism.Control, idx: usize, ctx: ?*anyopaque) void {
+        view(ctx).vm.setRadio(idx);
+    }
+    fn onCombo(_: *prism.Control, idx: usize, ctx: ?*anyopaque) void {
+        view(ctx).vm.setCombo(idx, &combo_items);
+    }
+
+    inline fn view(ctx: ?*anyopaque) *GalleryView {
+        return @ptrCast(@alignCast(ctx.?));
+    }
+};
+
+// ── host tests (run under `zig build test` via the gallery_view test root in build.zig) ──────────
+
+const testing = std.testing;
+
+test "GalleryVM: a command method mutates the bound signal" {
+    var vm = GalleryVM.init();
+    try testing.expectEqualStrings("counter: 0", vm.count_sig.get());
+    vm.increment();
+    try testing.expectEqualStrings("counter: 1", vm.count_sig.get());
+    vm.increment();
+    vm.decrement();
+    try testing.expectEqualStrings("counter: 1", vm.count_sig.get());
+    vm.reset();
+    try testing.expectEqualStrings("counter: 0", vm.count_sig.get());
+
+    vm.setFlag(true);
+    try testing.expectEqualStrings("flag: on", vm.flag_sig.get());
+    vm.setRadio(2);
+    try testing.expectEqualStrings("align: Right", vm.radio_label_sig.get());
+    vm.setCombo(1, &combo_items);
+    try testing.expectEqualStrings("fruit: Oranges", vm.combo_label_sig.get());
+}
+
+test "GalleryView: root() exposes the bound subtree; the bound value tracks a VM command" {
+    var vm = GalleryVM.init();
+    var gv: GalleryView = undefined;
+    try gv.init(&vm, testing.allocator);
+    defer gv.deinit();
+
+    // root() is the bordered subtree, present()-able by any projection.
+    try testing.expect(gv.root() == &gv.border.control);
+
+    // a VM command write propagates to the bound display cell: the TextBlock reads its text THROUGH
+    // the bound signal (`bindText`), so its native-widget descriptor reflects the VM's new value.
+    vm.increment();
+    const wgt = gv.v_count.control.vtable.widget.?(&gv.v_count.control);
+    try testing.expectEqualStrings("counter: 1", wgt.text);
+}
+
+// REVERT-PROOF for the load-bearing binding: a command reaches the View ONLY through the opaque
+// `control.ctx`. Driving the increment button's action must mutate the View's VM. If the ctx wiring
+// (`self.btn_inc.control.ctx = self`) is broken, `view(ctx)` faults / the handler can't reach the VM
+// and this assertion fails — exactly the "break the ctx wiring → the command misses" proof.
+test "GalleryView: invoking the +button's action reaches the VM through control.ctx (revert-proof)" {
+    var vm = GalleryVM.init();
+    var gv: GalleryView = undefined;
+    try gv.init(&vm, testing.allocator);
+    defer gv.deinit();
+
+    try testing.expectEqual(@as(i32, 0), vm.count);
+    // Drive the command exactly as the projection does: invokeAction on the button's control node.
+    try prism.invokeAction(&gv.btn_inc.control, .invoke, .{ .held = &.{} });
+    try testing.expectEqual(@as(i32, 1), vm.count);
+    try testing.expectEqualStrings("counter: 1", vm.count_sig.get());
+
+    // The ctx the handler recovers is the View itself (the opaque-context contract).
+    try testing.expect(gv.btn_inc.control.ctx == @as(?*anyopaque, &gv));
+}
+
+test "GalleryView: teardown drops every subscription (no dangling sub after deinit)" {
+    var vm = GalleryVM.init();
+    var gv: GalleryView = undefined;
+    try gv.init(&vm, testing.allocator);
+    // bound before teardown
+    try testing.expect(vm.count_sig.n_subs > 0);
+    try testing.expect(vm.slider_val.n_subs > 0);
+    try testing.expect(vm.radio_sig.n_subs > 0);
+
+    gv.deinit();
+
+    // every signal the View bound to is now empty → a later `set` can't invalidate a freed control.
+    try testing.expectEqual(@as(usize, 0), vm.count_sig.n_subs);
+    try testing.expectEqual(@as(usize, 0), vm.radio_label_sig.n_subs);
+    try testing.expectEqual(@as(usize, 0), vm.combo_label_sig.n_subs);
+    try testing.expectEqual(@as(usize, 0), vm.slider_val.n_subs);
+    try testing.expectEqual(@as(usize, 0), vm.radio_sig.n_subs);
+}

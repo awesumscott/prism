@@ -120,4 +120,16 @@ pub fn build(b: *std.Build) void {
     // the semantic projection smoke). A separate test root since it pulls the backend modules.
     const app_unit = b.addTest(.{ .root_module = prism_app }); // inherits prism_app's user32/gdi32 link on Windows
     test_step.dependOn(&b.addRunArtifact(app_unit).step);
+
+    // The gallery's View+VM (`examples/gallery_view.zig`) is projection-agnostic (imports only `prism`),
+    // so its View+VM unit tests run on the host — the win32 example is a thin host over it. A separate
+    // test root because examples aren't part of the library module.
+    const gallery_view_mod = b.createModule(.{
+        .root_source_file = b.path("examples/gallery_view.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = prism }},
+    });
+    const gallery_view_unit = b.addTest(.{ .root_module = gallery_view_mod });
+    test_step.dependOn(&b.addRunArtifact(gallery_view_unit).step);
 }
