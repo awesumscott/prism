@@ -16,12 +16,20 @@
 //!   vm.retitle_fn: ?*const fn (?*anyopaque, []const u8) void = null
 //!   vm.retitle_ctx: ?*anyopaque = null
 //!
-//! The host wires these after `view.init` (one line: `vm.retitle_fn = myFn; vm.retitle_ctx = &w`).
-//! `vm.announce` then updates the status signal AND calls the callback if set. The VM stays typed and
-//! the View stays projection-agnostic — no win32 type leaks into this file.
+//! The host wires these after `try view.init(&vm, alloc)` (one line: `vm.retitle_fn = myFn;
+//! vm.retitle_ctx = &w`). `vm.announce` then updates the status signal AND calls the callback if set.
+//! The VM stays typed and the View stays projection-agnostic — no win32 type leaks into this file.
 //!
 //! This is the "handle into the VM" shape from views.md's prop-drilling model: the host passes the
 //! window-specific authority (the retitle side-effect) down as a callback, not as an ambient global.
+//!
+//! ## Third-cell dynamic controls (TreeView + TableView)
+//!
+//! `WindowView.init` is FALLIBLE: it accepts an allocator to build the `TreeView` and `TableView` in
+//! the third grid cell. The View owns an `ArenaAllocator` (stored inline) that backs these controls;
+//! `deinit` releases the arena. The tree/table NODE DATA are fixed arrays stored inline in the View so
+//! caller-supplied slices (required by TreeView/TableView) outlive the control without a heap trip.
+//! Call `view.deinit()` before the arena backing the allocator goes away (or before the View is moved).
 
 const std = @import("std");
 const prism = @import("prism");
@@ -106,10 +114,20 @@ pub const WindowView = struct {
     right_kids: [3]*prism.Control,
     right:    prism.StackPanel,
 
-    // third cell: a TextBlock placeholder (tree/table are dynamic — need an allocator; add when forced)
-    third_lbl: prism.TextBlock,
-    third:    prism.StackPanel,
-    third_kids: [1]*prism.Control,
+    // third cell: TreeView + TableView backed by an inline arena.
+    // Node DATA stored as fixed arrays in the View so the slices outlive the control without an
+    // additional heap trip — the arena only backs the TreeView/TableView internal indices.
+    arena:        std.heap.ArenaAllocator,
+    tree_kids:    [2]prism.TreeNode,            // children of "src" branch
+    tree_roots:   [2]prism.TreeNode,            // the two top-level forest roots
+    tree:         prism.TreeView,
+    table_cols:   [2]prism.Column,
+    table_row0:   [2][]const u8,
+    table_row1:   [2][]const u8,
+    table_rows:   [2][]const []const u8,
+    table:        prism.TableView,
+    third_kids_c: [2]*prism.Control,
+    third:        prism.StackPanel,
 
     // 3×1 grid + status bar + dock
     grid_kids:  [3]*prism.Control,
@@ -118,8 +136,10 @@ pub const WindowView = struct {
     dock_kids:  [2]*prism.Control,
     dock:       prism.DockPanel,
 
-    /// Wire the whole subtree in place over `vm`. Run ONCE; the View must not move after.
-    pub fn init(self: *WindowView, vm: *WindowVM) void {
+    /// Wire the whole subtree in place over `vm`. Fallible: allocates the TreeView/TableView indices
+    /// from `alloc` (an ArenaAllocator is stored inline; the caller owns no per-element cleanup).
+    /// Run ONCE; the View MUST NOT MOVE after `init` returns (self-referential pointers inside).
+    pub fn init(self: *WindowView, vm: *WindowVM, alloc: std.mem.Allocator) !void {
         self.vm = vm;
 
         // left cell
@@ -152,11 +172,26 @@ pub const WindowView = struct {
         self.right_kids = .{ &self.combo.control, &self.slider.control, &self.group.control };
         self.right = prism.StackPanel.init(&self.right_kids);
 
-        // third cell (placeholder — TreeView/TableView are dynamic controls needing an allocator;
-        // a follow-on can add `init(..., allocator)` when the first dynamic-third consumer lands)
-        self.third_lbl = prism.TextBlock.init("composite (cell/fb: placeholder; native: tree+table)");
-        self.third_kids = .{&self.third_lbl.control};
-        self.third = prism.StackPanel.init(&self.third_kids);
+        // third cell — TreeView + TableView, backed by the inline arena.
+        // Node arrays are stored inline in the View (fixed size); the arena backs control indices only.
+        self.arena = std.heap.ArenaAllocator.init(alloc);
+        const a = self.arena.allocator();
+
+        self.tree_kids = .{ .{ .label = "main.zig" }, .{ .label = "prism.zig" } };
+        self.tree_roots = .{
+            .{ .label = "src", .children = &self.tree_kids, .expanded = true },
+            .{ .label = "docs" },
+        };
+        self.tree = try prism.TreeView.init(a, &self.tree_roots);
+
+        self.table_cols = .{ .{ .title = "Name", .width = 10 }, .{ .title = "Size", .width = 6 } };
+        self.table_row0 = .{ "build.zig", "2 KB" };
+        self.table_row1 = .{ "README",    "5 KB" };
+        self.table_rows = .{ &self.table_row0, &self.table_row1 };
+        self.table = try prism.TableView.init(a, &self.table_cols, &self.table_rows);
+
+        self.third_kids_c = .{ &self.tree.control, &self.table.control };
+        self.third = prism.StackPanel.init(&self.third_kids_c);
 
         // 3×1 grid
         self.grid_kids = .{ &self.left.control, &self.right.control, &self.third.control };
@@ -174,11 +209,12 @@ pub const WindowView = struct {
         return &self.dock.control;
     }
 
-    /// Unbind the status label's signal subscription.
+    /// Unbind signal subscriptions and release the internal arena (frees TreeView/TableView indices).
     pub fn deinit(self: *WindowView) void {
         self.l_left.unbind();
         self.vm.radio_group.unsubscribe(&self.radio_a.control);
         self.vm.radio_group.unsubscribe(&self.radio_b.control);
+        self.arena.deinit();
     }
 
     // ── command handlers (ctx → WindowView → vm) ─────────────────────────────────────────────────
@@ -259,7 +295,7 @@ test "WindowVM.announce: fires the retitle callback when wired (revert-proof)" {
 test "WindowView: root() exposes a renderable subtree; a button command reaches the VM" {
     var vm = WindowVM.init();
     var view: WindowView = undefined;
-    view.init(&vm);
+    try view.init(&vm, testing.allocator);
     defer view.deinit();
 
     // The root control is the DockPanel.
@@ -277,10 +313,49 @@ test "WindowView: root() exposes a renderable subtree; a button command reaches 
 test "WindowView: teardown drops status binding (no dangling sub after deinit)" {
     var vm = WindowVM.init();
     var view: WindowView = undefined;
-    view.init(&vm);
+    try view.init(&vm, testing.allocator);
     try testing.expect(vm.status.n_subs > 0);
     try testing.expect(vm.radio_group.n_subs > 0);
     view.deinit();
     try testing.expectEqual(@as(usize, 0), vm.status.n_subs);
     try testing.expectEqual(@as(usize, 0), vm.radio_group.n_subs);
+}
+
+test "WindowView: third cell has a TreeView with node data (revert-proof for dynamic-controls wiring)" {
+    // Verifies that the third cell is populated with a real TreeView (not the old placeholder TextBlock).
+    // REVERT-PROOF: removing the TreeView/TableView wiring from init() causes tree.rows.len == 0,
+    // which fails the expectation below.
+    var vm = WindowVM.init();
+    var view: WindowView = undefined;
+    try view.init(&vm, testing.allocator);
+    defer view.deinit();
+
+    // The tree was seeded with "src" (expanded, 2 children) + "docs" → 4 visible rows after expand.
+    // At least the top-level roots must be visible (≥ 2 rows).
+    try testing.expect(view.tree.rows.len >= 2);
+    // The first root is "src" (a branch).
+    try testing.expectEqualStrings("src", view.tree.rows[0].node.label);
+    // "src" was seeded expanded, so children "main.zig"/"prism.zig" appear as visible rows.
+    try testing.expectEqual(@as(usize, 4), view.tree.rows.len);
+}
+
+test "WindowView: third cell has a TableView with row data (revert-proof for dynamic-controls wiring)" {
+    // Verifies that the third cell contains a real TableView with readable rows.
+    // REVERT-PROOF: removing the TableView wiring from init() causes table.rows.len == 0.
+    var vm = WindowVM.init();
+    var view: WindowView = undefined;
+    try view.init(&vm, testing.allocator);
+    defer view.deinit();
+
+    try testing.expectEqual(@as(usize, 2), view.table.rows.len);
+    try testing.expectEqual(@as(usize, 2), view.table.columns.len);
+    // Row 0, cell 0: "build.zig"
+    try testing.expectEqualStrings("build.zig", view.table.rows[0][0]);
+    // Row 1, cell 1: "5 KB"
+    try testing.expectEqualStrings("5 KB", view.table.rows[1][1]);
+
+    // Verify the semantic face: children() exposes one listitem per data row.
+    const kids = view.table.control.vtable.children(&view.table.control);
+    try testing.expectEqual(@as(usize, 2), kids.len);
+    try testing.expectEqualStrings("build.zig", kids[0].name); // listitem name = first cell
 }
