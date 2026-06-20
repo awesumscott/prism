@@ -14,8 +14,11 @@ pub const SemEvent = wire_sink.Event;
 pub const SemEventKind = wire_sink.EventKind;
 pub const SemWireReader = wire_sink.Reader;
 
+pub const A11yReader = @import("a11y_reader.zig").A11yReader;
+
 test {
     _ = projection;
     _ = @import("text_sink.zig");
     _ = wire_sink;
+    _ = @import("a11y_reader.zig");
 }

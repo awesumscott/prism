@@ -61,6 +61,9 @@ pub const Accordion = struct {
         .children = headerChildrenFn,
     };
 
+    /// Public toggle action for section headers: lets an agent expand/collapse a section by verb.
+    const section_actions = [_]core.Action{.{ .verb = .toggle, .handler = sectionToggleHandler }};
+
     /// `sections` must outlive the Accordion (caller-owned, e.g. `var secs: [N]Section = ...`).
     pub fn init(sections: []Section, single_expand: bool) Accordion {
         var acc: Accordion = .{
@@ -73,7 +76,11 @@ pub const Accordion = struct {
             sec._index = @intCast(i);
             sec.header_ctrl = .{
                 .vtable = &header_vtable,
-                .role = .group,
+                // role = .region: each section is a collapsible region; name = section title so the
+                // semantic projection identifies it ("region \"Alpha\" *checked" when expanded).
+                .role = .region,
+                .name = sec.title,
+                .actions = &section_actions,
                 .on_key = headerOnKey,
             };
         }
@@ -98,7 +105,9 @@ pub const Accordion = struct {
         const self: *Accordion = @fieldParentPtr("control", c);
         if (avail.h == 0 or avail.w == 0) return .{ .w = 0, .h = 0 };
         const header_h = ctx.line_height;
-        const arrow_w: u16 = 2; // arrow glyph + space
+        // arrow glyph + space: measure through ctx so pixel projections scale correctly.
+        // Use "> " (ascii7 form) — it's always 2 columns in cell, but ctx.textWidth scales to pixels.
+        const arrow_w: u16 = ctx.textWidth("> ");
         var total_h: u16 = 0;
         var max_w: u16 = 0;
         for (self.sections) |*sec| {
@@ -171,18 +180,28 @@ pub const Accordion = struct {
 
     fn headerMeasureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const sec = sectionFromHeader(c);
-        const arrow_w: u16 = 2;
+        // Sync sem_state so the semantic projection reflects expanded state.
+        // NOTE: Accordion.measureFn doesn't call headerMeasureFn (it computes header sizes itself),
+        // so this sync only fires when the caller measures header controls directly.
+        @constCast(c).sem_state.checked = sec.expanded;
+        // arrow glyph + space: measure through ctx so pixel projections scale correctly.
+        const arrow_w: u16 = ctx.textWidth("> ");
         const w: u16 = @min(arrow_w +| ctx.textWidth(sec.title), avail.w);
         return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
     }
 
     fn headerArrangeFn(c: *Control, final: Rect) void {
-        _ = c;
         _ = final;
+        // Sync sem_state.checked = expanded at arrange time. Accordion.arrangeFn calls
+        // `sec.header_ctrl.arrange(...)` for each section, so this fires every layout pass.
+        const sec = sectionFromHeader(c);
+        c.sem_state.checked = sec.expanded;
     }
 
     fn headerRenderFn(c: *const Control, s: *Surface) void {
         const sec = sectionFromHeaderConst(c);
+        // Sync sem_state.checked = expanded so projection stays current even without a measure pass.
+        @constCast(c).sem_state.checked = sec.expanded;
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
         const end = r.x +| r.w;
@@ -220,6 +239,11 @@ pub const Accordion = struct {
     }
     fn sectionFromHeaderConst(c: *const Control) *const Section {
         return @fieldParentPtr("header_ctrl", c);
+    }
+
+    fn sectionToggleHandler(c: *Control, _: ?*anyopaque) void {
+        const sec = sectionFromHeader(c);
+        sec._accordion.toggle(sec._index);
     }
 };
 
@@ -349,4 +373,65 @@ test "Accordion: role = .group, widget = null" {
     const acc = Accordion.init(&secs, false);
     try testing.expectEqual(core.Role.group, acc.control.role);
     try testing.expect(acc.control.vtable.widget == null);
+}
+
+test "Accordion: section header semantic face — role=region, name=title, toggle action" {
+    var c1 = TextBlock.init("body");
+    var secs = [_]Section{.{ .title = "Alpha", .content = &c1.control }};
+    const acc = Accordion.init(&secs, false);
+    _ = acc; // init wires the section's header_ctrl fields; accessed via secs[0]
+    const hdr = &secs[0].header_ctrl;
+    try testing.expectEqual(core.Role.region, hdr.role);
+    try testing.expectEqualStrings("Alpha", hdr.name);
+    try testing.expectEqual(@as(usize, 1), hdr.actions.len);
+    try testing.expectEqual(core.Verb.toggle, hdr.actions[0].verb);
+}
+
+test "Accordion: header sem_state.checked = expanded (synced at arrange)" {
+    var c1 = TextBlock.init("body");
+    var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
+    var acc = Accordion.init(&secs, false);
+    // Before toggle: collapsed → checked = false after arrange
+    _ = acc.control.measure(.{ .w = 40, .h = 10 }, core.layout.cell);
+    acc.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 10 });
+    try testing.expect(!secs[0].header_ctrl.sem_state.checked);
+    // Toggle: expanded → checked = true after arrange
+    acc.toggle(0);
+    _ = acc.control.measure(.{ .w = 40, .h = 10 }, core.layout.cell);
+    acc.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 10 });
+    try testing.expect(secs[0].header_ctrl.sem_state.checked);
+}
+
+test "Accordion: sectionToggleHandler expands section via invokeAction" {
+    var c1 = TextBlock.init("body");
+    var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
+    // init wires _accordion / _index on the sections; store in a local so it isn't optimized away
+    var acc = Accordion.init(&secs, false);
+    _ = &acc;
+    try testing.expect(!secs[0].expanded);
+    // invoke the toggle action on the header
+    const hdr = &secs[0].header_ctrl;
+    hdr.actions[0].handler.?(hdr, null);
+    try testing.expect(secs[0].expanded);
+    hdr.actions[0].handler.?(hdr, null); // toggle back
+    try testing.expect(!secs[0].expanded);
+}
+
+test "Accordion: measureFn arrow_w uses ctx.textWidth (revert-proof: scaled ctx gives different width)" {
+    var c1 = TextBlock.init("x");
+    var secs = [_]Section{.{ .title = "AB", .content = &c1.control }};
+    var acc = Accordion.init(&secs, false);
+    // cell ctx: "> " = 2, "AB" = 2 → total = 4
+    const d_cell = acc.control.measure(.{ .w = 40, .h = 10 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 4), d_cell.w);
+    // A scaled ctx where textWidth returns 3× column count proves the constant is not hardcoded:
+    const scaled_tw = struct {
+        fn f(str: []const u8) u16 {
+            return core.layout.cell.textWidth(str) * 3;
+        }
+    }.f;
+    const scaled_ctx = core.LayoutContext{ .textWidth = scaled_tw, .line_height = 3 };
+    const d_scaled = acc.control.measure(.{ .w = 120, .h = 30 }, scaled_ctx);
+    // "> " = 6 (scaled), "AB" = 6 (scaled) → header 12. Raw constant 2+2=4 would give 4+6=10, not 12.
+    try testing.expectEqual(@as(u16, 12), d_scaled.w);
 }

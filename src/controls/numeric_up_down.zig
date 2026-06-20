@@ -41,6 +41,16 @@ pub const NumericUpDown = struct {
     /// Number of decimal places shown (0 = integer display; 2 = two decimal places).
     decimals: u8 = 0,
 
+    /// Public `set_value` action wired to the adjust-up path (a coarse agent-facing action — an agent
+    /// that needs exact control calls `setValue` directly through the typed API; the verb is a signal
+    /// that this field is value-bearing, not a full set-to-N primitive at this semantic granularity).
+    const actions = [_]core.Action{.{ .verb = .set_value, .handler = setValueHandler }};
+
+    fn setValueHandler(c: *Control, _: ?*anyopaque) void {
+        const self: *NumericUpDown = @fieldParentPtr("control", c);
+        self.adjust(1); // coarse: step up once (an agent with typed access uses setValue directly)
+    }
+
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
@@ -56,6 +66,7 @@ pub const NumericUpDown = struct {
             .control = .{
                 .vtable = &vtable,
                 .role = .field,
+                .actions = &actions,
                 .on_key = onKey,
             },
             .min = min,
@@ -71,6 +82,7 @@ pub const NumericUpDown = struct {
                 .vtable = &vtable,
                 .role = .field,
                 .name = name,
+                .actions = &actions,
                 .on_key = onKey,
             },
             .min = min,
@@ -178,8 +190,10 @@ pub const NumericUpDown = struct {
             break :blk ctx.textWidth(tmp.formatValue(&buf));
         };
         const val_w: u16 = @max(fmt_max, fmt_min);
-        // + 1 space + 2 spinner glyphs (▲▼ or ^v, each 1 column in cell context)
-        const total: u16 = val_w +| 1 +| 2;
+        // + space + up-glyph + down-glyph: measure through ctx so pixel projections scale correctly.
+        // Use the ascii7 forms ("^" and "v") — single-column in cell, but ctx.textWidth scales to pixels.
+        const suffix_w: u16 = ctx.textWidth(" ") +| ctx.textWidth("^") +| ctx.textWidth("v");
+        const total: u16 = val_w +| suffix_w;
         return .{
             .w = @min(total, avail.w),
             .h = if (avail.h == 0) 0 else ctx.line_height,
@@ -329,4 +343,34 @@ test "NumericUpDown: renders value text + spinner glyphs (ascii7)" {
     try testing.expectEqualStrings(" ", s.at(2, 0).glyph());
     try testing.expectEqualStrings("^", s.at(3, 0).glyph());
     try testing.expectEqualStrings("v", s.at(4, 0).glyph());
+}
+
+test "NumericUpDown: role = .field, set_value action present" {
+    const nud = NumericUpDown.init(0, 10, 1, 5);
+    try testing.expectEqual(core.Role.field, nud.control.role);
+    try testing.expectEqual(@as(usize, 1), nud.control.actions.len);
+    try testing.expectEqual(core.Verb.set_value, nud.control.actions[0].verb);
+}
+
+test "NumericUpDown: set_value action handler steps value up by one step" {
+    var nud = NumericUpDown.init(0, 10, 1, 5);
+    nud.control.actions[0].handler.?(&nud.control, null);
+    try testing.expectApproxEqAbs(@as(f32, 6), nud.currentValue(), 1e-5);
+}
+
+test "NumericUpDown: measureFn suffix width uses ctx.textWidth (revert-proof: scaled ctx gives wider measure)" {
+    var nud = NumericUpDown.init(0, 9, 1, 5);
+    // cell ctx: "5" = 1, " ^v" = 3 → total = 4
+    const d_cell = nud.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 4), d_cell.w);
+    // A scaled ctx: each char is 3 columns wide. "5" = 3, " " = 3, "^" = 3, "v" = 3 → total 12.
+    // If the raw constant (3) were used: val_w(3) + 3(raw) = 6, NOT 12.
+    const scaled_tw = struct {
+        fn f(str: []const u8) u16 {
+            return core.layout.cell.textWidth(str) * 3;
+        }
+    }.f;
+    const scaled_ctx = core.LayoutContext{ .textWidth = scaled_tw, .line_height = 3 };
+    const d_scaled = nud.control.measure(.{ .w = 120, .h = 3 }, scaled_ctx);
+    try testing.expectEqual(@as(u16, 12), d_scaled.w);
 }
