@@ -491,6 +491,48 @@ const NMUPDOWN = extern struct {
     iDelta: i32,  // the signed delta (positive = up/increment, negative = down/decrement)
 };
 const cls_updown: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctls_updown32"); // UPDOWN_CLASS
+
+// ── TOOLBAR (ToolbarWindow32) styles, messages + TBBUTTON struct (commctrl.h). ─────────────────────
+// The native toolbar window class is "ToolbarWindow32" (WC_TOOLBAR). Buttons are added in bulk via
+// TB_ADDBUTTONS (an array of TBBUTTON structs). TB_BUTTONSTRUCTSIZE MUST be sent first (gives comctl32
+// the size of TBBUTTON in case the struct ever grows). TB_AUTOSIZE resizes the toolbar to fit its
+// buttons after population (optional — we use a prism-arranged rect, so we MoveWindow instead).
+//
+// GUESS-LIST: all constants + TBBUTTON layout transcribed from commctrl.h / WinSDK docs.
+// Not verified on real Windows — flag every TB_* / TBSTYLE_* for the next metal pass.
+const BTNS_BUTTON: DWORD = 0x0000; // a standard push button (TBSTYLE_BUTTON)
+const BTNS_SEP: DWORD = 0x0001;    // a separator (TBSTYLE_SEP)
+const TBSTATE_ENABLED: u8 = 0x04; // the button is enabled (responds to clicks)
+// TB_ADDBUTTONS / TB_ADDSTRING / TB_BUTTONSTRUCTSIZE / TB_AUTOSIZE are WM_USER + n (commctrl.h).
+// They share the WM_USER + n numbering; exact offsets taken from the Windows SDK:
+const TB_BUTTONSTRUCTSIZE: UINT = WM_USER + 52; // 0x0434 — MUST send before TB_ADDBUTTONS
+const TB_ADDBUTTONS: UINT = WM_USER + 20;       // 0x0414 — add nCount TBBUTTON entries
+const TB_AUTOSIZE: UINT = WM_USER + 33;         // 0x0421 — resize toolbar to content
+// TBSTYLE_* window styles for the ToolbarWindow32 (commctrl.h):
+const TBSTYLE_FLAT: DWORD = 0x0800; // flat buttons (no 3D border; modern look)
+const TBSTYLE_LIST: DWORD = 0x1000; // text beside the button bitmap (no bitmap here, just text)
+const CCS_NODIVIDER: DWORD = 0x0040; // suppress the top divider line (cleaner embedded toolbar)
+// TBBUTTON — the per-button descriptor sent to TB_ADDBUTTONS (commctrl.h tagTBBUTTON).
+// GUESS-LIST: field layout transcribed from the WinSDK tagTBBUTTON; matches MinGW commctrl.h.
+// Fields: iBitmap (int, bitmap index — 0 for text-only), idCommand (int, WM_COMMAND id),
+//         fsState (byte), fsStyle (byte), bReserved[2] (byte[2] — padding, NOT on 64-bit),
+//         dwData (DWORD_PTR, app data), iString (INT_PTR, string index or literal pointer).
+// On x64 the struct is 32 bytes (iBitmap:4 idCommand:4 state:1 style:1 reserved[6]:6 dwData:8 iStr:8).
+// On x86 it is 20 bytes (reserved is [2]). We target x64; the cross-build uses x86_64-windows-gnu.
+const TBBUTTON = extern struct {
+    iBitmap: i32 = 0,      // bitmap index (I_IMAGENONE = -2 for text-only; 0 also works with no imagelist)
+    idCommand: i32,         // the WM_COMMAND id fired when the button is clicked
+    fsState: u8 = TBSTATE_ENABLED, // button state (TBSTATE_ENABLED = clickable)
+    fsStyle: u8 = BTNS_BUTTON,     // button style (BTNS_BUTTON = push)
+    bReserved: [6]u8 = .{0} ** 6, // alignment padding — 6 bytes on x64 to align dwData to 8
+    dwData: usize = 0,     // app-defined data (unused here)
+    iString: isize = -1,   // string index / pointer (-1 = no text label via imagelist strings)
+};
+// The toolbar window class (WC_TOOLBAR, commctrl.h):
+const cls_toolbar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("ToolbarWindow32"); // WC_TOOLBAR
+// Cap on toolbar buttons we realize natively (buttons beyond this are dropped — a noted follow-on).
+const MAX_TB_REALIZE_BUTTONS = 32;
+
 // The owner-draw rasterization font + palette: the library's built-in 8×8 cell font + the dim VGA palette
 // (`framebuffer.font8x8` / `default_palette`). A future backend can supply a fuller font; this is enough to
 // draw a composite's box-drawing chrome + ascii text legibly. Cell size 8×8 ⇒ the px→cell grid divides by 8.
@@ -990,8 +1032,10 @@ fn ensureOwnerDrawClass(hinst: HINSTANCE) void {
 const WM_LBUTTONDOWN: UINT = 0x0201;
 
 /// The owner-draw child's WndProc: paint the bound control's cell render as a DIB on WM_PAINT; swallow
-/// WM_ERASEBKGND (we clear in the paint); forward a left-click as an `.invoke` action on the prism control
-/// so click-driven owner-draw composites (ContextMenu items, toggle composites, etc.) reach the prism tree.
+/// WM_ERASEBKGND (we clear in the paint); on WM_LBUTTONDOWN map the pixel click to a cell coordinate
+/// and call `prism.hitTest` on the composite's subtree — the DEEPEST child whose cell rect covers the
+/// click gets `.invoke` (M1.5 native-side sub-cell hit-test; same cap-gated path as the Enix half).
+/// A miss (click outside any child) falls back to invoking the composite root (top-level composites).
 /// Everything else defaults.
 fn ownerDrawProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
     switch (msg) {
@@ -1005,12 +1049,26 @@ fn ownerDrawProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv
             return 0;
         },
         WM_LBUTTONDOWN => {
-            // Hit-test the DIB child → forward a click as `.invoke` on the bound control (cap = PUBLIC so
-            // any viewer can click). The pixel-level hit-test (which sub-cell was clicked) is a noted
-            // follow-on (M1.5 prism hit-test); this fires on any click anywhere in the composite's rect,
-            // which is correct for top-level composites (e.g. a ContextMenu item, a toggle composite).
+            // Sub-cell hit-test (M1.5 native side): map the click pixel → cell coordinate and walk the
+            // composite's subtree with `prism.hitTest` to find the deepest child whose cell rect covers
+            // the click. The composite's last `paintOwnerDraw` left each sub-control's `.rect` set in
+            // the cell coordinate system rooted at (0,0) — the same system used here (cell = px / 8).
+            //
+            // lParam encodes (x, y) as LOWORD / HIWORD in signed client-relative pixels (winuser.h).
+            // `od_font` is the 8×8 cell font; `cell_w = cell_h = 8` divides pixels → cells.
             if (ownerDrawDataFrom(hwnd)) |d| {
-                prism.invokeAction(d.control, .invoke, .{}) catch {};
+                // Extract x/y from lParam (LOWORD = x, HIWORD = y; both signed 16-bit in client px).
+                const x_px: i16 = @truncate(@as(isize, @bitCast(lparam & 0xFFFF)));
+                const y_px: i16 = @truncate(@as(isize, @bitCast((lparam >> 16) & 0xFFFF)));
+                const cw: u32 = @max(1, od_font.cell_w);
+                const ch: u32 = @max(1, od_font.cell_h);
+                // Clamp negatives to 0 (click on the top/left border pixel → cell 0,0).
+                const cx: u16 = @intCast(@min(@as(u32, @intCast(@max(0, @as(i32, x_px)))) / cw, std.math.maxInt(u16)));
+                const cy: u16 = @intCast(@min(@as(u32, @intCast(@max(0, @as(i32, y_px)))) / ch, std.math.maxInt(u16)));
+                // Walk the subtree: the deepest child covering (cx, cy) gets the invoke; a miss falls
+                // back to the composite root (top-level composites: ContextMenu item, toggle composite).
+                const target = prism.hitTest(d.control, cx, cy) orelse d.control;
+                prism.invokeAction(target, .invoke, .{}) catch {};
             }
             return 0;
         },
@@ -1126,6 +1184,36 @@ fn populateTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []con
     }
 }
 
+/// Populate a ToolbarWindow32 with text-only push buttons from a slice of labels (one per child).
+/// Each non-empty label becomes a TBBUTTON with `idCommand = base_id + i` so WM_COMMAND routes
+/// clicks back to the right prism child. Empty labels are skipped (composites / no widget mapping).
+/// TB_BUTTONSTRUCTSIZE MUST precede TB_ADDBUTTONS (gives comctl32 the struct size). Best-effort:
+/// overlong labels are truncated to 255 UTF-16 code units; UTF-8 decode failures skip the button.
+/// Returns the count of buttons actually added (≤ labels.len, capped at MAX_TB_REALIZE_BUTTONS).
+fn populateToolbar(hwnd: HWND, labels: []const []const u8, base_id: i32) usize {
+    // TB_BUTTONSTRUCTSIZE tells comctl32 the size of TBBUTTON (required before TB_ADDBUTTONS).
+    _ = SendMessageW(hwnd, TB_BUTTONSTRUCTSIZE, @sizeOf(TBBUTTON), 0);
+    var btns: [MAX_TB_REALIZE_BUTTONS]TBBUTTON = undefined;
+    var n: usize = 0;
+    // For text-only buttons we set iString to the literal UTF-16 pointer (TB_ADDSTRING alternative).
+    // Use a static buffer per button; TB_ADDBUTTONS reads the pointers synchronously (safe on-stack).
+    var label_bufs: [MAX_TB_REALIZE_BUTTONS][256]u16 = undefined;
+    const cap = @min(labels.len, MAX_TB_REALIZE_BUTTONS);
+    for (labels[0..cap]) |label| {
+        if (label.len == 0) continue; // skip blanks (composite children with no widget text)
+        const nb = std.unicode.utf8ToUtf16Le(label_bufs[n][0..255], label) catch continue;
+        label_bufs[n][nb] = 0; // null-terminate
+        btns[n] = TBBUTTON{
+            .idCommand = base_id + @as(i32, @intCast(n)),
+            .iString = @bitCast(@intFromPtr(&label_bufs[n])), // cast *u16 → isize for iString
+        };
+        n += 1;
+    }
+    if (n == 0) return 0;
+    _ = SendMessageW(hwnd, TB_ADDBUTTONS, n, @bitCast(@intFromPtr(&btns)));
+    return n;
+}
+
 /// Map a `WidgetKind` to its USER32 window class + style. A `switch` with NO `else` arm: this is the
 /// native projection's exhaustiveness guard — a future `WidgetKind` variant that nobody maps here is a
 /// COMPILE error on the Windows cross-build (the only gate on this path), never a silent blank widget. The
@@ -1165,6 +1253,10 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
         // EDIT class so the standard realize path creates the buddy at the arranged rect; realize then
         // creates the updown SEPARATELY and calls UDM_SETBUDDY to link + auto-position them.
         .numericupdown => .{ cls_edit, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_LEFT },
+        // A toolbar button strip: ToolbarWindow32, flat + text-only (TBSTYLE_FLAT | TBSTYLE_LIST).
+        // CCS_NODIVIDER suppresses the top divider. Buttons added after create via TB_ADDBUTTONS.
+        // The children are NOT separately realized; realize returns early after populating the HWND.
+        .toolbar => .{ cls_toolbar, WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | TBSTYLE_LIST | CCS_NODIVIDER },
     };
 }
 
@@ -1455,6 +1547,7 @@ pub const Window = struct {
                         _ = SetScrollInfo(child, SB_CTL, &si, 1);
                     },
                     .numericupdown => {}, // handled below (multi-HWND path)
+                    .toolbar => {}, // handled below (multi-WidgetEntry path)
                 }
                 // NumericUpDown needs a companion updown spinner HWND: create it separately, link it to
                 // the buddy EDIT via UDM_SETBUDDY (auto-positions the spinner, resizes both), and record
@@ -1496,6 +1589,40 @@ pub const Window = struct {
                         }
                     }
                     self.prev_radio = false;
+                } else if (spec.kind == .toolbar) {
+                    // A ToolBar: record the toolbar HWND as a single WidgetEntry (for MoveWindow on resize),
+                    // then populate the button strip and record one entry PER CHILD so WM_COMMAND(id) routes
+                    // to the right prism child. Children are NOT separately realized (we stop the recursion).
+                    if (self.n_widgets < self.widgets.len) {
+                        self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .toolbar };
+                        self.n_widgets += 1;
+                    }
+                    // Button ids begin AFTER the toolbar entry itself. The first child button gets id
+                    // `self.n_widgets + 1` (next available slot id). `populateToolbar` fills the HWND.
+                    const tb_base_id: i32 = @intCast(self.n_widgets + 1);
+                    const tb_children = c.vtable.children(c);
+                    _ = populateToolbar(child, spec.items, tb_base_id);
+                    // Record one WidgetEntry per child (same HWND; the id is tb_base_id + child_index so
+                    // onCommand(id) finds the right child through the normal id→widget[id-1] lookup).
+                    var ci: usize = 0;
+                    for (tb_children) |tb_child| {
+                        if (self.n_widgets >= self.widgets.len) break;
+                        // Skip children that have no widget descriptor (composites, blank-label items) — the
+                        // populateToolbar also skipped them, so their slot in spec.items is an empty string.
+                        const has_widget = tb_child.vtable.widget != null;
+                        const label = if (ci < spec.items.len) spec.items[ci] else "";
+                        if (!has_widget or label.len == 0) {
+                            ci += 1;
+                            continue;
+                        }
+                        self.widgets[self.n_widgets] = .{ .control = tb_child, .hwnd = child, .kind = .toolbar };
+                        self.n_widgets += 1;
+                        ci += 1;
+                    }
+                    self.prev_radio = false;
+                    // Do NOT recurse: the ToolBar's children are encoded as TBBUTTON entries in the native
+                    // HWND; separate HWND realize of them would create duplicate ghost controls.
+                    return;
                 } else {
                     if (self.n_widgets < self.widgets.len) {
                         self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind };
@@ -1563,6 +1690,16 @@ pub const Window = struct {
                 const sb: *const prism.StatusBar = @fieldParentPtr("control", e.control);
                 setStatusParts(e.hwnd, sb); // re-divide the parts against the new bar width
                 continue;
+            }
+            // Toolbar per-button entries share the toolbar HWND but `control` = the child Button.
+            // A Button's rect is the toolbar-relative cell layout — NOT the toolbar HWND position. Skip
+            // MoveWindow for these sub-entries (the toolbar HWND entry, whose control IS the ToolBar,
+            // handles the move). Detect: kind == .toolbar AND control's widget returns != .toolbar kind
+            // (i.e., the control is a child button, not the ToolBar itself).
+            if (e.kind == .toolbar) {
+                const is_bar_entry = if (e.control.vtable.widget) |wfn| wfn(e.control).kind == .toolbar else false;
+                if (!is_bar_entry) continue; // per-button sub-entry — skip MoveWindow
+                // This is the toolbar bar entry; fall through to MoveWindow the whole HWND below.
             }
             const r = e.control.rect;
             _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), @intCast(r.h), 1);
@@ -1644,6 +1781,10 @@ pub const Window = struct {
                     const nud_pos: i32 = @intFromFloat(@round(spec.value));
                     if (e.buddy_hwnd) |sp| _ = SendMessageW(sp, UDM_SETPOS32, 0, @intCast(nud_pos));
                 },
+                // Toolbar buttons are OS-drawn + enabled/disabled by the OS; a content change would need
+                // a full re-population (a noted follow-on). The toolbar HWND entry and each button-child
+                // entry share the same HWND; just clear the dirty flag — no push needed for static buttons.
+                .toolbar => {},
             }
             e.control.needs_render = false; // pushed ⇒ clean, so we don't re-push every tick
         }
@@ -1698,6 +1839,11 @@ pub const Window = struct {
             // is UDN_DELTAPOS (WM_NOTIFY) which we handle in wndProc; ignore EN_CHANGE here to avoid
             // double-driving the model (the sync tick pushes the canonical value back via UDM_SETPOS32).
             .numericupdown => {},
+            // A toolbar button click: the WidgetEntry's `control` is the prism child the button maps to
+            // (set per-button in realize's multi-entry loop). Invoke it. The toolbar HWND's own entry (the
+            // first one, for MoveWindow) has `control` = the ToolBar itself — invoking it would fire the
+            // toolbar's own .invoke action (none by default). The per-child entries have `control` = child.
+            .toolbar => prism.invokeAction(e.control, .invoke, .{}) catch {},
             // label/edit/progress/group aren't verb-activated leaves; slider+scrollbar are WM_HSCROLL/
             // WM_VSCROLL (not WM_COMMAND); tab is WM_NOTIFY; statusbar is display-only; tree/table
             // selection is OS-driven via WM_NOTIFY (NM_*/LVN_*/TVN_*; driving prism cursor = follow-on).
@@ -1827,6 +1973,17 @@ pub const Window = struct {
         // For a `.numericupdown`, `buddy_hwnd` is the updown spinner; destroy it first so it's
         // unlinked before the buddy EDIT goes away (avoids a stale-buddy notification on teardown).
         if (e.buddy_hwnd) |bh| _ = DestroyWindow(bh);
+        // Toolbar per-button entries share the toolbar HWND with the bar entry. Only the bar entry
+        // (whose control IS the ToolBar, identified by widget().kind == .toolbar) destroys the HWND;
+        // per-button entries skip DestroyWindow to avoid double-destroying the same handle.
+        if (e.kind == .toolbar) {
+            const is_bar_entry = if (e.control.vtable.widget) |wfn| wfn(e.control).kind == .toolbar else false;
+            if (!is_bar_entry) {
+                // per-button sub-entry: HWND is the toolbar, already handled by the bar entry
+                if (e.od_data) |d| std.heap.page_allocator.destroy(d);
+                return;
+            }
+        }
         _ = DestroyWindow(e.hwnd);
         if (e.od_data) |d| std.heap.page_allocator.destroy(d);
     }

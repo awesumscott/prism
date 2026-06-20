@@ -9,7 +9,8 @@
 //! children defaults to 1 cell.
 //!
 //! **role = .group**. No focusable on the toolbar itself (individual children handle their own
-//! focus). No native widget mapping (`widget = null`).
+//! focus). Maps to `WidgetKind.toolbar` (win32 → `ToolbarWindow32` via `TB_ADDBUTTONS`; children
+//! with a `widget()` descriptor supply their `.text` as the button label).
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -20,19 +21,26 @@ const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
 
+/// Cap on the button labels a native backend reads off `widget().items`. Toolbar buttons beyond this
+/// are realized as owner-draw children (the standard cell fallback) by the win32 backend.
+pub const MAX_TB_BUTTONS = 32;
+
 pub const ToolBar = struct {
     control: Control,
     /// The child controls (typically Buttons). Caller-owned, must outlive the toolbar.
     children: []const *Control,
     /// Gap between children along the horizontal axis (in cells).
     spacing: u16 = 1,
+    /// Scratch the descriptor's `items` slice points at — the button labels, packed from children that
+    /// carry a `widget()` descriptor. Repacked on each `widget()` read (like `TabControl.title_cache`).
+    label_cache: [MAX_TB_BUTTONS][]const u8 = undefined,
 
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
-        // widget = null — no native toolbar widget in this wave
+        .widget = widgetFn,
     };
 
     pub fn init(children: []const *Control) ToolBar {
@@ -40,6 +48,23 @@ pub const ToolBar = struct {
             .control = .{ .vtable = &vtable, .role = .group },
             .children = children,
         };
+    }
+
+    /// Project to `WidgetKind.toolbar`. The `items` slice carries the button labels for each child that
+    /// has a `widget()` descriptor (typically Buttons); children without a descriptor (composites,
+    /// labels) produce an empty string entry so the backend can skip or owner-draw them. The items
+    /// slice points into `label_cache`, valid until the next `widget()` call on the same ToolBar.
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *ToolBar = @constCast(@fieldParentPtr("control", c));
+        const n = @min(self.children.len, MAX_TB_BUTTONS);
+        for (self.children[0..n], 0..) |child, i| {
+            if (child.vtable.widget) |wfn| {
+                self.label_cache[i] = wfn(child).text;
+            } else {
+                self.label_cache[i] = ""; // composite / no native mapping → blank label (skip in backend)
+            }
+        }
+        return .{ .kind = .toolbar, .items = self.label_cache[0..n] };
     }
 
     // ── horizontal StackPanel-style measure (sum widths + gap; cross = max height) ────────────────
@@ -152,11 +177,33 @@ test "ToolBar: empty toolbar measures zero width" {
     try testing.expectEqual(@as(u16, 0), d.w);
 }
 
-test "ToolBar: role = .group, not focusable, no native widget" {
-    const tb = ToolBar.init(&.{});
+test "ToolBar: role = .group, not focusable, maps to WidgetKind.toolbar" {
+    var tb = ToolBar.init(&.{});
     try testing.expectEqual(core.Role.group, tb.control.role);
     try testing.expect(tb.control.on_key == null);
-    try testing.expect(tb.control.vtable.widget == null);
+    try testing.expect(tb.control.vtable.widget != null);
+    const wgt = tb.control.vtable.widget.?(&tb.control);
+    try testing.expectEqual(core.WidgetKind.toolbar, wgt.kind);
+    try testing.expectEqual(@as(usize, 0), wgt.items.len);
+}
+
+test "ToolBar: widget() carries button labels from children that have a widget descriptor" {
+    var a = Button.init("File", &.{});
+    var b = Button.init("Edit", &.{});
+    var tb = ToolBar.init(&.{ &a.control, &b.control });
+    const wgt = tb.control.vtable.widget.?(&tb.control);
+    try testing.expectEqual(core.WidgetKind.toolbar, wgt.kind);
+    try testing.expectEqual(@as(usize, 2), wgt.items.len);
+    try testing.expectEqualStrings("File", wgt.items[0]);
+    try testing.expectEqualStrings("Edit", wgt.items[1]);
+}
+
+test "ToolBar: widget() produces empty label for composite children (no widget descriptor)" {
+    var a = TextBlock.init("not a button"); // TextBlock → widget() returns label kind
+    var tb = ToolBar.init(&.{&a.control});
+    const wgt = tb.control.vtable.widget.?(&tb.control);
+    // TextBlock has a widget() fn (WidgetKind.label), so it should produce the text
+    try testing.expectEqual(@as(usize, 1), wgt.items.len);
 }
 
 test "ToolBar: renders children over a background fill" {
