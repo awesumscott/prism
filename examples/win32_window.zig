@@ -73,10 +73,10 @@ pub fn main() !void {
     const menu_bar = [_]prism.menu.MenuItem{
         // on_open fires via WM_INITMENUPOPUP when the branch popup opens (a11y + binding notification).
         .{ .label = "&File", .children = &file_items, .on_open = struct {
-            fn open(ctx: ?*anyopaque) void { announce(ctx, "menu: File opened"); }
+            fn open(ctx: ?*anyopaque) void { doRetitle(ctx, "menu: File opened"); }
         }.open, .on_open_ctx = &w },
         .{ .label = "&Help", .children = &help_items, .on_open = struct {
-            fn open(ctx: ?*anyopaque) void { announce(ctx, "menu: Help opened"); }
+            fn open(ctx: ?*anyopaque) void { doRetitle(ctx, "menu: Help opened"); }
         }.open, .on_open_ctx = &w },
     };
     try w.setMenu(&menu_bar);

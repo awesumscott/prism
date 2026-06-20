@@ -371,12 +371,14 @@ test "NumericUpDown REVERT-PROOF: measureFn routes spinner glyphs through ctx.te
     defer glyphs.mode = saved;
 
     // A scaled layout context: every character is 4 units wide (simulates a pixel backend with 4px/char).
+    // textWidth is a METHOD dispatching through the textWidthFn(ctx, str) pair — the cell ctx leaves
+    // text_ctx null, so the measure fn ignores it.
     const scaled_textWidth = struct {
-        fn f(s: []const u8) u16 {
+        fn f(_: ?*const anyopaque, s: []const u8) u16 {
             return @as(u16, @intCast(s.len)) *| 4;
         }
     }.f;
-    const px_ctx = core.LayoutContext{ .textWidth = scaled_textWidth, .line_height = 8 };
+    const px_ctx = core.LayoutContext{ .textWidthFn = scaled_textWidth, .line_height = 8 };
 
     var nud = NumericUpDown.init(0, 9, 1, 5); // value "5" → 1 char × 4 = 4 units wide
     const d = nud.control.measure(.{ .w = 200, .h = 8 }, px_ctx);
