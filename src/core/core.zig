@@ -23,6 +23,9 @@ pub const Elevation = theme.Elevation;
 pub const Bevel = theme.Bevel;
 /// The built-in default theme (the ruled black/green hacker identity); `Surface.theme` defaults to it.
 pub const default_theme = &theme.default;
+/// Chrome geometry — the authoritative pixel dimensions of a compositor title bar (bar_h + glyph pad).
+pub const ChromeGeometry = theme.ChromeGeometry;
+pub const default_chrome_geometry = theme.default_chrome_geometry;
 
 const control = @import("control.zig");
 pub const Role = control.Role;

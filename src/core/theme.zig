@@ -34,6 +34,22 @@ pub const Density = struct {
     gap: u16 = 0, // default inter-child gap
 };
 
+/// Chrome geometry — the pixel dimensions of a compositor title bar (the SSD bar drawn by
+/// `user/theme.zig`'s `renderBar`/`renderTabs`, and the owning-mode CSD bar in `chrome.zig`).
+/// Kept here so both consumers — the compositor's pixel bar renderer AND any prism pixel-
+/// projection that needs to reserve bar headroom — share ONE authoritative constant set
+/// (the `earn-binding-status` geometry contract with two consumers). A host-unit test in each
+/// side's suite pins both sides to this constant (compile-time guard against drift).
+/// `bar_h`: title-bar height in pixels. `pad`: top inset before glyph rows start.
+pub const ChromeGeometry = struct {
+    bar_h: u32,
+    pad: u32,
+};
+
+/// The default chrome geometry — matches `user/theme.default.bar_h` / `.pad`. Pinned once here;
+/// `user/theme_bridge.zig` comptime-asserts these match the compositor's literal constants.
+pub const default_chrome_geometry: ChromeGeometry = .{ .bar_h = 20, .pad = 2 };
+
 /// Elevation — the affordance a bevel-drawing control requests of the theme. `flat` draws no bevel (a
 /// plain border in the `border` token, today's look); `raised` lights the top/left edge and shadows the
 /// bottom/right (a control that pops toward you — an unpressed button); `recessed` inverts that (a sunken
@@ -243,4 +259,12 @@ test "presetByName: resolves the named presets, null for an unknown" {
     try testing.expectEqual(Color.white, presetByName("high_contrast").?.color(.fg));
     try testing.expectEqual(Color.blue, presetByName("classic").?.color(.accent));
     try testing.expect(presetByName("nonesuch") == null);
+}
+
+test "ChromeGeometry: default constants are the ruled bar height + glyph inset" {
+    // Pin the default chrome geometry to the values the compositor's renderBar + chrome.zig
+    // hardcode — a compile-time-visible contract between prism and the compositor side.
+    // user/theme_bridge.zig comptime-asserts that user/theme.default matches these same values.
+    try testing.expectEqual(@as(u32, 20), default_chrome_geometry.bar_h);
+    try testing.expectEqual(@as(u32, 2), default_chrome_geometry.pad);
 }
