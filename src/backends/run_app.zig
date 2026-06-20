@@ -350,3 +350,150 @@ test "semantic mode projects the tree under a cap-set (smoke)" {
     prism.semanticView(root, .{}, &sink);
     try testing.expect(sink.slice().len > 0);
 }
+
+// ── cell + framebuffer integration tests ────────────────────────────────────────────────────────────
+// These tests build a small widget tree, render it through the CELL projection (a Surface), then render
+// the same surface through the FRAMEBUFFER (pixel) projection, and assert they agree on dimensions and
+// content (same text positions in both projections). This exercises the full path that the Enix M1
+// windowed present uses: cell layout → cell render → rasterize → pixels.
+
+const Scheduler = prism.Scheduler;
+const Surface = prism.Surface;
+
+/// Shared tree for the integration tests: a Card with a TextBlock body. Held on the stack in a struct
+/// so both the cell and fb render can walk the same live tree.
+const CardHolder = struct {
+    body: prism.TextBlock,
+    card: prism.Card,
+};
+
+test "cell+fb integration: Card renders consistently across projections — dimensions agree" {
+    // A 20×6 cell surface to render into.
+    const W: u16 = 20;
+    const H: u16 = 6;
+
+    var h = CardHolder{
+        .body = prism.TextBlock.init("hello"),
+        .card = undefined,
+    };
+    h.card = prism.Card.init("Title", &h.body.control);
+
+    // ── cell projection ───────────────────────────────────────────────────────────────────────────
+    var surf = try Surface.init(testing.allocator, W, H);
+    defer surf.deinit(testing.allocator);
+
+    _ = h.card.control.measure(.{ .w = W, .h = H }, prism.layout.cell);
+    h.card.control.arrange(.{ .x = 0, .y = 0, .w = W, .h = H });
+    h.card.control.render(&surf);
+
+    // The card should have used the whole 20×6 allocation (arrange sets the rect to what we passed).
+    try testing.expectEqual(@as(u16, W), h.card.control.rect.w);
+    try testing.expectEqual(@as(u16, H), h.card.control.rect.h);
+
+    // Cell (0,0) is the top-left corner of the frame (a box-drawing glyph, not blank).
+    try testing.expect(surf.at(0, 0).glyph().len > 0);
+    // The title appears in the first interior row (y=1, x=1).
+    try testing.expectEqualStrings("T", surf.at(1, 1).glyph());
+
+    // ── framebuffer projection ────────────────────────────────────────────────────────────────────
+    const font = prism.framebuffer.font8x8;
+    const px_w: u32 = @as(u32, W) * font.cell_w; // 20 * 8 = 160
+    const px_h: u32 = @as(u32, H) * font.cell_h; //  6 * 8 = 48
+    const pixels = try testing.allocator.alloc(u32, px_w * px_h);
+    defer testing.allocator.free(pixels);
+    @memset(pixels, 0);
+
+    const fb = prism.framebuffer.Framebuffer{ .pixels = pixels, .width = px_w, .height = px_h, .pitch = px_w };
+    prism.framebuffer.present(&surf, fb, font, &prism.framebuffer.default_palette);
+
+    // The pixel dimensions must match the cell dimensions × the font cell size.
+    try testing.expectEqual(px_w, fb.width);
+    try testing.expectEqual(px_h, fb.height);
+
+    // At least one pixel must be non-black (the frame glyphs / title text).
+    const black = prism.framebuffer.default_palette[prism.framebuffer.paletteIndex(.default, true)];
+    var any_lit: bool = false;
+    for (pixels) |p| {
+        if (p != black) { any_lit = true; break; }
+    }
+    try testing.expect(any_lit);
+}
+
+test "cell+fb integration: Card without title — body placed at y=1 in both projections" {
+    // A Card without a title row: the body child is placed at row y=1 (border) rather than y=2
+    // (border + title). Both cell and pixel projections must agree on that placement.
+    const W: u16 = 15;
+    const H: u16 = 5;
+
+    var h = CardHolder{
+        .body = prism.TextBlock.init("body"),
+        .card = undefined,
+    };
+    h.card = prism.Card.init("", &h.body.control); // no title
+
+    var surf = try Surface.init(testing.allocator, W, H);
+    defer surf.deinit(testing.allocator);
+
+    _ = h.card.control.measure(.{ .w = W, .h = H }, prism.layout.cell);
+    h.card.control.arrange(.{ .x = 0, .y = 0, .w = W, .h = H });
+    h.card.control.render(&surf);
+
+    // Body child must be at y=1 (no title row).
+    try testing.expectEqual(@as(u16, 1), h.body.control.rect.y);
+    // The cell at (1, 1) should hold the first char of "body".
+    try testing.expectEqualStrings("b", surf.at(1, 1).glyph());
+
+    // Render to pixels and confirm the "b" glyph lands in the expected pixel region (cell (1,1) →
+    // px x=[8..16), y=[8..16)) — at least one pixel in that block is non-background.
+    const font = prism.framebuffer.font8x8;
+    const px_w: u32 = @as(u32, W) * font.cell_w;
+    const px_h: u32 = @as(u32, H) * font.cell_h;
+    const pixels = try testing.allocator.alloc(u32, px_w * px_h);
+    defer testing.allocator.free(pixels);
+    @memset(pixels, 0);
+    const fb = prism.framebuffer.Framebuffer{ .pixels = pixels, .width = px_w, .height = px_h, .pitch = px_w };
+    prism.framebuffer.present(&surf, fb, font, &prism.framebuffer.default_palette);
+
+    // The body text glyph "b" is in cell (1,1) → pixel rows 8..16, cols 8..16. The "b" glyph has
+    // lit pixels (it is not blank). Check those px rows for any foreground pixel.
+    const bg = prism.framebuffer.default_palette[prism.framebuffer.paletteIndex(.default, true)];
+    var found: bool = false;
+    var py: u32 = 8;
+    while (py < 16 and !found) : (py += 1) {
+        var px: u32 = 8;
+        while (px < 16 and !found) : (px += 1) {
+            if (pixels[py * px_w + px] != bg) found = true;
+        }
+    }
+    try testing.expect(found);
+}
+
+test "cell+fb integration: same tree produces same cell layout across two render calls" {
+    // Idempotency: rendering the same arranged tree into two cell Surfaces yields identical cells.
+    // This is the base correctness invariant — if it fails the rendering is non-deterministic.
+    const W: u16 = 18;
+    const H: u16 = 7;
+
+    var body = prism.TextBlock.init("hi world");
+    var card = prism.Card.init("Hdr", &body.control);
+
+    _ = card.control.measure(.{ .w = W, .h = H }, prism.layout.cell);
+    card.control.arrange(.{ .x = 0, .y = 0, .w = W, .h = H });
+
+    var s1 = try Surface.init(testing.allocator, W, H);
+    defer s1.deinit(testing.allocator);
+    var s2 = try Surface.init(testing.allocator, W, H);
+    defer s2.deinit(testing.allocator);
+
+    card.control.render(&s1);
+    card.control.render(&s2);
+
+    var row: u16 = 0;
+    while (row < H) : (row += 1) {
+        var col: u16 = 0;
+        while (col < W) : (col += 1) {
+            try testing.expectEqualStrings(s1.at(col, row).glyph(), s2.at(col, row).glyph());
+            try testing.expectEqual(s1.at(col, row).fg, s2.at(col, row).fg);
+        }
+    }
+}

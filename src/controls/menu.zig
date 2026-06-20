@@ -29,12 +29,23 @@ pub const MenuItem = struct {
     ctx: ?*anyopaque = null,
     /// A separator rule: a non-selectable divider. When true, `label`/`action`/`children` are ignored.
     separator: bool = false,
+    /// Called when this branch's popup is opened (a11y + binding notification). null for leaves +
+    /// separators. Same signature as `action`; the context is `on_open_ctx` if set, else falls back to
+    /// `ctx` (so a branch that sets `ctx` can share the same context for both open-notify and its action).
+    on_open: ?*const fn (ctx: ?*anyopaque) void = null,
+    /// Context pointer for `on_open`. When null, `ctx` is used instead.
+    on_open_ctx: ?*anyopaque = null,
 
     pub fn isBranch(self: MenuItem) bool {
         return self.children.len > 0;
     }
     pub fn isSeparator(self: MenuItem) bool {
         return self.separator;
+    }
+
+    /// Fire `on_open` if set. Backends call this when the branch's popup is about to appear.
+    pub fn fireOpen(self: MenuItem) void {
+        if (self.on_open) |cb| cb(self.on_open_ctx orelse self.ctx);
     }
 };
 

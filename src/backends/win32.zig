@@ -176,6 +176,7 @@ const WM_HSCROLL: UINT = 0x0114; // a horizontal scroll/trackbar event (the slid
 const BM_SETCHECK: UINT = 0x00F1;
 const WM_PAINT: UINT = 0x000F; // (winuser.h WM_PAINT = 15) — paint the invalid region (owner-draw children)
 const WM_ERASEBKGND: UINT = 0x0014; // (winuser.h = 20) — erase the bg; we own-paint, so we swallow it
+const WM_INITMENUPOPUP: UINT = 0x0117; // (winuser.h = 279) — a popup menu is about to be displayed
 
 // ── MessageBoxW MB_* flags (winuser.h): a button-set flag OR'd with an icon flag; the return is an ID*. ─
 const MB_OK: UINT = 0x00000000;
@@ -668,6 +669,12 @@ const WidgetEntry = struct {
 // the Window's `menu_cmds` table + MENU_ID_BASE, so a WM_COMMAND id ≥ MENU_ID_BASE indexes it directly.
 const MenuCommand = struct { action: *const fn (ctx: ?*anyopaque) void, ctx: ?*anyopaque };
 
+// A branch menu's on_open hook: the popup HMENU and the callback + ctx to fire when WM_INITMENUPOPUP
+// reports that popup opening. Stored in Window.menu_opens parallel to menu_cmds (one entry per branch
+// that set on_open; branches without an on_open are skipped).
+const MenuOpenHook = struct { popup: HMENU, on_open: *const fn (ctx: ?*anyopaque) void, ctx: ?*anyopaque };
+const MAX_MENU_OPENS = 64; // enough for deeply nested menus with on_open on every branch
+
 // The neutral menu model the win32 bar builds from.
 const menu_mod = prism.menu;
 
@@ -1147,6 +1154,16 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
+        WM_INITMENUPOPUP => {
+            // A popup menu (submenu) is about to be displayed. wparam = the popup's HMENU. Fire the
+            // corresponding branch's on_open hook (a11y + binding notification — tells the ViewModel which
+            // menu branch just opened, e.g. announce(ctx, "menu: File opened")).
+            if (windowFromHwnd(hwnd)) |w| {
+                const popup: HMENU = @ptrFromInt(wparam);
+                w.onMenuOpen(popup);
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
         else => return DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -1495,6 +1512,10 @@ pub const Window = struct {
     n_menu_cmds: usize = 0,
     menu_cmds: [MAX_MENU_COMMANDS]MenuCommand = undefined,
     hmenu: HMENU = null, // the attached menu bar (for teardown)
+    // on_open hooks: each branch with an on_open has an entry mapping its popup HMENU → callback + ctx.
+    // Searched linearly on WM_INITMENUPOPUP (the popup set is small); built in setMenu / appendItems.
+    n_menu_opens: usize = 0,
+    menu_opens: [MAX_MENU_OPENS]MenuOpenHook = undefined,
     // Accelerator table built from the menu's command mnemonics (a leaf `&Open` ⇒ Alt-O → its WM_COMMAND).
     // `pumpUntilClosed` runs `TranslateAcceleratorW` against it so Alt-<letter> fires the command directly,
     // even when keyboard focus sits on a child control. Built in `setMenu`; destroyed in `deinit`/rebuild.
@@ -1561,6 +1582,7 @@ pub const Window = struct {
     pub fn setMenu(self: *Window, items: []const menu_mod.MenuItem) !void {
         self.n_menu_cmds = 0;
         self.n_accels = 0;
+        self.n_menu_opens = 0;
         if (self.haccel) |h| {
             _ = DestroyAcceleratorTable(h); // rebuild: drop the prior table
             self.haccel = null;
@@ -1610,6 +1632,17 @@ pub const Window = struct {
                 const popup = CreatePopupMenu() orelse return error.CreateMenuFailed;
                 try self.appendItems(popup, it.children); // recurse: nested submenus supported
                 _ = AppendMenuW(hmenu, MF_POPUP | MF_STRING, @intFromPtr(popup), label);
+                // Record the branch's on_open hook so WM_INITMENUPOPUP can fire it.
+                if (it.on_open) |cb| {
+                    if (self.n_menu_opens < MAX_MENU_OPENS) {
+                        self.menu_opens[self.n_menu_opens] = .{
+                            .popup = popup,
+                            .on_open = cb,
+                            .ctx = it.on_open_ctx orelse it.ctx,
+                        };
+                        self.n_menu_opens += 1;
+                    }
+                }
             } else {
                 // a leaf: assign a command id (MENU_ID_BASE + table index); record its action for routing
                 if (self.n_menu_cmds >= MAX_MENU_COMMANDS) return error.MenuFull;
@@ -1635,6 +1668,17 @@ pub const Window = struct {
         if (idx >= self.n_menu_cmds) return;
         const cmd = self.menu_cmds[idx];
         cmd.action(cmd.ctx);
+    }
+
+    /// WM_INITMENUPOPUP: a branch popup is about to display. Linear-scan the on_open table for a matching
+    /// popup HMENU and fire its hook (a11y + binding notification). No match ⇒ silently ignored.
+    fn onMenuOpen(self: *Window, popup: HMENU) void {
+        for (self.menu_opens[0..self.n_menu_opens]) |h| {
+            if (h.popup == popup) {
+                h.on_open(h.ctx);
+                return;
+            }
+        }
     }
 
     /// Project a prism `Control` tree into native child widgets. Lay the tree out in pixels against the
