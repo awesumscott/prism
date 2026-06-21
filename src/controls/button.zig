@@ -78,12 +78,14 @@ pub const Button = struct {
         // Precedence: focus (accent) wins, then pointer-hover (the theme's hover token), then base
         // fg/override. `hovered` is set on `sem_state` by whoever owns the pointer (compositor/native).
         const col: Color = if (c.sem_state.focused) s.theme.color(.accent) else if (c.sem_state.hovered) s.theme.color(.hover) else base;
-        // The bracket chrome carries the bevel (a one-row button has no box frame): leading `[ ` in the
-        // lit token, trailing ` ]` in the shadowed one. An explicit `fg` override forces both to it (the
-        // escape hatch). The label always inks `col` (fg/accent) — content, not a bevel edge.
-        const bv = s.theme.bevel(self.elevation);
-        const lead: Color = if (self.fg != .default) self.fg else bv.light;
-        const trail: Color = if (self.fg != .default) self.fg else bv.dark;
+        // The bracket chrome carries the bevel (a one-row button has no box frame). On the cell/ASCII
+        // projection both brackets ink in ONE uniform color (`theme.bevelCell`) — a left/right bracket in
+        // different colours only reads as a bug, and the old `trail = bevel_dark` vanished on a black bg.
+        // An explicit `fg` override forces both to it (the escape hatch). The label always inks `col`
+        // (fg/accent) — content, not a bevel edge. (Elevation light/dark is reserved for a pixel renderer.)
+        const edge: Color = if (self.fg != .default) self.fg else s.theme.bevelCell();
+        const lead = edge;
+        const trail = edge;
         var x = render.drawText(s, r.x, r.y, end, "[ ", lead);
         x = render.drawText(s, x, r.y, end, self.label, col);
         _ = render.drawText(s, x, r.y, end, " ]", trail);
@@ -180,19 +182,22 @@ test "Button: a SWAPPED theme drives the focus color end-to-end (the seam works)
     try testing.expectEqual(core.Color.cyan, s.at(2, 0).fg); // unfocused ⇒ the custom fg
 }
 
-test "Button: raised by default bevels the brackets (lead lit, trail shadowed); label unaffected" {
+test "Button: cell bevel is uniform — both brackets ink bevel_light (the ']'-invisible regression)" {
+    // The metal bug: the trailing ' ]' inked `bevel_dark` (= black = bg) → the closing bracket was
+    // INVISIBLE while the lit '[' showed. The cell/ASCII projection now inks BOTH brackets in one
+    // uniform color (`theme.bevelCell` = bevel_light), elevation-independent, so '[' and ']' match.
     var b = Button.init("Go", &.{}); // default elevation = .raised
-    var s = try Surface.init(testing.allocator, 6, 1); // default theme: bevel_light=white, bevel_dark=black
+    var s = try Surface.init(testing.allocator, 6, 1); // default theme: bevel_light=white, bg=black
     defer s.deinit(testing.allocator);
     renderButton(&b, &s);
-    try testing.expectEqual(core.Color.white, s.at(0, 0).fg); // '[' leading bracket = lit (bevel_light)
-    try testing.expectEqual(core.Color.black, s.at(5, 0).fg); // ']' trailing bracket = shadow (bevel_dark)
+    try testing.expectEqual(core.Color.white, s.at(0, 0).fg); // '[' leading bracket = bevelCell (white)
+    try testing.expectEqual(core.Color.white, s.at(5, 0).fg); // ']' trailing bracket = SAME (was black=bg → invisible)
     try testing.expectEqual(core.Color.green, s.at(2, 0).fg); // label still inks the theme fg (green)
-    // recessed (the pressed look) inverts the brackets
+    // Elevation does NOT change the cell projection's bevel color — uniform regardless (was inverted).
     b.elevation = .recessed;
     renderButton(&b, &s);
-    try testing.expectEqual(core.Color.black, s.at(0, 0).fg); // '[' now shadowed
-    try testing.expectEqual(core.Color.white, s.at(5, 0).fg); // ']' now lit
+    try testing.expectEqual(core.Color.white, s.at(0, 0).fg); // still uniform bevelCell
+    try testing.expectEqual(core.Color.white, s.at(5, 0).fg);
 }
 
 test "Button: an explicit per-instance fg overrides the theme (escape hatch)" {

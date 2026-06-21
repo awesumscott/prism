@@ -94,9 +94,13 @@ pub const Border = struct {
         // look — visible borders are the ruled identity), and `.raised`/`.recessed` ink the top/left edge
         // in the theme's lit token and the bottom/right edge in the shadowed one (bevel as affordance).
         const explicit = self.fg != .default;
-        const bv = s.theme.bevel(self.elevation);
-        const lit: Color = if (explicit) self.fg else bv.light; // top + left edges
-        const shadow: Color = if (explicit) self.fg else bv.dark; // bottom + right edges
+        // Cell/ASCII projection: the whole frame inks in ONE uniform color — the `border` token (the
+        // `.flat` identity, the ruled visible-border look). A top/left-lit vs bottom/right-shadowed box
+        // reads as a bug in ASCII, and the old shadow (bottom/right) edges vanished on a black bg
+        // (bevel_dark==bg). Elevation light/dark is reserved for a future pixel-native renderer.
+        const edge: Color = if (explicit) self.fg else s.theme.color(.border);
+        const lit = edge; // top + left edges
+        const shadow = edge; // bottom + right edges
         // Corners follow their dominant edge: tl + tr ride the top (lit), bl + br ride the bottom (shadow).
         s.putCluster(r.x, r.y, g.tl, 1, lit, .default);
         s.putCluster(right, r.y, g.tr, 1, lit, .default);
@@ -192,42 +196,36 @@ test "Border: the frame inks from the theme's border token; a swapped theme driv
     try testing.expectEqual(core.Color.magenta, s.at(0, 0).fg); // ┌ now the custom border color
 }
 
-test "Border: a raised bevel lights top/left in bevel_light, shadows bottom/right in bevel_dark" {
+test "Border: cell frame is uniform — all edges ink the `border` token, elevation-independent" {
+    // The cell/ASCII projection inks the WHOLE frame in one color (the `border` token); a top/left-lit vs
+    // bottom/right-shadowed box reads as a bug and the old shadow (bottom/right) edges vanished on a black
+    // bg (bevel_dark==bg). Default theme: border=green. Holds for .raised AND .recessed.
     core.glyphs.force(.unicode);
     defer core.glyphs.mode = .auto;
     var t = TextBlock.init("hi");
     var bd = Border.init(&t.control);
-    bd.elevation = .raised; // opt in to the bevel
-    var s = try renderBox(&bd, testing.allocator); // default theme: bevel_light=white, bevel_dark=black
+    bd.elevation = .raised; // elevation no longer recolors the cell frame
+    var s = try renderBox(&bd, testing.allocator); // default theme: border=green
     defer s.deinit(testing.allocator);
     const right = s.w - 1;
     const bottom = s.h - 1;
-    // top edge + left edge (incl. tl) are LIT (white)
-    try testing.expectEqual(core.Color.white, s.at(0, 0).fg); // ┌ tl
-    try testing.expectEqual(core.Color.white, s.at(1, 0).fg); // top edge
-    try testing.expectEqual(core.Color.white, s.at(0, 1).fg); // left edge
-    // bottom edge + right edge (incl. br) are SHADOWED (black)
-    try testing.expectEqual(core.Color.black, s.at(right, bottom).fg); // ┘ br
-    try testing.expectEqual(core.Color.black, s.at(1, bottom).fg); // bottom edge
-    try testing.expectEqual(core.Color.black, s.at(right, 1).fg); // right edge
-}
-
-test "Border: a recessed bevel inverts the raised inking (sunken affordance)" {
-    core.glyphs.force(.unicode);
-    defer core.glyphs.mode = .auto;
-    var t = TextBlock.init("hi");
-    var bd = Border.init(&t.control);
+    const border = core.default_theme.color(.border); // green
+    // every edge + corner is the SAME border token (no two-tone), incl. the once-invisible bottom/right
+    try testing.expectEqual(border, s.at(0, 0).fg); // ┌ tl
+    try testing.expectEqual(border, s.at(1, 0).fg); // top edge
+    try testing.expectEqual(border, s.at(0, 1).fg); // left edge
+    try testing.expectEqual(border, s.at(right, bottom).fg); // ┘ br (was bevel_dark=black → invisible)
+    try testing.expectEqual(border, s.at(1, bottom).fg); // bottom edge
+    try testing.expectEqual(border, s.at(right, 1).fg); // right edge
+    // .recessed yields the IDENTICAL frame (elevation doesn't recolor the cell projection).
     bd.elevation = .recessed;
-    var s = try renderBox(&bd, testing.allocator);
-    defer s.deinit(testing.allocator);
-    const right = s.w - 1;
-    const bottom = s.h - 1;
-    // recessed: top/left now SHADOWED (black), bottom/right now LIT (white) — the inversion
-    try testing.expectEqual(core.Color.black, s.at(0, 0).fg); // ┌ tl now dark
-    try testing.expectEqual(core.Color.white, s.at(right, bottom).fg); // ┘ br now lit
+    var s2 = try renderBox(&bd, testing.allocator);
+    defer s2.deinit(testing.allocator);
+    try testing.expectEqual(border, s2.at(0, 0).fg); // ┌ tl unchanged
+    try testing.expectEqual(border, s2.at(s2.w - 1, s2.h - 1).fg); // ┘ br unchanged (not inverted)
 }
 
-test "Border: theme swap drives the bevel — two presets ink their own bevel tokens end-to-end" {
+test "Border: theme swap drives the frame — each preset inks its own `border` token, uniformly" {
     core.glyphs.force(.unicode);
     defer core.glyphs.mode = .auto;
     var t = TextBlock.init("hi");
@@ -235,23 +233,23 @@ test "Border: theme swap drives the bevel — two presets ink their own bevel to
     bd.elevation = .raised;
     const d = bd.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     bd.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
-    // Two presets with DISTINCT bevel palettes: a custom dark vs a custom bright. The lit (top-left)
-    // edge must carry each preset's bevel_light, proving the contract drives appearance, not the control.
+    // Two presets with DISTINCT `border` tokens: the cell frame carries each preset's border, proving the
+    // theme drives appearance, not the control — and uniformly (tl and br are the SAME color, not two-tone).
     const dark = core.Theme{
         .bg = .black,        .fg = .green,   .accent = .yellow, .danger = .red,
         .hover = .cyan,      .border = .green, .bevel_light = .cyan, .bevel_dark = .blue,
     };
     const bright = core.Theme{
         .bg = .white,        .fg = .black,   .accent = .blue, .danger = .red,
-        .hover = .cyan,      .border = .black, .bevel_light = .yellow, .bevel_dark = .magenta,
+        .hover = .cyan,      .border = .magenta, .bevel_light = .yellow, .bevel_dark = .blue,
     };
-    inline for (.{ .{ &dark, core.Color.cyan, core.Color.blue }, .{ &bright, core.Color.yellow, core.Color.magenta } }) |case| {
+    inline for (.{ .{ &dark, core.Color.green }, .{ &bright, core.Color.magenta } }) |case| {
         var s = try Surface.init(testing.allocator, d.w, d.h);
         defer s.deinit(testing.allocator);
         s.theme = case[0];
         bd.control.render(&s);
-        try testing.expectEqual(case[1], s.at(0, 0).fg); // tl lit = this preset's bevel_light
-        try testing.expectEqual(case[2], s.at(s.w - 1, s.h - 1).fg); // br shadow = its bevel_dark
+        try testing.expectEqual(case[1], s.at(0, 0).fg); // tl = this preset's border token
+        try testing.expectEqual(case[1], s.at(s.w - 1, s.h - 1).fg); // br = SAME border token (uniform)
     }
 }
 

@@ -31,11 +31,11 @@ pub const Checkbox = struct {
     /// forced or when the backend detected a non-UTF-8 terminal. Set it to override one checkbox.
     marks: ?Marks = null,
     fg: Color = .default,
-    /// Bevel affordance for the mark-box (the `[ ]`/`[x]` frame). `.flat` (default) keeps the current
-    /// single-color brackets — no change for existing callers. `.recessed` inks the `[` in the theme's
-    /// `bevel_dark` token and `]` in `bevel_light` — the sunken-inset read that signals "this is a
-    /// pressable input field". `.raised` inverts (rarely useful, but symmetric with Button/Border).
-    /// Unicode marks (☐/☑) draw no brackets so the bevel only applies to ASCII marks.
+    /// Bevel affordance for the mark-box (the `[ ]`/`[x]` frame). On the CELL/ASCII projection a bevel is
+    /// drawn in ONE uniform color (`theme.bevelCell`) regardless of `.raised`/`.recessed` — a two-tone
+    /// `[`/`]` reads as a bug (the light/dark edge shading is a pixel-projection affordance). `.flat`
+    /// (default) draws no bevel at all (brackets in the content `col`). Unicode marks (☐/☑) draw no
+    /// brackets so the bevel only applies to ASCII marks.
     /// The label always inks its own `col` (fg/accent), unaffected by the bevel — per Button/Border.
     elevation: core.Elevation = .flat,
     invoke_caps: CapSet = .{}, // caps the keyboard presents when the user toggles (PUBLIC by default)
@@ -131,14 +131,14 @@ pub const Checkbox = struct {
             // Render `[` in lit color, inner mark + space in col, `]` in shadow color, trailing space in col.
             // `bv.light` = the "lit edge" color (top+left for raised, bottom+right for recessed per the
             // Elevation contract); the left bracket IS the left edge.
-            const bv = s.theme.bevel(self.elevation);
-            // `[` = left edge → lit color (raised: bevel_light; recessed: bevel_dark)
-            var x = render.drawText(s, r.x, r.y, end, "[", bv.light);
+            // Cell/ASCII projection: both brackets ink in ONE uniform color (`theme.bevelCell`) — a
+            // two-tone `[`/`]` reads as a bug, and the old `]`=bevel_dark vanished on a black bg.
+            const edge = s.theme.bevelCell();
+            var x = render.drawText(s, r.x, r.y, end, "[", edge);
             // inner mark: the char between [ and ] — `' '` (unchecked) or `'x'` (checked)
             const inner: []const u8 = if (self.checked) "x" else " ";
             x = render.drawText(s, x, r.y, end, inner, col);
-            // `]` = right edge → shadow color (raised: bevel_dark; recessed: bevel_light)
-            x = render.drawText(s, x, r.y, end, "]", bv.dark);
+            x = render.drawText(s, x, r.y, end, "]", edge);
             // trailing space in col (part of the box prefix, separates from label)
             x = render.drawText(s, x, r.y, end, " ", col);
             _ = render.drawText(s, x, r.y, end, self.label, col);
@@ -259,11 +259,10 @@ test "Checkbox: Unicode marks measure 2 cols (vs ASCII's 4) and render the ballo
 
 // ── bevel tests ───────────────────────────────────────────────────────────────────────────────────
 
-test "Checkbox: .recessed bevel inks `[` in bevel_dark and `]` in bevel_light (ASCII marks)" {
-    // default theme: bevel_light=white, bevel_dark=black.
-    // .recessed: lit = bevel_dark (black), dark = bevel_light (white).
-    // `[` = left edge = lit → bevel_dark = black.
-    // `]` = right edge = shadow → bevel_light = white.
+test "Checkbox: cell bevel is uniform — both ASCII brackets ink bevelCell, elevation-independent" {
+    // The cell/ASCII projection inks BOTH brackets in one color (theme.bevelCell = bevel_light): a
+    // two-tone '['/']' reads as a bug, and the old shadow bracket (bevel_dark=black) vanished on the
+    // black bg. Default theme: bevel_light=white. .recessed and .raised give IDENTICAL colors now.
     core.glyphs.force(.ascii7); // ensure ASCII marks are used
     defer core.glyphs.mode = .auto;
     var cb = Checkbox.init("On", false);
@@ -273,27 +272,15 @@ test "Checkbox: .recessed bevel inks `[` in bevel_dark and `]` in bevel_light (A
     var s = try Surface.init(testing.allocator, 10, 1);
     defer s.deinit(testing.allocator);
     cb.control.render(&s);
-    // `[` at cell 0: lit edge for recessed = bevel_dark = black
     try testing.expectEqualStrings("[", s.at(0, 0).glyph());
-    try testing.expectEqual(core.Color.black, s.at(0, 0).fg); // bevel_dark
-    // `]` at cell 2: shadow edge for recessed = bevel_light = white
+    try testing.expectEqual(core.Color.white, s.at(0, 0).fg); // bevelCell (bevel_light)
     try testing.expectEqualStrings("]", s.at(2, 0).glyph());
-    try testing.expectEqual(core.Color.white, s.at(2, 0).fg); // bevel_light
-}
-
-test "Checkbox: .raised bevel inks `[` in bevel_light and `]` in bevel_dark (ASCII marks)" {
-    // .raised: lit = bevel_light (white), dark = bevel_dark (black).
-    core.glyphs.force(.ascii7);
-    defer core.glyphs.mode = .auto;
-    var cb = Checkbox.init("On", false);
+    try testing.expectEqual(core.Color.white, s.at(2, 0).fg); // SAME uniform color (not two-tone)
+    // .raised yields the IDENTICAL colors — elevation no longer recolors the cell projection.
     cb.elevation = .raised;
-    _ = cb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
-    cb.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
-    var s = try Surface.init(testing.allocator, 10, 1);
-    defer s.deinit(testing.allocator);
     cb.control.render(&s);
-    try testing.expectEqual(core.Color.white, s.at(0, 0).fg); // `[` = lit = bevel_light
-    try testing.expectEqual(core.Color.black, s.at(2, 0).fg); // `]` = shadow = bevel_dark
+    try testing.expectEqual(core.Color.white, s.at(0, 0).fg);
+    try testing.expectEqual(core.Color.white, s.at(2, 0).fg); // was bevel_dark=black (invisible) → now visible
 }
 
 test "Checkbox: .flat bevel keeps single-color brackets (no bevel, backward-compatible)" {
@@ -343,7 +330,7 @@ test "Checkbox: bevel theme tokens come from the surface theme (theme drives bev
     };
     s.theme = &custom;
     cb.control.render(&s);
-    // raised: lit = bevel_light = magenta (for `[`); shadow = bevel_dark = blue (for `]`)
-    try testing.expectEqual(core.Color.magenta, s.at(0, 0).fg); // `[` lit = magenta
-    try testing.expectEqual(core.Color.blue, s.at(2, 0).fg);    // `]` shadow = blue
+    // Cell projection: both brackets ink bevelCell = bevel_light = magenta (uniform, not two-tone).
+    try testing.expectEqual(core.Color.magenta, s.at(0, 0).fg); // `[` = bevelCell = magenta
+    try testing.expectEqual(core.Color.magenta, s.at(2, 0).fg); // `]` = SAME (was bevel_dark=blue)
 }

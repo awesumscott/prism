@@ -8,6 +8,24 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — ASCII/cell bevels collapse to one uniform color (the invisible-`]` / black-edge fix) (2026-06-21, `main`)
+- **`core/theme.zig` `bevelCell()`** + the five bevel-drawing controls (`Button`, `Checkbox`, `Card`,
+  `GroupBox`, `Border`) no longer ink two-tone bevel chrome on the cell/ASCII projection. The old contract
+  inked a bevel's lit edge in `bevel_light` and its shadow edge in `bevel_dark`; on the default theme
+  (`bevel_dark = .black`, `bg = .black`) every shadow edge painted **black-on-black = invisible** — a
+  Button/Checkbox's trailing `]` vanished, and Border/GroupBox/Card showed only their top/left edges (their
+  bottom/right frame went missing on a black bg). On metal the prismdemo Run button read `[ Run` with no
+  closing bracket.
+- **Ruling:** elevation light/dark shading is a *pixel-projection* affordance (real beveled edges); on an
+  ASCII cell grid a two-tone frame only ever reads as a bug. So the cell projection ignores elevation and
+  draws flat in ONE color — **frame controls (Border/GroupBox/Card) in the `border` token** (their `.flat`
+  identity, the ruled visible-border look), **bracket controls (Button/Checkbox) in `bevel_light`** (the
+  already-visible lit token, so the `[` is unchanged and the `]` becomes visible to match). `theme.bevel()`
+  is **kept** for a future pixel-native renderer; VB-for-DOS drop-shadows are a separate later ASCII nicety.
+- Host tests rewritten to the uniform contract (the old two-tone raised/recessed assertions become
+  "elevation-independent, uniform color"); full prism `zig build test` green. Metal-verified on the 1000HA
+  (`[ Run ]` complete, full green window borders).
+
 ## prism — chrome bar/tab layout calculators (the convergence geometry source) (2026-06-20, `arm-uconsole`)
 - **`core/theme.zig` chrome layout calculators** — `barLayout(ChromeGeometry, width) → BarLayout` (✕ button
   square, title-glyph origin, glyph inset) + `tabStripLayout(ChromeGeometry, width, ntabs) → TabStripLayout`

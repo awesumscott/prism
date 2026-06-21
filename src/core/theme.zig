@@ -208,6 +208,18 @@ pub const Theme = struct {
         };
     }
 
+    /// The uniform color the CELL/ASCII projection inks BRACKET-bevel chrome in (Button/Checkbox `[`/`]`).
+    /// Elevation light/dark shading is a PIXEL-projection affordance (real beveled edges); on an ASCII cell
+    /// grid a two-tone `[`/`]` only ever reads as a bug, and the old `]`=`bevel_dark`(==`bg`) vanished
+    /// entirely. So bracket chrome collapses to ONE color: `bevel_light`, the lit token — already the
+    /// visible bracket, so the `[` is unchanged and the `]` becomes visible to match. (FRAME controls —
+    /// Border/GroupBox/Card — instead collapse to their `.flat` identity, the `border` token; they don't
+    /// use this.) `bevel()` stays for a future pixel-native renderer; VB-for-DOS drop-shadows are a
+    /// separate later ASCII nicety.
+    pub fn bevelCell(self: *const Theme) Color {
+        return self.bevel_light;
+    }
+
     /// Fill a rectangular span of a Surface with this theme's `bg` (a blank cell on the bg). A panel/
     /// region calls this to paint its background before its children render — the `bg` token's consumer.
     pub fn fillBackground(self: *const Theme, s: anytype, r: anytype) void {

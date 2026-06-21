@@ -99,9 +99,12 @@ pub const GroupBox = struct {
         // color; otherwise `.flat` is the plain `border` token (today's look) and `.raised`/`.recessed`
         // light the top/left vs shadow the bottom/right via the theme's bevel tokens.
         const explicit = self.fg != .default;
-        const bv = s.theme.bevel(self.elevation);
-        const lit: Color = if (explicit) self.fg else bv.light; // top + left edges (incl. the title edge)
-        const shadow: Color = if (explicit) self.fg else bv.dark; // bottom + right edges
+        // Cell/ASCII projection: the whole frame inks in ONE uniform color — the `border` token (the
+        // `.flat` identity). A top/left-lit vs bottom/right-shadowed box reads as a bug in ASCII and the
+        // shadow edge vanished on a black bg. Elevation light/dark is reserved for a pixel-native renderer.
+        const edge: Color = if (explicit) self.fg else s.theme.color(.border);
+        const lit = edge; // top + left edges (incl. the title edge)
+        const shadow = edge; // bottom + right edges
         // Corners + the two vertical edges + the bottom edge.
         s.putCluster(r.x, r.y, g.tl, 1, lit, .default);
         s.putCluster(right, r.y, g.tr, 1, lit, .default);
@@ -221,19 +224,31 @@ test "GroupBox: the frame inks from the theme's border token; title from fg" {
     try testing.expectEqual(core.Color.cyan, s.at(2, 0).fg); // the title 'T' inks the theme fg
 }
 
-test "GroupBox: a raised bevel lights the top/left frame, shadows bottom/right; title stays fg" {
+test "GroupBox: cell frame is uniform `border` token even when raised; title stays fg" {
+    // Elevation light/dark is a pixel-projection affordance — it must NOT recolor the ASCII frame (a
+    // two-tone box reads as a bug, and the old bottom/right shadow edges vanished on a black bg). The
+    // whole frame inks the `border` token regardless of elevation. Custom theme: border≠fg to prove both.
     core.glyphs.force(.unicode);
     defer core.glyphs.mode = .auto;
     var t = TextBlock.init("x");
     var gb = GroupBox.init("T", &t.control);
-    gb.elevation = .raised; // default theme: bevel_light=white, bevel_dark=black, fg=green
-    var s = try layoutAndRender(&gb, testing.allocator, .{ .w = 20, .h = 5 });
+    gb.elevation = .raised;
+    const custom = core.Theme{
+        .bg = .black,        .fg = .cyan,    .accent = .yellow, .danger = .red,
+        .hover = .white,     .border = .magenta, .bevel_light = .white, .bevel_dark = .black,
+    };
+    const d = gb.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    gb.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    var s = try Surface.init(testing.allocator, d.w, d.h);
     defer s.deinit(testing.allocator);
+    s.theme = &custom;
+    gb.control.render(&s);
     const right = s.w - 1;
     const bottom = s.h - 1;
-    try testing.expectEqual(core.Color.white, s.at(0, 0).fg); // ┌ tl lit
-    try testing.expectEqual(core.Color.white, s.at(0, 1).fg); // left edge lit
-    try testing.expectEqual(core.Color.black, s.at(right, bottom).fg); // ┘ br shadowed
-    try testing.expectEqual(core.Color.black, s.at(1, bottom).fg); // bottom edge shadowed
-    try testing.expectEqual(core.Color.green, s.at(2, 0).fg); // the title 'T' still inks fg, not a bevel edge
+    // every edge = border token (magenta), incl. the once-invisible bottom/right — NOT bevel_light/dark
+    try testing.expectEqual(core.Color.magenta, s.at(0, 0).fg); // ┌ tl
+    try testing.expectEqual(core.Color.magenta, s.at(0, 1).fg); // left edge
+    try testing.expectEqual(core.Color.magenta, s.at(right, bottom).fg); // ┘ br (was bevel_dark → invisible)
+    try testing.expectEqual(core.Color.magenta, s.at(1, bottom).fg); // bottom edge
+    try testing.expectEqual(core.Color.cyan, s.at(2, 0).fg); // the title 'T' still inks fg, not a frame edge
 }

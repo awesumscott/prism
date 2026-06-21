@@ -115,11 +115,14 @@ pub const Card = struct {
         const bottom = r.y + r.h - 1;
         const g = currentGlyphs();
 
-        // Resolve border/title colors via the bevel contract (same as Border/GroupBox).
+        // Resolve border/title colors (same as Border/GroupBox). Cell/ASCII projection: the whole frame
+        // inks in ONE uniform color — the `border` token (the `.flat` identity). A top/left-lit vs
+        // bottom/right-shadowed box reads as a bug in ASCII and the shadow edge vanished on a black bg.
+        // Elevation light/dark is reserved for a future pixel-native renderer.
         const explicit = self.fg != .default;
-        const bv = s.theme.bevel(self.elevation);
-        const lit: Color = if (explicit) self.fg else bv.light;
-        const shadow: Color = if (explicit) self.fg else bv.dark;
+        const edge: Color = if (explicit) self.fg else s.theme.color(.border);
+        const lit = edge;
+        const shadow = edge;
         const title_col: Color = if (explicit) self.fg else s.theme.color(.fg);
         const border_col: Color = if (explicit) self.fg else s.theme.color(.border);
 
