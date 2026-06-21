@@ -82,6 +82,7 @@ pub const drawText = render.drawText;
 pub const AnsiBuf = render.AnsiBuf;
 pub const diffToAnsi = render.diffToAnsi;
 pub const presentVgaText = render.presentVgaText; // VGA text-mode present (Enix / bare-metal console)
+pub const enix_term = @import("backends/enix_term.zig"); // Enix in-place diff-present TUI driver (I/O-injected, platform-free) + arrow decoder
 pub const framebuffer = render.framebuffer; // cell → pixel framebuffer present (prism.framebuffer.present)
 pub const pixel_surface = render.pixel_surface; // pixel-native surface + CellAdapter + FontMetrics hook
 pub const ttf = render.ttf; // TrueType runtime rasterizer (prism.ttf.TtfFont / .rasterizeGlyph / .cellFont)
