@@ -9,7 +9,7 @@
 //! decrease. Home → min, End → max. Tab/Escape NOT consumed (FocusRing acts on them).
 //!
 //! **Semantic face**: `role = .field`, focusable, value agent-readable via `NativeWidget.value`
-//! (normalized [0,1]). No native widget mapping yet (`widget = null` — follow-on).
+//! (raw current value). Native mapping: `.numericupdown` → win32 msctls_updown32 + buddy EDIT.
 //!
 //! **Render**: `42 ^v` (ascii7) / `42 ▲▼` (unicode) — formatted value then a space and the
 //! spinner pair. Theme: accent color when focused, border color for the spinner glyphs.
@@ -56,10 +56,30 @@ pub const NumericUpDown = struct {
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
-        // widget = null — native msctls_updown32 / GtkSpinButton mapping is a follow-on; until then the
-        // native backend owner-draws it (the value + spinner glyphs rasterized to pixels) instead of blank.
-        .owner_draw = true,
+        // Native widget mapping: msctls_updown32 + buddy EDIT. The win32 backend creates two HWNDs per
+        // control (buddy EDIT at the arranged rect + the updown spinner auto-positioned by UDM_SETBUDDY),
+        // reading nud_min/nud_max + the raw value from the descriptor. Cell + non-win32 backends use the
+        // cell render path (renderFn) and ignore `.widget` entirely, so this does NOT suppress the cell
+        // render on terminal/Enix projections.
+        // `owner_draw` is intentionally NOT set: that flag is the explicit opt-in for composites that
+        // have NO native widget, telling win32 to rasterize the cell Surface into a PrismOwnerDraw child
+        // as a fallback. Now that `.widget` is wired, win32 takes the native path, not owner-draw.
+        .widget = widgetFn,
     };
+
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const NumericUpDown = @fieldParentPtr("control", c);
+        // `value` is the raw (non-normalized) current value — win32 realize reads it via
+        // @intFromFloat(@round(spec.value)). `nud_min`/`nud_max` are the integer range bounds fed to
+        // UDM_SETRANGE32. `nud_step` is informational (onNudDelta drives via NumericUpDown.adjust(iDelta)).
+        return .{
+            .kind = .numericupdown,
+            .value = self.currentValue(),
+            .nud_min = self.min,
+            .nud_max = self.max,
+            .nud_step = self.step,
+        };
+    }
 
     pub fn init(min: f32, max: f32, step: f32, value: f32) NumericUpDown {
         return .{
@@ -320,11 +340,19 @@ test "NumericUpDown: signal binding — sig.set drives value + invalidates; unbi
     try testing.expect(!nud.control.needs_render);
 }
 
-test "NumericUpDown: role = .field, focusable, no native widget" {
-    const nud = NumericUpDown.init(0, 10, 1, 0);
+test "NumericUpDown: role = .field, focusable, native widget maps to .numericupdown" {
+    const nud = NumericUpDown.init(0, 10, 1, 5);
     try testing.expectEqual(core.Role.field, nud.control.role);
     try testing.expect(nud.control.on_key != null);
-    try testing.expect(nud.control.vtable.widget == null);
+    try testing.expect(nud.control.vtable.widget != null);
+    const wgt = nud.control.vtable.widget.?(&nud.control);
+    try testing.expectEqual(core.WidgetKind.numericupdown, wgt.kind);
+    try testing.expectApproxEqAbs(@as(f32, 5), wgt.value, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0), wgt.nud_min, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 10), wgt.nud_max, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 1), wgt.nud_step, 1e-5);
+    // owner_draw must NOT be set (win32 takes the native path, not the PrismOwnerDraw fallback)
+    try testing.expect(!nud.control.vtable.owner_draw);
 }
 
 test "NumericUpDown: renders value text + spinner glyphs (ascii7)" {
