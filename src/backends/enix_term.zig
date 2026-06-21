@@ -1,0 +1,233 @@
+//! Enix terminal backend — an in-place diff-present TUI driver for the Enix kernel console, now that
+//! the console parses the ANSI cursor-addressing subset prism emits (`render/compositor.zig`
+//! `diffToAnsi`: ESC[r;cH cursor, ESC[3<n>m / ESC[m SGR-fg, ESC[2J clear). It replaces prismtui's
+//! stop-gap of scrolling a whole frame per key: each frame renders into a `back` surface, diffs it
+//! against the presented `front`, and writes ONLY the changed-cell escapes — minimal blit.
+//!
+//! PLATFORM-FREE BY INJECTION. This file imports only prism's INTERNAL barrels (core/render) — no
+//! `ulib`, no `std.posix`, and NOT `@import("prism")` (so it can be re-exported THROUGH the prism
+//! barrel without a self-import cycle, and is host-tested by the barrel's own test root). All I/O is
+//! supplied by the consumer through an `Io` vtable (write bytes / read one byte). On Enix prismtui wires
+//! `Io.write`→`u.write(1,…)` and `Io.readByte`→a 1-byte `u.read(0,…)`; a host test wires them to
+//! in-memory buffers. The diff loop and the arrow-key escape decoder — the whole reusable core — live
+//! here; only the two function pointers cross the platform boundary, exactly the seam `enix.zig` left a
+//! marker for. (tracker 01KVKHSVP)
+
+const core = @import("../core/core.zig");
+const render = @import("../render/render.zig");
+
+const Control = core.Control;
+const Surface = core.Surface;
+const layout = core.layout;
+const AnsiBuf = render.AnsiBuf;
+const diffToAnsi = render.diffToAnsi;
+
+/// Neutral key codes the decoder yields. Printable bytes pass through as their ASCII value (< 0x100);
+/// the arrow keys map to the private-use codes prism's controls already understand (see
+/// `backends/terminal.zig`'s message-box decode), so a consumer routes them the same way.
+pub const Key = struct {
+    pub const up: u21 = 0xF002;
+    pub const down: u21 = 0xF003;
+    pub const left: u21 = 0xF004;
+    pub const right: u21 = 0xF005;
+    pub const esc: u21 = 0x1B;
+};
+
+/// The injected I/O surface. `ctx` is an opaque consumer pointer (e.g. nothing on Enix — fds are
+/// global — or a *Buffers in a host test). `write` emits all bytes (the ANSI delta); `readByte`
+/// returns the next input byte, or null if none is available right now (non-blocking — the loop
+/// re-renders and polls again). Both are plain function pointers so this file pulls in no platform code.
+pub const Io = struct {
+    ctx: ?*anyopaque = null,
+    write: *const fn (ctx: ?*anyopaque, bytes: []const u8) void,
+    readByte: *const fn (ctx: ?*anyopaque) ?u8,
+};
+
+/// The arrow-key escape decoder — the platform-free heart of input handling, host-tested below. A VT
+/// arrow arrives as `ESC [ <final>` (or `ESC O <final>`); a lone `ESC` is Escape. Because the injected
+/// `readByte` is non-blocking, the decoder is FED one byte at a time and carries its own state across
+/// calls (it cannot read-ahead like the blocking POSIX backend does). It returns:
+///   - `.key` when a complete key (printable, Escape, or arrow) is decoded;
+///   - `.pending` when mid-sequence (the byte was consumed, more needed);
+/// A lone ESC only resolves to Escape on the NEXT non-continuation byte (or an explicit `flush`), since
+/// we can't tell "ESC then nothing" from "ESC then [" without the following byte — the standard VT
+/// ambiguity. `flush` resolves a dangling ESC to Escape when input is known idle.
+pub const Decoder = struct {
+    state: enum { ground, esc, csi } = .ground,
+
+    pub const Result = union(enum) {
+        key: u21,
+        pending: void,
+    };
+
+    /// Feed one input byte. See the type doc for the state contract.
+    pub fn feed(self: *Decoder, b: u8) Result {
+        switch (self.state) {
+            .ground => {
+                if (b == 0x1b) {
+                    self.state = .esc;
+                    return .pending;
+                }
+                return .{ .key = b };
+            },
+            .esc => {
+                if (b == '[' or b == 'O') {
+                    self.state = .csi;
+                    return .pending;
+                }
+                // ESC followed by an ordinary byte: a lone Escape, and `b` is a fresh ground byte. We can
+                // only surface one key per feed, so resolve the Escape now and re-feed `b` next call would
+                // drop it — instead, the common consumer treats Escape as quit, so emitting Escape here and
+                // discarding the trailing byte is acceptable for an Alt-combo we don't model. Reset first.
+                self.state = .ground;
+                return .{ .key = Key.esc };
+            },
+            .csi => {
+                // Skip CSI parameter bytes (digits, ';') until the final byte (0x40..0x7e).
+                if (b >= 0x30 and b <= 0x3f) return .pending; // params/intermediates — keep waiting
+                self.state = .ground;
+                return switch (b) {
+                    'A' => .{ .key = Key.up },
+                    'B' => .{ .key = Key.down },
+                    'C' => .{ .key = Key.right },
+                    'D' => .{ .key = Key.left },
+                    else => .pending, // an unmodeled final (Home/End/F-keys): consumed, yields nothing
+                };
+            },
+        }
+    }
+
+    /// Resolve a dangling lone ESC (state `.esc` with no continuation) to Escape; otherwise nothing.
+    /// Called when the consumer knows input is idle (readByte returned null) so a bare Escape press
+    /// isn't swallowed waiting for a continuation that will never come.
+    pub fn flush(self: *Decoder) ?u21 {
+        if (self.state == .esc) {
+            self.state = .ground;
+            return Key.esc;
+        }
+        return null;
+    }
+};
+
+/// One in-place present: render `root` into `back`, diff against `front`, write the minimal delta
+/// through `io`, then swap `front`/`back` (the just-presented frame becomes the next baseline). On the
+/// FIRST present (`force_full`), clear the screen and diff against a blanked `front` so everything
+/// repaints. The caller owns the two same-sized surfaces (Enix prism apps use static buffers, no
+/// allocator). Returns nothing — the surfaces are swapped in place via the in/out pointers.
+pub fn present(io: Io, root: *Control, front: *Surface, back: *Surface, force_full: *bool) void {
+    const w = back.w;
+    const h = back.h;
+    _ = root.measure(.{ .w = w, .h = h }, layout.cell);
+    root.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
+    @memset(back.cells, .{});
+    root.render(back);
+
+    if (force_full.*) {
+        io.write(io.ctx, "\x1b[2J"); // clear the whole screen
+        @memset(front.cells, .{}); // diff against blank ⇒ every cell repaints
+        force_full.* = false;
+    }
+
+    var delta = AnsiBuf{};
+    diffToAnsi(front, back, &delta);
+    io.write(io.ctx, delta.slice());
+
+    // Swap the cell backing so `front` now holds what we just presented (the next diff's baseline).
+    const tmp = front.cells;
+    front.cells = back.cells;
+    back.cells = tmp;
+}
+
+// ── host tests ────────────────────────────────────────────────────────────────────────────────────
+// Platform-free, so they run in `zig build test`. The decoder is the input core; `present`'s diff is
+// already covered in compositor.zig, so here we just pin that present writes the clear + the delta and
+// swaps the baseline (using an in-memory Io).
+const std = @import("std");
+const testing = std.testing;
+
+test "Decoder: printable bytes pass through; arrows decode from ESC [ <final>" {
+    var d = Decoder{};
+    try testing.expectEqual(@as(u21, 'x'), d.feed('x').key);
+    // Up arrow: ESC [ A
+    try testing.expect(d.feed(0x1b) == .pending);
+    try testing.expect(d.feed('[') == .pending);
+    try testing.expectEqual(Key.up, d.feed('A').key);
+    // Down / Right / Left
+    _ = d.feed(0x1b);
+    _ = d.feed('[');
+    try testing.expectEqual(Key.down, d.feed('B').key);
+    _ = d.feed(0x1b);
+    _ = d.feed('[');
+    try testing.expectEqual(Key.right, d.feed('C').key);
+    _ = d.feed(0x1b);
+    _ = d.feed('[');
+    try testing.expectEqual(Key.left, d.feed('D').key);
+}
+
+test "Decoder: ESC O <final> form, parameterized CSI, and a lone ESC via flush" {
+    var d = Decoder{};
+    // ESC O A (application-cursor-key mode) also decodes to Up.
+    _ = d.feed(0x1b);
+    try testing.expect(d.feed('O') == .pending);
+    try testing.expectEqual(Key.up, d.feed('A').key);
+    // A parameterized CSI (ESC [ 1 ; 5 A — Ctrl-Up): params skipped, final 'A' ⇒ Up.
+    _ = d.feed(0x1b);
+    _ = d.feed('[');
+    try testing.expect(d.feed('1') == .pending);
+    try testing.expect(d.feed(';') == .pending);
+    try testing.expect(d.feed('5') == .pending);
+    try testing.expectEqual(Key.up, d.feed('A').key);
+    // A lone ESC with no continuation resolves to Escape only on flush.
+    try testing.expect(d.feed(0x1b) == .pending);
+    try testing.expectEqual(Key.esc, d.flush().?);
+    try testing.expect(d.flush() == null); // idempotent once resolved
+}
+
+const Cap = struct {
+    buf: [4096]u8 = undefined,
+    len: usize = 0,
+    fn write(ctx: ?*anyopaque, bytes: []const u8) void {
+        const self: *Cap = @ptrCast(@alignCast(ctx.?));
+        for (bytes) |b| {
+            if (self.len < self.buf.len) self.buf[self.len] = b;
+            self.len += 1;
+        }
+    }
+    fn noByte(_: ?*anyopaque) ?u8 {
+        return null;
+    }
+    fn slice(self: *const Cap) []const u8 {
+        return self.buf[0..self.len];
+    }
+};
+
+test "present: first frame clears + emits the full delta; second frame emits only the change" {
+    const controls = @import("../controls/controls.zig");
+    const alloc = testing.allocator;
+    var front = try Surface.init(alloc, 6, 1);
+    defer front.deinit(alloc);
+    var back = try Surface.init(alloc, 6, 1);
+    defer back.deinit(alloc);
+
+    var cap = Cap{};
+    const io = Io{ .ctx = &cap, .write = Cap.write, .readByte = Cap.noByte };
+
+    // A single TextBlock "hi" as the root.
+    var tb = controls.TextBlock.init("hi");
+    const root = &tb.control;
+
+    var force_full = true;
+    present(io, root, &front, &back, &force_full);
+    // The first present must clear the screen and then emit the changed cells.
+    try testing.expect(std.mem.indexOf(u8, cap.slice(), "\x1b[2J") != null);
+    try testing.expect(std.mem.indexOf(u8, cap.slice(), "h") != null);
+    try testing.expect(std.mem.indexOf(u8, cap.slice(), "i") != null);
+    try testing.expect(!force_full); // cleared after the first present
+
+    // A second present with the SAME tree: identical frame ⇒ no clear, an empty delta (diff finds
+    // nothing). Proves the in-place loop is a true diff, not a re-blit.
+    cap.len = 0;
+    present(io, root, &front, &back, &force_full);
+    try testing.expect(std.mem.indexOf(u8, cap.slice(), "\x1b[2J") == null);
+    try testing.expectEqual(@as(usize, 0), cap.slice().len);
+}
