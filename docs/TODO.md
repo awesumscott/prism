@@ -30,8 +30,14 @@ title + state/trigger + pointer. prism = the capability-shaped UI toolkit at `an
 - **M2 slice-1 — cap-gated semantic READ over the wire — DONE (QEMU `ok 31/32/33`, 2026-06-19).** The
   `SemanticWire` structured encoder + the Enix `WIN_SEM_READ` op project a window's tree over DM24a,
   enforcement keyed on `m.source` (red-team RULED before the bind — `../../../docs/design/semantic-ui.md`).
-  **Slice-2 (deferred):** cross-process `WIN_SEM_INVOKE` (drive a verb, re-check the cap, Denied-on-guess);
-  rich policy; relocate the tree from the compositor into each app. See `../../../docs/design/display-server.md`.
+  **Slice-2 — cross-process `WIN_SEM_INVOKE` — DONE (QEMU `ok 39/40/41`).** Drive a verb, re-check the cap
+  off the unforgeable `m.source`, Denied-on-guess (confused-deputy refusal revert-proof, `ok 41`). What
+  genuinely **remains is the per-app tree relocation** — moving the tree out of the compositor into each app
+  is a NEW trust boundary (the compositor accepting attacker-controlled tree bytes), not plumbing; it needs
+  its own ruling + red-team FIRST (audit `docs/audits/2026-06-21-semantic-ui-dm4-redteam.md`, finding A6) plus
+  the A3/A4/A5 hardening it sequences (one projection-stable node-id; `MAX_VERBS ≥ Verb` assert; address by
+  `(handle, node-id)` not focus). The three standalone tails (full UAX-29, per-subtree incremental measure, a
+  pixel `Surface` backend) are INDEPENDENT — none gates the bind. See `../../../docs/design/display-server.md`.
 - **M2-FLAGSHIP — rewrite `progman` with prism** (the real first consumer; `display-server.md` §DM24c). progman
   IS two lists (LAUNCH set + RUNNING pane) + a selection cursor + click hit-testing + launch/focus actions —
   prism's exact primitives, hand-rolled today (pixel rows, glyph loop, `progman_hit.zig`, render-every-frame).
