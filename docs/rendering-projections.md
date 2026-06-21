@@ -27,6 +27,14 @@ is **false as stated**, and the correction drives the rest of this doc. What's t
   `Track.fixed` cell counts** (e.g. `.{ .fixed = 16 }` in app source). Plus two policies: measure-time
   clamping (`@min(w, avail.w)`) and saturating u16 math, both cell habits. And `Cell`/`Color` are a
   character grid + 9-value palette by construction.
+- **Per-edge bevel *shading* is a pixel affordance, not a cell one** [ruled 2026-06-21] — `Theme.bevel(elevation)`
+  returns distinct lit/shadow colors for a raised/recessed edge, but on the cell/ASCII projection a two-tone
+  frame (a `[`/`]` in different colors, or a top/left-lit vs bottom/right-shadowed box) only ever reads as a
+  bug — and a `bevel_dark == bg` theme makes the shadow edge *vanish* (the invisible trailing `]` on a black
+  background). So the cell projection ignores elevation and inks bevel chrome in **one** color: frame controls
+  (`Border`/`GroupBox`/`Card`) in the `border` token, bracket controls (`Button`/`Checkbox`) in `bevel_light`
+  — both via `Theme.bevelCell`. `bevel()`'s light/dark is RESERVED for the §2 self-rendered pixel projection
+  (real beveled edges; VB-for-DOS drop-shadows a later nicety), so it stays defined but cell-unused.
 
 So "make layout unit-polymorphic" is not one injected function — it's re-sourcing **every baked spacing
 constant and the per-line height from a metric**, deciding what `Track.fixed`'s *unit* is (it lives in app
