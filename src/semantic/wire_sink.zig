@@ -78,7 +78,16 @@ pub fn stateFromByte(b: u8) State {
 /// never `open`ed it.
 pub const MAX_EVENTS = 64;
 pub const NAME_CAP = 1024;
-pub const MAX_VERBS = 4; // a node offers at most this many attenuated verbs on the wire
+/// Max attenuated verbs a node may carry on the wire. This MUST be ≥ the `Verb` enum's cardinality: a node
+/// can legitimately offer every verb (each gated by a cap the viewer happens to hold), and the wire is the
+/// DISCOVERY surface — if it clamped below cardinality, a viewer could fail to SEE a verb the invoke path
+/// (which honors all of them) still ENFORCES. The comptime assert below makes that under-report unrepresentable
+/// (A4): grow this constant when a `Verb` is added, or the build fails here rather than silently truncating.
+pub const MAX_VERBS = @typeInfo(Verb).@"enum".fields.len;
+comptime {
+    if (MAX_VERBS < @typeInfo(Verb).@"enum".fields.len)
+        @compileError("MAX_VERBS must be >= the Verb enum cardinality so the wire can disclose every verb a node offers");
+}
 
 pub const SemanticWire = struct {
     events: [MAX_EVENTS]Event = undefined,
@@ -146,12 +155,19 @@ pub const SemanticWire = struct {
         return self.events[0..self.n];
     }
 
-    /// Serialize the buffered events into `out` as a compact byte stream the transport pages. Per event:
-    ///   [kind:u8][role:u8][state:u8][name_len:u8][name…][verb_count:u8][verb:u8…]
-    /// (tomb/close carry name_len=0, verb_count=0). Returns the byte count written, clamped to `out.len`
-    /// — a stream longer than one chunk is the wire's to page (it serializes once, then ships windows of
-    /// the result). The crucial property: this only ever writes events the projection RECORDED, so a
-    /// redacted subtree's bytes are absent because they were never `open`ed (omit-before-serialize).
+    /// Wire header flag bits (the stream's first byte). `truncated` surfaces a producer-side clamp (an
+    /// event/name/verb didn't fit a `FixedBuf` bound) ACROSS the wire — without it, a clamp is silent to a
+    /// reader paging the bytes, so it can't tell a short tree from a truncated one (the A4 surfacing gap).
+    pub const FLAG_TRUNCATED: u8 = 1 << 0;
+
+    /// Serialize the buffered events into `out` as a compact byte stream the transport pages. Layout:
+    ///   [flags:u8] then, per event: [kind:u8][role:u8][state:u8][name_len:u8][name…][verb_count:u8][verb:u8…]
+    /// (tomb/close carry name_len=0, verb_count=0). The leading `flags` byte surfaces truncation
+    /// (`FLAG_TRUNCATED` ⇒ the projection overflowed a bound and the tail was clamped) so the reader learns
+    /// of a silent drop. Returns the byte count written, clamped to `out.len` — a stream longer than one
+    /// chunk is the wire's to page (it serializes once, then ships windows of the result). The crucial
+    /// property: this only ever writes events the projection RECORDED, so a redacted subtree's bytes are
+    /// absent because they were never `open`ed (omit-before-serialize).
     pub fn serialize(self: *const SemanticWire, out: []u8) usize {
         var w: usize = 0;
         const put = struct {
@@ -160,6 +176,7 @@ pub const SemanticWire = struct {
                 at.* += 1;
             }
         }.b;
+        put(out, &w, if (self.overflowed) FLAG_TRUNCATED else 0); // header: surface truncation on the wire
         for (self.events[0..self.n]) |e| {
             put(out, &w, @intFromEnum(e.kind));
             put(out, &w, @intFromEnum(e.role));
@@ -175,9 +192,9 @@ pub const SemanticWire = struct {
     }
 
     /// The serialized length WITHOUT a clamp — what the transport needs to size its paging. Same layout
-    /// as `serialize`, computed not written.
+    /// as `serialize` (incl. the leading flags byte), computed not written.
     pub fn serializedLen(self: *const SemanticWire) usize {
-        var w: usize = 0;
+        var w: usize = 1; // the leading flags byte
         for (self.events[0..self.n]) |e| {
             w += 4; // kind, role, state, name_len
             w += @min(e.name.len, 255);
@@ -194,9 +211,16 @@ pub const Reader = struct {
     buf: []const u8,
     pos: usize = 0,
     verb_scratch: [MAX_VERBS]Verb = undefined,
+    /// True iff the producer surfaced a clamp via the stream's `FLAG_TRUNCATED` header — the events that
+    /// follow are a PREFIX of the projection (the tail was dropped at a `FixedBuf` bound). A consumer can
+    /// flag the view as partial rather than treating a clamped tree as complete (the A4 surfacing).
+    truncated: bool = false,
 
     pub fn init(buf: []const u8) Reader {
-        return .{ .buf = buf };
+        // Consume the leading flags byte (see SemanticWire.serialize). An empty stream has no header — then
+        // there were no events and nothing was truncated, so `truncated` stays false and `pos` stays 0.
+        if (buf.len == 0) return .{ .buf = buf };
+        return .{ .buf = buf, .pos = 1, .truncated = (buf[0] & SemanticWire.FLAG_TRUNCATED) != 0 };
     }
 
     /// Decode the next event, or null at end / on a truncated record. The returned `Event.verbs` points
@@ -348,6 +372,64 @@ test "SemanticWire: a tombstoned redacted node emits a sealed marker (role only,
     var buf: [128]u8 = undefined;
     const n = sink.serialize(&buf);
     try testing.expect(std.mem.indexOf(u8, buf[0..n], "password") == null);
+}
+
+test "SemanticWire A4: MAX_VERBS covers the full Verb cardinality (no verb under-reported on the wire)" {
+    // The comptime invariant in source guarantees the build fails if MAX_VERBS < cardinality; this pins the
+    // RUNTIME consequence: a node offering EVERY verb (each cap-held) discloses all of them on the wire —
+    // discovery never under-reports a verb the invoke path would still enforce.
+    comptime try testing.expect(MAX_VERBS >= @typeInfo(Verb).@"enum".fields.len);
+
+    const ALLCAP: Cap = 1;
+    var btn = TextBlock.init("All");
+    btn.control.role = .button;
+    btn.control.name = "All";
+    // One action per Verb, all gated on the same held cap — a node that legitimately offers every verb.
+    const acts = [_]Action{
+        .{ .verb = .invoke, .cap = ALLCAP },
+        .{ .verb = .toggle, .cap = ALLCAP },
+        .{ .verb = .set_value, .cap = ALLCAP },
+        .{ .verb = .focus, .cap = ALLCAP },
+        .{ .verb = .scroll, .cap = ALLCAP },
+    };
+    btn.control.actions = &acts;
+
+    var sink = SemanticWire{};
+    semanticView(&btn.control, .{ .held = &.{ALLCAP} }, &sink);
+    try testing.expect(!sink.overflowed); // every verb fit — no silent clamp
+    try testing.expectEqual(@typeInfo(Verb).@"enum".fields.len, sink.events[0].verbs.len); // ALL verbs disclosed
+}
+
+test "SemanticWire A4: truncation is SURFACED across the wire (FLAG_TRUNCATED ⇒ Reader.truncated)" {
+    // Force an overflow: a node whose name exceeds NAME_CAP clamps the arena ⇒ sink.overflowed. The
+    // serialized stream's header byte must carry FLAG_TRUNCATED so a reader paging the bytes LEARNS of the
+    // clamp (the A4 surfacing — without it a truncated tree is indistinguishable from a short one).
+    var huge_name: [NAME_CAP + 8]u8 = undefined;
+    @memset(&huge_name, 'x');
+    var tb = TextBlock.init("x");
+    tb.control.role = .label;
+    tb.control.name = &huge_name; // overflows the name arena ⇒ clamp ⇒ overflowed
+    var sink = SemanticWire{};
+    semanticView(&tb.control, .{}, &sink);
+    try testing.expect(sink.overflowed); // the producer saw the clamp
+
+    var buf: [NAME_CAP + 64]u8 = undefined;
+    const n = sink.serialize(&buf);
+    try testing.expect((buf[0] & SemanticWire.FLAG_TRUNCATED) != 0); // the wire byte carries the flag
+    const rd = Reader.init(buf[0..n]);
+    try testing.expect(rd.truncated); // …and the reader surfaces it
+
+    // REVERT-PROOF: a tree that FITS sets no flag, so the surfacing isn't a vacuous "always truncated".
+    var small = TextBlock.init("ok");
+    small.control.role = .label;
+    small.control.name = "ok";
+    var fit = SemanticWire{};
+    semanticView(&small.control, .{}, &fit);
+    try testing.expect(!fit.overflowed);
+    var fbuf: [128]u8 = undefined;
+    const fnn = fit.serialize(&fbuf);
+    try testing.expect((fbuf[0] & SemanticWire.FLAG_TRUNCATED) == 0);
+    try testing.expect(!Reader.init(fbuf[0..fnn]).truncated);
 }
 
 test "SemanticWire: serialize → Reader round-trips the typed event stream" {

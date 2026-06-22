@@ -9,20 +9,93 @@ const Control = core.Control;
 const Verb = core.Verb;
 const CapSet = core.CapSet;
 
+/// The ONE projection walk — the single source of "which nodes are emitted, in what pre-order" under a
+/// cap-set. `semanticView` and `resolveProjected` both drive THIS, so the discovery (READ) and address
+/// (INVOKE) paths can never apply two divergent redaction predicates (the A3 collapse: there is exactly
+/// one walk, parameterized only by what it does at each emitted node). `visitor` sees, in projection
+/// order:
+///   visitor.open(node)  — an observable node is entering (its subtree is about to be walked)
+///   visitor.tomb(node)  — an unobservable-but-tombstoned node (a sealed leaf; no subtree walk)
+///   visitor.close(node) — an opened node's children are done
+/// A visitor may return `true` from `open`/`tomb` to STOP the walk early (resolve-by-ordinal needs this);
+/// `semanticView`'s sink visitor never stops. Observable iff the viewer holds `observe_cap` (PUBLIC =
+/// always); unobservable + untombstoned ⇒ omitted with its whole subtree (redaction-default: silence).
+fn projectWalk(node: *const Control, caps: CapSet, visitor: anytype) bool {
+    if (!caps.has(node.observe_cap)) {
+        if (node.tombstone) return visitor.tomb(node);
+        return false; // redaction-default: silence (the subtree is not walked)
+    }
+    if (visitor.open(node)) return true;
+    for (node.vtable.children(node)) |child| {
+        if (projectWalk(child, caps, visitor)) return true;
+    }
+    return visitor.close(node);
+}
+
 /// Project `node` under `caps` into `sink`:
 ///   sink.open(role, name, state, actions, caps) — an observable node (actions still cap-attenuated)
 ///   sink.tomb(role)                              — an unobservable-but-tombstoned node (a sealed marker)
 ///   sink.close(role)                             — end of an opened node's children
 /// Observable iff the viewer holds `observe_cap` (PUBLIC = always). Unobservable + untombstoned ⇒
-/// omitted entirely (silence), and its whole subtree with it.
+/// omitted entirely (silence), and its whole subtree with it. Drives the shared `projectWalk`.
 pub fn semanticView(node: *const Control, caps: CapSet, sink: anytype) void {
-    if (!caps.has(node.observe_cap)) {
-        if (node.tombstone) sink.tomb(node.role);
-        return; // redaction-default: silence (the subtree is not walked)
-    }
-    sink.open(node.role, node.name, node.sem_state, node.actions, caps);
-    for (node.vtable.children(node)) |child| semanticView(child, caps, sink);
-    sink.close(node.role);
+    const Adapter = struct {
+        s: @TypeOf(sink),
+        caps: CapSet, // carried in the visitor (Zig has no capturing closures)
+        fn open(self: @This(), n: *const Control) bool {
+            self.s.open(n.role, n.name, n.sem_state, n.actions, self.caps);
+            return false;
+        }
+        fn tomb(self: @This(), n: *const Control) bool {
+            self.s.tomb(n.role);
+            return false;
+        }
+        fn close(self: @This(), n: *const Control) bool {
+            self.s.close(n.role);
+            return false;
+        }
+    };
+    _ = projectWalk(node, caps, Adapter{ .s = sink, .caps = caps });
+}
+
+/// The PROJECTION-STABLE node id: a node's 0-based ordinal among the nodes `semanticView` emits as
+/// `open`/`tomb` (its position in the projected pre-order stream), under `caps`. This is the SAME order a
+/// consumer's `reconstruct` assigns (`semview_core` records one node per open/tomb in stream order), so the
+/// agent's natural index INTO the reconstruction IS this ordinal — READ and INVOKE address the identical
+/// node set BY CONSTRUCTION (one walk, one predicate). `close` events carry no node and get no ordinal.
+///
+/// Resolve `ordinal` to its `*Control`, or null if the projection emits fewer nodes (out of range, or a
+/// redacted node the viewer can't address). The walk shares `projectWalk` with `semanticView` — there is
+/// no second redaction predicate to drift (the A3 divergence the hand-rolled name-walk risked). A tomb
+/// node resolves too (it has an ordinal), but it carries no actions, so an invoke on it is `ActionNotFound`.
+pub fn resolveProjected(node: *Control, caps: CapSet, ordinal: usize) ?*Control {
+    const Resolver = struct {
+        target: usize,
+        seen: usize = 0,
+        hit: ?*Control = null,
+        // `open`/`tomb` are the node-emitting events — each consumes one ordinal. Return `true` (stop) at
+        // the target so the walk halts at the identical node `semanticView` would have emitted there.
+        fn open(self: *@This(), n: *const Control) bool {
+            return self.mark(n);
+        }
+        fn tomb(self: *@This(), n: *const Control) bool {
+            return self.mark(n);
+        }
+        fn close(_: *@This(), _: *const Control) bool {
+            return false; // closes carry no node ⇒ no ordinal
+        }
+        fn mark(self: *@This(), n: *const Control) bool {
+            if (self.seen == self.target) {
+                self.hit = @constCast(n);
+                return true; // stop the walk at the target ordinal
+            }
+            self.seen += 1;
+            return false;
+        }
+    };
+    var r = Resolver{ .target = ordinal };
+    _ = projectWalk(node, caps, &r);
+    return r.hit;
 }
 
 /// Drive the UI by VERB, cap-checked — how an agent/AT acts on the tree instead of synthesizing
@@ -102,6 +175,106 @@ test "semanticView: a redacted (non-tombstoned) node is omitted with its whole s
     try testing.expect(std.mem.indexOf(u8, v.slice(), "shown") != null);
     try testing.expect(std.mem.indexOf(u8, v.slice(), "inner-secret") == null); // subtree gone, not walked
     try testing.expect(std.mem.indexOf(u8, v.slice(), "sealed") == null); // not tombstoned ⇒ silent
+}
+
+// A projection sink that records each emitted node's POINTER in pre-order — the same order/predicate the
+// real READ sinks (SemanticWire/SemanticText) walk. The test uses it as the GROUND TRUTH "node set READ
+// saw", then asserts `resolveProjected(ordinal)` returns the identical pointer for every ordinal: ONE walk,
+// so discovery (this stream) and address (the resolver) provably target the same nodes (the A3 collapse).
+const PtrSink = struct {
+    nodes: [16]*const Control = undefined,
+    n: usize = 0,
+    // `semanticView` calls sink.open(role,name,state,actions,caps) — it does NOT pass the node pointer, so a
+    // pointer sink can't ride semanticView. Instead this test drives the SAME projectWalk via a recorder
+    // visitor below; PtrSink is the typed result it fills.
+};
+const PtrRecorder = struct {
+    sink: *PtrSink,
+    fn open(self: @This(), n: *const Control) bool {
+        return self.mark(n);
+    }
+    fn tomb(self: @This(), n: *const Control) bool {
+        return self.mark(n);
+    }
+    fn close(_: @This(), _: *const Control) bool {
+        return false;
+    }
+    fn mark(self: @This(), n: *const Control) bool {
+        if (self.sink.n < self.sink.nodes.len) {
+            self.sink.nodes[self.sink.n] = n;
+            self.sink.n += 1;
+        }
+        return false;
+    }
+};
+
+test "resolveProjected: READ and INVOKE address the IDENTICAL node set (one walk, one predicate)" {
+    const SECRET: Cap = 5;
+    var run = TextBlock.init("Run");
+    run.control.role = .button;
+    run.control.name = "Run";
+    var sec = TextBlock.init("k");
+    sec.control.role = .field;
+    sec.control.name = "API key";
+    sec.control.observe_cap = SECRET; // redacted from a capless viewer
+    var panel = StackPanel.init(&.{ &run.control, &sec.control });
+
+    // PUBLIC viewer: the projected node SET is [panel, run] (the secret field is redacted, no ordinal).
+    var pub_seen = PtrSink{};
+    _ = projectWalk(&panel.control, .{}, PtrRecorder{ .sink = &pub_seen });
+    try testing.expectEqual(@as(usize, 2), pub_seen.n);
+    // For EVERY ordinal READ emitted, resolveProjected returns the SAME pointer — the collapse proof.
+    var i: usize = 0;
+    while (i < pub_seen.n) : (i += 1) {
+        try testing.expectEqual(pub_seen.nodes[i], resolveProjected(&panel.control, .{}, i));
+    }
+    // The redacted field is unaddressable: its ordinal isn't in the stream (out of range ⇒ null).
+    try testing.expect(resolveProjected(&panel.control, .{}, pub_seen.n) == null);
+    // Run is at ordinal 1 (the panel root is 0) and is the SAME node both paths name.
+    try testing.expectEqual(&run.control, resolveProjected(&panel.control, .{}, 1).?);
+
+    // OWNER viewer: the field now HAS an ordinal (2) — and READ/INVOKE still agree across the longer set.
+    var own_seen = PtrSink{};
+    _ = projectWalk(&panel.control, .{ .held = &.{SECRET} }, PtrRecorder{ .sink = &own_seen });
+    try testing.expectEqual(@as(usize, 3), own_seen.n);
+    i = 0;
+    while (i < own_seen.n) : (i += 1) {
+        try testing.expectEqual(own_seen.nodes[i], resolveProjected(&panel.control, .{ .held = &.{SECRET} }, i));
+    }
+    try testing.expectEqual(&sec.control, resolveProjected(&panel.control, .{ .held = &.{SECRET} }, 2).?);
+}
+
+test "resolveProjected: same-name nodes are DISAMBIGUATED by ordinal (the name-walk ambiguity is gone)" {
+    // Two buttons named "Run" — the old findObservable name-walk returned the FIRST, so READ and INVOKE
+    // could disagree on WHICH "Run". The ordinal addresses each unambiguously.
+    var a = TextBlock.init("Run");
+    a.control.role = .button;
+    a.control.name = "Run";
+    var b = TextBlock.init("Run");
+    b.control.role = .button;
+    b.control.name = "Run";
+    var panel = StackPanel.init(&.{ &a.control, &b.control });
+
+    // Stream: [panel(0), a(1), b(2)] — ordinals 1 and 2 are DISTINCT nodes despite the shared name.
+    try testing.expectEqual(&a.control, resolveProjected(&panel.control, .{}, 1).?);
+    try testing.expectEqual(&b.control, resolveProjected(&panel.control, .{}, 2).?);
+    try testing.expect(resolveProjected(&panel.control, .{}, 1).? != resolveProjected(&panel.control, .{}, 2).?);
+}
+
+test "resolveProjected: a tombstoned redacted node consumes an ordinal but offers no actions" {
+    const SECRET: Cap = 8;
+    var pw = TextBlock.init("k");
+    pw.control.role = .field;
+    pw.control.name = "password";
+    pw.control.observe_cap = SECRET;
+    pw.control.tombstone = true; // discloses existence ⇒ gets an ordinal even when redacted
+    var panel = StackPanel.init(&.{&pw.control});
+
+    // Capless viewer: stream is [panel(0), tomb(1)] — the tomb HAS ordinal 1 (mirrors the wire's tomb event).
+    const tombn = resolveProjected(&panel.control, .{}, 1) orelse return error.TombMissing;
+    try testing.expectEqual(&pw.control, tombn);
+    // It carries no actions, so an invoke on it is ActionNotFound (the secret stays inert through addressing).
+    try testing.expectError(error.ActionNotFound, invokeAction(tombn, .invoke, .{}));
 }
 
 var test_invoke_count: u32 = 0;

@@ -5,6 +5,7 @@ const projection = @import("projection.zig");
 pub const semanticView = projection.semanticView;
 pub const invokeAction = projection.invokeAction;
 pub const InvokeError = projection.InvokeError;
+pub const resolveProjected = projection.resolveProjected;
 
 pub const SemanticText = @import("text_sink.zig").SemanticText;
 

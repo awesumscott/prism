@@ -212,6 +212,7 @@ pub const A11yReader = semantic.A11yReader; // AT-style flat transcript consumer
 pub const A11yEntry = semantic.A11yEntry; // one reading-order transcript entry (role + name + state + verbs)
 pub const invokeAction = semantic.invokeAction;
 pub const InvokeError = semantic.InvokeError;
+pub const resolveProjected = semantic.resolveProjected; // ordinal (projection-stable node id) → *Control
 pub const MAX_VERBS = semantic.MAX_VERBS; // max verbs per wire node (bounds the SemanticWire verb_buf)
 
 // Pull every subsystem's tests into `zig build test` (each subsystem's tests live beside its code).
