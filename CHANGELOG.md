@@ -8,6 +8,40 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — host-library breadth fan-out: submenu cascade · RichText · Repl out_sig · caret-width · popup scroll · TTF→atlas (2026-06-25, `main`)
+A 5-slice parallel fan-out (worktree-isolated agents, each gated on `zig build test` + the
+`-Dtarget=x86_64-windows-gnu` cross-build), filling the genuine remaining cell-side/host-testable breadth.
+All five merged to `main`, full prism gate + cross-build green, and the Enix `-Dtest=true` build (prism
+compiles into the ring-3 ELFs) recompiles clean.
+- **ContextMenu submenu cascade** (`controls/context_menu.zig`) — invoking a branch item now opens a child
+  `ContextMenu` pushed into the same `OverlayLayer`, right-cascade-anchored (`subRectFor`, flips left on
+  overflow): `openSubmenu`/`closeSubmenu`/`onKeyInOverlay` (Right/Enter open, Left close, leaf-Enter fires +
+  returns the dismiss signal) + a `▶`/`>` branch indicator. Child storage is **caller-owned** (Zig can't
+  embed `?ContextMenu` by value — infinite size; the host keeps a stable `var child_cm`, mirroring the
+  overlay's caller-owned-`*Control` pattern — zero interior alloc). Cap discipline: the branch's own cap
+  gates the open; children inherit PUBLIC (the neutral `MenuItem.children` model is cap-agnostic — per-child
+  attenuation is a noted follow-on, a breaking change to the model). 10 host tests. (`3191766`)
+- **RichText styled-run control** (`controls/rich_text.zig`, new) — inline text as a sequence of
+  `{text, fg, bg}` runs, each drawn in its own cell attributes (renders via `putCluster` so the run `bg`
+  threads through, which `drawText` can't carry); wide-glyph clip at run + rect boundaries; semantic
+  role=label. Native label hint returns the first non-empty run's text (full concatenation needs an
+  allocator `widgetFn` lacks — noted). 15 host tests. (`9a07285`)
+- **Repl `out_sig` + Console Unicode caret-width** (`controls/repl.zig`, `controls/console.zig`) — `Repl`
+  gains the TextArea/TextInput reactive-output idiom (`out_sig: ?*Signal([]const u8)` + `bindOutput`, set to
+  the last submitted command, empty-skip mirroring `pushHistory`); the Console input caret advances by
+  `unicode.displayWidth` instead of unit count, so double-width CJK/emoji land the caret correctly. 7 host
+  tests. (`e88422d`)
+- **CompletionPopup scroll window** (`controls/completion_popup.zig`) — `scroll_offset` + `scrollToCursor`
+  (mirrors `TableView`) keep the selection visible as the cursor moves past `max_visible`; render iterates
+  the scrolled slice with absolute-index accent. 8 host tests. (`c574b9c`)
+- **TTF→`GlyphAtlas` generation + binary-search lookup** (`render/glyph_atlas.zig`) — `fromTtf(alloc, font,
+  px, codepoints)` rasterizes a single-row coverage atlas (default set ASCII + Latin-1 Supplement + Latin
+  Extended-A = 319 cps) through the existing `render/ttf.zig` rasterizer, as an alternate constructor that
+  leaves every consumer call-site unchanged; `entries` are now emitted sorted and `lookup` is a binary
+  search (replacing the linear scan). Single-row chosen (multi-row would need a consumer-visible per-entry
+  `v_start`); tested against an in-memory synthetic sfnt (full rasterization path, no checked-in `.ttf`).
+  5 host tests (820 total pass). (`2e0a3ab`)
+
 ## prism — ASCII/cell bevels collapse to one uniform color (the invisible-`]` / black-edge fix) (2026-06-21, `main`)
 - **`core/theme.zig` `bevelCell()`** + the five bevel-drawing controls (`Button`, `Checkbox`, `Card`,
   `GroupBox`, `Border`) no longer ink two-tone bevel chrome on the cell/ASCII projection. The old contract

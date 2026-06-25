@@ -70,8 +70,10 @@ toggle + the native owner-draw fallback (wave 7 win32) + `hitTest` (wave 6) all 
 
 ## The prism shell — "a shell in / for prism" (new arc)
 - *(BUILT wave 7: the `Console`/scrollback control (`controls/console.zig`) + a `Repl` pane
-  (`controls/repl.zig`, history + completion seam) — the reusable core. `out_sig`/bound-input + Unicode
-  caret-width correction are documented follow-ons.)*
+  (`controls/repl.zig`, history + completion seam) — the reusable core. BUILT 2026-06-25: `Repl.out_sig`
+  reactive output carrier (`bindOutput`, mirrors TextArea/TextInput — the last submitted command as a
+  `Signal([]const u8)`) + Console Unicode caret-width correction (`unicode.displayWidth`, so wide CJK/emoji
+  advance the input caret 2 columns). CHANGELOG.)*
 - **A prism-based Enix shell front-end** — a TUI shell built on prism (the `Console` control + a command
   input + optionally a `TreeView` file browser over the VFS + a status bar), augmenting/replacing `user/
   sh.zig`'s bare line UI. Rides M1 (it needs a present path). The dogfood consumer that exercises the whole
@@ -84,22 +86,29 @@ toggle + the native owner-draw fallback (wave 7 win32) + `hitTest` (wave 6) all 
 ColorPicker, TextArea, Card, Badge, Tag, Avatar, Breadcrumb, Pagination, Stepper, PropertyGrid, Spinner;
 see CHANGELOG. Remaining below need the overlay layer or are deepening follow-ons.)*
 - *(BUILT wave 7: the overlay/z-layer (`render/overlay.zig` → `prism.OverlayLayer`) + ContextMenu + Popup/
-  Flyout + Tooltip. Remaining overlay follow-ons: ContextMenu submenu expansion (a branch item fires
-  nothing today); a completion-candidates popup (Popup+List); native popup mappings — ContextMenu→
-  `TrackPopupMenu`, Tooltip→`TTM_*`, Popup→a layered window.)*
-- **SplitView pointer-drag** — hit-test the divider cell + drag to a new ratio via `setRatio` (keyboard
-  divider shipped); rides the hit-test primitive. **PropertyGrid inline editing** (inlay a TextInput on the
-  selected row) + **TextArea `out_sig`** (a multi-line value carrier) + **RichText / styled-run** variant —
-  per-control deepening follow-ons.
+  Flyout + Tooltip; the completion-candidates popup (`controls/completion_popup.zig`, Popup+List unified).
+  BUILT 2026-06-25: ContextMenu submenu cascade (`openSubmenu`/`closeSubmenu`/`onKeyInOverlay`, `▶`/`>`
+  branch indicator, caller-owned child storage — no self-referential alloc); CompletionPopup scroll window
+  (`scroll_offset` + `scrollToCursor`, mirrors `TableView`). CHANGELOG. Remaining overlay follow-ons:
+  native popup mappings — ContextMenu→`TrackPopupMenu`, Tooltip→`TTM_*`, Popup→a layered window; **ContextMenu
+  per-child cap attenuation** — submenu children currently inherit PUBLIC behind the branch's cap gate (the
+  branch cap IS the enforcement point); per-child caps need `MenuItem.children: []const Item`, a breaking
+  change to the neutral model — revisit when an embeddee needs sub-item redaction.)*
+- *(BUILT: SplitView pointer-drag (`onPointerDown`/`onPointerMove`/`onPointerUp` divider drag → `setRatio`);
+  PropertyGrid inline editing (Enter → inlay a `TextInput` on the selected row, Esc cancels, `on_commit`);
+  TextArea `out_sig` (multi-line value carrier, `bindOutput`). BUILT 2026-06-25: RichText / styled-run
+  variant (`controls/rich_text.zig` — per-run fg/bg inline text, `putCluster` so bg threads through;
+  semantic role=label). CHANGELOG.)*
 
 ## Native-widget projection — win32 enrich
 *(BUILT wave 7: TreeView→SysTreeView32 + TableView→SysListView32 (`.tree`/`.table` + node-forest/column
 descriptors); the cell→DIB owner-draw fallback for composites; the exhaustiveness guard (else-less switches
 → a new variant is a compile error); InitCommonControlsEx/comctl32. Remaining below.)*
-- **Native mappings — the rest** — NumericUpDown→msctls_updown32 (needs a multi-HWND-per-control realize
-  map for the buddy EDIT), ToolBar→a rebar/toolbar. *(ScrollBar→native `SCROLLBAR` is DONE — own
-  `WidgetKind.scrollbar`, SetScrollInfo proportional thumb, WM_HSCROLL/VSCROLL routed by kind; CHANGELOG.
-  Guess-list of SBS_*/SB_*/SIF_* constants recorded for the next real-Windows pass.)*
+- *(BUILT: NumericUpDown→msctls_updown32 (buddy-EDIT + UDM_SETBUDDY multi-HWND realize, UDN_DELTAPOS→value);
+  ToolBar→toolbar class (multi-WidgetEntry realize path); ScrollBar→native `SCROLLBAR` (own
+  `WidgetKind.scrollbar`, SetScrollInfo proportional thumb, WM_HSCROLL/VSCROLL routed by kind). Guess-lists
+  of UDM_*/SBS_*/SB_*/SIF_* constants recorded for the next real-Windows pass; CHANGELOG.)* Remaining native:
+  a **rebar** container for ToolBar; the List `LBN_SELCHANGE` notify pump (below).
 - **Owner-draw composites → interactive** — owner-draw children are display-only today; hit-test the DIB
   child → `invokeAction` to forward clicks; a fuller owner-draw font than the built-in 8×8; flag `owner_draw`
   on the remaining composites (one line each); incremental tree/table content diff in `sync()` (re-population
@@ -115,8 +124,12 @@ descriptors); the cell→DIB owner-draw fallback for composites; the exhaustiven
 - **Owner-draw themed path** — standard win32 controls draw their own colors from the OS visual style; to
   honor a *prism* theme natively needs owner-draw (WM_DRAWITEM / NM_CUSTOMDRAW). The `GetSysColor`→prism-
   `Color` bridge is in place; the draw path is not. Trigger: a theme that must override OS colors.
-- **Fonts / atlas** — build-time TTF→atlas per the theming doc's ruled rung; the pixel-backend convergence
-  point (a pixel `LayoutContext` built from the theme font). Trigger: a pixel `Surface` backend (or M1-A).
+- **Fonts / atlas** — *(BUILT 2026-06-25: `GlyphAtlas.fromTtf(alloc, font, px, codepoints)` rasterizes a
+  single-row atlas (default set = ASCII + Latin-1 Supplement + Latin Extended-A, 319 cps) via the
+  `render/ttf.zig` rasterizer; `entries` now sorted with a binary-search `lookup`. CHANGELOG.)* Remaining:
+  wire `fromTtf` into the `pixel_surface.zig`/`FontMetrics` consumers (a pixel `LayoutContext` built from the
+  theme font) + a multi-row atlas pack (needs a per-entry `v_start` field + a `drawGlyph` change —
+  consumer-visible). Trigger: a pixel `Surface` backend (or M1-A).
 - *(BUILT wave 8: `density`-seeds-default-spacing (StackPanel/Grid `spacing: ?u16`) + `fillBackground`
   from a region root (panels paint `theme.bg` before children).)*
 - **Hover state** — compositor-rendered for the cell backend (it owns the pointer); the token + `Theme.hover`
