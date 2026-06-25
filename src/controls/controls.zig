@@ -100,6 +100,9 @@ pub const ContextMenuItem = @import("context_menu.zig").Item; // { menu_item: me
 pub const CompletionPopup = @import("completion_popup.zig").CompletionPopup;
 pub const COMPLETION_POPUP_MAX_VISIBLE = @import("completion_popup.zig").DEFAULT_MAX_VISIBLE;
 
+// ── styled-run inline text (append-only) ─────────────────────────────────────────────────────────
+pub const RichText = @import("rich_text.zig").RichText;
+pub const RichTextRun = @import("rich_text.zig").Run;
 // ── terminal/REPL controls (append-only) ─────────────────────────────────────────────────────────
 pub const Console = @import("console.zig").Console;
 pub const ConsoleTyped = @import("console.zig").ConsoleTyped;
@@ -155,4 +158,5 @@ test {
     _ = @import("completion_popup.zig");
     _ = @import("console.zig");
     _ = @import("repl.zig");
+    _ = @import("rich_text.zig");
 }
