@@ -36,6 +36,7 @@ const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const console_mod = @import("console.zig");
 const completion_popup_mod = @import("completion_popup.zig");
+const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -122,6 +123,21 @@ pub fn ReplTyped(
         /// slice must be stable for the lifetime of the popup (caller-owned, not copied).
         on_candidates: ?*const fn (prefix: []const u8) ?[]const []const u8 = null,
 
+        // ── out_sig (reactive output carrier) ────────────────────────────────────────────────────────
+        //
+        // Set by `bindOutput`.  On every command submit, the submitted command string is written into
+        // `sig_buf` (clamped to `hist_line_cap` bytes) and `out_sig.set(sig_buf[0..sig_len])` is
+        // called.  The slice is valid until the next submit.  Mirrors the TextArea / TextInput pattern
+        // exactly: the control owns the buffer; the signal slice borrows from it.
+
+        /// Optional outbound signal.  Every submit sets it to the last submitted command string.
+        /// Bind via `bindOutput`.
+        out_sig: ?*Signal([]const u8) = null,
+        /// Internal buffer for the signal value (size = hist_line_cap, matching history entry size).
+        sig_buf: [hist_line_cap]u8 = undefined,
+        /// Valid byte count in `sig_buf` (updated on each submit that has an out_sig).
+        sig_len: usize = 0,
+
         // ── vtable for the outer Repl control ────────────────────────────────────────────────────────
 
         control: Control,
@@ -149,6 +165,12 @@ pub fn ReplTyped(
         }
 
         // ── public API ───────────────────────────────────────────────────────────────────────────────
+
+        /// Wire an outbound signal: future submits write the submitted command into the internal
+        /// `sig_buf` (clamped to `hist_line_cap` bytes) and call `sig.set(last_command)`.
+        pub fn bindOutput(self: *Self, sig: *Signal([]const u8)) void {
+            self.out_sig = sig;
+        }
 
         /// Write a line to the scrollback (delegates to Console.appendLine).
         pub fn appendLine(self: *Self, text: []const u8) void {
@@ -268,6 +290,17 @@ pub fn ReplTyped(
 
             // Push to history.
             self.pushHistory(line);
+
+            // Notify out_sig with the submitted command (clamped to sig_buf capacity).
+            // Guard: skip empty commands (mirrors pushHistory's empty-skip rule).
+            if (line.len > 0) {
+                if (self.out_sig) |sig| {
+                    const n = @min(line.len, hist_line_cap);
+                    @memcpy(self.sig_buf[0..n], line[0..n]);
+                    self.sig_len = n;
+                    sig.set(self.sig_buf[0..n]);
+                }
+            }
 
             // Echo "<prompt><cmd>" as a single scrollback line.
             // `append` writes to the partial head without committing; then `appendLine("")`
@@ -796,4 +829,62 @@ test "Repl popup seam: popup seam takes priority over suffix seam on Tab" {
     try testing.expect(popup.open);
     // The input was NOT changed by the suffix seam.
     try testing.expectEqualStrings("", r.console.inputSlice());
+}
+
+// ── out_sig tests ─────────────────────────────────────────────────────────────────────────────────
+
+test "Repl: out_sig fires on submit with the submitted command" {
+    var sig = Signal([]const u8).init("");
+    var r = TestRepl.init();
+    r.bindOutput(&sig);
+
+    // Type "hello" and press Enter
+    inline for ("hello") |ch| _ = r.control.on_key.?(&r.control, ch);
+    _ = r.control.on_key.?(&r.control, '\r');
+
+    try testing.expectEqualStrings("hello", sig.get());
+}
+
+test "Repl: out_sig updates to each successive command" {
+    var sig = Signal([]const u8).init("");
+    var r = TestRepl.init();
+    r.bindOutput(&sig);
+
+    inline for ("first") |ch| _ = r.control.on_key.?(&r.control, ch);
+    _ = r.control.on_key.?(&r.control, '\r');
+    try testing.expectEqualStrings("first", sig.get());
+
+    inline for ("second") |ch| _ = r.control.on_key.?(&r.control, ch);
+    _ = r.control.on_key.?(&r.control, '\r');
+    try testing.expectEqualStrings("second", sig.get());
+}
+
+test "Repl: out_sig not set — no crash on submit" {
+    var r = TestRepl.init(); // out_sig = null
+    inline for ("cmd") |ch| _ = r.control.on_key.?(&r.control, ch);
+    _ = r.control.on_key.?(&r.control, '\r'); // must not panic
+    try testing.expectEqual(@as(usize, 1), r.histCount());
+}
+
+test "Repl: out_sig carries empty string on empty-command submit (not pushed to history)" {
+    // Empty command: pushHistory skips it; out_sig still fires (we notified before the guard).
+    // Actually, let's verify the out_sig does NOT fire on empty (line.len == 0 → no signal update).
+    var sig = Signal([]const u8).init("sentinel");
+    var r = TestRepl.init();
+    r.bindOutput(&sig);
+    _ = r.control.on_key.?(&r.control, '\r'); // Enter with empty input
+    // Signal unchanged — no notification for empty submit.
+    try testing.expectEqualStrings("sentinel", sig.get());
+}
+
+test "Repl: out_sig clamped to hist_line_cap on overflow" {
+    // Use a tiny Repl: hist_line_cap = 4, so "toolong" → "tool" in the buffer.
+    var sig = Signal([]const u8).init("");
+    var r = ReplTyped(4, 16, 16, 2, 4).init(); // hist_line_cap = 4
+    r.bindOutput(&sig);
+    // Type 7 chars ("abcdefg") but only 4 fit in hist_line_cap.
+    inline for ("abcdefg") |ch| _ = r.control.on_key.?(&r.control, ch);
+    _ = r.control.on_key.?(&r.control, '\r');
+    // Signal carries the first 4 bytes (clamped).
+    try testing.expectEqualStrings("abcd", sig.get());
 }

@@ -23,6 +23,7 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const unicode = @import("../text/unicode.zig");
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -339,9 +340,11 @@ pub fn ConsoleTyped(
             _ = render.drawText(s, x_after_prompt, input_y, end_x, self.inputSlice(), base_col);
 
             if (c.sem_state.focused) {
-                // Compute the caret's render column: prompt width + bytes-before-caret.
-                // (Single-byte-per-cell approximation for ASCII; the unicode width seam is a follow-on.)
-                const caret_x = x_after_prompt +| @as(u16, @intCast(self.input_caret));
+                // Compute the caret's render column: prompt width + display width of text before caret.
+                // `input_caret` is a byte offset always at a UTF-8 boundary; displayWidth walks
+                // grapheme clusters so double-width characters advance the column by 2.
+                const cols_before_caret = unicode.displayWidth(self.input[0..self.input_caret]);
+                const caret_x = x_after_prompt +| cols_before_caret;
                 if (caret_x < end_x) {
                     _ = render.drawText(s, caret_x, input_y, end_x, "|", s.theme.color(.accent));
                 }
@@ -566,4 +569,61 @@ test "Console: role = .region, focusable, no native widget" {
     try testing.expectEqual(core.Role.region, c.control.role);
     try testing.expect(c.control.on_key != null);
     try testing.expect(c.control.vtable.widget == null);
+}
+
+// ── unicode caret-width tests ─────────────────────────────────────────────────────────────────────
+
+test "Console: caret advances by display width for wide (double-width) chars" {
+    // U+4E2D '中' is CJK (3 UTF-8 bytes, display width 2).
+    // Byte offset after inserting it = 3; display column = 2.
+    // With unicode correction: caret_x = prompt_width + 2.
+    // Without it: caret_x = prompt_width + 3 (wrong).
+    const saved = core.glyphs.mode;
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = saved;
+
+    var c = ConsoleTyped(4, 32, 32).init();
+    c.prompt = "> "; // prompt width = 2
+    // Insert U+4E2D via on_key (codepoint 0x4E2D).
+    _ = c.control.on_key.?(&c.control, 0x4E2D);
+    // input_caret = 3 bytes, displayWidth("中"[0..3]) = 2.
+    try testing.expectEqual(@as(usize, 3), c.input_caret); // byte offset is 3
+    try testing.expectEqual(@as(u16, 2), unicode.displayWidth(c.input[0..c.input_caret])); // display width is 2
+
+    _ = c.control.measure(.{ .w = 20, .h = 3 }, core.layout.cell);
+    c.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 3 });
+    var s = try Surface.init(testing.allocator, 20, 3);
+    defer s.deinit(testing.allocator);
+    c.control.sem_state.focused = true;
+    c.control.render(&s);
+
+    // Input row is row 2 (h=3, input at bottom = row 2).
+    // Prompt "> " takes cols 0-1; wide char at cols 2-3 (width 2); caret at col 4.
+    // (Without the fix the caret would be at col 5 — byte offset 3 + prompt 2.)
+    try testing.expectEqualStrings("|", s.at(4, 2).glyph());
+}
+
+test "Console: caret advances correctly for ASCII chars (byte == display width)" {
+    // ASCII chars: 1 byte = 1 display column.  The fix must not regress these.
+    const saved = core.glyphs.mode;
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = saved;
+
+    var c = ConsoleTyped(4, 32, 32).init();
+    c.prompt = "$ "; // prompt width = 2
+    _ = c.control.on_key.?(&c.control, 'A');
+    _ = c.control.on_key.?(&c.control, 'B');
+    // Caret byte offset = 2, display width = 2 — same result, both paths agree.
+    try testing.expectEqual(@as(usize, 2), c.input_caret);
+    try testing.expectEqual(@as(u16, 2), unicode.displayWidth(c.input[0..c.input_caret]));
+
+    _ = c.control.measure(.{ .w = 20, .h = 3 }, core.layout.cell);
+    c.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 3 });
+    var s = try Surface.init(testing.allocator, 20, 3);
+    defer s.deinit(testing.allocator);
+    c.control.sem_state.focused = true;
+    c.control.render(&s);
+
+    // Prompt cols 0-1; 'A' at col 2; 'B' at col 3; caret at col 4.
+    try testing.expectEqualStrings("|", s.at(4, 2).glyph());
 }
