@@ -21,7 +21,13 @@ pub const State = packed struct {
     hovered: bool = false, // pointer is over the control (set by whoever owns the pointer: compositor /
     // native backend / a mouse-event router); the cell render inks the theme's `hover` token for it.
 };
-pub const Verb = enum { invoke, toggle, set_value, focus, scroll };
+// Append-only — ordinals are wire-stable (the WIN_SEM_INVOKE `SemVerb` mirror in wire/display.zig matches
+// declaration order, and `MAX_VERBS` derives from this cardinality). `text` is the keystroke-AFFORDANCE verb
+// (semantic-embed.md B′): a node that accepts free-form text entry carries a `.text` Action whose `cap` gates
+// who may TYPE into it. It is never the keystroke TRANSPORT (that is `on_key`, one `u21`); it is the cap-check
+// the compositor's `deliverKey` runs (via the `invokeAction` predicate) BEFORE handing a key to `on_key`, so a
+// text affordance is discoverable in the projection (the discovery/enforcement pair) exactly like `.invoke`.
+pub const Verb = enum { invoke, toggle, set_value, focus, scroll, text };
 
 /// A platform-neutral descriptor of the native widget a control maps to, for a native-widget backend
 /// (USER32 today; GTK/Cocoa conceivable). LAYOUT-ONLY controls (panels, decorators) have NO widget —

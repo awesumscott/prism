@@ -175,6 +175,28 @@ pub fn renderInto(nodes: []const ReconNode, surface: *Surface, rect: Rect) u16 {
     return drawn;
 }
 
+/// S4 / B′ pointer-forward seam (semantic-embed.md §Input routing): map a WINDOW-RELATIVE click landing
+/// inside a RemotePane's arranged `rect` to the PROJECTION-STABLE ORDINAL of the row it hit — the same
+/// `node_id` a `WIN_SEM_INVOKE` (or `WIN_SEM_KEY`) addresses. `renderInto` lays exactly ONE row per
+/// reconstructed node, top-down, in reconstruction order — and `reconstruct` emits nodes in the wire's
+/// pre-order OPEN sequence, so the rendered row index `i` IS ordinal `i` (the index the embeddee's own
+/// `resolveProjected` walk will land on). The embedder calls this to translate a pointer-down inside the
+/// pane into the (handle, node_id) pair it forwards to the embeddee — the INVOKE op already exists; this is
+/// purely the embedder-side hit→ordinal mapping, with no dependency on any host (S5 wires the forward).
+///
+/// Returns null when the click is OUTSIDE the pane's drawable band: left of `rect.x`, above `rect.y`, or on
+/// a row past the LAST node actually drawn (`@min(node_count, rect.h)` rows — a taller projection truncates
+/// at the rect's bottom, exactly as `renderInto` clips, so a click in the empty tail maps to nothing). The
+/// horizontal extent is NOT bounded on the right: a row spans the pane width and a click anywhere on a drawn
+/// row selects that row's node (the pane is a list of full-width rows, not a 2-D widget grid).
+pub fn hitOrdinal(node_count: usize, rect: Rect, click_x: u16, click_y: u16) ?usize {
+    if (click_x < rect.x or click_y < rect.y) return null; // left of / above the pane
+    const drawn_rows: u16 = @intCast(@min(node_count, @as(usize, rect.h))); // renderInto's bottom clip
+    const row: u16 = click_y - rect.y; // 0-based row within the pane == the node ordinal
+    if (row >= drawn_rows) return null; // below the last drawn row (the truncated/empty tail)
+    return row;
+}
+
 /// A stable display string for a `Role` (the consumer's own label vocabulary — it never sees the
 /// producer's `@tagName`; the wire carries the enum ordinal, which `SemWireReader` validated).
 pub fn roleName(r: Role) []const u8 {
@@ -197,6 +219,7 @@ pub fn verbName(v: Verb) []const u8 {
         .set_value => "set",
         .focus => "focus",
         .scroll => "scroll",
+        .text => "text", // S4/B′: the free-form keystroke affordance (gated by a per-action text cap)
     };
 }
 
@@ -470,4 +493,23 @@ test "remote_pane core: a tomb (existence-disclosed redacted node) reconstructs 
     try testing.expectEqual(Role.field, out[0].role);
     try testing.expectEqual(@as(u8, 0), out[0].name_len); // nameless — the secret stays hidden
     try testing.expect(!anyNamed(out[0..count], "password"));
+}
+
+test "remote_pane S4: hitOrdinal maps a window-relative click to the row's projection-stable ordinal" {
+    // A pane of 5 nodes arranged at (10, 4), 100 wide, 3 rows tall (so it TRUNCATES at 3 of 5 nodes — the
+    // renderInto bottom clip). One row per node, top-down, so row i == ordinal i.
+    const rect = Rect{ .x = 10, .y = 4, .w = 100, .h = 3 };
+    const n: usize = 5;
+    // A click on each drawn row resolves to that row's ordinal (the index resolveProjected lands on).
+    try testing.expectEqual(@as(?usize, 0), hitOrdinal(n, rect, 10, 4)); // top row, at the left edge
+    try testing.expectEqual(@as(?usize, 1), hitOrdinal(n, rect, 55, 5)); // mid-width is still that row
+    try testing.expectEqual(@as(?usize, 2), hitOrdinal(n, rect, 10, 6)); // last DRAWN row (h=3 ⇒ rows 0..2)
+    // Past the bottom clip (row 3 of a 3-row pane) ⇒ null even though node 3/4 exist (truncated tail).
+    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 10, 7));
+    // Above / left of the pane ⇒ null (outside the drawable band).
+    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 10, 3)); // one row above rect.y
+    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 9, 4)); // one column left of rect.x
+    // A SHORTER projection than the pane height: only the nodes that exist are hittable (min(count,h)).
+    try testing.expectEqual(@as(?usize, 1), hitOrdinal(2, rect, 10, 5)); // 2 nodes ⇒ rows 0,1 drawn
+    try testing.expectEqual(@as(?usize, null), hitOrdinal(2, rect, 10, 6)); // row 2 has no node
 }
