@@ -1,0 +1,473 @@
+//! `remote_pane` — the prism-pure CONSUMER substrate for embedding ANOTHER program's cap-gated semantic
+//! projection, plus the `RemotePane` control that renders it into a sub-rectangle (semantic-embed.md S1).
+//!
+//! Two layers live here, both platform-free + host-tested (no syscalls, no crt0):
+//!
+//!   1. The reconstruct→render CORE — `ReconNode`, `reconstruct(bytes, out)`, `renderInto(nodes, surface,
+//!      rect)`. Decode a serialized cap-gated projection (`prism.SemWireReader` over the exact bytes the
+//!      WIN_SEM_READ wire pages) back into a typed node tree, query it, and render it to a cell `Surface`
+//!      CLIPPED to an arranged rect. The cap discipline survives the hop by CONSTRUCTION: a redacted subtree
+//!      was omitted before `serialize`, so its bytes never reach `reconstruct` — there is nothing here to
+//!      filter; the secret simply isn't in the stream. (This core was MOVED here from `user/semview_core.zig`,
+//!      which now thin-delegates — one home, no duplication; the move keeps prism platform-free because the
+//!      core only ever imported `prism` itself.)
+//!
+//!   2. The `RemotePane` CONTROL — a `Control` holding a remote window's `(handle, cap-set)` and the bytes
+//!      of its public projection; on render it reconstructs + draws clipped to `control.rect`. A `Control`
+//!      like any other, so it composes into a host tree (e.g. a `SplitView` half). It is `semview`'s
+//!      reconstruct→render path packaged as a composable, sub-rectangle-clipped control. RemotePane RELOCATES
+//!      NOTHING and adds ZERO trust surface on the projection leg: it is a pure consumer of the already-
+//!      serialized, already-redacted PUBLIC projection (semantic-embed.md "no new trust boundary").
+
+const std = @import("std");
+const core = @import("../core/core.zig");
+const semantic = @import("../semantic/semantic.zig");
+const draw = @import("../render/draw.zig");
+
+const Control = core.Control;
+const Size = core.Size;
+const Rect = core.Rect;
+const Surface = core.Surface;
+const Color = core.Color;
+const Role = core.Role;
+const State = core.State;
+const Verb = core.Verb;
+const SemWireReader = semantic.SemWireReader;
+
+// ── the reconstruct→render core ───────────────────────────────────────────────────────────────────
+
+/// One reconstructed semantic node — the consumer's typed re-materialization of a producer's projected
+/// `Control`. `depth` is the tree level (0 = the projection root), recovered from the open/close balance
+/// of the event stream, so a consumer can re-render the hierarchy (indented cell render, a TreeView, …).
+/// `tomb` marks an existence-disclosed-but-redacted node (a sealed marker: role only, no name). `verbs`
+/// is the cap-ATTENUATED verb set the producer let this viewer see — the consumer can offer exactly those
+/// as WIN_SEM_INVOKE targets (S4), never a verb the projection hid.
+pub const ReconNode = struct {
+    role: Role = .group,
+    name_buf: [NAME_CAP]u8 = [_]u8{0} ** NAME_CAP,
+    name_len: u8 = 0,
+    state: State = .{},
+    depth: u8 = 0,
+    tomb: bool = false,
+    verbs: [MAX_VERBS_WIRE]Verb = undefined,
+    verb_n: u8 = 0,
+
+    /// Max reconstructed node-name bytes. The wire allows up to 255; a representative UI tree's names are
+    /// short, so 48 is ample and keeps `ReconNode` small (the consumer holds a fixed `[MAX_NODES]` array).
+    pub const NAME_CAP = 48;
+    /// Max cap-attenuated verbs a node carries on the wire — DERIVED from prism's `SemanticWire.MAX_VERBS`
+    /// (= the Verb enum cardinality, A4). Deriving it (not a hand-pinned literal) keeps this ReconNode's
+    /// verb array in lockstep with the wire's `SemWireReader.verb_scratch` cap, so the copy in `reconstruct`
+    /// never clamps a verb the wire disclosed.
+    pub const MAX_VERBS_WIRE = semantic.MAX_VERBS;
+
+    pub fn name(self: *const ReconNode) []const u8 {
+        return self.name_buf[0..self.name_len];
+    }
+    pub fn hasVerb(self: *const ReconNode, v: Verb) bool {
+        for (self.verbs[0..self.verb_n]) |x| if (x == v) return true;
+        return false;
+    }
+};
+
+/// Max nodes a reconstruction holds (the wire sink caps a projection at 64 events; opens ≤ events, so
+/// 64 is a safe ceiling). Overflow clamps (drops the surplus tail) — the wire-sink `FixedBuf` discipline.
+pub const MAX_NODES = 64;
+
+/// Decode the serialized projection `bytes` (the `prism.SemanticWire.serialize` stream the compositor
+/// pages over WIN_SEM_READ) back into a typed node tree in `out`, recovering each node's tree DEPTH from
+/// the open/close balance. Returns the node count written (≤ out.len). `close` events only pop depth (no
+/// node); `open`/`tomb` record a node at the current depth. A truncated/garbage record stops the walk
+/// (the reader's `next` returns null), so a clamped wire stream reconstructs the prefix it could parse.
+///
+/// This is the heart of "tree-into-app": the consumer re-materializes the producer's projected structure
+/// from bytes alone — it never saw the source `Control`s, only the cap-attenuated event stream.
+pub fn reconstruct(bytes: []const u8, out: []ReconNode) usize {
+    var rd = SemWireReader.init(bytes);
+    var n: usize = 0;
+    var depth: u8 = 0;
+    while (rd.next()) |e| {
+        switch (e.kind) {
+            .close => {
+                if (depth > 0) depth -= 1; // a child group ended — pop a level
+            },
+            .open, .tomb => {
+                if (n >= out.len) break; // clamp (drop the surplus tail) — the FixedBuf discipline
+                var node = ReconNode{ .role = e.role, .state = e.state, .depth = depth, .tomb = e.kind == .tomb };
+                const nl: u8 = @intCast(@min(e.name.len, ReconNode.NAME_CAP));
+                @memcpy(node.name_buf[0..nl], e.name[0..nl]);
+                node.name_len = nl;
+                var vn: u8 = 0;
+                for (e.verbs) |v| {
+                    if (vn >= node.verbs.len) break;
+                    node.verbs[vn] = v;
+                    vn += 1;
+                }
+                node.verb_n = vn;
+                out[n] = node;
+                n += 1;
+                // An `open` parents the following nodes until its matching `close`; a `tomb` is a leaf
+                // (the producer emits no `close` for a sealed marker), so only `open` descends a level.
+                if (e.kind == .open) depth +|= 1;
+            },
+        }
+    }
+    return n;
+}
+
+/// The first reconstructed node with `role` whose name equals `want`, or null. The consumer's structural
+/// query over the re-materialized tree — e.g. "is there a button named Run?" (faithful-reconstruct proof)
+/// or "is there a field named API key?" (which must be NULL for a non-owner — the cap-gate proof).
+pub fn findByRoleName(nodes: []const ReconNode, role: Role, want: []const u8) ?*const ReconNode {
+    for (nodes) |*node| {
+        if (node.role == role and !node.tomb and std.mem.eql(u8, node.name(), want)) return node;
+    }
+    return null;
+}
+
+/// True iff some reconstructed node carries `want` as its name (any role) — the consumer-side twin of the
+/// integration test's byte `semContains`, but over the TYPED reconstruction (a name only counts if it
+/// survived decode into a node, not merely as incidental bytes). The cap-gate negative proof keys on this.
+pub fn anyNamed(nodes: []const ReconNode, want: []const u8) bool {
+    for (nodes) |*node| {
+        if (!node.tomb and std.mem.eql(u8, node.name(), want)) return true;
+    }
+    return false;
+}
+
+/// Render the reconstructed tree into `surface` as one indented row per node, ORIGIN-anchored at the
+/// surface's (0,0) and clipped only to the surface bounds — the full-screen consumer's render (semview).
+/// Returns the row count drawn (≤ surface.h). Equivalent to `renderInto(nodes, surface, {0,0,w,h})`.
+pub fn renderToSurface(nodes: []const ReconNode, surface: *Surface) u16 {
+    return renderInto(nodes, surface, .{ .x = 0, .y = 0, .w = surface.w, .h = surface.h });
+}
+
+/// Render the reconstructed tree into `surface` laid into the sub-rectangle `rect`, CLIPPED to the rect's
+/// boundary on every side — the RemotePane render. Each node is one indented row:
+///   `<role>  <name>  <verb verb…>`   (depth → 2-space indent; a tomb shows `<role>  <redacted>`).
+/// Rows lay from `rect.y` down to `rect.y + rect.h` (a taller projection is truncated at the bottom edge);
+/// every `drawText` clips at `rect.x + rect.w` (a wider row is truncated at the right edge) AND at the
+/// surface's own bounds underneath. Returns the row count actually drawn (≤ rect.h, ≤ rows below surface.h).
+/// Pure over a `*Surface`, so the host suite renders into a static grid and asserts the clip.
+pub fn renderInto(nodes: []const ReconNode, surface: *Surface, rect: Rect) u16 {
+    const fg = Color.default;
+    // The right clip column: the rect's own right edge, never past the surface (drawText also clips to its
+    // `end` argument, so passing the min makes the rect boundary the binding clip on a too-wide projection).
+    const right: u16 = @min(rect.x +| rect.w, surface.w);
+    // The bottom clip row: one past the last row the rect admits. A taller projection stops here.
+    const bottom: u16 = rect.y +| rect.h;
+    var drawn: u16 = 0;
+    var y: u16 = rect.y;
+    for (nodes) |*node| {
+        if (y >= bottom) break; // clip to the rect's bottom edge (a taller-than-rect projection truncates)
+        const indent: u16 = @as(u16, node.depth) *| 2;
+        var x = rect.x +| indent;
+        x = draw.drawText(surface, x, y, right, roleName(node.role), fg);
+        x = draw.drawText(surface, x +| 1, y, right, if (node.tomb) "<redacted>" else node.name(), fg);
+        if (!node.tomb) {
+            for (node.verbs[0..node.verb_n]) |v| {
+                x = draw.drawText(surface, x +| 1, y, right, verbName(v), fg);
+            }
+        }
+        y += 1;
+        drawn += 1;
+    }
+    return drawn;
+}
+
+/// A stable display string for a `Role` (the consumer's own label vocabulary — it never sees the
+/// producer's `@tagName`; the wire carries the enum ordinal, which `SemWireReader` validated).
+pub fn roleName(r: Role) []const u8 {
+    return switch (r) {
+        .group => "group",
+        .region => "region",
+        .label => "label",
+        .button => "button",
+        .field => "field",
+        .toggle => "toggle",
+        .list => "list",
+        .listitem => "item",
+        .menuitem => "menuitem",
+    };
+}
+pub fn verbName(v: Verb) []const u8 {
+    return switch (v) {
+        .invoke => "invoke",
+        .toggle => "toggle",
+        .set_value => "set",
+        .focus => "focus",
+        .scroll => "scroll",
+    };
+}
+
+// ── the RemotePane control ────────────────────────────────────────────────────────────────────────
+
+/// A `Control` that renders a remote window's reconstructed semantic projection into its own arranged
+/// sub-rectangle, clipped to it. It holds the remote `(handle, caps)` identity plus the bytes of that
+/// window's PUBLIC projection (the host pages them over WIN_SEM_READ — that paging loop is the host's job,
+/// S3/S4, NOT this control's). On `setProjection` it reconstructs the typed tree into its own fixed buffer;
+/// on `render` it lays that tree into `control.rect`, clipped. Composes like any other control (a SplitView
+/// half). Adds ZERO trust surface: it consumes only the already-redacted public bytes (semantic-embed.md).
+pub const RemotePane = struct {
+    control: Control,
+    /// The remote window's compositor handle — the projection's source. RemotePane addresses the embeddee
+    /// by HANDLE, never by focus (audit A5: an embedded pane is never `s.focused`).
+    handle: u32,
+    /// The cap-set this pane reads the remote projection UNDER. A non-owner cap-set selects the PUBLIC
+    /// class at the producer, so a secret's bytes never reach `bytes` — the cap-gate holds by construction.
+    caps: core.CapSet,
+    /// The reconstructed node tree (re-materialized from the last `setProjection` bytes). A fixed buffer —
+    /// no allocation, the wire-sink `FixedBuf` discipline. `node_n` is how many of `nodes` are live.
+    nodes: [MAX_NODES]ReconNode = undefined,
+    node_n: usize = 0,
+
+    const vtable = Control.VTable{
+        .measure = measureFn,
+        .arrange = arrangeFn,
+        .render = renderFn,
+        .children = childrenFn,
+        // COMPOSITE control: it draws its own cells (the reconstructed projection) but has no native-widget
+        // mapping. owner_draw=true so a native backend rasterizes its cell Surface (semantic-ui.md), and a
+        // LAYOUT-ONLY backend doesn't leave it blank. (S1 only exercises the cell path.)
+        .owner_draw = true,
+    };
+
+    /// Construct a pane bound to remote window `handle`, read under `caps`. Starts with an EMPTY projection
+    /// (no bytes yet) — the host calls `setProjection` once it has paged the wire.
+    pub fn init(handle: u32, caps: core.CapSet) RemotePane {
+        return .{ .control = .{ .vtable = &vtable, .role = .region }, .handle = handle, .caps = caps };
+    }
+
+    /// Reconstruct the remote projection from `bytes` (the serialized, already-cap-redacted public stream
+    /// the host paged over WIN_SEM_READ for `handle`) into this pane's node buffer, and mark it for repaint.
+    /// An EMPTY `bytes` (a closed/empty/silent projection) reconstructs to zero nodes — a blank pane, no
+    /// crash. The cap-gate held UPSTREAM: a redacted node never appeared in `bytes`, so it can't appear here.
+    pub fn setProjection(self: *RemotePane, bytes: []const u8) void {
+        self.node_n = reconstruct(bytes, &self.nodes);
+        self.control.invalidate(.visual); // bytes changed ⇒ repaint (layout is fixed: the pane fills its rect)
+    }
+
+    /// The live reconstructed tree (a slice of the fixed buffer) — for the host to query/hit-test (S4).
+    pub fn tree(self: *const RemotePane) []const ReconNode {
+        return self.nodes[0..self.node_n];
+    }
+
+    fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
+        _ = c;
+        _ = ctx;
+        return avail; // a pane is greedy — it fills whatever the parent grants (a SplitView half, etc.)
+    }
+    fn arrangeFn(c: *Control, final: Rect) void {
+        _ = c;
+        _ = final; // the base already stored `rect`; the pane has no sub-controls to place
+    }
+    fn renderFn(c: *const Control, s: *Surface) void {
+        const self: *const RemotePane = @fieldParentPtr("control", c);
+        _ = renderInto(self.tree(), s, c.rect); // lay the reconstruction into the arranged rect, clipped
+    }
+    fn childrenFn(c: *const Control) []const *Control {
+        _ = c;
+        return &.{}; // the remote tree is reconstructed DATA, not child controls (it lives across the boundary)
+    }
+};
+
+// ── host tests: the reconstruct→render core + the RemotePane clip + the cap-gate revert-proof ───────
+const testing = std.testing;
+const Cap = core.Cap;
+const CapSet = core.CapSet;
+const SemanticWire = semantic.SemanticWire;
+const semanticView = semantic.semanticView;
+// Producer-side fixture controls (only used to MANUFACTURE wire bytes for the consumer to decode).
+const TextBlock = @import("text_block.zig").TextBlock;
+const StackPanel = @import("panels/panels.zig").StackPanel;
+
+const SECRET: Cap = 1;
+
+/// A small fixture mirroring the compositor's representative tree (a StackPanel parent of a PUBLIC "Run"
+/// button + a SECRET-gated "API key" field), serialized through the REAL producer sink so the consumer
+/// decodes exactly the bytes the wire carries. `viewer` is the cap-set the projection runs under.
+fn serializeFixture(out: []u8, viewer: CapSet) usize {
+    var run_tb = TextBlock.init("Run");
+    run_tb.control.role = .button;
+    run_tb.control.name = "Run";
+    const acts = [_]core.Action{.{ .verb = .invoke }}; // PUBLIC invoke
+    run_tb.control.actions = &acts;
+    var sec = TextBlock.init("k");
+    sec.control.role = .field;
+    sec.control.name = "API key";
+    sec.control.observe_cap = SECRET; // unobservable without SECRET ⇒ silence (redaction-before-serialize)
+    var kids = [_]*Control{ &run_tb.control, &sec.control };
+    var panel = StackPanel.init(&kids);
+    var sink = SemanticWire{};
+    semanticView(&panel.control, viewer, &sink);
+    return sink.serialize(out);
+}
+
+/// True iff the substring `needle`'s bytes appear contiguously across `surface`'s cell glyphs on any row.
+fn surfaceHas(surface: *const Surface, needle: []const u8) bool {
+    var row: [256]u8 = undefined;
+    var y: u16 = 0;
+    while (y < surface.h) : (y += 1) {
+        var nlen: usize = 0;
+        var x: u16 = 0;
+        while (x < surface.w and nlen < row.len) : (x += 1) {
+            const g = surface.at(x, y).glyph();
+            row[nlen] = if (g.len == 1) g[0] else ' ';
+            nlen += 1;
+        }
+        if (std.mem.indexOf(u8, row[0..nlen], needle) != null) return true;
+    }
+    return false;
+}
+
+test "remote_pane core: reconstructs the PUBLIC projection — Run button + depth + its invoke verb, no secret" {
+    var buf: [1024]u8 = undefined;
+    const n = serializeFixture(&buf, .{}); // PUBLIC-only viewer (holds no caps)
+    var out: [MAX_NODES]ReconNode = undefined;
+    const count = reconstruct(buf[0..n], &out);
+    const t = out[0..count];
+
+    const run = findByRoleName(t, .button, "Run") orelse return error.RunMissing;
+    try testing.expectEqual(@as(u8, 1), run.depth); // a child of the panel root
+    try testing.expect(run.hasVerb(.invoke)); // the PUBLIC verb survived the byte trip as a typed value
+    try testing.expect(!run.hasVerb(.toggle)); // no gated verb leaked into a PUBLIC view
+
+    // THE CAP-GATE: the SECRET field was redacted BEFORE serialize, so it never reconstructs.
+    try testing.expect(findByRoleName(t, .field, "API key") == null);
+    try testing.expect(!anyNamed(t, "API key"));
+}
+
+test "remote_pane core: an OWNER projection (full caps) DOES reconstruct the secret — the redaction revert-proof" {
+    var buf: [1024]u8 = undefined;
+    const n = serializeFixture(&buf, .{ .held = &.{SECRET} }); // OWNER: full authority
+    var out: [MAX_NODES]ReconNode = undefined;
+    const count = reconstruct(buf[0..n], &out);
+    const t = out[0..count];
+    try testing.expect(findByRoleName(t, .button, "Run") != null); // still there
+    const sec = findByRoleName(t, .field, "API key") orelse return error.SecretMissingForOwner;
+    try testing.expect(sec.depth == 1); // also a child of the root panel
+}
+
+test "RemotePane: renders a serialized projection into its arranged sub-rect, clipped at the rect boundary" {
+    // The projection is laid into the pane's OWN rect — a half of a wider surface — and must not paint
+    // outside it. We arrange the pane at x=10 in a 64-wide surface and assert the Run glyphs land at/after
+    // the rect's left edge and that nothing painted left of it.
+    var buf: [1024]u8 = undefined;
+    const n = serializeFixture(&buf, .{}); // PUBLIC-only
+
+    var pane = RemotePane.init(7, .{}); // remote handle 7, public cap-set
+    pane.setProjection(buf[0..n]);
+    pane.control.arrange(.{ .x = 10, .y = 2, .w = 30, .h = 20 }); // a sub-rectangle of a larger host surface
+
+    var cells: [@as(usize, 64) * 24]core.Cell = [_]core.Cell{.{}} ** (@as(usize, 64) * 24);
+    var surface = Surface{ .cells = &cells, .w = 64, .h = 24 };
+    pane.control.render(&surface);
+
+    // The reconstruction reached the cells, and the Run glyphs sit INSIDE the rect (x ≥ 10, y ≥ 2).
+    try testing.expect(surfaceHas(&surface, "Run"));
+    // Nothing painted left of the rect (columns 0..9 on every row are blank) — the left/origin clip held.
+    var y: u16 = 0;
+    while (y < surface.h) : (y += 1) {
+        var x: u16 = 0;
+        while (x < 10) : (x += 1) {
+            try testing.expect(std.mem.eql(u8, surface.at(x, y).glyph(), " "));
+        }
+    }
+    // Nothing painted above the rect (rows 0..1 are entirely blank) — the top clip held.
+    var x2: u16 = 0;
+    while (x2 < surface.w) : (x2 += 1) {
+        try testing.expect(std.mem.eql(u8, surface.at(x2, 0).glyph(), " "));
+        try testing.expect(std.mem.eql(u8, surface.at(x2, 1).glyph(), " "));
+    }
+    // The cap-gate held through to cells: the redacted secret never reconstructed, so never rendered.
+    try testing.expect(!surfaceHas(&surface, "API key"));
+}
+
+test "RemotePane: a projection TALLER/WIDER than the rect is clipped at the bottom and right edges" {
+    // Build a deep projection (many nodes) and a NARROW, SHORT rect: the render must truncate at the rect's
+    // bottom (rows drawn ≤ rect.h) and never paint past the rect's right edge.
+    var nodes: [MAX_NODES]ReconNode = undefined;
+    var i: usize = 0;
+    while (i < 12) : (i += 1) {
+        nodes[i] = ReconNode{ .role = .label };
+        const nm = "abcdefghijklmnopqrstuvwxyz0123456789"; // 36 chars — wider than the rect below
+        @memcpy(nodes[i].name_buf[0..nm.len], nm);
+        nodes[i].name_len = nm.len;
+    }
+    const tree = nodes[0..12];
+
+    var cells: [@as(usize, 64) * 24]core.Cell = [_]core.Cell{.{}} ** (@as(usize, 64) * 24);
+    var surface = Surface{ .cells = &cells, .w = 64, .h = 24 };
+    const rect = Rect{ .x = 5, .y = 5, .w = 12, .h = 4 }; // only 4 rows tall, 12 cols wide
+    const drawn = renderInto(tree, &surface, rect);
+
+    try testing.expectEqual(@as(u16, 4), drawn); // clipped to rect.h — 12 nodes, only 4 rows fit
+    // Nothing painted past the right edge (x ≥ rect.x + rect.w = 17) on any row.
+    var y: u16 = 0;
+    while (y < surface.h) : (y += 1) {
+        var x: u16 = 17;
+        while (x < surface.w) : (x += 1) {
+            try testing.expect(std.mem.eql(u8, surface.at(x, y).glyph(), " "));
+        }
+    }
+    // Nothing painted below the rect (rows ≥ rect.y + rect.h = 9) are blank.
+    var y2: u16 = 9;
+    while (y2 < surface.h) : (y2 += 1) {
+        var x: u16 = 0;
+        while (x < surface.w) : (x += 1) {
+            try testing.expect(std.mem.eql(u8, surface.at(x, y2).glyph(), " "));
+        }
+    }
+}
+
+test "RemotePane: an EMPTY projection renders nothing (a blank pane, no crash)" {
+    var pane = RemotePane.init(3, .{});
+    pane.setProjection(&.{}); // no bytes — a closed/silent remote window
+    try testing.expectEqual(@as(usize, 0), pane.tree().len);
+    pane.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 10 });
+    var cells: [@as(usize, 20) * 10]core.Cell = [_]core.Cell{.{}} ** (@as(usize, 20) * 10);
+    var surface = Surface{ .cells = &cells, .w = 20, .h = 10 };
+    pane.control.render(&surface); // must not crash; paints nothing
+    var x: u16 = 0;
+    while (x < surface.w) : (x += 1) {
+        var y: u16 = 0;
+        while (y < surface.h) : (y += 1) try testing.expect(std.mem.eql(u8, surface.at(x, y).glyph(), " "));
+    }
+}
+
+test "RemotePane: a non-owner cap-set yields NO secret bytes in the rendered pane (cap-gate by construction)" {
+    // The cap-gate-survives property mirrored at the control level: a PUBLIC (capless) projection, fed to a
+    // RemotePane, renders the public Run button but NEVER the secret's name — the redaction held upstream of
+    // the bytes, so the secret is not in `pane.tree()` and cannot reach the pane's cells.
+    var buf: [1024]u8 = undefined;
+    const n = serializeFixture(&buf, .{}); // PUBLIC-only producer
+    var pane = RemotePane.init(9, .{}); // a non-owner cap-set
+    pane.setProjection(buf[0..n]);
+    pane.control.arrange(.{ .x = 0, .y = 0, .w = 64, .h = 24 });
+    var cells: [@as(usize, 64) * 24]core.Cell = [_]core.Cell{.{}} ** (@as(usize, 64) * 24);
+    var surface = Surface{ .cells = &cells, .w = 64, .h = 24 };
+    pane.control.render(&surface);
+    try testing.expect(surfaceHas(&surface, "Run")); // public content present
+    try testing.expect(!surfaceHas(&surface, "API key")); // secret never reached the bytes ⇒ never the cells
+    try testing.expect(!anyNamed(pane.tree(), "API key")); // and not in the typed reconstruction either
+}
+
+test "remote_pane core: a tomb (existence-disclosed redacted node) reconstructs as a nameless sealed marker" {
+    var pw = TextBlock.init("k");
+    pw.control.role = .field;
+    pw.control.name = "password";
+    pw.control.observe_cap = SECRET;
+    pw.control.tombstone = true;
+    var sink = SemanticWire{};
+    semanticView(&pw.control, .{}, &sink); // capless viewer
+    var buf: [256]u8 = undefined;
+    const n = sink.serialize(&buf);
+
+    var out: [MAX_NODES]ReconNode = undefined;
+    const count = reconstruct(buf[0..n], &out);
+    try testing.expectEqual(@as(usize, 1), count);
+    try testing.expect(out[0].tomb);
+    try testing.expectEqual(Role.field, out[0].role);
+    try testing.expectEqual(@as(u8, 0), out[0].name_len); // nameless — the secret stays hidden
+    try testing.expect(!anyNamed(out[0..count], "password"));
+}

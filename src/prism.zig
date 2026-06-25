@@ -198,6 +198,10 @@ pub const ConsoleConfig = controls.ConsoleConfig; // capacity documentation stub
 pub const Repl = controls.Repl; // Console + command history + completion hook (suffix + popup seams)
 pub const ReplTyped = controls.ReplTyped; // parameterised by (max_lines, line_cap, input_cap, hist_cap, hist_line_cap)
 
+// ── embedded remote-projection control + its consumer core (semantic-embed.md S1) ──────────────────
+pub const RemotePane = controls.RemotePane; // a Control that renders a remote window's reconstructed projection, clipped to its rect
+pub const remote_pane = controls.remote_pane; // the prism-pure reconstruct→render core: ReconNode/reconstruct/renderInto/renderToSurface (semview's substrate)
+
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
 pub const FocusRing = @import("input/input.zig").FocusRing;
 pub const hitTest = @import("input/input.zig").hitTest; // pointer → topmost control under (x,y), or null

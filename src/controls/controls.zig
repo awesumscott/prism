@@ -109,6 +109,9 @@ pub const ConsoleTyped = @import("console.zig").ConsoleTyped;
 pub const ConsoleConfig = @import("console.zig").ConsoleConfig;
 pub const Repl = @import("repl.zig").Repl;
 pub const ReplTyped = @import("repl.zig").ReplTyped;
+// ── embedded remote-projection control + its prism-pure consumer core (semantic-embed.md S1) ───────
+pub const RemotePane = @import("remote_pane.zig").RemotePane;
+pub const remote_pane = @import("remote_pane.zig"); // the reconstruct→render core: ReconNode/reconstruct/renderInto
 
 test {
     _ = @import("text_block.zig");
@@ -159,4 +162,5 @@ test {
     _ = @import("console.zig");
     _ = @import("repl.zig");
     _ = @import("rich_text.zig");
+    _ = @import("remote_pane.zig");
 }
