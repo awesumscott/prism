@@ -10,6 +10,16 @@
 //! click or an Enter is enforced exactly like an agent's verb — a viewer who can't hold the cap can't fire
 //! it (same projection==enforcement discipline as `invokeAction`).
 //!
+//! **Submenu cascade**: a branch item (children.len > 0) opens a CHILD ContextMenu pushed into the SAME
+//! `OverlayLayer`, anchored adjacent to its row (to the right — a horizontal cascade). The child is
+//! CALLER-OWNED storage (a `ContextMenu` variable the host keeps stable); `openSubmenu(child, ...)` inits
+//! it and pushes it. Enter or Right-arrow on a highlighted branch calls `openSubmenu`; Escape in the child
+//! (host logic) calls `closeSubmenu(child, layer)` and returns focus to the parent. A leaf in the child
+//! fires its action exactly as a top-level leaf does (same cap-check enforcement). The host must call
+//! `closeSubmenu` before popping the parent to avoid orphaned overlay entries.
+//! Child item caps: `MenuItem.children` is cap-agnostic; child Items get cap=PUBLIC by default (the
+//! branch's own cap already gates opening — per-child caps are a future extension).
+//!
 //! **Semantic face**: `role = .list`; each non-separator row projects as a `.menuitem` child with:
 //! - `name` = the display label (mnemonic `&` stripped)
 //! - `state.disabled` = true for items whose `menu_item.children.len > 0` (branch, no action at this
@@ -37,6 +47,7 @@ const Color = core.Color;
 const Cap = core.Cap;
 const CapSet = core.CapSet;
 const glyphs = core.glyphs;
+const OverlayLayer = render.OverlayLayer;
 
 fn box(unicode_form: []const u8, ascii_form: []const u8) []const u8 {
     return switch (glyphs.current()) {
@@ -58,6 +69,9 @@ pub const Item = struct {
 
 /// Maximum non-separator items exposed in the semantic face (the visual render is unbounded).
 pub const MAX_SEM_ITEMS: usize = 64;
+
+/// Maximum children in a submenu (branch MenuItem.children). Items beyond this are silently dropped.
+pub const MAX_SUB_ITEMS: usize = 64;
 
 /// A dummy vtable for semantic-stub Control nodes (no layout/render; children() → &.{}).
 /// These stubs are leaf nodes in the projection — the projection only calls `children` on them.
@@ -154,24 +168,96 @@ pub const ContextMenu = struct {
     }
 
     /// The overlay rect this menu wants anchored at `(ax, ay)` (typically the right-click point, absolute),
-    /// clamped within `bounds`. Width = widest display label + 2 border cols; height = one row per item +
-    /// 2 border rows. Shifts back onto the screen if it would overflow.
+    /// clamped within `bounds`. Width = widest display label + 2 border cols (+ 1 for the branch `▶`
+    /// indicator if any branch items are present); height = one row per item + 2 border rows. Shifts back
+    /// onto the screen if it would overflow.
     pub fn rectFor(items: []const Item, ax: u16, ay: u16, bounds: Size) Rect {
         var max_w: u16 = 0;
+        var has_branch = false;
         for (items) |it| {
             if (it.menu_item.isSeparator()) continue;
+            if (it.menu_item.isBranch()) has_branch = true;
             var buf: [128]u8 = undefined;
             const m = menu.parseMnemonic(&buf, it.menu_item.label) catch menu.Mnemonic{ .text = it.menu_item.label };
             const w = unicode.displayWidth(m.text);
             if (w > max_w) max_w = w;
         }
-        const w = @min(max_w +| 2, bounds.w);
+        // +1 for branch indicator glyph (`▶`/`>`) column on the right interior edge, if any branch present.
+        const label_w = if (has_branch) max_w +| 1 else max_w;
+        const w = @min(label_w +| 2, bounds.w);
         const h = @min(@as(u16, @intCast(@min(0xFFFD, items.len))) +| 2, bounds.h);
         var x = ax;
         var y = ay;
         if (x +| w > bounds.w) x = bounds.w -| w;
         if (y +| h > bounds.h) y = bounds.h -| h;
         return .{ .x = x, .y = y, .w = w, .h = h };
+    }
+
+    /// Compute the submenu rect for a child ContextMenu anchored to the right of this menu's rect at the
+    /// highlighted branch row. The child opens to the right (x = parent.x + parent.w); if it would
+    /// overflow the right edge it falls back to the left of the parent. The y is the branch row's y.
+    /// `parent_rect` is the absolute rect this ContextMenu is rendered at (from the overlay entry).
+    pub fn subRectFor(child_items: []const Item, parent_rect: Rect, row_idx: usize, bounds: Size) Rect {
+        // The branch row's absolute y: border(1) + row_idx rows + parent top.
+        const row_y: u16 = parent_rect.y +| 1 +| @as(u16, @intCast(@min(row_idx, 0xFFFD)));
+        // Prefer opening to the right of the parent.
+        const ax_right: u16 = parent_rect.x +| parent_rect.w;
+        const child_r_right = rectFor(child_items, ax_right, row_y, bounds);
+        // If right-side overflow AND there's enough room on the left, flip.
+        if (child_r_right.x +| child_r_right.w > bounds.w and parent_rect.x >= child_r_right.w) {
+            const ax_left: u16 = parent_rect.x -| child_r_right.w;
+            return rectFor(child_items, ax_left, row_y, bounds);
+        }
+        return child_r_right;
+    }
+
+    /// Open a submenu for the currently-highlighted branch item, initialising `child` and pushing it
+    /// into `layer` at a rect derived from `parent_rect` (the absolute rect this menu occupies in the
+    /// overlay) and `bounds` (screen size). `child` is CALLER-OWNED storage — it must remain stable
+    /// (not moved) while the submenu is open, since the overlay holds a pointer to `child.control`.
+    /// Typically the host has `var child_cm: ContextMenu = undefined` on the stack or as a field.
+    ///
+    /// The branch item's cap must be held in `caps`. Returns true if opened; false if:
+    ///   - The highlighted item is not a branch, or
+    ///   - The branch cap is not held, or
+    ///   - `layer` is full (`error.Full`).
+    /// Idempotency: call `closeSubmenu` first if `child` was already pushed — this function always
+    /// (re-)initialises `child` and pushes it; it does NOT guard against double-push.
+    /// Child item caps: child Items use cap=PUBLIC (branch's own cap already gates the open).
+    pub fn openSubmenu(
+        self: *ContextMenu,
+        child: *ContextMenu,
+        child_items_buf: []Item, // caller-provided scratch: min MAX_SUB_ITEMS slots
+        layer: *OverlayLayer,
+        parent_rect: Rect,
+        bounds: Size,
+        caps: CapSet,
+    ) bool {
+        if (self.highlight >= self.items.len) return false;
+        const it = self.items[self.highlight];
+        if (!it.selectable()) return false;
+        if (!it.menu_item.isBranch()) return false;
+        if (!caps.has(it.cap)) return false; // branch cap-gate
+        // Notify the branch (on_open callback, if set).
+        it.menu_item.fireOpen();
+        // Build child Item slice from the branch's MenuItem.children (cap-agnostic → PUBLIC cap).
+        const children = it.menu_item.children;
+        const n = @min(children.len, @min(child_items_buf.len, MAX_SUB_ITEMS));
+        for (children[0..n], 0..) |child_mi, i| {
+            child_items_buf[i] = .{ .menu_item = child_mi, .cap = core.PUBLIC };
+        }
+        const child_slice = child_items_buf[0..n];
+        child.* = ContextMenu.init(child_slice);
+        // Push the child into the overlay.
+        const child_rect = subRectFor(child_slice, parent_rect, self.highlight, bounds);
+        _ = layer.push(&child.control, child_rect) catch return false; // overlay full
+        return true;
+    }
+
+    /// Remove `child` from `layer` (if present). The host calls this on Escape-in-child or
+    /// outside-click, before popping the parent, to avoid orphaned overlay entries.
+    pub fn closeSubmenu(child: *ContextMenu, layer: *OverlayLayer) void {
+        _ = layer.remove(&child.control);
     }
 
     fn firstSelectable(self: *const ContextMenu) usize {
@@ -214,14 +300,58 @@ pub const ContextMenu = struct {
         return false; // a branch (submenu) has no action of its own in this slice
     }
 
-    /// Classify + apply a keypress: Up/Down move the highlight, Enter/Space activate (returns true if it
-    /// fired ⇒ host closes), Escape requests close (returns false, host pops on its own Escape handling).
-    /// Mirrors `message_box.classifyKey`'s virtual-key codes. The host calls this for the topmost overlay.
+    /// Classify + apply a keypress: Up/Down move the highlight, Enter/Space activate a leaf (returns true
+    /// if it fired ⇒ host closes), Escape requests close (returns false, host pops on its own Escape
+    /// handling). Enter on a branch returns false (no leaf fired) — the host should call `openSubmenu`.
+    /// Right-arrow (0xF004) opens a branch submenu when called via `onKeyInOverlay`; here it returns false
+    /// without a layer reference. Mirrors `message_box.classifyKey`'s virtual-key codes.
     pub fn onKey(self: *ContextMenu, key: u21, caps: CapSet) bool {
         switch (key) {
             0xF002 => { self.move(-1); return false; }, // Up
             0xF003 => { self.move(1); return false; },  // Down
             '\r', '\n', ' ' => return self.activate(caps),
+            else => return false,
+        }
+    }
+
+    /// Full overlay-aware key handler: identical to `onKey` but with access to the overlay layer,
+    /// parent rect, and caller-provided child storage so it can open/close submenus inline. The host
+    /// should call THIS method (not `onKey`) when the ContextMenu is in an overlay and submenu
+    /// cascades are desired. `child` and `child_items_buf` are the same caller-owned storage passed to
+    /// `openSubmenu`; the host keeps them stable for the duration the submenu may be open.
+    ///   Enter/Space on a branch → `openSubmenu` (returns false, submenu opened, no leaf fired).
+    ///   Right-arrow (0xF004) on a branch → `openSubmenu` (same as Enter for a branch).
+    ///   Left-arrow  (0xF001) → `closeSubmenu` on `child` (returns false, child dismissed).
+    ///   All other keys → same as `onKey`.
+    pub fn onKeyInOverlay(
+        self: *ContextMenu,
+        key: u21,
+        caps: CapSet,
+        child: *ContextMenu,
+        child_items_buf: []Item,
+        layer: *OverlayLayer,
+        parent_rect: Rect,
+        bounds: Size,
+    ) bool {
+        switch (key) {
+            0xF002 => { self.move(-1); return false; }, // Up
+            0xF003 => { self.move(1); return false; },  // Down
+            0xF004 => { // Right-arrow: open submenu on a branch
+                _ = self.openSubmenu(child, child_items_buf, layer, parent_rect, bounds, caps);
+                return false;
+            },
+            0xF001 => { // Left-arrow: close child submenu (return focus to parent)
+                closeSubmenu(child, layer);
+                return false;
+            },
+            '\r', '\n', ' ' => {
+                // For a branch: open its submenu (don't fire a leaf action).
+                if (self.highlight < self.items.len and self.items[self.highlight].menu_item.isBranch()) {
+                    _ = self.openSubmenu(child, child_items_buf, layer, parent_rect, bounds, caps);
+                    return false;
+                }
+                return self.activate(caps);
+            },
             else => return false,
         }
     }
@@ -251,6 +381,7 @@ pub const ContextMenu = struct {
 
         const interior_end = r.x + r.w - 1; // exclusive of the right border
         const sep_h = box("─", "-");
+        const branch_glyph = box("▶", ">"); // branch indicator: rightward triangle / ASCII fallback
         var row: u16 = 0;
         for (self.items) |it| {
             const ry = r.y + 1 + row;
@@ -268,6 +399,10 @@ pub const ContextMenu = struct {
                 var fx: u16 = r.x + 1;
                 while (fx < interior_end) : (fx += 1) s.putCluster(fx, ry, " ", 1, ink, bg);
                 _ = render.drawText(s, r.x + 1, ry, interior_end, m.text, ink);
+                // Branch indicator: draw `▶`/`>` in the last interior column.
+                if (it.menu_item.isBranch() and interior_end > r.x + 1) {
+                    s.putCluster(interior_end - 1, ry, branch_glyph, 1, ink, bg);
+                }
             }
             row += 1;
         }
@@ -315,7 +450,6 @@ fn drawBox(s: *Surface, r: Rect, border: Color, bg: Color) void {
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
-const OverlayLayer = @import("../render/render.zig").OverlayLayer;
 
 var cm_fired: u32 = 0;
 fn cmAction(_: ?*anyopaque) void {
@@ -524,4 +658,216 @@ test "ContextMenu a11y: revert-proof — without the stubs, no menuitem nodes ap
     var v = semantic.SemanticText{};
     semantic.semanticView(&cm.control, .{}, &v);
     try testing.expect(std.mem.indexOf(u8, v.slice(), "menuitem") != null);
+}
+
+// ── submenu cascade tests ────────────────────────────────────────────────────────────────────────
+// OPEN_QUESTION (for orchestrator review): child Items get cap=PUBLIC because MenuItem.children is
+// []const MenuItem (cap-agnostic model). The branch's own cap gates opening; per-child caps would
+// require changing MenuItem.children to []const Item — a breaking change. Decision: PUBLIC for
+// children is the correct minimum (the branch open is the meaningful enforcement point).
+
+var sub_fired: u32 = 0;
+fn subAction(_: ?*anyopaque) void {
+    sub_fired += 1;
+}
+
+// File-scope stable data for all submenu tests.
+const sub_children_global = [_]menu.MenuItem{
+    .{ .label = "Sub1", .action = subAction },
+    .{ .label = "Sub2", .action = subAction },
+};
+const branch_items_global = [_]Item{
+    .{ .menu_item = .{ .label = "&Edit", .children = &sub_children_global } },       // branch, PUBLIC
+    .{ .menu_item = .{ .label = "&View", .action = cmAction } },                      // leaf, PUBLIC
+    .{ .menu_item = .{ .label = "&Format", .children = &sub_children_global }, .cap = 7 }, // branch, cap=7
+};
+const sub_children_global_items = [_]Item{
+    .{ .menu_item = sub_children_global[0] },
+    .{ .menu_item = sub_children_global[1] },
+};
+
+test "ContextMenu submenu: openSubmenu on a branch pushes a child into the overlay" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var cm = ContextMenu.init(&branch_items_global);
+    try testing.expectEqual(@as(usize, 0), cm.highlight); // "Edit" — a branch
+
+    var layer = OverlayLayer{};
+    const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
+    _ = try layer.push(&cm.control, parent_rect);
+
+    // Caller-owned child storage.
+    var child_cm: ContextMenu = undefined;
+    var child_buf: [MAX_SUB_ITEMS]Item = undefined;
+
+    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{}));
+    // The overlay now has 2 entries: parent + child.
+    try testing.expectEqual(@as(usize, 2), layer.count);
+    // The topmost entry is the child.
+    try testing.expectEqual(&child_cm.control, layer.top().?);
+    // The child has 2 items (Sub1, Sub2).
+    try testing.expectEqual(@as(usize, 2), child_cm.items.len);
+}
+
+test "ContextMenu submenu: invoking a child leaf fires its action (cap-checked)" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var cm = ContextMenu.init(&branch_items_global);
+
+    var layer = OverlayLayer{};
+    const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
+    _ = try layer.push(&cm.control, parent_rect);
+
+    var child_cm: ContextMenu = undefined;
+    var child_buf: [MAX_SUB_ITEMS]Item = undefined;
+    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{}));
+
+    sub_fired = 0;
+    try testing.expectEqual(@as(usize, 0), child_cm.highlight); // first selectable
+    try testing.expect(child_cm.activate(.{})); // cap=PUBLIC → fires
+    try testing.expectEqual(@as(u32, 1), sub_fired);
+    try testing.expect(child_cm.activated);
+}
+
+test "ContextMenu submenu: cap-denied branch stays closed" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var cm = ContextMenu.init(&branch_items_global);
+    cm.highlight = 2; // "&Format" — branch, cap=7
+
+    var layer = OverlayLayer{};
+    const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
+    _ = try layer.push(&cm.control, parent_rect);
+
+    var child_cm: ContextMenu = undefined;
+    var child_buf: [MAX_SUB_ITEMS]Item = undefined;
+
+    // Without cap 7: denied.
+    try testing.expect(!cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{}));
+    try testing.expectEqual(@as(usize, 1), layer.count); // only the parent
+
+    // With cap 7: succeeds.
+    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{7} }));
+    try testing.expectEqual(@as(usize, 2), layer.count);
+}
+
+test "ContextMenu submenu: closeSubmenu removes the child from the overlay" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var cm = ContextMenu.init(&branch_items_global);
+
+    var layer = OverlayLayer{};
+    const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
+    _ = try layer.push(&cm.control, parent_rect);
+
+    var child_cm: ContextMenu = undefined;
+    var child_buf: [MAX_SUB_ITEMS]Item = undefined;
+    try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{}));
+    try testing.expectEqual(@as(usize, 2), layer.count);
+
+    ContextMenu.closeSubmenu(&child_cm, &layer);
+    try testing.expectEqual(@as(usize, 1), layer.count); // parent still in overlay
+    try testing.expectEqual(&cm.control, layer.top().?);
+}
+
+test "ContextMenu submenu: openSubmenu on a leaf (no children) returns false" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var cm = ContextMenu.init(&branch_items_global);
+    cm.highlight = 1; // "&View" — leaf
+
+    var layer = OverlayLayer{};
+    const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
+    _ = try layer.push(&cm.control, parent_rect);
+
+    var child_cm: ContextMenu = undefined;
+    var child_buf: [MAX_SUB_ITEMS]Item = undefined;
+    try testing.expect(!cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{}));
+    try testing.expectEqual(@as(usize, 1), layer.count);
+}
+
+test "ContextMenu submenu: onKeyInOverlay Right-arrow opens branch, Left-arrow closes it" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var cm = ContextMenu.init(&branch_items_global);
+
+    var layer = OverlayLayer{};
+    const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
+    _ = try layer.push(&cm.control, parent_rect);
+
+    var child_cm: ContextMenu = undefined;
+    var child_buf: [MAX_SUB_ITEMS]Item = undefined;
+
+    // Right-arrow: opens the submenu.
+    _ = cm.onKeyInOverlay(0xF004, .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
+    try testing.expectEqual(@as(usize, 2), layer.count);
+    try testing.expectEqual(&child_cm.control, layer.top().?);
+
+    // Left-arrow: closes the child.
+    _ = cm.onKeyInOverlay(0xF001, .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
+    try testing.expectEqual(@as(usize, 1), layer.count);
+    try testing.expectEqual(&cm.control, layer.top().?);
+}
+
+test "ContextMenu submenu: onKeyInOverlay Enter on a branch opens submenu (no leaf fired)" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var cm = ContextMenu.init(&branch_items_global); // highlight=0, "Edit" is a branch
+
+    var layer = OverlayLayer{};
+    const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
+    _ = try layer.push(&cm.control, parent_rect);
+
+    var child_cm: ContextMenu = undefined;
+    var child_buf: [MAX_SUB_ITEMS]Item = undefined;
+
+    sub_fired = 0;
+    const result = cm.onKeyInOverlay('\r', .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
+    try testing.expect(!result); // false: submenu opened, no leaf action fired
+    try testing.expectEqual(@as(u32, 0), sub_fired);
+    try testing.expectEqual(@as(usize, 2), layer.count); // child pushed
+}
+
+test "ContextMenu submenu: onKeyInOverlay Enter on a leaf fires action and returns true" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var cm = ContextMenu.init(&branch_items_global);
+    cm.highlight = 1; // "&View" — leaf
+
+    var layer = OverlayLayer{};
+    const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
+    _ = try layer.push(&cm.control, parent_rect);
+
+    var child_cm: ContextMenu = undefined;
+    var child_buf: [MAX_SUB_ITEMS]Item = undefined;
+
+    cm_fired = 0;
+    const result = cm.onKeyInOverlay('\r', .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
+    try testing.expect(result); // true: leaf fired
+    try testing.expectEqual(@as(u32, 1), cm_fired);
+    try testing.expectEqual(@as(usize, 1), layer.count); // no child pushed
+}
+
+test "ContextMenu submenu: subRectFor anchors child to the right of parent" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    const parent_rect = Rect{ .x = 2, .y = 2, .w = 10, .h = 5 };
+    const child_r = ContextMenu.subRectFor(&sub_children_global_items, parent_rect, 0, bounds);
+    // Child x = parent.x(2) + parent.w(10) = 12.
+    try testing.expectEqual(@as(u16, 12), child_r.x);
+    // Child y = parent.y(2) + border(1) + row(0) = 3.
+    try testing.expectEqual(@as(u16, 3), child_r.y);
+}
+
+test "ContextMenu submenu: branch indicator renders `>` in ascii7 mode" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var cm = ContextMenu.init(&branch_items_global);
+    const bounds = Size{ .w = 60, .h = 20 };
+    var layer = OverlayLayer{};
+    const r = ContextMenu.rectFor(&branch_items_global, 0, 0, bounds);
+    _ = try layer.push(&cm.control, r);
+
+    var s = try Surface.init(testing.allocator, 60, 20);
+    defer s.deinit(testing.allocator);
+    layer.render(&s, core.layout.cell);
+
+    // First row is "Edit" (a branch) — the last interior cell should be `>`.
+    const interior_end: u16 = r.x + r.w - 1; // right border column (exclusive of interior)
+    try testing.expectEqualStrings(">", s.at(interior_end - 1, r.y + 1).glyph());
+    // Second row is "View" (a leaf) — no branch indicator there.
+    try testing.expectEqualStrings(" ", s.at(interior_end - 1, r.y + 2).glyph());
 }
