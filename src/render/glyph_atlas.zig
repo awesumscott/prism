@@ -20,16 +20,20 @@
 //! new requirement: the caller also installs the returned `FontMetrics` on any `PixelSurface` that
 //! should use it; `drawTextPixel` on that surface then uses variable advances automatically.
 //!
-//! ## What is deferred
-//! A runtime TrueType/OpenType parser + rasterizer would generate the `GlyphAtlas` (the pixel sheet
-//! + `GlyphEntry` table) from a `.ttf` file at start-up. That is the natural next rung but adds a
-//! heavy dependency (a TT rasterizer, e.g. `stb_truetype` or a native Zig port). The seam for it
-//! is this file: replace the caller's hand-baked atlas with a parsed+rasterized one, keep every
-//! other call site unchanged. Track in `annex/prism/docs/TODO.md` "Fonts / atlas — TTF rasterizer".
+//! ## TTF generation (`fromTtf`)
+//! `fromTtf` (below) is the alternate constructor that rasterizes a `ttf.TtfFont` (the native Zig
+//! TrueType rasterizer in `ttf.zig`) into a `GlyphAtlas` — coverage sheet + sorted `GlyphEntry` table
+//! + line_height/advances — for a codepoint set (`default_codepoints` = ASCII + Latin-Extended). It is
+//! purely additive: the hand-baked `test_atlas` and EVERY consumer call site (`lookup`/`drawGlyph`/
+//! `measureText`/`atlasMetrics`) are unchanged. The layout stays SINGLE-ROW because `drawGlyph` is
+//! hard-wired to row 0 (`sheet[gy*sheet_w + u_start+gx]`, no per-entry `v_start`); a multi-row pack
+//! (the follow-on when a font/size overflows the u16 sheet width) would require adding `v_start` to
+//! `GlyphEntry` AND changing `drawGlyph` — a consumer-visible change, so it is left for that rung.
 
 const std = @import("std");
 const ps = @import("pixel_surface.zig");
 const fb = @import("framebuffer.zig");
+const ttf = @import("ttf.zig");
 
 const FontMetrics = ps.FontMetrics;
 const BitmapFont = fb.BitmapFont;
@@ -70,9 +74,9 @@ pub const GlyphEntry = struct {
 /// row height (the tallest glyph). This is the simplest atlas layout and sufficient for ASCII +
 /// Latin Extended; a multi-row atlas is the follow-on once TTF rasterization lands.
 ///
-/// `entries` must be sorted or at least searched by codepoint (the lookup is a linear scan for
-/// correctness; a binary search or hash is the optimization follow-on). A missing codepoint falls
-/// back to the `fallback` entry (conventionally the '?' glyph or the TOFU box).
+/// `entries` MUST be sorted ascending by `codepoint` — the lookup is a binary search (the generator
+/// `fromTtf` emits a sorted table; any hand-built atlas must keep that invariant). A missing codepoint
+/// falls back to the `fallback` entry (conventionally the '?' glyph or the TOFU box).
 pub const GlyphAtlas = struct {
     /// Coverage pixel sheet (u8 per pixel, row-major, pitch = sheet_w). Slice length = sheet_w × sheet_h.
     sheet: []const u8,
@@ -89,14 +93,27 @@ pub const GlyphAtlas = struct {
     /// Default advance used for the SPACE character if no explicit entry is present.
     space_advance: u8,
 
+    /// Binary-search `entries` (sorted ascending by codepoint) for `cp`. Returns the matching entry,
+    /// or `null` on miss. `entries` length ≥ 1 is the documented invariant; an empty table simply
+    /// always misses (the loop body never runs).
+    fn searchEntries(self: *const GlyphAtlas, cp: u21) ?GlyphEntry {
+        var lo: usize = 0;
+        var hi: usize = self.entries.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            const mcp = self.entries[mid].codepoint;
+            if (mcp == cp) return self.entries[mid];
+            if (mcp < cp) lo = mid + 1 else hi = mid;
+        }
+        return null;
+    }
+
     /// Look up the `GlyphEntry` for `cp`. Returns `fallback` if not found.
     pub fn lookup(self: *const GlyphAtlas, cp: u21) GlyphEntry {
-        // Space: return a zero-width entry with the configured space advance.
+        // Space: prefer an explicit space entry (binary search), else a synthetic zero-ink entry with
+        // the configured space advance.
         if (cp == ' ') {
-            // Check if there is an explicit space entry first.
-            for (self.entries) |e| {
-                if (e.codepoint == ' ') return e;
-            }
+            if (self.searchEntries(' ')) |e| return e;
             return GlyphEntry{
                 .codepoint = ' ',
                 .u_start = 0,
@@ -107,10 +124,7 @@ pub const GlyphAtlas = struct {
                 .advance = self.space_advance,
             };
         }
-        for (self.entries) |e| {
-            if (e.codepoint == cp) return e;
-        }
-        return self.fallback;
+        return self.searchEntries(cp) orelse self.fallback;
     }
 
     /// Measure the pixel width of a UTF-8 string using this atlas's per-glyph advances.
@@ -211,6 +225,199 @@ pub const GlyphAtlas = struct {
         }
     }
 };
+
+// ── TTF → atlas generation ────────────────────────────────────────────────────────────────────────
+//
+// `fromTtf` is the alternate constructor the seam header §"What is deferred" calls for: parse+rasterize
+// a `ttf.TtfFont` into a `GlyphAtlas` (coverage sheet + sorted `GlyphEntry` table + line_height/advances),
+// keeping `GlyphAtlas`'s shape and EVERY consumer call site unchanged. The hand-baked `test_atlas` path
+// is unaffected — this is purely additive.
+//
+// LAYOUT — SINGLE ROW (chosen): the consumer `drawGlyph` indexes the sheet as
+// `sheet[gy*sheet_w + (u_start+gx)]` with `gy` starting at row 0 — i.e. it is HARD-WIRED to a single
+// row of glyphs (there is no per-entry `v_start`). A multi-row pack would require adding a `v_start`
+// field to `GlyphEntry` AND changing `drawGlyph` — a consumer-visible change, out of scope for this
+// alternate-constructor slice. It is also unnecessary: `sheet_w` is `u16` (max 65535 px); ASCII +
+// Latin-1 Supplement + Latin Extended-A (~320 codepoints) at typical pixel heights packs to a few
+// thousand pixels wide, well inside u16. So single-row genuinely fits and we use it. (Multi-row remains
+// the documented follow-on, gated on the `GlyphEntry` v_start change, when a font/size overflows u16.)
+
+/// The default codepoint coverage `fromTtf` bakes when the caller passes `null`: printable ASCII
+/// (0x20–0x7E) + Latin-1 Supplement printables (0xA0–0xFF) + Latin Extended-A (0x100–0x17F). Space
+/// (0x20) is included so an explicit space entry carries the font's real space advance.
+pub const default_codepoints = blk: {
+    @setEvalBranchQuota(4000);
+    var list: []const u21 = &.{};
+    var cp: u21 = 0x20;
+    while (cp <= 0x7E) : (cp += 1) list = list ++ &[_]u21{cp};
+    cp = 0xA0;
+    while (cp <= 0xFF) : (cp += 1) list = list ++ &[_]u21{cp};
+    cp = 0x100;
+    while (cp <= 0x17F) : (cp += 1) list = list ++ &[_]u21{cp};
+    break :blk list;
+};
+
+/// A `GlyphAtlas` whose `sheet` and `entries` slices are heap-owned. `fromTtf` returns this so the
+/// caller manages the lifetime; call `deinit` to free both backing allocations. `atlas` plugs into
+/// every consumer (`lookup`/`drawGlyph`/`measureText`/`atlasMetrics`) identically to a baked atlas.
+pub const OwnedAtlas = struct {
+    atlas: GlyphAtlas,
+    alloc: std.mem.Allocator,
+
+    pub fn deinit(self: *OwnedAtlas) void {
+        self.alloc.free(self.atlas.sheet);
+        self.alloc.free(self.atlas.entries);
+        self.* = undefined;
+    }
+};
+
+fn clampI8(v: i32) i8 {
+    return @intCast(std.math.clamp(v, -128, 127));
+}
+fn clampU8(v: i32) u8 {
+    return @intCast(std.math.clamp(v, 0, 255));
+}
+
+/// Rasterize each codepoint in `codepoints` (use `default_codepoints` for the documented ASCII +
+/// Latin-Extended set) from `font` at `px_size` pixels and pack them left-to-right into a SINGLE-ROW
+/// coverage sheet, producing a `GlyphAtlas` with a `entries` table SORTED ascending by codepoint
+/// (so `GlyphAtlas.lookup`'s binary search is correct). The returned `OwnedAtlas` owns the sheet +
+/// entries — call `deinit`.
+///
+/// Coverage policy: a codepoint with no glyph in the font (`glyphIndex` → 0 / `.notdef`) is SKIPPED —
+/// it gets no entry and at run-time falls through to `fallback`. The fallback entry is the font's
+/// `.notdef` glyph (gid 0) rasterized once; `lookup` returns it for any uncovered codepoint. A glyph
+/// with no ink (space, or a zero-area outline) still gets an entry carrying its advance (zero width/
+/// height), so spacing is preserved. `line_height` is `ceil(px_size)` floored at the sheet height;
+/// `space_advance` is the rasterized advance of U+0020 (or `px_size/4` if the font lacks a space).
+pub fn fromTtf(
+    alloc: std.mem.Allocator,
+    font: ttf.TtfFont,
+    px_size: f32,
+    codepoints: ?[]const u21,
+) (ttf.Error || std.mem.Allocator.Error)!OwnedAtlas {
+    const cps = codepoints orelse default_codepoints;
+
+    // ── Pass 1: rasterize every covered glyph, remember its placement, accumulate sheet width/height.
+    const Staged = struct {
+        cp: u21,
+        gb: ttf.GlyphBitmap,
+        u_start: u16,
+    };
+    var staged: std.ArrayList(Staged) = .empty;
+    defer {
+        for (staged.items) |*s| s.gb.deinit(alloc);
+        staged.deinit(alloc);
+    }
+
+    var sheet_w_acc: u32 = 0;
+    var sheet_h_max: u32 = 0;
+    var space_advance: u8 = clampU8(@intFromFloat(@round(px_size / 4.0)));
+
+    for (cps) |cp| {
+        const gid = font.glyphIndex(cp);
+        // No glyph in the font for this codepoint → skip (falls back to `fallback` at run-time).
+        // Exception: keep U+0020 even at gid 0 so its advance can seed `space_advance`.
+        if (gid == 0 and cp != ' ') continue;
+
+        var gb = try font.rasterizeGlyph(alloc, gid, px_size);
+        // u16 sheet-width guard: if a pathological font/size overflows the single-row budget, stop
+        // adding ink (the documented multi-row follow-on territory). Glyphs already staged still ship.
+        if (sheet_w_acc + gb.w > std.math.maxInt(u16)) {
+            gb.deinit(alloc);
+            break;
+        }
+        if (cp == ' ') space_advance = clampU8(@intFromFloat(@round(gb.advance)));
+
+        const u_start: u16 = @intCast(sheet_w_acc);
+        sheet_w_acc += gb.w;
+        sheet_h_max = @max(sheet_h_max, gb.h);
+        try staged.append(alloc, .{ .cp = cp, .gb = gb, .u_start = u_start });
+    }
+
+    const sheet_w: u16 = @intCast(sheet_w_acc);
+
+    // ── Build the fallback entry from the font's `.notdef` (gid 0), rasterized at the start of the
+    // sheet's tail. To keep the sheet contiguous we rasterize it separately and append its ink.
+    var fb_gb = try font.rasterizeGlyph(alloc, 0, px_size);
+    defer fb_gb.deinit(alloc);
+    const fb_u_start: u16 = @intCast(sheet_w_acc);
+    const fb_w_ok = sheet_w_acc + fb_gb.w <= std.math.maxInt(u16);
+    const fb_eff_w: u16 = if (fb_w_ok) @intCast(fb_gb.w) else 0;
+    const total_w: u16 = if (fb_w_ok) @intCast(sheet_w_acc + fb_gb.w) else sheet_w;
+    const total_h: u8 = clampU8(@intCast(@max(sheet_h_max, fb_gb.h)));
+
+    // ── Allocate the sheet and blit every staged glyph + the fallback into it.
+    const sheet = try alloc.alloc(u8, @as(usize, total_w) * @as(usize, total_h));
+    errdefer alloc.free(sheet);
+    @memset(sheet, 0);
+    for (staged.items) |s| {
+        blitInto(sheet, total_w, s.u_start, s.gb);
+    }
+    if (fb_w_ok) blitInto(sheet, total_w, fb_u_start, fb_gb);
+
+    // ── Build the entries table. bearing_y = -top (top is baseline→top edge, +down; above-baseline
+    // ink has negative top → positive bearing_y). Sort ascending by codepoint for the binary search.
+    var entries = try alloc.alloc(GlyphEntry, staged.items.len);
+    errdefer alloc.free(entries);
+    for (staged.items, 0..) |s, idx| {
+        entries[idx] = .{
+            .codepoint = s.cp,
+            .u_start = s.u_start,
+            .width = clampU8(@intCast(s.gb.w)),
+            .height = clampU8(@intCast(s.gb.h)),
+            .bearing_x = clampI8(s.gb.left),
+            .bearing_y = clampU8(-s.gb.top),
+            .advance = clampU8(@intFromFloat(@round(s.gb.advance))),
+        };
+    }
+    std.mem.sort(GlyphEntry, entries, {}, struct {
+        fn lt(_: void, a: GlyphEntry, b: GlyphEntry) bool {
+            return a.codepoint < b.codepoint;
+        }
+    }.lt);
+
+    const fallback = GlyphEntry{
+        .codepoint = 0xFFFD, // the TOFU/replacement codepoint, conventionally the .notdef box
+        .u_start = fb_u_start,
+        .width = clampU8(@intCast(fb_eff_w)),
+        .height = if (fb_w_ok) clampU8(@intCast(fb_gb.h)) else 0,
+        .bearing_x = clampI8(fb_gb.left),
+        .bearing_y = clampU8(-fb_gb.top),
+        .advance = clampU8(@intFromFloat(@round(fb_gb.advance))),
+    };
+
+    const line_h: u8 = clampU8(@max(@as(i32, @intFromFloat(@ceil(px_size))), @as(i32, total_h)));
+
+    return .{
+        .atlas = .{
+            .sheet = sheet,
+            .sheet_w = total_w,
+            .sheet_h = total_h,
+            .entries = entries,
+            .fallback = fallback,
+            .line_height = line_h,
+            .space_advance = space_advance,
+        },
+        .alloc = alloc,
+    };
+}
+
+/// Blit a rasterized glyph's coverage into the single-row `sheet` (width `sheet_w`) at horizontal
+/// origin `u_start`, top-aligned to row 0 (the consumer `drawGlyph` reads row `gy` from 0). A 0×0
+/// (no-ink) glyph contributes nothing.
+fn blitInto(sheet: []u8, sheet_w: u16, u_start: u16, gb: ttf.GlyphBitmap) void {
+    var gy: u32 = 0;
+    while (gy < gb.h) : (gy += 1) {
+        var gx: u32 = 0;
+        while (gx < gb.w) : (gx += 1) {
+            const sx = @as(usize, u_start) + gx;
+            const idx = @as(usize, gy) * @as(usize, sheet_w) + sx;
+            if (idx >= sheet.len) continue;
+            sheet[idx] = gb.cov[gy * gb.w + gx];
+        }
+    }
+}
 
 /// Linear blend between two `Rgba` (`0x00RRGGBB`) values at coverage `cov` (0=all bg, 255=all fg).
 pub fn blendRgba(bg: Rgba, fg: Rgba, cov: u8) Rgba {
@@ -430,11 +637,12 @@ const test_fallback = GlyphEntry{
     .advance = 6,
 };
 
+// Sorted ascending by codepoint (the binary-search invariant): '?'(63), 'A'(65), 'W'(87), 'i'(105).
 const test_entries = [_]GlyphEntry{
-    .{ .codepoint = 'i', .u_start = 0, .width = 2, .height = 5, .bearing_x = 1, .bearing_y = 6, .advance = 4 },
-    .{ .codepoint = 'W', .u_start = 6, .width = 6, .height = 5, .bearing_x = 0, .bearing_y = 6, .advance = 9 },
-    test_fallback,
+    test_fallback, // '?' = 63
     .{ .codepoint = 'A', .u_start = 18, .width = 5, .height = 5, .bearing_x = 0, .bearing_y = 6, .advance = 7 },
+    .{ .codepoint = 'W', .u_start = 6, .width = 6, .height = 5, .bearing_x = 0, .bearing_y = 6, .advance = 9 },
+    .{ .codepoint = 'i', .u_start = 0, .width = 2, .height = 5, .bearing_x = 1, .bearing_y = 6, .advance = 4 },
 };
 
 pub const test_atlas = GlyphAtlas{
@@ -615,4 +823,390 @@ test "blendRgba: colour channels blend independently" {
     try testing.expect(r >= 127 and r <= 129);
     try testing.expectEqual(@as(u32, 0), g);
     try testing.expectEqual(@as(u32, 0), b_ch);
+}
+
+// ── fromTtf generation tests ────────────────────────────────────────────────────────────────────────
+//
+// Driven by a SYNTHETIC TrueType font built in-memory (no external .ttf file is checked in — embedding a
+// real font is unnecessary and bloats the tree; the in-memory builder gives a parser-valid sfnt with
+// known geometry). The font defines gid0=.notdef (a filled box, so the fallback has ink) plus three
+// glyphs ('A','B','X') each a filled square, mapped via a cmap format-4 table. This exercises the full
+// rasterization path AND the sort/binary-search invariants over real generated entries.
+
+const SynBuf = struct {
+    list: std.ArrayList(u8),
+    a: std.mem.Allocator,
+    fn init(a: std.mem.Allocator) SynBuf {
+        return .{ .list = .empty, .a = a };
+    }
+    fn u8v(self: *SynBuf, v: u8) !void {
+        try self.list.append(self.a, v);
+    }
+    fn u16v(self: *SynBuf, v: u16) !void {
+        try self.list.append(self.a, @intCast(v >> 8));
+        try self.list.append(self.a, @intCast(v & 0xFF));
+    }
+    fn i16v(self: *SynBuf, v: i16) !void {
+        try self.u16v(@bitCast(v));
+    }
+    fn u32v(self: *SynBuf, v: u32) !void {
+        try self.u16v(@intCast(v >> 16));
+        try self.u16v(@intCast(v & 0xFFFF));
+    }
+    fn tag(self: *SynBuf, s: []const u8) !void {
+        try self.list.appendSlice(self.a, s);
+    }
+    fn padTo(self: *SynBuf, n: usize) !void {
+        while (self.list.items.len < n) try self.u8v(0);
+    }
+};
+
+// One simple-glyph record: a filled square from (100,0)..(900,800) in font units.
+fn synSquareGlyph(g: *SynBuf) !void {
+    try g.i16v(1); // numberOfContours
+    try g.i16v(100); // xMin
+    try g.i16v(0); // yMin
+    try g.i16v(900); // xMax
+    try g.i16v(800); // yMax
+    try g.u16v(3); // endPtsOfContours[0] = 3 (4 points)
+    try g.u16v(0); // instructionLength
+    try g.u8v(0x01); // 4 on-curve points, long deltas
+    try g.u8v(0x01);
+    try g.u8v(0x01);
+    try g.u8v(0x01);
+    try g.i16v(100); // x deltas → 100,900,900,100
+    try g.i16v(800);
+    try g.i16v(0);
+    try g.i16v(-800);
+    try g.i16v(0); // y deltas → 0,0,800,800
+    try g.i16v(0);
+    try g.i16v(800);
+    try g.i16v(0);
+}
+
+// Build a 4-glyph synthetic TTF (units_per_em=1000): gid0=.notdef square, gid1..3 = squares for
+// 'A'(0x41), 'B'(0x42), 'X'(0x58). cmap format 4, one segment per char (delta-mapped).
+fn synthAtlasTtf(out_alloc: std.mem.Allocator) ![]u8 {
+    var arena = std.heap.ArenaAllocator.init(out_alloc);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var head = SynBuf.init(a);
+    try head.u32v(0x00010000);
+    try head.u32v(0x00010000);
+    try head.u32v(0);
+    try head.u32v(0x5F0F3CF5);
+    try head.u16v(0);
+    try head.u16v(1000); // unitsPerEm
+    try head.u32v(0);
+    try head.u32v(0);
+    try head.u32v(0);
+    try head.u32v(0);
+    try head.i16v(0);
+    try head.i16v(0);
+    try head.i16v(1000);
+    try head.i16v(1000);
+    try head.u16v(0);
+    try head.u16v(8);
+    try head.i16v(2);
+    try head.i16v(0); // indexToLocFormat: short
+    try head.i16v(0);
+    try head.padTo(54);
+
+    var maxp = SynBuf.init(a);
+    try maxp.u32v(0x00010000);
+    try maxp.u16v(4); // numGlyphs
+
+    var hhea = SynBuf.init(a);
+    try hhea.u32v(0x00010000);
+    try hhea.i16v(800);
+    try hhea.i16v(-200);
+    try hhea.i16v(0);
+    try hhea.u16v(1000);
+    try hhea.i16v(0);
+    try hhea.i16v(0);
+    try hhea.i16v(1000);
+    try hhea.i16v(1);
+    try hhea.i16v(0);
+    try hhea.i16v(0);
+    try hhea.i16v(0);
+    try hhea.i16v(0);
+    try hhea.i16v(0);
+    try hhea.i16v(0);
+    try hhea.i16v(0);
+    try hhea.u16v(4); // numberOfHMetrics
+    try hhea.padTo(36);
+
+    var hmtx = SynBuf.init(a);
+    // 4 longHorMetric entries (advance, lsb).
+    try hmtx.u16v(1000);
+    try hmtx.i16v(100); // gid0 .notdef
+    try hmtx.u16v(1000);
+    try hmtx.i16v(100); // gid1 'A'
+    try hmtx.u16v(1000);
+    try hmtx.i16v(100); // gid2 'B'
+    try hmtx.u16v(1000);
+    try hmtx.i16v(100); // gid3 'X'
+
+    // glyf: 4 square records back-to-back; loca records their offsets.
+    var glyf = SynBuf.init(a);
+    var offsets: [5]usize = undefined;
+    offsets[0] = 0;
+    try synSquareGlyph(&glyf);
+    offsets[1] = glyf.list.items.len;
+    try synSquareGlyph(&glyf);
+    offsets[2] = glyf.list.items.len;
+    try synSquareGlyph(&glyf);
+    offsets[3] = glyf.list.items.len;
+    try synSquareGlyph(&glyf);
+    offsets[4] = glyf.list.items.len;
+
+    var loca = SynBuf.init(a);
+    for (offsets) |o| try loca.u16v(@intCast(o / 2)); // short loca = offset/2
+
+    // cmap format 4: three single-char segments (sorted by endCode) + the 0xFFFF terminator.
+    var cmap = SynBuf.init(a);
+    try cmap.u16v(0); // version
+    try cmap.u16v(1); // numTables
+    try cmap.u16v(3); // platformID
+    try cmap.u16v(1); // encodingID
+    try cmap.u32v(12); // subtable offset
+    const seg_count = 4; // 'A','B','X', terminator
+    const sub_start = cmap.list.items.len;
+    try cmap.u16v(4); // format
+    try cmap.u16v(0); // length (patched)
+    try cmap.u16v(0); // language
+    try cmap.u16v(seg_count * 2); // segCountX2
+    try cmap.u16v(0); // searchRange (unused by parser)
+    try cmap.u16v(0); // entrySelector
+    try cmap.u16v(0); // rangeShift
+    // endCode[]
+    try cmap.u16v(0x41); // 'A'
+    try cmap.u16v(0x42); // 'B'
+    try cmap.u16v(0x58); // 'X'
+    try cmap.u16v(0xFFFF); // terminator
+    try cmap.u16v(0); // reservedPad
+    // startCode[]
+    try cmap.u16v(0x41);
+    try cmap.u16v(0x42);
+    try cmap.u16v(0x58);
+    try cmap.u16v(0xFFFF);
+    // idDelta[]: gid = cp + delta. 'A'(0x41)→1: delta=1-0x41. 'B'(0x42)→2: delta=2-0x42.
+    //            'X'(0x58)→3: delta=3-0x58.
+    try cmap.i16v(@as(i16, 1) - 0x41);
+    try cmap.i16v(@as(i16, 2) - 0x42);
+    try cmap.i16v(@as(i16, 3) - 0x58);
+    try cmap.u16v(1); // terminator delta
+    // idRangeOffset[] all 0 → use delta directly
+    try cmap.u16v(0);
+    try cmap.u16v(0);
+    try cmap.u16v(0);
+    try cmap.u16v(0);
+    const sub_len = cmap.list.items.len - sub_start;
+    cmap.list.items[sub_start + 2] = @intCast(sub_len >> 8);
+    cmap.list.items[sub_start + 3] = @intCast(sub_len & 0xFF);
+
+    const Table = struct { tag: []const u8, body: []const u8 };
+    const tables = [_]Table{
+        .{ .tag = "cmap", .body = cmap.list.items },
+        .{ .tag = "glyf", .body = glyf.list.items },
+        .{ .tag = "head", .body = head.list.items },
+        .{ .tag = "hhea", .body = hhea.list.items },
+        .{ .tag = "hmtx", .body = hmtx.list.items },
+        .{ .tag = "loca", .body = loca.list.items },
+        .{ .tag = "maxp", .body = maxp.list.items },
+    };
+    const num = tables.len;
+    var out = SynBuf.init(a);
+    try out.u32v(0x00010000);
+    try out.u16v(num);
+    try out.u16v(0);
+    try out.u16v(0);
+    try out.u16v(0);
+    const body_off = 12 + num * 16;
+    var offs: [num]usize = undefined;
+    {
+        var acc = body_off;
+        for (tables, 0..) |t, k| {
+            offs[k] = acc;
+            acc += (t.body.len + 3) & ~@as(usize, 3);
+        }
+    }
+    for (tables, 0..) |t, k| {
+        try out.tag(t.tag);
+        try out.u32v(0);
+        try out.u32v(@intCast(offs[k]));
+        try out.u32v(@intCast(t.body.len));
+    }
+    for (tables, 0..) |t, k| {
+        try out.padTo(offs[k]);
+        try out.list.appendSlice(a, t.body);
+    }
+    return out_alloc.dupe(u8, out.list.items);
+}
+
+test "fromTtf: rasterizes a known glyph to non-empty coverage, entries sorted, fallback on miss" {
+    const alloc = testing.allocator;
+    const bytes = try synthAtlasTtf(alloc);
+    defer alloc.free(bytes);
+    const font = try ttf.TtfFont.init(bytes);
+
+    // Bake just our three covered codepoints (the default Latin set would also work but is slower).
+    const cps = [_]u21{ 'A', 'B', 'X' };
+    var owned = try fromTtf(alloc, font, 16.0, &cps);
+    defer owned.deinit();
+    const atlas = &owned.atlas;
+
+    // (1) Non-empty coverage for a known glyph: 'A' has ink, and the sheet has at least one lit pixel.
+    const a_entry = atlas.lookup('A');
+    try testing.expectEqual(@as(u21, 'A'), a_entry.codepoint);
+    try testing.expect(a_entry.width > 0 and a_entry.height > 0);
+    var any_ink = false;
+    for (atlas.sheet) |c| {
+        if (c > 0) {
+            any_ink = true;
+            break;
+        }
+    }
+    try testing.expect(any_ink);
+
+    // (2) Entries sorted ascending by codepoint.
+    try testing.expect(atlas.entries.len >= 1);
+    var prev: u21 = 0;
+    for (atlas.entries) |e| {
+        try testing.expect(e.codepoint >= prev);
+        prev = e.codepoint;
+    }
+
+    // (3) Binary-search lookup returns the SAME entry a linear scan would, for every covered cp.
+    for (cps) |cp| {
+        const bs = atlas.lookup(cp);
+        var linear: ?GlyphEntry = null;
+        for (atlas.entries) |e| {
+            if (e.codepoint == cp) linear = e;
+        }
+        try testing.expect(linear != null);
+        try testing.expectEqual(linear.?.codepoint, bs.codepoint);
+        try testing.expectEqual(linear.?.u_start, bs.u_start);
+        try testing.expectEqual(linear.?.advance, bs.advance);
+    }
+
+    // (4) A missing codepoint ('Z', not baked) hits the fallback (the font's .notdef box).
+    const miss = atlas.lookup('Z');
+    try testing.expectEqual(atlas.fallback.codepoint, miss.codepoint);
+    try testing.expectEqual(atlas.fallback.u_start, miss.u_start);
+
+    // (5) Advances are non-zero (units_per_em=1000, advance 1000 @ 16px → ~16px) and line_height ≥ ink.
+    try testing.expect(a_entry.advance > 0);
+    try testing.expect(atlas.line_height >= atlas.sheet_h);
+}
+
+test "fromTtf: default_codepoints covers ASCII + Latin-Extended and packs single-row" {
+    // The default set is the documented ASCII(0x20-0x7E) + Latin-1 Supp(0xA0-0xFF) + Latin Ext-A
+    // (0x100-0x17F). Our synth font only maps 'A'/'B'/'X', so only those (plus space-handling) get
+    // entries — the rest skip to fallback. We assert the generator runs over the full set without
+    // overflowing the single-row u16 sheet and produces a valid, sorted atlas.
+    const alloc = testing.allocator;
+    const bytes = try synthAtlasTtf(alloc);
+    defer alloc.free(bytes);
+    const font = try ttf.TtfFont.init(bytes);
+
+    var owned = try fromTtf(alloc, font, 12.0, null); // null → default_codepoints
+    defer owned.deinit();
+    const atlas = &owned.atlas;
+
+    // The 3 mapped glyphs (gid != 0) get entries, PLUS U+0020 (kept even at gid 0 to seed the space
+    // advance) = 4 entries; every other default codepoint is unmapped (gid 0) and skipped to fallback.
+    try testing.expectEqual(@as(usize, 4), atlas.entries.len);
+    // Single-row: sheet width fits u16 and the sheet length is exactly width*height.
+    try testing.expectEqual(@as(usize, @as(usize, atlas.sheet_w) * @as(usize, atlas.sheet_h)), atlas.sheet.len);
+    // Sorted + every covered cp resolves to itself.
+    try testing.expectEqual(@as(u21, 'A'), atlas.lookup('A').codepoint);
+    try testing.expectEqual(@as(u21, 'X'), atlas.lookup('X').codepoint);
+    // default_codepoints count sanity: 95 (ASCII) + 96 (Latin-1 Supp) + 128 (Latin Ext-A) = 319.
+    try testing.expectEqual(@as(usize, 95 + 96 + 128), default_codepoints.len);
+}
+
+test "searchEntries: binary search matches linear scan over a synthetic table (incl. boundaries)" {
+    // A hand-built SORTED entries table, plus a sheet long enough to satisfy any u_start reference.
+    const entries = [_]GlyphEntry{
+        .{ .codepoint = 'A', .u_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 5 },
+        .{ .codepoint = 'M', .u_start = 1, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 6 },
+        .{ .codepoint = 'Z', .u_start = 2, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 7 },
+        .{ .codepoint = 'a', .u_start = 3, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 8 },
+    };
+    const sheet = [_]u8{255} ** 4;
+    const fallback = GlyphEntry{ .codepoint = 0xFFFD, .u_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 9 };
+    const atlas = GlyphAtlas{
+        .sheet = &sheet,
+        .sheet_w = 4,
+        .sheet_h = 1,
+        .entries = &entries,
+        .fallback = fallback,
+        .line_height = 2,
+        .space_advance = 3,
+    };
+
+    // For every codepoint in a wide range, binary search must agree with a linear scan.
+    var cp: u21 = 0x20;
+    while (cp <= 0x7F) : (cp += 1) {
+        if (cp == ' ') continue; // space has its own (advance) path
+        const bs = atlas.lookup(cp);
+        var linear: GlyphEntry = fallback;
+        for (entries) |e| {
+            if (e.codepoint == cp) linear = e;
+        }
+        try testing.expectEqual(linear.codepoint, bs.codepoint);
+        try testing.expectEqual(linear.advance, bs.advance);
+    }
+    // First, last, and present-middle codepoints resolve exactly.
+    try testing.expectEqual(@as(u8, 5), atlas.lookup('A').advance); // first
+    try testing.expectEqual(@as(u8, 8), atlas.lookup('a').advance); // last
+    try testing.expectEqual(@as(u8, 6), atlas.lookup('M').advance); // middle
+    // A miss below the first and above the last both fall back.
+    try testing.expectEqual(fallback.codepoint, atlas.lookup('!').codepoint);
+    try testing.expectEqual(fallback.codepoint, atlas.lookup('~').codepoint);
+}
+
+test "searchEntries: 1-entry (fallback-only) table — only that one cp hits, everything else falls back" {
+    // Boundary: a table with a SINGLE entry. The binary search must find that one entry and miss
+    // everything else without indexing out of range.
+    const entries = [_]GlyphEntry{
+        .{ .codepoint = 'Q', .u_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 5 },
+    };
+    const sheet = [_]u8{255};
+    const fallback = GlyphEntry{ .codepoint = 0xFFFD, .u_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 9 };
+    const atlas = GlyphAtlas{
+        .sheet = &sheet,
+        .sheet_w = 1,
+        .sheet_h = 1,
+        .entries = &entries,
+        .fallback = fallback,
+        .line_height = 2,
+        .space_advance = 3,
+    };
+    try testing.expectEqual(@as(u21, 'Q'), atlas.lookup('Q').codepoint); // the one hit
+    try testing.expectEqual(@as(u8, 5), atlas.lookup('Q').advance);
+    try testing.expectEqual(fallback.codepoint, atlas.lookup('P').codepoint); // below
+    try testing.expectEqual(fallback.codepoint, atlas.lookup('R').codepoint); // above
+    try testing.expectEqual(fallback.codepoint, atlas.lookup('Z').codepoint); // far above
+}
+
+test "searchEntries: empty entries table always misses (no out-of-range)" {
+    // Boundary the header relaxes-to: an empty table. searchEntries' loop never runs → always fallback.
+    const empty: []const GlyphEntry = &.{};
+    const sheet = [_]u8{0};
+    const fallback = GlyphEntry{ .codepoint = 0xFFFD, .u_start = 0, .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .advance = 4 };
+    const atlas = GlyphAtlas{
+        .sheet = &sheet,
+        .sheet_w = 1,
+        .sheet_h = 1,
+        .entries = empty,
+        .fallback = fallback,
+        .line_height = 1,
+        .space_advance = 4,
+    };
+    try testing.expectEqual(fallback.codepoint, atlas.lookup('A').codepoint);
+    // Space still routes to the synthetic space-advance entry (no explicit entry present).
+    try testing.expectEqual(@as(u8, 4), atlas.lookup(' ').advance);
 }
