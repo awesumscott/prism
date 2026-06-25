@@ -8,6 +8,12 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — RemotePane: the cross-process semantic-projection consumer becomes a control (2026-06-25, `main`)
+The prism-pure heart of the M2 "tree-into-app" consumer — `ReconNode` + `reconstruct(bytes)` + render — **moved into prism** from `user/semview_core.zig` (it only ever imported `prism`: `SemWireReader`, `Surface`, `Role`, `Verb` — no syscalls/crt0), so prism and the Enix `semview` pager now share ONE consumer core (no duplication). `user/semview_core.zig` is a thin re-export driver; `user/semview.zig` + its host fixtures (the `ok 46` cap-gate proof) are unchanged.
+- **`render/remote_pane.zig`** (in `controls/`): the render generalized to a clip-to-rect form `renderInto(nodes, surface, rect)` — origin-anchored at `rect.{x,y}`, `drawText` clipped at `rect.x+rect.w`, rows truncated at `rect.y+rect.h`; `renderToSurface` is the `{0,0,w,h}` special case.
+- **`RemotePane`** — a `Control` holding a remote `(handle, cap-set)`; `setProjection` reconstructs host-paged PUBLIC bytes into a fixed node buffer; renders the reconstructed tree clipped to `control.rect`. An `owner_draw` composite (no native-widget map); `children()` returns empty (the remote tree is reconstructed DATA across the boundary, not live child `Control`s); addresses by handle, not focus (audit A5).
+- Barrel: `prism.RemotePane` + `prism.remote_pane`. 8 host tests incl. the cap-gate-by-construction property (a non-owner cap-set yields no secret bytes in the rendered pane) + the owner-sees-secret redaction revert-proof + clip-at-boundary + empty-projection. The Enix-side adoption (the embed arc S1–S3) is in `../../docs/CHANGELOG.md`.
+
 ## prism — host-library breadth fan-out: submenu cascade · RichText · Repl out_sig · caret-width · popup scroll · TTF→atlas (2026-06-25, `main`)
 A 5-slice parallel fan-out (worktree-isolated agents, each gated on `zig build test` + the
 `-Dtarget=x86_64-windows-gnu` cross-build), filling the genuine remaining cell-side/host-testable breadth.
