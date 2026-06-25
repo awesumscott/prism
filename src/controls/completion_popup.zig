@@ -19,9 +19,12 @@
 //! visible). After firing, `accepted = true`; the host resets it when re-showing the popup with new
 //! candidates (or simply replaces the control).
 //!
-//! ── sizing ──────────────────────────────────────────────────────────────────────────────────────────
+//! ── sizing + scrolling ──────────────────────────────────────────────────────────────────────────────
 //! `rectFor` computes an anchored rect: width = widest candidate + 2 border cols (min 4), height = min
-//! of candidate count and `max_visible` (default 8) + 2 border rows. Scrolling is a follow-on (see TODO).
+//! of candidate count and `max_visible` (default 8) + 2 border rows. When candidates exceed `max_visible`
+//! a scroll window is maintained: `scroll_offset` tracks the first visible row; `move` advances the cursor
+//! and keeps it in view (mirroring the `scrollToCursor` idiom in `TableView`). Wrap-around (bottom→top or
+//! top→bottom) resets the offset to follow the cursor to whichever end it landed on.
 //!
 //! **Semantic face**: `role = .listbox` (an interactive selection list). `widget = null` (a native
 //! dropdown/autocomplete mapping is a later track — TTM_*/layered-window follow-on).
@@ -54,11 +57,14 @@ pub const CompletionPopup = struct {
     candidates: []const []const u8,
     /// Currently-selected candidate index (the keyboard cursor).
     selected: usize = 0,
+    /// First visible candidate index (scroll window top). Kept in sync with `selected` by
+    /// `scrollToCursor` so the selection is always within the visible `max_visible` rows.
+    scroll_offset: usize = 0,
     /// Whether the popup is currently shown (the host consults this for its dismiss loop).
     open: bool = false,
     /// Set true when `accept` fires — the host hides the popup and resets this for the next show.
     accepted: bool = false,
-    /// Maximum visible rows (default `DEFAULT_MAX_VISIBLE`). Scrolling is a follow-on.
+    /// Maximum visible rows (default `DEFAULT_MAX_VISIBLE`).
     max_visible: u16 = DEFAULT_MAX_VISIBLE,
     /// Called with `(ctx, chosen_string)` when the user accepts a candidate.
     on_accept: ?*const fn (?*anyopaque, []const u8) void = null,
@@ -85,6 +91,7 @@ pub const CompletionPopup = struct {
         self.open = true;
         self.accepted = false;
         self.selected = 0; // reset cursor on each show
+        self.scroll_offset = 0; // reset scroll on each show
     }
 
     /// Mark hidden (the host then removes from the overlay).
@@ -111,13 +118,29 @@ pub const CompletionPopup = struct {
         return .{ .x = x, .y = y, .w = w, .h = h };
     }
 
+    /// Adjust `scroll_offset` so `selected` stays within the visible window of `max_visible` rows.
+    /// Mirrors `TableView.scrollToCursor`. Called by `move` after each cursor update.
+    fn scrollToCursor(self: *CompletionPopup) void {
+        const mv: usize = self.max_visible;
+        // Scroll down: cursor is below the bottom of the visible window.
+        if (self.selected >= self.scroll_offset + mv) {
+            self.scroll_offset = self.selected - mv + 1;
+        }
+        // Scroll up: cursor is above the top of the visible window.
+        if (self.selected < self.scroll_offset) {
+            self.scroll_offset = self.selected;
+        }
+    }
+
     /// Move the selection cursor by `delta` (+1 down, -1 up), wrapping. No-op if no candidates.
+    /// Adjusts `scroll_offset` via `scrollToCursor` so the selected row stays visible.
     pub fn move(self: *CompletionPopup, delta: isize) void {
         const n = self.candidates.len;
         if (n == 0) return;
         const idx: isize = @intCast(self.selected);
         const next: isize = @mod(idx + delta, @as(isize, @intCast(n)));
         self.selected = @intCast(next);
+        self.scrollToCursor();
         self.control.invalidate(.visual);
     }
 
@@ -170,12 +193,16 @@ pub const CompletionPopup = struct {
         if (r.w < 3 or r.h < 3) return;
 
         const interior_end = r.x + r.w - 1; // right border col (exclusive of interior text area)
+        // Render the visible slice [scroll_offset .. scroll_offset + max_visible].
+        const n = self.candidates.len;
+        const offset = @min(self.scroll_offset, if (n > 0) n - 1 else 0);
         var row: u16 = 0;
-        for (self.candidates) |cand| {
+        for (self.candidates[offset..]) |cand| {
             if (row >= self.max_visible) break;
             const ry = r.y + 1 + row;
             if (ry >= r.y + r.h - 1) break;
-            const sel = (row == @as(u16, @intCast(@min(self.selected, 0xFFFF))));
+            const cand_idx = offset + row;
+            const sel = (cand_idx == self.selected);
             const ink: Color = if (sel) accent else fg;
             // Fill the interior row
             var fx: u16 = r.x + 1;
@@ -237,6 +264,7 @@ const sample_candidates = [_][]const u8{ "alpha", "beta", "gamma", "delta" };
 test "CompletionPopup: init — default state" {
     const cp = CompletionPopup.init(&sample_candidates);
     try testing.expectEqual(@as(usize, 0), cp.selected);
+    try testing.expectEqual(@as(usize, 0), cp.scroll_offset);
     try testing.expect(!cp.open);
     try testing.expect(!cp.accepted);
     try testing.expectEqual(core.Role.list, cp.control.role);
@@ -246,10 +274,12 @@ test "CompletionPopup: init — default state" {
 test "CompletionPopup: show resets cursor and accepted, hide closes" {
     var cp = CompletionPopup.init(&sample_candidates);
     cp.selected = 2;
+    cp.scroll_offset = 1;
     cp.accepted = true;
     cp.show();
     try testing.expect(cp.open);
     try testing.expectEqual(@as(usize, 0), cp.selected); // reset on show
+    try testing.expectEqual(@as(usize, 0), cp.scroll_offset); // reset on show
     try testing.expect(!cp.accepted); // reset on show
     cp.hide();
     try testing.expect(!cp.open);
@@ -372,7 +402,6 @@ test "CompletionPopup: empty candidate list — zero-size, accept is a no-op" {
     cp.move(1); // no-op
     try testing.expectEqual(@as(usize, 0), cp.selected);
     cp.accept(); // no-op, no crash
-    try testing.expect(!cp.accepted); // no candidates → accepted stays false... wait
     // Actually accept() checks len == 0 and returns early, so accepted stays false
     try testing.expect(!cp.accepted);
     const r = CompletionPopup.rectFor(&.{}, DEFAULT_MAX_VISIBLE, 0, 0, .{ .w = 40, .h = 20 });
@@ -404,4 +433,175 @@ test "CompletionPopup: in-overlay dismiss — onKey Enter returns true, host rem
     // Host removes the popup from the overlay
     _ = layer.remove(&cp.control);
     try testing.expectEqual(@as(usize, 0), layer.count);
+}
+
+// ── scrolling tests ──────────────────────────────────────────────────────────────────────────────
+
+// 12 candidates: "c00".."c11". With max_visible=4 the visible window is [offset..offset+4).
+const scroll_candidates = [_][]const u8{
+    "c00", "c01", "c02", "c03", "c04", "c05", "c06", "c07", "c08", "c09", "c10", "c11",
+};
+
+test "CompletionPopup: scroll — fewer candidates than max_visible, offset stays 0" {
+    // 4 candidates, max_visible = 8 → no scroll ever needed
+    var cp = CompletionPopup.init(&sample_candidates);
+    cp.show();
+    // Move through all candidates
+    cp.move(1); cp.move(1); cp.move(1);
+    try testing.expectEqual(@as(usize, 3), cp.selected);
+    try testing.expectEqual(@as(usize, 0), cp.scroll_offset); // no scroll needed
+    cp.move(1); // wrap back to 0
+    try testing.expectEqual(@as(usize, 0), cp.selected);
+    try testing.expectEqual(@as(usize, 0), cp.scroll_offset);
+}
+
+test "CompletionPopup: scroll — exactly max_visible candidates, offset stays 0" {
+    // 4 candidates, max_visible = 4 → fills exactly; still no scroll
+    const exactly = [_][]const u8{ "a", "b", "c", "d" };
+    var cp = CompletionPopup.init(&exactly);
+    cp.max_visible = 4;
+    cp.show();
+    cp.move(1); cp.move(1); cp.move(1); // cursor at 3 (last)
+    try testing.expectEqual(@as(usize, 3), cp.selected);
+    try testing.expectEqual(@as(usize, 0), cp.scroll_offset); // exactly full, no scroll
+}
+
+test "CompletionPopup: scroll — cursor down past visible window scrolls offset forward" {
+    var cp = CompletionPopup.init(&scroll_candidates);
+    cp.max_visible = 4;
+    cp.show();
+
+    // Move down to index 3 — still within first window [0..4), offset stays 0
+    cp.move(1); cp.move(1); cp.move(1);
+    try testing.expectEqual(@as(usize, 3), cp.selected);
+    try testing.expectEqual(@as(usize, 0), cp.scroll_offset);
+
+    // Move to index 4 — now past the window bottom, offset must advance to 1
+    cp.move(1);
+    try testing.expectEqual(@as(usize, 4), cp.selected);
+    try testing.expectEqual(@as(usize, 1), cp.scroll_offset);
+
+    // Move to index 7 — offset must be 4 (7 - 4 + 1 = 4)
+    cp.move(1); cp.move(1); cp.move(1);
+    try testing.expectEqual(@as(usize, 7), cp.selected);
+    try testing.expectEqual(@as(usize, 4), cp.scroll_offset);
+
+    // selected is always within the visible window: [offset .. offset + max_visible)
+    try testing.expect(cp.selected >= cp.scroll_offset);
+    try testing.expect(cp.selected < cp.scroll_offset + cp.max_visible);
+}
+
+test "CompletionPopup: scroll — cursor up past visible window scrolls offset backward" {
+    var cp = CompletionPopup.init(&scroll_candidates);
+    cp.max_visible = 4;
+    cp.show();
+
+    // Manually set cursor + offset to mid-list to test upward scroll
+    cp.selected = 8;
+    cp.scroll_offset = 5; // window [5..9)
+
+    // Move up to 7 — still in window
+    cp.move(-1);
+    try testing.expectEqual(@as(usize, 7), cp.selected);
+    try testing.expectEqual(@as(usize, 5), cp.scroll_offset);
+
+    // Move up to 4 — now above offset (4 < 5), offset must follow
+    cp.move(-1); cp.move(-1); cp.move(-1);
+    try testing.expectEqual(@as(usize, 4), cp.selected);
+    try testing.expectEqual(@as(usize, 4), cp.scroll_offset);
+
+    try testing.expect(cp.selected >= cp.scroll_offset);
+    try testing.expect(cp.selected < cp.scroll_offset + cp.max_visible);
+}
+
+test "CompletionPopup: scroll — wrap bottom-to-top resets offset to 0" {
+    var cp = CompletionPopup.init(&scroll_candidates);
+    cp.max_visible = 4;
+    cp.show();
+
+    // Drive cursor to the last candidate (index 11)
+    for (0..11) |_| cp.move(1);
+    try testing.expectEqual(@as(usize, 11), cp.selected);
+    try testing.expectEqual(@as(usize, 8), cp.scroll_offset); // 11 - 4 + 1 = 8
+
+    // Wrap from bottom to top (index 0)
+    cp.move(1);
+    try testing.expectEqual(@as(usize, 0), cp.selected);
+    try testing.expectEqual(@as(usize, 0), cp.scroll_offset); // cursor at 0, offset follows
+}
+
+test "CompletionPopup: scroll — wrap top-to-bottom sets offset to show last candidate" {
+    var cp = CompletionPopup.init(&scroll_candidates);
+    cp.max_visible = 4;
+    cp.show();
+
+    // Wrap from top (0) to bottom (11) via Up
+    cp.move(-1);
+    try testing.expectEqual(@as(usize, 11), cp.selected);
+    // offset must put 11 in view: 11 - 4 + 1 = 8
+    try testing.expectEqual(@as(usize, 8), cp.scroll_offset);
+
+    try testing.expect(cp.selected >= cp.scroll_offset);
+    try testing.expect(cp.selected < cp.scroll_offset + cp.max_visible);
+}
+
+test "CompletionPopup: scroll — selected candidate is always within visible slice" {
+    // Exhaustive walk: every step, assert selected is within [offset..offset+mv)
+    var cp = CompletionPopup.init(&scroll_candidates);
+    cp.max_visible = 4;
+    cp.show();
+
+    // Forward pass: walk all 12 + wrap
+    for (0..15) |_| {
+        cp.move(1);
+        try testing.expect(cp.selected >= cp.scroll_offset);
+        try testing.expect(cp.selected < cp.scroll_offset + cp.max_visible);
+    }
+
+    // Backward pass
+    for (0..15) |_| {
+        cp.move(-1);
+        try testing.expect(cp.selected >= cp.scroll_offset);
+        try testing.expect(cp.selected < cp.scroll_offset + cp.max_visible);
+    }
+}
+
+test "CompletionPopup: scroll — render shows the scrolled slice, selected in accent (ascii7)" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var cp = CompletionPopup.init(&scroll_candidates);
+    cp.max_visible = 4;
+    cp.show();
+
+    // Advance cursor to index 5 (offset should be 2: 5 - 4 + 1 = 2)
+    for (0..5) |_| cp.move(1);
+    try testing.expectEqual(@as(usize, 5), cp.selected);
+    try testing.expectEqual(@as(usize, 2), cp.scroll_offset);
+
+    // Arrange + render into a surface
+    var layer = OverlayLayer{};
+    // max_visible=4 → height = 4 + 2 = 6
+    const r = CompletionPopup.rectFor(&scroll_candidates, 4, 0, 0, .{ .w = 20, .h = 10 });
+    try testing.expectEqual(@as(u16, 6), r.h);
+    _ = try layer.push(&cp.control, r);
+
+    var s = try Surface.init(testing.allocator, 20, 10);
+    defer s.deinit(testing.allocator);
+    layer.render(&s, core.layout.cell);
+
+    // Visible rows should be candidates[2..6]: "c02", "c03", "c04", "c05"
+    // Row 0 (ry = r.y+1) = "c02" — not selected → fg (green)
+    try testing.expectEqualStrings("c", s.at(r.x + 1, r.y + 1).glyph());
+    try testing.expectEqual(Color.green, s.at(r.x + 1, r.y + 1).fg);
+    // Row 1 = "c03" — not selected → fg
+    try testing.expectEqualStrings("c", s.at(r.x + 1, r.y + 2).glyph());
+    try testing.expectEqual(Color.green, s.at(r.x + 1, r.y + 2).fg);
+    // Row 2 = "c04" — not selected → fg
+    try testing.expectEqualStrings("c", s.at(r.x + 1, r.y + 3).glyph());
+    try testing.expectEqual(Color.green, s.at(r.x + 1, r.y + 3).fg);
+    // Row 3 = "c05" — selected (index 5 == scroll_offset 2 + row 3) → accent (yellow)
+    try testing.expectEqualStrings("c", s.at(r.x + 1, r.y + 4).glyph());
+    try testing.expectEqual(Color.yellow, s.at(r.x + 1, r.y + 4).fg);
 }
