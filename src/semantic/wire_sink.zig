@@ -391,6 +391,7 @@ test "SemanticWire A4: MAX_VERBS covers the full Verb cardinality (no verb under
         .{ .verb = .set_value, .cap = ALLCAP },
         .{ .verb = .focus, .cap = ALLCAP },
         .{ .verb = .scroll, .cap = ALLCAP },
+        .{ .verb = .text, .cap = ALLCAP }, // S4/B′: the free-form keystroke affordance verb
     };
     btn.control.actions = &acts;
 
