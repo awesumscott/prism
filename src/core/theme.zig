@@ -5,9 +5,9 @@
 //! Independent lifetime is the load-bearing property (themes outlive toolkits outlive apps), so the
 //! token vocabulary is deliberately NARROW and versionable from its first draft: start with exactly the
 //! roles the controls implement, grow by recurrence. The cell backend resolves COLORS now; the pixel/
-//! native backend will read `font`/elevation/density and derive its LayoutContext metrics FROM the theme
-//! (composition at the convergence point — NOT a merge into LayoutContext, which carries per-projection
-//! measurement mechanism, a different authority + lifetime). Fonts/atlas are deferred.
+//! native backend reads `Theme.pixel` (a `?PixelMetrics`) alongside the cell tokens — both modes are
+//! first-class, both always present in a `Theme`; `pixel = null` means cell-only (the default for all
+//! existing themes). See `docs/design/theming.md` and `rendering-projections.md §The native-widget arc`.
 
 const cell = @import("cell.zig");
 const Color = cell.Color;
@@ -170,6 +170,92 @@ pub const Elevation = enum { flat, raised, recessed };
 /// `flat` returns the plain `border` color for both edges (caller may just draw the border instead).
 pub const Bevel = struct { light: Color, dark: Color };
 
+/// Native-widget pixel metrics — the dimensional side of the proportional box model that the pixel paint
+/// projection (`paint(*PixelPainter, Rect, *Theme)`) needs but the cell projection does not. A `Theme`
+/// carries these alongside the existing cell tokens as `?PixelMetrics`; `null` means cell-only (the
+/// default for all terminal/cell themes — NO effect on any cell-mode path). A theme that opts into the
+/// pixel projection sets a non-null `PixelMetrics`; the active backend reads only the half it uses.
+///
+/// All measurements are in **pixels at the theme's reference density** (typically 96 dpi / 1× scale).
+/// The pixel LayoutContext scales them by the actual DPI ratio at measure time.
+///
+/// Rationale per field:
+///   `control_pad`     — interior padding inside a button, textbox, etc. (like CSS padding). Keeps
+///                       the label text away from the border edge. Default 4 px each side — tight but
+///                       readable at 96 dpi; the Win9x / classic USER32 look.
+///   `control_gap`     — gap between sibling controls in a panel (like CSS gap). Default 4 px —
+///                       matches the classic dialog grid.
+///   `bevel_width`     — the stroke width of a raised/recessed bevel border, in pixels. Default 2 px
+///                       (2-pixel border = the Win9x "3D" look; 1-px = flat modern). The COLOR of
+///                       each edge is resolved by `Theme.bevel(elevation)`, already built.
+///   `bevel_depth`     — depth (intensity) of the bevel gradient. 0 = solid 1-color edge (2 colors,
+///                       no gradient); 1 = full highlight/shadow gradient (reserved for a future
+///                       gradient pass). Default 0 (solid, matches the binary bevel_light/bevel_dark
+///                       approach `Theme.bevel` already uses).
+///   `border_radius`   — corner radius for rounded controls (textboxes, cards). Default 0 px (square
+///                       corners, the Win9x / classic look; a theme may raise this for a modern look).
+///   `focus_ring_inset`— inset (in pixels) from the control's outer edge to the focus ring's inner
+///                       edge. Default 1 px — places the ring just inside the border so it doesn't
+///                       collide with the bevel stroke.
+///   `focus_ring_width`— stroke width of the focus ring, in pixels. Default 2 px — visible but not
+///                       overwhelming; matches accessibility guidance (≥2 px CSS outline).
+///   `button_pad_h`    — extra horizontal padding inside a Button (in addition to `control_pad`).
+///                       Default 8 px — widens the clickable label area; matches USER32's button look.
+///   `button_pad_v`    — extra vertical padding inside a Button. Default 4 px.
+///   `checkbox_box_px` — the pixel size of the checkbox/radio indicator square. Default 13 px —
+///                       the Win9x literal (13×13 px checkbox box at 96 dpi).
+///   `scrollbar_thick` — width of a vertical (or height of a horizontal) scrollbar track, in pixels.
+///                       Default 16 px — the Win9x / WinXP literal; a modern theme might use 8–12 px.
+///   `font`            — reference font style for the pixel LayoutContext. The pixel measurer
+///                       (`LayoutContext.textWidth` for the self-pixel projection) is derived from
+///                       this: face name + size_px drive the atlas lookup / TTF rasterization. Default
+///                       is the prism built-in "Sans" at 14 px (readable at 1024×600). A theme may
+///                       name a different face (e.g. "AtkinsonHyperlegible" for accessibility).
+pub const PixelMetrics = struct {
+    // ── box model ──────────────────────────────────────────────────────────────────────────────
+    control_pad: u16 = 4, // interior padding per side (px) — keeps label text off the border edge
+    control_gap: u16 = 4, // gap between siblings in a panel (px)
+
+    // ── bevel ──────────────────────────────────────────────────────────────────────────────────
+    // Colors come from Theme.bevel(elevation); PixelMetrics adds the DIMENSIONAL side.
+    bevel_width: u16 = 2, // stroke width of the raised/recessed bevel border (px)
+    bevel_depth: u8 = 0, // 0=solid single-color edge; 1=gradient (reserved; ignored today)
+
+    // ── border / corner ────────────────────────────────────────────────────────────────────────
+    border_radius: u16 = 0, // corner radius in px (0 = square; classic USER32 is 0)
+
+    // ── focus ring ─────────────────────────────────────────────────────────────────────────────
+    focus_ring_inset: u16 = 1, // inset from control outer edge to focus ring inner edge (px)
+    focus_ring_width: u16 = 2, // focus ring stroke width (px); ≥2 for accessibility
+
+    // ── control-specific spacing ───────────────────────────────────────────────────────────────
+    button_pad_h: u16 = 8, // extra horizontal padding inside a Button (px, in addition to control_pad)
+    button_pad_v: u16 = 4, // extra vertical padding inside a Button (px)
+    checkbox_box_px: u16 = 13, // checkbox/radio indicator square side (px); Win9x literal at 96 dpi
+    scrollbar_thick: u16 = 16, // scrollbar track width/height (px); Win9x literal
+
+    // ── font reference ─────────────────────────────────────────────────────────────────────────
+    font: FontRef = .{},
+};
+
+/// A reference to the theme's proportional font — face name + size — that the pixel LayoutContext
+/// uses to derive text metrics. Carried in `PixelMetrics.font`. All fields have usable defaults
+/// (the prism built-in "Sans" at 14 px) so a native theme needs ONLY set the fields it cares about.
+pub const FontRef = struct {
+    /// Font face name as a bounded string. The pixel LayoutContext looks this up in the glyph atlas
+    /// or TTF rasterizer. Empty string ⇒ the prism built-in Sans face (the safe default).
+    face: [32]u8 = [_]u8{0} ** 32,
+    face_len: u8 = 0, // number of valid bytes in `face` (0 ⇒ built-in)
+
+    /// Nominal size in pixels at the theme's reference DPI (typically 96). 0 ⇒ 14 px default.
+    size_px: u16 = 14,
+
+    /// Return the face name as a slice (empty ⇒ built-in). Pure.
+    pub fn faceName(self: *const FontRef) []const u8 {
+        return self.face[0..self.face_len];
+    }
+};
+
 pub const Theme = struct {
     bg: Color,
     fg: Color,
@@ -180,6 +266,12 @@ pub const Theme = struct {
     bevel_light: Color,
     bevel_dark: Color,
     density: Density = .{},
+    /// Native-widget pixel metrics for the self-pixel projection (Projection 2). `null` means
+    /// cell-only — NO effect on any cell-mode render path. The pixel backend checks `theme.pixel`
+    /// before painting; if null it falls back to the CellAdapter path. All existing terminal/cell
+    /// themes leave this null; a "native" theme sets it to a `PixelMetrics` value. The dual-mode
+    /// invariant: the CELL token fields above are UNCHANGED by the presence or absence of `pixel`.
+    pixel: ?PixelMetrics = null,
 
     /// Resolve a semantic color token to a concrete `Color`. Controls call this during render so the
     /// mapping stays in one place (a token gains a fallback here, not at every call site).
@@ -295,6 +387,25 @@ pub const classic = Theme{
     .density = .{ .pad = 1, .gap = 1 },
 };
 
+/// `native` — the Win9x-ish "classic" color identity PLUS pixel metrics. A program opting into
+/// Projection 2 (self-rendered pixel widgets) selects this theme (or any theme with a non-null
+/// `pixel` field). Cell tokens are identical to `classic`; `pixel` carries the stock Win9x/USER32
+/// dimensional values (2 px bevel, 13 px checkbox, 16 px scrollbar, etc.) so a first-pass pixel
+/// paint body looks like a credible native dialog without tuning. A user may supply custom
+/// `PixelMetrics` for a modern look while keeping the same color palette.
+pub const native = Theme{
+    .bg = .white,
+    .fg = .black,
+    .accent = .blue,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .black,
+    .bevel_light = .white,
+    .bevel_dark = .black,
+    .density = .{ .pad = 1, .gap = 1 },
+    .pixel = .{}, // all PixelMetrics fields at their defaults (the Win9x/USER32 literals)
+};
+
 /// Look a preset up by name (the user-facing handle a config string carries). Returns `null` for an
 /// unknown name so the caller picks its own fallback (typically `default`). Cheap: a comptime string
 /// match, no table allocation.
@@ -305,6 +416,7 @@ pub fn presetByName(name: []const u8) ?Theme {
         .{ "light", light },
         .{ "high_contrast", high_contrast },
         .{ "classic", classic },
+        .{ "native", native },
     };
     inline for (map) |entry| {
         if (std_.mem.eql(u8, name, entry[0])) return entry[1];
@@ -435,4 +547,107 @@ test "tabStripLayout: equal-width tabs left of the ✕; the remainder rides the 
 test "tabStripLayout: degenerate area (more tabs than columns) falls to tab_w=1" {
     const ts = tabStripLayout(default_chrome_geometry, 64, 100); // area 44 < ntabs 100
     try testing.expectEqual(@as(u32, 1), ts.tab_w);
+}
+
+// ── PixelMetrics + native-widget metrics tests ─────────────────────────────────────────────────
+// Dual-mode invariant: the presence or absence of Theme.pixel MUST NOT change any cell-token
+// resolution. These tests assert that invariant (the revert-proof guard) and verify PixelMetrics
+// sane defaults.
+
+test "PixelMetrics: default values are the Win9x/USER32 literals" {
+    // The reference dimensional values are pinned here so a future edit to the defaults is visible.
+    const m = PixelMetrics{};
+    try testing.expectEqual(@as(u16, 4), m.control_pad);
+    try testing.expectEqual(@as(u16, 4), m.control_gap);
+    try testing.expectEqual(@as(u16, 2), m.bevel_width);
+    try testing.expectEqual(@as(u8, 0), m.bevel_depth);
+    try testing.expectEqual(@as(u16, 0), m.border_radius);
+    try testing.expectEqual(@as(u16, 1), m.focus_ring_inset);
+    try testing.expectEqual(@as(u16, 2), m.focus_ring_width); // ≥2 for accessibility
+    try testing.expectEqual(@as(u16, 8), m.button_pad_h);
+    try testing.expectEqual(@as(u16, 4), m.button_pad_v);
+    try testing.expectEqual(@as(u16, 13), m.checkbox_box_px); // Win9x 13×13 checkbox
+    try testing.expectEqual(@as(u16, 16), m.scrollbar_thick); // Win9x 16-px scrollbar
+    try testing.expectEqual(@as(u16, 14), m.font.size_px);
+}
+
+test "FontRef: default is the built-in face (empty face_len, 14 px)" {
+    const f = FontRef{};
+    try testing.expectEqual(@as(u8, 0), f.face_len);
+    try testing.expectEqualSlices(u8, "", f.faceName());
+    try testing.expectEqual(@as(u16, 14), f.size_px);
+}
+
+test "dual-mode invariant: cell tokens are UNCHANGED regardless of pixel field" {
+    // A theme with pixel=null (cell-only) and pixel=.{} (native enabled) must resolve the SAME
+    // cell tokens. This is the revert-proof guard for the hard constraint.
+    const cell_only = Theme{
+        .bg = .black, .fg = .green, .accent = .yellow,
+        .danger = .red, .hover = .cyan,
+        .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        .pixel = null, // cell-only
+    };
+    const native_too = Theme{
+        .bg = .black, .fg = .green, .accent = .yellow,
+        .danger = .red, .hover = .cyan,
+        .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        .pixel = .{}, // pixel metrics present — must NOT affect cell tokens
+    };
+    // Cell tokens identical in both modes:
+    try testing.expectEqual(cell_only.color(.bg), native_too.color(.bg));
+    try testing.expectEqual(cell_only.color(.fg), native_too.color(.fg));
+    try testing.expectEqual(cell_only.color(.accent), native_too.color(.accent));
+    try testing.expectEqual(cell_only.color(.border), native_too.color(.border));
+    try testing.expectEqual(cell_only.color(.bevel_light), native_too.color(.bevel_light));
+    try testing.expectEqual(cell_only.color(.bevel_dark), native_too.color(.bevel_dark));
+    // bevel() unchanged:
+    const bv_cell = cell_only.bevel(.raised);
+    const bv_native = native_too.bevel(.raised);
+    try testing.expectEqual(bv_cell.light, bv_native.light);
+    try testing.expectEqual(bv_cell.dark, bv_native.dark);
+    // bevelCell() unchanged:
+    try testing.expectEqual(cell_only.bevelCell(), native_too.bevelCell());
+    // density unchanged:
+    try testing.expectEqual(cell_only.density.pad, native_too.density.pad);
+}
+
+test "native preset: cell tokens identical to classic; pixel field is non-null with sane defaults" {
+    // The native preset is classic-colored with pixel metrics added.
+    try testing.expectEqual(classic.color(.bg), native.color(.bg));
+    try testing.expectEqual(classic.color(.fg), native.color(.fg));
+    try testing.expectEqual(classic.color(.accent), native.color(.accent));
+    try testing.expectEqual(classic.density.pad, native.density.pad);
+    // classic has null pixel; native has non-null:
+    try testing.expect(classic.pixel == null);
+    try testing.expect(native.pixel != null);
+    // The native preset's pixel metrics are the defaults:
+    const m = native.pixel.?;
+    try testing.expectEqual(@as(u16, 2), m.bevel_width);
+    try testing.expectEqual(@as(u16, 13), m.checkbox_box_px);
+    try testing.expectEqual(@as(u16, 16), m.scrollbar_thick);
+}
+
+test "cell-only themes: all existing presets have pixel=null (no accidental pixel activation)" {
+    // Existing terminal themes must NOT gain pixel metrics without an explicit opt-in.
+    try testing.expect(default.pixel == null);
+    try testing.expect(light.pixel == null);
+    try testing.expect(high_contrast.pixel == null);
+    try testing.expect(classic.pixel == null);
+}
+
+test "presetByName: native resolves correctly" {
+    const n = presetByName("native");
+    try testing.expect(n != null);
+    try testing.expectEqual(Color.black, n.?.color(.fg));
+    try testing.expect(n.?.pixel != null);
+}
+
+test "PixelMetrics: bevel_width > 0; focus_ring_width ≥ 2 (accessibility floor)" {
+    // Sanity check the constraints that make native rendering work.
+    const m = PixelMetrics{};
+    try testing.expect(m.bevel_width > 0);
+    try testing.expect(m.focus_ring_width >= 2);
+    try testing.expect(m.checkbox_box_px > 0);
+    try testing.expect(m.scrollbar_thick > 0);
+    try testing.expect(m.font.size_px > 0);
 }
