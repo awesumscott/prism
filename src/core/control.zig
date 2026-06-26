@@ -214,6 +214,22 @@ pub const Control = struct {
         /// dispatches via `render.pixel_surface.paintControl` (paint-if-present, else CellAdapter). The cell
         /// `render` path is UNAFFECTED — `paint` is a SECOND, parallel render body, never a replacement.
         paint: ?*const fn (*const Control, painter: *anyopaque, rect: Rect, theme: *const Theme) void = null,
+        /// OPTIONAL pointer-activation hook — the click twin of the per-instance `on_key` (the keyboard
+        /// transport). A control whose activation lives in `on_key` keyed off an internal cursor/selection
+        /// (TreeView toggling the row under the keyboard cursor) exposes NO `.invoke` Action, so a click
+        /// `hitTest`s onto it but `invokeAction(.invoke)` finds nothing — the metal "click focuses the
+        /// window but never activates the control" gap. `on_pointer` closes it: given the ABSOLUTE pointer
+        /// `(x,y)` and the viewer's caps, the control maps the point to its own internal target (e.g. y→row),
+        /// moves its cursor/selection there, and performs the SAME act keyboard activation does (toggle/run),
+        /// returning true if it consumed the click. It is the VTABLE (type-level, like `paint`/`widget`):
+        /// every instance of a given control type pointer-routes identically, unlike `on_key` which the
+        /// FocusRing wires per-instance. `pointerDown` calls this ONLY as a fallback when the hit (or an
+        /// `on_pointer`-bearing ancestor captured during the hit-walk) has no `.invoke` — and ONLY on
+        /// `ActionNotFound`, never on `Denied`, so a cap denial can never silently re-route to an unguarded
+        /// handler. The impl MUST honor `caps` before mutating (the cap invariant: a click is enforced
+        /// exactly like an agent's verb). DEFAULT NULL ⇒ existing controls (Button etc. on `.invoke`) are
+        /// unaffected.
+        on_pointer: ?*const fn (*Control, x: u16, y: u16, caps: CapSet) bool = null,
     };
 
     pub fn measure(self: *Control, avail: Size, ctx: LayoutContext) Size {
