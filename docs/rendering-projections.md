@@ -54,15 +54,24 @@ This reuses the *entire* existing render path — no proportional metrics, no sh
 **serves Enix's console now**. It is the cheapest way to put prism on a framebuffer and the reason
 proportional self-pixel (below) is not on the Enix critical path.
 
-### 2. Self-rendered pixel — proportional (RESERVED, speculative)
-prism rasterizes **proportional** text and draws frames as strokes into a pixel target. prism owns the
-look, identical across OSes. Cost is large and threefold: (a) a font rasterization + shaping (+ eventually
-bidi) stack; (b) `Surface`/`Cell` is a character grid — there is no pixel target type, and the render
-vtable is `render(*const Control, *Surface)` with `Surface` concrete, so this needs a `RenderTarget`
-abstraction (cell + pixel impls) **or a second `paint(*Painter)` vtable method, and a second render body
-per control** (you can't rasterize a `Border` from its cluster output); (c) a frame clock for animation
-(the scheduler is pull-once-on-dirty with no time source). **Gate it on a consumer that actually needs
-proportional text** — until then 1b covers the framebuffer need at a fraction of the cost.
+### 2. Self-rendered pixel — proportional native widgets (COMMITTED 2026-06-26 — see "The native-widget arc" below)
+prism rasterizes **proportional** text and draws frames as strokes (beveled/etched, gradients, focus rings)
+into a pixel target — buttons/textboxes/frames that look like native USER32/AppKit widgets, **drawn by
+prism** (Enix has no OS widgets to host; that is Projection 3, irrelevant here). prism owns the look,
+identical across OSes. Cost is threefold: (a) a font rasterization + shaping (+ eventually bidi) stack —
+**now present** (`prism.ttf` runtime rasterizer + glyph atlas, landed 2026-06); (b) `Surface`/`Cell` is a
+character grid — there is no pixel target type, and the render vtable is `render(*const Control, *Surface)`
+with `Surface` concrete, so this needs a `RenderTarget` abstraction (cell + pixel impls) **or a second
+`paint(*Painter)` vtable method, and a second render body per control** (you can't rasterize a `Border`
+from its cluster output); (c) a frame clock for animation (the scheduler is pull-once-on-dirty with no time
+source) — needed only for *animated* affordances (hover/press transitions), not static widgets.
+
+This projection was gated on "a consumer that actually needs proportional text." **That gate is now met**
+(2026-06-26): the requirement is a graphical native-widget look for the Enix WM, and the costly prereqs
+have since landed — the `LayoutContext` measure-pivot (§"The pivot") and the TTF stack. It is therefore
+**committed** as a slice arc (below), with a hard constraint from the requestor: **the cell projection
+stays a first-class option** — a control renders as *either* a native widget *or* the cell representation,
+chosen per program and/or per theme.
 
 ### 3. Native widgets — USER32 / AppKit / GTK (EXPLORATION; a separate framework)
 Project the tree onto native OS widgets; the **OS paints**. prism's `Control` is the logical/view-model
@@ -160,10 +169,54 @@ native metrics, the injected `LayoutContext` — lives in `backends/`, which may
    `Track.fixed`'s unit (lean: abstract `.dip`).
 3. **Cell-on-framebuffer** is the Enix console path — reuses the whole render path, no font stack. Do
    this for Enix rather than waiting on proportional pixels.
-4. **Proportional self-pixel** stays reserved, **gated on a consumer that needs proportional text** (it's
-   the only projection forcing a font/raster engine + a second per-control render body).
-5. **Native widgets** is a hosted, per-toolkit side-arc (native look on Win/mac/Linux), off the Enix
-   path — pursue if a native desktop app becomes a goal, budgeted as its own framework.
+4. **Proportional self-pixel** — **COMMITTED 2026-06-26** (gate met; the font stack + LayoutContext landed).
+   See "The native-widget arc" below for the dual-mode design and slice ladder.
+5. **Native widgets (OS-hosted, Projection 3)** is a per-toolkit side-arc (native look on Win/mac/Linux),
+   off the Enix path — pursue if a native desktop app becomes a goal, budgeted as its own framework. NOT
+   what §4 builds: on Enix prism *draws* the widgets (Projection 2), it does not host OS widgets.
+
+## The native-widget arc — Projection 2, dual-mode (committed 2026-06-26)
+
+The requirement: prism controls should render as **graphical native-looking widgets** (beveled buttons,
+sunken textboxes, etched frames, proportional text — the USER32/AppKit *look*, drawn by prism), **with the
+cell/terminal renderer remaining a first-class option** — a program may render as cell, as native, or have
+both available, selected by program and/or theme. There is no good reason to forbid either selection axis,
+so both are supported (the purity rule already forbids the global that would block per-window mixing).
+
+**The seam — a second optional `paint` vtable, cell-fallback (the doc's option b).** Controls keep their
+existing `render(*Surface)` (cells). A control *may* additionally implement `paint(*PixelPainter, Rect,
+*const Theme)` to draw itself as a native widget. The pixel projection: if a control implements `paint`,
+call it; otherwise fall back to the existing `CellAdapter` (cell→pixel font blit, the §1b path, already
+built in `render/pixel_surface.zig`). This gives **incremental adoption** (port controls one at a time —
+an unported control still renders, just cell-rasterized) and **inherent dual-mode** (the cell path is never
+removed; it is the fallback *and* a deliberate aesthetic). Chosen over a `RenderTarget` abstraction
+threaded through one render body because you cannot rasterize a `Border`/`Button` frame from its cell
+output — native needs a *separate* paint body anyway, so a second vtable is the honest shape.
+
+**Backend selection — theme-default + program-override.** A `Theme` carries *both* cell tokens (palette,
+the one-color bevel `Theme.bevelCell`) *and* native-widget metrics (the lit/shadow `Theme.bevel(elevation)`
+already RESERVED here for exactly this, plus border/corner/padding widths + a font style). The active
+**render backend** (cell-rasterize vs native-paint) is a per-surface choice: a theme implies a default
+("terminal" vs "native" theme), and a program may override it (a graphical app forcing native regardless of
+the system theme). No conflict — the theme supplies colors/metrics for *whichever* backend runs; selection
+is orthogonal. Per-surface, never global (multi-window mixed-mode must work — the purity rule).
+
+**Foundations already in place** (why this is buildable now, not a from-scratch engine): the `LayoutContext`
+measure-pivot is built (per-projection metrics threaded, not global); `prism.ttf` gives proportional
+rasterization + a glyph atlas; `render/pixel_surface.zig` + `CellAdapter` give the pixel target + the cell
+fallback; `Theme.bevel(elevation)` already returns pixel lit/shadow edges. The arc is *wiring + per-control
+paint bodies + a theme metrics extension*, not a new rendering stack.
+
+**Costs / deferred:** a **frame clock** (Projection-2 cost c) is needed only for *animated* affordances
+(hover/press/focus transitions) — static native widgets work without it, so it is a late slice. **Mouse
+input** is a hard prereq for *interactive* native widgets (they are mouse-first) — that is the existing
+click→invoke wiring (`hit_test.zig` library-half done; the Enix-wiring half is tracked separately) — a
+parallel dependency of the interactive demo, not of the render slices themselves. **Maintenance**: this is
+a third live render path (cell-terminal, cell-framebuffer, native-pixel) — the cell-fallback keeps the
+test surface bounded (an unported control needs no native test), but each ported control carries a golden
+pixel-buffer test.
+
+The slice ladder lives in the tracker (the native-widget render arc); this section is the *why*.
 
 ## Known omissions (called out so they're not surprises)
 
