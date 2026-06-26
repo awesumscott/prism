@@ -166,6 +166,7 @@ const PBM_SETPOS: UINT = 0x0402; // commctrl: set the progress position (wParam=
 const PROGRESS_RANGE: i32 = 1000; // we map value 0.0–1.0 onto 0–1000 for smooth fill
 const CW_USEDEFAULT: i32 = @bitCast(@as(u32, 0x80000000));
 const SW_SHOW: i32 = 5;
+const SW_HIDE: i32 = 0; // ShowWindow: hide the window (winuser.h SW_HIDE = 0)
 const WM_DESTROY: UINT = 0x0002;
 const WM_SIZE: UINT = 0x0005;
 const WM_COMMAND: UINT = 0x0111;
@@ -519,7 +520,7 @@ var common_controls_inited = false;
 /// to whatever the OS auto-loaded (the legacy v5 behaviour), so the call never blocks window creation.
 fn ensureCommonControls() void {
     if (common_controls_inited) return;
-    const icc = INITCOMMONCONTROLSEX{ .dwICC = ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES | ICC_BAR_CLASSES | ICC_TAB_CLASSES | ICC_UPDOWN_CLASS };
+    const icc = INITCOMMONCONTROLSEX{ .dwICC = ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES | ICC_BAR_CLASSES | ICC_TAB_CLASSES | ICC_UPDOWN_CLASS | ICC_COOL_CLASSES };
     _ = InitCommonControlsEx(&icc);
     common_controls_inited = true;
 }
@@ -601,6 +602,55 @@ const cls_toolbar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("Tool
 // Cap on toolbar buttons we realize natively (buttons beyond this are dropped — a noted follow-on).
 const MAX_TB_REALIZE_BUTTONS = 32;
 
+// ── REBAR (ReBarWindow32) styles, messages + REBARBANDINFOW struct (commctrl.h). ─────────────────
+// A rebar is a container window that hosts one or more toolbar "bands" in a resizable, draggable
+// layout (the Win32 "coolbar"). Each band wraps one child HWND (typically a ToolbarWindow32).
+//
+// GUESS-LIST: all constants + REBARBANDINFOW layout transcribed from commctrl.h / WinSDK docs.
+// Not verified on real Windows — flag every RB_* / RBS_* / RBBIM_* for the next metal pass.
+const RBS_VARHEIGHT: DWORD = 0x0200; // allow bands to have variable heights
+const RBS_BANDBORDERS: DWORD = 0x0400; // draw borders around bands
+const CCS_NODIVIDER_REBAR: DWORD = 0x0040; // suppress the top divider line (reuse CCS_NODIVIDER)
+const RBIM_STYLE: UINT = 0x0001;   // fStyle field is valid
+const RBIM_CHILD: UINT = 0x0010;   // hwndChild field is valid
+const RBIM_CHILDSIZE: UINT = 0x0020; // cxMinChild/cyMinChild/cyIntegral are valid
+const RBIM_SIZE: UINT = 0x0040;    // cx (ideal width) field is valid
+const RBIM_TEXT: UINT = 0x0004;    // lpText field is valid
+const RBBS_CHILDEDGE: UINT = 0x0004; // draw an edge around the top/bottom of the child window
+const RBBS_GRIPPERALWAYS: UINT = 0x0080; // always draw a gripper for the band (draggable)
+// RB_INSERTBAND: wParam = index (0xFFFF = append), lParam = *REBARBANDINFOW.
+const RB_INSERTBAND_W: UINT = 0x0401; // WM_USER + 1 — insert a band (W form, commctrl.h)
+// REBARBANDINFOW — one band descriptor (commctrl.h tagREBARBANDINFOW).
+// GUESS-LIST: field order + sizes transcribed from MinGW commctrl.h; unverified on real Windows.
+// Size field: cbSize is the struct size (version guard). Fields present up to _WIN32_IE >= 0x0400.
+const REBARBANDINFOW = extern struct {
+    cbSize: UINT = @sizeOf(REBARBANDINFOW), // size sentinel (version guard)
+    fMask: UINT = 0,     // which fields below are valid (RBIM_* flags)
+    fStyle: UINT = 0,    // band style (RBBS_* flags)
+    clrFore: DWORD = 0,  // foreground color (unused when RBIM_COLORS not set)
+    clrBack: DWORD = 0,  // background color (unused when RBIM_COLORS not set)
+    lpText: ?[*:0]u16 = null, // band caption (RBIM_TEXT; null = no label)
+    cch: UINT = 0,       // lpText length in chars (RBIM_TEXT)
+    iImage: i32 = -1,    // image-list index (-1 = none; RBIM_IMAGE not set here)
+    hwndChild: HWND = null, // the child HWND to embed (RBIM_CHILD)
+    cxMinChild: UINT = 0,   // minimum child width in px (RBIM_CHILDSIZE)
+    cyMinChild: UINT = 0,   // minimum child height in px (RBIM_CHILDSIZE)
+    cx: UINT = 0,       // current/ideal band width (RBIM_SIZE)
+    hbmBack: ?*anyopaque = null, // background bitmap (unused; keep field so the struct is the header size)
+    wID: UINT = 0,       // band id (unused — we identify bands by index)
+    cyChild: UINT = 0,   // initial child height (RBIM_CHILDSIZE; 0 = let the rebar decide)
+    cyMaxChild: UINT = 0,
+    cyIntegral: UINT = 0, // step by which child grows (RBIM_CHILDSIZE; 0 = unrestricted)
+    cxIdeal: UINT = 0,  // ideal band width (RBIM_IDEALSIZE; advisory, for the gripper)
+    lParam: LPARAM = 0, // application-defined value
+    cxHeader: UINT = 0, // header width; 0 = default
+};
+// ICC_COOL_CLASSES: register the ReBarWindow32 class (commctrl.h). Separate ICC flag from bar classes.
+const ICC_COOL_CLASSES: DWORD = 0x0400; // commctrl.h — rebar (cool bar) class registration
+
+// The rebar window class (REBARCLASSNAMEW, commctrl.h):
+const cls_rebar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("ReBarWindow32"); // REBARCLASSNAME
+
 // The owner-draw rasterization font + palette: the library's built-in 8×8 cell font + the dim VGA palette
 // (`framebuffer.font8x8` / `default_palette`). A future backend can supply a fuller font; this is enough to
 // draw a composite's box-drawing chrome + ascii text legibly. Cell size 8×8 ⇒ the px→cell grid divides by 8.
@@ -664,6 +714,15 @@ const WidgetEntry = struct {
     /// Cached theme pointer from realize time — used by WM_DRAWITEM to paint with the right colors.
     /// Lifetime: the theme pointed to must outlive the window (same contract as NativeWidget.theme).
     theme_ptr: ?*const prism.Theme = null,
+    /// Tab-page index for the per-page HWND show/hide cache (01KW18210). −1 = not a tab-page widget;
+    /// ≥ 0 = the page index this widget belongs to (set by `realizeTabPages`). On tab switch,
+    /// `onTabSelChange` hides all entries whose `tab_page` differs from the new index and shows those
+    /// that match — no destroy+recreate churn.
+    tab_page: i16 = -1,
+    /// True when this widget entry's HWND is a child of a rebar container HWND (not the top-level window).
+    /// Rebar child toolbars are positioned by the rebar itself (band geometry); `relayout` skips their
+    /// MoveWindow call to avoid clobbering the rebar's internal band layout.
+    rebar_child: bool = false,
 };
 
 // A menu leaf's recorded command: the action to run + its opaque ctx. The id it lives at is its index in
@@ -1165,6 +1224,30 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
+        WM_LBUTTONDOWN => {
+            // Native-mode pointer routing (M1.5 native side): a click on the parent window's client area
+            // (i.e. NOT swallowed by a child HWND) is routed into the prism tree via `prism.pointerDown`.
+            // Owner-draw composite children route their OWN WM_LBUTTONDOWN in `ownerDrawProc` via a
+            // sub-cell hit-test; this handler covers any remaining parent-level click (e.g. clicks on
+            // empty areas between native controls, or on the parent window itself).
+            //
+            // Coordinate encoding: lParam LOWORD = client-relative x (px), HIWORD = y (px), both signed
+            // 16-bit (winuser.h). We map px → cells using the same 8×8 cell font as the owner-draw path
+            // (`od_font.cell_w / cell_h`). Caps set is empty — the native projection carries no prism cap
+            // membrane; `invokeAction` will enforce any per-action cap gate as usual (Denied = no-op).
+            if (windowFromHwnd(hwnd)) |w| {
+                if (w.root) |root| {
+                    const x_px: i16 = @truncate(@as(isize, @bitCast(lparam & 0xFFFF)));
+                    const y_px: i16 = @truncate(@as(isize, @bitCast((lparam >> 16) & 0xFFFF)));
+                    const cw: u32 = @max(1, od_font.cell_w);
+                    const ch: u32 = @max(1, od_font.cell_h);
+                    const cx: u16 = @intCast(@min(@as(u32, @intCast(@max(0, @as(i32, x_px)))) / cw, std.math.maxInt(u16)));
+                    const cy: u16 = @intCast(@min(@as(u32, @intCast(@max(0, @as(i32, y_px)))) / ch, std.math.maxInt(u16)));
+                    _ = prism.pointerDown(root, cx, cy, .{});
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
         else => return DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -1264,7 +1347,9 @@ fn ensureOwnerDrawClass(hinst: HINSTANCE) void {
     if (RegisterClassExW(&wc) != 0) ownerdraw_class_registered = true;
 }
 
-// WM_LBUTTONDOWN: left button down inside the owner-draw child's client area (winuser.h = 0x0201).
+// WM_LBUTTONDOWN: left button down (winuser.h = 0x0201). Handled in the parent wndProc (native-mode
+// pointer routing via prism.pointerDown) AND in the owner-draw child proc (sub-cell hit-test via
+// prism.hitTest). Same message, same coordinate encoding (LOWORD/HIWORD of lParam = client px x/y).
 const WM_LBUTTONDOWN: UINT = 0x0201;
 
 /// The owner-draw child's WndProc: paint the bound control's cell render as a DIB on WM_PAINT; swallow
@@ -1450,6 +1535,38 @@ fn populateToolbar(hwnd: HWND, labels: []const []const u8, base_id: i32) usize {
     return n;
 }
 
+/// Insert each toolbar child into the rebar as a REBARBANDINFOW band. `toolbars` is the array of
+/// already-realized child ToolBar HWNDs (one per band) and `captions` are the band label strings.
+/// Each band embeds its toolbar HWND as `hwndChild`; the rebar auto-sizes it. Best-effort per band.
+/// GUESS-LIST: REBARBANDINFOW layout + RB_INSERTBAND_W offset — transcribed from commctrl.h, not
+/// verified on real Windows. Flag for the next metal pass.
+fn populateRebar(hwnd: HWND, toolbars: []const HWND, captions: []const []const u8) void {
+    const n = @min(toolbars.len, captions.len);
+    var lbl_buf: [128]u16 = undefined;
+    for (0..n) |i| {
+        const tb_hwnd = toolbars[i];
+        if (tb_hwnd == null) continue;
+        var band = REBARBANDINFOW{
+            .fMask    = RBIM_STYLE | RBIM_CHILD | RBIM_CHILDSIZE | RBIM_SIZE,
+            .fStyle   = RBBS_CHILDEDGE | RBBS_GRIPPERALWAYS,
+            .hwndChild = tb_hwnd,
+            .cxMinChild = 0, // let the toolbar set its own minimum
+            .cyMinChild = 24, // sensible default in px (GUESS-LIST — measure from toolbar HWND follow-on)
+            .cx        = 200, // initial ideal width in px (resizable by the user dragging the gripper)
+        };
+        // Set band caption if the label is non-empty.
+        if (captions[i].len > 0) {
+            if (toWideMut(&lbl_buf, captions[i])) |wide| {
+                band.fMask |= RBIM_TEXT;
+                band.lpText = wide;
+                band.cch    = @intCast(std.mem.len(wide));
+            } else |_| {}
+        }
+        // Append (wParam = 0xFFFFFFFF = append at end).
+        _ = SendMessageW(hwnd, RB_INSERTBAND_W, 0xFFFFFFFF, @bitCast(@intFromPtr(&band)));
+    }
+}
+
 /// Map a `WidgetKind` to its USER32 window class + style. A `switch` with NO `else` arm: this is the
 /// native projection's exhaustiveness guard — a future `WidgetKind` variant that nobody maps here is a
 /// COMPILE error on the Windows cross-build (the only gate on this path), never a silent blank widget. The
@@ -1493,6 +1610,10 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
         // CCS_NODIVIDER suppresses the top divider. Buttons added after create via TB_ADDBUTTONS.
         // The children are NOT separately realized; realize returns early after populating the HWND.
         .toolbar => .{ cls_toolbar, WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | TBSTYLE_LIST | CCS_NODIVIDER },
+        // A rebar container band: ReBarWindow32 hosting child ToolBars as bands.
+        // RBS_VARHEIGHT allows per-band heights; RBS_BANDBORDERS adds inter-band separators.
+        // Child toolbars are inserted as bands via RB_INSERTBAND_W after create.
+        .rebar => .{ cls_rebar, WS_CHILD | WS_VISIBLE | RBS_VARHEIGHT | RBS_BANDBORDERS },
     };
 }
 
@@ -1503,6 +1624,10 @@ pub const Window = struct {
     n_widgets: usize = 0,
     widgets: [MAX_WIDGETS]WidgetEntry = undefined, // control → child-HWND map (resize + WM_COMMAND)
     prev_radio: bool = false, // realize-walk state: was the previous HWND-creating widget a radio? (WS_GROUP)
+    /// Tab-page index being realized during `realizeTabPages` (−1 = not inside a tab-page subtree). When
+    /// ≥ 0, each WidgetEntry created by `realize` is tagged with this value so `onTabSelChange` can
+    /// show/hide page groups instead of destroying + recreating the whole widget set.
+    realize_tab_page: i16 = -1,
     /// Per-window GDI font metrics — primed once in `present` from DEFAULT_GUI_FONT and stored here
     /// so `layoutTree` can build a `LayoutContext` with `text_ctx = &self.measure_ctx` (no globals).
     /// Each `Window` instance carries its own metrics, enabling independent multi-window measurement.
@@ -1821,6 +1946,10 @@ pub const Window = struct {
                     },
                     .numericupdown => {}, // handled below (multi-HWND path)
                     .toolbar => {}, // handled below (multi-WidgetEntry path)
+                    // Rebar: the child toolbars must be realized FIRST (they become band hwndChild targets).
+                    // We handle them below — record the rebar HWND, realize each child toolbar, then call
+                    // populateRebar to insert each realized toolbar HWND as a band.
+                    .rebar => {}, // handled below (multi-step: realize children then insert as bands)
                 }
                 // NumericUpDown needs a companion updown spinner HWND: create it separately, link it to
                 // the buddy EDIT via UDM_SETBUDDY (auto-positions the spinner, resizes both), and record
@@ -1849,7 +1978,7 @@ pub const Window = struct {
                         _ = SendMessageW(spinner, UDM_SETBUDDY, @intFromPtr(child), 0);
                         _ = SendMessageW(spinner, UDM_SETPOS32, 0, @intCast(nud_pos));
                         if (self.n_widgets < self.widgets.len) {
-                            self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind, .buddy_hwnd = spinner };
+                            self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind, .buddy_hwnd = spinner, .tab_page = self.realize_tab_page };
                             self.n_widgets += 1;
                         } else {
                             _ = DestroyWindow(spinner); // widget table full: drop the spinner, keep the EDIT
@@ -1857,7 +1986,7 @@ pub const Window = struct {
                     } else {
                         // Spinner creation failed: record a plain EDIT entry (the value text still shows).
                         if (self.n_widgets < self.widgets.len) {
-                            self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind };
+                            self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = spec.kind, .tab_page = self.realize_tab_page };
                             self.n_widgets += 1;
                         }
                     }
@@ -1867,7 +1996,7 @@ pub const Window = struct {
                     // then populate the button strip and record one entry PER CHILD so WM_COMMAND(id) routes
                     // to the right prism child. Children are NOT separately realized (we stop the recursion).
                     if (self.n_widgets < self.widgets.len) {
-                        self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .toolbar };
+                        self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .toolbar, .tab_page = self.realize_tab_page };
                         self.n_widgets += 1;
                     }
                     // Button ids begin AFTER the toolbar entry itself. The first child button gets id
@@ -1888,7 +2017,7 @@ pub const Window = struct {
                             ci += 1;
                             continue;
                         }
-                        self.widgets[self.n_widgets] = .{ .control = tb_child, .hwnd = child, .kind = .toolbar };
+                        self.widgets[self.n_widgets] = .{ .control = tb_child, .hwnd = child, .kind = .toolbar, .tab_page = self.realize_tab_page };
                         self.n_widgets += 1;
                         ci += 1;
                     }
@@ -1896,6 +2025,51 @@ pub const Window = struct {
                     // Do NOT recurse: the ToolBar's children are encoded as TBBUTTON entries in the native
                     // HWND; separate HWND realize of them would create duplicate ghost controls.
                     return;
+                } else if (spec.kind == .rebar) {
+                    // A Rebar container: record the rebar HWND as one WidgetEntry (for MoveWindow), then
+                    // realize each child ToolBar as a standalone HWND (so they get their own WM_COMMAND
+                    // routing), and finally insert each toolbar HWND as a REBARBANDINFO band in the rebar.
+                    // The child toolbars must be VISIBLE (WS_VISIBLE) children of the rebar, not of the
+                    // top-level window — re-parent them to the rebar HWND with the same CreateWindowExW call
+                    // but passing `child` (the rebar HWND) as the parent. We achieve this by setting the rebar
+                    // HWND as the parent for each toolbar child's CreateWindowExW call during realize. Because
+                    // realize uses `self.hwnd` as the parent for all creates, we temporarily swap it to `child`
+                    // (the rebar HWND) for the duration of the rebar's children realize, then restore it.
+                    if (self.n_widgets < self.widgets.len) {
+                        self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .rebar, .tab_page = self.realize_tab_page };
+                        self.n_widgets += 1;
+                    }
+                    // Realize each child (typically ToolBars) with the rebar as their parent window.
+                    const saved_parent = self.hwnd;
+                    self.hwnd = child; // realize children as rebar sub-windows
+                    const n_before = self.n_widgets;
+                    for (c.vtable.children(c)) |rb_child| {
+                        self.realize(rb_child) catch {};
+                    }
+                    self.hwnd = saved_parent; // restore the top-level window as parent
+                    // Tag all entries added while we were parenting to the rebar as rebar children so
+                    // `relayout` skips their MoveWindow (the rebar manages band geometry internally).
+                    for (self.widgets[n_before..self.n_widgets]) |*we| {
+                        we.rebar_child = true;
+                    }
+                    // Collect the toolbar HWNDs realized as rebar children and insert them as bands.
+                    // We also build a parallel captions array from spec.items.
+                    var tb_hwnds: [8]HWND = [_]HWND{null} ** 8;
+                    var n_bands: usize = 0;
+                    for (self.widgets[n_before..self.n_widgets]) |we| {
+                        // The rebar bar-entry itself has kind .rebar — skip toolbar button sub-entries
+                        // by checking if the kind is .toolbar and the control IS the ToolBar root.
+                        if (we.kind != .toolbar) continue;
+                        const is_bar_entry = if (we.control.vtable.widget) |wfn| wfn(we.control).kind == .toolbar else false;
+                        if (!is_bar_entry) continue;
+                        if (n_bands < tb_hwnds.len) {
+                            tb_hwnds[n_bands] = we.hwnd;
+                            n_bands += 1;
+                        }
+                    }
+                    populateRebar(child, tb_hwnds[0..n_bands], spec.items);
+                    self.prev_radio = false;
+                    return; // children already realized above; skip the standard recursion
                 } else {
                     if (self.n_widgets < self.widgets.len) {
                         self.widgets[self.n_widgets] = .{
@@ -1904,10 +2078,19 @@ pub const Window = struct {
                             .kind = spec.kind,
                             .themed_draw = is_themed_button,
                             .theme_ptr = if (is_themed_button) spec.theme else null,
+                            .tab_page = self.realize_tab_page,
                         };
                         self.n_widgets += 1;
                     }
                     self.prev_radio = (spec.kind == .radio); // track for the next widget's WS_GROUP decision
+                    // A TabControl: pre-realize ALL page subtrees (not just the selected page that
+                    // `children()` would expose) so the per-page HWND show/hide cache is populated.
+                    // Each page's widgets are tagged with their page index (realize_tab_page) and
+                    // non-selected pages are hidden. `onTabSelChange` then shows/hides instead of rebuild.
+                    if (spec.kind == .tab) {
+                        self.realizeTabPages(c);
+                        return; // skip the standard children() recursion — realizeTabPages handled it
+                    }
                 }
             }
         } else if (c.vtable.owner_draw) {
@@ -1918,6 +2101,55 @@ pub const Window = struct {
             return;
         }
         for (c.vtable.children(c)) |child| try self.realize(child);
+    }
+
+    /// Pre-realize all tab pages for the per-page HWND show/hide cache (01KW18210). Called immediately
+    /// after the `.tab` HWND itself is created in `realize`. For each page:
+    ///   • The selected page was already laid out by `layoutTree` (the selected-page arrange path); we
+    ///     realize it normally (realize_tab_page = selected).
+    ///   • Non-selected pages are laid out here (measure + arrange into the SAME body rect the selected
+    ///     page uses) and realized hidden (SW_HIDE on every HWND created while realize_tab_page = i).
+    /// After this call, `onTabSelChange` can show/hide page widget groups instead of destroy+recreate.
+    ///
+    /// Layout for non-selected pages: we derive the body rect from the TabControl's arranged `c.rect`
+    /// using the same geometry as `arrangeFn` (strip_h rows for the tab bar, frame_pad inset) without
+    /// touching the TabControl's `selected` field — the layout is purely additive (realize-time only).
+    fn realizeTabPages(self: *Window, c: *prism.Control) void {
+        const tc: *prism.TabControl = @fieldParentPtr("control", c);
+        const n = tc.pages.len;
+        if (n == 0) return;
+        // Read the selected index via the public widget descriptor — the selected index is in
+        // spec.selected (filled by widgetFn which calls the internal selectedIndex including sig path).
+        const sel = if (c.vtable.widget) |wfn| wfn(c).selected else 0;
+        const r = c.rect;
+        const reserve_h = tc.strip_h +| tc.frame_pad;
+        const page_rect = prism.Rect{
+            .x = r.x,
+            .y = r.y +| tc.strip_h,
+            .w = if (r.w > tc.frame_pad) r.w - tc.frame_pad else 0,
+            .h = if (r.h > reserve_h) r.h - reserve_h else 0,
+        };
+        const page_avail = prism.Size{ .w = page_rect.w, .h = page_rect.h };
+        const lx = layoutPx(&self.measure_ctx);
+        // Realize every page, tagging entries with their page index.
+        for (tc.pages, 0..) |page, i| {
+            const pg = page.content;
+            if (i != sel) {
+                // Non-selected: must layout (measure + arrange) before realize.
+                _ = pg.measure(page_avail, lx);
+                pg.arrange(page_rect);
+            }
+            self.realize_tab_page = @intCast(i);
+            const n_before = self.n_widgets;
+            self.realize(pg) catch {}; // errors (e.g. InvalidUtf8 in label text) silently skipped — consistent with the normal realize path
+            // Hide every HWND created for non-selected pages (the selected page's HWNDs stay visible).
+            if (i != sel) {
+                for (self.widgets[n_before..self.n_widgets]) |e| {
+                    _ = ShowWindow(e.hwnd, SW_HIDE);
+                }
+            }
+        }
+        self.realize_tab_page = -1;
     }
 
     /// Create a `PrismOwnerDraw` child for a composite control at its arranged rect, store its `*Control` in
@@ -1948,7 +2180,7 @@ pub const Window = struct {
         data.* = .{ .control = c };
         _ = SetWindowLongPtrW(child, GWLP_USERDATA, @bitCast(@intFromPtr(data)));
         if (self.n_widgets < self.widgets.len) {
-            self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .label, .owner_draw = true, .od_data = data };
+            self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .label, .owner_draw = true, .od_data = data, .tab_page = self.realize_tab_page };
             self.n_widgets += 1;
         } else {
             std.heap.page_allocator.destroy(data);
@@ -1980,6 +2212,9 @@ pub const Window = struct {
                 if (!is_bar_entry) continue; // per-button sub-entry — skip MoveWindow
                 // This is the toolbar bar entry; fall through to MoveWindow the whole HWND below.
             }
+            // Rebar child toolbars: the rebar manages its band geometry internally — skip MoveWindow for
+            // any entry flagged as a rebar child (the rebar HWND entry is NOT flagged, so it gets moved).
+            if (e.rebar_child) continue;
             const r = e.control.rect;
             _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), @intCast(r.h), 1);
             // For a numericupdown, re-issue UDM_SETBUDDY so the spinner auto-repositions alongside the
@@ -2064,6 +2299,8 @@ pub const Window = struct {
                 // a full re-population (a noted follow-on). The toolbar HWND entry and each button-child
                 // entry share the same HWND; just clear the dirty flag — no push needed for static buttons.
                 .toolbar => {},
+                // Rebar: the container geometry is static (bands are resize-by-user); no sync push needed.
+                .rebar => {},
             }
             e.control.needs_render = false; // pushed ⇒ clean, so we don't re-push every tick
         }
@@ -2128,7 +2365,7 @@ pub const Window = struct {
             // label/edit/progress/group aren't verb-activated leaves; slider+scrollbar are WM_HSCROLL/
             // WM_VSCROLL (not WM_COMMAND); tab is WM_NOTIFY; statusbar is display-only; tree/table
             // selection is OS-driven via WM_NOTIFY (NM_*/LVN_*/TVN_*; driving prism cursor = follow-on).
-            .label, .edit, .progress, .group, .slider, .scrollbar, .tab, .statusbar, .tree, .table => {},
+            .label, .edit, .progress, .group, .slider, .scrollbar, .tab, .statusbar, .tree, .table, .rebar => {},
         }
     }
 
@@ -2141,9 +2378,35 @@ pub const Window = struct {
         if (e.kind != .tab) return;
         const sel = SendMessageW(from, TCM_GETCURSEL, 0, 0);
         if (sel < 0) return;
+        const new_page: i16 = @intCast(sel);
         const tc: *prism.TabControl = @fieldParentPtr("control", e.control);
         tc.selectTab(@intCast(sel)); // reactive: the bound Signal updates, the page subtree re-lays-out
-        self.rebuildBody(); // the live page changed ⇒ re-realize the child HWNDs for the new subtree
+        // Use the per-page HWND show/hide cache (01KW18210) when available — check whether any widget
+        // carries a non−1 tab_page tag (set by realizeTabPages). If the cache is warm (at least one
+        // cached entry exists), show/hide page groups instead of destroying + recreating the whole set.
+        var has_cache = false;
+        for (self.widgets[0..self.n_widgets]) |we| {
+            if (we.tab_page >= 0) { has_cache = true; break; }
+        }
+        if (has_cache) {
+            // Show/hide pass: hide all entries NOT on new_page, show all on new_page.
+            // Suppress painting across the whole show/hide batch so the window updates atomically.
+            _ = SendMessageW(self.hwnd, WM_SETREDRAW, 0, 0);
+            for (self.widgets[0..self.n_widgets]) |we| {
+                if (we.tab_page < 0) continue; // non-page widget (the tab strip itself etc.)
+                if (we.tab_page == new_page) {
+                    _ = ShowWindow(we.hwnd, SW_SHOW);
+                } else {
+                    _ = ShowWindow(we.hwnd, SW_HIDE);
+                }
+            }
+            _ = SendMessageW(self.hwnd, WM_SETREDRAW, 1, 0);
+            _ = RedrawWindow(self.hwnd, null, null, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        } else {
+            // Cache miss (realizeTabPages didn't run for this window, e.g. an older present() call):
+            // fall back to the original destroy+recreate path.
+            self.rebuildBody();
+        }
     }
 
     /// A trackbar (slider) thumb moved (WM_HSCROLL from a `.slider` kind). Find the Slider that owns this
@@ -2264,6 +2527,13 @@ pub const Window = struct {
                 if (e.od_data) |d| std.heap.page_allocator.destroy(d);
                 return;
             }
+        }
+        // Rebar child entries (toolbars parented to a rebar HWND, flagged `rebar_child`): the rebar's
+        // own DestroyWindow will reap all its children. Skip individual DestroyWindow for these to
+        // avoid destroying already-gone HWNDs; just free any heap data.
+        if (e.rebar_child) {
+            if (e.od_data) |d| std.heap.page_allocator.destroy(d);
+            return;
         }
         _ = DestroyWindow(e.hwnd);
         if (e.od_data) |d| std.heap.page_allocator.destroy(d);

@@ -144,6 +144,7 @@ pub const NumericUpDown = controls.NumericUpDown;
 pub const Image = controls.Image;
 pub const Expander = controls.Expander;
 pub const ToolBar = controls.ToolBar;
+pub const Rebar = controls.Rebar; // rebar container band hosting toolbars (→ win32 ReBarWindow32)
 pub const StatusBar = controls.StatusBar; // bottom-docked text-pane strip (→ win32 msctls_statusbar32)
 // Modal-message + menu neutral MODELS (transient interaction / command structures, not retained controls).
 pub const message_box = controls.message_box; // prism.message_box.Request / .Result / .messageBox-via-backend
