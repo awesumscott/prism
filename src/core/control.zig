@@ -63,6 +63,10 @@ pub const WidgetKind = enum {
     toolbar, // horizontal button strip (ToolBar → win32 ToolbarWindow32 via TB_ADDBUTTONS; the descriptor
     // carries `items` (the button labels, one per child with a non-empty text); clicking a button id fires
     // .invoke on the matching child. GUESS-LIST: TB_* / TBBUTTON constants for the next real-Windows pass.
+    rebar, // a rebar container band that hosts one or more toolbars (Rebar → win32 REBARCLASSNAME); the
+    // descriptor carries `items` (the toolbar band captions, one per child ToolBar) and `text` (the rebar
+    // frame caption, if any). Children are realized inside REBARBANDINFO bands. GUESS-LIST: all RB_*/RBS_*
+    // constants for the next real-Windows pass.
 };
 
 /// One node of a `.tree` descriptor's flattened forest: its `label`, its `depth` (0 = a root), and whether
