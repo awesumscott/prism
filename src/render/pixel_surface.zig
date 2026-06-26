@@ -714,13 +714,97 @@ pub fn paintControl(
     adapter: *CellAdapter,
 ) void {
     if (root.hasPaint()) {
-        const r = root.rect; // arranged PIXEL rect (the caller measured/arranged on a pixel LayoutContext)
-        var painter = PixelPainter.init(ps, .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h });
-        root.paint(&painter, root.rect, theme);
+        // Native root: paint its frame, THEN descend the MIXED subtree (a native container's cell or
+        // native children each render independently — `paintNode`). The PURE seam ignores the backend
+        // policy entirely (S1 contract: dispatch on `hasPaint()` alone, no theme.pixel gate), so the walk
+        // runs in `.pure` mode — each node paints iff it `hasPaint()`, else its cells rasterize per-region.
+        // The root's own rect is the initial clip.
+        paintNode(root, ps, theme, adapter, .pure, pixelRectOf(root.rect), false);
     } else {
         // Fallback: the control rendered its cells into `adapter.surface`; rasterize them to pixels.
+        // Whole-surface flush — byte-identical to the pre-recursion behaviour (the dual-mode invariant).
         adapter.flush();
     }
+}
+
+/// Convert a layout `Rect` (the arrange unit — PIXEL coords on the pixel backend) to a `PixelRect`.
+fn pixelRectOf(r: core.Rect) PixelRect {
+    return .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h };
+}
+
+/// How the recursive walk decides a node's backend. `.pure` is the S1 seam — paint iff `hasPaint()`,
+/// ignoring the theme.pixel gate (the no-policy `paintControl` entry). `.policy` resolves the S7
+/// `BackendPolicy` against the theme per node (the `paintControlPolicy` entry); within a `.native`
+/// surface this still defers to `hasPaint()`, but a force-cell/cell-theme surface never reaches the
+/// recursion (it whole-flushes up front), so a `.policy` node here is always on a `.native` surface.
+const Dispatch = union(enum) {
+    pure,
+    policy: BackendPolicy,
+
+    /// Does `node` paint natively under this dispatch + theme? `.pure` ⇒ purely `hasPaint()`. `.policy` ⇒
+    /// the resolved backend must be `.native` AND the node must `hasPaint()`.
+    fn paintsNative(self: Dispatch, node: *const core.Control, theme: *const core.Theme) bool {
+        if (!node.hasPaint()) return false;
+        return switch (self) {
+            .pure => true,
+            .policy => |p| p.resolve(theme) == .native,
+        };
+    }
+};
+
+/// The recursive mixed-subtree painter (the S1-gap closer flagged by S6/S9): walk the control tree
+/// drawing each node through its resolved backend, interleaving native frames and cell rasterization
+/// correctly. Invariants:
+///
+///   * **clip nesting** — every node is clipped to `clip` (its ancestor chain's intersected rects); a
+///     child clips to `clip ∩ child.rect`, so a child can never paint outside its parent.
+///   * **no double-flush** — a cell region is flushed by exactly the TOPMOST cell node covering it.
+///     `ancestor_flushed` carries "an ancestor already rasterized my cells": a cell node with it set
+///     SKIPS its own flush but still recurses, so a NATIVE descendant under a cell parent can overpaint
+///     its pixels (native > cell > native composites). A native node paints only its OWN frame (not its
+///     children's cells), so it clears the flag for its children — they flush/paint afresh.
+///   * **dual-mode** — in the `.cell` backend (cell theme or force-cell surface) the backend resolves
+///     `.cell` for EVERY node (policy is per-surface), so the root flushes the whole surface once and
+///     no recursion runs: byte-identical to the legacy flat flush.
+fn paintNode(
+    node: *const core.Control,
+    ps: *PixelSurface,
+    theme: *const core.Theme,
+    adapter: *CellAdapter,
+    dispatch: Dispatch,
+    clip: PixelRect,
+    ancestor_flushed: bool,
+) void {
+    const node_clip = intersectRect(clip, pixelRectOf(node.rect));
+    if (node_clip.w == 0 or node_clip.h == 0) return; // fully clipped away — nothing of this node shows
+
+    if (dispatch.paintsNative(node, theme)) {
+        // Native node: paint its OWN frame clipped to its rect, then descend. It painted no child cells,
+        // so children start with ancestor_flushed = false (they rasterize/paint themselves).
+        var painter = PixelPainter.init(ps, node_clip);
+        node.paint(&painter, node.rect, theme);
+        for (node.vtable.children(node)) |child| {
+            paintNode(child, ps, theme, adapter, dispatch, node_clip, false);
+        }
+    } else {
+        // Cell node/subtree. Its cell `render` already painted this whole subtree's cells into
+        // `adapter.surface` (the caller's up-front render). Flush THIS node's region unless an ancestor
+        // already covered it — then recurse so any NATIVE descendant can overpaint its pixels.
+        if (!ancestor_flushed) adapter.flushRegion(node_clip);
+        for (node.vtable.children(node)) |child| {
+            paintNode(child, ps, theme, adapter, dispatch, node_clip, true);
+        }
+    }
+}
+
+/// Intersect two pixel rects (saturating; empty result has w or h == 0).
+fn intersectRect(a: PixelRect, b: PixelRect) PixelRect {
+    const x0 = @max(a.x, b.x);
+    const y0 = @max(a.y, b.y);
+    const x1 = @min(a.x +| a.w, b.x +| b.w);
+    const y1 = @min(a.y +| a.h, b.y +| b.h);
+    if (x0 >= x1 or y0 >= y1) return .{ .x = x0, .y = y0, .w = 0, .h = 0 };
+    return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
 }
 
 /// Render `root` into `ps` under an explicit S7 `BackendPolicy` — the LAYERED dual-mode dispatch
@@ -750,13 +834,15 @@ pub fn paintControlPolicy(
     policy: BackendPolicy,
 ) void {
     const backend = policy.resolve(theme);
-    if (backend == .native and root.hasPaint()) {
-        const r = root.rect; // arranged PIXEL rect (measured/arranged on a pixel LayoutContext)
-        var painter = PixelPainter.init(ps, .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h });
-        root.paint(&painter, root.rect, theme);
-    } else {
+    if (backend == .cell) {
+        // Force-cell surface / cell theme: EVERY node resolves cell (the policy is per-surface), so the
+        // whole tree is one cell flush — byte-identical to the legacy flat path (the dual-mode invariant).
         adapter.flush();
+        return;
     }
+    // `.native` backend: recurse the MIXED subtree under the policy. The root's rect is the initial clip;
+    // nothing above has flushed it yet (ancestor_flushed = false).
+    paintNode(root, ps, theme, adapter, .{ .policy = policy }, pixelRectOf(root.rect), false);
 }
 
 /// `paintControlPolicy` driving the SURFACE's own `backend_policy` field — the ergonomic entry point for a
@@ -823,13 +909,41 @@ pub const CellAdapter = struct {
     /// `cell_h` come from `ps.metrics.font`. `glyphDraw` rasterizes the glyph into a
     /// `cell_w × cell_h` pixel block from that origin, painting both lit and background pixels.
     pub fn flush(self: *CellAdapter) void {
+        // The whole-surface flush is `flushRegion` over the surface's full pixel extent. Keeping it a
+        // thin wrapper means the recursive mixed-subtree dispatch (`paintNode`) and the flat fallback
+        // share ONE rasterizer — a fully-cell tree flushed via `flushRegion` is byte-identical to this
+        // (the dual-mode invariant): the region just spans every cell.
+        self.flushRegion(.{ .x = 0, .y = 0, .w = self.ps.width, .h = self.ps.height });
+    }
+
+    /// Flush ONLY the cells whose pixel cell-block intersects `region` (surface-absolute pixel coords)
+    /// — the cell-subtree rasterizer for the mixed native/cell recursion (`paintNode`). A cell-only
+    /// node/subtree under a native parent has already rendered its cells into `surface` (the caller's
+    /// up-front `root.render(&adapter.surface)`); this paints exactly the cells covering that node's
+    /// arranged pixel rect into the pixel buffer, leaving the rest for siblings/native nodes.
+    ///
+    /// Cell granularity: a cell whose `cell_w × cell_h` block overlaps `region` at all is emitted whole
+    /// (the adapter is a cell grid — it cannot paint a partial glyph). `region` is therefore snapped
+    /// OUTWARD to cell boundaries. `glyphDraw` clips each block to the surface, never `region`, so a
+    /// glyph at the edge still draws fully — acceptable because arrange places a control's cells inside
+    /// its own rect, and abutting siblings tile the same grid (no overlap to corrupt).
+    pub fn flushRegion(self: *CellAdapter, region: PixelRect) void {
         const ps = self.ps;
         const cw = @as(u32, ps.metrics.font.cell_w);
         const ch_px = @as(u32, ps.metrics.line_height);
-        var cy: u16 = 0;
-        while (cy < self.surface.h) : (cy += 1) {
-            var cx: u16 = 0;
-            while (cx < self.surface.w) : (cx += 1) {
+        if (region.w == 0 or region.h == 0 or cw == 0 or ch_px == 0) return;
+        // Snap the pixel region to the covering cell range (outward): first cell = floor(start/size),
+        // last cell = ceil(end/size). Half-open in cells.
+        const rx1 = region.x +| region.w;
+        const ry1 = region.y +| region.h;
+        const cx_lo: u16 = @intCast(@min(region.x / cw, std.math.maxInt(u16)));
+        const cy_lo: u16 = @intCast(@min(region.y / ch_px, std.math.maxInt(u16)));
+        const cx_hi: u16 = @intCast(@min((rx1 + cw - 1) / cw, self.surface.w));
+        const cy_hi: u16 = @intCast(@min((ry1 + ch_px - 1) / ch_px, self.surface.h));
+        var cy: u16 = cy_lo;
+        while (cy < cy_hi) : (cy += 1) {
+            var cx: u16 = cx_lo;
+            while (cx < cx_hi) : (cx += 1) {
                 const cell = self.surface.at(cx, cy);
                 if (cell.cont) continue; // covered by the wide-glyph to its left
                 const px = @as(u32, cx) * cw;
@@ -1842,4 +1956,327 @@ test "PixelSurface.drawTextAtlas: clips at surface boundary and clip args" {
     ps.drawTextAtlas(&ga.test_atlas, 0, 0, 6, 8, "iWAi", 0xFFFFFF, 0x000000);
     // clip_x1 > surface width is clamped to surface width — no OOB.
     ps.drawTextAtlas(&ga.test_atlas, 0, 0, 9999, 9999, "iW", 0xFFFFFF, 0x000000);
+}
+
+// ── paintNode recursion — mixed native/cell subtrees (the S1-gap closer: S6/S9 flagged) ────────────
+//
+// Stubs that let a test compose an ARBITRARY native↑/cell↓ tree with controllable arranged rects. The
+// real controls' measure/arrange bake cell insets; here a test sets `control.rect` directly (PIXEL
+// coords, cell-grid-aligned where a cell leaf must land) so the geometry is exact and the assertions
+// pin specific pixels. The frame stub paints only its 1px border ring (interior untouched, so a child
+// shows through); the cell leaf renders a known glyph cell; both report whether their body ran.
+
+/// A native container: paints a 1px border ring in `accent` (resolved), leaves the interior untouched,
+/// and exposes `kids` as children so the dispatcher descends. Mirrors a real Border/GroupBox/Card frame.
+const FrameStub = struct {
+    control: core.Control,
+    kids: []const *core.Control,
+    painted: bool = false,
+
+    const vtable = core.Control.VTable{
+        .measure = measureFn,
+        .arrange = arrangeFn,
+        .render = renderFn,
+        .children = childrenFn,
+        .paint = paintFn,
+    };
+    fn init(kids: []const *core.Control) FrameStub {
+        return .{ .control = .{ .vtable = &vtable }, .kids = kids };
+    }
+    fn measureFn(_: *core.Control, avail: core.Size, _: core.LayoutContext) core.Size {
+        return avail;
+    }
+    fn arrangeFn(_: *core.Control, _: core.Rect) void {}
+    fn renderFn(_: *const core.Control, _: *core.Surface) void {}
+    fn childrenFn(c: *const core.Control) []const *core.Control {
+        const self: *const FrameStub = @fieldParentPtr("control", c);
+        return self.kids;
+    }
+    fn paintFn(c: *const core.Control, painter_op: *anyopaque, rect: core.Rect, theme: *const core.Theme) void {
+        const self: *FrameStub = @constCast(@fieldParentPtr("control", c));
+        self.painted = true;
+        const painter = PixelPainter.from(painter_op);
+        const ink = painter.resolveColor(theme.color(.accent), false);
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        // 1px ring: top/left/right/bottom edges only (interior left for the child to show through).
+        painter.fillRect(.{ .x = r.x, .y = r.y, .w = r.w, .h = 1 }, ink);
+        painter.fillRect(.{ .x = r.x, .y = r.y +| r.h -| 1, .w = r.w, .h = 1 }, ink);
+        painter.fillRect(.{ .x = r.x, .y = r.y, .w = 1, .h = r.h }, ink);
+        painter.fillRect(.{ .x = r.x +| r.w -| 1, .y = r.y, .w = 1, .h = r.h }, ink);
+    }
+};
+
+/// A native leaf: fills its WHOLE arranged rect with `danger` (resolved). Used to prove a native child
+/// of a native parent paints directly to pixels AND is clipped inside the parent.
+const FillStub = struct {
+    control: core.Control,
+    painted: bool = false,
+    const vtable = core.Control.VTable{
+        .measure = mFn,
+        .arrange = aFn,
+        .render = rFn,
+        .children = cFn,
+        .paint = pFn,
+    };
+    fn init() FillStub {
+        return .{ .control = .{ .vtable = &vtable } };
+    }
+    fn mFn(_: *core.Control, avail: core.Size, _: core.LayoutContext) core.Size {
+        return avail;
+    }
+    fn aFn(_: *core.Control, _: core.Rect) void {}
+    fn rFn(_: *const core.Control, _: *core.Surface) void {}
+    fn cFn(_: *const core.Control) []const *core.Control {
+        return &.{};
+    }
+    fn pFn(c: *const core.Control, painter_op: *anyopaque, rect: core.Rect, theme: *const core.Theme) void {
+        const self: *FillStub = @constCast(@fieldParentPtr("control", c));
+        self.painted = true;
+        const painter = PixelPainter.from(painter_op);
+        const ink = painter.resolveColor(theme.color(.danger), false);
+        painter.fillRect(.{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h }, ink);
+    }
+};
+
+/// A paintless cell leaf rendering a glyph cell at a given cell coordinate — its `render` writes into the
+/// CellAdapter surface (the caller's up-front render), and the dispatcher rasterizes its region. `cell_x`/
+/// `cell_y` are where it draws so the test can place it under a frame's interior.
+const CellLeafStub = struct {
+    control: core.Control,
+    cell_x: u16,
+    cell_y: u16,
+    glyph: []const u8,
+    const vtable = core.Control.VTable{
+        .measure = mFn,
+        .arrange = aFn,
+        .render = rFn,
+        .children = cFn,
+        // no .paint ⇒ always cell
+    };
+    fn init(cx: u16, cy: u16, glyph: []const u8) CellLeafStub {
+        return .{ .control = .{ .vtable = &vtable }, .cell_x = cx, .cell_y = cy, .glyph = glyph };
+    }
+    fn mFn(_: *core.Control, avail: core.Size, _: core.LayoutContext) core.Size {
+        return avail;
+    }
+    fn aFn(_: *core.Control, _: core.Rect) void {}
+    fn cFn(_: *const core.Control) []const *core.Control {
+        return &.{};
+    }
+    fn rFn(c: *const core.Control, s: *core.Surface) void {
+        const self: *const CellLeafStub = @fieldParentPtr("control", c);
+        s.putCluster(self.cell_x, self.cell_y, self.glyph, 1, .default, .default);
+    }
+};
+
+test "paintNode (a): native frame containing a CELL leaf — frame native AND the text rasterized inside" {
+    // The headline gap: a native container that paints its frame AND descends into a cell child. Frame
+    // at (0,0) 24×24 px (3×3 cells at 8px); the cell leaf 'h' lands at cell (1,1) = pixel (8,8), inside.
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var ps = try PixelSurface.init(testing.allocator, 24, 24);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    var leaf = CellLeafStub.init(1, 1, "h"); // cell (1,1) = the frame interior
+    leaf.control.rect = .{ .x = 8, .y = 8, .w = 8, .h = 8 };
+    var kids = [_]*core.Control{&leaf.control};
+    var frame = FrameStub.init(&kids);
+    frame.control.rect = .{ .x = 0, .y = 0, .w = 24, .h = 24 };
+
+    // Caller contract: render the cell tree into the adapter first (the leaf writes its 'h' cell).
+    leaf.control.render(&adapter.surface);
+
+    paintControl(&frame.control, &ps, core.default_theme, &adapter);
+
+    try testing.expect(frame.painted); // the frame painted natively
+    const accent = default_pixel_theme.color(.accent);
+    // Frame ring present (native): top-left corner + a top-edge pixel.
+    try testing.expectEqual(accent, ps.get(0, 0));
+    try testing.expectEqual(accent, ps.get(12, 0));
+    try testing.expectEqual(accent, ps.get(23, 23)); // bottom-right corner
+    // Interior just inside the ring is NOT inked by the frame (left for the child).
+    try testing.expectEqual(@as(Rgba, 0), ps.get(4, 4));
+    // The CELL leaf 'h' rasterized at cell (1,1): 'h' (0x68) row 0 = 0xE0 → cols 0,1,2 lit at px (8,9,10), y=8.
+    const fg = default_pixel_theme.fg;
+    try testing.expectEqual(fg, ps.get(8, 8));
+    try testing.expectEqual(fg, ps.get(9, 8));
+    try testing.expectEqual(fg, ps.get(10, 8));
+}
+
+test "paintNode (b): native frame with a NATIVE child — both native, child clipped inside the parent" {
+    var ps = try PixelSurface.init(testing.allocator, 24, 24);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    var child = FillStub.init();
+    child.control.rect = .{ .x = 8, .y = 8, .w = 8, .h = 8 }; // interior block
+    var kids = [_]*core.Control{&child.control};
+    var frame = FrameStub.init(&kids);
+    frame.control.rect = .{ .x = 0, .y = 0, .w = 24, .h = 24 };
+
+    paintControl(&frame.control, &ps, core.default_theme, &adapter);
+
+    try testing.expect(frame.painted);
+    try testing.expect(child.painted); // the native child painted directly to pixels
+    const accent = default_pixel_theme.color(.accent);
+    const danger = default_pixel_theme.color(.danger);
+    try testing.expectEqual(accent, ps.get(0, 0)); // frame ring
+    try testing.expectEqual(danger, ps.get(8, 8)); // child fill (its own rect)
+    try testing.expectEqual(danger, ps.get(15, 15)); // child fill far corner (8+8-1)
+    try testing.expectEqual(@as(Rgba, 0), ps.get(16, 16)); // outside the child, interior untouched
+}
+
+test "paintNode (b'): a NATIVE child arranged OUTSIDE its parent is clipped to the parent's rect" {
+    // Clip nesting: the child's rect pokes past the parent; the dispatcher clips it to parent∩child so it
+    // can never paint outside the parent. Parent (0,0,16,16); child arranged (8,8,16,16) → only (8..15) shows.
+    var ps = try PixelSurface.init(testing.allocator, 32, 32);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    var child = FillStub.init();
+    child.control.rect = .{ .x = 8, .y = 8, .w = 16, .h = 16 }; // extends to (24,24), past the parent
+    var kids = [_]*core.Control{&child.control};
+    var frame = FrameStub.init(&kids);
+    frame.control.rect = .{ .x = 0, .y = 0, .w = 16, .h = 16 };
+
+    paintControl(&frame.control, &ps, core.default_theme, &adapter);
+
+    const danger = default_pixel_theme.color(.danger);
+    try testing.expectEqual(danger, ps.get(15, 15)); // inside the parent → painted
+    try testing.expectEqual(@as(Rgba, 0), ps.get(16, 16)); // past the parent's edge → CLIPPED, untouched
+    try testing.expectEqual(@as(Rgba, 0), ps.get(23, 23)); // child's nominal far corner → clipped away
+}
+
+test "paintNode (c): 3-deep mix native>cell>native composites correctly" {
+    // native FRAME ⊃ cell FRAME-ish leaf ⊃ native FILL. The middle node is cell (rasterized), and the
+    // native grandchild must STILL paint natively over the flushed cells (the ancestor_flushed handoff).
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var ps = try PixelSurface.init(testing.allocator, 32, 32);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    // Grandchild: a native fill at cell (2,2) = pixel (16,16), 8×8.
+    var gchild = FillStub.init();
+    gchild.control.rect = .{ .x = 16, .y = 16, .w = 8, .h = 8 };
+    var g_kids = [_]*core.Control{&gchild.control};
+
+    // Middle: a CELL node (no paint) that renders a glyph at cell (1,1)=pixel(8,8) AND owns the native
+    // grandchild as a child. A paintless container: its cell render writes its own cell; the dispatcher
+    // flushes its region, then descends to the native grandchild.
+    const CellContainer = struct {
+        control: core.Control,
+        kids: []const *core.Control,
+        const vt = core.Control.VTable{
+            .measure = m,
+            .arrange = a,
+            .render = r,
+            .children = ch,
+            // no .paint ⇒ cell
+        };
+        fn m(_: *core.Control, avail: core.Size, _: core.LayoutContext) core.Size {
+            return avail;
+        }
+        fn a(_: *core.Control, _: core.Rect) void {}
+        fn r(_: *const core.Control, s: *core.Surface) void {
+            s.putCluster(1, 1, "h", 1, .default, .default); // cell (1,1) = pixel (8,8), the interior
+        }
+        fn ch(c: *const core.Control) []const *core.Control {
+            const self: *const @This() = @fieldParentPtr("control", c);
+            return self.kids;
+        }
+    };
+    // The middle node is arranged in the frame's INTERIOR (8,8)..(24,24) — so its region flush never
+    // clobbers the frame's outer ring (a real cell child of a frame is inset, not coincident with it).
+    var middle = CellContainer{ .control = .{ .vtable = &CellContainer.vt }, .kids = &g_kids };
+    middle.control.rect = .{ .x = 8, .y = 8, .w = 16, .h = 16 };
+    var m_kids = [_]*core.Control{&middle.control};
+
+    var frame = FrameStub.init(&m_kids);
+    frame.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 32 };
+
+    // Up-front cell render (the middle node's 'h' cell).
+    middle.control.render(&adapter.surface);
+
+    paintControl(&frame.control, &ps, core.default_theme, &adapter);
+
+    try testing.expect(frame.painted);
+    try testing.expect(gchild.painted);
+    const accent = default_pixel_theme.color(.accent);
+    const danger = default_pixel_theme.color(.danger);
+    const fg = default_pixel_theme.fg;
+    try testing.expectEqual(accent, ps.get(0, 0)); // outer native frame ring
+    // Middle cell node rasterized its 'h' at cell (1,1) = pixel (8,8): cols 0,1,2 lit.
+    try testing.expectEqual(fg, ps.get(8, 8));
+    try testing.expectEqual(fg, ps.get(10, 8));
+    // Native grandchild painted OVER the flushed cells at (16,16): danger fill present.
+    try testing.expectEqual(danger, ps.get(16, 16));
+    try testing.expectEqual(danger, ps.get(23, 23));
+}
+
+test "paintNode (d): the fully-cell tree is BYTE-IDENTICAL to the legacy flat flush (dual-mode invariant)" {
+    // A native-backend surface but a wholly paintless tree → every node rasterizes via the adapter. The
+    // result must equal `adapter.flush()` over the whole surface (the pre-recursion behaviour). Render the
+    // same cell scene twice and compare pixel buffers: recursion path vs a direct whole-surface flush.
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+
+    // Reference: direct whole-surface flush.
+    var ps_ref = try PixelSurface.init(testing.allocator, 24, 16);
+    defer ps_ref.deinit(testing.allocator);
+    ps_ref.theme = &default_pixel_theme;
+    var adapter_ref = try CellAdapter.init(testing.allocator, &ps_ref);
+    defer adapter_ref.deinit(testing.allocator);
+    adapter_ref.surface.putCluster(0, 0, "h", 1, .default, .default);
+    adapter_ref.surface.putCluster(1, 1, "i", 1, .default, .default);
+    adapter_ref.flush();
+
+    // Recursion: a paintless cell container holding two paintless cell leaves, dispatched via paintControl.
+    var ps_rec = try PixelSurface.init(testing.allocator, 24, 16);
+    defer ps_rec.deinit(testing.allocator);
+    ps_rec.theme = &default_pixel_theme;
+    var adapter_rec = try CellAdapter.init(testing.allocator, &ps_rec);
+    defer adapter_rec.deinit(testing.allocator);
+
+    var l0 = CellLeafStub.init(0, 0, "h");
+    l0.control.rect = .{ .x = 0, .y = 0, .w = 8, .h = 8 };
+    var l1 = CellLeafStub.init(1, 1, "i");
+    l1.control.rect = .{ .x = 8, .y = 8, .w = 8, .h = 8 };
+    var kids = [_]*core.Control{ &l0.control, &l1.control };
+
+    // A paintless root container so the WHOLE tree is cell (the dual-mode case): `paintControl` takes the
+    // legacy whole-surface flush — the path that must stay byte-identical.
+    const PaintlessRoot = struct {
+        control: core.Control,
+        kids: []const *core.Control,
+        const vt = core.Control.VTable{ .measure = m, .arrange = a, .render = r, .children = ch };
+        fn m(_: *core.Control, avail: core.Size, _: core.LayoutContext) core.Size {
+            return avail;
+        }
+        fn a(_: *core.Control, _: core.Rect) void {}
+        fn r(_: *const core.Control, _: *core.Surface) void {}
+        fn ch(c: *const core.Control) []const *core.Control {
+            const self: *const @This() = @fieldParentPtr("control", c);
+            return self.kids;
+        }
+    };
+    var proot = PaintlessRoot{ .control = .{ .vtable = &PaintlessRoot.vt }, .kids = &kids };
+    proot.control.rect = .{ .x = 0, .y = 0, .w = 24, .h = 16 };
+
+    // Up-front render both leaves into the recursion adapter, then dispatch (paintless root ⇒ whole flush).
+    l0.control.render(&adapter_rec.surface);
+    l1.control.render(&adapter_rec.surface);
+    paintControl(&proot.control, &ps_rec, core.default_theme, &adapter_rec);
+
+    // Byte-identical buffers.
+    try testing.expectEqualSlices(u32, ps_ref.pixels, ps_rec.pixels);
 }

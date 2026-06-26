@@ -191,8 +191,9 @@ pub const Card = struct {
     /// The content child is descended by the dispatcher, not painted here.
     ///
     /// CHILD DESCENT: this paints ONLY the surface + frame + title, NOT `self.child` (the pixel dispatcher
-    /// owns child descent). The cell `render` descends the child itself; the pixel `paintControl` does not
-    /// yet recurse for a mixed native/cell subtree (S1's flagged follow-on) — see the report's OPEN_QUESTION.
+    /// owns child descent). The cell `render` descends the child itself; the pixel dispatcher (`paintNode`)
+    /// now recurses for a mixed native/cell subtree — after this paints, the child paints native or
+    /// cell-rasterizes at its arranged rect, clipped inside this card.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const Card = @fieldParentPtr("control", c);
         const painter = PixelPainter.from(painter_opaque);

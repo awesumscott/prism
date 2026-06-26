@@ -193,6 +193,25 @@ removed; it is the fallback *and* a deliberate aesthetic). Chosen over a `Render
 threaded through one render body because you cannot rasterize a `Border`/`Button` frame from its cell
 output — native needs a *separate* paint body anyway, so a second vtable is the honest shape.
 
+**Mixed-subtree dispatch — the recursion (`paintNode`).** A native container (Border/GroupBox/Card/
+TabControl) paints its *frame* natively but must still show its *children* — which may each be native or
+cell, independently. So the pixel dispatch is a **recursive tree walk**, not a flat root-only dispatch:
+for each node, if it paints native, draw its frame clipped to its arranged pixel rect, then descend into
+its children (each resolved native-or-cell afresh); if it's a cell node, rasterize its subtree through the
+`CellAdapter`. Three invariants make the interleave correct: **clip nesting** — every node clips to its
+ancestor chain's intersected rects (`clip ∩ node.rect`), so a child can never paint outside its parent;
+**no double-flush** — a cell region is rasterized by exactly the *topmost* cell node covering it (an
+`ancestor_flushed` flag threads "my cells were already flushed", and a cell node so-marked skips its flush
+but still recurses, so a *native descendant under a cell parent* can overpaint its pixels — native > cell >
+native composites); **dual-mode** — backend selection is per-*surface* (the policy resolves the same for
+every node), so a force-cell / cell-theme surface never enters the recursion at all: the root takes the
+single whole-surface `CellAdapter.flush()`, byte-identical to the legacy flat path. A cell subtree under a
+native parent is rasterized by `CellAdapter.flushRegion(pixelRect)`: the caller renders the whole cell tree
+into the adapter's cell surface up front (unchanged contract), and the dispatcher flushes only the cells
+covering that node's arranged pixel rect (snapped *outward* to cell boundaries — the adapter is a cell grid,
+so a cell child of a native frame must be arranged in the frame's interior, inset off the frame's own
+pixels, exactly as the cell `render` already insets it).
+
 **Backend selection — theme-default + program-override.** A `Theme` carries *both* cell tokens (palette,
 the one-color bevel `Theme.bevelCell`) *and* native-widget metrics (the lit/shadow `Theme.bevel(elevation)`
 already RESERVED here for exactly this, plus border/corner/padding widths + a font style). The active
@@ -215,6 +234,20 @@ parallel dependency of the interactive demo, not of the render slices themselves
 a third live render path (cell-terminal, cell-framebuffer, native-pixel) — the cell-fallback keeps the
 test surface bounded (an unported control needs no native test), but each ported control carries a golden
 pixel-buffer test.
+
+**Open question — the arrange-unit contract for a REAL mixed tree** (pick-up trigger: S10, the first
+real native-container-over-cell-child scene). The mixed-subtree recursion (`paintNode`) is correct *given
+consistent rects*: a native node interprets `control.rect` as raw pixels; a cell node's region is rasterized
+by `CellAdapter.flushRegion`, which maps that pixel rect back to the cell grid the cell `render` wrote into.
+For those two to agree, a cell child's pixel rect must land on cell boundaries matching where its cell
+`render` placed its glyphs. With a single arrange pass that holds only if the arrange unit makes cell
+positions cell-aligned in pixels — i.e. arrange on the **pixel** `LayoutContext` (a Border inset = one glyph
+× one line = `cell_w × line_height`), so the child lands at pixel `(8,8) = cell (1,1)`, AND the cell tree is
+rendered into the adapter from that *same* arrange. The container paint bodies (S6) and the recursion are
+ready; what S10 must establish is that the scene arranges the whole tree once on the pixel context (not the
+cell context) before the up-front `render(&adapter.surface)` + `paintControl`, so the cell-render cell coords
+and the native pixel rects coincide. (The stub host-tests pin the recursion by constructing rects that
+already satisfy this; the real-control end-to-end proof is S10's.)
 
 The slice ladder lives in the tracker (the native-widget render arc); this section is the *why*.
 

@@ -311,8 +311,9 @@ pub const SplitView = struct {
     /// the dispatcher, not painted here.
     ///
     /// CHILD DESCENT: this paints ONLY the sash, NOT `first`/`second` (the pixel dispatcher owns child
-    /// descent). The cell `render` descends both children itself; the pixel `paintControl` does not yet
-    /// recurse for a mixed native/cell subtree (S1's flagged follow-on) — see the OPEN_QUESTION in the report.
+    /// descent). The cell `render` descends both children itself; the pixel dispatcher (`paintNode`) now
+    /// recurses for a mixed native/cell subtree — after the sash paints, each pane paints native or
+    /// cell-rasterizes at its arranged rect, clipped to its half.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const SplitView = @fieldParentPtr("control", c);
         const painter = PixelPainter.from(painter_opaque);
