@@ -7,10 +7,16 @@
 //! Format: linear 32-bit `0x00RRGGBB`, pitch pixels per row (stride ≥ width). Same format as
 //! `Framebuffer` in `framebuffer.zig` so the two can share palettes and DIB contracts.
 //!
-//! **Font-metrics hook.** `FontMetrics` is the seam for a future TTF/atlas rasterizer. Today
-//! the default (`font8x8_metrics`) wraps the existing `BitmapFont` for measurement + glyph draw.
-//! A TTF-atlas backend replaces `FontMetrics.textWidth`/`glyphDraw` here without touching
-//! control code. (Building the TTF atlas is a follow-on: see TODO.md "Fonts / atlas".)
+//! **Font-metrics hook.** `FontMetrics` is the seam for a TTF/atlas rasterizer. The default
+//! (`font8x8_metrics`) wraps the existing `BitmapFont` for measurement + glyph draw. A TTF-atlas
+//! backend replaces `FontMetrics.textWidth`/`glyphDraw` here without touching control code. Use
+//! `glyph_atlas.atlasMetrics(ctx)` to build a `FontMetrics` from a `GlyphAtlas`.
+//!
+//! **Atlas integration.** `atlasLayoutContext(atlas, ctx)` builds a `core.LayoutContext` whose
+//! `textWidth` uses the atlas's proportional advances and `line_height` comes from the atlas —
+//! the pixel LayoutContext for the native-widget arc (rendering-projections.md §2). Pair with
+//! `PixelSurface.drawTextAtlas` for proportional text rendering that respects per-glyph `v_start`
+//! (multi-row atlas support). The atlas must remain alive for the lifetime of the LayoutContext.
 //!
 //! **`LayoutContext` factory.** `layoutContext(metrics)` returns a `core.LayoutContext` whose
 //! `textWidth` and `line_height` are pixel-based. Pass this into `control.measure()` to get
@@ -24,19 +30,28 @@
 //! untouched (surface.zig's promise: "the same controls render into a pixel Surface instead").
 //!
 //! A richer per-control native-draw path (proportional text, stroked frames) is the deep
-//! follow-on — rendering-projections.md §2 "Self-rendered pixel". TTF atlas: TODO.md "Fonts/atlas".
+//! follow-on — rendering-projections.md §2 "Self-rendered pixel".
 //!
 //! See `docs/rendering-projections.md` + `docs/design/theming.md` for the design context.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
 const fb = @import("framebuffer.zig");
+const ga = @import("glyph_atlas.zig");
 
 const BitmapFont = fb.BitmapFont;
 pub const font8x8 = fb.font8x8;
 pub const font8x16 = fb.font8x16;
 pub const default_palette = fb.default_palette;
 pub const paletteIndex = fb.paletteIndex;
+
+// Re-export atlas types so callers can use `pixel_surface.GlyphAtlas` without a separate import.
+pub const GlyphAtlas = ga.GlyphAtlas;
+pub const GlyphEntry = ga.GlyphEntry;
+pub const AtlasContext = ga.AtlasContext;
+pub const OwnedAtlas = ga.OwnedAtlas;
+pub const atlasMetrics = ga.atlasMetrics;
+pub const drawTextPixelAtlas = ga.drawTextPixelAtlas;
 
 // ── Rgba ────────────────────────────────────────────────────────────────────────────────────────
 
@@ -231,6 +246,36 @@ pub fn layoutContext(metrics: FontMetrics) core.LayoutContext {
     };
 }
 
+/// Build a pixel `core.LayoutContext` driven by a `GlyphAtlas`. This is the proportional-text
+/// path for the native-widget arc (rendering-projections.md §2): the `LayoutContext` returned
+/// here uses the atlas's per-glyph advances for `textWidth` and the atlas's `line_height` for
+/// the line metric — producing pixel-unit desired sizes that honour variable-width glyphs.
+///
+/// `ctx` must be a `*const AtlasContext` pointing at `atlas` (or any atlas you want to measure
+/// with). The `AtlasContext` and the `GlyphAtlas` must both outlive the returned `LayoutContext`.
+///
+/// To render proportional text into a `PixelSurface` using the same atlas, call
+/// `ps.drawTextAtlas(atlas, x, y, clip_x1, clip_y1, str, fg, bg)`.
+///
+/// Example:
+/// ```zig
+/// var atlas_ctx = pixel_surface.AtlasContext{ .atlas = &my_atlas };
+/// const pctx = pixel_surface.atlasLayoutContext(&my_atlas, &atlas_ctx);
+/// const desired = root.measure(avail_px, pctx);
+/// root.arrange(.{ .x = 0, .y = 0, .w = desired.w, .h = desired.h });
+/// ps.drawTextAtlas(&my_atlas, 0, 0, ps.width, ps.height, "Hello", theme.fg, theme.bg);
+/// ```
+pub fn atlasLayoutContext(atlas: *const GlyphAtlas, ctx: *const AtlasContext) core.LayoutContext {
+    _ = atlas; // the atlas is indirected through ctx.atlas; passed for clarity at call sites
+    return .{
+        .textWidthFn = ga.atlasTextWidthFn,
+        .text_ctx = ctx,
+        .line_height = ctx.atlas.line_height,
+        .unit_w = 1,
+        .unit_h = 1,
+    };
+}
+
 // ── PixelRect ───────────────────────────────────────────────────────────────────────────────────
 
 /// A pixel-coordinate rectangle (half-open: `[x, x+w) × [y, y+h)`). Uses `u32` coordinates
@@ -362,6 +407,28 @@ pub const PixelSurface = struct {
             cx +|= cw;
             i += seq_len;
         }
+    }
+
+    /// Draw a UTF-8 string using a `GlyphAtlas` for proportional, multi-row-safe rendering.
+    /// This is the preferred path for atlas text — it uses `glyph_atlas.drawTextPixelAtlas`
+    /// directly, honouring each glyph's `v_start` (multi-row atlas) and variable `advance`.
+    ///
+    /// `clip_x1` / `clip_y1` are the exclusive right/bottom clip edges (same contract as
+    /// `drawTextPixel`). The draw is clipped to `self.width × self.height` as well.
+    pub fn drawTextAtlas(
+        self: *PixelSurface,
+        atlas: *const GlyphAtlas,
+        x: u32,
+        y: u32,
+        clip_x1: u32,
+        clip_y1: u32,
+        str: []const u8,
+        fg: Rgba,
+        bg: Rgba,
+    ) void {
+        const cx1 = @min(clip_x1, self.width);
+        const cy1 = @min(clip_y1, self.height);
+        ga.drawTextPixelAtlas(self.pixels, self.pitch, atlas, x, y, cx1, cy1, str, fg, bg);
     }
 };
 
@@ -1036,4 +1103,70 @@ test "PixelPainter: draws are clipped to the control's arranged rect" {
     // put() outside the clip is a no-op.
     painter.put(0, 0, 0xFF0000);
     try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+}
+
+// ── Atlas integration tests ──────────────────────────────────────────────────────────────────────
+
+test "atlasLayoutContext: textWidth uses atlas advances, line_height from atlas" {
+    // atlasLayoutContext builds a pixel LayoutContext whose textWidth uses the atlas proportional
+    // advances. This is the font-metric seam for the native-widget arc (proportional text).
+    var ctx = AtlasContext{ .atlas = &ga.test_atlas };
+    const lctx = atlasLayoutContext(&ga.test_atlas, &ctx);
+    // "iW" = 4 + 9 = 13 px (atlas advances) — narrower than 2 × 8 = 16 px fixed-cell.
+    try testing.expectEqual(@as(u16, 13), lctx.textWidth("iW"));
+    try testing.expectEqual(@as(u16, 0), lctx.textWidth(""));
+    // line_height comes from test_atlas.line_height = 8.
+    try testing.expectEqual(@as(u16, 8), lctx.line_height);
+    // unit_w / unit_h must be 1 (pixel LayoutContext).
+    try testing.expectEqual(@as(u16, 1), lctx.unit_w);
+    try testing.expectEqual(@as(u16, 1), lctx.unit_h);
+}
+
+test "atlasLayoutContext: measures proportionally narrower than font8x8_metrics" {
+    // Load-bearing: the atlas LayoutContext must produce narrower measures than fixed-cell for
+    // strings with narrow glyphs. Proves proportional width is wired through to layout.
+    const ctrls = @import("../controls/controls.zig");
+    var tb = ctrls.TextBlock.init("iW");
+
+    var ctx = AtlasContext{ .atlas = &ga.test_atlas };
+    const atlas_ctx = atlasLayoutContext(&ga.test_atlas, &ctx);
+    const fixed_ctx = layoutContext(font8x8_metrics);
+
+    const d_atlas = tb.control.measure(.{ .w = 200, .h = 200 }, atlas_ctx);
+    const d_fixed = tb.control.measure(.{ .w = 200, .h = 200 }, fixed_ctx);
+    // "iW": atlas = 13px, fixed-cell = 16px. Atlas desired_w < fixed desired_w.
+    try testing.expect(d_atlas.w < d_fixed.w);
+    try testing.expectEqual(@as(u16, 13), d_atlas.w);
+    try testing.expectEqual(@as(u16, 16), d_fixed.w);
+}
+
+test "PixelSurface.drawTextAtlas: draws into surface using atlas proportional advances" {
+    // Draw "iW" via drawTextAtlas. 'i' is at atlas u_start=0, v_start=0, bearing_x=1.
+    // With bearing_y=6 and line_height=8: ink_dy = 0 + (8 - 6) = 2. Ink at col ink_dx+gx:
+    // ink_dx = 0 + bearing_x(1) = 1; 'i' glyph has ink at gx=1 → pixel col = 1+1 = 2, row 2.
+    // 'W' starts at pen_x=4 (advance of 'i'). 'W' has bearing_y=6 → ink_dy=2. First ink row
+    // of 'W' (u_start=6, gx=0 in sheet → sheet col 6, row 0 = 255) lands at px=4, py=2.
+    const W = 13;
+    const H = 8;
+    var ps = try PixelSurface.init(testing.allocator, W, H);
+    defer ps.deinit(testing.allocator);
+
+    ps.drawTextAtlas(&ga.test_atlas, 0, 0, W, H, "iW", 0xFFFFFF, 0x000000);
+
+    // 'i' ink at (col=2, row=2) must be fg=white.
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
+    // 'W' first-row ink at (col=4, row=2) must be fg=white.
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(4, 2));
+    // Col=3 (gap between 'i' and 'W' backgrounds) must be bg=black.
+    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(3, 2));
+}
+
+test "PixelSurface.drawTextAtlas: clips at surface boundary and clip args" {
+    // Surface 6×8. drawTextAtlas with clip_x1=6, clip_y1=8 → surface bounds = effective clip.
+    var ps = try PixelSurface.init(testing.allocator, 6, 8);
+    defer ps.deinit(testing.allocator);
+    // No panic, no OOB write.
+    ps.drawTextAtlas(&ga.test_atlas, 0, 0, 6, 8, "iWAi", 0xFFFFFF, 0x000000);
+    // clip_x1 > surface width is clamped to surface width — no OOB.
+    ps.drawTextAtlas(&ga.test_atlas, 0, 0, 9999, 9999, "iW", 0xFFFFFF, 0x000000);
 }

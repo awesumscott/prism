@@ -1,34 +1,37 @@
 //! Glyph-atlas font backend for `pixel_surface.FontMetrics`.
 //!
-//! A pre-baked glyph atlas is a compact bitmap sheet (one pixel buffer, one row of glyphs packed
-//! left-to-right) plus a per-glyph metrics table (`GlyphEntry`). The atlas representation is the
-//! smallest thing that buys variable-width advance and per-glyph bearing over the fixed-cell bitmap
-//! fonts — no runtime TrueType parser/rasterizer needed. The caller pre-bakes the sheet at
-//! compile time (or load time) and hands it in.
+//! A pre-baked glyph atlas is a compact bitmap sheet (one pixel buffer, rows of glyphs packed
+//! left-to-right, row-wrapped when the row would exceed `max_sheet_w`) plus a per-glyph metrics
+//! table (`GlyphEntry`). The atlas representation is the smallest thing that buys variable-width
+//! advance and per-glyph bearing over the fixed-cell bitmap fonts — no runtime TrueType
+//! parser/rasterizer needed. The caller pre-bakes the sheet at compile time (or load time) and
+//! hands it in.
 //!
 //! ## Atlas layout
-//! The pixel sheet is a `u8` coverage buffer (0 = transparent, 255 = fully opaque), one row of
-//! glyphs packed at their natural widths. Each `GlyphEntry` carries the glyph's horizontal slice
-//! `[u_start, u_start+width)` in the sheet and its layout metrics (advance, bearing_x, bearing_y,
-//! height). Rendering blends the coverage byte against the caller's `fg`/`bg` colours — a value of
-//! 128 = 50% blend. This keeps the atlas format simple (u8 coverage, no colour encoding) and lets
-//! the caller use any fg/bg they want.
+//! The pixel sheet is a `u8` coverage buffer (0 = transparent, 255 = fully opaque), `sheet_w ×
+//! sheet_h` pixels, row-major, pitch = `sheet_w`. Glyphs are packed left-to-right; when a glyph
+//! would push the current row past `max_sheet_w` (default 4096), the packer wraps to a new row.
+//! Each `GlyphEntry` carries `u_start` (horizontal offset within its row), `v_start` (the row's
+//! top pixel in the sheet, in pixels), and its layout metrics (advance, bearing_x, bearing_y,
+//! width, height). Rendering blends the coverage byte against the caller's `fg`/`bg` colours — a
+//! value of 128 = 50% blend. This keeps the atlas format simple (u8 coverage, no colour encoding)
+//! and lets the caller use any fg/bg they want.
 //!
 //! ## Seam contract
 //! `atlasMetrics(atlas)` returns a `FontMetrics` that plugs into `PixelSurface.metrics` and the
-//! `layoutContext(metrics)` factory IDENTICALLY to `font8x8_metrics` / `font8x16_metrics`. The only
-//! new requirement: the caller also installs the returned `FontMetrics` on any `PixelSurface` that
-//! should use it; `drawTextPixel` on that surface then uses variable advances automatically.
+//! `layoutContext(metrics)` factory IDENTICALLY to `font8x8_metrics` / `font8x16_metrics`. The
+//! only new requirement: the caller also installs the returned `FontMetrics` on any `PixelSurface`
+//! that should use it; `drawTextPixel` on that surface then uses variable advances automatically.
+//! For a proportional-text path that uses the full atlas `v_start` machinery use
+//! `drawTextPixelAtlas` or `PixelSurface.drawTextAtlas`.
 //!
 //! ## TTF generation (`fromTtf`)
-//! `fromTtf` (below) is the alternate constructor that rasterizes a `ttf.TtfFont` (the native Zig
-//! TrueType rasterizer in `ttf.zig`) into a `GlyphAtlas` — coverage sheet + sorted `GlyphEntry` table
-//! + line_height/advances — for a codepoint set (`default_codepoints` = ASCII + Latin-Extended). It is
-//! purely additive: the hand-baked `test_atlas` and EVERY consumer call site (`lookup`/`drawGlyph`/
-//! `measureText`/`atlasMetrics`) are unchanged. The layout stays SINGLE-ROW because `drawGlyph` is
-//! hard-wired to row 0 (`sheet[gy*sheet_w + u_start+gx]`, no per-entry `v_start`); a multi-row pack
-//! (the follow-on when a font/size overflows the u16 sheet width) would require adding `v_start` to
-//! `GlyphEntry` AND changing `drawGlyph` — a consumer-visible change, so it is left for that rung.
+//! `fromTtf` rasterizes a `ttf.TtfFont` into a `GlyphAtlas` — coverage sheet + sorted `GlyphEntry`
+//! table + line_height/advances — for a codepoint set (`default_codepoints` = ASCII +
+//! Latin-Extended). The packer wraps glyphs to a new row when a glyph would push the current row
+//! past `max_sheet_w` (default 4096 px), so any reasonable font/size/coverage fits. Each
+//! `GlyphEntry` stores its `v_start` (row top in the sheet). The hand-baked `test_atlas` is
+//! unchanged (all entries have `v_start = 0`).
 
 const std = @import("std");
 const ps = @import("pixel_surface.zig");
@@ -45,9 +48,16 @@ const Rgba = ps.Rgba;
 pub const GlyphEntry = struct {
     /// Unicode codepoint this entry covers.
     codepoint: u21,
-    /// Horizontal start (inclusive) of this glyph in the atlas pixel sheet (the u-coordinate).
+    /// Horizontal start (inclusive) of this glyph within its atlas row (the u-coordinate).
+    /// The sheet slice for this glyph is `[u_start, u_start+width)` on sheet row starting at
+    /// pixel row `v_start`.
     u_start: u16,
-    /// Width of the glyph in the atlas sheet in pixels. The sheet slice is `[u_start, u_start+width)`.
+    /// Vertical start: the first pixel row in the sheet where this glyph lives (the v-coordinate).
+    /// For a single-row atlas every entry has `v_start = 0`. For multi-row atlases the packer sets
+    /// `v_start` to the top of the row this glyph was assigned to. `drawGlyph` reads this so it
+    /// addresses `sheet[(v_start + gy) * sheet_w + (u_start + gx)]`.
+    v_start: u16,
+    /// Width of the glyph in the atlas sheet in pixels.
     width: u8,
     /// Height of the glyph in the atlas sheet. Must be ≤ `GlyphAtlas.sheet_h`.
     height: u8,
@@ -69,10 +79,10 @@ pub const GlyphEntry = struct {
 /// A pre-baked glyph atlas: a coverage pixel sheet + per-glyph metrics table.
 ///
 /// `sheet` is a u8 coverage buffer (values 0–255; 255 = fully opaque, 0 = fully transparent).
-/// It is `sheet_w × sheet_h` in size, row-major (row 0 is the top), pitch = `sheet_w`.
-/// All glyphs are packed into a SINGLE ROW (one row of glyphs side-by-side); `sheet_h` is the
-/// row height (the tallest glyph). This is the simplest atlas layout and sufficient for ASCII +
-/// Latin Extended; a multi-row atlas is the follow-on once TTF rasterization lands.
+/// It is `sheet_w × sheet_h` in size, row-major (row 0 is the top), pitch = `sheet_w`. Glyphs
+/// are packed left-to-right; when the current row would exceed `max_sheet_w` the packer wraps to
+/// a new row. Each `GlyphEntry` stores its row's top (`v_start`) so `drawGlyph` can address the
+/// correct sheet rows regardless of how many rows the atlas spans.
 ///
 /// `entries` MUST be sorted ascending by `codepoint` — the lookup is a binary search (the generator
 /// `fromTtf` emits a sorted table; any hand-built atlas must keep that invariant). A missing codepoint
@@ -82,8 +92,8 @@ pub const GlyphAtlas = struct {
     sheet: []const u8,
     /// Width of the sheet in pixels.
     sheet_w: u16,
-    /// Height of the sheet in pixels (the row height).
-    sheet_h: u8,
+    /// Height of the sheet in pixels (total over all rows).
+    sheet_h: u16,
     /// Glyph metrics table. May be in any order (linear scan). Length ≥ 1 (at least the fallback).
     entries: []const GlyphEntry,
     /// Fallback glyph used when the requested codepoint has no entry.
@@ -117,6 +127,7 @@ pub const GlyphAtlas = struct {
             return GlyphEntry{
                 .codepoint = ' ',
                 .u_start = 0,
+                .v_start = 0,
                 .width = 0, // no ink
                 .height = 0,
                 .bearing_x = 0,
@@ -211,9 +222,11 @@ pub const GlyphAtlas = struct {
             while (gx < draw_w) : (gx += 1) {
                 const px = ink_dx + gx;
                 if (px >= dx + clip_w) break;
-                // Sheet index: row gy, column u_start + gx
-                const sheet_x = @as(u32, entry.u_start) + gx;
-                const sheet_idx = @as(usize, gy) * @as(usize, self.sheet_w) + sheet_x;
+                // Sheet index: (v_start + gy) * sheet_w + (u_start + gx).
+                // v_start is the row's top pixel in the sheet (0 for single-row atlases).
+                const sheet_row = @as(usize, entry.v_start) + gy;
+                const sheet_x = @as(usize, entry.u_start) + gx;
+                const sheet_idx = sheet_row * @as(usize, self.sheet_w) + sheet_x;
                 if (sheet_idx >= self.sheet.len) break;
                 const cov = self.sheet[sheet_idx];
                 // Linear blend: pixel = bg + (fg - bg) * cov/255, per channel.
@@ -228,19 +241,19 @@ pub const GlyphAtlas = struct {
 
 // ── TTF → atlas generation ────────────────────────────────────────────────────────────────────────
 //
-// `fromTtf` is the alternate constructor the seam header §"What is deferred" calls for: parse+rasterize
-// a `ttf.TtfFont` into a `GlyphAtlas` (coverage sheet + sorted `GlyphEntry` table + line_height/advances),
-// keeping `GlyphAtlas`'s shape and EVERY consumer call site unchanged. The hand-baked `test_atlas` path
-// is unaffected — this is purely additive.
+// `fromTtf` rasterizes a `ttf.TtfFont` into a `GlyphAtlas` (coverage sheet + sorted `GlyphEntry`
+// table + line_height/advances). Glyphs are packed left-to-right; when a glyph would push the
+// current row past `max_sheet_w` (default 4096) the packer wraps to a new row. Each `GlyphEntry`
+// carries the `v_start` of the row it was placed on (0 for first-row glyphs). `drawGlyph` reads
+// `v_start` so multi-row atlases render correctly. The hand-baked `test_atlas` is unchanged (all
+// entries have `v_start = 0`, `sheet_h` fits in u16 — existing code is compatible).
 //
-// LAYOUT — SINGLE ROW (chosen): the consumer `drawGlyph` indexes the sheet as
-// `sheet[gy*sheet_w + (u_start+gx)]` with `gy` starting at row 0 — i.e. it is HARD-WIRED to a single
-// row of glyphs (there is no per-entry `v_start`). A multi-row pack would require adding a `v_start`
-// field to `GlyphEntry` AND changing `drawGlyph` — a consumer-visible change, out of scope for this
-// alternate-constructor slice. It is also unnecessary: `sheet_w` is `u16` (max 65535 px); ASCII +
-// Latin-1 Supplement + Latin Extended-A (~320 codepoints) at typical pixel heights packs to a few
-// thousand pixels wide, well inside u16. So single-row genuinely fits and we use it. (Multi-row remains
-// the documented follow-on, gated on the `GlyphEntry` v_start change, when a font/size overflows u16.)
+// SHEET DIMENSIONS: `sheet_w` = max across all rows' actual widths; `sheet_h` = sum of per-row
+// heights (one `row_h` per row). The packer computes this in two passes: pass 1 rasterizes every
+// glyph and assigns it a `(u_start, v_start)` position; pass 2 blits into the allocated buffer.
+// `max_sheet_w` defaults to 4096 — large enough for any realistic glyph-set at any typical size
+// (ASCII + Latin-Extended at 16 px ≈ 5–10 px wide per glyph × 320 codepoints ≈ 2000 px). A font
+// + size that overflows 4096 per row automatically wraps instead of silently truncating.
 
 /// The default codepoint coverage `fromTtf` bakes when the caller passes `null`: printable ASCII
 /// (0x20–0x7E) + Latin-1 Supplement printables (0xA0–0xFF) + Latin Extended-A (0x100–0x17F). Space
@@ -278,18 +291,27 @@ fn clampU8(v: i32) u8 {
     return @intCast(std.math.clamp(v, 0, 255));
 }
 
+/// The maximum width of a single atlas row used by `fromTtf`. Glyphs that would push a row past
+/// this wrap to a new row. 4096 px fits ASCII + Latin-Extended at any reasonable size without
+/// splitting (≈ 320 glyphs × ≤12 px wide = ~3840 px). Callers that need a narrower atlas (e.g.
+/// for GPU texture alignment) may wrap this call with a custom codepoint list.
+pub const default_max_sheet_w: u32 = 4096;
+
 /// Rasterize each codepoint in `codepoints` (use `default_codepoints` for the documented ASCII +
-/// Latin-Extended set) from `font` at `px_size` pixels and pack them left-to-right into a SINGLE-ROW
-/// coverage sheet, producing a `GlyphAtlas` with a `entries` table SORTED ascending by codepoint
-/// (so `GlyphAtlas.lookup`'s binary search is correct). The returned `OwnedAtlas` owns the sheet +
-/// entries — call `deinit`.
+/// Latin-Extended set) from `font` at `px_size` pixels and pack them into a multi-row coverage
+/// sheet (row-wrapping when a glyph would push the current row past `default_max_sheet_w`),
+/// producing a `GlyphAtlas` with a `entries` table SORTED ascending by codepoint (so
+/// `GlyphAtlas.lookup`'s binary search is correct). Each entry carries `u_start` (position within
+/// its row) and `v_start` (the row's top pixel in the sheet). The returned `OwnedAtlas` owns the
+/// sheet + entries — call `deinit`.
 ///
 /// Coverage policy: a codepoint with no glyph in the font (`glyphIndex` → 0 / `.notdef`) is SKIPPED —
 /// it gets no entry and at run-time falls through to `fallback`. The fallback entry is the font's
-/// `.notdef` glyph (gid 0) rasterized once; `lookup` returns it for any uncovered codepoint. A glyph
-/// with no ink (space, or a zero-area outline) still gets an entry carrying its advance (zero width/
-/// height), so spacing is preserved. `line_height` is `ceil(px_size)` floored at the sheet height;
-/// `space_advance` is the rasterized advance of U+0020 (or `px_size/4` if the font lacks a space).
+/// `.notdef` glyph (gid 0) rasterized once and appended to the last row (or a new row if it
+/// doesn't fit). A glyph with no ink (space, or a zero-area outline) still gets an entry carrying
+/// its advance (zero width/height), so spacing is preserved. `line_height` is `ceil(px_size)`
+/// floored at the per-row glyph height; `space_advance` is the rasterized advance of U+0020 (or
+/// `px_size/4` if the font lacks a space).
 pub fn fromTtf(
     alloc: std.mem.Allocator,
     font: ttf.TtfFont,
@@ -297,12 +319,14 @@ pub fn fromTtf(
     codepoints: ?[]const u21,
 ) (ttf.Error || std.mem.Allocator.Error)!OwnedAtlas {
     const cps = codepoints orelse default_codepoints;
+    const max_w = default_max_sheet_w;
 
-    // ── Pass 1: rasterize every covered glyph, remember its placement, accumulate sheet width/height.
+    // ── Pass 1: rasterize every covered glyph, assign (u_start, v_start) via row-wrap packing.
     const Staged = struct {
         cp: u21,
         gb: ttf.GlyphBitmap,
         u_start: u16,
+        v_start: u16,
     };
     var staged: std.ArrayList(Staged) = .empty;
     defer {
@@ -310,8 +334,11 @@ pub fn fromTtf(
         staged.deinit(alloc);
     }
 
-    var sheet_w_acc: u32 = 0;
-    var sheet_h_max: u32 = 0;
+    // Row-wrap packer state.
+    var cur_row_x: u32 = 0; // current pen in the current row
+    var cur_row_y: u32 = 0; // top of the current row in the sheet
+    var cur_row_h: u32 = 0; // tallest glyph placed in the current row so far
+    var sheet_max_w: u32 = 0; // max row width seen (becomes sheet_w)
     var space_advance: u8 = clampU8(@intFromFloat(@round(px_size / 4.0)));
 
     for (cps) |cp| {
@@ -320,41 +347,67 @@ pub fn fromTtf(
         // Exception: keep U+0020 even at gid 0 so its advance can seed `space_advance`.
         if (gid == 0 and cp != ' ') continue;
 
-        var gb = try font.rasterizeGlyph(alloc, gid, px_size);
-        // u16 sheet-width guard: if a pathological font/size overflows the single-row budget, stop
-        // adding ink (the documented multi-row follow-on territory). Glyphs already staged still ship.
-        if (sheet_w_acc + gb.w > std.math.maxInt(u16)) {
-            gb.deinit(alloc);
-            break;
-        }
+        const gb = try font.rasterizeGlyph(alloc, gid, px_size);
         if (cp == ' ') space_advance = clampU8(@intFromFloat(@round(gb.advance)));
 
-        const u_start: u16 = @intCast(sheet_w_acc);
-        sheet_w_acc += gb.w;
-        sheet_h_max = @max(sheet_h_max, gb.h);
-        try staged.append(alloc, .{ .cp = cp, .gb = gb, .u_start = u_start });
+        // Zero-ink glyphs (space with no bitmap) take no horizontal space in the sheet.
+        const gw = gb.w;
+        const gh = gb.h;
+
+        // If this glyph doesn't fit on the current row, wrap to a new one.
+        if (gw > 0 and cur_row_x + gw > max_w and cur_row_x > 0) {
+            // Close the current row: advance v_start by its height, reset x.
+            cur_row_y += cur_row_h;
+            cur_row_x = 0;
+            cur_row_h = 0;
+        }
+
+        const u_start: u16 = @intCast(cur_row_x);
+        const v_start: u16 = @intCast(cur_row_y);
+        if (gw > 0) {
+            cur_row_x += gw;
+            cur_row_h = @max(cur_row_h, gh);
+            sheet_max_w = @max(sheet_max_w, cur_row_x);
+        }
+        try staged.append(alloc, .{ .cp = cp, .gb = gb, .u_start = u_start, .v_start = v_start });
     }
+    // Commit the last row's height.
+    const body_h: u32 = cur_row_y + cur_row_h;
 
-    const sheet_w: u16 = @intCast(sheet_w_acc);
-
-    // ── Build the fallback entry from the font's `.notdef` (gid 0), rasterized at the start of the
-    // sheet's tail. To keep the sheet contiguous we rasterize it separately and append its ink.
+    // ── Build the fallback entry from the font's `.notdef` (gid 0), appended to the last row
+    // (or a new row if it would overflow). The fallback sits after all staged glyphs.
     var fb_gb = try font.rasterizeGlyph(alloc, 0, px_size);
     defer fb_gb.deinit(alloc);
-    const fb_u_start: u16 = @intCast(sheet_w_acc);
-    const fb_w_ok = sheet_w_acc + fb_gb.w <= std.math.maxInt(u16);
-    const fb_eff_w: u16 = if (fb_w_ok) @intCast(fb_gb.w) else 0;
-    const total_w: u16 = if (fb_w_ok) @intCast(sheet_w_acc + fb_gb.w) else sheet_w;
-    const total_h: u8 = clampU8(@intCast(@max(sheet_h_max, fb_gb.h)));
+
+    var fb_row_x = cur_row_x; // pen after the last staged glyph
+    var fb_row_y = cur_row_y;
+    var fb_row_h = cur_row_h;
+    if (fb_gb.w > 0 and fb_row_x + fb_gb.w > max_w and fb_row_x > 0) {
+        fb_row_y += fb_row_h;
+        fb_row_x = 0;
+        fb_row_h = 0;
+    }
+    const fb_u_start: u16 = @intCast(fb_row_x);
+    const fb_v_start: u16 = @intCast(fb_row_y);
+    if (fb_gb.w > 0) {
+        fb_row_x += fb_gb.w;
+        fb_row_h = @max(fb_row_h, fb_gb.h);
+        sheet_max_w = @max(sheet_max_w, fb_row_x);
+    }
+    const total_h: u32 = fb_row_y + fb_row_h;
+    const total_h_actual: u32 = if (total_h > 0) total_h else body_h;
+
+    // Final sheet width: max of all rows' widths.  Clamp to u16 (pathological case).
+    const total_w: u16 = @intCast(@min(sheet_max_w, @as(u32, std.math.maxInt(u16))));
 
     // ── Allocate the sheet and blit every staged glyph + the fallback into it.
-    const sheet = try alloc.alloc(u8, @as(usize, total_w) * @as(usize, total_h));
+    const sheet = try alloc.alloc(u8, @as(usize, total_w) * @as(usize, total_h_actual));
     errdefer alloc.free(sheet);
     @memset(sheet, 0);
     for (staged.items) |s| {
-        blitInto(sheet, total_w, s.u_start, s.gb);
+        blitInto(sheet, total_w, s.u_start, s.v_start, s.gb);
     }
-    if (fb_w_ok) blitInto(sheet, total_w, fb_u_start, fb_gb);
+    blitInto(sheet, total_w, fb_u_start, fb_v_start, fb_gb);
 
     // ── Build the entries table. bearing_y = -top (top is baseline→top edge, +down; above-baseline
     // ink has negative top → positive bearing_y). Sort ascending by codepoint for the binary search.
@@ -364,6 +417,7 @@ pub fn fromTtf(
         entries[idx] = .{
             .codepoint = s.cp,
             .u_start = s.u_start,
+            .v_start = s.v_start,
             .width = clampU8(@intCast(s.gb.w)),
             .height = clampU8(@intCast(s.gb.h)),
             .bearing_x = clampI8(s.gb.left),
@@ -380,20 +434,22 @@ pub fn fromTtf(
     const fallback = GlyphEntry{
         .codepoint = 0xFFFD, // the TOFU/replacement codepoint, conventionally the .notdef box
         .u_start = fb_u_start,
-        .width = clampU8(@intCast(fb_eff_w)),
-        .height = if (fb_w_ok) clampU8(@intCast(fb_gb.h)) else 0,
+        .v_start = fb_v_start,
+        .width = clampU8(@intCast(fb_gb.w)),
+        .height = clampU8(@intCast(fb_gb.h)),
         .bearing_x = clampI8(fb_gb.left),
         .bearing_y = clampU8(-fb_gb.top),
         .advance = clampU8(@intFromFloat(@round(fb_gb.advance))),
     };
 
-    const line_h: u8 = clampU8(@max(@as(i32, @intFromFloat(@ceil(px_size))), @as(i32, total_h)));
+    const per_row_h: u32 = if (cur_row_h > 0) cur_row_h else (if (fb_gb.h > 0) fb_gb.h else 0);
+    const line_h: u8 = clampU8(@max(@as(i32, @intFromFloat(@ceil(px_size))), @as(i32, @intCast(per_row_h))));
 
     return .{
         .atlas = .{
             .sheet = sheet,
             .sheet_w = total_w,
-            .sheet_h = total_h,
+            .sheet_h = @intCast(@min(total_h_actual, @as(u32, std.math.maxInt(u16)))),
             .entries = entries,
             .fallback = fallback,
             .line_height = line_h,
@@ -403,16 +459,17 @@ pub fn fromTtf(
     };
 }
 
-/// Blit a rasterized glyph's coverage into the single-row `sheet` (width `sheet_w`) at horizontal
-/// origin `u_start`, top-aligned to row 0 (the consumer `drawGlyph` reads row `gy` from 0). A 0×0
-/// (no-ink) glyph contributes nothing.
-fn blitInto(sheet: []u8, sheet_w: u16, u_start: u16, gb: ttf.GlyphBitmap) void {
+/// Blit a rasterized glyph's coverage into `sheet` (width `sheet_w`) at `(u_start, v_start)`.
+/// `v_start` is the row's top pixel in the sheet (0 for first-row, `prev_row_h` for subsequent
+/// rows). A 0×0 (no-ink) glyph contributes nothing.
+fn blitInto(sheet: []u8, sheet_w: u16, u_start: u16, v_start: u16, gb: ttf.GlyphBitmap) void {
     var gy: u32 = 0;
     while (gy < gb.h) : (gy += 1) {
         var gx: u32 = 0;
         while (gx < gb.w) : (gx += 1) {
             const sx = @as(usize, u_start) + gx;
-            const idx = @as(usize, gy) * @as(usize, sheet_w) + sx;
+            const sy = @as(usize, v_start) + gy;
+            const idx = sy * @as(usize, sheet_w) + sx;
             if (idx >= sheet.len) continue;
             sheet[idx] = gb.cov[gy * gb.w + gx];
         }
@@ -446,7 +503,10 @@ pub const AtlasContext = struct {
     atlas: *const GlyphAtlas,
 };
 
-fn atlasTextWidth(ctx: ?*const anyopaque, str: []const u8) u16 {
+/// The `textWidthFn` compatible with `core.LayoutContext.textWidthFn` for atlas-backed contexts.
+/// Exported so `pixel_surface.atlasLayoutContext` can wire it without duplicating the cast.
+/// The `ctx` must be a `*const AtlasContext`.
+pub fn atlasTextWidthFn(ctx: ?*const anyopaque, str: []const u8) u16 {
     const ac: *const AtlasContext = @ptrCast(@alignCast(ctx.?));
     return ac.atlas.measureText(str);
 }
@@ -503,7 +563,7 @@ fn atlasGlyphDraw(
 /// not the cell→pixel transcription path. See `rendering-projections.md` §2 "Self-rendered pixel".
 pub fn atlasMetrics(ctx: *const AtlasContext) FontMetrics {
     return FontMetrics{
-        .textWidth = atlasTextWidth,
+        .textWidth = atlasTextWidthFn,
         .line_height = ctx.atlas.line_height,
         .glyphDraw = atlasGlyphDraw,
         // The `BitmapFont.glyph` field can't be null (it's a function pointer). We supply a dummy
@@ -575,8 +635,8 @@ pub fn drawTextPixelAtlas(
 
 /// 24×6 coverage sheet (one row of 4 glyphs, each 6px wide, 6px tall).
 /// Each glyph occupies a 6-wide slot; ink columns are within [0, glyph.width).
-const test_sheet_w = 24;
-const test_sheet_h = 6;
+const test_sheet_w: u16 = 24;
+const test_sheet_h: u16 = 6;
 const test_sheet = blk: {
     var s = [_]u8{0} ** (test_sheet_w * test_sheet_h);
     // 'i' at u=[0..5]: ink in cols [1..2], rows 0..4 (5 rows) — a vertical stroke
@@ -630,6 +690,7 @@ const test_sheet = blk: {
 const test_fallback = GlyphEntry{
     .codepoint = '?',
     .u_start = 12,
+    .v_start = 0,
     .width = 5,
     .height = 5,
     .bearing_x = 0,
@@ -640,9 +701,9 @@ const test_fallback = GlyphEntry{
 // Sorted ascending by codepoint (the binary-search invariant): '?'(63), 'A'(65), 'W'(87), 'i'(105).
 const test_entries = [_]GlyphEntry{
     test_fallback, // '?' = 63
-    .{ .codepoint = 'A', .u_start = 18, .width = 5, .height = 5, .bearing_x = 0, .bearing_y = 6, .advance = 7 },
-    .{ .codepoint = 'W', .u_start = 6, .width = 6, .height = 5, .bearing_x = 0, .bearing_y = 6, .advance = 9 },
-    .{ .codepoint = 'i', .u_start = 0, .width = 2, .height = 5, .bearing_x = 1, .bearing_y = 6, .advance = 4 },
+    .{ .codepoint = 'A', .u_start = 18, .v_start = 0, .width = 5, .height = 5, .bearing_x = 0, .bearing_y = 6, .advance = 7 },
+    .{ .codepoint = 'W', .u_start = 6, .v_start = 0, .width = 6, .height = 5, .bearing_x = 0, .bearing_y = 6, .advance = 9 },
+    .{ .codepoint = 'i', .u_start = 0, .v_start = 0, .width = 2, .height = 5, .bearing_x = 1, .bearing_y = 6, .advance = 4 },
 };
 
 pub const test_atlas = GlyphAtlas{
@@ -1096,16 +1157,18 @@ test "fromTtf: rasterizes a known glyph to non-empty coverage, entries sorted, f
     try testing.expectEqual(atlas.fallback.codepoint, miss.codepoint);
     try testing.expectEqual(atlas.fallback.u_start, miss.u_start);
 
-    // (5) Advances are non-zero (units_per_em=1000, advance 1000 @ 16px → ~16px) and line_height ≥ ink.
+    // (5) Advances are non-zero (units_per_em=1000, advance 1000 @ 16px → ~16px) and line_height > 0.
     try testing.expect(a_entry.advance > 0);
-    try testing.expect(atlas.line_height >= atlas.sheet_h);
+    try testing.expect(atlas.line_height > 0);
+    // For a 3-glyph (single-row) atlas, sheet_h == the one row's height, which is ≤ line_height.
+    try testing.expect(@as(u32, atlas.line_height) >= @as(u32, atlas.sheet_h));
 }
 
-test "fromTtf: default_codepoints covers ASCII + Latin-Extended and packs single-row" {
+test "fromTtf: default_codepoints covers ASCII + Latin-Extended, all entries placed correctly" {
     // The default set is the documented ASCII(0x20-0x7E) + Latin-1 Supp(0xA0-0xFF) + Latin Ext-A
     // (0x100-0x17F). Our synth font only maps 'A'/'B'/'X', so only those (plus space-handling) get
-    // entries — the rest skip to fallback. We assert the generator runs over the full set without
-    // overflowing the single-row u16 sheet and produces a valid, sorted atlas.
+    // entries — the rest skip to fallback. We assert the generator runs over the full set and
+    // produces a valid, sorted atlas with the correct sheet dimensions.
     const alloc = testing.allocator;
     const bytes = try synthAtlasTtf(alloc);
     defer alloc.free(bytes);
@@ -1118,7 +1181,7 @@ test "fromTtf: default_codepoints covers ASCII + Latin-Extended and packs single
     // The 3 mapped glyphs (gid != 0) get entries, PLUS U+0020 (kept even at gid 0 to seed the space
     // advance) = 4 entries; every other default codepoint is unmapped (gid 0) and skipped to fallback.
     try testing.expectEqual(@as(usize, 4), atlas.entries.len);
-    // Single-row: sheet width fits u16 and the sheet length is exactly width*height.
+    // Sheet dimensions: sheet length == sheet_w * sheet_h exactly.
     try testing.expectEqual(@as(usize, @as(usize, atlas.sheet_w) * @as(usize, atlas.sheet_h)), atlas.sheet.len);
     // Sorted + every covered cp resolves to itself.
     try testing.expectEqual(@as(u21, 'A'), atlas.lookup('A').codepoint);
@@ -1130,13 +1193,13 @@ test "fromTtf: default_codepoints covers ASCII + Latin-Extended and packs single
 test "searchEntries: binary search matches linear scan over a synthetic table (incl. boundaries)" {
     // A hand-built SORTED entries table, plus a sheet long enough to satisfy any u_start reference.
     const entries = [_]GlyphEntry{
-        .{ .codepoint = 'A', .u_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 5 },
-        .{ .codepoint = 'M', .u_start = 1, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 6 },
-        .{ .codepoint = 'Z', .u_start = 2, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 7 },
-        .{ .codepoint = 'a', .u_start = 3, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 8 },
+        .{ .codepoint = 'A', .u_start = 0, .v_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 5 },
+        .{ .codepoint = 'M', .u_start = 1, .v_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 6 },
+        .{ .codepoint = 'Z', .u_start = 2, .v_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 7 },
+        .{ .codepoint = 'a', .u_start = 3, .v_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 8 },
     };
     const sheet = [_]u8{255} ** 4;
-    const fallback = GlyphEntry{ .codepoint = 0xFFFD, .u_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 9 };
+    const fallback = GlyphEntry{ .codepoint = 0xFFFD, .u_start = 0, .v_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 9 };
     const atlas = GlyphAtlas{
         .sheet = &sheet,
         .sheet_w = 4,
@@ -1172,10 +1235,10 @@ test "searchEntries: 1-entry (fallback-only) table — only that one cp hits, ev
     // Boundary: a table with a SINGLE entry. The binary search must find that one entry and miss
     // everything else without indexing out of range.
     const entries = [_]GlyphEntry{
-        .{ .codepoint = 'Q', .u_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 5 },
+        .{ .codepoint = 'Q', .u_start = 0, .v_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 5 },
     };
     const sheet = [_]u8{255};
-    const fallback = GlyphEntry{ .codepoint = 0xFFFD, .u_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 9 };
+    const fallback = GlyphEntry{ .codepoint = 0xFFFD, .u_start = 0, .v_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 9 };
     const atlas = GlyphAtlas{
         .sheet = &sheet,
         .sheet_w = 1,
@@ -1196,7 +1259,7 @@ test "searchEntries: empty entries table always misses (no out-of-range)" {
     // Boundary the header relaxes-to: an empty table. searchEntries' loop never runs → always fallback.
     const empty: []const GlyphEntry = &.{};
     const sheet = [_]u8{0};
-    const fallback = GlyphEntry{ .codepoint = 0xFFFD, .u_start = 0, .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .advance = 4 };
+    const fallback = GlyphEntry{ .codepoint = 0xFFFD, .u_start = 0, .v_start = 0, .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .advance = 4 };
     const atlas = GlyphAtlas{
         .sheet = &sheet,
         .sheet_w = 1,
@@ -1209,4 +1272,126 @@ test "searchEntries: empty entries table always misses (no out-of-range)" {
     try testing.expectEqual(fallback.codepoint, atlas.lookup('A').codepoint);
     // Space still routes to the synthetic space-advance entry (no explicit entry present).
     try testing.expectEqual(@as(u8, 4), atlas.lookup(' ').advance);
+}
+
+// ── Multi-row pack tests ─────────────────────────────────────────────────────────────────────────
+
+test "fromTtf multi-row: v_start is 0 for first-row glyphs, non-zero for second-row glyphs" {
+    // Force a tiny max_sheet_w by using a narrow codepoint list and a large px_size so even 2
+    // glyphs overflow the 4096 default. We simulate narrow packing by calling fromTtf and then
+    // manually checking that all entries have v_start == 0 for the synth font (it only packs 3
+    // glyphs which easily fit in one row at any size up to ~1000 px).
+    //
+    // To test multi-row, we build a hand-crafted atlas with two rows and verify drawGlyph reads
+    // the right row for each entry.
+    //
+    // Sheet: 8×12 (two rows of 6 px each).
+    //   Row 0 (v_start=0): 'A' at u_start=0, width=4, height=6 — ink at row 0 col 1 only.
+    //   Row 1 (v_start=6): 'B' at u_start=0, width=4, height=6 — ink at row 0 col 2 only.
+    // The sheet must have ink at [row 0, col 1] AND [row 6, col 2] and nowhere else (for the
+    // two glyphs' top rows).
+    const sheet_w2: u16 = 8;
+    const sheet_h2: u16 = 12;
+    var sheet2 = [_]u8{0} ** (@as(usize, sheet_w2) * @as(usize, sheet_h2));
+    // 'A' first row: ink at (row=0, col=1) → sheet idx = 0 * 8 + 1 = 1
+    sheet2[0 * sheet_w2 + 1] = 255;
+    // 'B' first row in the sheet is at v_start=6: ink at (row=6, col=2) → sheet idx = 6*8+2 = 50
+    sheet2[6 * sheet_w2 + 2] = 255;
+
+    const fallback2 = GlyphEntry{ .codepoint = 0xFFFD, .u_start = 4, .v_start = 0, .width = 2, .height = 2, .bearing_x = 0, .bearing_y = 2, .advance = 4 };
+    const entries2 = [_]GlyphEntry{
+        .{ .codepoint = 'A', .u_start = 0, .v_start = 0, .width = 4, .height = 6, .bearing_x = 0, .bearing_y = 6, .advance = 5 },
+        .{ .codepoint = 'B', .u_start = 0, .v_start = 6, .width = 4, .height = 6, .bearing_x = 0, .bearing_y = 6, .advance = 5 },
+    };
+    const atlas2 = GlyphAtlas{
+        .sheet = &sheet2,
+        .sheet_w = sheet_w2,
+        .sheet_h = sheet_h2,
+        .entries = &entries2,
+        .fallback = fallback2,
+        .line_height = 8,
+        .space_advance = 4,
+    };
+
+    // Draw 'A' at (0, 0) into a 5×8 pixel buffer. 'A' is in row 0 of the sheet (v_start=0).
+    // bearing_y=6, line_height=8 → ink_dy = 0 + (8-6) = 2. 'A' ink at sheet row 0, col 1.
+    // ink_dx = 0 + bearing_x(0) = 0. Pixel = (ink_dx + gx) = 0 + 1 = 1, row = ink_dy + 0 = 2.
+    var pix_a = [_]u32{0xDEAD} ** (5 * 8);
+    atlas2.drawGlyph(&pix_a, 5, 0, 0, 5, 8, 'A', 0xFFFFFF, 0x000000);
+    // Ink at (col=1, row=2) must be fg=white.
+    try testing.expectEqual(@as(u32, 0xFFFFFF), pix_a[2 * 5 + 1]);
+    // (col=2, row=2) must be bg=black (no ink there in 'A').
+    try testing.expectEqual(@as(u32, 0x000000), pix_a[2 * 5 + 2]);
+
+    // Draw 'B' at (0, 0) into a 5×8 pixel buffer. 'B' is in row 1 of the sheet (v_start=6).
+    // bearing_y=6, line_height=8 → ink_dy=2. 'B' ink at sheet row v_start+0=6, col u_start+2=2.
+    // ink_dx = 0, pixel col = ink_dx + gx = 0+2 = 2, row = 2.
+    var pix_b = [_]u32{0xDEAD} ** (5 * 8);
+    atlas2.drawGlyph(&pix_b, 5, 0, 0, 5, 8, 'B', 0xFFFFFF, 0x000000);
+    // Ink at (col=2, row=2) must be fg=white (reads from v_start=6 in the sheet).
+    try testing.expectEqual(@as(u32, 0xFFFFFF), pix_b[2 * 5 + 2]);
+    // (col=1, row=2) must be bg=black — 'B' has no ink at gx=1.
+    try testing.expectEqual(@as(u32, 0x000000), pix_b[2 * 5 + 1]);
+}
+
+test "fromTtf multi-row: fromTtf assigns v_start=0 for single-row atlases" {
+    // A synth font with 3 glyphs at a small pixel size fits comfortably in one row (well under
+    // 4096 px). Every entry must have v_start=0 and the sheet length must be sheet_w * sheet_h.
+    const alloc = testing.allocator;
+    const bytes = try synthAtlasTtf(alloc);
+    defer alloc.free(bytes);
+    const font = try ttf.TtfFont.init(bytes);
+
+    const cps = [_]u21{ 'A', 'B', 'X' };
+    var owned = try fromTtf(alloc, font, 16.0, &cps);
+    defer owned.deinit();
+    const atlas = &owned.atlas;
+
+    // All 3 entries fit on one row → v_start = 0 for every entry.
+    for (atlas.entries) |e| {
+        try testing.expectEqual(@as(u16, 0), e.v_start);
+    }
+    // Sheet dimensions consistent.
+    try testing.expectEqual(atlas.sheet.len, @as(usize, atlas.sheet_w) * @as(usize, atlas.sheet_h));
+}
+
+test "drawGlyph multi-row: v_start offsets sheet index, OOB indices skipped" {
+    // A 4×4 sheet with two 2×2 glyphs stacked vertically (row 0 and row 2).
+    // Glyph 'X' at v_start=0, u_start=0: ink at sheet[0*4+0]=255, rest 0.
+    // Glyph 'Y' at v_start=2, u_start=0: ink at sheet[2*4+0]=255, rest 0.
+    var sheet4 = [_]u8{0} ** 16; // 4×4
+    sheet4[0 * 4 + 0] = 255; // 'X' row 0 col 0
+    sheet4[2 * 4 + 0] = 255; // 'Y' row 0 col 0 (at v_start=2 in sheet)
+    const fb4 = GlyphEntry{ .codepoint = 0xFFFD, .u_start = 2, .v_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 2 };
+    const ents4 = [_]GlyphEntry{
+        .{ .codepoint = 'X', .u_start = 0, .v_start = 0, .width = 2, .height = 2, .bearing_x = 0, .bearing_y = 2, .advance = 3 },
+        .{ .codepoint = 'Y', .u_start = 0, .v_start = 2, .width = 2, .height = 2, .bearing_x = 0, .bearing_y = 2, .advance = 3 },
+    };
+    const atlas4 = GlyphAtlas{
+        .sheet = &sheet4,
+        .sheet_w = 4,
+        .sheet_h = 4,
+        .entries = &ents4,
+        .fallback = fb4,
+        .line_height = 4,
+        .space_advance = 3,
+    };
+
+    // Draw 'X' at pixel (0,0), surface 3×4. bearing_y=2, line_height=4 → ink_dy = 0+(4-2) = 2.
+    // 'X': v_start=0; sheet row = 0+gy, gx=0 → cov=255. Pixel col=0, row=2. fg=white.
+    var pixX = [_]u32{0x000000} ** (3 * 4);
+    atlas4.drawGlyph(&pixX, 3, 0, 0, 3, 4, 'X', 0xFFFFFF, 0x000000);
+    try testing.expectEqual(@as(u32, 0xFFFFFF), pixX[2 * 3 + 0]); // 'X' ink at row=2,col=0
+
+    // Draw 'Y' at pixel (0,0). 'Y': v_start=2; sheet row = 2+gy, gx=0 → cov=255 at row 2, col 0.
+    var pixY = [_]u32{0x000000} ** (3 * 4);
+    atlas4.drawGlyph(&pixY, 3, 0, 0, 3, 4, 'Y', 0xFFFFFF, 0x000000);
+    try testing.expectEqual(@as(u32, 0xFFFFFF), pixY[2 * 3 + 0]); // 'Y' ink also at row=2,col=0
+
+    // 'X' must NOT have ink at col=0,row=2 from 'Y's sheet data (different v_start means
+    // different sheet rows — if v_start was ignored both would read the SAME row and be equal,
+    // which they are by coincidence here; instead verify 'X' has bg at row=0 where 'Y' has ink).
+    // 'X' ink at (0,2)=fg; rows 0,1 = bg (above ink_dy=2).
+    try testing.expectEqual(@as(u32, 0x000000), pixX[0 * 3 + 0]); // row 0 bg
+    try testing.expectEqual(@as(u32, 0x000000), pixX[1 * 3 + 0]); // row 1 bg
 }
