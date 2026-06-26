@@ -27,12 +27,16 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 
 /// The axis the scrollbar tracks.
 pub const Orientation = enum { vertical, horizontal };
@@ -51,6 +55,11 @@ pub const ScrollBar = struct {
     step: f32 = 0.05,
     /// Optional callback fired on value change. Receives `(*Control, new_value, ctx)`.
     on_change: ?*const fn (*Control, value: f32, ctx: ?*anyopaque) void = null,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
+    /// capable, the native `paint` body draws a USER32 SCROLLBAR: arrow buttons at the ends, a recessed
+    /// track, and a RAISED proportional thumb. `false` (default) ⇒ the cell `render` / CellAdapter blit.
+    /// The CELL path is UNTOUCHED. S7 generalizes the per-control bool into a per-surface policy.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -58,6 +67,7 @@ pub const ScrollBar = struct {
         .render = renderFn,
         .children = childrenFn,
         .widget = widgetFn,
+        .paint = paintFn,
     };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
@@ -248,6 +258,71 @@ pub const ScrollBar = struct {
     fn childrenFn(_: *const Control) []const *Control {
         return &.{};
     }
+
+    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
+    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
+    pub fn paintEngages(self: *const ScrollBar, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 SCROLLBAR). DEFINING feature: a
+    /// RAISED proportional thumb riding a recessed track between two raised arrow buttons. The arrow-button
+    /// span at each end is `scrollbar_thick` (a square button on the scroll axis). No-op fallback when not
+    /// engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const ScrollBar = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        const track_rgba = painter.resolveColor(theme.color(.border), true);
+        const light = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bw = @as(u32, m.bevel_width);
+        const thick = @as(u32, m.scrollbar_thick);
+
+        // 1) Recessed track over the whole gutter (sunken), then the raised thumb + arrow buttons on top.
+        painter.fillRect(r, track_rgba);
+        painter.sunkenFrame(r, light, dark, bw);
+
+        const is_vert = self.orientation == .vertical;
+        const along: u32 = if (is_vert) r.h else r.w; // length along the scroll axis
+        const btn: u32 = @min(thick, along / 2); // the arrow-button span at each end
+
+        // 2) The two arrow buttons — RAISED squares at the ends (the bevelFrame convex affordance).
+        if (is_vert) {
+            const top_btn = PixelRect{ .x = r.x, .y = r.y, .w = r.w, .h = btn };
+            const bot_btn = PixelRect{ .x = r.x, .y = r.y +| r.h -| btn, .w = r.w, .h = btn };
+            painter.bevelFrame(top_btn, light, dark, bw);
+            painter.bevelFrame(bot_btn, light, dark, bw);
+        } else {
+            const left_btn = PixelRect{ .x = r.x, .y = r.y, .w = btn, .h = r.h };
+            const right_btn = PixelRect{ .x = r.x +| r.w -| btn, .y = r.y, .w = btn, .h = r.h };
+            painter.bevelFrame(left_btn, light, dark, bw);
+            painter.bevelFrame(right_btn, light, dark, bw);
+        }
+
+        // 3) The RAISED proportional thumb in the track between the arrow buttons.
+        const track_len: u32 = along -| (2 *| btn);
+        if (track_len > 0) {
+            const ratio = std.math.clamp(self.thumbRatio(), 0.0, 1.0);
+            var thumb_len: u32 = @intFromFloat(@round(ratio * @as(f32, @floatFromInt(track_len))));
+            if (thumb_len < 1) thumb_len = 1;
+            if (thumb_len > track_len) thumb_len = track_len;
+            const travel: u32 = track_len - thumb_len;
+            const off: u32 = @intFromFloat(@round(std.math.clamp(self.currentValue(), 0.0, 1.0) * @as(f32, @floatFromInt(travel))));
+            const face = painter.resolveColor(theme.color(.bg), true);
+            const thumb_rect = if (is_vert) PixelRect{
+                .x = r.x, .y = r.y +| btn +| off, .w = r.w, .h = thumb_len,
+            } else PixelRect{
+                .x = r.x +| btn +| off, .y = r.y, .w = thumb_len, .h = r.h,
+            };
+            painter.fillRect(thumb_rect, face);
+            painter.bevelFrame(thumb_rect, light, dark, bw);
+        }
+    }
 };
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
@@ -426,4 +501,77 @@ test "ScrollBar: thumb never exceeds track bounds (value=1, large ratio)" {
     const travel: u16 = track_h - thumb_h;
     const start: u16 = @intFromFloat(@round(1.0 * @as(f32, @floatFromInt(travel))));
     try testing.expect(start + thumb_h <= track_h);
+}
+
+// ── S5: native pixel paint — ScrollBar (USER32 SCROLLBAR: arrows + track + raised thumb) ────────────
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+
+fn rgbaOf(c: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(c, is_bg)];
+}
+
+test "ScrollBar native paint: a raised thumb sits in the track between raised arrow buttons" {
+    var ps = try PixelSurface.init(testing.allocator, 16, 120);
+    defer ps.deinit(testing.allocator);
+    var sb = ScrollBar.init(.vertical);
+    sb.value = 0.0;
+    sb.thumb_ratio = 0.3;
+    sb.native_paint = true;
+    sb.control.rect = .{ .x = 0, .y = 0, .w = 16, .h = 120 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 120 });
+    sb.control.paint(&painter, sb.control.rect, &native_test_theme);
+
+    // The thumb has a RAISED bevel: its top-left edge inks bevel_light (cyan). The thumb starts just
+    // below the top arrow button (btn = scrollbar_thick = 16) at value 0. Scan its top-left edge pixel.
+    const lit = rgbaOf(.cyan, false);
+    const btn: u32 = 16; // scrollbar_thick
+    try testing.expectEqual(lit, ps.get(0, btn)); // thumb top edge (raised) just below the top arrow
+    // The track color (border = blue) shows somewhere below the thumb (the recessed gutter).
+    const track = rgbaOf(.blue, true);
+    var found_track = false;
+    var y: u32 = btn;
+    while (y < 120 - btn) : (y += 1) {
+        if (ps.get(8, y) == track) {
+            found_track = true;
+            break;
+        }
+    }
+    try testing.expect(found_track);
+}
+
+test "ScrollBar native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var ps = try PixelSurface.init(testing.allocator, 16, 120);
+    defer ps.deinit(testing.allocator);
+    var sb = ScrollBar.init(.vertical);
+    sb.native_paint = true;
+    sb.control.rect = .{ .x = 0, .y = 0, .w = 16, .h = 120 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!sb.paintEngages(&cell_only));
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 120 });
+    sb.control.paint(&painter, sb.control.rect, &cell_only);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "ScrollBar native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    var sb = ScrollBar.init(.vertical); // native_paint = false (default)
+    const sz = sb.control.measure(.{ .w = 1, .h = 12 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 1), sz.w);
+    try testing.expectEqual(@as(u16, 12), sz.h);
+    sb.control.arrange(.{ .x = 0, .y = 0, .w = 1, .h = 12 });
+    var s = try Surface.init(testing.allocator, 1, 12);
+    defer s.deinit(testing.allocator);
+    sb.control.render(&s); // unchanged cell render path, no crash
 }

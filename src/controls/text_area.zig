@@ -24,12 +24,16 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 
 /// A multi-line editable text field with a fixed inline buffer.
 /// `max_lines` = maximum number of lines; `line_cap` = max bytes per line.
@@ -59,12 +63,18 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         sig_buf: [max_lines * (line_cap + 1)]u8 = undefined,
         /// Valid byte count in `sig_buf` (updated on every notifyChange that has an out_sig).
         sig_len: usize = 0,
+        /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is
+        /// pixel-capable, the native `paint` body draws a multi-line USER32 EDIT: a SUNKEN frame + each
+        /// line of text + a caret when focused. `false` (default) ⇒ cell `render` / CellAdapter blit.
+        /// The CELL path is UNTOUCHED. S7 generalizes this per-control bool into a per-surface policy.
+        native_paint: bool = false,
 
         const vtable = Control.VTable{
             .measure = measureFn,
             .arrange = arrangeFn,
             .render = renderFn,
             .children = childrenFn,
+            .paint = paintFn,
             // widget = null: multi-line native EDIT mapping is a later track
         };
 
@@ -356,6 +366,62 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             _ = c;
             return &.{};
         }
+
+        /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-
+        /// capable theme; a cell-only theme never engages (closes the no-crash red-team case).
+        pub fn paintEngages(self: *const Self, theme: *const Theme) bool {
+            return self.native_paint and theme.pixel != null;
+        }
+
+        /// Pixel-paint vtable body (rendering Projection 2 — the multi-line native EDIT). DEFINING feature:
+        /// a SUNKEN frame around a recessed multi-line text region. Draws: a sunken bg fill, the
+        /// `sunkenFrame` bevel, each active line of text (one pixel-line-height row apart), a `|` caret on
+        /// the active row when focused, and a focus ring. No-op fallback when not engaged.
+        fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+            const self: *const Self = @fieldParentPtr("control", c);
+            const painter = PixelPainter.from(painter_opaque);
+            const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+            const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+            if (r.w == 0 or r.h == 0) return;
+
+            // 1) Sunken field fill (flat bg — recessed, not gradient-faced).
+            const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+            painter.fillRect(r, bg_rgba);
+
+            // 2) The SUNKEN frame (shadow top/left, lit bottom/right).
+            const light = painter.resolveColor(theme.color(.bevel_light), false);
+            const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+            painter.sunkenFrame(r, light, dark, m.bevel_width);
+
+            // 3) Each active line, stacked by the pixel line height, inset by the bevel + pad. fg unfocused,
+            //    accent focused. Caret `|` after the active row's text when focused.
+            const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+            const text_color: Color = if (c.sem_state.focused) theme.color(.accent) else base;
+            const text_rgba = painter.resolveColor(text_color, false);
+            const caret_rgba = painter.resolveColor(theme.color(.accent), false);
+            const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+            const lh = @as(u32, painter.ps.metrics.line_height);
+            const x0 = r.x +| pad;
+            const inner_bottom = r.y +| r.h -| pad;
+            var ri: usize = 0;
+            while (ri < self.num_lines) : (ri += 1) {
+                const ty = r.y +| pad +| @as(u32, @intCast(ri)) *| lh;
+                if (ty +| lh > inner_bottom) break; // past the inner field
+                const line = self.lineSlice(ri);
+                painter.drawText(x0, ty, line, text_rgba, bg_rgba);
+                if (c.sem_state.focused and ri == self.caret_row) {
+                    const text_w = @as(u32, painter.ps.metrics.textWidth(null, line));
+                    painter.drawText(x0 +| text_w, ty, "|", caret_rgba, bg_rgba);
+                }
+            }
+
+            // 4) Focus ring.
+            if (c.sem_state.focused) {
+                const ring = painter.resolveColor(theme.color(.accent), false);
+                painter.focusRing(r, ring, m.focus_ring_inset);
+            }
+        }
     };
 }
 
@@ -569,4 +635,69 @@ test "TextArea: out_sig not set → no crash on edit" {
     var ta = TextArea.init(); // out_sig = null
     _ = ta.control.on_key.?(&ta.control, 'Z'); // must not panic
     try testing.expectEqualStrings("Z", ta.lineSlice(0));
+}
+
+// ── S5: native pixel paint — TextArea (the multi-line USER32 EDIT: sunken frame + lines) ───────────
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+
+fn rgbaOf(c: Color) Rgba {
+    return palette[paletteIndex(c, false)];
+}
+
+test "TextArea native paint: a SUNKEN frame — shadow top/left, lit bottom/right" {
+    var ps = try PixelSurface.init(testing.allocator, 64, 48);
+    defer ps.deinit(testing.allocator);
+    var ta = TextArea.init();
+    _ = ta.control.on_key.?(&ta.control, 'A');
+    ta.native_paint = true;
+    ta.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 48 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 48 });
+    ta.control.paint(&painter, ta.control.rect, &native_test_theme);
+
+    const light = rgbaOf(.cyan); // bevel_light
+    const shadow = rgbaOf(.red); // bevel_dark
+    try testing.expectEqual(shadow, ps.get(0, 0)); // top-left → shadow (sunken)
+    try testing.expectEqual(light, ps.get(63, 47)); // bottom-right → lit
+}
+
+test "TextArea native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var ps = try PixelSurface.init(testing.allocator, 64, 48);
+    defer ps.deinit(testing.allocator);
+    var ta = TextArea.init();
+    ta.native_paint = true;
+    ta.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 48 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!ta.paintEngages(&cell_only));
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 48 });
+    ta.control.paint(&painter, ta.control.rect, &cell_only);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "TextArea native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    const saved = core.glyphs.mode;
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = saved;
+    var ta = TextArea.init(); // native_paint = false (default)
+    _ = ta.control.on_key.?(&ta.control, 'H');
+    _ = ta.control.on_key.?(&ta.control, 'i');
+    _ = ta.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    ta.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    var s = try Surface.init(testing.allocator, 20, 5);
+    defer s.deinit(testing.allocator);
+    ta.control.render(&s);
+    try testing.expectEqualStrings("H", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("i", s.at(1, 0).glyph());
 }

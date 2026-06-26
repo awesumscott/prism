@@ -8,12 +8,16 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const invokeAction = @import("../semantic/semantic.zig").invokeAction;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const CapSet = core.CapSet;
 
 pub const Checkbox = struct {
@@ -40,6 +44,11 @@ pub const Checkbox = struct {
     elevation: core.Elevation = .flat,
     invoke_caps: CapSet = .{}, // caps the keyboard presents when the user toggles (PUBLIC by default)
     on_change: ?*const fn (*Control, checked: bool, ctx: ?*anyopaque) void = null, // reaction to a toggle
+    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
+    /// capable, the native `paint` body draws a USER32 BS_CHECKBOX: a sunken `checkbox_box_px` indicator
+    /// box + a check glyph when checked + the proportional label + a focus ring. `false` (default) ⇒ the
+    /// cell `render` / CellAdapter blit. The CELL path is UNTOUCHED. S7 generalizes the per-control bool.
+    native_paint: bool = false,
 
     /// The marks this checkbox renders: its per-instance override, else the library policy's choice.
     /// Only `.unicode` has ballot boxes; `.cp437` (no ballot box) and `.ascii7` use `[ ]`/`[x]`.
@@ -54,7 +63,7 @@ pub const Checkbox = struct {
     // The toggle is auto-wired as a public `.toggle` action whose handler flips the state — so an agent
     // can drive the checkbox by verb, and the keyboard routes through the same action (below).
     const actions = [_]core.Action{.{ .verb = .toggle, .handler = toggleHandler }};
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const Checkbox = @fieldParentPtr("control", c);
@@ -151,6 +160,57 @@ pub const Checkbox = struct {
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{};
+    }
+
+    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
+    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
+    pub fn paintEngages(self: *const Checkbox, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 checkbox). DEFINING feature: a
+    /// SUNKEN `checkbox_box_px` indicator box with a check glyph when checked, the proportional label to its
+    /// right, and a focus ring when focused. No-op fallback when not engaged (cell path never regressed,
+    /// `Theme.pixel == null` can't reach a primitive).
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const Checkbox = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+
+        // 1) The indicator box — a sunken `checkbox_box_px` square, vertically centered at the left.
+        const box: u32 = @min(@as(u32, m.checkbox_box_px), r.h);
+        const box_y = r.y +| (r.h -| box) / 2;
+        const box_rect = PixelRect{ .x = r.x, .y = box_y, .w = box, .h = box };
+        // Sunken white-ish field for the box interior so the check reads against it.
+        painter.fillRect(box_rect, bg_rgba);
+        const light = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        painter.sunkenFrame(box_rect, light, dark, m.bevel_width);
+
+        // 2) The check glyph — a `✓` (proportional/cell) inside the box when checked, in the fg/accent.
+        const mark_color: Color = if (c.sem_state.focused) theme.color(.accent) else if (self.fg == .default) theme.color(.fg) else self.fg;
+        const mark_rgba = painter.resolveColor(mark_color, false);
+        if (self.checked) {
+            const inset = @as(u32, m.bevel_width) +| 1;
+            painter.drawText(box_rect.x +| inset, box_rect.y +| inset, "x", mark_rgba, bg_rgba);
+        }
+
+        // 3) The proportional label, to the right of the box (box + control_gap), vertically centered.
+        const label_x = r.x +| box +| @as(u32, m.control_gap);
+        const lh = @as(u32, painter.ps.metrics.line_height);
+        const label_y = r.y +| (r.h -| @min(lh, r.h)) / 2;
+        painter.drawText(label_x, label_y, self.label, mark_rgba, bg_rgba);
+
+        // 4) Focus ring around the whole control when focused.
+        if (c.sem_state.focused) {
+            const ring = painter.resolveColor(theme.color(.accent), false);
+            painter.focusRing(r, ring, m.focus_ring_inset);
+        }
     }
 };
 
@@ -333,4 +393,106 @@ test "Checkbox: bevel theme tokens come from the surface theme (theme drives bev
     // Cell projection: both brackets ink bevelCell = bevel_light = magenta (uniform, not two-tone).
     try testing.expectEqual(core.Color.magenta, s.at(0, 0).fg); // `[` = bevelCell = magenta
     try testing.expectEqual(core.Color.magenta, s.at(2, 0).fg); // `]` = SAME (was bevel_dark=blue)
+}
+
+// ── S5: native pixel paint — Checkbox (the USER32 BS_CHECKBOX: sunken box + check + label) ──────────
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+
+fn rgbaOf(c: Color) Rgba {
+    return palette[paletteIndex(c, false)];
+}
+
+fn paintCb(cb: *Checkbox, ps: *PixelSurface, w: u16, h: u16) void {
+    cb.native_paint = true;
+    cb.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
+    var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
+    cb.control.paint(&painter, cb.control.rect, &native_test_theme);
+}
+
+test "Checkbox native paint: sunken indicator box (shadow top/left), check glyph when checked" {
+    var ps_off = try PixelSurface.init(testing.allocator, 80, 16);
+    defer ps_off.deinit(testing.allocator);
+    var cb_off = Checkbox.init("On", false);
+    paintCb(&cb_off, &ps_off, 80, 16);
+    // The box is sunken: its top-left band reads the bevel_dark (shadow). box_y centers a 13px box in 16px.
+    const shadow = rgbaOf(.red); // bevel_dark
+    const box_y: u32 = (16 - 13) / 2;
+    try testing.expectEqual(shadow, ps_off.get(0, box_y)); // box top-left → shadow (sunken)
+
+    // Checked: a check glyph (theme fg green) inks inside the box; unchecked: no fg pixel inside the box.
+    var ps_on = try PixelSurface.init(testing.allocator, 80, 16);
+    defer ps_on.deinit(testing.allocator);
+    var cb_on = Checkbox.init("On", true);
+    paintCb(&cb_on, &ps_on, 80, 16);
+    const fg = rgbaOf(.green);
+    var found_on = false;
+    var found_off = false;
+    var y: u32 = box_y;
+    while (y < box_y + 13) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 13) : (x += 1) {
+            if (ps_on.get(x, y) == fg) found_on = true;
+            if (ps_off.get(x, y) == fg) found_off = true;
+        }
+    }
+    try testing.expect(found_on); // check mark present when checked
+    try testing.expect(!found_off); // no check mark when unchecked
+}
+
+test "Checkbox native paint: focused draws a focus ring in the accent color" {
+    var ps = try PixelSurface.init(testing.allocator, 80, 16);
+    defer ps.deinit(testing.allocator);
+    var cb = Checkbox.init("On", false);
+    cb.control.sem_state.focused = true;
+    paintCb(&cb, &ps, 80, 16);
+    const accent = rgbaOf(.yellow);
+    var found = false;
+    var x: u32 = 1;
+    while (x <= 78) : (x += 1) {
+        if (ps.get(x, 1) == accent) {
+            found = true;
+            break;
+        }
+    }
+    try testing.expect(found);
+}
+
+test "Checkbox native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var ps = try PixelSurface.init(testing.allocator, 80, 16);
+    defer ps.deinit(testing.allocator);
+    var cb = Checkbox.init("On", true);
+    cb.native_paint = true;
+    cb.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!cb.paintEngages(&cell_only));
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 16 });
+    cb.control.paint(&painter, cb.control.rect, &cell_only);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "Checkbox native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = .auto;
+    var cb = Checkbox.init("Wrap", false); // native_paint = false (default)
+    cb.marks = Checkbox.ascii;
+    _ = cb.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
+    cb.control.arrange(.{ .x = 0, .y = 0, .w = 8, .h = 1 });
+    var s = try Surface.init(testing.allocator, 8, 1);
+    defer s.deinit(testing.allocator);
+    cb.control.render(&s);
+    try testing.expectEqualStrings(" ", s.at(1, 0).glyph()); // unchecked box, unperturbed
+    try testing.expectEqualStrings("W", s.at(4, 0).glyph()); // label after "[ ] "
 }

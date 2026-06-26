@@ -21,6 +21,9 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const invokeAction = @import("../semantic/semantic.zig").invokeAction;
 const Control = core.Control;
@@ -28,6 +31,7 @@ const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const CapSet = core.CapSet;
 
 pub const RadioButton = struct {
@@ -43,6 +47,11 @@ pub const RadioButton = struct {
     invoke_caps: CapSet = .{},
     /// Callback fired when THIS radio becomes selected. Receives the selected index.
     on_change: ?*const fn (*Control, selected: usize, ctx: ?*anyopaque) void = null,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
+    /// capable, the native `paint` body draws a USER32 BS_RADIOBUTTON: a sunken `checkbox_box_px`-sized
+    /// indicator + a center dot when selected + the proportional label + a focus ring. `false` (default)
+    /// ⇒ the cell `render` / CellAdapter blit. The CELL path is UNTOUCHED. S7 generalizes the bool.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -50,6 +59,7 @@ pub const RadioButton = struct {
         .render = renderFn,
         .children = childrenFn,
         .widget = widgetFn,
+        .paint = paintFn,
     };
 
     // The toggle action is auto-wired (public) so an agent can select this radio by verb.
@@ -158,6 +168,64 @@ pub const RadioButton = struct {
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{};
+    }
+
+    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
+    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
+    pub fn paintEngages(self: *const RadioButton, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 radio). DEFINING feature: a
+    /// sunken indicator with a center DOT when selected. The 4-bit cell palette + the `PixelPainter` have
+    /// no ellipse primitive, so the indicator is the USER32-square approximation (a sunken square box, as
+    /// Win9x's flat radio reads), and the "round" cue is the centered dot fill. Label to the right + a
+    /// focus ring when focused. No-op fallback when not engaged.
+    /// OPEN_QUESTION (S2): a real round indicator needs a circle/ellipse stroke+fill primitive on
+    /// `PixelPainter` — not present; approximated here with the square box + center dot per scope.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const RadioButton = @fieldParentPtr("control", c);
+        // Sync sem_state for the projection (same point the cell render does).
+        @constCast(c).sem_state.checked = self.isChecked();
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+
+        // 1) The indicator box — a sunken square (USER32-square approx of the round radio), centered.
+        const box: u32 = @min(@as(u32, m.checkbox_box_px), r.h);
+        const box_y = r.y +| (r.h -| box) / 2;
+        const box_rect = PixelRect{ .x = r.x, .y = box_y, .w = box, .h = box };
+        painter.fillRect(box_rect, bg_rgba);
+        const light = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        painter.sunkenFrame(box_rect, light, dark, m.bevel_width);
+
+        const mark_color: Color = if (c.sem_state.focused) theme.color(.accent) else if (self.fg == .default) theme.color(.fg) else self.fg;
+        const mark_rgba = painter.resolveColor(mark_color, false);
+
+        // 2) The center DOT when selected — a small filled square at the box center (the "(•)" cue).
+        if (self.isChecked()) {
+            const dot: u32 = @max(box / 3, 2);
+            const dx = box_rect.x +| (box -| dot) / 2;
+            const dy = box_rect.y +| (box -| dot) / 2;
+            painter.fillRect(.{ .x = dx, .y = dy, .w = dot, .h = dot }, mark_rgba);
+        }
+
+        // 3) Proportional label to the right (box + control_gap), vertically centered.
+        const label_x = r.x +| box +| @as(u32, m.control_gap);
+        const lh = @as(u32, painter.ps.metrics.line_height);
+        const label_y = r.y +| (r.h -| @min(lh, r.h)) / 2;
+        painter.drawText(label_x, label_y, self.label, mark_rgba, bg_rgba);
+
+        // 4) Focus ring around the whole control.
+        if (c.sem_state.focused) {
+            const ring = painter.resolveColor(theme.color(.accent), false);
+            painter.focusRing(r, ring, m.focus_ring_inset);
+        }
     }
 };
 
@@ -300,4 +368,101 @@ test "RadioButton: measures 4 + label width" {
     var rb = RadioButton.init("AB", 0, &group);
     const d = rb.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 6), d.w); // "( ) " (4) + "AB" (2)
+}
+
+// ── S5: native pixel paint — RadioButton (USER32 BS_RADIOBUTTON: sunken box + center dot) ───────────
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+
+fn rgbaOf(c: Color) Rgba {
+    return palette[paletteIndex(c, false)];
+}
+
+test "RadioButton native paint: a center dot appears when selected, absent when not" {
+    var group = Signal(usize).init(0); // index 0 selected
+    var ra = RadioButton.init("A", 0, &group); // selected
+    var rb = RadioButton.init("B", 1, &group); // not selected
+    ra.native_paint = true;
+    rb.native_paint = true;
+    ra.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
+    rb.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
+
+    var ps_a = try PixelSurface.init(testing.allocator, 80, 16);
+    defer ps_a.deinit(testing.allocator);
+    var pa = PixelPainter.init(&ps_a, .{ .x = 0, .y = 0, .w = 80, .h = 16 });
+    ra.control.paint(&pa, ra.control.rect, &native_test_theme);
+
+    var ps_b = try PixelSurface.init(testing.allocator, 80, 16);
+    defer ps_b.deinit(testing.allocator);
+    var pb = PixelPainter.init(&ps_b, .{ .x = 0, .y = 0, .w = 80, .h = 16 });
+    rb.control.paint(&pb, rb.control.rect, &native_test_theme);
+
+    // The center dot inks the theme fg (green) at the box center for the SELECTED radio only.
+    const fg = rgbaOf(.green);
+    const box: u32 = 13;
+    const box_y: u32 = (16 - box) / 2;
+    const cx = box / 2;
+    const cy = box_y + box / 2;
+    try testing.expectEqual(fg, ps_a.get(cx, cy)); // selected → center dot present
+    try testing.expect(ps_b.get(cx, cy) != fg); // not selected → no dot at center
+}
+
+test "RadioButton native paint: focused draws a focus ring in the accent color" {
+    var group = Signal(usize).init(0);
+    var ra = RadioButton.init("A", 0, &group);
+    ra.native_paint = true;
+    ra.control.sem_state.focused = true;
+    ra.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
+    var ps = try PixelSurface.init(testing.allocator, 80, 16);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 16 });
+    ra.control.paint(&painter, ra.control.rect, &native_test_theme);
+    const accent = rgbaOf(.yellow);
+    var found = false;
+    var x: u32 = 1;
+    while (x <= 78) : (x += 1) {
+        if (ps.get(x, 1) == accent) {
+            found = true;
+            break;
+        }
+    }
+    try testing.expect(found);
+}
+
+test "RadioButton native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var group = Signal(usize).init(0);
+    var ra = RadioButton.init("A", 0, &group);
+    ra.native_paint = true;
+    ra.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!ra.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 80, 16);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 16 });
+    ra.control.paint(&painter, ra.control.rect, &cell_only);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "RadioButton native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    var group = Signal(usize).init(0);
+    var ra = RadioButton.init("X", 0, &group); // native_paint = false (default)
+    _ = ra.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
+    ra.control.arrange(.{ .x = 0, .y = 0, .w = 8, .h = 1 });
+    var s = try Surface.init(testing.allocator, 8, 1);
+    defer s.deinit(testing.allocator);
+    ra.control.render(&s);
+    try testing.expectEqualStrings("(", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("\xE2\x80\xA2", s.at(1, 0).glyph()); // "•" — selected, unperturbed
 }
