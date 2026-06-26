@@ -40,7 +40,7 @@ pub const Tag = struct {
     invoke_caps: CapSet = .{},
     /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
     /// capable, the native `paint` body draws a rounded chip: a RAISED accent-filled face + the label, and
-    /// for a closable tag a small `×` (composed from crossing `fillRect` strokes) at the right. `false`
+    /// for a closable tag a small `×` drawn via `strokeLine` diagonals at the right. `false`
     /// (default) ⇒ the cell `render` / CellAdapter blit. The CELL path is UNTOUCHED; S7 generalizes the bool.
     native_paint: bool = false,
 
@@ -153,8 +153,8 @@ pub const Tag = struct {
 
     /// Pixel-paint vtable body (rendering Projection 2 — a native chip/pill). DEFINING feature: a RAISED
     /// accent-filled face (a beveled chip) carrying the label in the bg color; a closable tag adds a small
-    /// `×` at the right end composed from two crossing `fillRect` diagonal strokes (no line primitive).
-    /// Falls back (no-op) when not engaged.
+    /// `×` at the right end drawn by two crossing `strokeLine` diagonals. Falls back (no-op) when not
+    /// engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const Tag = @fieldParentPtr("control", c);
         const painter = PixelPainter.from(painter_opaque);
@@ -200,14 +200,13 @@ pub const Tag = struct {
         painter.drawText(tx, ty, self.label[0..max_chars], label_rgba, face_rgba);
     }
 
-    /// Compose a small `×` (an X) inside a `side`×`side` box at `(x0,y0)` from two crossing diagonal
-    /// strokes — there is no line primitive, so each diagonal is a run of 1px `fillRect` dots.
+    /// Draw a small `×` glyph inside a `side`×`side` box at `(x0,y0)` via two `strokeLine` diagonals.
     fn drawCross(painter: *PixelPainter, x0: u32, y0: u32, side: u32, color: pixel_surface.Rgba) void {
-        var i: u32 = 0;
-        while (i < side) : (i += 1) {
-            painter.fillRect(.{ .x = x0 +| i, .y = y0 +| i, .w = 1, .h = 1 }, color); // ↘ diagonal
-            painter.fillRect(.{ .x = x0 +| (side - 1 - i), .y = y0 +| i, .w = 1, .h = 1 }, color); // ↙ diagonal
-        }
+        if (side == 0) return;
+        const x1 = x0 +| (side - 1);
+        const y1 = y0 +| (side - 1);
+        painter.strokeLine(x0, y0, x1, y1, color, 1); // ↘ diagonal
+        painter.strokeLine(x1, y0, x0, y1, color, 1); // ↙ diagonal
     }
 };
 

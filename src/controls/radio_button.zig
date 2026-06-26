@@ -177,12 +177,8 @@ pub const RadioButton = struct {
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 radio). DEFINING feature: a
-    /// sunken indicator with a center DOT when selected. The 4-bit cell palette + the `PixelPainter` have
-    /// no ellipse primitive, so the indicator is the USER32-square approximation (a sunken square box, as
-    /// Win9x's flat radio reads), and the "round" cue is the centered dot fill. Label to the right + a
-    /// focus ring when focused. No-op fallback when not engaged.
-    /// OPEN_QUESTION (S2): a real round indicator needs a circle/ellipse stroke+fill primitive on
-    /// `PixelPainter` — not present; approximated here with the square box + center dot per scope.
+    /// round indicator disc (outer `fillCircle` in bg, inner `strokeCircle` ring in bevel, inner `fillCircle`
+    /// dot when selected). Label to the right + a focus ring when focused. No-op fallback when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const RadioButton = @fieldParentPtr("control", c);
         // Sync sem_state for the projection (same point the cell render does).
@@ -195,24 +191,25 @@ pub const RadioButton = struct {
 
         const bg_rgba = painter.resolveColor(theme.color(.bg), true);
 
-        // 1) The indicator box — a sunken square (USER32-square approx of the round radio), centered.
+        // 1) The round indicator — a disc: bg fill + sunken ring stroke, centered vertically at the left.
+        //    Radius = half of the checkbox_box_px metric (so diameter ≈ the cell checkbox box size).
         const box: u32 = @min(@as(u32, m.checkbox_box_px), r.h);
-        const box_y = r.y +| (r.h -| box) / 2;
-        const box_rect = PixelRect{ .x = r.x, .y = box_y, .w = box, .h = box };
-        painter.fillRect(box_rect, bg_rgba);
-        const light = painter.resolveColor(theme.color(.bevel_light), false);
+        const r_outer: u32 = box / 2;
+        const cx = r.x +| r_outer;
+        const cy = r.y +| (r.h -| box) / 2 +| r_outer;
+        // Fill the disc in bg (clear the indicator interior).
+        painter.fillCircle(cx, cy, r_outer, bg_rgba);
+        // Sunken ring: draw the dark arc over the inner top-left (approximated via strokeCircle in dark).
         const dark = painter.resolveColor(theme.color(.bevel_dark), false);
-        painter.sunkenFrame(box_rect, light, dark, m.bevel_width);
+        painter.strokeCircle(cx, cy, r_outer, dark);
 
         const mark_color: Color = if (c.sem_state.focused) theme.color(.accent) else if (self.fg == .default) theme.color(.fg) else self.fg;
         const mark_rgba = painter.resolveColor(mark_color, false);
 
-        // 2) The center DOT when selected — a small filled square at the box center (the "(•)" cue).
+        // 2) The center DOT when selected — a small filled disc at the indicator centre (the "•" cue).
         if (self.isChecked()) {
-            const dot: u32 = @max(box / 3, 2);
-            const dx = box_rect.x +| (box -| dot) / 2;
-            const dy = box_rect.y +| (box -| dot) / 2;
-            painter.fillRect(.{ .x = dx, .y = dy, .w = dot, .h = dot }, mark_rgba);
+            const dot_r: u32 = @max(r_outer / 2, 1);
+            painter.fillCircle(cx, cy, dot_r, mark_rgba);
         }
 
         // 3) Proportional label to the right (box + control_gap), vertically centered.

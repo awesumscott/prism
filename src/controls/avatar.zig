@@ -100,10 +100,8 @@ pub const Avatar = struct {
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — a native avatar chip). DEFINING feature: a filled
-    /// square face (accent or the per-instance override) with the initials centered in the bg color. NOTE: a
-    /// true disc would need a circle primitive (none exists — the painter has no circle/ellipse), so a filled
-    /// square is the honest approximation; the rounded look is deferred to a future primitive. Falls back
-    /// (no-op) when not engaged.
+    /// disc face (accent or the per-instance override) with the initials centered in the bg color, drawn
+    /// via `fillCircle`. Falls back (no-op) when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const Avatar = @fieldParentPtr("control", c);
         const painter = PixelPainter.from(painter_opaque);
@@ -116,14 +114,17 @@ pub const Avatar = struct {
         const fill_color: Color = if (self.fg != .default) self.fg else theme.color(.accent);
         const fill_rgba = painter.resolveColor(fill_color, true);
         const text_rgba = painter.resolveColor(theme.color(.bg), false); // inverted: initials in bg color
-        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        _ = m; // bevel metrics unused — disc has no bevel frame
 
-        // 1) The filled square face + a subtle raised edge (the honest square approximation of a disc).
-        painter.fillRect(r, fill_rgba);
-        painter.bevelFrame(r, lit_c, dark_c, m.bevel_width);
+        // 1) The filled disc face — a true circle inscribed in the control rect, via fillCircle.
+        const cx = r.x +| r.w / 2;
+        const cy = r.y +| r.h / 2;
+        const radius = @min(r.w, r.h) / 2;
+        // First flood the bounding square with bg so corners outside the disc are cleared.
+        painter.fillRect(r, painter.resolveColor(theme.color(.bg), true));
+        painter.fillCircle(cx, cy, radius, fill_rgba);
 
-        // 2) The initials, centered within the inner face, in the bg color.
+        // 2) The initials, centered within the disc, in the bg color.
         const initials = self.visibleInitials();
         const ch = @as(u32, painter.ps.metrics.line_height);
         const text_w = @as(u32, painter.ps.metrics.textWidth(null, initials));
@@ -230,7 +231,7 @@ fn rgbaOf(c: Color, is_bg: bool) Rgba {
     return palette[paletteIndex(c, is_bg)];
 }
 
-test "Avatar native paint: a filled accent square face + the initials inked (defining look)" {
+test "Avatar native paint: a filled accent disc face + the initials inked (defining look)" {
     var ps = try PixelSurface.init(testing.allocator, 48, 48);
     defer ps.deinit(testing.allocator);
     var a = Avatar.init("JD");
@@ -239,10 +240,12 @@ test "Avatar native paint: a filled accent square face + the initials inked (def
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 48 });
     a.control.paint(&painter, a.control.rect, &native_test_theme);
 
-    // The square face is filled with the accent (yellow). Sample a corner of the face, clear of the
-    // centered initials (past the bevel band).
+    // The disc face is filled with the accent (yellow). Sample inside the disc, below the initials band
+    // (y=35 is past the [16,32) glyph band): (10,35) is ~18px from the centre (24,24), inside radius 24.
     const accent_bg = rgbaOf(.yellow, true);
-    try testing.expectEqual(accent_bg, ps.get(5, 40)); // interior face fill
+    try testing.expectEqual(accent_bg, ps.get(10, 35)); // interior disc fill
+    // The disc is round: a far corner pixel is OUTSIDE the disc → bg, not accent.
+    try testing.expectEqual(rgbaOf(.black, true), ps.get(1, 1)); // corner outside the disc → bg
     // The initials ink the bg color (inverted). Scan the central band for a bg-colored ink pixel.
     const initials_ink = rgbaOf(.black, false);
     var found = false;

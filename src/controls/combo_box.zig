@@ -185,8 +185,7 @@ pub const ComboBox = struct {
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native COMBOBOX). DEFINING feature: a SUNKEN
     /// edit field showing the selected item text, with a RAISED drop-down arrow BUTTON at the right end (a
-    /// downward wedge composed of stacked `fillRect` rows — there is no triangle primitive). No-op when not
-    /// engaged.
+    /// downward ▼ triangle drawn via `fillTriangle`). No-op when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const ComboBox = @fieldParentPtr("control", c);
         const painter = PixelPainter.from(painter_opaque);
@@ -225,20 +224,17 @@ pub const ComboBox = struct {
         painter.fillRect(btn, btn_face);
         painter.bevelFrame(btn, light, dark, bw);
 
-        // 3) The downward wedge marker, centered in the button: stacked fillRect rows, each narrower than
-        //    the last, forming a ▼. Composed from fillRect (no triangle/line primitive exists).
+        // 3) The downward ▼ marker, centered in the button: a filled triangle via fillTriangle.
+        //    Three vertices: top-left, top-right, bottom-center (point-down ▼).
         const cx = btn.x +| btn.w / 2;
         const wedge_h: u32 = @max(2, btn.h / 5);
         const wedge_top = btn.y +| (if (btn.h > wedge_h) (btn.h - wedge_h) / 2 else 0);
-        var row: u32 = 0;
-        while (row < wedge_h) : (row += 1) {
-            // Width shrinks from full at the top to 1 at the bottom (point-down triangle).
-            const half = (wedge_h -| row); // half-width in pixels at this row
-            const rx = cx -| half;
-            const rw = 2 *| half;
-            if (rw > 0)
-                painter.fillRect(.{ .x = rx, .y = wedge_top +| row, .w = rw, .h = 1 }, arrow_rgba);
-        }
+        painter.fillTriangle(
+            cx -| wedge_h, wedge_top,
+            cx +| wedge_h, wedge_top,
+            cx, wedge_top +| wedge_h,
+            arrow_rgba,
+        );
 
         // 4) Focus ring around the whole control when focused.
         if (c.sem_state.focused) {

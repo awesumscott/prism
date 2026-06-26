@@ -378,10 +378,10 @@ pub const TreeView = struct {
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native SysTreeView32). DEFINING features: a
     /// SUNKEN frame around the row region; per visible row a depth-indented label; a thin vertical
-    /// indent-guide line per indent level; a RAISED +/- expand marker box on every branch (a filled `-`
-    /// when expanded, a `+` when collapsed — there is no triangle primitive, so the marker is composed
-    /// from `fillRect` strokes, the closest native-looking analogue of ▸/▾); and the CURSOR row inked as
-    /// an accent selection highlight. The cell `render` stays untouched; no-op fallback when not engaged.
+    /// indent-guide line per indent level drawn via `strokeLine`; a RAISED +/- expand marker box on every
+    /// branch (a `-` when expanded, a `+` when collapsed — both composed from `strokeLine` strokes); and
+    /// the CURSOR row inked as an accent selection highlight. The cell `render` stays untouched; no-op
+    /// fallback when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const TreeView = @fieldParentPtr("control", c);
         const painter = PixelPainter.from(painter_opaque);
@@ -433,33 +433,31 @@ pub const TreeView = struct {
             }
 
             // Indent-guide lines: a thin vertical rule at each ancestor indent column (the tree's
-            // connecting guides). Drawn in the border token. Skipped on the highlighted row (the accent
-            // fill already reads the row).
+            // connecting guides). Drawn in the border token via strokeLine. Skipped on the highlighted
+            // row (the accent fill already reads the row).
             if (!is_cursor) {
                 var g: u32 = 0;
                 while (g < depth) : (g += 1) {
                     const gx = x0 +| g *| indent_px +| (indent_px / 2);
-                    painter.fillRect(.{ .x = gx, .y = ty, .w = 1, .h = lh }, border_rgba);
+                    painter.strokeLine(gx, ty, gx, ty +| lh -| 1, border_rgba, 1);
                 }
             }
 
-            // Branch marker: a raised box bearing a `-` (expanded) or `+` (collapsed) stroke. Centered
+            // Branch marker: a `-` (expanded) or `+` (collapsed) drawn with strokeLine. Centered
             // vertically in the row; placed at the node's indent column.
             const text_color = if (is_cursor) sel_text_rgba else fg_rgba;
             const marker_color = if (is_cursor) sel_text_rgba else border_rgba;
             var label_x = row_x;
             if (row.node.isBranch()) {
                 const my = ty +| (lh -| marker) / 2;
-                const mbox = PixelRect{ .x = row_x, .y = my, .w = marker, .h = marker };
                 // Horizontal bar (the '-' of both +/-), centered in the box.
                 const bar_y = my +| marker / 2;
-                painter.fillRect(.{ .x = row_x, .y = bar_y, .w = marker, .h = 1 }, marker_color);
+                painter.strokeLine(row_x, bar_y, row_x +| marker -| 1, bar_y, marker_color, 1);
                 if (!row.node.expanded) {
                     // Add the vertical bar → a '+' for a collapsed branch.
                     const bar_x = row_x +| marker / 2;
-                    painter.fillRect(.{ .x = bar_x, .y = my, .w = 1, .h = marker }, marker_color);
+                    painter.strokeLine(bar_x, my, bar_x, my +| marker -| 1, marker_color, 1);
                 }
-                _ = mbox;
                 label_x = row_x +| marker +| (lh / 4); // a gap after the marker
             } else {
                 label_x = row_x +| marker +| (lh / 4); // leaves align with branch labels

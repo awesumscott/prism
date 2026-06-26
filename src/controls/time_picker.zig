@@ -209,8 +209,7 @@ pub const TimePicker = struct {
 
     /// Pixel-paint vtable body (Projection 2) — the native spin-field look: a SUNKEN edit field showing the
     /// formatted `HH:MM` (the active sub-field inked accent when focused), with a RAISED up/down spin
-    /// affordance (two chevrons composed from `fillRect` rows — no triangle primitive) at the right. No-op
-    /// fallback when not engaged.
+    /// affordance (▲/▼ triangles drawn via `fillTriangle`) at the right. No-op fallback when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const TimePicker = @fieldParentPtr("control", c);
         const painter = PixelPainter.from(painter_opaque);
@@ -292,20 +291,19 @@ pub const TimePicker = struct {
     }
 };
 
-/// Draw a chevron centered in `box`, composed from narrowing/widening `fillRect` rows (no triangle
-/// primitive exists). `up = true` points up (widens downward); `up = false` points down (narrows
-/// downward) — the spin-button affordance.
+/// Draw a ▲ (up=true) or ▼ (up=false) triangle centered in `box` via `fillTriangle`.
 fn drawChevron(painter: *PixelPainter, box: PixelRect, color: pixel_surface.Rgba, up: bool) void {
     const half = @min(box.w, box.h) / 4;
     if (half == 0) return;
     const cx = box.x +| box.w / 2;
     const y0 = box.y +| box.h / 2 -| half / 2;
-    var i: u32 = 0;
-    while (i < half) : (i += 1) {
-        const rows_from_point = if (up) (half -| i) else (i +| 1);
-        const w = rows_from_point *| 2;
-        if (w == 0) continue;
-        painter.fillRect(.{ .x = cx -| (w / 2), .y = y0 +| i, .w = w, .h = 1 }, color);
+    const y1 = y0 +| half;
+    if (up) {
+        // ▲ — apex at top-center, base at bottom: (cx,y0), (cx-half,y1), (cx+half,y1)
+        painter.fillTriangle(cx, y0, cx -| half, y1, cx +| half, y1, color);
+    } else {
+        // ▼ — apex at bottom-center, base at top: (cx-half,y0), (cx+half,y0), (cx,y1)
+        painter.fillTriangle(cx -| half, y0, cx +| half, y0, cx, y1, color);
     }
 }
 

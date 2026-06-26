@@ -160,8 +160,8 @@ pub const DatePicker = struct {
     }
 
     /// Pixel-paint vtable body (Projection 2) — the native combo-field look: a SUNKEN edit field across the
-    /// top (header) line showing the formatted `YYYY-MM-DD`, with a small RAISED drop affordance (a down
-    /// arrow composed from `fillRect` rows) at the right. Draws ONLY the FIELD chrome — the embedded calendar
+    /// top (header) line showing the formatted `YYYY-MM-DD`, with a small RAISED drop affordance (a ▼
+    /// triangle drawn via `fillTriangle`) at the right. Draws ONLY the FIELD chrome — the embedded calendar
     /// recurses through the pixel dispatcher. No-op fallback when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const DatePicker = @fieldParentPtr("control", c);
@@ -217,20 +217,19 @@ pub const DatePicker = struct {
     }
 };
 
-/// Draw a downward chevron centered in `box`, composed from narrowing `fillRect` rows (no triangle
-/// primitive exists — markers/arrows are composed from rects). Each row down is one pixel narrower on
-/// each side, so the inked region tapers to a point: the classic combobox drop arrow.
+/// Draw a downward ▼ triangle centered in `box` via `fillTriangle`.
 fn drawDownArrow(painter: *PixelPainter, box: PixelRect, color: pixel_surface.Rgba) void {
     const half = @min(box.w, box.h) / 4;
     if (half == 0) return;
     const cx = box.x +| box.w / 2;
     const y0 = box.y +| box.h / 2 -| half / 2;
-    var i: u32 = 0;
-    while (i < half) : (i += 1) {
-        const w = (half -| i) *| 2;
-        if (w == 0) break;
-        painter.fillRect(.{ .x = cx -| (w / 2), .y = y0 +| i, .w = w, .h = 1 }, color);
-    }
+    // Three vertices: top-left, top-right, bottom-center (point-down ▼).
+    painter.fillTriangle(
+        cx -| half, y0,
+        cx +| half, y0,
+        cx, y0 +| half,
+        color,
+    );
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────

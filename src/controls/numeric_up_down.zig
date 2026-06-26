@@ -277,8 +277,8 @@ pub const NumericUpDown = struct {
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native msctls_updown32 + buddy EDIT). DEFINING
     /// feature: a SUNKEN value field across the left + a stacked pair of RAISED spin buttons (up ▲ / down ▼)
-    /// at the right end, each arrow approximated by stacked `fillRect` rows (no triangle primitive). Falls
-    /// back (no-op) when not engaged so the cell path is never regressed.
+    /// at the right end, each arrow a true filled triangle via `fillTriangle`. Falls back (no-op) when not
+    /// engaged so the cell path is never regressed.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const NumericUpDown = @fieldParentPtr("control", c);
         const painter = PixelPainter.from(painter_opaque);
@@ -334,22 +334,20 @@ pub const NumericUpDown = struct {
         }
     }
 
-    /// Compose a small triangular arrow (▲ when `up`, ▼ when down) inside `box` from stacked `fillRect`
-    /// rows — there is no triangle primitive. The widest row sits at the base; rows narrow toward the apex.
+    /// Draw a triangular arrow (▲ when `up`, ▼ when down) inside `box` via `fillTriangle`.
     fn drawArrow(painter: *PixelPainter, box: PixelRect, up: bool, color: pixel_surface.Rgba) void {
-        // A compact arrow centered in the button face: `n` rows, each a horizontal bar that grows (up) or
-        // shrinks (down) toward the apex. Keep it small so a thin button still shows it.
         const n: u32 = @min(@max(box.h / 3, 2), box.h -| 2);
         if (n == 0 or box.w < 3) return;
         const cx = box.x +| box.w / 2;
+        const half_w = @min(n, box.w / 2 -| 1);
         const top = box.y +| (box.h -| n) / 2;
-        var i: u32 = 0;
-        while (i < n) : (i += 1) {
-            // Row half-width: for an up-arrow the apex (half=0) is at the top; for down at the bottom.
-            const step = if (up) i else (n - 1 - i);
-            const half = @min(step, box.w / 2 -| 1);
-            const w = 1 + 2 *| half;
-            painter.fillRect(.{ .x = cx -| half, .y = top +| i, .w = w, .h = 1 }, color);
+        const bot = top +| n;
+        if (up) {
+            // ▲ — apex at top-center, base at bottom: (cx,top), (cx-half_w,bot), (cx+half_w,bot)
+            painter.fillTriangle(cx, top, cx -| half_w, bot, cx +| half_w, bot, color);
+        } else {
+            // ▼ — apex at bottom-center, base at top: (cx-half_w,top), (cx+half_w,top), (cx,bot)
+            painter.fillTriangle(cx -| half_w, top, cx +| half_w, top, cx, bot, color);
         }
     }
 };
