@@ -14,11 +14,15 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const Calendar = @import("calendar.zig").Calendar;
 const CAL_MIN_W = @import("calendar.zig").CAL_MIN_W;
 const CAL_ROWS = @import("calendar.zig").CAL_ROWS;
@@ -36,6 +40,12 @@ pub const DatePicker = struct {
     fg: Color = .default,
     /// Mutable slot for the children() return slice — points to `self.calendar.control`.
     _cal_child: *Control = undefined,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
+    /// (`Theme.pixel != null`), the native `paint` body draws the SUNKEN date field (formatted value + a
+    /// raised drop affordance) via `paintFn` instead of CellAdapter rasterization. The CELL `render` path is
+    /// UNTOUCHED. Only the FIELD chrome is painted here — the embedded calendar recurses through the pixel
+    /// dispatcher. S7 generalizes the per-control bool into a per-surface policy.
+    native_paint: bool = false,
 
     // ── declarations ──────────────────────────────────────────────────────────────────────────────
 
@@ -44,6 +54,7 @@ pub const DatePicker = struct {
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
+        .paint = paintFn,
         // widget = null — composite cell control
     };
 
@@ -142,6 +153,57 @@ pub const DatePicker = struct {
         return (&self._cal_child)[0..1];
     }
 
+    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
+    /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
+    pub fn paintEngages(self: *const DatePicker, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (Projection 2) — the native combo-field look: a SUNKEN edit field across the
+    /// top (header) line showing the formatted `YYYY-MM-DD`, with a small RAISED drop affordance (a down
+    /// arrow composed from `fillRect` rows) at the right. Draws ONLY the FIELD chrome — the embedded calendar
+    /// recurses through the pixel dispatcher. No-op fallback when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const DatePicker = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        const lh = @as(u32, painter.ps.metrics.line_height);
+        const field_h = @min(lh +| 2 *| @as(u32, m.bevel_width), r.h);
+        const field = PixelRect{ .x = r.x, .y = r.y, .w = r.w, .h = field_h };
+
+        // 1) Sunken recessed field.
+        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        painter.fillRect(field, bg_rgba);
+        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        painter.sunkenFrame(field, lit_c, dark_c, m.bevel_width);
+
+        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+
+        // 2) A raised drop affordance (square) at the right, with a down-arrow chevron inked over it.
+        const aff_w = @min(lh, r.w / 4);
+        if (aff_w >= 4 and field_h > 2 *| pad) {
+            const aff = PixelRect{ .x = r.x +| r.w -| aff_w -| @as(u32, m.bevel_width), .y = r.y +| @as(u32, m.bevel_width), .w = aff_w, .h = field_h -| 2 *| @as(u32, m.bevel_width) };
+            painter.fillRect(aff, bg_rgba);
+            painter.bevelFrame(aff, lit_c, dark_c, m.bevel_width);
+            drawDownArrow(painter, aff, painter.resolveColor(theme.color(.fg), false));
+        }
+
+        // 3) The formatted date text, inked fg (accent when focused), inset by the bevel + pad.
+        const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+        const txt_col: Color = if (c.sem_state.focused) theme.color(.accent) else base;
+        const txt_rgba = painter.resolveColor(txt_col, false);
+        var buf: [10]u8 = undefined;
+        const date_str = std.fmt.bufPrint(&buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{
+            self.calendar.year, self.calendar.month, self.calendar.currentDay(),
+        }) catch "????-??-??";
+        painter.drawText(r.x +| pad, r.y +| pad, date_str, txt_rgba, bg_rgba);
+    }
+
     fn onKey(c: *Control, key: u21) bool {
         const self: *DatePicker = @fieldParentPtr("control", c);
         switch (key) {
@@ -154,6 +216,22 @@ pub const DatePicker = struct {
         }
     }
 };
+
+/// Draw a downward chevron centered in `box`, composed from narrowing `fillRect` rows (no triangle
+/// primitive exists — markers/arrows are composed from rects). Each row down is one pixel narrower on
+/// each side, so the inked region tapers to a point: the classic combobox drop arrow.
+fn drawDownArrow(painter: *PixelPainter, box: PixelRect, color: pixel_surface.Rgba) void {
+    const half = @min(box.w, box.h) / 4;
+    if (half == 0) return;
+    const cx = box.x +| box.w / 2;
+    const y0 = box.y +| box.h / 2 -| half / 2;
+    var i: u32 = 0;
+    while (i < half) : (i += 1) {
+        const w = (half -| i) *| 2;
+        if (w == 0) break;
+        painter.fillRect(.{ .x = cx -| (w / 2), .y = y0 +| i, .w = w, .h = 1 }, color);
+    }
+}
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
@@ -252,4 +330,69 @@ test "DatePicker: children() returns the embedded calendar control" {
     const ch = dp.control.vtable.children(&dp.control);
     try testing.expectEqual(@as(usize, 1), ch.len);
     try testing.expectEqual(&dp.calendar.control, ch[0]);
+}
+
+// ── native pixel paint — the sunken date field + drop affordance (rendering Projection 2) ───────────
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+fn rgbaOf(col: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(col, is_bg)];
+}
+
+test "DatePicker native paint: a sunken field + the formatted date inked (the defining feature)" {
+    var dp = DatePicker.init(2025, 6, 15);
+    dp.native_paint = true;
+    dp.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 24 };
+    var ps = try PixelSurface.init(testing.allocator, 160, 24);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 24 });
+    dp.control.paint(&painter, dp.control.rect, &native_test_theme);
+    // Sunken field: top-left band reads bevel_dark (shadow).
+    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0));
+    // The date text inks fg (green) somewhere on the field line.
+    const fg = rgbaOf(.green, false);
+    var found = false;
+    var y: u32 = 0;
+    while (y < 16 and !found) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 100) : (x += 1) {
+            if (ps.get(x, y) == fg) { found = true; break; }
+        }
+    }
+    try testing.expect(found);
+}
+
+test "DatePicker native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
+    var dp = DatePicker.init(2025, 6, 15);
+    dp.native_paint = true;
+    dp.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 24 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+    };
+    try testing.expect(!dp.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 160, 24);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 24 });
+    dp.control.paint(&painter, dp.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "DatePicker native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    var dp = DatePicker.init(2025, 6, 15); // native_paint = false (default)
+    _ = dp.control.measure(.{ .w = 24, .h = DATE_PICKER_H }, core.layout.cell);
+    dp.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = DATE_PICKER_H });
+    var s = try Surface.init(testing.allocator, 24, DATE_PICKER_H);
+    defer s.deinit(testing.allocator);
+    dp.control.render(&s);
+    try testing.expectEqualStrings("2", s.at(0, 0).glyph()); // "2025-..." header unchanged
+    try testing.expectEqualStrings("-", s.at(4, 0).glyph());
 }

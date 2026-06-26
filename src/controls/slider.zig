@@ -19,12 +19,16 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 
 pub const Slider = struct {
     control: Control,
@@ -42,6 +46,12 @@ pub const Slider = struct {
     fg: Color = .default,
     /// Optional callback fired on value change. Receives `(*Control, new_value, ctx)`.
     on_change: ?*const fn (*Control, value: f32, ctx: ?*anyopaque) void = null,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
+    /// capable, the native `paint` body draws a TRACKBAR: a recessed (sunken) groove, an accent-filled
+    /// portion left of the thumb, and a RAISED thumb box at the value position. `false` (default) ⇒ the
+    /// cell `render` / CellAdapter blit. The CELL path is UNTOUCHED. S7 generalizes the per-control bool
+    /// into a per-surface policy.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -49,6 +59,7 @@ pub const Slider = struct {
         .render = renderFn,
         .children = childrenFn,
         .widget = widgetFn,
+        .paint = paintFn,
     };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
@@ -221,6 +232,66 @@ pub const Slider = struct {
         _ = c;
         return &.{};
     }
+
+    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
+    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
+    pub fn paintEngages(self: *const Slider, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2 — the native msctls_trackbar32). DEFINING feature: a
+    /// recessed (sunken) groove running the full width, the portion LEFT of the thumb inked in accent, and a
+    /// RAISED thumb box at the value column. No-op fallback when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const Slider = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        const bw = @as(u32, m.bevel_width);
+        const light = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        const track_rgba = painter.resolveColor(theme.color(.border), true);
+        const accent_rgba = painter.resolveColor(theme.color(.accent), true);
+        const face_rgba = painter.resolveColor(theme.color(.bg), true);
+
+        // 1) The groove: a recessed horizontal track centered vertically, spanning the full width.
+        //    Height = a band thick enough to leave an interior past the bevel walls (so the accent fill
+        //    inside the groove stays visible between the sunken top/bottom edges). Sunken so it reads as a
+        //    channel the thumb rides in.
+        const groove_h: u32 = @min(@max(4 *| bw, 4), r.h);
+        const groove_y: u32 = r.y +| (r.h -| groove_h) / 2;
+        const groove = PixelRect{ .x = r.x, .y = groove_y, .w = r.w, .h = groove_h };
+        painter.fillRect(groove, track_rgba);
+
+        // 2) The thumb: a RAISED box at the value column. thumbCol over a track width that leaves room for
+        //    the thumb on both ends. Thumb width = scrollbar_thick-ish small square; here a fixed fraction.
+        const thumb_w: u32 = @min(@max(4 *| bw, 6), r.w);
+        const track_w: u16 = if (r.w > thumb_w) @intCast(r.w - thumb_w) else 1;
+        const thumb_x: u32 = r.x +| @as(u32, self.thumbCol(track_w));
+
+        // 3) The accent-filled portion of the groove LEFT of the thumb center (the "value so far").
+        const fill_w: u32 = (thumb_x +| thumb_w / 2) -| r.x;
+        if (fill_w > 0) {
+            const fill = PixelRect{ .x = r.x, .y = groove_y, .w = @min(fill_w, r.w), .h = groove_h };
+            painter.fillRect(fill, accent_rgba);
+        }
+        // The groove gets its sunken frame after the accent fill so the channel edges read on top.
+        painter.sunkenFrame(groove, light, dark, bw);
+
+        // 4) The RAISED thumb box, full height, face-filled with a bevel frame.
+        const thumb = PixelRect{ .x = thumb_x, .y = r.y, .w = thumb_w, .h = r.h };
+        painter.fillRect(thumb, face_rgba);
+        painter.bevelFrame(thumb, light, dark, bw);
+
+        // 5) Focus ring around the whole control when focused.
+        if (c.sem_state.focused) {
+            const ring = painter.resolveColor(theme.color(.accent), false);
+            painter.focusRing(r, ring, m.focus_ring_inset);
+        }
+    }
 };
 
 // ── tests ────────────────────────────────────────────────────────────────────────────────────────
@@ -383,4 +454,79 @@ test "Slider: role is .field, focusable (on_key set)" {
     const sl = Slider.init(0, 10, 1, 5);
     try testing.expectEqual(core.Role.field, sl.control.role);
     try testing.expect(sl.control.on_key != null);
+}
+
+// ── S9: native pixel paint — Slider (trackbar: groove + accent fill + raised thumb) ─────────────────
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+
+fn rgbaOf(c: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(c, is_bg)];
+}
+
+test "Slider native paint: a raised thumb box + an accent-filled groove portion" {
+    var ps = try PixelSurface.init(testing.allocator, 120, 24);
+    defer ps.deinit(testing.allocator);
+    var sl = Slider.init(0, 10, 1, 5); // mid value → thumb near center, ~half the groove accent-filled
+    sl.native_paint = true;
+    sl.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
+    sl.control.paint(&painter, sl.control.rect, &native_test_theme);
+
+    // The groove is centered vertically. At the left end (x=2, inside the sunken frame) the accent fill
+    // (yellow) inks the "value so far" portion — value=5/10 means the left half is accent.
+    const accent = rgbaOf(.yellow, true);
+    const groove_y: u32 = 24 / 2; // groove centered; sample its center band
+    var found_accent = false;
+    var x: u32 = 3;
+    while (x < 40) : (x += 1) {
+        if (ps.get(x, groove_y) == accent) { found_accent = true; break; }
+    }
+    try testing.expect(found_accent); // the accent fill is present left of the thumb
+
+    // The thumb is a RAISED box: somewhere around mid-width its top-left edge inks bevel_light (cyan).
+    const lit = rgbaOf(.cyan, false);
+    var found_thumb = false;
+    var tx: u32 = 0;
+    while (tx < 120) : (tx += 1) {
+        if (ps.get(tx, 0) == lit) { found_thumb = true; break; } // top edge of the raised thumb
+    }
+    try testing.expect(found_thumb); // the raised thumb's lit top edge is present
+}
+
+test "Slider native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var ps = try PixelSurface.init(testing.allocator, 120, 24);
+    defer ps.deinit(testing.allocator);
+    var sl = Slider.init(0, 10, 1, 5);
+    sl.native_paint = true;
+    sl.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!sl.paintEngages(&cell_only));
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
+    sl.control.paint(&painter, sl.control.rect, &cell_only);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "Slider native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    var sl = Slider.init(0, 10, 1, 0); // native_paint = false (default)
+    _ = sl.control.measure(.{ .w = 12, .h = 1 }, core.layout.cell);
+    sl.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 1 });
+    var s = try Surface.init(testing.allocator, 12, 1);
+    defer s.deinit(testing.allocator);
+    sl.control.render(&s);
+    try testing.expectEqualStrings("[", s.at(0, 0).glyph()); // chrome unchanged
+    try testing.expectEqualStrings("|", s.at(1, 0).glyph()); // thumb at position 0
+    try testing.expectEqualStrings("]", s.at(11, 0).glyph()); // closing bracket
 }

@@ -17,12 +17,16 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 
 /// Minimum render width: "Su Mo Tu We Th Fr Sa" = 20 columns.
 pub const CAL_MIN_W: u16 = 20;
@@ -63,12 +67,18 @@ pub const Calendar = struct {
     day_sig: ?*Signal(u8) = null,
     /// Per-instance foreground override. `.default` ⇒ theme fg.
     fg: Color = .default,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
+    /// (`Theme.pixel != null`), the native `paint` body draws a SUNKEN month grid + a header row + the
+    /// selected-day accent highlight via `paintFn` instead of CellAdapter rasterization. The CELL `render`
+    /// path is UNTOUCHED. S7 generalizes the per-control bool into a per-surface policy.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
+        .paint = paintFn,
         // widget = null — composite cell control; no WidgetKind variant added. `owner_draw` ⇒ the native
         // backend rasterizes its month-grid cell render to pixels rather than leaving it blank (display-only
         // in native mode — keyboard day-navigation rides the focused control, not native clicks).
@@ -179,6 +189,80 @@ pub const Calendar = struct {
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{};
+    }
+
+    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
+    /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
+    pub fn paintEngages(self: *const Calendar, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (Projection 2) — the native month grid: a SUNKEN field, a header row (the
+    /// `Su Mo … Sa` weekday labels in the border token), the day numbers laid out in a 7-column grid, and
+    /// the selected day inked as an accent-filled highlight cell. No-op fallback when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const Calendar = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        // 1) Recessed field + the sunken frame (the calendar reads as an input-field-like grid).
+        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        painter.fillRect(r, bg_rgba);
+        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        painter.sunkenFrame(r, lit_c, dark_c, m.bevel_width);
+
+        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+        const lh = @as(u32, painter.ps.metrics.line_height);
+        const x0 = r.x +| pad;
+        const inner_w = r.w -| (2 *| pad);
+        const col_w: u32 = inner_w / 7; // 7 weekday columns across the inner field
+        if (col_w == 0) return;
+
+        // 2) Header row — the weekday labels in the border token.
+        const border_rgba = painter.resolveColor(theme.color(.border), false);
+        const labels = [_][]const u8{ "Su", "Mo", "Tu", "We", "Th", "Fr", "Sa" };
+        const y0 = r.y +| pad;
+        for (labels, 0..) |lbl, ci| {
+            painter.drawText(x0 +| @as(u32, @intCast(ci)) *| col_w, y0, lbl, border_rgba, bg_rgba);
+        }
+
+        // 3) Day cells, one grid row below the header. The selected day inks an accent-filled highlight.
+        const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+        const base_rgba = painter.resolveColor(base, false);
+        const accent_rgba = painter.resolveColor(theme.color(.accent), true);
+        const sel_text = painter.resolveColor(theme.color(.bg), false);
+        const first_dow = weekdayOf1st(self.year, self.month);
+        const days = daysInMonth(self.year, self.month);
+        const sel = self.currentDay();
+
+        var day: u8 = 1;
+        var grid_row: u16 = 1;
+        var col: u8 = first_dow;
+        const inner_bottom = r.y +| r.h -| pad;
+        while (day <= days) {
+            const cy = y0 +| @as(u32, grid_row) *| lh;
+            if (cy +| lh > inner_bottom) break;
+            while (col < 7 and day <= days) {
+                const cx = x0 +| @as(u32, col) *| col_w;
+                var buf: [2]u8 = undefined;
+                const day_str = std.fmt.bufPrint(&buf, "{d:>2}", .{day}) catch "??";
+                if (sel != 0 and day == sel) {
+                    // Accent-filled highlight cell behind the day number.
+                    painter.fillRect(.{ .x = cx, .y = cy, .w = col_w, .h = lh }, accent_rgba);
+                    painter.drawText(cx, cy, day_str, sel_text, accent_rgba);
+                } else {
+                    painter.drawText(cx, cy, day_str, base_rgba, bg_rgba);
+                }
+                col += 1;
+                day += 1;
+            }
+            col = 0;
+            grid_row += 1;
+        }
     }
 
     fn onKey(c: *Control, key: u21) bool {
@@ -363,4 +447,72 @@ test "Calendar: selected day renders in accent color" {
     // Day 1 is at x=0,1 row 1. The accent color for the default theme is .yellow.
     try testing.expectEqual(core.Color.yellow, s.at(0, 1).fg);
     try testing.expectEqual(core.Color.yellow, s.at(1, 1).fg);
+}
+
+// ── native pixel paint — the sunken month grid + header + selected-day highlight (Projection 2) ─────
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+fn rgbaOf(col: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(col, is_bg)];
+}
+
+test "Calendar native paint: a sunken frame + an accent-filled selected-day highlight (defining features)" {
+    var cal = Calendar.init(2025, 6); // June 2025, first_dow = 0 (Sunday)
+    cal.setDay(1); // select day 1
+    cal.native_paint = true;
+    cal.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 120 };
+    var ps = try PixelSurface.init(testing.allocator, 160, 120);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 120 });
+    cal.control.paint(&painter, cal.control.rect, &native_test_theme);
+    // Sunken frame: top-left band reads bevel_dark (shadow); bottom-right reads bevel_light (lit).
+    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0));     // sunken top-left = shadow
+    try testing.expectEqual(rgbaOf(.cyan, false), ps.get(159, 119)); // sunken bottom-right = lit
+    // The selected-day highlight inks accent (yellow) somewhere in the day-grid region.
+    const accent = rgbaOf(.yellow, true);
+    var found = false;
+    var y: u32 = 0;
+    while (y < 120 and !found) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 160) : (x += 1) {
+            if (ps.get(x, y) == accent) { found = true; break; }
+        }
+    }
+    try testing.expect(found);
+}
+
+test "Calendar native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
+    var cal = Calendar.init(2025, 6);
+    cal.native_paint = true;
+    cal.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 120 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+    };
+    try testing.expect(!cal.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 160, 120);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 120 });
+    cal.control.paint(&painter, cal.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "Calendar native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    var cal = Calendar.init(2025, 6); // native_paint = false (default)
+    cal.setDay(1);
+    _ = cal.control.measure(.{ .w = 24, .h = 8 }, core.layout.cell);
+    cal.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = 8 });
+    var s = try Surface.init(testing.allocator, 24, 8);
+    defer s.deinit(testing.allocator);
+    cal.control.render(&s);
+    try testing.expectEqualStrings("S", s.at(0, 0).glyph()); // header 'Su' unchanged
+    try testing.expectEqual(core.Color.yellow, s.at(0, 1).fg); // day 1 still accent
 }

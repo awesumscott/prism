@@ -10,11 +10,15 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const glyphs = core.glyphs;
 
 pub const Expander = struct {
@@ -29,12 +33,18 @@ pub const Expander = struct {
     fg: Color = .default,
     /// Cached child list: `&.{content}` when expanded, `&.{}` when collapsed.
     _expanded_children: [1]*Control = undefined,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
+    /// capable, the native `paint` body draws a disclosure header: a `+`/`-` marker box (composed from
+    /// `fillRect`) + the header label, and a thin content frame below when expanded. `false` (default) ⇒
+    /// the cell `render` / CellAdapter blit. The CELL path is UNTOUCHED; S7 generalizes the per-control bool.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
+        .paint = paintFn,
         // widget = null — no direct native mapping in this wave
     };
 
@@ -149,6 +159,67 @@ pub const Expander = struct {
         }
         return false;
     }
+
+    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
+    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
+    pub fn paintEngages(self: *const Expander, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2 — a native disclosure header). DEFINING feature: a
+    /// disclosure marker box at the header's left — a small filled square outline with a horizontal `-`
+    /// bar (always) plus a vertical `|` bar when COLLAPSED, so it reads `+` collapsed / `-` expanded — all
+    /// composed from `fillRect` (no line primitive). The header label sits to its right; when expanded a
+    /// thin content frame is etched below the header. The CONTENT child is NOT painted here (the pixel
+    /// backend recurses into it when expanded). Falls back (no-op) when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const Expander = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+        const hdr_color: Color = if (c.sem_state.focused) theme.color(.accent) else base;
+        const hdr_rgba = painter.resolveColor(hdr_color, false);
+        const marker_rgba = painter.resolveColor(theme.color(.border), false);
+
+        const lh = @as(u32, painter.ps.metrics.line_height);
+        const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+
+        // 1) The disclosure marker box — a small etched square at the header's left, with a `-` (always)
+        //    and a `|` when collapsed (→ `+` collapsed, `-` expanded), composed from `fillRect` strokes.
+        const box_side = @min(lh -| 2, r.h -| 2);
+        if (box_side >= 3) {
+            const bx = r.x +| pad;
+            const by = r.y +| (lh -| box_side) / 2;
+            const box = PixelRect{ .x = bx, .y = by, .w = box_side, .h = box_side };
+            painter.etchedFrame(box, lit_c, dark_c);
+            // Horizontal bar (the `-`), centered.
+            const mid_y = by +| box_side / 2;
+            const inset = 2;
+            painter.fillRect(.{ .x = bx +| inset, .y = mid_y, .w = box_side -| 2 *| inset, .h = 1 }, marker_rgba);
+            // Vertical bar (the `|`) only when collapsed → makes a `+`.
+            if (!self.expanded) {
+                const mid_x = bx +| box_side / 2;
+                painter.fillRect(.{ .x = mid_x, .y = by +| inset, .w = 1, .h = box_side -| 2 *| inset }, marker_rgba);
+            }
+        }
+
+        // 2) The header label, to the right of the marker box.
+        const label_x = r.x +| pad +| box_side +| @as(u32, m.control_pad);
+        painter.drawText(label_x, r.y +| pad, self.title, hdr_rgba, bg_rgba);
+
+        // 3) When expanded, a thin content frame below the header (the content child paints inside it).
+        if (self.expanded and r.h > lh) {
+            const frame = PixelRect{ .x = r.x, .y = r.y +| lh, .w = r.w, .h = r.h -| lh };
+            if (frame.w != 0 and frame.h != 0) painter.etchedFrame(frame, lit_c, dark_c);
+        }
+    }
 };
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
@@ -254,4 +325,98 @@ test "Expander: role = .group, focusable, no native widget" {
     try testing.expectEqual(core.Role.group, exp.control.role);
     try testing.expect(exp.control.on_key != null);
     try testing.expect(exp.control.vtable.widget == null);
+}
+
+// ── S9: native pixel paint — Expander (disclosure marker box + header label + content frame) ────────
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+
+fn rgbaOf(c: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(c, is_bg)];
+}
+
+// Count border-token (marker) pixels across the header's left region (where the marker box lives). The `+`
+// (collapsed) has both a horizontal and a vertical bar; the `-` (expanded) has only the horizontal — so
+// collapsed inks strictly more marker pixels. Scan the whole header-height left strip to be position-robust.
+fn countMarkerPixels(ps: *const PixelSurface) u32 {
+    const marker = rgbaOf(.blue, false); // border token
+    var n: u32 = 0;
+    var y: u32 = 0;
+    while (y < 12) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 16) : (x += 1) {
+            if (ps.get(x, y) == marker) n += 1;
+        }
+    }
+    return n;
+}
+
+test "Expander native paint: the disclosure marker reads `+` collapsed and `-` expanded (vertical bar drops)" {
+    // Collapsed: marker is a `+` (horizontal + vertical bar).
+    var ps_c = try PixelSurface.init(testing.allocator, 80, 12);
+    defer ps_c.deinit(testing.allocator);
+    var content_c = TextBlock.init("body");
+    var exp_c = Expander.init("Section", &content_c.control);
+    exp_c.native_paint = true;
+    exp_c.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 12 };
+    var p_c = PixelPainter.init(&ps_c, .{ .x = 0, .y = 0, .w = 80, .h = 12 });
+    exp_c.control.paint(&p_c, exp_c.control.rect, &native_test_theme);
+    const collapsed_marker = countMarkerPixels(&ps_c);
+
+    // Expanded: marker is a `-` (horizontal bar only) → strictly fewer marker pixels.
+    var ps_e = try PixelSurface.init(testing.allocator, 80, 12);
+    defer ps_e.deinit(testing.allocator);
+    var content_e = TextBlock.init("body");
+    var exp_e = Expander.init("Section", &content_e.control);
+    exp_e.toggle(); // expand
+    exp_e.native_paint = true;
+    exp_e.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 12 };
+    var p_e = PixelPainter.init(&ps_e, .{ .x = 0, .y = 0, .w = 80, .h = 12 });
+    exp_e.control.paint(&p_e, exp_e.control.rect, &native_test_theme);
+    const expanded_marker = countMarkerPixels(&ps_e);
+
+    try testing.expect(collapsed_marker > 0); // a marker is drawn
+    try testing.expect(collapsed_marker > expanded_marker); // collapsed `+` has the extra vertical bar
+}
+
+test "Expander native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var ps = try PixelSurface.init(testing.allocator, 80, 12);
+    defer ps.deinit(testing.allocator);
+    var content = TextBlock.init("body");
+    var exp = Expander.init("Section", &content.control);
+    exp.native_paint = true;
+    exp.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 12 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .blue, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!exp.paintEngages(&cell_only));
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 12 });
+    exp.control.paint(&painter, exp.control.rect, &cell_only);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "Expander native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var content = TextBlock.init("body");
+    var exp = Expander.init("Hi", &content.control); // native_paint = false (default)
+    _ = exp.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    exp.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    var s = try Surface.init(testing.allocator, 20, 5);
+    defer s.deinit(testing.allocator);
+    exp.control.render(&s);
+    try testing.expectEqualStrings(">", s.at(0, 0).glyph()); // collapsed arrow unperturbed
+    try testing.expectEqualStrings("H", s.at(2, 0).glyph()); // title unperturbed
 }

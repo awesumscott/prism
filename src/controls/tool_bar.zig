@@ -15,11 +15,15 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 
 /// Cap on the button labels a native backend reads off `widget().items`. Toolbar buttons beyond this
 /// are realized as owner-draw children (the standard cell fallback) by the win32 backend.
@@ -34,6 +38,12 @@ pub const ToolBar = struct {
     /// Scratch the descriptor's `items` slice points at — the button labels, packed from children that
     /// carry a `widget()` descriptor. Repacked on each `widget()` read (like `TabControl.title_cache`).
     label_cache: [MAX_TB_BUTTONS][]const u8 = undefined,
+    /// Backend-selection opt-in (the dual-mode seam, mirroring `Button.native_paint`). When `true` AND the
+    /// active theme is pixel-capable (`Theme.pixel != null`), `paintFn` draws the toolbar's DEFINING native
+    /// look — a RAISED band (a `bevelFrame` over a bg/gradient face). The child buttons paint themselves;
+    /// the ToolBar paints only its band. `false` (default) keeps the cell render; the CELL path is
+    /// UNTOUCHED. S7 generalizes the per-control bool into a per-surface policy.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -41,6 +51,7 @@ pub const ToolBar = struct {
         .render = renderFn,
         .children = childrenFn,
         .widget = widgetFn,
+        .paint = paintFn,
     };
 
     pub fn init(children: []const *Control) ToolBar {
@@ -133,6 +144,34 @@ pub const ToolBar = struct {
     fn childrenFn(c: *const Control) []const *Control {
         const self: *const ToolBar = @fieldParentPtr("control", c);
         return self.children;
+    }
+
+    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
+    /// theme; a cell-only theme never engages (closes the no-crash red-team case before any pixel primitive).
+    pub fn paintEngages(self: *const ToolBar, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2). DEFINING feature: a RAISED band across the toolbar
+    /// rect — a subtle top→bottom face gradient (the lit highlight fading toward bg) under a raised
+    /// `bevelFrame` (lit top/left, shadow bottom/right). The child buttons paint themselves via the
+    /// dispatcher's descent; the ToolBar paints ONLY its band. No-op fallback when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const ToolBar = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        // 1) Face gradient: the lit bevel highlight at the top fading toward the bg — the raised-band sheen.
+        const lit = painter.resolveColor(theme.color(.bevel_light), false);
+        const bg = painter.resolveColor(theme.color(.bg), true);
+        painter.gradientFill(r, lit, bg, .vertical);
+
+        // 2) The raised bevel frame: lit on top/left, shadow on bottom/right, at the theme's bevel width.
+        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        painter.bevelFrame(r, lit, dark, m.bevel_width);
     }
 };
 
@@ -235,6 +274,71 @@ test "ToolBar: background fill uses bevel_light color; last row uses border colo
     tb.control.render(&s);
     // The background cells in row 0 carry bevel_light color; row 1 carries border color.
     // x=4 (past the TextBlock "x" at x=0) should be the raw background.
+    try testing.expectEqual(s.theme.color(.bevel_light), s.at(4, 0).fg);
+    try testing.expectEqual(s.theme.color(.border), s.at(4, 1).fg);
+}
+
+// ── native pixel paint — the raised toolbar band (rendering Projection 2) ───────────────────────────
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+fn rgbaOf(col: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(col, is_bg)];
+}
+
+test "ToolBar native paint: a RAISED band — lit top/left edge, shadow bottom/right edge" {
+    var tb = ToolBar.init(&.{});
+    tb.native_paint = true;
+    tb.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
+    var ps = try PixelSurface.init(testing.allocator, 64, 24);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
+    tb.control.paint(&painter, tb.control.rect, &native_test_theme);
+
+    const lit = rgbaOf(.cyan, false); // bevel_light (raised top/left)
+    const shadow = rgbaOf(.red, false); // bevel_dark (raised bottom/right)
+    // Top-left corner sits on both the top and left bevel bands → lit.
+    try testing.expectEqual(lit, ps.get(0, 0));
+    try testing.expectEqual(lit, ps.get(10, 0)); // along the top edge
+    try testing.expectEqual(lit, ps.get(0, 10)); // along the left edge
+    // Bottom-right corner sits on the bottom + right bands → shadow.
+    try testing.expectEqual(shadow, ps.get(63, 23));
+    try testing.expectEqual(shadow, ps.get(40, 23)); // bottom edge
+    try testing.expectEqual(shadow, ps.get(63, 14)); // right edge
+}
+
+test "ToolBar native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var tb = ToolBar.init(&.{});
+    tb.native_paint = true;
+    tb.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .blue, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!tb.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 64, 24);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
+    tb.control.paint(&painter, tb.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "ToolBar native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    var a = TextBlock.init("x"); // native_paint = false (default)
+    var tb = ToolBar.init(&.{&a.control});
+    _ = tb.control.measure(.{ .w = 5, .h = 2 }, core.layout.cell);
+    tb.control.arrange(.{ .x = 0, .y = 0, .w = 5, .h = 2 });
+    var s = try Surface.init(testing.allocator, 5, 2);
+    defer s.deinit(testing.allocator);
+    tb.control.render(&s);
+    // The cell band still inks bevel_light on the first row and border on the last — unperturbed.
     try testing.expectEqual(s.theme.color(.bevel_light), s.at(4, 0).fg);
     try testing.expectEqual(s.theme.color(.border), s.at(4, 1).fg);
 }

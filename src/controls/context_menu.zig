@@ -37,6 +37,9 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const menu = @import("menu.zig");
 const unicode = @import("../text/unicode.zig");
 const Control = core.Control;
@@ -44,6 +47,7 @@ const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const Cap = core.Cap;
 const CapSet = core.CapSet;
 const glyphs = core.glyphs;
@@ -106,12 +110,19 @@ pub const ContextMenu = struct {
     sem_n: usize = 0,
     /// Name arena: display text (mnemonic-stripped) for all items, contiguous.
     sem_names: core.FixedBuf(MAX_SEM_ITEMS * 64) = .{},
+    /// Backend-selection opt-in (the dual-mode seam, mirroring `Button.native_paint`). When `true` AND the
+    /// active theme is pixel-capable (`Theme.pixel != null`), `paintFn` draws the popup's DEFINING native
+    /// look — a RAISED panel (`bevelFrame`) over a bg fill, one text row per item, an accent
+    /// selection-highlight on the highlighted row, and separator items as an etched 1px rule. `false`
+    /// (default) keeps the cell render; the CELL path is UNTOUCHED. S7 generalizes into a per-surface policy.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
+        .paint = paintFn,
         // widget = null — a native TrackPopupMenu mapping is a later track
     };
 
@@ -414,6 +425,67 @@ pub const ContextMenu = struct {
         // nodes the a11y projection walks — role=.menuitem, name=display label, actions cap-gated.
         // The visual render is unchanged (drawRect directly from items); the stubs are projection-only.
         return self.sem_kids[0..self.sem_n];
+    }
+
+    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
+    /// theme; a cell-only theme never engages (closes the no-crash red-team case before any pixel primitive).
+    pub fn paintEngages(self: *const ContextMenu, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2 — the USER32 `TrackPopupMenu` panel). DEFINING
+    /// feature: a RAISED popup panel — a `bevelFrame` (lit top/left, shadow bottom/right) over a bg fill —
+    /// carrying one text row per item, an accent-filled selection highlight on the highlighted row, and a
+    /// separator item drawn as a thin etched 1px rule. Each row's text is drawn here (the pixel backend's
+    /// `paintControl` is flat — it does not recurse into the semantic stubs). No-op when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const ContextMenu = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        // 1) Panel face fill + a raised bevel frame (the popup pops UP off the surface).
+        const bg = painter.resolveColor(theme.color(.bg), true);
+        painter.fillRect(r, bg);
+        const lit = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        painter.bevelFrame(r, lit, dark, m.bevel_width);
+
+        // 2) Rows: one pixel-line-height apart, inset by the bevel + pad. A separator is an etched 1px rule;
+        //    the highlighted row gets an accent fill with bg-inked text; others ink fg over bg.
+        const fg = painter.resolveColor(theme.color(.fg), false);
+        const accent = painter.resolveColor(theme.color(.accent), true);
+        const sel_text = painter.resolveColor(theme.color(.bg), false);
+        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+        const lh = @as(u32, painter.ps.metrics.line_height);
+        const x0 = r.x +| pad;
+        const inner_right = r.x +| r.w -| pad;
+        const inner_bottom = r.y +| r.h -| pad;
+
+        var row: usize = 0;
+        for (self.items) |it| {
+            const ty = r.y +| pad +| @as(u32, @intCast(row)) *| lh;
+            if (ty +| lh > inner_bottom) break; // past the inner field
+            if (it.menu_item.isSeparator()) {
+                // an etched 1px rule across the interior (dark wall traced by a lit wall).
+                const sy = ty +| lh / 2;
+                painter.fillRect(.{ .x = x0, .y = sy, .w = inner_right -| x0, .h = 1 }, dark);
+                painter.fillRect(.{ .x = x0, .y = sy +| 1, .w = inner_right -| x0, .h = 1 }, lit);
+            } else {
+                const highlighted = (row == @min(self.highlight, std.math.maxInt(usize)));
+                var buf: [128]u8 = undefined;
+                const mn = menu.parseMnemonic(&buf, it.menu_item.label) catch menu.Mnemonic{ .text = it.menu_item.label };
+                if (highlighted) {
+                    painter.fillRect(.{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh }, accent);
+                    painter.drawText(x0, ty, mn.text, sel_text, accent);
+                } else {
+                    painter.drawText(x0, ty, mn.text, fg, bg);
+                }
+            }
+            row += 1;
+        }
     }
 };
 
@@ -870,4 +942,79 @@ test "ContextMenu submenu: branch indicator renders `>` in ascii7 mode" {
     try testing.expectEqualStrings(">", s.at(interior_end - 1, r.y + 1).glyph());
     // Second row is "View" (a leaf) — no branch indicator there.
     try testing.expectEqualStrings(" ", s.at(interior_end - 1, r.y + 2).glyph());
+}
+
+// ── native pixel paint — the raised popup panel + selection highlight (rendering Projection 2) ──────
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+fn rgbaOf(c: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(c, is_bg)];
+}
+
+test "ContextMenu native paint: a RAISED panel + an accent-filled selection-highlight row" {
+    const items = sampleItems(); // highlight starts on row 0 ("Cut")
+    var cm = ContextMenu.init(&items);
+    cm.native_paint = true;
+    cm.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 80 };
+    var ps = try PixelSurface.init(testing.allocator, 120, 80);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 80 });
+    cm.control.paint(&painter, cm.control.rect, &native_test_theme);
+
+    const lit = rgbaOf(.cyan, false); // bevel_light (raised top/left)
+    const shadow = rgbaOf(.red, false); // bevel_dark (raised bottom/right)
+    // Raised panel: top-left lit, bottom-right shadow.
+    try testing.expectEqual(lit, ps.get(0, 0));
+    try testing.expectEqual(shadow, ps.get(119, 79));
+    // The highlighted row 0 carries an accent fill. Scan the first row's inner band for an accent pixel.
+    const accent = rgbaOf(.yellow, true);
+    const pad: u32 = 2 + 4; // bevel_width + control_pad
+    var found = false;
+    var x: u32 = pad;
+    while (x < 110) : (x += 1) {
+        if (ps.get(x, pad + 2) == accent) { found = true; break; }
+    }
+    try testing.expect(found); // the selection highlight is present on the highlighted row
+}
+
+test "ContextMenu native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    const items = sampleItems();
+    var cm = ContextMenu.init(&items);
+    cm.native_paint = true;
+    cm.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 80 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .blue, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!cm.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 120, 80);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 80 });
+    cm.control.paint(&painter, cm.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "ContextMenu native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+    const items = sampleItems(); // native_paint = false (default)
+    var cm = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    const r = ContextMenu.rectFor(&items, 0, 0, .{ .w = 20, .h = 10 });
+    _ = try layer.push(&cm.control, r);
+    var s = try Surface.init(testing.allocator, 20, 10);
+    defer s.deinit(testing.allocator);
+    layer.render(&s, core.layout.cell);
+    try testing.expectEqualStrings("+", s.at(r.x, r.y).glyph()); // border corner — unperturbed
+    try testing.expectEqualStrings("C", s.at(r.x + 1, r.y + 1).glyph()); // "Cut" first row
+    try testing.expectEqual(Color.yellow, s.at(r.x + 1, r.y + 1).fg); // highlighted row in accent
 }

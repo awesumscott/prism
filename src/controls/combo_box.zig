@@ -19,12 +19,16 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 
 pub const ComboBox = struct {
     control: Control,
@@ -38,6 +42,12 @@ pub const ComboBox = struct {
     fg: Color = .default,
     /// Optional callback fired on selection change. Receives `(*Control, new_index, ctx)`.
     on_change: ?*const fn (*Control, index: usize, ctx: ?*anyopaque) void = null,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
+    /// capable, the native `paint` body draws a COMBOBOX: a SUNKEN edit field showing the selected item
+    /// text plus a RAISED drop-down arrow button (a downward wedge) at the right end. `false` (default) ⇒
+    /// the cell `render` / CellAdapter blit. The CELL path is UNTOUCHED. S7 generalizes the per-control
+    /// bool into a per-surface policy.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -45,6 +55,7 @@ pub const ComboBox = struct {
         .render = renderFn,
         .children = childrenFn,
         .widget = widgetFn,
+        .paint = paintFn,
     };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
@@ -164,6 +175,76 @@ pub const ComboBox = struct {
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{};
+    }
+
+    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
+    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
+    pub fn paintEngages(self: *const ComboBox, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2 — the native COMBOBOX). DEFINING feature: a SUNKEN
+    /// edit field showing the selected item text, with a RAISED drop-down arrow BUTTON at the right end (a
+    /// downward wedge composed of stacked `fillRect` rows — there is no triangle primitive). No-op when not
+    /// engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const ComboBox = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        const bw = @as(u32, m.bevel_width);
+        const light = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        const field_bg = painter.resolveColor(theme.color(.bg), true);
+        const fg_rgba = painter.resolveColor(theme.color(.fg), false);
+        const btn_face = painter.resolveColor(theme.color(.bg), true);
+        const arrow_rgba = painter.resolveColor(theme.color(.fg), false);
+
+        // The drop-down button span at the right end (a square button on the field height).
+        const btn_w: u32 = @min(@max(@as(u32, m.scrollbar_thick), r.h), r.w);
+        const field_w: u32 = r.w -| btn_w;
+
+        // 1) The SUNKEN edit field (left region).
+        if (field_w > 0) {
+            const field = PixelRect{ .x = r.x, .y = r.y, .w = field_w, .h = r.h };
+            painter.fillRect(field, field_bg);
+            painter.sunkenFrame(field, light, dark, bw);
+            // The selected item text, inset by the bevel + pad.
+            const pad = bw +| @as(u32, m.control_pad);
+            const tx = r.x +| pad;
+            const lh = @as(u32, painter.ps.metrics.line_height);
+            const ty = r.y +| (if (r.h > lh) (r.h - lh) / 2 else 0);
+            painter.drawText(tx, ty, self.selectedText(), fg_rgba, field_bg);
+        }
+
+        // 2) The RAISED drop-down arrow button (right region).
+        const btn = PixelRect{ .x = r.x +| field_w, .y = r.y, .w = btn_w, .h = r.h };
+        painter.fillRect(btn, btn_face);
+        painter.bevelFrame(btn, light, dark, bw);
+
+        // 3) The downward wedge marker, centered in the button: stacked fillRect rows, each narrower than
+        //    the last, forming a ▼. Composed from fillRect (no triangle/line primitive exists).
+        const cx = btn.x +| btn.w / 2;
+        const wedge_h: u32 = @max(2, btn.h / 5);
+        const wedge_top = btn.y +| (if (btn.h > wedge_h) (btn.h - wedge_h) / 2 else 0);
+        var row: u32 = 0;
+        while (row < wedge_h) : (row += 1) {
+            // Width shrinks from full at the top to 1 at the bottom (point-down triangle).
+            const half = (wedge_h -| row); // half-width in pixels at this row
+            const rx = cx -| half;
+            const rw = 2 *| half;
+            if (rw > 0)
+                painter.fillRect(.{ .x = rx, .y = wedge_top +| row, .w = rw, .h = 1 }, arrow_rgba);
+        }
+
+        // 4) Focus ring around the whole control when focused.
+        if (c.sem_state.focused) {
+            const ring = painter.resolveColor(theme.color(.accent), false);
+            painter.focusRing(r, ring, m.focus_ring_inset);
+        }
     }
 };
 
@@ -301,4 +382,83 @@ test "ComboBox: renders selected item + dropdown marker" {
     try testing.expectEqualStrings("o", s.at(1, 0).glyph());
     try testing.expectEqualStrings(" ", s.at(2, 0).glyph()); // space before marker
     try testing.expectEqualStrings("v", s.at(3, 0).glyph()); // ASCII dropdown marker
+}
+
+// ── S9: native pixel paint — ComboBox (sunken edit field + raised drop-down arrow button) ───────────
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+
+fn rgbaOf(c: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(c, is_bg)];
+}
+
+test "ComboBox native paint: a sunken edit field + a raised drop-down arrow button" {
+    var ps = try PixelSurface.init(testing.allocator, 120, 24);
+    defer ps.deinit(testing.allocator);
+    var cb = ComboBox.initNamed("Fruit", &test_items);
+    cb.native_paint = true;
+    cb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
+    cb.control.paint(&painter, cb.control.rect, &native_test_theme);
+
+    // The edit field is SUNKEN: its top-left band reads bevel_dark (shadow) on a sunken frame.
+    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0)); // sunken field shadow top-left
+
+    // The drop-down button is RAISED at the right end: its top-left edge reads bevel_light (cyan). The
+    // button span is scrollbar_thick (16) wide; its left edge is at x = 120 - 16 = 104.
+    const btn_w: u32 = 24; // max(scrollbar_thick=16, h=24) = 24
+    const btn_x: u32 = 120 - btn_w;
+    const lit = rgbaOf(.cyan, false);
+    try testing.expectEqual(lit, ps.get(btn_x, 0)); // raised button lit top-left edge
+
+    // The downward wedge marker (fg = green) is inked somewhere in the button interior.
+    const arrow = rgbaOf(.green, false);
+    var found_arrow = false;
+    var y: u32 = 2;
+    while (y < 22 and !found_arrow) : (y += 1) {
+        var x: u32 = btn_x + 2;
+        while (x < 120 - 2) : (x += 1) {
+            if (ps.get(x, y) == arrow) { found_arrow = true; break; }
+        }
+    }
+    try testing.expect(found_arrow); // the dropdown wedge is present
+}
+
+test "ComboBox native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var ps = try PixelSurface.init(testing.allocator, 120, 24);
+    defer ps.deinit(testing.allocator);
+    var cb = ComboBox.initNamed("Fruit", &test_items);
+    cb.native_paint = true;
+    cb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!cb.paintEngages(&cell_only));
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
+    cb.control.paint(&painter, cb.control.rect, &cell_only);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "ComboBox native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    const items = [_][]const u8{"Go"};
+    var cb = ComboBox.initNamed("Lang", &items); // native_paint = false (default)
+    _ = cb.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
+    cb.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
+    var s = try Surface.init(testing.allocator, 20, 1);
+    defer s.deinit(testing.allocator);
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = .auto;
+    cb.control.render(&s);
+    try testing.expectEqualStrings("G", s.at(0, 0).glyph()); // selected text unchanged
+    try testing.expectEqualStrings("v", s.at(3, 0).glyph()); // ASCII dropdown marker unchanged
 }

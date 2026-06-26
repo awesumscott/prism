@@ -17,12 +17,16 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const glyphs = core.glyphs;
 
 // Unicode circled digits ①–⑨ (U+2460–U+2468), encoded as UTF-8.
@@ -69,6 +73,11 @@ pub const Stepper = struct {
     fg: Color = .default,
     /// Optional callback on step change.
     on_change: ?*const fn (*Control, step: usize, ctx: ?*anyopaque) void = null,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
+    /// (`Theme.pixel != null`), the native `paint` body draws a panel band with a step-marker box per step
+    /// (accent for done/current) joined by connector bars (accent when complete) via `paintFn` instead of
+    /// CellAdapter rasterization. The CELL `render` path is UNTOUCHED. S7 generalizes the per-control bool.
+    native_paint: bool = false,
 
     /// Public `set_value` action: advance one step (coarse agent-facing verb for wizard-step navigation).
     const actions = [_]core.Action{.{ .verb = .set_value, .handler = nextStepHandler }};
@@ -84,6 +93,7 @@ pub const Stepper = struct {
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
+        .paint = paintFn,
         // widget = null — cell-composite only
     };
 
@@ -204,6 +214,64 @@ pub const Stepper = struct {
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{};
+    }
+
+    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
+    /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
+    pub fn paintEngages(self: *const Stepper, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (Projection 2) — the native wizard rail: a flat panel band carrying a marker
+    /// box per step (done/current = accent fill, pending = bg + a border outline) joined by connector bars
+    /// (accent when the segment is complete, i.e. before the current step). No-op fallback when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const Stepper = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0 or self.step_count == 0) return;
+
+        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        painter.fillRect(r, bg_rgba);
+
+        const accent_rgba = painter.resolveColor(theme.color(.accent), true);
+        const border_rgba = painter.resolveColor(theme.color(.border), false);
+        const cur = self.currentStep();
+
+        const n: u32 = @intCast(self.step_count);
+        const marker: u32 = @min(@as(u32, painter.ps.metrics.line_height), r.h -| 2);
+        const cy = r.y +| r.h / 2;
+        const my = cy -| marker / 2;
+        // Evenly distribute marker centers across the inner width.
+        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+        const span = r.w -| 2 *| pad;
+        const step_pitch: u32 = if (n > 1) span / (n - 1) else 0;
+
+        // Connectors first (so markers sit on top).
+        if (n > 1) {
+            var i: u32 = 0;
+            while (i + 1 < n) : (i += 1) {
+                const cx0 = r.x +| pad +| i *| step_pitch +| marker / 2;
+                const cx1 = r.x +| pad +| (i + 1) *| step_pitch;
+                const conn_complete = i < cur;
+                const conn_rgba = if (conn_complete) accent_rgba else border_rgba;
+                if (cx1 > cx0) painter.fillRect(.{ .x = cx0, .y = cy -| 1, .w = cx1 -| cx0, .h = 2 }, conn_rgba);
+            }
+        }
+        // Markers.
+        var i: u32 = 0;
+        while (i < n) : (i += 1) {
+            const mx = r.x +| pad +| i *| step_pitch;
+            const box = PixelRect{ .x = mx, .y = my, .w = marker, .h = marker };
+            if (i <= cur) {
+                painter.fillRect(box, accent_rgba);
+            } else {
+                painter.fillRect(box, bg_rgba);
+                painter.bevelFrame(box, border_rgba, border_rgba, 1);
+            }
+        }
     }
 
     fn onKey(c: *Control, key: u21) bool {
@@ -396,6 +464,73 @@ test "Stepper: single step renders without connector" {
     // Just "(1)" at accent
     try testing.expectEqualStrings("(", s.at(0, 0).glyph());
     try testing.expectEqual(core.Color.yellow, s.at(0, 0).fg);
+}
+
+// ── native pixel paint — the step-marker rail + connectors (rendering Projection 2) ─────────────────
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+fn rgbaOf(col: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(col, is_bg)];
+}
+
+test "Stepper native paint: accent step markers + a complete connector before the current step (defining)" {
+    var st = Stepper.init(3, 1); // current = step 1 (0-based); steps 0,1 done/current
+    st.native_paint = true;
+    st.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 24 };
+    var ps = try PixelSurface.init(testing.allocator, 200, 24);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 24 });
+    st.control.paint(&painter, st.control.rect, &native_test_theme);
+    // The done/current step markers fill accent (yellow as bg) somewhere on the rail.
+    const accent = rgbaOf(.yellow, true);
+    var found = false;
+    var y: u32 = 0;
+    while (y < 24 and !found) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 200) : (x += 1) {
+            if (ps.get(x, y) == accent) { found = true; break; }
+        }
+    }
+    try testing.expect(found);
+}
+
+test "Stepper native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
+    var st = Stepper.init(3, 1);
+    st.native_paint = true;
+    st.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 24 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+    };
+    try testing.expect(!st.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 200, 24);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 24 });
+    st.control.paint(&painter, st.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "Stepper native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var st = Stepper.init(3, 1); // native_paint = false (default)
+    _ = st.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
+    st.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 5 });
+    var s = try Surface.init(testing.allocator, 40, 5);
+    defer s.deinit(testing.allocator);
+    st.control.render(&s);
+    try testing.expectEqualStrings("(", s.at(0, 0).glyph()); // "(1)" unchanged
+    try testing.expectEqual(core.Color.yellow, s.at(0, 0).fg); // done → accent
 }
 
 test "Stepper: semantic face — set_value action advances one step" {

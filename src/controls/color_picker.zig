@@ -19,11 +19,15 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 
 /// The palette — the 8 named ANSI terminal colors, in order. `Color.default` is excluded.
 pub const PALETTE = [_]Color{ .black, .red, .green, .yellow, .blue, .magenta, .cyan, .white };
@@ -47,12 +51,18 @@ pub const ColorPicker = struct {
     fg: Color = .default,
     /// Optional on_change callback. Fires when selection changes.
     on_change: ?*const fn (*Control, Color, ctx: ?*anyopaque) void = null,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
+    /// (`Theme.pixel != null`), the native `paint` body draws a row of filled color swatches + a focus ring
+    /// around the selected one via `paintFn` instead of CellAdapter rasterization. The CELL `render` path is
+    /// UNTOUCHED. S7 generalizes the per-control bool into a per-surface policy.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
+        .paint = paintFn,
         // widget = null — composite cell control
     };
 
@@ -166,6 +176,50 @@ pub const ColorPicker = struct {
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{};
+    }
+
+    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
+    /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
+    pub fn paintEngages(self: *const ColorPicker, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (Projection 2) — the native swatch row: each palette color drawn as a filled
+    /// `fillRect` swatch with a thin bevel frame, and the SELECTED swatch ringed by a `focusRing` in the
+    /// accent (the selection cue). Each swatch resolves its `Color` token through `resolveColor`. No-op
+    /// fallback when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const ColorPicker = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        const sel_idx = self.selectedIndex();
+        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const accent = painter.resolveColor(theme.color(.accent), false);
+
+        const gap: u32 = @as(u32, m.control_gap);
+        const n: u32 = PALETTE.len;
+        // Swatch pitch divides the inner width evenly across the palette.
+        const pitch: u32 = r.w / n;
+        if (pitch == 0) return;
+        const sw_w: u32 = if (pitch > gap) pitch - gap else pitch;
+
+        for (PALETTE, 0..) |col, i| {
+            const sx = r.x +| @as(u32, @intCast(i)) *| pitch;
+            const sw = PixelRect{ .x = sx, .y = r.y, .w = sw_w, .h = r.h };
+            // The swatch fill is the palette color itself.
+            painter.fillRect(sw, painter.resolveColor(col, true));
+            // A thin bevel frame so each swatch reads as a raised chip.
+            painter.bevelFrame(sw, lit_c, dark_c, 1);
+            // The selected swatch gets an accent focus ring (the selection cue).
+            if (i == sel_idx) {
+                painter.focusRing(sw, accent, m.focus_ring_inset);
+            }
+        }
     }
 
     fn onKey(c: *Control, key: u21) bool {
@@ -313,4 +367,72 @@ test "ColorPicker: on_change fires on navigation" {
     cp.control.ctx = &last;
     _ = cp.control.on_key.?(&cp.control, 0xF005); // Right → red
     try testing.expectEqual(Color.red, last);
+}
+
+// ── native pixel paint — the swatch row + selection focus ring (rendering Projection 2) ─────────────
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .magenta,
+    .pixel = .{},
+};
+fn rgbaOf(col: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(col, is_bg)];
+}
+
+test "ColorPicker native paint: filled swatches + an accent focus ring on the selected one (defining)" {
+    var cp = ColorPicker.init(.red); // index 1
+    cp.native_paint = true;
+    cp.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 32 };
+    var ps = try PixelSurface.init(testing.allocator, 160, 32);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 32 });
+    cp.control.paint(&painter, cp.control.rect, &native_test_theme);
+    // 8 swatches, pitch = 20. Swatch 1 (red) spans x in [20, 36); its fill survives the 1px bevel.
+    // Sample well inside its interior (avoiding the bevel edges + focus ring).
+    try testing.expectEqual(rgbaOf(.red, true), ps.get(28, 16)); // red swatch fill
+    try testing.expectEqual(rgbaOf(.green, true), ps.get(48, 16)); // swatch 2 (green) fill
+    // The accent (yellow) focus ring is present somewhere over the selected (red) swatch region.
+    const accent = rgbaOf(.yellow, false);
+    var found = false;
+    var x: u32 = 20;
+    while (x < 36) : (x += 1) {
+        var y: u32 = 0;
+        while (y < 32) : (y += 1) {
+            if (ps.get(x, y) == accent) { found = true; break; }
+        }
+        if (found) break;
+    }
+    try testing.expect(found);
+}
+
+test "ColorPicker native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
+    var cp = ColorPicker.init(.red);
+    cp.native_paint = true;
+    cp.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 32 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+    };
+    try testing.expect(!cp.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 160, 32);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 32 });
+    cp.control.paint(&painter, cp.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "ColorPicker native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    var cp = ColorPicker.init(.black); // native_paint = false (default)
+    _ = cp.control.measure(.{ .w = COLOR_PICKER_W, .h = COLOR_PICKER_H }, core.layout.cell);
+    cp.control.arrange(.{ .x = 0, .y = 0, .w = COLOR_PICKER_W, .h = COLOR_PICKER_H });
+    var s = try Surface.init(testing.allocator, COLOR_PICKER_W, COLOR_PICKER_H);
+    defer s.deinit(testing.allocator);
+    cp.control.render(&s);
+    try testing.expectEqualStrings("[", s.at(0, 0).glyph()); // bracket marker on selected swatch unchanged
+    try testing.expectEqualStrings("]", s.at(1, 0).glyph());
 }

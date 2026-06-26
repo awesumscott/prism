@@ -26,11 +26,15 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const glyphs = core.glyphs;
 
 /// A column: a header `title` and a fixed `width` (in the layout unit — cells). Cell text is clipped to
@@ -59,8 +63,14 @@ pub const TableView = struct {
     /// Row-index permutation for the active sort. perm[display_i] = data_row_i. null = identity order.
     /// Allocated from `alloc`; leaks into the arena like the other allocations (by design).
     perm: ?[]usize = null,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
+    /// capable, the native `paint` body draws a SysListView32 report-mode grid: a SUNKEN grid frame + a
+    /// RAISED header row of column titles + data rows with the selected row inked as an accent highlight.
+    /// `false` (default) ⇒ the cell `render` / CellAdapter blit. The CELL path is UNTOUCHED; S7 generalizes
+    /// the per-control bool into a per-surface policy.
+    native_paint: bool = false,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
 
     /// The native `.table` descriptor: the column schema (titles + widths) + the data rows, for a
     /// SysListView32 report-mode realization (header columns + report rows). The selected row rides
@@ -318,6 +328,86 @@ pub const TableView = struct {
     fn childrenFn(c: *const Control) []const *Control {
         const self: *const TableView = @fieldParentPtr("control", c);
         return self.kids; // one listitem per data row (the header is chrome, not a semantic item)
+    }
+
+    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
+    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
+    pub fn paintEngages(self: *const TableView, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2 — the native SysListView32 report-mode grid).
+    /// DEFINING feature: a SUNKEN grid frame around a RAISED header row of column titles, then data rows
+    /// below — the selected (cursor) row inked as an accent highlight. Optional 1px column dividers in the
+    /// border token. Each row's text is drawn here (the pixel backend's `paintControl` is flat — it does
+    /// not recurse into the row children). Falls back (no-op) when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const TableView = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const fg_rgba = painter.resolveColor(theme.color(.fg), false);
+        const accent_bg = painter.resolveColor(theme.color(.accent), true);
+        const accent_fg = painter.resolveColor(theme.color(.accent), false);
+        const sel_text = painter.resolveColor(theme.color(.bg), false);
+        const divider = painter.resolveColor(theme.color(.border), false);
+
+        const lh = @as(u32, painter.ps.metrics.line_height);
+        const cw = @as(u32, painter.ps.metrics.font.cell_w);
+        const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+
+        // 1) The recessed grid field fill + the SUNKEN frame (the LISTVIEW border).
+        painter.fillRect(r, bg_rgba);
+        painter.sunkenFrame(r, lit_c, dark_c, m.bevel_width);
+
+        const x0 = r.x +| pad;
+        const inner_right = r.x +| r.w -| pad;
+        const inner_bottom = r.y +| r.h -| pad;
+
+        // 2) The RAISED header row across the top: a button-faced strip carrying the column titles.
+        const hdr_y = r.y +| pad;
+        if (hdr_y +| lh <= inner_bottom) {
+            const hdr = PixelRect{ .x = x0, .y = hdr_y, .w = inner_right -| x0, .h = lh };
+            const hdr_face = painter.resolveColor(theme.color(.border), true);
+            painter.fillRect(hdr, hdr_face);
+            painter.bevelFrame(hdr, lit_c, dark_c, m.bevel_width);
+            for (self.columns, 0..) |col, ci| {
+                const cx = x0 +| @as(u32, self.colStart(ci)) *| cw;
+                if (cx >= inner_right) break;
+                painter.drawText(cx, hdr_y, col.title, accent_fg, hdr_face);
+            }
+        }
+
+        // 3) Data rows below the header, one pixel-line-height apart. The selected (cursor) row gets an
+        //    accent-filled highlight; others ink fg over bg. Optional 1px column dividers in the border token.
+        var di: usize = 0;
+        while (di < self.rows.len) : (di += 1) {
+            const ty = hdr_y +| lh +| @as(u32, @intCast(di)) *| lh;
+            if (ty +| lh > inner_bottom) break;
+            const ri = self.sortedRow(di);
+            const row = self.rows[ri];
+            const is_sel = (di == self.row_cursor);
+            if (is_sel) {
+                const hl = PixelRect{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh };
+                painter.fillRect(hl, accent_bg);
+            }
+            for (self.columns, 0..) |_, ci| {
+                const cx = x0 +| @as(u32, self.colStart(ci)) *| cw;
+                if (cx >= inner_right) break;
+                // 1px divider just before this column (skip the first).
+                if (ci > 0) painter.fillRect(.{ .x = cx -| 1, .y = ty, .w = 1, .h = lh }, divider);
+                const text: []const u8 = if (ci < row.len) row[ci] else "";
+                const ink = if (is_sel) sel_text else fg_rgba;
+                const bg = if (is_sel) accent_bg else bg_rgba;
+                painter.drawText(cx, ty, text, ink, bg);
+            }
+        }
     }
 };
 
@@ -855,4 +945,92 @@ test "TableView: .field child carries empty text for missing cells (ragged rows)
     try testing.expectEqualStrings("x", fields[0].vtable.widget.?(fields[0]).text); // present
     try testing.expectEqualStrings("y", fields[1].vtable.widget.?(fields[1]).text); // present
     try testing.expectEqualStrings("",  fields[2].vtable.widget.?(fields[2]).text); // missing → ""
+}
+
+// ── S9: native pixel paint — TableView (sunken grid + raised header + selection highlight) ──────────
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+
+fn rgbaOf(c: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(c, is_bg)];
+}
+
+test "TableView native paint: a sunken grid frame + raised header + an accent selection highlight" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Size", .width = 5 } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "12" }, &.{ "beta", "34" } };
+    var tbl = try TableView.init(a, &cols, &rows);
+    _ = tbl.control.on_key.?(&tbl.control, 0x28); // Down → row 1 selected (cursor)
+    tbl.native_paint = true;
+    tbl.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 64 };
+
+    var ps = try PixelSurface.init(testing.allocator, 160, 64);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 64 });
+    tbl.control.paint(&painter, tbl.control.rect, &native_test_theme);
+
+    // The SUNKEN grid frame: top-left band reads the bevel_dark (shadow).
+    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0)); // sunken grid top-left → shadow
+    // The selection highlight inks the accent (yellow) as a row fill. The selected row (cursor at 1) sits
+    // below the header row inside the inner inset. Scan for an accent pixel in that row's band.
+    const accent = rgbaOf(.yellow, true);
+    const pad: u32 = 2 + 4; // bevel_width + control_pad
+    const lh: u32 = 8; // font8x8 line height
+    const sel_row_y = pad + lh + lh + 2; // header row, then data row 1 (cursor), a couple px in
+    var found = false;
+    var x: u32 = pad;
+    while (x < 150) : (x += 1) {
+        if (ps.get(x, sel_row_y) == accent) {
+            found = true;
+            break;
+        }
+    }
+    try testing.expect(found); // the selection highlight is present on the cursor row
+}
+
+test "TableView native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rows = [_][]const []const u8{&.{ "x", "y" }};
+    var tbl = try TableView.init(a, &sample_cols, &rows);
+    tbl.native_paint = true;
+    tbl.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 64 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .blue, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!tbl.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 160, 64);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 64 });
+    tbl.control.paint(&painter, tbl.control.rect, &cell_only);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "TableView native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rows = [_][]const []const u8{ &.{"one"}, &.{"two"} };
+    const cols = [_]Column{.{ .title = "T", .width = 8 }};
+    var tbl = try TableView.init(a, &cols, &rows); // native_paint = false (default)
+    _ = tbl.control.on_key.?(&tbl.control, 0x28); // Down → row 1 selected
+    var s = try layoutAndRender(&tbl, testing.allocator, 12, 6);
+    defer s.deinit(testing.allocator);
+    // header inks accent; selected row 1 ("two", y=2) inks accent; unselected row 0 inks fg — cell contract.
+    try testing.expectEqual(core.Color.yellow, s.at(0, 0).fg); // header accent
+    try testing.expectEqual(core.Color.yellow, s.at(0, 2).fg); // selected row accent
+    try testing.expectEqual(core.Color.green, s.at(0, 1).fg); // unselected row fg
 }

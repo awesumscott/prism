@@ -16,11 +16,15 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const glyphs = core.glyphs;
 
 // Braille spinner frames (10-frame cycle, each is a 3-byte UTF-8 sequence in the U+28xx block).
@@ -48,12 +52,18 @@ pub const Spinner = struct {
     label: []const u8 = "",
     /// Per-instance foreground; `.default` ⇒ `s.theme.color(.fg)`.
     fg: Color = .default,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
+    /// (`Theme.pixel != null`), the native `paint` body draws the CURRENT throbber frame as an accent mark
+    /// (+ the optional label) via `paintFn` instead of CellAdapter rasterization. The CELL `render` path is
+    /// UNTOUCHED. S7 generalizes the per-control bool into a per-surface policy.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
+        .paint = paintFn,
         // widget = null
     };
 
@@ -120,6 +130,55 @@ pub const Spinner = struct {
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{};
+    }
+
+    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
+    /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
+    pub fn paintEngages(self: *const Spinner, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (Projection 2) — the throbber's CURRENT static frame: an accent "lit segment"
+    /// mark placed at one of 8 clock positions around the glyph cell's center (the frame index selects the
+    /// angle), the native analogue of the braille/ASCII spinner glyph. The optional label inks fg to the
+    /// right. No-op fallback when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const Spinner = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        const lh = @as(u32, painter.ps.metrics.line_height);
+        // The glyph cell is a square the height of one text line at the left of the rect.
+        const cell: u32 = @min(lh, @min(r.w, r.h));
+        const cx = r.x +| cell / 2;
+        const cy = r.y +| cell / 2;
+        // 8 clock positions (unit offsets ×, ÷ by the cell radius) — the frame index picks one.
+        const radius: u32 = if (cell > 4) cell / 2 - 1 else 1;
+        const offs = [8][2]i32{
+            .{ 0, -1 }, .{ 1, -1 }, .{ 1, 0 }, .{ 1, 1 },
+            .{ 0, 1 },  .{ -1, 1 }, .{ -1, 0 }, .{ -1, -1 },
+        };
+        const idx = self.frame % offs.len;
+        const dx = offs[idx][0] * @as(i32, @intCast(radius));
+        const dy = offs[idx][1] * @as(i32, @intCast(radius));
+        // Mark size: a small square (~quarter cell), at least 2px.
+        const mark: u32 = @max(cell / 4, 2);
+        const mx: u32 = @intCast(@max(0, @as(i32, @intCast(cx)) + dx - @as(i32, @intCast(mark / 2))));
+        const my: u32 = @intCast(@max(0, @as(i32, @intCast(cy)) + dy - @as(i32, @intCast(mark / 2))));
+        const accent = painter.resolveColor(theme.color(.accent), false);
+        painter.fillRect(.{ .x = mx, .y = my, .w = mark, .h = mark }, accent);
+
+        // Optional label, to the right of the glyph cell, inked fg over bg.
+        if (self.label.len > 0) {
+            const col: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+            const fg_rgba = painter.resolveColor(col, false);
+            const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+            const lx = r.x +| cell +| @as(u32, m.control_pad);
+            painter.drawText(lx, r.y, self.label, fg_rgba, bg_rgba);
+        }
     }
 };
 
@@ -235,4 +294,70 @@ test "Spinner: w=0/h=0 guard — render and measure do not panic" {
 test "Spinner: no children" {
     const sp = Spinner.init();
     try testing.expectEqual(@as(usize, 0), sp.control.vtable.children(&sp.control).len);
+}
+
+// ── native pixel paint — the throbber's current frame as an accent mark (rendering Projection 2) ────
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+fn rgbaOf(col: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(col, is_bg)];
+}
+
+test "Spinner native paint: the current frame draws an accent throbber mark (the defining feature)" {
+    var ps = try PixelSurface.init(testing.allocator, 32, 16);
+    defer ps.deinit(testing.allocator);
+    var sp = Spinner.init();
+    sp.native_paint = true;
+    sp.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 16 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 16 });
+    sp.control.paint(&painter, sp.control.rect, &native_test_theme);
+    // The accent mark (yellow) is inked somewhere inside the glyph cell.
+    const accent = rgbaOf(.yellow, false);
+    var found = false;
+    var y: u32 = 0;
+    while (y < 16 and !found) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 16) : (x += 1) {
+            if (ps.get(x, y) == accent) { found = true; break; }
+        }
+    }
+    try testing.expect(found);
+}
+
+test "Spinner native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
+    var ps = try PixelSurface.init(testing.allocator, 32, 16);
+    defer ps.deinit(testing.allocator);
+    var sp = Spinner.init();
+    sp.native_paint = true;
+    sp.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 16 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+    };
+    try testing.expect(!sp.paintEngages(&cell_only));
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 16 });
+    sp.control.paint(&painter, sp.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "Spinner native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var sp = Spinner.init(); // native_paint = false (default)
+    _ = sp.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
+    sp.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    var s = try Surface.init(testing.allocator, 10, 1);
+    defer s.deinit(testing.allocator);
+    sp.control.render(&s);
+    try testing.expectEqualStrings("|", s.at(0, 0).glyph()); // frame-0 glyph unchanged
 }

@@ -24,11 +24,16 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const glyphs = core.glyphs;
 
 fn box(unicode_form: []const u8, ascii_form: []const u8) []const u8 {
@@ -47,12 +52,19 @@ pub const Popup = struct {
     open: bool = false,
     /// Cached single-child slice for `children()`.
     _children: [1]*Control = undefined,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
+    /// (`Theme.pixel != null`), the native `paint` body draws the popup's RAISED panel frame over a bg fill
+    /// via `paintFn` instead of CellAdapter rasterization. The CELL `render` path is UNTOUCHED. Only the
+    /// frame + opaque field are painted here — the child recurses through the pixel dispatcher. S7
+    /// generalizes the per-control bool into a per-surface policy.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
+        .paint = paintFn,
         // widget = null — native popup-window mapping is a later track
     };
 
@@ -139,6 +151,32 @@ pub const Popup = struct {
         const self_mut: *Popup = @constCast(self);
         self_mut._children[0] = self.child;
         return self_mut._children[0..1];
+    }
+
+    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
+    /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
+    pub fn paintEngages(self: *const Popup, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (Projection 2) — a RAISED floating panel: an opaque bg fill under a raised
+    /// bevel frame (the classic flyout/popover chrome). Draws ONLY this popup's own frame + field; the
+    /// CHILD is descended by the pixel dispatcher (we never paint `self.child` here). No-op fallback when
+    /// not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const Popup = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        // Opaque field (so the popup occludes the tree beneath it) + the raised bevel frame.
+        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        painter.fillRect(r, bg_rgba);
+        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        painter.bevelFrame(r, lit_c, dark_c, m.bevel_width);
     }
 };
 
@@ -247,4 +285,70 @@ test "Popup: role = .group, no native widget" {
     const pop = Popup.init(&body.control);
     try testing.expectEqual(core.Role.group, pop.control.role);
     try testing.expect(pop.control.vtable.widget == null);
+}
+
+// ── native pixel paint — the raised floating panel (rendering Projection 2) ─────────────────────────
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+fn rgbaOf(col: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(col, is_bg)];
+}
+
+test "Popup native paint: a raised bevel frame over an opaque field (the defining feature)" {
+    var body = TextBlock.init("x");
+    var pop = Popup.init(&body.control);
+    pop.native_paint = true;
+    pop.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 40 };
+    var ps = try PixelSurface.init(testing.allocator, 64, 40);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 40 });
+    pop.control.paint(&painter, pop.control.rect, &native_test_theme);
+    // Raised bevel: lit (bevel_light) top/left edge, shadow (bevel_dark) bottom/right edge.
+    try testing.expectEqual(rgbaOf(.cyan, false), ps.get(0, 0));   // lit top-left
+    try testing.expectEqual(rgbaOf(.cyan, false), ps.get(0, 5));   // lit left edge
+    try testing.expectEqual(rgbaOf(.red, false), ps.get(63, 39));  // shadow bottom-right
+    try testing.expectEqual(rgbaOf(.red, false), ps.get(63, 20));  // shadow right edge
+}
+
+test "Popup native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
+    var body = TextBlock.init("x");
+    var pop = Popup.init(&body.control);
+    pop.native_paint = true;
+    pop.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 40 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+    };
+    try testing.expect(!pop.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 64, 40);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 40 });
+    pop.control.paint(&painter, pop.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "Popup native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var body = TextBlock.init("hi");
+    var pop = Popup.init(&body.control); // native_paint = false (default)
+    pop.show();
+    var layer = OverlayLayer{};
+    const r = Popup.rectFor(.{ .w = 2, .h = 1 }, 1, 1, .{ .w = 20, .h = 8 });
+    _ = try layer.push(&pop.control, r);
+    var s = try Surface.init(testing.allocator, 20, 8);
+    defer s.deinit(testing.allocator);
+    layer.render(&s, core.layout.cell);
+    try testing.expectEqualStrings("+", s.at(r.x, r.y).glyph()); // frame corner unchanged
+    try testing.expectEqualStrings("h", s.at(r.x + 1, r.y + 1).glyph()); // child inside the frame
 }
