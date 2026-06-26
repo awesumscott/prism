@@ -2792,3 +2792,146 @@ test "strokeCircle: clips to the painter rect (S1 containment)" {
     try testing.expectEqual(@as(Rgba, 0), ps.get(5, 0));
     try testing.expectEqual(@as(Rgba, 0), ps.get(5, 9));
 }
+
+// ── S10: the dual-mode showcase end-to-end (the arrange-on-pixel reconciliation) ───────────────────
+// These pin the EXACT contract `user/prismshowcase.zig` relies on (rendering-projections.md §"The
+// native-widget arc", the S10 open-question): the SAME real-control tree renders NATIVE (proportional
+// beveled widgets) or CELL (the terminal rasterization), switchable, with no cell↔native corruption.
+//
+// The reconciliation the open-question demanded the FIRST real scene to establish: a layout-only panel
+// (StackPanel) is paintless ⇒ a CELL node in the native recursion, but its `renderFn` writes ONLY
+// `fillBackground` (blank cells) — so even though the pixel arrange puts its `c.rect` in PIXEL units
+// (cell coords its renderFn would mis-place), blanks are blanks: its `flushRegion` paints background,
+// and every interactive leaf opts into `native_paint` so it is painted OVER that fill by the recursion.
+// The cell-render-coord vs native-pixel-rect divergence (the open-question's hazard) therefore never
+// manifests, because no LEAF participates as a cell node — they are all native. This is the design's
+// "arrange the whole tree once on the pixel context" honored by an ALL-NATIVE interactive tree.
+
+test "S10 showcase NATIVE: real Border⊃StackPanel⊃[Button,Checkbox] arranged on the PIXEL ctx paints native widgets" {
+    const ctrls = @import("../controls/controls.zig");
+    const deco = @import("../controls/decorators/decorators.zig");
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+
+    // The representative tree. Every interactive leaf opts into native_paint (the all-native contract).
+    var btn = ctrls.Button.init("Run", &.{});
+    btn.native_paint = true;
+    var chk = ctrls.Checkbox.init("ready", true);
+    chk.native_paint = true;
+    var kids = [_]*core.Control{ &btn.control, &chk.control };
+    var panel = ctrls.StackPanel.init(&kids); // layout-only, paintless ⇒ a cell node (blank fill only)
+    var frame = deco.Border.init(&panel.control); // native frame (paint body)
+    frame.native_paint = true; // opt the frame into native paint too (the all-native container)
+
+    // Arrange on the PIXEL LayoutContext: Border inset = textWidth("│")×line_height = 8×8 px (one cell),
+    // so children land cell-aligned in pixels — the open-question's coordinate reconciliation.
+    const pctx = layoutContext(font8x8_metrics);
+    const desired = frame.control.measure(.{ .w = 400, .h = 200 }, pctx);
+    frame.control.arrange(.{ .x = 0, .y = 0, .w = desired.w, .h = desired.h });
+    // Pixel rects (not cells): the frame spans `desired` PIXELS, the child is inset 8px.
+    try testing.expect(desired.w >= 16 and desired.h >= 16); // at least frame + content in pixels
+    try testing.expectEqual(@as(i32, 8), btn.control.rect.x); // first child inset one cell = 8 px
+
+    var ps = try PixelSurface.init(testing.allocator, @intCast(desired.w), @intCast(desired.h));
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    // The caller contract: render the WHOLE cell tree into the adapter up front (the StackPanel's blank
+    // fill lands here; the native leaves' stray cell renders are overpainted by their native paint).
+    frame.control.render(&adapter.surface);
+
+    // NATIVE backend: a pixel theme + default policy ⇒ resolve .native ⇒ the recursion paints widgets.
+    ps.backend_policy = .{};
+    paintSurface(&frame.control, &ps, &s7_native_theme, &adapter);
+
+    // The Border painted its native frame as an ETCHED groove (its default .flat elevation): the OUTER
+    // 1px line is recessed (bevel_dark top/left, bevel_light bottom/right), the INNER 1px wall inverted.
+    // So the inner top-left wall pixel (1,1) is the raised lit token (bevel_light = white) — a STROKED
+    // edge from the native paint body, NOT a rasterized box-drawing glyph (the dual-mode discriminator).
+    try testing.expect(frame.paintEngages(&s7_native_theme));
+    const bevel_light = default_pixel_theme.resolveCell(.white, false);
+    const bevel_dark = default_pixel_theme.resolveCell(.black, false);
+    try testing.expectEqual(bevel_light, ps.get(1, 1)); // inner raised groove wall (lit), native stroke
+    try testing.expectEqual(bevel_light, ps.get(@intCast(desired.w - 1), 0)); // outer recessed light edge (br side, top-right)
+    _ = bevel_dark;
+
+    // The Button painted natively: its bevel frame lights the top edge with bevel_light (white). The
+    // button sits at the StackPanel's first row inside the frame — its arranged pixel rect top-left.
+    // Its native paint engaged (opt-in × pixel theme) — proven by a lit bevel edge at its rect origin.
+    try testing.expect(btn.paintEngages(&s7_native_theme));
+    const bx: u32 = @intCast(btn.control.rect.x);
+    const by: u32 = @intCast(btn.control.rect.y);
+    try testing.expectEqual(bevel_light, ps.get(bx, by)); // the button's lit top-left bevel pixel
+}
+
+test "S10 showcase CELL: the SAME tree on a cell theme is PIXEL-IDENTICAL to the legacy CellAdapter flush" {
+    // The dual-mode no-regression guarantee: flipping to cell mode (force-cell override OR a cell theme)
+    // yields EXACTLY the pre-existing terminal rasterization — byte-for-byte the legacy `adapter.flush()`.
+    const ctrls = @import("../controls/controls.zig");
+    const deco = @import("../controls/decorators/decorators.zig");
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+
+    // Build the SAME tree shape twice; arrange BOTH on the CELL context (cell mode lays out in cells).
+    const buildAndFlush = struct {
+        fn run(alloc: std.mem.Allocator, force_cell: bool, native_theme: bool) ![]u32 {
+            var btn = ctrls.Button.init("Run", &.{});
+            btn.native_paint = true;
+            var chk = ctrls.Checkbox.init("ready", true);
+            chk.native_paint = true;
+            var kids = [_]*core.Control{ &btn.control, &chk.control };
+            var panel = ctrls.StackPanel.init(&kids);
+            var frame = deco.Border.init(&panel.control);
+
+            const desired = frame.control.measure(.{ .w = 40, .h = 20 }, core.layout.cell);
+            frame.control.arrange(.{ .x = 0, .y = 0, .w = desired.w, .h = desired.h });
+
+            const pw: u32 = @as(u32, desired.w) * 8;
+            const ph: u32 = @as(u32, desired.h) * 8;
+            var ps = try PixelSurface.init(alloc, pw, ph);
+            ps.theme = &default_pixel_theme;
+            var adapter = try CellAdapter.init(alloc, &ps);
+            frame.control.render(&adapter.surface);
+            const theme = if (native_theme) &s7_native_theme else &s7_cell_theme;
+            const policy: BackendPolicy = if (force_cell) .{ .override = .cell } else .{};
+            paintControlPolicy(&frame.control, &ps, theme, &adapter, policy);
+            const out = try alloc.dupe(u32, ps.pixels);
+            ps.deinit(alloc);
+            adapter.deinit(alloc);
+            return out;
+        }
+    }.run;
+
+    // A) reference: the legacy path — a plain CellAdapter flush of the cell-rendered tree (no policy).
+    const ref = blk: {
+        var btn = ctrls.Button.init("Run", &.{}); // native_paint left false: a pure cell button
+        var chk = ctrls.Checkbox.init("ready", true);
+        var kids = [_]*core.Control{ &btn.control, &chk.control };
+        var panel = ctrls.StackPanel.init(&kids);
+        var frame = deco.Border.init(&panel.control);
+        const desired = frame.control.measure(.{ .w = 40, .h = 20 }, core.layout.cell);
+        frame.control.arrange(.{ .x = 0, .y = 0, .w = desired.w, .h = desired.h });
+        var ps = try PixelSurface.init(testing.allocator, @as(u32, desired.w) * 8, @as(u32, desired.h) * 8);
+        ps.theme = &default_pixel_theme;
+        var adapter = try CellAdapter.init(testing.allocator, &ps);
+        frame.control.render(&adapter.surface);
+        adapter.flush();
+        const out = try testing.allocator.dupe(u32, ps.pixels);
+        ps.deinit(testing.allocator);
+        adapter.deinit(testing.allocator);
+        break :blk out;
+    };
+    defer testing.allocator.free(ref);
+
+    // B) force-cell override on the NATIVE theme — must equal the reference (the force-cell toggle leg).
+    const force_cell = try buildAndFlush(testing.allocator, true, true);
+    defer testing.allocator.free(force_cell);
+    try testing.expectEqualSlices(u32, ref, force_cell);
+
+    // C) the cell theme (no override) — must ALSO equal the reference (the cell-theme toggle leg).
+    const cell_theme = try buildAndFlush(testing.allocator, false, false);
+    defer testing.allocator.free(cell_theme);
+    try testing.expectEqualSlices(u32, ref, cell_theme);
+}
