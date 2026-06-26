@@ -149,9 +149,12 @@ pub const Border = struct {
     /// interior is left untouched so the child's own paint (descended by the dispatcher) shows through.
     ///
     /// CHILD DESCENT: this body paints ONLY the frame — it does NOT recurse into `self.child`. The cell
-    /// `render` descends itself (calls `child.render`), but the pixel dispatcher (`paintControl`) owns child
-    /// descent. As of S6 that descent is NOT yet wired for a mixed native/cell subtree (S1 flagged the
-    /// recursive walk as a follow-on) — see the OPEN_QUESTION in the slice report.
+    /// `render` descends itself (calls `child.render`), but the pixel dispatcher (`paintControl` /
+    /// `paintNode` in `render/pixel_surface.zig`) owns child descent. That descent IS now wired for a mixed
+    /// native/cell subtree: after this frame paints, the dispatcher recurses into `childrenFn`'s child, which
+    /// paints natively (if it `hasPaint()`) or rasterizes via the CellAdapter at its arranged rect — each
+    /// clipped inside this frame's rect. So a native Border around a cell TextBlock paints the frame AND the
+    /// text shows in the interior (the S1-gap S6/S9 flagged, closed by the mixed-subtree recursion).
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const Border = @fieldParentPtr("control", c);
         const painter = PixelPainter.from(painter_opaque);

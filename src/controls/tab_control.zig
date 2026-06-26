@@ -262,9 +262,11 @@ pub const TabControl = struct {
     /// frame. The selected page's CONTENT is descended by the dispatcher, not painted here.
     ///
     /// CHILD DESCENT: this paints ONLY the strip + page frame, NOT the page content (the pixel dispatcher
-    /// owns child descent). The cell `render` descends the selected page itself; the pixel `paintControl`
-    /// does not yet recurse for a mixed native/cell subtree (S1's flagged follow-on) — see the report's
-    /// OPEN_QUESTION.
+    /// owns child descent). The cell `render` descends the selected page itself; the pixel dispatcher
+    /// (`paintNode`) now recurses for a mixed native/cell subtree — after the strip + frame paint, the
+    /// selected page paints native or cell-rasterizes at its arranged rect, clipped to the page area. Note
+    /// `childrenFn` also returns synthetic tab-title stubs with a ZERO rect; the dispatcher's clip guard
+    /// (an empty `clip ∩ rect` is a no-op) skips them, so only the selected page actually paints.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const TabControl = @fieldParentPtr("control", c);
         const painter = PixelPainter.from(painter_opaque);

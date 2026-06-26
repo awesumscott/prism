@@ -166,8 +166,9 @@ pub const GroupBox = struct {
     /// fg over the bg). Draws the FRAME + title only; the child content is descended by the dispatcher.
     ///
     /// CHILD DESCENT: this paints ONLY the frame + title, NOT `self.child` (the pixel dispatcher owns child
-    /// descent). The cell `render` descends itself; the pixel `paintControl` does not yet recurse for a mixed
-    /// native/cell subtree (S1's flagged follow-on) — see the OPEN_QUESTION in the slice report.
+    /// descent). The cell `render` descends itself; the pixel dispatcher (`paintNode`) now recurses for a
+    /// mixed native/cell subtree — after the frame paints, the child paints native or cell-rasterizes at its
+    /// arranged rect, clipped inside this group box.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const GroupBox = @fieldParentPtr("control", c);
         const painter = PixelPainter.from(painter_opaque);

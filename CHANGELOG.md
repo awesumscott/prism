@@ -8,6 +8,34 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — pixel dispatch recurses the control tree: native frames + cell/native children compose (2026-06-26, `main`)
+Closed the gap S1/S6/S9 flagged: the Projection-2 pixel dispatch (`render/pixel_surface.zig`) was **flat** —
+it painted the ROOT (if native) then `else` flushed the whole `CellAdapter` for the entire tree, so a native
+container (Border/GroupBox/Card/TabControl/SplitView) wrapping a child could not paint its frame natively AND
+descend into / rasterize its children. Native containers were only correct in isolation. The dispatch now
+**recurses** the control tree (`paintControl`/`paintControlPolicy` → the shared `paintNode` walk).
+- **`paintNode`** — per node, resolve the backend (the pure `hasPaint()` seam for `paintControl`, or the S7
+  `BackendPolicy` for `paintControlPolicy`). A native node paints its OWN frame clipped to its arranged pixel
+  rect, then descends into `children()` (each child independently native-or-cell). A cell node/subtree is
+  rasterized through the adapter at its region. Three invariants: **clip nesting** (`clip ∩ node.rect`, so a
+  child can't paint outside its parent — proved by a child-arranged-past-the-parent test), **no double-flush**
+  (an `ancestor_flushed` flag: a cell region is flushed by the topmost covering cell node; a native descendant
+  under a cell parent still overpaints — native > cell > native composites), **dual-mode** (backend is
+  per-surface, so a force-cell/cell-theme surface never enters the recursion — the root takes the single
+  whole-surface flush, **byte-identical** to the legacy flat path, asserted via `expectEqualSlices`).
+- **`CellAdapter.flushRegion(PixelRect)`** — rasterizes only the cells covering a pixel region (snapped
+  outward to cell boundaries); `flush()` is now `flushRegion` over the full surface, so the recursion and the
+  flat fallback share one rasterizer. The cell-subtree-under-a-native-parent path: the caller renders the
+  whole cell tree into the adapter up front (unchanged contract), and the dispatcher flushes only the child's
+  region.
+- 5 host tests: (a) native frame + cell leaf → frame native AND text rasterized inside; (b)/(b′) native frame
+  + native child → both native, child clipped inside the parent (incl. an out-of-bounds child clipped away);
+  (c) 3-deep native>cell>native composites; (d) fully-cell tree byte-identical to the flat flush. Full prism
+  gate (`zig build test`) + the `-Dtarget=x86_64-windows-gnu` cross-build green. The container paint-body
+  comments (border/group_box/card/tab_control/split_view) updated from "descent not yet wired" to wired;
+  rationale + the remaining arrange-unit contract for a REAL mixed tree (an S10 open-question) in
+  `docs/rendering-projections.md` §"The native-widget arc".
+
 ## prism — RemotePane: the cross-process semantic-projection consumer becomes a control (2026-06-25, `main`)
 The prism-pure heart of the M2 "tree-into-app" consumer — `ReconNode` + `reconstruct(bytes)` + render — **moved into prism** from `user/semview_core.zig` (it only ever imported `prism`: `SemWireReader`, `Surface`, `Role`, `Verb` — no syscalls/crt0), so prism and the Enix `semview` pager now share ONE consumer core (no duplication). `user/semview_core.zig` is a thin re-export driver; `user/semview.zig` + its host fixtures (the `ok 46` cap-gate proof) are unchanged.
 - **`render/remote_pane.zig`** (in `controls/`): the render generalized to a clip-to-rect form `renderInto(nodes, surface, rect)` — origin-anchored at `rect.{x,y}`, `drawText` clipped at `rect.x+rect.w`, rows truncated at `rect.y+rect.h`; `renderToSurface` is the `{0,0,w,h}` special case.
