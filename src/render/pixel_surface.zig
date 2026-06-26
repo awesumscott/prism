@@ -439,11 +439,12 @@ pub const PixelSurface = struct {
 /// arranged pixel `clip` rect, and re-exposes the surface primitives clipped to that rect, so a control
 /// paints in surface-absolute pixel coordinates and never escapes its arranged bounds.
 ///
-/// SCOPE NOTE (arc S1): this slice ships only the SEAM + dispatch and the primitives that ALREADY exist
-/// on `PixelSurface` (`fillRect`, `drawText`, `blit`, `put`). The native-draw primitives proper —
-/// beveled/etched frames, gradients, focus rings, proportional shaped text — are arc S2
-/// (`rendering-projections.md` §"The native-widget arc"); they extend THIS type. A control's `paint`
-/// body should restore the `*anyopaque` handed to the vtable via `PixelPainter.from`.
+/// The base primitives (`fillRect`, `drawText`, `blit`, `put`) re-expose the surface ops clipped to the
+/// rect (arc S1). The native-draw primitives proper — `bevelFrame`/`sunkenFrame`/`etchedFrame`,
+/// `gradientFill`, `focusRing`, `drawTextProportional` (arc S2, `rendering-projections.md` §"The
+/// native-widget arc") — compose the USER32/AppKit *look* and are what a per-control `paint` body (S4+)
+/// draws through. A control's `paint` body should restore the `*anyopaque` handed to the vtable via
+/// `PixelPainter.from`.
 pub const PixelPainter = struct {
     ps: *PixelSurface,
     /// The control's arranged pixel rect — every draw is clipped to this (a control may not paint
@@ -495,7 +496,158 @@ pub const PixelPainter = struct {
     pub fn resolveColor(self: *const PixelPainter, c: core.Color, is_bg: bool) Rgba {
         return self.ps.theme.resolveCell(c, is_bg);
     }
+
+    // ── S2 native-draw primitives (rendering-projections.md §"The native-widget arc") ─────────────
+    //
+    // The primitives a per-control `paint` body (S4+) composes a native-looking widget from: beveled /
+    // etched / sunken frames, solid + gradient fills, a focus ring, and proportional (atlas) text. Each
+    // routes its writes through the painter's clip (the S1 contract — a control never paints outside its
+    // arranged rect) and assumes NO fixed cell grid (frames stroke at pixel granularity, text uses atlas
+    // advances). Colours are `Rgba`: a paint body resolves `theme.bevel(elevation)`'s cell `Color` edges
+    // through `resolveColor` first, keeping these primitives pure-pixel and theme-agnostic.
+
+    /// Stroke a raised beveled frame around `r`: the lit edge (`light`) on the TOP and LEFT, the shadow
+    /// edge (`dark`) on the BOTTOM and RIGHT — the convex "button face" affordance. `thickness` is the
+    /// edge width in pixels (≥1). The interior is left untouched (fill it separately). All four edges
+    /// clip to the painter's rect.
+    pub fn bevelFrame(self: *PixelPainter, r: PixelRect, light: Rgba, dark: Rgba, thickness: u32) void {
+        self.bevelEdges(r, light, dark, thickness);
+    }
+
+    /// Stroke a SUNKEN (recessed) beveled frame: the inverse of `bevelFrame` — shadow (`dark`) on TOP and
+    /// LEFT, lit (`light`) on BOTTOM and RIGHT — the concave "pressed / input-field" affordance. (A control
+    /// equivalently calls `bevelFrame` with the edge colours swapped, or resolves `theme.bevel(.recessed)`;
+    /// this is the named-intent spelling.)
+    pub fn sunkenFrame(self: *PixelPainter, r: PixelRect, light: Rgba, dark: Rgba, thickness: u32) void {
+        self.bevelEdges(r, dark, light, thickness);
+    }
+
+    /// The shared bevel stroker: `tl` inks the top + left edges, `br` the bottom + right. Saturating
+    /// geometry; each edge band fills via `fillRect` (clipped to the painter rect). A `thickness` larger
+    /// than half the rect simply overlaps in the middle — still correct, just no interior left.
+    fn bevelEdges(self: *PixelPainter, r: PixelRect, tl: Rgba, br: Rgba, thickness: u32) void {
+        const t = @max(thickness, 1);
+        if (r.w == 0 or r.h == 0) return;
+        // Top band (full width) and left band (full height) in the lit colour.
+        self.fillRect(.{ .x = r.x, .y = r.y, .w = r.w, .h = @min(t, r.h) }, tl);
+        self.fillRect(.{ .x = r.x, .y = r.y, .w = @min(t, r.w), .h = r.h }, tl);
+        // Bottom band and right band in the shadow colour (positioned at the far edges).
+        const bh = @min(t, r.h);
+        const bw = @min(t, r.w);
+        self.fillRect(.{ .x = r.x, .y = r.y +| r.h -| bh, .w = r.w, .h = bh }, br);
+        self.fillRect(.{ .x = r.x +| r.w -| bw, .y = r.y, .w = bw, .h = r.h }, br);
+    }
+
+    /// Stroke an ETCHED frame around `r` — the Win9x GroupBox look: a 1px shadow (`dark`) line traced just
+    /// INSIDE a 1px lit (`light`) line, so the border reads as a thin engraved groove. Outer rect inked in
+    /// `dark` (top/left) + `light` (bottom/right); the 1px-inset rect inked inverted — together a symmetric
+    /// etch. Needs `r` at least 2px in each axis to show both lines; smaller degrades gracefully (clipped).
+    pub fn etchedFrame(self: *PixelPainter, r: PixelRect, light: Rgba, dark: Rgba) void {
+        if (r.w == 0 or r.h == 0) return;
+        // Outer 1px line: dark top/left, light bottom/right (recessed).
+        self.bevelEdges(r, dark, light, 1);
+        // Inner 1px line, inset by 1px, inverted (light top/left, dark bottom/right) → the raised groove wall.
+        if (r.w > 2 and r.h > 2) {
+            const inner = PixelRect{ .x = r.x +| 1, .y = r.y +| 1, .w = r.w -| 2, .h = r.h -| 2 };
+            self.bevelEdges(inner, light, dark, 1);
+        }
+    }
+
+    /// Fill `r` with a linear gradient from `c0` (start edge) to `c1` (end edge). `dir` selects the axis:
+    /// `.vertical` ramps top→bottom, `.horizontal` ramps left→right. Per-row/col colour is a linear blend
+    /// of the endpoints. Clipped to the painter's rect; the ramp parameter is computed over the FULL `r`
+    /// (so a clipped gradient shows the correct sub-range, not a re-based one).
+    pub fn gradientFill(self: *PixelPainter, r: PixelRect, c0: Rgba, c1: Rgba, dir: Gradient) void {
+        if (r.w == 0 or r.h == 0) return;
+        switch (dir) {
+            .vertical => {
+                const span = r.h;
+                var i: u32 = 0;
+                while (i < span) : (i += 1) {
+                    const c = lerpRgba(c0, c1, i, span);
+                    self.fillRect(.{ .x = r.x, .y = r.y +| i, .w = r.w, .h = 1 }, c);
+                }
+            },
+            .horizontal => {
+                const span = r.w;
+                var i: u32 = 0;
+                while (i < span) : (i += 1) {
+                    const c = lerpRgba(c0, c1, i, span);
+                    self.fillRect(.{ .x = r.x +| i, .y = r.y, .w = 1, .h = r.h }, c);
+                }
+            },
+        }
+    }
+
+    /// Draw a dotted focus ring just INSIDE `r`, inset by `inset` pixels on every side — the keyboard-focus
+    /// affordance (every other pixel inked, the classic Win32 dotted rectangle). `color` is the ring ink.
+    /// Inset 0 hugs the rect edge. If the inset collapses the inner rect to <1px in an axis, nothing draws.
+    pub fn focusRing(self: *PixelPainter, r: PixelRect, color: Rgba, inset: u32) void {
+        if (r.w <= 2 *| inset or r.h <= 2 *| inset) return;
+        const x0 = r.x +| inset;
+        const y0 = r.y +| inset;
+        const w = r.w -| (2 *| inset);
+        const h = r.h -| (2 *| inset);
+        const x1 = x0 +| w -| 1; // inclusive far edges
+        const y1 = y0 +| h -| 1;
+        // Top + bottom edges: every other column.
+        var x: u32 = x0;
+        while (x <= x1) : (x += 2) {
+            self.put(x, y0, color);
+            self.put(x, y1, color);
+        }
+        // Left + right edges: every other row.
+        var y: u32 = y0;
+        while (y <= y1) : (y += 2) {
+            self.put(x0, y, color);
+            self.put(x1, y, color);
+        }
+    }
+
+    /// Draw proportional theme-font text via a `GlyphAtlas` (variable advances + per-glyph `v_start`), the
+    /// native-widget text path — the analogue of `drawText` (fixed-cell) for a paint body that wants the
+    /// proportional look. Clipped to the painter's rect (right/bottom) AND the surface. Pair the same atlas
+    /// with `atlasLayoutContext` so the control measured its text at these advances.
+    pub fn drawTextProportional(
+        self: *PixelPainter,
+        atlas: *const GlyphAtlas,
+        x: u32,
+        y: u32,
+        str: []const u8,
+        fg: Rgba,
+        bg: Rgba,
+    ) void {
+        if (x < self.clip.x or y < self.clip.y) return;
+        const clip_x1 = self.clip.x +| self.clip.w;
+        const clip_y1 = self.clip.y +| self.clip.h;
+        self.ps.drawTextAtlas(atlas, x, y, clip_x1, clip_y1, str, fg, bg);
+    }
 };
+
+/// Linear-gradient axis for `PixelPainter.gradientFill`.
+pub const Gradient = enum { vertical, horizontal };
+
+/// Linear-blend two `Rgba` colours per channel: returns `c0` at `i == 0` and approaches `c1` as `i → span`.
+/// `span` is the total ramp length (rows/cols); `i` the current step. `span == 0`/`1` returns `c0`. Each
+/// 8-bit channel is blended independently and re-packed — no premultiply (the surface is opaque 0x00RRGGBB).
+pub fn lerpRgba(c0: Rgba, c1: Rgba, i: u32, span: u32) Rgba {
+    if (span <= 1) return c0;
+    const denom = span - 1; // so the last step (i == span-1) lands exactly on c1
+    const num = @min(i, denom);
+    const ch = struct {
+        fn lerp(a: u32, b: u32, n: u32, d: u32) u32 {
+            // a + (b - a) * n / d, done in i64 to keep the sign of (b - a).
+            const ai = @as(i64, @intCast(a));
+            const bi = @as(i64, @intCast(b));
+            const v = ai + @divTrunc((bi - ai) * @as(i64, @intCast(n)), @as(i64, @intCast(d)));
+            return @intCast(v);
+        }
+    }.lerp;
+    const r = ch((c0 >> 16) & 0xFF, (c1 >> 16) & 0xFF, num, denom);
+    const g = ch((c0 >> 8) & 0xFF, (c1 >> 8) & 0xFF, num, denom);
+    const b = ch(c0 & 0xFF, c1 & 0xFF, num, denom);
+    return (r << 16) | (g << 8) | b;
+}
 
 // ── paintControl — the Projection-2 dispatch (paint-if-present, else CellAdapter) ─────────────────
 
@@ -1103,6 +1255,216 @@ test "PixelPainter: draws are clipped to the control's arranged rect" {
     // put() outside the clip is a no-op.
     painter.put(0, 0, 0xFF0000);
     try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+}
+
+// ── S2 native-draw primitive tests ────────────────────────────────────────────────────────────────
+
+test "lerpRgba: endpoints exact, midpoint interpolates per channel" {
+    // i=0 → c0; i=span-1 → c1 (exact); a span<=1 returns c0.
+    try testing.expectEqual(@as(Rgba, 0x000000), lerpRgba(0x000000, 0xFFFFFF, 0, 4));
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), lerpRgba(0x000000, 0xFFFFFF, 3, 4)); // last step lands on c1
+    try testing.expectEqual(@as(Rgba, 0x102030), lerpRgba(0x102030, 0x405060, 0, 1)); // span<=1 → c0
+    // Midpoint of black→white over span 3 (denom 2): i=1 → 0xFF*1/2 = 0x7F each channel.
+    try testing.expectEqual(@as(Rgba, 0x7F7F7F), lerpRgba(0x000000, 0xFFFFFF, 1, 3));
+    // Descending channel (c0 brighter than c1) keeps sign — red 0xFF, i=1/denom=2 → 0xFF-127 = 0x80.
+    try testing.expectEqual(@as(Rgba, 0x800000), lerpRgba(0xFF0000, 0x000000, 1, 3));
+}
+
+test "bevelFrame: raised — light top/left, dark bottom/right edges (1px)" {
+    var ps = try PixelSurface.init(testing.allocator, 8, 8);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 1, .y = 1, .w = 6, .h = 6 });
+    const light: Rgba = 0xCCCCCC;
+    const dark: Rgba = 0x222222;
+    painter.bevelFrame(.{ .x = 1, .y = 1, .w = 6, .h = 6 }, light, dark, 1);
+    // Top edge (y=1) and left edge (x=1) = light.
+    try testing.expectEqual(light, ps.get(1, 1)); // top-left corner
+    try testing.expectEqual(light, ps.get(4, 1)); // top edge interior
+    try testing.expectEqual(light, ps.get(1, 4)); // left edge interior
+    // Bottom edge (y=6) and right edge (x=6) = dark.
+    try testing.expectEqual(dark, ps.get(4, 6)); // bottom edge interior
+    try testing.expectEqual(dark, ps.get(6, 4)); // right edge interior
+    try testing.expectEqual(dark, ps.get(6, 6)); // bottom-right corner (br wins overlap)
+    // Interior untouched (zeroed at init).
+    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 3));
+}
+
+test "sunkenFrame: recessed — dark top/left, light bottom/right (inverse of raised)" {
+    var ps = try PixelSurface.init(testing.allocator, 8, 8);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 8, .h = 8 });
+    const light: Rgba = 0xCCCCCC;
+    const dark: Rgba = 0x222222;
+    painter.sunkenFrame(.{ .x = 0, .y = 0, .w = 8, .h = 8 }, light, dark, 1);
+    // Top/left = dark (the recess shadow); bottom/right = light.
+    try testing.expectEqual(dark, ps.get(3, 0)); // top edge
+    try testing.expectEqual(dark, ps.get(0, 3)); // left edge
+    try testing.expectEqual(light, ps.get(3, 7)); // bottom edge
+    try testing.expectEqual(light, ps.get(7, 3)); // right edge
+}
+
+test "bevelFrame: edges clip to the painter rect (never escapes arranged bounds)" {
+    var ps = try PixelSurface.init(testing.allocator, 8, 8);
+    defer ps.deinit(testing.allocator);
+    // Clip rect is the inner 4×4 at (2,2). A frame whose OWN rect is the same 4×4: its top/left edges sit
+    // at the clip origin and its bottom/right edges at the clip's far edge — fully inside, nothing escapes.
+    var painter = PixelPainter.init(&ps, .{ .x = 2, .y = 2, .w = 4, .h = 4 });
+    painter.bevelFrame(.{ .x = 2, .y = 2, .w = 4, .h = 4 }, 0xCCCCCC, 0x222222, 1);
+    // Light top/left at the clip origin.
+    try testing.expectEqual(@as(Rgba, 0xCCCCCC), ps.get(2, 2));
+    // Dark bottom/right at the clip's far edge (2+4-1 = 5).
+    try testing.expectEqual(@as(Rgba, 0x222222), ps.get(5, 5));
+    // Nothing outside the clip (e.g. (0,0), (1,1), (6,6), (7,7)) is written — the S1 containment contract.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(1, 1));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(6, 6));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(7, 7));
+}
+
+test "bevelFrame: a frame larger than the clip is clamped to the clip (no OOB)" {
+    var ps = try PixelSurface.init(testing.allocator, 8, 8);
+    defer ps.deinit(testing.allocator);
+    // The frame's OWN rect spans the full surface but the painter clip is the inner 4×4: the frame's own
+    // edges (rows/cols 0 and 7) lie OUTSIDE the clip, so the clip stays empty — the containment floor.
+    var painter = PixelPainter.init(&ps, .{ .x = 2, .y = 2, .w = 4, .h = 4 });
+    painter.bevelFrame(.{ .x = 0, .y = 0, .w = 8, .h = 8 }, 0xCCCCCC, 0x222222, 1);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p); // nothing of the frame intersects the clip
+}
+
+test "bevelFrame: thicker edge bands (thickness=2)" {
+    var ps = try PixelSurface.init(testing.allocator, 8, 8);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 8, .h = 8 });
+    const light: Rgba = 0xCCCCCC;
+    const dark: Rgba = 0x222222;
+    painter.bevelFrame(.{ .x = 0, .y = 0, .w = 8, .h = 8 }, light, dark, 2);
+    // Top 2 rows light at the left-ish; both rows of the top band.
+    try testing.expectEqual(light, ps.get(3, 0));
+    try testing.expectEqual(light, ps.get(3, 1)); // second row of the band
+    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 2)); // below the 2px band, interior
+    // Bottom 2 rows dark.
+    try testing.expectEqual(dark, ps.get(3, 7));
+    try testing.expectEqual(dark, ps.get(3, 6));
+}
+
+test "etchedFrame: outer recessed + inner raised → engraved groove" {
+    var ps = try PixelSurface.init(testing.allocator, 8, 8);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 8, .h = 8 });
+    const light: Rgba = 0xCCCCCC;
+    const dark: Rgba = 0x222222;
+    painter.etchedFrame(.{ .x = 0, .y = 0, .w = 8, .h = 8 }, light, dark);
+    // Outer top/left = dark (recessed); outer bottom/right = light.
+    try testing.expectEqual(dark, ps.get(4, 0)); // outer top
+    try testing.expectEqual(dark, ps.get(0, 4)); // outer left
+    try testing.expectEqual(light, ps.get(4, 7)); // outer bottom
+    try testing.expectEqual(light, ps.get(7, 4)); // outer right
+    // Inner line (inset 1) is inverted: top/left = light, bottom/right = dark.
+    try testing.expectEqual(light, ps.get(4, 1)); // inner top
+    try testing.expectEqual(light, ps.get(1, 4)); // inner left
+    try testing.expectEqual(dark, ps.get(4, 6)); // inner bottom
+    try testing.expectEqual(dark, ps.get(6, 4)); // inner right
+}
+
+test "gradientFill: vertical ramp — endpoints land on first/last row" {
+    var ps = try PixelSurface.init(testing.allocator, 4, 4);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
+    painter.gradientFill(.{ .x = 0, .y = 0, .w = 4, .h = 4 }, 0x000000, 0xFFFFFF, .vertical);
+    // Row 0 = c0 (black), row 3 (last) = c1 (white), full width.
+    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(0, 0));
+    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(3, 0));
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(0, 3));
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(3, 3));
+    // A middle row is strictly between (monotone ramp).
+    const mid = ps.get(0, 1);
+    try testing.expect(mid > 0x000000 and mid < 0xFFFFFF);
+    // Within a row the colour is constant (vertical gradient).
+    try testing.expectEqual(ps.get(0, 1), ps.get(3, 1));
+}
+
+test "gradientFill: horizontal ramp — endpoints land on first/last column" {
+    var ps = try PixelSurface.init(testing.allocator, 4, 4);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
+    painter.gradientFill(.{ .x = 0, .y = 0, .w = 4, .h = 4 }, 0x000000, 0xFFFFFF, .horizontal);
+    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(0, 0)); // col 0 = c0
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(3, 0)); // col 3 = c1
+    // Within a column the colour is constant (horizontal gradient).
+    try testing.expectEqual(ps.get(1, 0), ps.get(1, 3));
+}
+
+test "gradientFill: clips to the painter rect" {
+    var ps = try PixelSurface.init(testing.allocator, 8, 8);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 2, .y = 2, .w = 4, .h = 4 });
+    painter.gradientFill(.{ .x = 2, .y = 2, .w = 4, .h = 4 }, 0x000000, 0xFFFFFF, .vertical);
+    // Outside the clip untouched.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(6, 6));
+    // First row of the gradient = c0 at the clip origin.
+    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(2, 2));
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 5)); // last row of the 4-tall ramp
+}
+
+test "focusRing: dotted inset rectangle (every other pixel)" {
+    var ps = try PixelSurface.init(testing.allocator, 10, 10);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 10, .h = 10 });
+    const ink: Rgba = 0x00FF00;
+    // Inset 1 → ring rect is [1,9)×[1,9), i.e. x0=1,y0=1,x1=8,y1=8.
+    painter.focusRing(.{ .x = 0, .y = 0, .w = 10, .h = 10 }, ink, 1);
+    // The inset moved the ring off the rect edge: the outer edge (row 0 / col 0) is untouched.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    // Top-left dot of the ring at (1,1) is inked.
+    try testing.expectEqual(ink, ps.get(1, 1));
+    // Dotted: (2,1) is the gap (every OTHER column), (3,1) inked.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 1));
+    try testing.expectEqual(ink, ps.get(3, 1));
+    // Far edges: x1=8, y1=8 inked at the corner.
+    try testing.expectEqual(ink, ps.get(8, 1)); // top edge reaches the far column
+    try testing.expectEqual(ink, ps.get(1, 8)); // left edge reaches the far row
+}
+
+test "focusRing: collapsed inner rect draws nothing" {
+    var ps = try PixelSurface.init(testing.allocator, 6, 6);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 6, .h = 6 });
+    // Inset 3 on a 6-wide rect: 6 <= 2*3 → nothing drawn.
+    painter.focusRing(.{ .x = 0, .y = 0, .w = 6, .h = 6 }, 0x00FF00, 3);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "drawTextProportional: draws atlas text clipped to the painter rect" {
+    // 13×8 surface; clip rect is the full surface. Same atlas geometry as the drawTextAtlas test.
+    var ps = try PixelSurface.init(testing.allocator, 13, 8);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 13, .h = 8 });
+    painter.drawTextProportional(&ga.test_atlas, 0, 0, "iW", 0xFFFFFF, 0x000000);
+    // 'i' ink at (2,2), 'W' first-row ink at (4,2) — proportional advance ('W' at pen_x=4, not 8).
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(4, 2));
+}
+
+test "drawTextProportional: clipped to a narrow painter rect (proportional advance honoured)" {
+    // A clip rect narrower than the full string: the 'W' (pen_x=4) is past clip_x1=3 → not drawn.
+    var ps = try PixelSurface.init(testing.allocator, 13, 8);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 3, .h = 8 });
+    painter.drawTextProportional(&ga.test_atlas, 0, 0, "iW", 0xFFFFFF, 0x000000);
+    // 'i' ink at (2,2) is inside the clip → drawn.
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
+    // 'W' ink at (4,2) is past clip_x1=3 → NOT drawn.
+    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(4, 2));
+}
+
+test "drawTextProportional: a draw origin left/above the clip is a no-op" {
+    var ps = try PixelSurface.init(testing.allocator, 13, 8);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 5, .y = 0, .w = 8, .h = 8 });
+    // Origin x=0 is left of clip.x=5 → nothing drawn.
+    painter.drawTextProportional(&ga.test_atlas, 0, 0, "iW", 0xFFFFFF, 0x000000);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
 }
 
 // ── Atlas integration tests ──────────────────────────────────────────────────────────────────────
