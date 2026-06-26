@@ -9,8 +9,8 @@
 //! selected row is rendered with the `accent` foreground and with `sem_state.selected` set on its row
 //! control (so the semantic projection can report it). A `Signal(usize)` can be bound via `bindSelected`
 //! — changes driven externally (sig.set) move the selection and invalidate; changes from keys/clicks
-//! propagate back through the signal. (Win32 `LBN_SELCHANGE` wiring is a cell-backend follow-on — noted
-//! in the native widget descriptor but not wired here.)
+//! propagate back through the signal. Win32 native: `LBN_SELCHANGE` → `setSelected(idx, false)` and
+//! `LBN_DBLCLK` → `setSelected(idx, true)` are wired in the win32 backend's `onCommand` pump.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -143,8 +143,8 @@ pub const List = struct {
     /// Native projection: a scrollable single-select row list. The cell render stays a stack of text rows
     /// (unchanged); only the native-widget backend consults this. Items come straight from the caller's
     /// slice (which `List.init` retained) so the backend can `LB_ADDSTRING` each row.
-    /// NOTE: Win32 `LBN_SELCHANGE` → `setSelected` wiring is a follow-on (requires the native backend's
-    /// notification pump to call back into the List; not wired here to avoid touching win32.zig).
+    /// Win32: `LBN_SELCHANGE` → `setSelected(idx, false)` and `LBN_DBLCLK` → `setSelected(idx, true)`
+    /// are routed from the backend's `onCommand` pump (win32.zig) — wired, no action needed here.
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const List = @fieldParentPtr("control", c);
         const sel = self.selectedIndex() orelse 0;
