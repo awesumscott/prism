@@ -203,6 +203,17 @@ pub const Control = struct {
         /// descends into). A control must not set both a `widget` and `owner_draw` (the widget path wins; the
         /// backend asserts the precedence). Default false ⇒ existing layout controls are unaffected.
         owner_draw: bool = false,
+        /// OPTIONAL pixel-paint vtable (rendering Projection 2 — the self-rendered native-widget look).
+        /// A control that wants to draw itself as a graphical native widget (beveled button, sunken edit,
+        /// etched frame, proportional text) implements this; it draws into `painter` (a
+        /// `*render.pixel_surface.PixelPainter`, passed as `*anyopaque` to keep `core` free of a `render`
+        /// import — the same break the `ctx` field uses) within its arranged `rect` (PIXEL coords), reading
+        /// appearance from `theme` (semantic tokens + `bevel(elevation)`). DEFAULT NULL: a control that does
+        /// NOT implement it falls back to the cell→pixel `CellAdapter` rasterization (the §1b path), so the
+        /// cell projection stays a first-class option and unported controls still render. The pixel backend
+        /// dispatches via `render.pixel_surface.paintControl` (paint-if-present, else CellAdapter). The cell
+        /// `render` path is UNAFFECTED — `paint` is a SECOND, parallel render body, never a replacement.
+        paint: ?*const fn (*const Control, painter: *anyopaque, rect: Rect, theme: *const Theme) void = null,
     };
 
     pub fn measure(self: *Control, avail: Size, ctx: LayoutContext) Size {
@@ -215,6 +226,17 @@ pub const Control = struct {
     }
     pub fn render(self: *const Control, s: *Surface) void {
         self.vtable.render(self, s);
+    }
+    /// Does this control implement the optional pixel-paint vtable (Projection 2)? The pixel backend
+    /// dispatches on this: true ⇒ call `paint`; false ⇒ fall back to `CellAdapter` cell-rasterization.
+    pub fn hasPaint(self: *const Control) bool {
+        return self.vtable.paint != null;
+    }
+    /// Invoke the optional pixel-paint vtable. PRECONDITION: `hasPaint()` is true (the dispatcher checks).
+    /// `painter` is a `*render.pixel_surface.PixelPainter` erased to `*anyopaque` (the `core`↔`render`
+    /// import break); the control's `paint` body restores it. `rect` is the arranged PIXEL rect.
+    pub fn paint(self: *const Control, painter: *anyopaque, rect: Rect, theme: *const Theme) void {
+        self.vtable.paint.?(self, painter, rect, theme);
     }
     /// Mark this control dirty at `level` (and the levels it cascades into). Called by `Signal.set`
     /// on every subscriber, which is how a data change reaches the frame loop. If `on_invalidate` is
