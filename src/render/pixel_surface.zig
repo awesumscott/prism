@@ -365,6 +365,99 @@ pub const PixelSurface = struct {
     }
 };
 
+// ── PixelPainter ────────────────────────────────────────────────────────────────────────────────
+
+/// `PixelPainter` — the native-draw API a control's optional `paint` vtable draws through (rendering
+/// Projection 2: self-rendered native-looking widgets). It wraps a `*PixelSurface` plus the control's
+/// arranged pixel `clip` rect, and re-exposes the surface primitives clipped to that rect, so a control
+/// paints in surface-absolute pixel coordinates and never escapes its arranged bounds.
+///
+/// SCOPE NOTE (arc S1): this slice ships only the SEAM + dispatch and the primitives that ALREADY exist
+/// on `PixelSurface` (`fillRect`, `drawText`, `blit`, `put`). The native-draw primitives proper —
+/// beveled/etched frames, gradients, focus rings, proportional shaped text — are arc S2
+/// (`rendering-projections.md` §"The native-widget arc"); they extend THIS type. A control's `paint`
+/// body should restore the `*anyopaque` handed to the vtable via `PixelPainter.from`.
+pub const PixelPainter = struct {
+    ps: *PixelSurface,
+    /// The control's arranged pixel rect — every draw is clipped to this (a control may not paint
+    /// outside its own bounds). Surface-absolute coordinates.
+    clip: PixelRect,
+
+    /// Wrap a `PixelSurface` + the control's arranged pixel `clip` rect.
+    pub fn init(ps: *PixelSurface, clip: PixelRect) PixelPainter {
+        return .{ .ps = ps, .clip = clip };
+    }
+
+    /// Restore a `*PixelPainter` from the `*anyopaque` the `Control.paint` vtable is handed (the
+    /// `core`↔`render` import break — `core` can't name this type). Use at the top of a `paint` body.
+    pub fn from(opaque_ptr: *anyopaque) *PixelPainter {
+        return @ptrCast(@alignCast(opaque_ptr));
+    }
+
+    /// Intersect `r` with this painter's clip rect (surface-absolute pixel coords). All draws route
+    /// through this so a control's paint can never write outside its arranged bounds.
+    fn clamp(self: *const PixelPainter, r: PixelRect) PixelRect {
+        const x0 = @max(r.x, self.clip.x);
+        const y0 = @max(r.y, self.clip.y);
+        const x1 = @min(r.x +| r.w, self.clip.x +| self.clip.w);
+        const y1 = @min(r.y +| r.h, self.clip.y +| self.clip.h);
+        if (x0 >= x1 or y0 >= y1) return .{ .x = x0, .y = y0, .w = 0, .h = 0 };
+        return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
+    }
+
+    /// Fill `r` with `color`, clipped to the painter's bounds (and the surface's).
+    pub fn fillRect(self: *PixelPainter, r: PixelRect, color: Rgba) void {
+        self.ps.fillRect(self.clamp(r), color);
+    }
+
+    /// Write one pixel at `(x, y)` if inside the painter's clip rect.
+    pub fn put(self: *PixelPainter, x: u32, y: u32, color: Rgba) void {
+        if (!self.clip.contains(x, y)) return;
+        self.ps.put(x, y, color);
+    }
+
+    /// Draw a UTF-8 string at `(x, y)`, right/bottom-clipped to the painter's clip rect (and surface).
+    pub fn drawText(self: *PixelPainter, x: u32, y: u32, str: []const u8, fg: Rgba, bg: Rgba) void {
+        const clip_x1 = self.clip.x +| self.clip.w;
+        const clip_y1 = self.clip.y +| self.clip.h;
+        if (x < self.clip.x or y < self.clip.y) return;
+        self.ps.drawTextPixel(x, y, clip_x1, clip_y1, str, fg, bg);
+    }
+
+    /// Resolve a semantic cell `Color` to an `Rgba` through the surface's pixel theme.
+    pub fn resolveColor(self: *const PixelPainter, c: core.Color, is_bg: bool) Rgba {
+        return self.ps.theme.resolveCell(c, is_bg);
+    }
+};
+
+// ── paintControl — the Projection-2 dispatch (paint-if-present, else CellAdapter) ─────────────────
+
+/// Render `root` into `ps` on the PIXEL backend, the dual-mode seam (rendering-projections.md §"The
+/// native-widget arc"): if `root` implements the optional `paint` vtable it is drawn as a native widget
+/// (via `PixelPainter`, clipped to its arranged pixel `rect`); otherwise it falls back to the existing
+/// `CellAdapter` cell→pixel rasterization (`adapter` must already hold `root`'s rendered cells — the
+/// caller renders the cell tree into `adapter.surface` first; see the fallback overload below).
+///
+/// This is the SEAM only (arc S1): per-control `paint` bodies are S4+, and recursion into children for
+/// a mixed paint/fallback tree is a follow-on (today's controls are flat at this layer or fully cell).
+/// `theme` is the cell appearance theme (`PixelTheme` colors live on `ps`; `theme` supplies the
+/// semantic tokens + `bevel(elevation)` an S2 paint body reads).
+pub fn paintControl(
+    root: *const core.Control,
+    ps: *PixelSurface,
+    theme: *const core.Theme,
+    adapter: *CellAdapter,
+) void {
+    if (root.hasPaint()) {
+        const r = root.rect; // arranged PIXEL rect (the caller measured/arranged on a pixel LayoutContext)
+        var painter = PixelPainter.init(ps, .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h });
+        root.paint(&painter, root.rect, theme);
+    } else {
+        // Fallback: the control rendered its cells into `adapter.surface`; rasterize them to pixels.
+        adapter.flush();
+    }
+}
+
 // ── CellAdapter ─────────────────────────────────────────────────────────────────────────────────
 
 /// `CellAdapter` — bridge between the existing control `render(*Surface)` vtable and a
@@ -800,4 +893,147 @@ test "font8x16_metrics: CellAdapter tiles cells at the 16-tall pitch" {
     try testing.expectEqual(red, ps.get(15, 31)); // bottom-right corner of the surface
     // Cell (0,0) is blank → background.
     try testing.expectEqual(@as(Rgba, 0x000000), ps.get(0, 0));
+}
+
+// ── PixelPainter + paintControl dispatch (arc S1: the seam + paint-if-present-else-CellAdapter) ───
+
+/// A minimal control implementing the OPTIONAL `paint` vtable: it fills its arranged rect with `accent`
+/// (resolved through the painter's pixel theme) and flips `painted`, proving the pixel backend dispatched
+/// to `paint` and handed it a usable `PixelPainter` + `Theme`. Its CELL `render` paints a sentinel cluster
+/// so a test can prove the two paths are independent (the cell path is never reached on the pixel backend
+/// when `paint` exists).
+const PaintStub = struct {
+    control: core.Control,
+    painted: bool = false,
+    rendered_cells: bool = false,
+
+    const vtable = core.Control.VTable{
+        .measure = measureFn,
+        .arrange = arrangeFn,
+        .render = renderFn,
+        .children = childrenFn,
+        .paint = paintFn,
+    };
+
+    fn init() PaintStub {
+        return .{ .control = .{ .vtable = &vtable } };
+    }
+    fn measureFn(c: *core.Control, avail: core.Size, _: core.LayoutContext) core.Size {
+        _ = c;
+        return .{ .w = avail.w, .h = avail.h };
+    }
+    fn arrangeFn(_: *core.Control, _: core.Rect) void {}
+    fn childrenFn(_: *const core.Control) []const *core.Control {
+        return &.{};
+    }
+    fn renderFn(c: *const core.Control, s: *core.Surface) void {
+        // Mark that the CELL path ran (it must NOT, on the pixel backend, when paint exists).
+        const self: *PaintStub = @constCast(@fieldParentPtr("control", c));
+        self.rendered_cells = true;
+        s.putCluster(0, 0, "X", 1, .red, .default);
+    }
+    fn paintFn(c: *const core.Control, painter_op: *anyopaque, rect: core.Rect, theme: *const core.Theme) void {
+        const self: *PaintStub = @constCast(@fieldParentPtr("control", c));
+        self.painted = true;
+        const painter = PixelPainter.from(painter_op);
+        // Fill the arranged rect with the theme's accent color (resolved to pixels via the surface theme).
+        const accent_px = painter.resolveColor(theme.color(.accent), false);
+        painter.fillRect(.{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h }, accent_px);
+    }
+};
+
+test "paintControl: a control WITH paint() is dispatched to paint (not the CellAdapter fallback)" {
+    var ps = try PixelSurface.init(testing.allocator, 16, 16);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    var stub = PaintStub.init();
+    stub.control.arrange(.{ .x = 2, .y = 3, .w = 10, .h = 8 }); // arranged PIXEL rect
+
+    paintControl(&stub.control, &ps, core.default_theme, &adapter);
+
+    // paint() ran; the CELL render body was NOT reached via this path.
+    try testing.expect(stub.painted);
+    try testing.expect(!stub.rendered_cells);
+
+    // The painter filled the arranged rect with accent. default_pixel_theme.accent = 0xAA5500.
+    const accent = default_pixel_theme.color(.accent);
+    try testing.expectEqual(accent, ps.get(2, 3)); // top-left of the rect
+    try testing.expectEqual(accent, ps.get(11, 10)); // bottom-right (2+10-1, 3+8-1)
+    // Outside the rect: untouched (zeroed at init).
+    try testing.expectEqual(@as(Rgba, 0), ps.get(1, 3)); // one col left
+    try testing.expectEqual(@as(Rgba, 0), ps.get(12, 3)); // one col right
+    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 2)); // one row above
+    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 11)); // one row below
+}
+
+test "paintControl: a control WITHOUT paint() falls back through CellAdapter" {
+    // TextBlock has no `paint` vtable → the dispatcher must rasterize its rendered cells via the adapter.
+    const ctrls = @import("../controls/controls.zig");
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+
+    var ps = try PixelSurface.init(testing.allocator, 16, 8); // 2×1 cell grid at 8×8
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    var tb = ctrls.TextBlock.init("h");
+    // Confirm it does NOT implement paint (the property the fallback hinges on).
+    try testing.expect(!tb.control.hasPaint());
+
+    // The caller renders the cell tree into the adapter; the dispatcher (fallback branch) flushes it.
+    const d = tb.control.measure(.{ .w = 2, .h = 1 }, core.layout.cell);
+    tb.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    tb.control.render(&adapter.surface);
+
+    paintControl(&tb.control, &ps, core.default_theme, &adapter);
+
+    // 'h' (0x68) row 0 = 0xE0 → cols 0,1,2 lit at pixel row 0. Proves the CellAdapter rasterized.
+    const fg = default_pixel_theme.fg;
+    try testing.expectEqual(fg, ps.get(0, 0));
+    try testing.expectEqual(fg, ps.get(1, 0));
+    try testing.expectEqual(fg, ps.get(2, 0));
+    try testing.expectEqual(@as(Rgba, 0x000000), ps.get(3, 0)); // 'h' col 3 background
+}
+
+test "paint seam: the CELL backend is unaffected — a control with paint() still renders cells normally" {
+    // HARD CONSTRAINT: cell/terminal stays first-class. A control carrying the optional `paint` vtable
+    // must render IDENTICAL cells through the existing cell `render` path (paint is a SECOND body, never
+    // a replacement). Render PaintStub into a plain cell Surface and assert its sentinel cell landed.
+    var s = try core.Surface.init(testing.allocator, 4, 2);
+    defer s.deinit(testing.allocator);
+
+    var stub = PaintStub.init();
+    stub.control.render(&s);
+
+    // The cell render body ran and wrote its sentinel 'X' at (0,0) — the cell path is intact.
+    try testing.expect(stub.rendered_cells);
+    try testing.expectEqualStrings("X", s.at(0, 0).glyph());
+    try testing.expectEqual(core.Color.red, s.at(0, 0).fg);
+    // And `hasPaint` is true (the dual-mode control really does carry both bodies).
+    try testing.expect(stub.control.hasPaint());
+}
+
+test "PixelPainter: draws are clipped to the control's arranged rect" {
+    var ps = try PixelSurface.init(testing.allocator, 16, 16);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+
+    var painter = PixelPainter.init(&ps, .{ .x = 4, .y = 4, .w = 4, .h = 4 });
+    // A fill larger than the clip rect must be clamped to [4,8)×[4,8).
+    painter.fillRect(.{ .x = 0, .y = 0, .w = 16, .h = 16 }, 0x00FF00);
+    try testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(4, 4)); // inside clip
+    try testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(7, 7)); // last clipped pixel
+    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 4)); // outside clip (left)
+    try testing.expectEqual(@as(Rgba, 0), ps.get(8, 4)); // outside clip (right)
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0)); // far outside
+    // put() outside the clip is a no-op.
+    painter.put(0, 0, 0xFF0000);
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
 }
