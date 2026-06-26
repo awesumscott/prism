@@ -221,6 +221,7 @@ const LB_ADDSTRING: UINT = 0x0180; // append an item; returns its index
 const LB_SETCURSEL: UINT = 0x0186; // select item wParam (−1 clears)
 const LB_GETCURSEL: UINT = 0x0188; // returns the selected index (LB_ERR = -1 if none)
 const LBN_SELCHANGE: u16 = 1; // WM_COMMAND HIWORD notify: the listbox's selection changed (user-driven)
+const LBN_DBLCLK: u16 = 2; // WM_COMMAND HIWORD notify: the user double-clicked a row (confirm path)
 const CB_ERR: isize = -1; // CB_GETCURSEL / LB_GETCURSEL "no selection" sentinel (== LB_ERR)
 
 // ── TRACKBAR (slider) class messages (commctrl.h). ───────────────────────────────────────────────────
@@ -2105,11 +2106,13 @@ pub const Window = struct {
             .listbox => {
                 // LBN_SELCHANGE: the user selected a row. Read the native selection and drive List.setSelected
                 // (reactive: writes the bound Signal(usize) if one is set, fires on_change, invalidates).
-                if (notify == LBN_SELCHANGE) {
+                // LBN_DBLCLK: the user double-clicked a row — treat as a confirmed selection (on_confirm fires).
+                if (notify == LBN_SELCHANGE or notify == LBN_DBLCLK) {
                     const sel = SendMessageW(e.hwnd, LB_GETCURSEL, 0, 0);
                     if (sel != CB_ERR) { // CB_ERR == LB_ERR (-1) — no selection
                         const lst: *prism.List = @fieldParentPtr("control", e.control);
-                        lst.setSelected(@intCast(sel), false); // false = move without confirm (no on_confirm)
+                        const confirm = (notify == LBN_DBLCLK); // double-click fires on_confirm; single-select does not
+                        lst.setSelected(@intCast(sel), confirm);
                     }
                 }
             },
