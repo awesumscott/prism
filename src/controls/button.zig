@@ -6,12 +6,16 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const invokeAction = @import("../semantic/semantic.zig").invokeAction;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const Action = core.Action;
 const CapSet = core.CapSet;
 
@@ -33,8 +37,20 @@ pub const Button = struct {
     /// tokens instead of the OS visual style. `null` (default) = OS draws with the system visual style.
     /// Pointer must outlive the realize pass; typically `&theme.default`, `&theme.classic`, etc.
     theme: ?*const core.Theme = null,
+    /// Backend-selection opt-in (the S4 dual-mode proof). When `true` AND the pixel backend runs with a
+    /// pixel-capable theme (`Theme.pixel != null`), this Button draws itself as a graphical native widget
+    /// via `paintFn` (the S2 PixelPainter primitives) instead of the cell→pixel `CellAdapter` rasterization.
+    /// `false` (default) ⇒ the control behaves exactly as before: cell `render` on the cell backend, and a
+    /// CellAdapter blit of those cells on the pixel backend (no native look). The CELL path is UNTOUCHED in
+    /// either case — this flag only selects the *pixel-backend* draw body.
+    ///
+    /// This is deliberately the SMALLEST selectability seam: a per-control opt-in proving cell-vs-native is
+    /// choosable. The GENERAL per-surface theme-default + program-override mechanism (a graphical app forcing
+    /// native regardless of the system theme, mixed-mode multi-window) is S7 — it will subsume this flag by
+    /// driving the same `paintEngages` decision from a surface-level policy rather than a per-control bool.
+    native_paint: bool = false,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const Button = @fieldParentPtr("control", c);
@@ -93,6 +109,104 @@ pub const Button = struct {
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{};
+    }
+
+    /// The backend-select DECISION (the S4 proof of selectability). Native pixel paint engages only when
+    /// this Button opted in (`native_paint`) AND the active theme is pixel-capable (`Theme.pixel != null`,
+    /// i.e. a "native"/pixel theme, set on the surface the pixel backend paints through). A cell-only theme
+    /// (`pixel == null`) NEVER engages native paint even with `native_paint = true` — so a terminal program
+    /// keeps the cell look, and the self-red-team case (a cell-only theme must not crash the paint path) is
+    /// closed at the decision, before any pixel primitive runs. S7 generalizes the LEFT operand: instead of
+    /// a per-control bool, a per-surface backend policy (theme-default + program-override) supplies it.
+    pub fn paintEngages(self: *const Button, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2 — the FIRST real native control). Draws a graphical
+    /// native-looking button: a beveled (raised) or sunken (pressed) frame, a subtle face gradient, the
+    /// label in centered text, and a focus ring when focused — all composed from the S2 `PixelPainter`
+    /// primitives, dimensioned by S3's `Theme.pixel` (`PixelMetrics`), colored by S3's `Theme.bevel`.
+    ///
+    /// SELECTABILITY: this runs only when `paintEngages` is true (opt-in + pixel theme). When the theme is
+    /// cell-only it FALLS BACK to the CellAdapter rasterization of the cell `render` — so the cell path is
+    /// never regressed, and a cell-only `Theme.pixel == null` cannot reach the pixel primitives below (the
+    /// `m` unwrap would otherwise be unsound). The pixel backend's `paintControl` already invokes this only
+    /// for controls that `hasPaint()`; the theme-gate here is what makes the dispatch dual-MODE, not just
+    /// dual-PATH.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const Button = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+
+        // Dual-MODE gate. If native paint isn't selected for this control+theme, rasterize the cell render
+        // body into the painter's surface region instead — the CellAdapter fallback the §1b path provides.
+        // (Note: `paintControl` renders the cell tree into the adapter BEFORE dispatching paint, so the
+        // cells are already present; here we simply DON'T draw native, leaving the rasterized cells intact.)
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        // Convert the arranged cell-unit `Rect` (u16) to a pixel `PixelRect` (u32). On the pixel backend the
+        // arrange pass used a pixel LayoutContext, so these ARE pixel coordinates (unit_w/unit_h = 1).
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        const pressed = c.sem_state.checked; // a momentary "armed/pressed" affordance rides `checked`
+        const elevation: core.Elevation = if (pressed) .recessed else .raised;
+        // S3 `Theme.bevel(elevation)` ALREADY resolves which token reads as lit vs shadowed for this
+        // elevation (`.recessed` swaps bevel_light/bevel_dark). So `bv.light` is the color to place on the
+        // TOP/LEFT edges and `bv.dark` on BOTTOM/RIGHT — for BOTH elevations — via the plain `bevelFrame`
+        // (top/left = arg `light`). We do NOT also call `sunkenFrame`: that would invert a second time and
+        // cancel the theme's inversion. (The S2 `sunkenFrame` is the spelling for a control that resolves
+        // `.raised` colors and wants the geometry to do the flip; here the THEME does it.)
+        const bv = theme.bevel(elevation);
+        const edge_tl = painter.resolveColor(bv.light, false); // top/left
+        const edge_br = painter.resolveColor(bv.dark, false); // bottom/right
+        // The lit highlight color (always the raised-sense light) drives the convex/concave face gradient.
+        const light = painter.resolveColor(theme.color(.bevel_light), false);
+
+        // 1) Face fill / subtle gradient. The interior (inside the bevel stroke) carries the button face —
+        //    a top→bottom gradient from the bg's lit edge toward bg gives the classic convex sheen; pressed
+        //    flips the ramp so the face reads concave. Drawn first so the bevel + label sit on top.
+        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const face_top = if (pressed) bg_rgba else light;
+        const face_bot = if (pressed) light else bg_rgba;
+        painter.gradientFill(r, face_top, face_bot, .vertical);
+
+        // 2) The bevel frame at the theme's bevel_width. `bevelFrame` places arg1 (lit) on top/left, arg2
+        //    (shadow) on bottom/right; the theme's elevation resolution already chose which token is which,
+        //    so raised reads convex and pressed reads concave from one call site.
+        painter.bevelFrame(r, edge_tl, edge_br, m.bevel_width);
+
+        // 3) The label, centered, in the theme's fg (accent when focused — the diff-visible focus cue,
+        //    matching the cell render's precedence). Fixed-cell text via the painter's font metrics: a
+        //    self-contained path needing no caller-owned atlas. (Swapping in `drawTextProportional` for the
+        //    proportional look is a later refinement once a Button carries/derives an atlas — see S8/adoption.)
+        const label_color: Color = if (c.sem_state.focused)
+            theme.color(.accent)
+        else if (self.fg != .default)
+            self.fg
+        else
+            theme.color(.fg);
+        const label_rgba = painter.resolveColor(label_color, false);
+        const face_bg_rgba = bg_rgba;
+        const ch = @as(u32, painter.ps.metrics.line_height);
+        const text_w = @as(u32, painter.ps.metrics.textWidth(null, self.label));
+        // Center within the inner face (inset by the bevel + the theme's control padding). A press nudges
+        // the label down/right by 1px (the depressed-key affordance), as long as room remains.
+        const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+        const inner_w = r.w -| (2 *| pad);
+        const inner_h = r.h -| (2 *| pad);
+        const off_x: u32 = if (inner_w > text_w) (inner_w - text_w) / 2 else 0;
+        const off_y: u32 = if (inner_h > ch) (inner_h - ch) / 2 else 0;
+        const nudge: u32 = if (pressed) 1 else 0;
+        const tx = r.x +| pad +| off_x +| nudge;
+        const ty = r.y +| pad +| off_y +| nudge;
+        painter.drawText(tx, ty, self.label, label_rgba, face_bg_rgba);
+
+        // 4) Focus ring — the keyboard-focus affordance, inset by the theme's focus_ring metrics, drawn LAST
+        //    so it sits above the face + label. Only when focused.
+        if (c.sem_state.focused) {
+            const ring = painter.resolveColor(theme.color(.accent), false);
+            painter.focusRing(r, ring, m.focus_ring_inset);
+        }
     }
 };
 
@@ -207,4 +321,159 @@ test "Button: an explicit per-instance fg overrides the theme (escape hatch)" {
     defer s.deinit(testing.allocator);
     renderButton(&b, &s);
     try testing.expectEqual(core.Color.red, s.at(2, 0).fg);
+}
+
+// ── S4: native pixel paint — the first real native control (rendering Projection 2) ───────────────
+//
+// These tests drive the OPTIONAL `paint` vtable into a `PixelSurface` and assert the graphical
+// affordances (bevel edges, label ink, focus ring, sunken-when-pressed). The dual-mode invariant is
+// guarded too: the cell `render` is unchanged, and a cell-only theme never engages native paint.
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+// A prism Theme with DISTINCT bevel/accent/fg cell colors so each pixel edge is identifiable, plus a
+// non-null `PixelMetrics` (pixel mode enabled). resolveColor maps these through the fixed default_palette.
+const native_test_theme = core.Theme{
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .cyan, // raised top/left edge
+    .bevel_dark = .red, // raised bottom/right edge
+    .pixel = .{}, // pixel metrics at defaults → native paint is theme-eligible
+};
+
+fn rgbaOf(c: Color) Rgba {
+    return palette[paletteIndex(c, false)];
+}
+
+// Drive a Button's native `paint` into a fresh PixelSurface. Arranges the button at `(0,0,w,h)` in
+// PIXEL coordinates (the pixel backend's arrange unit) and dispatches paintFn directly.
+fn paintNative(b: *Button, ps: *PixelSurface, w: u16, h: u16) void {
+    b.native_paint = true;
+    b.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
+    var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
+    b.control.paint(&painter, b.control.rect, &native_test_theme);
+}
+
+test "Button native paint: a raised bevel — lit top/left edge, shadow bottom/right edge, label inked" {
+    var ps = try PixelSurface.init(testing.allocator, 48, 24);
+    defer ps.deinit(testing.allocator);
+    var b = Button.init("Go", &.{});
+    paintNative(&b, &ps, 48, 24);
+
+    const lit = rgbaOf(.cyan); // bevel_light (raised top/left)
+    const shadow = rgbaOf(.red); // bevel_dark (raised bottom/right)
+    // Top-left corner pixel is on BOTH the top band and the left band → lit.
+    try testing.expectEqual(lit, ps.get(0, 0));
+    try testing.expectEqual(lit, ps.get(5, 0)); // along the top edge
+    try testing.expectEqual(lit, ps.get(0, 5)); // along the left edge
+    // Bottom-right corner is on the bottom + right bands → shadow.
+    try testing.expectEqual(shadow, ps.get(47, 23));
+    try testing.expectEqual(shadow, ps.get(40, 23)); // bottom edge
+    try testing.expectEqual(shadow, ps.get(47, 18)); // right edge
+    // The label is inked SOMEWHERE in the interior (unfocused ⇒ theme fg = green). Scan the central band.
+    const label = rgbaOf(.green);
+    var found_label = false;
+    var y: u32 = 8;
+    while (y < 16 and !found_label) : (y += 1) {
+        var x: u32 = 8;
+        while (x < 40) : (x += 1) {
+            if (ps.get(x, y) == label) {
+                found_label = true;
+                break;
+            }
+        }
+    }
+    try testing.expect(found_label); // the proportional/cell label reached the face
+}
+
+test "Button native paint: focused draws a focus ring in the accent color" {
+    var ps = try PixelSurface.init(testing.allocator, 48, 24);
+    defer ps.deinit(testing.allocator);
+    var b = Button.init("Go", &.{});
+    b.control.sem_state.focused = true;
+    paintNative(&b, &ps, 48, 24);
+
+    // The focus ring inks the accent (yellow) at focus_ring_inset (=1) inside the rect, every other pixel.
+    const accent = rgbaOf(.yellow);
+    var found_ring = false;
+    // Inset = 1 ⇒ the ring's top edge runs along y=1, x in [1, 46]. Scan that row for an accent pixel.
+    var x: u32 = 1;
+    while (x <= 46) : (x += 1) {
+        if (ps.get(x, 1) == accent) {
+            found_ring = true;
+            break;
+        }
+    }
+    try testing.expect(found_ring); // the focus ring is present when focused
+}
+
+test "Button native paint: pressed draws a SUNKEN bevel — shadow top/left, lit bottom/right (inverted)" {
+    var ps = try PixelSurface.init(testing.allocator, 48, 24);
+    defer ps.deinit(testing.allocator);
+    var b = Button.init("Go", &.{});
+    b.control.sem_state.checked = true; // the "pressed/armed" affordance
+    paintNative(&b, &ps, 48, 24);
+
+    const lit = rgbaOf(.cyan); // bevel_light
+    const shadow = rgbaOf(.red); // bevel_dark
+    // SUNKEN inverts the raised case: top/left now reads the SHADOW, bottom/right the LIT edge.
+    try testing.expectEqual(shadow, ps.get(0, 0)); // was lit when raised
+    try testing.expectEqual(shadow, ps.get(0, 5)); // left edge → shadow
+    try testing.expectEqual(lit, ps.get(47, 23)); // bottom-right → lit (was shadow when raised)
+    try testing.expectEqual(lit, ps.get(47, 18)); // right edge → lit
+}
+
+test "Button native paint: a cell-only theme (pixel == null) does NOT engage native paint (no crash)" {
+    // The self-red-team case: paint must not crash and must NOT draw native pixels when the theme is
+    // cell-only — paintEngages is false, so paintFn returns before any pixel primitive runs. The surface
+    // stays the zeroed background (the CellAdapter fallback the backend supplies handles the actual draw).
+    var ps = try PixelSurface.init(testing.allocator, 48, 24);
+    defer ps.deinit(testing.allocator);
+    var b = Button.init("Go", &.{});
+    b.native_paint = true; // opted in...
+    b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
+    const cell_only_theme = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        // .pixel left null ⇒ cell-only.
+    };
+    try testing.expect(!b.paintEngages(&cell_only_theme)); // ...but the theme vetoes native paint
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
+    b.control.paint(&painter, b.control.rect, &cell_only_theme); // must not crash
+    // Nothing was drawn natively — the surface is still all-zero (the fallback path owns the real pixels).
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "Button native paint: opt-OUT (native_paint = false) does not engage even with a pixel theme" {
+    // The default Button keeps the cell behavior on the pixel backend (CellAdapter blit) — native paint is
+    // strictly opt-in. paintEngages is false, so paintFn no-ops and leaves the surface to the fallback.
+    var ps = try PixelSurface.init(testing.allocator, 48, 24);
+    defer ps.deinit(testing.allocator);
+    var b = Button.init("Go", &.{}); // native_paint defaults to false
+    try testing.expect(!b.paintEngages(&native_test_theme));
+    b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
+    b.control.paint(&painter, b.control.rect, &native_test_theme);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p); // nothing native drawn
+}
+
+test "Button native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    // Adding the `paint` vtable + native_paint flag must not perturb the existing cell projection. Render the
+    // default-theme Button through the cell path and assert the same contract the cell tests already pin.
+    var b = Button.init("Go", &.{}); // native_paint = false, elevation = .raised (defaults)
+    var s = try Surface.init(testing.allocator, 6, 1); // default theme (black/green)
+    defer s.deinit(testing.allocator);
+    renderButton(&b, &s);
+    try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "[")); // chrome unchanged
+    try testing.expectEqual(core.Color.white, s.at(0, 0).fg); // '[' bevelCell
+    try testing.expectEqual(core.Color.white, s.at(5, 0).fg); // ']' bevelCell (uniform)
+    try testing.expect(std.mem.eql(u8, s.at(2, 0).glyph(), "G")); // label glyph
+    try testing.expectEqual(core.Color.green, s.at(2, 0).fg); // label inks theme fg
 }
