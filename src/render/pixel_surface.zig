@@ -1189,9 +1189,36 @@ test "paintControl: a control WITH paint() is dispatched to paint (not the CellA
     try testing.expectEqual(@as(Rgba, 0), ps.get(2, 11)); // one row below
 }
 
+/// A paintless control: renders an 'h' cell, implements NO `paint` vtable. Used to exercise the
+/// CellAdapter fallback branch of `paintControl` (the property the fallback hinges on). A local stub
+/// keeps the test independent of any concrete control's paint-capability — the staple controls now all
+/// carry an optional `paint` body (S5), so the fallback must be probed with a control that has none.
+const NoPaintStub = struct {
+    control: core.Control,
+    const vtable = core.Control.VTable{
+        .measure = measureFn,
+        .arrange = arrangeFn,
+        .render = renderFn,
+        .children = childrenFn,
+        // no .paint ⇒ hasPaint() is false
+    };
+    fn init() NoPaintStub {
+        return .{ .control = .{ .vtable = &vtable } };
+    }
+    fn measureFn(_: *core.Control, avail: core.Size, _: core.LayoutContext) core.Size {
+        return .{ .w = avail.w, .h = avail.h };
+    }
+    fn arrangeFn(_: *core.Control, _: core.Rect) void {}
+    fn childrenFn(_: *const core.Control) []const *core.Control {
+        return &.{};
+    }
+    fn renderFn(_: *const core.Control, s: *core.Surface) void {
+        s.putCluster(0, 0, "h", 1, .default, .default);
+    }
+};
+
 test "paintControl: a control WITHOUT paint() falls back through CellAdapter" {
-    // TextBlock has no `paint` vtable → the dispatcher must rasterize its rendered cells via the adapter.
-    const ctrls = @import("../controls/controls.zig");
+    // A paintless control → the dispatcher must rasterize its rendered cells via the adapter.
     core.glyphs.force(.unicode);
     defer core.glyphs.mode = .auto;
 
@@ -1202,7 +1229,7 @@ test "paintControl: a control WITHOUT paint() falls back through CellAdapter" {
     var adapter = try CellAdapter.init(testing.allocator, &ps);
     defer adapter.deinit(testing.allocator);
 
-    var tb = ctrls.TextBlock.init("h");
+    var tb = NoPaintStub.init();
     // Confirm it does NOT implement paint (the property the fallback hinges on).
     try testing.expect(!tb.control.hasPaint());
 

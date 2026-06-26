@@ -36,6 +36,9 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const text_mod = @import("../text/text.zig");
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
@@ -43,6 +46,7 @@ const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 
 /// A single-line editable text field with an inline fixed-capacity UTF-8 buffer.
 /// Use the `TextInput` alias for the common 256-byte case.
@@ -72,6 +76,11 @@ pub fn TextInputTyped(comptime cap: usize) type {
         /// render lays out one cell row per text line; selection naturally spans lines (same byte model).
         /// Home/End in multiline mode move to the current line's start/end (not the buffer's bounds).
         multiline: bool = false,
+        /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is
+        /// pixel-capable, the native `paint` body draws a USER32 EDIT: a SUNKEN (recessed) frame + the
+        /// text content + a caret when focused. `false` (default) ⇒ cell `render` / CellAdapter blit.
+        /// The CELL path is UNTOUCHED. S7 generalizes this per-control bool into a per-surface policy.
+        native_paint: bool = false,
 
         /// In-toolkit clipboard: a static slot shared across all `TextInputTyped(cap)` instances.
         /// Cut/copy write here; paste reads from here. No heap, no OS clipboard at this layer.
@@ -86,6 +95,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
             .render = renderFn,
             .children = childrenFn,
             .widget = widgetFn,
+            .paint = paintFn,
         };
 
         fn widgetFn(c: *const Control) core.NativeWidget {
@@ -605,6 +615,68 @@ pub fn TextInputTyped(comptime cap: usize) type {
         fn childrenFn(c: *const Control) []const *Control {
             _ = c;
             return &.{};
+        }
+
+        /// Backend-select decision (mirrors `Button.paintEngages`). Native paint engages only on opt-in +
+        /// a pixel-capable theme; a cell-only theme never engages (closes the no-crash red-team case).
+        pub fn paintEngages(self: *const Self, theme: *const Theme) bool {
+            return self.native_paint and theme.pixel != null;
+        }
+
+        /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 EDIT). DEFINING feature: a
+        /// SUNKEN (recessed) frame — the recessed input-field affordance. Drawn as: a sunken bg fill, the
+        /// `sunkenFrame` bevel (shadow top/left, lit bottom/right), the text content inset by the bevel +
+        /// pad, a `|` caret at the caret column when focused, and a focus ring. Falls back (no-op) when not
+        /// engaged so the cell path is never regressed and `Theme.pixel == null` can't reach a primitive.
+        fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+            const self: *const Self = @fieldParentPtr("control", c);
+            const painter = PixelPainter.from(painter_opaque);
+            const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+            const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+            if (r.w == 0 or r.h == 0) return;
+
+            // 1) Sunken field fill — a flat bg (an input field is recessed, not gradient-faced).
+            const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+            painter.fillRect(r, bg_rgba);
+
+            // 2) The SUNKEN frame: `sunkenFrame` places the SHADOW on top/left and the LIT edge on
+            //    bottom/right — the concave input-field look. Colors are the theme's raised tokens
+            //    (the primitive does the geometric inversion).
+            const light = painter.resolveColor(theme.color(.bevel_light), false);
+            const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+            painter.sunkenFrame(r, light, dark, m.bevel_width);
+
+            // 3) The text content, inset by the bevel + control pad. fg unfocused, accent focused (the
+            //    cell render's color precedence). Single visual row (first line) — the native multiline
+            //    EDIT layout is a follow-on; a sunken single-line field is the staple here.
+            const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+            const text_color: Color = if (c.sem_state.focused) theme.color(.accent) else base;
+            const text_rgba = painter.resolveColor(text_color, false);
+            const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+            const tx = r.x +| pad;
+            const ty = r.y +| pad;
+            // First line only (up to a '\n' or end) — the pixel field shows one row.
+            const buf = self.slice();
+            var line_end: usize = 0;
+            while (line_end < buf.len and buf[line_end] != '\n') line_end += 1;
+            const line = buf[0..line_end];
+            painter.drawText(tx, ty, line, text_rgba, bg_rgba);
+
+            // 4) Caret — a `|` after the text on the first row, when focused (the EDIT caret affordance).
+            if (c.sem_state.focused) {
+                const caret_rgba = painter.resolveColor(theme.color(.accent), false);
+                const cw = @as(u32, painter.ps.metrics.font.cell_w);
+                const text_w = @as(u32, painter.ps.metrics.textWidth(null, line));
+                painter.drawText(tx +| text_w, ty, "|", caret_rgba, bg_rgba);
+                _ = cw;
+            }
+
+            // 5) Focus ring — keyboard-focus affordance, inset by the theme's focus_ring metrics.
+            if (c.sem_state.focused) {
+                const ring = painter.resolveColor(theme.color(.accent), false);
+                painter.focusRing(r, ring, m.focus_ring_inset);
+            }
         }
     };
 }
@@ -1275,4 +1347,96 @@ test "TextInput multiline: caret bounds — empty last line after trailing newli
     try testing.expectEqual(@as(usize, 0), ti.caret);
     _ = ti.control.on_key.?(&ti.control, 0xF003); // Down → back to empty line, caret = 3
     try testing.expectEqual(@as(usize, 3), ti.caret);
+}
+
+// ── S5: native pixel paint — TextBox (the USER32 EDIT: sunken frame + text + caret) ────────────────
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+// Distinct bevel/accent/fg colors so each pixel edge is identifiable; pixel metrics enabled.
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+
+fn rgbaOf(c: Color) Rgba {
+    return palette[paletteIndex(c, false)];
+}
+
+test "TextInput native paint: a SUNKEN frame — shadow top/left, lit bottom/right (recessed)" {
+    var ps = try PixelSurface.init(testing.allocator, 64, 24);
+    defer ps.deinit(testing.allocator);
+    var ti = TextInput.init();
+    ti.setText("Hi");
+    ti.native_paint = true;
+    ti.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
+    ti.control.paint(&painter, ti.control.rect, &native_test_theme);
+
+    // SUNKEN: top/left reads the bevel_dark, bottom/right the bevel_light — the inverse of a raised button.
+    const light = rgbaOf(.cyan); // bevel_light
+    const shadow = rgbaOf(.red); // bevel_dark
+    try testing.expectEqual(shadow, ps.get(0, 0)); // top-left → shadow (sunken)
+    try testing.expectEqual(shadow, ps.get(0, 5)); // left edge → shadow
+    try testing.expectEqual(light, ps.get(63, 23)); // bottom-right → lit
+    try testing.expectEqual(light, ps.get(63, 18)); // right edge → lit
+}
+
+test "TextInput native paint: focused draws a focus ring + caret in the accent color" {
+    var ps = try PixelSurface.init(testing.allocator, 64, 24);
+    defer ps.deinit(testing.allocator);
+    var ti = TextInput.init();
+    ti.setText("Hi");
+    ti.native_paint = true;
+    ti.control.sem_state.focused = true;
+    ti.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
+    ti.control.paint(&painter, ti.control.rect, &native_test_theme);
+
+    // The focus ring inks the accent (yellow) at focus_ring_inset (=1). Scan the inset top row.
+    const accent = rgbaOf(.yellow);
+    var found = false;
+    var x: u32 = 1;
+    while (x <= 62) : (x += 1) {
+        if (ps.get(x, 1) == accent) {
+            found = true;
+            break;
+        }
+    }
+    try testing.expect(found);
+}
+
+test "TextInput native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var ps = try PixelSurface.init(testing.allocator, 64, 24);
+    defer ps.deinit(testing.allocator);
+    var ti = TextInput.init();
+    ti.setText("Hi");
+    ti.native_paint = true;
+    ti.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!ti.paintEngages(&cell_only));
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
+    ti.control.paint(&painter, ti.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "TextInput native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    var ti = TextInput.init(); // native_paint = false (default)
+    ti.setText("AB");
+    _ = ti.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
+    ti.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
+    var s = try Surface.init(testing.allocator, 20, 1);
+    defer s.deinit(testing.allocator);
+    ti.control.sem_state.focused = true;
+    ti.control.render(&s);
+    try testing.expectEqualStrings("A", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("B", s.at(1, 0).glyph());
+    try testing.expectEqualStrings("|", s.at(2, 0).glyph()); // caret unperturbed by the paint slot
 }

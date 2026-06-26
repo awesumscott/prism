@@ -15,12 +15,17 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const TextBlock = @import("text_block.zig").TextBlock;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
+const Color = core.Color;
+const Theme = core.Theme;
 
 pub const List = struct {
     control: Control,
@@ -35,6 +40,11 @@ pub const List = struct {
     /// Optional callback fired when the user confirms a selection (Enter key or click).
     /// Receives `(*Control, confirmed_index, ctx)`.
     on_confirm: ?*const fn (*Control, index: usize, ctx: ?*anyopaque) void = null,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
+    /// capable, the native `paint` body draws a USER32 LISTBOX: a SUNKEN frame + one text row per item +
+    /// a selection highlight on the selected row. `false` (default) ⇒ the cell `render` / CellAdapter blit.
+    /// The CELL path is UNTOUCHED. S7 generalizes the per-control bool into a per-surface policy.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -42,6 +52,7 @@ pub const List = struct {
         .render = renderFn,
         .children = childrenFn,
         .widget = widgetFn,
+        .paint = paintFn,
     };
 
     /// Build a row per item into `alloc`. The allocation is the caller's to free (e.g. reset the arena
@@ -191,6 +202,59 @@ pub const List = struct {
     fn childrenFn(c: *const Control) []const *Control {
         const self: *const List = @fieldParentPtr("control", c);
         return self.kids;
+    }
+
+    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
+    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
+    pub fn paintEngages(self: *const List, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 LISTBOX). DEFINING feature: a
+    /// SUNKEN frame around a recessed row region, with the SELECTION highlight (accent-filled row) marking
+    /// the selected item. Each row's text is drawn here (the pixel backend's `paintControl` is flat — it
+    /// does not recurse into the row children), inset by the bevel + pad. No-op fallback when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const List = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        // 1) Recessed field fill + the sunken frame (the LISTBOX border).
+        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        painter.fillRect(r, bg_rgba);
+        const light = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        painter.sunkenFrame(r, light, dark, m.bevel_width);
+
+        // 2) Rows, one pixel-line-height apart, inset by the bevel + pad. The selected row gets an accent
+        //    fill (the selection highlight) with the bg color inked over it; others ink fg over bg.
+        const fg_rgba = painter.resolveColor(theme.color(.fg), false);
+        const accent_rgba = painter.resolveColor(theme.color(.accent), true);
+        const sel_text_rgba = painter.resolveColor(theme.color(.bg), false);
+        const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+        const lh = @as(u32, painter.ps.metrics.line_height);
+        const x0 = r.x +| pad;
+        const inner_right = r.x +| r.w -| pad;
+        const inner_bottom = r.y +| r.h -| pad;
+        const sel_idx = self.selectedIndex();
+
+        var i: usize = 0;
+        while (i < self.rows.len) : (i += 1) {
+            const ty = r.y +| pad +| @as(u32, @intCast(i)) *| lh;
+            if (ty +| lh > inner_bottom) break; // past the inner field
+            const is_sel = sel_idx != null and i == sel_idx.?;
+            if (is_sel) {
+                // Accent-filled highlight row spanning the inner width.
+                const hl = PixelRect{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh };
+                painter.fillRect(hl, accent_rgba);
+                painter.drawText(x0, ty, self.items[i], sel_text_rgba, accent_rgba);
+            } else {
+                painter.drawText(x0, ty, self.items[i], fg_rgba, bg_rgba);
+            }
+        }
     }
 };
 
@@ -368,4 +432,88 @@ test "List: widget descriptor carries selected index" {
     list.setSelected(2, false);
     const wgt = list.control.vtable.widget.?(&list.control);
     try testing.expectEqual(@as(usize, 2), wgt.selected);
+}
+
+// ── S5: native pixel paint — List (USER32 LISTBOX: sunken frame + rows + selection highlight) ───────
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+
+fn rgbaOf(c: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(c, is_bg)];
+}
+
+test "List native paint: a sunken frame + an accent-filled selection-highlight row" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "alpha", "beta", "gamma" };
+    var list = try List.init(fba.allocator(), &items);
+    list.setSelected(1, false); // select "beta" (row 1)
+    list.native_paint = true;
+    list.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
+
+    var ps = try PixelSurface.init(testing.allocator, 120, 64);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 64 });
+    list.control.paint(&painter, list.control.rect, &native_test_theme);
+
+    // Sunken frame: top-left band reads the bevel_dark (shadow).
+    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0)); // shadow top-left (sunken)
+    // The selection highlight inks the accent (yellow) as a row fill. The highlight starts at the inner
+    // inset; row 1 sits one line height below row 0. Scan for an accent pixel in the highlight band.
+    const accent = rgbaOf(.yellow, true);
+    const pad: u32 = 2 + 4; // bevel_width + control_pad
+    const lh: u32 = 8; // font8x8 line height
+    const row1_y = pad + lh;
+    var found = false;
+    var x: u32 = pad;
+    while (x < 110) : (x += 1) {
+        if (ps.get(x, row1_y + 2) == accent) {
+            found = true;
+            break;
+        }
+    }
+    try testing.expect(found); // the selection highlight is present on the selected row
+}
+
+test "List native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "A", "B" };
+    var list = try List.init(fba.allocator(), &items);
+    list.native_paint = true;
+    list.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!list.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 120, 64);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 64 });
+    list.control.paint(&painter, list.control.rect, &cell_only);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "List native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "AA", "BB", "CC" };
+    var list = try List.init(fba.allocator(), &items); // native_paint = false (default)
+    list.setSelected(1, false);
+    _ = list.control.measure(.{ .w = 10, .h = 10 }, core.layout.cell);
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 10 });
+    var s = try Surface.init(testing.allocator, 10, 10);
+    defer s.deinit(testing.allocator);
+    list.control.render(&s);
+    try testing.expectEqual(s.theme.color(.accent), s.at(0, 1).fg); // selected row accent — unperturbed
+    try testing.expectEqual(s.theme.color(.fg), s.at(0, 0).fg); // unselected row fg
 }

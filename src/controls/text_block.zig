@@ -5,20 +5,30 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 
 pub const TextBlock = struct {
     control: Control,
     text: []const u8,
     text_sig: ?*Signal([]const u8) = null, // bound source (explicit-deps); read through when set
     fg: Color = .default,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the active theme is
+    /// pixel-capable (`Theme.pixel != null`), this label draws via the native `paint` body (fixed-cell
+    /// pixel text, no frame — a USER32 STATIC). `false` (default) ⇒ the cell `render` path on the cell
+    /// backend and the CellAdapter blit on the pixel backend. The CELL path is UNTOUCHED in either case.
+    /// S7 generalizes this per-control bool into a per-surface backend policy.
+    native_paint: bool = false,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const TextBlock = @fieldParentPtr("control", c);
@@ -65,6 +75,34 @@ pub const TextBlock = struct {
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{}; // a leaf
+    }
+
+    /// The backend-select decision (mirrors `Button.paintEngages`): native pixel paint engages only when
+    /// this label opted in AND the theme is pixel-capable. A cell-only theme NEVER engages — closing the
+    /// self-red-team case (no crash on `Theme.pixel == null`) before any pixel primitive runs.
+    pub fn paintEngages(self: *const TextBlock, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2). A Label is the simplest native control: its
+    /// DEFINING feature is proportional/cell pixel text with NO frame (the USER32 STATIC look). Inset by the
+    /// theme's `control_pad` so the text doesn't hug the rect edge. Falls back (no-op) when native paint is
+    /// not selected — leaving the rasterized cells the backend already drew.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const TextBlock = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        // No frame, no fill chrome — a label is content only. Ink the text in the theme's fg (or the
+        // per-instance override), padded off the edge, over the theme bg.
+        const text_color: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+        const text_rgba = painter.resolveColor(text_color, false);
+        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const pad = @as(u32, m.control_pad);
+        painter.drawText(r.x +| pad, r.y +| pad, currentText(self), text_rgba, bg_rgba);
     }
 };
 
@@ -156,4 +194,75 @@ test "Invalidation: visual is paint-only; arrange cascades to render but not mea
     t.control.needs_render = false;
     t.control.invalidate(.arrange);
     try testing.expect(t.control.needs_arrange and t.control.needs_render and !t.control.needs_measure);
+}
+
+// ── S5: native pixel paint — Label (the USER32 STATIC: proportional text, no frame) ────────────────
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+
+fn rgbaOf(c: Color) Rgba {
+    return palette[paletteIndex(c, false)];
+}
+
+test "TextBlock native paint: draws the label text, no frame chrome" {
+    var ps = try PixelSurface.init(testing.allocator, 64, 16);
+    defer ps.deinit(testing.allocator);
+    var t = TextBlock.init("Hi");
+    t.native_paint = true;
+    t.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 16 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 16 });
+    t.control.paint(&painter, t.control.rect, &native_test_theme);
+
+    // The label inks the theme fg (green) somewhere in the interior (a STATIC has no frame edges).
+    const fg = rgbaOf(.green);
+    var found = false;
+    var y: u32 = 0;
+    outer: while (y < 16) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 64) : (x += 1) {
+            if (ps.get(x, y) == fg) {
+                found = true;
+                break :outer;
+            }
+        }
+    }
+    try testing.expect(found);
+    // No bevel: the corner pixels are NOT inked with a bevel edge color (cyan/red) — a label is frameless.
+    try testing.expect(ps.get(0, 0) != rgbaOf(.cyan));
+    try testing.expect(ps.get(63, 15) != rgbaOf(.red));
+}
+
+test "TextBlock native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var ps = try PixelSurface.init(testing.allocator, 64, 16);
+    defer ps.deinit(testing.allocator);
+    var t = TextBlock.init("Hi");
+    t.native_paint = true;
+    t.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 16 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!t.paintEngages(&cell_only));
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 16 });
+    t.control.paint(&painter, t.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p); // nothing drawn natively
+}
+
+test "TextBlock native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    var t = TextBlock.init("hi"); // native_paint = false (default)
+    var s = try Surface.init(testing.allocator, 5, 1);
+    defer s.deinit(testing.allocator);
+    t.control.rect = .{ .x = 0, .y = 0, .w = 5, .h = 1 };
+    t.control.render(&s);
+    try testing.expectEqualStrings("h", s.at(0, 0).glyph());
+    try testing.expectEqual(core.Color.green, s.at(0, 0).fg); // theme fg, unperturbed by the paint slot
 }
