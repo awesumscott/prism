@@ -62,7 +62,7 @@ pub const TreeView = struct {
     /// Indentation per depth level, in the layout unit (cells). The marker + a space precede the label.
     indent: u16 = 2,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .on_pointer = onPointer };
 
     /// The native `.tree` descriptor: the flattened (pre-order, depth-tagged) PROJECTED forest — exactly the
     /// visible rows the cell render + the semantic face expose, so a SysTreeView32 enumerates the same nodes
@@ -223,6 +223,33 @@ pub const TreeView = struct {
             },
             else => return false,
         }
+    }
+
+    /// Click activation (Control.VTable.on_pointer) — the pointer twin of `onKey`'s Enter/Space toggle.
+    /// `pointerDown` routes a non-`.invoke` click here (the TreeView exposes no `.invoke`; its activation
+    /// lives in the cursor-keyed key handler). We map the ABSOLUTE click y to the visible row under it,
+    /// MOVE the cursor there (so a click selects the row the way Up/Down would), and toggle that branch —
+    /// EXACTLY the act keyboard Enter performs on the cursor row. Each visible row is `arrange`d at screen
+    /// y = rect.y + (k - scroll_top) with h=1 (arrangeFn), so the clicked row index is
+    /// scroll_top + (y - rect.y); a click below the last row or above the top no-ops (clamped/guarded).
+    /// `caps` is honored for symmetry with the cap invariant (TreeView toggling is PUBLIC today, so the
+    /// check is trivially satisfied; the parameter keeps the enforcement contract explicit). Returns true
+    /// when a click landed on a row (consumed), false on an out-of-range click (the caller may fall through).
+    fn onPointer(c: *Control, x: u16, y: u16, caps: core.CapSet) bool {
+        _ = x;
+        _ = caps; // TreeView activation is PUBLIC; no cap-gated action to deny (contract-explicit).
+        const self: *TreeView = @fieldParentPtr("control", c);
+        if (self.rows.len == 0) return false;
+        const r = self.control.rect;
+        if (r.h == 0 or y < r.y) return false; // not yet laid out, or above the first visible row
+        const rel: usize = @intCast(y - r.y);
+        if (rel >= r.h) return false; // below the viewport's last visible row
+        const row = self.scroll_top + rel;
+        if (row >= self.rows.len) return false; // past the last row (viewport taller than the forest)
+        self.moveCursor(row); // a click selects the clicked row (mirrors Up/Down)
+        const node = self.rows[row].node;
+        if (node.isBranch()) self.setExpanded(node, !node.expanded); // …and toggles it (mirrors Enter)
+        return true;
     }
 
     fn moveCursor(self: *TreeView, to: usize) void {
@@ -414,6 +441,7 @@ pub const LabelField = struct {
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+const prism_pointerDown = @import("../input/hit_test.zig").pointerDown; // the click router (on_pointer fallback)
 
 fn layoutAndRender(tv: *TreeView, alloc: std.mem.Allocator, w: u16, h: u16) !Surface {
     _ = tv.control.measure(.{ .w = w, .h = h }, core.layout.cell);
@@ -480,6 +508,34 @@ test "TreeView: expand/collapse toggles the visible row count" {
     try testing.expect(tv.control.on_key.?(&tv.control, 0x25));
     try testing.expectEqual(@as(usize, 1), tv.rows.len);
     try testing.expect(!roots[0].expanded);
+}
+
+test "TreeView: on_pointer click sets the cursor to the clicked row AND toggles it (the click=Enter wire)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Two collapsed branches at depth 0: clicking the SECOND must select+expand THAT one, not the cursor's.
+    var s0_kids = [_]TreeNode{.{ .label = "a" }};
+    var s1_kids = [_]TreeNode{.{ .label = "b" }};
+    var roots = [_]TreeNode{ .{ .label = "one", .children = &s0_kids }, .{ .label = "two", .children = &s1_kids } };
+    var tv = try TreeView.init(a, &roots);
+    var s = try layoutAndRender(&tv, testing.allocator, 20, 10); // arrange so each row's rect is set
+    defer s.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), tv.cursor); // cursor starts on row 0 ("one")
+    try testing.expect(!roots[1].expanded);
+
+    // Click row 1 ("two") at screen y = rect.y(0)+1 = 1. on_pointer maps y→row 1, moves cursor, toggles.
+    // The hit `target` is the deepest control under the point (the TreeItem's inline label field); what
+    // matters is the on_pointer fallback fired on the TreeView ancestor — asserted via the state below.
+    try testing.expect(prism_pointerDown(&tv.control, 1, 1, .{}) != null); // a row was under the point
+    try testing.expectEqual(@as(usize, 1), tv.cursor); // a click SELECTED the clicked row (mirrors Up/Down)
+    try testing.expect(roots[1].expanded); // …and EXPANDED it (mirrors Enter) — the metal gap, closed
+    try testing.expect(!roots[0].expanded); // the un-clicked branch is untouched
+
+    // A click below the last visible row no-ops (out of range) and changes nothing.
+    const rows_before = tv.rows.len;
+    _ = prism_pointerDown(&tv.control, 0, 99, .{});
+    try testing.expectEqual(rows_before, tv.rows.len);
 }
 
 test "TreeView: collapsed children are NOT in children() (the ruling); expanding reveals them" {
