@@ -136,10 +136,12 @@ pub const ProgressBar = struct {
         const self: *ProgressBar = @fieldParentPtr("control", c);
         // Horizontal: take all available width, one line high. Min width = 2.
         // Vertical: take all available height, one column wide. Min height = 2.
+        // Native: add bevel + control_pad to the horizontal bar's height so the sunken frame
+        // doesn't eat into the fill area. Vertical bar uses avail.h so the bevel is absorbed.
         return switch (self.orientation) {
             .horizontal => .{
                 .w = @max(avail.w, 2),
-                .h = if (avail.h == 0) 0 else ctx.line_height,
+                .h = ctx.nativeControlH(avail.h),
             },
             .vertical => .{
                 .w = if (avail.w == 0) 0 else 1, // one column wide

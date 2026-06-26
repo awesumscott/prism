@@ -43,6 +43,7 @@ pub const FixedBuf = core.FixedBuf;
 pub const glyphs = core.glyphs; // library-wide glyph-tier policy (e.g. prism.glyphs.force(.ascii7))
 pub const layout = core.layout; // per-projection layout metrics (prism.layout.cell is the default)
 pub const LayoutContext = core.LayoutContext;
+pub const PixelMetrics = core.PixelMetrics; // native-widget pixel dimensions (bevel, pad, font ref)
 
 // ── theming (APPEND-ONLY block; the orchestrator may union-merge this file) ──────────────────────
 pub const Theme = core.Theme; // appearance contract: semantic role/token → rendering tokens

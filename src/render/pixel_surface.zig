@@ -243,6 +243,27 @@ pub fn layoutContext(metrics: FontMetrics) core.LayoutContext {
         // A Grid.Track.fixed of N means N pixels with this context.
         .unit_w = 1,
         .unit_h = 1,
+        // pixel: null — use layoutContextNative to inject PixelMetrics for chrome-aware measure.
+        .pixel = null,
+    };
+}
+
+/// Build a pixel `core.LayoutContext` that carries `PixelMetrics` for chrome-aware measure.
+/// Controls call `ctx.nativeControlH(avail_h)` / `ctx.nativeIndicatorH(avail_h)` to get the
+/// bevel+pad-inclusive row height instead of `ctx.line_height` alone — fixing the "sliver button"
+/// that results when a bevel frame eats into the text area of a `line_height`-tall row
+/// (rendering-projections.md §"The native-widget arc", the measure pivot task).
+///
+/// Use `layoutContext` when you only need text metrics without the chrome budget; use this when
+/// the tree contains native-paint controls that draw bevel frames or indicator boxes.
+pub fn layoutContextNative(metrics: FontMetrics, pixel: *const core.PixelMetrics) core.LayoutContext {
+    return .{
+        .textWidthFn = metrics.textWidth,
+        .text_ctx = null,
+        .line_height = metrics.line_height,
+        .unit_w = 1,
+        .unit_h = 1,
+        .pixel = pixel,
     };
 }
 
@@ -1469,6 +1490,26 @@ test "layoutContext: pixel metrics produce pixel-coordinate desired sizes" {
     const d = tb.control.measure(.{ .w = 200, .h = 200 }, pctx);
     try testing.expectEqual(@as(u16, 40), d.w); // 5 chars × 8px
     try testing.expectEqual(@as(u16, 8), d.h); // 1 × 8px line_height
+}
+
+test "layoutContextNative: carries PixelMetrics — Button.measureFn returns chrome-inclusive height" {
+    // layoutContextNative injects PixelMetrics so bevel-framed controls request their full height.
+    // Default metrics: bevel_width=2, control_pad=4, line_height=8 → 8 + 2*(2+4) = 20 px.
+    const ctrls = @import("../controls/controls.zig");
+    const m = core.PixelMetrics{};
+    const pctx = layoutContextNative(font8x8_metrics, &m);
+    var btn = ctrls.Button.init("OK", &.{});
+    const d = btn.control.measure(.{ .w = 200, .h = 200 }, pctx);
+    try testing.expectEqual(@as(u16, 20), d.h); // 8 + 2*(2+4) = 20 — NOT a sliver
+}
+
+test "layoutContextNative: pixel=null path (layoutContext) still gives line_height only" {
+    // Regression guard: layoutContext (no pixel) leaves h=line_height for the same button.
+    const ctrls = @import("../controls/controls.zig");
+    const pctx = layoutContext(font8x8_metrics); // pixel=null
+    var btn = ctrls.Button.init("OK", &.{});
+    const d = btn.control.measure(.{ .w = 200, .h = 200 }, pctx);
+    try testing.expectEqual(@as(u16, 8), d.h); // just the font line height, no chrome budget
 }
 
 test "PixelTheme: resolveCell maps ANSI colors to palette Rgba values" {

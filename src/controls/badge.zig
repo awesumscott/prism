@@ -66,7 +66,9 @@ pub const Badge = struct {
             ctx.textWidth("(") +| ctx.textWidth(self.text) +| ctx.textWidth(")"),
             avail.w,
         );
-        return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
+        // Native: add bevel + control_pad so the bevel frame doesn't eat into the pill face.
+        // Cell: line_height unchanged.
+        return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {

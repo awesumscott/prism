@@ -140,7 +140,9 @@ pub const RadioButton = struct {
         // (unit_w > 1); zero in the cell render (unit_w == 1) so cell layout is unchanged.
         const native_pad: u16 = if (ctx.unit_w > 1) ctx.unit_w else 0;
         const w: u16 = @min(prefix_w +| ctx.textWidth(self.label) +| native_pad, avail.w);
-        return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
+        // Native: height = max(checkbox_box_px, line_height + 2×control_pad) so the round indicator
+        // disc and the label text both fit vertically. Cell: line_height unchanged.
+        return .{ .w = w, .h = ctx.nativeIndicatorH(avail.h) };
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {
@@ -462,4 +464,40 @@ test "RadioButton native paint: the CELL render is UNCHANGED (dual-mode invarian
     ra.control.render(&s);
     try testing.expectEqualStrings("(", s.at(0, 0).glyph());
     try testing.expectEqualStrings("\xE2\x80\xA2", s.at(1, 0).glyph()); // "•" — selected, unperturbed
+}
+
+// ── native measure — indicator-box height via ctx.pixel ──────────────────────────────────────────
+
+test "RadioButton: cell measure height = 1 (line_height, unchanged — revert-proof guard)" {
+    var group = Signal(usize).init(0);
+    var ra = RadioButton.init("A", 0, &group);
+    const d = ra.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 1), d.h);
+}
+
+test "RadioButton: native measure height = max(checkbox_box_px, line_height + 2×control_pad)" {
+    // Default PixelMetrics: checkbox_box_px=13, control_pad=4, line_height=8 → max(13, 16) = 16.
+    const m = core.PixelMetrics{};
+    const ctx = core.LayoutContext{ .textWidthFn = struct {
+        fn tw(_: ?*const anyopaque, s: []const u8) u16 {
+            return @intCast(s.len);
+        }
+    }.tw, .line_height = 8, .unit_w = 1, .unit_h = 1, .pixel = &m };
+    var group = Signal(usize).init(0);
+    var ra = RadioButton.init("A", 0, &group);
+    const d = ra.control.measure(.{ .w = 100, .h = 100 }, ctx);
+    try testing.expectEqual(@as(u16, 16), d.h); // max(13, 8+8) = 16
+}
+
+test "RadioButton: native measure avail_h=0 returns zero height" {
+    const m = core.PixelMetrics{};
+    const ctx = core.LayoutContext{ .textWidthFn = struct {
+        fn tw(_: ?*const anyopaque, s: []const u8) u16 {
+            return @intCast(s.len);
+        }
+    }.tw, .line_height = 8, .unit_w = 1, .unit_h = 1, .pixel = &m };
+    var group = Signal(usize).init(0);
+    var ra = RadioButton.init("A", 0, &group);
+    const d = ra.control.measure(.{ .w = 100, .h = 0 }, ctx);
+    try testing.expectEqual(@as(u16, 0), d.h);
 }

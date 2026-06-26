@@ -115,7 +115,9 @@ pub const Checkbox = struct {
         // reserve the wider of the two marks so a toggle never reflows (handles uneven custom marks too)
         const box_w = @max(ctx.textWidth(m.off), ctx.textWidth(m.on));
         const w: u16 = @min(ctx.textWidth(self.label) +| box_w, avail.w);
-        return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
+        // Native: height = max(checkbox_box_px, line_height + 2×control_pad) so both the indicator
+        // square and the text glyph have room. Cell: line_height unchanged.
+        return .{ .w = w, .h = ctx.nativeIndicatorH(avail.h) };
     }
     fn arrangeFn(c: *Control, final: Rect) void {
         _ = c;
@@ -495,4 +497,37 @@ test "Checkbox native paint: the CELL render is UNCHANGED (dual-mode invariant)"
     cb.control.render(&s);
     try testing.expectEqualStrings(" ", s.at(1, 0).glyph()); // unchecked box, unperturbed
     try testing.expectEqualStrings("W", s.at(4, 0).glyph()); // label after "[ ] "
+}
+
+// ── native measure — indicator-box height via ctx.pixel ──────────────────────────────────────────
+
+test "Checkbox: cell measure height = 1 (line_height, unchanged — revert-proof guard)" {
+    var cb = Checkbox.init("Opt", false);
+    const d = cb.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 1), d.h);
+}
+
+test "Checkbox: native measure height = max(checkbox_box_px, line_height + 2×control_pad)" {
+    // Default PixelMetrics: checkbox_box_px=13, control_pad=4, line_height=8 → max(13, 16) = 16.
+    const m = core.PixelMetrics{};
+    const ctx = core.LayoutContext{ .textWidthFn = struct {
+        fn tw(_: ?*const anyopaque, s: []const u8) u16 {
+            return @intCast(s.len);
+        }
+    }.tw, .line_height = 8, .unit_w = 1, .unit_h = 1, .pixel = &m };
+    var cb = Checkbox.init("Opt", false);
+    const d = cb.control.measure(.{ .w = 100, .h = 100 }, ctx);
+    try testing.expectEqual(@as(u16, 16), d.h); // max(13, 8+8) = 16
+}
+
+test "Checkbox: native measure avail_h=0 returns zero height" {
+    const m = core.PixelMetrics{};
+    const ctx = core.LayoutContext{ .textWidthFn = struct {
+        fn tw(_: ?*const anyopaque, s: []const u8) u16 {
+            return @intCast(s.len);
+        }
+    }.tw, .line_height = 8, .unit_w = 1, .unit_h = 1, .pixel = &m };
+    var cb = Checkbox.init("Opt", false);
+    const d = cb.control.measure(.{ .w = 100, .h = 0 }, ctx);
+    try testing.expectEqual(@as(u16, 0), d.h);
 }

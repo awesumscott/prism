@@ -486,7 +486,9 @@ pub fn TextInputTyped(comptime cap: usize) type {
             // Single-line: width = content width + 1 (caret); minimum 2 so an empty field is visible.
             const content_w = ctx.textWidth(self.slice());
             const w: u16 = @min(@max(content_w +| 1, 2), avail.w);
-            return .{ .w = w, .h = ctx.line_height };
+            // Native: add bevel + control_pad so the sunken frame doesn't eat into the text area.
+            // Cell: line_height unchanged.
+            return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
         }
 
         fn arrangeFn(c: *Control, final: Rect) void {

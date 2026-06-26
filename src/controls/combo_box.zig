@@ -147,7 +147,9 @@ pub const ComboBox = struct {
             if (iw > max_item_w) max_item_w = iw;
         }
         const w: u16 = @min(@max(max_item_w +| 2, 4), avail.w);
-        return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
+        // Native: add bevel + control_pad so the sunken field + dropdown button have room.
+        // Cell: line_height unchanged.
+        return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {

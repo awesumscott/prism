@@ -92,7 +92,9 @@ pub const Tag = struct {
         if (self.close_action != null) {
             w +|= ctx.textWidth(" ") +| ctx.textWidth(closeGlyph());
         }
-        return .{ .w = @min(w, avail.w), .h = if (avail.h == 0) 0 else ctx.line_height };
+        // Native: add bevel + control_pad so the bevel frame doesn't eat into the chip face.
+        // Cell: line_height unchanged.
+        return .{ .w = @min(w, avail.w), .h = ctx.nativeControlH(avail.h) };
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {

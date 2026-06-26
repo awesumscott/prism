@@ -78,7 +78,10 @@ pub const Button = struct {
         // measure the chrome it actually draws ("[ " + label + " ]") through the context, so the unit
         // scales (cell: 2 + label + 2; pixel: the font advance of the whole string).
         const w: u16 = @min(ctx.textWidth("[ ") +| ctx.textWidth(self.label) +| ctx.textWidth(" ]"), avail.w);
-        return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
+        // Native: add bevel stroke + interior padding to the line height so the bevel frame doesn't
+        // eat into the text area (the "sliver button" fix). Cell: line_height unchanged (bracket
+        // chrome fits in one row). See LayoutContext.nativeControlH for the formula.
+        return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
     }
     fn arrangeFn(c: *Control, final: Rect) void {
         _ = c;
@@ -321,6 +324,44 @@ test "Button: an explicit per-instance fg overrides the theme (escape hatch)" {
     defer s.deinit(testing.allocator);
     renderButton(&b, &s);
     try testing.expectEqual(core.Color.red, s.at(2, 0).fg);
+}
+
+// ── native measure — chrome-inclusive height via ctx.pixel (the "sliver button" fix) ──────────────
+//
+// The native measure pivot: when LayoutContext carries PixelMetrics, measureFn returns
+// line_height + 2×(bevel_width + control_pad) so the bevel frame + interior padding have room.
+// The cell measure is UNCHANGED (pixel=null → line_height=1).
+
+test "Button: cell measure height = 1 (line_height, unchanged by pixel field)" {
+    // Revert-proof: the cell context must ALWAYS return h=1 regardless of any new field.
+    var b = Button.init("Go", &.{});
+    const d = b.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 1), d.h);
+}
+
+test "Button: native measure height = line_height + 2×(bevel_width + control_pad) (the sliver fix)" {
+    // Default PixelMetrics: bevel_width=2, control_pad=4 → 8 + 2×6 = 20 px.
+    const m = core.PixelMetrics{};
+    const ctx = core.LayoutContext{ .textWidthFn = struct {
+        fn tw(_: ?*const anyopaque, s: []const u8) u16 {
+            return @intCast(s.len);
+        }
+    }.tw, .line_height = 8, .unit_w = 1, .unit_h = 1, .pixel = &m };
+    var b = Button.init("Go", &.{});
+    const d = b.control.measure(.{ .w = 100, .h = 100 }, ctx);
+    try testing.expectEqual(@as(u16, 20), d.h); // 8 + 2*(2+4) = 20 px
+}
+
+test "Button: native measure with avail_h=0 returns zero height (zero-height contract)" {
+    const m = core.PixelMetrics{};
+    const ctx = core.LayoutContext{ .textWidthFn = struct {
+        fn tw(_: ?*const anyopaque, s: []const u8) u16 {
+            return @intCast(s.len);
+        }
+    }.tw, .line_height = 8, .unit_w = 1, .unit_h = 1, .pixel = &m };
+    var b = Button.init("Go", &.{});
+    const d = b.control.measure(.{ .w = 100, .h = 0 }, ctx);
+    try testing.expectEqual(@as(u16, 0), d.h);
 }
 
 // ── S4: native pixel paint — the first real native control (rendering Projection 2) ───────────────

@@ -19,6 +19,7 @@
 
 const std = @import("std");
 const unicode = @import("../text/unicode.zig");
+const PixelMetrics = @import("theme.zig").PixelMetrics;
 
 pub const LayoutContext = struct {
     /// The internal text-width implementation. Takes an opaque per-projection context (e.g. a
@@ -38,12 +39,41 @@ pub const LayoutContext = struct {
     /// Cells: 1×1 (a fixed of 16 = 16 columns); a pixel context scales by these (16 = 16 unit-widths).
     unit_w: u16 = 1,
     unit_h: u16 = 1,
+    /// Native-widget pixel metrics for the MEASURE pass. Non-null only in the native/pixel projection;
+    /// `null` in the cell projection (the default). When set, measure helpers (`nativeControlH`,
+    /// `nativeIndicatorH`) add bevel + padding chrome to `line_height`, so native controls get the
+    /// vertical room their bevel frame + padding need (the "sliver button" fix — rendering-projections.md
+    /// §"The native-widget arc"). Cell projection leaves this null and is UNTOUCHED by this field.
+    pixel: ?*const PixelMetrics = null,
 
     /// Natural display width of `str` in this projection's unit. Delegates to `textWidthFn` with
     /// the per-projection `text_ctx` opaque — callers use this method and are insulated from the
     /// ctx-pointer plumbing.
     pub inline fn textWidth(self: LayoutContext, str: []const u8) u16 {
         return self.textWidthFn(self.text_ctx, str);
+    }
+
+    /// Row height for a bevel-framed control (button, badge, tag, text field, progress bar …).
+    /// Native: `line_height + 2 × (bevel_width + control_pad)` so the bevel stroke and interior
+    /// padding do not eat into the text glyph. Cell: `line_height` unchanged (bevel is drawn as
+    /// bracket glyphs that fit in one row). Zero avail.h → 0 (the existing zero-height contract).
+    pub inline fn nativeControlH(self: LayoutContext, avail_h: u16) u16 {
+        if (avail_h == 0) return 0;
+        if (self.pixel) |m| {
+            return self.line_height +| 2 *| (m.bevel_width +| m.control_pad);
+        }
+        return self.line_height;
+    }
+
+    /// Row height for an indicator-box control (checkbox, radio button).
+    /// Native: `max(checkbox_box_px, line_height + 2 × control_pad)` so both the indicator square
+    /// and the label text have vertical room. Cell: `line_height` unchanged.
+    pub inline fn nativeIndicatorH(self: LayoutContext, avail_h: u16) u16 {
+        if (avail_h == 0) return 0;
+        if (self.pixel) |m| {
+            return @max(m.checkbox_box_px, self.line_height +| 2 *| m.control_pad);
+        }
+        return self.line_height;
     }
 };
 
@@ -100,4 +130,64 @@ test "LayoutContext: opaque ctx pointer is threaded to textWidthFn (per-window f
     // "hi" (2 chars): width = 2×3=6 vs 2×7=14 — same fn, different ctx, independent results.
     try testing.expectEqual(@as(u16, 6), lctx_3.textWidth("hi"));
     try testing.expectEqual(@as(u16, 14), lctx_7.textWidth("hi"));
+}
+
+// ── nativeControlH / nativeIndicatorH — the chrome-aware measure helpers ──────────────────────────
+
+fn testTextWidth(_: ?*const anyopaque, str: []const u8) u16 {
+    return @intCast(str.len); // 1 px per byte (for test width arithmetic)
+}
+
+test "nativeControlH: cell ctx (pixel=null) returns line_height unchanged" {
+    // The dual-mode invariant: cell projection is UNTOUCHED by the new field.
+    const ctx: LayoutContext = .{ .textWidthFn = testTextWidth, .line_height = 8 };
+    try testing.expectEqual(@as(u16, 8), ctx.nativeControlH(10)); // avail_h=10 > 0 → line_height
+    try testing.expectEqual(@as(u16, 0), ctx.nativeControlH(0)); // avail_h=0 → 0 (zero-height contract)
+}
+
+test "nativeControlH: native ctx (pixel non-null) returns line_height + 2×(bevel_width + control_pad)" {
+    // Default PixelMetrics: bevel_width=2, control_pad=4 → extra = 2×(2+4) = 12.
+    const m = PixelMetrics{};
+    const ctx: LayoutContext = .{ .textWidthFn = testTextWidth, .line_height = 8, .pixel = &m };
+    // 8 + 2×(2+4) = 8 + 12 = 20 px.
+    try testing.expectEqual(@as(u16, 20), ctx.nativeControlH(100));
+    // zero-height contract still applies even with pixel set:
+    try testing.expectEqual(@as(u16, 0), ctx.nativeControlH(0));
+}
+
+test "nativeControlH: custom pixel metrics produce the expected chrome-inclusive height" {
+    // bevel_width=1, control_pad=3 → extra = 2×(1+3) = 8; line_height=10 → h=18.
+    const m = PixelMetrics{ .bevel_width = 1, .control_pad = 3 };
+    const ctx: LayoutContext = .{ .textWidthFn = testTextWidth, .line_height = 10, .pixel = &m };
+    try testing.expectEqual(@as(u16, 18), ctx.nativeControlH(100));
+}
+
+test "nativeIndicatorH: cell ctx (pixel=null) returns line_height unchanged" {
+    const ctx: LayoutContext = .{ .textWidthFn = testTextWidth, .line_height = 8 };
+    try testing.expectEqual(@as(u16, 8), ctx.nativeIndicatorH(10));
+    try testing.expectEqual(@as(u16, 0), ctx.nativeIndicatorH(0));
+}
+
+test "nativeIndicatorH: native ctx — max(checkbox_box_px, line_height + 2×control_pad)" {
+    // Default: checkbox_box_px=13, control_pad=4, line_height=8 → text_h = 8+8=16; max(13,16)=16.
+    const m = PixelMetrics{};
+    const ctx: LayoutContext = .{ .textWidthFn = testTextWidth, .line_height = 8, .pixel = &m };
+    try testing.expectEqual(@as(u16, 16), ctx.nativeIndicatorH(100));
+    // zero-height contract:
+    try testing.expectEqual(@as(u16, 0), ctx.nativeIndicatorH(0));
+}
+
+test "nativeIndicatorH: when checkbox_box_px > line_height + 2×control_pad, the box drives height" {
+    // Large indicator: checkbox_box_px=32, control_pad=2, line_height=8 → text_h=8+4=12; max(32,12)=32.
+    const m = PixelMetrics{ .checkbox_box_px = 32, .control_pad = 2 };
+    const ctx: LayoutContext = .{ .textWidthFn = testTextWidth, .line_height = 8, .pixel = &m };
+    try testing.expectEqual(@as(u16, 32), ctx.nativeIndicatorH(100));
+}
+
+test "nativeControlH / nativeIndicatorH: cell context (layout.cell) is unchanged (revert-proof guard)" {
+    // The canonical cell context must return line_height=1 unchanged — the hard non-regression.
+    try testing.expectEqual(@as(u16, 1), cell.nativeControlH(5));
+    try testing.expectEqual(@as(u16, 1), cell.nativeIndicatorH(5));
+    try testing.expectEqual(@as(u16, 0), cell.nativeControlH(0));
+    try testing.expectEqual(@as(u16, 0), cell.nativeIndicatorH(0));
 }

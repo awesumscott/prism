@@ -116,7 +116,9 @@ pub const Accordion = struct {
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Accordion = @fieldParentPtr("control", c);
         if (avail.h == 0 or avail.w == 0) return .{ .w = 0, .h = 0 };
-        const header_h = ctx.line_height;
+        // Native: each header row needs room for the bevel frame + padding. Cell: line_height (1).
+        // avail.h > 0 is guaranteed by the guard above; pass 1 as the sentinel non-zero avail_h.
+        const header_h = ctx.nativeControlH(1);
         // arrow glyph + space: measure through ctx so pixel projections scale correctly.
         // Use "> " (ascii7 form) — it's always 2 columns in cell, but ctx.textWidth scales to pixels.
         const arrow_w: u16 = ctx.textWidth("> ");
@@ -231,7 +233,8 @@ pub const Accordion = struct {
         // arrow glyph + space: measure through ctx so pixel projections scale correctly.
         const arrow_w: u16 = ctx.textWidth("> ");
         const w: u16 = @min(arrow_w +| ctx.textWidth(sec.title), avail.w);
-        return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
+        // Native: add bevel + control_pad so the header's bevel frame has room. Cell: line_height.
+        return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
     }
 
     fn headerArrangeFn(c: *Control, final: Rect) void {
