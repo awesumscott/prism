@@ -11,11 +11,15 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const glyphs = core.glyphs;
 
 /// Maximum number of sections in one Accordion (stack-allocated).
@@ -44,12 +48,19 @@ pub const Accordion = struct {
     /// Cached children list: header controls + expanded content controls, rebuilt in childrenFn.
     _children_buf: [MAX_SECTIONS * 2]*Control = undefined,
     _children_len: usize = 0,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
+    /// (`Theme.pixel != null`), the native `paint` bodies draw raised section-header strips (with a +/-
+    /// marker) + a thin etched frame around each expanded section's body via `paintFn` instead of CellAdapter
+    /// rasterization. The CELL `render` path is UNTOUCHED. Each section's content child paints ITSELF (the
+    /// pixel dispatcher descends into it); the Accordion only draws its own chrome. S7 generalizes the bool.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
+        .paint = paintFn,
         // widget = null — composite cell control, no native mapping
     };
 
@@ -59,6 +70,7 @@ pub const Accordion = struct {
         .arrange = headerArrangeFn,
         .render = headerRenderFn,
         .children = headerChildrenFn,
+        .paint = headerPaintFn,
     };
 
     /// Public toggle action for section headers: lets an agent expand/collapse a section by verb.
@@ -176,6 +188,38 @@ pub const Accordion = struct {
         return self_mut._children_buf[0..n];
     }
 
+    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
+    /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
+    pub fn paintEngages(self: *const Accordion, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (Projection 2) — the Accordion's OWN chrome: a thin ETCHED frame around each
+    /// EXPANDED section's body region (the engraved content-pane look). The section HEADER strips paint
+    /// themselves (their own vtable `paint`); the content children paint themselves (the pixel dispatcher
+    /// descends into both). No-op fallback when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const Accordion = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        if (!self.paintEngages(theme)) return;
+        _ = rect; // the frames are placed from each section's arranged header/content rects
+
+        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bottom = c.rect.y +| c.rect.h;
+        for (self.sections) |*sec| {
+            if (!sec.expanded) continue;
+            const hdr = sec.header_ctrl.rect;
+            const body_y = hdr.y +| hdr.h;
+            if (body_y >= bottom) continue;
+            const body_h = sec.content.rect.h;
+            if (body_h == 0) continue;
+            const frame = PixelRect{ .x = c.rect.x, .y = body_y, .w = c.rect.w, .h = @min(body_h, bottom -| body_y) };
+            if (frame.w == 0 or frame.h == 0) continue;
+            painter.etchedFrame(frame, lit_c, dark_c);
+        }
+    }
+
     // ── Section header sub-control vtable ─────────────────────────────────────────────────────────
 
     fn headerMeasureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
@@ -223,6 +267,51 @@ pub const Accordion = struct {
     fn headerChildrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{};
+    }
+
+    /// Pixel-paint vtable body for a section HEADER sub-control (Projection 2) — a RAISED strip carrying a
+    /// +/- expand marker (composed from `fillRect` bars: a horizontal bar always, plus a vertical bar when
+    /// collapsed → "+"; just the horizontal → "-") and the section title inked fg (accent when focused).
+    /// Engages on the owning Accordion's `native_paint` + a pixel theme. No-op fallback when not engaged.
+    fn headerPaintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const sec = sectionFromHeaderConst(c);
+        const painter = PixelPainter.from(painter_opaque);
+        // Gate on the pixel theme alone: the pixel dispatcher only reaches a header's `paint` when the
+        // Accordion opted into native rendering, and a cell-only theme (`pixel == null`) must no-op (the
+        // self-red-team crash case). We do NOT deref the section's `_accordion` back-pointer here — that
+        // pointer can dangle when an Accordion is constructed by value (init stores `&acc` to the temporary).
+        const m = if (theme.pixel) |px| px else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        // Raised header strip.
+        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        painter.fillRect(r, bg_rgba);
+        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        painter.bevelFrame(r, lit_c, dark_c, m.bevel_width);
+
+        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+        const lh = @as(u32, painter.ps.metrics.line_height);
+
+        // The +/- marker box at the left (a "+" when collapsed, "-" when expanded).
+        const mk: u32 = @min(lh, r.h -| 2);
+        const mk_x = r.x +| pad;
+        const mk_y = r.y +| r.h / 2 -| mk / 2;
+        const marker_rgba = painter.resolveColor(theme.color(.fg), false);
+        const bar: u32 = @max(mk / 4, 1);
+        // horizontal bar (present for both + and -)
+        painter.fillRect(.{ .x = mk_x, .y = mk_y +| mk / 2 -| bar / 2, .w = mk, .h = bar }, marker_rgba);
+        if (!c.sem_state.checked) {
+            // vertical bar → "+" (collapsed)
+            painter.fillRect(.{ .x = mk_x +| mk / 2 -| bar / 2, .y = mk_y, .w = bar, .h = mk }, marker_rgba);
+        }
+
+        // Title text, inked fg (accent when focused), to the right of the marker.
+        const col: Color = if (c.sem_state.focused) theme.color(.accent) else theme.color(.fg);
+        const col_rgba = painter.resolveColor(col, false);
+        painter.drawText(mk_x +| mk +| @as(u32, m.control_pad), r.y +| pad, sec.title, col_rgba, bg_rgba);
     }
 
     fn headerOnKey(c: *Control, key: u21) bool {
@@ -415,6 +504,107 @@ test "Accordion: sectionToggleHandler expands section via invokeAction" {
     try testing.expect(secs[0].expanded);
     hdr.actions[0].handler.?(hdr, null); // toggle back
     try testing.expect(!secs[0].expanded);
+}
+
+// ── native pixel paint — raised header strips + etched body frames (rendering Projection 2) ─────────
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+fn rgbaOf(col: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(col, is_bg)];
+}
+
+test "Accordion native paint: a header strip draws a raised bevel + the title (the defining feature)" {
+    var c1 = TextBlock.init("body");
+    var secs = [_]Section{.{ .title = "Alpha", .content = &c1.control }};
+    var acc = Accordion.init(&secs, false);
+    acc.native_paint = true;
+    const hdr = &secs[0].header_ctrl;
+    hdr.rect = .{ .x = 0, .y = 0, .w = 160, .h = 20 };
+    var ps = try PixelSurface.init(testing.allocator, 160, 20);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 20 });
+    hdr.paint(&painter, hdr.rect, &native_test_theme);
+    // Raised bevel: lit top/left, shadow bottom/right.
+    try testing.expectEqual(rgbaOf(.cyan, false), ps.get(0, 0));   // lit top-left
+    try testing.expectEqual(rgbaOf(.red, false), ps.get(159, 19)); // shadow bottom-right
+    // The title inks fg (green) somewhere in the strip.
+    const fg = rgbaOf(.green, false);
+    var found = false;
+    var y: u32 = 0;
+    while (y < 20 and !found) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 160) : (x += 1) {
+            if (ps.get(x, y) == fg) { found = true; break; }
+        }
+    }
+    try testing.expect(found);
+}
+
+test "Accordion native paint: an expanded section gets an etched body frame (the defining feature)" {
+    var c1 = TextBlock.init("body");
+    var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
+    var acc = Accordion.init(&secs, false);
+    acc.native_paint = true;
+    acc.toggle(0); // expand
+    _ = acc.control.measure(.{ .w = 160, .h = 80 }, core.layout.cell);
+    acc.control.arrange(.{ .x = 0, .y = 0, .w = 160, .h = 80 });
+    // Give the content a real pixel height so the body frame is non-empty.
+    secs[0].content.rect = .{ .x = 0, .y = 1, .w = 160, .h = 40 };
+    acc.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 80 };
+    secs[0].header_ctrl.rect = .{ .x = 0, .y = 0, .w = 160, .h = 20 };
+    var ps = try PixelSurface.init(testing.allocator, 160, 80);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 80 });
+    acc.control.paint(&painter, acc.control.rect, &native_test_theme);
+    // The etched body frame sits below the header (y >= 20): outer line dark (bevel_dark) top/left.
+    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 20)); // etched outer top-left wall = dark
+}
+
+test "Accordion native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
+    var c1 = TextBlock.init("body");
+    var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
+    var acc = Accordion.init(&secs, false);
+    acc.native_paint = true;
+    acc.toggle(0);
+    acc.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 80 };
+    secs[0].header_ctrl.rect = .{ .x = 0, .y = 0, .w = 160, .h = 20 };
+    secs[0].content.rect = .{ .x = 0, .y = 20, .w = 160, .h = 40 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+    };
+    try testing.expect(!acc.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 160, 80);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 80 });
+    acc.control.paint(&painter, acc.control.rect, &cell_only); // must not crash
+    secs[0].header_ctrl.paint(&painter, secs[0].header_ctrl.rect, &cell_only); // header too
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "Accordion native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var c1 = TextBlock.init("body");
+    var secs = [_]Section{.{ .title = "Hi", .content = &c1.control }}; // native_paint = false (default)
+    var acc = Accordion.init(&secs, false);
+    _ = acc.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    acc.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    var s = try Surface.init(testing.allocator, 20, 5);
+    defer s.deinit(testing.allocator);
+    acc.control.render(&s);
+    try testing.expectEqualStrings(">", s.at(0, 0).glyph()); // collapsed arrow unchanged
+    try testing.expectEqualStrings("H", s.at(2, 0).glyph()); // title unchanged
 }
 
 test "Accordion: measureFn arrow_w uses ctx.textWidth (revert-proof: scaled ctx gives different width)" {

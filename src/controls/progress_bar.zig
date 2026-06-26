@@ -23,12 +23,16 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 
 /// Stacking axis for the progress bar. `.horizontal` (default) fills left-to-right; `.vertical`
 /// fills bottom-up (natural for level meters, download thermometers, etc.).
@@ -49,6 +53,12 @@ pub const ProgressBar = struct {
     /// Band leading-edge position in abstract units (0 … track_len + band_len), advanced by `tick()`.
     /// Wraps around. Only meaningful when `indeterminate = true`.
     marquee_pos: u16 = 0,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
+    /// capable, the native `paint` body draws a PROGRESS bar: a SUNKEN trough with an accent fill
+    /// proportional to the value (horizontal: left-to-right; vertical: bottom-up; indeterminate: a moving
+    /// accent band at `marquee_pos`). `false` (default) ⇒ the cell `render` / CellAdapter blit. The CELL
+    /// path is UNTOUCHED. S7 generalizes the per-control bool into a per-surface policy.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -56,6 +66,7 @@ pub const ProgressBar = struct {
         .render = renderFn,
         .children = childrenFn,
         .widget = widgetFn,
+        .paint = paintFn,
     };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
@@ -245,6 +256,83 @@ pub const ProgressBar = struct {
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{};
+    }
+
+    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
+    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
+    pub fn paintEngages(self: *const ProgressBar, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2 — the native PROGRESS_CLASS). DEFINING feature: a
+    /// SUNKEN trough with an accent fill proportional to the value — horizontal fills left-to-right,
+    /// vertical bottom-up, indeterminate shows a ~1/4 accent band at `marquee_pos`. No-op when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const ProgressBar = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        const bw = @as(u32, m.bevel_width);
+        const light = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        const trough_rgba = painter.resolveColor(theme.color(.bg), true);
+        const accent_rgba = painter.resolveColor(theme.color(.accent), true);
+
+        // 1) The sunken trough over the whole rect (the recessed channel the fill rides in).
+        painter.fillRect(r, trough_rgba);
+
+        // 2) The accent fill. Inset by the bevel so the fill sits inside the trough wall.
+        const pad = bw;
+        const inner = PixelRect{
+            .x = r.x +| pad, .y = r.y +| pad,
+            .w = r.w -| (2 *| pad), .h = r.h -| (2 *| pad),
+        };
+        if (inner.w > 0 and inner.h > 0) {
+            if (self.indeterminate) {
+                // A moving band ~1/4 of the inner span at marquee_pos along the orientation axis.
+                if (self.orientation == .horizontal) {
+                    const span = inner.w;
+                    const band = @max(1, span / 4);
+                    const wrap = span +| band;
+                    const pos: u32 = if (wrap == 0) 0 else @as(u32, self.marquee_pos) % wrap;
+                    // Band leading edge at pos; clamp the band rect to the inner region.
+                    const bx0 = inner.x +| (pos -| band);
+                    const bx_start = @max(bx0, inner.x);
+                    const bx_end = @min(inner.x +| pos, inner.x +| span);
+                    if (bx_end > bx_start)
+                        painter.fillRect(.{ .x = bx_start, .y = inner.y, .w = bx_end - bx_start, .h = inner.h }, accent_rgba);
+                } else {
+                    const span = inner.h;
+                    const band = @max(1, span / 4);
+                    const wrap = span +| band;
+                    const pos: u32 = if (wrap == 0) 0 else @as(u32, self.marquee_pos) % wrap;
+                    // Vertical sweeps bottom-up: the band's leading edge measured from the bottom.
+                    const by_lead = inner.y +| inner.h -| @min(pos, inner.h);
+                    const by_start = @max(by_lead, inner.y);
+                    const by_end = @min(by_lead +| band, inner.y +| inner.h);
+                    if (by_end > by_start)
+                        painter.fillRect(.{ .x = inner.x, .y = by_start, .w = inner.w, .h = by_end - by_start }, accent_rgba);
+                }
+            } else {
+                const v = std.math.clamp(self.currentValue(), 0.0, 1.0);
+                if (self.orientation == .horizontal) {
+                    const fw: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(inner.w)) * v));
+                    if (fw > 0)
+                        painter.fillRect(.{ .x = inner.x, .y = inner.y, .w = @min(fw, inner.w), .h = inner.h }, accent_rgba);
+                } else {
+                    const fh: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(inner.h)) * v));
+                    const fhc = @min(fh, inner.h);
+                    if (fhc > 0)
+                        painter.fillRect(.{ .x = inner.x, .y = inner.y +| inner.h -| fhc, .w = inner.w, .h = fhc }, accent_rgba);
+                }
+            }
+        }
+
+        // 3) The sunken frame last so the trough walls read on top of the fill edges.
+        painter.sunkenFrame(r, light, dark, bw);
     }
 };
 
@@ -468,4 +556,74 @@ test "ProgressBar(vertical): indeterminate tick wraps (vertical)" {
     // band = max(1, 8/4) = 2; wrap = 8 + 2 = 10
     for (0..10) |_| pb.tick();
     try testing.expectEqual(@as(u16, 0), pb.marquee_pos);
+}
+
+// ── S9: native pixel paint — ProgressBar (sunken trough + accent fill) ──────────────────────────────
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+
+fn rgbaOf(c: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(c, is_bg)];
+}
+
+test "ProgressBar native paint: a sunken trough with an accent fill at 50% (horizontal)" {
+    var ps = try PixelSurface.init(testing.allocator, 100, 24);
+    defer ps.deinit(testing.allocator);
+    var pb = ProgressBar.init("x");
+    pb.setValue(0.5);
+    pb.native_paint = true;
+    pb.control.rect = .{ .x = 0, .y = 0, .w = 100, .h = 24 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 100, .h = 24 });
+    pb.control.paint(&painter, pb.control.rect, &native_test_theme);
+
+    const accent = rgbaOf(.yellow, true);
+    const cy: u32 = 12; // vertical center, inside the inner trough
+    // The left ~half (inside the bevel inset) inks accent; the right half stays the trough bg.
+    try testing.expectEqual(accent, ps.get(10, cy)); // left region → accent fill
+    var right_has_accent = false;
+    var x: u32 = 60; // well past the 50% mark
+    while (x < 98) : (x += 1) {
+        if (ps.get(x, cy) == accent) { right_has_accent = true; break; }
+    }
+    try testing.expect(!right_has_accent); // right region is NOT accent-filled (it's the trough)
+    // Sunken frame: top-left band reads bevel_dark (shadow) on a sunken control.
+    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0));
+}
+
+test "ProgressBar native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var ps = try PixelSurface.init(testing.allocator, 100, 24);
+    defer ps.deinit(testing.allocator);
+    var pb = ProgressBar.init("x");
+    pb.setValue(0.5);
+    pb.native_paint = true;
+    pb.control.rect = .{ .x = 0, .y = 0, .w = 100, .h = 24 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!pb.paintEngages(&cell_only));
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 100, .h = 24 });
+    pb.control.paint(&painter, pb.control.rect, &cell_only);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "ProgressBar native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    var pb = ProgressBar.init("x"); // native_paint = false (default)
+    pb.setValue(0.5);
+    _ = pb.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell);
+    pb.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    var s = try Surface.init(testing.allocator, 10, 1);
+    defer s.deinit(testing.allocator);
+    pb.control.render(&s);
+    try testing.expectEqualStrings("\xe2\x96\x88", s.at(0, 0).glyph()); // "█" — filled (unchanged)
+    try testing.expectEqualStrings("\xe2\x96\x91", s.at(9, 0).glyph()); // "░" — track (unchanged)
 }

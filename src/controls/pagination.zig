@@ -17,12 +17,16 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const glyphs = core.glyphs;
 
 pub const Pagination = struct {
@@ -37,6 +41,11 @@ pub const Pagination = struct {
     fg: Color = .default,
     /// Optional callback fired when the page changes. Receives `(*Control, new_page, ctx)`.
     on_change: ?*const fn (*Control, page: usize, ctx: ?*anyopaque) void = null,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
+    /// (`Theme.pixel != null`), the native `paint` body draws a raised page strip — a flat panel band with
+    /// per-page text and a RAISED accent button under the current page — via `paintFn` instead of CellAdapter
+    /// rasterization. The CELL `render` path is UNTOUCHED. S7 generalizes the per-control bool.
+    native_paint: bool = false,
 
     /// Public `set_value` action: step forward one page (coarse verb — lets an agent drive navigation).
     const actions = [_]core.Action{.{ .verb = .set_value, .handler = nextPageHandler }};
@@ -52,6 +61,7 @@ pub const Pagination = struct {
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
+        .paint = paintFn,
         // widget = null — cell-composite only
     };
 
@@ -207,6 +217,65 @@ pub const Pagination = struct {
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{};
+    }
+
+    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
+    /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
+    pub fn paintEngages(self: *const Pagination, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (Projection 2) — the page strip is mostly inline text, so the honest native
+    /// projection is a flat panel band (bg fill) carrying the prev/next arrows + each page number, with the
+    /// CURRENT page drawn as a RAISED accent button (the active-element cue). No-op fallback when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const Pagination = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        // Flat panel band.
+        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        painter.fillRect(r, bg_rgba);
+
+        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+        const adv = @as(u32, painter.ps.metrics.textWidth(null, "0"));
+        const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+        const base_rgba = painter.resolveColor(base, false);
+        const accent_cell: Color = theme.color(.accent);
+        const accent_rgba = painter.resolveColor(accent_cell, false);
+        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const cur = self.currentPage();
+        const ty = r.y +| pad;
+
+        var x = r.x +| pad;
+        // Prev arrow ("<"): accent when not at first page, else dim fg.
+        painter.drawText(x, ty, "<", if (cur == 0) base_rgba else accent_rgba, bg_rgba);
+        x +|= 2 *| adv;
+
+        var buf: [32]u8 = undefined;
+        for (0..self.page_count) |i| {
+            if (x +| 3 *| adv > r.x +| r.w) break;
+            const label = std.fmt.bufPrint(&buf, "{d}", .{i + 1}) catch "?";
+            const lw = @as(u32, painter.ps.metrics.textWidth(null, label));
+            if (i == cur) {
+                // Raised accent button under the current page.
+                const btn = PixelRect{ .x = x -| 1, .y = r.y +| @as(u32, m.bevel_width), .w = lw +| 2, .h = r.h -| 2 *| @as(u32, m.bevel_width) };
+                painter.fillRect(btn, painter.resolveColor(accent_cell, true));
+                painter.bevelFrame(btn, lit_c, dark_c, m.bevel_width);
+                painter.drawText(x, ty, label, painter.resolveColor(theme.color(.bg), false), painter.resolveColor(accent_cell, true));
+            } else {
+                painter.drawText(x, ty, label, base_rgba, bg_rgba);
+            }
+            x +|= lw +| adv;
+        }
+
+        // Next arrow (">") at the right edge: accent when more pages remain.
+        const nx = r.x +| r.w -| pad -| adv;
+        painter.drawText(nx, ty, ">", if (cur + 1 >= self.page_count) base_rgba else accent_rgba, bg_rgba);
     }
 
     fn onKey(c: *Control, key: u21) bool {
@@ -424,4 +493,72 @@ test "Pagination: semantic face — set_value action steps to next page" {
     pg.setPage(4);
     pg.control.actions[0].handler.?(&pg.control, null);
     try testing.expectEqual(@as(usize, 4), pg.currentPage());
+}
+
+// ── native pixel paint — the page strip + raised current-page button (rendering Projection 2) ───────
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+fn rgbaOf(col: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(col, is_bg)];
+}
+
+test "Pagination native paint: a panel band + a raised accent button under the current page (defining)" {
+    var pg = Pagination.init(5, 2); // current = page 2 (0-based)
+    pg.native_paint = true;
+    pg.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
+    var ps = try PixelSurface.init(testing.allocator, 200, 20);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 20 });
+    pg.control.paint(&painter, pg.control.rect, &native_test_theme);
+    // The current-page button fills accent (yellow as bg) somewhere on the strip.
+    const accent_bg = rgbaOf(.yellow, true);
+    var found = false;
+    var y: u32 = 0;
+    while (y < 20 and !found) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 200) : (x += 1) {
+            if (ps.get(x, y) == accent_bg) { found = true; break; }
+        }
+    }
+    try testing.expect(found);
+}
+
+test "Pagination native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
+    var pg = Pagination.init(5, 0);
+    pg.native_paint = true;
+    pg.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+    };
+    try testing.expect(!pg.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 200, 20);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 20 });
+    pg.control.paint(&painter, pg.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "Pagination native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var pg = Pagination.init(3, 1); // native_paint = false (default)
+    _ = pg.control.measure(.{ .w = 40, .h = 5 }, core.layout.cell);
+    pg.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 5 });
+    var s = try Surface.init(testing.allocator, 40, 5);
+    defer s.deinit(testing.allocator);
+    pg.control.render(&s);
+    try testing.expectEqualStrings("<", s.at(0, 0).glyph()); // strip unchanged
+    try testing.expectEqualStrings("[", s.at(4, 0).glyph()); // current page bracketed
+    try testing.expectEqual(core.Color.yellow, s.at(5, 0).fg); // selected → accent
 }

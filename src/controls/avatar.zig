@@ -11,11 +11,15 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const glyphs = core.glyphs;
 
 pub const Avatar = struct {
@@ -24,12 +28,18 @@ pub const Avatar = struct {
     initials: []const u8,
     /// Per-instance background/fill color. `.default` ⇒ theme `accent`.
     fg: Color = .default,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
+    /// capable, the native `paint` body draws a filled square/disc face (accent-filled) with the initials
+    /// centered in the bg color. `false` (default) ⇒ the cell `render` / CellAdapter blit. The CELL path is
+    /// UNTOUCHED; S7 generalizes the per-control bool into a per-surface policy.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
+        .paint = paintFn,
         // widget = null — composite cell only
     };
 
@@ -81,6 +91,45 @@ pub const Avatar = struct {
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{};
+    }
+
+    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
+    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
+    pub fn paintEngages(self: *const Avatar, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2 — a native avatar chip). DEFINING feature: a filled
+    /// square face (accent or the per-instance override) with the initials centered in the bg color. NOTE: a
+    /// true disc would need a circle primitive (none exists — the painter has no circle/ellipse), so a filled
+    /// square is the honest approximation; the rounded look is deferred to a future primitive. Falls back
+    /// (no-op) when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const Avatar = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        // The face fill: the per-instance override wins, else the theme accent (the "colored chip" identity).
+        const fill_color: Color = if (self.fg != .default) self.fg else theme.color(.accent);
+        const fill_rgba = painter.resolveColor(fill_color, true);
+        const text_rgba = painter.resolveColor(theme.color(.bg), false); // inverted: initials in bg color
+        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+
+        // 1) The filled square face + a subtle raised edge (the honest square approximation of a disc).
+        painter.fillRect(r, fill_rgba);
+        painter.bevelFrame(r, lit_c, dark_c, m.bevel_width);
+
+        // 2) The initials, centered within the inner face, in the bg color.
+        const initials = self.visibleInitials();
+        const ch = @as(u32, painter.ps.metrics.line_height);
+        const text_w = @as(u32, painter.ps.metrics.textWidth(null, initials));
+        const off_x: u32 = if (r.w > text_w) (r.w - text_w) / 2 else 0;
+        const off_y: u32 = if (r.h > ch) (r.h - ch) / 2 else 0;
+        painter.drawText(r.x +| off_x, r.y +| off_y, initials, text_rgba, fill_rgba);
     }
 };
 
@@ -159,4 +208,86 @@ test "Avatar: children returns empty slice" {
     var a = Avatar.init("AB");
     const ch = a.control.vtable.children(&a.control);
     try testing.expectEqual(@as(usize, 0), ch.len);
+}
+
+// ── S9: native pixel paint — Avatar (a filled square face + centered initials) ──────────────────────
+//
+// PRIMITIVE GAP: a true disc would need a circle primitive (none exists in PixelPainter — only fillRect/
+// frames/text/focusRing). The honest approximation is a filled SQUARE face; the rounded look is deferred.
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+
+fn rgbaOf(c: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(c, is_bg)];
+}
+
+test "Avatar native paint: a filled accent square face + the initials inked (defining look)" {
+    var ps = try PixelSurface.init(testing.allocator, 48, 48);
+    defer ps.deinit(testing.allocator);
+    var a = Avatar.init("JD");
+    a.native_paint = true;
+    a.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 48 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 48 });
+    a.control.paint(&painter, a.control.rect, &native_test_theme);
+
+    // The square face is filled with the accent (yellow). Sample a corner of the face, clear of the
+    // centered initials (past the bevel band).
+    const accent_bg = rgbaOf(.yellow, true);
+    try testing.expectEqual(accent_bg, ps.get(5, 40)); // interior face fill
+    // The initials ink the bg color (inverted). Scan the central band for a bg-colored ink pixel.
+    const initials_ink = rgbaOf(.black, false);
+    var found = false;
+    var y: u32 = 16;
+    while (y < 32 and !found) : (y += 1) {
+        var x: u32 = 12;
+        while (x < 36) : (x += 1) {
+            if (ps.get(x, y) == initials_ink) {
+                found = true;
+                break;
+            }
+        }
+    }
+    try testing.expect(found); // the initials are inked on the face
+}
+
+test "Avatar native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var ps = try PixelSurface.init(testing.allocator, 48, 48);
+    defer ps.deinit(testing.allocator);
+    var a = Avatar.init("JD");
+    a.native_paint = true;
+    a.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 48 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .blue, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!a.paintEngages(&cell_only));
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 48 });
+    a.control.paint(&painter, a.control.rect, &cell_only);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "Avatar native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var a = Avatar.init("JD"); // native_paint = false (default)
+    _ = a.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    a.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
+    var s = try Surface.init(testing.allocator, 20, 1);
+    defer s.deinit(testing.allocator);
+    a.control.render(&s);
+    try testing.expectEqualStrings("[", s.at(0, 0).glyph()); // bracket chrome unperturbed
+    try testing.expectEqual(core.Color.yellow, s.at(0, 0).fg); // bracket = accent
+    try testing.expectEqualStrings("J", s.at(1, 0).glyph()); // initials unperturbed
+    try testing.expectEqual(core.Color.black, s.at(1, 0).fg); // initials = bg (inverted)
 }

@@ -22,12 +22,16 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const TextInputTyped = @import("text_input.zig").TextInputTyped;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 
 /// A name/value row. Both slices are caller-owned.
 pub const PropertyRow = struct {
@@ -52,12 +56,19 @@ pub const PropertyGrid = struct {
     /// Receives the `PropertyGrid`'s control, the selected row index, the new value slice
     /// (into the inline buffer — copy it if you need it to outlive the callback), and `control.ctx`.
     on_commit: ?*const fn (*Control, row: usize, new_value: []const u8, ctx: ?*anyopaque) void = null,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
+    /// (`Theme.pixel != null`), the native `paint` body draws a SUNKEN two-column grid (name | value rows
+    /// with a 1px divider + the selected-row accent highlight) via `paintFn` instead of CellAdapter
+    /// rasterization. The CELL `render` path is UNTOUCHED. S7 generalizes the per-control bool into a
+    /// per-surface policy.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
+        .paint = paintFn,
         // widget = null: no direct native mapping; composite cell render.
         .owner_draw = true,
     };
@@ -202,6 +213,68 @@ pub const PropertyGrid = struct {
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{};
+    }
+
+    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
+    /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
+    pub fn paintEngages(self: *const PropertyGrid, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (Projection 2) — the native property sheet: a SUNKEN field around alternating
+    /// name | value rows, a 1px vertical divider (border token) between the two columns, the name column in
+    /// the border token + the value column in fg, and the selected row inked as an accent-filled highlight.
+    /// No-op fallback when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const PropertyGrid = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        // 1) Sunken recessed field.
+        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        painter.fillRect(r, bg_rgba);
+        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        painter.sunkenFrame(r, lit_c, dark_c, m.bevel_width);
+
+        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+        const lh = @as(u32, painter.ps.metrics.line_height);
+        const x0 = r.x +| pad;
+        const inner_right = r.x +| r.w -| pad;
+        const inner_bottom = r.y +| r.h -| pad;
+        const name_rgba = painter.resolveColor(theme.color(.border), false);
+        const val_rgba = painter.resolveColor(theme.color(.fg), false);
+        const border_rgba = painter.resolveColor(theme.color(.border), false);
+        const accent_rgba = painter.resolveColor(theme.color(.accent), true);
+        const sel_text = painter.resolveColor(theme.color(.bg), false);
+
+        // The value column starts at name_width worth of glyph advances from x0.
+        const adv = @as(u32, painter.ps.metrics.textWidth(null, "0"));
+        const name_col_w = @as(u32, self.name_width) *| adv;
+        const div_x = x0 +| name_col_w;
+
+        // 2) Rows.
+        for (self.rows, 0..) |row, ri| {
+            const ry = r.y +| pad +| @as(u32, @intCast(ri)) *| lh;
+            if (ry +| lh > inner_bottom) break;
+            const is_sel = if (self.selected) |sel| ri == sel else false;
+            if (is_sel) {
+                painter.fillRect(.{ .x = x0, .y = ry, .w = inner_right -| x0, .h = lh }, accent_rgba);
+                painter.drawText(x0, ry, row.name, sel_text, accent_rgba);
+                if (div_x < inner_right) painter.drawText(div_x +| 2, ry, row.value, sel_text, accent_rgba);
+            } else {
+                painter.drawText(x0, ry, row.name, name_rgba, bg_rgba);
+                if (div_x < inner_right) painter.drawText(div_x +| 2, ry, row.value, val_rgba, bg_rgba);
+            }
+        }
+
+        // 3) The 1px vertical column divider (drawn over the rows so it stays visible).
+        if (div_x < inner_right and inner_bottom > r.y +| pad) {
+            painter.fillRect(.{ .x = div_x, .y = r.y +| pad, .w = 1, .h = inner_bottom -| (r.y +| pad) }, border_rgba);
+        }
     }
 };
 
@@ -446,4 +519,94 @@ test "PropertyGrid: editing — renders TextInput content in value column" {
     try testing.expectEqualStrings("E", s.at(5, 0).glyph());
     try testing.expectEqualStrings("W", s.at(6, 0).glyph());
     try testing.expectEqualStrings("|", s.at(7, 0).glyph()); // caret
+}
+
+// ── native pixel paint — the sunken two-column grid + divider + selection highlight (Projection 2) ──
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+fn rgbaOf(col: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(col, is_bg)];
+}
+
+test "PropertyGrid native paint: a sunken frame + a column divider + an accent selection highlight" {
+    const rows = [_]PropertyRow{
+        .{ .name = "Alpha", .value = "1" },
+        .{ .name = "Beta", .value = "2" },
+    };
+    var pg = PropertyGrid.init(&rows);
+    pg.name_width = 8;
+    pg.selected = 1; // select Beta (row 1)
+    pg.native_paint = true;
+    pg.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 48 };
+    var ps = try PixelSurface.init(testing.allocator, 200, 48);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 48 });
+    pg.control.paint(&painter, pg.control.rect, &native_test_theme);
+    // Sunken frame: top-left band reads bevel_dark (shadow).
+    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0));
+    // The vertical column divider inks the border token (blue) somewhere on a mid column.
+    const border = rgbaOf(.blue, false);
+    var found_div = false;
+    var y: u32 = 8;
+    while (y < 40 and !found_div) : (y += 1) {
+        var x: u32 = 8;
+        while (x < 120) : (x += 1) {
+            if (ps.get(x, y) == border) { found_div = true; break; }
+        }
+    }
+    try testing.expect(found_div);
+    // The selected-row highlight inks accent (yellow) somewhere.
+    const accent = rgbaOf(.yellow, true);
+    var found_sel = false;
+    y = 0;
+    while (y < 48 and !found_sel) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 200) : (x += 1) {
+            if (ps.get(x, y) == accent) { found_sel = true; break; }
+        }
+    }
+    try testing.expect(found_sel);
+}
+
+test "PropertyGrid native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
+    const rows = [_]PropertyRow{.{ .name = "A", .value = "1" }};
+    var pg = PropertyGrid.init(&rows);
+    pg.native_paint = true;
+    pg.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 48 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+    };
+    try testing.expect(!pg.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 200, 48);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 48 });
+    pg.control.paint(&painter, pg.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "PropertyGrid native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    const saved = core.glyphs.mode;
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = saved;
+
+    const rows = [_]PropertyRow{.{ .name = "AB", .value = "XY" }};
+    var pg = PropertyGrid.init(&rows); // native_paint = false (default)
+    pg.name_width = 4;
+    _ = pg.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    pg.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    var s = try Surface.init(testing.allocator, 20, 5);
+    defer s.deinit(testing.allocator);
+    pg.control.render(&s);
+    try testing.expectEqualStrings("A", s.at(0, 0).glyph()); // name column unchanged
+    try testing.expectEqual(core.Color.green, s.at(0, 0).fg); // border token (green)
+    try testing.expectEqualStrings("X", s.at(4, 0).glyph()); // value column unchanged
 }

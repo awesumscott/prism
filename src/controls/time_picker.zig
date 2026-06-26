@@ -13,12 +13,16 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const glyphs = core.glyphs;
 
 /// Minimum width: "HH:MM ^v" = 8 columns.
@@ -40,12 +44,18 @@ pub const TimePicker = struct {
     fg: Color = .default,
     /// Optional on_change: fires when either field changes.
     on_change: ?*const fn (*Control, hour: u8, minute: u8, ctx: ?*anyopaque) void = null,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
+    /// (`Theme.pixel != null`), the native `paint` body draws a SUNKEN time field (formatted `HH:MM`) + a
+    /// raised up/down spin affordance via `paintFn` instead of CellAdapter rasterization. The CELL `render`
+    /// path is UNTOUCHED. S7 generalizes the per-control bool into a per-surface policy.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
+        .paint = paintFn,
         // widget = null — composite cell control
     };
 
@@ -191,6 +201,67 @@ pub const TimePicker = struct {
         return &.{};
     }
 
+    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
+    /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
+    pub fn paintEngages(self: *const TimePicker, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (Projection 2) — the native spin-field look: a SUNKEN edit field showing the
+    /// formatted `HH:MM` (the active sub-field inked accent when focused), with a RAISED up/down spin
+    /// affordance (two chevrons composed from `fillRect` rows — no triangle primitive) at the right. No-op
+    /// fallback when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const TimePicker = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        // 1) Sunken recessed field.
+        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        painter.fillRect(r, bg_rgba);
+        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        painter.sunkenFrame(r, lit_c, dark_c, m.bevel_width);
+
+        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+        const lh = @as(u32, painter.ps.metrics.line_height);
+
+        // 2) Raised up/down spin affordance at the right: two stacked half-height boxes with chevrons.
+        const aff_w = @min(lh, r.w / 4);
+        if (aff_w >= 4 and r.h > 2 *| @as(u32, m.bevel_width)) {
+            const aff_x = r.x +| r.w -| aff_w -| @as(u32, m.bevel_width);
+            const aff_y = r.y +| @as(u32, m.bevel_width);
+            const aff_h = r.h -| 2 *| @as(u32, m.bevel_width);
+            const up = PixelRect{ .x = aff_x, .y = aff_y, .w = aff_w, .h = aff_h / 2 };
+            const dn = PixelRect{ .x = aff_x, .y = aff_y +| aff_h / 2, .w = aff_w, .h = aff_h -| aff_h / 2 };
+            const fg_rgba = painter.resolveColor(theme.color(.fg), false);
+            painter.fillRect(up, bg_rgba);
+            painter.bevelFrame(up, lit_c, dark_c, m.bevel_width);
+            drawChevron(painter, up, fg_rgba, true);
+            painter.fillRect(dn, bg_rgba);
+            painter.bevelFrame(dn, lit_c, dark_c, m.bevel_width);
+            drawChevron(painter, dn, fg_rgba, false);
+        }
+
+        // 3) The formatted time text, active sub-field accent-inked when focused.
+        const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+        const accent = theme.color(.accent);
+        const h_col: Color = if (c.sem_state.focused and self.active == .hour) accent else base;
+        const m_col: Color = if (c.sem_state.focused and self.active == .minute) accent else base;
+        const border_rgba = painter.resolveColor(theme.color(.border), false);
+        var buf: [5]u8 = undefined;
+        const time_str = std.fmt.bufPrint(&buf, "{d:0>2}:{d:0>2}", .{ self.currentHour(), self.currentMinute() }) catch "??:??";
+        const tx = r.x +| pad;
+        const ty = r.y +| pad;
+        const adv = @as(u32, painter.ps.metrics.textWidth(null, "0"));
+        painter.drawText(tx, ty, time_str[0..2], painter.resolveColor(h_col, false), bg_rgba);
+        painter.drawText(tx +| 2 *| adv, ty, time_str[2..3], border_rgba, bg_rgba);
+        painter.drawText(tx +| 3 *| adv, ty, time_str[3..5], painter.resolveColor(m_col, false), bg_rgba);
+    }
+
     fn onKey(c: *Control, key: u21) bool {
         const self: *TimePicker = @fieldParentPtr("control", c);
         switch (key) {
@@ -220,6 +291,23 @@ pub const TimePicker = struct {
         }
     }
 };
+
+/// Draw a chevron centered in `box`, composed from narrowing/widening `fillRect` rows (no triangle
+/// primitive exists). `up = true` points up (widens downward); `up = false` points down (narrows
+/// downward) — the spin-button affordance.
+fn drawChevron(painter: *PixelPainter, box: PixelRect, color: pixel_surface.Rgba, up: bool) void {
+    const half = @min(box.w, box.h) / 4;
+    if (half == 0) return;
+    const cx = box.x +| box.w / 2;
+    const y0 = box.y +| box.h / 2 -| half / 2;
+    var i: u32 = 0;
+    while (i < half) : (i += 1) {
+        const rows_from_point = if (up) (half -| i) else (i +| 1);
+        const w = rows_from_point *| 2;
+        if (w == 0) continue;
+        painter.fillRect(.{ .x = cx -| (w / 2), .y = y0 +| i, .w = w, .h = 1 }, color);
+    }
+}
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
@@ -350,4 +438,73 @@ test "TimePicker: role = .field, focusable, no native widget" {
     try testing.expectEqual(core.Role.field, tp.control.role);
     try testing.expect(tp.control.on_key != null);
     try testing.expect(tp.control.vtable.widget == null);
+}
+
+// ── native pixel paint — the sunken time field + spin affordance (rendering Projection 2) ───────────
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+fn rgbaOf(col: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(col, is_bg)];
+}
+
+test "TimePicker native paint: a sunken field + the formatted time inked (the defining feature)" {
+    var tp = TimePicker.init(14, 5);
+    tp.native_paint = true;
+    tp.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
+    var ps = try PixelSurface.init(testing.allocator, 120, 24);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
+    tp.control.paint(&painter, tp.control.rect, &native_test_theme);
+    // Sunken field: top-left band reads bevel_dark (shadow).
+    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0));
+    // The time text inks fg (green) somewhere on the field.
+    const fg = rgbaOf(.green, false);
+    var found = false;
+    var y: u32 = 0;
+    while (y < 16 and !found) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 80) : (x += 1) {
+            if (ps.get(x, y) == fg) { found = true; break; }
+        }
+    }
+    try testing.expect(found);
+}
+
+test "TimePicker native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
+    var tp = TimePicker.init(14, 5);
+    tp.native_paint = true;
+    tp.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+    };
+    try testing.expect(!tp.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 120, 24);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
+    tp.control.paint(&painter, tp.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "TimePicker native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var tp = TimePicker.init(14, 5); // native_paint = false (default)
+    _ = tp.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
+    tp.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
+    var s = try Surface.init(testing.allocator, 20, 1);
+    defer s.deinit(testing.allocator);
+    tp.control.render(&s);
+    try testing.expectEqualStrings("1", s.at(0, 0).glyph()); // "14:05 ^v" header unchanged
+    try testing.expectEqualStrings(":", s.at(2, 0).glyph());
 }

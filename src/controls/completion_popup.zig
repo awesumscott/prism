@@ -32,12 +32,16 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const unicode = @import("../text/unicode.zig");
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const glyphs = core.glyphs;
 const OverlayLayer = render.OverlayLayer;
 
@@ -70,12 +74,18 @@ pub const CompletionPopup = struct {
     on_accept: ?*const fn (?*anyopaque, []const u8) void = null,
     /// Opaque owner context passed to `on_accept`.
     ctx: ?*anyopaque = null,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
+    /// capable, the native `paint` body draws a SUNKEN list panel with one text row per candidate and an
+    /// accent selection-highlight on the selected row. `false` (default) ⇒ the cell `render` / CellAdapter
+    /// blit. The CELL path is UNTOUCHED. S7 generalizes the per-control bool into a per-surface policy.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
+        .paint = paintFn,
         // widget = null — native dropdown/autocomplete mapping is a later track
     };
 
@@ -215,6 +225,63 @@ pub const CompletionPopup = struct {
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{};
+    }
+
+    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
+    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
+    pub fn paintEngages(self: *const CompletionPopup, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2 — the native autocomplete list panel). DEFINING
+    /// feature: a SUNKEN panel with one text row per visible candidate and an accent-filled selection
+    /// highlight on the selected row (like the LISTBOX). Rows are drawn here (the pixel backend's
+    /// `paintControl` is flat). No-op fallback when not engaged. `lit_c`/`dark_c` avoid shadowing the
+    /// module-level box-drawing helper.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const CompletionPopup = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        // 1) The SUNKEN panel: a recessed field fill + sunken frame (the popup border).
+        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        painter.fillRect(r, bg_rgba);
+        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        painter.sunkenFrame(r, lit_c, dark_c, m.bevel_width);
+
+        // 2) Visible candidate rows, one line-height apart, inset by the bevel + pad. The selected row
+        //    gets an accent fill with bg-inked text; others ink fg over bg.
+        const fg_rgba = painter.resolveColor(theme.color(.fg), false);
+        const accent_rgba = painter.resolveColor(theme.color(.accent), true);
+        const sel_text_rgba = painter.resolveColor(theme.color(.bg), false);
+        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+        const lh = @as(u32, painter.ps.metrics.line_height);
+        const x0 = r.x +| pad;
+        const inner_right = r.x +| r.w -| pad;
+        const inner_bottom = r.y +| r.h -| pad;
+
+        const n = self.candidates.len;
+        if (n == 0) return;
+        const offset = @min(self.scroll_offset, n - 1);
+
+        var row: usize = 0;
+        while (offset + row < n and row < self.max_visible) : (row += 1) {
+            const cand_idx = offset + row;
+            const ty = r.y +| pad +| @as(u32, @intCast(row)) *| lh;
+            if (ty +| lh > inner_bottom) break; // past the inner field
+            const is_sel = cand_idx == self.selected;
+            if (is_sel) {
+                const hl = PixelRect{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh };
+                painter.fillRect(hl, accent_rgba);
+                painter.drawText(x0, ty, self.candidates[cand_idx], sel_text_rgba, accent_rgba);
+            } else {
+                painter.drawText(x0, ty, self.candidates[cand_idx], fg_rgba, bg_rgba);
+            }
+        }
     }
 };
 
@@ -604,4 +671,87 @@ test "CompletionPopup: scroll — render shows the scrolled slice, selected in a
     // Row 3 = "c05" — selected (index 5 == scroll_offset 2 + row 3) → accent (yellow)
     try testing.expectEqualStrings("c", s.at(r.x + 1, r.y + 4).glyph());
     try testing.expectEqual(Color.yellow, s.at(r.x + 1, r.y + 4).fg);
+}
+
+// ── S9: native pixel paint — CompletionPopup (sunken panel + rows + selection highlight) ────────────
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+
+fn rgbaOf(c: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(c, is_bg)];
+}
+
+test "CompletionPopup native paint: a sunken panel + an accent-filled selection-highlight row" {
+    var cp = CompletionPopup.init(&sample_candidates);
+    cp.show();
+    cp.move(1); // select "beta" (row 1)
+    cp.native_paint = true;
+    cp.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
+
+    var ps = try PixelSurface.init(testing.allocator, 120, 64);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 64 });
+    cp.control.paint(&painter, cp.control.rect, &native_test_theme);
+
+    // Sunken frame: top-left band reads bevel_dark (shadow).
+    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0));
+    // The selection highlight inks accent (yellow). Row 1 sits one line height below row 0.
+    const accent = rgbaOf(.yellow, true);
+    const pad: u32 = 2 + 4; // bevel_width + control_pad
+    const lh: u32 = 8; // font8x8 line height
+    const row1_y = pad + lh;
+    var found = false;
+    var x: u32 = pad;
+    while (x < 110) : (x += 1) {
+        if (ps.get(x, row1_y + 2) == accent) { found = true; break; }
+    }
+    try testing.expect(found); // the selection highlight is present on the selected row
+}
+
+test "CompletionPopup native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var cp = CompletionPopup.init(&sample_candidates);
+    cp.show();
+    cp.native_paint = true;
+    cp.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!cp.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 120, 64);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 64 });
+    cp.control.paint(&painter, cp.control.rect, &cell_only);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "CompletionPopup native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var cp = CompletionPopup.init(&sample_candidates); // native_paint = false (default)
+    cp.show();
+    cp.move(1); // select "beta"
+
+    var layer = OverlayLayer{};
+    const r = CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, 0, 0, .{ .w = 20, .h = 12 });
+    _ = try layer.push(&cp.control, r);
+
+    var s = try Surface.init(testing.allocator, 20, 12);
+    defer s.deinit(testing.allocator);
+    layer.render(&s, core.layout.cell);
+
+    // Row 0 = "alpha" (not selected → fg green); Row 1 = "beta" (selected → accent yellow). Unperturbed.
+    try testing.expectEqual(Color.green, s.at(r.x + 1, r.y + 1).fg);
+    try testing.expectEqual(Color.yellow, s.at(r.x + 1, r.y + 2).fg);
 }

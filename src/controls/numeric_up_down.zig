@@ -17,12 +17,16 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const glyphs = core.glyphs;
 
 pub const NumericUpDown = struct {
@@ -40,6 +44,11 @@ pub const NumericUpDown = struct {
     on_change: ?*const fn (*Control, value: f32, ctx: ?*anyopaque) void = null,
     /// Number of decimal places shown (0 = integer display; 2 = two decimal places).
     decimals: u8 = 0,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is
+    /// pixel-capable, the native `paint` body draws a msctls_updown32 + buddy EDIT: a SUNKEN value
+    /// field + a stacked pair of small RAISED spin buttons (▲/▼) at the right end. `false` (default) ⇒
+    /// the cell `render` / CellAdapter blit. The CELL path is UNTOUCHED; S7 generalizes the per-control bool.
+    native_paint: bool = false,
 
     /// Public `set_value` action wired to the adjust-up path (a coarse agent-facing action — an agent
     /// that needs exact control calls `setValue` directly through the typed API; the verb is a signal
@@ -65,6 +74,7 @@ pub const NumericUpDown = struct {
         // have NO native widget, telling win32 to rasterize the cell Surface into a PrismOwnerDraw child
         // as a fallback. Now that `.widget` is wired, win32 takes the native path, not owner-draw.
         .widget = widgetFn,
+        .paint = paintFn,
     };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
@@ -258,6 +268,90 @@ pub const NumericUpDown = struct {
         _ = c;
         return &.{};
     }
+
+    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
+    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
+    pub fn paintEngages(self: *const NumericUpDown, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2 — the native msctls_updown32 + buddy EDIT). DEFINING
+    /// feature: a SUNKEN value field across the left + a stacked pair of RAISED spin buttons (up ▲ / down ▼)
+    /// at the right end, each arrow approximated by stacked `fillRect` rows (no triangle primitive). Falls
+    /// back (no-op) when not engaged so the cell path is never regressed.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const NumericUpDown = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+
+        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+
+        // Spin-button column: a square-ish strip on the right, width = its (spinner) area. Cap so the
+        // value field always keeps room; default to the line height so the two stacked buttons stay
+        // roughly square.
+        const lh = @as(u32, painter.ps.metrics.line_height);
+        const spin_w = @min(@max(lh, 6), r.w / 3);
+        const field_w = r.w -| spin_w;
+
+        // 1) The value field — a SUNKEN (recessed) field over the left region.
+        const field = PixelRect{ .x = r.x, .y = r.y, .w = field_w, .h = r.h };
+        if (field.w != 0) {
+            painter.fillRect(field, bg_rgba);
+            painter.sunkenFrame(field, lit_c, dark_c, m.bevel_width);
+
+            // The formatted value text, inset by the bevel + pad. fg unfocused, accent focused.
+            const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+            const val_color: Color = if (c.sem_state.focused) theme.color(.accent) else base;
+            const val_rgba = painter.resolveColor(val_color, false);
+            const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+            var buf: [32]u8 = undefined;
+            const val_str = self.formatValue(&buf);
+            painter.drawText(field.x +| pad, field.y +| pad, val_str, val_rgba, bg_rgba);
+        }
+
+        // 2) The stacked spin buttons — two RAISED buttons (up over down) at the right end.
+        const spin_x = r.x +| field_w;
+        const up_h = r.h / 2;
+        const dn_h = r.h -| up_h;
+        const up_btn = PixelRect{ .x = spin_x, .y = r.y, .w = spin_w, .h = up_h };
+        const dn_btn = PixelRect{ .x = spin_x, .y = r.y +| up_h, .w = spin_w, .h = dn_h };
+        const spin_face = painter.resolveColor(theme.color(.border), true);
+        const arrow_rgba = painter.resolveColor(theme.color(.fg), false);
+        if (up_btn.w != 0 and up_btn.h != 0) {
+            painter.fillRect(up_btn, spin_face);
+            painter.bevelFrame(up_btn, lit_c, dark_c, m.bevel_width);
+            drawArrow(painter, up_btn, true, arrow_rgba);
+        }
+        if (dn_btn.w != 0 and dn_btn.h != 0) {
+            painter.fillRect(dn_btn, spin_face);
+            painter.bevelFrame(dn_btn, lit_c, dark_c, m.bevel_width);
+            drawArrow(painter, dn_btn, false, arrow_rgba);
+        }
+    }
+
+    /// Compose a small triangular arrow (▲ when `up`, ▼ when down) inside `box` from stacked `fillRect`
+    /// rows — there is no triangle primitive. The widest row sits at the base; rows narrow toward the apex.
+    fn drawArrow(painter: *PixelPainter, box: PixelRect, up: bool, color: pixel_surface.Rgba) void {
+        // A compact arrow centered in the button face: `n` rows, each a horizontal bar that grows (up) or
+        // shrinks (down) toward the apex. Keep it small so a thin button still shows it.
+        const n: u32 = @min(@max(box.h / 3, 2), box.h -| 2);
+        if (n == 0 or box.w < 3) return;
+        const cx = box.x +| box.w / 2;
+        const top = box.y +| (box.h -| n) / 2;
+        var i: u32 = 0;
+        while (i < n) : (i += 1) {
+            // Row half-width: for an up-arrow the apex (half=0) is at the top; for down at the bottom.
+            const step = if (up) i else (n - 1 - i);
+            const half = @min(step, box.w / 2 -| 1);
+            const w = 1 + 2 *| half;
+            painter.fillRect(.{ .x = cx -| half, .y = top +| i, .w = w, .h = 1 }, color);
+        }
+    }
 };
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
@@ -401,4 +495,75 @@ test "NumericUpDown: measureFn suffix width uses ctx.textWidth (revert-proof: sc
     const scaled_ctx = core.LayoutContext{ .textWidthFn = scaled_tw, .line_height = 3 };
     const d_scaled = nud.control.measure(.{ .w = 120, .h = 3 }, scaled_ctx);
     try testing.expectEqual(@as(u16, 12), d_scaled.w);
+}
+
+// ── S9: native pixel paint — NumericUpDown (sunken value field + stacked raised spin buttons) ───────
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+
+fn rgbaOf(c: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(c, is_bg)];
+}
+
+test "NumericUpDown native paint: a SUNKEN value field + RAISED spin buttons (defining look)" {
+    var ps = try PixelSurface.init(testing.allocator, 96, 24);
+    defer ps.deinit(testing.allocator);
+    var nud = NumericUpDown.init(0, 100, 1, 42);
+    nud.native_paint = true;
+    nud.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
+    nud.control.paint(&painter, nud.control.rect, &native_test_theme);
+
+    // The value field is SUNKEN: top-left reads the bevel_dark (shadow), bottom-left the bevel_light.
+    // (Sample EDGE pixels, not interior — a frame leaves a face only well inside; the corners are unambiguous.)
+    const lit = rgbaOf(.cyan, false); // bevel_light
+    const shadow = rgbaOf(.red, false); // bevel_dark
+    try testing.expectEqual(shadow, ps.get(0, 0)); // sunken field top-left → shadow
+    try testing.expectEqual(lit, ps.get(0, 23)); // sunken field bottom-left → lit
+    // The spin-button strip (spin_w = 8, so its left edge is at x = 96 - 8 = 88) is a RAISED button: its
+    // top-LEFT corner reads the lit edge, its bottom-RIGHT corner the shadow edge (unambiguous corners).
+    try testing.expectEqual(lit, ps.get(88, 0)); // raised spin button top-left → lit
+    try testing.expectEqual(shadow, ps.get(95, 23)); // raised spin button bottom-right → shadow
+}
+
+test "NumericUpDown native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var ps = try PixelSurface.init(testing.allocator, 96, 24);
+    defer ps.deinit(testing.allocator);
+    var nud = NumericUpDown.init(0, 100, 1, 42);
+    nud.native_paint = true; // opted in...
+    nud.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .blue, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!nud.paintEngages(&cell_only)); // ...but the theme vetoes native paint
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
+    nud.control.paint(&painter, nud.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "NumericUpDown native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var nud = NumericUpDown.init(0, 100, 1, 42); // native_paint = false (default)
+    _ = nud.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
+    nud.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
+    var s = try Surface.init(testing.allocator, 20, 1);
+    defer s.deinit(testing.allocator);
+    nud.control.render(&s);
+    try testing.expectEqualStrings("4", s.at(0, 0).glyph()); // value text unperturbed
+    try testing.expectEqualStrings("2", s.at(1, 0).glyph());
+    try testing.expectEqualStrings("^", s.at(3, 0).glyph()); // spinner glyphs unperturbed
+    try testing.expectEqualStrings("v", s.at(4, 0).glyph());
 }

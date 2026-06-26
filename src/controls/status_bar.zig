@@ -13,11 +13,15 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 
 pub const StatusBar = struct {
     control: Control,
@@ -29,8 +33,14 @@ pub const StatusBar = struct {
     /// must outlive the control. The native backend reads it (via `paneEdges`) to drive `SB_SETPARTS`, and
     /// the cell render honours it too — so both projections divide the bar identically.
     widths: []const u16 = &.{},
+    /// Backend-selection opt-in (the dual-mode seam, mirroring `Button.native_paint`). When `true` AND the
+    /// active theme is pixel-capable (`Theme.pixel != null`), `paintFn` draws the status bar's DEFINING
+    /// native look — a SUNKEN band (`sunkenFrame`) with a thin etched divider between panes and pane text
+    /// inked fg. `false` (default) keeps the cell render; the CELL path is UNTOUCHED. S7 generalizes the
+    /// per-control bool into a per-surface policy.
+    native_paint: bool = false,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
 
     /// A status bar over the given pane texts. The `panes` slice is caller-owned (typically a static or
     /// arena-backed array) and must outlive the control — the native descriptor exposes it directly.
@@ -110,6 +120,51 @@ pub const StatusBar = struct {
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{}; // a leaf strip (the panes are text, not child controls)
+    }
+
+    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
+    /// theme; a cell-only theme never engages (closes the no-crash red-team case before any pixel primitive).
+    pub fn paintEngages(self: *const StatusBar, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2 — the USER32 `msctls_statusbar32`). DEFINING feature:
+    /// a SUNKEN band (`sunkenFrame`: shadow top/left, lit bottom/right) over a bg fill, with a thin ETCHED
+    /// divider drawn between adjacent panes and each pane's text inked fg. Pane edges come from the shared
+    /// `paneEdges` math (the same split the cell render + native `SB_SETPARTS` use). No-op when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const StatusBar = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0 or self.panes.len == 0) return;
+
+        // 1) Recessed field fill + the sunken band frame.
+        const bg = painter.resolveColor(theme.color(.bg), true);
+        painter.fillRect(r, bg);
+        const lit = painter.resolveColor(theme.color(.bevel_light), false);
+        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        painter.sunkenFrame(r, lit, dark, m.bevel_width);
+
+        // 2) Panes: text inked fg, a thin etched (dark+lit) divider before each pane after the first. The
+        //    pane edges are bar-relative (in pixel units here); offset by r.x for the divider/text columns.
+        const fg = painter.resolveColor(theme.color(.fg), false);
+        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+        const ty = r.y +| pad;
+        var edges: [CELL_MAX_PARTS]u16 = undefined;
+        const n = self.paneEdges(@intCast(@min(r.w, 0xFFFF)), &edges);
+        var px = r.x +| pad;
+        for (self.panes[0..n], 0..) |pane, i| {
+            if (i > 0) {
+                // a thin 2px etched divider: a dark wall traced by a lit wall, spanning the band height.
+                const dx = r.x +| @as(u32, edges[i - 1]);
+                painter.fillRect(.{ .x = dx, .y = r.y +| m.bevel_width, .w = 1, .h = r.h -| (2 *| @as(u32, m.bevel_width)) }, dark);
+                painter.fillRect(.{ .x = dx +| 1, .y = r.y +| m.bevel_width, .w = 1, .h = r.h -| (2 *| @as(u32, m.bevel_width)) }, lit);
+                px = dx +| 2 +| @as(u32, m.control_pad);
+            }
+            painter.drawText(px, ty, pane, fg, bg);
+        }
     }
 };
 
@@ -195,4 +250,79 @@ test "StatusBar: empty pane set is a zero-content strip (no crash, no children)"
     defer s.deinit(testing.allocator);
     sb.control.render(&s); // no panes ⇒ early return, nothing drawn
     try testing.expectEqual(@as(usize, 0), sb.control.vtable.children(&sb.control).len);
+}
+
+// ── native pixel paint — the sunken status band + etched pane dividers (rendering Projection 2) ─────
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+fn rgbaOf(c: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(c, is_bg)];
+}
+
+test "StatusBar native paint: a SUNKEN band — shadow top/left, lit bottom/right edge; pane text inked" {
+    const panes = [_][]const u8{ "Ready", "Ln 1" };
+    var sb = StatusBar.init(&panes);
+    sb.native_paint = true;
+    sb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
+    var ps = try PixelSurface.init(testing.allocator, 120, 24);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
+    sb.control.paint(&painter, sb.control.rect, &native_test_theme);
+
+    const lit = rgbaOf(.cyan, false); // bevel_light
+    const shadow = rgbaOf(.red, false); // bevel_dark
+    // SUNKEN: top/left reads the shadow, bottom/right the lit edge.
+    try testing.expectEqual(shadow, ps.get(0, 0)); // top-left → shadow
+    try testing.expectEqual(shadow, ps.get(0, 10)); // left edge → shadow
+    try testing.expectEqual(lit, ps.get(119, 23)); // bottom-right → lit
+    try testing.expectEqual(lit, ps.get(60, 23)); // bottom edge → lit
+    // The pane text is inked somewhere in the band (fg = green). Scan the first pane's text band.
+    const fg = rgbaOf(.green, false);
+    var found = false;
+    var y: u32 = 0;
+    while (y < 24 and !found) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 60) : (x += 1) {
+            if (ps.get(x, y) == fg) { found = true; break; }
+        }
+    }
+    try testing.expect(found);
+}
+
+test "StatusBar native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    const panes = [_][]const u8{ "A", "B" };
+    var sb = StatusBar.init(&panes);
+    sb.native_paint = true;
+    sb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .blue, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!sb.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 120, 24);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
+    sb.control.paint(&painter, sb.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "StatusBar native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    const panes = [_][]const u8{ "AAA", "BBB" }; // native_paint = false (default)
+    var sb = StatusBar.init(&panes);
+    _ = sb.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
+    sb.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
+    var s = try Surface.init(testing.allocator, 20, 1);
+    defer s.deinit(testing.allocator);
+    sb.control.render(&s);
+    try testing.expectEqualStrings("A", s.at(0, 0).glyph()); // first pane at the left — unperturbed
+    try testing.expectEqualStrings("|", s.at(10, 0).glyph()); // divider preserved
+    try testing.expectEqualStrings("B", s.at(11, 0).glyph()); // second pane after the divider
 }

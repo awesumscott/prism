@@ -17,11 +17,15 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const glyphs = core.glyphs;
 
 /// A single step in the breadcrumb trail.
@@ -38,12 +42,18 @@ pub const Breadcrumb = struct {
     segments: []const Segment,
     /// Foreground override for non-active segments. `.default` ⇒ theme `fg`.
     fg: Color = .default,
+    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
+    /// (`Theme.pixel != null`), the native `paint` body draws a flat panel strip carrying each segment label
+    /// (earlier in fg, the last/current in accent) joined by separators (border token) via `paintFn` instead
+    /// of CellAdapter rasterization. The CELL `render` path is UNTOUCHED. S7 generalizes the per-control bool.
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
+        .paint = paintFn,
         // widget = null — cell-composite only
     };
 
@@ -131,6 +141,49 @@ pub const Breadcrumb = struct {
         _ = c;
         // No child Controls — segments are inline text, not composited sub-trees.
         return &.{};
+    }
+
+    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
+    /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
+    pub fn paintEngages(self: *const Breadcrumb, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (Projection 2) — the trail is inline text, so the honest native projection is
+    /// a flat panel strip carrying each segment label (earlier segments fg, the last/current segment accent)
+    /// joined by separators (`>` in the border token). No-op fallback when not engaged.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const Breadcrumb = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0 or self.segments.len == 0) return;
+
+        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        painter.fillRect(r, bg_rgba);
+
+        const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+        const base_rgba = painter.resolveColor(base, false);
+        const accent_rgba = painter.resolveColor(theme.color(.accent), false);
+        const border_rgba = painter.resolveColor(theme.color(.border), false);
+        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+        const right = r.x +| r.w -| pad;
+        const ty = r.y +| pad;
+        const last_i = self.segments.len - 1;
+
+        var x = r.x +| pad;
+        for (self.segments, 0..) |seg, i| {
+            if (x >= right) break;
+            const col_rgba = if (i == last_i) accent_rgba else base_rgba;
+            painter.drawText(x, ty, seg.label, col_rgba, bg_rgba);
+            x +|= @as(u32, painter.ps.metrics.textWidth(null, seg.label));
+            if (i < last_i) {
+                const sep_w = @as(u32, painter.ps.metrics.textWidth(null, " > "));
+                painter.drawText(x, ty, " > ", border_rgba, bg_rgba);
+                x +|= sep_w;
+            }
+        }
     }
 };
 
@@ -275,4 +328,82 @@ test "Breadcrumb: semantic face — empty segments gives empty name" {
 test "Breadcrumb: semantic face — single segment name is that segment" {
     const bc = Breadcrumb.init(&.{.{ .label = "Root" }});
     try testing.expectEqualStrings("Root", bc.control.name);
+}
+
+// ── native pixel paint — the trail strip + accent last segment (rendering Projection 2) ─────────────
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+fn rgbaOf(col: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(col, is_bg)];
+}
+
+test "Breadcrumb native paint: the trail strip inks the last segment in accent (the defining feature)" {
+    var bc = Breadcrumb.init(&.{ .{ .label = "Home" }, .{ .label = "Widget" } });
+    bc.native_paint = true;
+    bc.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
+    var ps = try PixelSurface.init(testing.allocator, 200, 20);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 20 });
+    bc.control.paint(&painter, bc.control.rect, &native_test_theme);
+    // The last segment inks accent (yellow) somewhere on the strip.
+    const accent = rgbaOf(.yellow, false);
+    var found_accent = false;
+    var y: u32 = 0;
+    while (y < 20 and !found_accent) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 200) : (x += 1) {
+            if (ps.get(x, y) == accent) { found_accent = true; break; }
+        }
+    }
+    try testing.expect(found_accent);
+    // Earlier segments ink fg (green).
+    const fg = rgbaOf(.green, false);
+    var found_fg = false;
+    y = 0;
+    while (y < 20 and !found_fg) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 60) : (x += 1) {
+            if (ps.get(x, y) == fg) { found_fg = true; break; }
+        }
+    }
+    try testing.expect(found_fg);
+}
+
+test "Breadcrumb native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
+    var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B" } });
+    bc.native_paint = true;
+    bc.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+    };
+    try testing.expect(!bc.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 200, 20);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 20 });
+    bc.control.paint(&painter, bc.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "Breadcrumb native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B" } }); // native_paint = false (default)
+    _ = bc.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    bc.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    var s = try Surface.init(testing.allocator, 20, 5);
+    defer s.deinit(testing.allocator);
+    bc.control.render(&s);
+    try testing.expectEqualStrings("A", s.at(0, 0).glyph()); // strip unchanged
+    try testing.expectEqual(core.Color.yellow, s.at(4, 0).fg); // last segment accent
 }
