@@ -67,6 +67,7 @@ pub const SplitView = struct {
         .children = childrenFn,
         .paint = paintFn,
         // widget = null — composite layout; no direct native mapping
+        .owner_draw = true,
     };
 
     pub fn init(first: *Control, second: *Control) SplitView {

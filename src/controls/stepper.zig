@@ -95,6 +95,7 @@ pub const Stepper = struct {
         .children = childrenFn,
         .paint = paintFn,
         // widget = null — cell-composite only
+        .owner_draw = true,
     };
 
     pub fn init(step_count: usize, current: usize) Stepper {

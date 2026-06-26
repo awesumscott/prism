@@ -46,6 +46,7 @@ pub const Expander = struct {
         .children = childrenFn,
         .paint = paintFn,
         // widget = null — no direct native mapping in this wave
+        .owner_draw = true,
     };
 
     pub fn init(title: []const u8, content: *Control) Expander {

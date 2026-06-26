@@ -40,6 +40,7 @@ pub const Badge = struct {
         .children = childrenFn,
         .paint = paintFn,
         // widget = null — composite cell only
+        .owner_draw = true,
     };
 
     pub fn init(text: []const u8) Badge {

@@ -64,6 +64,7 @@ pub const ColorPicker = struct {
         .children = childrenFn,
         .paint = paintFn,
         // widget = null — composite cell control
+        .owner_draw = true,
     };
 
     pub fn init(selected: Color) ColorPicker {

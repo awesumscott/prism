@@ -51,6 +51,7 @@ pub const Tag = struct {
         .children = childrenFn,
         .paint = paintFn,
         // widget = null — composite cell only
+        .owner_draw = true,
     };
 
     /// Create a non-closable label tag.

@@ -88,6 +88,7 @@ pub fn ConsoleTyped(
             .render   = renderFn,
             .children = childrenFn,
             // widget = null — cell-composite only
+            .owner_draw = true,
         };
 
         // ── init ─────────────────────────────────────────────────────────────────────────────────────

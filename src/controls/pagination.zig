@@ -63,6 +63,7 @@ pub const Pagination = struct {
         .children = childrenFn,
         .paint = paintFn,
         // widget = null — cell-composite only
+        .owner_draw = true,
     };
 
     /// Initialise with a total page count and starting page (0-based, clamped).

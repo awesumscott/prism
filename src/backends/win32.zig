@@ -405,6 +405,42 @@ const LVM_SETITEMSTATE: UINT = LVM_FIRST + 43; // 0x102B — set an item's state
 const LVIS_SELECTED: UINT = 0x0002;
 const LVIS_FOCUSED: UINT = 0x0001;
 
+// ── WM_NOTIFY selection-change notifications for tree + list (commctrl.h) ─────────────────────────
+// TVN_FIRST = (UINT)(0U-400U); TVN_SELCHANGEDW = TVN_FIRST-2  (Unicode variant, always sent on NT).
+const TVN_FIRST: UINT = 0xFFFFFE70; // (UINT)(0U-400U)
+const TVN_SELCHANGEDW: UINT = TVN_FIRST -% 2; // 0xFFFFFE6E — selection changed (new item set)
+// LVN_FIRST = (UINT)(0U-100U); LVN_ITEMCHANGED = LVN_FIRST-1.
+const LVN_FIRST: UINT = 0xFFFFFF9C; // (UINT)(0U-100U)
+const LVN_ITEMCHANGED: UINT = LVN_FIRST -% 1; // 0xFFFFFF9B — item state changed (selection)
+const LVIF_STATE: UINT = 0x0008; // NMLISTVIEW.uChanged flag: state changed (selection/focus)
+
+// NMTREEVIEW — WM_NOTIFY payload for TVN_SELCHANGEDW (commctrl.h tag _NMTREEVIEWW). The `itemNew`
+// field carries the newly selected item; we read `lParam` (the row index we store at insert time).
+// POINT is two i32; we include it to keep the struct the correct ABI size even though we ignore it.
+const NMTREEVIEWW = extern struct {
+    hdr: NMHDR,
+    action: UINT,
+    itemOld: TVITEMW,
+    itemNew: TVITEMW,
+    ptDrag_x: i32 = 0,
+    ptDrag_y: i32 = 0,
+};
+const TVIF_LPARAM: UINT = 0x0004; // mask bit: lParam is valid in TVITEMW
+
+// NMLISTVIEW — WM_NOTIFY payload for LVN_ITEMCHANGED (commctrl.h tag _NM_LISTVIEW). `iItem` is the
+// (0-based) row index; `uNewState`/`uOldState` carry the old/new LVIS_* state flags.
+const NMLISTVIEW = extern struct {
+    hdr: NMHDR,
+    iItem: i32,
+    iSubItem: i32,
+    uNewState: UINT,
+    uOldState: UINT,
+    uChanged: UINT,
+    ptAction_x: i32 = 0,
+    ptAction_y: i32 = 0,
+    lParam: LPARAM = 0,
+};
+
 // ── owner-draw bridge (DIB blit of a composite's cell render) — GDI structs/consts (wingdi.h). ──────
 const BI_RGB: DWORD = 0; // an uncompressed RGB DIB
 const DIB_RGB_COLORS: UINT = 0; // bmiColors holds literal RGB (unused for 32bpp BI_RGB)
@@ -1126,8 +1162,10 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
         },
         WM_NOTIFY => {
             // A common-control notification (lParam → NMHDR). We handle:
-            //   • TCN_SELCHANGE — tab strip user picked a different tab → drive the TabControl + rebuildBody.
-            //   • UDN_DELTAPOS  — updown spinner about to step → drive the NumericUpDown value.
+            //   • TCN_SELCHANGE    — tab strip user picked a different tab → drive the TabControl + rebuildBody.
+            //   • UDN_DELTAPOS     — updown spinner about to step → drive the NumericUpDown value.
+            //   • TVN_SELCHANGEDW  — SysTreeView32 selection changed → drive the prism TreeView cursor.
+            //   • LVN_ITEMCHANGED  — SysListView32 item state changed → drive the prism TableView row cursor.
             // Everything else falls through to the OS default.
             if (windowFromHwnd(hwnd)) |w| {
                 const nm: *const NMHDR = @ptrFromInt(@as(usize, @bitCast(lparam)));
@@ -1142,6 +1180,14 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
                     // the control's nud_step and drive the NumericUpDown via setValue.
                     w.onNudDelta(nm.hwndFrom, lparam);
                     return 0; // return 0 to allow the position change (non-zero would reject it)
+                }
+                if (nm.code == TVN_SELCHANGEDW) {
+                    w.onTreeSelChange(lparam);
+                    return 0;
+                }
+                if (nm.code == LVN_ITEMCHANGED) {
+                    w.onListItemChange(lparam);
+                    return 0;
                 }
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -1447,20 +1493,25 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
 /// Build a native SysTreeView32 forest from a `.tree` descriptor's flattened depth-tagged nodes. Walks the
 /// pre-order list maintaining a parent stack indexed by depth: a node at depth d is inserted under the last
 /// node seen at depth d-1 (TVI_ROOT for d=0). Best-effort per node (a UTF-16/insert failure skips it).
+///
+/// The visible-row index (0-based pre-order position) is stored in TVITEMW.lParam so that
+/// TVN_SELCHANGEDW can recover the prism row index directly from `itemNew.lParam` without a
+/// separate HTREEITEM→index table. This requires adding TVIF_LPARAM to the mask.
 fn populateTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc) void {
     var parents: [TREE_MAX_DEPTH]HTREEITEM = undefined;
     parents[0] = TVI_ROOT;
     var buf: [512]u16 = undefined;
-    for (nodes) |node| {
+    for (nodes, 0..) |node, row_idx| {
         const d = @min(node.depth, TREE_MAX_DEPTH - 1);
         const wide = toWideMut(&buf, node.label) catch continue;
         var item = TVINSERTSTRUCTW{
             .hParent = parents[d],
             .hInsertAfter = TVI_LAST,
             .item = .{
-                .mask = TVIF_TEXT | TVIF_CHILDREN,
+                .mask = TVIF_TEXT | TVIF_CHILDREN | TVIF_LPARAM,
                 .pszText = wide,
                 .cChildren = if (node.has_children) 1 else 0,
+                .lParam = @intCast(row_idx), // row index for TVN_SELCHANGEDW cursor routing
             },
         };
         const h: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(SendMessageW(hwnd, TVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&item))))));
@@ -2509,6 +2560,32 @@ pub const Window = struct {
         const nud: *prism.NumericUpDown = @fieldParentPtr("control", e.control);
         // iDelta is positive for ↑ (increment) and negative for ↓ (decrement).
         nud.adjust(nm.iDelta); // adjust clamps to [min, max] and fires on_change + invalidates
+    }
+
+    /// TVN_SELCHANGEDW: the user selected a different node in a SysTreeView32. Read the row index
+    /// from `itemNew.lParam` (stored during `populateTree`) and drive the prism TreeView cursor.
+    /// No-ops if the sending HWND isn't a realized `.tree` entry or the row index is out of range.
+    fn onTreeSelChange(self: *Window, lp: LPARAM) void {
+        const nmtv: *const NMTREEVIEWW = @ptrFromInt(@as(usize, @bitCast(lp)));
+        const e = self.widgetByHwnd(nmtv.hdr.hwndFrom) orelse return;
+        if (e.kind != .tree) return;
+        const row_idx: usize = @intCast(@max(0, nmtv.itemNew.lParam));
+        const tv = prism.TreeView.fromControl(e.control) orelse return;
+        tv.setCursor(row_idx);
+    }
+
+    /// LVN_ITEMCHANGED: an item in a SysListView32 changed state. We only act when the new state
+    /// includes LVIS_SELECTED (i.e. a row was newly selected). Drives the prism TableView row cursor.
+    fn onListItemChange(self: *Window, lp: LPARAM) void {
+        const nmlv: *const NMLISTVIEW = @ptrFromInt(@as(usize, @bitCast(lp)));
+        // Only act when LVIS_SELECTED is newly set (avoid spurious fires on deselect of the old row).
+        if ((nmlv.uChanged & LVIF_STATE) == 0) return;
+        if ((nmlv.uNewState & LVIS_SELECTED) == 0) return;
+        if (nmlv.iItem < 0) return;
+        const e = self.widgetByHwnd(nmlv.hdr.hwndFrom) orelse return;
+        if (e.kind != .table) return;
+        const tv = prism.TableView.fromControl(e.control) orelse return;
+        tv.setRowCursor(@intCast(nmlv.iItem));
     }
 
     /// Destroy a realized widget entry's HWND and free its owner-draw heap data (if any). Used by teardown +

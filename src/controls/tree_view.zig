@@ -110,6 +110,21 @@ pub const TreeView = struct {
         self.control.invalidate(.measure);
     }
 
+    /// vtable-guarded cast from `*Control` — returns null if `c` is not a TreeView. Used by the win32
+    /// backend to route TVN_SELCHANGED back to the prism cursor without unsafe pointer arithmetic.
+    pub fn fromControl(c: *Control) ?*TreeView {
+        if (c.vtable != &vtable) return null;
+        return @fieldParentPtr("control", c);
+    }
+
+    /// Set the selection cursor to `row_index` (a visible-row index, 0-based). No-ops if out of range
+    /// (the native tree is the authority; an out-of-range index means the prism row list is stale).
+    /// Fires `.visual` invalidation only — does NOT toggle expansion.
+    pub fn setCursor(self: *TreeView, row_index: usize) void {
+        if (row_index >= self.rows.len) return;
+        self.moveCursor(row_index);
+    }
+
     fn flatten(self: *TreeView) !void {
         const n = countVisible(self.roots);
         const rows = try self.alloc.alloc(Row, n);

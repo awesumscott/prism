@@ -55,6 +55,7 @@ pub const Breadcrumb = struct {
         .children = childrenFn,
         .paint = paintFn,
         // widget = null — cell-composite only
+        .owner_draw = true,
     };
 
     pub fn init(segments: []const Segment) Breadcrumb {

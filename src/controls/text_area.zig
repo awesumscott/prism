@@ -76,6 +76,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             .children = childrenFn,
             .paint = paintFn,
             // widget = null: multi-line native EDIT mapping is a later track
+            .owner_draw = true,
         };
 
         /// Initialise with one empty line.

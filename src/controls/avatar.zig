@@ -41,6 +41,7 @@ pub const Avatar = struct {
         .children = childrenFn,
         .paint = paintFn,
         // widget = null — composite cell only
+        .owner_draw = true,
     };
 
     pub fn init(initials: []const u8) Avatar {

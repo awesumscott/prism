@@ -64,7 +64,8 @@ pub const Spinner = struct {
         .render = renderFn,
         .children = childrenFn,
         .paint = paintFn,
-        // widget = null
+        // widget = null — composite cell only
+        .owner_draw = true,
     };
 
     pub fn init() Spinner {

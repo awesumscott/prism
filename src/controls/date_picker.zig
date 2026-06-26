@@ -56,6 +56,7 @@ pub const DatePicker = struct {
         .children = childrenFn,
         .paint = paintFn,
         // widget = null — composite cell control
+        .owner_draw = true,
     };
 
     pub fn init(year: u16, month: u8, day: u8) DatePicker {

@@ -57,6 +57,7 @@ pub const TimePicker = struct {
         .children = childrenFn,
         .paint = paintFn,
         // widget = null — composite cell control
+        .owner_draw = true,
     };
 
     pub fn init(hour: u8, minute: u8) TimePicker {

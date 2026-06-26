@@ -62,6 +62,7 @@ pub const Accordion = struct {
         .children = childrenFn,
         .paint = paintFn,
         // widget = null — composite cell control, no native mapping
+        .owner_draw = true,
     };
 
     /// vtable for each section header sub-control (registered at init).

@@ -125,6 +125,21 @@ pub const TableView = struct {
         return display_i;
     }
 
+    /// vtable-guarded cast from `*Control` — returns null if `c` is not a TableView. Used by the win32
+    /// backend to route LVN_ITEMCHANGED back to the prism row cursor without unsafe pointer arithmetic.
+    pub fn fromControl(c: *Control) ?*TableView {
+        if (c.vtable != &vtable) return null;
+        return @fieldParentPtr("control", c);
+    }
+
+    /// Set the row cursor to `row_index` (a data-row index, 0-based). No-ops if out of range.
+    /// Fires `.visual` invalidation only. The native ListView is the interaction authority; this keeps
+    /// the prism cursor in sync with what the user selected in the native widget.
+    pub fn setRowCursor(self: *TableView, row_index: usize) void {
+        if (row_index >= self.rows.len) return;
+        self.moveRow(row_index);
+    }
+
     /// Toggle sort on `col_index`: if already sorting on that column, flip asc/desc; otherwise activate
     /// it ascending. Builds/rebuilds the permutation. On OOM falls back to no-sort silently.
     pub fn clickHeader(self: *TableView, col_index: usize) void {

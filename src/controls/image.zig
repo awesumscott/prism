@@ -37,6 +37,7 @@ pub const Image = struct {
         .render = renderFn,
         .children = childrenFn,
         // widget = null — no native widget (cell placeholder; pixel backend maps this later)
+        .owner_draw = true,
     };
 
     pub fn init(alt: []const u8) Image {

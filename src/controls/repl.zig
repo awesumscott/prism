@@ -148,6 +148,7 @@ pub fn ReplTyped(
             .render   = renderFn,
             .children = childrenFn,
             // widget = null — cell-composite only
+            .owner_draw = true,
         };
 
         pub fn init() Self {

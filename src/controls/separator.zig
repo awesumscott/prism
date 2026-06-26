@@ -39,6 +39,7 @@ pub const Separator = struct {
         .children = childrenFn,
         .paint = paintFn,
         // widget = null — no native widget (purely visual)
+        .owner_draw = true,
     };
 
     pub fn init() Separator {
