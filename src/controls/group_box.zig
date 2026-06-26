@@ -11,11 +11,15 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 
 pub const GroupBox = struct {
     /// The six pieces of a box frame (same glyph policy as `Border`).
@@ -34,8 +38,13 @@ pub const GroupBox = struct {
     // Frame inset, resolved in measure (one glyph wide × one line tall), reused by arrange.
     inset_w: u16 = 1,
     inset_h: u16 = 1,
+    /// Backend-selection opt-in (the S6 dual-mode, mirroring `Button.native_paint`). When `true` AND the
+    /// active theme is pixel-capable (`Theme.pixel != null`), this GroupBox draws its FRAME + title natively
+    /// via `paintFn` (the classic etched USER32 group box) instead of CellAdapter rasterization. The CELL
+    /// `render` path is UNTOUCHED. The child is NOT painted here (dispatcher descent — see `paintFn`).
+    native_paint: bool = false,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
 
     pub fn init(title: []const u8, child: *Control) GroupBox {
         return .{
@@ -145,6 +154,54 @@ pub const GroupBox = struct {
         const self: *const GroupBox = @fieldParentPtr("control", c);
         return (&self.child)[0..1];
     }
+
+    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
+    /// a cell-only theme NEVER engages (the self-red-team crash case closes here before any pixel primitive).
+    pub fn paintEngages(self: *const GroupBox, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (Projection 2) — the classic USER32 group box: an ETCHED groove frame with
+    /// the title text notched into the top edge (the groove broken where the title sits, the text inked in
+    /// fg over the bg). Draws the FRAME + title only; the child content is descended by the dispatcher.
+    ///
+    /// CHILD DESCENT: this paints ONLY the frame + title, NOT `self.child` (the pixel dispatcher owns child
+    /// descent). The cell `render` descends itself; the pixel `paintControl` does not yet recurse for a mixed
+    /// native/cell subtree (S1's flagged follow-on) — see the OPEN_QUESTION in the slice report.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const GroupBox = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        if (!self.paintEngages(theme)) return; // cell-only / opt-out ⇒ CellAdapter fallback owns it
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+        const m = theme.pixel.?;
+
+        // The etched groove. An explicit fg override forces a single-color frame; otherwise the etched
+        // light/dark pair gives the engraved USER32 look.
+        const lit_c = if (self.fg != .default) painter.resolveColor(self.fg, false) else painter.resolveColor(theme.color(.bevel_light), false);
+        const dark_c = if (self.fg != .default) painter.resolveColor(self.fg, false) else painter.resolveColor(theme.color(.bevel_dark), false);
+        // The groove starts half a line down so the title (which straddles the top edge) can notch into it,
+        // the classic group box geometry: the frame's top runs through the vertical middle of the title row.
+        const line_h = @as(u32, painter.ps.metrics.line_height);
+        const notch_y = line_h / 2; // the groove rides the title's mid-line
+        const frame = PixelRect{ .x = r.x, .y = r.y +| notch_y, .w = r.w, .h = r.h -| notch_y };
+        painter.etchedFrame(frame, lit_c, dark_c);
+
+        // The title, notched into the top edge: clear a gap in the groove (paint bg over it) then ink the
+        // text. Offset by control_pad + a lead-in so it sits inside the left corner, USER32-style.
+        if (self.title.len != 0) {
+            const lead = @as(u32, m.control_pad) +| @as(u32, m.bevel_width) +| 2;
+            const text_w = @as(u32, painter.ps.metrics.textWidth(null, self.title));
+            const bg = painter.resolveColor(theme.color(.bg), true);
+            const title_col = if (self.fg != .default) self.fg else theme.color(.fg);
+            const title_rgba = painter.resolveColor(title_col, false);
+            const tx = r.x +| lead;
+            // Clear the groove behind the title (a small bg gap), then draw the text over it.
+            painter.fillRect(.{ .x = tx -| 1, .y = r.y, .w = text_w +| 2, .h = line_h }, bg);
+            painter.drawText(tx, r.y, self.title, title_rgba, bg);
+        }
+    }
 };
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
@@ -251,4 +308,79 @@ test "GroupBox: cell frame is uniform `border` token even when raised; title sta
     try testing.expectEqual(core.Color.magenta, s.at(right, bottom).fg); // ┘ br (was bevel_dark → invisible)
     try testing.expectEqual(core.Color.magenta, s.at(1, bottom).fg); // bottom edge
     try testing.expectEqual(core.Color.cyan, s.at(2, 0).fg); // the title 'T' still inks fg, not a frame edge
+}
+
+// ── S6: native pixel paint — the etched frame + notched title (rendering Projection 2) ─────────────
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black,    .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan,  .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+fn rgbaOf(col: Color) Rgba {
+    return palette[paletteIndex(col, false)];
+}
+fn paintGroupNative(gb: *GroupBox, ps: *PixelSurface, w: u16, h: u16) void {
+    gb.native_paint = true;
+    gb.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
+    var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
+    gb.control.paint(&painter, gb.control.rect, &native_test_theme);
+}
+
+test "GroupBox native paint: an ETCHED groove frame is drawn (the defining feature) + the title is inked" {
+    var t = TextBlock.init("x");
+    var gb = GroupBox.init("Opts", &t.control);
+    var ps = try PixelSurface.init(testing.allocator, 64, 40);
+    defer ps.deinit(testing.allocator);
+    paintGroupNative(&gb, &ps, 64, 40);
+    const lit = rgbaOf(.cyan); // bevel_light
+    const dark = rgbaOf(.red); // bevel_dark
+    // The groove rides notch_y = line_h/2 down. etchedFrame: outer line dark top/left, inner inverts to lit.
+    const notch_y: u32 = @as(u32, ps.metrics.line_height) / 2;
+    try testing.expectEqual(dark, ps.get(0, notch_y)); // outer groove wall (dark) on the left edge
+    try testing.expectEqual(lit, ps.get(1, notch_y + 1)); // inner groove wall (lit)
+    try testing.expectEqual(lit, ps.get(63, 39)); // outer bottom-right = lit
+    // The title is inked somewhere along the top row (fg = green), notched over the groove.
+    const title = rgbaOf(.green);
+    var found = false;
+    var x: u32 = 0;
+    while (x < 64 and !found) : (x += 1) {
+        var y: u32 = 0;
+        while (y < ps.metrics.line_height) : (y += 1) {
+            if (ps.get(x, y) == title) { found = true; break; }
+        }
+    }
+    try testing.expect(found);
+}
+
+test "GroupBox native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
+    var t = TextBlock.init("x");
+    var gb = GroupBox.init("T", &t.control);
+    var ps = try PixelSurface.init(testing.allocator, 64, 40);
+    defer ps.deinit(testing.allocator);
+    gb.native_paint = true;
+    gb.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 40 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+    };
+    try testing.expect(!gb.paintEngages(&cell_only));
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 40 });
+    gb.control.paint(&painter, gb.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "GroupBox native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var t = TextBlock.init("body");
+    var gb = GroupBox.init("Title", &t.control);
+    var s = try layoutAndRender(&gb, testing.allocator, .{ .w = 30, .h = 5 });
+    defer s.deinit(testing.allocator);
+    try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "┌")); // frame unchanged
+    try testing.expect(std.mem.eql(u8, s.at(2, 0).glyph(), "T")); // title still notched into the top edge
 }

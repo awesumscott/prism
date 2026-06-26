@@ -17,12 +17,16 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 
 pub const Page = struct { title: []const u8, content: *Control };
 
@@ -71,8 +75,14 @@ pub const TabControl = struct {
     sem_tabs: [MAX_TAB_TITLES]Control = undefined,
     /// Combined children slice: sem_tabs[0..n] pointers + the selected page pointer. Rebuilt each call.
     sem_all: [MAX_TAB_TITLES + 1]*Control = undefined,
+    /// Backend-selection opt-in (the S6 dual-mode, mirroring `Button.native_paint`). When `true` AND the
+    /// active theme is pixel-capable (`Theme.pixel != null`), this TabControl draws its tab STRIP + page
+    /// FRAME natively via `paintFn` (raised tabs, the selected one merged into the page panel) instead of
+    /// CellAdapter rasterization. The CELL `render` path is UNTOUCHED. The selected page's content is NOT
+    /// painted here (dispatcher descent — see `paintFn`).
+    native_paint: bool = false,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
 
     pub fn init(pages: []const Page) TabControl {
         return .{
@@ -239,6 +249,69 @@ pub const TabControl = struct {
         for (0..n) |i| self.sem_all[i] = &self.sem_tabs[i];
         self.sem_all[n] = self.pages[sel].content;
         return self.sem_all[0 .. n + 1];
+    }
+
+    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
+    /// a cell-only theme NEVER engages (the self-red-team crash case closes here before any pixel primitive).
+    pub fn paintEngages(self: *const TabControl, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (Projection 2) — the SysTabControl32 look: a strip of raised beveled tabs
+    /// (the selected one drawn merged into the page, no shadow line beneath it) above a beveled page-panel
+    /// frame. The selected page's CONTENT is descended by the dispatcher, not painted here.
+    ///
+    /// CHILD DESCENT: this paints ONLY the strip + page frame, NOT the page content (the pixel dispatcher
+    /// owns child descent). The cell `render` descends the selected page itself; the pixel `paintControl`
+    /// does not yet recurse for a mixed native/cell subtree (S1's flagged follow-on) — see the report's
+    /// OPEN_QUESTION.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const TabControl = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        if (!self.paintEngages(theme)) return; // cell-only / opt-out ⇒ CellAdapter fallback owns it
+        if (rect.w == 0 or rect.h == 0) return;
+        const m = theme.pixel.?;
+
+        const sel = self.selectedIndex();
+        const bv = theme.bevel(.raised);
+        const edge_tl = painter.resolveColor(bv.light, false);
+        const edge_br = painter.resolveColor(bv.dark, false);
+        const face = painter.resolveColor(theme.color(.bg), true);
+        const fg = painter.resolveColor(theme.color(.fg), false);
+        const accent = painter.resolveColor(theme.color(.accent), false);
+
+        const strip_h = @as(u32, painter.ps.metrics.line_height) +| @as(u32, m.control_pad);
+        // 1) The page-panel frame: a raised bevel below the strip (the body the tabs sit atop).
+        const page = PixelRect{
+            .x = rect.x,
+            .y = @as(u32, rect.y) +| strip_h,
+            .w = rect.w,
+            .h = if (@as(u32, rect.h) > strip_h) @as(u32, rect.h) - strip_h else 0,
+        };
+        if (page.w != 0 and page.h != 0) {
+            painter.fillRect(page, face);
+            painter.bevelFrame(page, edge_tl, edge_br, m.bevel_width);
+        }
+
+        // 2) The tab strip: each tab a raised beveled cell. The selected tab is drawn taller (overlapping the
+        // page frame's top edge) and its label inks the accent — the "merged into the page" affordance.
+        var x: u32 = rect.x;
+        const strip_end = @as(u32, rect.x) +| @as(u32, rect.w);
+        for (self.pages, 0..) |p, i| {
+            if (x >= strip_end) break;
+            const text_w = @as(u32, painter.ps.metrics.textWidth(null, p.title));
+            const tab_w = text_w +| (2 *| @as(u32, m.control_pad));
+            const selected = (i == sel);
+            // Selected tab extends one bevel_width lower so it laps the page frame (the merge); unselected
+            // tabs stop at the strip baseline.
+            const tab_h = if (selected) strip_h +| @as(u32, m.bevel_width) else strip_h;
+            const tab = PixelRect{ .x = x, .y = rect.y, .w = @min(tab_w, strip_end -| x), .h = tab_h };
+            painter.fillRect(tab, face);
+            painter.bevelFrame(tab, edge_tl, edge_br, m.bevel_width);
+            const label_col = if (selected) accent else fg;
+            painter.drawText(x +| @as(u32, m.control_pad), @as(u32, rect.y) +| @as(u32, m.control_pad) / 2, p.title, label_col, face);
+            x +|= tab_w;
+        }
     }
 };
 
@@ -455,4 +528,85 @@ test "TabControl a11y: semantic projection emits tab titles + page content (reve
         break :blk cnt;
     };
     try testing.expectEqual(@as(usize, 2), scroll_count);
+}
+
+// ── S6: native pixel paint — the raised tab strip + page panel frame (rendering Projection 2) ──────
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black,    .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan,  .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+fn rgbaOf(col: Color) Rgba {
+    return palette[paletteIndex(col, false)];
+}
+fn paintTabNative(tc: *TabControl, ps: *PixelSurface, w: u16, h: u16) void {
+    tc.native_paint = true;
+    tc.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
+    var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
+    tc.control.paint(&painter, tc.control.rect, &native_test_theme);
+}
+
+test "TabControl native paint: a raised tab STRIP + page panel frame are drawn (the defining feature)" {
+    var a = TextBlock.init("A");
+    var b = TextBlock.init("B");
+    var tc = TabControl.init(&.{
+        .{ .title = "One", .content = &a.control },
+        .{ .title = "Two", .content = &b.control },
+    });
+    var ps = try PixelSurface.init(testing.allocator, 96, 64);
+    defer ps.deinit(testing.allocator);
+    paintTabNative(&tc, &ps, 96, 64);
+    // The first tab's top-left edge inks the lit bevel (cyan) — a raised tab.
+    try testing.expectEqual(rgbaOf(.cyan), ps.get(0, 0));
+    // The selected tab (index 0) inks its label in the accent (yellow) somewhere in the strip row.
+    const accent = rgbaOf(.yellow);
+    var found_accent = false;
+    var y: u32 = 0;
+    while (y < ps.metrics.line_height +| 4 and !found_accent) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 60) : (x += 1) {
+            if (ps.get(x, y) == accent) { found_accent = true; break; }
+        }
+    }
+    try testing.expect(found_accent);
+    // The page panel below the strip carries a bevel frame: its left edge inks the lit bevel. Sample well
+    // below the strip baseline so the selected tab's merge-overlap (which laps the frame's top) is clear.
+    const strip_h: u32 = @as(u32, ps.metrics.line_height) + 4; // control_pad default = 4
+    try testing.expectEqual(rgbaOf(.cyan), ps.get(0, strip_h + 8)); // page frame left edge = lit bevel
+}
+
+test "TabControl native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
+    var a = TextBlock.init("A");
+    var tc = TabControl.init(&.{.{ .title = "One", .content = &a.control }});
+    var ps = try PixelSurface.init(testing.allocator, 96, 64);
+    defer ps.deinit(testing.allocator);
+    tc.native_paint = true;
+    tc.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 64 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+    };
+    try testing.expect(!tc.paintEngages(&cell_only));
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 64 });
+    tc.control.paint(&painter, tc.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "TabControl native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    var a = TextBlock.init("AAA");
+    var b = TextBlock.init("BBB");
+    var tc = TabControl.init(&.{
+        .{ .title = "One", .content = &a.control },
+        .{ .title = "Two", .content = &b.control },
+    });
+    var s = try layoutAndRender(&tc, testing.allocator, 30, 6);
+    defer s.deinit(testing.allocator);
+    // The cell strip still draws " One " starting at column 0 with a space pad (unchanged).
+    try testing.expect(std.mem.eql(u8, s.at(1, 0).glyph(), "O")); // " One" — title after the leading space
+    try testing.expectEqual(core.default_theme.color(.accent), s.at(1, 0).fg); // selected tab inks accent
 }

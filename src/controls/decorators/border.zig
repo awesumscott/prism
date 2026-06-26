@@ -4,11 +4,16 @@
 
 const std = @import("std");
 const core = @import("../../core/core.zig");
+const render = @import("../../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 
 pub const Border = struct {
     /// The six pieces of a box frame.
@@ -39,8 +44,15 @@ pub const Border = struct {
     // reused by arrange. Cell ⇒ 1×1 (the current behaviour); a pixel context ⇒ the glyph/line size.
     inset_w: u16 = 1,
     inset_h: u16 = 1,
+    /// Backend-selection opt-in (the S6 dual-mode, mirroring `Button.native_paint`). When `true` AND the
+    /// active theme is pixel-capable (`Theme.pixel != null`), this Border draws its FRAME natively via
+    /// `paintFn` (S2 PixelPainter primitives) instead of the cell→pixel CellAdapter rasterization. The CELL
+    /// `render` path is UNTOUCHED in either case — this flag only selects the *pixel-backend* draw body. The
+    /// frame's children are NOT painted here (the pixel dispatcher descends — see the child-descent note in
+    /// `paintFn`). S7 generalizes the LEFT operand from this per-control bool to a per-surface backend policy.
+    native_paint: bool = false,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .paint = paintFn };
 
     pub fn init(child: *Control) Border {
         return .{ .control = .{ .vtable = &vtable }, .child = child };
@@ -121,6 +133,56 @@ pub const Border = struct {
     fn childrenFn(c: *const Control) []const *Control {
         const self: *const Border = @fieldParentPtr("control", c);
         return (&self.child)[0..1];
+    }
+
+    /// The backend-select DECISION (mirrors `Button.paintEngages`). Native pixel paint engages only when
+    /// this Border opted in (`native_paint`) AND the active theme is pixel-capable (`Theme.pixel != null`).
+    /// A cell-only theme NEVER engages — so the self-red-team case (cell-only theme must not crash) closes
+    /// at the decision, before any pixel primitive runs.
+    pub fn paintEngages(self: *const Border, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (Projection 2) — draws the FRAME only. `.flat` (the default) draws an etched
+    /// groove (the engraved single-line USER32 `EDGE_ETCHED` look — the native analogue of the plain cell
+    /// frame); `.raised`/`.recessed` draw a bevel whose lit/shadow edges the theme already resolves. The
+    /// interior is left untouched so the child's own paint (descended by the dispatcher) shows through.
+    ///
+    /// CHILD DESCENT: this body paints ONLY the frame — it does NOT recurse into `self.child`. The cell
+    /// `render` descends itself (calls `child.render`), but the pixel dispatcher (`paintControl`) owns child
+    /// descent. As of S6 that descent is NOT yet wired for a mixed native/cell subtree (S1 flagged the
+    /// recursive walk as a follow-on) — see the OPEN_QUESTION in the slice report.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const Border = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        if (!self.paintEngages(theme)) return; // cell-only theme / opt-out ⇒ CellAdapter fallback owns it
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+        // An explicit per-instance fg override forces a single-color frame (the escape hatch) — paint it as a
+        // uniform bevel (both edges the override) so the override still wins in the native projection too.
+        if (self.fg != .default) {
+            const edge = painter.resolveColor(self.fg, false);
+            painter.bevelFrame(r, edge, edge, theme.pixel.?.bevel_width);
+            return;
+        }
+        switch (self.elevation) {
+            .flat => {
+                // Etched groove: the engraved single-line frame (EDGE_ETCHED). Lit = the lit bevel token,
+                // shadow = the shadow token, so the groove reads as engraved against the bg.
+                const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
+                const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+                painter.etchedFrame(r, lit_c, dark_c);
+            },
+            .raised, .recessed => {
+                // The theme resolves which token is lit vs shadow for this elevation; bevelFrame places arg1
+                // on top/left, arg2 on bottom/right — so one call reads convex (raised) or concave (recessed).
+                const bv = theme.bevel(self.elevation);
+                const edge_tl = painter.resolveColor(bv.light, false);
+                const edge_br = painter.resolveColor(bv.dark, false);
+                painter.bevelFrame(r, edge_tl, edge_br, theme.pixel.?.bevel_width);
+            },
+        }
     }
 };
 
@@ -270,4 +332,92 @@ test "Border: .ascii7 falls back to + - | (single) and + = | (double)" {
     try testing.expect(std.mem.eql(u8, s2.at(0, 0).glyph(), "+"));
     try testing.expect(std.mem.eql(u8, s2.at(1, 0).glyph(), "=")); // double horizontal hint
     try testing.expect(std.mem.eql(u8, s2.at(0, 1).glyph(), "|"));
+}
+
+// ── S6: native pixel paint — the etched/beveled frame (rendering Projection 2) ─────────────────────
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+// A pixel-capable theme with DISTINCT bevel tokens so each pixel edge is identifiable.
+const native_test_theme = core.Theme{
+    .bg = .black,    .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan,  .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{}, // pixel metrics at defaults ⇒ native paint is theme-eligible
+};
+fn rgbaOf(col: Color) Rgba {
+    return palette[paletteIndex(col, false)];
+}
+fn paintBorderNative(bd: *Border, ps: *PixelSurface, w: u16, h: u16) void {
+    bd.native_paint = true;
+    bd.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
+    var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
+    bd.control.paint(&painter, bd.control.rect, &native_test_theme);
+}
+
+test "Border native paint: .flat draws an ETCHED groove (dark outer top/left, lit inner) — the defining feature" {
+    var t = TextBlock.init("x");
+    var ps = try PixelSurface.init(testing.allocator, 32, 24);
+    defer ps.deinit(testing.allocator);
+    var bd = Border.init(&t.control); // elevation = .flat (default)
+    paintBorderNative(&bd, &ps, 32, 24);
+    const lit = rgbaOf(.cyan); // bevel_light
+    const dark = rgbaOf(.red); // bevel_dark
+    // etchedFrame: outer 1px line is recessed (dark top/left, lit bottom/right); inner 1px line inverts.
+    try testing.expectEqual(dark, ps.get(0, 0)); // outer top-left = dark (the engraved groove's outer wall)
+    try testing.expectEqual(lit, ps.get(1, 1)); // inner inset line = lit (the groove's inner wall)
+    try testing.expectEqual(lit, ps.get(31, 23)); // outer bottom-right = lit
+}
+
+test "Border native paint: .raised draws a convex bevel — lit top/left, shadow bottom/right" {
+    var t = TextBlock.init("x");
+    var ps = try PixelSurface.init(testing.allocator, 32, 24);
+    defer ps.deinit(testing.allocator);
+    var bd = Border.init(&t.control);
+    bd.elevation = .raised;
+    paintBorderNative(&bd, &ps, 32, 24);
+    try testing.expectEqual(rgbaOf(.cyan), ps.get(0, 0)); // top/left lit (bevel_light)
+    try testing.expectEqual(rgbaOf(.red), ps.get(31, 23)); // bottom/right shadow (bevel_dark)
+}
+
+test "Border native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
+    var t = TextBlock.init("x");
+    var ps = try PixelSurface.init(testing.allocator, 32, 24);
+    defer ps.deinit(testing.allocator);
+    var bd = Border.init(&t.control);
+    bd.native_paint = true;
+    bd.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 24 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+    };
+    try testing.expect(!bd.paintEngages(&cell_only));
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 24 });
+    bd.control.paint(&painter, bd.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "Border native paint: opt-OUT (native_paint=false) does not engage even with a pixel theme" {
+    var t = TextBlock.init("x");
+    var ps = try PixelSurface.init(testing.allocator, 32, 24);
+    defer ps.deinit(testing.allocator);
+    var bd = Border.init(&t.control); // native_paint defaults false
+    try testing.expect(!bd.paintEngages(&native_test_theme));
+    bd.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 24 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 24 });
+    bd.control.paint(&painter, bd.control.rect, &native_test_theme);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "Border native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var t = TextBlock.init("hi");
+    var bd = Border.init(&t.control);
+    var s = try renderBox(&bd, testing.allocator); // default theme: border = green
+    defer s.deinit(testing.allocator);
+    try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "┌")); // frame unchanged
+    try testing.expectEqual(core.Color.green, s.at(0, 0).fg); // inks the border token
+    try testing.expect(std.mem.eql(u8, s.at(1, 1).glyph(), "h")); // child content present
 }
