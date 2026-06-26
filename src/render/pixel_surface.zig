@@ -309,6 +309,11 @@ pub const PixelSurface = struct {
     theme: *const PixelTheme = &default_pixel_theme,
     /// The font metrics in use for `drawTextPixel` and the `CellAdapter`.
     metrics: FontMetrics = font8x8_metrics,
+    /// The per-surface render-backend policy (arc S7): theme-default + a program-override (`override`).
+    /// `.{}` (the default) follows the theme default — native on a pixel theme, cell otherwise. A program
+    /// sets `.backend_policy = .{ .override = .cell }` (or `.native`) to force a backend; `paintSurface`
+    /// resolves it. Per-surface, never global (multi-window mixed-mode — the purity rule).
+    backend_policy: BackendPolicy = .{},
 
     /// Allocate a new `PixelSurface` with its own pixel buffer (`pitch = width`).
     pub fn init(alloc: std.mem.Allocator, width: u32, height: u32) !PixelSurface {
@@ -649,6 +654,45 @@ pub fn lerpRgba(c0: Rgba, c1: Rgba, i: u32, span: u32) Rgba {
     return (r << 16) | (g << 8) | b;
 }
 
+// ── Backend selection — theme-default + program-override, per-surface (arc S7) ─────────────────────
+
+/// The two render backends a `PixelSurface` can drive a control through (rendering-projections.md §"The
+/// native-widget arc", "Backend selection"). `.cell` rasterizes the control's cell `render` body to pixels
+/// (the `CellAdapter` path — the terminal look, first-class); `.native` dispatches the control's optional
+/// `paint` body (the self-rendered graphical widget). This is the EFFECTIVE backend a `BackendPolicy`
+/// resolves to for a given theme — distinct from a control's per-instance `native_paint` opt-in, which is
+/// the FINER gate that runs INSIDE a control's `paint` body once `.native` is chosen for the surface.
+pub const Backend = enum { cell, native };
+
+/// `BackendPolicy` — the per-surface render-backend selection (arc S7). It LAYERS two inputs:
+///
+///   1. **theme-default**: a pixel-capable theme (`Theme.pixel != null`) defaults to `.native`; a cell-only
+///      theme (`pixel == null`) is ALWAYS `.cell` (it has no pixel metrics to paint with — a force-native
+///      override on a cell theme can't manufacture them, so it still resolves `.cell`, falling back cleanly).
+///   2. **program-override** (`override`): a program may force a backend for a surface independent of the
+///      theme default — `.cell` to keep a terminal look on a native theme, or `.native` to request the
+///      graphical look. The override NEVER beats the cell-theme veto (see #1): selection can't conjure
+///      pixel metrics a theme doesn't carry.
+///
+/// Per-surface, never global (multi-window mixed-mode — the purity rule, rendering-projections.md). The
+/// default policy (`.{}` — no override) reproduces the theme-default: native on a pixel theme, cell otherwise.
+/// This is ORTHOGONAL to a control's `native_paint`: the policy picks the surface's MODE; a control that
+/// opted OUT (`native_paint = false`, so its `paintEngages` is false) still force-falls to its cell render
+/// even on a `.native` surface — the per-control opt-out survives, layered beneath the surface policy.
+pub const BackendPolicy = struct {
+    /// Program-override: `null` = follow the theme default; otherwise force this backend (subject to the
+    /// cell-theme veto in `resolve`).
+    override: ?Backend = null,
+
+    /// Resolve the effective backend for `theme`. A cell-only theme (`pixel == null`) is ALWAYS `.cell`
+    /// regardless of the override (no pixel metrics to paint with). Otherwise the override wins; absent an
+    /// override, a pixel-capable theme defaults to `.native`.
+    pub fn resolve(self: BackendPolicy, theme: *const core.Theme) Backend {
+        if (theme.pixel == null) return .cell; // cell theme: no pixel metrics ⇒ cell, always (the veto)
+        return self.override orelse .native; // pixel theme: override wins, else default native
+    }
+};
+
 // ── paintControl — the Projection-2 dispatch (paint-if-present, else CellAdapter) ─────────────────
 
 /// Render `root` into `ps` on the PIXEL backend, the dual-mode seam (rendering-projections.md §"The
@@ -657,10 +701,12 @@ pub fn lerpRgba(c0: Rgba, c1: Rgba, i: u32, span: u32) Rgba {
 /// `CellAdapter` cell→pixel rasterization (`adapter` must already hold `root`'s rendered cells — the
 /// caller renders the cell tree into `adapter.surface` first; see the fallback overload below).
 ///
-/// This is the SEAM only (arc S1): per-control `paint` bodies are S4+, and recursion into children for
-/// a mixed paint/fallback tree is a follow-on (today's controls are flat at this layer or fully cell).
-/// `theme` is the cell appearance theme (`PixelTheme` colors live on `ps`; `theme` supplies the
-/// semantic tokens + `bevel(elevation)` an S2 paint body reads).
+/// This is the PURE SEAM (arc S1): it dispatches ONLY on `root.hasPaint()`, with no backend policy — a
+/// control that carries a `paint` body is always painted. For the S7 LAYERED selection (theme-default +
+/// per-surface program-override), call `paintControlPolicy` instead: it resolves a `BackendPolicy` to an
+/// effective `Backend` first, so a force-cell surface (or a cell theme) flushes the adapter EVEN for a
+/// paint-capable control. `theme` is the cell appearance theme (`PixelTheme` colors live on `ps`; `theme`
+/// supplies the semantic tokens + `bevel(elevation)` an S2 paint body reads).
 pub fn paintControl(
     root: *const core.Control,
     ps: *PixelSurface,
@@ -675,6 +721,54 @@ pub fn paintControl(
         // Fallback: the control rendered its cells into `adapter.surface`; rasterize them to pixels.
         adapter.flush();
     }
+}
+
+/// Render `root` into `ps` under an explicit S7 `BackendPolicy` — the LAYERED dual-mode dispatch
+/// (rendering-projections.md §"The native-widget arc", "Backend selection"). Resolves `policy` against
+/// `theme` to an effective `Backend`, then:
+///
+///   * `.native` AND `root.hasPaint()` ⇒ dispatch the control's `paint` body (the graphical widget). The
+///     control's own `paintEngages` (its per-instance `native_paint` opt-in × `theme.pixel != null`) is the
+///     FINER gate inside that body: a control that opted out leaves the painter untouched, so its already-
+///     rendered cells (the caller flushed nothing yet) stay — see the note below.
+///   * otherwise ⇒ `adapter.flush()` (the CellAdapter rasterization — the first-class cell look). This is the
+///     path a force-cell surface, a cell theme, OR a paintless control takes.
+///
+/// **Why this closes the gap the pure `paintControl` left:** `paintControl` paints whenever `hasPaint()`,
+/// so a paint-capable control whose `paintEngages` is false (cell theme / opt-out) would no-op its `paint`
+/// body AND skip the flush — drawing NOTHING. Routing the cell decision through the policy here flushes the
+/// adapter for that control instead, so the cell render always lands. The dual-mode invariant (a cell theme
+/// or a force-cell surface renders IDENTICALLY to the cell path) holds at the dispatch, not just per control.
+///
+/// The caller must have rendered `root`'s cell tree into `adapter.surface` BEFORE calling (same contract as
+/// `paintControl`'s fallback) so the cell branch has cells to flush.
+pub fn paintControlPolicy(
+    root: *const core.Control,
+    ps: *PixelSurface,
+    theme: *const core.Theme,
+    adapter: *CellAdapter,
+    policy: BackendPolicy,
+) void {
+    const backend = policy.resolve(theme);
+    if (backend == .native and root.hasPaint()) {
+        const r = root.rect; // arranged PIXEL rect (measured/arranged on a pixel LayoutContext)
+        var painter = PixelPainter.init(ps, .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h });
+        root.paint(&painter, root.rect, theme);
+    } else {
+        adapter.flush();
+    }
+}
+
+/// `paintControlPolicy` driving the SURFACE's own `backend_policy` field — the ergonomic entry point for a
+/// program that set its backend choice on the surface once (rather than threading a policy per call). Equal
+/// to `paintControlPolicy(root, ps, theme, adapter, ps.backend_policy)`.
+pub fn paintSurface(
+    root: *const core.Control,
+    ps: *PixelSurface,
+    theme: *const core.Theme,
+    adapter: *CellAdapter,
+) void {
+    paintControlPolicy(root, ps, theme, adapter, ps.backend_policy);
 }
 
 // ── CellAdapter ─────────────────────────────────────────────────────────────────────────────────
@@ -1264,6 +1358,196 @@ test "paint seam: the CELL backend is unaffected — a control with paint() stil
     try testing.expectEqual(core.Color.red, s.at(0, 0).fg);
     // And `hasPaint` is true (the dual-mode control really does carry both bodies).
     try testing.expect(stub.control.hasPaint());
+}
+
+// ── S7 backend selection: theme-default + program-override, per-surface ───────────────────────────
+
+/// A native (pixel-capable) theme for the S7 tests: a `Theme` whose `pixel` is non-null, so
+/// `BackendPolicy.resolve` defaults it to `.native`. Cell tokens mirror `theme.default` so a cell render of
+/// the same control is identical to the cell-theme case (the dual-mode invariant rests on this).
+const s7_native_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    .pixel = .{}, // non-null ⇒ pixel-capable ⇒ theme default is .native
+};
+/// A cell-only theme (the same cell tokens, `pixel == null`) — `resolve` ALWAYS yields `.cell` for it.
+const s7_cell_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    // .pixel left null ⇒ cell-only.
+};
+
+test "BackendPolicy.resolve: theme-default — pixel theme → native, cell theme → cell" {
+    // No override: a pixel-capable theme defaults to native; a cell theme is always cell.
+    const p = BackendPolicy{};
+    try testing.expectEqual(Backend.native, p.resolve(&s7_native_theme));
+    try testing.expectEqual(Backend.cell, p.resolve(&s7_cell_theme));
+}
+
+test "BackendPolicy.resolve: program-override — force-cell on a native theme yields cell" {
+    // A program forces the terminal look on a pixel theme.
+    const p = BackendPolicy{ .override = .cell };
+    try testing.expectEqual(Backend.cell, p.resolve(&s7_native_theme));
+}
+
+test "BackendPolicy.resolve: force-native on a cell theme STILL resolves cell (the veto)" {
+    // The cell-theme veto: no pixel metrics to paint with ⇒ force-native can't conjure them ⇒ cell.
+    const p = BackendPolicy{ .override = .native };
+    try testing.expectEqual(Backend.cell, p.resolve(&s7_cell_theme));
+    // And force-native on a pixel theme of course resolves native.
+    try testing.expectEqual(Backend.native, p.resolve(&s7_native_theme));
+}
+
+test "paintControlPolicy: theme-default native engages native paint (paint body ran, not the adapter)" {
+    var ps = try PixelSurface.init(testing.allocator, 16, 16);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    var stub = PaintStub.init();
+    stub.control.arrange(.{ .x = 2, .y = 3, .w = 10, .h = 8 });
+
+    // Native theme + default policy (no override) ⇒ resolve native ⇒ paint() runs (PaintStub fills accent).
+    paintControlPolicy(&stub.control, &ps, &s7_native_theme, &adapter, .{});
+
+    try testing.expect(stub.painted);
+    try testing.expect(!stub.rendered_cells); // the cell path was NOT reached via the dispatch
+    const accent = default_pixel_theme.color(.accent);
+    try testing.expectEqual(accent, ps.get(2, 3)); // the paint body filled the rect
+}
+
+test "paintControlPolicy: force-cell override yields cell even on a native theme + paint-capable control" {
+    // The program forces .cell on a pixel theme; a paint-capable control must NOT paint — its cells flush.
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var ps = try PixelSurface.init(testing.allocator, 16, 8); // 2×1 cell grid at 8×8
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    // PaintStub's cell render writes 'X' (red) at (0,0); render it into the adapter first (caller contract).
+    var stub = PaintStub.init();
+    stub.control.arrange(.{ .x = 0, .y = 0, .w = 2, .h = 1 });
+    stub.control.render(&adapter.surface);
+
+    paintControlPolicy(&stub.control, &ps, &s7_native_theme, &adapter, .{ .override = .cell });
+
+    // The dispatch chose cell: the adapter flushed the 'X' cell; paint() never ran.
+    try testing.expect(!stub.painted);
+    // 'X' (0x58) row 0 = 0x7C = 0b01111100: cols 1..5 lit. Red ANSI = 0xAA0000. Proves the cell flush landed.
+    const red = default_palette[paletteIndex(.red, false)];
+    try testing.expectEqual(red, ps.get(1, 0)); // 'X' col 1 lit
+}
+
+test "paintControlPolicy: force-native + cell theme can't paint (no theme.pixel) → cell fallback, no crash" {
+    // The hardest cell-theme case: force-native, but the theme has no pixel metrics. resolve() vetoes to
+    // .cell, so the adapter flushes the control's cells — clean fallback, never a paint into a null-pixel theme.
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var ps = try PixelSurface.init(testing.allocator, 16, 8);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    var stub = PaintStub.init();
+    stub.control.arrange(.{ .x = 0, .y = 0, .w = 2, .h = 1 });
+    stub.control.render(&adapter.surface);
+
+    paintControlPolicy(&stub.control, &ps, &s7_cell_theme, &adapter, .{ .override = .native });
+
+    try testing.expect(!stub.painted); // the cell-theme veto blocked native dispatch
+    const red = default_palette[paletteIndex(.red, false)];
+    try testing.expectEqual(red, ps.get(1, 0)); // the cells flushed (clean fallback)
+}
+
+test "paintControlPolicy: a paintless control always flushes the adapter (any policy)" {
+    // A control with NO paint vtable: even a native theme + force-native resolves to the adapter (hasPaint
+    // is false). Proves the dispatch never tries to paint a control that can't.
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+    var ps = try PixelSurface.init(testing.allocator, 16, 8);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    var tb = NoPaintStub.init(); // 'h' cell, no paint vtable
+    tb.control.arrange(.{ .x = 0, .y = 0, .w = 2, .h = 1 });
+    tb.control.render(&adapter.surface);
+
+    paintControlPolicy(&tb.control, &ps, &s7_native_theme, &adapter, .{ .override = .native });
+
+    // 'h' (0x68) row 0 = 0xE0 → cols 0,1,2 lit. Proves the adapter flushed.
+    const fg = default_pixel_theme.fg;
+    try testing.expectEqual(fg, ps.get(0, 0));
+}
+
+test "paintSurface: drives the surface's own backend_policy field" {
+    // The ergonomic entry point: a program sets `ps.backend_policy` once; paintSurface resolves it.
+    var ps = try PixelSurface.init(testing.allocator, 16, 16);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    var stub = PaintStub.init();
+    stub.control.arrange(.{ .x = 0, .y = 0, .w = 8, .h = 8 });
+
+    // Default field (.{}) on a native theme ⇒ native ⇒ paint runs.
+    ps.backend_policy = .{};
+    paintSurface(&stub.control, &ps, &s7_native_theme, &adapter);
+    try testing.expect(stub.painted);
+}
+
+test "S7 dual-mode invariant: a force-cell surface produces IDENTICAL pixels to a cell theme (real Button)" {
+    // The self-red-team case end-to-end with a REAL paint-capable control. A native-capable Button on a
+    // pixel theme but a force-cell surface MUST yield the exact pixels as the same Button on a cell theme
+    // (default policy). Both must equal the pure CellAdapter rasterization — no control loses its cell render.
+    const ctrls = @import("../controls/controls.zig");
+    core.glyphs.force(.unicode);
+    defer core.glyphs.mode = .auto;
+
+    // ── A) native theme, FORCE-CELL override ──
+    var a = ctrls.Button.init("Go", &.{});
+    a.native_paint = true; // opted in — but the surface forces cell, so it must NOT paint native
+    a.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 1 }); // "[ Go ]" = 6 cols
+    var ps_a = try PixelSurface.init(testing.allocator, 48, 8); // 6×1 cells at 8px
+    defer ps_a.deinit(testing.allocator);
+    ps_a.theme = &default_pixel_theme;
+    var adapter_a = try CellAdapter.init(testing.allocator, &ps_a);
+    defer adapter_a.deinit(testing.allocator);
+    a.control.render(&adapter_a.surface);
+    paintControlPolicy(&a.control, &ps_a, &s7_native_theme, &adapter_a, .{ .override = .cell });
+
+    // ── B) cell theme, default policy (no override) ──
+    var b = ctrls.Button.init("Go", &.{});
+    b.native_paint = true; // identical control; the cell theme alone must keep it cell
+    b.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 1 });
+    var ps_b = try PixelSurface.init(testing.allocator, 48, 8);
+    defer ps_b.deinit(testing.allocator);
+    ps_b.theme = &default_pixel_theme;
+    var adapter_b = try CellAdapter.init(testing.allocator, &ps_b);
+    defer adapter_b.deinit(testing.allocator);
+    b.control.render(&adapter_b.surface);
+    paintControlPolicy(&b.control, &ps_b, &s7_cell_theme, &adapter_b, .{});
+
+    // Pixel-for-pixel identical — the force-cell native surface == the cell-theme surface.
+    try testing.expectEqualSlices(u32, ps_b.pixels, ps_a.pixels);
+
+    // And both equal the pure CellAdapter rasterization (no native paint slipped in anywhere).
+    var c = ctrls.Button.init("Go", &.{}); // native_paint = false: a plain cell button
+    c.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 1 });
+    var ps_c = try PixelSurface.init(testing.allocator, 48, 8);
+    defer ps_c.deinit(testing.allocator);
+    ps_c.theme = &default_pixel_theme;
+    var adapter_c = try CellAdapter.init(testing.allocator, &ps_c);
+    defer adapter_c.deinit(testing.allocator);
+    c.control.render(&adapter_c.surface);
+    adapter_c.flush();
+    try testing.expectEqualSlices(u32, ps_c.pixels, ps_a.pixels);
 }
 
 test "PixelPainter: draws are clipped to the control's arranged rect" {
