@@ -8,6 +8,30 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — native-render glyphs + measure chrome + win32 backend wave (2026-06-26, `main`)
+A parallel fan-out advancing the Projection-2 (self-rendered) and Projection-3 (win32-hosted) arcs. Full prism
+gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
+- **Geometric primitives in the S5/S9 controls** (01KW1P) — `fillTriangle`/`strokeLine`/`fillCircle` (from
+  01KW1FGEK) replace the `fillRect` approximations across 8 controls: combo/picker/date drop-arrows + numeric/
+  time spin chevrons → triangles, tag `×` → crossing strokes, tree branch markers + indent guides → strokes,
+  Radio + avatar → discs (`fillCircle` + `strokeCircle` ring). CellAdapter fallback untouched (dual-mode
+  preserved); the one corner-pixel avatar test moved to an interior sample.
+- **PixelMetrics threaded into the native MEASURE pivot** (01KW1N1) — `LayoutContext.pixel` + the
+  `nativeControlH`/`nativeIndicatorH` helpers add bevel + pad chrome to the measured row, fixing the
+  sliver-button (a native button measured `line_height` px tall and the bevel ate it). 9 controls updated; the
+  cell projection is byte-identical (`pixel == null` → bare `line_height`). New `pixel_surface.layoutContextNative`
+  factory injects the metrics without changing the existing `layoutContext` signature.
+- **win32 backend enrich** — List native selection (`LBN_SELCHANGE`→`setSelected`, `LBN_DBLCLK`→confirm;
+  01KW1820W); native-mode pointer wiring (`WM_LBUTTONDOWN`→`hitTest`→`pointerDown`; 01KW1820E); TabControl
+  per-page show/hide HWND cache, no full-subtree re-realize per switch (01KW18210); a Rebar/ReBarWindow32
+  ToolBar container, new `rebar.zig` (01KW1820K); owner-draw composites made interactive — click-forward
+  through the pointer path, `owner_draw=true` on 18 composites, `WM_NOTIFY` TVN/LVN cursor routing +
+  `TreeView`/`TableView` `fromControl`+`setCursor` (01KW1820R; incremental `sync()` content diff + a fuller
+  owner-draw font deferred as follow-ons).
+- **MessageBox ↔ ModalState** (01KW18128) — verified already wired into the OverlayLayer host loop (24bb539):
+  the modal renders last as a surface painter (wins every cell it covers) and keys route to `modal.step` while
+  open. No new code; the integration + tests + export confirmed against HEAD.
+
 ## prism — pixel dispatch recurses the control tree: native frames + cell/native children compose (2026-06-26, `main`)
 Closed the gap S1/S6/S9 flagged: the Projection-2 pixel dispatch (`render/pixel_surface.zig`) was **flat** —
 it painted the ROOT (if native) then `else` flushed the whole `CellAdapter` for the entire tree, so a native
