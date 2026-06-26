@@ -1,7 +1,18 @@
-//! scheduling — the dirty-flag frame scheduler (sub-barrel). Grows here: animation ticks, timers.
+//! scheduling — the dirty-flag frame scheduler + the animation frame clock (sub-barrel).
+//! Grows here: animation ticks, timers.
 
 pub const Scheduler = @import("scheduler.zig").Scheduler;
+// ── animation frame clock ──────────────────────────────────────────────────────────────────────
+const frame_clock = @import("frame_clock.zig");
+pub const FrameClock = frame_clock.FrameClock;
+pub const Transition = frame_clock.Transition;
+pub const MAX_TRANSITIONS = frame_clock.MAX_TRANSITIONS;
+pub const EaseFn = frame_clock.EaseFn;
+pub const easeLinear = frame_clock.easeLinear;
+pub const easeOutQuad = frame_clock.easeOutQuad;
+pub const easeInOutCubic = frame_clock.easeInOutCubic;
 
 test {
     _ = @import("scheduler.zig");
+    _ = @import("frame_clock.zig");
 }

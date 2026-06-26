@@ -208,6 +208,15 @@ pub const hitTest = @import("input/input.zig").hitTest; // pointer → topmost c
 pub const pointerDown = @import("input/input.zig").pointerDown; // hit-test + cap-checked .invoke route (click)
 pub const pointerMove = @import("input/input.zig").pointerMove; // hit-test + hover transition (returns hovered)
 pub const Scheduler = @import("scheduling/scheduling.zig").Scheduler;
+// ── frame clock (animation ticks for hover/press/focus transitions) ────────────────────────────
+const scheduling = @import("scheduling/scheduling.zig");
+pub const FrameClock = scheduling.FrameClock; // tick-driven animation clock; quiesces when idle
+pub const Transition = scheduling.Transition; // one in-flight affordance transition (t ∈ [0,1])
+pub const MAX_TRANSITIONS = scheduling.MAX_TRANSITIONS; // max concurrent transitions (16)
+pub const EaseFn = scheduling.EaseFn; // fn(f32) f32 — normalized easing function
+pub const easeLinear = scheduling.easeLinear; // identity (useful for tests)
+pub const easeOutQuad = scheduling.easeOutQuad; // fast-in / decelerate (hover-in)
+pub const easeInOutCubic = scheduling.easeInOutCubic; // symmetric S-curve (focus-ring fade)
 const semantic = @import("semantic/semantic.zig");
 pub const semanticView = semantic.semanticView;
 pub const SemanticText = semantic.SemanticText;
