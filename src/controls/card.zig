@@ -12,11 +12,15 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const glyphs = core.glyphs;
 
 pub const Card = struct {
@@ -36,12 +40,19 @@ pub const Card = struct {
     // Frame inset in layout units, resolved in measure, reused in arrange.
     inset_w: u16 = 1,
     inset_h: u16 = 1,
+    /// Backend-selection opt-in (the S6 dual-mode, mirroring `Button.native_paint`). When `true` AND the
+    /// active theme is pixel-capable (`Theme.pixel != null`), this Card draws its raised PANEL SURFACE
+    /// natively via `paintFn` (a filled, beveled container — the "plain filled/raised container surface" of
+    /// the S6 scope) instead of CellAdapter rasterization. The CELL `render` path is UNTOUCHED. The content
+    /// child is NOT painted here (dispatcher descent — see `paintFn`).
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
+        .paint = paintFn,
         // widget = null — composite cell only; no native mapping. `owner_draw` ⇒ the native (USER32)
         // backend paints it via the cell→DIB fallback (its frame + title + child rasterized to pixels)
         // instead of leaving it blank.
@@ -167,6 +178,54 @@ pub const Card = struct {
         const self_mut: *Card = @constCast(self);
         return @as(*[1]*Control, @ptrCast(&self_mut.child))[0..1];
     }
+
+    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
+    /// a cell-only theme NEVER engages (the self-red-team crash case closes here before any pixel primitive).
+    pub fn paintEngages(self: *const Card, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (Projection 2) — the raised PANEL surface: a filled face inside a raised (or
+    /// `.recessed`/`.flat`) beveled frame, with the optional title inked at the top of the interior. The
+    /// "plain filled/raised container surface" of the S6 scope (USER32 `Static`-frame / a material card).
+    /// The content child is descended by the dispatcher, not painted here.
+    ///
+    /// CHILD DESCENT: this paints ONLY the surface + frame + title, NOT `self.child` (the pixel dispatcher
+    /// owns child descent). The cell `render` descends the child itself; the pixel `paintControl` does not
+    /// yet recurse for a mixed native/cell subtree (S1's flagged follow-on) — see the report's OPEN_QUESTION.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const Card = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        if (!self.paintEngages(theme)) return; // cell-only / opt-out ⇒ CellAdapter fallback owns it
+
+        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+        if (r.w == 0 or r.h == 0) return;
+        const m = theme.pixel.?;
+
+        // 1) Fill the panel face with the theme bg (the raised surface the children sit on).
+        const face = painter.resolveColor(theme.color(.bg), true);
+        painter.fillRect(r, face);
+
+        // 2) The frame. An explicit fg override forces a single-color frame; otherwise the theme resolves
+        //    lit/shadow for the card's elevation (default `.raised` ⇒ convex; `.flat` ⇒ the plain border).
+        if (self.fg != .default) {
+            const edge = painter.resolveColor(self.fg, false);
+            painter.bevelFrame(r, edge, edge, m.bevel_width);
+        } else {
+            const bv = theme.bevel(self.elevation);
+            const edge_tl = painter.resolveColor(bv.light, false);
+            const edge_br = painter.resolveColor(bv.dark, false);
+            painter.bevelFrame(r, edge_tl, edge_br, m.bevel_width);
+        }
+
+        // 3) The optional title, inked just inside the top-left of the face (in fg, or the override).
+        if (self.title.len != 0) {
+            const title_col = if (self.fg != .default) self.fg else theme.color(.fg);
+            const title_rgba = painter.resolveColor(title_col, false);
+            const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
+            painter.drawText(r.x +| pad, r.y +| pad, self.title, title_rgba, face);
+        }
+    }
 };
 
 // ── tests ──────────────────────────────────────────────────────────────────────────────────────────
@@ -247,4 +306,90 @@ test "Card: name is set to the title" {
     var tb = TextBlock.init("x");
     const card = Card.init("MyCard", &tb.control);
     try testing.expectEqualStrings("MyCard", card.control.name);
+}
+
+// ── S6: native pixel paint — the raised filled panel surface (rendering Projection 2) ──────────────
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .blue,     .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan,  .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+fn rgbaOf(col: Color) Rgba {
+    return palette[paletteIndex(col, false)];
+}
+fn rgbaBgOf(col: Color) Rgba {
+    return palette[paletteIndex(col, true)];
+}
+fn paintCardNative(card: *Card, ps: *PixelSurface, w: u16, h: u16) void {
+    card.native_paint = true;
+    card.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
+    var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
+    card.control.paint(&painter, card.control.rect, &native_test_theme);
+}
+
+test "Card native paint: a filled raised PANEL surface — bg face + raised bevel frame (the defining feature)" {
+    var tb = TextBlock.init("x");
+    var card = Card.init("", &tb.control); // elevation = .raised (default)
+    var ps = try PixelSurface.init(testing.allocator, 48, 32);
+    defer ps.deinit(testing.allocator);
+    paintCardNative(&card, &ps, 48, 32);
+    // Raised bevel: top/left lit (cyan), bottom/right shadow (red).
+    try testing.expectEqual(rgbaOf(.cyan), ps.get(0, 0));
+    try testing.expectEqual(rgbaOf(.red), ps.get(47, 31));
+    // The interior face is filled with the theme bg (blue) — a plain filled surface.
+    try testing.expectEqual(rgbaBgOf(.blue), ps.get(24, 16));
+}
+
+test "Card native paint: the optional title is inked over the face" {
+    var tb = TextBlock.init("x");
+    var card = Card.init("Hdr", &tb.control);
+    var ps = try PixelSurface.init(testing.allocator, 64, 32);
+    defer ps.deinit(testing.allocator);
+    paintCardNative(&card, &ps, 64, 32);
+    const title = rgbaOf(.green); // fg
+    var found = false;
+    var y: u32 = 0;
+    while (y < 20 and !found) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 40) : (x += 1) {
+            if (ps.get(x, y) == title) { found = true; break; }
+        }
+    }
+    try testing.expect(found);
+}
+
+test "Card native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
+    var tb = TextBlock.init("x");
+    var card = Card.init("T", &tb.control);
+    var ps = try PixelSurface.init(testing.allocator, 48, 32);
+    defer ps.deinit(testing.allocator);
+    card.native_paint = true;
+    card.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 32 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+    };
+    try testing.expect(!card.paintEngages(&cell_only));
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 32 });
+    card.control.paint(&painter, card.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "Card native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    glyphs.force(.unicode);
+    defer glyphs.mode = .auto;
+    var tb = TextBlock.init("body");
+    var card = Card.init("Hdr", &tb.control);
+    const d = card.control.measure(.{ .w = 30, .h = 8 }, core.layout.cell);
+    card.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+    var s = try Surface.init(testing.allocator, d.w, d.h);
+    defer s.deinit(testing.allocator);
+    card.control.render(&s);
+    try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "┌")); // frame corner unchanged
+    try testing.expect(std.mem.eql(u8, s.at(1, 1).glyph(), "H")); // title row in the interior unchanged
 }

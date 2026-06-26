@@ -22,10 +22,15 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
+const Color = core.Color;
+const Theme = core.Theme;
 const glyphs = core.glyphs;
 
 pub const Orientation = @import("panels/stack_panel.zig").Orientation;
@@ -49,12 +54,18 @@ pub const SplitView = struct {
     drag_active: bool = false,
     /// Cached child list — always both children.
     _children_buf: [2]*Control = undefined,
+    /// Backend-selection opt-in (the S6 dual-mode, mirroring `Button.native_paint`). When `true` AND the
+    /// active theme is pixel-capable (`Theme.pixel != null`), this SplitView draws its divider SASH natively
+    /// via `paintFn` (a beveled raised grip) instead of CellAdapter rasterization. The CELL `render` path is
+    /// UNTOUCHED. The two child panes are NOT painted here (dispatcher descent — see `paintFn`).
+    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
+        .paint = paintFn,
         // widget = null — composite layout; no direct native mapping
     };
 
@@ -287,6 +298,54 @@ pub const SplitView = struct {
         m._children_buf[0] = self.first;
         m._children_buf[1] = self.second;
         return m._children_buf[0..2];
+    }
+
+    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
+    /// a cell-only theme NEVER engages (the self-red-team crash case closes here before any pixel primitive).
+    pub fn paintEngages(self: *const SplitView, theme: *const Theme) bool {
+        return self.native_paint and theme.pixel != null;
+    }
+
+    /// Pixel-paint vtable body (Projection 2) — draws the divider SASH only: a raised beveled grip at the
+    /// split position (a wider, 3-D grip than the 1-cell cell divider). The two child panes are descended by
+    /// the dispatcher, not painted here.
+    ///
+    /// CHILD DESCENT: this paints ONLY the sash, NOT `first`/`second` (the pixel dispatcher owns child
+    /// descent). The cell `render` descends both children itself; the pixel `paintControl` does not yet
+    /// recurse for a mixed native/cell subtree (S1's flagged follow-on) — see the OPEN_QUESTION in the report.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const SplitView = @fieldParentPtr("control", c);
+        const painter = PixelPainter.from(painter_opaque);
+        if (!self.paintEngages(theme)) return; // cell-only / opt-out ⇒ CellAdapter fallback owns it
+        if (rect.w == 0 or rect.h == 0) return;
+        const m = theme.pixel.?;
+
+        // The sash is a raised bevel: lit top/left, shadow bottom/right (a 3-D grip). Width = a few px around
+        // the divider line so it reads as a draggable handle (the cell divider is 1 cell; pixel gives a grip).
+        const bv = theme.bevel(.raised);
+        const edge_tl = painter.resolveColor(bv.light, false);
+        const edge_br = painter.resolveColor(bv.dark, false);
+        const face = painter.resolveColor(theme.color(.border), false);
+        const grip = @max(@as(u32, m.bevel_width) *| 2, 4); // sash thickness in px
+
+        switch (self.orientation) {
+            .horizontal => {
+                // Vertical sash: a grip-wide column, full height, centered on the divider line.
+                const first_w = firstExtent(rect.w, self.clampRatio(self.ratio));
+                const div_x = @as(u32, rect.x) +| @as(u32, first_w);
+                const sash = PixelRect{ .x = div_x, .y = rect.y, .w = grip, .h = rect.h };
+                painter.fillRect(sash, face);
+                painter.bevelFrame(sash, edge_tl, edge_br, m.bevel_width);
+            },
+            .vertical => {
+                // Horizontal sash: a grip-tall row, full width, centered on the divider line.
+                const first_h = firstExtent(rect.h, self.clampRatio(self.ratio));
+                const div_y = @as(u32, rect.y) +| @as(u32, first_h);
+                const sash = PixelRect{ .x = rect.x, .y = div_y, .w = rect.w, .h = grip };
+                painter.fillRect(sash, face);
+                painter.bevelFrame(sash, edge_tl, edge_br, m.bevel_width);
+            },
+        }
     }
 
     // ── keyboard ─────────────────────────────────────────────────────────────────────────────────────
@@ -718,4 +777,94 @@ test "SplitView(vertical): both children at correct y positions with correct hei
     try testing.expectEqual(@as(u16, 2), a.control.rect.h);
     try testing.expectEqual(@as(u16, 3), b.control.rect.y); // 2 + 1 divider
     try testing.expectEqual(@as(u16, 7), b.control.rect.h); // 10 - 2 - 1
+}
+
+// ── S6: native pixel paint — the beveled divider sash (rendering Projection 2) ──────────────────────
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black,    .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan,  .border = .magenta, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+fn rgbaOf(col: Color) Rgba {
+    return palette[paletteIndex(col, false)];
+}
+fn paintSplitNative(sv: *SplitView, ps: *PixelSurface, w: u16, h: u16) void {
+    sv.native_paint = true;
+    sv.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
+    var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
+    sv.control.paint(&painter, sv.control.rect, &native_test_theme);
+}
+
+test "SplitView native paint(horizontal): a beveled SASH is drawn at the divider (the defining feature)" {
+    var a = TextBlock.init("l");
+    var b = TextBlock.init("r");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.ratio = 0.5;
+    var ps = try PixelSurface.init(testing.allocator, 40, 24);
+    defer ps.deinit(testing.allocator);
+    paintSplitNative(&sv, &ps, 40, 24);
+    // ratio 0.5 over 40px: firstExtent(40, 0.5) = floor(0.5*39) = 19 ⇒ sash starts at x=19.
+    const div_x: u32 = 19;
+    const grip: u32 = 4; // @max(bevel_width*2, 4) at default bevel_width=2
+    // The sash is a raised bevel grip: lit (cyan) on its left edge, shadow (red) on its right edge.
+    try testing.expectEqual(rgbaOf(.cyan), ps.get(div_x, 12)); // sash left edge = lit bevel
+    try testing.expectEqual(rgbaOf(.red), ps.get(div_x + grip - 1, 12)); // sash right edge = shadow bevel
+    // Off the sash (well to the left) nothing is painted ⇒ zero.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 12));
+}
+
+test "SplitView native paint(vertical): a horizontal sash row is drawn at the divider" {
+    var a = TextBlock.init("t");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.orientation = .vertical;
+    sv.ratio = 0.5;
+    var ps = try PixelSurface.init(testing.allocator, 24, 40);
+    defer ps.deinit(testing.allocator);
+    paintSplitNative(&sv, &ps, 24, 40);
+    const div_y: u32 = 19; // firstExtent(40, 0.5) = 19
+    const grip: u32 = 4;
+    try testing.expectEqual(rgbaOf(.cyan), ps.get(12, div_y)); // sash top edge = lit bevel
+    try testing.expectEqual(rgbaOf(.red), ps.get(12, div_y + grip - 1)); // sash bottom edge = shadow bevel
+    try testing.expectEqual(@as(Rgba, 0), ps.get(12, 2)); // off the sash ⇒ unpainted
+}
+
+test "SplitView native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
+    var a = TextBlock.init("l");
+    var b = TextBlock.init("r");
+    var sv = SplitView.init(&a.control, &b.control);
+    var ps = try PixelSurface.init(testing.allocator, 40, 24);
+    defer ps.deinit(testing.allocator);
+    sv.native_paint = true;
+    sv.control.rect = .{ .x = 0, .y = 0, .w = 40, .h = 24 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .magenta, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+    };
+    try testing.expect(!sv.paintEngages(&cell_only));
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 40, .h = 24 });
+    sv.control.paint(&painter, sv.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "SplitView native paint: the CELL render is UNCHANGED by the paint slot (dual-mode invariant)" {
+    glyphs.force(.unicode);
+    defer glyphs.mode = .auto;
+    var a = TextBlock.init("l");
+    var b = TextBlock.init("r");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.ratio = 0.5;
+    _ = sv.control.measure(.{ .w = 20, .h = 4 }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 4 });
+    var s = try Surface.init(testing.allocator, 20, 4);
+    defer s.deinit(testing.allocator);
+    sv.control.render(&s);
+    // firstExtent(20, 0.5) = floor(0.5*19) = 9 ⇒ divider at x=9, drawn as U+2502 in the border token.
+    try testing.expect(std.mem.eql(u8, s.at(9, 0).glyph(), "\xe2\x94\x82")); // divider unchanged (cell)
+    try testing.expectEqual(core.default_theme.color(.border), s.at(9, 0).fg); // inks the default border token
 }
