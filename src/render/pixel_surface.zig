@@ -609,6 +609,182 @@ pub const PixelPainter = struct {
         }
     }
 
+    // ── S10 geometric primitives (arc 01KW17S / task 01KW1FGEK) ─────────────────────────────────────
+    //
+    // fillTriangle / strokeLine / fillCircle / strokeCircle — the building blocks that let S5/S9 controls
+    // replace `fillRect` approximations with proper shapes: ▾/▴ drop-arrows, × glyphs, expander chevrons,
+    // Radio/avatar discs, indent guides. All route every pixel through `put()`, which checks both the
+    // painter clip AND the surface bounds, so no OOB write can occur regardless of the input geometry.
+    //
+    // Integer-only arithmetic throughout — no libm, freestanding-safe. No allocation.
+
+    /// Fill a triangle defined by three vertices `(x0,y0)`, `(x1,y1)`, `(x2,y2)` in surface-absolute
+    /// pixel coordinates. The rasterizer scans the Y extent row by row, computing the X intercept span
+    /// of the triangle edges with each scanline via a half-space / sorted-vertex approach. All pixel
+    /// writes are routed through `put()` → painter clip ∩ surface bounds — no OOB write is possible.
+    ///
+    /// Degenerate inputs (all three vertices on one row, collinear, zero-area) draw nothing or at most
+    /// a single pixel / line — they never write out-of-bounds.
+    pub fn fillTriangle(
+        self: *PixelPainter,
+        x0: u32, y0: u32,
+        x1: u32, y1: u32,
+        x2: u32, y2: u32,
+        color: Rgba,
+    ) void {
+        // Sort vertices by Y ascending (bubble sort on 3 elements).
+        var ax = x0; var ay = y0;
+        var bx = x1; var by = y1;
+        var cx = x2; var cy = y2;
+        if (ay > by) { std.mem.swap(u32, &ax, &bx); std.mem.swap(u32, &ay, &by); }
+        if (ay > cy) { std.mem.swap(u32, &ax, &cx); std.mem.swap(u32, &ay, &cy); }
+        if (by > cy) { std.mem.swap(u32, &bx, &cx); std.mem.swap(u32, &by, &cy); }
+        // ay <= by <= cy. Scan row by row from ay to cy (inclusive).
+        if (ay == cy) {
+            // All three on the same row — draw a horizontal segment.
+            const lx = @min(ax, @min(bx, cx));
+            const rx = @max(ax, @max(bx, cx));
+            var x = lx;
+            while (x <= rx) : (x += 1) self.put(x, ay, color);
+            return;
+        }
+        // Use integer fixed-point for edge walk: scale = 65536 (16.16).
+        // We have three edges: A→C (the "long" edge), A→B (upper half), B→C (lower half).
+        const scale: i64 = 65536;
+        // Long edge A→C slope in x per row: dx_ac / dy_ac.
+        const dy_ac: i64 = @as(i64, cy) - @as(i64, ay);
+        const dx_ac: i64 = @as(i64, cx) - @as(i64, ax);
+        const step_ac: i64 = if (dy_ac != 0) @divTrunc(dx_ac * scale, dy_ac) else 0;
+
+        // Upper half: A→B.
+        if (ay < by) {
+            const dy_ab: i64 = @as(i64, by) - @as(i64, ay);
+            const dx_ab: i64 = @as(i64, bx) - @as(i64, ax);
+            const step_ab: i64 = @divTrunc(dx_ab * scale, dy_ab);
+            var row: u32 = ay;
+            while (row <= by) : (row += 1) {
+                const offset: i64 = @as(i64, row) - @as(i64, ay);
+                const xac: i64 = @as(i64, ax) * scale + step_ac * offset;
+                const xab: i64 = @as(i64, ax) * scale + step_ab * offset;
+                const lx: i64 = @divTrunc(@min(xac, xab), scale);
+                const rx: i64 = @divTrunc(@max(xac, xab), scale);
+                var x: i64 = lx;
+                while (x <= rx) : (x += 1) {
+                    if (x >= 0) self.put(@intCast(x), row, color);
+                }
+            }
+        }
+        // Lower half: B→C.
+        if (by < cy) {
+            const dy_bc: i64 = @as(i64, cy) - @as(i64, by);
+            const dx_bc: i64 = @as(i64, cx) - @as(i64, bx);
+            const step_bc: i64 = @divTrunc(dx_bc * scale, dy_bc);
+            // Start one row past by (the 'by' row was covered in the upper half or is degenerate).
+            const start_row: u32 = if (ay < by) by + 1 else by;
+            var row: u32 = start_row;
+            while (row <= cy) : (row += 1) {
+                const offset_ac: i64 = @as(i64, row) - @as(i64, ay);
+                const offset_bc: i64 = @as(i64, row) - @as(i64, by);
+                const xac: i64 = @as(i64, ax) * scale + step_ac * offset_ac;
+                const xbc: i64 = @as(i64, bx) * scale + step_bc * offset_bc;
+                const lx: i64 = @divTrunc(@min(xac, xbc), scale);
+                const rx: i64 = @divTrunc(@max(xac, xbc), scale);
+                var x: i64 = lx;
+                while (x <= rx) : (x += 1) {
+                    if (x >= 0) self.put(@intCast(x), row, color);
+                }
+            }
+        }
+    }
+
+    /// Draw a straight line from `(x0, y0)` to `(x1, y1)` using Bresenham's algorithm. `thickness`
+    /// is the stroke width in pixels (≥1); thickness >1 is implemented as parallel offset lines (suitable
+    /// for the hairline-to-2px strokes controls need; for thick diagonal strokes, `fillRect`-based caps
+    /// are not attempted — the goal is crisp single/double-pixel lines for × glyphs, arrows, guides).
+    /// All pixel writes route through `put()` → painter clip ∩ surface bounds.
+    pub fn strokeLine(
+        self: *PixelPainter,
+        x0: u32, y0: u32,
+        x1: u32, y1: u32,
+        color: Rgba,
+        thickness: u32,
+    ) void {
+        const t = @max(thickness, 1);
+        // For thickness == 1 use plain Bresenham. For t > 1, shift the start/end by half-t and stroke
+        // t parallel lines. We compute offsets in the axis perpendicular to the line.
+        const dx_abs: u64 = @abs(@as(i64, x1) - @as(i64, x0));
+        const dy_abs: u64 = @abs(@as(i64, y1) - @as(i64, y0));
+        const steep = dy_abs > dx_abs;
+        var i: u32 = 0;
+        while (i < t) : (i += 1) {
+            // Compute signed pixel offset in the perpendicular axis.
+            const half: i64 = @divTrunc(@as(i64, t), 2);
+            const off: i64 = @as(i64, i) - half; // ranges roughly -t/2 .. +t/2
+            // For steep lines (dy > dx): offset is in the X direction.
+            // For shallow lines: offset is in the Y direction.
+            const ox: i64 = if (steep) off else 0;
+            const oy: i64 = if (steep) 0 else off;
+            // Clamp offset endpoints to u32 range (saturate on underflow).
+            const sx: i64 = @as(i64, x0) + ox;
+            const sy: i64 = @as(i64, y0) + oy;
+            const ex: i64 = @as(i64, x1) + ox;
+            const ey: i64 = @as(i64, y1) + oy;
+            // Draw this offset line via Bresenham (on signed i64, write only non-negative coords).
+            bresenham(self, sx, sy, ex, ey, color);
+        }
+    }
+
+    /// Fill a circle centred at `(cx, cy)` with radius `r` (in pixels) in `color`. Uses the midpoint
+    /// circle algorithm to iterate the perimeter, then fills each row segment between the left and right
+    /// edge (scanline fill). `r == 0` draws a single pixel; `r == 1` draws a 3×3 disc minus corners.
+    /// All writes route through `put()` → painter clip ∩ surface bounds.
+    pub fn fillCircle(self: *PixelPainter, cx: u32, cy: u32, r: u32, color: Rgba) void {
+        // Scanline fill using the midpoint algorithm: accumulate x-extent per row offset.
+        // For each dy in [0, r] we know the x half-span from the circle equation.
+        // We paint rows at cy-dy and cy+dy symmetrically.
+        var x: i32 = @intCast(r);
+        var y: i32 = 0;
+        var err: i32 = 1 - @as(i32, @intCast(r));
+        const icx: i32 = @intCast(cx);
+        const icy: i32 = @intCast(cy);
+        // Fill horizontal spans. We iterate the full perimeter and for each Y, the current x gives the span.
+        // Simple approach: fill the horizontal span at (cy ± y, x-extent x) and (cy ± x, x-extent y)
+        // every step — the midpoint updates keep it correct.
+        while (x >= y) {
+            // Rows at cy±y: span is ±x.
+            hSpan(self, icx, icy, x, y, color);
+            // Rows at cy±x: span is ±y.
+            hSpan(self, icx, icy, y, x, color);
+            y += 1;
+            if (err < 0) {
+                err += 2 * y + 1;
+            } else {
+                x -= 1;
+                err += 2 * (y - x) + 1;
+            }
+        }
+    }
+
+    /// Stroke (outline only) a circle centred at `(cx, cy)` with radius `r`. Uses the midpoint
+    /// algorithm; each of the eight octant points routes through `put()`. `r == 0` draws one pixel.
+    pub fn strokeCircle(self: *PixelPainter, cx: u32, cy: u32, r: u32, color: Rgba) void {
+        var x: i32 = @intCast(r);
+        var y: i32 = 0;
+        var err: i32 = 1 - @as(i32, @intCast(r));
+        const icx: i32 = @intCast(cx);
+        const icy: i32 = @intCast(cy);
+        while (x >= y) {
+            circleOct(self, icx, icy, x, y, color);
+            y += 1;
+            if (err < 0) {
+                err += 2 * y + 1;
+            } else {
+                x -= 1;
+                err += 2 * (y - x) + 1;
+            }
+        }
+    }
+
     /// Draw proportional theme-font text via a `GlyphAtlas` (variable advances + per-glyph `v_start`), the
     /// native-widget text path — the analogue of `drawText` (fixed-cell) for a paint body that wants the
     /// proportional look. Clipped to the painter's rect (right/bottom) AND the surface. Pair the same atlas
@@ -628,6 +804,63 @@ pub const PixelPainter = struct {
         self.ps.drawTextAtlas(atlas, x, y, clip_x1, clip_y1, str, fg, bg);
     }
 };
+
+// ── PixelPainter geometric-primitive helpers (not pub — only called by the primitives above) ────────
+
+/// Bresenham line from signed `(sx, sy)` to `(ex, ey)`. Skips pixels with negative coordinates
+/// (keeps the coordinate-clamped writes in unsigned range for `put()`). All actual boundary
+/// enforcement is done by `put()` → painter clip ∩ surface bounds.
+fn bresenham(painter: *PixelPainter, sx: i64, sy: i64, ex: i64, ey: i64, color: Rgba) void {
+    var x0 = sx; var y0 = sy;
+    const x1 = ex; const y1 = ey;
+    const dx: i64 = @intCast(@abs(x1 - x0));
+    const dy: i64 = @intCast(@abs(y1 - y0));
+    const sx_step: i64 = if (x1 >= x0) 1 else -1;
+    const sy_step: i64 = if (y1 >= y0) 1 else -1;
+    var err: i64 = dx - dy;
+    while (true) {
+        if (x0 >= 0 and y0 >= 0) {
+            painter.put(@intCast(x0), @intCast(y0), color);
+        }
+        if (x0 == x1 and y0 == y1) break;
+        const e2 = 2 * err;
+        if (e2 > -dy) { err -= dy; x0 += sx_step; }
+        if (e2 < dx)  { err += dx; y0 += sy_step; }
+    }
+}
+
+/// Fill a horizontal span at `(icx ± span_x, icy ± span_y)` — the scanline pair for
+/// `fillCircle`. The row is `icy + span_y` (and `icy - span_y`); the x extent is `icx ± span_x`.
+fn hSpan(painter: *PixelPainter, icx: i32, icy: i32, span_x: i32, span_y: i32, color: Rgba) void {
+    // Upper row: icy - span_y
+    // Lower row: icy + span_y
+    const rows = [_]i32{ icy - span_y, icy + span_y };
+    for (rows) |row| {
+        if (row < 0) continue;
+        const ry: u32 = @intCast(row);
+        const lx: i32 = icx - span_x;
+        const rx: i32 = icx + span_x;
+        var col: i32 = lx;
+        while (col <= rx) : (col += 1) {
+            if (col >= 0) painter.put(@intCast(col), ry, color);
+        }
+    }
+}
+
+/// Plot the 8 symmetry points of a circle at centre `(icx, icy)`, offsets `(x, y)`.
+fn circleOct(painter: *PixelPainter, icx: i32, icy: i32, x: i32, y: i32, color: Rgba) void {
+    const pts = [8][2]i32{
+        .{ icx + x, icy + y }, .{ icx - x, icy + y },
+        .{ icx + x, icy - y }, .{ icx - x, icy - y },
+        .{ icx + y, icy + x }, .{ icx - y, icy + x },
+        .{ icx + y, icy - x }, .{ icx - y, icy - x },
+    };
+    for (pts) |pt| {
+        if (pt[0] >= 0 and pt[1] >= 0) {
+            painter.put(@intCast(pt[0]), @intCast(pt[1]), color);
+        }
+    }
+}
 
 /// Linear-gradient axis for `PixelPainter.gradientFill`.
 pub const Gradient = enum { vertical, horizontal };
@@ -1842,4 +2075,283 @@ test "PixelSurface.drawTextAtlas: clips at surface boundary and clip args" {
     ps.drawTextAtlas(&ga.test_atlas, 0, 0, 6, 8, "iWAi", 0xFFFFFF, 0x000000);
     // clip_x1 > surface width is clamped to surface width — no OOB.
     ps.drawTextAtlas(&ga.test_atlas, 0, 0, 9999, 9999, "iW", 0xFFFFFF, 0x000000);
+}
+
+// ── S10 geometric primitive tests (task 01KW1FGEK) ───────────────────────────────────────────────
+
+test "fillTriangle: axis-aligned right triangle fills the right pixels" {
+    // Vertices: (0,0), (4,0), (0,4) — a lower-left right triangle on a 6×6 surface.
+    var ps = try PixelSurface.init(testing.allocator, 6, 6);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 6, .h = 6 });
+    const col: Rgba = 0xFF0000;
+    painter.fillTriangle(0, 0, 4, 0, 0, 4, col);
+    // The diagonal goes from (4,0) to (0,4): at row y, the rightmost x is 4-y.
+    // Row 0: x=[0..4] all filled.
+    try testing.expectEqual(col, ps.get(0, 0));
+    try testing.expectEqual(col, ps.get(4, 0));
+    // Row 2: x=[0..2] filled, x=3 outside.
+    try testing.expectEqual(col, ps.get(0, 2));
+    try testing.expectEqual(col, ps.get(2, 2));
+    // Row 4: x=[0..0] only (the tip).
+    try testing.expectEqual(col, ps.get(0, 4));
+    // Outside the triangle: (5,0) untouched.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(5, 0));
+    // Row 5: completely outside.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 5));
+}
+
+test "fillTriangle: upward-pointing equilateral-ish triangle (▲ shape)" {
+    // Vertices: (4,0) top, (0,4) bottom-left, (8,4) bottom-right — approximates ▲ on a 10×6 surface.
+    var ps = try PixelSurface.init(testing.allocator, 10, 6);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 10, .h = 6 });
+    const col: Rgba = 0x00FF00;
+    painter.fillTriangle(4, 0, 0, 4, 8, 4, col);
+    // Apex (4,0) must be filled.
+    try testing.expectEqual(col, ps.get(4, 0));
+    // Base row y=4: x=[0..8] filled (the full base).
+    try testing.expectEqual(col, ps.get(0, 4));
+    try testing.expectEqual(col, ps.get(8, 4));
+    // Centre of triangle — should be inside.
+    try testing.expectEqual(col, ps.get(4, 2));
+    // Outside the bounding box: (9,4) and (4,5) untouched.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(9, 4));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(4, 5));
+}
+
+test "fillTriangle: clips to the painter rect (S1 containment)" {
+    // Triangle spans the full 8×8 surface but the painter clip is [2,6)×[2,6).
+    var ps = try PixelSurface.init(testing.allocator, 8, 8);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 2, .y = 2, .w = 4, .h = 4 });
+    painter.fillTriangle(0, 0, 7, 0, 0, 7, 0xFFFFFF);
+    // Nothing outside the clip should be written.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(1, 1));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(6, 6));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(7, 7));
+    // At least the clip origin (2,2) may be filled if it's inside the triangle.
+    // (0,0)-(7,0)-(0,7) diagonal: at (2,2), is it inside? Yes: 2+2=4 < 7. Row 2, x≤5.
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
+}
+
+test "fillTriangle: degenerate — all three vertices on the same row draws a horizontal segment" {
+    var ps = try PixelSurface.init(testing.allocator, 8, 8);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 8, .h = 8 });
+    // All on row 3: segment from x=1 to x=5.
+    painter.fillTriangle(1, 3, 5, 3, 3, 3, 0xAAAAAA);
+    try testing.expectEqual(@as(Rgba, 0xAAAAAA), ps.get(1, 3));
+    try testing.expectEqual(@as(Rgba, 0xAAAAAA), ps.get(5, 3));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 3));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(6, 3));
+    // No other rows written.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 2));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 4));
+}
+
+test "fillTriangle: zero-area triangle (two vertices identical) — no OOB, no crash" {
+    var ps = try PixelSurface.init(testing.allocator, 4, 4);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
+    // Two vertices identical — degenerates to a line or point.
+    painter.fillTriangle(1, 1, 1, 1, 3, 3, 0x111111);
+    // Must not panic. At minimum the segment from (1,1) to (3,3) may be drawn; we just check no OOB.
+    // Verify the surface has valid data (no write outside 4×4 — detected by Zig's safe builds).
+}
+
+// ── strokeLine tests ─────────────────────────────────────────────────────────────────────────────
+
+test "strokeLine: horizontal line — all pixels on that row filled" {
+    var ps = try PixelSurface.init(testing.allocator, 8, 4);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 8, .h = 4 });
+    painter.strokeLine(1, 2, 6, 2, 0x0000FF, 1);
+    // All columns 1..6 on row 2 must be written.
+    var x: u32 = 1;
+    while (x <= 6) : (x += 1) try testing.expectEqual(@as(Rgba, 0x0000FF), ps.get(x, 2));
+    // Columns 0 and 7 untouched.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 2));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(7, 2));
+    // Other rows untouched.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 1));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 3));
+}
+
+test "strokeLine: vertical line — all pixels on that column filled" {
+    var ps = try PixelSurface.init(testing.allocator, 4, 8);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 8 });
+    painter.strokeLine(2, 1, 2, 6, 0xFF0000, 1);
+    var y: u32 = 1;
+    while (y <= 6) : (y += 1) try testing.expectEqual(@as(Rgba, 0xFF0000), ps.get(2, y));
+    // Row 0 and 7 untouched.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 0));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 7));
+    // Other columns untouched.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(1, 3));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 3));
+}
+
+test "strokeLine: shallow diagonal (dx > dy) — endpoints hit" {
+    var ps = try PixelSurface.init(testing.allocator, 10, 5);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 10, .h = 5 });
+    painter.strokeLine(0, 0, 8, 2, 0x00FFFF, 1);
+    // Endpoints must be written.
+    try testing.expectEqual(@as(Rgba, 0x00FFFF), ps.get(0, 0));
+    try testing.expectEqual(@as(Rgba, 0x00FFFF), ps.get(8, 2));
+}
+
+test "strokeLine: steep diagonal (dy > dx) — endpoints hit" {
+    var ps = try PixelSurface.init(testing.allocator, 5, 10);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 5, .h = 10 });
+    painter.strokeLine(1, 0, 3, 8, 0xFF00FF, 1);
+    // Endpoints hit.
+    try testing.expectEqual(@as(Rgba, 0xFF00FF), ps.get(1, 0));
+    try testing.expectEqual(@as(Rgba, 0xFF00FF), ps.get(3, 8));
+}
+
+test "strokeLine: zero-length line (x0==x1, y0==y1) draws a single pixel" {
+    var ps = try PixelSurface.init(testing.allocator, 4, 4);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
+    painter.strokeLine(2, 2, 2, 2, 0xFFFFFF, 1);
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
+    // Neighbours untouched.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(1, 2));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 2));
+}
+
+test "strokeLine: clips to the painter rect (S1 containment)" {
+    // A horizontal line from (0,0) to (7,0) on a surface where the clip starts at x=3.
+    var ps = try PixelSurface.init(testing.allocator, 8, 4);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 3, .y = 0, .w = 5, .h = 4 });
+    painter.strokeLine(0, 0, 7, 0, 0xABCDEF, 1);
+    // Columns 0..2 are outside the clip — must be untouched.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(2, 0));
+    // Columns 3..7 are inside the clip — written (the line runs through them).
+    try testing.expectEqual(@as(Rgba, 0xABCDEF), ps.get(3, 0));
+    try testing.expectEqual(@as(Rgba, 0xABCDEF), ps.get(7, 0));
+}
+
+test "strokeLine: thickness=2 paints a wider band" {
+    var ps = try PixelSurface.init(testing.allocator, 10, 6);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 10, .h = 6 });
+    // Horizontal line at y=3, thickness=2 → rows 2 and 3 painted.
+    painter.strokeLine(0, 3, 9, 3, 0x888888, 2);
+    try testing.expectEqual(@as(Rgba, 0x888888), ps.get(5, 2));
+    try testing.expectEqual(@as(Rgba, 0x888888), ps.get(5, 3));
+    // Row above and below the band untouched.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(5, 1));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(5, 4));
+}
+
+// ── fillCircle / strokeCircle tests ─────────────────────────────────────────────────────────────
+
+test "fillCircle: r=0 draws a single pixel at the centre" {
+    var ps = try PixelSurface.init(testing.allocator, 4, 4);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
+    painter.fillCircle(2, 2, 0, 0xFFFFFF);
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(1, 2));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 2));
+}
+
+test "fillCircle: r=2 fills inside the circle, leaves outside empty" {
+    // 7×7 surface, circle at (3,3) r=2.
+    var ps = try PixelSurface.init(testing.allocator, 7, 7);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 7, .h = 7 });
+    painter.fillCircle(3, 3, 2, 0x00FF00);
+    // Centre must be filled.
+    try testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(3, 3));
+    // Edge of circle: (3, 1) and (3, 5) are on the boundary (dy=2, dx=0 → inside r²=4+0=4, just on it).
+    try testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(3, 1));
+    try testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(3, 5));
+    // Left/right extremes: (1,3) and (5,3).
+    try testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(1, 3));
+    try testing.expectEqual(@as(Rgba, 0x00FF00), ps.get(5, 3));
+    // Outside: corner (0,0) and beyond.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(6, 6));
+}
+
+test "fillCircle: clips to the painter rect (S1 containment)" {
+    // Circle at (4,4) r=3 on a 10×10 surface, but painter clip is [0,4)×[0,4).
+    var ps = try PixelSurface.init(testing.allocator, 10, 10);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
+    painter.fillCircle(4, 4, 3, 0xFF0000);
+    // Nothing outside the [0,4)×[0,4) clip must be written.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(4, 4));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(9, 9));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 4));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(4, 0));
+}
+
+test "fillCircle: r=3 full disc — spot-checks inside vs just outside" {
+    // 9×9 surface, circle at (4,4) r=3: all pixels with dist²<=9 filled, dist²>9 empty.
+    var ps = try PixelSurface.init(testing.allocator, 9, 9);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 9, .h = 9 });
+    painter.fillCircle(4, 4, 3, 0x0000FF);
+    // Spot-check: (4,4) centre — inside.
+    try testing.expectEqual(@as(Rgba, 0x0000FF), ps.get(4, 4));
+    // (4,1): dy=3, dx=0 → dist²=9 — on boundary, filled.
+    try testing.expectEqual(@as(Rgba, 0x0000FF), ps.get(4, 1));
+    // (2,2): dx=2,dy=2 → dist²=8 ≤ 9 — inside.
+    try testing.expectEqual(@as(Rgba, 0x0000FF), ps.get(2, 2));
+    // (1,4): dx=3, dy=0 — on boundary, filled.
+    try testing.expectEqual(@as(Rgba, 0x0000FF), ps.get(1, 4));
+    // (0,0): dist²=32 — outside.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    // (8,8): outside.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(8, 8));
+}
+
+test "strokeCircle: r=3 outlines the circle perimeter, centre empty" {
+    var ps = try PixelSurface.init(testing.allocator, 9, 9);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 9, .h = 9 });
+    painter.strokeCircle(4, 4, 3, 0xFFFF00);
+    // The top/bottom/left/right cardinal points are on the perimeter.
+    try testing.expectEqual(@as(Rgba, 0xFFFF00), ps.get(4, 1)); // top
+    try testing.expectEqual(@as(Rgba, 0xFFFF00), ps.get(4, 7)); // bottom
+    try testing.expectEqual(@as(Rgba, 0xFFFF00), ps.get(1, 4)); // left
+    try testing.expectEqual(@as(Rgba, 0xFFFF00), ps.get(7, 4)); // right
+    // Centre is NOT filled by stroke.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(4, 4));
+    // Well outside.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 0));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(8, 8));
+}
+
+test "strokeCircle: r=0 draws a single pixel" {
+    var ps = try PixelSurface.init(testing.allocator, 4, 4);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
+    painter.strokeCircle(2, 2, 0, 0xFFFFFF);
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(2, 2));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(1, 2));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 2));
+}
+
+test "strokeCircle: clips to the painter rect (S1 containment)" {
+    var ps = try PixelSurface.init(testing.allocator, 10, 10);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 3, .y = 3, .w = 4, .h = 4 });
+    // Circle at (5,5) r=4 — extends to x=1,9 and y=1,9, but clip is [3,7)×[3,7).
+    painter.strokeCircle(5, 5, 4, 0xAA00AA);
+    // Outside the clip must be untouched.
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 5));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(9, 5));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(5, 0));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(5, 9));
 }
