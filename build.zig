@@ -129,6 +129,17 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run prism unit tests");
     const unit = b.addTest(.{ .root_module = prism });
     test_step.dependOn(&b.addRunArtifact(unit).step);
+    // The platform-free win32 theme helpers (colorToGdiRgb / themedButtonColors / themedItemColors).
+    // Extracted from win32.zig (which is @compileError-guarded Windows-only) so their host-unit
+    // tests run on any host. win32.zig re-exports everything here unchanged.
+    const win32_theme_mod = b.createModule(.{
+        .root_source_file = b.path("src/backends/win32_theme.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = prism }},
+    });
+    const win32_theme_unit = b.addTest(.{ .root_module = win32_theme_mod });
+    test_step.dependOn(&b.addRunArtifact(win32_theme_unit).step);
     // The `runApp` dispatcher's host-testable half (mode parse + cell→framebuffer render-to-buffer +
     // the semantic projection smoke). A separate test root since it pulls the backend modules.
     const app_unit = b.addTest(.{ .root_module = prism_app }); // inherits prism_app's user32/gdi32 link on Windows
