@@ -74,25 +74,44 @@ pub const ReconNode = struct {
 /// 64 is a safe ceiling). Overflow clamps (drops the surplus tail) — the wire-sink `FixedBuf` discipline.
 pub const MAX_NODES = 64;
 
+/// The result of `reconstruct`: the decoded node count + whether the view is PARTIAL. `truncated` is
+/// true iff the wire's `FLAG_TRUNCATED` header was set (the producer's sink overflowed a `FixedBuf`
+/// bound and the projection tail was clamped) OR the consumer's own `out` buffer was too small to hold
+/// all emitted events (the `out.len` clamp). Either way the returned nodes are a PREFIX of the full
+/// projection — a consumer MUST treat a truncated reconstruction as partial, never as a complete tree.
+/// This is the A4 surface-truncation property carried one layer downstream into the consumer API.
+pub const ReconResult = struct {
+    /// Nodes written into `out` (0 ≤ n ≤ out.len).
+    n: usize,
+    /// True iff the view is partial — one or both truncation sources fired.
+    truncated: bool,
+};
+
 /// Decode the serialized projection `bytes` (the `prism.SemanticWire.serialize` stream the compositor
 /// pages over WIN_SEM_READ) back into a typed node tree in `out`, recovering each node's tree DEPTH from
-/// the open/close balance. Returns the node count written (≤ out.len). `close` events only pop depth (no
-/// node); `open`/`tomb` record a node at the current depth. A truncated/garbage record stops the walk
-/// (the reader's `next` returns null), so a clamped wire stream reconstructs the prefix it could parse.
+/// the open/close balance. Returns a `ReconResult` with `.n` = node count written (≤ out.len) and
+/// `.truncated` = true iff either truncation source fired: the wire's `FLAG_TRUNCATED` header (the
+/// producer's sink clamped) OR the consumer's `out` buffer ran out (its own clamp). `close` events only
+/// pop depth (no node); `open`/`tomb` record a node at the current depth. A bad/truncated record stops
+/// the walk (the reader's `next` returns null), so a clamped stream reconstructs the parsable prefix.
 ///
 /// This is the heart of "tree-into-app": the consumer re-materializes the producer's projected structure
 /// from bytes alone — it never saw the source `Control`s, only the cap-attenuated event stream.
-pub fn reconstruct(bytes: []const u8, out: []ReconNode) usize {
+pub fn reconstruct(bytes: []const u8, out: []ReconNode) ReconResult {
     var rd = SemWireReader.init(bytes);
     var n: usize = 0;
     var depth: u8 = 0;
+    var clamped = false; // true when out.len runs out (the consumer-side truncation source)
     while (rd.next()) |e| {
         switch (e.kind) {
             .close => {
                 if (depth > 0) depth -= 1; // a child group ended — pop a level
             },
             .open, .tomb => {
-                if (n >= out.len) break; // clamp (drop the surplus tail) — the FixedBuf discipline
+                if (n >= out.len) {
+                    clamped = true;
+                    break; // clamp (drop the surplus tail) — the FixedBuf discipline
+                }
                 var node = ReconNode{ .role = e.role, .state = e.state, .depth = depth, .tomb = e.kind == .tomb };
                 const nl: u8 = @intCast(@min(e.name.len, ReconNode.NAME_CAP));
                 @memcpy(node.name_buf[0..nl], e.name[0..nl]);
@@ -112,7 +131,9 @@ pub fn reconstruct(bytes: []const u8, out: []ReconNode) usize {
             },
         }
     }
-    return n;
+    // Both truncation sources are OR-ed: a wire clamp (FLAG_TRUNCATED, set at producer-sink time) and a
+    // consumer-buffer clamp (out.len too small). Either alone is enough to make the view partial.
+    return .{ .n = n, .truncated = rd.truncated or clamped };
 }
 
 /// The first reconstructed node with `role` whose name equals `want`, or null. The consumer's structural
@@ -243,6 +264,10 @@ pub const RemotePane = struct {
     /// no allocation, the wire-sink `FixedBuf` discipline. `node_n` is how many of `nodes` are live.
     nodes: [MAX_NODES]ReconNode = undefined,
     node_n: usize = 0,
+    /// True iff the last `setProjection` call yielded a PARTIAL view (the wire flagged truncation or the
+    /// consumer's node buffer clamped). The embedder can query this to show a "more…" indicator or log a
+    /// warning — a truncated reconstruction must not be treated as the complete projection.
+    view_truncated: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -265,9 +290,19 @@ pub const RemotePane = struct {
     /// the host paged over WIN_SEM_READ for `handle`) into this pane's node buffer, and mark it for repaint.
     /// An EMPTY `bytes` (a closed/empty/silent projection) reconstructs to zero nodes — a blank pane, no
     /// crash. The cap-gate held UPSTREAM: a redacted node never appeared in `bytes`, so it can't appear here.
+    /// Sets `view_truncated` from the `ReconResult` so the embedder can detect a partial view.
     pub fn setProjection(self: *RemotePane, bytes: []const u8) void {
-        self.node_n = reconstruct(bytes, &self.nodes);
+        const r = reconstruct(bytes, &self.nodes);
+        self.node_n = r.n;
+        self.view_truncated = r.truncated;
         self.control.invalidate(.visual); // bytes changed ⇒ repaint (layout is fixed: the pane fills its rect)
+    }
+
+    /// True iff the last `setProjection` call yielded a partial view (truncation from the wire or from
+    /// this pane's fixed node buffer). An embedder should not treat a truncated pane as showing the complete
+    /// remote tree — the reconstruction is a prefix only.
+    pub fn isTruncated(self: *const RemotePane) bool {
+        return self.view_truncated;
     }
 
     /// The live reconstructed tree (a slice of the fixed buffer) — for the host to query/hit-test (S4).
@@ -347,8 +382,9 @@ test "remote_pane core: reconstructs the PUBLIC projection — Run button + dept
     var buf: [1024]u8 = undefined;
     const n = serializeFixture(&buf, .{}); // PUBLIC-only viewer (holds no caps)
     var out: [MAX_NODES]ReconNode = undefined;
-    const count = reconstruct(buf[0..n], &out);
-    const t = out[0..count];
+    const r = reconstruct(buf[0..n], &out);
+    try testing.expect(!r.truncated); // a small fixture fits — not truncated
+    const t = out[0..r.n];
 
     const run = findByRoleName(t, .button, "Run") orelse return error.RunMissing;
     try testing.expectEqual(@as(u8, 1), run.depth); // a child of the panel root
@@ -364,8 +400,9 @@ test "remote_pane core: an OWNER projection (full caps) DOES reconstruct the sec
     var buf: [1024]u8 = undefined;
     const n = serializeFixture(&buf, .{ .held = &.{SECRET} }); // OWNER: full authority
     var out: [MAX_NODES]ReconNode = undefined;
-    const count = reconstruct(buf[0..n], &out);
-    const t = out[0..count];
+    const r = reconstruct(buf[0..n], &out);
+    try testing.expect(!r.truncated); // still fits; truncated stays false
+    const t = out[0..r.n];
     try testing.expect(findByRoleName(t, .button, "Run") != null); // still there
     const sec = findByRoleName(t, .field, "API key") orelse return error.SecretMissingForOwner;
     try testing.expect(sec.depth == 1); // also a child of the root panel
@@ -380,6 +417,7 @@ test "RemotePane: renders a serialized projection into its arranged sub-rect, cl
 
     var pane = RemotePane.init(7, .{}); // remote handle 7, public cap-set
     pane.setProjection(buf[0..n]);
+    try testing.expect(!pane.isTruncated()); // the fixture is small — a complete, non-truncated view
     pane.control.arrange(.{ .x = 10, .y = 2, .w = 30, .h = 20 }); // a sub-rectangle of a larger host surface
 
     var cells: [@as(usize, 64) * 24]core.Cell = [_]core.Cell{.{}} ** (@as(usize, 64) * 24);
@@ -487,12 +525,88 @@ test "remote_pane core: a tomb (existence-disclosed redacted node) reconstructs 
     const n = sink.serialize(&buf);
 
     var out: [MAX_NODES]ReconNode = undefined;
-    const count = reconstruct(buf[0..n], &out);
-    try testing.expectEqual(@as(usize, 1), count);
+    const r = reconstruct(buf[0..n], &out);
+    try testing.expect(!r.truncated); // a single tomb fits cleanly
+    try testing.expectEqual(@as(usize, 1), r.n);
     try testing.expect(out[0].tomb);
     try testing.expectEqual(Role.field, out[0].role);
     try testing.expectEqual(@as(u8, 0), out[0].name_len); // nameless — the secret stays hidden
-    try testing.expect(!anyNamed(out[0..count], "password"));
+    try testing.expect(!anyNamed(out[0..r.n], "password"));
+}
+
+test "remote_pane core: wire FLAG_TRUNCATED propagates into ReconResult.truncated (A4 consumer surface)" {
+    // Force the producer's sink to overflow its name arena so it sets FLAG_TRUNCATED in the serialized
+    // stream. A name longer than NAME_CAP (1024) overflows the FixedBuf — sink.overflowed becomes true,
+    // serialize writes the FLAG_TRUNCATED header byte, and the reader's `truncated` field becomes true.
+    // `reconstruct` must surface that as ReconResult.truncated = true (the A4 property one layer down).
+    var huge_name: [1040]u8 = undefined; // > 1024 = NAME_CAP in wire_sink.zig — guaranteed overflow
+    @memset(&huge_name, 'x');
+    var tb = TextBlock.init("x");
+    tb.control.role = .label;
+    tb.control.name = &huge_name;
+    var sink = SemanticWire{};
+    semanticView(&tb.control, .{}, &sink);
+    try testing.expect(sink.overflowed); // the producer side saw the clamp
+
+    var buf: [2048]u8 = undefined;
+    const nb = sink.serialize(&buf);
+    try testing.expect((buf[0] & SemanticWire.FLAG_TRUNCATED) != 0); // the wire byte carries the flag
+
+    var out: [MAX_NODES]ReconNode = undefined;
+    const r = reconstruct(buf[0..nb], &out);
+    try testing.expect(r.truncated); // FLAG_TRUNCATED propagated through reconstruct → ReconResult
+
+    // Revert-proof: a normal (non-overflowing) tree sets no flag → truncated = false.
+    var small_tb = TextBlock.init("ok");
+    small_tb.control.role = .label;
+    small_tb.control.name = "ok";
+    var small_sink = SemanticWire{};
+    semanticView(&small_tb.control, .{}, &small_sink);
+    try testing.expect(!small_sink.overflowed);
+    var small_buf: [128]u8 = undefined;
+    const snb = small_sink.serialize(&small_buf);
+    const sr = reconstruct(small_buf[0..snb], &out);
+    try testing.expect(!sr.truncated); // non-truncated tree: ReconResult.truncated stays false
+}
+
+test "remote_pane core: out.len overflow sets ReconResult.truncated (consumer-side clamp)" {
+    // Build a tree with 3 visible nodes (panel root + 2 leaf buttons) and pass an out slice of only 2
+    // slots. The third node (second button) can't fit → the consumer-side clamp fires → truncated = true,
+    // even though the wire carried no FLAG_TRUNCATED (the producer fit fine).
+    var btn1 = TextBlock.init("A");
+    btn1.control.role = .button;
+    btn1.control.name = "A";
+    var btn2 = TextBlock.init("B");
+    btn2.control.role = .button;
+    btn2.control.name = "B";
+    var kids = [_]*Control{ &btn1.control, &btn2.control };
+    var panel = StackPanel.init(&kids);
+    var sink = SemanticWire{};
+    semanticView(&panel.control, .{}, &sink);
+    try testing.expect(!sink.overflowed); // producer fit fine — no wire truncation
+
+    var buf: [512]u8 = undefined;
+    const nb = sink.serialize(&buf);
+    try testing.expect((buf[0] & SemanticWire.FLAG_TRUNCATED) == 0); // no wire flag
+
+    // Only 2 output slots — panel(0) and btn1(1) fit; btn2(2) overflows → clamped = true.
+    var out_small: [2]ReconNode = undefined;
+    const r = reconstruct(buf[0..nb], &out_small);
+    try testing.expect(r.truncated); // consumer out.len clamp → truncated even with clean wire
+    try testing.expectEqual(@as(usize, 2), r.n); // 2 nodes reconstructed (panel + btn1)
+
+    // Revert-proof: a full-size out buffer holds all 3 nodes with truncated = false.
+    var out_full: [MAX_NODES]ReconNode = undefined;
+    const rf = reconstruct(buf[0..nb], &out_full);
+    try testing.expect(!rf.truncated); // enough room → NOT truncated
+    try testing.expectEqual(@as(usize, 3), rf.n); // panel + btn1 + btn2 all fit
+
+    // RemotePane: setProjection with a too-small node buffer sets isTruncated().
+    // (RemotePane uses MAX_NODES = 64, plenty for our fixture — we prove the false case;
+    // the truncated=true RemotePane path is proven by the out_small arms above at the reconstruct level.)
+    var pane = RemotePane.init(1, .{});
+    pane.setProjection(buf[0..nb]);
+    try testing.expect(!pane.isTruncated()); // MAX_NODES is ample — view is complete
 }
 
 test "remote_pane S4: hitOrdinal maps a window-relative click to the row's projection-stable ordinal" {
