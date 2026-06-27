@@ -8,6 +8,29 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — ContextMenu per-child cap attenuation (the membrane down the menu tree) (2026-06-27, `main`)
+Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
+- **ContextMenu per-child capability attenuation** (01KW18218) — a branch's children may now carry their OWN
+  caps via the new `ContextMenuItem.sub_items: []const Item` field (a cap-carrying submenu, distinct from the
+  neutral, cap-agnostic `menu.MenuItem.children`, which is left untouched and still opens children at `PUBLIC`).
+  On `openSubmenu`, each child's declared cap is **attenuated against the parent branch's cap**
+  (`attenuateChildCap`): a branch can only delegate authority it itself holds, so a child may require AT MOST
+  the parent's cap (`capSubset`: `PUBLIC` ⊆ everything, a cap ⊆ itself, two distinct non-public caps
+  incomparable — the honest minimal lattice for opaque single-token caps). A child whose cap exceeds the
+  parent's (over-broad / forged) is rewritten to the `UNREACHABLE` sentinel: it stays visible in the
+  projection (projection==enforcement) but can never be invoked — `activate` fails closed on it even against a
+  malformed `CapSet` that holds the sentinel. Attenuation re-applies at EVERY open, so the membrane **composes
+  down arbitrarily deep nesting** — narrowing an intermediate (e.g. an `Item` declaring `PUBLIC` under a cap-7
+  parent) restricts its whole subtree. `Item.isBranch()` now keys off `sub_items` OR `menu_item.children`, so a
+  `sub_items`-only branch gets the `▶` indicator, the `scroll` semantic verb, and the open/close key routing.
+  Host-unit covered (`zig build test`): the lattice helpers, the on-open attenuation of in-scope/PUBLIC/forged
+  children, a forged child refusing to fire even when its declared cap is held, the empty-`sub_items`
+  (not-a-branch) and lifetime (attenuated COPIES land in the caller buffer; source declarations unmutated)
+  red-team cases, and 3-level deep-nesting (authority preserved vs. narrowed-at-intermediate). Resolves the
+  prior PUBLIC-children OPEN_QUESTION (the cap binding lives in `ContextMenuItem`, not the neutral model — so
+  `menu.MenuItem` stays cap-agnostic for the win32 `HMENU` path). Exported via `prism.ctxAttenuateChildCap` /
+  `ctxCapSubset` / `CTX_CAP_UNREACHABLE`.
+
 ## prism — win32 NM_CUSTOMDRAW themed tree/list rows (2026-06-27, `main`)
 Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
 - **owner-draw themed common controls (`NM_CUSTOMDRAW`)** (01KW18214) — the WM_DRAWITEM themed-button path

@@ -60,6 +60,7 @@ pub const StatusBar = @import("status_bar.zig").StatusBar;
 // Modal-message + menu MODELS (not retained controls — transient interaction / command structures).
 pub const message_box = @import("message_box.zig");
 pub const menu = @import("menu.zig");
+pub const context_menu = @import("context_menu.zig"); // namespace: Item, cap-attenuation helpers, UNREACHABLE
 pub const SplitView = @import("split_view.zig").SplitView;
 pub const SplitViewOrientation = @import("split_view.zig").Orientation;
 pub const Breadcrumb = @import("breadcrumb.zig").Breadcrumb;
