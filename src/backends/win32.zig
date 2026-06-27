@@ -441,6 +441,49 @@ const NMLISTVIEW = extern struct {
     lParam: LPARAM = 0,
 };
 
+// ── NM_CUSTOMDRAW themed common-control path (commctrl.h) ─────────────────────────────────────────
+// Standard common controls (SysTreeView32, SysListView32, …) draw their rows in the OS system colors.
+// To honor a prism Theme the parent handles NM_CUSTOMDRAW: a per-control draw protocol the control runs
+// in stages. The parent steers it with a return value (an LRESULT carrying CDRF_* flags), and at the
+// item-prepaint stage may overwrite the item's text/background COLORREFs in the NM{TV,LV}CUSTOMDRAW
+// payload before the control paints. This is the WM_DRAWITEM analogue for the comctl32 classes that
+// can't be flipped to BS_OWNERDRAW.
+//
+// NM_CUSTOMDRAW = NM_FIRST - 12, NM_FIRST = (0U - 0) = 0  →  0u -% 12 = 0xFFFFFFF4 (commctrl.h).
+const NM_CUSTOMDRAW: UINT = 0xFFFFFFF4; // NM_FIRST(0) - 12
+// Draw stages (NMCUSTOMDRAW.dwDrawStage) + return flags (the LRESULT the parent returns). commctrl.h:
+const CDDS_PREPAINT: DWORD = 0x00000001; // about to paint the whole control (the first callback)
+const CDDS_ITEM: DWORD = 0x00010000; // an item-level stage bit (ORed with the paint phase)
+const CDDS_ITEMPREPAINT: DWORD = CDDS_ITEM | CDDS_PREPAINT; // 0x00010001 — about to paint one item/row
+const CDRF_DODEFAULT: LRESULT = 0x00000000; // let the control paint as it would by default
+const CDRF_NEWFONT: LRESULT = 0x00000002;   // we changed font/colors in the payload — repaint with them
+const CDRF_NOTIFYITEMDRAW: LRESULT = 0x00000020; // also send me the per-item (CDDS_ITEMPREPAINT) callbacks
+const CDIS_SELECTED: UINT = 0x0001; // NMCUSTOMDRAW.uItemState: the item is selected (commctrl.h CDIS_*)
+// NMCUSTOMDRAW — the base custom-draw payload every NM_CUSTOMDRAW lParam points at (commctrl.h tag
+// _NMCUSTOMDRAW). x64 layout (extern, pointer/8-byte fields force padding): hdr(0,24) dwDrawStage(24,4)
+// pad(28,4) hdc(32,8) rc(40,16) dwItemSpec(56,8) uItemState(64,4) pad(68,4) lItemlParam(72,8) = 80 bytes.
+const NMCUSTOMDRAW = extern struct {
+    hdr: NMHDR,
+    dwDrawStage: DWORD,
+    _pad0: u32 = 0, // align hdc (a pointer) to offset 32 on x64
+    hdc: HDC,
+    rc: RECT,
+    dwItemSpec: usize, // DWORD_PTR — the item id/handle (HTREEITEM for a tree, row index for a list)
+    uItemState: UINT,  // CDIS_* flags (CDIS_SELECTED, …)
+    _pad1: u32 = 0,    // align lItemlParam to offset 72 on x64
+    lItemlParam: LPARAM,
+};
+// NM{TV,LV}CUSTOMDRAW — the tree/list custom-draw payloads. Both place `clrText` immediately after the
+// NMCUSTOMDRAW base and `clrTextBk` 4 bytes later (commctrl.h tags _NMTVCUSTOMDRAW / tagNMLVCUSTOMDRAW),
+// so a single struct covers writing the two color fields for BOTH controls. The real structs have more
+// trailing fields (iLevel; iSubItem/dwItemType/…); we never read past clrTextBk, so the shorter view is
+// ABI-safe to overlay (we only write into the first two color words of a larger live buffer).
+const NMTVLVCUSTOMDRAW = extern struct {
+    nmcd: NMCUSTOMDRAW,
+    clrText: DWORD,   // COLORREF for the item's foreground text (write at CDDS_ITEMPREPAINT)
+    clrTextBk: DWORD, // COLORREF for the item's background
+};
+
 // ── owner-draw bridge (DIB blit of a composite's cell render) — GDI structs/consts (wingdi.h). ──────
 const BI_RGB: DWORD = 0; // an uncompressed RGB DIB
 const DIB_RGB_COLORS: UINT = 0; // bmiColors holds literal RGB (unused for 32bpp BI_RGB)
@@ -747,7 +790,11 @@ const WidgetEntry = struct {
     /// True when the control was created with BS_OWNERDRAW and the themed-draw path paints it (the
     /// spec.theme was non-null at realize time). WM_DRAWITEM routes to `paintThemedButton` for these.
     themed_draw: bool = false,
-    /// Cached theme pointer from realize time — used by WM_DRAWITEM to paint with the right colors.
+    /// True when this is a common control (tree/list) whose rows the NM_CUSTOMDRAW path themes (the
+    /// spec.theme was non-null at realize time). WM_NOTIFY/NM_CUSTOMDRAW writes theme colors for these.
+    themed_customdraw: bool = false,
+    /// Cached theme pointer from realize time — used by WM_DRAWITEM (themed_draw) and NM_CUSTOMDRAW
+    /// (themed_customdraw) to paint with the right colors.
     /// Lifetime: the theme pointed to must outlive the window (same contract as NativeWidget.theme).
     theme_ptr: ?*const prism.Theme = null,
     /// Tab-page index for the per-page HWND show/hide cache (01KW18210). −1 = not a tab-page widget;
@@ -1075,6 +1122,28 @@ fn paintThemedButton(hdc: HDC, rc: RECT, colors: ThemedButtonColors, focused: bo
     }
 }
 
+/// The resolved item colors for one themed common-control (tree/list) NM_CUSTOMDRAW item paint.
+/// Both fields are GDI `COLORREF` (`0x00BBGGRR`) values, ready to write into NM{TV,LV}CUSTOMDRAW.
+pub const ThemedItemColors = struct {
+    text: u32,    // clrText  — the item's foreground text color
+    text_bk: u32, // clrTextBk — the item's row background
+};
+
+/// Derive the GDI item colors for a themed tree/list row from a `Theme` and selection state. Pure —
+/// no GDI, no win32 — so it is directly host-testable. The mapping mirrors `themedButtonColors`'
+/// pressed-state inversion so the native projection is visually consistent across control kinds:
+///   • normal row: `theme.fg` text on `theme.bg` background.
+///   • selected row: the selection inverts — `theme.bg` text on a `theme.accent` fill (the row reads
+///     as "active/engaged", the same cue a pressed button gives).
+pub fn themedItemColors(theme: *const prism.Theme, selected: bool) ThemedItemColors {
+    const text_token: prism.Color = if (selected) theme.bg else theme.fg;
+    const bk_token: prism.Color = if (selected) theme.accent else theme.bg;
+    return .{
+        .text = colorToGdiRgb(text_token),
+        .text_bk = colorToGdiRgb(bk_token),
+    };
+}
+
 const class_name = std.unicode.utf8ToUtf16LeStringLiteral("PrismWindow");
 var class_registered = false;
 
@@ -1169,6 +1238,32 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             // Everything else falls through to the OS default.
             if (windowFromHwnd(hwnd)) |w| {
                 const nm: *const NMHDR = @ptrFromInt(@as(usize, @bitCast(lparam)));
+                if (nm.code == NM_CUSTOMDRAW) {
+                    // Themed common-control (tree/list) row paint. We steer the custom-draw protocol:
+                    //   • CDDS_PREPAINT     → ask for per-item callbacks (CDRF_NOTIFYITEMDRAW).
+                    //   • CDDS_ITEMPREPAINT → overwrite the row's text/bg COLORREFs from the theme, then
+                    //     CDRF_NEWFONT so the control repaints with them.
+                    // Non-themed controls (theme_ptr null / wrong kind) fall through to CDRF_DODEFAULT.
+                    if (w.widgetByHwnd(nm.hwndFrom)) |e| {
+                        if (e.themed_customdraw) {
+                            if (e.theme_ptr) |th| {
+                                const cd: *NMTVLVCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lparam)));
+                                switch (cd.nmcd.dwDrawStage) {
+                                    CDDS_PREPAINT => return CDRF_NOTIFYITEMDRAW,
+                                    CDDS_ITEMPREPAINT => {
+                                        const selected = (cd.nmcd.uItemState & CDIS_SELECTED) != 0;
+                                        const colors = themedItemColors(th, selected);
+                                        cd.clrText = colors.text;
+                                        cd.clrTextBk = colors.text_bk;
+                                        return CDRF_NEWFONT;
+                                    },
+                                    else => return CDRF_DODEFAULT,
+                                }
+                            }
+                        }
+                    }
+                    return CDRF_DODEFAULT;
+                }
                 if (nm.code == TCN_SELCHANGE) {
                     w.onTabSelChange(nm.hwndFrom);
                     return 0;
@@ -1924,6 +2019,10 @@ pub const Window = struct {
             // BS_PUSHBUTTON style with BS_OWNERDRAW so the parent window handles all painting via
             // WM_DRAWITEM. Only `.button` kind is owner-drawn here; other kinds are a follow-on.
             const is_themed_button = (spec.kind == .button and spec.theme != null);
+            // Themed common controls (tree/list): no BS_OWNERDRAW flip — comctl32 classes can't be
+            // owner-drawn that way. Instead the parent honors the theme per-row via NM_CUSTOMDRAW
+            // (handled in WM_NOTIFY). We only need to remember the theme + flag the entry here.
+            const is_themed_customdraw = ((spec.kind == .tree or spec.kind == .table) and spec.theme != null);
             if (is_themed_button) {
                 // Clear the button-class style bits and set BS_OWNERDRAW (= 0x0B). WS_CHILD | WS_VISIBLE
                 // are not button-style bits; mask them out, keep them, and OR in BS_OWNERDRAW.
@@ -2128,7 +2227,8 @@ pub const Window = struct {
                             .hwnd = child,
                             .kind = spec.kind,
                             .themed_draw = is_themed_button,
-                            .theme_ptr = if (is_themed_button) spec.theme else null,
+                            .themed_customdraw = is_themed_customdraw,
+                            .theme_ptr = if (is_themed_button or is_themed_customdraw) spec.theme else null,
                             .tab_page = self.realize_tab_page,
                         };
                         self.n_widgets += 1;
@@ -2746,4 +2846,69 @@ test "Button: widgetFn propagates theme pointer when set" {
     var b2 = prism.Button.init("Cancel", &.{});
     const wgt2 = b2.control.vtable.widget.?(&b2.control);
     try testing.expectEqual(@as(?*const prism.Theme, null), wgt2.theme);
+}
+
+// ── NM_CUSTOMDRAW themed common-control (tree/list) path ──────────────────────────────────────────
+// These cover `themedItemColors` (the theme→row-color mapping) and the descriptor propagation that
+// lets the realize path flag a tree/list for the NM_CUSTOMDRAW theming. The GDI write-back itself
+// (NM{TV,LV}CUSTOMDRAW.clrText/clrTextBk + the CDRF_* return values) is win32-only and verified on metal.
+
+test "themedItemColors: default theme, unselected row → fg text on bg background" {
+    // default theme: bg=.black, fg=.green, accent=.yellow. A normal row is fg ink on the bg field.
+    const colors = themedItemColors(&prism.theme.default, false);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.fg), colors.text);    // text = fg token
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg), colors.text_bk); // bg   = bg token
+}
+
+test "themedItemColors: default theme, selected row → bg text inverted on accent fill" {
+    // A selected row inverts like a pressed button: bg ink on an accent fill (the "engaged" cue).
+    const colors = themedItemColors(&prism.theme.default, true);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg),     colors.text);    // text = bg (inverted)
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.accent), colors.text_bk); // bg   = accent fill
+}
+
+test "themedItemColors: light theme selected → black ink on a blue accent fill" {
+    // light theme: bg=.white, fg=.black, accent=.blue. Proves the mapping tracks the active theme.
+    const colors = themedItemColors(&prism.theme.light, true);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.light.bg),     colors.text);    // black ink
+    try testing.expectEqual(colorToGdiRgb(prism.theme.light.accent), colors.text_bk); // blue fill
+}
+
+test "NMTVLVCUSTOMDRAW: clrText/clrTextBk sit at the expected x64 offsets past the NMCUSTOMDRAW base" {
+    // The single overlay struct must place clrText immediately after the 80-byte NMCUSTOMDRAW base and
+    // clrTextBk 4 bytes later — matching BOTH commctrl.h NMTVCUSTOMDRAW and NMLVCUSTOMDRAW. If the ABI
+    // padding ever drifts, the GDI write-back would corrupt the wrong field; this guards the layout.
+    try testing.expectEqual(@as(usize, 80), @sizeOf(NMCUSTOMDRAW));
+    try testing.expectEqual(@as(usize, 80), @offsetOf(NMTVLVCUSTOMDRAW, "clrText"));
+    try testing.expectEqual(@as(usize, 84), @offsetOf(NMTVLVCUSTOMDRAW, "clrTextBk"));
+    // The custom-draw stage/return constants are the verbatim commctrl.h literals.
+    try testing.expectEqual(@as(DWORD, 0x00010001), CDDS_ITEMPREPAINT);
+    try testing.expectEqual(@as(UINT, 0xFFFFFFF4), NM_CUSTOMDRAW);
+}
+
+test "TreeView/TableView: widgetFn propagates theme pointer for the NM_CUSTOMDRAW path" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const th = &prism.theme.default;
+
+    var nodes = [_]prism.TreeNode{.{ .label = "root" }};
+    var tv = try prism.TreeView.init(a, &nodes);
+    tv.theme = th;
+    const twgt = tv.control.vtable.widget.?(&tv.control);
+    try testing.expectEqual(th, twgt.theme);
+    try testing.expectEqual(prism.WidgetKind.tree, twgt.kind);
+
+    const cols = [_]prism.Column{.{ .title = "A", .width = 4 }};
+    const rows = [_][]const []const u8{&.{"x"}};
+    var tbl = try prism.TableView.init(a, &cols, &rows);
+    tbl.theme = th;
+    const lwgt = tbl.control.vtable.widget.?(&tbl.control);
+    try testing.expectEqual(th, lwgt.theme);
+    try testing.expectEqual(prism.WidgetKind.table, lwgt.kind);
+
+    // No-theme controls carry null → the OS-visual-style path (realize won't flag themed_customdraw).
+    var tv2 = try prism.TreeView.init(a, &nodes);
+    const twgt2 = tv2.control.vtable.widget.?(&tv2.control);
+    try testing.expectEqual(@as(?*const prism.Theme, null), twgt2.theme);
 }

@@ -69,6 +69,11 @@ pub const TableView = struct {
     /// `false` (default) ⇒ the cell `render` / CellAdapter blit. The CELL path is UNTOUCHED; S7 generalizes
     /// the per-control bool into a per-surface policy.
     native_paint: bool = false,
+    /// Optional prism `Theme` override for the native owner-draw path (mirrors `Button.theme`). When
+    /// non-null, the win32 backend themes the SysListView32 rows via NM_CUSTOMDRAW (item text/bg colors
+    /// from this theme's tokens) instead of the OS system colors. `null` ⇒ OS visual style (the default).
+    /// Pointer must outlive the realize pass; typically `&theme.default`, `&theme.classic`, etc.
+    theme: ?*const core.Theme = null,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
 
@@ -78,7 +83,7 @@ pub const TableView = struct {
     /// still renders its OWN cells when no native backend is present.
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const TableView = @fieldParentPtr("control", c);
-        return .{ .kind = .table, .columns = self.col_descs, .table_rows = self.rows, .selected = self.row_cursor };
+        return .{ .kind = .table, .columns = self.col_descs, .table_rows = self.rows, .selected = self.row_cursor, .theme = self.theme };
     }
 
     /// Build a TableView. Allocates one `.listitem` control per data row (with one `.field` child per

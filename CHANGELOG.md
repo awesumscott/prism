@@ -8,6 +8,21 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — win32 NM_CUSTOMDRAW themed tree/list rows (2026-06-27, `main`)
+Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
+- **owner-draw themed common controls (`NM_CUSTOMDRAW`)** (01KW18214) — the WM_DRAWITEM themed-button path
+  (entry below) has a sibling for the comctl32 classes that can't be flipped to `BS_OWNERDRAW`: a `SysTreeView32`
+  / `SysListView32` carrying a `Theme` override now paints its rows in the theme's colors instead of the OS
+  system colors. The parent steers the custom-draw protocol in `WM_NOTIFY`: `CDDS_PREPAINT` → `CDRF_NOTIFYITEMDRAW`,
+  `CDDS_ITEMPREPAINT` → write `clrText`/`clrTextBk` from `themedItemColors(theme, selected)` (`theme.fg` on
+  `theme.bg` normally; `theme.bg` ink on a `theme.accent` fill when selected — the same inversion a pressed
+  button uses) then `CDRF_NEWFONT`. New `TreeView.theme`/`TableView.theme` fields (mirroring `Button.theme`)
+  propagate the override through the descriptor; the realize path flags the entry `themed_customdraw` only when
+  a theme is set, so a no-theme control falls through to the OS visual style. Pure mapping (`themedItemColors`)
+  + the x64 `NM{TV,LV}CUSTOMDRAW` ABI layout are host-unit covered; the GDI write-back is win32-only (verified
+  on the windows cross-build + a host/windows offset check). Whole-row theming only — per-subitem (column)
+  custom-draw + the other custom-draw-capable controls (trackbar/toolbar/header) are follow-ons.
+
 ## prism — native-render glyphs + measure chrome + win32 backend wave (2026-06-26, `main`)
 A parallel fan-out advancing the Projection-2 (self-rendered) and Projection-3 (win32-hosted) arcs. Full prism
 gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.

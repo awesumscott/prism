@@ -72,6 +72,11 @@ pub const TreeView = struct {
     /// `false` (default) ⇒ the cell `render` / CellAdapter blit. The CELL path is UNTOUCHED. S7
     /// generalizes the per-control bool into a per-surface policy.
     native_paint: bool = false,
+    /// Optional prism `Theme` override for the native owner-draw path (mirrors `Button.theme`). When
+    /// non-null, the win32 backend themes the SysTreeView32 rows via NM_CUSTOMDRAW (item text/bg colors
+    /// from this theme's tokens) instead of the OS system colors. `null` ⇒ OS visual style (the default).
+    /// Pointer must outlive the realize pass; typically `&theme.default`, `&theme.classic`, etc.
+    theme: ?*const core.Theme = null,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .on_pointer = onPointer, .paint = paintFn };
 
@@ -81,7 +86,7 @@ pub const TreeView = struct {
     /// outlive the realize pass. The control still renders its OWN cells when no native backend is present.
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const TreeView = @fieldParentPtr("control", c);
-        return .{ .kind = .tree, .tree_nodes = self.node_descs, .selected = self.cursor };
+        return .{ .kind = .tree, .tree_nodes = self.node_descs, .selected = self.cursor, .theme = self.theme };
     }
 
     /// Build a TreeView over `roots`. Allocates the visible-row index + the per-row listitem controls
