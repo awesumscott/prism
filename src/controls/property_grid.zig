@@ -56,12 +56,6 @@ pub const PropertyGrid = struct {
     /// Receives the `PropertyGrid`'s control, the selected row index, the new value slice
     /// (into the inline buffer — copy it if you need it to outlive the callback), and `control.ctx`.
     on_commit: ?*const fn (*Control, row: usize, new_value: []const u8, ctx: ?*anyopaque) void = null,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
-    /// (`Theme.pixel != null`), the native `paint` body draws a SUNKEN two-column grid (name | value rows
-    /// with a 1px divider + the selected-row accent highlight) via `paintFn` instead of CellAdapter
-    /// rasterization. The CELL `render` path is UNTOUCHED. S7 generalizes the per-control bool into a
-    /// per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -218,7 +212,7 @@ pub const PropertyGrid = struct {
     /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
     /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
     pub fn paintEngages(self: *const PropertyGrid, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (Projection 2) — the native property sheet: a SUNKEN field around alternating
@@ -544,7 +538,7 @@ test "PropertyGrid native paint: a sunken frame + a column divider + an accent s
     var pg = PropertyGrid.init(&rows);
     pg.name_width = 8;
     pg.selected = 1; // select Beta (row 1)
-    pg.native_paint = true;
+    pg.control.native_paint = true;
     pg.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 48 };
     var ps = try PixelSurface.init(testing.allocator, 200, 48);
     defer ps.deinit(testing.allocator);
@@ -579,7 +573,7 @@ test "PropertyGrid native paint: a sunken frame + a column divider + an accent s
 test "PropertyGrid native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     const rows = [_]PropertyRow{.{ .name = "A", .value = "1" }};
     var pg = PropertyGrid.init(&rows);
-    pg.native_paint = true;
+    pg.control.native_paint = true;
     pg.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 48 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

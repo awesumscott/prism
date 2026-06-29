@@ -25,12 +25,6 @@ pub const Orientation = @import("panels/stack_panel.zig").Orientation;
 pub const Separator = struct {
     control: Control,
     orientation: Orientation = .horizontal,
-    /// Backend-selection opt-in (the dual-mode seam, mirroring `Button.native_paint`). When `true` AND the
-    /// active theme is pixel-capable (`Theme.pixel != null`), `paintFn` draws the separator's DEFINING native
-    /// look — an etched engraved RULE (a dark line with a lit line beside it, the USER32 `EDGE_ETCHED`
-    /// groove). `false` (default) keeps the cell glyph render; the CELL path is UNTOUCHED. S7 generalizes
-    /// the per-control bool into a per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -109,7 +103,7 @@ pub const Separator = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case before any pixel primitive).
     pub fn paintEngages(self: *const Separator, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2). DEFINING feature: an ETCHED engraved RULE — the
@@ -253,7 +247,7 @@ fn rgbaOf(c: Color, is_bg: bool) Rgba {
 
 test "Separator native paint: a horizontal etched rule — a dark groove wall traced by a lit one" {
     var sep = Separator.init(); // horizontal
-    sep.native_paint = true;
+    sep.control.native_paint = true;
     sep.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 8 };
     var ps = try PixelSurface.init(testing.allocator, 32, 8);
     defer ps.deinit(testing.allocator);
@@ -272,7 +266,7 @@ test "Separator native paint: a horizontal etched rule — a dark groove wall tr
 
 test "Separator native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     var sep = Separator.init();
-    sep.native_paint = true;
+    sep.control.native_paint = true;
     sep.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 8 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

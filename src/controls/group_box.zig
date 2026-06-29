@@ -38,11 +38,6 @@ pub const GroupBox = struct {
     // Frame inset, resolved in measure (one glyph wide × one line tall), reused by arrange.
     inset_w: u16 = 1,
     inset_h: u16 = 1,
-    /// Backend-selection opt-in (the S6 dual-mode, mirroring `Button.native_paint`). When `true` AND the
-    /// active theme is pixel-capable (`Theme.pixel != null`), this GroupBox draws its FRAME + title natively
-    /// via `paintFn` (the classic etched USER32 group box) instead of CellAdapter rasterization. The CELL
-    /// `render` path is UNTOUCHED. The child is NOT painted here (dispatcher descent — see `paintFn`).
-    native_paint: bool = false,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
 
@@ -158,7 +153,7 @@ pub const GroupBox = struct {
     /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
     /// a cell-only theme NEVER engages (the self-red-team crash case closes here before any pixel primitive).
     pub fn paintEngages(self: *const GroupBox, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (Projection 2) — the classic USER32 group box: an ETCHED groove frame with
@@ -326,7 +321,7 @@ fn rgbaOf(col: Color) Rgba {
     return palette[paletteIndex(col, false)];
 }
 fn paintGroupNative(gb: *GroupBox, ps: *PixelSurface, w: u16, h: u16) void {
-    gb.native_paint = true;
+    gb.control.native_paint = true;
     gb.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
     gb.control.paint(&painter, gb.control.rect, &native_test_theme);
@@ -363,7 +358,7 @@ test "GroupBox native paint: a cell-only theme does NOT engage (no crash; surfac
     var gb = GroupBox.init("T", &t.control);
     var ps = try PixelSurface.init(testing.allocator, 64, 40);
     defer ps.deinit(testing.allocator);
-    gb.native_paint = true;
+    gb.control.native_paint = true;
     gb.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 40 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

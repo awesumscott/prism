@@ -40,12 +40,6 @@ pub const DatePicker = struct {
     fg: Color = .default,
     /// Mutable slot for the children() return slice — points to `self.calendar.control`.
     _cal_child: *Control = undefined,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
-    /// (`Theme.pixel != null`), the native `paint` body draws the SUNKEN date field (formatted value + a
-    /// raised drop affordance) via `paintFn` instead of CellAdapter rasterization. The CELL `render` path is
-    /// UNTOUCHED. Only the FIELD chrome is painted here — the embedded calendar recurses through the pixel
-    /// dispatcher. S7 generalizes the per-control bool into a per-surface policy.
-    native_paint: bool = false,
 
     // ── declarations ──────────────────────────────────────────────────────────────────────────────
 
@@ -157,7 +151,7 @@ pub const DatePicker = struct {
     /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
     /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
     pub fn paintEngages(self: *const DatePicker, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (Projection 2) — the native combo-field look: a SUNKEN edit field across the
@@ -349,7 +343,7 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 
 test "DatePicker native paint: a sunken field + the formatted date inked (the defining feature)" {
     var dp = DatePicker.init(2025, 6, 15);
-    dp.native_paint = true;
+    dp.control.native_paint = true;
     dp.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 160, 24);
     defer ps.deinit(testing.allocator);
@@ -372,7 +366,7 @@ test "DatePicker native paint: a sunken field + the formatted date inked (the de
 
 test "DatePicker native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var dp = DatePicker.init(2025, 6, 15);
-    dp.native_paint = true;
+    dp.control.native_paint = true;
     dp.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

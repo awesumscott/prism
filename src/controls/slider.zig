@@ -46,12 +46,6 @@ pub const Slider = struct {
     fg: Color = .default,
     /// Optional callback fired on value change. Receives `(*Control, new_value, ctx)`.
     on_change: ?*const fn (*Control, value: f32, ctx: ?*anyopaque) void = null,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
-    /// capable, the native `paint` body draws a TRACKBAR: a recessed (sunken) groove, an accent-filled
-    /// portion left of the thumb, and a RAISED thumb box at the value position. `false` (default) ⇒ the
-    /// cell `render` / CellAdapter blit. The CELL path is UNTOUCHED. S7 generalizes the per-control bool
-    /// into a per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -236,7 +230,7 @@ pub const Slider = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case).
     pub fn paintEngages(self: *const Slider, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native msctls_trackbar32). DEFINING feature: a
@@ -477,7 +471,7 @@ test "Slider native paint: a raised thumb box + an accent-filled groove portion"
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var sl = Slider.init(0, 10, 1, 5); // mid value → thumb near center, ~half the groove accent-filled
-    sl.native_paint = true;
+    sl.control.native_paint = true;
     sl.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
     sl.control.paint(&painter, sl.control.rect, &native_test_theme);
@@ -507,7 +501,7 @@ test "Slider native paint: a cell-only theme (pixel == null) does NOT engage (no
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var sl = Slider.init(0, 10, 1, 5);
-    sl.native_paint = true;
+    sl.control.native_paint = true;
     sl.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

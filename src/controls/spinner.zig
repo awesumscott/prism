@@ -52,11 +52,6 @@ pub const Spinner = struct {
     label: []const u8 = "",
     /// Per-instance foreground; `.default` ⇒ `s.theme.color(.fg)`.
     fg: Color = .default,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
-    /// (`Theme.pixel != null`), the native `paint` body draws the CURRENT throbber frame as an accent mark
-    /// (+ the optional label) via `paintFn` instead of CellAdapter rasterization. The CELL `render` path is
-    /// UNTOUCHED. S7 generalizes the per-control bool into a per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -136,7 +131,7 @@ pub const Spinner = struct {
     /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
     /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
     pub fn paintEngages(self: *const Spinner, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (Projection 2) — the throbber's CURRENT static frame: an accent "lit segment"
@@ -316,7 +311,7 @@ test "Spinner native paint: the current frame draws an accent throbber mark (the
     var ps = try PixelSurface.init(testing.allocator, 32, 16);
     defer ps.deinit(testing.allocator);
     var sp = Spinner.init();
-    sp.native_paint = true;
+    sp.control.native_paint = true;
     sp.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 16 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 16 });
     sp.control.paint(&painter, sp.control.rect, &native_test_theme);
@@ -337,7 +332,7 @@ test "Spinner native paint: a cell-only theme does NOT engage (no crash; surface
     var ps = try PixelSurface.init(testing.allocator, 32, 16);
     defer ps.deinit(testing.allocator);
     var sp = Spinner.init();
-    sp.native_paint = true;
+    sp.control.native_paint = true;
     sp.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 16 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

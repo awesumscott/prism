@@ -38,12 +38,6 @@ pub const ToolBar = struct {
     /// Scratch the descriptor's `items` slice points at — the button labels, packed from children that
     /// carry a `widget()` descriptor. Repacked on each `widget()` read (like `TabControl.title_cache`).
     label_cache: [MAX_TB_BUTTONS][]const u8 = undefined,
-    /// Backend-selection opt-in (the dual-mode seam, mirroring `Button.native_paint`). When `true` AND the
-    /// active theme is pixel-capable (`Theme.pixel != null`), `paintFn` draws the toolbar's DEFINING native
-    /// look — a RAISED band (a `bevelFrame` over a bg/gradient face). The child buttons paint themselves;
-    /// the ToolBar paints only its band. `false` (default) keeps the cell render; the CELL path is
-    /// UNTOUCHED. S7 generalizes the per-control bool into a per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -149,7 +143,7 @@ pub const ToolBar = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case before any pixel primitive).
     pub fn paintEngages(self: *const ToolBar, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2). DEFINING feature: a RAISED band across the toolbar
@@ -295,7 +289,7 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 
 test "ToolBar native paint: a RAISED band — lit top/left edge, shadow bottom/right edge" {
     var tb = ToolBar.init(&.{});
-    tb.native_paint = true;
+    tb.control.native_paint = true;
     tb.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 64, 24);
     defer ps.deinit(testing.allocator);
@@ -316,7 +310,7 @@ test "ToolBar native paint: a RAISED band — lit top/left edge, shadow bottom/r
 
 test "ToolBar native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     var tb = ToolBar.init(&.{});
-    tb.native_paint = true;
+    tb.control.native_paint = true;
     tb.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

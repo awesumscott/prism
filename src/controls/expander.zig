@@ -33,11 +33,6 @@ pub const Expander = struct {
     fg: Color = .default,
     /// Cached child list: `&.{content}` when expanded, `&.{}` when collapsed.
     _expanded_children: [1]*Control = undefined,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
-    /// capable, the native `paint` body draws a disclosure header: a `+`/`-` marker box (composed from
-    /// `fillRect`) + the header label, and a thin content frame below when expanded. `false` (default) ⇒
-    /// the cell `render` / CellAdapter blit. The CELL path is UNTOUCHED; S7 generalizes the per-control bool.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -164,7 +159,7 @@ pub const Expander = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case).
     pub fn paintEngages(self: *const Expander, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — a native disclosure header). DEFINING feature: a
@@ -367,7 +362,7 @@ test "Expander native paint: the disclosure marker reads `+` collapsed and `-` e
     defer ps_c.deinit(testing.allocator);
     var content_c = TextBlock.init("body");
     var exp_c = Expander.init("Section", &content_c.control);
-    exp_c.native_paint = true;
+    exp_c.control.native_paint = true;
     exp_c.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 12 };
     var p_c = PixelPainter.init(&ps_c, .{ .x = 0, .y = 0, .w = 80, .h = 12 });
     exp_c.control.paint(&p_c, exp_c.control.rect, &native_test_theme);
@@ -379,7 +374,7 @@ test "Expander native paint: the disclosure marker reads `+` collapsed and `-` e
     var content_e = TextBlock.init("body");
     var exp_e = Expander.init("Section", &content_e.control);
     exp_e.toggle(); // expand
-    exp_e.native_paint = true;
+    exp_e.control.native_paint = true;
     exp_e.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 12 };
     var p_e = PixelPainter.init(&ps_e, .{ .x = 0, .y = 0, .w = 80, .h = 12 });
     exp_e.control.paint(&p_e, exp_e.control.rect, &native_test_theme);
@@ -394,7 +389,7 @@ test "Expander native paint: a cell-only theme (pixel == null) does NOT engage (
     defer ps.deinit(testing.allocator);
     var content = TextBlock.init("body");
     var exp = Expander.init("Section", &content.control);
-    exp.native_paint = true;
+    exp.control.native_paint = true;
     exp.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 12 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

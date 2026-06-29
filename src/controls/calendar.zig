@@ -67,11 +67,6 @@ pub const Calendar = struct {
     day_sig: ?*Signal(u8) = null,
     /// Per-instance foreground override. `.default` ⇒ theme fg.
     fg: Color = .default,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
-    /// (`Theme.pixel != null`), the native `paint` body draws a SUNKEN month grid + a header row + the
-    /// selected-day accent highlight via `paintFn` instead of CellAdapter rasterization. The CELL `render`
-    /// path is UNTOUCHED. S7 generalizes the per-control bool into a per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -194,7 +189,7 @@ pub const Calendar = struct {
     /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
     /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
     pub fn paintEngages(self: *const Calendar, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (Projection 2) — the native month grid: a SUNKEN field, a header row (the
@@ -467,7 +462,7 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 test "Calendar native paint: a sunken frame + an accent-filled selected-day highlight (defining features)" {
     var cal = Calendar.init(2025, 6); // June 2025, first_dow = 0 (Sunday)
     cal.setDay(1); // select day 1
-    cal.native_paint = true;
+    cal.control.native_paint = true;
     cal.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 120 };
     var ps = try PixelSurface.init(testing.allocator, 160, 120);
     defer ps.deinit(testing.allocator);
@@ -491,7 +486,7 @@ test "Calendar native paint: a sunken frame + an accent-filled selected-day high
 
 test "Calendar native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var cal = Calendar.init(2025, 6);
-    cal.native_paint = true;
+    cal.control.native_paint = true;
     cal.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 120 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

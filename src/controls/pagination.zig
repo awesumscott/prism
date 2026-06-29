@@ -41,11 +41,6 @@ pub const Pagination = struct {
     fg: Color = .default,
     /// Optional callback fired when the page changes. Receives `(*Control, new_page, ctx)`.
     on_change: ?*const fn (*Control, page: usize, ctx: ?*anyopaque) void = null,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
-    /// (`Theme.pixel != null`), the native `paint` body draws a raised page strip — a flat panel band with
-    /// per-page text and a RAISED accent button under the current page — via `paintFn` instead of CellAdapter
-    /// rasterization. The CELL `render` path is UNTOUCHED. S7 generalizes the per-control bool.
-    native_paint: bool = false,
 
     /// Public `set_value` action: step forward one page (coarse verb — lets an agent drive navigation).
     const actions = [_]core.Action{.{ .verb = .set_value, .handler = nextPageHandler }};
@@ -223,7 +218,7 @@ pub const Pagination = struct {
     /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
     /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
     pub fn paintEngages(self: *const Pagination, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (Projection 2) — the page strip is mostly inline text, so the honest native
@@ -513,7 +508,7 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 
 test "Pagination native paint: a panel band + a raised accent button under the current page (defining)" {
     var pg = Pagination.init(5, 2); // current = page 2 (0-based)
-    pg.native_paint = true;
+    pg.control.native_paint = true;
     pg.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
     var ps = try PixelSurface.init(testing.allocator, 200, 20);
     defer ps.deinit(testing.allocator);
@@ -534,7 +529,7 @@ test "Pagination native paint: a panel band + a raised accent button under the c
 
 test "Pagination native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var pg = Pagination.init(5, 0);
-    pg.native_paint = true;
+    pg.control.native_paint = true;
     pg.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

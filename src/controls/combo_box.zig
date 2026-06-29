@@ -42,12 +42,6 @@ pub const ComboBox = struct {
     fg: Color = .default,
     /// Optional callback fired on selection change. Receives `(*Control, new_index, ctx)`.
     on_change: ?*const fn (*Control, index: usize, ctx: ?*anyopaque) void = null,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
-    /// capable, the native `paint` body draws a COMBOBOX: a SUNKEN edit field showing the selected item
-    /// text plus a RAISED drop-down arrow button (a downward wedge) at the right end. `false` (default) ⇒
-    /// the cell `render` / CellAdapter blit. The CELL path is UNTOUCHED. S7 generalizes the per-control
-    /// bool into a per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -182,7 +176,7 @@ pub const ComboBox = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case).
     pub fn paintEngages(self: *const ComboBox, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native COMBOBOX). DEFINING feature: a SUNKEN
@@ -403,7 +397,7 @@ test "ComboBox native paint: a sunken edit field + a raised drop-down arrow butt
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var cb = ComboBox.initNamed("Fruit", &test_items);
-    cb.native_paint = true;
+    cb.control.native_paint = true;
     cb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
     cb.control.paint(&painter, cb.control.rect, &native_test_theme);
@@ -435,7 +429,7 @@ test "ComboBox native paint: a cell-only theme (pixel == null) does NOT engage (
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var cb = ComboBox.initNamed("Fruit", &test_items);
-    cb.native_paint = true;
+    cb.control.native_paint = true;
     cb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

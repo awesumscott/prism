@@ -76,11 +76,6 @@ pub fn TextInputTyped(comptime cap: usize) type {
         /// render lays out one cell row per text line; selection naturally spans lines (same byte model).
         /// Home/End in multiline mode move to the current line's start/end (not the buffer's bounds).
         multiline: bool = false,
-        /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is
-        /// pixel-capable, the native `paint` body draws a USER32 EDIT: a SUNKEN (recessed) frame + the
-        /// text content + a caret when focused. `false` (default) ⇒ cell `render` / CellAdapter blit.
-        /// The CELL path is UNTOUCHED. S7 generalizes this per-control bool into a per-surface policy.
-        native_paint: bool = false,
 
         /// In-toolkit clipboard: a static slot shared across all `TextInputTyped(cap)` instances.
         /// Cut/copy write here; paste reads from here. No heap, no OS clipboard at this layer.
@@ -622,7 +617,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
         /// Backend-select decision (mirrors `Button.paintEngages`). Native paint engages only on opt-in +
         /// a pixel-capable theme; a cell-only theme never engages (closes the no-crash red-team case).
         pub fn paintEngages(self: *const Self, theme: *const Theme) bool {
-            return self.native_paint and theme.pixel != null;
+            return self.control.paintEngages(theme);
         }
 
         /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 EDIT). DEFINING feature: a
@@ -1374,7 +1369,7 @@ test "TextInput native paint: a SUNKEN frame — shadow top/left, lit bottom/rig
     defer ps.deinit(testing.allocator);
     var ti = TextInput.init();
     ti.setText("Hi");
-    ti.native_paint = true;
+    ti.control.native_paint = true;
     ti.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
     ti.control.paint(&painter, ti.control.rect, &native_test_theme);
@@ -1393,7 +1388,7 @@ test "TextInput native paint: focused draws a focus ring + caret in the accent c
     defer ps.deinit(testing.allocator);
     var ti = TextInput.init();
     ti.setText("Hi");
-    ti.native_paint = true;
+    ti.control.native_paint = true;
     ti.control.sem_state.focused = true;
     ti.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
@@ -1417,7 +1412,7 @@ test "TextInput native paint: a cell-only theme (pixel == null) does NOT engage 
     defer ps.deinit(testing.allocator);
     var ti = TextInput.init();
     ti.setText("Hi");
-    ti.native_paint = true;
+    ti.control.native_paint = true;
     ti.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

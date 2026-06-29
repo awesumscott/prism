@@ -47,11 +47,6 @@ pub const RadioButton = struct {
     invoke_caps: CapSet = .{},
     /// Callback fired when THIS radio becomes selected. Receives the selected index.
     on_change: ?*const fn (*Control, selected: usize, ctx: ?*anyopaque) void = null,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
-    /// capable, the native `paint` body draws a USER32 BS_RADIOBUTTON: a sunken `checkbox_box_px`-sized
-    /// indicator + a center dot when selected + the proportional label + a focus ring. `false` (default)
-    /// ⇒ the cell `render` / CellAdapter blit. The CELL path is UNTOUCHED. S7 generalizes the bool.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -175,7 +170,7 @@ pub const RadioButton = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case).
     pub fn paintEngages(self: *const RadioButton, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 radio). DEFINING feature: a
@@ -390,8 +385,8 @@ test "RadioButton native paint: a center dot appears when selected, absent when 
     var group = Signal(usize).init(0); // index 0 selected
     var ra = RadioButton.init("A", 0, &group); // selected
     var rb = RadioButton.init("B", 1, &group); // not selected
-    ra.native_paint = true;
-    rb.native_paint = true;
+    ra.control.native_paint = true;
+    rb.control.native_paint = true;
     ra.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
     rb.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
 
@@ -418,7 +413,7 @@ test "RadioButton native paint: a center dot appears when selected, absent when 
 test "RadioButton native paint: focused draws a focus ring in the accent color" {
     var group = Signal(usize).init(0);
     var ra = RadioButton.init("A", 0, &group);
-    ra.native_paint = true;
+    ra.control.native_paint = true;
     ra.control.sem_state.focused = true;
     ra.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
     var ps = try PixelSurface.init(testing.allocator, 80, 16);
@@ -440,7 +435,7 @@ test "RadioButton native paint: focused draws a focus ring in the accent color" 
 test "RadioButton native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     var group = Signal(usize).init(0);
     var ra = RadioButton.init("A", 0, &group);
-    ra.native_paint = true;
+    ra.control.native_paint = true;
     ra.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

@@ -54,11 +54,6 @@ pub const SplitView = struct {
     drag_active: bool = false,
     /// Cached child list — always both children.
     _children_buf: [2]*Control = undefined,
-    /// Backend-selection opt-in (the S6 dual-mode, mirroring `Button.native_paint`). When `true` AND the
-    /// active theme is pixel-capable (`Theme.pixel != null`), this SplitView draws its divider SASH natively
-    /// via `paintFn` (a beveled raised grip) instead of CellAdapter rasterization. The CELL `render` path is
-    /// UNTOUCHED. The two child panes are NOT painted here (dispatcher descent — see `paintFn`).
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -304,7 +299,7 @@ pub const SplitView = struct {
     /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
     /// a cell-only theme NEVER engages (the self-red-team crash case closes here before any pixel primitive).
     pub fn paintEngages(self: *const SplitView, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (Projection 2) — draws the divider SASH only: a raised beveled grip at the
@@ -796,7 +791,7 @@ fn rgbaOf(col: Color) Rgba {
     return palette[paletteIndex(col, false)];
 }
 fn paintSplitNative(sv: *SplitView, ps: *PixelSurface, w: u16, h: u16) void {
-    sv.native_paint = true;
+    sv.control.native_paint = true;
     sv.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
     sv.control.paint(&painter, sv.control.rect, &native_test_theme);
@@ -842,7 +837,7 @@ test "SplitView native paint: a cell-only theme does NOT engage (no crash; surfa
     var sv = SplitView.init(&a.control, &b.control);
     var ps = try PixelSurface.init(testing.allocator, 40, 24);
     defer ps.deinit(testing.allocator);
-    sv.native_paint = true;
+    sv.control.native_paint = true;
     sv.control.rect = .{ .x = 0, .y = 0, .w = 40, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

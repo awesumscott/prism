@@ -33,12 +33,6 @@ pub const StatusBar = struct {
     /// must outlive the control. The native backend reads it (via `paneEdges`) to drive `SB_SETPARTS`, and
     /// the cell render honours it too — so both projections divide the bar identically.
     widths: []const u16 = &.{},
-    /// Backend-selection opt-in (the dual-mode seam, mirroring `Button.native_paint`). When `true` AND the
-    /// active theme is pixel-capable (`Theme.pixel != null`), `paintFn` draws the status bar's DEFINING
-    /// native look — a SUNKEN band (`sunkenFrame`) with a thin etched divider between panes and pane text
-    /// inked fg. `false` (default) keeps the cell render; the CELL path is UNTOUCHED. S7 generalizes the
-    /// per-control bool into a per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
 
@@ -125,7 +119,7 @@ pub const StatusBar = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case before any pixel primitive).
     pub fn paintEngages(self: *const StatusBar, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the USER32 `msctls_statusbar32`). DEFINING feature:
@@ -270,7 +264,7 @@ fn rgbaOf(c: Color, is_bg: bool) Rgba {
 test "StatusBar native paint: a SUNKEN band — shadow top/left, lit bottom/right edge; pane text inked" {
     const panes = [_][]const u8{ "Ready", "Ln 1" };
     var sb = StatusBar.init(&panes);
-    sb.native_paint = true;
+    sb.control.native_paint = true;
     sb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
@@ -300,7 +294,7 @@ test "StatusBar native paint: a SUNKEN band — shadow top/left, lit bottom/righ
 test "StatusBar native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     const panes = [_][]const u8{ "A", "B" };
     var sb = StatusBar.init(&panes);
-    sb.native_paint = true;
+    sb.control.native_paint = true;
     sb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

@@ -44,13 +44,6 @@ pub const Border = struct {
     // reused by arrange. Cell ⇒ 1×1 (the current behaviour); a pixel context ⇒ the glyph/line size.
     inset_w: u16 = 1,
     inset_h: u16 = 1,
-    /// Backend-selection opt-in (the S6 dual-mode, mirroring `Button.native_paint`). When `true` AND the
-    /// active theme is pixel-capable (`Theme.pixel != null`), this Border draws its FRAME natively via
-    /// `paintFn` (S2 PixelPainter primitives) instead of the cell→pixel CellAdapter rasterization. The CELL
-    /// `render` path is UNTOUCHED in either case — this flag only selects the *pixel-backend* draw body. The
-    /// frame's children are NOT painted here (the pixel dispatcher descends — see the child-descent note in
-    /// `paintFn`). S7 generalizes the LEFT operand from this per-control bool to a per-surface backend policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .paint = paintFn };
 
@@ -140,7 +133,7 @@ pub const Border = struct {
     /// A cell-only theme NEVER engages — so the self-red-team case (cell-only theme must not crash) closes
     /// at the decision, before any pixel primitive runs.
     pub fn paintEngages(self: *const Border, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (Projection 2) — draws the FRAME only. `.flat` (the default) draws an etched
@@ -353,7 +346,7 @@ fn rgbaOf(col: Color) Rgba {
     return palette[paletteIndex(col, false)];
 }
 fn paintBorderNative(bd: *Border, ps: *PixelSurface, w: u16, h: u16) void {
-    bd.native_paint = true;
+    bd.control.native_paint = true;
     bd.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
     bd.control.paint(&painter, bd.control.rect, &native_test_theme);
@@ -389,7 +382,7 @@ test "Border native paint: a cell-only theme does NOT engage (no crash; surface 
     var ps = try PixelSurface.init(testing.allocator, 32, 24);
     defer ps.deinit(testing.allocator);
     var bd = Border.init(&t.control);
-    bd.native_paint = true;
+    bd.control.native_paint = true;
     bd.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

@@ -28,11 +28,6 @@ pub const Avatar = struct {
     initials: []const u8,
     /// Per-instance background/fill color. `.default` ⇒ theme `accent`.
     fg: Color = .default,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
-    /// capable, the native `paint` body draws a filled square/disc face (accent-filled) with the initials
-    /// centered in the bg color. `false` (default) ⇒ the cell `render` / CellAdapter blit. The CELL path is
-    /// UNTOUCHED; S7 generalizes the per-control bool into a per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -97,7 +92,7 @@ pub const Avatar = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case).
     pub fn paintEngages(self: *const Avatar, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — a native avatar chip). DEFINING feature: a filled
@@ -236,7 +231,7 @@ test "Avatar native paint: a filled accent disc face + the initials inked (defin
     var ps = try PixelSurface.init(testing.allocator, 48, 48);
     defer ps.deinit(testing.allocator);
     var a = Avatar.init("JD");
-    a.native_paint = true;
+    a.control.native_paint = true;
     a.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 48 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 48 });
     a.control.paint(&painter, a.control.rect, &native_test_theme);
@@ -267,7 +262,7 @@ test "Avatar native paint: a cell-only theme (pixel == null) does NOT engage (no
     var ps = try PixelSurface.init(testing.allocator, 48, 48);
     defer ps.deinit(testing.allocator);
     var a = Avatar.init("JD");
-    a.native_paint = true;
+    a.control.native_paint = true;
     a.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 48 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

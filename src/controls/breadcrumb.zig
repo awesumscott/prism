@@ -42,11 +42,6 @@ pub const Breadcrumb = struct {
     segments: []const Segment,
     /// Foreground override for non-active segments. `.default` ⇒ theme `fg`.
     fg: Color = .default,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
-    /// (`Theme.pixel != null`), the native `paint` body draws a flat panel strip carrying each segment label
-    /// (earlier in fg, the last/current in accent) joined by separators (border token) via `paintFn` instead
-    /// of CellAdapter rasterization. The CELL `render` path is UNTOUCHED. S7 generalizes the per-control bool.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -147,7 +142,7 @@ pub const Breadcrumb = struct {
     /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
     /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
     pub fn paintEngages(self: *const Breadcrumb, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (Projection 2) — the trail is inline text, so the honest native projection is
@@ -348,7 +343,7 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 
 test "Breadcrumb native paint: the trail strip inks the last segment in accent (the defining feature)" {
     var bc = Breadcrumb.init(&.{ .{ .label = "Home" }, .{ .label = "Widget" } });
-    bc.native_paint = true;
+    bc.control.native_paint = true;
     bc.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
     var ps = try PixelSurface.init(testing.allocator, 200, 20);
     defer ps.deinit(testing.allocator);
@@ -380,7 +375,7 @@ test "Breadcrumb native paint: the trail strip inks the last segment in accent (
 
 test "Breadcrumb native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var bc = Breadcrumb.init(&.{ .{ .label = "A" }, .{ .label = "B" } });
-    bc.native_paint = true;
+    bc.control.native_paint = true;
     bc.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
