@@ -403,8 +403,14 @@ pub const TableView = struct {
                 const cx = r.x +| self.colStart(ci);
                 if (cx >= end) break;
                 // A CONTROL-column cell renders the embedded Button's own cell chrome ("[ label ]",
-                // clipped to its arranged column rect), not text.
+                // clipped to its arranged column rect), not text. A control cell carries no row-text to
+                // ink with `row_col`, so the row/cell cursor would be INVISIBLE (the metal bug: a
+                // TableView whose every column is a button gave no selection feedback). Drive the grid
+                // cursor through the Button's own focus cue: the focused cell (cursor row + cursor column)
+                // inks its label in `accent` via `sem_state.focused` (button.zig). Set on every control
+                // cell each render so there's never a stale-focused cell.
                 if (self.cellButton(ri, ci)) |cell| {
+                    cell.sem_state.focused = sel and (ci == self.col_cursor);
                     cell.render(s);
                     continue;
                 }
@@ -1166,6 +1172,26 @@ test "TableView control column: cell renders the embedded Button chrome ([ label
     try testing.expectEqualStrings("[", s.at(7, 1).glyph()); // button chrome lead bracket
     try testing.expectEqualStrings("X", s.at(9, 1).glyph()); // "[ X" → label at col+2
     try testing.expectEqualStrings("[", s.at(7, 2).glyph()); // row 1's button too
+}
+
+test "TableView control column: the focused cell (row+col cursor) gets sem_state.focused — the grid cursor" {
+    // Revert-proof for the metal bug (1000HA): a TableView whose every column is a button gave NO visible
+    // selection feedback, because the row accent only inks TEXT cells. The cursor must drive the focused
+    // control cell's Button focus cue (sem_state.focused → accent label, button.zig). Drop the renderFn
+    // `cell.sem_state.focused = ...` line → every cell renders identically and this assert fails.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const btns = [_]CellButton{ .{ .label = "X" }, .{ .label = "X" } };
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Act", .width = 6, .buttons = &btns } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "-" }, &.{ "beta", "-" } };
+    var tbl = try TableView.init(a, &cols, &rows);
+    tbl.setRowCursor(1); // cursor on row 1
+    tbl.col_cursor = 1; // cursor on the control column
+    var s = try layoutAndRender(&tbl, testing.allocator, 24, 6);
+    defer s.deinit(testing.allocator);
+    try testing.expect(tbl.cellButton(1, 1).?.sem_state.focused); // the focused cell is marked
+    try testing.expect(!tbl.cellButton(0, 1).?.sem_state.focused); // a non-cursor cell is not
 }
 
 test "TableView control column: text cells stay BYTE-IDENTICAL (a text column is untouched)" {
