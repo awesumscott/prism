@@ -230,8 +230,9 @@ pub const PropertyGrid = struct {
         // 1) Sunken recessed field.
         const bg_rgba = painter.resolveColor(theme.color(.bg), true);
         painter.fillRect(r, bg_rgba);
-        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const lit_c = bevel.light;
+        const dark_c = bevel.dark; // calculated shadow
         painter.sunkenFrame(r, lit_c, dark_c, m.bevel_width);
 
         const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
@@ -544,8 +545,10 @@ test "PropertyGrid native paint: a sunken frame + a column divider + an accent s
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 48 });
     pg.control.paint(&painter, pg.control.rect, &native_test_theme);
-    // Sunken frame: top-left band reads bevel_dark (shadow).
-    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0));
+    // Sunken frame: top-left band reads the calculated shadow (a darken of the lit edge).
+    const lit = rgbaOf(.cyan, false); // bevel_light (the LIT edge)
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
+    try testing.expectEqual(shadow, ps.get(0, 0));
     // The vertical column divider inks the border token (blue) somewhere on a mid column.
     const border = rgbaOf(.blue, false);
     var found_div = false;

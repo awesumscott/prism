@@ -245,8 +245,9 @@ pub const Slider = struct {
         if (r.w == 0 or r.h == 0) return;
 
         const bw = @as(u32, m.bevel_width);
-        const light = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const light = bevel.light;
+        const dark = bevel.dark; // calculated shadow
         const track_rgba = painter.resolveColor(theme.color(.border), true);
         const accent_rgba = painter.resolveColor(theme.color(.accent), true);
         const face_rgba = painter.resolveColor(theme.color(.bg), true);

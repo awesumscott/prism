@@ -269,9 +269,9 @@ pub const TabControl = struct {
         const m = theme.pixel.?;
 
         const sel = self.selectedIndex();
-        const bv = theme.bevel(.raised);
-        const edge_tl = painter.resolveColor(bv.light, false);
-        const edge_br = painter.resolveColor(bv.dark, false);
+        const bv = painter.bevelPairPx(theme, .raised); // lit from bevel_light, shadow calculated
+        const edge_tl = bv.light;
+        const edge_br = bv.dark;
         const face = painter.resolveColor(theme.color(.bg), true);
         const fg = painter.resolveColor(theme.color(.fg), false);
         const accent = painter.resolveColor(theme.color(.accent), false);

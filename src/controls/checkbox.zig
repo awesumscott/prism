@@ -185,8 +185,9 @@ pub const Checkbox = struct {
         const box_rect = PixelRect{ .x = r.x, .y = box_y, .w = box, .h = box };
         // Sunken white-ish field for the box interior so the check reads against it.
         painter.fillRect(box_rect, bg_rgba);
-        const light = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const light = bevel.light;
+        const dark = bevel.dark; // calculated shadow
         painter.sunkenFrame(box_rect, light, dark, m.bevel_width);
 
         // 2) The check glyph — a `✓` (proportional/cell) inside the box when checked, in the fg/accent.
@@ -422,7 +423,8 @@ test "Checkbox native paint: sunken indicator box (shadow top/left), check glyph
     var cb_off = Checkbox.init("On", false);
     paintCb(&cb_off, &ps_off, 80, 16);
     // The box is sunken: its top-left band reads the bevel_dark (shadow). box_y centers a 13px box in 16px.
-    const shadow = rgbaOf(.red); // bevel_dark
+    const lit = rgbaOf(.cyan); // bevel_light
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
     const box_y: u32 = (16 - 13) / 2;
     try testing.expectEqual(shadow, ps_off.get(0, box_y)); // box top-left → shadow (sunken)
 

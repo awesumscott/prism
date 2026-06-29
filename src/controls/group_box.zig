@@ -175,8 +175,9 @@ pub const GroupBox = struct {
 
         // The etched groove. An explicit fg override forces a single-color frame; otherwise the etched
         // light/dark pair gives the engraved USER32 look.
-        const lit_c = if (self.fg != .default) painter.resolveColor(self.fg, false) else painter.resolveColor(theme.color(.bevel_light), false);
-        const dark_c = if (self.fg != .default) painter.resolveColor(self.fg, false) else painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised); // lit from bevel_light, shadow calculated
+        const lit_c = if (self.fg != .default) painter.resolveColor(self.fg, false) else bevel.light;
+        const dark_c = if (self.fg != .default) painter.resolveColor(self.fg, false) else bevel.dark;
         // The groove starts half a line down so the title (which straddles the top edge) can notch into it,
         // the classic group box geometry: the frame's top runs through the vertical middle of the title row.
         const line_h = @as(u32, painter.ps.metrics.line_height);
@@ -334,7 +335,7 @@ test "GroupBox native paint: an ETCHED groove frame is drawn (the defining featu
     defer ps.deinit(testing.allocator);
     paintGroupNative(&gb, &ps, 64, 40);
     const lit = rgbaOf(.cyan); // bevel_light
-    const dark = rgbaOf(.red); // bevel_dark
+    const dark = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow (was bevel_dark)
     // The groove rides notch_y = line_h/2 down. etchedFrame: outer line dark top/left, inner inverts to lit.
     const notch_y: u32 = @as(u32, ps.metrics.line_height) / 2;
     try testing.expectEqual(dark, ps.get(0, notch_y)); // outer groove wall (dark) on the left edge

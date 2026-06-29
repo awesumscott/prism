@@ -386,8 +386,9 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             painter.fillRect(r, bg_rgba);
 
             // 2) The SUNKEN frame (shadow top/left, lit bottom/right).
-            const light = painter.resolveColor(theme.color(.bevel_light), false);
-            const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+            const bevel = painter.bevelPairPx(theme, .raised);
+            const light = bevel.light;
+            const dark = bevel.dark; // calculated shadow
             painter.sunkenFrame(r, light, dark, m.bevel_width);
 
             // 3) Each active line, stacked by the pixel line height, inset by the bevel + pad. fg unfocused,
@@ -660,9 +661,9 @@ test "TextArea native paint: a SUNKEN frame — shadow top/left, lit bottom/righ
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 48 });
     ta.control.paint(&painter, ta.control.rect, &native_test_theme);
 
-    const light = rgbaOf(.cyan); // bevel_light
-    const shadow = rgbaOf(.red); // bevel_dark
-    try testing.expectEqual(shadow, ps.get(0, 0)); // top-left → shadow (sunken)
+    const light = rgbaOf(.cyan); // bevel_light (the LIT edge)
+    const shadow = pixel_surface.shade(light, pixel_surface.bevel_shadow_pct);
+    try testing.expectEqual(shadow, ps.get(0, 0)); // top-left → calculated shadow (sunken)
     try testing.expectEqual(light, ps.get(63, 47)); // bottom-right → lit
 }
 

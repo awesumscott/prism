@@ -191,8 +191,9 @@ pub const ComboBox = struct {
         if (r.w == 0 or r.h == 0) return;
 
         const bw = @as(u32, m.bevel_width);
-        const light = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const light = bevel.light;
+        const dark = bevel.dark; // calculated shadow
         const field_bg = painter.resolveColor(theme.color(.bg), true);
         const fg_rgba = painter.resolveColor(theme.color(.fg), false);
         const btn_face = painter.resolveColor(theme.color(.bg), true);
@@ -402,14 +403,16 @@ test "ComboBox native paint: a sunken edit field + a raised drop-down arrow butt
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
     cb.control.paint(&painter, cb.control.rect, &native_test_theme);
 
-    // The edit field is SUNKEN: its top-left band reads bevel_dark (shadow) on a sunken frame.
-    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0)); // sunken field shadow top-left
+    const lit = rgbaOf(.cyan, false); // bevel_light token
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
+
+    // The edit field is SUNKEN: its top-left band reads the shadow (calculated) on a sunken frame.
+    try testing.expectEqual(shadow, ps.get(0, 0)); // sunken field shadow top-left
 
     // The drop-down button is RAISED at the right end: its top-left edge reads bevel_light (cyan). The
     // button span is scrollbar_thick (16) wide; its left edge is at x = 120 - 16 = 104.
     const btn_w: u32 = 24; // max(scrollbar_thick=16, h=24) = 24
     const btn_x: u32 = 120 - btn_w;
-    const lit = rgbaOf(.cyan, false);
     try testing.expectEqual(lit, ps.get(btn_x, 0)); // raised button lit top-left edge
 
     // The downward wedge marker (fg = green) is inked somewhere in the button interior.

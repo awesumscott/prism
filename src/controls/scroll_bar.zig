@@ -273,8 +273,9 @@ pub const ScrollBar = struct {
         if (r.w == 0 or r.h == 0) return;
 
         const track_rgba = painter.resolveColor(theme.color(.border), true);
-        const light = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const light = bevel.light;
+        const dark = bevel.dark; // calculated shadow
         const bw = @as(u32, m.bevel_width);
         const thick = @as(u32, m.scrollbar_thick);
 

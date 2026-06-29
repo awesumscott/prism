@@ -319,9 +319,9 @@ pub const SplitView = struct {
 
         // The sash is a raised bevel: lit top/left, shadow bottom/right (a 3-D grip). Width = a few px around
         // the divider line so it reads as a draggable handle (the cell divider is 1 cell; pixel gives a grip).
-        const bv = theme.bevel(.raised);
-        const edge_tl = painter.resolveColor(bv.light, false);
-        const edge_br = painter.resolveColor(bv.dark, false);
+        const bv = painter.bevelPairPx(theme, .raised); // lit from bevel_light, shadow calculated
+        const edge_tl = bv.light;
+        const edge_br = bv.dark;
         const face = painter.resolveColor(theme.color(.border), false);
         const grip = @max(@as(u32, m.bevel_width) *| 2, 4); // sash thickness in px
 
@@ -810,7 +810,7 @@ test "SplitView native paint(horizontal): a beveled SASH is drawn at the divider
     const grip: u32 = 4; // @max(bevel_width*2, 4) at default bevel_width=2
     // The sash is a raised bevel grip: lit (cyan) on its left edge, shadow (red) on its right edge.
     try testing.expectEqual(rgbaOf(.cyan), ps.get(div_x, 12)); // sash left edge = lit bevel
-    try testing.expectEqual(rgbaOf(.red), ps.get(div_x + grip - 1, 12)); // sash right edge = shadow bevel
+    try testing.expectEqual(pixel_surface.shade(rgbaOf(.cyan), pixel_surface.bevel_shadow_pct), ps.get(div_x + grip - 1, 12)); // sash right edge = calculated shadow
     // Off the sash (well to the left) nothing is painted ⇒ zero.
     try testing.expectEqual(@as(Rgba, 0), ps.get(2, 12));
 }
@@ -827,7 +827,7 @@ test "SplitView native paint(vertical): a horizontal sash row is drawn at the di
     const div_y: u32 = 19; // firstExtent(40, 0.5) = 19
     const grip: u32 = 4;
     try testing.expectEqual(rgbaOf(.cyan), ps.get(12, div_y)); // sash top edge = lit bevel
-    try testing.expectEqual(rgbaOf(.red), ps.get(12, div_y + grip - 1)); // sash bottom edge = shadow bevel
+    try testing.expectEqual(pixel_surface.shade(rgbaOf(.cyan), pixel_surface.bevel_shadow_pct), ps.get(12, div_y + grip - 1)); // sash bottom edge = calculated shadow
     try testing.expectEqual(@as(Rgba, 0), ps.get(12, 2)); // off the sash ⇒ unpainted
 }
 

@@ -161,8 +161,9 @@ pub const Tag = struct {
         const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
         if (r.w == 0 or r.h == 0) return;
 
-        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const lit_c = bevel.light;
+        const dark_c = bevel.dark; // calculated shadow
         // The chip face: accent when focused (or default), else the per-instance fg override.
         const face_color: Color = if (c.sem_state.focused) theme.color(.accent) else if (self.fg != .default) self.fg else theme.color(.accent);
         const face_rgba = painter.resolveColor(face_color, true);
@@ -332,8 +333,10 @@ test "Tag native paint: a raised accent-filled chip face (defining look)" {
     const accent_bg = rgbaOf(.yellow, true);
     try testing.expectEqual(accent_bg, ps.get(60, 20)); // interior accent fill
     // Raised bevel: top-left reads the lit edge, bottom-right the shadow.
-    try testing.expectEqual(rgbaOf(.cyan, false), ps.get(0, 0)); // raised top-left → lit
-    try testing.expectEqual(rgbaOf(.red, false), ps.get(95, 23)); // raised bottom-right → shadow
+    const lit = rgbaOf(.cyan, false);
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
+    try testing.expectEqual(lit, ps.get(0, 0)); // raised top-left → lit
+    try testing.expectEqual(shadow, ps.get(95, 23)); // raised bottom-right → shadow
 }
 
 test "Tag native paint: a closable tag inks an × (danger) at the right end" {

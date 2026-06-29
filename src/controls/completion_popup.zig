@@ -244,8 +244,9 @@ pub const CompletionPopup = struct {
         // 1) The SUNKEN panel: a recessed field fill + sunken frame (the popup border).
         const bg_rgba = painter.resolveColor(theme.color(.bg), true);
         painter.fillRect(r, bg_rgba);
-        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const lit_c = bevel.light;
+        const dark_c = bevel.dark; // calculated shadow
         painter.sunkenFrame(r, lit_c, dark_c, m.bevel_width);
 
         // 2) Visible candidate rows, one line-height apart, inset by the bevel + pad. The selected row
@@ -697,8 +698,9 @@ test "CompletionPopup native paint: a sunken panel + an accent-filled selection-
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 64 });
     cp.control.paint(&painter, cp.control.rect, &native_test_theme);
 
-    // Sunken frame: top-left band reads bevel_dark (shadow).
-    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0));
+    // Sunken frame: top-left band reads the calculated shadow.
+    const lit = rgbaOf(.cyan, false); // bevel_light
+    try testing.expectEqual(pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct), ps.get(0, 0));
     // The selection highlight inks accent (yellow). Row 1 sits one line height below row 0.
     const accent = rgbaOf(.yellow, true);
     const pad: u32 = 2 + 4; // bevel_width + control_pad

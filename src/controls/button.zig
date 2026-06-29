@@ -147,11 +147,13 @@ pub const Button = struct {
         // (top/left = arg `light`). We do NOT also call `sunkenFrame`: that would invert a second time and
         // cancel the theme's inversion. (The S2 `sunkenFrame` is the spelling for a control that resolves
         // `.raised` colors and wants the geometry to do the flip; here the THEME does it.)
-        const bv = theme.bevel(elevation);
-        const edge_tl = painter.resolveColor(bv.light, false); // top/left
-        const edge_br = painter.resolveColor(bv.dark, false); // bottom/right
+        // bevelPairPx resolves the lit edge from `bevel_light` and CALCULATES the shadow (shade), and for
+        // `.recessed` swaps them — so the convex/concave placement is correct for either elevation in one call.
+        const bv = painter.bevelPairPx(theme, elevation);
+        const edge_tl = bv.light; // top/left
+        const edge_br = bv.dark; // bottom/right
         // The lit highlight color (always the raised-sense light) drives the convex/concave face gradient.
-        const light = painter.resolveColor(theme.color(.bevel_light), false);
+        const light = painter.bevelPairPx(theme, .raised).light;
 
         // 1) Face fill / subtle gradient. The interior (inside the bevel stroke) carries the button face —
         //    a top→bottom gradient from the bg's lit edge toward bg gives the classic convex sheen; pressed
@@ -397,7 +399,7 @@ test "Button native paint: a raised bevel — lit top/left edge, shadow bottom/r
     paintNative(&b, &ps, 48, 24);
 
     const lit = rgbaOf(.cyan); // bevel_light (raised top/left)
-    const shadow = rgbaOf(.red); // bevel_dark (raised bottom/right)
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated darken (raised bottom/right)
     // Top-left corner pixel is on BOTH the top band and the left band → lit.
     try testing.expectEqual(lit, ps.get(0, 0));
     try testing.expectEqual(lit, ps.get(5, 0)); // along the top edge
@@ -451,7 +453,7 @@ test "Button native paint: pressed draws a SUNKEN bevel — shadow top/left, lit
     paintNative(&b, &ps, 48, 24);
 
     const lit = rgbaOf(.cyan); // bevel_light
-    const shadow = rgbaOf(.red); // bevel_dark
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated darken
     // SUNKEN inverts the raised case: top/left now reads the SHADOW, bottom/right the LIT edge.
     try testing.expectEqual(shadow, ps.get(0, 0)); // was lit when raised
     try testing.expectEqual(shadow, ps.get(0, 5)); // left edge → shadow

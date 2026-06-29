@@ -166,17 +166,14 @@ pub const Border = struct {
             .flat => {
                 // Etched groove: the engraved single-line frame (EDGE_ETCHED). Lit = the lit bevel token,
                 // shadow = the shadow token, so the groove reads as engraved against the bg.
-                const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
-                const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
-                painter.etchedFrame(r, lit_c, dark_c);
+                const bv = painter.bevelPairPx(theme, .raised); // lit from bevel_light, shadow calculated
+                painter.etchedFrame(r, bv.light, bv.dark);
             },
             .raised, .recessed => {
                 // The theme resolves which token is lit vs shadow for this elevation; bevelFrame places arg1
                 // on top/left, arg2 on bottom/right — so one call reads convex (raised) or concave (recessed).
-                const bv = theme.bevel(self.elevation);
-                const edge_tl = painter.resolveColor(bv.light, false);
-                const edge_br = painter.resolveColor(bv.dark, false);
-                painter.bevelFrame(r, edge_tl, edge_br, theme.pixel.?.bevel_width);
+                const bv = painter.bevelPairPx(theme, self.elevation); // lit from bevel_light, shadow calculated; .recessed swaps
+                painter.bevelFrame(r, bv.light, bv.dark, theme.pixel.?.bevel_width);
             },
         }
     }
@@ -359,7 +356,7 @@ test "Border native paint: .flat draws an ETCHED groove (dark outer top/left, li
     var bd = Border.init(&t.control); // elevation = .flat (default)
     paintBorderNative(&bd, &ps, 32, 24);
     const lit = rgbaOf(.cyan); // bevel_light
-    const dark = rgbaOf(.red); // bevel_dark
+    const dark = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow (was bevel_dark)
     // etchedFrame: outer 1px line is recessed (dark top/left, lit bottom/right); inner 1px line inverts.
     try testing.expectEqual(dark, ps.get(0, 0)); // outer top-left = dark (the engraved groove's outer wall)
     try testing.expectEqual(lit, ps.get(1, 1)); // inner inset line = lit (the groove's inner wall)
@@ -374,7 +371,7 @@ test "Border native paint: .raised draws a convex bevel — lit top/left, shadow
     bd.elevation = .raised;
     paintBorderNative(&bd, &ps, 32, 24);
     try testing.expectEqual(rgbaOf(.cyan), ps.get(0, 0)); // top/left lit (bevel_light)
-    try testing.expectEqual(rgbaOf(.red), ps.get(31, 23)); // bottom/right shadow (bevel_dark)
+    try testing.expectEqual(pixel_surface.shade(rgbaOf(.cyan), pixel_surface.bevel_shadow_pct), ps.get(31, 23)); // bottom/right calculated shadow
 }
 
 test "Border native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {

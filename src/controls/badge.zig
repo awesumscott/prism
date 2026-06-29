@@ -113,8 +113,9 @@ pub const Badge = struct {
         const fill_color: Color = if (self.fg != .default) self.fg else theme.color(.accent);
         const fill_rgba = painter.resolveColor(fill_color, true);
         const text_rgba = painter.resolveColor(theme.color(.bg), false);
-        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const lit_c = bevel.light;
+        const dark_c = bevel.dark; // calculated shadow
 
         // 1) The solid accent pill + a subtle raised edge.
         painter.fillRect(r, fill_rgba);

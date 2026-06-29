@@ -197,7 +197,7 @@ pub const RadioButton = struct {
         // Fill the disc in bg (clear the indicator interior).
         painter.fillCircle(cx, cy, r_outer, bg_rgba);
         // Sunken ring: draw the dark arc over the inner top-left (approximated via strokeCircle in dark).
-        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        const dark = painter.bevelPairPx(theme, .raised).dark; // calculated sunken-ring shadow (was bevel_dark)
         painter.strokeCircle(cx, cy, r_outer, dark);
 
         const mark_color: Color = if (c.sem_state.focused) theme.color(.accent) else if (self.fg == .default) theme.color(.fg) else self.fg;

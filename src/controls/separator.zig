@@ -120,8 +120,9 @@ pub const Separator = struct {
         if (r.w == 0 or r.h == 0) return;
 
         // The etched groove walls: a shadow (dark) line traced by a lit (light) line — the engraved look.
-        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
-        const lit = painter.resolveColor(theme.color(.bevel_light), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const lit = bevel.light;
+        const dark = bevel.dark; // calculated shadow groove wall
         switch (self.orientation) {
             .horizontal => {
                 // Center the 2px groove in the band; dark line on top, lit line just below it.
@@ -254,8 +255,8 @@ test "Separator native paint: a horizontal etched rule — a dark groove wall tr
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 8 });
     sep.control.paint(&painter, sep.control.rect, &native_test_theme);
 
-    const dark = rgbaOf(.red, false); // bevel_dark (the shadow groove wall)
     const lit = rgbaOf(.cyan, false); // bevel_light (the lit groove wall)
+    const dark = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow groove wall
     // The 2px groove is centered: dark line, lit line directly below it.
     const cy: u32 = (8 - 2) / 2; // = 3
     try testing.expectEqual(dark, ps.get(0, cy)); // dark wall spans the width

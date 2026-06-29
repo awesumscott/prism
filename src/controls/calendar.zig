@@ -206,8 +206,9 @@ pub const Calendar = struct {
         // 1) Recessed field + the sunken frame (the calendar reads as an input-field-like grid).
         const bg_rgba = painter.resolveColor(theme.color(.bg), true);
         painter.fillRect(r, bg_rgba);
-        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const lit_c = bevel.light;
+        const dark_c = bevel.dark; // calculated shadow
         painter.sunkenFrame(r, lit_c, dark_c, m.bevel_width);
 
         const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
@@ -469,8 +470,9 @@ test "Calendar native paint: a sunken frame + an accent-filled selected-day high
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 120 });
     cal.control.paint(&painter, cal.control.rect, &native_test_theme);
     // Sunken frame: top-left band reads bevel_dark (shadow); bottom-right reads bevel_light (lit).
-    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0));     // sunken top-left = shadow
-    try testing.expectEqual(rgbaOf(.cyan, false), ps.get(159, 119)); // sunken bottom-right = lit
+    const lit = rgbaOf(.cyan, false); // bevel_light
+    try testing.expectEqual(pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct), ps.get(0, 0));     // sunken top-left = calculated shadow
+    try testing.expectEqual(lit, ps.get(159, 119)); // sunken bottom-right = lit
     // The selected-day highlight inks accent (yellow) somewhere in the day-grid region.
     const accent = rgbaOf(.yellow, true);
     var found = false;
