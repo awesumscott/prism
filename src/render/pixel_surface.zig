@@ -556,6 +556,19 @@ pub const PixelPainter = struct {
         return self.ps.theme.resolveCell(c, is_bg);
     }
 
+    /// Resolve a theme `ColorToken` as a FOREGROUND ink (text, edges, dividers) through the pixel
+    /// theme — the named-intent spelling of `resolveColor(theme.color(token), false)`, the form a
+    /// paint body repeats for `.fg`/`.accent`/`.border` (and `.bg` as the selected-row ink).
+    pub fn ink(self: *const PixelPainter, theme: *const core.Theme, token: core.ColorToken) Rgba {
+        return self.resolveColor(theme.color(token), false);
+    }
+
+    /// Resolve a theme `ColorToken` as a BACKGROUND fill through the pixel theme — the named-intent
+    /// spelling of `resolveColor(theme.color(token), true)` (`.bg` field fill, `.accent` highlight band).
+    pub fn fill(self: *const PixelPainter, theme: *const core.Theme, token: core.ColorToken) Rgba {
+        return self.resolveColor(theme.color(token), true);
+    }
+
     // ── S2 native-draw primitives (rendering-projections.md §"The native-widget arc") ─────────────
     //
     // The primitives a per-control `paint` body (S4+) composes a native-looking widget from: beveled /
@@ -635,6 +648,39 @@ pub const PixelPainter = struct {
             const inner = PixelRect{ .x = r.x +| 1, .y = r.y +| 1, .w = r.w -| 2, .h = r.h -| 2 };
             self.bevelEdges(inner, light, dark, 1);
         }
+    }
+
+    /// The recessed input-field idiom shared by List / TableView / StatusBar: fill `r` with the `.bg`
+    /// token, stroke a SUNKEN bevel frame at `m.bevel_width` (lit/shadow from `bevelPairPx(.raised)`),
+    /// and return the CONTENT rect inset by `bevel_width + control_pad` on every side. The returned
+    /// rect's far edges (`x +| w`, `y +| h`) ARE the field's inner-right / inner-bottom — bit-identical
+    /// to the per-side `r.x +| pad` / `r.x +| r.w -| pad` math these controls previously open-coded.
+    /// (ProgressBar is intentionally NOT a caller: it strokes the frame LAST, over the fill, and insets
+    /// the trough by `bevel_width` alone — a different sequence, so forcing it here would change pixels.)
+    pub fn sunkenField(self: *PixelPainter, r: PixelRect, theme: *const core.Theme, m: core.PixelMetrics) PixelRect {
+        self.fillRect(r, self.fill(theme, .bg));
+        const bevel = self.bevelPairPx(theme, .raised);
+        self.sunkenFrame(r, bevel.light, bevel.dark, m.bevel_width);
+        const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+        const ix = r.x +| pad;
+        const iy = r.y +| pad;
+        const iright = r.x +| r.w -| pad;
+        const ibottom = r.y +| r.h -| pad;
+        return .{ .x = ix, .y = iy, .w = iright -| ix, .h = ibottom -| iy };
+    }
+
+    /// Draw one list/table row's text, selecting the ink + bg by `selected` — the shared tail of List's
+    /// per-row and TableView's per-cell text draw. The accent HIGHLIGHT FILL stays the caller's (List
+    /// fills per row, TableView fills the whole band once), since the two differ only there.
+    pub fn rowText(
+        self: *PixelPainter,
+        x: u32, y: u32,
+        str: []const u8,
+        selected: bool,
+        normal_ink: Rgba, normal_bg: Rgba,
+        sel_ink: Rgba, sel_bg: Rgba,
+    ) void {
+        self.drawText(x, y, str, if (selected) sel_ink else normal_ink, if (selected) sel_bg else normal_bg);
     }
 
     /// Fill `r` with a linear gradient from `c0` (start edge) to `c1` (end edge). `dir` selects the axis:
@@ -883,6 +929,42 @@ pub const PixelPainter = struct {
         self.ps.drawTextAtlas(atlas, x, y, clip_x1, clip_y1, str, fg, bg);
     }
 };
+
+// ── Native-paint preamble + small shared helpers ───────────────────────────────────────────────────
+
+/// What `beginPaint` hands back to a control's `paintFn`: the restored painter, the arranged rect in
+/// pixel coordinates, and the theme's unwrapped `PixelMetrics`.
+pub const PaintCtx = struct {
+    painter: *PixelPainter,
+    r: PixelRect,
+    m: core.PixelMetrics,
+};
+
+/// The shared native-paint preamble every control `paintFn` opens with. Returns `null` when paint does
+/// NOT engage (cell-only theme / opt-out — the caller `return`s, leaving the CellAdapter cell-render
+/// fallback intact) OR the arranged rect is zero-area. On engage it restores the `*PixelPainter` from the
+/// vtable's `*anyopaque`, converts the cell-unit `Rect` to a pixel `PixelRect` (1:1 on the pixel backend,
+/// `unit_w/unit_h = 1`), and unwraps `theme.pixel`. The control still does its own `@fieldParentPtr` to
+/// recover `self` (the concrete type a generic helper can't name). Replaces the identical preamble +
+/// `paintEngages`-or-return + `PixelRect`-from-`rect` + zero-size guard the controls open-coded.
+pub fn beginPaint(
+    c: *const core.Control,
+    painter_opaque: *anyopaque,
+    rect: core.Rect,
+    theme: *const core.Theme,
+) ?PaintCtx {
+    if (!c.paintEngages(theme)) return null;
+    const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+    if (r.w == 0 or r.h == 0) return null;
+    return .{ .painter = PixelPainter.from(painter_opaque), .r = r, .m = theme.pixel.? };
+}
+
+/// Centre an `inner` extent within an `outer` extent: the offset positioning an `inner`-wide (or -tall)
+/// item in the middle of `outer`, `0` when it doesn't fit. The bevel-inclusive text centring Button (both
+/// axes) and TableView (the row's vertical text inset) both compute by hand.
+pub fn centerOffset(outer: u32, inner: u32) u32 {
+    return if (outer > inner) (outer - inner) / 2 else 0;
+}
 
 // ── PixelPainter geometric-primitive helpers (not pub — only called by the primitives above) ────────
 

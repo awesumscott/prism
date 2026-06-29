@@ -238,11 +238,10 @@ pub const Slider = struct {
     /// RAISED thumb box at the value column. No-op fallback when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const Slider = @fieldParentPtr("control", c);
-        const painter = PixelPainter.from(painter_opaque);
-        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
-
-        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
-        if (r.w == 0 or r.h == 0) return;
+        const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+        const painter = pc.painter;
+        const m = pc.m;
+        const r = pc.r;
 
         const bw = @as(u32, m.bevel_width);
         const bevel = painter.bevelPairPx(theme, .raised);

@@ -84,11 +84,10 @@ pub const TextBlock = struct {
     /// not selected — leaving the rasterized cells the backend already drew.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const TextBlock = @fieldParentPtr("control", c);
-        const painter = PixelPainter.from(painter_opaque);
-        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
-
-        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
-        if (r.w == 0 or r.h == 0) return;
+        const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+        const painter = pc.painter;
+        const m = pc.m;
+        const r = pc.r;
 
         // No frame, no fill chrome — a label is content only. Ink the text in the theme's fg (or the
         // per-instance override), padded off the edge, over the theme bg.

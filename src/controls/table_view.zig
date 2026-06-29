@@ -518,21 +518,17 @@ pub const TableView = struct {
     /// not recurse into the row children). Falls back (no-op) when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const TableView = @fieldParentPtr("control", c);
-        const painter = PixelPainter.from(painter_opaque);
-        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+        const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+        const painter = pc.painter;
+        const m = pc.m;
+        const r = pc.r;
 
-        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
-        if (r.w == 0 or r.h == 0) return;
-
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
-        const bevel = painter.bevelPairPx(theme, .raised);
-        const lit_c = bevel.light;
-        const dark_c = bevel.dark; // calculated shadow
-        const fg_rgba = painter.resolveColor(theme.color(.fg), false);
-        const accent_bg = painter.resolveColor(theme.color(.accent), true);
-        const accent_fg = painter.resolveColor(theme.color(.accent), false);
-        const sel_text = painter.resolveColor(theme.color(.bg), false);
-        const divider = painter.resolveColor(theme.color(.border), false);
+        const bg_rgba = painter.fill(theme, .bg);
+        const fg_rgba = painter.ink(theme, .fg);
+        const accent_bg = painter.fill(theme, .accent);
+        const accent_fg = painter.ink(theme, .accent);
+        const sel_text = painter.ink(theme, .bg);
+        const divider = painter.ink(theme, .border);
 
         const lh = @as(u32, painter.ps.metrics.line_height);
         const cw = @as(u32, painter.ps.metrics.font.cell_w);
@@ -541,21 +537,23 @@ pub const TableView = struct {
         // glyph line, or it's a sliver and adjacent rows overlap (the metal bug). Matches the native measure
         // (`LayoutContext.nativeControlH` = line_height + 2×(bevel_width + control_pad)) so arrange/paint agree.
         const row_h = lh + 2 * pad;
-        const tdy = (row_h -| lh) / 2; // vertical text inset to centre the glyph line in the taller row
+        const tdy = pixel_surface.centerOffset(row_h, lh); // vertical inset to centre the glyph line in the taller row
 
-        // 1) The recessed grid field fill + the SUNKEN frame (the LISTVIEW border).
-        painter.fillRect(r, bg_rgba);
-        painter.sunkenFrame(r, lit_c, dark_c, m.bevel_width);
+        // 1) The recessed grid field fill + the SUNKEN frame (the LISTVIEW border); `inner` is the grid content rect.
+        const inner = painter.sunkenField(r, theme, m);
+        const bevel = painter.bevelPairPx(theme, .raised); // lit/dark reused for the RAISED header bevel
+        const lit_c = bevel.light;
+        const dark_c = bevel.dark; // calculated shadow
 
-        const x0 = r.x +| pad;
-        const inner_right = r.x +| r.w -| pad;
-        const inner_bottom = r.y +| r.h -| pad;
+        const x0 = inner.x;
+        const inner_right = inner.x +| inner.w;
+        const inner_bottom = inner.y +| inner.h;
 
         // 2) The RAISED header row across the top: a button-faced strip carrying the column titles.
-        const hdr_y = r.y +| pad;
+        const hdr_y = inner.y;
         if (hdr_y +| row_h <= inner_bottom) {
             const hdr = PixelRect{ .x = x0, .y = hdr_y, .w = inner_right -| x0, .h = row_h };
-            const hdr_face = painter.resolveColor(theme.color(.border), true);
+            const hdr_face = painter.fill(theme, .border);
             painter.fillRect(hdr, hdr_face);
             painter.bevelFrame(hdr, lit_c, dark_c, m.bevel_width);
             for (self.columns, 0..) |col, ci| {
@@ -603,9 +601,7 @@ pub const TableView = struct {
                 // 1px divider just before this column (skip the first).
                 if (ci > 0) painter.fillRect(.{ .x = cx -| 1, .y = ty, .w = 1, .h = row_h }, divider);
                 const text: []const u8 = if (ci < row.len) row[ci] else "";
-                const ink = if (is_sel) sel_text else fg_rgba;
-                const bg = if (is_sel) accent_bg else bg_rgba;
-                painter.drawText(cx, ty +| tdy, text, ink, bg);
+                painter.rowText(cx, ty +| tdy, text, is_sel, fg_rgba, bg_rgba, sel_text, accent_bg);
             }
         }
     }

@@ -160,11 +160,10 @@ pub const DatePicker = struct {
     /// recurses through the pixel dispatcher. No-op fallback when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const DatePicker = @fieldParentPtr("control", c);
-        const painter = PixelPainter.from(painter_opaque);
-        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
-
-        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
-        if (r.w == 0 or r.h == 0) return;
+        const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+        const painter = pc.painter;
+        const m = pc.m;
+        const r = pc.r;
 
         const lh = @as(u32, painter.ps.metrics.line_height);
         const field_h = @min(lh +| 2 *| @as(u32, m.bevel_width), r.h);

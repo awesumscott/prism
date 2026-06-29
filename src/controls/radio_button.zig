@@ -180,11 +180,10 @@ pub const RadioButton = struct {
         const self: *const RadioButton = @fieldParentPtr("control", c);
         // Sync sem_state for the projection (same point the cell render does).
         @constCast(c).sem_state.checked = self.isChecked();
-        const painter = PixelPainter.from(painter_opaque);
-        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
-
-        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
-        if (r.w == 0 or r.h == 0) return;
+        const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+        const painter = pc.painter;
+        const m = pc.m;
+        const r = pc.r;
 
         const bg_rgba = painter.resolveColor(theme.color(.bg), true);
 

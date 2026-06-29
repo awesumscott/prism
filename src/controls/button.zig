@@ -126,18 +126,12 @@ pub const Button = struct {
     /// dual-PATH.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const Button = @fieldParentPtr("control", c);
-        const painter = PixelPainter.from(painter_opaque);
-
-        // Dual-MODE gate. If native paint isn't selected for this control+theme, rasterize the cell render
-        // body into the painter's surface region instead — the CellAdapter fallback the §1b path provides.
-        // (Note: `paintControl` renders the cell tree into the adapter BEFORE dispatching paint, so the
-        // cells are already present; here we simply DON'T draw native, leaving the rasterized cells intact.)
-        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
-
-        // Convert the arranged cell-unit `Rect` (u16) to a pixel `PixelRect` (u32). On the pixel backend the
-        // arrange pass used a pixel LayoutContext, so these ARE pixel coordinates (unit_w/unit_h = 1).
-        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
-        if (r.w == 0 or r.h == 0) return;
+        // Shared native-paint preamble (Dual-MODE gate + rect + metrics). `null` ⇒ paint doesn't engage
+        // (cell-only theme / opt-out) or zero-area ⇒ leave the CellAdapter cell-render fallback intact.
+        const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+        const painter = pc.painter;
+        const m = pc.m;
+        const r = pc.r;
 
         const pressed = c.sem_state.checked; // a momentary "armed/pressed" affordance rides `checked`
         const elevation: core.Elevation = if (pressed) .recessed else .raised;
@@ -158,7 +152,7 @@ pub const Button = struct {
         // 1) Face fill / subtle gradient. The interior (inside the bevel stroke) carries the button face —
         //    a top→bottom gradient from the bg's lit edge toward bg gives the classic convex sheen; pressed
         //    flips the ramp so the face reads concave. Drawn first so the bevel + label sit on top.
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
+        const bg_rgba = painter.fill(theme, .bg);
         const face_top = if (pressed) bg_rgba else light;
         const face_bot = if (pressed) light else bg_rgba;
         painter.gradientFill(r, face_top, face_bot, .vertical);
@@ -187,8 +181,8 @@ pub const Button = struct {
         const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
         const inner_w = r.w -| (2 *| pad);
         const inner_h = r.h -| (2 *| pad);
-        const off_x: u32 = if (inner_w > text_w) (inner_w - text_w) / 2 else 0;
-        const off_y: u32 = if (inner_h > ch) (inner_h - ch) / 2 else 0;
+        const off_x = pixel_surface.centerOffset(inner_w, text_w);
+        const off_y = pixel_surface.centerOffset(inner_h, ch);
         const nudge: u32 = if (pressed) 1 else 0;
         const tx = r.x +| pad +| off_x +| nudge;
         const ty = r.y +| pad +| off_y +| nudge;
@@ -197,7 +191,7 @@ pub const Button = struct {
         // 4) Focus ring — the keyboard-focus affordance, inset by the theme's focus_ring metrics, drawn LAST
         //    so it sits above the face + label. Only when focused.
         if (c.sem_state.focused) {
-            const ring = painter.resolveColor(theme.color(.accent), false);
+            const ring = painter.ink(theme, .accent);
             painter.focusRing(r, ring, m.focus_ring_inset);
         }
     }

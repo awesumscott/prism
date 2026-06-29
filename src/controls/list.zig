@@ -219,45 +219,37 @@ pub const List = struct {
     /// does not recurse into the row children), inset by the bevel + pad. No-op fallback when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const List = @fieldParentPtr("control", c);
-        const painter = PixelPainter.from(painter_opaque);
-        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+        const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+        const painter = pc.painter;
+        const m = pc.m;
+        const r = pc.r;
 
-        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
-        if (r.w == 0 or r.h == 0) return;
-
-        // 1) Recessed field fill + the sunken frame (the LISTBOX border).
-        const bg_rgba = painter.resolveColor(theme.color(.bg), true);
-        painter.fillRect(r, bg_rgba);
-        const bevel = painter.bevelPairPx(theme, .raised);
-        const light = bevel.light;
-        const dark = bevel.dark; // calculated shadow
-        painter.sunkenFrame(r, light, dark, m.bevel_width);
+        // 1) Recessed field fill + the sunken frame (the LISTBOX border); `inner` is the content rect.
+        const inner = painter.sunkenField(r, theme, m);
 
         // 2) Rows, one pixel-line-height apart, inset by the bevel + pad. The selected row gets an accent
         //    fill (the selection highlight) with the bg color inked over it; others ink fg over bg.
-        const fg_rgba = painter.resolveColor(theme.color(.fg), false);
-        const accent_rgba = painter.resolveColor(theme.color(.accent), true);
-        const sel_text_rgba = painter.resolveColor(theme.color(.bg), false);
-        const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+        const bg_rgba = painter.fill(theme, .bg);
+        const fg_rgba = painter.ink(theme, .fg);
+        const accent_rgba = painter.fill(theme, .accent);
+        const sel_text_rgba = painter.ink(theme, .bg);
         const lh = @as(u32, painter.ps.metrics.line_height);
-        const x0 = r.x +| pad;
-        const inner_right = r.x +| r.w -| pad;
-        const inner_bottom = r.y +| r.h -| pad;
+        const x0 = inner.x;
+        const inner_right = inner.x +| inner.w;
+        const inner_bottom = inner.y +| inner.h;
         const sel_idx = self.selectedIndex();
 
         var i: usize = 0;
         while (i < self.rows.len) : (i += 1) {
-            const ty = r.y +| pad +| @as(u32, @intCast(i)) *| lh;
+            const ty = inner.y +| @as(u32, @intCast(i)) *| lh;
             if (ty +| lh > inner_bottom) break; // past the inner field
             const is_sel = sel_idx != null and i == sel_idx.?;
             if (is_sel) {
                 // Accent-filled highlight row spanning the inner width.
                 const hl = PixelRect{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh };
                 painter.fillRect(hl, accent_rgba);
-                painter.drawText(x0, ty, self.items[i], sel_text_rgba, accent_rgba);
-            } else {
-                painter.drawText(x0, ty, self.items[i], fg_rgba, bg_rgba);
             }
+            painter.rowText(x0, ty, self.items[i], is_sel, fg_rgba, bg_rgba, sel_text_rgba, accent_rgba);
         }
     }
 };

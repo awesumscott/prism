@@ -130,28 +130,27 @@ pub const StatusBar = struct {
     /// `paneEdges` math (the same split the cell render + native `SB_SETPARTS` use). No-op when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const StatusBar = @fieldParentPtr("control", c);
-        const painter = PixelPainter.from(painter_opaque);
-        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+        const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+        const painter = pc.painter;
+        const m = pc.m;
+        const r = pc.r;
+        if (self.panes.len == 0) return;
 
-        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
-        if (r.w == 0 or r.h == 0 or self.panes.len == 0) return;
-
-        // 1) Recessed field fill + the sunken band frame.
-        const bg = painter.resolveColor(theme.color(.bg), true);
-        painter.fillRect(r, bg);
+        // 1) Recessed field fill + the sunken band frame; `inner` is the content rect (its origin is the
+        //    first pane's text column). The lit/dark pair is recomputed for the etched pane dividers below.
+        const inner = painter.sunkenField(r, theme, m);
         const bevel = painter.bevelPairPx(theme, .raised);
         const lit = bevel.light;
         const dark = bevel.dark; // calculated shadow
-        painter.sunkenFrame(r, lit, dark, m.bevel_width);
 
         // 2) Panes: text inked fg, a thin etched (dark+lit) divider before each pane after the first. The
         //    pane edges are bar-relative (in pixel units here); offset by r.x for the divider/text columns.
-        const fg = painter.resolveColor(theme.color(.fg), false);
-        const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
-        const ty = r.y +| pad;
+        const bg = painter.fill(theme, .bg);
+        const fg = painter.ink(theme, .fg);
+        const ty = inner.y;
         var edges: [CELL_MAX_PARTS]u16 = undefined;
         const n = self.paneEdges(@intCast(@min(r.w, 0xFFFF)), &edges);
-        var px = r.x +| pad;
+        var px = inner.x;
         for (self.panes[0..n], 0..) |pane, i| {
             if (i > 0) {
                 // a thin 2px etched divider: a dark wall traced by a lit wall, spanning the band height.

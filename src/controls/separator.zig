@@ -113,11 +113,10 @@ pub const Separator = struct {
     /// vertical = the transpose (dark column + a lit column to its right). No-op fallback when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const Separator = @fieldParentPtr("control", c);
-        const painter = PixelPainter.from(painter_opaque);
-        if (!self.paintEngages(theme)) return; // cell-only / opt-out ⇒ CellAdapter fallback owns it
-
-        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
-        if (r.w == 0 or r.h == 0) return;
+        // cell-only / opt-out / zero-area ⇒ CellAdapter fallback owns it.
+        const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+        const painter = pc.painter;
+        const r = pc.r;
 
         // The etched groove walls: a shadow (dark) line traced by a lit (light) line — the engraved look.
         const bevel = painter.bevelPairPx(theme, .raised);

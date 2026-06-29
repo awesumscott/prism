@@ -150,16 +150,16 @@ pub const Border = struct {
     /// text shows in the interior (the S1-gap S6/S9 flagged, closed by the mixed-subtree recursion).
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const Border = @fieldParentPtr("control", c);
-        const painter = PixelPainter.from(painter_opaque);
-        if (!self.paintEngages(theme)) return; // cell-only theme / opt-out ⇒ CellAdapter fallback owns it
-
-        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
-        if (r.w == 0 or r.h == 0) return;
+        // cell-only theme / opt-out / zero-area ⇒ CellAdapter fallback owns it.
+        const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+        const painter = pc.painter;
+        const m = pc.m;
+        const r = pc.r;
         // An explicit per-instance fg override forces a single-color frame (the escape hatch) — paint it as a
         // uniform bevel (both edges the override) so the override still wins in the native projection too.
         if (self.fg != .default) {
             const edge = painter.resolveColor(self.fg, false);
-            painter.bevelFrame(r, edge, edge, theme.pixel.?.bevel_width);
+            painter.bevelFrame(r, edge, edge, m.bevel_width);
             return;
         }
         switch (self.elevation) {
@@ -173,7 +173,7 @@ pub const Border = struct {
                 // The theme resolves which token is lit vs shadow for this elevation; bevelFrame places arg1
                 // on top/left, arg2 on bottom/right — so one call reads convex (raised) or concave (recessed).
                 const bv = painter.bevelPairPx(theme, self.elevation); // lit from bevel_light, shadow calculated; .recessed swaps
-                painter.bevelFrame(r, bv.light, bv.dark, theme.pixel.?.bevel_width);
+                painter.bevelFrame(r, bv.light, bv.dark, m.bevel_width);
             },
         }
     }

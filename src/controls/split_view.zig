@@ -312,10 +312,10 @@ pub const SplitView = struct {
     /// cell-rasterizes at its arranged rect, clipped to its half.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const SplitView = @fieldParentPtr("control", c);
-        const painter = PixelPainter.from(painter_opaque);
-        if (!self.paintEngages(theme)) return; // cell-only / opt-out ⇒ CellAdapter fallback owns it
-        if (rect.w == 0 or rect.h == 0) return;
-        const m = theme.pixel.?;
+        // cell-only / opt-out / zero-area ⇒ CellAdapter fallback owns it. Body works in `rect` directly.
+        const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+        const painter = pc.painter;
+        const m = pc.m;
 
         // The sash is a raised bevel: lit top/left, shadow bottom/right (a 3-D grip). Width = a few px around
         // the divider line so it reads as a draggable handle (the cell divider is 1 cell; pixel gives a grip).

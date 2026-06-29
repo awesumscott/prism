@@ -265,18 +265,20 @@ pub const ProgressBar = struct {
     /// vertical bottom-up, indeterminate shows a ~1/4 accent band at `marquee_pos`. No-op when not engaged.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const ProgressBar = @fieldParentPtr("control", c);
-        const painter = PixelPainter.from(painter_opaque);
-        const m = if (self.paintEngages(theme)) theme.pixel.? else return;
+        const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+        const painter = pc.painter;
+        const m = pc.m;
+        const r = pc.r;
 
-        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
-        if (r.w == 0 or r.h == 0) return;
-
+        // NOTE: ProgressBar does NOT use `painter.sunkenField` — it strokes the sunken frame LAST (over
+        // the fill, step 3) and insets the trough by `bevel_width` alone (no control_pad), a different
+        // sequence than the List/StatusBar/TableView field.
         const bw = @as(u32, m.bevel_width);
         const bevel = painter.bevelPairPx(theme, .raised);
         const light = bevel.light;
         const dark = bevel.dark; // calculated shadow
-        const trough_rgba = painter.resolveColor(theme.color(.bg), true);
-        const accent_rgba = painter.resolveColor(theme.color(.accent), true);
+        const trough_rgba = painter.fill(theme, .bg);
+        const accent_rgba = painter.fill(theme, .accent);
 
         // 1) The sunken trough over the whole rect (the recessed channel the fill rides in).
         painter.fillRect(r, trough_rgba);

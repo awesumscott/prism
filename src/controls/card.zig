@@ -190,12 +190,11 @@ pub const Card = struct {
     /// cell-rasterizes at its arranged rect, clipped inside this card.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const Card = @fieldParentPtr("control", c);
-        const painter = PixelPainter.from(painter_opaque);
-        if (!self.paintEngages(theme)) return; // cell-only / opt-out ⇒ CellAdapter fallback owns it
-
-        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
-        if (r.w == 0 or r.h == 0) return;
-        const m = theme.pixel.?;
+        // cell-only / opt-out / zero-area ⇒ CellAdapter fallback owns it.
+        const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+        const painter = pc.painter;
+        const m = pc.m;
+        const r = pc.r;
 
         // 1) Fill the panel face with the theme bg (the raised surface the children sit on).
         const face = painter.resolveColor(theme.color(.bg), true);

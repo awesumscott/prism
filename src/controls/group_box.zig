@@ -166,12 +166,11 @@ pub const GroupBox = struct {
     /// arranged rect, clipped inside this group box.
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const GroupBox = @fieldParentPtr("control", c);
-        const painter = PixelPainter.from(painter_opaque);
-        if (!self.paintEngages(theme)) return; // cell-only / opt-out ⇒ CellAdapter fallback owns it
-
-        const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
-        if (r.w == 0 or r.h == 0) return;
-        const m = theme.pixel.?;
+        // cell-only / opt-out / zero-area ⇒ CellAdapter fallback owns it.
+        const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+        const painter = pc.painter;
+        const m = pc.m;
+        const r = pc.r;
 
         // The etched groove. An explicit fg override forces a single-color frame; otherwise the etched
         // light/dark pair gives the engraved USER32 look.
@@ -190,7 +189,7 @@ pub const GroupBox = struct {
         if (self.title.len != 0) {
             const lead = @as(u32, m.control_pad) +| @as(u32, m.bevel_width) +| 2;
             const text_w = @as(u32, painter.ps.metrics.textWidth(null, self.title));
-            const bg = painter.resolveColor(theme.color(.bg), true);
+            const bg = painter.fill(theme, .bg);
             const title_col = if (self.fg != .default) self.fg else theme.color(.fg);
             const title_rgba = painter.resolveColor(title_col, false);
             const tx = r.x +| lead;
