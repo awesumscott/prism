@@ -161,6 +161,10 @@ pub const List = struct {
             w = @max(w, d.w);
             h +|= d.h;
         }
+        // Native: add the LISTBOX frame inset the paintFn reserves (rows start at +pad and stop at
+        // r.h-pad, pad = bevel_width+control_pad) so the field is tall enough for ALL rows — else the
+        // last row falls past `inner_bottom` and clips (the metal "last item missing" bug).
+        if (ctx.pixel) |m| h +|= 2 *| (m.bevel_width +| m.control_pad);
         return .{ .w = w, .h = h };
     }
     fn arrangeFn(c: *Control, final: Rect) void {

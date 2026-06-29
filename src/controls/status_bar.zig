@@ -79,7 +79,9 @@ pub const StatusBar = struct {
     // A status bar is one row tall and spans the offered width (it docks across the bottom of its host).
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         _ = c;
-        return .{ .w = avail.w, .h = if (avail.h == 0) 0 else ctx.line_height };
+        // Bevel-inclusive height in native (the sunken top edge + pad must not eat the pane text — the
+        // metal "status text cut in half" bug); cell projection still resolves to one row (line_height).
+        return .{ .w = avail.w, .h = ctx.nativeControlH(avail.h) };
     }
     fn arrangeFn(c: *Control, final: Rect) void {
         _ = c;
