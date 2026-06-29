@@ -281,13 +281,29 @@ pub const TableView = struct {
         if (self.rows.len == 0) self.scroll_top = 0 else self.scroll_top = @min(self.scroll_top, self.rows.len - 1);
     }
 
-    /// Adjust `scroll_top` so that `row_cursor` is within the data-row viewport. The viewport
-    /// height (in data rows) = rect.h - 1 (subtracting the header row). If the control has not
-    /// been arranged yet (rect.h = 0), defer to the next arrange pass to avoid premature
-    /// scroll_top updates from key events fired before the first layout.
+    /// Data rows visible in the viewport, in the active layout unit. CELL mode: `rect.h - 1` (the header
+    /// occupies one cell line). NATIVE pixel mode (geometry captured by `measureFn`): the inner field
+    /// height (rect.h minus the frame inset on both sides) divided by the bevel-inclusive row height, less
+    /// the header band — matching exactly how many data rows `paintFn`/`arrangeNative` fit before breaking.
+    /// At least 1 either way.
+    fn dataViewportRows(self: *const TableView) usize {
+        const h: u32 = self.control.rect.h;
+        if (self.nat_row_h > 0) { // native pixel mode
+            const pad2: u32 = 2 *| @as(u32, self.nat_pad);
+            const inner_h: u32 = if (h > pad2) h - pad2 else 0;
+            const fit = inner_h / @as(u32, self.nat_row_h); // header + data bands that fit
+            return if (fit > 1) @intCast(fit - 1) else 1;
+        }
+        return if (h > 1) @as(usize, h - 1) else 1; // cell mode
+    }
+
+    /// Adjust `scroll_top` so that `row_cursor` is within the data-row viewport (cursor-follow), serving
+    /// BOTH layout units via `dataViewportRows`. If the control has not been arranged yet (rect.h = 0),
+    /// defer to the next arrange pass to avoid premature scroll_top updates from key events fired before
+    /// the first layout.
     fn scrollToCursor(self: *TableView) void {
         if (self.control.rect.h == 0) return; // not yet laid out — defer to arrangeFn
-        const data_vh = if (self.control.rect.h > 1) @as(usize, self.control.rect.h - 1) else 1;
+        const data_vh = self.dataViewportRows();
         // Scroll down: cursor is below the bottom of the viewport
         if (self.row_cursor >= self.scroll_top + data_vh) {
             self.scroll_top = self.row_cursor - data_vh + 1;
@@ -405,10 +421,13 @@ pub const TableView = struct {
     /// NATIVE pixel arrange — lay each RowItem + control-column cell button at the SAME pixel rect the
     /// native `paintFn` draws it, so a click on a painted button hit-tests onto it (the arranged-rect ==
     /// painted-rect invariant; the metal "buttons don't activate" bug). Mirrors `paintFn`'s geometry: a
-    /// header band at `final.y + pad`, then data row `di` at `hdr_y + (di+1)×row_h`, columns at
-    /// `x0 + colStart(ci)×cw`. NO virtualization (the native paint draws all rows from di=0, so arrange
-    /// matches). Display index `di` maps to data row `ri = sortedRow(di)` exactly as the paint does.
+    /// header band at `final.y + pad`, then display row `di` (≥ scroll_top) at
+    /// `hdr_y + (di - scroll_top + 1)×row_h`, columns at `x0 + colStart(ci)×cw`. VIRTUALIZED: only the
+    /// scroll window [scroll_top, …] is laid out (the native paint draws the same window, so arrange
+    /// matches — the arranged-rect == painted-rect invariant). Display index `di` maps to data row
+    /// `ri = sortedRow(di)` exactly as the paint does.
     fn arrangeNative(self: *TableView, final: Rect) void {
+        self.scrollToCursor(); // re-sync the scroll offset to keep row_cursor in the native viewport
         const u16max = std.math.maxInt(u16);
         const pad: u32 = self.nat_pad;
         const cw: u32 = self.nat_cw;
@@ -417,9 +436,10 @@ pub const TableView = struct {
         const inner_right: u32 = @as(u32, final.x) +| @as(u32, final.w) -| pad;
         const inner_bottom: u32 = @as(u32, final.y) +| @as(u32, final.h) -| pad;
         const hdr_y: u32 = @as(u32, final.y) + pad;
-        var di: usize = 0;
+        var di: usize = self.scroll_top;
         while (di < self.items.len) : (di += 1) {
-            const ty: u32 = hdr_y + rh + @as(u32, @intCast(di)) *| rh;
+            const rel: u32 = @intCast(di - self.scroll_top);
+            const ty: u32 = hdr_y + rh + rel *| rh;
             if (ty +| rh > inner_bottom) break; // past the field bottom (paint breaks identically)
             const ri = self.sortedRow(di);
             const ty_u16: u16 = @intCast(@min(ty, u16max));
@@ -563,12 +583,14 @@ pub const TableView = struct {
             }
         }
 
-        // 3) Data rows below the header, one bevel-inclusive row height apart. The selected (cursor) row
-        //    gets an accent-filled highlight; the focused cell (cursor row × cursor column) gets its Button
-        //    focus cue. Others ink fg over bg. Optional 1px column dividers in the border token.
-        var di: usize = 0;
+        // 3) Data rows below the header, one bevel-inclusive row height apart. VIRTUALIZED: the visible
+        //    window starts at `scroll_top` (cursor-follow keeps row_cursor inside it — synced in arrange).
+        //    The selected (cursor) row gets an accent-filled highlight; the focused cell (cursor row ×
+        //    cursor column) gets its Button focus cue. Others ink fg over bg. Optional 1px column dividers.
+        var di: usize = self.scroll_top;
         while (di < self.rows.len) : (di += 1) {
-            const ty = hdr_y +| row_h +| @as(u32, @intCast(di)) *| row_h;
+            const rel: u32 = @intCast(di - self.scroll_top);
+            const ty = hdr_y +| row_h +| rel *| row_h;
             if (ty +| row_h > inner_bottom) break;
             const ri = self.sortedRow(di);
             const row = self.rows[ri];
@@ -1530,4 +1552,81 @@ test "TableView native paint: the focused cell (row+col cursor) gets sem_state.f
 
     try testing.expect(tbl.cellButton(1, 1).?.sem_state.focused); // the cursor cell is inked focused in native
     try testing.expect(!tbl.cellButton(0, 1).?.sem_state.focused); // a non-cursor cell is not
+}
+
+// ── 01KW9AVCY: native scrolling / virtualization — paint+arrange honor scroll_top + cursor-follow ──────
+
+test "TableView native viewport: dataViewportRows = inner_h/row_h − 1 (native), rect.h − 1 (cell)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cols = [_]Column{.{ .title = "Name", .width = 6 }};
+    const rows = [_][]const []const u8{ &.{"r0"}, &.{"r1"} };
+    var tbl = try TableView.init(a, &cols, &rows);
+    // Native geometry (font8x8 defaults): pad=6, row_h=20. rect.h=100 → inner_h=88 → fit=4 → 3 data rows.
+    _ = tbl.control.measure(.{ .w = 400, .h = 100 }, nativeCtx());
+    tbl.control.rect = .{ .x = 0, .y = 0, .w = 400, .h = 100 };
+    try testing.expectEqual(@as(usize, 3), tbl.dataViewportRows());
+    // Cell mode: header takes one line, so a height-6 viewport shows 5 data rows.
+    _ = tbl.control.measure(.{ .w = 10, .h = 6 }, core.layout.cell);
+    tbl.control.rect = .{ .x = 0, .y = 0, .w = 10, .h = 6 };
+    try testing.expectEqual(@as(usize, 5), tbl.dataViewportRows());
+}
+
+test "TableView native virt: cursor-follow scrolls the window; the cursor row paints inside the field" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var row_data: [10][1][]const u8 = undefined;
+    var labels: [10][4]u8 = undefined;
+    var row_ptrs: [10][]const []const u8 = undefined;
+    for (&row_data, 0..) |*rd, i| {
+        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        rd[0] = &labels[i];
+        row_ptrs[i] = rd;
+    }
+    const cols = [_]Column{.{ .title = "Name", .width = 6 }};
+    var tbl = try TableView.init(a, &cols, &row_ptrs);
+    tbl.control.native_paint = true;
+    _ = tbl.control.measure(.{ .w = 400, .h = 100 }, nativeCtx()); // 3 data rows visible
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 400, .h = 100 });
+    try testing.expectEqual(@as(usize, 3), tbl.dataViewportRows());
+    // Navigate to the LAST row: scroll_top must follow so the cursor stays visible (the bug = it didn't).
+    for (0..9) |_| _ = tbl.control.on_key.?(&tbl.control, 0x28);
+    try testing.expectEqual(@as(usize, 9), tbl.row_cursor);
+    try testing.expectEqual(@as(usize, 7), tbl.scroll_top); // window [7,8,9] keeps row 9 at the bottom
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 400, .h = 100 }); // re-layout the frame (post-navigation)
+    // Paint: the selected (cursor) row's accent highlight lands inside the field (it scrolled into view).
+    var ps = try PixelSurface.init(testing.allocator, 400, 100);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 400, .h = 100 });
+    tbl.control.paint(&painter, tbl.control.rect, &native_test_theme);
+    const accent = rgbaOf(.yellow, true);
+    const pad: u32 = 2 + 4;
+    const row_h: u32 = 8 + 2 * pad; // 20
+    const rel: u32 = 9 - 7; // cursor row's display position in the window
+    const cur_y = pad + row_h + rel * row_h + 2; // header band, then the cursor row, a couple px in
+    var found = false;
+    var x: u32 = pad;
+    while (x < 390) : (x += 1) {
+        if (ps.get(x, cur_y) == accent) { found = true; break; }
+    }
+    try testing.expect(found); // the cursor row is rendered within the viewport — reachable, not clipped off
+
+    // The native ARRANGE places row 9's listitem at the same painted y (arranged-rect == painted-rect).
+    try testing.expectEqual(@as(u16, @intCast(pad + row_h + rel * row_h)), tbl.items[9].control.rect.y);
+}
+
+test "TableView native virt: a dataset smaller than the viewport never scrolls (scroll_top stays 0)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rows = [_][]const []const u8{ &.{"a"}, &.{"b"} };
+    const cols = [_]Column{.{ .title = "T", .width = 6 }};
+    var tbl = try TableView.init(a, &cols, &rows);
+    _ = tbl.control.measure(.{ .w = 400, .h = 200 }, nativeCtx()); // plenty of room
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 400, .h = 200 });
+    for (0..5) |_| _ = tbl.control.on_key.?(&tbl.control, 0x28); // Down past the end (clamps at row 1)
+    try testing.expectEqual(@as(usize, 1), tbl.row_cursor);
+    try testing.expectEqual(@as(usize, 0), tbl.scroll_top); // small dataset: no scroll
 }

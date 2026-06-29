@@ -40,6 +40,16 @@ pub const List = struct {
     /// Optional callback fired when the user confirms a selection (Enter key or click).
     /// Receives `(*Control, confirmed_index, ctx)`.
     on_confirm: ?*const fn (*Control, index: usize, ctx: ?*anyopaque) void = null,
+    /// First visible row in the NATIVE pixel paint (scroll offset, in rows). Cursor-follow keeps the
+    /// selection inside the visible window (`scrollToSelected`). The CELL render paints every row (a List
+    /// in cell mode relies on an enclosing scroll view), so this is consulted only by the native paintFn.
+    scroll_top: usize = 0,
+    /// NATIVE pixel geometry captured by `measureFn` so `scrollToSelected` can size the row window without
+    /// a painter. `nat_lh == 0` ⇒ CELL mode (no pixel ctx): scrolling is a no-op (the cell render is whole).
+    ///   * `nat_lh`  — pixel row pitch (`LayoutContext.line_height`; the native paint advances rows by it).
+    ///   * `nat_pad` — `bevel_width + control_pad` (the sunken frame + interior inset, both sides).
+    nat_lh: u16 = 0,
+    nat_pad: u16 = 0,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -90,6 +100,7 @@ pub const List = struct {
         const old = self.selected;
         self.selected = clamped;
         if (self.selected_sig) |s| s.set(clamped);
+        self.scrollToSelected(); // native: keep the new selection inside the visible row window
         if (old != clamped) self.control.invalidate(.visual);
         if (confirm) {
             if (self.on_confirm) |h| h(&self.control, clamped, self.control.ctx);
@@ -163,12 +174,44 @@ pub const List = struct {
         }
         // Native: add the LISTBOX frame inset the paintFn reserves (rows start at +pad and stop at
         // r.h-pad, pad = bevel_width+control_pad) so the field is tall enough for ALL rows — else the
-        // last row falls past `inner_bottom` and clips (the metal "last item missing" bug).
-        if (ctx.pixel) |m| h +|= 2 *| (m.bevel_width +| m.control_pad);
+        // last row falls past `inner_bottom` and clips (the metal "last item missing" bug). Also capture
+        // the row pitch + inset so `scrollToSelected` can size the viewport without a painter.
+        if (ctx.pixel) |m| {
+            self.nat_pad = m.bevel_width +| m.control_pad;
+            self.nat_lh = ctx.line_height;
+            h +|= 2 *| self.nat_pad;
+        } else {
+            self.nat_lh = 0;
+            self.nat_pad = 0;
+        }
         return .{ .w = w, .h = h };
     }
+
+    /// Rows that fit in the NATIVE viewport: the inner field height (rect.h minus the frame inset on both
+    /// sides) divided by the row pitch — matching how many rows `paintFn` draws before breaking. At least 1.
+    fn viewportRows(self: *const List) usize {
+        if (self.nat_lh == 0) return self.rows.len; // cell mode: the render paints every row
+        const pad2: u32 = 2 *| @as(u32, self.nat_pad);
+        const h: u32 = self.control.rect.h;
+        const inner_h: u32 = if (h > pad2) h - pad2 else 0;
+        const fit = inner_h / @as(u32, self.nat_lh);
+        return if (fit == 0) 1 else @intCast(fit);
+    }
+
+    /// NATIVE only: shift `scroll_top` so the selected row stays within the visible window (cursor-follow,
+    /// mirroring `TableView.scrollToCursor`). No-op in CELL mode (the render paints every row) or before the
+    /// first layout (rect.h == 0). Driven off `selectedIndex()` so a signal-driven selection follows too.
+    fn scrollToSelected(self: *List) void {
+        if (self.nat_lh == 0 or self.control.rect.h == 0) return;
+        const sel = self.selectedIndex() orelse return;
+        const vis = self.viewportRows();
+        if (sel >= self.scroll_top + vis) self.scroll_top = sel - vis + 1; // selection below the viewport
+        if (sel < self.scroll_top) self.scroll_top = sel; // selection above the viewport
+    }
+
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *List = @fieldParentPtr("control", c);
+        self.scrollToSelected(); // native: re-sync the scroll offset to the latest rect height
         var y = final.y;
         const bottom = final.y +| final.h;
         for (self.kids) |child| {
@@ -239,9 +282,12 @@ pub const List = struct {
         const inner_bottom = inner.y +| inner.h;
         const sel_idx = self.selectedIndex();
 
-        var i: usize = 0;
+        // VIRTUALIZED: the visible window starts at `scroll_top` (cursor-follow keeps the selection inside
+        // it — synced in arrange / setSelected). Display row `i` paints at `inner.y + (i - scroll_top)×lh`.
+        var i: usize = self.scroll_top;
         while (i < self.rows.len) : (i += 1) {
-            const ty = inner.y +| @as(u32, @intCast(i)) *| lh;
+            const rel: u32 = @intCast(i - self.scroll_top);
+            const ty = inner.y +| rel *| lh;
             if (ty +| lh > inner_bottom) break; // past the inner field
             const is_sel = sel_idx != null and i == sel_idx.?;
             if (is_sel) {
@@ -514,4 +560,76 @@ test "List native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
     list.control.render(&s);
     try testing.expectEqual(s.theme.color(.accent), s.at(0, 1).fg); // selected row accent — unperturbed
     try testing.expectEqual(s.theme.color(.fg), s.at(0, 0).fg); // unselected row fg
+}
+
+// ── 01KW9AVCY: native scrolling / virtualization — paintFn honors scroll_top + cursor-follow ──────────
+
+const native_pm = core.PixelMetrics{}; // defaults: bevel_width=2, control_pad=4 → pad=6; font8x8 line_height=8
+
+fn nativeCtx() core.LayoutContext {
+    return pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &native_pm);
+}
+
+test "List native viewport: viewportRows = inner_h / line_height (native); cell mode shows all rows" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "a", "b", "c", "d", "e" };
+    var list = try List.init(fba.allocator(), &items);
+    // Native (font8x8): pad=6, lh=8. rect.h=40 → inner_h=28 → 3 rows fit.
+    _ = list.control.measure(.{ .w = 200, .h = 40 }, nativeCtx());
+    list.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 40 };
+    try testing.expectEqual(@as(u16, 8), list.nat_lh);
+    try testing.expectEqual(@as(u16, 6), list.nat_pad);
+    try testing.expectEqual(@as(usize, 3), list.viewportRows());
+}
+
+test "List native virt: cursor-follow scrolls the window; the selected row paints inside the field" {
+    var buf: [8192]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "i0", "i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8", "i9" };
+    var list = try List.init(fba.allocator(), &items);
+    list.control.native_paint = true;
+    _ = list.control.measure(.{ .w = 200, .h = 40 }, nativeCtx()); // 3 rows visible
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 40 });
+    try testing.expectEqual(@as(usize, 3), list.viewportRows());
+    // Select the LAST item: scroll_top must follow so it stays visible (the bug = it didn't, last was clipped).
+    list.setSelected(9, false);
+    try testing.expectEqual(@as(usize, 7), list.scroll_top); // window [7,8,9] keeps row 9 at the bottom
+    // Paint: the selected row's accent highlight lands inside the field (it scrolled into view).
+    var ps = try PixelSurface.init(testing.allocator, 200, 40);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 40 });
+    list.control.paint(&painter, list.control.rect, &native_test_theme);
+    const accent = rgbaOf(.yellow, true);
+    const pad: u32 = 6;
+    const lh: u32 = 8;
+    const rel: u32 = 9 - 7;
+    const sel_y = pad + rel * lh + 2; // selected row band, a couple px in
+    var found = false;
+    var x: u32 = pad;
+    while (x < 190) : (x += 1) {
+        if (ps.get(x, sel_y) == accent) { found = true; break; }
+    }
+    try testing.expect(found); // the selected row is rendered within the viewport — reachable, not clipped off
+}
+
+test "List native virt: a list shorter than the viewport never scrolls (scroll_top stays 0)" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "x", "y" };
+    var list = try List.init(fba.allocator(), &items);
+    _ = list.control.measure(.{ .w = 200, .h = 120 }, nativeCtx()); // plenty of room
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 120 });
+    list.setSelected(1, false); // select the last (still within view)
+    try testing.expectEqual(@as(usize, 0), list.scroll_top);
+}
+
+test "List native virt: an empty list does not scroll or panic (scroll_top stays 0)" {
+    var fba = std.heap.FixedBufferAllocator.init(&[_]u8{});
+    var list = try List.init(fba.allocator(), &.{});
+    list.nat_lh = 8; // pretend native; no rows, no selection
+    list.nat_pad = 6;
+    list.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 40 };
+    list.scrollToSelected(); // must be a no-op (selectedIndex() is null)
+    try testing.expectEqual(@as(usize, 0), list.scroll_top);
 }
