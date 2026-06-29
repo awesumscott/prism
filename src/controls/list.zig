@@ -40,11 +40,6 @@ pub const List = struct {
     /// Optional callback fired when the user confirms a selection (Enter key or click).
     /// Receives `(*Control, confirmed_index, ctx)`.
     on_confirm: ?*const fn (*Control, index: usize, ctx: ?*anyopaque) void = null,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
-    /// capable, the native `paint` body draws a USER32 LISTBOX: a SUNKEN frame + one text row per item +
-    /// a selection highlight on the selected row. `false` (default) ⇒ the cell `render` / CellAdapter blit.
-    /// The CELL path is UNTOUCHED. S7 generalizes the per-control bool into a per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -207,7 +202,7 @@ pub const List = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case).
     pub fn paintEngages(self: *const List, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 LISTBOX). DEFINING feature: a
@@ -457,7 +452,7 @@ test "List native paint: a sunken frame + an accent-filled selection-highlight r
     const items = [_][]const u8{ "alpha", "beta", "gamma" };
     var list = try List.init(fba.allocator(), &items);
     list.setSelected(1, false); // select "beta" (row 1)
-    list.native_paint = true;
+    list.control.native_paint = true;
     list.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
 
     var ps = try PixelSurface.init(testing.allocator, 120, 64);
@@ -489,7 +484,7 @@ test "List native paint: a cell-only theme (pixel == null) does NOT engage (no c
     var fba = std.heap.FixedBufferAllocator.init(&buf);
     const items = [_][]const u8{ "A", "B" };
     var list = try List.init(fba.allocator(), &items);
-    list.native_paint = true;
+    list.control.native_paint = true;
     list.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

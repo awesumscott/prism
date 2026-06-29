@@ -53,12 +53,6 @@ pub const ProgressBar = struct {
     /// Band leading-edge position in abstract units (0 … track_len + band_len), advanced by `tick()`.
     /// Wraps around. Only meaningful when `indeterminate = true`.
     marquee_pos: u16 = 0,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
-    /// capable, the native `paint` body draws a PROGRESS bar: a SUNKEN trough with an accent fill
-    /// proportional to the value (horizontal: left-to-right; vertical: bottom-up; indeterminate: a moving
-    /// accent band at `marquee_pos`). `false` (default) ⇒ the cell `render` / CellAdapter blit. The CELL
-    /// path is UNTOUCHED. S7 generalizes the per-control bool into a per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -263,7 +257,7 @@ pub const ProgressBar = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case).
     pub fn paintEngages(self: *const ProgressBar, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native PROGRESS_CLASS). DEFINING feature: a
@@ -582,7 +576,7 @@ test "ProgressBar native paint: a sunken trough with an accent fill at 50% (hori
     defer ps.deinit(testing.allocator);
     var pb = ProgressBar.init("x");
     pb.setValue(0.5);
-    pb.native_paint = true;
+    pb.control.native_paint = true;
     pb.control.rect = .{ .x = 0, .y = 0, .w = 100, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 100, .h = 24 });
     pb.control.paint(&painter, pb.control.rect, &native_test_theme);
@@ -606,7 +600,7 @@ test "ProgressBar native paint: a cell-only theme (pixel == null) does NOT engag
     defer ps.deinit(testing.allocator);
     var pb = ProgressBar.init("x");
     pb.setValue(0.5);
-    pb.native_paint = true;
+    pb.control.native_paint = true;
     pb.control.rect = .{ .x = 0, .y = 0, .w = 100, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

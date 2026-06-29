@@ -38,11 +38,6 @@ pub const Tag = struct {
     close_action: ?Action = null,
     /// The cap set used when invoking the close action. PUBLIC by default.
     invoke_caps: CapSet = .{},
-    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
-    /// capable, the native `paint` body draws a rounded chip: a RAISED accent-filled face + the label, and
-    /// for a closable tag a small `×` drawn via `strokeLine` diagonals at the right. `false`
-    /// (default) ⇒ the cell `render` / CellAdapter blit. The CELL path is UNTOUCHED; S7 generalizes the bool.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -151,7 +146,7 @@ pub const Tag = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case).
     pub fn paintEngages(self: *const Tag, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — a native chip/pill). DEFINING feature: a RAISED
@@ -327,7 +322,7 @@ test "Tag native paint: a raised accent-filled chip face (defining look)" {
     var ps = try PixelSurface.init(testing.allocator, 96, 24);
     defer ps.deinit(testing.allocator);
     var t = Tag.init("zig");
-    t.native_paint = true;
+    t.control.native_paint = true;
     t.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
     t.control.paint(&painter, t.control.rect, &native_test_theme);
@@ -345,7 +340,7 @@ test "Tag native paint: a closable tag inks an × (danger) at the right end" {
     var ps = try PixelSurface.init(testing.allocator, 96, 24);
     defer ps.deinit(testing.allocator);
     var t = Tag.initClosable("zig", .{ .verb = .invoke });
-    t.native_paint = true;
+    t.control.native_paint = true;
     t.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
     t.control.paint(&painter, t.control.rect, &native_test_theme);
@@ -370,7 +365,7 @@ test "Tag native paint: a cell-only theme (pixel == null) does NOT engage (no cr
     var ps = try PixelSurface.init(testing.allocator, 96, 24);
     defer ps.deinit(testing.allocator);
     var t = Tag.init("zig");
-    t.native_paint = true;
+    t.control.native_paint = true;
     t.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

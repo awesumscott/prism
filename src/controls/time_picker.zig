@@ -44,11 +44,6 @@ pub const TimePicker = struct {
     fg: Color = .default,
     /// Optional on_change: fires when either field changes.
     on_change: ?*const fn (*Control, hour: u8, minute: u8, ctx: ?*anyopaque) void = null,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
-    /// (`Theme.pixel != null`), the native `paint` body draws a SUNKEN time field (formatted `HH:MM`) + a
-    /// raised up/down spin affordance via `paintFn` instead of CellAdapter rasterization. The CELL `render`
-    /// path is UNTOUCHED. S7 generalizes the per-control bool into a per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -205,7 +200,7 @@ pub const TimePicker = struct {
     /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
     /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
     pub fn paintEngages(self: *const TimePicker, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (Projection 2) — the native spin-field look: a SUNKEN edit field showing the
@@ -456,7 +451,7 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 
 test "TimePicker native paint: a sunken field + the formatted time inked (the defining feature)" {
     var tp = TimePicker.init(14, 5);
-    tp.native_paint = true;
+    tp.control.native_paint = true;
     tp.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
@@ -479,7 +474,7 @@ test "TimePicker native paint: a sunken field + the formatted time inked (the de
 
 test "TimePicker native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var tp = TimePicker.init(14, 5);
-    tp.native_paint = true;
+    tp.control.native_paint = true;
     tp.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

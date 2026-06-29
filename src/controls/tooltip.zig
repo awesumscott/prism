@@ -36,11 +36,6 @@ pub const Tooltip = struct {
     control: Control,
     /// The label text shown inside the bordered box.
     text: []const u8,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
-    /// (`Theme.pixel != null`), the native `paint` body draws a RAISED info panel + the advisory text inked
-    /// fg via `paintFn` instead of CellAdapter rasterization. The CELL `render` path is UNTOUCHED. S7
-    /// generalizes the per-control bool into a per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -116,7 +111,7 @@ pub const Tooltip = struct {
     /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
     /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
     pub fn paintEngages(self: *const Tooltip, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (Projection 2) — a RAISED info panel (the classic tooltip chrome): an opaque
@@ -251,7 +246,7 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 
 test "Tooltip native paint: a raised bevel frame + the advisory text inked fg (the defining feature)" {
     var tip = Tooltip.init("Hi");
-    tip.native_paint = true;
+    tip.control.native_paint = true;
     tip.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 64, 24);
     defer ps.deinit(testing.allocator);
@@ -275,7 +270,7 @@ test "Tooltip native paint: a raised bevel frame + the advisory text inked fg (t
 
 test "Tooltip native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var tip = Tooltip.init("Hi");
-    tip.native_paint = true;
+    tip.control.native_paint = true;
     tip.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

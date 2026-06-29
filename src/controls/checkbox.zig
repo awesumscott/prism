@@ -44,11 +44,6 @@ pub const Checkbox = struct {
     elevation: core.Elevation = .flat,
     invoke_caps: CapSet = .{}, // caps the keyboard presents when the user toggles (PUBLIC by default)
     on_change: ?*const fn (*Control, checked: bool, ctx: ?*anyopaque) void = null, // reaction to a toggle
-    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
-    /// capable, the native `paint` body draws a USER32 BS_CHECKBOX: a sunken `checkbox_box_px` indicator
-    /// box + a check glyph when checked + the proportional label + a focus ring. `false` (default) ⇒ the
-    /// cell `render` / CellAdapter blit. The CELL path is UNTOUCHED. S7 generalizes the per-control bool.
-    native_paint: bool = false,
 
     /// The marks this checkbox renders: its per-instance override, else the library policy's choice.
     /// Only `.unicode` has ballot boxes; `.cp437` (no ballot box) and `.ascii7` use `[ ]`/`[x]`.
@@ -167,7 +162,7 @@ pub const Checkbox = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case).
     pub fn paintEngages(self: *const Checkbox, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 checkbox). DEFINING feature: a
@@ -415,7 +410,7 @@ fn rgbaOf(c: Color) Rgba {
 }
 
 fn paintCb(cb: *Checkbox, ps: *PixelSurface, w: u16, h: u16) void {
-    cb.native_paint = true;
+    cb.control.native_paint = true;
     cb.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
     cb.control.paint(&painter, cb.control.rect, &native_test_theme);
@@ -473,7 +468,7 @@ test "Checkbox native paint: a cell-only theme (pixel == null) does NOT engage (
     var ps = try PixelSurface.init(testing.allocator, 80, 16);
     defer ps.deinit(testing.allocator);
     var cb = Checkbox.init("On", true);
-    cb.native_paint = true;
+    cb.control.native_paint = true;
     cb.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

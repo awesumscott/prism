@@ -27,11 +27,6 @@ pub const Badge = struct {
     text: []const u8,
     /// Per-instance color. `.default` ⇒ use the theme's `accent` token (the badge identity).
     fg: Color = .default,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
-    /// capable, the native `paint` body draws a filled accent PILL (the whole rect inked accent) with the
-    /// count/text in the bg color. `false` (default) ⇒ the cell `render` / CellAdapter blit. The CELL path
-    /// is UNTOUCHED; S7 generalizes the per-control bool into a per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -99,7 +94,7 @@ pub const Badge = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case).
     pub fn paintEngages(self: *const Badge, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — a native filled pill). DEFINING feature: the whole
@@ -217,7 +212,7 @@ test "Badge native paint: a filled accent pill (defining look)" {
     var ps = try PixelSurface.init(testing.allocator, 48, 24);
     defer ps.deinit(testing.allocator);
     var b = Badge.init("3");
-    b.native_paint = true;
+    b.control.native_paint = true;
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
     b.control.paint(&painter, b.control.rect, &native_test_theme);
@@ -233,7 +228,7 @@ test "Badge native paint: an explicit fg override fills the pill with that color
     defer ps.deinit(testing.allocator);
     var b = Badge.init("!");
     b.fg = .red; // override the accent fill
-    b.native_paint = true;
+    b.control.native_paint = true;
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
     b.control.paint(&painter, b.control.rect, &native_test_theme);
@@ -244,7 +239,7 @@ test "Badge native paint: a cell-only theme (pixel == null) does NOT engage (no 
     var ps = try PixelSurface.init(testing.allocator, 48, 24);
     defer ps.deinit(testing.allocator);
     var b = Badge.init("3");
-    b.native_paint = true;
+    b.control.native_paint = true;
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

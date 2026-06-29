@@ -37,18 +37,6 @@ pub const Button = struct {
     /// tokens instead of the OS visual style. `null` (default) = OS draws with the system visual style.
     /// Pointer must outlive the realize pass; typically `&theme.default`, `&theme.classic`, etc.
     theme: ?*const core.Theme = null,
-    /// Backend-selection opt-in (the S4 dual-mode proof). When `true` AND the pixel backend runs with a
-    /// pixel-capable theme (`Theme.pixel != null`), this Button draws itself as a graphical native widget
-    /// via `paintFn` (the S2 PixelPainter primitives) instead of the cell→pixel `CellAdapter` rasterization.
-    /// `false` (default) ⇒ the control behaves exactly as before: cell `render` on the cell backend, and a
-    /// CellAdapter blit of those cells on the pixel backend (no native look). The CELL path is UNTOUCHED in
-    /// either case — this flag only selects the *pixel-backend* draw body.
-    ///
-    /// This is deliberately the SMALLEST selectability seam: a per-control opt-in proving cell-vs-native is
-    /// choosable. The GENERAL per-surface theme-default + program-override mechanism (a graphical app forcing
-    /// native regardless of the system theme, mixed-mode multi-window) is S7 — it will subsume this flag by
-    /// driving the same `paintEngages` decision from a surface-level policy rather than a per-control bool.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
 
@@ -122,7 +110,7 @@ pub const Button = struct {
     /// closed at the decision, before any pixel primitive runs. S7 generalizes the LEFT operand: instead of
     /// a per-control bool, a per-surface backend policy (theme-default + program-override) supplies it.
     pub fn paintEngages(self: *const Button, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the FIRST real native control). Draws a graphical
@@ -396,7 +384,7 @@ fn rgbaOf(c: Color) Rgba {
 // Drive a Button's native `paint` into a fresh PixelSurface. Arranges the button at `(0,0,w,h)` in
 // PIXEL coordinates (the pixel backend's arrange unit) and dispatches paintFn directly.
 fn paintNative(b: *Button, ps: *PixelSurface, w: u16, h: u16) void {
-    b.native_paint = true;
+    b.control.native_paint = true;
     b.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
     b.control.paint(&painter, b.control.rect, &native_test_theme);
@@ -478,7 +466,7 @@ test "Button native paint: a cell-only theme (pixel == null) does NOT engage nat
     var ps = try PixelSurface.init(testing.allocator, 48, 24);
     defer ps.deinit(testing.allocator);
     var b = Button.init("Go", &.{});
-    b.native_paint = true; // opted in...
+    b.control.native_paint = true; // opted in...
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
     const cell_only_theme = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

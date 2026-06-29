@@ -21,12 +21,6 @@ pub const TextBlock = struct {
     text: []const u8,
     text_sig: ?*Signal([]const u8) = null, // bound source (explicit-deps); read through when set
     fg: Color = .default,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the active theme is
-    /// pixel-capable (`Theme.pixel != null`), this label draws via the native `paint` body (fixed-cell
-    /// pixel text, no frame — a USER32 STATIC). `false` (default) ⇒ the cell `render` path on the cell
-    /// backend and the CellAdapter blit on the pixel backend. The CELL path is UNTOUCHED in either case.
-    /// S7 generalizes this per-control bool into a per-surface backend policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
 
@@ -81,7 +75,7 @@ pub const TextBlock = struct {
     /// this label opted in AND the theme is pixel-capable. A cell-only theme NEVER engages — closing the
     /// self-red-team case (no crash on `Theme.pixel == null`) before any pixel primitive runs.
     pub fn paintEngages(self: *const TextBlock, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2). A Label is the simplest native control: its
@@ -217,7 +211,7 @@ test "TextBlock native paint: draws the label text, no frame chrome" {
     var ps = try PixelSurface.init(testing.allocator, 64, 16);
     defer ps.deinit(testing.allocator);
     var t = TextBlock.init("Hi");
-    t.native_paint = true;
+    t.control.native_paint = true;
     t.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 16 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 16 });
     t.control.paint(&painter, t.control.rect, &native_test_theme);
@@ -245,7 +239,7 @@ test "TextBlock native paint: a cell-only theme (pixel == null) does NOT engage 
     var ps = try PixelSurface.init(testing.allocator, 64, 16);
     defer ps.deinit(testing.allocator);
     var t = TextBlock.init("Hi");
-    t.native_paint = true;
+    t.control.native_paint = true;
     t.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 16 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

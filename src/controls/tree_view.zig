@@ -65,13 +65,6 @@ pub const TreeView = struct {
     scroll_top: usize = 0,
     /// Indentation per depth level, in the layout unit (cells). The marker + a space precede the label.
     indent: u16 = 2,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4/S5). When `true` AND the theme is
-    /// pixel-capable, the native `paint` body draws a SysTreeView32: a SUNKEN frame around the row
-    /// region, one row per visible node indented by depth with a vertical indent-guide line, a
-    /// raised +/- expand marker per branch, and the cursor row inked as an accent selection highlight.
-    /// `false` (default) ⇒ the cell `render` / CellAdapter blit. The CELL path is UNTOUCHED. S7
-    /// generalizes the per-control bool into a per-surface policy.
-    native_paint: bool = false,
     /// Optional prism `Theme` override for the native owner-draw path (mirrors `Button.theme`). When
     /// non-null, the win32 backend themes the SysTreeView32 rows via NM_CUSTOMDRAW (item text/bg colors
     /// from this theme's tokens) instead of the OS system colors. `null` ⇒ OS visual style (the default).
@@ -393,7 +386,7 @@ pub const TreeView = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case before any pixel runs).
     pub fn paintEngages(self: *const TreeView, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native SysTreeView32). DEFINING features: a
@@ -1020,7 +1013,7 @@ test "TreeView native paint: a sunken frame + a branch marker + the cursor selec
     var src_kids = [_]TreeNode{ .{ .label = "a" }, .{ .label = "b" } };
     var roots = [_]TreeNode{ .{ .label = "src", .children = &src_kids }, .{ .label = "docs" } };
     var tv = try TreeView.init(a, &roots);
-    tv.native_paint = true;
+    tv.control.native_paint = true;
     tv.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 96 };
 
     var ps = try PixelSurface.init(testing.allocator, 160, 96);
@@ -1056,7 +1049,7 @@ test "TreeView native paint: a cell-only theme (pixel == null) does NOT engage (
     const a = arena.allocator();
     var roots = [_]TreeNode{ .{ .label = "x" }, .{ .label = "y" } };
     var tv = try TreeView.init(a, &roots);
-    tv.native_paint = true;
+    tv.control.native_paint = true;
     tv.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 96 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

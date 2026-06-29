@@ -55,11 +55,6 @@ pub const ScrollBar = struct {
     step: f32 = 0.05,
     /// Optional callback fired on value change. Receives `(*Control, new_value, ctx)`.
     on_change: ?*const fn (*Control, value: f32, ctx: ?*anyopaque) void = null,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
-    /// capable, the native `paint` body draws a USER32 SCROLLBAR: arrow buttons at the ends, a recessed
-    /// track, and a RAISED proportional thumb. `false` (default) ⇒ the cell `render` / CellAdapter blit.
-    /// The CELL path is UNTOUCHED. S7 generalizes the per-control bool into a per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -262,7 +257,7 @@ pub const ScrollBar = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case).
     pub fn paintEngages(self: *const ScrollBar, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 SCROLLBAR). DEFINING feature: a
@@ -526,7 +521,7 @@ test "ScrollBar native paint: a raised thumb sits in the track between raised ar
     var sb = ScrollBar.init(.vertical);
     sb.value = 0.0;
     sb.thumb_ratio = 0.3;
-    sb.native_paint = true;
+    sb.control.native_paint = true;
     sb.control.rect = .{ .x = 0, .y = 0, .w = 16, .h = 120 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 120 });
     sb.control.paint(&painter, sb.control.rect, &native_test_theme);
@@ -553,7 +548,7 @@ test "ScrollBar native paint: a cell-only theme (pixel == null) does NOT engage 
     var ps = try PixelSurface.init(testing.allocator, 16, 120);
     defer ps.deinit(testing.allocator);
     var sb = ScrollBar.init(.vertical);
-    sb.native_paint = true;
+    sb.control.native_paint = true;
     sb.control.rect = .{ .x = 0, .y = 0, .w = 16, .h = 120 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

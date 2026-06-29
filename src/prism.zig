@@ -35,6 +35,7 @@ pub const Action = core.Action;
 pub const CapSet = core.CapSet;
 pub const Invalidation = core.Invalidation;
 pub const Control = core.Control;
+pub const setNativePaintAll = core.setNativePaintAll; // flip a whole tree into the native-paint projection
 pub const WidgetKind = core.WidgetKind; // native-widget projection: the neutral widget kind…
 pub const NativeWidget = core.NativeWidget; // …and its descriptor (caption + toggle state)
 pub const TreeNodeDesc = core.TreeNodeDesc; // a `.tree` descriptor's flattened depth-tagged node

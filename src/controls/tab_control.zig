@@ -75,12 +75,6 @@ pub const TabControl = struct {
     sem_tabs: [MAX_TAB_TITLES]Control = undefined,
     /// Combined children slice: sem_tabs[0..n] pointers + the selected page pointer. Rebuilt each call.
     sem_all: [MAX_TAB_TITLES + 1]*Control = undefined,
-    /// Backend-selection opt-in (the S6 dual-mode, mirroring `Button.native_paint`). When `true` AND the
-    /// active theme is pixel-capable (`Theme.pixel != null`), this TabControl draws its tab STRIP + page
-    /// FRAME natively via `paintFn` (raised tabs, the selected one merged into the page panel) instead of
-    /// CellAdapter rasterization. The CELL `render` path is UNTOUCHED. The selected page's content is NOT
-    /// painted here (dispatcher descent — see `paintFn`).
-    native_paint: bool = false,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
 
@@ -254,7 +248,7 @@ pub const TabControl = struct {
     /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
     /// a cell-only theme NEVER engages (the self-red-team crash case closes here before any pixel primitive).
     pub fn paintEngages(self: *const TabControl, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (Projection 2) — the SysTabControl32 look: a strip of raised beveled tabs
@@ -547,7 +541,7 @@ fn rgbaOf(col: Color) Rgba {
     return palette[paletteIndex(col, false)];
 }
 fn paintTabNative(tc: *TabControl, ps: *PixelSurface, w: u16, h: u16) void {
-    tc.native_paint = true;
+    tc.control.native_paint = true;
     tc.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
     tc.control.paint(&painter, tc.control.rect, &native_test_theme);
@@ -587,7 +581,7 @@ test "TabControl native paint: a cell-only theme does NOT engage (no crash; surf
     var tc = TabControl.init(&.{.{ .title = "One", .content = &a.control }});
     var ps = try PixelSurface.init(testing.allocator, 96, 64);
     defer ps.deinit(testing.allocator);
-    tc.native_paint = true;
+    tc.control.native_paint = true;
     tc.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 64 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

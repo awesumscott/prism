@@ -40,12 +40,6 @@ pub const Card = struct {
     // Frame inset in layout units, resolved in measure, reused in arrange.
     inset_w: u16 = 1,
     inset_h: u16 = 1,
-    /// Backend-selection opt-in (the S6 dual-mode, mirroring `Button.native_paint`). When `true` AND the
-    /// active theme is pixel-capable (`Theme.pixel != null`), this Card draws its raised PANEL SURFACE
-    /// natively via `paintFn` (a filled, beveled container — the "plain filled/raised container surface" of
-    /// the S6 scope) instead of CellAdapter rasterization. The CELL `render` path is UNTOUCHED. The content
-    /// child is NOT painted here (dispatcher descent — see `paintFn`).
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -182,7 +176,7 @@ pub const Card = struct {
     /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
     /// a cell-only theme NEVER engages (the self-red-team crash case closes here before any pixel primitive).
     pub fn paintEngages(self: *const Card, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (Projection 2) — the raised PANEL surface: a filled face inside a raised (or
@@ -327,7 +321,7 @@ fn rgbaBgOf(col: Color) Rgba {
     return palette[paletteIndex(col, true)];
 }
 fn paintCardNative(card: *Card, ps: *PixelSurface, w: u16, h: u16) void {
-    card.native_paint = true;
+    card.control.native_paint = true;
     card.control.rect = .{ .x = 0, .y = 0, .w = w, .h = h };
     var painter = PixelPainter.init(ps, .{ .x = 0, .y = 0, .w = w, .h = h });
     card.control.paint(&painter, card.control.rect, &native_test_theme);
@@ -369,7 +363,7 @@ test "Card native paint: a cell-only theme does NOT engage (no crash; surface st
     var card = Card.init("T", &tb.control);
     var ps = try PixelSurface.init(testing.allocator, 48, 32);
     defer ps.deinit(testing.allocator);
-    card.native_paint = true;
+    card.control.native_paint = true;
     card.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 32 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

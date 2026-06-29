@@ -48,12 +48,6 @@ pub const Accordion = struct {
     /// Cached children list: header controls + expanded content controls, rebuilt in childrenFn.
     _children_buf: [MAX_SECTIONS * 2]*Control = undefined,
     _children_len: usize = 0,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
-    /// (`Theme.pixel != null`), the native `paint` bodies draw raised section-header strips (with a +/-
-    /// marker) + a thin etched frame around each expanded section's body via `paintFn` instead of CellAdapter
-    /// rasterization. The CELL `render` path is UNTOUCHED. Each section's content child paints ITSELF (the
-    /// pixel dispatcher descends into it); the Accordion only draws its own chrome. S7 generalizes the bool.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -194,7 +188,7 @@ pub const Accordion = struct {
     /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
     /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
     pub fn paintEngages(self: *const Accordion, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (Projection 2) — the Accordion's OWN chrome: a thin ETCHED frame around each
@@ -529,7 +523,7 @@ test "Accordion native paint: a header strip draws a raised bevel + the title (t
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "Alpha", .content = &c1.control }};
     var acc = Accordion.init(&secs, false);
-    acc.native_paint = true;
+    acc.control.native_paint = true;
     const hdr = &secs[0].header_ctrl;
     hdr.rect = .{ .x = 0, .y = 0, .w = 160, .h = 20 };
     var ps = try PixelSurface.init(testing.allocator, 160, 20);
@@ -556,7 +550,7 @@ test "Accordion native paint: an expanded section gets an etched body frame (the
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
     var acc = Accordion.init(&secs, false);
-    acc.native_paint = true;
+    acc.control.native_paint = true;
     acc.toggle(0); // expand
     _ = acc.control.measure(.{ .w = 160, .h = 80 }, core.layout.cell);
     acc.control.arrange(.{ .x = 0, .y = 0, .w = 160, .h = 80 });
@@ -576,7 +570,7 @@ test "Accordion native paint: a cell-only theme does NOT engage (no crash; surfa
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
     var acc = Accordion.init(&secs, false);
-    acc.native_paint = true;
+    acc.control.native_paint = true;
     acc.toggle(0);
     acc.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 80 };
     secs[0].header_ctrl.rect = .{ .x = 0, .y = 0, .w = 160, .h = 20 };

@@ -73,11 +73,6 @@ pub const Stepper = struct {
     fg: Color = .default,
     /// Optional callback on step change.
     on_change: ?*const fn (*Control, step: usize, ctx: ?*anyopaque) void = null,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
-    /// (`Theme.pixel != null`), the native `paint` body draws a panel band with a step-marker box per step
-    /// (accent for done/current) joined by connector bars (accent when complete) via `paintFn` instead of
-    /// CellAdapter rasterization. The CELL `render` path is UNTOUCHED. S7 generalizes the per-control bool.
-    native_paint: bool = false,
 
     /// Public `set_value` action: advance one step (coarse agent-facing verb for wizard-step navigation).
     const actions = [_]core.Action{.{ .verb = .set_value, .handler = nextStepHandler }};
@@ -220,7 +215,7 @@ pub const Stepper = struct {
     /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
     /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
     pub fn paintEngages(self: *const Stepper, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (Projection 2) — the native wizard rail: a flat panel band carrying a marker
@@ -484,7 +479,7 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 
 test "Stepper native paint: accent step markers + a complete connector before the current step (defining)" {
     var st = Stepper.init(3, 1); // current = step 1 (0-based); steps 0,1 done/current
-    st.native_paint = true;
+    st.control.native_paint = true;
     st.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 24 };
     var ps = try PixelSurface.init(testing.allocator, 200, 24);
     defer ps.deinit(testing.allocator);
@@ -505,7 +500,7 @@ test "Stepper native paint: accent step markers + a complete connector before th
 
 test "Stepper native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var st = Stepper.init(3, 1);
-    st.native_paint = true;
+    st.control.native_paint = true;
     st.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

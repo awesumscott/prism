@@ -51,11 +51,6 @@ pub const ColorPicker = struct {
     fg: Color = .default,
     /// Optional on_change callback. Fires when selection changes.
     on_change: ?*const fn (*Control, Color, ctx: ?*anyopaque) void = null,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
-    /// (`Theme.pixel != null`), the native `paint` body draws a row of filled color swatches + a focus ring
-    /// around the selected one via `paintFn` instead of CellAdapter rasterization. The CELL `render` path is
-    /// UNTOUCHED. S7 generalizes the per-control bool into a per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -182,7 +177,7 @@ pub const ColorPicker = struct {
     /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
     /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
     pub fn paintEngages(self: *const ColorPicker, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (Projection 2) — the native swatch row: each palette color drawn as a filled
@@ -387,7 +382,7 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 
 test "ColorPicker native paint: filled swatches + an accent focus ring on the selected one (defining)" {
     var cp = ColorPicker.init(.red); // index 1
-    cp.native_paint = true;
+    cp.control.native_paint = true;
     cp.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 32 };
     var ps = try PixelSurface.init(testing.allocator, 160, 32);
     defer ps.deinit(testing.allocator);
@@ -413,7 +408,7 @@ test "ColorPicker native paint: filled swatches + an accent focus ring on the se
 
 test "ColorPicker native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var cp = ColorPicker.init(.red);
-    cp.native_paint = true;
+    cp.control.native_paint = true;
     cp.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 32 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

@@ -154,12 +154,6 @@ pub const ContextMenu = struct {
     sem_n: usize = 0,
     /// Name arena: display text (mnemonic-stripped) for all items, contiguous.
     sem_names: core.FixedBuf(MAX_SEM_ITEMS * 64) = .{},
-    /// Backend-selection opt-in (the dual-mode seam, mirroring `Button.native_paint`). When `true` AND the
-    /// active theme is pixel-capable (`Theme.pixel != null`), `paintFn` draws the popup's DEFINING native
-    /// look — a RAISED panel (`bevelFrame`) over a bg fill, one text row per item, an accent
-    /// selection-highlight on the highlighted row, and separator items as an etched 1px rule. `false`
-    /// (default) keeps the cell render; the CELL path is UNTOUCHED. S7 generalizes into a per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -488,7 +482,7 @@ pub const ContextMenu = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case before any pixel primitive).
     pub fn paintEngages(self: *const ContextMenu, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the USER32 `TrackPopupMenu` panel). DEFINING
@@ -1019,7 +1013,7 @@ fn rgbaOf(c: Color, is_bg: bool) Rgba {
 test "ContextMenu native paint: a RAISED panel + an accent-filled selection-highlight row" {
     const items = sampleItems(); // highlight starts on row 0 ("Cut")
     var cm = ContextMenu.init(&items);
-    cm.native_paint = true;
+    cm.control.native_paint = true;
     cm.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 80 };
     var ps = try PixelSurface.init(testing.allocator, 120, 80);
     defer ps.deinit(testing.allocator);
@@ -1045,7 +1039,7 @@ test "ContextMenu native paint: a RAISED panel + an accent-filled selection-high
 test "ContextMenu native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     const items = sampleItems();
     var cm = ContextMenu.init(&items);
-    cm.native_paint = true;
+    cm.control.native_paint = true;
     cm.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 80 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

@@ -91,12 +91,6 @@ pub const TableView = struct {
     /// Row-index permutation for the active sort. perm[display_i] = data_row_i. null = identity order.
     /// Allocated from `alloc`; leaks into the arena like the other allocations (by design).
     perm: ?[]usize = null,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
-    /// capable, the native `paint` body draws a SysListView32 report-mode grid: a SUNKEN grid frame + a
-    /// RAISED header row of column titles + data rows with the selected row inked as an accent highlight.
-    /// `false` (default) ⇒ the cell `render` / CellAdapter blit. The CELL path is UNTOUCHED; S7 generalizes
-    /// the per-control bool into a per-surface policy.
-    native_paint: bool = false,
     /// Optional prism `Theme` override for the native owner-draw path (mirrors `Button.theme`). When
     /// non-null, the win32 backend themes the SysListView32 rows via NM_CUSTOMDRAW (item text/bg colors
     /// from this theme's tokens) instead of the OS system colors. `null` ⇒ OS visual style (the default).
@@ -138,7 +132,7 @@ pub const TableView = struct {
                         btn.* = Button.init(cb.label, acts);
                         btn.control.ctx = cb.ctx; // handler reaches its target without @fieldParentPtr
                         btn.invoke_caps = cb.invoke_caps;
-                        btn.native_paint = true; // engaged when TableView.paintFn drives btn.paint (native)
+                        btn.control.native_paint = true; // engaged when TableView.paintFn drives btn.paint (native)
                         field_kids[ci] = &btn.control;
                         continue;
                     }
@@ -429,7 +423,7 @@ pub const TableView = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case).
     pub fn paintEngages(self: *const TableView, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native SysListView32 report-mode grid).
@@ -1081,7 +1075,7 @@ test "TableView native paint: a sunken grid frame + raised header + an accent se
     const rows = [_][]const []const u8{ &.{ "alpha", "12" }, &.{ "beta", "34" } };
     var tbl = try TableView.init(a, &cols, &rows);
     _ = tbl.control.on_key.?(&tbl.control, 0x28); // Down → row 1 selected (cursor)
-    tbl.native_paint = true;
+    tbl.control.native_paint = true;
     tbl.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 64 };
 
     var ps = try PixelSurface.init(testing.allocator, 160, 64);
@@ -1114,7 +1108,7 @@ test "TableView native paint: a cell-only theme (pixel == null) does NOT engage 
     const a = arena.allocator();
     const rows = [_][]const []const u8{&.{ "x", "y" }};
     var tbl = try TableView.init(a, &sample_cols, &rows);
-    tbl.native_paint = true;
+    tbl.control.native_paint = true;
     tbl.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 64 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
@@ -1298,7 +1292,7 @@ test "TableView control column native paint: the embedded Button paints a bevele
     const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Act", .width = 6, .buttons = &btns } };
     const rows = [_][]const []const u8{ &.{ "alpha", "-" }, &.{ "beta", "-" } };
     var tbl = try TableView.init(a, &cols, &rows);
-    tbl.native_paint = true;
+    tbl.control.native_paint = true;
     tbl.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 64 };
 
     var ps = try PixelSurface.init(testing.allocator, 200, 64);

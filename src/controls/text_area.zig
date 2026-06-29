@@ -63,11 +63,6 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         sig_buf: [max_lines * (line_cap + 1)]u8 = undefined,
         /// Valid byte count in `sig_buf` (updated on every notifyChange that has an out_sig).
         sig_len: usize = 0,
-        /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is
-        /// pixel-capable, the native `paint` body draws a multi-line USER32 EDIT: a SUNKEN frame + each
-        /// line of text + a caret when focused. `false` (default) ⇒ cell `render` / CellAdapter blit.
-        /// The CELL path is UNTOUCHED. S7 generalizes this per-control bool into a per-surface policy.
-        native_paint: bool = false,
 
         const vtable = Control.VTable{
             .measure = measureFn,
@@ -371,7 +366,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-
         /// capable theme; a cell-only theme never engages (closes the no-crash red-team case).
         pub fn paintEngages(self: *const Self, theme: *const Theme) bool {
-            return self.native_paint and theme.pixel != null;
+            return self.control.paintEngages(theme);
         }
 
         /// Pixel-paint vtable body (rendering Projection 2 — the multi-line native EDIT). DEFINING feature:
@@ -660,7 +655,7 @@ test "TextArea native paint: a SUNKEN frame — shadow top/left, lit bottom/righ
     defer ps.deinit(testing.allocator);
     var ta = TextArea.init();
     _ = ta.control.on_key.?(&ta.control, 'A');
-    ta.native_paint = true;
+    ta.control.native_paint = true;
     ta.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 48 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 48 });
     ta.control.paint(&painter, ta.control.rect, &native_test_theme);
@@ -675,7 +670,7 @@ test "TextArea native paint: a cell-only theme (pixel == null) does NOT engage (
     var ps = try PixelSurface.init(testing.allocator, 64, 48);
     defer ps.deinit(testing.allocator);
     var ta = TextArea.init();
-    ta.native_paint = true;
+    ta.control.native_paint = true;
     ta.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 48 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

@@ -52,12 +52,6 @@ pub const Popup = struct {
     open: bool = false,
     /// Cached single-child slice for `children()`.
     _children: [1]*Control = undefined,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`). When `true` AND the theme is pixel-capable
-    /// (`Theme.pixel != null`), the native `paint` body draws the popup's RAISED panel frame over a bg fill
-    /// via `paintFn` instead of CellAdapter rasterization. The CELL `render` path is UNTOUCHED. Only the
-    /// frame + opaque field are painted here — the child recurses through the pixel dispatcher. S7
-    /// generalizes the per-control bool into a per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -156,7 +150,7 @@ pub const Popup = struct {
     /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
     /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
     pub fn paintEngages(self: *const Popup, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (Projection 2) — a RAISED floating panel: an opaque bg fill under a raised
@@ -305,7 +299,7 @@ fn rgbaOf(col: Color, is_bg: bool) Rgba {
 test "Popup native paint: a raised bevel frame over an opaque field (the defining feature)" {
     var body = TextBlock.init("x");
     var pop = Popup.init(&body.control);
-    pop.native_paint = true;
+    pop.control.native_paint = true;
     pop.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 40 };
     var ps = try PixelSurface.init(testing.allocator, 64, 40);
     defer ps.deinit(testing.allocator);
@@ -321,7 +315,7 @@ test "Popup native paint: a raised bevel frame over an opaque field (the definin
 test "Popup native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
     var body = TextBlock.init("x");
     var pop = Popup.init(&body.control);
-    pop.native_paint = true;
+    pop.control.native_paint = true;
     pop.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 40 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

@@ -44,11 +44,6 @@ pub const NumericUpDown = struct {
     on_change: ?*const fn (*Control, value: f32, ctx: ?*anyopaque) void = null,
     /// Number of decimal places shown (0 = integer display; 2 = two decimal places).
     decimals: u8 = 0,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is
-    /// pixel-capable, the native `paint` body draws a msctls_updown32 + buddy EDIT: a SUNKEN value
-    /// field + a stacked pair of small RAISED spin buttons (▲/▼) at the right end. `false` (default) ⇒
-    /// the cell `render` / CellAdapter blit. The CELL path is UNTOUCHED; S7 generalizes the per-control bool.
-    native_paint: bool = false,
 
     /// Public `set_value` action wired to the adjust-up path (a coarse agent-facing action — an agent
     /// that needs exact control calls `setValue` directly through the typed API; the verb is a signal
@@ -272,7 +267,7 @@ pub const NumericUpDown = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case).
     pub fn paintEngages(self: *const NumericUpDown, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native msctls_updown32 + buddy EDIT). DEFINING
@@ -516,7 +511,7 @@ test "NumericUpDown native paint: a SUNKEN value field + RAISED spin buttons (de
     var ps = try PixelSurface.init(testing.allocator, 96, 24);
     defer ps.deinit(testing.allocator);
     var nud = NumericUpDown.init(0, 100, 1, 42);
-    nud.native_paint = true;
+    nud.control.native_paint = true;
     nud.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
     nud.control.paint(&painter, nud.control.rect, &native_test_theme);
@@ -537,7 +532,7 @@ test "NumericUpDown native paint: a cell-only theme (pixel == null) does NOT eng
     var ps = try PixelSurface.init(testing.allocator, 96, 24);
     defer ps.deinit(testing.allocator);
     var nud = NumericUpDown.init(0, 100, 1, 42);
-    nud.native_paint = true; // opted in...
+    nud.control.native_paint = true; // opted in...
     nud.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

@@ -74,11 +74,6 @@ pub const CompletionPopup = struct {
     on_accept: ?*const fn (?*anyopaque, []const u8) void = null,
     /// Opaque owner context passed to `on_accept`.
     ctx: ?*anyopaque = null,
-    /// Backend-selection opt-in (mirrors `Button.native_paint`, S4). When `true` AND the theme is pixel-
-    /// capable, the native `paint` body draws a SUNKEN list panel with one text row per candidate and an
-    /// accent selection-highlight on the selected row. `false` (default) ⇒ the cell `render` / CellAdapter
-    /// blit. The CELL path is UNTOUCHED. S7 generalizes the per-control bool into a per-surface policy.
-    native_paint: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -230,7 +225,7 @@ pub const CompletionPopup = struct {
     /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
     /// theme; a cell-only theme never engages (closes the no-crash red-team case).
     pub fn paintEngages(self: *const CompletionPopup, theme: *const Theme) bool {
-        return self.native_paint and theme.pixel != null;
+        return self.control.paintEngages(theme);
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native autocomplete list panel). DEFINING
@@ -694,7 +689,7 @@ test "CompletionPopup native paint: a sunken panel + an accent-filled selection-
     var cp = CompletionPopup.init(&sample_candidates);
     cp.show();
     cp.move(1); // select "beta" (row 1)
-    cp.native_paint = true;
+    cp.control.native_paint = true;
     cp.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
 
     var ps = try PixelSurface.init(testing.allocator, 120, 64);
@@ -720,7 +715,7 @@ test "CompletionPopup native paint: a sunken panel + an accent-filled selection-
 test "CompletionPopup native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
     var cp = CompletionPopup.init(&sample_candidates);
     cp.show();
-    cp.native_paint = true;
+    cp.control.native_paint = true;
     cp.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
     const cell_only = core.Theme{
         .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,

@@ -1900,7 +1900,7 @@ test "S7 dual-mode invariant: a force-cell surface produces IDENTICAL pixels to 
 
     // ── A) native theme, FORCE-CELL override ──
     var a = ctrls.Button.init("Go", &.{});
-    a.native_paint = true; // opted in — but the surface forces cell, so it must NOT paint native
+    a.control.native_paint = true; // opted in — but the surface forces cell, so it must NOT paint native
     a.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 1 }); // "[ Go ]" = 6 cols
     var ps_a = try PixelSurface.init(testing.allocator, 48, 8); // 6×1 cells at 8px
     defer ps_a.deinit(testing.allocator);
@@ -1912,7 +1912,7 @@ test "S7 dual-mode invariant: a force-cell surface produces IDENTICAL pixels to 
 
     // ── B) cell theme, default policy (no override) ──
     var b = ctrls.Button.init("Go", &.{});
-    b.native_paint = true; // identical control; the cell theme alone must keep it cell
+    b.control.native_paint = true; // identical control; the cell theme alone must keep it cell
     b.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 1 });
     var ps_b = try PixelSurface.init(testing.allocator, 48, 8);
     defer ps_b.deinit(testing.allocator);
@@ -2856,13 +2856,13 @@ test "S10 showcase NATIVE: real Border⊃StackPanel⊃[Button,Checkbox] arranged
 
     // The representative tree. Every interactive leaf opts into native_paint (the all-native contract).
     var btn = ctrls.Button.init("Run", &.{});
-    btn.native_paint = true;
+    btn.control.native_paint = true;
     var chk = ctrls.Checkbox.init("ready", true);
-    chk.native_paint = true;
+    chk.control.native_paint = true;
     var kids = [_]*core.Control{ &btn.control, &chk.control };
     var panel = ctrls.StackPanel.init(&kids); // layout-only, paintless ⇒ a cell node (blank fill only)
     var frame = deco.Border.init(&panel.control); // native frame (paint body)
-    frame.native_paint = true; // opt the frame into native paint too (the all-native container)
+    frame.control.native_paint = true; // opt the frame into native paint too (the all-native container)
 
     // Arrange on the PIXEL LayoutContext: Border inset = textWidth("│")×line_height = 8×8 px (one cell),
     // so children land cell-aligned in pixels — the open-question's coordinate reconciliation.
@@ -2907,6 +2907,42 @@ test "S10 showcase NATIVE: real Border⊃StackPanel⊃[Button,Checkbox] arranged
     try testing.expectEqual(bevel_light, ps.get(bx, by)); // the button's lit top-left bevel pixel
 }
 
+test "setNativePaintAll flips a whole tree: every node engages native paint on a pixel theme" {
+    const ctrls = @import("../controls/controls.zig");
+    const deco = @import("../controls/decorators/decorators.zig");
+
+    // A representative tree: a native frame ⊃ layout-only panel ⊃ [Button, Checkbox] — none opted in yet.
+    var btn = ctrls.Button.init("Run", &.{});
+    var chk = ctrls.Checkbox.init("ready", true);
+    var kids = [_]*core.Control{ &btn.control, &chk.control };
+    var panel = ctrls.StackPanel.init(&kids);
+    var frame = deco.Border.init(&panel.control);
+
+    // Precondition: a fresh tree paints NOTHING native (every base flag defaults false).
+    try testing.expect(!frame.control.native_paint);
+    try testing.expect(!btn.control.native_paint);
+    try testing.expect(!chk.control.native_paint);
+    try testing.expect(!panel.control.native_paint);
+
+    // The single generic tree walk — the harness flips an arbitrary tree without knowing its types.
+    core.setNativePaintAll(&frame.control);
+
+    // Every node — interactive leaf, paintless layout panel, and the container — now carries the flag.
+    try testing.expect(frame.control.native_paint);
+    try testing.expect(btn.control.native_paint);
+    try testing.expect(chk.control.native_paint);
+    try testing.expect(panel.control.native_paint);
+
+    // And the paint-capable nodes ENGAGE on a pixel theme (no blank holes): the base decision reads the
+    // base flag, so the per-control `paintEngages` wrappers (which delegate to it) all report true.
+    try testing.expect(frame.control.paintEngages(&s7_native_theme));
+    try testing.expect(btn.control.paintEngages(&s7_native_theme));
+    try testing.expect(chk.control.paintEngages(&s7_native_theme));
+    try testing.expect(frame.paintEngages(&s7_native_theme)); // the concrete wrapper agrees with the base
+    // A cell-only theme still vetoes (the flag is set, but the theme is not pixel-capable).
+    try testing.expect(!btn.control.paintEngages(&s7_cell_theme));
+}
+
 test "S10 showcase CELL: the SAME tree on a cell theme is PIXEL-IDENTICAL to the legacy CellAdapter flush" {
     // The dual-mode no-regression guarantee: flipping to cell mode (force-cell override OR a cell theme)
     // yields EXACTLY the pre-existing terminal rasterization — byte-for-byte the legacy `adapter.flush()`.
@@ -2919,9 +2955,9 @@ test "S10 showcase CELL: the SAME tree on a cell theme is PIXEL-IDENTICAL to the
     const buildAndFlush = struct {
         fn run(alloc: std.mem.Allocator, force_cell: bool, native_theme: bool) ![]u32 {
             var btn = ctrls.Button.init("Run", &.{});
-            btn.native_paint = true;
+            btn.control.native_paint = true;
             var chk = ctrls.Checkbox.init("ready", true);
-            chk.native_paint = true;
+            chk.control.native_paint = true;
             var kids = [_]*core.Control{ &btn.control, &chk.control };
             var panel = ctrls.StackPanel.init(&kids);
             var frame = deco.Border.init(&panel.control);
