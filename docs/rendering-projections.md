@@ -33,8 +33,8 @@ is **false as stated**, and the correction drives the rest of this doc. What's t
   bug — and a `bevel_dark == bg` theme makes the shadow edge *vanish* (the invisible trailing `]` on a black
   background). So the cell projection ignores elevation and inks bevel chrome in **one** color: frame controls
   (`Border`/`GroupBox`/`Card`) in the `border` token, bracket controls (`Button`/`Checkbox`) in `bevel_light`
-  — both via `Theme.bevelCell`. `bevel()`'s light/dark is RESERVED for the §2 self-rendered pixel projection
-  (real beveled edges; VB-for-DOS drop-shadows a later nicety), so it stays defined but cell-unused.
+  — both via `Theme.bevelCell`. The two-tone lit/shadow form is the §2 self-rendered pixel projection's (real
+  beveled edges, via the calculated-offset bevel below; VB-for-DOS drop-shadows a later nicety) — cell-unused.
 
 So "make layout unit-polymorphic" is not one injected function — it's re-sourcing **every baked spacing
 constant and the per-line height from a metric**, deciding what `Track.fixed`'s *unit* is (it lives in app
@@ -54,24 +54,28 @@ This reuses the *entire* existing render path — no proportional metrics, no sh
 **serves Enix's console now**. It is the cheapest way to put prism on a framebuffer and the reason
 proportional self-pixel (below) is not on the Enix critical path.
 
-### 2. Self-rendered pixel — proportional native widgets (COMMITTED 2026-06-26 — see "The native-widget arc" below)
-prism rasterizes **proportional** text and draws frames as strokes (beveled/etched, gradients, focus rings)
+### 2. Self-rendered pixel — native widgets (BUILT — see "The native-widget arc" below)
+prism rasterizes text and draws frames as strokes (beveled/etched, gradients, focus rings)
 into a pixel target — buttons/textboxes/frames that look like native USER32/AppKit widgets, **drawn by
 prism** (Enix has no OS widgets to host; that is Projection 3, irrelevant here). prism owns the look,
-identical across OSes. Cost is threefold: (a) a font rasterization + shaping (+ eventually bidi) stack —
-**now present** (`prism.ttf` runtime rasterizer + glyph atlas, landed 2026-06); (b) `Surface`/`Cell` is a
+identical across OSes. Cost is threefold: (a) a font stack — the present path today draws through a
+**fixed bitmap font** (the 8×16 `BitmapFont`, legible in beveled rows); a runtime TrueType rasterizer +
+glyph-atlas seam (`render/ttf.zig` + `render/glyph_atlas.zig`, `atlasLayoutContext`/`drawTextAtlas`) exists
+and is host-tested but is **not yet wired into any present path**, and **there is no `prism.ttf` font asset
+on disk** — proportional / antialiased / shaped (+ eventually bidi) text is the convergence follow-on (see
+the font open-question below); (b) `Surface`/`Cell` is a
 character grid — there is no pixel target type, and the render vtable is `render(*const Control, *Surface)`
 with `Surface` concrete, so this needs a `RenderTarget` abstraction (cell + pixel impls) **or a second
 `paint(*Painter)` vtable method, and a second render body per control** (you can't rasterize a `Border`
 from its cluster output); (c) a frame clock for animation (the scheduler is pull-once-on-dirty with no time
 source) — needed only for *animated* affordances (hover/press transitions), not static widgets.
 
-This projection was gated on "a consumer that actually needs proportional text." **That gate is now met**
-(2026-06-26): the requirement is a graphical native-widget look for the Enix WM, and the costly prereqs
-have since landed — the `LayoutContext` measure-pivot (§"The pivot") and the TTF stack. It is therefore
-**committed** as a slice arc (below), with a hard constraint from the requestor: **the cell projection
-stays a first-class option** — a control renders as *either* a native widget *or* the cell representation,
-chosen per program and/or per theme.
+This projection was gated on "a consumer that actually needs a graphical native-widget look" — the Enix
+WM — and on the costly pivot prereq, the `LayoutContext` measure-pivot (§"The pivot"). With those in place
+it is built as the native-widget arc (below), under a hard constraint from the requestor: **the cell
+projection stays a first-class option** — a control renders as *either* a native widget *or* the cell
+representation, chosen per program and/or per theme. (The text is the bitmap-font interim; the proportional
+TTF stack remains the font follow-on — see the font open-question below.)
 
 ### 3. Native widgets — USER32 / AppKit / GTK (EXPLORATION; a separate framework)
 Project the tree onto native OS widgets; the **OS paints**. prism's `Control` is the logical/view-model
@@ -169,13 +173,15 @@ native metrics, the injected `LayoutContext` — lives in `backends/`, which may
    `Track.fixed`'s unit (lean: abstract `.dip`).
 3. **Cell-on-framebuffer** is the Enix console path — reuses the whole render path, no font stack. Do
    this for Enix rather than waiting on proportional pixels.
-4. **Proportional self-pixel** — **COMMITTED 2026-06-26** (gate met; the font stack + LayoutContext landed).
-   See "The native-widget arc" below for the dual-mode design and slice ladder.
+4. **Self-rendered pixel (native widgets)** — **BUILT** as the native-widget dual-mode arc (below): the
+   `LayoutContext` measure-pivot, the per-control `paint` bodies, and the session-wide cell↔native switch
+   (`../../../docs/design/render-mode.md`). The present text is the 8×16 bitmap interim; proportional TTF
+   text is the remaining font follow-on (the open-question below).
 5. **Native widgets (OS-hosted, Projection 3)** is a per-toolkit side-arc (native look on Win/mac/Linux),
    off the Enix path — pursue if a native desktop app becomes a goal, budgeted as its own framework. NOT
    what §4 builds: on Enix prism *draws* the widgets (Projection 2), it does not host OS widgets.
 
-## The native-widget arc — Projection 2, dual-mode (committed 2026-06-26)
+## The native-widget arc — Projection 2, dual-mode (built)
 
 The requirement: prism controls should render as **graphical native-looking widgets** (beveled buttons,
 sunken textboxes, etched frames, proportional text — the USER32/AppKit *look*, drawn by prism), **with the
@@ -212,19 +218,29 @@ covering that node's arranged pixel rect (snapped *outward* to cell boundaries �
 so a cell child of a native frame must be arranged in the frame's interior, inset off the frame's own
 pixels, exactly as the cell `render` already insets it).
 
+**The content-owning paint leaf (`VTable.paints_subtree`).** A container whose *content* is its rows —
+`List`, `TableView` — paints the whole control itself (frame, header, every data row/cell) inside its one
+native `paintFn`. For those, the `paintNode` walk **must NOT recurse into the children**, or every row
+renders **twice** (once by the container's paintFn, once by the per-child descent) — the doubled-list
+hazard. So a node that `paintsNative()` *and* `paintsSubtree()` is a **paint leaf**: `paintNode` paints it
+and returns without descending. This is the structural distinction between a *layout* container (frame +
+independently-painted children — recurse) and a *content* container (the rows ARE the control — don't
+recurse); the flag, not the control type, draws the line, so the walk stays type-agnostic.
+
 **Backend selection — theme-default + program-override.** A `Theme` carries *both* cell tokens (palette,
-the one-color bevel `Theme.bevelCell`) *and* native-widget metrics (the lit/shadow `Theme.bevel(elevation)`
-already RESERVED here for exactly this, plus border/corner/padding widths + a font style). The active
+the one-color bevel `Theme.bevelCell`) *and* native-widget metrics (the bevel edges — see the
+calculated-offset bevel below — plus the `PixelMetrics` border/corner/padding widths + a font style). The active
 **render backend** (cell-rasterize vs native-paint) is a per-surface choice: a theme implies a default
 ("terminal" vs "native" theme), and a program may override it (a graphical app forcing native regardless of
 the system theme). No conflict — the theme supplies colors/metrics for *whichever* backend runs; selection
 is orthogonal. Per-surface, never global (multi-window mixed-mode must work — the purity rule).
 
-**Foundations already in place** (why this is buildable now, not a from-scratch engine): the `LayoutContext`
-measure-pivot is built (per-projection metrics threaded, not global); `prism.ttf` gives proportional
-rasterization + a glyph atlas; `render/pixel_surface.zig` + `CellAdapter` give the pixel target + the cell
-fallback; `Theme.bevel(elevation)` already returns pixel lit/shadow edges. The arc is *wiring + per-control
-paint bodies + a theme metrics extension*, not a new rendering stack.
+**Foundations in place** (why this is buildable, not a from-scratch engine): the `LayoutContext`
+measure-pivot is built (per-projection metrics threaded, not global); `render/pixel_surface.zig` +
+`CellAdapter` give the pixel target + the cell fallback; `Theme.bevel(elevation)` returns pixel lit/shadow
+edges. The text is the fixed bitmap font for now (the TTF/atlas rasterizer is built and host-tested but not
+yet wired into the present path — see the font open-question). The arc was *wiring + per-control paint
+bodies + a theme metrics extension*, not a new rendering stack.
 
 **Costs / deferred:** a **frame clock** (Projection-2 cost c) is needed only for *animated* affordances
 (hover/press/focus transitions) — static native widgets work without it, so it is a late slice. **Mouse
@@ -235,21 +251,72 @@ a third live render path (cell-terminal, cell-framebuffer, native-pixel) — the
 test surface bounded (an unported control needs no native test), but each ported control carries a golden
 pixel-buffer test.
 
-**Open question — the arrange-unit contract for a REAL mixed tree** (pick-up trigger: S10, the first
-real native-container-over-cell-child scene). The mixed-subtree recursion (`paintNode`) is correct *given
-consistent rects*: a native node interprets `control.rect` as raw pixels; a cell node's region is rasterized
-by `CellAdapter.flushRegion`, which maps that pixel rect back to the cell grid the cell `render` wrote into.
-For those two to agree, a cell child's pixel rect must land on cell boundaries matching where its cell
-`render` placed its glyphs. With a single arrange pass that holds only if the arrange unit makes cell
-positions cell-aligned in pixels — i.e. arrange on the **pixel** `LayoutContext` (a Border inset = one glyph
-× one line = `cell_w × line_height`), so the child lands at pixel `(8,8) = cell (1,1)`, AND the cell tree is
-rendered into the adapter from that *same* arrange. The container paint bodies (S6) and the recursion are
-ready; what S10 must establish is that the scene arranges the whole tree once on the pixel context (not the
-cell context) before the up-front `render(&adapter.surface)` + `paintControl`, so the cell-render cell coords
-and the native pixel rects coincide. (The stub host-tests pin the recursion by constructing rects that
-already satisfy this; the real-control end-to-end proof is S10's.)
+**The arrange-unit contract (the mixed-tree invariant).** The mixed-subtree recursion (`paintNode`) is
+correct *only given consistent rects*: a native node interprets `control.rect` as raw pixels; a cell node's
+region is rasterized by `CellAdapter.flushRegion`, which maps that pixel rect back to the cell grid the cell
+`render` wrote into. For those two to agree, a cell child's pixel rect must land on cell boundaries matching
+where its cell `render` placed its glyphs. The settled contract: **arrange the whole tree once on the
+matching `LayoutContext` for the active mode** — the pixel context in native mode (a Border inset = one glyph
+× one line = `cell_w × line_height`, so a child lands at pixel `(8,8) = cell (1,1)`), the cell context in
+cell mode — and render the cell tree into the adapter from that *same* arrange. A **single pixel arrange that
+serves both a real cell leaf's `render` AND the native `paintSurface` recursion is impossible** — the same
+`rect` cannot be cell coords for one and pixel coords for the other. So the resolution is two-pronged: make
+every interactive leaf `native_paint` (the recursion paints them in pixels; no leaf participates as a cell
+node — the only paintless node left, a layout-only `StackPanel`, contributes only harmless `fillBackground`
+blanks), and for the dual-mode toggle **re-arrange on the matching context per mode**, lifting the harness
+cell-coord click back into the active unit (`×cell_w` in native, identity in cell). Cell mode then stays
+byte-identical to the legacy `CellAdapter` flush. Host-pinned by the S10 byte-identity tests in
+`src/render/pixel_surface.zig`.
 
 The slice ladder lives in the tracker (the native-widget render arc); this section is the *why*.
+
+### The native-paint mechanisms — why each has the shape it does
+
+These are the durable shapes the realized native projection settled on; the *why* outlives the build.
+
+- **The calculated-offset bevel (`shade` + `bevelPairPx`).** A bevel needs a lit edge and a shadow edge. A
+  theme could name *both* — but two independent color tokens drift (a theme author can pick a "shadow" that
+  isn't actually darker than the lit edge, and a bevel that doesn't get darker toward the shadow reads as a
+  bug). So a theme names **only the lit edge** and the shadow is **derived**: `PixelPainter.bevelPairPx`
+  resolves the lit color (e.g. `bevel_light`) and computes the shadow as `shade(light, bevel_shadow_pct)` (a
+  fixed proportional darken). One degree of freedom, not two — the shadow is *always* a correct offset of
+  the lit edge, so a bevel reads as a bevel against **any** background (the hacker theme can set
+  `bevel_light = green` and the derived darker-green shadow still reads correctly). This is the pixel
+  counterpart to the cell projection's one-color `Theme.bevelCell` (cell can't show two tones; pixel derives
+  the second from the first).
+- **The `PixelMetrics`-aware native measure (`layoutContextNative` / `nativeControlH`).** A native control's
+  height is not its text's line-height — it is the text **plus** the bevel walls and control padding. So the
+  native measure pivot threads `PixelMetrics` (bevel width, control padding, box sizes) into the
+  `LayoutContext` (`layoutContextNative`), and a control sizes itself bevel-inclusive via the shared
+  `LayoutContext.nativeControlH` formula. *Why this matters:* a measure that returned only the text height
+  would arrange controls too short, so the painted beveled box would overflow its arranged rect — overlapping
+  neighbours and breaking hit-testing. Measuring the chrome the paint body draws keeps the arranged rect ==
+  the painted rect (so a Processes-tab button hit-tests where it looks).
+- **The native-paint primitive toolkit (`pixel_surface`).** Every native `paintFn` is built from a small
+  shared vocabulary rather than open-coding pixel math per control: `beginPaint` (resolve painter + clip +
+  bevel-aware geometry, returning null when paint is disengaged — the single early-out that makes a
+  paint-disabled surface a no-op), `sunkenField`/the bevel helpers (the recessed/raised well), `ink`/`fill`
+  (resolve a theme color token to an `Rgba` for stroke vs area), `rowText` (a baseline-placed text row), and
+  `centerOffset` (center content within a span). DRY by construction: a bevel/color/centering fix lands once
+  in the toolkit, not in N hand-rolled paint bodies, and every control's native look stays consistent.
+- **Native scroll / virtualization at cell-parity.** A native `List`/`TableView` paintFn honors the same
+  `scroll_top` + cursor-follow the cell renderer uses, and **virtualizes** — it paints only the rows in the
+  viewport (from `scroll_top`, minus a small overscan, stopping past the visible band), not the whole model.
+  Keeping the native scroll math at *parity* with the cell path (same first-visible/cursor-follow rule) is
+  what lets cell and native modes stay interchangeable views of one scrolled model — the mode switch never
+  changes *which* rows you see, only how they're drawn.
+
+### Open question — proportional text (the TTF convergence)
+
+The native projection draws through a **fixed bitmap font** (the 8×16 `BitmapFont`) — legible in beveled
+rows, and the shipped interim. The `FontMetrics` seam (`pixel_surface.zig`) is designed to swap that for a
+proportional measurer, and a runtime TrueType rasterizer + glyph-atlas (`render/ttf.zig`,
+`render/glyph_atlas.zig`, with `atlasLayoutContext`/`drawTextAtlas`) is **built and host-tested** — but it is
+**not wired into any present path** and **there is no `prism.ttf` asset on disk**. The convergence lift is
+threefold: embed a TTF asset, bake a per-codepoint atlas, and thread `atlasLayoutContext`/`drawTextAtlas`
+into the freestanding present path (the harness currently hardcodes a bitmap `FontMetrics`, not the atlas
+seam). It yields proportional, antialiased, `PixelMetrics.font.size_px`-driven text — the true USER32/AppKit
+*look* the native projection is reaching for. *Pick-up trigger:* the prism TTF-convergence task.
 
 ## Known omissions (called out so they're not surprises)
 
