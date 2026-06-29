@@ -189,6 +189,20 @@ the View at a fixed address, drive a command (`vm.increment()`), and assert via 
 - **Sequencing** — the View *pattern* is landed and proven (the `-Dlive` demo is built as a
   `DashboardView`/`DashboardVM`, no `g_*` globals). Remaining: a `View.deinit`/swap convenience and the
   generic-View shape, each when a consumer forces it.
+- **`TableView` control columns (a `DataGridViewButtonColumn` equivalent)** — `[candidate]`, forced by its
+  first consumer: progman's Processes tab (`../../../docs/design/render-mode.md` Arc 1), where each running-
+  window row needs interactive focus/close/force affordances, not just text. `TableView` v1 cells are
+  caller-supplied **strings** (it mirrors `SysListView32` report mode — which itself has no native button
+  cells). This adds a **control column**: a `Column` may declare its cells as an interactive control (a
+  `Button`) carrying a **per-row** `Action`, rather than text. The cells participate in `childrenFn` (so
+  hit-testing + `pointerDown` reach the button's cap-checked `.invoke`), in the cell cursor (Left/Right to
+  the column + Enter activates), in `native_paint` (a real beveled button in the grid cell — the embedded
+  `Button` already paints natively, so no new paint mechanism), and in the semantic projection (the cell
+  becomes an actionable `field`/`button` child, not chrome). This is the **per-cell `field` children**
+  follow-on the v1 `TableView` doc flagged, now built rather than deferred. Scope: a button/control column,
+  not a full WPF cell-template — enough for actionable rows, faithful to what `DataGridView` offers over
+  raw `ListView`. Rows stay caller-owned + arena-backed; the per-row action handler rides `Control.ctx`
+  (the opaque-context command path above), so it reaches the owning View/app without `@fieldParentPtr`.
 
 ## Red-team record (2026-06-19)
 
