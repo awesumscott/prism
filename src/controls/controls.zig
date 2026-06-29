@@ -25,6 +25,7 @@ pub const TreeView = @import("tree_view.zig").TreeView;
 pub const TreeNode = @import("tree_view.zig").TreeNode;
 pub const TableView = @import("table_view.zig").TableView;
 pub const Column = @import("table_view.zig").Column;
+pub const CellButton = @import("table_view.zig").CellButton;
 
 const panels = @import("panels/panels.zig");
 pub const StackPanel = panels.StackPanel;

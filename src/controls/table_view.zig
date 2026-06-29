@@ -3,6 +3,13 @@
 //! GtkTreeView columns / NSTableView). Arrow Up/Down move the selected row; Left/Right move the selected
 //! cell within the row. The selected row inks the accent; cells are clipped to their column width.
 //!
+//! CONTROL COLUMNS — a `Column` may set `buttons` (one `CellButton` per data row) to make its cells an
+//! embedded interactive `Button` (a `DataGridViewButtonColumn` equivalent) instead of text. Such cells
+//! participate in hit-testing/`pointerDown` (the button's cap-checked `.invoke`), the cell cursor (Enter on
+//! the focused cell fires its action), `native_paint` (the embedded `Button`'s own beveled paint, reused —
+//! no new mechanism), and the semantic projection (an actionable `.button` child, not a `.field`). The
+//! per-row action handler rides `Control.ctx` (views.md), so it reaches the owning View/app knowing the row.
+//!
 //! COLUMN SORT — `clickHeader(col_index)` toggles ascending/descending sort on that column (or switches
 //! to a new column). Pressing 's' applies the same sort-toggle on `col_cursor`. The active header renders
 //! a sort indicator glyph trailing the title (▲/▼ on unicode/cp437, `^`/`v` on ascii7). The sort is
@@ -29,17 +36,38 @@ const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
+const Button = @import("button.zig").Button;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
 const Theme = core.Theme;
+const Action = core.Action;
 const glyphs = core.glyphs;
 
-/// A column: a header `title` and a fixed `width` (in the layout unit — cells). Cell text is clipped to
-/// `width` (less a one-column gutter) so columns never bleed into each other.
-pub const Column = struct { title: []const u8, width: u16 };
+/// A control/button column's per-row cell — prism's `DataGridViewButtonColumn` analogue. One `CellButton`
+/// per data row, supplied parallel to `rows` on `Column.buttons`; caller-owned + arena-backed, must outlive
+/// the control (like `rows`). The TableView builds an embedded interactive `Button` per cell carrying a
+/// per-row `.invoke` action: `handler` (cap-gated by `cap`) runs with the cell button's `control` + this
+/// `ctx` (the opaque owner pointer — the views.md command path, no `@fieldParentPtr`), so a click/Enter
+/// reaches the owning View/app knowing WHICH row fired.
+pub const CellButton = struct {
+    label: []const u8,
+    handler: ?*const fn (*Control, ?*anyopaque) void = null,
+    cap: core.Cap = core.PUBLIC,
+    ctx: ?*anyopaque = null,
+    /// Caps PRESENTED on keyboard (Enter) activation of the focused cell (mirrors `Button.invoke_caps`).
+    /// A pointer click presents the viewer's caps via `pointerDown` instead. Default PUBLIC-only.
+    invoke_caps: core.CapSet = .{},
+};
+
+/// A column: a header `title` and a fixed `width` (in the layout unit — cells). A TEXT column (`buttons ==
+/// null`, the default) clips cell text to `width` (less a one-column gutter) so columns never bleed. A
+/// CONTROL column (`buttons` non-null, one entry per data row, parallel to `rows`) hosts an interactive
+/// `Button` per row instead of text — participating in hit-testing, the cell cursor (Enter activates),
+/// native paint, and the semantic projection (the cell is an actionable `.button` child, not chrome).
+pub const Column = struct { title: []const u8, width: u16, buttons: ?[]const CellButton = null };
 
 pub const TableView = struct {
     control: Control,
@@ -95,10 +123,26 @@ pub const TableView = struct {
         const kids = try alloc.alloc(*Control, rows.len);
         for (rows, 0..) |row, i| {
             const name: []const u8 = if (row.len != 0) row[0] else "";
-            // Allocate `ncols` CellField controls for the per-cell .field semantic face.
+            // Allocate `ncols` CellField controls for the per-cell .field semantic face (text columns).
             const cell_fields = try alloc.alloc(CellField, ncols);
             const field_kids = try alloc.alloc(*Control, ncols);
             for (columns, 0..) |col, ci| {
+                // A CONTROL column with a cell for this row → an embedded interactive `Button` instead of
+                // a text `.field`. The per-row action rides `Control.ctx` (the views.md opaque-context path).
+                if (col.buttons) |btns| {
+                    if (i < btns.len) {
+                        const cb = btns[i];
+                        const acts = try alloc.alloc(Action, 1); // stable per-cell .invoke action slice
+                        acts[0] = .{ .verb = .invoke, .cap = cb.cap, .handler = cb.handler };
+                        const btn = try alloc.create(Button);
+                        btn.* = Button.init(cb.label, acts);
+                        btn.control.ctx = cb.ctx; // handler reaches its target without @fieldParentPtr
+                        btn.invoke_caps = cb.invoke_caps;
+                        btn.native_paint = true; // engaged when TableView.paintFn drives btn.paint (native)
+                        field_kids[ci] = &btn.control;
+                        continue;
+                    }
+                }
                 const cell_text: []const u8 = if (ci < row.len) row[ci] else "";
                 cell_fields[ci] = CellField.init(col.title, cell_text);
                 field_kids[ci] = &cell_fields[ci].control;
@@ -208,6 +252,16 @@ pub const TableView = struct {
         return x;
     }
 
+    /// The embedded cell `Button` control at (data row `ri`, column `ci`), or null if that cell is a plain
+    /// text cell (the column is text-mode, or this row has no `CellButton`). Used by arrange/render/paint/
+    /// the Enter handler to route the control-column cells through the embedded `Button`.
+    fn cellButton(self: *const TableView, ri: usize, ci: usize) ?*Control {
+        if (ci >= self.columns.len or ri >= self.items.len) return null;
+        const btns = self.columns[ci].buttons orelse return null;
+        if (ri >= btns.len) return null;
+        return self.items[ri].fields[ci];
+    }
+
     fn refreshItemState(self: *TableView) void {
         for (self.items, 0..) |*it, i| it.control.sem_state = .{ .selected = (i == self.row_cursor) };
     }
@@ -265,6 +319,12 @@ pub const TableView = struct {
                 self.clickHeader(self.col_cursor);
                 return true;
             },
+            '\r', '\n' => { // Enter — activate the focused cell's action (only a CONTROL/button cell has one)
+                if (self.cellButton(self.row_cursor, self.col_cursor)) |cell| {
+                    if (cell.on_key) |k| return k(cell, key); // → Button.onKey → cap-checked .invoke
+                }
+                return false;
+            },
             else => return false,
         }
     }
@@ -292,9 +352,19 @@ pub const TableView = struct {
         self.scrollToCursor(); // re-sync scroll offset to the latest rect height
         var y = final.y +| 1; // header occupies final.y
         const bottom = final.y +| final.h;
+        var di = self.scroll_top; // data-row index of `it`
         for (self.items[self.scroll_top..]) |*it| {
             if (y >= bottom) break;
             it.control.arrange(.{ .x = final.x, .y = y, .w = final.w, .h = 1 });
+            // Arrange any CONTROL-column cell buttons to their column sub-rect so hit-testing reaches them
+            // (text cells keep a zero rect — a click on them lands on the row, the prior behavior).
+            for (self.columns, 0..) |col, ci| {
+                if (self.cellButton(di, ci)) |cell| {
+                    const cx = final.x +| self.colStart(ci);
+                    cell.arrange(.{ .x = cx, .y = y, .w = col.width, .h = 1 });
+                }
+            }
+            di += 1;
             y +|= 1;
         }
     }
@@ -338,6 +408,12 @@ pub const TableView = struct {
             for (self.columns, 0..) |col, ci| {
                 const cx = r.x +| self.colStart(ci);
                 if (cx >= end) break;
+                // A CONTROL-column cell renders the embedded Button's own cell chrome ("[ label ]",
+                // clipped to its arranged column rect), not text.
+                if (self.cellButton(ri, ci)) |cell| {
+                    cell.render(s);
+                    continue;
+                }
                 const cend = @min(end, cx +| col.width);
                 const text: []const u8 = if (ci < row.len) row[ci] else "";
                 _ = render.drawText(s, cx, y, cend, text, row_col);
@@ -417,9 +493,22 @@ pub const TableView = struct {
                 const hl = PixelRect{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh };
                 painter.fillRect(hl, accent_bg);
             }
-            for (self.columns, 0..) |_, ci| {
+            for (self.columns, 0..) |col, ci| {
                 const cx = x0 +| @as(u32, self.colStart(ci)) *| cw;
                 if (cx >= inner_right) break;
+                // A CONTROL-column cell reuses the embedded Button's OWN native paint (NO new paint
+                // mechanism): compute the cell's PIXEL rect in the grid and dispatch Button.paint into it.
+                if (self.cellButton(ri, ci)) |cell| {
+                    const bw = @min(@as(u32, col.width) *| cw, inner_right -| cx);
+                    const cell_rect = Rect{
+                        .x = @intCast(@min(cx, std.math.maxInt(u16))),
+                        .y = @intCast(@min(ty, std.math.maxInt(u16))),
+                        .w = @intCast(@min(bw, std.math.maxInt(u16))),
+                        .h = @intCast(@min(lh, std.math.maxInt(u16))),
+                    };
+                    cell.paint(painter_opaque, cell_rect, theme);
+                    continue;
+                }
                 // 1px divider just before this column (skip the first).
                 if (ci > 0) painter.fillRect(.{ .x = cx -| 1, .y = ty, .w = 1, .h = lh }, divider);
                 const text: []const u8 = if (ci < row.len) row[ci] else "";
@@ -1053,4 +1142,185 @@ test "TableView native paint: the CELL render is UNCHANGED (dual-mode invariant)
     try testing.expectEqual(core.Color.yellow, s.at(0, 0).fg); // header accent
     try testing.expectEqual(core.Color.yellow, s.at(0, 2).fg); // selected row accent
     try testing.expectEqual(core.Color.green, s.at(0, 1).fg); // unselected row fg
+}
+
+// ── control/button columns (the DataGridViewButtonColumn equivalent) ───────────────────────────────
+
+const hit_test = @import("../input/hit_test.zig");
+const semantic = @import("../semantic/semantic.zig");
+
+// A 2-row table: column 0 is text ("Name"), column 1 is a CONTROL column whose cells are buttons labelled
+// "X" carrying a per-row action. Shared by the cell/dispatch/cursor/semantic tests below.
+const RowCtx = struct { row: usize, fired: *usize };
+fn rowCtxHandler(_: *Control, ctx: ?*anyopaque) void {
+    const cc: *RowCtx = @ptrCast(@alignCast(ctx.?));
+    cc.fired.* = cc.row;
+}
+
+test "TableView control column: cell renders the embedded Button chrome ([ label ]) at its column start" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const btns = [_]CellButton{ .{ .label = "X" }, .{ .label = "X" } };
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Act", .width = 6, .buttons = &btns } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "-" }, &.{ "beta", "-" } };
+    var tbl = try TableView.init(a, &cols, &rows);
+    var s = try layoutAndRender(&tbl, testing.allocator, 24, 6);
+    defer s.deinit(testing.allocator);
+    // col 1 starts at width(6)+gutter(1)=7. The button cell paints "[ X ]" there (its own cell chrome).
+    try testing.expectEqualStrings("a", s.at(0, 1).glyph()); // text cell unchanged ("alpha")
+    try testing.expectEqualStrings("[", s.at(7, 1).glyph()); // button chrome lead bracket
+    try testing.expectEqualStrings("X", s.at(9, 1).glyph()); // "[ X" → label at col+2
+    try testing.expectEqualStrings("[", s.at(7, 2).glyph()); // row 1's button too
+}
+
+test "TableView control column: text cells stay BYTE-IDENTICAL (a text column is untouched)" {
+    // The same table type, but with NO button column: the cell path must be exactly the v1 behavior.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rows = [_][]const []const u8{ &.{ "a.txt", "12" }, &.{ "b.zig", "340" } };
+    var tbl = try TableView.init(a, &sample_cols, &rows);
+    var s = try layoutAndRender(&tbl, testing.allocator, 20, 6);
+    defer s.deinit(testing.allocator);
+    try testing.expectEqualStrings("N", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("a", s.at(0, 1).glyph());
+    try testing.expectEqualStrings("1", s.at(7, 1).glyph()); // "12" at col 7, no button chrome
+}
+
+test "TableView control column: hitTest + pointerDown fire the focused row's action with its ctx" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var fired: usize = 999;
+    var ctxs = [_]RowCtx{ .{ .row = 0, .fired = &fired }, .{ .row = 1, .fired = &fired } };
+    const btns = [_]CellButton{
+        .{ .label = "X", .handler = rowCtxHandler, .ctx = &ctxs[0] },
+        .{ .label = "X", .handler = rowCtxHandler, .ctx = &ctxs[1] },
+    };
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Act", .width = 6, .buttons = &btns } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "-" }, &.{ "beta", "-" } };
+    var tbl = try TableView.init(a, &cols, &rows);
+    _ = tbl.control.measure(.{ .w = 24, .h = 6 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = 6 });
+
+    // hitTest at the button cell of row 1 (col 1 start = 7, data row 1 → y = 2) lands on the BUTTON, not the row.
+    const hit = hit_test.hitTest(&tbl.control, 7, 2) orelse return error.NoHit;
+    try testing.expectEqual(core.Role.button, hit.role);
+    // pointerDown there invokes that row's action with that row's ctx (per-row dispatch).
+    fired = 999;
+    _ = hit_test.pointerDown(&tbl.control, 7, 2, .{});
+    try testing.expectEqual(@as(usize, 1), fired); // row 1's handler fired
+    // Row 0's button (y = 1) fires row 0.
+    fired = 999;
+    _ = hit_test.pointerDown(&tbl.control, 7, 1, .{});
+    try testing.expectEqual(@as(usize, 0), fired);
+    // A click on the TEXT cell (col 0) hits the row, has no .invoke → fires nothing.
+    fired = 999;
+    _ = hit_test.pointerDown(&tbl.control, 0, 1, .{});
+    try testing.expectEqual(@as(usize, 999), fired);
+}
+
+test "TableView control column: a cap-gated cell action is DENIED without the cap (enforcement)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ADMIN: core.Cap = 7;
+    var fired: usize = 999;
+    var ctxs = [_]RowCtx{.{ .row = 0, .fired = &fired }};
+    const btns = [_]CellButton{.{ .label = "Kill", .handler = rowCtxHandler, .cap = ADMIN, .ctx = &ctxs[0] }};
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Act", .width = 8, .buttons = &btns } };
+    const rows = [_][]const []const u8{&.{ "proc", "-" }};
+    var tbl = try TableView.init(a, &cols, &rows);
+    _ = tbl.control.measure(.{ .w = 24, .h = 4 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = 4 });
+    // No caps held: the click hits the button but the invoke is DENIED.
+    _ = hit_test.pointerDown(&tbl.control, 7, 1, .{});
+    try testing.expectEqual(@as(usize, 999), fired);
+    // Holding ADMIN: it fires.
+    _ = hit_test.pointerDown(&tbl.control, 7, 1, .{ .held = &.{ADMIN} });
+    try testing.expectEqual(@as(usize, 0), fired);
+}
+
+test "TableView control column: Enter on the focused cell activates that cell's action" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var fired: usize = 999;
+    var ctxs = [_]RowCtx{ .{ .row = 0, .fired = &fired }, .{ .row = 1, .fired = &fired } };
+    const btns = [_]CellButton{
+        .{ .label = "X", .handler = rowCtxHandler, .ctx = &ctxs[0] },
+        .{ .label = "X", .handler = rowCtxHandler, .ctx = &ctxs[1] },
+    };
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Act", .width = 6, .buttons = &btns } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "-" }, &.{ "beta", "-" } };
+    var tbl = try TableView.init(a, &cols, &rows);
+    // Enter on the focused TEXT cell (col 0) does nothing (no action there) and is not consumed.
+    try testing.expect(!tbl.control.on_key.?(&tbl.control, '\r'));
+    try testing.expectEqual(@as(usize, 999), fired);
+    // Move the cell cursor to the button column; Enter fires row 0's action (row_cursor = 0).
+    _ = tbl.control.on_key.?(&tbl.control, 0x27); // Right → col_cursor 1
+    fired = 999;
+    try testing.expect(tbl.control.on_key.?(&tbl.control, '\r'));
+    try testing.expectEqual(@as(usize, 0), fired);
+    // Down → row 1, Enter fires row 1's action.
+    _ = tbl.control.on_key.?(&tbl.control, 0x28); // Down → row_cursor 1
+    fired = 999;
+    _ = tbl.control.on_key.?(&tbl.control, '\r');
+    try testing.expectEqual(@as(usize, 1), fired);
+}
+
+test "TableView control column: the cell projects as an actionable .button child (semantic face)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const btns = [_]CellButton{ .{ .label = "Run" }, .{ .label = "Run" } };
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Act", .width = 6, .buttons = &btns } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "-" }, &.{ "beta", "-" } };
+    var tbl = try TableView.init(a, &cols, &rows);
+    // Direct face: row 0's children are [field "Name", button "Run"{invoke}].
+    const listitems = tbl.control.vtable.children(&tbl.control);
+    const cells = listitems[0].vtable.children(listitems[0]);
+    try testing.expectEqual(core.Role.field, cells[0].role); // text column stays a .field
+    try testing.expectEqual(core.Role.button, cells[1].role); // control column → .button
+    try testing.expectEqual(core.Verb.invoke, cells[1].actions[0].verb);
+    // And it surfaces in the semantic projection as an actionable button.
+    var sink = semantic.SemanticText{};
+    semantic.semanticView(&tbl.control, .{}, &sink);
+    try testing.expect(std.mem.indexOf(u8, sink.slice(), "button \"Run\" {invoke}") != null);
+}
+
+test "TableView control column native paint: the embedded Button paints a beveled cell (reused, no new mechanism)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const btns = [_]CellButton{ .{ .label = "X" }, .{ .label = "X" } };
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Act", .width = 6, .buttons = &btns } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "-" }, &.{ "beta", "-" } };
+    var tbl = try TableView.init(a, &cols, &rows);
+    tbl.native_paint = true;
+    tbl.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 64 };
+
+    var ps = try PixelSurface.init(testing.allocator, 200, 64);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 64 });
+    tbl.control.paint(&painter, tbl.control.rect, &native_test_theme);
+
+    // Button cell (col 1, data row 0): x0 = pad(6) + colStart(1)=7 × cell_w(8) = 62; top edge y = pad + lh = 14.
+    // Button.paintFn lays the RAISED bevel_light (cyan) along its top edge. Scan that band for a cyan pixel.
+    const lit = rgbaOf(.cyan, false);
+    const pad: u32 = 2 + 4;
+    const cw: u32 = 8;
+    const lh: u32 = 8;
+    const cell_x = pad + 7 * cw; // 62
+    const top_y = pad + lh; // 14 — first data row's top
+    var found = false;
+    var x: u32 = cell_x;
+    while (x < cell_x + 6 * cw) : (x += 1) {
+        if (ps.get(x, top_y) == lit) {
+            found = true;
+            break;
+        }
+    }
+    try testing.expect(found); // a beveled button is drawn in the grid cell via the embedded Button's paint
 }
