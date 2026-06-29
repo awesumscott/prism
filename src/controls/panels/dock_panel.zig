@@ -278,3 +278,44 @@ test "DockPanel: bottom dock consumes from the bottom edge" {
     try testing.expectEqual(@as(u16, 0), body.control.rect.y);
     try testing.expectEqual(@as(u16, 9), body.control.rect.h);
 }
+
+test "DockPanel: top + bottom docks pin their edges and the fill child takes ALL the remainder (progman shape)" {
+    // progman's render_root: a title docked top (one row), a status bar docked bottom (one row, PINNED to the
+    // window's bottom edge), and the body as the LAST/fill child taking every remaining row — a fullscreen
+    // tab body with no dead space. Children order = [title, status, body]; the body is last ⇒ fills.
+    var title = TextBlock.init("T"); // desired h=1
+    var status = TextBlock.init("S"); // desired h=1 (a real StatusBar measures one row in cell too)
+    var body = TextBlock.init("B");
+    const docks = [_]Dock{ .top, .bottom }; // parallel to the first two; body is last ⇒ fill (dock ignored)
+    var dp = DockPanel.init(&.{ &title.control, &status.control, &body.control });
+    dp.docks = &docks;
+    _ = dp.control.measure(.{ .w = 40, .h = 20 }, core.layout.cell);
+    dp.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 20 });
+    // title pinned to the top edge (y=0, one row)
+    try testing.expectEqual(@as(u16, 0), title.control.rect.y);
+    try testing.expectEqual(@as(u16, 1), title.control.rect.h);
+    // status PINNED to the bottom edge (y=19 in a 20-tall frame), one row — never floats under the body
+    try testing.expectEqual(@as(u16, 19), status.control.rect.y);
+    try testing.expectEqual(@as(u16, 1), status.control.rect.h);
+    // body fills ALL the remaining height between them: y=1, h = 20 - 1(title) - 1(status) = 18, full width
+    try testing.expectEqual(@as(u16, 1), body.control.rect.y);
+    try testing.expectEqual(@as(u16, 18), body.control.rect.h);
+    try testing.expectEqual(@as(u16, 40), body.control.rect.w);
+}
+
+test "DockPanel: a frame SHORTER than the docked edges clamps the fill child to zero (no underflow)" {
+    // Self-red-team: the window is shorter than title+status need. The fill child must clamp to zero height,
+    // not wrap/underflow, and the bottom-docked status must not escape the (tiny) frame.
+    var title = TextBlock.init("T");
+    var status = TextBlock.init("S");
+    var body = TextBlock.init("B");
+    const docks = [_]Dock{ .top, .bottom };
+    var dp = DockPanel.init(&.{ &title.control, &status.control, &body.control });
+    dp.docks = &docks;
+    _ = dp.control.measure(.{ .w = 10, .h = 1 }, core.layout.cell); // only one row for two 1-row edges
+    dp.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
+    // title takes the one row; the bottom dock has nothing left, the fill body collapses to h=0 (no crash).
+    try testing.expectEqual(@as(u16, 0), title.control.rect.y);
+    try testing.expectEqual(@as(u16, 1), title.control.rect.h);
+    try testing.expectEqual(@as(u16, 0), body.control.rect.h);
+}
