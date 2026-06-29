@@ -139,8 +139,9 @@ pub const StatusBar = struct {
         // 1) Recessed field fill + the sunken band frame.
         const bg = painter.resolveColor(theme.color(.bg), true);
         painter.fillRect(r, bg);
-        const lit = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const lit = bevel.light;
+        const dark = bevel.dark; // calculated shadow
         painter.sunkenFrame(r, lit, dark, m.bevel_width);
 
         // 2) Panes: text inked fg, a thin etched (dark+lit) divider before each pane after the first. The
@@ -274,7 +275,7 @@ test "StatusBar native paint: a SUNKEN band — shadow top/left, lit bottom/righ
     sb.control.paint(&painter, sb.control.rect, &native_test_theme);
 
     const lit = rgbaOf(.cyan, false); // bevel_light
-    const shadow = rgbaOf(.red, false); // bevel_dark
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
     // SUNKEN: top/left reads the shadow, bottom/right the lit edge.
     try testing.expectEqual(shadow, ps.get(0, 0)); // top-left → shadow
     try testing.expectEqual(shadow, ps.get(0, 10)); // left edge → shadow

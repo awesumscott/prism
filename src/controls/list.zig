@@ -228,8 +228,9 @@ pub const List = struct {
         // 1) Recessed field fill + the sunken frame (the LISTBOX border).
         const bg_rgba = painter.resolveColor(theme.color(.bg), true);
         painter.fillRect(r, bg_rgba);
-        const light = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const light = bevel.light;
+        const dark = bevel.dark; // calculated shadow
         painter.sunkenFrame(r, light, dark, m.bevel_width);
 
         // 2) Rows, one pixel-line-height apart, inset by the bevel + pad. The selected row gets an accent
@@ -468,8 +469,10 @@ test "List native paint: a sunken frame + an accent-filled selection-highlight r
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 64 });
     list.control.paint(&painter, list.control.rect, &native_test_theme);
 
-    // Sunken frame: top-left band reads the bevel_dark (shadow).
-    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0)); // shadow top-left (sunken)
+    // Sunken frame: top-left band reads the calculated shadow (a fixed darken of the lit edge).
+    const lit = rgbaOf(.cyan, false); // bevel_light (the LIT edge)
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
+    try testing.expectEqual(shadow, ps.get(0, 0)); // shadow top-left (sunken)
     // The selection highlight inks the accent (yellow) as a row fill. The highlight starts at the inner
     // inset; row 1 sits one line height below row 0. Scan for an accent pixel in the highlight band.
     const accent = rgbaOf(.yellow, true);

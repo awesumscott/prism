@@ -406,8 +406,9 @@ pub const TreeView = struct {
         // 1) Recessed field fill + the sunken frame (the SysTreeView32 border).
         const bg_rgba = painter.resolveColor(theme.color(.bg), true);
         painter.fillRect(r, bg_rgba);
-        const light = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const light = bevel.light;
+        const dark = bevel.dark; // calculated shadow
         const bw = @as(u32, m.bevel_width);
         painter.sunkenFrame(r, light, dark, bw);
 
@@ -1021,8 +1022,10 @@ test "TreeView native paint: a sunken frame + a branch marker + the cursor selec
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 96 });
     tv.control.paint(&painter, tv.control.rect, &native_test_theme);
 
-    // Sunken frame: top-left band reads bevel_dark (shadow) on a sunken control.
-    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0));
+    // Sunken frame: top-left band reads the calculated shadow (a darken of the lit edge) on a sunken control.
+    const lit = rgbaOf(.cyan, false); // bevel_light (the LIT edge)
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
+    try testing.expectEqual(shadow, ps.get(0, 0));
     // Cursor row 0 ("src") is highlighted: scan the first row band for an accent-fill pixel.
     const accent = rgbaOf(.yellow, true);
     const pad: u32 = 2 + 4; // bevel_width + control_pad

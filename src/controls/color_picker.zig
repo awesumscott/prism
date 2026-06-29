@@ -193,8 +193,9 @@ pub const ColorPicker = struct {
         if (r.w == 0 or r.h == 0) return;
 
         const sel_idx = self.selectedIndex();
-        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const lit_c = bevel.light;
+        const dark_c = bevel.dark; // calculated shadow
         const accent = painter.resolveColor(theme.color(.accent), false);
 
         const gap: u32 = @as(u32, m.control_gap);

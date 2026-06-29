@@ -63,6 +63,39 @@ pub inline fn rgba(r: u8, g: u8, b: u8) Rgba {
     return (@as(u32, r) << 16) | (@as(u32, g) << 8) | @as(u32, b);
 }
 
+/// Darken (`pct < 0`) or lighten (`pct > 0`) an `Rgba` by a signed percentage in `[-100, 100]`, scaling
+/// each RGB channel toward black (darken) or toward white (lighten). `pct == 0` is identity. The high
+/// (alpha) byte is preserved. Pure; integer-only (freestanding-safe, no libm) and clamped to `[0, 255]`.
+/// This is the primitive behind the calculated-offset bevel: a theme names the LIT edge, the SHADOW is a
+/// fixed darken of it (`bevel_shadow_pct`), so a 3D bevel reads on ANY background.
+pub fn shade(c: Rgba, pct: i32) Rgba {
+    const p = std.math.clamp(pct, -100, 100);
+    const ch = struct {
+        fn f(v: u32, q: i32) u32 {
+            const iv: i32 = @intCast(v);
+            const out: i32 = if (q < 0)
+                @divTrunc(iv * (100 + q), 100) // toward black (darken)
+            else
+                iv + @divTrunc((255 - iv) * q, 100); // toward white (lighten)
+            return @intCast(std.math.clamp(out, 0, 255));
+        }
+    }.f;
+    const r = ch((c >> 16) & 0xFF, p);
+    const g = ch((c >> 8) & 0xFF, p);
+    const b = ch(c & 0xFF, p);
+    return (c & 0xFF000000) | (r << 16) | (g << 8) | b;
+}
+
+/// The fixed darken applied to the LIT bevel edge to derive the SHADOW edge (Scott's calculated-offset
+/// bevel): the shadow is `shade(bevel_light, bevel_shadow_pct)`. ~45% darker reads clearly on both a
+/// black field (the Enix hacker green) and a light field (the Win9x "btnface" gray), WITHOUT relying on
+/// a separate `bevel_dark` token (which, inherited ~black on the hacker theme, vanished on the black bg —
+/// the one-sided "missing left line" frame the metal pass found). Tune here; every bevel site follows.
+pub const bevel_shadow_pct: i32 = -45;
+
+/// The two pixel bevel edge colors for an `Elevation` — see `PixelPainter.bevelPairPx`.
+pub const BevelPair = struct { light: Rgba, dark: Rgba };
+
 // ── PixelTheme ──────────────────────────────────────────────────────────────────────────────────
 
 /// A pixel-resolution theme: maps the same semantic `ColorToken` vocabulary to `Rgba` values so
@@ -531,6 +564,31 @@ pub const PixelPainter = struct {
     // arranged rect) and assumes NO fixed cell grid (frames stroke at pixel granularity, text uses atlas
     // advances). Colours are `Rgba`: a paint body resolves `theme.bevel(elevation)`'s cell `Color` edges
     // through `resolveColor` first, keeping these primitives pure-pixel and theme-agnostic.
+
+    /// The centralized calculated-offset bevel pair (Scott's design). The LIT edge resolves from the
+    /// theme's `bevel_light` token; the SHADOW is a CALCULATED darken of it (`shade(lit, bevel_shadow_pct)`)
+    /// — so the 3D affordance reads on ANY background and the inherited `bevel_dark` token is no longer
+    /// consulted in PIXEL mode (it was ~bg on the hacker theme → an invisible, one-sided frame; the cell
+    /// projection is unaffected — it already collapses to `bevel_light` only via `Theme.bevelCell`).
+    ///
+    /// `.raised` returns `{ light = lit, dark = shadow }` — the RAW pair, ready for `bevelFrame` (lit on
+    /// top/left) AND directly usable by `sunkenFrame`/`etchedFrame`, which apply their OWN placement (so a
+    /// sunken/etched control passes `.raised` and lets the primitive flip). `.recessed` swaps the pair so a
+    /// plain `bevelFrame` reads concave (for a control whose elevation is data-driven). `.flat` returns the
+    /// plain `border` token on both edges (no affordance).
+    pub fn bevelPairPx(self: *const PixelPainter, theme: *const core.Theme, e: core.Elevation) BevelPair {
+        if (e == .flat) {
+            const b = self.resolveColor(theme.color(.border), false);
+            return .{ .light = b, .dark = b };
+        }
+        const lit = self.resolveColor(theme.color(.bevel_light), false);
+        const shadow = shade(lit, bevel_shadow_pct);
+        return switch (e) {
+            .raised => .{ .light = lit, .dark = shadow },
+            .recessed => .{ .light = shadow, .dark = lit },
+            .flat => unreachable,
+        };
+    }
 
     /// Stroke a raised beveled frame around `r`: the lit edge (`light`) on the TOP and LEFT, the shadow
     /// edge (`dark`) on the BOTTOM and RIGHT — the convex "button face" affordance. `thickness` is the
@@ -1972,6 +2030,50 @@ test "lerpRgba: endpoints exact, midpoint interpolates per channel" {
     try testing.expectEqual(@as(Rgba, 0x7F7F7F), lerpRgba(0x000000, 0xFFFFFF, 1, 3));
     // Descending channel (c0 brighter than c1) keeps sign — red 0xFF, i=1/denom=2 → 0xFF-127 = 0x80.
     try testing.expectEqual(@as(Rgba, 0x800000), lerpRgba(0xFF0000, 0x000000, 1, 3));
+}
+
+test "shade: darken scales each channel toward black; lighten toward white; identity at 0" {
+    // Darken by 45% (the bevel shadow factor): each channel × 55/100.
+    try testing.expectEqual(@as(Rgba, 0x005D00), shade(0x00AA00, -45)); // 0xAA=170 → 170*55/100 = 93 = 0x5D
+    try testing.expectEqual(@as(Rgba, 0x5D5D5D), shade(0xAAAAAA, -45)); // classic white-ish lit → gray shadow
+    // Identity.
+    try testing.expectEqual(@as(Rgba, 0x123456), shade(0x123456, 0));
+    // Lighten by 50% toward white: v + (255-v)*50/100.
+    try testing.expectEqual(@as(Rgba, 0x7F7F7F), shade(0x000000, 50)); // 0 + 255*50/100 = 127 = 0x7F
+    // Edge cases: black darkens to black; white stays white when lightened.
+    try testing.expectEqual(@as(Rgba, 0x000000), shade(0x000000, -45));
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), shade(0xFFFFFF, 50));
+    // White darkened: 0xFF=255 → 255*55/100 = 140 = 0x8C.
+    try testing.expectEqual(@as(Rgba, 0x8C8C8C), shade(0xFFFFFF, -45));
+    // The alpha (high) byte is preserved.
+    try testing.expectEqual(@as(Rgba, 0xFF000000), shade(0xFF000000, -45) & 0xFF000000);
+    // Clamp: out-of-range pct saturates (treated as ±100).
+    try testing.expectEqual(@as(Rgba, 0x000000), shade(0xAAAAAA, -200)); // -100 ⇒ full black
+}
+
+test "bevelPairPx: lit from bevel_light, shadow is the calculated darken; recessed swaps; flat = border" {
+    var ps = try PixelSurface.init(testing.allocator, 4, 4);
+    defer ps.deinit(testing.allocator);
+    // default_pixel_theme: bevel_light = 0xAAAAAA, border = 0x00AA00 (green).
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
+    // cell tokens: bevel_light=.white → resolveCell → 0xAAAAAA, border=.green → 0x00AA00.
+    const t = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    };
+    const lit = painter.resolveColor(t.color(.bevel_light), false);
+    const shadow = shade(lit, bevel_shadow_pct);
+    const raised = painter.bevelPairPx(&t, .raised);
+    try testing.expectEqual(lit, raised.light); // lit edge = the bevel_light token
+    try testing.expectEqual(shadow, raised.dark); // shadow = calculated darken (NOT the bevel_dark token)
+    try testing.expect(raised.light != raised.dark); // visibly distinct on any bg
+    const recessed = painter.bevelPairPx(&t, .recessed);
+    try testing.expectEqual(shadow, recessed.light); // swapped for the concave look
+    try testing.expectEqual(lit, recessed.dark);
+    const flat = painter.bevelPairPx(&t, .flat);
+    const border = painter.resolveColor(t.color(.border), false);
+    try testing.expectEqual(border, flat.light);
+    try testing.expectEqual(border, flat.dark);
 }
 
 test "bevelFrame: raised — light top/left, dark bottom/right edges (1px)" {

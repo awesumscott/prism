@@ -525,8 +525,9 @@ pub const TableView = struct {
         if (r.w == 0 or r.h == 0) return;
 
         const bg_rgba = painter.resolveColor(theme.color(.bg), true);
-        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const lit_c = bevel.light;
+        const dark_c = bevel.dark; // calculated shadow
         const fg_rgba = painter.resolveColor(theme.color(.fg), false);
         const accent_bg = painter.resolveColor(theme.color(.accent), true);
         const accent_fg = painter.resolveColor(theme.color(.accent), false);
@@ -1179,8 +1180,10 @@ test "TableView native paint: a sunken grid frame + raised header + an accent se
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 96 });
     tbl.control.paint(&painter, tbl.control.rect, &native_test_theme);
 
-    // The SUNKEN grid frame: top-left band reads the bevel_dark (shadow).
-    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0)); // sunken grid top-left → shadow
+    // The SUNKEN grid frame: top-left band reads the calculated shadow (shade of the lit edge).
+    const lit = rgbaOf(.cyan, false);
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
+    try testing.expectEqual(shadow, ps.get(0, 0)); // sunken grid top-left → shadow (calculated)
     // The selection highlight inks the accent (yellow) as a row fill. The selected row (cursor at 1) sits
     // below the header row inside the inner inset. Rows are bevel-inclusive (row_h) tall now. Scan its band.
     const accent = rgbaOf(.yellow, true);

@@ -207,10 +207,8 @@ pub const Card = struct {
             const edge = painter.resolveColor(self.fg, false);
             painter.bevelFrame(r, edge, edge, m.bevel_width);
         } else {
-            const bv = theme.bevel(self.elevation);
-            const edge_tl = painter.resolveColor(bv.light, false);
-            const edge_br = painter.resolveColor(bv.dark, false);
-            painter.bevelFrame(r, edge_tl, edge_br, m.bevel_width);
+            const bv = painter.bevelPairPx(theme, self.elevation); // lit from bevel_light, shadow calculated
+            painter.bevelFrame(r, bv.light, bv.dark, m.bevel_width);
         }
 
         // 3) The optional title, inked just inside the top-left of the face (in fg, or the override).
@@ -333,9 +331,9 @@ test "Card native paint: a filled raised PANEL surface — bg face + raised beve
     var ps = try PixelSurface.init(testing.allocator, 48, 32);
     defer ps.deinit(testing.allocator);
     paintCardNative(&card, &ps, 48, 32);
-    // Raised bevel: top/left lit (cyan), bottom/right shadow (red).
+    // Raised bevel: top/left lit (cyan), bottom/right shadow (calculated darken of the lit edge).
     try testing.expectEqual(rgbaOf(.cyan), ps.get(0, 0));
-    try testing.expectEqual(rgbaOf(.red), ps.get(47, 31));
+    try testing.expectEqual(pixel_surface.shade(rgbaOf(.cyan), pixel_surface.bevel_shadow_pct), ps.get(47, 31));
     // The interior face is filled with the theme bg (blue) — a plain filled surface.
     try testing.expectEqual(rgbaBgOf(.blue), ps.get(24, 16));
 }

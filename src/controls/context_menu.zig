@@ -501,8 +501,9 @@ pub const ContextMenu = struct {
         // 1) Panel face fill + a raised bevel frame (the popup pops UP off the surface).
         const bg = painter.resolveColor(theme.color(.bg), true);
         painter.fillRect(r, bg);
-        const lit = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const lit = bevel.light;
+        const dark = bevel.dark; // calculated shadow
         painter.bevelFrame(r, lit, dark, m.bevel_width);
 
         // 2) Rows: one pixel-line-height apart, inset by the bevel + pad. A separator is an etched 1px rule;
@@ -1021,7 +1022,7 @@ test "ContextMenu native paint: a RAISED panel + an accent-filled selection-high
     cm.control.paint(&painter, cm.control.rect, &native_test_theme);
 
     const lit = rgbaOf(.cyan, false); // bevel_light (raised top/left)
-    const shadow = rgbaOf(.red, false); // bevel_dark (raised bottom/right)
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow (raised bottom/right)
     // Raised panel: top-left lit, bottom-right shadow.
     try testing.expectEqual(lit, ps.get(0, 0));
     try testing.expectEqual(shadow, ps.get(119, 79));

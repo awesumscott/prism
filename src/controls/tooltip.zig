@@ -128,8 +128,9 @@ pub const Tooltip = struct {
         // Opaque field + raised bevel frame.
         const bg_rgba = painter.resolveColor(theme.color(.bg), true);
         painter.fillRect(r, bg_rgba);
-        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const lit_c = bevel.light;
+        const dark_c = bevel.dark; // calculated shadow
         painter.bevelFrame(r, lit_c, dark_c, m.bevel_width);
 
         // The advisory text, inset by the bevel + pad, inked fg over the field bg.
@@ -253,8 +254,10 @@ test "Tooltip native paint: a raised bevel frame + the advisory text inked fg (t
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
     tip.control.paint(&painter, tip.control.rect, &native_test_theme);
     // Raised bevel: lit top/left, shadow bottom/right.
-    try testing.expectEqual(rgbaOf(.cyan, false), ps.get(0, 0));  // lit top-left
-    try testing.expectEqual(rgbaOf(.red, false), ps.get(63, 23)); // shadow bottom-right
+    const lit = rgbaOf(.cyan, false);
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
+    try testing.expectEqual(lit, ps.get(0, 0));  // lit top-left
+    try testing.expectEqual(shadow, ps.get(63, 23)); // shadow bottom-right (calculated)
     // The advisory text inks fg (green) somewhere in the interior.
     const fg = rgbaOf(.green, false);
     var found = false;

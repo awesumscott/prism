@@ -201,8 +201,9 @@ pub const Accordion = struct {
         if (!self.paintEngages(theme)) return;
         _ = rect; // the frames are placed from each section's arranged header/content rects
 
-        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const lit_c = bevel.light;
+        const dark_c = bevel.dark; // calculated shadow
         const bottom = c.rect.y +| c.rect.h;
         for (self.sections) |*sec| {
             if (!sec.expanded) continue;
@@ -286,8 +287,9 @@ pub const Accordion = struct {
         // Raised header strip.
         const bg_rgba = painter.resolveColor(theme.color(.bg), true);
         painter.fillRect(r, bg_rgba);
-        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const lit_c = bevel.light;
+        const dark_c = bevel.dark; // calculated shadow
         painter.bevelFrame(r, lit_c, dark_c, m.bevel_width);
 
         const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
@@ -531,8 +533,9 @@ test "Accordion native paint: a header strip draws a raised bevel + the title (t
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 20 });
     hdr.paint(&painter, hdr.rect, &native_test_theme);
     // Raised bevel: lit top/left, shadow bottom/right.
-    try testing.expectEqual(rgbaOf(.cyan, false), ps.get(0, 0));   // lit top-left
-    try testing.expectEqual(rgbaOf(.red, false), ps.get(159, 19)); // shadow bottom-right
+    const lit = rgbaOf(.cyan, false); // bevel_light
+    try testing.expectEqual(lit, ps.get(0, 0));   // lit top-left
+    try testing.expectEqual(pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct), ps.get(159, 19)); // shadow bottom-right (calculated)
     // The title inks fg (green) somewhere in the strip.
     const fg = rgbaOf(.green, false);
     var found = false;
@@ -562,8 +565,9 @@ test "Accordion native paint: an expanded section gets an etched body frame (the
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 80 });
     acc.control.paint(&painter, acc.control.rect, &native_test_theme);
-    // The etched body frame sits below the header (y >= 20): outer line dark (bevel_dark) top/left.
-    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 20)); // etched outer top-left wall = dark
+    // The etched body frame sits below the header (y >= 20): outer line dark (calculated shadow) top/left.
+    const lit = rgbaOf(.cyan, false); // bevel_light
+    try testing.expectEqual(pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct), ps.get(0, 20)); // etched outer top-left wall = calculated shadow
 }
 
 test "Accordion native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {

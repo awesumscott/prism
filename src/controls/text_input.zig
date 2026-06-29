@@ -640,8 +640,9 @@ pub fn TextInputTyped(comptime cap: usize) type {
             // 2) The SUNKEN frame: `sunkenFrame` places the SHADOW on top/left and the LIT edge on
             //    bottom/right — the concave input-field look. Colors are the theme's raised tokens
             //    (the primitive does the geometric inversion).
-            const light = painter.resolveColor(theme.color(.bevel_light), false);
-            const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+            const bevel = painter.bevelPairPx(theme, .raised);
+            const light = bevel.light;
+            const dark = bevel.dark; // calculated shadow
             painter.sunkenFrame(r, light, dark, m.bevel_width);
 
             // 3) The text content, inset by the bevel + control pad. fg unfocused, accent focused (the
@@ -1374,9 +1375,9 @@ test "TextInput native paint: a SUNKEN frame — shadow top/left, lit bottom/rig
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
     ti.control.paint(&painter, ti.control.rect, &native_test_theme);
 
-    // SUNKEN: top/left reads the bevel_dark, bottom/right the bevel_light — the inverse of a raised button.
-    const light = rgbaOf(.cyan); // bevel_light
-    const shadow = rgbaOf(.red); // bevel_dark
+    // SUNKEN: top/left reads the calculated shadow (a darken of the lit edge), bottom/right the lit edge — the inverse of a raised button.
+    const light = rgbaOf(.cyan); // bevel_light (the LIT edge)
+    const shadow = pixel_surface.shade(light, pixel_surface.bevel_shadow_pct);
     try testing.expectEqual(shadow, ps.get(0, 0)); // top-left → shadow (sunken)
     try testing.expectEqual(shadow, ps.get(0, 5)); // left edge → shadow
     try testing.expectEqual(light, ps.get(63, 23)); // bottom-right → lit

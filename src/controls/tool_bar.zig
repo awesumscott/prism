@@ -164,7 +164,7 @@ pub const ToolBar = struct {
         painter.gradientFill(r, lit, bg, .vertical);
 
         // 2) The raised bevel frame: lit on top/left, shadow on bottom/right, at the theme's bevel width.
-        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        const dark = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow (was bevel_dark)
         painter.bevelFrame(r, lit, dark, m.bevel_width);
     }
 };
@@ -297,7 +297,7 @@ test "ToolBar native paint: a RAISED band — lit top/left edge, shadow bottom/r
     tb.control.paint(&painter, tb.control.rect, &native_test_theme);
 
     const lit = rgbaOf(.cyan, false); // bevel_light (raised top/left)
-    const shadow = rgbaOf(.red, false); // bevel_dark (raised bottom/right)
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated darken (raised bottom/right)
     // Top-left corner sits on both the top and left bevel bands → lit.
     try testing.expectEqual(lit, ps.get(0, 0));
     try testing.expectEqual(lit, ps.get(10, 0)); // along the top edge

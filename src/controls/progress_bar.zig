@@ -272,8 +272,9 @@ pub const ProgressBar = struct {
         if (r.w == 0 or r.h == 0) return;
 
         const bw = @as(u32, m.bevel_width);
-        const light = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const light = bevel.light;
+        const dark = bevel.dark; // calculated shadow
         const trough_rgba = painter.resolveColor(theme.color(.bg), true);
         const accent_rgba = painter.resolveColor(theme.color(.accent), true);
 
@@ -591,8 +592,10 @@ test "ProgressBar native paint: a sunken trough with an accent fill at 50% (hori
         if (ps.get(x, cy) == accent) { right_has_accent = true; break; }
     }
     try testing.expect(!right_has_accent); // right region is NOT accent-filled (it's the trough)
-    // Sunken frame: top-left band reads bevel_dark (shadow) on a sunken control.
-    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0));
+    // Sunken frame: top-left band reads the calculated shadow (a darken of the lit edge) on a sunken control.
+    const lit = rgbaOf(.cyan, false); // bevel_light (the LIT edge)
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
+    try testing.expectEqual(shadow, ps.get(0, 0));
 }
 
 test "ProgressBar native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
@@ -651,9 +654,10 @@ test "ProgressBar native paint: a wide bar draws BOTH the left and the right sun
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 220, .h = 40 });
     pb.control.paint(&painter, pb.control.rect, &native_test_theme);
 
-    // sunkenFrame inks the top+left edge in bevel_dark (red) and the bottom+right in bevel_light (cyan).
-    const left_edge = rgbaOf(.red, false);
-    const right_edge = rgbaOf(.cyan, false);
+    // sunkenFrame inks the top+left edge in the calculated shadow (a darken of the lit edge) and the bottom+right in bevel_light (cyan).
+    const lit = rgbaOf(.cyan, false); // bevel_light (the LIT edge)
+    const left_edge = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
+    const right_edge = lit;
     try testing.expectEqual(left_edge, ps.get(0, 10)); // LEFT edge present at mid-height (was "missing")
     try testing.expectEqual(right_edge, ps.get(199, 10)); // RIGHT edge present at mid-height
     // The right edge does NOT extend BELOW the bar (the "2× tall" symptom of a wrong/tall rect).

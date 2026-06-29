@@ -168,8 +168,9 @@ pub const Popup = struct {
         // Opaque field (so the popup occludes the tree beneath it) + the raised bevel frame.
         const bg_rgba = painter.resolveColor(theme.color(.bg), true);
         painter.fillRect(r, bg_rgba);
-        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const lit_c = bevel.light;
+        const dark_c = bevel.dark; // calculated shadow
         painter.bevelFrame(r, lit_c, dark_c, m.bevel_width);
     }
 };
@@ -305,11 +306,13 @@ test "Popup native paint: a raised bevel frame over an opaque field (the definin
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 40 });
     pop.control.paint(&painter, pop.control.rect, &native_test_theme);
-    // Raised bevel: lit (bevel_light) top/left edge, shadow (bevel_dark) bottom/right edge.
-    try testing.expectEqual(rgbaOf(.cyan, false), ps.get(0, 0));   // lit top-left
-    try testing.expectEqual(rgbaOf(.cyan, false), ps.get(0, 5));   // lit left edge
-    try testing.expectEqual(rgbaOf(.red, false), ps.get(63, 39));  // shadow bottom-right
-    try testing.expectEqual(rgbaOf(.red, false), ps.get(63, 20));  // shadow right edge
+    // Raised bevel: lit (bevel_light) top/left edge, shadow (calculated) bottom/right edge.
+    const lit = rgbaOf(.cyan, false); // bevel_light
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
+    try testing.expectEqual(lit, ps.get(0, 0));   // lit top-left
+    try testing.expectEqual(lit, ps.get(0, 5));   // lit left edge
+    try testing.expectEqual(shadow, ps.get(63, 39));  // shadow bottom-right
+    try testing.expectEqual(shadow, ps.get(63, 20));  // shadow right edge
 }
 
 test "Popup native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {

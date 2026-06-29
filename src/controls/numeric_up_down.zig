@@ -282,8 +282,9 @@ pub const NumericUpDown = struct {
         const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
         if (r.w == 0 or r.h == 0) return;
 
-        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const lit_c = bevel.light;
+        const dark_c = bevel.dark; // calculated shadow
         const bg_rgba = painter.resolveColor(theme.color(.bg), true);
 
         // Spin-button column: a square-ish strip on the right, width = its (spinner) area. Cap so the
@@ -519,7 +520,7 @@ test "NumericUpDown native paint: a SUNKEN value field + RAISED spin buttons (de
     // The value field is SUNKEN: top-left reads the bevel_dark (shadow), bottom-left the bevel_light.
     // (Sample EDGE pixels, not interior — a frame leaves a face only well inside; the corners are unambiguous.)
     const lit = rgbaOf(.cyan, false); // bevel_light
-    const shadow = rgbaOf(.red, false); // bevel_dark
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
     try testing.expectEqual(shadow, ps.get(0, 0)); // sunken field top-left → shadow
     try testing.expectEqual(lit, ps.get(0, 23)); // sunken field bottom-left → lit
     // The spin-button strip (spin_w = 8, so its left edge is at x = 96 - 8 = 88) is a RAISED button: its

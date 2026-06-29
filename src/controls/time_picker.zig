@@ -217,8 +217,9 @@ pub const TimePicker = struct {
         // 1) Sunken recessed field.
         const bg_rgba = painter.resolveColor(theme.color(.bg), true);
         painter.fillRect(r, bg_rgba);
-        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const lit_c = bevel.light;
+        const dark_c = bevel.dark; // calculated shadow
         painter.sunkenFrame(r, lit_c, dark_c, m.bevel_width);
 
         const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
@@ -457,8 +458,10 @@ test "TimePicker native paint: a sunken field + the formatted time inked (the de
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
     tp.control.paint(&painter, tp.control.rect, &native_test_theme);
-    // Sunken field: top-left band reads bevel_dark (shadow).
-    try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0));
+    // Sunken field: top-left band reads the calculated shadow (a darken of bevel_light).
+    const lit = rgbaOf(.cyan, false); // bevel_light token
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
+    try testing.expectEqual(shadow, ps.get(0, 0));
     // The time text inks fg (green) somewhere on the field.
     const fg = rgbaOf(.green, false);
     var found = false;

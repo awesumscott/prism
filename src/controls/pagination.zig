@@ -242,8 +242,9 @@ pub const Pagination = struct {
         const base_rgba = painter.resolveColor(base, false);
         const accent_cell: Color = theme.color(.accent);
         const accent_rgba = painter.resolveColor(accent_cell, false);
-        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const lit_c = bevel.light;
+        const dark_c = bevel.dark; // calculated shadow
         const cur = self.currentPage();
         const ty = r.y +| pad;
 

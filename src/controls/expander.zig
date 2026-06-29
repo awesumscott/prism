@@ -176,8 +176,9 @@ pub const Expander = struct {
         const r = PixelRect{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
         if (r.w == 0 or r.h == 0) return;
 
-        const lit_c = painter.resolveColor(theme.color(.bevel_light), false);
-        const dark_c = painter.resolveColor(theme.color(.bevel_dark), false);
+        const bevel = painter.bevelPairPx(theme, .raised);
+        const lit_c = bevel.light;
+        const dark_c = bevel.dark; // calculated shadow
         const bg_rgba = painter.resolveColor(theme.color(.bg), true);
         const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
         const hdr_color: Color = if (c.sem_state.focused) theme.color(.accent) else base;
