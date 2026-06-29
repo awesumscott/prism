@@ -48,6 +48,10 @@ pub const List = struct {
         .children = childrenFn,
         .widget = widgetFn,
         .paint = paintFn,
+        // Content-owning paint leaf: paintFn draws ALL rows + the selection highlight itself, so the pixel
+        // paint walk must NOT recurse into the row children (that re-painted each row a second time at its
+        // arranged rect — the metal "doubled-list" bug). Hit-test/semantics still walk the rows.
+        .paints_subtree = true,
     };
 
     /// Build a row per item into `alloc`. The allocation is the caller's to free (e.g. reset the arena

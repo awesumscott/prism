@@ -215,6 +215,15 @@ pub const Control = struct {
         /// descends into). A control must not set both a `widget` and `owner_draw` (the widget path wins; the
         /// backend asserts the precedence). Default false ⇒ existing layout controls are unaffected.
         owner_draw: bool = false,
+        /// CONTENT-OWNING PAINT LEAF opt-in (the pixel `paintNode` recursion control). A composite control
+        /// whose native `paint` body draws its ENTIRE subtree itself — every row + the selection/cursor
+        /// feedback (List, TableView) — sets this `true`. `paintNode` then paints the node but does NOT
+        /// recurse into `children()` for the native paint, so the rows the container already drew are not
+        /// re-painted a second time at their arranged rects (the metal "doubled-list" bug: container-drawn
+        /// rows + recursed child overlay). The children STAY real controls (hit-test, semantic projection,
+        /// arrange unchanged — only the paint recursion stops). Default false ⇒ a normal native container
+        /// (Border, panel) still recurses so its mixed cell/native children each paint themselves.
+        paints_subtree: bool = false,
         /// OPTIONAL pixel-paint vtable (rendering Projection 2 — the self-rendered native-widget look).
         /// A control that wants to draw itself as a graphical native widget (beveled button, sunken edit,
         /// etched frame, proportional text) implements this; it draws into `painter` (a
@@ -259,6 +268,13 @@ pub const Control = struct {
     /// dispatches on this: true ⇒ call `paint`; false ⇒ fall back to `CellAdapter` cell-rasterization.
     pub fn hasPaint(self: *const Control) bool {
         return self.vtable.paint != null;
+    }
+    /// Is this a CONTENT-OWNING paint leaf (the native `paint` body drew its whole subtree)? The pixel
+    /// `paintNode` walk reads this: when a node `paintsNative` AND `paintsSubtree`, it paints the node but
+    /// does NOT recurse into `children()` — the container already drew every row, so recursion would
+    /// double-paint them (the metal "doubled-list" bug). Hit-test + semantics still walk `children()`.
+    pub fn paintsSubtree(self: *const Control) bool {
+        return self.vtable.paints_subtree;
     }
     /// The backend-select DECISION for rendering Projection 2: native pixel paint engages only when the
     /// control opted in (`native_paint`) AND the active theme is pixel-capable (`Theme.pixel != null`).

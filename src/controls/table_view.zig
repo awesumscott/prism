@@ -96,8 +96,23 @@ pub const TableView = struct {
     /// from this theme's tokens) instead of the OS system colors. `null` ⇒ OS visual style (the default).
     /// Pointer must outlive the realize pass; typically `&theme.default`, `&theme.classic`, etc.
     theme: ?*const core.Theme = null,
+    /// NATIVE pixel-geometry captured by `measureFn` (from the pixel `LayoutContext`) so `arrangeFn` can
+    /// place the RowItem + cell-button rects at the SAME pixel positions the native `paintFn` draws — the
+    /// arranged-rect == painted-rect invariant a click hit-tests against (the metal "buttons don't activate"
+    /// bug). `nat_row_h == 0` means CELL mode (no pixel ctx): `arrangeFn` takes the legacy cell-unit branch.
+    ///   * `nat_row_h` — bevel-inclusive row height in px (`line_height + 2×(bevel_width + control_pad)`),
+    ///     matching `LayoutContext.nativeControlH`, so a cell button gets full height + rows don't overlap.
+    ///   * `nat_pad`   — `bevel_width + control_pad` (the grid frame + interior inset).
+    ///   * `nat_cw`    — one cell-column advance in px (the column-x scale; `colStart` is in cell units).
+    nat_row_h: u16 = 0,
+    nat_pad: u16 = 0,
+    nat_cw: u16 = 0,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
+    // `paints_subtree = true`: the native paintFn draws the WHOLE grid itself — header, every data row,
+    // the selection highlight, and each control-column cell button (via the embedded Button's own paint).
+    // So the pixel paint walk must NOT recurse into the RowItem children (that double-painted every row at
+    // its arranged rect — the metal "doubled-list" bug). Hit-test/semantics still walk the rows + cells.
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn, .paints_subtree = true };
 
     /// The native `.table` descriptor: the column schema (titles + widths) + the data rows, for a
     /// SysListView32 report-mode realization (header columns + report rows). The selected row rides
@@ -332,17 +347,41 @@ pub const TableView = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *TableView = @fieldParentPtr("control", c);
-        const w = self.totalWidth();
-        // header row + one row per data row, each line_height tall
-        const lines = 1 + self.rows.len;
-        const h = ctx.line_height *| @as(u16, @intCast(@min(lines, std.math.maxInt(u16))));
-        return .{ .w = @min(w, avail.w), .h = @min(h, avail.h) };
+        const w_cells = self.totalWidth();
+        const lines: usize = 1 + self.rows.len; // header + one row per data row
+        const lines_u16: u16 = @intCast(@min(lines, std.math.maxInt(u16)));
+        if (ctx.pixel) |m| {
+            // NATIVE pixel measure: capture the geometry the paint draws with so arrange can match it.
+            // Row height is bevel-inclusive (a beveled cell button needs more than the bare glyph line, or
+            // it's a sliver and adjacent rows overlap — the metal bug). Width = whole-grid cells × cell
+            // advance + the frame inset; height = the frame inset + a bevel-inclusive row per line.
+            const cw = ctx.textWidth("M"); // one fixed-cell advance in px (proportional fonts: a typical em)
+            const pad = m.bevel_width +| m.control_pad;
+            const row_h = ctx.nativeControlH(avail.h); // line_height + 2×(bevel_width + control_pad), 0 if avail.h==0
+            self.nat_cw = cw;
+            self.nat_pad = pad;
+            self.nat_row_h = row_h;
+            if (row_h == 0) return .{ .w = 0, .h = 0 };
+            const w_px: u32 = @as(u32, w_cells) *| cw +| 2 *| @as(u32, pad);
+            const h_px: u32 = 2 *| @as(u32, pad) +| @as(u32, row_h) *| @as(u32, lines_u16);
+            return .{
+                .w = @intCast(@min(@min(w_px, avail.w), std.math.maxInt(u16))),
+                .h = @intCast(@min(@min(h_px, avail.h), std.math.maxInt(u16))),
+            };
+        }
+        // CELL measure (legacy, unchanged): one cell row per line. Clear nat_* so arrange takes the cell branch.
+        self.nat_row_h = 0;
+        self.nat_pad = 0;
+        self.nat_cw = 0;
+        const h = ctx.line_height *| lines_u16;
+        return .{ .w = @min(w_cells, avail.w), .h = @min(h, avail.h) };
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *TableView = @fieldParentPtr("control", c);
-        // Data rows start one line below the header. Each listitem spans the table width on its row.
-        // Virtualization: start from scroll_top (skip rows above the viewport).
+        if (self.nat_row_h > 0) return self.arrangeNative(final);
+        // CELL arrange (legacy, unchanged). Data rows start one line below the header. Each listitem spans
+        // the table width on its row. Virtualization: start from scroll_top (skip rows above the viewport).
         self.scrollToCursor(); // re-sync scroll offset to the latest rect height
         var y = final.y +| 1; // header occupies final.y
         const bottom = final.y +| final.h;
@@ -360,6 +399,46 @@ pub const TableView = struct {
             }
             di += 1;
             y +|= 1;
+        }
+    }
+
+    /// NATIVE pixel arrange — lay each RowItem + control-column cell button at the SAME pixel rect the
+    /// native `paintFn` draws it, so a click on a painted button hit-tests onto it (the arranged-rect ==
+    /// painted-rect invariant; the metal "buttons don't activate" bug). Mirrors `paintFn`'s geometry: a
+    /// header band at `final.y + pad`, then data row `di` at `hdr_y + (di+1)×row_h`, columns at
+    /// `x0 + colStart(ci)×cw`. NO virtualization (the native paint draws all rows from di=0, so arrange
+    /// matches). Display index `di` maps to data row `ri = sortedRow(di)` exactly as the paint does.
+    fn arrangeNative(self: *TableView, final: Rect) void {
+        const u16max = std.math.maxInt(u16);
+        const pad: u32 = self.nat_pad;
+        const cw: u32 = self.nat_cw;
+        const rh: u32 = self.nat_row_h;
+        const x0: u32 = @as(u32, final.x) + pad;
+        const inner_right: u32 = @as(u32, final.x) +| @as(u32, final.w) -| pad;
+        const inner_bottom: u32 = @as(u32, final.y) +| @as(u32, final.h) -| pad;
+        const hdr_y: u32 = @as(u32, final.y) + pad;
+        var di: usize = 0;
+        while (di < self.items.len) : (di += 1) {
+            const ty: u32 = hdr_y + rh + @as(u32, @intCast(di)) *| rh;
+            if (ty +| rh > inner_bottom) break; // past the field bottom (paint breaks identically)
+            const ri = self.sortedRow(di);
+            const ty_u16: u16 = @intCast(@min(ty, u16max));
+            const rh_u16: u16 = @intCast(@min(rh, u16max));
+            // The RowItem spans the full grid width on its pixel row (so hitTest descends into its cells).
+            self.items[ri].control.arrange(.{ .x = final.x, .y = ty_u16, .w = final.w, .h = rh_u16 });
+            for (self.columns, 0..) |col, ci| {
+                if (self.cellButton(ri, ci)) |cell| {
+                    const cx: u32 = x0 + @as(u32, self.colStart(ci)) *| cw;
+                    if (cx >= inner_right) break;
+                    const bw: u32 = @min(@as(u32, col.width) *| cw, inner_right - cx);
+                    cell.arrange(.{
+                        .x = @intCast(@min(cx, u16max)),
+                        .y = ty_u16,
+                        .w = @intCast(@min(bw, u16max)),
+                        .h = rh_u16,
+                    });
+                }
+            }
         }
     }
 
@@ -457,6 +536,11 @@ pub const TableView = struct {
         const lh = @as(u32, painter.ps.metrics.line_height);
         const cw = @as(u32, painter.ps.metrics.font.cell_w);
         const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
+        // Bevel-INCLUSIVE row height: a beveled cell button (or a highlight band) needs more than the bare
+        // glyph line, or it's a sliver and adjacent rows overlap (the metal bug). Matches the native measure
+        // (`LayoutContext.nativeControlH` = line_height + 2×(bevel_width + control_pad)) so arrange/paint agree.
+        const row_h = lh + 2 * pad;
+        const tdy = (row_h -| lh) / 2; // vertical text inset to centre the glyph line in the taller row
 
         // 1) The recessed grid field fill + the SUNKEN frame (the LISTVIEW border).
         painter.fillRect(r, bg_rgba);
@@ -468,29 +552,30 @@ pub const TableView = struct {
 
         // 2) The RAISED header row across the top: a button-faced strip carrying the column titles.
         const hdr_y = r.y +| pad;
-        if (hdr_y +| lh <= inner_bottom) {
-            const hdr = PixelRect{ .x = x0, .y = hdr_y, .w = inner_right -| x0, .h = lh };
+        if (hdr_y +| row_h <= inner_bottom) {
+            const hdr = PixelRect{ .x = x0, .y = hdr_y, .w = inner_right -| x0, .h = row_h };
             const hdr_face = painter.resolveColor(theme.color(.border), true);
             painter.fillRect(hdr, hdr_face);
             painter.bevelFrame(hdr, lit_c, dark_c, m.bevel_width);
             for (self.columns, 0..) |col, ci| {
                 const cx = x0 +| @as(u32, self.colStart(ci)) *| cw;
                 if (cx >= inner_right) break;
-                painter.drawText(cx, hdr_y, col.title, accent_fg, hdr_face);
+                painter.drawText(cx, hdr_y +| tdy, col.title, accent_fg, hdr_face);
             }
         }
 
-        // 3) Data rows below the header, one pixel-line-height apart. The selected (cursor) row gets an
-        //    accent-filled highlight; others ink fg over bg. Optional 1px column dividers in the border token.
+        // 3) Data rows below the header, one bevel-inclusive row height apart. The selected (cursor) row
+        //    gets an accent-filled highlight; the focused cell (cursor row × cursor column) gets its Button
+        //    focus cue. Others ink fg over bg. Optional 1px column dividers in the border token.
         var di: usize = 0;
         while (di < self.rows.len) : (di += 1) {
-            const ty = hdr_y +| lh +| @as(u32, @intCast(di)) *| lh;
-            if (ty +| lh > inner_bottom) break;
+            const ty = hdr_y +| row_h +| @as(u32, @intCast(di)) *| row_h;
+            if (ty +| row_h > inner_bottom) break;
             const ri = self.sortedRow(di);
             const row = self.rows[ri];
             const is_sel = (di == self.row_cursor);
             if (is_sel) {
-                const hl = PixelRect{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh };
+                const hl = PixelRect{ .x = x0, .y = ty, .w = inner_right -| x0, .h = row_h };
                 painter.fillRect(hl, accent_bg);
             }
             for (self.columns, 0..) |col, ci| {
@@ -499,22 +584,27 @@ pub const TableView = struct {
                 // A CONTROL-column cell reuses the embedded Button's OWN native paint (NO new paint
                 // mechanism): compute the cell's PIXEL rect in the grid and dispatch Button.paint into it.
                 if (self.cellButton(ri, ci)) |cell| {
+                    // Native cursor feedback (mirrors renderFn): the focused cell inks its label in accent
+                    // via the Button's `sem_state.focused` cue — otherwise an all-button grid shows NO
+                    // visible cursor in native (the highlight only inks TEXT cells). Set on every cell so
+                    // there's never a stale-focused one.
+                    cell.sem_state.focused = is_sel and (ci == self.col_cursor);
                     const bw = @min(@as(u32, col.width) *| cw, inner_right -| cx);
                     const cell_rect = Rect{
                         .x = @intCast(@min(cx, std.math.maxInt(u16))),
                         .y = @intCast(@min(ty, std.math.maxInt(u16))),
                         .w = @intCast(@min(bw, std.math.maxInt(u16))),
-                        .h = @intCast(@min(lh, std.math.maxInt(u16))),
+                        .h = @intCast(@min(row_h, std.math.maxInt(u16))),
                     };
                     cell.paint(painter_opaque, cell_rect, theme);
                     continue;
                 }
                 // 1px divider just before this column (skip the first).
-                if (ci > 0) painter.fillRect(.{ .x = cx -| 1, .y = ty, .w = 1, .h = lh }, divider);
+                if (ci > 0) painter.fillRect(.{ .x = cx -| 1, .y = ty, .w = 1, .h = row_h }, divider);
                 const text: []const u8 = if (ci < row.len) row[ci] else "";
                 const ink = if (is_sel) sel_text else fg_rgba;
                 const bg = if (is_sel) accent_bg else bg_rgba;
-                painter.drawText(cx, ty, text, ink, bg);
+                painter.drawText(cx, ty +| tdy, text, ink, bg);
             }
         }
     }
@@ -1082,21 +1172,22 @@ test "TableView native paint: a sunken grid frame + raised header + an accent se
     var tbl = try TableView.init(a, &cols, &rows);
     _ = tbl.control.on_key.?(&tbl.control, 0x28); // Down → row 1 selected (cursor)
     tbl.control.native_paint = true;
-    tbl.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 64 };
+    tbl.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 96 };
 
-    var ps = try PixelSurface.init(testing.allocator, 160, 64);
+    var ps = try PixelSurface.init(testing.allocator, 160, 96);
     defer ps.deinit(testing.allocator);
-    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 64 });
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 96 });
     tbl.control.paint(&painter, tbl.control.rect, &native_test_theme);
 
     // The SUNKEN grid frame: top-left band reads the bevel_dark (shadow).
     try testing.expectEqual(rgbaOf(.red, false), ps.get(0, 0)); // sunken grid top-left → shadow
     // The selection highlight inks the accent (yellow) as a row fill. The selected row (cursor at 1) sits
-    // below the header row inside the inner inset. Scan for an accent pixel in that row's band.
+    // below the header row inside the inner inset. Rows are bevel-inclusive (row_h) tall now. Scan its band.
     const accent = rgbaOf(.yellow, true);
     const pad: u32 = 2 + 4; // bevel_width + control_pad
     const lh: u32 = 8; // font8x8 line height
-    const sel_row_y = pad + lh + lh + 2; // header row, then data row 1 (cursor), a couple px in
+    const row_h: u32 = lh + 2 * pad; // bevel-inclusive row height (= nativeControlH)
+    const sel_row_y = pad + 2 * row_h + 2; // header row, then data row 1 (cursor), a couple px in
     var found = false;
     var x: u32 = pad;
     while (x < 150) : (x += 1) {
@@ -1319,21 +1410,23 @@ test "TableView control column native paint: the embedded Button paints a bevele
     const rows = [_][]const []const u8{ &.{ "alpha", "-" }, &.{ "beta", "-" } };
     var tbl = try TableView.init(a, &cols, &rows);
     tbl.control.native_paint = true;
-    tbl.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 64 };
+    tbl.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 96 };
 
-    var ps = try PixelSurface.init(testing.allocator, 200, 64);
+    var ps = try PixelSurface.init(testing.allocator, 200, 96);
     defer ps.deinit(testing.allocator);
-    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 64 });
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 96 });
     tbl.control.paint(&painter, tbl.control.rect, &native_test_theme);
 
-    // Button cell (col 1, data row 0): x0 = pad(6) + colStart(1)=7 × cell_w(8) = 62; top edge y = pad + lh = 14.
-    // Button.paintFn lays the RAISED bevel_light (cyan) along its top edge. Scan that band for a cyan pixel.
+    // Button cell (col 1, data row 0): x0 = pad(6) + colStart(1)=7 × cell_w(8) = 62; its top edge is at
+    // hdr_y + row_h = pad + row_h (one bevel-inclusive row below the header). Button.paintFn lays the RAISED
+    // bevel_light (cyan) along its top edge. Scan that band for a cyan pixel.
     const lit = rgbaOf(.cyan, false);
     const pad: u32 = 2 + 4;
     const cw: u32 = 8;
     const lh: u32 = 8;
+    const row_h: u32 = lh + 2 * pad; // bevel-inclusive row height
     const cell_x = pad + 7 * cw; // 62
-    const top_y = pad + lh; // 14 — first data row's top
+    const top_y = pad + row_h; // first data row's top (header occupies the first row_h band)
     var found = false;
     var x: u32 = cell_x;
     while (x < cell_x + 6 * cw) : (x += 1) {
@@ -1343,4 +1436,99 @@ test "TableView control column native paint: the embedded Button paints a bevele
         }
     }
     try testing.expect(found); // a beveled button is drawn in the grid cell via the embedded Button's paint
+}
+
+// ── 01KW96: native pixel geometry — bevel-inclusive rows + arranged-rect == painted-rect (hit consistency) ──
+
+const native_pm = core.PixelMetrics{}; // defaults: bevel_width=2, control_pad=4 → pad=6, row_h=8+12=20 (font8x8)
+
+fn nativeCtx() core.LayoutContext {
+    return pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &native_pm);
+}
+
+test "TableView native measure: rows are bevel-inclusive (row_h = line_height + 2×(bevel+pad)); no overlap" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const btns = [_]CellButton{ .{ .label = "X" }, .{ .label = "X" } };
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Act", .width = 6, .buttons = &btns } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "-" }, &.{ "beta", "-" } };
+    var tbl = try TableView.init(a, &cols, &rows);
+
+    _ = tbl.control.measure(.{ .w = 400, .h = 300 }, nativeCtx());
+    // Captured geometry: bevel-inclusive row height (the buttons-overlap fix — a bare 8px row is a sliver).
+    try testing.expectEqual(@as(u16, 20), tbl.nat_row_h); // 8 + 2×(2+4)
+    try testing.expectEqual(@as(u16, 6), tbl.nat_pad);
+    try testing.expectEqual(@as(u16, 8), tbl.nat_cw);
+    // Measured height fits header + 2 data rows at row_h, plus the frame inset.
+    try testing.expectEqual(@as(u16, 2 * 6 + 20 * 3), tbl.control.desired.h); // 72
+
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 400, .h = 300 });
+    // Adjacent rows' control-button cells are vertically DISJOINT (don't overlap): row0 [26,46), row1 [46,66).
+    const b0 = tbl.cellButton(0, 1).?;
+    const b1 = tbl.cellButton(1, 1).?;
+    try testing.expectEqual(@as(u16, 20), b0.rect.h); // a full bevel-inclusive cell, not a sliver
+    try testing.expectEqual(@as(u16, 20), b1.rect.h);
+    try testing.expect(b1.rect.y >= b0.rect.y +| b0.rect.h); // no vertical overlap
+}
+
+test "TableView native arrange: a hitTest at a row's arranged cell rect resolves to that row's CellButton (BUG #4)" {
+    const hit = @import("../input/hit_test.zig");
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var fired: usize = 999;
+    var ctxs = [_]RowCtx{ .{ .row = 0, .fired = &fired }, .{ .row = 1, .fired = &fired } };
+    const btns = [_]CellButton{
+        .{ .label = "X", .handler = rowCtxHandler, .ctx = &ctxs[0] },
+        .{ .label = "X", .handler = rowCtxHandler, .ctx = &ctxs[1] },
+    };
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Act", .width = 6, .buttons = &btns } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "-" }, &.{ "beta", "-" } };
+    var tbl = try TableView.init(a, &cols, &rows);
+
+    _ = tbl.control.measure(.{ .w = 200, .h = 200 }, nativeCtx());
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 200 });
+
+    // A click at the CENTRE of row 1's button cell (its arranged rect) must hit THAT button — proving the
+    // arranged rect coincides with the painted position (paint + arrange share the row_h/colStart geometry).
+    const b1 = tbl.cellButton(1, 1).?;
+    const px: u16 = b1.rect.x + b1.rect.w / 2;
+    const py: u16 = b1.rect.y + b1.rect.h / 2;
+    const target = hit.hitTest(&tbl.control, px, py) orelse return error.NoHit;
+    try testing.expectEqual(@as(*Control, b1), target); // the click lands on row 1's CellButton, not a stale row
+    // pointerDown there fires row 1's per-row action.
+    fired = 999;
+    _ = hit.pointerDown(&tbl.control, px, py, .{});
+    try testing.expectEqual(@as(usize, 1), fired);
+    // Row 0's button cell fires row 0.
+    const b0 = tbl.cellButton(0, 1).?;
+    fired = 999;
+    _ = hit.pointerDown(&tbl.control, b0.rect.x + 1, b0.rect.y + 1, .{});
+    try testing.expectEqual(@as(usize, 0), fired);
+}
+
+test "TableView native paint: the focused cell (row+col cursor) gets sem_state.focused — native cursor feedback" {
+    // Without this the native (all-button) grid shows NO visible cursor — the highlight only inks TEXT cells,
+    // and the doubled-paint that previously leaked a cursor cue is now gone (BUG #1). The paint must set the
+    // focused Button cue itself (mirrors renderFn).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const btns = [_]CellButton{ .{ .label = "X" }, .{ .label = "X" } };
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Act", .width = 6, .buttons = &btns } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "-" }, &.{ "beta", "-" } };
+    var tbl = try TableView.init(a, &cols, &rows);
+    tbl.setRowCursor(1);
+    tbl.col_cursor = 1;
+    tbl.control.native_paint = true;
+    tbl.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 96 };
+
+    var ps = try PixelSurface.init(testing.allocator, 200, 96);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 96 });
+    tbl.control.paint(&painter, tbl.control.rect, &native_test_theme);
+
+    try testing.expect(tbl.cellButton(1, 1).?.sem_state.focused); // the cursor cell is inked focused in native
+    try testing.expect(!tbl.cellButton(0, 1).?.sem_state.focused); // a non-cursor cell is not
 }

@@ -1037,6 +1037,11 @@ fn paintNode(
         // so children start with ancestor_flushed = false (they rasterize/paint themselves).
         var painter = PixelPainter.init(ps, node_clip);
         node.paint(&painter, node.rect, theme);
+        // A CONTENT-OWNING paint leaf (List/TableView) drew its ENTIRE subtree itself — every row + the
+        // selection/cursor feedback. Do NOT recurse into its children, or each row would be painted a
+        // SECOND time at its arranged rect over the container's self-drawn rows (the metal "doubled-list"
+        // bug). The children remain real controls for hit-test/semantics; only the paint recursion stops.
+        if (node.paintsSubtree()) return;
         for (node.vtable.children(node)) |child| {
             paintNode(child, ps, theme, adapter, dispatch, node_clip, false);
         }
@@ -3011,4 +3016,84 @@ test "S10 showcase CELL: the SAME tree on a cell theme is PIXEL-IDENTICAL to the
     const cell_theme = try buildAndFlush(testing.allocator, false, false);
     defer testing.allocator.free(cell_theme);
     try testing.expectEqualSlices(u32, ref, cell_theme);
+}
+
+// ── paints_subtree: the content-owning paint LEAF (the doubled-list fix, 01KW96 BUG #1) ──────────────
+
+// Test-scoped synthetic controls with paint-counters: a CONTAINER (paints_subtree=true) holding one CHILD
+// that also has a paint vtable. The walk must paint the container but NOT recurse into the child (the child
+// drew nothing — the container owns the subtree paint). Mirrors how List/TableView draw all rows themselves.
+const subtree_counters = struct {
+    var container_paints: u32 = 0;
+    var child_paints: u32 = 0;
+    var child_ctrl: core.Control = undefined;
+    var kids: [1]*core.Control = undefined;
+
+    fn reset() void {
+        container_paints = 0;
+        child_paints = 0;
+    }
+    fn measureFixed(_: *core.Control, _: core.Size, _: core.LayoutContext) core.Size {
+        return .{ .w = 20, .h = 20 };
+    }
+    fn arrangeNoop(_: *core.Control, _: core.Rect) void {}
+    fn renderNoop(_: *const core.Control, _: *core.Surface) void {}
+    fn noKids(_: *const core.Control) []const *core.Control {
+        return &.{};
+    }
+    fn oneKid(_: *const core.Control) []const *core.Control {
+        return &kids;
+    }
+    fn childPaint(_: *const core.Control, _: *anyopaque, _: core.Rect, _: *const core.Theme) void {
+        child_paints += 1;
+    }
+    fn containerPaint(_: *const core.Control, _: *anyopaque, _: core.Rect, _: *const core.Theme) void {
+        container_paints += 1;
+    }
+};
+
+const subtree_child_vt = core.Control.VTable{
+    .measure = subtree_counters.measureFixed,
+    .arrange = subtree_counters.arrangeNoop,
+    .render = subtree_counters.renderNoop,
+    .children = subtree_counters.noKids,
+    .paint = subtree_counters.childPaint,
+};
+const subtree_container_vt = core.Control.VTable{
+    .measure = subtree_counters.measureFixed,
+    .arrange = subtree_counters.arrangeNoop,
+    .render = subtree_counters.renderNoop,
+    .children = subtree_counters.oneKid,
+    .paint = subtree_counters.containerPaint,
+    .paints_subtree = true, // the leaf signal under test
+};
+
+test "paintControl: a paints_subtree container is a paint LEAF — its child's paint body fires 0 times" {
+    subtree_counters.reset();
+    subtree_counters.child_ctrl = .{ .vtable = &subtree_child_vt, .native_paint = true, .rect = .{ .x = 0, .y = 0, .w = 20, .h = 20 } };
+    subtree_counters.kids[0] = &subtree_counters.child_ctrl;
+    var container = core.Control{ .vtable = &subtree_container_vt, .native_paint = true, .rect = .{ .x = 0, .y = 0, .w = 20, .h = 20 } };
+
+    const theme = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        .pixel = .{},
+    };
+    var ps = try PixelSurface.init(testing.allocator, 20, 20);
+    defer ps.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    paintControl(&container, &ps, &theme, &adapter);
+    try testing.expectEqual(@as(u32, 1), subtree_counters.container_paints); // the container painted its subtree
+    try testing.expectEqual(@as(u32, 0), subtree_counters.child_paints); // …and the walk did NOT recurse into it
+
+    // Control case: clearing paints_subtree (a normal native container) DOES recurse into the child.
+    subtree_counters.reset();
+    var plain_vt = subtree_container_vt;
+    plain_vt.paints_subtree = false;
+    container.vtable = &plain_vt;
+    paintControl(&container, &ps, &theme, &adapter);
+    try testing.expectEqual(@as(u32, 1), subtree_counters.container_paints);
+    try testing.expectEqual(@as(u32, 1), subtree_counters.child_paints); // recursion reaches the child
 }

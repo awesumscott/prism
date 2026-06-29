@@ -623,3 +623,40 @@ test "ProgressBar native paint: the CELL render is UNCHANGED (dual-mode invarian
     try testing.expectEqualStrings("\xe2\x96\x88", s.at(0, 0).glyph()); // "█" — filled (unchanged)
     try testing.expectEqualStrings("\xe2\x96\x91", s.at(9, 0).glyph()); // "░" — track (unchanged)
 }
+
+// ── 01KW96 BUG #3: a horizontal native ProgressBar measures WIDE-SHORT, so its sunken frame has both a
+//    left AND a right edge of equal height (the metal bug was a narrow/tall rect → left edge missing,
+//    right edge ~2× tall — a wrong RECT, not a bevel bug; the PixelMetrics-aware measure fixes the rect).
+
+const native_pm = core.PixelMetrics{};
+
+test "ProgressBar native measure (horizontal): a WIDE-SHORT rect (w ≫ h), bevel-inclusive height" {
+    var pb = ProgressBar.init("x");
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &native_pm);
+    const d = pb.control.measure(.{ .w = 200, .h = 300 }, ctx);
+    try testing.expectEqual(@as(u16, 200), d.w); // takes the available width (wide)
+    try testing.expectEqual(@as(u16, 8 + 2 * (2 + 4)), d.h); // line_height + 2×(bevel+pad) = 20 (short)
+    try testing.expect(d.w > d.h); // WIDE-SHORT — not the narrow/tall rect that collapsed the edges
+}
+
+test "ProgressBar native paint: a wide bar draws BOTH the left and the right sunken edge, equal height (BUG #3)" {
+    var pb = ProgressBar.init("x");
+    pb.setValue(0.5);
+    pb.control.native_paint = true;
+    // The wide-short rect a correct native measure produces.
+    pb.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
+
+    var ps = try PixelSurface.init(testing.allocator, 220, 40); // taller than the bar to catch a leaking edge
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 220, .h = 40 });
+    pb.control.paint(&painter, pb.control.rect, &native_test_theme);
+
+    // sunkenFrame inks the top+left edge in bevel_dark (red) and the bottom+right in bevel_light (cyan).
+    const left_edge = rgbaOf(.red, false);
+    const right_edge = rgbaOf(.cyan, false);
+    try testing.expectEqual(left_edge, ps.get(0, 10)); // LEFT edge present at mid-height (was "missing")
+    try testing.expectEqual(right_edge, ps.get(199, 10)); // RIGHT edge present at mid-height
+    // The right edge does NOT extend BELOW the bar (the "2× tall" symptom of a wrong/tall rect).
+    try testing.expectEqual(@as(Rgba, 0), ps.get(199, 25)); // below the 20px bar → untouched background
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 25)); // left column likewise bounded to the bar height
+}
