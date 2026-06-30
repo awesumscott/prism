@@ -948,15 +948,19 @@ fn gdiTextWidth(ctx: ?*const anyopaque, s: []const u8) u16 {
     return @intCast(@max(0, sz.cx));
 }
 
-// A native control's box is TALLER than the bare glyph cell — an edit/combo/button carries border + 3D
-// padding (the VB6 "a combobox is a few px taller than a textbox" observation), so a slot of just the
-// font's tmHeight makes the combo overflow downward onto the control below it. Pad the per-control layout
-// slot by the standard control chrome so each native widget gets its real height (text still draws at the
-// font size; this only sizes the slot, and only in the win32 pixel projection — the cell path is unaffected).
-const CONTROL_CHROME_PX: u16 = 8;
-fn pxLineHeightOf(mc: WinMeasureCtx) u16 {
-    return mc.line_h +| CONTROL_CHROME_PX;
-}
+// The win32 projection is the native/pixel projection, so its `LayoutContext` carries `PixelMetrics`:
+// each control's `measure` then sizes its OWN slot via `ctx.nativeControlH`/`nativeIndicatorH` (the bevel
+// stroke + interior padding added on top of the font line height — the "sliver button"/"combo overflows
+// the control below it" fix), instead of the backend smearing a flat chrome pad across every kind. The
+// `PixelMetrics{}` defaults ARE the Win9x/USER32 dimensional literals (bevel_width=2, control_pad=4,
+// checkbox_box_px=13, …) — exactly the chrome a native common-control draws — so the win32 backend always
+// supplies them; the cell projection leaves `.pixel` null and is untouched.
+//
+// (Supersedes the old flat `CONTROL_CHROME_PX` line-height pad: once `LayoutContext.pixel` gave measure
+// per-control chrome, the flat pad DOUBLE-counted on every bevel control (button/checkbox/combo/…). Bare
+// `line_height = mc.line_h` is also the semantically correct value — chrome is a control's concern, not a
+// smear on the font's line height.)
+const win32_pixel_metrics: prism.PixelMetrics = .{};
 
 /// Prime GDI font metrics from the DEFAULT_GUI_FONT (the same font `realize` sends children via
 /// WM_SETFONT). Returns a `WinMeasureCtx` stored in `Window.measure_ctx` before laying out — each
@@ -983,7 +987,14 @@ fn primeMeasureFont() WinMeasureCtx {
 // `unit_w`/`unit_h`. So unit_w = the font's average char width and unit_h = its line height (NOT 1 — that
 // made a 12-cell label column 12 device pixels, ~2 chars, clipping cell-authored trees like the gallery).
 fn layoutPx(mc: *const WinMeasureCtx) prism.LayoutContext {
-    return .{ .textWidthFn = gdiTextWidth, .text_ctx = mc, .line_height = pxLineHeightOf(mc.*), .unit_w = mc.char_w, .unit_h = mc.line_h };
+    return .{
+        .textWidthFn = gdiTextWidth,
+        .text_ctx = mc,
+        .line_height = mc.line_h,
+        .unit_w = mc.char_w,
+        .unit_h = mc.line_h,
+        .pixel = &win32_pixel_metrics, // native projection → per-control bevel/pad chrome in measure
+    };
 }
 
 /// Map a ProgressBar's 0.0–1.0 `value` onto the native PROGRESS_RANGE (clamped) for `PBM_SETPOS`.
@@ -1659,6 +1670,31 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
     _ = SetDIBitsToDevice(hdc, 0, 0, w_px, h_px, 0, 0, 0, h_px, pixels.ptr, &bmi, DIB_RGB_COLORS);
 }
 
+// ── Incremental tree/table sync messages (commctrl.h) — used by `sync()`'s content diff ─────────────
+// Standard literals (same TV_FIRST/LVM_FIRST + offset pattern as the realize-path constants above). The
+// numeric values are well-known commctrl.h definitions; not host-testable (win32-only). GUESS-LIST items.
+const TVM_DELETEITEM: UINT = TV_FIRST + 1; // 0x1101 — delete an item; hItem = TVI_ROOT/NULL deletes ALL
+const TVM_GETNEXTITEM: UINT = TV_FIRST + 10; // 0x110A — navigate the tree (wParam = TVGN_* relationship)
+const TVM_GETITEMW: UINT = TV_FIRST + 62; // 0x113E — read an item (we read TVIF_TEXT into our buffer)
+const TVM_SETITEMW: UINT = TV_FIRST + 63; // 0x113F — update an item in place (we set TVIF_TEXT)
+const TVGN_ROOT: WPARAM = 0x0000; // the first root item
+const TVGN_NEXT: WPARAM = 0x0001; // the next sibling
+const TVGN_PARENT: WPARAM = 0x0003; // the parent item
+const TVGN_CHILD: WPARAM = 0x0004; // the first child
+const TVIF_HANDLE: UINT = 0x0010; // mask bit: hItem identifies the target item for GET/SET
+const TREE_SYNC_MAX = 512; // pre-order item cap for the in-place diff; over it → full rebuild fallback
+
+const LVM_DELETEITEM: UINT = LVM_FIRST + 8; // 0x1008 — delete a row by index
+const LVM_GETITEMCOUNT: UINT = LVM_FIRST + 4; // 0x1004 — current row count
+const LVM_GETITEMTEXTW: UINT = LVM_FIRST + 115; // 0x1073 — read a row's subitem text into our buffer
+
+/// Compare two NUL-terminated UTF-16 strings for equality (a null pointer compares equal only to null).
+fn utf16EqlZ(a: ?[*:0]const u16, b: ?[*:0]const u16) bool {
+    const pa = a orelse return b == null;
+    const pb = b orelse return false;
+    return std.mem.eql(u16, std.mem.sliceTo(pa, 0), std.mem.sliceTo(pb, 0));
+}
+
 /// Build a native SysTreeView32 forest from a `.tree` descriptor's flattened depth-tagged nodes. Walks the
 /// pre-order list maintaining a parent stack indexed by depth: a node at depth d is inserted under the last
 /// node seen at depth d-1 (TVI_ROOT for d=0). Best-effort per node (a UTF-16/insert failure skips it).
@@ -1722,6 +1758,127 @@ fn populateTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []con
     if (rows.len != 0 and selected < rows.len) {
         var st = LVITEMW{ .state = LVIS_SELECTED | LVIS_FOCUSED, .stateMask = LVIS_SELECTED | LVIS_FOCUSED };
         _ = SendMessageW(hwnd, LVM_SETITEMSTATE, selected, @bitCast(@intFromPtr(&st)));
+    }
+}
+
+/// Delete the whole forest and rebuild it from `nodes` (the structural-change fallback for `syncTree`).
+/// TVM_DELETEITEM with a NULL hItem removes every item; `populateTree` then re-inserts the new forest.
+fn rebuildTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc) void {
+    _ = SendMessageW(hwnd, TVM_DELETEITEM, 0, 0); // NULL hItem ⇒ delete ALL items
+    populateTree(hwnd, nodes);
+}
+
+/// Incrementally reconcile a realized SysTreeView32 with the model's flattened `nodes` (the `sync()` diff).
+/// A native tree carries OS-owned state we must NOT clobber on a content tick — the selection, the focus,
+/// and each branch's expand/collapse. So when the STRUCTURE is unchanged (same pre-order count + identical
+/// per-node depth) we update only the labels that actually changed, in place (TVM_SETITEMW) — selection and
+/// expansion survive untouched, and an unchanged label costs no redraw. A structural change (count or depth
+/// differs, or the tree exceeds `TREE_SYNC_MAX`) falls back to `rebuildTree` (the prior clear+repopulate),
+/// which is correct if heavier. Selection stays OS-driven either way (we never send TVM_SELECTITEM here).
+fn syncTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc) void {
+    // Collect the live items in pre-order with their depth (a child has depth = parent+1), via TVGN_*.
+    var items: [TREE_SYNC_MAX]HTREEITEM = undefined;
+    var depths: [TREE_SYNC_MAX]u16 = undefined;
+    var n: usize = 0;
+    var cur: HTREEITEM = nextTreeItem(hwnd, TVGN_ROOT, null);
+    var depth: u16 = 0;
+    while (cur != null) {
+        if (n >= TREE_SYNC_MAX) return rebuildTree(hwnd, nodes); // too large for the in-place path
+        items[n] = cur;
+        depths[n] = depth;
+        n += 1;
+        if (nextTreeItem(hwnd, TVGN_CHILD, cur)) |child| {
+            cur = child;
+            depth += 1;
+            continue;
+        }
+        // No child: advance to the next sibling, climbing to a parent's sibling when a subtree ends.
+        while (true) {
+            if (nextTreeItem(hwnd, TVGN_NEXT, cur)) |sib| {
+                cur = sib;
+                break;
+            }
+            const par = nextTreeItem(hwnd, TVGN_PARENT, cur) orelse {
+                cur = null;
+                break;
+            };
+            cur = par;
+            depth -|= 1;
+        }
+    }
+    // Structural match? Count + every depth must agree (depth clamped the same way `populateTree` clamps).
+    if (n != nodes.len) return rebuildTree(hwnd, nodes);
+    for (nodes, 0..) |node, i| {
+        if (depths[i] != @min(node.depth, TREE_MAX_DEPTH - 1)) return rebuildTree(hwnd, nodes);
+    }
+    // Same shape: update only the labels that changed, preserving selection + expansion.
+    var buf: [512]u16 = undefined;
+    var read: [512]u16 = undefined;
+    for (nodes, 0..) |node, i| {
+        const wide = toWideMut(&buf, node.label) catch continue;
+        var get = TVITEMW{ .mask = TVIF_TEXT | TVIF_HANDLE, .hItem = items[i], .pszText = @ptrCast(&read), .cchTextMax = read.len };
+        _ = SendMessageW(hwnd, TVM_GETITEMW, 0, @bitCast(@intFromPtr(&get)));
+        if (utf16EqlZ(get.pszText, wide)) continue; // unchanged ⇒ no redraw
+        var set = TVITEMW{ .mask = TVIF_TEXT | TVIF_HANDLE, .hItem = items[i], .pszText = wide };
+        _ = SendMessageW(hwnd, TVM_SETITEMW, 0, @bitCast(@intFromPtr(&set)));
+    }
+}
+
+/// One TVM_GETNEXTITEM navigation step: returns the item in `rel` (TVGN_*) relationship to `from` (null
+/// for TVGN_ROOT), or null when there is none. Centralizes the LRESULT→HTREEITEM cast used by the walk.
+fn nextTreeItem(hwnd: HWND, rel: WPARAM, from: HTREEITEM) HTREEITEM {
+    const r = SendMessageW(hwnd, TVM_GETNEXTITEM, rel, @bitCast(@intFromPtr(from)));
+    if (r == 0) return null;
+    return @ptrFromInt(@as(usize, @bitCast(r)));
+}
+
+/// Incrementally reconcile a realized SysListView32 (report mode) with the model's `rows` (the `sync()`
+/// diff). A listview's rows are flat, so this is a clean three-phase delta: UPDATE overlapping rows
+/// cell-by-cell (read each cell with LVM_GETITEMTEXTW, push only the ones that changed), INSERT the new
+/// trailing rows (mirrors `populateTable`'s row loop), and DELETE the removed trailing rows from the end.
+/// Columns are set once at realize and not re-diffed here (a column-schema change is a structural rebuild,
+/// a noted follow-on). Selection is left OS-driven — we never send LVM_SETITEMSTATE on a content tick.
+fn syncTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const []const u8) void {
+    const raw = SendMessageW(hwnd, LVM_GETITEMCOUNT, 0, 0);
+    const old_count: usize = if (raw > 0) @intCast(raw) else 0;
+    const new_count = rows.len;
+    var buf: [512]u16 = undefined;
+    var read: [512]u16 = undefined;
+    // UPDATE — overlapping rows: push only the cells whose text actually changed.
+    var ri: usize = 0;
+    const overlap = @min(old_count, new_count);
+    while (ri < overlap) : (ri += 1) {
+        const row = rows[ri];
+        var ci: usize = 0;
+        while (ci < cols.len) : (ci += 1) {
+            const cell: []const u8 = if (ci < row.len) row[ci] else "";
+            const wide = toWideMut(&buf, cell) catch continue;
+            var get = LVITEMW{ .iSubItem = @intCast(ci), .pszText = @ptrCast(&read), .cchTextMax = read.len };
+            _ = SendMessageW(hwnd, LVM_GETITEMTEXTW, ri, @bitCast(@intFromPtr(&get)));
+            if (utf16EqlZ(get.pszText, wide)) continue;
+            var set = LVITEMW{ .mask = LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = @intCast(ci), .pszText = wide };
+            _ = SendMessageW(hwnd, LVM_SETITEMTEXTW, ri, @bitCast(@intFromPtr(&set)));
+        }
+    }
+    // INSERT — new trailing rows (mirrors populateTable's per-row insert + subitem fill).
+    ri = old_count;
+    while (ri < new_count) : (ri += 1) {
+        const row = rows[ri];
+        const first: []const u8 = if (row.len != 0) row[0] else "";
+        const wide0 = toWideMut(&buf, first) catch continue;
+        var lvi = LVITEMW{ .mask = LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = 0, .pszText = wide0 };
+        _ = SendMessageW(hwnd, LVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&lvi)));
+        var ci: usize = 1;
+        while (ci < cols.len and ci < row.len) : (ci += 1) {
+            const wide = toWideMut(&buf, row[ci]) catch continue;
+            var sub = LVITEMW{ .mask = LVIF_TEXT, .iItem = @intCast(ri), .iSubItem = @intCast(ci), .pszText = wide };
+            _ = SendMessageW(hwnd, LVM_SETITEMTEXTW, ri, @bitCast(@intFromPtr(&sub)));
+        }
+    }
+    // DELETE — removed trailing rows, from the end (so earlier indices stay stable during the loop).
+    var k = old_count;
+    while (k > new_count) : (k -= 1) {
+        _ = SendMessageW(hwnd, LVM_DELETEITEM, k - 1, 0);
     }
 }
 
@@ -2527,10 +2684,12 @@ pub const Window = struct {
                     const sb: *const prism.StatusBar = @fieldParentPtr("control", e.control);
                     setStatusParts(e.hwnd, sb);
                 },
-                // A native tree/table's content/selection change is a structural re-population (clear + re-
-                // insert the forest/rows), which we don't incrementally diff here — a documented follow-on.
-                // For now selection-only is the common case + is OS-driven; we leave the realized content.
-                .tree, .table => {},
+                // A native tree/table content change is reconciled incrementally: update the cells/labels
+                // that actually changed and insert/delete only the trailing rows, leaving the OS-owned
+                // selection (and a tree's expand/collapse) untouched. Structural tree changes fall back to a
+                // clear+repopulate inside `syncTree`. Selection stays OS-driven (no SETITEMSTATE here).
+                .tree => syncTree(e.hwnd, spec.tree_nodes),
+                .table => syncTable(e.hwnd, spec.columns, spec.table_rows),
                 .scrollbar => {
                     // Model value or thumb_ratio changed: update the native scrollbar's pos/page/range.
                     const si = scrollbarInfo(spec.value, spec.thumb_ratio);

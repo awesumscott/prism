@@ -8,6 +8,24 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — win32 layoutPx pixel-metrics + owner-draw incremental sync diff (2026-06-30, `main`)
+Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
+- **`layoutPx` carries `PixelMetrics` into the win32 measure pass** (01KW27JMY) — the native/pixel
+  projection's `LayoutContext` now sets `.pixel = &win32_pixel_metrics` (the `PixelMetrics{}` Win9x/USER32
+  defaults), so each control's `measure` sizes its own slot via `ctx.nativeControlH`/`nativeIndicatorH`
+  (bevel stroke + interior padding on top of the font line height — the "sliver button" fix) instead of the
+  backend smearing a flat pad. The old `CONTROL_CHROME_PX` flat line-height pad is removed (it would have
+  DOUBLE-counted on every bevel control once measure gained per-control chrome); `line_height` is now the
+  bare font `tmHeight`, the semantically correct value. Cell projection leaves `.pixel` null, untouched.
+- **`sync()` incrementally diffs tree/table content** (01KW27JN2) — the `.tree`/`.table` arms were a no-op
+  (a content change left the realized control stale). `syncTable` now does a flat three-phase row delta
+  (UPDATE changed cells via LVM_GETITEMTEXTW compare → LVM_SETITEMTEXTW, INSERT trailing rows, DELETE
+  trailing rows from the end); `syncTree` walks the live forest in pre-order (TVM_GETNEXTITEM / TVGN_*) and,
+  when the structure matches (same count + per-node depth), updates only changed labels in place
+  (TVM_SETITEMW) so the OS-owned selection + expand/collapse survive — a structural change falls back to
+  clear+repopulate (`rebuildTree`). Selection stays OS-driven (no SETITEMSTATE on a content tick). The new
+  commctrl.h message/flag literals are win32-only (verified on real Windows).
+
 ## prism — win32 NM_CUSTOMDRAW: per-subitem rows + trackbar/toolbar/header theming (2026-06-30, `main`)
 Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green; the new win32 ABI
 structs (NMLVCUSTOMDRAW.iSubItem, NMTBCUSTOMDRAW) carry `comptime` offset asserts checked at win32-compile.
