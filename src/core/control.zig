@@ -175,6 +175,20 @@ pub const Control = struct {
     parent: ?*Control = null,
     last_avail: Size = .{},
     last_ctx: ?LayoutContext = null,
+    // ── per-subtree incremental-arrange memo (the symmetric twin of the measure memo above) ─────────
+    // `arrange` caches each node's last arranged `final` rect so a CLEAN subtree (not arrange-dirty,
+    // arranged into the SAME rect) keeps its cached arrangement instead of re-running the vtable (which
+    // re-arranges every child). Correctness rests on the SAME `parent` spine: `invalidate(.arrange)`
+    // propagates UP it (a node's re-arrange may shift a child's slot, so each ancestor must re-descend),
+    // AND on the measure-IMPLIES-arrange invariant — `invalidate(.measure)` sets `needs_arrange` on the
+    // node + the whole spine, so any child whose measured `desired` changed forces this node arrange-dirty;
+    // the cache therefore skips ONLY when this node is arrange-clean AND its input rect is unchanged. A
+    // changed `final` (an ancestor that re-arranged into a shifted/resized slot) is caught locally here,
+    // the arrange analog of measure's changed-`avail` case. Arrange consumes no `ctx` (only `final` + the
+    // children's already-measured `desired`), so the rect alone is the cache key. `arranged` = cache-cold
+    // sentinel (a zero rect is a legitimate arranged value, indistinguishable from the `Rect{}` default).
+    last_rect: Rect = .{},
+    arranged: bool = false,
     // Semantic face (the control tree IS the semantic tree — WPF's UIElement==AutomationPeer, but
     // cap-shaped). Defaults make a plain structural node: a public `group` with no actions.
     role: Role = .group,
@@ -288,8 +302,25 @@ pub const Control = struct {
         return self.desired;
     }
     pub fn arrange(self: *Control, final: Rect) void {
+        // Incremental memo (the arrange twin of `measure` above): a clean node (not arrange-dirty)
+        // re-arranged into the SAME `final` rect keeps its cached arrangement WITHOUT re-running the
+        // vtable (which would re-arrange the whole subtree). measure-dirty IMPLIES arrange-dirty —
+        // `invalidate(.measure)` sets `needs_arrange` on this node and up the spine — so a child whose
+        // measured `desired` changed has already forced this node arrange-dirty; the cache skips only
+        // when this node is arrange-clean AND its input rect is unchanged. A changed `final` (an
+        // ancestor re-arranged into a shifted/resized slot) is caught right here — the analog of
+        // measure's changed-`avail` case — so a clean node whose slot moved is still re-arranged.
+        if (!self.needs_arrange and self.arranged and std.meta.eql(self.last_rect, final)) {
+            return;
+        }
+        self.arranged = true;
+        self.last_rect = final;
         self.rect = final;
         self.vtable.arrange(self, final);
+        // Re-wire children→parent (idempotent with the measure walk) so a later `invalidate(.arrange)`
+        // on a descendant can mark this node + the spine arrange-dirty. Refreshed on every real arrange,
+        // so a rebuilt/retemplated subtree re-establishes the links the next pass.
+        for (self.vtable.children(self)) |child| child.parent = self;
     }
     pub fn render(self: *const Control, s: *Surface) void {
         self.vtable.render(self, s);
@@ -345,6 +376,16 @@ pub const Control = struct {
             .arrange => {
                 self.needs_arrange = true;
                 self.needs_render = true;
+                // Propagate UP the spine (mirrors `.measure`): a node's re-arrange may shift a child's
+                // slot, so each ancestor must re-arrange (and re-descend) too — without this the
+                // incremental memo would short-circuit a clean ancestor and never reach the dirtied
+                // node. Stop at the first already-arrange-dirty ancestor (its chain to root is marked).
+                var p = self.parent;
+                while (p) |par| : (p = par.parent) {
+                    if (par.needs_arrange) break;
+                    par.needs_arrange = true;
+                    par.needs_render = true;
+                }
             },
             .visual => self.needs_render = true,
         }
@@ -501,4 +542,179 @@ test "incremental measure: a changed avail re-measures even an unflagged-clean n
     // Different avail ⇒ the constraint changed, so re-measure despite no dirty flag.
     _ = root.control.measure(.{ .w = 20, .h = 10 }, cell);
     try testing.expectEqual(@as(usize, 2), a.calls);
+}
+
+// ── per-subtree incremental-arrange: convergence-lock tests ───────────────────────────────────────
+// The symmetric twin of the measure tests above, locking the arrange memo's two contracts: (1) a CLEAN
+// subtree is not re-arranged (asserted via a per-control arrange-call counter), while a dirtied node +
+// its ancestor spine ARE; (2) incremental arrange EQUALS a full from-scratch re-arrange (byte-identical
+// final rects). Plus (3) the crux: a clean node whose INPUT RECT shifted is re-arranged via the local
+// changed-rect check, NOT a dirty flag — the arrange analog of measure's changed-`avail` case.
+
+/// A counting leaf for the ARRANGE tests: measures to its fixed `w`×`h` and tallies every real
+/// `arrangeFn` call (the arrange twin of `Probe`'s measure counter).
+const ArrLeaf = struct {
+    control: Control,
+    w: u16,
+    h: u16,
+    arr_calls: usize = 0,
+    const vt = Control.VTable{ .measure = m, .arrange = arr, .render = ren, .children = ch };
+    fn init(w: u16, h: u16) ArrLeaf {
+        return .{ .control = .{ .vtable = &vt }, .w = w, .h = h };
+    }
+    fn m(c: *Control, _: Size, _: LayoutContext) Size {
+        const self: *ArrLeaf = @fieldParentPtr("control", c);
+        return .{ .w = self.w, .h = self.h };
+    }
+    fn arr(c: *Control, _: Rect) void {
+        const self: *ArrLeaf = @fieldParentPtr("control", c);
+        self.arr_calls += 1;
+    }
+    fn ren(_: *const Control, _: *Surface) void {}
+    fn ch(_: *const Control) []const *Control {
+        return &.{};
+    }
+};
+
+/// A vertical-STACKING panel for the arrange tests: desired = Σ child heights × max width; arranges each
+/// child at the running y-offset into a slot sized to the child's measured `desired`. Stacking COUPLES
+/// siblings on the arrange axis — growing one child shifts every later child's slot — which is exactly
+/// the case the local changed-rect check must catch (a clean sibling whose slot moved must re-arrange).
+const ArrStack = struct {
+    control: Control,
+    kids: []const *Control,
+    arr_calls: usize = 0,
+    const vt = Control.VTable{ .measure = m, .arrange = arr, .render = ren, .children = ch };
+    fn init(kids: []const *Control) ArrStack {
+        return .{ .control = .{ .vtable = &vt }, .kids = kids };
+    }
+    fn m(c: *Control, avail: Size, ctx: LayoutContext) Size {
+        const self: *ArrStack = @fieldParentPtr("control", c);
+        var w: u16 = 0;
+        var h: u16 = 0;
+        for (self.kids) |kid| {
+            const d = kid.measure(avail, ctx);
+            w = @max(w, d.w);
+            h += d.h;
+        }
+        return .{ .w = w, .h = h };
+    }
+    fn arr(c: *Control, final: Rect) void {
+        const self: *ArrStack = @fieldParentPtr("control", c);
+        self.arr_calls += 1;
+        var y: u16 = final.y;
+        for (self.kids) |kid| {
+            kid.arrange(.{ .x = final.x, .y = y, .w = final.w, .h = kid.desired.h });
+            y += kid.desired.h;
+        }
+    }
+    fn ren(_: *const Control, _: *Surface) void {}
+    fn ch(c: *const Control) []const *Control {
+        const self: *const ArrStack = @fieldParentPtr("control", c);
+        return self.kids;
+    }
+};
+
+// Clear arrange-dirty across a subtree, mirroring the scheduler's `clearDirty(.arrange)` after a pass.
+fn clearArrange(c: *Control) void {
+    c.needs_arrange = false;
+    for (c.vtable.children(c)) |kid| clearArrange(kid);
+}
+
+test "incremental arrange: clean sibling is skipped; dirtied node + ancestor spine re-arrange" {
+    var a = ArrLeaf.init(3, 1);
+    var b = ArrLeaf.init(5, 1);
+    var root = ArrStack.init(&.{ &a.control, &b.control });
+    const avail = Size{ .w = 100, .h = 100 };
+    const area = Rect{ .x = 0, .y = 0, .w = 100, .h = 100 };
+
+    // Measure first (wires child→parent links AND sets each child's `desired`, which arrange consumes).
+    _ = root.control.measure(avail, cell);
+    root.control.arrange(area);
+    try testing.expectEqual(@as(usize, 1), root.arr_calls);
+    try testing.expectEqual(@as(usize, 1), a.arr_calls);
+    try testing.expectEqual(@as(usize, 1), b.arr_calls);
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 100, .h = 1 }, a.control.rect);
+    try testing.expectEqual(Rect{ .x = 0, .y = 1, .w = 100, .h = 1 }, b.control.rect); // stacked below a
+    try testing.expect(a.control.parent == &root.control); // parent wired during the walk
+
+    clearArrange(&root.control); // scheduler clears arrange-dirty after the pass
+
+    // Idle pass: nothing dirty, same area ⇒ all three cache-hit (root returns before descending).
+    root.control.arrange(area);
+    try testing.expectEqual(@as(usize, 1), root.arr_calls);
+    try testing.expectEqual(@as(usize, 1), a.arr_calls);
+    try testing.expectEqual(@as(usize, 1), b.arr_calls);
+
+    // Dirty b's arrange only (a pure re-arrange — no size change ⇒ b's slot is unchanged). The spine
+    // cascade marks b AND root; the clean sibling a stays unmarked and keeps its (unchanged) slot.
+    b.control.invalidate(.arrange);
+    try testing.expect(b.control.needs_arrange);
+    try testing.expect(root.control.needs_arrange); // ancestor marked up the spine
+    try testing.expect(!a.control.needs_arrange); // clean sibling NOT marked
+
+    root.control.arrange(area);
+    try testing.expectEqual(@as(usize, 2), root.arr_calls); // ancestor re-arranged (spine)
+    try testing.expectEqual(@as(usize, 2), b.arr_calls); // dirtied node re-arranged
+    try testing.expectEqual(@as(usize, 1), a.arr_calls); // CLEAN sibling skipped (same slot)
+}
+
+test "incremental arrange == full re-arrange (convergence: byte-identical final rects)" {
+    // Incremental: measure+arrange, GROW the first child's height (a measure change ⇒ arrange-dirty up
+    // the spine, the measure-implies-arrange invariant), then re-measure + re-arrange incrementally.
+    var ai = ArrLeaf.init(3, 1);
+    var bi = ArrLeaf.init(5, 1);
+    var ci = ArrLeaf.init(4, 1);
+    var rooti = ArrStack.init(&.{ &ai.control, &bi.control, &ci.control });
+    const avail = Size{ .w = 50, .h = 50 };
+    const area = Rect{ .x = 0, .y = 0, .w = 50, .h = 50 };
+    _ = rooti.control.measure(avail, cell);
+    rooti.control.arrange(area);
+    clearMeasure(&rooti.control);
+    clearArrange(&rooti.control);
+
+    ai.h = 3; // grow the first child ⇒ shifts b and c down the stack
+    ai.control.invalidate(.measure); // a MEASURE change — sets needs_arrange on a + the spine (root)
+    try testing.expect(!bi.control.needs_arrange); // sibling b is NOT flagged (its measure didn't change)
+    _ = rooti.control.measure(avail, cell);
+    rooti.control.arrange(area);
+
+    // Reference: a fresh tree at the FINAL heights, measured + arranged once from scratch.
+    var af = ArrLeaf.init(3, 3);
+    var bf = ArrLeaf.init(5, 1);
+    var cf = ArrLeaf.init(4, 1);
+    var rootf = ArrStack.init(&.{ &af.control, &bf.control, &cf.control });
+    _ = rootf.control.measure(avail, cell);
+    rootf.control.arrange(area);
+
+    // Byte-identical final rects — including the unflagged-clean siblings b and c, which shifted down
+    // because a grew and were re-arranged purely by the local changed-rect check.
+    try testing.expectEqual(af.control.rect, ai.control.rect);
+    try testing.expectEqual(bf.control.rect, bi.control.rect);
+    try testing.expectEqual(cf.control.rect, ci.control.rect);
+    try testing.expectEqual(Rect{ .x = 0, .y = 3, .w = 50, .h = 1 }, bi.control.rect); // b shifted 1→3
+    try testing.expectEqual(Rect{ .x = 0, .y = 4, .w = 50, .h = 1 }, ci.control.rect); // c shifted 2→4
+}
+
+test "incremental arrange: a changed input rect re-arranges an unflagged-clean node" {
+    var a = ArrLeaf.init(3, 1);
+    var b = ArrLeaf.init(5, 1);
+    var root = ArrStack.init(&.{ &a.control, &b.control });
+    _ = root.control.measure(.{ .w = 50, .h = 50 }, cell);
+    root.control.arrange(.{ .x = 0, .y = 0, .w = 50, .h = 50 });
+    clearArrange(&root.control);
+
+    // Same area ⇒ cache hit, no new arrange call on the clean leaves (root returns before descending).
+    root.control.arrange(.{ .x = 0, .y = 0, .w = 50, .h = 50 });
+    try testing.expectEqual(@as(usize, 1), a.arr_calls);
+    try testing.expectEqual(@as(usize, 1), b.arr_calls);
+
+    // Re-arrange the ROOT into a shifted origin: NOTHING is dirty, but every child's slot moved, so the
+    // local changed-rect check must re-arrange the unflagged-clean leaves (the arrange analog of
+    // measure's changed-`avail`). Without it the clean children would wrongly cache-hit the OLD slot.
+    root.control.arrange(.{ .x = 10, .y = 0, .w = 50, .h = 50 });
+    try testing.expectEqual(@as(usize, 2), a.arr_calls);
+    try testing.expectEqual(@as(usize, 2), b.arr_calls);
+    try testing.expectEqual(Rect{ .x = 10, .y = 0, .w = 50, .h = 1 }, a.control.rect);
+    try testing.expectEqual(Rect{ .x = 10, .y = 1, .w = 50, .h = 1 }, b.control.rect);
 }

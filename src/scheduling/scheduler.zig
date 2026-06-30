@@ -1,10 +1,12 @@
 //! The dirty-flag frame scheduler. The frame loop should not re-measure / re-arrange / repaint when
 //! nothing changed — `Signal.set` already marks the dirty level (and a no-op set marks nothing). The
 //! scheduler reads those flags and runs ONLY the passes that are dirty, skipping a fully idle frame.
-//! The measure pass enters from the root, but `Control.measure` memoizes per subtree: a clean node
-//! (measured against the same avail+ctx) returns its cached size, so only the dirtied spine + any
-//! avail-shifted nodes are actually re-measured (`invalidate(.measure)` marks the spine up to root).
-//! Arrange + render still run whole-tree from the root. Grows here: animation ticks, layout passes.
+//! The measure AND arrange passes enter from the root, but both `Control.measure` and `Control.arrange`
+//! memoize per subtree: a clean node (measured against the same avail+ctx / arranged into the same rect)
+//! returns its cache, so only the dirtied spine + any avail-shifted (measure) or slot-shifted (arrange)
+//! nodes are actually re-run (`invalidate(.measure)`/`invalidate(.arrange)` mark the spine up to root;
+//! measure-dirty implies arrange-dirty). Render still runs whole-tree from the root. Grows here:
+//! animation ticks, layout passes.
 //! Invariant (from `Control.invalidate`'s cascade): render⊇arrange⊇measure dirty.
 
 const std = @import("std");

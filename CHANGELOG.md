@@ -8,6 +8,31 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — per-subtree incremental arrange (layout perf tail) (2026-06-30, `main`)
+Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
+- **`Control.arrange` memoizes per subtree** (01KWBWDEH) — the symmetric twin of the per-subtree
+  incremental measure below. Arrange used to re-walk the whole tree every layout pass even when only one
+  node moved. The base `arrange` now caches each node's last arranged `final` rect; a CLEAN node (not
+  arrange-dirty, arranged into the SAME rect) keeps its cached arrangement WITHOUT re-running the vtable
+  (which would re-arrange every child), so only the dirtied spine + any slot-shifted nodes are re-arranged.
+  Correctness rests on the SAME `Control.parent` spine the measure memo wired: `invalidate(.arrange)` now
+  propagates UP it (a node's re-arrange can shift a child's slot, so each ancestor must re-descend) — the
+  missing piece, added mirroring `.measure`. **The crux invariant: measure-dirty IMPLIES arrange-dirty.**
+  `invalidate(.measure)` already sets `needs_arrange` on the node AND the whole spine, so any child whose
+  measured `desired` changed has already forced its ancestors arrange-dirty; the arrange cache therefore
+  skips ONLY when a node is arrange-clean AND its input rect is unchanged — it can never wrongly reuse a
+  stale arrangement after a child resized. A changed `final` (an ancestor re-arranged into a shifted/
+  resized slot) is detected locally, the arrange analog of measure's changed-`avail` case (so a clean
+  sibling whose slot moved is re-arranged). Arrange consumes no `ctx` — only `final` + the children's
+  already-measured `desired` — so the rect alone is the cache key (simpler than measure's avail+ctx).
+  `Scheduler.invalidateAll` already marks the whole subtree arrange-dirty (it sets all three flags), so a
+  forced relayout still defeats the cache. Transparent to the win32 backend, which never clears
+  `needs_arrange` (only the scheduler does) ⇒ always cache-misses ⇒ identical behavior — same mechanism
+  that keeps the measure memo transparent there. Locked by three host-unit tests mirroring measure's:
+  clean-sibling-skipped vs. dirtied-node+ancestor-spine-re-arranged (asserted via a per-control
+  arrange-call counter), incremental ≡ full re-arrange (byte-identical final rects — the convergence
+  discipline, exercised through a measure-induced sibling shift), and a changed input-rect re-arranges an
+  unflagged-clean node.
 ## prism — per-subtree incremental measure (layout perf tail) (2026-06-30, `main`)
 Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
 - **`Control.measure` memoizes per subtree** (01KW1812D) — measure used to re-walk the whole tree every
