@@ -30,6 +30,22 @@ structs (NMLVCUSTOMDRAW.iSubItem, NMTBCUSTOMDRAW) carry `comptime` offset assert
   GDI write-back / FillRect paint is win32-only (verified on real Windows). OPEN_QUESTION on the header:
   its notification routes to the listview parent, so delivery to our wndproc likely needs listview
   subclassing — the handler + HWND match are in place for when it arrives (see the slice guess-list).
+## prism — TTF advance-width convergence: one source of truth for measure vs. raster (2026-06-30, `main`)
+Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
+- **TTF advance convergence** (01KW9S7) — the glyph-atlas *measure* path (`measureText` / the `FontMetrics`
+  `textWidth` seam) and the ttf *raster* path (`rasterizeGlyph.advance`, which places ink and drives the
+  integer pen step) must agree on every glyph's horizontal advance, or text measures one width and rasterizes
+  at another (overlap/gaps). They agreed by construction but nothing **locked** it. Introduced
+  `TtfFont.advanceGidPx`/`advancePx` — the single source of truth for whole-pixel advance
+  (`clamp(round(hMetrics(gid).advance · scaleFor(px)), 0, 255)`) — and routed `glyph_atlas.fromTtf`'s per-glyph
+  entry advance, the fallback (`.notdef`) advance, and the baked-space advance through it (behaviour-preserving:
+  the same float expression `rasterizeGlyph` already used, named once). Locked with host-unit convergence
+  tests: the atlas's stored advances are re-derived independently via the font (canonical helper AND a fresh
+  `rasterizeGlyph` rounding) and asserted equal per glyph; `measureText(str) == Σ advancePx`; fallback + baked
+  space converge too. Noted divergence (documented, not a regression): an UNbaked space falls back to the
+  `round(px/4)` heuristic, which does NOT match the font's real space advance — `default_codepoints` includes
+  U+0020 for exactly this reason. (The broader lift — embed a `prism.ttf` asset, bake a per-codepoint atlas,
+  thread `drawTextAtlas` into the freestanding present path — remains open; see `rendering-projections.md`.)
 
 ## prism — ContextMenu per-child cap attenuation (the membrane down the menu tree) (2026-06-27, `main`)
 Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
