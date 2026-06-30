@@ -4,6 +4,7 @@
 //! extensible (a DataTemplate can produce any Control subtree) unlike a closed tagged union. The
 //! projection + invocation FUNCTIONS that consume the semantic face live in `semantic/`.
 
+const std = @import("std");
 const geometry = @import("geometry.zig");
 const Size = geometry.Size;
 const Rect = geometry.Rect;
@@ -163,6 +164,17 @@ pub const Control = struct {
     needs_measure: bool = true,
     needs_arrange: bool = true,
     needs_render: bool = true,
+    // ── per-subtree incremental-measure memo ──────────────────────────────────────────────────────
+    // `measure` caches each node's last measured inputs so a CLEAN subtree (not measure-dirty,
+    // measured against the SAME avail + ctx) is returned from cache instead of re-walked every
+    // layout pass. Correctness rests on `invalidate(.measure)` propagating UP the spine via `parent`
+    // (a child's size change can resize every ancestor) so a re-running ancestor re-descends to the
+    // dirtied node while clean siblings short-circuit; an avail/ctx change is caught locally here
+    // (a sibling that resized shifts a clean node's child-avail ⇒ that node re-measures too).
+    // `parent` is wired during the measure walk; `last_ctx == null` ⇒ never measured (cache cold).
+    parent: ?*Control = null,
+    last_avail: Size = .{},
+    last_ctx: ?LayoutContext = null,
     // Semantic face (the control tree IS the semantic tree — WPF's UIElement==AutomationPeer, but
     // cap-shaped). Defaults make a plain structural node: a public `group` with no actions.
     role: Role = .group,
@@ -254,7 +266,25 @@ pub const Control = struct {
     };
 
     pub fn measure(self: *Control, avail: Size, ctx: LayoutContext) Size {
+        // Incremental memo: a clean node (not measure-dirty) re-measured with the SAME avail + ctx
+        // returns its cached `desired` WITHOUT re-running the vtable (which would re-walk the whole
+        // subtree). Any content change marks this node measure-dirty through the up-spine cascade in
+        // `invalidate`; a changed constraint (avail) or projection (ctx) is detected right here — so
+        // either way a node that could have a different size is re-measured (incremental ≡ full).
+        if (!self.needs_measure) {
+            if (self.last_ctx) |lc| {
+                if (self.last_avail.w == avail.w and self.last_avail.h == avail.h and std.meta.eql(lc, ctx)) {
+                    return self.desired;
+                }
+            }
+        }
+        self.last_avail = avail;
+        self.last_ctx = ctx;
         self.desired = self.vtable.measure(self, avail, ctx);
+        // Re-wire children→parent so a later `invalidate(.measure)` on a descendant can mark this
+        // node (and the rest of the spine) measure-dirty. Re-established on every real measure, so a
+        // structural change (a rebuilt/retemplated subtree) refreshes the links the next pass.
+        for (self.vtable.children(self)) |child| child.parent = self;
         return self.desired;
     }
     pub fn arrange(self: *Control, final: Rect) void {
@@ -299,6 +329,18 @@ pub const Control = struct {
                 self.needs_measure = true;
                 self.needs_arrange = true;
                 self.needs_render = true;
+                // Propagate UP the spine: a node's size change can resize every ancestor, so each
+                // ancestor must re-measure (and re-descend) too. Without this the incremental memo
+                // would short-circuit a clean ancestor and never reach the dirtied node. Stop at the
+                // first already-measure-dirty ancestor — its own chain to the root is already marked
+                // (the invariant the scheduler's per-frame `clearDirty` resets).
+                var p = self.parent;
+                while (p) |par| : (p = par.parent) {
+                    if (par.needs_measure) break;
+                    par.needs_measure = true;
+                    par.needs_arrange = true;
+                    par.needs_render = true;
+                }
             },
             .arrange => {
                 self.needs_arrange = true;
@@ -320,4 +362,143 @@ pub const Control = struct {
 pub fn setNativePaintAll(root: *Control) void {
     root.native_paint = true;
     for (root.vtable.children(root)) |child| setNativePaintAll(child);
+}
+
+// ── per-subtree incremental-measure: convergence-lock tests ───────────────────────────────────────
+// These lock the memo's two contracts: (1) a CLEAN subtree is not re-measured (asserted via a
+// per-control measure-call counter), while a dirtied node + its ancestor spine ARE; (2) the
+// incremental result EQUALS a full from-scratch re-measure (the convergence discipline).
+const testing = std.testing;
+const cell = @import("layout.zig").cell;
+
+/// A counting leaf: returns a fixed width × 1, tallying every real `measureFn` call.
+const Probe = struct {
+    control: Control,
+    w: u16,
+    calls: usize = 0,
+    const vt = Control.VTable{ .measure = m, .arrange = arr, .render = ren, .children = ch };
+    fn init(w: u16) Probe {
+        return .{ .control = .{ .vtable = &vt }, .w = w };
+    }
+    fn m(c: *Control, _: Size, _: LayoutContext) Size {
+        const self: *Probe = @fieldParentPtr("control", c);
+        self.calls += 1;
+        return .{ .w = self.w, .h = 1 };
+    }
+    fn arr(_: *Control, _: Rect) void {}
+    fn ren(_: *const Control, _: *Surface) void {}
+    fn ch(_: *const Control) []const *Control {
+        return &.{};
+    }
+};
+
+/// A counting panel that hands EACH child the FULL avail (so siblings are layout-independent — a
+/// crisp memo test: one child dirtying cannot shift another's constraint). Desired = max child size.
+const Box = struct {
+    control: Control,
+    kids: []const *Control,
+    calls: usize = 0,
+    const vt = Control.VTable{ .measure = m, .arrange = arr, .render = ren, .children = ch };
+    fn init(kids: []const *Control) Box {
+        return .{ .control = .{ .vtable = &vt }, .kids = kids };
+    }
+    fn m(c: *Control, avail: Size, ctx: LayoutContext) Size {
+        const self: *Box = @fieldParentPtr("control", c);
+        self.calls += 1;
+        var w: u16 = 0;
+        var h: u16 = 0;
+        for (self.kids) |kid| {
+            const d = kid.measure(avail, ctx); // FULL avail to every child ⇒ decoupled siblings
+            w = @max(w, d.w);
+            h = @max(h, d.h);
+        }
+        return .{ .w = w, .h = h };
+    }
+    fn arr(_: *Control, _: Rect) void {}
+    fn ren(_: *const Control, _: *Surface) void {}
+    fn ch(c: *const Control) []const *Control {
+        const self: *const Box = @fieldParentPtr("control", c);
+        return self.kids;
+    }
+};
+
+// Clear measure-dirty across a subtree, mirroring what the scheduler's `clearDirty(.measure)` does
+// after a pass — the memo's cache only engages once `needs_measure` is false.
+fn clearMeasure(c: *Control) void {
+    c.needs_measure = false;
+    for (c.vtable.children(c)) |kid| clearMeasure(kid);
+}
+
+test "incremental measure: clean sibling is skipped; dirtied node + ancestor spine re-measure" {
+    var a = Probe.init(3);
+    var b = Probe.init(5);
+    var root = Box.init(&.{ &a.control, &b.control });
+    const avail = Size{ .w = 100, .h = 100 };
+
+    // First pass: cache cold ⇒ everyone measured once; the pass wires child→parent links.
+    _ = root.control.measure(avail, cell);
+    try testing.expectEqual(@as(usize, 1), root.calls);
+    try testing.expectEqual(@as(usize, 1), a.calls);
+    try testing.expectEqual(@as(usize, 1), b.calls);
+    try testing.expectEqual(@as(u16, 5), root.control.desired.w); // max(3,5)
+    try testing.expect(a.control.parent == &root.control); // parent wired during the walk
+
+    clearMeasure(&root.control); // simulate the scheduler clearing dirty flags after the pass
+
+    // Idle pass: nothing dirty, same avail+ctx ⇒ all three cache-hit, no new measure calls.
+    _ = root.control.measure(avail, cell);
+    try testing.expectEqual(@as(usize, 1), root.calls);
+    try testing.expectEqual(@as(usize, 1), a.calls);
+    try testing.expectEqual(@as(usize, 1), b.calls);
+
+    // Dirty b only. The spine cascade marks b AND root; the clean sibling a stays unmarked.
+    b.w = 9;
+    b.control.invalidate(.measure);
+    try testing.expect(b.control.needs_measure);
+    try testing.expect(root.control.needs_measure); // ancestor marked up the spine
+    try testing.expect(!a.control.needs_measure); // clean sibling NOT marked
+
+    _ = root.control.measure(avail, cell);
+    try testing.expectEqual(@as(usize, 2), root.calls); // ancestor re-measured (spine)
+    try testing.expectEqual(@as(usize, 2), b.calls); // dirtied node re-measured
+    try testing.expectEqual(@as(usize, 1), a.calls); // CLEAN subtree skipped
+    try testing.expectEqual(@as(u16, 9), root.control.desired.w); // new size flowed up
+}
+
+test "incremental measure == full re-measure (convergence)" {
+    // Incremental tree: measure, dirty a node, re-measure incrementally.
+    var ai = Probe.init(3);
+    var bi = Probe.init(5);
+    var rooti = Box.init(&.{ &ai.control, &bi.control });
+    const avail = Size{ .w = 50, .h = 50 };
+    _ = rooti.control.measure(avail, cell);
+    clearMeasure(&rooti.control);
+    ai.w = 11;
+    ai.control.invalidate(.measure);
+    const inc = rooti.control.measure(avail, cell);
+
+    // Reference: a fresh tree at the FINAL widths, measured once from scratch.
+    var af = Probe.init(11);
+    var bf = Probe.init(5);
+    var rootf = Box.init(&.{ &af.control, &bf.control });
+    const full = rootf.control.measure(avail, cell);
+
+    try testing.expectEqual(full.w, inc.w);
+    try testing.expectEqual(full.h, inc.h);
+    try testing.expectEqual(@as(u16, 11), inc.w); // max(11,5)
+}
+
+test "incremental measure: a changed avail re-measures even an unflagged-clean node" {
+    var a = Probe.init(3);
+    var root = Box.init(&.{&a.control});
+    _ = root.control.measure(.{ .w = 10, .h = 10 }, cell);
+    clearMeasure(&root.control);
+
+    // Same avail ⇒ cache hit, no new call.
+    _ = root.control.measure(.{ .w = 10, .h = 10 }, cell);
+    try testing.expectEqual(@as(usize, 1), a.calls);
+
+    // Different avail ⇒ the constraint changed, so re-measure despite no dirty flag.
+    _ = root.control.measure(.{ .w = 20, .h = 10 }, cell);
+    try testing.expectEqual(@as(usize, 2), a.calls);
 }

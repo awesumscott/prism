@@ -8,6 +8,22 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — per-subtree incremental measure (layout perf tail) (2026-06-30, `main`)
+Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
+- **`Control.measure` memoizes per subtree** (01KW1812D) — measure used to re-walk the whole tree every
+  layout pass. The base `measure` now caches each node's last `avail`+`ctx`; a CLEAN node (not
+  measure-dirty, same constraint + projection) returns its cached `desired` WITHOUT re-running the vtable
+  (which would re-walk its children), so only the dirtied spine + any avail-shifted nodes are re-measured.
+  Correctness rests on `invalidate(.measure)` propagating UP the spine via a new `Control.parent` link (a
+  child's size change can resize every ancestor) — wired during the measure walk — so a re-running ancestor
+  re-descends to the dirtied node while clean siblings short-circuit; a changed `avail`/`ctx` is detected
+  locally (a resized sibling that shifts a clean node's child-avail re-measures that node too). `Scheduler.
+  invalidateAll` now marks the whole subtree (flagging the root alone no longer defeats the per-node cache).
+  Transparent to the win32 backend, which never clears `needs_measure` (only the scheduler does) ⇒ always
+  cache-misses ⇒ identical behavior. Locked by three host-unit tests: clean-sibling-skipped vs.
+  dirtied-node+ancestor-spine-remeasured (asserted via a per-control measure-call counter), incremental ≡
+  full re-measure (the convergence discipline), and a changed-avail re-measures an unflagged-clean node.
+
 ## prism — win32 NM_CUSTOMDRAW: per-subitem rows + trackbar/toolbar/header theming (2026-06-30, `main`)
 Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green; the new win32 ABI
 structs (NMLVCUSTOMDRAW.iSubItem, NMTBCUSTOMDRAW) carry `comptime` offset asserts checked at win32-compile.

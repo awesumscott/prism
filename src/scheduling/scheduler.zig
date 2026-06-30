@@ -1,9 +1,11 @@
 //! The dirty-flag frame scheduler. The frame loop should not re-measure / re-arrange / repaint when
 //! nothing changed — `Signal.set` already marks the dirty level (and a no-op set marks nothing). The
 //! scheduler reads those flags and runs ONLY the passes that are dirty, skipping a fully idle frame.
-//! v1 runs each pass over the whole tree from the root (a dirty node triggers a full pass); per-subtree
-//! incremental measure is a later optimization behind this same entry point. Grows here: animation
-//! ticks, layout passes. Invariant (from `Control.invalidate`'s cascade): render⊇arrange⊇measure dirty.
+//! The measure pass enters from the root, but `Control.measure` memoizes per subtree: a clean node
+//! (measured against the same avail+ctx) returns its cached size, so only the dirtied spine + any
+//! avail-shifted nodes are actually re-measured (`invalidate(.measure)` marks the spine up to root).
+//! Arrange + render still run whole-tree from the root. Grows here: animation ticks, layout passes.
+//! Invariant (from `Control.invalidate`'s cascade): render⊇arrange⊇measure dirty.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -29,6 +31,14 @@ fn clearDirty(c: *Control, level: Invalidation) void {
         .visual => c.needs_render = false,
     }
     for (c.vtable.children(c)) |child| clearDirty(child, level);
+}
+/// Mark a whole subtree measure-dirty (forces a full re-measure, defeating the per-node measure
+/// cache). Mirrors `clearDirty(.measure)`; used by `invalidateAll`.
+fn markMeasureDirty(c: *Control) void {
+    c.needs_measure = true;
+    c.needs_arrange = true;
+    c.needs_render = true;
+    for (c.vtable.children(c)) |child| markMeasureDirty(child);
 }
 
 pub const Scheduler = struct {
@@ -60,10 +70,12 @@ pub const Scheduler = struct {
         return true;
     }
 
-    /// Force a full relayout + repaint next frame (e.g. after a terminal resize). Marking the root
-    /// measure-dirty is enough: a measure pass re-measures the whole tree from the root.
+    /// Force a full relayout + repaint next frame (e.g. after a terminal resize). Marks EVERY node
+    /// measure-dirty: with the per-subtree incremental memo, flagging the root alone would leave
+    /// clean descendants to cache-hit (the root re-runs but each child short-circuits on an unchanged
+    /// avail/ctx), so a forced relayout must defeat the cache across the whole tree.
     pub fn invalidateAll(self: *Scheduler) void {
-        self.root.invalidate(.measure);
+        markMeasureDirty(self.root);
     }
 };
 
