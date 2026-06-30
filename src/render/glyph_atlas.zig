@@ -348,7 +348,9 @@ pub fn fromTtf(
         if (gid == 0 and cp != ' ') continue;
 
         const gb = try font.rasterizeGlyph(alloc, gid, px_size);
-        if (cp == ' ') space_advance = clampU8(@intFromFloat(@round(gb.advance)));
+        // Advance comes from the canonical source-of-truth helper (NOT a second local round of
+        // gb.advance) so the atlas measure path provably converges with the ttf advance metric.
+        if (cp == ' ') space_advance = font.advanceGidPx(gid, px_size);
 
         // Zero-ink glyphs (space with no bitmap) take no horizontal space in the sheet.
         const gw = gb.w;
@@ -422,7 +424,8 @@ pub fn fromTtf(
             .height = clampU8(@intCast(s.gb.h)),
             .bearing_x = clampI8(s.gb.left),
             .bearing_y = clampU8(-s.gb.top),
-            .advance = clampU8(@intFromFloat(@round(s.gb.advance))),
+            // Canonical advance (the TTF-convergence source of truth) — see `TtfFont.advancePx`.
+            .advance = font.advancePx(s.cp, px_size),
         };
     }
     std.mem.sort(GlyphEntry, entries, {}, struct {
@@ -439,7 +442,8 @@ pub fn fromTtf(
         .height = clampU8(@intCast(fb_gb.h)),
         .bearing_x = clampI8(fb_gb.left),
         .bearing_y = clampU8(-fb_gb.top),
-        .advance = clampU8(@intFromFloat(@round(fb_gb.advance))),
+        // Fallback is the font's `.notdef` (gid 0); its advance comes from the same canonical source.
+        .advance = font.advanceGidPx(0, px_size),
     };
 
     const per_row_h: u32 = if (cur_row_h > 0) cur_row_h else (if (fb_gb.h > 0) fb_gb.h else 0);
@@ -1162,6 +1166,54 @@ test "fromTtf: rasterizes a known glyph to non-empty coverage, entries sorted, f
     try testing.expect(atlas.line_height > 0);
     // For a 3-glyph (single-row) atlas, sheet_h == the one row's height, which is ≤ line_height.
     try testing.expect(@as(u32, atlas.line_height) >= @as(u32, atlas.sheet_h));
+}
+
+test "TTF convergence: atlas advances agree with the ttf raster + metric paths (measure == raster)" {
+    // The TTF-convergence lock. Two paths derive a glyph's horizontal advance and MUST agree:
+    //   (A) raster/metric source — `round(font.rasterizeGlyph(gid).advance)` and the canonical
+    //       `font.advancePx(cp)`; this is what places ink + drives the integer pen step.
+    //   (B) measure/layout — the atlas `entry.advance` that `measureText` / the `FontMetrics`
+    //       `textWidth` seam sums to lay text out.
+    // If these silently diverge, text measures one width and rasterizes at another (overlap/gaps).
+    // We bake an atlas, then independently recompute the advances via the font and assert equality.
+    const alloc = testing.allocator;
+    const bytes = try synthAtlasTtf(alloc);
+    defer alloc.free(bytes);
+    const font = try ttf.TtfFont.init(bytes);
+    const px: f32 = 16.0;
+
+    // Bake SPACE too: when ' ' is in the set its advance comes from the font (the canonical helper),
+    // not the `round(px/4)` heuristic the atlas uses only for an UNbaked space — so the assertion below
+    // is meaningful. (default_codepoints includes 0x20 for exactly this reason.)
+    const cps = [_]u21{ ' ', 'A', 'B', 'X' };
+    var owned = try fromTtf(alloc, font, px, &cps);
+    defer owned.deinit();
+    const atlas = &owned.atlas;
+
+    // (A)==(B) per baked glyph: the atlas's stored advance equals BOTH the canonical helper AND an
+    // independent re-rasterization's rounded advance (closing the metric-path/raster-path loop).
+    for (cps) |cp| {
+        const gid = font.glyphIndex(cp);
+        var gb = try font.rasterizeGlyph(alloc, gid, px);
+        defer gb.deinit(alloc);
+        const raster_adv = clampU8(@intFromFloat(@round(gb.advance)));
+        const atlas_adv = atlas.lookup(cp).advance;
+        try testing.expectEqual(font.advancePx(cp, px), atlas_adv); // measure == canonical metric
+        try testing.expectEqual(raster_adv, atlas_adv); //              measure == raster source
+    }
+
+    // measureText (the layout path) == Σ canonical per-glyph advance (the metric path) for a string
+    // built entirely from baked glyphs — the string-level convergence, not just per-glyph.
+    const sample = "XABXBA";
+    var font_sum: u16 = 0;
+    for (sample) |b| font_sum +|= font.advancePx(@as(u21, b), px);
+    try testing.expectEqual(font_sum, atlas.measureText(sample));
+
+    // Fallback + space also converge: an unmapped cp measures via the fallback (the font's `.notdef`,
+    // gid 0), and SPACE via `space_advance` — both must equal the canonical advance for gid 0 / U+0020.
+    try testing.expectEqual(font.advanceGidPx(0, px), atlas.fallback.advance);
+    try testing.expectEqual(font.advanceGidPx(0, px), atlas.measureText("Z")); // 'Z' unmapped → fallback
+    try testing.expectEqual(font.advancePx(' ', px), atlas.lookup(' ').advance);
 }
 
 test "fromTtf: default_codepoints covers ASCII + Latin-Extended, all entries placed correctly" {

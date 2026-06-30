@@ -198,6 +198,26 @@ pub const TtfFont = struct {
         return .{ .advance = last_adv, .lsb = beI16(self.data, lsb_o) catch 0 };
     }
 
+    /// Canonical horizontal advance, in **whole pixels**, for glyph `gid` at `px_size`. This is the
+    /// SINGLE SOURCE OF TRUTH for advance width: the glyph-atlas baker (`glyph_atlas.fromTtf`), the
+    /// `FontMetrics` measure seam, and any future layout pass MUST derive pen advance from here, so the
+    /// *measure* path (atlas `measureText` / `textWidth`) and the *raster* path (`rasterizeGlyph.advance`,
+    /// which drives where ink lands) cannot silently diverge. This is the TTF-convergence invariant —
+    /// locked by a host-unit test (`glyph_atlas.zig`: "TTF convergence …"). Equals
+    /// `clamp(round(hMetrics(gid).advance * scaleFor(px_size)), 0, 255)` — the same float expression
+    /// `rasterizeGlyph` uses for its `.advance`, rounded to the integer pen step.
+    pub fn advanceGidPx(self: TtfFont, gid: u16, px_size: f32) u8 {
+        const adv = @as(f32, @floatFromInt(self.hMetrics(gid).advance)) * self.scaleFor(px_size);
+        return @intCast(std.math.clamp(@as(i32, @intFromFloat(@round(adv))), 0, 255));
+    }
+
+    /// `advanceGidPx` keyed by Unicode codepoint: maps `cp` through the cmap (unmapped → `.notdef`
+    /// gid 0) and returns the canonical whole-pixel advance. The codepoint-facing entry point for
+    /// measuring text width without a baked atlas.
+    pub fn advancePx(self: TtfFont, cp: u21, px_size: f32) u8 {
+        return self.advanceGidPx(self.glyphIndex(cp), px_size);
+    }
+
     /// Kerning adjustment (font units) to apply to the advance between an ordered glyph pair
     /// `left_gid` → `right_gid`. Reads the legacy `kern` table, format-0 horizontal subtables only
     /// (the pragmatic, by-far-most-common form). Returns 0 if there is no `kern` table, no matching
@@ -1322,6 +1342,29 @@ test "ttf: rasterize a filled-square glyph → coverage bitmap (center solid, ad
     defer gb0.deinit(a);
     try testing.expectEqual(@as(u32, 0), gb0.w);
     try testing.expectEqual(@as(u32, 0), gb0.h);
+}
+
+test "ttf: advancePx is the canonical rounded advance — agrees with rasterizeGlyph.advance" {
+    // `advancePx`/`advanceGidPx` are the TTF-convergence source of truth (the atlas baker + the
+    // FontMetrics measure seam derive pen advance from here). It must equal `round(rasterizeGlyph
+    // .advance)` for every glyph at every size, so the metric path and the raster path can't drift.
+    const a = testing.allocator;
+    const bytes = try synthTtf(a);
+    defer a.free(bytes);
+    const font = try TtfFont.init(bytes);
+
+    const gid = font.glyphIndex('X');
+    for ([_]f32{ 8, 12, 16, 24, 32 }) |px| {
+        var gb = try font.rasterizeGlyph(a, gid, px);
+        defer gb.deinit(a);
+        const want: u8 = @intCast(std.math.clamp(@as(i32, @intFromFloat(@round(gb.advance))), 0, 255));
+        try testing.expectEqual(want, font.advanceGidPx(gid, px)); // by-gid
+        try testing.expectEqual(want, font.advancePx('X', px)); //    by-codepoint (cmap → gid)
+    }
+    // 1000-unit advance @ 16px em (units_per_em=1000) rounds to 16.
+    try testing.expectEqual(@as(u8, 16), font.advancePx('X', 16));
+    // An unmapped codepoint resolves to .notdef (gid 0), whose advance here is 0.
+    try testing.expectEqual(@as(u8, 0), font.advancePx('Q', 16));
 }
 
 test "ttf: a space/empty glyph keeps its advance; cellFont bridges to the 1-bit fb path" {
