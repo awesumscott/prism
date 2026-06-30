@@ -8,6 +8,29 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — win32 NM_CUSTOMDRAW: per-subitem rows + trackbar/toolbar/header theming (2026-06-30, `main`)
+Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green; the new win32 ABI
+structs (NMLVCUSTOMDRAW.iSubItem, NMTBCUSTOMDRAW) carry `comptime` offset asserts checked at win32-compile.
+- **per-subitem (column) themed rows for `SysListView32` report mode** (01KW49SRT) — a themed list-view's
+  rows were colored only in column 0: report mode applies the item-prepaint `clrText`/`clrTextBk` to the
+  first column only. The custom-draw handler now returns `CDRF_NOTIFYSUBITEMDRAW` (the `CDRF_NOTIFYITEMDRAW`
+  bit, reused by listview) from `CDDS_ITEMPREPAINT` and themes EACH column at `CDDS_SUBITEMPREPAINT`, so the
+  whole row reads as one themed surface. New `NMLVCUSTOMDRAW` view adds `iSubItem`@88 (the column at the
+  sub-item stage; the themed surface is uniform, so every column gets the row's `themedItemColors(theme,
+  selected)` — `iSubItem` is exposed for a future per-column tint).
+- **NM_CUSTOMDRAW theming extended to trackbar / toolbar / header** (01KW49SRZ) — a `Theme` now paints a
+  uniform surface across the remaining comctl32 classes, dispatched by control kind in `handleCustomDraw`:
+  the **toolbar** (`ToolbarWindow32`) writes the `NMTBCUSTOMDRAW` button colors (`clrText`/`clrBtnFace`/
+  `clrBtnHighlight`/`clrHighlightHotTrack` from `themedToolbarColors`) and returns
+  `CDRF_NEWFONT|TBCDRF_USECDCOLORS|TBCDRF_HILITEHOTTRACK`; the **trackbar** (`msctls_trackbar32`, a payload
+  with no color fields) `FillRect`s its channel + thumb (`TBCD_CHANNEL`/`TBCD_THUMB` → `themedTrackbarColors`,
+  border groove + accent thumb) and `CDRF_SKIPDEFAULT`s those parts; the **header** (`SysHeader32`, the
+  listview column band — its HWND captured via `LVM_GETHEADER`) fills its cell + sets the fg/bg via the HDC.
+  New pure host-tested helpers `themedToolbarColors`/`themedTrackbarColors` in `win32_theme.zig`; the
+  GDI write-back / FillRect paint is win32-only (verified on real Windows). OPEN_QUESTION on the header:
+  its notification routes to the listview parent, so delivery to our wndproc likely needs listview
+  subclassing — the handler + HWND match are in place for when it arrives (see the slice guess-list).
+
 ## prism — ContextMenu per-child cap attenuation (the membrane down the menu tree) (2026-06-27, `main`)
 Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
 - **ContextMenu per-child capability attenuation** (01KW18218) — a branch's children may now carry their OWN

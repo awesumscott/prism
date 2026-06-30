@@ -87,6 +87,50 @@ pub fn themedItemColors(theme: *const prism.Theme, selected: bool) ThemedItemCol
     };
 }
 
+// ── Themed NM_CUSTOMDRAW toolbar helpers (NMTBCUSTOMDRAW) ──────────────────────────────────────────
+
+/// The resolved colors for a themed `ToolbarWindow32` custom-draw item paint. All four are GDI
+/// `COLORREF` (`0x00BBGGRR`) values, written into the NMTBCUSTOMDRAW payload at CDDS_ITEMPREPAINT (the
+/// toolbar honors them only when the parent also returns `TBCDRF_USECDCOLORS`).
+pub const ThemedToolbarColors = struct {
+    text: u32,          // clrText — the button label text
+    btn_face: u32,      // clrBtnFace — the button face fill (the normal, un-hot button background)
+    btn_highlight: u32, // clrBtnHighlight — the pressed/checked button fill
+    hot_track: u32,     // clrHighlightHotTrack — the hovered (hot-tracked) button fill
+};
+
+/// Derive the GDI colors for a themed toolbar from a `Theme`. Pure — no GDI, no win32 — host-testable.
+/// The mapping mirrors the item/button contract so the toolbar reads as the same themed surface:
+/// label text = `theme.fg`, the button face = `theme.bg`, a pressed button = `theme.accent` (the same
+/// "engaged" cue a pressed button / selected row gives), and the hover highlight = `theme.hover`.
+pub fn themedToolbarColors(theme: *const prism.Theme) ThemedToolbarColors {
+    return .{
+        .text = colorToGdiRgb(theme.fg),
+        .btn_face = colorToGdiRgb(theme.bg),
+        .btn_highlight = colorToGdiRgb(theme.accent),
+        .hot_track = colorToGdiRgb(theme.hover),
+    };
+}
+
+// ── Themed NM_CUSTOMDRAW trackbar helpers (the channel + thumb, painted via GDI) ──────────────────
+
+/// The resolved colors for a themed `msctls_trackbar32` custom-draw paint. A trackbar's custom-draw
+/// payload is the bare NMCUSTOMDRAW (no color fields), so the parent paints the channel + thumb itself
+/// with `FillRect`; these two GDI `COLORREF`s are the brush colors.
+pub const ThemedTrackbarColors = struct {
+    channel: u32, // the groove the thumb slides in (a recessed surface — the `theme.border` tone)
+    thumb: u32,   // the draggable thumb (the `theme.accent` cue, like a pressed button / selected row)
+};
+
+/// Derive the GDI colors for a themed trackbar from a `Theme`. Pure — host-testable. The channel reads
+/// as a recessed groove (`theme.border`); the thumb carries the accent (the "engaged/active" cue).
+pub fn themedTrackbarColors(theme: *const prism.Theme) ThemedTrackbarColors {
+    return .{
+        .channel = colorToGdiRgb(theme.border),
+        .thumb = colorToGdiRgb(theme.accent),
+    };
+}
+
 // ── tests (host-side, pure logic only — no GDI calls) ────────────────────────────────────────────
 // Covers: theme→draw-color mapping (themedButtonColors/themedItemColors), Color→GDI RGB conversion
 // (colorToGdiRgb), and vtable propagation of theme pointers in prism controls (Button/TreeView/
@@ -220,3 +264,42 @@ test "TreeView/TableView: widgetFn propagates theme pointer for the NM_CUSTOMDRA
     const twgt2 = tv2.control.vtable.widget.?(&tv2.control);
     try testing.expectEqual(@as(?*const prism.Theme, null), twgt2.theme);
 }
+
+// ── NM_CUSTOMDRAW trackbar/toolbar/header theme-color mapping (the 01KW49SRZ uniform-surface pass) ──
+// Cover the pure theme→GDI-color helpers for the new control kinds. The GDI write-back / FillRect paint
+// itself (NMTBCUSTOMDRAW.clr* fields, the trackbar channel/thumb FillRect, the header HDC paint) is
+// win32-only and verified on real Windows — those are the documented guess-list items.
+
+test "themedToolbarColors: default theme → fg text, bg face, accent pressed, hover hot-track" {
+    // default theme: bg=.black, fg=.green, accent=.yellow, hover=<theme.hover>. The toolbar mirrors the
+    // button/item contract: label=fg, face=bg, pressed=accent, hovered=hover.
+    const colors = themedToolbarColors(&prism.theme.default);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.fg),     colors.text);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg),     colors.btn_face);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.accent), colors.btn_highlight);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.hover),  colors.hot_track);
+}
+
+test "themedToolbarColors: light theme tracks the active theme tokens" {
+    const colors = themedToolbarColors(&prism.theme.light);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.light.fg),     colors.text);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.light.bg),     colors.btn_face);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.light.accent), colors.btn_highlight);
+}
+
+test "themedTrackbarColors: default theme → border channel, accent thumb" {
+    // The groove reads as a recessed surface (border token); the thumb carries the accent "engaged" cue.
+    const colors = themedTrackbarColors(&prism.theme.default);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.border), colors.channel);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.accent), colors.thumb);
+}
+
+test "themedTrackbarColors: classic theme → blue accent thumb" {
+    // classic: accent=.blue — proves the thumb tracks the active theme's accent.
+    const colors = themedTrackbarColors(&prism.theme.classic);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.classic.border), colors.channel);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.classic.accent), colors.thumb);
+}
+
+// The themed header (SysHeader32) surface reuses `themedItemColors(theme, false)` — a non-selectable
+// fg-on-bg surface — so it needs no separate helper; the unselected-row test above covers the mapping.

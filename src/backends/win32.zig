@@ -403,6 +403,7 @@ const LVITEMW = extern struct {
     cColumns: UINT = 0,
     puColumns: ?*anyopaque = null,
 };
+const LVM_GETHEADER: UINT = LVM_FIRST + 31; // 0x101F — returns the listview's embedded SysHeader32 HWND
 const LVM_SETITEMSTATE: UINT = LVM_FIRST + 43; // 0x102B — set an item's state (we select the cursor row)
 const LVIS_SELECTED: UINT = 0x0002;
 const LVIS_FOCUSED: UINT = 0x0001;
@@ -459,8 +460,15 @@ const CDDS_ITEM: DWORD = 0x00010000; // an item-level stage bit (ORed with the p
 const CDDS_ITEMPREPAINT: DWORD = CDDS_ITEM | CDDS_PREPAINT; // 0x00010001 — about to paint one item/row
 const CDRF_DODEFAULT: LRESULT = 0x00000000; // let the control paint as it would by default
 const CDRF_NEWFONT: LRESULT = 0x00000002;   // we changed font/colors in the payload — repaint with them
+const CDRF_SKIPDEFAULT: LRESULT = 0x00000004; // we painted this part ourselves — don't let the control overdraw
 const CDRF_NOTIFYITEMDRAW: LRESULT = 0x00000020; // also send me the per-item (CDDS_ITEMPREPAINT) callbacks
+// CDRF_NOTIFYSUBITEMDRAW shares CDRF_NOTIFYITEMDRAW's bit (0x20) — commctrl.h: "flags are the same, we
+// can distinguish by context". Returned from a LISTVIEW item-prepaint to also get per-column callbacks.
+const CDRF_NOTIFYSUBITEMDRAW: LRESULT = 0x00000020;
 const CDIS_SELECTED: UINT = 0x0001; // NMCUSTOMDRAW.uItemState: the item is selected (commctrl.h CDIS_*)
+// Sub-item (column) draw stage bits for SysListView32 report mode (commctrl.h):
+const CDDS_SUBITEM: DWORD = 0x00020000; // a sub-item (column) stage bit, ORed with the item paint phase
+const CDDS_SUBITEMPREPAINT: DWORD = CDDS_ITEMPREPAINT | CDDS_SUBITEM; // 0x00030001 — about to paint one column
 // NMCUSTOMDRAW — the base custom-draw payload every NM_CUSTOMDRAW lParam points at (commctrl.h tag
 // _NMCUSTOMDRAW). x64 layout (extern, pointer/8-byte fields force padding): hdr(0,24) dwDrawStage(24,4)
 // pad(28,4) hdc(32,8) rc(40,16) dwItemSpec(56,8) uItemState(64,4) pad(68,4) lItemlParam(72,8) = 80 bytes.
@@ -485,6 +493,65 @@ const NMTVLVCUSTOMDRAW = extern struct {
     clrText: DWORD,   // COLORREF for the item's foreground text (write at CDDS_ITEMPREPAINT)
     clrTextBk: DWORD, // COLORREF for the item's background
 };
+// NMLVCUSTOMDRAW — the LISTVIEW custom-draw payload (commctrl.h tagNMLVCUSTOMDRAW). The prefix matches
+// NMTVLVCUSTOMDRAW (clrText@80, clrTextBk@84); the LISTVIEW additionally carries `iSubItem` (the 0-based
+// column) at offset 88, read at CDDS_SUBITEMPREPAINT to theme each column (task 01KW49SRT). The real
+// struct has more trailing fields (dwItemType, clrFace, iIconEffect, …); we never read past iSubItem.
+// GUESS-LIST: iSubItem@88 transcribed from commctrl.h — the clrText/clrTextBk prefix is offset-tested.
+const NMLVCUSTOMDRAW = extern struct {
+    nmcd: NMCUSTOMDRAW, // 0..80
+    clrText: DWORD,     // 80
+    clrTextBk: DWORD,   // 84
+    iSubItem: i32,      // 88 — the column at CDDS_SUBITEMPREPAINT (item stage carries iSubItem == 0)
+};
+comptime {
+    // ABI guard (checked at win32-target compile time): clrText/clrTextBk must overlay the same words as
+    // NMTVLVCUSTOMDRAW, and iSubItem must sit immediately after them at offset 88.
+    std.debug.assert(@offsetOf(NMLVCUSTOMDRAW, "clrText") == 80);
+    std.debug.assert(@offsetOf(NMLVCUSTOMDRAW, "clrTextBk") == 84);
+    std.debug.assert(@offsetOf(NMLVCUSTOMDRAW, "iSubItem") == 88);
+}
+
+// ── NM_CUSTOMDRAW themed TOOLBAR / TRACKBAR / HEADER path (commctrl.h) — task 01KW49SRZ ───────────────
+// Extends the tree/list themed custom-draw to the remaining native control kinds so a `Theme` paints a
+// UNIFORM surface across every comctl32 class. The toolbar carries its colors in a richer payload
+// (NMTBCUSTOMDRAW); the trackbar + header have NO color fields, so the parent paints them with GDI.
+//
+// NMTBCUSTOMDRAW — the ToolbarWindow32 custom-draw payload (commctrl.h tag _NMTBCUSTOMDRAW). x64 layout
+// (the three leading HANDLEs force 8-byte alignment, so the COLORREF run starts at offset 104):
+//   nmcd(0,80) hbrMonoDither(80,8) hbrLines(88,8) hpenLines(96,8) clrText(104,4) clrMark(108,4)
+//   clrTextHighlight(112,4) clrBtnFace(116,4) clrBtnHighlight(120,4) clrHighlightHotTrack(124,4)
+//   rcText(128,16) nStringBkMode(144,4) nHLStringBkMode(148,4) iListGap(152,4) = 156, padded to 160.
+// GUESS-LIST: the whole struct + the TBCDRF_* return flags — transcribed from commctrl.h, win32-verified.
+const NMTBCUSTOMDRAW = extern struct {
+    nmcd: NMCUSTOMDRAW,           // 0..80
+    hbrMonoDither: ?*anyopaque,   // 80  HBRUSH (mono-dither brush; unused)
+    hbrLines: ?*anyopaque,        // 88  HBRUSH (etched-line brush; unused)
+    hpenLines: ?*anyopaque,       // 96  HPEN  (etched-line pen; unused)
+    clrText: DWORD,               // 104 button label text
+    clrMark: DWORD,               // 108 marked-button color (unused)
+    clrTextHighlight: DWORD,      // 112 text on a highlighted button (unused)
+    clrBtnFace: DWORD,            // 116 the button face fill
+    clrBtnHighlight: DWORD,       // 120 a pressed/checked button fill
+    clrHighlightHotTrack: DWORD,  // 124 a hot-tracked (hovered) button fill
+    rcText: RECT,                 // 128..144 the label rect (unused; we don't relayout text)
+    nStringBkMode: i32,           // 144 TRANSPARENT/OPAQUE for the string bg (unused)
+    nHLStringBkMode: i32,         // 148 the highlighted-string bg mode (unused)
+    iListGap: i32,                // 152 list-style icon↔text gap (unused)
+};
+comptime {
+    std.debug.assert(@offsetOf(NMTBCUSTOMDRAW, "clrText") == 104);
+    std.debug.assert(@offsetOf(NMTBCUSTOMDRAW, "clrBtnFace") == 116);
+    std.debug.assert(@offsetOf(NMTBCUSTOMDRAW, "clrHighlightHotTrack") == 124);
+}
+// TBCDRF_* — toolbar custom-draw return flags ORed onto the LRESULT to make the toolbar HONOR our colors
+// (without USECDCOLORS the clr* fields are ignored). commctrl.h. GUESS-LIST.
+const TBCDRF_HILITEHOTTRACK: LRESULT = 0x00020000; // use clrHighlightHotTrack for the hot button
+const TBCDRF_USECDCOLORS: LRESULT = 0x00800000;    // honor the clr* fields we wrote in NMTBCUSTOMDRAW
+// Trackbar custom-draw part ids carried in NMCUSTOMDRAW.dwItemSpec (commctrl.h TBCD_*). GUESS-LIST.
+const TBCD_TICS: usize = 0x0001;    // the tick-mark gutter
+const TBCD_THUMB: usize = 0x0002;   // the draggable thumb
+const TBCD_CHANNEL: usize = 0x0003; // the groove the thumb slides in
 
 // ── owner-draw bridge (DIB blit of a composite's cell render) — GDI structs/consts (wingdi.h). ──────
 const BI_RGB: DWORD = 0; // an uncompressed RGB DIB
@@ -808,6 +875,10 @@ const WidgetEntry = struct {
     /// Rebar child toolbars are positioned by the rebar itself (band geometry); `relayout` skips their
     /// MoveWindow call to avoid clobbering the rebar's internal band layout.
     rebar_child: bool = false,
+    /// For a themed `.table` (SysListView32): the HWND of its embedded SysHeader32 column-header band
+    /// (fetched via LVM_GETHEADER at realize). `null` for every other kind. The NM_CUSTOMDRAW handler
+    /// matches a header notification's `hwndFrom` against this so the header paints in the theme too.
+    header_hwnd: HWND = null,
 };
 
 // A menu leaf's recorded command: the action to run + its opaque ctx. The id it lives at is its index in
@@ -1080,6 +1151,93 @@ fn paintThemedButton(hdc: HDC, rc: RECT, colors: ThemedButtonColors, focused: bo
 // ThemedItemColors + themedItemColors: definitions in win32_theme.zig (re-exported here).
 pub const ThemedItemColors = win32_theme.ThemedItemColors;
 pub const themedItemColors = win32_theme.themedItemColors;
+// ThemedToolbar/Trackbar color helpers (re-exported from the pure, host-tested win32_theme module).
+pub const ThemedToolbarColors = win32_theme.ThemedToolbarColors;
+pub const themedToolbarColors = win32_theme.themedToolbarColors;
+pub const ThemedTrackbarColors = win32_theme.ThemedTrackbarColors;
+pub const themedTrackbarColors = win32_theme.themedTrackbarColors;
+
+/// Read the `dwDrawStage` from an NM_CUSTOMDRAW lParam (every payload begins with NMCUSTOMDRAW), so the
+/// dispatcher can branch on the stage before casting to the per-control payload struct.
+fn stageOf(lp: LPARAM) DWORD {
+    const base: *const NMCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
+    return base.dwDrawStage;
+}
+
+/// Fill `rc` in `hdc` with a solid brush of GDI `color`. The trackbar + header themed custom-draw paths
+/// have no color fields in their payload, so they paint surfaces directly. GDI-only; not host-testable.
+fn fillRectColor(hdc: HDC, rc: RECT, color: u32) void {
+    if (CreateSolidBrush(color)) |br| {
+        var r = rc;
+        _ = FillRect(hdc, &r, br);
+        _ = DeleteObject(br);
+    }
+}
+
+/// Theme a `ToolbarWindow32` custom-draw (NMTBCUSTOMDRAW). At prepaint ask for per-item callbacks; at
+/// item-prepaint write the four button COLORREFs and return USECDCOLORS so the toolbar honors them.
+/// `lp` is the WM_NOTIFY lParam (the live NMTBCUSTOMDRAW). GDI-touching → win32-only, not host-testable.
+fn themeToolbarCustomDraw(th: *const prism.Theme, lp: LPARAM, stage: DWORD) LRESULT {
+    switch (stage) {
+        CDDS_PREPAINT => return CDRF_NOTIFYITEMDRAW,
+        CDDS_ITEMPREPAINT => {
+            const cd: *NMTBCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
+            const colors = themedToolbarColors(th);
+            cd.clrText = colors.text;
+            cd.clrBtnFace = colors.btn_face;
+            cd.clrBtnHighlight = colors.btn_highlight;
+            cd.clrHighlightHotTrack = colors.hot_track;
+            // USECDCOLORS makes the toolbar use our clr* fields; HILITEHOTTRACK uses clrHighlightHotTrack.
+            return CDRF_NEWFONT | TBCDRF_USECDCOLORS | TBCDRF_HILITEHOTTRACK;
+        },
+        else => return CDRF_DODEFAULT,
+    }
+}
+
+/// Theme an `msctls_trackbar32` custom-draw. The payload is the bare NMCUSTOMDRAW (no color fields), so
+/// we FillRect the channel + thumb parts ourselves (dwItemSpec names the part) and SKIPDEFAULT those;
+/// the tick gutter falls through. `lp` is the live NMCUSTOMDRAW. GDI-touching → win32-only.
+fn themeTrackbarCustomDraw(th: *const prism.Theme, lp: LPARAM, stage: DWORD) LRESULT {
+    switch (stage) {
+        CDDS_PREPAINT => return CDRF_NOTIFYITEMDRAW,
+        CDDS_ITEMPREPAINT => {
+            const cd: *const NMCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
+            const colors = themedTrackbarColors(th);
+            switch (cd.dwItemSpec) {
+                TBCD_CHANNEL => {
+                    fillRectColor(cd.hdc, cd.rc, colors.channel);
+                    return CDRF_SKIPDEFAULT;
+                },
+                TBCD_THUMB => {
+                    fillRectColor(cd.hdc, cd.rc, colors.thumb);
+                    return CDRF_SKIPDEFAULT;
+                },
+                else => return CDRF_DODEFAULT, // tics: leave to the control
+            }
+        },
+        else => return CDRF_DODEFAULT,
+    }
+}
+
+/// Theme a `SysHeader32` (the listview column-header band) custom-draw. The payload is the bare
+/// NMCUSTOMDRAW: at item-prepaint we FillRect the header-cell background, set the text fg/bg, and return
+/// CDRF_NEWFONT so the control draws its label text in our colors. A header is non-selectable, so it uses
+/// the unselected-row surface (`themedItemColors(theme, false)`). `lp` is the live NMCUSTOMDRAW. win32-only.
+fn themeHeaderCustomDraw(th: *const prism.Theme, lp: LPARAM) LRESULT {
+    const cd: *const NMCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
+    switch (cd.dwDrawStage) {
+        CDDS_PREPAINT => return CDRF_NOTIFYITEMDRAW,
+        CDDS_ITEMPREPAINT => {
+            const colors = themedItemColors(th, false); // fg-on-bg surface (a header isn't a selection)
+            fillRectColor(cd.hdc, cd.rc, colors.text_bk);
+            _ = SetTextColor(cd.hdc, colors.text);
+            _ = SetBkColor(cd.hdc, colors.text_bk);
+            _ = SetBkMode(cd.hdc, TRANSPARENT_BK);
+            return CDRF_NEWFONT;
+        },
+        else => return CDRF_DODEFAULT,
+    }
+}
 
 const class_name = std.unicode.utf8ToUtf16LeStringLiteral("PrismWindow");
 var class_registered = false;
@@ -1176,30 +1334,9 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             if (windowFromHwnd(hwnd)) |w| {
                 const nm: *const NMHDR = @ptrFromInt(@as(usize, @bitCast(lparam)));
                 if (nm.code == NM_CUSTOMDRAW) {
-                    // Themed common-control (tree/list) row paint. We steer the custom-draw protocol:
-                    //   • CDDS_PREPAINT     → ask for per-item callbacks (CDRF_NOTIFYITEMDRAW).
-                    //   • CDDS_ITEMPREPAINT → overwrite the row's text/bg COLORREFs from the theme, then
-                    //     CDRF_NEWFONT so the control repaints with them.
-                    // Non-themed controls (theme_ptr null / wrong kind) fall through to CDRF_DODEFAULT.
-                    if (w.widgetByHwnd(nm.hwndFrom)) |e| {
-                        if (e.themed_customdraw) {
-                            if (e.theme_ptr) |th| {
-                                const cd: *NMTVLVCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lparam)));
-                                switch (cd.nmcd.dwDrawStage) {
-                                    CDDS_PREPAINT => return CDRF_NOTIFYITEMDRAW,
-                                    CDDS_ITEMPREPAINT => {
-                                        const selected = (cd.nmcd.uItemState & CDIS_SELECTED) != 0;
-                                        const colors = themedItemColors(th, selected);
-                                        cd.clrText = colors.text;
-                                        cd.clrTextBk = colors.text_bk;
-                                        return CDRF_NEWFONT;
-                                    },
-                                    else => return CDRF_DODEFAULT,
-                                }
-                            }
-                        }
-                    }
-                    return CDRF_DODEFAULT;
+                    // Themed common-control paint. Each native class carries its colors differently, so
+                    // the protocol is dispatched by the realized control kind in `handleCustomDraw`.
+                    return w.handleCustomDraw(nm.hwndFrom, lparam);
                 }
                 if (nm.code == TCN_SELCHANGE) {
                     w.onTabSelChange(nm.hwndFrom);
@@ -1956,10 +2093,12 @@ pub const Window = struct {
             // BS_PUSHBUTTON style with BS_OWNERDRAW so the parent window handles all painting via
             // WM_DRAWITEM. Only `.button` kind is owner-drawn here; other kinds are a follow-on.
             const is_themed_button = (spec.kind == .button and spec.theme != null);
-            // Themed common controls (tree/list): no BS_OWNERDRAW flip — comctl32 classes can't be
-            // owner-drawn that way. Instead the parent honors the theme per-row via NM_CUSTOMDRAW
-            // (handled in WM_NOTIFY). We only need to remember the theme + flag the entry here.
-            const is_themed_customdraw = ((spec.kind == .tree or spec.kind == .table) and spec.theme != null);
+            // Themed common controls: no BS_OWNERDRAW flip — comctl32 classes can't be owner-drawn that
+            // way. Instead the parent honors the theme via NM_CUSTOMDRAW (handled in WM_NOTIFY → the
+            // `handleCustomDraw` dispatcher). We only need to remember the theme + flag the entry here.
+            // tree/list theme their rows; trackbar (.slider) + toolbar theme their parts (task 01KW49SRZ).
+            const is_themed_customdraw = ((spec.kind == .tree or spec.kind == .table or
+                spec.kind == .slider or spec.kind == .toolbar) and spec.theme != null);
             if (is_themed_button) {
                 // Clear the button-class style bits and set BS_OWNERDRAW (= 0x0B). WS_CHILD | WS_VISIBLE
                 // are not button-style bits; mask them out, keep them, and OR in BS_OWNERDRAW.
@@ -1988,6 +2127,9 @@ pub const Window = struct {
             );
             if (child != null) {
                 if (GetStockObject(DEFAULT_GUI_FONT)) |font| _ = SendMessageW(child, WM_SETFONT, @intFromPtr(font), 1);
+                // A themed `.table`'s embedded column header (SysHeader32) HWND, captured below for the
+                // NM_CUSTOMDRAW header-theming path. `null` for every other kind.
+                var table_header_hwnd: HWND = null;
                 switch (spec.kind) {
                     .label, .button, .edit, .group => {}, // caption-only: set by the window text already
                     .checkbox, .radio => if (spec.checked) {
@@ -2024,7 +2166,14 @@ pub const Window = struct {
                         setStatusParts(child, sb);
                     },
                     .tree => populateTree(child, spec.tree_nodes),
-                    .table => populateTable(child, spec.columns, spec.table_rows, spec.selected),
+                    .table => {
+                        populateTable(child, spec.columns, spec.table_rows, spec.selected);
+                        // The header is the listview's own child; record its HWND so a header NM_CUSTOMDRAW
+                        // (if forwarded to us) themes via `themeForHeaderHwnd`. LVM_GETHEADER → HWND.
+                        if (is_themed_customdraw) {
+                            table_header_hwnd = @ptrFromInt(@as(usize, @bitCast(SendMessageW(child, LVM_GETHEADER, 0, 0))));
+                        }
+                    },
                     .scrollbar => {
                         // Set range + page + initial position via SetScrollInfo (SIF_ALL). The control
                         // redraws itself once positioned. The axis style was already injected above.
@@ -2083,7 +2232,16 @@ pub const Window = struct {
                     // then populate the button strip and record one entry PER CHILD so WM_COMMAND(id) routes
                     // to the right prism child. Children are NOT separately realized (we stop the recursion).
                     if (self.n_widgets < self.widgets.len) {
-                        self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .toolbar, .tab_page = self.realize_tab_page };
+                        // The toolbar ROOT entry carries the themed-customdraw flag (its HWND is what
+                        // NM_CUSTOMDRAW reports as hwndFrom; `widgetByHwnd` returns this first-pushed entry).
+                        self.widgets[self.n_widgets] = .{
+                            .control = c,
+                            .hwnd = child,
+                            .kind = .toolbar,
+                            .themed_customdraw = is_themed_customdraw,
+                            .theme_ptr = if (is_themed_customdraw) spec.theme else null,
+                            .tab_page = self.realize_tab_page,
+                        };
                         self.n_widgets += 1;
                     }
                     // Button ids begin AFTER the toolbar entry itself. The first child button gets id
@@ -2167,6 +2325,7 @@ pub const Window = struct {
                             .themed_customdraw = is_themed_customdraw,
                             .theme_ptr = if (is_themed_button or is_themed_customdraw) spec.theme else null,
                             .tab_page = self.realize_tab_page,
+                            .header_hwnd = table_header_hwnd, // non-null only for a themed `.table`
                         };
                         self.n_widgets += 1;
                     }
@@ -2573,6 +2732,85 @@ pub const Window = struct {
             if (e.hwnd == hwnd) return e;
         }
         return null;
+    }
+
+    /// The theme of the realized `.table` whose embedded SysHeader32 is `from`, or null. Used by the
+    /// NM_CUSTOMDRAW handler to theme a column-header notification (its `hwndFrom` is the header, NOT the
+    /// listview, so `widgetByHwnd` won't match it — we scan the recorded `header_hwnd` instead).
+    fn themeForHeaderHwnd(self: *Window, from: HWND) ?*const prism.Theme {
+        if (from == null) return null;
+        for (self.widgets[0..self.n_widgets]) |e| {
+            if (e.themed_customdraw and e.header_hwnd != null and e.header_hwnd == from) return e.theme_ptr;
+        }
+        return null;
+    }
+
+    /// Dispatch an NM_CUSTOMDRAW (sent for a themed common control) by the realized control kind. Each
+    /// native class carries its draw colors in a different payload, so the protocol differs per kind:
+    ///   • tree  — color the whole item at item-prepaint (clrText/clrTextBk), CDRF_NEWFONT.
+    ///   • table — report mode paints only column 0 at the item stage; ask for per-subitem callbacks and
+    ///             theme EACH column at sub-item-prepaint so the whole row is themed (task 01KW49SRT).
+    ///   • toolbar — write the NMTBCUSTOMDRAW button colors + USECDCOLORS (task 01KW49SRZ).
+    ///   • slider  — FillRect the trackbar channel/thumb (no color fields) (task 01KW49SRZ).
+    /// A header notification (the listview's column band) is matched separately via `themeForHeaderHwnd`.
+    /// Non-themed controls / unmatched senders fall through to CDRF_DODEFAULT (the OS default paint).
+    fn handleCustomDraw(self: *Window, from: HWND, lp: LPARAM) LRESULT {
+        if (self.widgetByHwnd(from)) |e| {
+            if (e.themed_customdraw) {
+                if (e.theme_ptr) |th| {
+                    const stage = stageOf(lp);
+                    switch (e.kind) {
+                        .tree => switch (stage) {
+                            CDDS_PREPAINT => return CDRF_NOTIFYITEMDRAW,
+                            CDDS_ITEMPREPAINT => {
+                                const cd: *NMTVLVCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
+                                const selected = (cd.nmcd.uItemState & CDIS_SELECTED) != 0;
+                                const colors = themedItemColors(th, selected);
+                                cd.clrText = colors.text;
+                                cd.clrTextBk = colors.text_bk;
+                                return CDRF_NEWFONT;
+                            },
+                            else => return CDRF_DODEFAULT,
+                        },
+                        .table => {
+                            const cd: *NMLVCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
+                            switch (stage) {
+                                CDDS_PREPAINT => return CDRF_NOTIFYITEMDRAW,
+                                CDDS_ITEMPREPAINT => {
+                                    // Set the row's column-0 colors AND request per-column callbacks so the
+                                    // whole row is themed (report mode only paints column 0 at this stage).
+                                    const selected = (cd.nmcd.uItemState & CDIS_SELECTED) != 0;
+                                    const colors = themedItemColors(th, selected);
+                                    cd.clrText = colors.text;
+                                    cd.clrTextBk = colors.text_bk;
+                                    return CDRF_NEWFONT | CDRF_NOTIFYSUBITEMDRAW;
+                                },
+                                CDDS_SUBITEMPREPAINT => {
+                                    // One column's cell. The themed surface is uniform, so every subitem
+                                    // gets the row's themed colors (full-row theming). `cd.iSubItem` names
+                                    // the column if a future per-column tint is wanted.
+                                    const selected = (cd.nmcd.uItemState & CDIS_SELECTED) != 0;
+                                    const colors = themedItemColors(th, selected);
+                                    cd.clrText = colors.text;
+                                    cd.clrTextBk = colors.text_bk;
+                                    return CDRF_NEWFONT;
+                                },
+                                else => return CDRF_DODEFAULT,
+                            }
+                        },
+                        .toolbar => return themeToolbarCustomDraw(th, lp, stage),
+                        .slider => return themeTrackbarCustomDraw(th, lp, stage),
+                        else => return CDRF_DODEFAULT,
+                    }
+                }
+            }
+        }
+        // The listview's column header is a child of the listview (not our window); a forwarded/subclassed
+        // header custom-draw matches by the recorded header HWND. (OPEN_QUESTION: on real Windows the
+        // header notifies the listview parent, so delivery here likely needs listview subclassing — see
+        // the slice's guess-list. The handler is in place for when the notification reaches us.)
+        if (self.themeForHeaderHwnd(from)) |th| return themeHeaderCustomDraw(th, lp);
+        return CDRF_DODEFAULT;
     }
 
     /// Find a realized widget entry by its `buddy_hwnd` (the companion HWND, e.g. the updown spinner for
