@@ -8,6 +8,20 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — SplitView: configurable divider width (`divider`, default 1; 0 = adjacent panes) (2026-07-01, `main`)
+Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
+- **`SplitView.divider: u16 = 1`** — the main-axis extent reserved for the sash between the two panes.
+  The default `1` is the existing 1-cell draggable divider (every current consumer is byte-unchanged —
+  `firstExtent`/`secondExtent` now take the width, and at `divider == 1` reduce to the old `extent - 1` /
+  `+| 1` math). `divider = 0` makes the panes **adjacent**: `first = floor(ratio·extent)`, `second` the
+  remainder, no gap, no drawn divider (render + pixel-sash skip it), not draggable (empty sash hit-range).
+  This is exactly a gapless binary split — what the compositor's tiling-as-prism tree (01KWDF1HZ) needs to
+  produce pane rects pixel-identical to the bespoke `compositor_core` `Tree`; a themed pane gap is
+  `divider > 1` (the drag hit-range widens to the whole sash span). Threaded through measure / arrange /
+  render / `onPointerDown` / `onPointerMove` / the pixel `paint` sash.
+- 2 tests: `divider = 0` → adjacent panes covering the full extent + not draggable; `divider = 2` → a
+  2-cell gap with the sash draggable across its whole span.
+
 ## prism — WindowLeaf: the opaque-pixel tiling leaf (tiling-as-prism keystone) (2026-07-01, `main`)
 Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
 - **`WindowLeaf` — a geometry-only tiling leaf** (01KWDF1HT, `controls/window_leaf.zig`; exported through

@@ -48,6 +48,12 @@ pub const SplitView = struct {
     ratio: f32 = 0.5,
     /// Minimum fraction for each pane (clamped to keep them both visible).
     min_ratio: f32 = 0.1,
+    /// Main-axis extent reserved for the divider/sash between the two panes, in layout units. The
+    /// DEFAULT `1` is the 1-cell draggable divider (unchanged for every existing consumer). `0` makes the
+    /// panes **adjacent** (no gap, no drawn divider, not draggable) — `first` gets `floor(ratio·extent)`,
+    /// `second` the remainder — which a pixel-exact tiler wants (it matches a gapless binary split; the
+    /// compositor's tiling-as-prism tree sets this). A themed pane gap is `divider > 1`.
+    divider: u16 = 1,
     /// Keyboard nudge step per keypress (fraction of the [0, 1] range).
     step: f32 = 0.05,
     /// True while a pointer-drag of the divider is in progress.
@@ -92,16 +98,18 @@ pub const SplitView = struct {
     pub fn onPointerDown(self: *SplitView, x: u16, y: u16) bool {
         const r = self.control.rect;
         if (!r.contains(x, y)) return false;
+        // The sash occupies [div, div+divider) on the main axis; a `divider == 0` split has an EMPTY
+        // sash range so it is never draggable (adjacent panes). divider == 1 reduces to `== div` (unchanged).
         const on_divider = switch (self.orientation) {
             .horizontal => blk: {
-                const first_w = firstExtent(r.w, self.clampRatio(self.ratio));
+                const first_w = firstExtent(r.w, self.clampRatio(self.ratio), self.divider);
                 const div_x = r.x +| first_w;
-                break :blk x == div_x;
+                break :blk x >= div_x and x < div_x +| self.divider;
             },
             .vertical => blk: {
-                const first_h = firstExtent(r.h, self.clampRatio(self.ratio));
+                const first_h = firstExtent(r.h, self.clampRatio(self.ratio), self.divider);
                 const div_y = r.y +| first_h;
-                break :blk y == div_y;
+                break :blk y >= div_y and y < div_y +| self.divider;
             },
         };
         if (on_divider) {
@@ -120,16 +128,16 @@ pub const SplitView = struct {
         const r = self.control.rect;
         switch (self.orientation) {
             .horizontal => {
-                if (r.w < 2) return;
-                const pool: f32 = @floatFromInt(r.w - 1);
+                if (r.w <= self.divider) return;
+                const pool: f32 = @floatFromInt(r.w -| self.divider);
                 // Clamp x to [r.x, r.x + r.w) before computing offset to avoid underflow.
                 const px: u16 = std.math.clamp(x, r.x, r.x +| r.w -| 1);
                 const offset: f32 = @floatFromInt(px - r.x);
                 self.setRatio(offset / pool);
             },
             .vertical => {
-                if (r.h < 2) return;
-                const pool: f32 = @floatFromInt(r.h - 1);
+                if (r.h <= self.divider) return;
+                const pool: f32 = @floatFromInt(r.h -| self.divider);
                 const py: u16 = std.math.clamp(y, r.y, r.y +| r.h -| 1);
                 const offset: f32 = @floatFromInt(py - r.y);
                 self.setRatio(offset / pool);
@@ -158,9 +166,9 @@ pub const SplitView = struct {
 
         switch (self.orientation) {
             .horizontal => {
-                // Main axis = width; divider takes 1 column.
-                const first_w = firstExtent(avail.w, self.clampRatio(self.ratio));
-                const second_w = secondExtent(avail.w, first_w);
+                // Main axis = width; divider takes `self.divider` columns.
+                const first_w = firstExtent(avail.w, self.clampRatio(self.ratio), self.divider);
+                const second_w = secondExtent(avail.w, first_w, self.divider);
                 const first_size = self.first.measure(.{ .w = first_w, .h = avail.h }, ctx);
                 const second_size = self.second.measure(.{ .w = second_w, .h = avail.h }, ctx);
                 return .{
@@ -169,9 +177,9 @@ pub const SplitView = struct {
                 };
             },
             .vertical => {
-                // Main axis = height; divider takes 1 row.
-                const first_h = firstExtent(avail.h, self.clampRatio(self.ratio));
-                const second_h = secondExtent(avail.h, first_h);
+                // Main axis = height; divider takes `self.divider` rows.
+                const first_h = firstExtent(avail.h, self.clampRatio(self.ratio), self.divider);
+                const second_h = secondExtent(avail.h, first_h, self.divider);
                 const first_size = self.first.measure(.{ .w = avail.w, .h = first_h }, ctx);
                 const second_size = self.second.measure(.{ .w = avail.w, .h = second_h }, ctx);
                 return .{
@@ -194,16 +202,16 @@ pub const SplitView = struct {
                     self.second.arrange(.{ .x = final.x, .y = final.y, .w = 0, .h = final.h });
                     return;
                 }
-                const first_w = firstExtent(final.w, self.clampRatio(self.ratio));
-                const second_w = secondExtent(final.w, first_w);
-                // divider is at x = final.x + first_w (1 cell wide), drawn in render
+                const first_w = firstExtent(final.w, self.clampRatio(self.ratio), self.divider);
+                const second_w = secondExtent(final.w, first_w, self.divider);
+                // divider occupies `self.divider` cells at x = final.x + first_w (drawn in render; 0 = none)
                 self.first.arrange(.{
                     .x = final.x,
                     .y = final.y,
                     .w = first_w,
                     .h = final.h,
                 });
-                const second_x = final.x +| first_w +| 1; // skip the divider cell
+                const second_x = final.x +| first_w +| self.divider; // skip the divider cells
                 self.second.arrange(.{
                     .x = second_x,
                     .y = final.y,
@@ -217,15 +225,15 @@ pub const SplitView = struct {
                     self.second.arrange(.{ .x = final.x, .y = final.y, .w = final.w, .h = 0 });
                     return;
                 }
-                const first_h = firstExtent(final.h, self.clampRatio(self.ratio));
-                const second_h = secondExtent(final.h, first_h);
+                const first_h = firstExtent(final.h, self.clampRatio(self.ratio), self.divider);
+                const second_h = secondExtent(final.h, first_h, self.divider);
                 self.first.arrange(.{
                     .x = final.x,
                     .y = final.y,
                     .w = final.w,
                     .h = first_h,
                 });
-                const second_y = final.y +| first_h +| 1; // skip the divider row
+                const second_y = final.y +| first_h +| self.divider; // skip the divider rows
                 self.second.arrange(.{
                     .x = final.x,
                     .y = second_y,
@@ -248,10 +256,10 @@ pub const SplitView = struct {
 
         switch (self.orientation) {
             .horizontal => {
-                // Vertical divider bar: one column, full height.
-                const first_w = firstExtent(r.w, self.clampRatio(self.ratio));
+                // Vertical divider bar: `self.divider` columns, full height (none when divider == 0).
+                const first_w = firstExtent(r.w, self.clampRatio(self.ratio), self.divider);
                 const div_x = r.x +| first_w;
-                if (div_x < r.x +| r.w) {
+                if (self.divider > 0 and div_x < r.x +| r.w) {
                     const glyph: []const u8 = switch (tier) {
                         .ascii7 => "|",
                         .cp437, .unicode => "\xe2\x94\x82", // U+2502 │
@@ -264,10 +272,10 @@ pub const SplitView = struct {
                 }
             },
             .vertical => {
-                // Horizontal divider bar: one row, full width.
-                const first_h = firstExtent(r.h, self.clampRatio(self.ratio));
+                // Horizontal divider bar: `self.divider` rows, full width (none when divider == 0).
+                const first_h = firstExtent(r.h, self.clampRatio(self.ratio), self.divider);
                 const div_y = r.y +| first_h;
-                if (div_y < r.y +| r.h) {
+                if (self.divider > 0 and div_y < r.y +| r.h) {
                     const glyph: []const u8 = switch (tier) {
                         .ascii7 => "-",
                         .cp437, .unicode => "\xe2\x94\x80", // U+2500 ─
@@ -324,11 +332,12 @@ pub const SplitView = struct {
         const edge_br = bv.dark;
         const face = painter.resolveColor(theme.color(.border), false);
         const grip = @max(@as(u32, m.bevel_width) *| 2, 4); // sash thickness in px
+        if (self.divider == 0) return; // adjacent panes (gapless tiler): no sash to paint
 
         switch (self.orientation) {
             .horizontal => {
                 // Vertical sash: a grip-wide column, full height, centered on the divider line.
-                const first_w = firstExtent(rect.w, self.clampRatio(self.ratio));
+                const first_w = firstExtent(rect.w, self.clampRatio(self.ratio), self.divider);
                 const div_x = @as(u32, rect.x) +| @as(u32, first_w);
                 const sash = PixelRect{ .x = div_x, .y = rect.y, .w = grip, .h = rect.h };
                 painter.fillRect(sash, face);
@@ -336,7 +345,7 @@ pub const SplitView = struct {
             },
             .vertical => {
                 // Horizontal sash: a grip-tall row, full width, centered on the divider line.
-                const first_h = firstExtent(rect.h, self.clampRatio(self.ratio));
+                const first_h = firstExtent(rect.h, self.clampRatio(self.ratio), self.divider);
                 const div_y = @as(u32, rect.y) +| @as(u32, first_h);
                 const sash = PixelRect{ .x = rect.x, .y = div_y, .w = rect.w, .h = grip };
                 painter.fillRect(sash, face);
@@ -366,21 +375,21 @@ pub const SplitView = struct {
 
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────
 
-    /// The cells given to `first` along the main axis, given total `extent` and clamped `ratio`.
-    /// At least 0; at most `extent - 1` (leaving room for the 1-cell divider).
-    fn firstExtent(extent: u16, ratio: f32) u16 {
+    /// The cells given to `first` along the main axis, given total `extent`, clamped `ratio`, and the
+    /// `divider` width reserved between the panes. At least 0; at most `extent - divider`.
+    fn firstExtent(extent: u16, ratio: f32, divider: u16) u16 {
         if (extent == 0) return 0;
-        // Reserve 1 cell for the divider; distribute the rest.
-        const pool: u16 = if (extent > 1) extent - 1 else 0;
+        // Reserve `divider` cells for the sash (0 = adjacent panes); distribute the rest by ratio.
+        const pool: u16 = extent -| divider;
         const raw: u16 = @intFromFloat(@floor(ratio * @as(f32, @floatFromInt(pool))));
         return @min(raw, pool);
     }
 
-    /// The cells given to `second`: everything after `first` and the 1-cell divider.
-    fn secondExtent(extent: u16, first: u16) u16 {
-        // extent = first + 1 (divider) + second  →  second = extent - first - 1
-        if (extent <= first +| 1) return 0;
-        return extent - first - 1;
+    /// The cells given to `second`: everything after `first` and the `divider`-wide sash.
+    fn secondExtent(extent: u16, first: u16, divider: u16) u16 {
+        // extent = first + divider + second  →  second = extent - first - divider
+        if (extent <= first +| divider) return 0;
+        return extent - first - divider;
     }
 };
 
@@ -403,6 +412,48 @@ test "SplitView(horizontal): ratio=0.5 in 20 cols → first=9, divider=1, second
     // second starts at 9 + 1 (divider) = 10, gets 20 - 9 - 1 = 10
     try testing.expectEqual(@as(u16, 10), b.control.rect.x);
     try testing.expectEqual(@as(u16, 10), b.control.rect.w);
+}
+
+test "SplitView(horizontal): divider=0 → ADJACENT panes, no gap (the gapless-tiler case)" {
+    // divider=0 pools the whole extent: first = floor(0.5*20) = 10, second = 20 - 10 - 0 = 10, second at
+    // x = 10 (no divider skipped). The two panes are edge-to-edge and cover the full width — exactly a
+    // gapless binary split (what the compositor's tiling-as-prism tree wants).
+    var a = TextBlock.init("l");
+    var b = TextBlock.init("r");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.ratio = 0.5;
+    sv.divider = 0;
+    _ = sv.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    try testing.expectEqual(@as(u16, 0), a.control.rect.x);
+    try testing.expectEqual(@as(u16, 10), a.control.rect.w);
+    try testing.expectEqual(@as(u16, 10), b.control.rect.x); // adjacent — no divider cell skipped
+    try testing.expectEqual(@as(u16, 10), b.control.rect.w);
+    // Full coverage, no gap: first.x .. second.x+second.w spans the whole 20.
+    try testing.expectEqual(@as(u16, 20), b.control.rect.x + b.control.rect.w);
+    // A divider=0 split is not draggable (empty sash range).
+    try testing.expect(!sv.onPointerDown(10, 2));
+}
+
+test "SplitView(horizontal): divider=2 → a 2-cell gap between panes" {
+    // pool = 20 - 2 = 18; first = floor(0.5*18) = 9; second = 20 - 9 - 2 = 9; second at x = 9 + 2 = 11.
+    var a = TextBlock.init("l");
+    var b = TextBlock.init("r");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.ratio = 0.5;
+    sv.divider = 2;
+    _ = sv.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    try testing.expectEqual(@as(u16, 9), a.control.rect.w);
+    try testing.expectEqual(@as(u16, 11), b.control.rect.x); // 9 + 2-cell divider
+    try testing.expectEqual(@as(u16, 9), b.control.rect.w);
+    // The wider sash is draggable across its whole 2-cell span (x=9 and x=10), not off it (x=8, x=11).
+    try testing.expect(sv.onPointerDown(9, 2));
+    sv.onPointerUp();
+    try testing.expect(sv.onPointerDown(10, 2));
+    sv.onPointerUp();
+    try testing.expect(!sv.onPointerDown(8, 2));
+    try testing.expect(!sv.onPointerDown(11, 2));
 }
 
 test "SplitView(horizontal): ratio=0.0 → clamped to min_ratio=0.1" {
