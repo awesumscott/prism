@@ -115,6 +115,7 @@ pub const ReplTyped = @import("repl.zig").ReplTyped;
 // ── embedded remote-projection control + its prism-pure consumer core (semantic-embed.md S1) ───────
 pub const RemotePane = @import("remote_pane.zig").RemotePane;
 pub const remote_pane = @import("remote_pane.zig"); // the reconstruct→render core: ReconNode/reconstruct/renderInto
+pub const WindowLeaf = @import("window_leaf.zig").WindowLeaf; // the opaque-pixel tiling leaf (tiling-as-prism.md keystone)
 
 test {
     _ = @import("text_block.zig");
@@ -166,4 +167,5 @@ test {
     _ = @import("repl.zig");
     _ = @import("rich_text.zig");
     _ = @import("remote_pane.zig");
+    _ = @import("window_leaf.zig");
 }

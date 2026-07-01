@@ -8,6 +8,32 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — WindowLeaf: the opaque-pixel tiling leaf (tiling-as-prism keystone) (2026-07-01, `main`)
+Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
+- **`WindowLeaf` — a geometry-only tiling leaf** (01KWDF1HT, `controls/window_leaf.zig`; exported through
+  the `controls` barrel + `prism.WindowLeaf`). The KEYSTONE of tiling-as-prism (`../../docs/design/tiling-as-prism.md`):
+  the leaf kind that lets a prism control tree drive the WM's tiling geometry for an ARBITRARY program, not
+  just a prism-native peer. Where its sibling `RemotePane` embeds a peer's *semantic* projection (useless for
+  a program that only blits pixels), `WindowLeaf` carries an OPAQUE window `handle` + an `epoch`, greedily
+  fills the pane its parent grants (measure returns `avail`, like RemotePane), and receives an arranged rect
+  the COMPOSITOR pixel-composites the window's backing into — exactly as `recomposeTilingBand` does today. It
+  paints NO cells: `render` is a deliberate no-op (the pane is a hole the compositor fills), so the whole file
+  is host-testable with zero syscalls. Lighter than the deferred `01KVQ9G85` opaque-pixel-embedding path
+  because the compositor already composites backings into rects — the only new substrate is a leaf that
+  *carries* a handle + receives a rect.
+- **The epoch guard** (tiling-as-prism.md open-question "WindowLeaf ↔ ring/backing lifecycle"). A window
+  handle is a winpool SLOT; a died-and-reused slot hosts a different incarnation with a bumped `WinInfo.epoch`
+  (the compositor's `pane_win_epoch` axis). `isStale(current_epoch)` is the refusal a leaf makes when its
+  bound `epoch` no longer names the live incarnation — the compositor checks it before blitting so a stale
+  leaf can't composite the NEW window's backing into the OLD leaf's rect. `matches(handle, epoch)` is the
+  exact-identity predicate; `rebind` re-points a leaf at a fresh incarnation (invalidating for a re-blit).
+- **`WindowLeaf.fromControl(*Control) ?*WindowLeaf`** — the vtable-keyed downcast the compositor will use to
+  pick window leaves out of a mixed prism tiling tree (SplitView internal nodes, WindowLeaf/RemotePane
+  leaves) — the seam the follow-on compositor-side layout task (01KWDF1HZ) consumes to blit each leaf's pane.
+- 8 host tests: greedy measure, arranged `paneRect`, the no-cell render, the childless/`.region`/no-widget
+  shape, the epoch-guard staleness transition, rebind (+ its no-op case), the downcast (+ rejection of a
+  foreign control type), and composition as a real `SplitView` half producing arranged pane rects.
+
 ## prism — per-subtree incremental arrange (layout perf tail) (2026-06-30, `main`)
 Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
 - **`Control.arrange` memoizes per subtree** (01KWBWDEH) — the symmetric twin of the per-subtree

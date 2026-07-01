@@ -1,0 +1,224 @@
+//! `window_leaf` — the OPAQUE-PIXEL tiling leaf (tiling-as-prism.md §"Two pieces that aren't free" #1).
+//!
+//! `RemotePane` (its sibling in `remote_pane.zig`) embeds a peer's *semantic* projection — perfect for a
+//! prism-native peer, useless for a program that only blits pixels (a game, a raw-framebuffer app). General
+//! tiling needs the other leaf kind: a GEOMETRY-ONLY control that carries a window handle, receives an
+//! arranged rect from the prism layout pass, and lets the compositor pixel-composite that window's backing
+//! into the rect — exactly as `recomposeTilingBand` does today. This is the KEYSTONE of tiling-as-prism: it
+//! is what lets a prism control tree drive the WM's tiling geometry for an ARBITRARY program (not just prism
+//! peers), and it is the lighter half of the deferred `01KVQ9G85` opaque-pixel-embedding path — lighter
+//! because the compositor ALREADY composites window backings into rects; the only new work is letting a
+//! prism leaf CARRY a handle + receive an arranged rect, not a new pixel pipeline.
+//!
+//! **Platform-free, like every prism control.** `WindowLeaf` holds an OPAQUE `handle` (a compositor window
+//! id — prism never dereferences it) and an `epoch` (identity guard, below). It draws NOTHING on a cell
+//! `Surface`: its pixels are the remote window's backing, which only the compositor can blit. `render` is a
+//! deliberate no-op — the leaf contributes GEOMETRY (an arranged rect the compositor reads via `paneRect`),
+//! not cells. So the whole file is host-testable with zero syscalls: the tests assert the arranged rect, the
+//! greedy measure, the identity/epoch predicates, and the vtable-keyed downcast the compositor uses.
+//!
+//! **The epoch guard (tiling-as-prism.md open-question "WindowLeaf ↔ ring/backing lifecycle").** A window
+//! handle is a winpool SLOT; a died-and-reused slot hosts a DIFFERENT window incarnation with a bumped
+//! `WinInfo.epoch` (the compositor's `pane_win_epoch` axis, `user/compositor.zig`). A leaf bound to
+//! `(handle, epoch)` must therefore refuse to inherit a pane whose incarnation has moved on — else a stale
+//! leaf would composite the NEW window's backing into the OLD leaf's rect. `isStale(current_epoch)` is that
+//! refusal: the compositor checks it before blitting and skips (or rebinds) a stale leaf.
+
+const std = @import("std");
+const core = @import("../core/core.zig");
+
+const Control = core.Control;
+const Size = core.Size;
+const Rect = core.Rect;
+const Surface = core.Surface;
+
+/// A geometry-only tiling leaf: it carries a remote window's identity and receives an arranged rect, into
+/// which the COMPOSITOR (not this control) pixel-composites the window's backing. Composes like any other
+/// control — a `SplitView` half, a node in the WM's prism tiling tree — but paints no cells of its own.
+pub const WindowLeaf = struct {
+    control: Control,
+    /// The compositor window handle whose backing fills this leaf's arranged rect. Opaque to prism — it is
+    /// the winpool SLOT id the compositor blits from; prism never dereferences it. Addresses the window by
+    /// HANDLE, never by focus (the same discipline `RemotePane` follows: an embedded leaf is never `focused`).
+    handle: u32,
+    /// The winpool epoch (`WinInfo.epoch`, bumped per slot allocation) of the window incarnation this leaf
+    /// was bound to. The IDENTITY guard: a slot reused by a new window carries a different epoch, so a leaf
+    /// whose `epoch` no longer matches the live incarnation must not inherit the pane (`isStale`). Bound at
+    /// `init`/`rebind` time from the compositor's current epoch for `handle`.
+    epoch: u32,
+
+    const vtable = Control.VTable{
+        .measure = measureFn,
+        .arrange = arrangeFn,
+        .render = renderFn,
+        .children = childrenFn,
+        // NOT owner_draw and NOT a native widget: the leaf paints no cells and maps to no toolkit widget —
+        // its pixels are the remote window's backing, composited by the compositor into `control.rect`. A
+        // layout-only backend leaves it blank on purpose (the compositor fills it); the cell path is a no-op.
+    };
+
+    /// Bind a leaf to remote window `handle` at winpool incarnation `epoch`. Starts UNARRANGED (its rect is
+    /// the zero rect until the first `arrange` pass places it in the tiling tree).
+    pub fn init(handle: u32, epoch: u32) WindowLeaf {
+        return .{ .control = .{ .vtable = &vtable, .role = .region }, .handle = handle, .epoch = epoch };
+    }
+
+    /// Re-point this leaf at a (possibly new) window incarnation `(handle, epoch)` and mark it for repaint.
+    /// The reuse path: when a tiling slot is re-tenanted by a fresh incarnation, the layout tree keeps the
+    /// leaf node but rebinds its identity so `isStale` clears and the compositor resumes compositing. A
+    /// no-op rebind to the SAME identity does not invalidate (nothing changed).
+    pub fn rebind(self: *WindowLeaf, handle: u32, epoch: u32) void {
+        if (self.handle == handle and self.epoch == epoch) return;
+        self.handle = handle;
+        self.epoch = epoch;
+        self.control.invalidate(.visual); // identity changed ⇒ the compositor re-blits a different backing
+    }
+
+    /// True iff this leaf still names the incarnation `current_epoch` describes for its handle. The
+    /// compositor calls this before blitting: a mismatch means the slot was reused by a NEW window (a bumped
+    /// winpool epoch), so this leaf is STALE and must not composite the new window's backing into the old
+    /// leaf's rect — the guard against a died-and-reused handle inheriting a stale pane.
+    pub fn isStale(self: *const WindowLeaf, current_epoch: u32) bool {
+        return self.epoch != current_epoch;
+    }
+
+    /// True iff this leaf names exactly the incarnation `(handle, epoch)` — the identity match the compositor
+    /// uses to find the leaf for a given live window (handle AND epoch, so a reused slot never matches the
+    /// prior tenant's leaf).
+    pub fn matches(self: *const WindowLeaf, handle: u32, epoch: u32) bool {
+        return self.handle == handle and self.epoch == epoch;
+    }
+
+    /// The arranged rect the compositor pixel-composites the window backing into — the leaf's contribution to
+    /// the tiling geometry. Valid only after an `arrange` pass; the zero rect before then.
+    pub fn paneRect(self: *const WindowLeaf) Rect {
+        return self.control.rect;
+    }
+
+    /// Recover a `*WindowLeaf` from a `*Control` iff that control IS a window leaf (vtable-keyed downcast —
+    /// the same shape the pixel dispatcher uses to identify a control type). The compositor walks a mixed
+    /// prism tree (SplitView internal nodes, WindowLeaf / RemotePane leaves) and uses this to pick out the
+    /// leaves it must blit a window backing for, versus the nodes it only descends. Returns null for any
+    /// other control type.
+    pub fn fromControl(c: *Control) ?*WindowLeaf {
+        if (c.vtable != &vtable) return null;
+        return @fieldParentPtr("control", c);
+    }
+
+    // ── layout: greedy geometry, no cells ─────────────────────────────────────────────────────────────
+
+    fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
+        _ = c;
+        _ = ctx;
+        return avail; // greedy — the leaf fills whatever the parent grants (a SplitView half, the panel), the
+        // same greed as RemotePane: a window backing scales to its pane, it has no intrinsic cell size.
+    }
+    fn arrangeFn(c: *Control, final: Rect) void {
+        _ = c;
+        _ = final; // the base already stored `rect` (== the compositor's blit target); no sub-controls to place.
+    }
+    fn renderFn(c: *const Control, s: *Surface) void {
+        _ = c;
+        _ = s; // DELIBERATE no-op: the leaf's pixels are the remote window's backing, composited by the
+        // compositor into `control.rect`. On a cell Surface there is nothing to draw (an opaque pixel leaf
+        // has no semantic cell projection) — the rect is a hole the compositor fills, never garbage prism paints.
+    }
+    fn childrenFn(c: *const Control) []const *Control {
+        _ = c;
+        return &.{}; // a leaf: the window lives across the compositor boundary, not as prism child controls.
+    }
+};
+
+// ── host tests: geometry, the greedy measure, the epoch guard, and the compositor's downcast seam ───────
+const testing = std.testing;
+const cell = core.layout.cell;
+
+test "WindowLeaf: greedy measure fills the parent's grant (a window backing scales to its pane)" {
+    var leaf = WindowLeaf.init(7, 1);
+    const d = leaf.control.measure(.{ .w = 80, .h = 25 }, cell);
+    try testing.expectEqual(@as(u16, 80), d.w);
+    try testing.expectEqual(@as(u16, 25), d.h);
+}
+
+test "WindowLeaf: arrange stores the rect the compositor blits into (paneRect)" {
+    var leaf = WindowLeaf.init(7, 1);
+    try testing.expectEqual(Rect{}, leaf.paneRect()); // unarranged ⇒ the zero rect
+    leaf.control.arrange(.{ .x = 10, .y = 2, .w = 30, .h = 20 });
+    try testing.expectEqual(Rect{ .x = 10, .y = 2, .w = 30, .h = 20 }, leaf.paneRect());
+    try testing.expectEqual(leaf.control.rect, leaf.paneRect()); // paneRect IS the arranged rect
+}
+
+test "WindowLeaf: renders NOTHING on a cell surface (the compositor owns its pixels)" {
+    var leaf = WindowLeaf.init(3, 1);
+    leaf.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 10 });
+    var cells: [@as(usize, 20) * 10]core.Cell = [_]core.Cell{.{}} ** (@as(usize, 20) * 10);
+    var surface = Surface{ .cells = &cells, .w = 20, .h = 10 };
+    leaf.control.render(&surface); // must not crash; must paint no cells
+    var x: u16 = 0;
+    while (x < surface.w) : (x += 1) {
+        var y: u16 = 0;
+        while (y < surface.h) : (y += 1) try testing.expect(std.mem.eql(u8, surface.at(x, y).glyph(), " "));
+    }
+}
+
+test "WindowLeaf: it is a childless leaf, role .region, no native widget, not owner-draw" {
+    var leaf = WindowLeaf.init(1, 1);
+    try testing.expectEqual(@as(usize, 0), leaf.control.vtable.children(&leaf.control).len);
+    try testing.expectEqual(core.Role.region, leaf.control.role);
+    try testing.expect(leaf.control.vtable.widget == null);
+    try testing.expect(!leaf.control.vtable.owner_draw); // it draws no cells — pixels are the window backing
+}
+
+test "WindowLeaf: the epoch guard — a bumped incarnation makes the bound leaf stale" {
+    var leaf = WindowLeaf.init(5, 3); // handle 5, incarnation epoch 3
+    try testing.expect(leaf.matches(5, 3)); // exact identity
+    try testing.expect(!leaf.isStale(3)); // same incarnation ⇒ live, the compositor blits
+    // The slot 5 dies and is reused by a NEW window: the winpool epoch advances to 4.
+    try testing.expect(leaf.isStale(4)); // the leaf no longer names the live incarnation ⇒ do NOT inherit
+    try testing.expect(!leaf.matches(5, 4)); // and it is not the new incarnation's leaf
+    try testing.expect(!leaf.matches(6, 3)); // nor a different handle's
+}
+
+test "WindowLeaf: rebind re-points identity, clears staleness, invalidates for a re-blit" {
+    var leaf = WindowLeaf.init(5, 3);
+    leaf.control.needs_render = false; // simulate a clean, already-painted frame
+    leaf.rebind(5, 4); // slot 5 re-tenanted by the next incarnation
+    try testing.expect(leaf.matches(5, 4));
+    try testing.expect(!leaf.isStale(4)); // staleness cleared against the new live epoch
+    try testing.expect(leaf.control.needs_render); // identity changed ⇒ the compositor must re-composite
+
+    // A no-op rebind to the same identity does not invalidate (nothing to re-blit).
+    leaf.control.needs_render = false;
+    leaf.rebind(5, 4);
+    try testing.expect(!leaf.control.needs_render);
+}
+
+test "WindowLeaf.fromControl: vtable-keyed downcast finds a window leaf, rejects other controls" {
+    var leaf = WindowLeaf.init(9, 2);
+    const got = WindowLeaf.fromControl(&leaf.control) orelse return error.LeafNotRecognized;
+    try testing.expectEqual(@as(u32, 9), got.handle);
+    try testing.expectEqual(@as(u32, 2), got.epoch);
+
+    // A different control type (its own distinct vtable) is NOT a window leaf ⇒ null.
+    const TextBlock = @import("text_block.zig").TextBlock;
+    var tb = TextBlock.init("not a leaf");
+    try testing.expect(WindowLeaf.fromControl(&tb.control) == null);
+}
+
+test "WindowLeaf: composes as a SplitView half — the tiling tree receives a real arranged pane rect" {
+    // The keystone property: a WindowLeaf placed in a prism split gets a real arranged rect (the pane the
+    // compositor blits into), exactly like any other control composed into a SplitView.
+    const SplitView = @import("split_view.zig").SplitView;
+    var left = WindowLeaf.init(11, 1);
+    var right = WindowLeaf.init(22, 1);
+    var sv = SplitView.init(&left.control, &right.control);
+    sv.ratio = 0.5;
+    _ = sv.control.measure(.{ .w = 40, .h = 10 }, cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 10 });
+    // ratio 0.5 over 40 cols: firstExtent(40, 0.5) = floor(0.5*39) = 19; divider at x=19; second at x=20 w=20.
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 19, .h = 10 }, left.paneRect());
+    try testing.expectEqual(Rect{ .x = 20, .y = 0, .w = 20, .h = 10 }, right.paneRect());
+    // Each leaf still names its own window — the compositor blits handle 11 into the left pane, 22 into the right.
+    try testing.expectEqual(@as(u32, 11), left.handle);
+    try testing.expectEqual(@as(u32, 22), right.handle);
+}
