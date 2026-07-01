@@ -31,6 +31,11 @@ const uniform_grid = @import("uniform_grid.zig");
 pub const UniformGrid = uniform_grid.UniformGrid;
 pub const UniformGridChildAttrs = uniform_grid.UniformGridChildAttrs;
 
+const tile_box = @import("tile_box.zig");
+pub const TileBox = tile_box.TileBox;
+pub const TileOrientation = tile_box.Orientation; // distinct from StackPanel's `Orientation`
+pub const MAX_TILE_PEERS = tile_box.MAX_PEERS;
+
 test {
     _ = stack_panel;
     _ = grid;
@@ -38,4 +43,5 @@ test {
     _ = dock_panel;
     _ = wrap_panel;
     _ = uniform_grid;
+    _ = tile_box;
 }

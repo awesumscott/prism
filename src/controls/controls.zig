@@ -47,6 +47,9 @@ pub const WrapPanel = panels.WrapPanel;
 pub const WrapChildAttrs = panels.WrapChildAttrs;
 pub const UniformGrid = panels.UniformGrid;
 pub const UniformGridChildAttrs = panels.UniformGridChildAttrs;
+pub const TileBox = panels.TileBox;
+pub const TileOrientation = panels.TileOrientation;
+pub const MAX_TILE_PEERS = panels.MAX_TILE_PEERS;
 
 const decorators = @import("decorators/decorators.zig");
 pub const Border = decorators.Border;

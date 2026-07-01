@@ -139,6 +139,9 @@ pub const WrapPanel = controls.WrapPanel;
 pub const WrapChildAttrs = controls.WrapChildAttrs;
 pub const UniformGrid = controls.UniformGrid;
 pub const UniformGridChildAttrs = controls.UniformGridChildAttrs;
+pub const TileBox = controls.TileBox; // the WM tiling tree's mutable N-ary proportional container
+pub const TileOrientation = controls.TileOrientation; // TileBox axis (distinct from StackPanel Orientation)
+pub const MAX_TILE_PEERS = controls.MAX_TILE_PEERS;
 
 // ── long-tail controls (append-only; orchestrator may union-merge) ────────────────────────────────
 pub const Separator = controls.Separator;

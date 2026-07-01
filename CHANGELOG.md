@@ -8,6 +8,21 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — TileBox: a mutable N-ary proportional container for the WM tiling tree (2026-07-01, `main`)
+Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green — 10 host tests.
+- **`TileBox`** (`controls/panels/tile_box.zig`) — an N-ary layout container whose children **mutate at
+  runtime**: `orientation` + inline arrays of `*Control` + parallel star-**weights** + a `sash` size.
+  `arrange` sizes each peer `weight_i / Σweight` of the extent left after the sashes (rounding remainder
+  to the first peer, so peers tile the extent exactly), full cross extent. The mutation grammar the WM
+  gestures map onto: `insert`/`append` (equal peer), `removeAt`/`removeChild` (survivors auto-redistribute
+  because weights are relative), `move` (reorder carrying weight), `setWeight`, and `resizeBoundary` (shift
+  weight between two ADJACENT peers, pair-total held constant → only those two panes change, each clamped
+  ≥1). Poolable (inline arrays, no allocation) — it slots into the compositor's PrismTiling node pool as
+  the binary `SplitView` did. Why it exists: three equal tiles should be 33/33/33, not the binary tree's
+  50/25/25 nested split; drag-move/resize are clean over N-ary peers, fiddly over nested-binary chains.
+  `SplitView` stays binary for app use. Adoption (PrismTiling swap + the drag features) is Enix-side work.
+  Design: `../../docs/design/tiling-as-prism.md` ("The internal node is N-ary").
+
 ## prism — SplitView: configurable divider width (`divider`, default 1; 0 = adjacent panes) (2026-07-01, `main`)
 Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
 - **`SplitView.divider: u16 = 1`** — the main-axis extent reserved for the sash between the two panes.
