@@ -187,8 +187,10 @@ the View at a fixed address, drive a command (`vm.increment()`), and assert via 
   library-provided Views (a generic `Form`, a richer `List(comptime T)` with a per-item row factory), vs
   always app-authored.
 - **Sequencing** — the View *pattern* is landed and proven (the `-Dlive` demo is built as a
-  `DashboardView`/`DashboardVM`, no `g_*` globals). Remaining: a `View.deinit`/swap convenience and the
-  generic-View shape, each when a consumer forces it.
+  `DashboardView`/`DashboardVM`, no `g_*` globals). The first real Enix consumer is **progman**
+  (`user/progman/`): `ProgmanVM` + `LaunchPaneView`/`ProcessesPaneView`, retained trees, commands via
+  `Control.ctx` — the reference for breaking an app's grown subtree out into a View. Remaining: a
+  `View.deinit`/swap convenience and the generic-View shape, each when a consumer forces it.
 - **`TableView` control columns (a `DataGridViewButtonColumn` equivalent)** — `[candidate]`, forced by its
   first consumer: progman's Processes tab (`../../../docs/design/render-mode.md` Arc 1), where each running-
   window row needs interactive focus/close/force affordances, not just text. `TableView` v1 cells are
