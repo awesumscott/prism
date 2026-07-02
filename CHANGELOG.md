@@ -8,6 +8,15 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — TextInput mask mode (2026-07-02, `main`)
+Prism gate green. `TextInput.mask` — a secret field (a passphrase): every DISPLAY face shows one `*`
+per grapheme cluster while the buffer keeps the real text (`slice()` stays the trusted read). Masked
+faces: the cell render (focused caret-walk + unfocused single-pass + multiline), the pixel `paintFn`,
+AND the semantic `widget()` projection (a published tree must not carry the secret). Zero mutable
+state — the star view slices a comptime `"*" ** cap` pool by cluster count. Editing semantics
+(insert/backspace/caret/selection) unchanged; five host units incl. the masked-projection and
+multi-byte-cluster→one-star cases. Driven by the Enix `wifiui` windowed credential panel (01KWJF).
+
 ## prism — FocusRing.unlight/relight (2026-07-02, `main`)
 Prism gate green. The clear-before-rebuild / re-assert-after-re-init focus-cue ritual every host
 re-derived around control rebuilds is now two FocusRing methods (`unlight`/`relight`), host-tested;

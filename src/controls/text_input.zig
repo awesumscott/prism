@@ -32,6 +32,12 @@
 //!
 //! **Caret render**: mid-text caret is rendered by walking grapheme clusters to find the caret column,
 //! emitting "|" there, and rendering the remainder of the text shifted right by one column.
+//!
+//! **Mask mode** (`mask = true`): a secret field (a passphrase). Every display face shows one `*` per
+//! grapheme cluster instead of the real glyphs — the cell render, the pixel paint, AND the semantic
+//! `widget()` projection (a masked field must not leak its secret into a published projection either).
+//! Editing semantics are unchanged (the buffer holds the real text; `slice()` still returns it — the
+//! CALLER is trusted, the screen/projection is not). Caret and selection render over the stars.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -76,6 +82,9 @@ pub fn TextInputTyped(comptime cap: usize) type {
         /// render lays out one cell row per text line; selection naturally spans lines (same byte model).
         /// Home/End in multiline mode move to the current line's start/end (not the buffer's bounds).
         multiline: bool = false,
+        /// Mask mode: display one `*` per grapheme cluster on every face (cell render, pixel paint,
+        /// semantic projection). The buffer keeps the real text; `slice()` is the trusted read.
+        mask: bool = false,
 
         /// In-toolkit clipboard: a static slot shared across all `TextInputTyped(cap)` instances.
         /// Cut/copy write here; paste reads from here. No heap, no OS clipboard at this layer.
@@ -83,6 +92,24 @@ pub fn TextInputTyped(comptime cap: usize) type {
         /// follow-on; this slot is the cell-backend primitive.
         var clipboard_buf: [cap]u8 = undefined;
         var clipboard_len: usize = 0;
+
+        /// The comptime star pool mask mode slices its display text from (a cluster is ≥ 1 byte, so
+        /// cluster-count ≤ cap and any masked view fits). Immutable — no per-instance mask buffer.
+        const STARS = "*" ** cap;
+
+        /// Grapheme-cluster count of `txt` — the masked display width (one `*` per cluster).
+        fn clusterCount(txt: []const u8) usize {
+            var it = text_mod.GraphemeIterator.init(txt);
+            var n: usize = 0;
+            while (it.next()) |_| n += 1;
+            return n;
+        }
+
+        /// The DISPLAY text for `txt`: the real slice, or (mask mode) one `*` per cluster out of the
+        /// comptime star pool. Every render/projection face routes through this.
+        fn displayOf(self: *const Self, txt: []const u8) []const u8 {
+            return if (self.mask) STARS[0..clusterCount(txt)] else txt;
+        }
 
         const vtable = Control.VTable{
             .measure = measureFn,
@@ -95,7 +122,8 @@ pub fn TextInputTyped(comptime cap: usize) type {
 
         fn widgetFn(c: *const Control) core.NativeWidget {
             const self: *const Self = @fieldParentPtr("control", c);
-            return .{ .kind = .edit, .text = self.slice() };
+            // Masked field ⇒ masked projection: a published semantic tree must not carry the secret.
+            return .{ .kind = .edit, .text = self.displayOf(self.slice()) };
         }
 
         /// Initialise with an empty buffer.
@@ -468,7 +496,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 var line_start_b: usize = 0;
                 for (0..txt.len + 1) |i| {
                     if (i == txt.len or txt[i] == '\n') {
-                        const lw = ctx.textWidth(txt[line_start_b..i]);
+                        const lw = ctx.textWidth(self.displayOf(txt[line_start_b..i]));
                         if (lw > max_line_w) max_line_w = lw;
                         if (i < txt.len) line_count +|= 1;
                         line_start_b = i + 1;
@@ -479,7 +507,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 return .{ .w = w, .h = h };
             }
             // Single-line: width = content width + 1 (caret); minimum 2 so an empty field is visible.
-            const content_w = ctx.textWidth(self.slice());
+            const content_w = ctx.textWidth(self.displayOf(self.slice()));
             const w: u16 = @min(@max(content_w +| 1, 2), avail.w);
             // Native: add bevel + control_pad so the sunken frame doesn't eat into the text area.
             // Cell: line_height unchanged.
@@ -515,8 +543,8 @@ pub fn TextInputTyped(comptime cap: usize) type {
             }
 
             if (!c.sem_state.focused) {
-                // Unfocused: single-pass, no caret.
-                _ = render.drawText(s, r.x, r.y, end, self.slice(), col);
+                // Unfocused: single-pass, no caret. Mask mode draws the star view, never the secret.
+                _ = render.drawText(s, r.x, r.y, end, self.displayOf(self.slice()), col);
                 return;
             }
 
@@ -556,18 +584,22 @@ pub fn TextInputTyped(comptime cap: usize) type {
                         caret_drawn = true;
                     }
                 }
-                if (x + cl.width > end) break;
+                // Mask mode: every cluster displays as one width-1 `*` (caret/selection walk unchanged —
+                // they key on BYTE positions; only the drawn glyph and its column width differ).
+                const disp_bytes: []const u8 = if (self.mask) "*" else cl.bytes;
+                const disp_width: u8 = if (self.mask) 1 else cl.width;
+                if (x + disp_width > end) break;
                 if (sel_rng) |rng| {
                     const in_sel = (abs_pos >= rng.lo and abs_pos < rng.hi);
                     if (in_sel) {
-                        s.putCluster(x, y, cl.bytes, cl.width, bg_col, accent);
+                        s.putCluster(x, y, disp_bytes, disp_width, bg_col, accent);
                     } else {
-                        s.putCluster(x, y, cl.bytes, cl.width, col, .default);
+                        s.putCluster(x, y, disp_bytes, disp_width, col, .default);
                     }
                 } else {
-                    s.putCluster(x, y, cl.bytes, cl.width, col, .default);
+                    s.putCluster(x, y, disp_bytes, disp_width, col, .default);
                 }
-                x +|= cl.width;
+                x +|= disp_width;
                 rel_pos += cl.bytes.len;
             }
 
@@ -601,7 +633,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
                     if (c.sem_state.focused) {
                         self.renderRow(s, r.x, row, end, col, line_start_b, i);
                     } else {
-                        _ = render.drawText(s, r.x, row, end, txt[line_start_b..i], col);
+                        _ = render.drawText(s, r.x, row, end, self.displayOf(txt[line_start_b..i]), col);
                     }
                     row +|= 1; // each text line = 1 cell row (line_height=1 in cell surface)
                     line_start_b = i + 1;
@@ -653,11 +685,12 @@ pub fn TextInputTyped(comptime cap: usize) type {
             const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
             const tx = r.x +| pad;
             const ty = r.y +| pad;
-            // First line only (up to a '\n' or end) — the pixel field shows one row.
+            // First line only (up to a '\n' or end) — the pixel field shows one row. Mask mode paints
+            // the star view (the native face must not leak the secret any more than the cell face).
             const buf = self.slice();
             var line_end: usize = 0;
             while (line_end < buf.len and buf[line_end] != '\n') line_end += 1;
-            const line = buf[0..line_end];
+            const line = self.displayOf(buf[0..line_end]);
             painter.drawText(tx, ty, line, text_rgba, bg_rgba);
 
             // 4) Caret — a `|` after the text on the first row, when focused (the EDIT caret affordance).
@@ -688,6 +721,61 @@ test "TextInput: maps to WidgetKind.edit" {
     var ti = TextInput.init();
     const wgt = ti.control.vtable.widget.?(&ti.control);
     try testing.expectEqual(core.WidgetKind.edit, wgt.kind);
+}
+
+test "TextInput mask: cell render shows one star per cluster, never the secret; buffer keeps the real text" {
+    var ti = TextInput.init();
+    ti.mask = true;
+    ti.setText("hunter2");
+    try testing.expectEqualStrings("hunter2", ti.slice()); // the trusted read is unmasked
+    ti.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 1 });
+    var s = try Surface.init(testing.allocator, 12, 1);
+    defer s.deinit(testing.allocator);
+    // Unfocused: the single-pass draw path.
+    ti.control.render(&s);
+    for (0..7) |x| try testing.expectEqualStrings("*", s.at(@intCast(x), 0).glyph());
+    try testing.expectEqualStrings(" ", s.at(7, 0).glyph()); // exactly cluster-count stars, no more
+    // Focused: the caret walk path — caret at end after setText, so 7 stars then "|".
+    ti.control.sem_state.focused = true;
+    ti.control.render(&s);
+    for (0..7) |x| try testing.expectEqualStrings("*", s.at(@intCast(x), 0).glyph());
+    try testing.expectEqualStrings("|", s.at(7, 0).glyph());
+}
+
+test "TextInput mask: a multi-byte cluster masks to ONE star (cluster count, not byte count)" {
+    var ti = TextInput.init();
+    ti.mask = true;
+    ti.setText("日本"); // 2 clusters, 6 bytes
+    ti.control.arrange(.{ .x = 0, .y = 0, .w = 8, .h = 1 });
+    var s = try Surface.init(testing.allocator, 8, 1);
+    defer s.deinit(testing.allocator);
+    ti.control.render(&s);
+    try testing.expectEqualStrings("*", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("*", s.at(1, 0).glyph());
+    try testing.expectEqualStrings(" ", s.at(2, 0).glyph());
+}
+
+test "TextInput mask: the semantic widget projection is masked (no secret in a published tree)" {
+    var ti = TextInput.init();
+    ti.mask = true;
+    ti.setText("s3cret!!");
+    const wgt = ti.control.vtable.widget.?(&ti.control);
+    try testing.expectEqualStrings("********", wgt.text);
+    ti.mask = false; // an unmasked field still projects its real text
+    const plain = ti.control.vtable.widget.?(&ti.control);
+    try testing.expectEqualStrings("s3cret!!", plain.text);
+}
+
+test "TextInput mask: editing semantics unchanged (insert/backspace/caret operate on the real buffer)" {
+    var ti = TextInput.init();
+    ti.mask = true;
+    _ = ti.control.on_key.?(&ti.control, 'a');
+    _ = ti.control.on_key.?(&ti.control, 'b');
+    _ = ti.control.on_key.?(&ti.control, ' '); // spaces are legal in a WPA2 passphrase
+    _ = ti.control.on_key.?(&ti.control, 'c');
+    _ = ti.control.on_key.?(&ti.control, '\x08'); // backspace
+    try testing.expectEqualStrings("ab ", ti.slice());
+    try testing.expectEqual(@as(usize, 3), ti.caret);
 }
 
 test "TextInput: inserts printable chars at caret, caret advances" {
