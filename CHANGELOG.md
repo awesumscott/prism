@@ -8,6 +8,14 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — TileBox.insertEqual: positional equal-peer insert (2026-07-02, `main`)
+Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
+- **`TileBox.insertEqual(idx, child)`** — insert at an arbitrary position with the row's **average
+  weight** (the redistribution rule `append` already used; `append` is now `insertEqual(count, …)`).
+  Why: the WM drag-move drop (01KWFJ4MS) lands a pane *beside a specific peer*, not at the row's end —
+  a positional insert at the raw default weight (1) would land a sliver in a weighted row.
+- 1 test: mid-row insert into a 10/30-weighted row joins at avg 20, neighbors' weights untouched.
+
 ## prism — TileBox: a mutable N-ary proportional container for the WM tiling tree (2026-07-01, `main`)
 Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green — 10 host tests.
 - **`TileBox`** (`controls/panels/tile_box.zig`) — an N-ary layout container whose children **mutate at

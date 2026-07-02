@@ -62,9 +62,15 @@ pub const TileBox = struct {
         self.control.invalidate(.arrange);
         return true;
     }
+    /// Insert `child` at `idx` as an EQUAL peer — weight = the current average (1 when empty), the
+    /// same redistribution rule `append` uses, at an arbitrary position (the WM drag-move drop lands
+    /// a pane BESIDE a specific peer, not at the row's end).
+    pub fn insertEqual(self: *TileBox, idx: usize, child: *Control) bool {
+        return self.insert(idx, child, self.avgWeight());
+    }
     /// Append an EQUAL peer — weight = the current average (1 when empty), so N peers stay ~1/N each.
     pub fn append(self: *TileBox, child: *Control) bool {
-        return self.insert(self.count, child, self.avgWeight());
+        return self.insertEqual(self.count, child);
     }
     fn avgWeight(self: *const TileBox) u16 {
         if (self.count == 0) return 1;
@@ -306,6 +312,20 @@ test "TileBox: move reorders a peer within the row, carrying its weight" {
     try testing.expect(tb.children[1] == &c.control);
     try testing.expect(tb.children[2] == &a.control);
     try testing.expectEqual(@as(u16, 10), tb.weights[2]); // a's weight rode along
+}
+
+test "TileBox: insertEqual joins a weighted row at the row's average, in position" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var c = TextBlock.init("c");
+    var tb = TileBox.init(.horizontal);
+    _ = tb.insert(0, &a.control, 10);
+    _ = tb.insert(1, &b.control, 30);
+    try testing.expect(tb.insertEqual(1, &c.control)); // between a and b, at avg((10+30)/2) = 20
+    try testing.expect(tb.children[1] == &c.control);
+    try testing.expectEqual(@as(u16, 20), tb.weights[1]);
+    try testing.expectEqual(@as(u16, 10), tb.weights[0]); // neighbors keep their weights
+    try testing.expectEqual(@as(u16, 30), tb.weights[2]);
 }
 
 test "TileBox: insert respects MAX_PEERS (returns false when full)" {
