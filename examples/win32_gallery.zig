@@ -1,32 +1,32 @@
 //! Example: the control gallery rendered as NATIVE win32 widgets (`zig build run-win32_gallery`,
-//! Windows targets only). Now a thin HOST over the gallery's **View + view-model** (`gallery_view.zig`,
-//! the prism Views format — `docs/views.md`). The View owns the whole control subtree + binds to a typed
-//! `GalleryVM`; this file just `init`s it and hands `view.root()` to the win32 native `Window`. The win32
-//! backend realizes each leaf as its native widget (button → BUTTON, combo → COMBOBOX, tree →
-//! SysTreeView32, …) and owner-draws the composites; the panels/grid are layout-only.
+//! Windows targets only). A thin HOST over the SHARED, platform-free **gallery scene**
+//! (`prism.gallery.GalleryScene`) — the SAME 49-control, 8-page tree the Enix DualMode host
+//! (`user/prismdemo.zig`) presents. This file just `init`s the scene and hands `scene.root()` to the
+//! win32 native `Window`; the win32 backend realizes each leaf as its native widget (button → BUTTON,
+//! combo → COMBOBOX, tree → SysTreeView32, tabs → SysTabControl32, …) and owner-draws the composites.
 //!
-//! Why a View now: the gallery's data + commands moved out of file-scope locals into the VM, so the same
-//! tree is authored once, projection-agnostically, and reused by the cell/framebuffer hosts unchanged. The
-//! command wiring (each interactive control's `control.ctx = self`) lives INSIDE the View, so this host
-//! does no per-control plumbing — it presents the tree and pumps. `startSync` installs the WM_TIMER tick
-//! that pushes bound-Signal writes to the HWNDs (the live MVVM loop).
+//! One tree, N projections: the scene imports ONLY `prism` (no backend), so the identical Control tree
+//! renders here as native win32 widgets and on Enix as the cell/pixel DualMode present — proving the
+//! "author once, project everywhere" thesis across two real native backends. (MVVM data-binding is
+//! demoed by the separate `win32_window` example over `win32_window_view.zig`; this gallery is the
+//! breadth-of-controls showcase, mostly static.)
 
 const std = @import("std");
 const prism = @import("prism");
 const win32 = @import("prism_win32");
-const gallery = @import("gallery_view.zig");
 
 pub fn main() !void {
-    const alloc = std.heap.page_allocator;
+    // An arena backs the scene's four allocating controls (List/TreeView/TableView/ScrollViewer); it
+    // outlives the Window pump and frees them at once on exit. The scene holds no arena itself (a
+    // freestanding Enix host passes a static FixedBufferAllocator instead) and has no deinit.
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
 
-    var vm = gallery.GalleryVM.init();
-    var view: gallery.GalleryView = undefined;
-    try view.init(&vm, alloc);
-    defer view.deinit();
+    var scene: prism.gallery.GalleryScene = undefined;
+    try scene.init(arena.allocator());
 
     var w = try win32.Window.open("prism control gallery — native (win32)", 960, 680);
-    try w.present(view.root());
-    w.startSync(); // the WM_TIMER tick pushes bound-Signal changes to the HWNDs
+    try w.present(scene.root());
     w.pumpUntilClosed();
     w.deinit();
 }

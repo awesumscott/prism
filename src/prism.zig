@@ -214,6 +214,12 @@ pub const RemotePane = controls.RemotePane; // a Control that renders a remote w
 pub const remote_pane = controls.remote_pane; // the prism-pure reconstruct→render core: ReconNode/reconstruct/renderInto/renderToSurface (semview's substrate)
 pub const WindowLeaf = controls.WindowLeaf; // the opaque-pixel tiling leaf: carries a window handle + epoch, receives an arranged rect the compositor blits into (tiling-as-prism.md)
 
+// ── scenes: reusable, projection-agnostic multi-control compositions (docs/views.md) ───────────────
+// A whole gallery/app tree authored once, host-tested here, rendered by any backend (Enix DualMode,
+// win32 native, headless cell). Lives under src/ (not examples/) so a user program can reach it through
+// the `prism` module — a module can't import above its root's directory, and examples/ is not shipped.
+pub const gallery = @import("gallery/gallery.zig"); // the 49-control, 8-page GalleryScene
+
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
 pub const FocusRing = @import("input/input.zig").FocusRing;
 pub const hitTest = @import("input/input.zig").hitTest; // pointer → topmost control under (x,y), or null
@@ -253,4 +259,5 @@ test {
     _ = @import("input/input.zig");
     _ = @import("scheduling/scheduling.zig");
     _ = semantic;
+    _ = gallery; // the GalleryScene host tests
 }
