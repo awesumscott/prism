@@ -118,6 +118,7 @@ pub const MAX_GRID_TRACKS = controls.MAX_GRID_TRACKS;
 pub const GridChildAttrs = controls.GridChildAttrs; // per-child margin attrs for Grid
 pub const Border = controls.Border;
 // container controls: a titled frame, a tabbed page container, and a clipping scroll viewport
+pub const Mount = controls.Mount; // stable one-child mount point — swap a subtree behind a captured pointer
 pub const GroupBox = controls.GroupBox;
 pub const TabControl = controls.TabControl;
 pub const TabPage = controls.TabPage; // a TabControl page: { title, *Control }

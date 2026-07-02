@@ -16,6 +16,7 @@ pub const Slider = @import("slider.zig").Slider;
 pub const ScrollBar = @import("scroll_bar.zig").ScrollBar;
 pub const ScrollBarOrientation = @import("scroll_bar.zig").Orientation;
 // container controls (compose children): a titled frame, a tabbed page container, a scrolling viewport
+pub const Mount = @import("mount.zig").Mount; // stable one-child mount point — the subtree-swap seam
 pub const GroupBox = @import("group_box.zig").GroupBox;
 pub const TabControl = @import("tab_control.zig").TabControl;
 pub const TabPage = @import("tab_control.zig").Page;

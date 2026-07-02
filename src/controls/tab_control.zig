@@ -70,6 +70,12 @@ pub const TabControl = struct {
     /// so the titles aren't contiguous). The native backend reads this to `TCM_INSERTITEMW` each tab.
     title_cache: [MAX_TAB_TITLES][]const u8 = undefined,
     title_count: usize = 0,
+    /// Per-tab strip spans (" title " widths) in the MEASURE ctx's unit, captured by `measureFn` — the
+    /// ONE span source `paintFn` (native strip) and `tabAt` (strip hit-test) both read, so the painted
+    /// strip and the hit map cannot drift from each other or from the measured strip width. Tabs past
+    /// MAX_TAB_TITLES have no span (they also have no semantic stub / native title). Zero = "never
+    /// measured": paintFn falls back to its pad-based width and tabAt reports no hit.
+    tab_spans: [MAX_TAB_TITLES]u16 = [_]u16{0} ** MAX_TAB_TITLES,
     // ── Semantic-face backing for the tab strip ────────────────────────────────────────────────────
     /// Per-tab semantic stub Controls: role=.button, name=title, state.selected=true for the active tab,
     /// actions=[{.scroll}] (switch to this tab). Populated / refreshed in `childrenFn` (via @constCast).
@@ -139,6 +145,40 @@ pub const TabControl = struct {
         self.setSelected(i);
     }
 
+    /// Which tab's strip cell contains `(x, y)` — in the control's ARRANGED coordinate space (cells in
+    /// a cell layout, pixels in native; the same space `control.rect`/`pointerDown` use), so a host maps
+    /// a pointer press to a tab without re-deriving the strip layout (the drift progman's hand-rolled
+    /// span math carried: it approximated the cell spans in native, where the painted widths differed).
+    /// Reads the measure-time `tab_spans` — the same source the render/paint strips use — and mirrors
+    /// the narrow-strip guard: when the selected tab renders alone at the strip start, a strip hit maps
+    /// to it. Returns null off the strip (the page area, past the tabs, or before any measure/arrange).
+    pub fn tabAt(self: *const TabControl, x: u16, y: u16) ?usize {
+        const r = self.control.rect;
+        if (r.w == 0 or r.h == 0 or self.pages.len == 0) return null;
+        if (y < r.y or y >= r.y +| self.strip_h) return null; // the strip is the top strip_h rows
+        const n = @min(self.pages.len, MAX_TAB_TITLES);
+        const strip_end = r.x +| r.w;
+        const sel = self.selectedIndex();
+        // Narrow-strip mirror (renderFn): the selected tab renders ALONE at the strip start when the
+        // preceding tabs would push it off-screen — a strip hit inside its span maps to it.
+        if (sel > 0 and sel < n) {
+            var sel_start: u16 = r.x;
+            for (self.tab_spans[0..sel]) |sp| sel_start +|= sp;
+            if (sel_start >= strip_end) {
+                const end = @min(r.x +| self.tab_spans[sel], strip_end);
+                return if (x >= r.x and x < end) sel else null;
+            }
+        }
+        var cx = r.x;
+        for (self.tab_spans[0..n], 0..) |sp, i| {
+            if (cx >= strip_end) break;
+            const cell_end = @min(cx +| sp, strip_end);
+            if (x >= cx and x < cell_end) return i;
+            cx = cell_end;
+        }
+        return null;
+    }
+
     fn onKey(c: *Control, key: u21) bool {
         const self: *TabControl = @fieldParentPtr("control", c);
         if (self.pages.len <= 1) return false;
@@ -166,9 +206,12 @@ pub const TabControl = struct {
         self.frame_pad = if (ctx.unit_h > 1) 3 else 0;
         // Tab strip width = sum of "[ title ]"-style cells across all titles (so a native strip /
         // the cell strip both fit); the page area gets the avail minus the strip height + frame inset.
+        // Each tab's span is captured into `tab_spans` — the shared source paintFn + tabAt read.
         var strip_w: u16 = 0;
-        for (self.pages) |p| {
-            strip_w +|= tabCellWidth(ctx, p.title);
+        for (self.pages, 0..) |p, i| {
+            const span = tabCellWidth(ctx, p.title);
+            if (i < MAX_TAB_TITLES) self.tab_spans[i] = span;
+            strip_w +|= span;
         }
         const reserve_h = self.strip_h +| self.frame_pad;
         const page_avail = Size{
@@ -318,7 +361,12 @@ pub const TabControl = struct {
         for (self.pages, 0..) |p, i| {
             if (x >= strip_end) break;
             const text_w = @as(u32, painter.ps.metrics.textWidth(null, p.title));
-            const tab_w = text_w +| (2 *| @as(u32, m.control_pad));
+            // The tab's width is its MEASURE-TIME span (" title " in the pixel ctx) — the same source
+            // measure/tabAt use, so the painted strip and the hit map cannot drift (pre-unification
+            // this used control_pad-based widths that disagreed with both). Fallback (tabs past
+            // MAX_TAB_TITLES, or a direct paint with no prior measure — span 0) keeps the pad width.
+            const captured: u32 = if (i < MAX_TAB_TITLES) self.tab_spans[i] else 0;
+            const tab_w: u32 = if (captured != 0) captured else text_w +| (2 *| @as(u32, m.control_pad));
             const selected = (i == sel);
             // Selected tab extends one bevel_width lower so it laps the page frame (the merge); unselected
             // tabs stop at the strip baseline.
@@ -327,7 +375,9 @@ pub const TabControl = struct {
             painter.fillRect(tab, face);
             painter.bevelFrame(tab, edge_tl, edge_br, m.bevel_width);
             const label_col = if (selected) accent else fg;
-            painter.drawText(x +| @as(u32, m.control_pad), @as(u32, rect.y) +| @as(u32, m.control_pad) / 2, p.title, label_col, face);
+            // Center the label in the span (the span is " title "-derived, so this lands on the pad).
+            const inset: u32 = if (tab_w > text_w) (tab_w - text_w) / 2 else 0;
+            painter.drawText(x +| inset, @as(u32, rect.y) +| @as(u32, m.control_pad) / 2, p.title, label_col, face);
             x +|= tab_w;
         }
     }
@@ -650,6 +700,35 @@ test "TabControl: narrow strip with non-zero selected tab — selected tab rende
     try testing.expectEqual(core.default_theme.color(.accent), s.at(1, 0).fg);
     // And the glyph at col 1 is 'P' (first char of "Processes"), not 'P' of "Programs"
     // (same glyph — verified by the accent colour above distinguishing the two paths).
+}
+
+test "TabControl: tabAt maps a strip hit to its tab; page area and off-strip return null" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var tc = TabControl.init(&.{
+        .{ .title = "A", .content = &a.control },
+        .{ .title = "B", .content = &b.control },
+    });
+    var s = try layoutAndRender(&tc, testing.allocator, 30, 5);
+    defer s.deinit(testing.allocator);
+    // Strip layout: " A " cols 0-2, " B " cols 3-5 (spans = 3 each, captured at measure).
+    try testing.expectEqual(@as(usize, 0), tc.tabAt(1, 0).?);
+    try testing.expectEqual(@as(usize, 1), tc.tabAt(4, 0).?);
+    try testing.expectEqual(@as(?usize, null), tc.tabAt(10, 0)); // past the tabs, still on the strip row
+    try testing.expectEqual(@as(?usize, null), tc.tabAt(1, 1)); // the page area, below the strip
+}
+
+test "TabControl: tabAt mirrors the narrow-strip guard (selected tab alone at the strip start)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var tc = TabControl.init(&.{
+        .{ .title = "Programs", .content = &a.control },
+        .{ .title = "Processes", .content = &b.control },
+    });
+    tc.selectTab(1); // "Processes" would start past a width-8 strip → renders alone at the start
+    var s = try layoutAndRender(&tc, testing.allocator, 8, 4);
+    defer s.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 1), tc.tabAt(2, 0).?); // a strip hit maps to the SELECTED tab
 }
 
 test "TabControl: normal-width strip is unaffected by the narrow-strip guard" {

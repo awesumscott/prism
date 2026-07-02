@@ -32,6 +32,7 @@ pub const List = struct {
     rows: []TextBlock, // one per item, allocated (stable addresses for the kid pointers)
     kids: []*Control, // parallel pointers into `rows`, for the tree walk / layout
     items: []const []const u8, // the source item strings (caller-owned; for the native LISTBOX descriptor)
+    alloc: std.mem.Allocator, // captured by init so `setItems` reallocates from the same (arena) allocator
     /// The currently highlighted row index, or `null` if nothing is selected.
     selected: ?usize = null,
     /// Optional bound signal. When set, `selectedIndex()` reads through it; external `sig.set` moves
@@ -65,21 +66,53 @@ pub const List = struct {
     };
 
     /// Build a row per item into `alloc`. The allocation is the caller's to free (e.g. reset the arena
-    /// on rebuild); `List` doesn't free — its lifetime is the allocator's. The `items` slice itself is
-    /// also caller-owned and must outlive the control (the native LISTBOX descriptor exposes it directly).
+    /// on rebuild); `List` doesn't free — its lifetime is the allocator's (the allocator is CAPTURED for
+    /// `setItems`). The `items` slice itself is also caller-owned and must outlive the control (the
+    /// native LISTBOX descriptor exposes it directly).
     pub fn init(alloc: std.mem.Allocator, items: []const []const u8) !List {
+        const built = try makeRows(alloc, items);
+        return .{
+            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey },
+            .rows = built.rows,
+            .kids = built.kids,
+            .items = items,
+            .alloc = alloc,
+        };
+    }
+
+    /// Rows project as NAMED LISTITEMS by default — a row is semantically an item, not an anonymous
+    /// `.group` label, so a bare List no longer vanishes from the semantic face (pre-default, every
+    /// agent-faced consumer re-augmented its rows by hand — the progman boilerplate). An app still adds
+    /// per-row ACTIONS (+ ctx) itself: verbs are app policy; identity is not.
+    fn makeRows(alloc: std.mem.Allocator, items: []const []const u8) !struct { rows: []TextBlock, kids: []*Control } {
         const rows = try alloc.alloc(TextBlock, items.len);
         const kids = try alloc.alloc(*Control, items.len);
         for (items, 0..) |item, i| {
             rows[i] = TextBlock.init(item);
+            rows[i].control.role = .listitem;
+            rows[i].control.name = item;
             kids[i] = &rows[i].control;
         }
-        return .{
-            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey },
-            .rows = rows,
-            .kids = kids,
-            .items = items,
-        };
+        return .{ .rows = rows, .kids = kids };
+    }
+
+    /// Replace the item set IN PLACE, preserving the selection (clamped), the signal binding, and the
+    /// handler wiring (`on_confirm`/`control.ctx`) — the retained-View rebuild path: reset the owning
+    /// arena FIRST, then call this (it reallocates from the allocator `init` captured; the old rows'
+    /// memory is the caller's arena to reclaim). Row augmentation (actions/ctx) must be re-applied by
+    /// the caller — the rows are fresh controls.
+    pub fn setItems(self: *List, items: []const []const u8) !void {
+        const built = try makeRows(self.alloc, items);
+        self.rows = built.rows;
+        self.kids = built.kids;
+        self.items = items;
+        if (self.selected) |s| self.selected = if (items.len == 0) null else @min(s, items.len - 1);
+        if (items.len == 0) {
+            self.scroll_top = 0;
+        } else if (self.scroll_top >= items.len) {
+            self.scroll_top = items.len - 1;
+        }
+        self.control.invalidate(.measure);
     }
 
     /// The effective selected index (reads through the bound signal if one is set).
@@ -397,6 +430,43 @@ test "List: Up/Down keys move selection; Down from null selects first; clamped a
     // Up at 0 — clamped, stays at 0
     _ = list.control.on_key.?(&list.control, 0x26);
     try testing.expectEqual(@as(?usize, 0), list.selectedIndex());
+}
+
+test "List: rows default to NAMED .listitem (a bare List no longer vanishes from the semantic face)" {
+    const items = [_][]const u8{ "alpha", "beta" };
+    const list = try List.init(testing.allocator, &items);
+    defer testing.allocator.free(list.rows);
+    defer testing.allocator.free(list.kids);
+    try testing.expectEqual(core.Role.listitem, list.rows[0].control.role);
+    try testing.expectEqualStrings("alpha", list.rows[0].control.name);
+    try testing.expectEqual(core.Role.listitem, list.rows[1].control.role);
+    try testing.expectEqualStrings("beta", list.rows[1].control.name);
+    try testing.expectEqual(@as(usize, 0), list.rows[0].control.actions.len); // verbs stay app policy
+}
+
+test "List: setItems replaces rows in place, preserving selection (clamped) + handler wiring" {
+    var arena_buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&arena_buf);
+    const items3 = [_][]const u8{ "a", "b", "c" };
+    var list = try List.init(fba.allocator(), &items3);
+    var confirmed: usize = 99;
+    const H = struct {
+        fn f(_: *Control, idx: usize, ctx: ?*anyopaque) void {
+            const p: *usize = @ptrCast(@alignCast(ctx.?));
+            p.* = idx;
+        }
+    };
+    list.on_confirm = H.f;
+    list.control.ctx = &confirmed;
+    list.setSelected(2, false);
+    // The retained-View rebuild: reset the arena, then setItems — selection clamps, wiring survives.
+    fba.reset();
+    const items2 = [_][]const u8{ "x", "y" };
+    try list.setItems(&items2);
+    try testing.expectEqual(@as(?usize, 1), list.selectedIndex()); // 2 clamped to the new last row
+    try testing.expectEqualStrings("y", list.rows[1].control.name); // fresh named listitem rows
+    list.setSelected(0, true); // confirm still reaches the SAME handler through the SAME ctx
+    try testing.expectEqual(@as(usize, 0), confirmed);
 }
 
 test "List: Enter key fires on_confirm with selected index" {

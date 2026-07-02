@@ -127,6 +127,22 @@ pub const TableView = struct {
     /// column cell for the semantic face) from `alloc` (caller-owned arena).
     /// `columns`/`rows`/cells must outlive the control. Fallible (it allocates), like `List.init`.
     pub fn init(alloc: std.mem.Allocator, columns: []const Column, rows: []const []const []const u8) !TableView {
+        const built = try buildRows(alloc, columns, rows);
+        var self = TableView{
+            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey },
+            .columns = columns,
+            .rows = rows,
+            .alloc = alloc,
+            .items = built.items,
+            .kids = built.kids,
+            .col_descs = built.col_descs,
+        };
+        self.refreshItemState();
+        return self;
+    }
+
+    // The row/descriptor build shared by `init` and `setRows` — one loop, no drift.
+    fn buildRows(alloc: std.mem.Allocator, columns: []const Column, rows: []const []const []const u8) !struct { items: []RowItem, kids: []*Control, col_descs: []core.ColumnDesc } {
         const ncols = columns.len;
         const items = try alloc.alloc(RowItem, rows.len);
         const kids = try alloc.alloc(*Control, rows.len);
@@ -162,17 +178,32 @@ pub const TableView = struct {
         // Mirror the column schema into the neutral descriptor type once (Column ≡ ColumnDesc in shape).
         const col_descs = try alloc.alloc(core.ColumnDesc, columns.len);
         for (columns, 0..) |col, i| col_descs[i] = .{ .title = col.title, .width = col.width };
-        var self = TableView{
-            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey },
-            .columns = columns,
-            .rows = rows,
-            .alloc = alloc,
-            .items = items,
-            .kids = kids,
-            .col_descs = col_descs,
-        };
+        return .{ .items = items, .kids = kids, .col_descs = col_descs };
+    }
+
+    /// Replace the data rows AND the column schema IN PLACE (a control column carries per-row button
+    /// slices, so the schema changes with the row count), preserving the row/column cursors (clamped)
+    /// and the control's handler wiring — the retained-View rebuild path: reset the owning arena FIRST,
+    /// then call this (it reallocates from the allocator `init` captured; the old rows' memory is the
+    /// caller's arena to reclaim). Sort state resets — a permutation over the old rows is meaningless.
+    /// Cell augmentation (semantic renames etc.) must be re-applied by the caller — the cells are fresh.
+    pub fn setRows(self: *TableView, columns: []const Column, rows: []const []const []const u8) !void {
+        const built = try buildRows(self.alloc, columns, rows);
+        self.columns = columns;
+        self.rows = rows;
+        self.items = built.items;
+        self.kids = built.kids;
+        self.col_descs = built.col_descs;
+        self.perm = null;
+        self.sort_col = null;
+        self.clampCursors();
+        if (rows.len == 0) {
+            self.scroll_top = 0;
+        } else if (self.scroll_top >= rows.len) {
+            self.scroll_top = rows.len - 1;
+        }
         self.refreshItemState();
-        return self;
+        self.control.invalidate(.measure);
     }
 
     /// Map a display row index to the underlying data row index (accounts for an active sort permutation).
@@ -1629,4 +1660,26 @@ test "TableView native virt: a dataset smaller than the viewport never scrolls (
     for (0..5) |_| _ = tbl.control.on_key.?(&tbl.control, 0x28); // Down past the end (clamps at row 1)
     try testing.expectEqual(@as(usize, 1), tbl.row_cursor);
     try testing.expectEqual(@as(usize, 0), tbl.scroll_top); // small dataset: no scroll
+}
+
+test "TableView: setRows replaces rows+schema in place, preserving cursors (clamped) + resetting sort" {
+    var arena_buf: [16 * 1024]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&arena_buf);
+    const cols = [_]Column{ .{ .title = "N", .width = 8 }, .{ .title = "V", .width = 8 } };
+    const rows3 = [_][]const []const u8{ &.{ "a", "1" }, &.{ "b", "2" }, &.{ "c", "3" } };
+    var tv = try TableView.init(fba.allocator(), &cols, &rows3);
+    tv.setRowCursor(2);
+    tv.col_cursor = 1;
+    tv.clickHeader(0); // activate a sort — setRows must retire it (the permutation indexes old rows)
+    // The retained-View rebuild: reset the arena, then setRows — cursors clamp, wiring survives.
+    fba.reset();
+    const rows2 = [_][]const []const u8{ &.{ "x", "9" }, &.{ "y", "8" } };
+    const tv_alias = &tv; // exercise via the captured control pointer shape a chrome would hold
+    try tv_alias.setRows(&cols, &rows2);
+    try std.testing.expectEqual(@as(usize, 1), tv.row_cursor); // 2 clamped to the new last row
+    try std.testing.expectEqual(@as(usize, 1), tv.col_cursor); // column cursor preserved
+    try std.testing.expectEqual(@as(?usize, null), tv.sort_col); // sort retired with the old rows
+    try std.testing.expect(tv.perm == null);
+    try std.testing.expectEqual(@as(usize, 2), tv.items.len); // fresh listitem rows
+    try std.testing.expectEqualStrings("y", tv.items[1].control.name);
 }

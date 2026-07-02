@@ -8,6 +8,26 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — the progman-extraction wave: Mount, TabControl.tabAt, List/TableView retained-rebuild (2026-07-02, `main`)
+Prism gate (`zig build test` 1189 tests + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
+Four seams the first View/VM consumer (progman) surfaced, factored into the library:
+- **`Mount`** (controls/mount.zig) — a stable one-child mount point: a parent captures `&mount.control`
+  once and `set()` swaps the subtree behind it. The primitive views.md's View-swap recipe was missing,
+  and what a View whose `root()` can flip (an OOM-degrade placeholder) needs so captured pointers never
+  go stale. Pass-through layout/render/semantics; empty mount = zero size. Three host units.
+- **`TabControl.tabAt(x, y)`** — the strip hit-test lives beside the renderer that defines the strip.
+  Per-tab spans are now captured at MEASURE into `tab_spans` — the ONE span source measure, the cell
+  render, the native paint, AND the hit map share (pre-unification the native paint used pad-based
+  widths that disagreed with both measure and every host's hand-rolled span math — progman's native
+  tab clicks were subtly off). Mirrors the narrow-strip guard; null before any measure/arrange.
+- **`List` rows default to NAMED `.listitem`s** — a bare List no longer projects anonymous, nameless
+  `.group` rows that vanish from the semantic face (every agent-faced consumer re-augmented by hand).
+  Apps still wire per-row ACTIONS themselves: verbs are app policy, identity is not.
+- **`List.setItems` / `TableView.setRows`** — the retained-View rebuild path: replace rows (and, for
+  TableView, the column schema — control columns carry per-row button slices) IN PLACE from the
+  captured allocator, preserving selection/cursors (clamped) and handler wiring; TableView sort state
+  retires with the old rows. Ends the save-cursors/re-init/restore dance every rebuild carried.
+
 ## prism — narrow-width chrome fixes: bevelEdges + TabControl selected-tab (2026-07-02, `main`)
 Prism gate (`zig build test` 1184/1184 + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
 Two independent narrow-width bugs (01KWFK2DQ, metal-found via progman's tab strip): `bevelEdges`
