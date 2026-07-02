@@ -3043,7 +3043,7 @@ test "strokeCircle: clips to the painter rect (S1 containment)" {
 }
 
 // ── S10: the dual-mode showcase end-to-end (the arrange-on-pixel reconciliation) ───────────────────
-// These pin the EXACT contract `user/prismshowcase.zig` relies on (rendering-projections.md §"The
+// These pin the EXACT contract the dual-mode gallery (prism.gallery + user/prismdemo.zig) relies on (rendering-projections.md §"The
 // native-widget arc", the S10 open-question): the SAME real-control tree renders NATIVE (proportional
 // beveled widgets) or CELL (the terminal rasterization), switchable, with no cell↔native corruption.
 //

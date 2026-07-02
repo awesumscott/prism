@@ -8,6 +8,21 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — the shared gallery scene + Console/Repl native paint (2026-07-02, `main`)
+Prism gate (`zig build test` 1197 tests + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
+- **`prism.gallery.GalleryScene`** (src/gallery/gallery.zig) — the 49-control, 8-page gallery as a
+  PLATFORM-FREE scene struct (views.md shape: owns its subtree, `init(self, alloc)` in place,
+  `root()`/`selectPage`/`pageFocusItems`/`runClicked`), extracted from the retired Enix
+  `prismshowcase` so ONE tree serves both the Enix dual-mode root (`user/prismdemo.zig`) and the
+  win32 native example (`examples/win32_gallery.zig`, converged — no second scene copy). The MVVM
+  `gallery_view.zig` demo stays separate by design (a data-binding demo, not a scene copy).
+- **Console + Repl `paintFn`** (Projection 2) — the text controls were the last paintless leaves: on
+  a native-arranged tree their cell renders read pixel rects as cell coords → a blank pane (exactly
+  what a session-mode-following shell would boot into). Console paints the sunken field, scrollback
+  window (shared `scroll_up` math), and the prompt/buffer/caret input row; Repl threads focus into
+  its by-value Console at paint time (no stored back-pointer — the S9 dangling-pointer trap) and
+  delegates. Eight host units incl. the cell-render-unchanged dual-mode invariant per control.
+
 ## prism — the progman-extraction wave: Mount, TabControl.tabAt, List/TableView retained-rebuild (2026-07-02, `main`)
 Prism gate (`zig build test` 1189 tests + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
 Four seams the first View/VM consumer (progman) surfaced, factored into the library:

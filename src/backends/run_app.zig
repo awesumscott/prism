@@ -191,7 +191,7 @@ pub fn renderToFramebuffer(alloc: std.mem.Allocator, root: *prism.Control, w: u1
 /// The M1-A windowed-PIXEL render-to-buffer: lay the tree out on a cell `Surface`, render it, then
 /// rasterize that cell render into a truecolor `PixelSurface` via the `CellAdapter` (theme-resolved
 /// colors, the `FontMetrics` glyphDraw hook — font8x8 today, a TTF atlas drops in without touching this).
-/// This is the SAME path the Enix `window` arm drives (prismdemo's `-Dpixel`): the pixel buffer is the
+/// This is the SAME path the Enix `window` arm drives (prismdemo's DualMode present): the pixel buffer is the
 /// convergence point for the TTF atlas + the TitleBar chrome. Returned owned so a test can inspect pixels.
 pub const RenderedPixelSurface = struct {
     pixels: []u32,
