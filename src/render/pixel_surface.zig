@@ -620,19 +620,23 @@ pub const PixelPainter = struct {
     }
 
     /// The shared bevel stroker: `tl` inks the top + left edges, `br` the bottom + right. Saturating
-    /// geometry; each edge band fills via `fillRect` (clipped to the painter rect). A `thickness` larger
-    /// than half the rect simply overlaps in the middle — still correct, just no interior left.
+    /// geometry; each edge band fills via `fillRect` (clipped to the painter rect). When `thickness`
+    /// exceeds half the rect size there is no interior, and the shadow bands are clamped so they do not
+    /// overwrite the lit edge — the lit edge has priority at narrow widths. A rect narrower than
+    /// `thickness` shows only the lit edge (shadow is absent); this preserves visible chrome at any width.
     fn bevelEdges(self: *PixelPainter, r: PixelRect, tl: Rgba, br: Rgba, thickness: u32) void {
         const t = @max(thickness, 1);
         if (r.w == 0 or r.h == 0) return;
         // Top band (full width) and left band (full height) in the lit colour.
         self.fillRect(.{ .x = r.x, .y = r.y, .w = r.w, .h = @min(t, r.h) }, tl);
         self.fillRect(.{ .x = r.x, .y = r.y, .w = @min(t, r.w), .h = r.h }, tl);
-        // Bottom band and right band in the shadow colour (positioned at the far edges).
-        const bh = @min(t, r.h);
-        const bw = @min(t, r.w);
-        self.fillRect(.{ .x = r.x, .y = r.y +| r.h -| bh, .w = r.w, .h = bh }, br);
-        self.fillRect(.{ .x = r.x +| r.w -| bw, .y = r.y, .w = bw, .h = r.h }, br);
+        // Shadow bands: use saturating subtraction so the shadow starts only AFTER the lit band.
+        // Without this, at narrow widths (r.w < 2*t) the old `@min(t, r.h/r.w)` position places the
+        // shadow on top of the lit band, making the lit edge invisible (the "chrome invisible" bug).
+        const bh = @min(t, r.h -| t);
+        const bw = @min(t, r.w -| t);
+        if (bh > 0) self.fillRect(.{ .x = r.x, .y = r.y +| r.h -| bh, .w = r.w, .h = bh }, br);
+        if (bw > 0) self.fillRect(.{ .x = r.x +| r.w -| bw, .y = r.y, .w = bw, .h = r.h }, br);
     }
 
     /// Stroke an ETCHED frame around `r` — the Win9x GroupBox look: a 1px shadow (`dark`) line traced just
@@ -2233,6 +2237,21 @@ test "bevelFrame: thicker edge bands (thickness=2)" {
     // Bottom 2 rows dark.
     try testing.expectEqual(dark, ps.get(3, 7));
     try testing.expectEqual(dark, ps.get(3, 6));
+}
+
+test "bevelFrame: narrow rect — shadow does not overwrite lit edge (w < 2×thickness)" {
+    // At w=3, thickness=2: without the fix the right-shadow band (width 2) starts at x=1,
+    // overwriting the lit left-band at x=1 and leaving only x=0 lit. With the fix the shadow
+    // is clamped to width 1 at x=2, so x=0..1 remain lit.
+    var ps = try PixelSurface.init(testing.allocator, 10, 10);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 10, .h = 10 });
+    const light: Rgba = 0xCCCCCC;
+    const dark: Rgba = 0x111111;
+    painter.bevelFrame(.{ .x = 0, .y = 0, .w = 3, .h = 8 }, light, dark, 2);
+    try testing.expectEqual(light, ps.get(0, 0)); // top-left corner: lit
+    try testing.expectEqual(light, ps.get(1, 0)); // x=1, y=0: lit (left-band width=2; shadow must not reach here)
+    try testing.expectEqual(dark, ps.get(2, 0));  // x=2, y=0: shadow right-edge (clamped 1px at x=2)
 }
 
 test "etchedFrame: outer recessed + inner raised → engraved groove" {

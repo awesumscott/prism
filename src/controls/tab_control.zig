@@ -17,6 +17,7 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const text = @import("../text/text.zig"); // for displayWidth — narrow-strip guard in renderFn
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
@@ -212,6 +213,27 @@ pub const TabControl = struct {
         const fg = s.theme.color(.fg);
         const strip_end = r.x +| r.w;
         var x = r.x;
+
+        // Narrow-strip guard: when the selected tab would be entirely off-screen (all preceding
+        // tabs exhaust the strip width), render ONLY the selected tab at the strip start so the
+        // selection indicator stays visible at any width. The normal left-to-right path is used
+        // when the selected tab falls within the visible area.
+        //
+        // sel_start: the column where the selected tab would begin in an unclipped strip.
+        const sel_start: u16 = blk: {
+            var col: u16 = r.x;
+            for (self.pages[0..sel]) |p| col +|= 1 +| text.displayWidth(p.title) +| 1;
+            break :blk col;
+        };
+        if (sel > 0 and sel_start >= strip_end) {
+            // Selected tab is off-screen — render it first (accent, clipped to strip_end).
+            x = render.drawText(s, x, r.y, strip_end, " ", accent);
+            x = render.drawText(s, x, r.y, strip_end, self.pages[sel].title, accent);
+            _ = render.drawText(s, x, r.y, strip_end, " ", accent);
+            if (self.selectedPage()) |pg| pg.render(s);
+            return;
+        }
+
         for (self.pages, 0..) |p, i| {
             if (x >= strip_end) break;
             const col: Color = if (i == sel) accent else fg; // selected tab highlighted via accent
@@ -605,4 +627,44 @@ test "TabControl native paint: the CELL render is UNCHANGED by the paint slot (d
     // The cell strip still draws " One " starting at column 0 with a space pad (unchanged).
     try testing.expect(std.mem.eql(u8, s.at(1, 0).glyph(), "O")); // " One" — title after the leading space
     try testing.expectEqual(core.default_theme.color(.accent), s.at(1, 0).fg); // selected tab inks accent
+}
+
+// ── narrow-strip fix tests ─────────────────────────────────────────────────────────────────────────
+
+test "TabControl: narrow strip with non-zero selected tab — selected tab renders at strip start" {
+    // "Programs" (10 cols incl. spaces) and "Processes" (12 cols). Strip width = 8 <
+    // "Programs" width (10), so without the fix the entire width is consumed by "Programs"
+    // and "Processes" (the selected tab) is invisible. With the fix, "Processes" renders
+    // at the strip start in the accent colour so the selection is always visible.
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var tc = TabControl.init(&.{
+        .{ .title = "Programs",  .content = &a.control },
+        .{ .title = "Processes", .content = &b.control },
+    });
+    tc.selectTab(1); // select "Processes" (index 1, which would be off-screen at width 8)
+    var s = try layoutAndRender(&tc, testing.allocator, 8, 4);
+    defer s.deinit(testing.allocator);
+    // The strip row (y=0) must show the selected "Processes" title in the accent colour.
+    // " Processe" occupies cols 0-7; the 'P' is at col 1 (after the leading space).
+    try testing.expectEqual(core.default_theme.color(.accent), s.at(1, 0).fg);
+    // And the glyph at col 1 is 'P' (first char of "Processes"), not 'P' of "Programs"
+    // (same glyph — verified by the accent colour above distinguishing the two paths).
+}
+
+test "TabControl: normal-width strip is unaffected by the narrow-strip guard" {
+    // At full strip width (22+ cols) both tabs fit; the normal left-to-right order applies.
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var tc = TabControl.init(&.{
+        .{ .title = "Programs",  .content = &a.control },
+        .{ .title = "Processes", .content = &b.control },
+    });
+    tc.selectTab(1);
+    var s = try layoutAndRender(&tc, testing.allocator, 30, 4);
+    defer s.deinit(testing.allocator);
+    // Tab 0 "Programs" renders first at the strip start in fg (unselected).
+    try testing.expectEqual(core.default_theme.color(.fg), s.at(1, 0).fg); // 'P' of "Programs" is fg
+    // Tab 1 "Processes" renders after "Programs" (10 cols) in accent (selected).
+    try testing.expectEqual(core.default_theme.color(.accent), s.at(11, 0).fg); // 'P' of "Processes" is accent
 }
