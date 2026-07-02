@@ -33,6 +33,25 @@ pub const FocusRing = struct {
         self.items[self.idx].sem_state.focused = true;
         self.items[self.idx].invalidate(.visual);
     }
+    /// Clear the focus cue on the current item — the step BEFORE an external rebuild replaces the
+    /// ring's controls (a page switch, a scene rebuild). Without it the old item keeps a stale
+    /// `focused` flag into the next projection/paint. (The unlight/relight pair replaces the
+    /// hand-rolled ritual every host re-derived around control re-inits.)
+    pub fn unlight(self: *const FocusRing) void {
+        if (self.focused()) |f| {
+            f.sem_state.focused = false;
+            f.invalidate(.visual);
+        }
+    }
+    /// Re-assert the focus cue on the current item — the step AFTER an external control re-init
+    /// cleared `sem_state.focused` (a rebuild re-initializes controls with default state; the ring's
+    /// index survives, the flag does not).
+    pub fn relight(self: *const FocusRing) void {
+        if (self.focused()) |f| {
+            f.sem_state.focused = true;
+            f.invalidate(.visual);
+        }
+    }
     /// Route a keypress: Tab / Shift-Tab (encoded as the back-tab 0x19) cycle focus; anything else goes
     /// to the focused control's handler. Returns true if the key was consumed.
     pub fn handleKey(self: *FocusRing, key: u21) bool {
@@ -78,4 +97,18 @@ test "FocusRing: tab cycles focus + routes other keys to the focused control" {
     try testing.expect(b.control.sem_state.focused);
     try testing.expect(ring.handleKey(0x19)); // Shift-Tab → back to a (wraps)
     try testing.expect(a.control.sem_state.focused);
+}
+
+test "FocusRing: unlight clears the cue; relight re-asserts it after an external re-init" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    const items = [_]*Control{ &a.control, &b.control };
+    var ring = FocusRing.init(&items);
+    try testing.expect(a.control.sem_state.focused);
+    ring.unlight(); // before a rebuild replaces the controls
+    try testing.expect(!a.control.sem_state.focused);
+    a.control.sem_state = .{}; // an external rebuild re-inits the control (default state)
+    ring.relight(); // after the rebuild: the ring's index survives, the flag is re-asserted
+    try testing.expect(a.control.sem_state.focused);
+    try testing.expect(!b.control.sem_state.focused);
 }
