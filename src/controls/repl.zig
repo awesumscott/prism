@@ -36,12 +36,15 @@ const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const console_mod = @import("console.zig");
 const completion_popup_mod = @import("completion_popup.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const OverlayLayer = render.OverlayLayer;
 const CompletionPopup = completion_popup_mod.CompletionPopup;
 
@@ -147,6 +150,7 @@ pub fn ReplTyped(
             .arrange  = arrangeFn,
             .render   = renderFn,
             .children = childrenFn,
+            .paint    = paintFn,
             // widget = null — cell-composite only
             .owner_draw = true,
         };
@@ -454,6 +458,29 @@ pub fn ReplTyped(
         fn childrenFn(c: *const Control) []const *Control {
             _ = c;
             return &.{}; // the Console is embedded — not a separate tree node
+        }
+
+        /// Backend-select decision (mirrors `Console.paintEngages`). Engages only on opt-in + a
+        /// pixel-capable theme; a cell-only theme never engages (closes the no-crash red-team case).
+        pub fn paintEngages(self: *const Self, theme: *const Theme) bool {
+            return self.control.paintEngages(theme);
+        }
+
+        /// Pixel-paint vtable body (rendering Projection 2). The Repl adds only history/eval STATE, no
+        /// pixels of its own — the embedded `Console` owns the ENTIRE visual (scrollback + input row +
+        /// caret). So, exactly as `renderFn` delegates the cell render, this delegates the pixel paint to
+        /// the Console's `paintFn`. The Console is NOT a tree child (`childrenFn` returns `&.{}`), so the
+        /// dispatcher never reaches it directly; we thread the outer control's focus AND `native_paint`
+        /// opt-in into the embedded Console's control at paint time (the "thread owner state into the
+        /// child's own fields, never via a stored back-pointer" rule) so its `paintEngages` gate fires.
+        /// No-op fallback when not engaged (CellAdapter owns the cell projection — the dual-mode invariant).
+        fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+            const self: *const Self = @fieldParentPtr("control", c);
+            if (!c.paintEngages(theme)) return; // cell-only theme / opt-out: leave the CellAdapter fallback
+            const console_ctrl = @constCast(&self.console.control);
+            console_ctrl.sem_state.focused = c.sem_state.focused;
+            console_ctrl.native_paint = c.native_paint;
+            self.console.control.vtable.paint.?(&self.console.control, painter_opaque, rect, theme);
         }
     };
 }
@@ -888,4 +915,130 @@ test "Repl: out_sig clamped to hist_line_cap on overflow" {
     _ = r.control.on_key.?(&r.control, '\r');
     // Signal carries the first 4 bytes (clamped).
     try testing.expectEqualStrings("abcd", sig.get());
+}
+
+// ── S5: native pixel paint — Repl (delegates its paint to the embedded Console) ──────────────────────
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+
+fn rgbaOf(c: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(c, is_bg)];
+}
+
+test "Repl native paint: a sunken frame + the input line is legible in native mode" {
+    var r = TestRepl.init();
+    r.appendLine("previous output");
+    inline for ("ls") |ch| _ = r.control.on_key.?(&r.control, ch); // input buffer "ls"
+    r.control.native_paint = true;
+    r.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 48 };
+    r.control.sem_state.focused = true;
+
+    var ps = try PixelSurface.init(testing.allocator, 120, 48);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 48 });
+    r.control.paint(&painter, r.control.rect, &native_test_theme);
+
+    // Sunken frame shadow top-left (Console drew it — Repl delegated).
+    const lit = rgbaOf(.cyan, false);
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
+    try testing.expectEqual(shadow, ps.get(0, 0));
+
+    // The input buffer text ("ls", fg green) is visible in the bottom input-row band — the whole point:
+    // a text-heavy shell is no longer a blank hole in native mode.
+    const fg = rgbaOf(.green, false);
+    const pad: u32 = 6;
+    const lh: u32 = 8;
+    const total_rows: u32 = (48 - 2 * pad) / lh; // = 4
+    const input_ty = pad + (total_rows - 1) * lh;
+    var found = false;
+    var x: u32 = pad;
+    while (x < 120 - pad) : (x += 1) {
+        var y: u32 = input_ty;
+        while (y < input_ty + lh) : (y += 1) {
+            if (ps.get(x, y) == fg) { found = true; break; }
+        }
+        if (found) break;
+    }
+    try testing.expect(found); // the input line paints legibly
+}
+
+test "Repl native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var r = TestRepl.init();
+    r.appendLine("data");
+    r.control.native_paint = true;
+    r.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 48 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!r.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 120, 48);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 48 });
+    r.control.paint(&painter, r.control.rect, &cell_only);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "Repl native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    const saved = core.glyphs.mode;
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = saved;
+
+    var r = TestRepl.init(); // native_paint = false (default)
+    r.console.prompt = "> ";
+    r.appendLine("output");
+    _ = r.control.on_key.?(&r.control, 'x');
+    _ = r.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    r.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    var s = try Surface.init(testing.allocator, 20, 5);
+    defer s.deinit(testing.allocator);
+    r.control.sem_state.focused = true;
+    r.control.render(&s);
+    // Same expectations as the pre-paint "render delegates to Console" test.
+    try testing.expectEqualStrings("o", s.at(0, 0).glyph());
+    try testing.expectEqualStrings(">", s.at(0, 4).glyph());
+    try testing.expectEqualStrings("x", s.at(2, 4).glyph());
+}
+
+test "Repl native scroll: the painted scrollback window follows the Console's scroll offset" {
+    var r = TestRepl.init();
+    var buf: [8]u8 = undefined;
+    for (0..10) |i| {
+        const sl = std.fmt.bufPrint(&buf, "line{d}", .{i}) catch unreachable;
+        r.appendLine(sl);
+    }
+    r.control.native_paint = true;
+    const W: u32 = 120;
+    const H: u32 = 48; // pad=6, lh=8 → inner.h=36 → total_rows=4 → sb_rows=3
+    r.control.rect = .{ .x = 0, .y = 0, .w = @intCast(W), .h = @intCast(H) };
+    r.console.scrollUp(2); // scroll_up = 2 → top visible line index = 10 - 2 - 3 = 5
+
+    var ps = try PixelSurface.init(testing.allocator, W, H);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = W, .h = H });
+    r.control.paint(&painter, r.control.rect, &native_test_theme);
+
+    var ref = try PixelSurface.init(testing.allocator, W, H);
+    defer ref.deinit(testing.allocator);
+    const pad: u32 = 6;
+    const lh: u32 = 8;
+    ref.drawTextPixel(pad, pad, W, H, r.console.lineSlice(5), rgbaOf(.green, false), rgbaOf(.black, true));
+    try testing.expectEqualStrings("line5", r.console.lineSlice(5));
+
+    var y: u32 = pad;
+    while (y < pad + lh) : (y += 1) {
+        var x: u32 = pad;
+        while (x < W - pad) : (x += 1) {
+            try testing.expectEqual(ref.get(x, y), ps.get(x, y));
+        }
+    }
 }

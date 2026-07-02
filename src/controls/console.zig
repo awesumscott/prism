@@ -24,11 +24,15 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const unicode = @import("../text/unicode.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 
 /// A scrollback console pane with a fixed inline ring buffer.
 /// `max_lines` = scrollback ring capacity; `line_cap` = max bytes per output line;
@@ -87,6 +91,7 @@ pub fn ConsoleTyped(
             .arrange  = arrangeFn,
             .render   = renderFn,
             .children = childrenFn,
+            .paint    = paintFn,
             // widget = null — cell-composite only
             .owner_draw = true,
         };
@@ -355,6 +360,77 @@ pub fn ConsoleTyped(
         fn childrenFn(c: *const Control) []const *Control {
             _ = c;
             return &.{};
+        }
+
+        /// Backend-select decision (mirrors `TextArea.paintEngages`). Engages only on opt-in + a
+        /// pixel-capable theme; a cell-only theme never engages (closes the no-crash red-team case).
+        pub fn paintEngages(self: *const Self, theme: *const Theme) bool {
+            return self.control.paintEngages(theme);
+        }
+
+        /// Pixel-paint vtable body (rendering Projection 2 — the self-rendered terminal pane). DEFINING
+        /// look: a SUNKEN text field (recessed bg fill + `sunkenFrame` bevel), the scrollback rows drawn
+        /// top-down at pixel `line_height` pitch, and the input row (prompt + text + `|` caret when
+        /// focused) pinned to the bottom band of the inner field — the SAME layout the cell `renderFn`
+        /// composes, but at pixel fidelity. Honours the SAME `scroll_up` offset the cell path shows; the
+        /// native viewport is `inner_h / line_height` rows (one reserved for the input line, mirroring the
+        /// cell path's `sb_rows = r.h - 1`). No captured `nat_*` geometry is needed: Console's scroll
+        /// clamps to `lineCount()-1` (viewport-independent, no cursor-follow), so the window math never
+        /// runs outside a paint and never needs a painter (unlike List/TableView cursor-follow). No-op
+        /// fallback when not engaged (CellAdapter owns the cell projection — the dual-mode invariant).
+        fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+            const self: *const Self = @fieldParentPtr("control", c);
+            const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+            const painter = pc.painter;
+            const m = pc.m;
+            const r = pc.r;
+
+            // 1) Recessed field fill + the sunken frame (the terminal-pane border); `inner` is content.
+            const inner = painter.sunkenField(r, theme, m);
+            const lh = @as(u32, painter.ps.metrics.line_height);
+            if (lh == 0 or inner.h < lh) return; // no room for even the input row
+
+            const bg_rgba = painter.fill(theme, .bg);
+            const base_col: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
+            const base_rgba = painter.resolveColor(base_col, false);
+            const prm_col: Color = if (self.prompt_fg == .default) theme.color(.accent) else self.prompt_fg;
+            const prm_rgba = painter.resolveColor(prm_col, false);
+            const accent_rgba = painter.ink(theme, .accent);
+
+            const x0 = inner.x;
+            const inner_right = inner.x +| inner.w;
+
+            // The input row occupies the BOTTOM row band of the inner field; scrollback fills the rest
+            // above (mirrors the cell path: `input_y = r.y + r.h - 1`, `sb_rows = r.h - 1`).
+            const total_rows: u32 = inner.h / lh;
+            const sb_rows: u32 = total_rows - 1; // total_rows ≥ 1 (guarded above); ≥ 0 scrollback rows
+            const input_ty = inner.y +| sb_rows *| lh;
+
+            // ── scrollback (same visible-window math as renderFn, keyed off the shared `scroll_up`) ──
+            const count = self.lineCount();
+            const view_end: usize = if (self.scroll_up >= count) 0 else count - self.scroll_up;
+            const view_start: usize = if (view_end > sb_rows) view_end - sb_rows else 0;
+            const view_count = view_end - view_start;
+            var di: usize = 0;
+            while (di < view_count) : (di += 1) {
+                const ty = inner.y +| @as(u32, @intCast(di)) *| lh;
+                if (ty +| lh > input_ty) break; // never overrun into the input row band
+                painter.drawText(x0, ty, self.lineSlice(view_start + di), base_rgba, bg_rgba);
+            }
+
+            // ── input row: prompt (accent), then the buffer (fg), then the caret when focused ──
+            painter.drawText(x0, input_ty, self.prompt, prm_rgba, bg_rgba);
+            const prompt_w = @as(u32, painter.ps.metrics.textWidth(null, self.prompt));
+            const after_prompt_x = x0 +| prompt_w;
+            painter.drawText(after_prompt_x, input_ty, self.inputSlice(), base_rgba, bg_rgba);
+            if (c.sem_state.focused) {
+                // Caret pixel offset = advance of the text before the caret (byte offset at a UTF-8
+                // boundary). Uses the font's monospace advance — the native analogue of the cell path's
+                // display-column caret; the bitmap font advances one cell_w per codepoint.
+                const caret_px = @as(u32, painter.ps.metrics.textWidth(null, self.input[0..self.input_caret]));
+                const caret_x = after_prompt_x +| caret_px;
+                if (caret_x < inner_right) painter.drawText(caret_x, input_ty, "|", accent_rgba, bg_rgba);
+            }
         }
     };
 }
@@ -627,4 +703,153 @@ test "Console: caret advances correctly for ASCII chars (byte == display width)"
 
     // Prompt cols 0-1; 'A' at col 2; 'B' at col 3; caret at col 4.
     try testing.expectEqualStrings("|", s.at(4, 2).glyph());
+}
+
+// ── S5: native pixel paint — Console (self-rendered terminal pane: sunken frame + scrollback + input) ─
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+
+fn rgbaOf(c: Color, is_bg: bool) Rgba {
+    return palette[paletteIndex(c, is_bg)];
+}
+
+test "Console native paint: a sunken frame + a scrollback text pixel + the input caret" {
+    var c = ConsoleTyped(16, 32, 32).init();
+    c.prompt = "> ";
+    c.appendLine("hello");
+    _ = c.control.on_key.?(&c.control, 'x'); // input buffer "x", caret at 1
+    c.control.native_paint = true;
+    c.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 48 };
+    c.control.sem_state.focused = true;
+
+    var ps = try PixelSurface.init(testing.allocator, 120, 48);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 48 });
+    c.control.paint(&painter, c.control.rect, &native_test_theme);
+
+    // Sunken frame: top-left reads the calculated shadow (a fixed darken of the lit edge).
+    const lit = rgbaOf(.cyan, false); // bevel_light (the LIT edge)
+    const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
+    try testing.expectEqual(shadow, ps.get(0, 0)); // shadow top-left (sunken)
+
+    // A scrollback glyph inks fg (green) somewhere in the top row band (inset by bevel+pad = 6, lh = 8).
+    const fg = rgbaOf(.green, false);
+    const pad: u32 = 6;
+    const lh: u32 = 8;
+    var found_text = false;
+    var x: u32 = pad;
+    while (x < pad + 5 * 8) : (x += 1) {
+        var y: u32 = pad;
+        while (y < pad + lh) : (y += 1) {
+            if (ps.get(x, y) == fg) { found_text = true; break; }
+        }
+        if (found_text) break;
+    }
+    try testing.expect(found_text); // the scrollback line "hello" is drawn
+
+    // The input caret (accent) is present in the bottom input row band.
+    const accent = rgbaOf(.yellow, false);
+    const total_rows: u32 = (48 - 2 * pad) / lh; // = 4
+    const input_ty = pad + (total_rows - 1) * lh; // bottom row band
+    var found_caret = false;
+    x = pad;
+    while (x < 120 - pad) : (x += 1) {
+        var y: u32 = input_ty;
+        while (y < input_ty + lh) : (y += 1) {
+            if (ps.get(x, y) == accent) { found_caret = true; break; }
+        }
+        if (found_caret) break;
+    }
+    try testing.expect(found_caret); // the caret affordance is visible in native mode
+}
+
+test "Console native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var c = ConsoleTyped(16, 32, 32).init();
+    c.appendLine("data");
+    c.control.native_paint = true;
+    c.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 48 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!c.paintEngages(&cell_only));
+    var ps = try PixelSurface.init(testing.allocator, 120, 48);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 48 });
+    c.control.paint(&painter, c.control.rect, &cell_only);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "Console native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    const saved = core.glyphs.mode;
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = saved;
+
+    var c = ConsoleTyped(16, 32, 32).init(); // native_paint = false (default)
+    c.prompt = "$ ";
+    c.appendLine("output");
+    _ = c.control.on_key.?(&c.control, 'c');
+    _ = c.control.on_key.?(&c.control, 'm');
+    _ = c.control.on_key.?(&c.control, 'd');
+    _ = c.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    c.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    var s = try Surface.init(testing.allocator, 20, 5);
+    defer s.deinit(testing.allocator);
+    c.control.sem_state.focused = true;
+    c.control.render(&s);
+    // Same expectations as the pre-paint "render — scrollback above, input row at bottom" test.
+    try testing.expectEqualStrings("o", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("$", s.at(0, 4).glyph());
+    try testing.expectEqualStrings("c", s.at(2, 4).glyph());
+    try testing.expectEqualStrings("d", s.at(4, 4).glyph());
+}
+
+test "Console native scroll: the painted top scrollback row follows scroll_up (mirrors the cell window)" {
+    var c = ConsoleTyped(32, 32, 32).init();
+    var buf: [8]u8 = undefined;
+    for (0..10) |i| {
+        const sl = std.fmt.bufPrint(&buf, "line{d}", .{i}) catch unreachable;
+        c.appendLine(sl);
+    }
+    c.control.native_paint = true;
+    // pad = 6, lh = 8. h = 48 → inner.h = 36 → total_rows = 4 → sb_rows = 3.
+    const W: u32 = 120;
+    const H: u32 = 48;
+    c.control.rect = .{ .x = 0, .y = 0, .w = @intCast(W), .h = @intCast(H) };
+    c.scrollUp(2); // scroll_up = 2
+
+    // Window math (mirrored in paintFn): count = 10, view_end = 8, view_start = 8 - 3 = 5.
+    // So the TOP visible scrollback row is line index 5 = "line5".
+    var ps = try PixelSurface.init(testing.allocator, W, H);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = W, .h = H });
+    c.control.paint(&painter, c.control.rect, &native_test_theme);
+
+    // Reference: draw ONLY the expected top line at the inner origin (pad, pad) into a fresh surface.
+    var ref = try PixelSurface.init(testing.allocator, W, H);
+    defer ref.deinit(testing.allocator);
+    const pad: u32 = 6;
+    const lh: u32 = 8;
+    const fg = rgbaOf(.green, false);
+    const bg = rgbaOf(.black, true); // 0x000000
+    ref.drawTextPixel(pad, pad, W, H, c.lineSlice(5), fg, bg);
+    try testing.expectEqualStrings("line5", c.lineSlice(5)); // sanity: the offset we expect
+
+    // The top scrollback row band must match the reference byte-for-byte (the window honoured scroll_up).
+    var y: u32 = pad;
+    while (y < pad + lh) : (y += 1) {
+        var x: u32 = pad;
+        while (x < W - pad) : (x += 1) {
+            try testing.expectEqual(ref.get(x, y), ps.get(x, y));
+        }
+    }
 }
