@@ -8,6 +8,11 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — FocusRing.unlight/relight (2026-07-02, `main`)
+Prism gate green. The clear-before-rebuild / re-assert-after-re-init focus-cue ritual every host
+re-derived around control rebuilds is now two FocusRing methods (`unlight`/`relight`), host-tested;
+prismdemo adopted `unlight`. Extracted during the Enix progman/gallery polish pass.
+
 ## prism — the shared gallery scene + Console/Repl native paint (2026-07-02, `main`)
 Prism gate (`zig build test` 1197 tests + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
 - **`prism.gallery.GalleryScene`** (src/gallery/gallery.zig) — the 49-control, 8-page gallery as a
