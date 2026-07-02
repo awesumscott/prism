@@ -8,6 +8,16 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — narrow-width chrome fixes: bevelEdges + TabControl selected-tab (2026-07-02, `main`)
+Prism gate (`zig build test` 1184/1184 + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
+Two independent narrow-width bugs (01KWFK2DQ, metal-found via progman's tab strip): `bevelEdges`
+positioned the shadow right-band over the lit left-band below `2×thickness` widths (saturating-sub
+fix — the lit edge always survives, identical at normal widths); `TabControl.renderFn` (cell mode)
+never drew a selected tab at index > 0 once the preceding tabs exhausted a narrow strip (a
+`sel_start ≥ strip_end` pass now renders the selected tab alone at the strip start, accent-colored).
+Three host units pin both. Residual: `paintFn` (native pixel strip) shares the selected-tab clip —
+tracked, inert while progman renders cell-mode.
+
 ## prism — TileBox.insertEqual: positional equal-peer insert (2026-07-02, `main`)
 Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
 - **`TileBox.insertEqual(idx, child)`** — insert at an arbitrary position with the row's **average
