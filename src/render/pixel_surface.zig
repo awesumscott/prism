@@ -363,6 +363,15 @@ pub const PixelSurface = struct {
     theme: *const PixelTheme = &default_pixel_theme,
     /// The font metrics in use for `drawTextPixel` and the `CellAdapter`.
     metrics: FontMetrics = font8x8_metrics,
+    /// Optional proportional glyph atlas. When set, `drawTextPixel` renders variable-advance, kerned,
+    /// antialiased text via `drawTextAtlas` (the native-widget proportional path, rendering-projections.md
+    /// §2 "the TTF convergence") INSTEAD of the fixed-cell `metrics.glyphDraw` bitmap path. NULL (the
+    /// default) keeps the monospace bitmap present path byte-identical — cell/terminal and the bitmap
+    /// pixel path stay first-class; proportional is opt-in per surface. The caller MUST have arranged the
+    /// tree on the matching `atlasLayoutContext(atlas, …)` so measure and draw agree on advances. The
+    /// `CellAdapter` cell→pixel transcription path is unaffected (it drives `metrics.glyphDraw` directly,
+    /// never `drawTextPixel`), so a cell-fallback subtree still rasterizes through the bitmap font.
+    atlas: ?*const GlyphAtlas = null,
     /// The per-surface render-backend policy (arc S7): theme-default + a program-override (`override`).
     /// `.{}` (the default) follows the theme default — native on a pixel theme, cell otherwise. A program
     /// sets `.backend_policy = .{ .override = .cell }` (or `.native`) to force a backend; `paintSurface`
@@ -431,8 +440,12 @@ pub const PixelSurface = struct {
     }
 
     /// Draw a UTF-8 string at pixel position `(x, y)`, right-clipped at `clip_x1`, bottom-clipped
-    /// at `clip_y1`. Uses `self.metrics` (the `FontMetrics` seam). Each codepoint occupies
-    /// `metrics.font.cell_w` pixels. Clips mid-glyph at the clip boundary.
+    /// at `clip_y1`. When `self.atlas` is set this delegates to the proportional `drawTextAtlas`
+    /// (variable-advance, kerned, antialiased); otherwise it uses the fixed-cell `self.metrics`
+    /// (the `FontMetrics` seam) where each codepoint occupies `metrics.font.cell_w` pixels. Clips
+    /// mid-glyph at the clip boundary. This is the single seam every control paint body reaches text
+    /// through (`PixelPainter.drawText` → here), so installing an atlas flips the whole surface to
+    /// proportional text without touching any control code.
     pub fn drawTextPixel(
         self: *PixelSurface,
         x: u32,
@@ -443,6 +456,10 @@ pub const PixelSurface = struct {
         fg: Rgba,
         bg: Rgba,
     ) void {
+        if (self.atlas) |atl| {
+            self.drawTextAtlas(atl, x, y, clip_x1, clip_y1, str, fg, bg);
+            return;
+        }
         const cw = @as(u32, self.metrics.font.cell_w);
         const ch = @as(u32, self.metrics.line_height);
         const avail_h = if (clip_y1 > y and y < self.height)
@@ -2428,6 +2445,47 @@ test "PixelSurface.drawTextAtlas: draws into surface using atlas proportional ad
     try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps.get(4, 2));
     // Col=3 (gap between 'i' and 'W' backgrounds) must be bg=black.
     try testing.expectEqual(@as(Rgba, 0x000000), ps.get(3, 2));
+}
+
+test "PixelSurface.atlas: drawTextPixel routes through the atlas when installed (present-path wiring)" {
+    // The present-path wiring: with `ps.atlas` set, the generic drawTextPixel (which every control
+    // paint body reaches via PixelPainter.drawText) must produce the SAME pixels as an explicit
+    // drawTextAtlas — i.e. proportional, atlas-driven text — without any control code change.
+    const W = 13;
+    const H = 8;
+    var ref = try PixelSurface.init(testing.allocator, W, H);
+    defer ref.deinit(testing.allocator);
+    var via = try PixelSurface.init(testing.allocator, W, H);
+    defer via.deinit(testing.allocator);
+
+    ref.drawTextAtlas(&ga.test_atlas, 0, 0, W, H, "iW", 0xFFFFFF, 0x000000);
+    via.atlas = &ga.test_atlas; // install the atlas → drawTextPixel now delegates
+    via.drawTextPixel(0, 0, W, H, "iW", 0xFFFFFF, 0x000000);
+
+    try testing.expectEqualSlices(u32, ref.pixels, via.pixels);
+    // And the atlas path is genuinely proportional: 'W' begins at pen col 4 (the advance of 'i'=4),
+    // NOT at the fixed 8-px bitmap cell — so col 4 row 2 is inked, distinguishing it from the bitmap path.
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), via.get(4, 2));
+}
+
+test "PixelSurface.atlas: null atlas keeps the bitmap monospace path — the two paths diverge (coexistence)" {
+    // Coexistence proof: the SAME drawTextPixel call renders differently with vs without an atlas —
+    // the monospace bitmap path (null atlas, the default) is preserved, the proportional path is opt-in.
+    const W = 20;
+    const H = 8;
+    var mono = try PixelSurface.init(testing.allocator, W, H);
+    defer mono.deinit(testing.allocator);
+    var prop = try PixelSurface.init(testing.allocator, W, H);
+    defer prop.deinit(testing.allocator);
+
+    try testing.expect(mono.atlas == null); // default is the bitmap path
+    mono.drawTextPixel(0, 0, W, H, "iW", 0xFFFFFF, 0x000000); // fixed 8-px cells → 'W' at col 8
+
+    prop.atlas = &ga.test_atlas;
+    prop.drawTextPixel(0, 0, W, H, "iW", 0xFFFFFF, 0x000000); // proportional → 'W' at col 4
+
+    // The buffers must differ: monospace vs proportional place 'W' at different columns.
+    try testing.expect(!std.mem.eql(u32, mono.pixels, prop.pixels));
 }
 
 test "PixelSurface.drawTextAtlas: clips at surface boundary and clip args" {

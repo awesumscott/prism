@@ -30,6 +30,10 @@ pub const MAX_OVERLAYS = overlay.MAX_OVERLAYS;
 // down to the fixed-cell `framebuffer.BitmapFont` for the existing pixel-present path (prism.ttf.*).
 pub const ttf = @import("ttf.zig");
 
+// The embedded default proportional font (Lato, OFL 1.1) + a size-keyed glyph-atlas cache — the drop-in
+// asset half of the TTF convergence: turns `prism.ttf` into a `GlyphAtlas` the pixel path draws through.
+pub const font = @import("font.zig");
+
 test {
     _ = @import("draw.zig");
     _ = compositor;
@@ -39,4 +43,5 @@ test {
     _ = overlay;
     _ = glyph_atlas;
     _ = ttf;
+    _ = font;
 }

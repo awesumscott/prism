@@ -58,12 +58,13 @@ proportional self-pixel (below) is not on the Enix critical path.
 prism rasterizes text and draws frames as strokes (beveled/etched, gradients, focus rings)
 into a pixel target — buttons/textboxes/frames that look like native USER32/AppKit widgets, **drawn by
 prism** (Enix has no OS widgets to host; that is Projection 3, irrelevant here). prism owns the look,
-identical across OSes. Cost is threefold: (a) a font stack — the present path today draws through a
-**fixed bitmap font** (the 8×16 `BitmapFont`, legible in beveled rows); a runtime TrueType rasterizer +
-glyph-atlas seam (`render/ttf.zig` + `render/glyph_atlas.zig`, `atlasLayoutContext`/`drawTextAtlas`) exists
-and is host-tested but is **not yet wired into any present path**, and **there is no `prism.ttf` font asset
-on disk** — proportional / antialiased / shaped (+ eventually bidi) text is the convergence follow-on (see
-the font open-question below); (b) `Surface`/`Cell` is a
+identical across OSes. Cost is threefold: (a) a font stack — two coexisting paths: a **fixed bitmap font**
+(the 8×16 `BitmapFont`, legible in beveled rows) and, opt-in per surface, a **proportional TTF path** — a
+runtime TrueType rasterizer + glyph-atlas seam (`render/ttf.zig` + `render/glyph_atlas.zig`,
+`atlasLayoutContext`/`drawTextAtlas`) fed by an embedded `prism.ttf` (`render/font.zig`) and threaded into
+the present path via the optional `PixelSurface.atlas` (null → bitmap; set → proportional, kerned, variable
+advance). Antialiased-blend niceties + shaping (eventually bidi) are the remaining convergence tail (see the
+font note below); (b) `Surface`/`Cell` is a
 character grid — there is no pixel target type, and the render vtable is `render(*const Control, *Surface)`
 with `Surface` concrete, so this needs a `RenderTarget` abstraction (cell + pixel impls) **or a second
 `paint(*Painter)` vtable method, and a second render body per control** (you can't rasterize a `Border`
@@ -74,8 +75,8 @@ This projection was gated on "a consumer that actually needs a graphical native-
 WM — and on the costly pivot prereq, the `LayoutContext` measure-pivot (§"The pivot"). With those in place
 it is built as the native-widget arc (below), under a hard constraint from the requestor: **the cell
 projection stays a first-class option** — a control renders as *either* a native widget *or* the cell
-representation, chosen per program and/or per theme. (The text is the bitmap-font interim; the proportional
-TTF stack remains the font follow-on — see the font open-question below.)
+representation, chosen per program and/or per theme. (Text renders through either the bitmap font or, opt-in
+per surface, the proportional TTF path — see the font note below.)
 
 ### 3. Native widgets — USER32 / AppKit / GTK (EXPLORATION; a separate framework)
 Project the tree onto native OS widgets; the **OS paints**. prism's `Control` is the logical/view-model
@@ -175,8 +176,8 @@ native metrics, the injected `LayoutContext` — lives in `backends/`, which may
    this for Enix rather than waiting on proportional pixels.
 4. **Self-rendered pixel (native widgets)** — **BUILT** as the native-widget dual-mode arc (below): the
    `LayoutContext` measure-pivot, the per-control `paint` bodies, and the session-wide cell↔native switch
-   (`../../../docs/design/render-mode.md`). The present text is the 8×16 bitmap interim; proportional TTF
-   text is the remaining font follow-on (the open-question below).
+   (`../../../docs/design/render-mode.md`). Text renders through the bitmap font by default or the
+   proportional TTF path opt-in per surface (the font note below).
 5. **Native widgets (OS-hosted, Projection 3)** is a per-toolkit side-arc (native look on Win/mac/Linux),
    off the Enix path — pursue if a native desktop app becomes a goal, budgeted as its own framework. NOT
    what §4 builds: on Enix prism *draws* the widgets (Projection 2), it does not host OS widgets.
@@ -238,9 +239,10 @@ is orthogonal. Per-surface, never global (multi-window mixed-mode must work — 
 **Foundations in place** (why this is buildable, not a from-scratch engine): the `LayoutContext`
 measure-pivot is built (per-projection metrics threaded, not global); `render/pixel_surface.zig` +
 `CellAdapter` give the pixel target + the cell fallback; `Theme.bevel(elevation)` returns pixel lit/shadow
-edges. The text is the fixed bitmap font for now (the TTF/atlas rasterizer is built and host-tested but not
-yet wired into the present path — see the font open-question). The arc was *wiring + per-control paint
-bodies + a theme metrics extension*, not a new rendering stack.
+edges. Text renders through the fixed bitmap font by default, with the proportional TTF/atlas path
+available opt-in per surface (embedded `prism.ttf` + `PixelSurface.atlas` → `drawTextAtlas` — see the font
+note). The arc was *wiring + per-control paint bodies + a theme metrics extension*, not a new rendering
+stack.
 
 **Costs / deferred:** a **frame clock** (Projection-2 cost c) is needed only for *animated* affordances
 (hover/press/focus transitions) — static native widgets work without it, so it is a late slice. **Mouse
@@ -306,17 +308,29 @@ These are the durable shapes the realized native projection settled on; the *why
   what lets cell and native modes stay interchangeable views of one scrolled model — the mode switch never
   changes *which* rows you see, only how they're drawn.
 
-### Open question — proportional text (the TTF convergence)
+### Proportional text — the TTF convergence (the two coexisting font paths)
 
-The native projection draws through a **fixed bitmap font** (the 8×16 `BitmapFont`) — legible in beveled
-rows, and the shipped interim. The `FontMetrics` seam (`pixel_surface.zig`) is designed to swap that for a
-proportional measurer, and a runtime TrueType rasterizer + glyph-atlas (`render/ttf.zig`,
-`render/glyph_atlas.zig`, with `atlasLayoutContext`/`drawTextAtlas`) is **built and host-tested** — but it is
-**not wired into any present path** and **there is no `prism.ttf` asset on disk**. The convergence lift is
-threefold: embed a TTF asset, bake a per-codepoint atlas, and thread `atlasLayoutContext`/`drawTextAtlas`
-into the freestanding present path (the harness currently hardcodes a bitmap `FontMetrics`, not the atlas
-seam). It yields proportional, antialiased, `PixelMetrics.font.size_px`-driven text — the true USER32/AppKit
-*look* the native projection is reaching for. *Pick-up trigger:* the prism TTF-convergence task.
+The native projection carries **two font paths**, chosen per surface: a **fixed bitmap font** (the 8×16
+`BitmapFont`, the default — legible in beveled rows) and a **proportional TTF path**. Why two, not a
+replacement: the bitmap path is allocation-free and freestanding-trivial (it stays first-class for a bare
+console), while the proportional path is what reaches the true USER32/AppKit *look*. The seam that keeps
+them from forking control code: a control's paint body only ever calls the generic `PixelSurface.drawTextPixel`
+(via `PixelPainter.drawText`); that one function branches on the surface's optional `atlas` — `null` → the
+fixed-cell `FontMetrics.glyphDraw` bitmap path (byte-identical to before), set → the proportional
+`drawTextAtlas` (variable advance + baked kern + AA coverage). So proportional is a per-surface toggle, not a
+control rewrite, and multi-window mixed-mode stays possible (per-surface, never global — the purity rule).
+
+The measure side matches via `atlasLayoutContext(atlas, …)` (the atlas's advances + line-height), so a tree
+arranged for a proportional surface and one drawn on it agree. The atlas is **codepoint-keyed and
+self-contained** — it retains no `TtfFont` — so kerning is baked at build time into a codepoint-pair table
+(`GlyphAtlas.kern_pairs`), not looked up live; a font with no `kern` table bakes zero pairs and the path
+collapses to pure proportional advance. The default asset is the embedded `prism.ttf` (`render/font.zig`),
+with `AtlasCache` memoizing one baked atlas per pixel size (LRU-bounded).
+
+*Remaining tail:* the Enix-side adoption that *selects* the proportional backend per surface/theme
+(prismdemo/compositor) is separate tracker work; richer AA compositing, complex-script shaping, and bidi are
+the deeper convergence follow-ons (a codepoint-keyed atlas + baked pair-kern does not shape). The threading,
+the embedded asset, and kerned proportional advance are built (CHANGELOG 2026-07-03).
 
 ## Known omissions (called out so they're not surprises)
 

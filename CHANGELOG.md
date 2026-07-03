@@ -8,6 +8,42 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — TTF proportional text: embedded font + baked kern + present-path wiring (2026-07-03, `main`)
+Prism gate green (1217 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). The TTF
+convergence (rendering-projections.md §2) lands its asset + wiring half: the `ttf` parser and
+`glyph_atlas` baker were already host-tested against *synthetic* fixtures with **no font on disk** and
+**not wired into any present path** — both closed here.
+- **Embedded default font (`src/render/font.zig`, `prism.font`).** `prism.ttf` is now a real embedded
+  asset — **Lato Regular, SIL Open Font License 1.1** (`src/render/prism.ttf.LICENSE.txt` carries the
+  attribution + full license, as the OFL requires; "Lato" is a Reserved Font Name). Proportional
+  (i≈8px, W≈33px @32) with a real kern table, so the baked atlas exercises variable-advance + kerning
+  end-to-end, not uniform monospace. `prism.font.embeddedFont()` parses it; `defaultAtlas(alloc, px)`
+  bakes a per-codepoint atlas (ASCII + Latin-1 + Latin-Extended-A). The from-scratch parser handles the
+  real font unchanged (cmap-4/glyf/loca/kern — validated live).
+- **Size-keyed `AtlasCache`.** Memoizes one `OwnedAtlas` per rounded pixel size (a UI at 12/16/20px
+  builds each once) with a bounded capacity + LRU eviction + hit/miss/evict counters. Keyed by size
+  because a `GlyphAtlas` is baked at one size; per-codepoint mapping is internal to each atlas.
+- **Baked kerning (`GlyphAtlas.kern_pairs` / `kernAdjust`).** `fromTtf` now bakes the font's `kern`
+  table into a codepoint-pair table (sorted, binary-searched), keyed by codepoint so the atlas stays
+  self-contained (no retained `TtfFont`). `measureText` + `drawTextPixelAtlas` apply it — the "AV" pair
+  tightens. **Additive + empty by default**: a hand-built atlas or an un-kerned font carries zero pairs
+  and every measure/draw is byte-identical to the prior advance-only path (all pre-existing atlas tests
+  unchanged).
+- **Present-path wiring (`PixelSurface.atlas`).** A new optional `atlas` field: when set, the generic
+  `drawTextPixel` — the single seam every control paint body reaches text through (`PixelPainter.drawText`
+  → here) — delegates to the proportional `drawTextAtlas`; when `null` (the default) the fixed-cell
+  bitmap path is **byte-identical**. So proportional text is opt-in **per surface** with no control-code
+  change, and the cell/terminal + bitmap-pixel monospace paths stay first-class (the `CellAdapter`
+  transcription path is untouched — it drives `metrics.glyphDraw` directly). The caller pairs the surface
+  atlas with `atlasLayoutContext(atlas, …)` so measure and draw agree on advances.
+- **Host-verified** (9 new tests): embedded-font parse + proportional advance; `defaultAtlas` metrics +
+  codepoint→glyph mapping (exact hits + uncovered→fallback) + baked-kern presence + kerned measure;
+  `AtlasCache` hit-vs-miss, size-rounding, LRU eviction, capacity floor; and the present-path routing
+  (drawTextPixel-via-atlas == explicit drawTextAtlas, and null-atlas diverges = monospace preserved).
+- **Left for adoption (out of scope here):** the Enix-side choice to *select* the proportional backend
+  per surface/theme (prismdemo/compositor) is a separate tracker item; antialiased-blend niceties and
+  shaping/bidi remain the convergence tail (rendering-projections.md).
+
 ## prism — TextBlock native paint agrees with measure (2026-07-03, `main`, metal-found)
 Prism gate green; metal-verified on the 1000HA. TextBlock's `paintFn` inked at `+control_pad` on
 both axes while `measure` reported bare `textWidth × line_height` — an exact-fit label clipped the

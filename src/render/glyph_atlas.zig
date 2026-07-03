@@ -74,6 +74,17 @@ pub const GlyphEntry = struct {
     advance: u8,
 };
 
+/// A baked kerning pair: the whole-pixel adjustment applied to the pen advance BETWEEN an ordered
+/// codepoint pair `left` → `right`. Negative tightens (the common case, e.g. "AV", "To"); positive
+/// loosens. Baked from the font's `kern` table at atlas-build time (`fromTtf`), keyed by codepoint
+/// rather than glyph index so the atlas stays self-contained (it doesn't retain the `TtfFont`).
+/// `kern_pairs` is sorted ascending by `(left, right)` for the binary search in `GlyphAtlas.kernAdjust`.
+pub const KernPair = struct {
+    left: u21,
+    right: u21,
+    adjust: i8,
+};
+
 // ── GlyphAtlas ──────────────────────────────────────────────────────────────────────────────────
 
 /// A pre-baked glyph atlas: a coverage pixel sheet + per-glyph metrics table.
@@ -102,6 +113,27 @@ pub const GlyphAtlas = struct {
     line_height: u8,
     /// Default advance used for the SPACE character if no explicit entry is present.
     space_advance: u8,
+    /// Baked kerning pairs (sorted ascending by `(left, right)`). EMPTY by default: a hand-built atlas
+    /// or a font with no `kern` table carries no pairs, and every measure/draw is byte-identical to the
+    /// un-kerned path (the adjustment is 0). `fromTtf` populates this from the font's `kern` table over
+    /// the atlased codepoints — proportional, kerned advance for the native-widget projection.
+    kern_pairs: []const KernPair = &.{},
+
+    /// The whole-pixel kern adjustment to apply to the pen between an ordered codepoint pair
+    /// `left` → `right`. Binary-searches `kern_pairs` (sorted by `(left, right)`); returns 0 when there
+    /// is no pair, or the atlas carries no kern table. Applied by `measureText` and `drawTextPixelAtlas`.
+    pub fn kernAdjust(self: *const GlyphAtlas, left: u21, right: u21) i8 {
+        var lo: usize = 0;
+        var hi: usize = self.kern_pairs.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            const p = self.kern_pairs[mid];
+            if (p.left == left and p.right == right) return p.adjust;
+            // Order by (left, right): advance lo when the mid pair sorts before the target.
+            if (p.left < left or (p.left == left and p.right < right)) lo = mid + 1 else hi = mid;
+        }
+        return 0;
+    }
 
     /// Binary-search `entries` (sorted ascending by codepoint) for `cp`. Returns the matching entry,
     /// or `null` on miss. `entries` length ≥ 1 is the documented invariant; an empty table simply
@@ -138,20 +170,26 @@ pub const GlyphAtlas = struct {
         return self.searchEntries(cp) orelse self.fallback;
     }
 
-    /// Measure the pixel width of a UTF-8 string using this atlas's per-glyph advances.
-    /// Returns the sum of `advance` values for each codepoint in `str`.
+    /// Measure the pixel width of a UTF-8 string using this atlas's per-glyph advances, INCLUDING the
+    /// baked kern adjustment between each ordered codepoint pair. Returns the sum of `advance` values
+    /// plus per-pair `kernAdjust`. With an empty `kern_pairs` (the un-kerned default) every adjustment
+    /// is 0, so the result is byte-identical to a pure advance sum. Saturates at u16 (never wraps); a
+    /// negative kern can only shrink the running total, floored at 0.
     pub fn measureText(self: *const GlyphAtlas, str: []const u8) u16 {
-        var total: u16 = 0;
+        var total: i32 = 0;
+        var prev_cp: ?u21 = null;
         var i: usize = 0;
         while (i < str.len) {
             const seq_len = std.unicode.utf8ByteSequenceLength(str[i]) catch 1;
             const end = @min(i + seq_len, str.len);
             const cp = std.unicode.utf8Decode(str[i..end]) catch '?';
+            if (prev_cp) |pc| total += self.kernAdjust(pc, cp);
             const entry = self.lookup(cp);
-            total +|= entry.advance;
+            total += entry.advance;
+            prev_cp = cp;
             i += end - i;
         }
-        return total;
+        return @intCast(std.math.clamp(total, 0, std.math.maxInt(u16)));
     }
 
     /// Draw one codepoint `cp` from this atlas at pixel `(dx, dy)` into `pixels` (stride `pitch`).
@@ -280,6 +318,7 @@ pub const OwnedAtlas = struct {
     pub fn deinit(self: *OwnedAtlas) void {
         self.alloc.free(self.atlas.sheet);
         self.alloc.free(self.atlas.entries);
+        self.alloc.free(self.atlas.kern_pairs); // free-of-empty is a no-op (Allocator.free early-returns on len 0)
         self.* = undefined;
     }
 };
@@ -449,6 +488,32 @@ pub fn fromTtf(
     const per_row_h: u32 = if (cur_row_h > 0) cur_row_h else (if (fb_gb.h > 0) fb_gb.h else 0);
     const line_h: u8 = clampU8(@max(@as(i32, @intFromFloat(@ceil(px_size))), @as(i32, @intCast(per_row_h))));
 
+    // ── Bake the kern-pair table from the font's `kern` table over every ordered pair of atlased
+    // codepoints. `entries` is sorted ascending by codepoint, so iterating it left-then-right emits
+    // pairs already in `(left, right)` order — the invariant `kernAdjust`'s binary search relies on.
+    // Only non-zero (rounded-to-pixel) adjustments are stored; a font with no `kern` table yields an
+    // empty table (byte-identical un-kerned measure/draw). Skipped entirely when the font has no kern.
+    var kerns: std.ArrayList(KernPair) = .empty;
+    errdefer kerns.deinit(alloc);
+    if (font.kern_off != 0) {
+        const scale = font.scaleFor(px_size);
+        // Precompute each atlased codepoint's glyph index once (avoids a cmap lookup per inner pair).
+        const gids = try alloc.alloc(u16, entries.len);
+        defer alloc.free(gids);
+        for (entries, 0..) |e, idx| gids[idx] = font.glyphIndex(e.codepoint);
+        for (entries, 0..) |le, li| {
+            for (entries, 0..) |re, ri| {
+                const kfu = font.kern(gids[li], gids[ri]);
+                if (kfu == 0) continue;
+                const kpx = @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(kfu)) * scale)));
+                if (kpx == 0) continue;
+                try kerns.append(alloc, .{ .left = le.codepoint, .right = re.codepoint, .adjust = clampI8(kpx) });
+            }
+        }
+    }
+    const kern_pairs = try kerns.toOwnedSlice(alloc);
+    errdefer alloc.free(kern_pairs);
+
     return .{
         .atlas = .{
             .sheet = sheet,
@@ -458,6 +523,7 @@ pub fn fromTtf(
             .fallback = fallback,
             .line_height = line_h,
             .space_advance = space_advance,
+            .kern_pairs = kern_pairs,
         },
         .alloc = alloc,
     };
@@ -610,17 +676,28 @@ pub fn drawTextPixelAtlas(
     if (avail_h == 0) return;
 
     var pen_x = x;
+    var prev_cp: ?u21 = null;
     var i: usize = 0;
     while (i < str.len) {
         if (pen_x >= clip_x1) break;
         const seq_len = std.unicode.utf8ByteSequenceLength(str[i]) catch 1;
         const end = @min(i + seq_len, str.len);
         const cp = std.unicode.utf8Decode(str[i..end]) catch '?';
+        // Apply the baked kern adjustment BEFORE placing this glyph (0 for un-kerned atlases → the
+        // pen lands identically to the pure-advance path). A negative kern can pull the pen back, but
+        // never before the run's start `x` (saturating subtract keeps it in-bounds).
+        if (prev_cp) |pc| {
+            const k = atlas.kernAdjust(pc, cp);
+            if (k < 0) pen_x -|= @intCast(-@as(i32, k)) else pen_x +|= @intCast(k);
+            if (pen_x < x) pen_x = x;
+            if (pen_x >= clip_x1) break;
+        }
         const entry = atlas.lookup(cp);
         const avail_w = clip_x1 - pen_x;
         // Draw the glyph at the pen position with the clip rect.
         atlas.drawGlyph(pixels, pitch, pen_x, y, avail_w, avail_h, cp, fg, bg);
         pen_x +|= entry.advance;
+        prev_cp = cp;
         i += end - i;
     }
 }
