@@ -358,6 +358,31 @@ pub const TabControl = struct {
         // page frame's top edge) and its label inks the accent — the "merged into the page" affordance.
         var x: u32 = rect.x;
         const strip_end = @as(u32, rect.x) +| @as(u32, rect.w);
+
+        // Narrow-strip guard: when the selected tab would be entirely off-screen (all preceding tabs
+        // exhaust the strip width), render ONLY the selected tab at the strip start so the selection
+        // indicator stays visible at any width. Mirrors the tabAt + renderFn guard; reads tab_spans
+        // (the measure-time one-source) for the pixel-unit widths.
+        const n_paint = @min(self.pages.len, MAX_TAB_TITLES);
+        narrow_guard: {
+            if (sel == 0 or sel >= n_paint) break :narrow_guard;
+            var sel_start: u32 = rect.x;
+            for (self.tab_spans[0..sel]) |sp| sel_start +|= @as(u32, sp);
+            if (sel_start < strip_end) break :narrow_guard;
+            // Selected tab is off-screen — paint it alone at the strip start (priority pass).
+            const p = self.pages[sel];
+            const text_w = @as(u32, painter.ps.metrics.textWidth(null, p.title));
+            const captured: u32 = self.tab_spans[sel]; // sel < n_paint ≤ MAX_TAB_TITLES
+            const tab_w: u32 = if (captured != 0) captured else text_w +| (2 *| @as(u32, m.control_pad));
+            const tab_h = strip_h +| @as(u32, m.bevel_width); // selected tab always laps the page frame
+            const tab = PixelRect{ .x = x, .y = rect.y, .w = @min(tab_w, strip_end -| x), .h = tab_h };
+            painter.fillRect(tab, face);
+            painter.bevelFrame(tab, edge_tl, edge_br, m.bevel_width);
+            const inset: u32 = if (tab_w > text_w) (tab_w - text_w) / 2 else 0;
+            painter.drawText(x +| inset, @as(u32, rect.y) +| @as(u32, m.control_pad) / 2, p.title, accent, face);
+            return;
+        }
+
         for (self.pages, 0..) |p, i| {
             if (x >= strip_end) break;
             const text_w = @as(u32, painter.ps.metrics.textWidth(null, p.title));
@@ -677,6 +702,57 @@ test "TabControl native paint: the CELL render is UNCHANGED by the paint slot (d
     // The cell strip still draws " One " starting at column 0 with a space pad (unchanged).
     try testing.expect(std.mem.eql(u8, s.at(1, 0).glyph(), "O")); // " One" — title after the leading space
     try testing.expectEqual(core.default_theme.color(.accent), s.at(1, 0).fg); // selected tab inks accent
+}
+
+test "TabControl native paint: narrow-strip priority pass renders selected tab at strip start" {
+    // Mirror of the cell narrow-strip test for paintFn. "Programs" (8 chars, 80 px span with
+    // font8x8 + control_pad=4 padding) and "Processes" (the selected tab). With tab_spans[0]=80
+    // and a control width of 60 px, the selected tab's natural start (80) >= strip_end (60), so
+    // the priority pass fires: "Processes" renders alone at x=0 in the accent colour.
+    // Without the guard the loop would render "Programs" (unselected, fg/green) at x=0 and
+    // "Processes" would be entirely off-screen.
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var tc = TabControl.init(&.{
+        .{ .title = "Programs",  .content = &a.control },
+        .{ .title = "Processes", .content = &b.control },
+    });
+    tc.selectTab(1);
+    // Manually set tab_spans to force the narrow-strip condition (font8x8: 8 px/char).
+    // "Programs"  span = 8+64+8 = 80 px > strip_end = 60 → guard fires.
+    // "Processes" span = 8+72+8 = 88 px (the fallback text_w+2*control_pad is 72+8 = 80 if
+    // span is 0, but we set it to match a real measure so inset lands on the pad correctly).
+    tc.tab_spans[0] = 80;
+    tc.tab_spans[1] = 88;
+    var ps = try PixelSurface.init(testing.allocator, 60, 64);
+    defer ps.deinit(testing.allocator);
+    paintTabNative(&tc, &ps, 60, 64);
+    // Accent (yellow) MUST appear in the strip band: the selected "Processes" tab rendered at x=0.
+    // With font8x8: text_w("Processes")=72, inset=(88-72)/2=8, text starts at x=8, y=control_pad/2=2.
+    const accent = rgbaOf(.yellow);
+    const line_h = ps.metrics.line_height; // 8 for font8x8
+    var found_accent = false;
+    var y: u32 = 0;
+    while (y <= @as(u32, line_h) +| 4) : (y += 1) {
+        var xi: u32 = 0;
+        while (xi < 30) : (xi += 1) {
+            if (ps.get(xi, y) == accent) { found_accent = true; break; }
+        }
+        if (found_accent) break;
+    }
+    try testing.expect(found_accent);
+    // fg (green) must NOT appear in the strip band: "Programs" (unselected) was NOT rendered.
+    const fg_color = rgbaOf(.green);
+    var found_fg = false;
+    y = 0;
+    while (y <= @as(u32, line_h) +| 4) : (y += 1) {
+        var xi: u32 = 0;
+        while (xi < 30) : (xi += 1) {
+            if (ps.get(xi, y) == fg_color) { found_fg = true; break; }
+        }
+        if (found_fg) break;
+    }
+    try testing.expect(!found_fg);
 }
 
 // ── narrow-strip fix tests ─────────────────────────────────────────────────────────────────────────

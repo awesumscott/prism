@@ -8,6 +8,18 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — TabControl paintFn: narrow-strip selected-tab priority pass (2026-07-03, `main`)
+Prism gate green (1198 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Closes task 01KWHPNF5.
+- **`TabControl.paintFn` narrow-strip guard** (`src/controls/tab_control.zig`). Ports the
+  `sel_start >= strip_end` priority pass — already in `renderFn` and `tabAt` — to the native pixel
+  `paintFn`. When all preceding tabs' `tab_spans` sum to at least `strip_end`, the selected tab
+  is painted alone at the strip start (accent-coloured, taller merge-lap) so the selection
+  indicator stays visible at any strip width. Without the guard, the selected tab could be
+  entirely clipped at narrow widths, which is inert while progman renders cell-mode but wrong
+  once native paint activates. One new host test (`TabControl native paint: narrow-strip priority
+  pass renders selected tab at strip start`) verifies the guard via a manually-seeded `tab_spans`
+  that forces the condition: asserts accent pixels appear and fg pixels are absent at the strip start.
+
 ## prism — cell-mode long-list scroll: ScrollViewer.ensureVisible + List.follow_sv + gallery wiring (2026-07-03, `main`)
 Prism gate green (1226 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Closes task 01KWBWDEC.
 - **`ScrollViewer.ensureVisible(y, h)`** (`src/controls/scroll_viewer.zig`). New public method: adjusts
