@@ -2964,10 +2964,17 @@ pub const Window = struct {
                 }
             }
         }
-        // The listview's column header is a child of the listview (not our window); a forwarded/subclassed
-        // header custom-draw matches by the recorded header HWND. (OPEN_QUESTION: on real Windows the
-        // header notifies the listview parent, so delivery here likely needs listview subclassing — see
-        // the slice's guess-list. The handler is in place for when the notification reaches us.)
+        // The SysHeader32 (the listview's embedded column-header band) sends NM_CUSTOMDRAW to its
+        // parent (the SysListView32). The listview automatically forwards the header's WM_NOTIFY to
+        // the listview's parent (the prism window) — MSDN "List-View Controls — About List-View
+        // Controls": "Because the header control belongs to the list-view control, its notifications
+        // are forwarded to the list-view control's parent window. However, the hwndFrom member of
+        // the NMHDR structure in the forwarded notification identifies the header control, not the
+        // list-view control." No subclassing required.
+        // `widgetByHwnd(from)` misses the header (not in our widget list); `themeForHeaderHwnd`
+        // scans for the recorded `header_hwnd` and matches by HWND.
+        // GUESS-LIST: hwndFrom in the forwarded notification == LVM_GETHEADER HWND — documented but
+        // not yet live-verified on a real Windows session (real-Windows verify follow-on).
         if (self.themeForHeaderHwnd(from)) |th| return themeHeaderCustomDraw(th, lp);
         return CDRF_DODEFAULT;
     }
