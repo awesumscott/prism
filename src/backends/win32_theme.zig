@@ -301,5 +301,48 @@ test "themedTrackbarColors: classic theme → blue accent thumb" {
     try testing.expectEqual(colorToGdiRgb(prism.theme.classic.accent), colors.thumb);
 }
 
-// The themed header (SysHeader32) surface reuses `themedItemColors(theme, false)` — a non-selectable
-// fg-on-bg surface — so it needs no separate helper; the unselected-row test above covers the mapping.
+// ── NM_CUSTOMDRAW header / iSubItem dispatch policy (task 01KWBWDE8 verification) ──────────────────
+// The SysHeader32 (the listview's embedded column-header band) NM_CUSTOMDRAW delivery:
+//   • No subclassing required — the SysListView32 automatically forwards the header's WM_NOTIFY to
+//     the listview's parent (MSDN: hwndFrom in the forwarded NMHDR = the header's HWND).
+//   • The header is NOT a selectable item, so it always maps to themedItemColors(th, false).
+//   • The CDDS_SUBITEMPREPAINT stage carries iSubItem (column index) in NMLVCUSTOMDRAW.iSubItem@88
+//     but the current policy is UNIFORM: the row's selection state drives the color, not the column.
+//   GDI write-back (FillRect, SetTextColor/SetBkColor) is win32-only; these tests cover the pure
+//   color mapping, which is all that is host-checkable.
+
+test "header NM_CUSTOMDRAW surface: always themedItemColors(selected=false) — fg-on-bg, never accent" {
+    // themeHeaderCustomDraw calls themedItemColors(th, false). The header has no selection state.
+    // Policy: header color = fg text on bg background (the normal non-accent surface), for all themes.
+    const themes = [_]*const prism.Theme{
+        &prism.theme.default, // bg=black, fg=green, accent=yellow
+        &prism.theme.light,   // bg=white, fg=black, accent=blue
+        &prism.theme.classic, // bg=white, fg=black, accent=blue
+    };
+    for (themes) |th| {
+        const hdr = themedItemColors(th, false);
+        // Header text = fg token; header background = bg token.
+        try testing.expectEqual(colorToGdiRgb(th.fg), hdr.text);
+        try testing.expectEqual(colorToGdiRgb(th.bg), hdr.text_bk);
+        // The header never uses the accent fill (that is reserved for selected rows only).
+        try testing.expect(hdr.text_bk != colorToGdiRgb(th.accent));
+    }
+}
+
+test "iSubItem uniform-row dispatch: selection state drives color, column index does not" {
+    // At CDDS_SUBITEMPREPAINT the backend calls themedItemColors(th, selected) for every column in
+    // the row, ignoring iSubItem. Policy: all columns in an unselected row → fg-on-bg; all columns
+    // in a selected row → bg-on-accent. iSubItem is carried in NMLVCUSTOMDRAW@88 for future use.
+    const th = &prism.theme.default;
+    // Unselected row: every column (column 0 == column N) → fg text on bg background.
+    const unsel = themedItemColors(th, false);
+    try testing.expectEqual(colorToGdiRgb(th.fg), unsel.text);
+    try testing.expectEqual(colorToGdiRgb(th.bg), unsel.text_bk);
+    // Selected row: every column → bg text on accent fill (the "engaged / selected" cue).
+    const sel = themedItemColors(th, true);
+    try testing.expectEqual(colorToGdiRgb(th.bg),     sel.text);
+    try testing.expectEqual(colorToGdiRgb(th.accent), sel.text_bk);
+    // Selection state DOES change the colors (the dispatch is not degenerate).
+    try testing.expect(unsel.text    != sel.text);
+    try testing.expect(unsel.text_bk != sel.text_bk);
+}
