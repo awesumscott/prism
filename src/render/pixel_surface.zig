@@ -111,6 +111,16 @@ pub const PixelTheme = struct {
     border: Rgba,
     bevel_light: Rgba,
     bevel_dark: Rgba,
+    /// Optional per-theme 8-colour palette for the NON-`.default` cell `Color`s (indexed by
+    /// `paletteIndex`). `null` (the default) keeps the classic dim-ANSI `default_palette` — so every
+    /// existing PixelTheme is byte-unchanged. A caller that needs the cell tilemap in a SPECIFIC
+    /// truecolor identity (e.g. the compositor's Enix black/green chrome tokens, which differ from the
+    /// dim-ANSI set) supplies its own 8-entry palette here; `resolveCell` then routes `.red`/`.green`/…
+    /// through it. This is the cell-mode analog of the `bg`/`fg` fields (which only customize
+    /// `.default`): with a palette the WHOLE cell vocabulary is theme-controlled, which is what lets
+    /// cell-mode chrome render its exact theme tokens through the cell→tilemap path (render-mode.md
+    /// decision (A)) rather than the dim-ANSI approximation.
+    palette: ?*const [8]Rgba = null,
 
     pub fn color(self: *const PixelTheme, token: core.ColorToken) Rgba {
         return switch (token) {
@@ -131,7 +141,8 @@ pub const PixelTheme = struct {
     pub fn resolveCell(self: *const PixelTheme, c: core.Color, is_bg: bool) Rgba {
         return switch (c) {
             .default => if (is_bg) self.bg else self.fg,
-            else => default_palette[paletteIndex(c, is_bg)],
+            // A per-theme palette overrides the dim-ANSI default for the named colors; null → default.
+            else => (self.palette orelse &default_palette)[paletteIndex(c, is_bg)],
         };
     }
 };
@@ -1688,6 +1699,34 @@ test "PixelTheme: resolveCell maps ANSI colors to palette Rgba values" {
     try testing.expectEqual(pt.bg, pt.resolveCell(.default, true));
     // .blue → ANSI palette index 4 = 0x0000AA
     try testing.expectEqual(@as(Rgba, 0x0000AA), pt.resolveCell(.blue, false));
+}
+
+test "PixelTheme.palette: a per-theme palette overrides the dim-ANSI default for named colors" {
+    // The cell-mode chrome case (render-mode.md decision (A)): a theme supplies its OWN 8-entry
+    // palette so `.green`/`.red`/… resolve to EXACT theme tokens (here the Enix black/green chrome
+    // colors) through the cell→tilemap path, not the dim-ANSI approximation.
+    const enix = [8]Rgba{
+        0x001800, // 0 black/default-bg  → Enix bar_bg  {0,24,0}
+        0x600000, // 1 red               → Enix close_bg {96,0,0}
+        0x00FF50, // 2 green             → Enix focus/title_fg {0,255,80}
+        0x00FF50, // 3 yellow            → focus
+        0x001800, // 4 blue              → bar_bg
+        0x001800, // 5 magenta           → bar_bg
+        0x004018, // 6 cyan              → hover_bg
+        0xFF7878, // 7 white             → Enix close_fg {255,120,120}
+    };
+    var pt = default_pixel_theme;
+    pt.palette = &enix;
+    // Named colors now route through the Enix palette (NOT 0xAA0000 / 0x00AA00).
+    try testing.expectEqual(@as(Rgba, 0x00FF50), pt.resolveCell(.green, false)); // focus/title ink
+    try testing.expectEqual(@as(Rgba, 0x00FF50), pt.resolveCell(.green, true)); // focused-tab fill
+    try testing.expectEqual(@as(Rgba, 0x600000), pt.resolveCell(.red, true)); // close-button fill
+    try testing.expectEqual(@as(Rgba, 0xFF7878), pt.resolveCell(.white, false)); // [X] glyph ink
+    // `.default` still uses the bg/fg fields (palette is ONLY for the named colors).
+    try testing.expectEqual(pt.bg, pt.resolveCell(.default, true));
+    // Revert-proof: with no palette, the same theme falls back to the dim-ANSI default.
+    pt.palette = null;
+    try testing.expectEqual(@as(Rgba, 0x00AA00), pt.resolveCell(.green, false));
 }
 
 test "rgba: builds a packed pixel from channels" {
