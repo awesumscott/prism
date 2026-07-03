@@ -183,7 +183,7 @@ pub const Slider = struct {
         _ = c;
         // Slider is purely visual / track-based: take all available width, minimum 4 (brackets + thumb).
         const w: u16 = @max(avail.w, 4);
-        return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
+        return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {
@@ -448,6 +448,24 @@ test "Slider: role is .field, focusable (on_key set)" {
     const sl = Slider.init(0, 10, 1, 5);
     try testing.expectEqual(core.Role.field, sl.control.role);
     try testing.expect(sl.control.on_key != null);
+}
+
+test "Slider: measureFn height == nativeControlH (native ctx adds bevel+pad; cell unchanged)" {
+    var sl = Slider.init(0, 10, 1, 5);
+    // Cell: nativeControlH(1) = line_height = 1 (unchanged).
+    const cell_sz = sl.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 1), cell_sz.h);
+    // Zero-height contract: avail_h=0 → h=0 regardless of projection.
+    const cell_zero = sl.control.measure(.{ .w = 40, .h = 0 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 0), cell_zero.h);
+    // Native: line_height=8, bevel_width=2, control_pad=4 → 8 + 2×(2+4) = 20.
+    const pm = core.PixelMetrics{};
+    const native_ctx = core.LayoutContext{ .textWidthFn = core.layout.cell.textWidthFn, .line_height = 8, .pixel = &pm };
+    const nat_sz = sl.control.measure(.{ .w = 40, .h = 100 }, native_ctx);
+    try testing.expectEqual(@as(u16, 20), nat_sz.h);
+    // Zero-height contract still holds in native ctx.
+    const nat_zero = sl.control.measure(.{ .w = 40, .h = 0 }, native_ctx);
+    try testing.expectEqual(@as(u16, 0), nat_zero.h);
 }
 
 // ── S9: native pixel paint — Slider (trackbar: groove + accent fill + raised thumb) ─────────────────

@@ -170,7 +170,7 @@ pub const ScrollBar = struct {
             },
             .horizontal => .{
                 .w = if (avail.w < 3) 3 else avail.w,
-                .h = if (avail.h == 0) 0 else ctx.line_height,
+                .h = ctx.nativeControlH(avail.h),
             },
         };
     }
@@ -487,6 +487,28 @@ test "ScrollBar: horizontal render — correct measure and no crash" {
     var s = try Surface.init(testing.allocator, 20, 1);
     defer s.deinit(testing.allocator);
     sb.control.render(&s);
+}
+
+test "ScrollBar: horizontal measureFn height == nativeControlH (native ctx adds bevel+pad; cell unchanged)" {
+    var sb = ScrollBar.init(.horizontal);
+    // Cell: nativeControlH(1) = line_height = 1 (unchanged).
+    const cell_sz = sb.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 1), cell_sz.h);
+    // Zero-height contract: avail_h=0 → h=0 regardless of projection.
+    const cell_zero = sb.control.measure(.{ .w = 20, .h = 0 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 0), cell_zero.h);
+    // Native: line_height=8, bevel_width=2, control_pad=4 → 8 + 2×(2+4) = 20.
+    const pm = core.PixelMetrics{};
+    const native_ctx = core.LayoutContext{ .textWidthFn = core.layout.cell.textWidthFn, .line_height = 8, .pixel = &pm };
+    const nat_sz = sb.control.measure(.{ .w = 20, .h = 100 }, native_ctx);
+    try testing.expectEqual(@as(u16, 20), nat_sz.h);
+    // Zero-height contract still holds in native ctx.
+    const nat_zero = sb.control.measure(.{ .w = 20, .h = 0 }, native_ctx);
+    try testing.expectEqual(@as(u16, 0), nat_zero.h);
+    // Vertical orientation is unaffected (it takes the full available height, not nativeControlH).
+    var sbv = ScrollBar.init(.vertical);
+    const vert_sz = sbv.control.measure(.{ .w = 16, .h = 80 }, native_ctx);
+    try testing.expectEqual(@as(u16, 80), vert_sz.h);
 }
 
 test "ScrollBar: thumb never exceeds track bounds (value=1, large ratio)" {

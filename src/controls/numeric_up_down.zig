@@ -221,7 +221,7 @@ pub const NumericUpDown = struct {
         const total: u16 = val_w +| suffix_w;
         return .{
             .w = @min(total, avail.w),
-            .h = if (avail.h == 0) 0 else ctx.line_height,
+            .h = ctx.nativeControlH(avail.h),
         };
     }
 
@@ -471,6 +471,24 @@ test "NumericUpDown: set_value action handler steps value up by one step" {
     var nud = NumericUpDown.init(0, 10, 1, 5);
     nud.control.actions[0].handler.?(&nud.control, null);
     try testing.expectApproxEqAbs(@as(f32, 6), nud.currentValue(), 1e-5);
+}
+
+test "NumericUpDown: measureFn height == nativeControlH (native ctx adds bevel+pad; cell unchanged)" {
+    var nud = NumericUpDown.init(0, 9, 1, 5);
+    // Cell: nativeControlH(1) = line_height = 1 (unchanged).
+    const cell_sz = nud.control.measure(.{ .w = 40, .h = 1 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 1), cell_sz.h);
+    // Zero-height contract: avail_h=0 → h=0 regardless of projection.
+    const cell_zero = nud.control.measure(.{ .w = 40, .h = 0 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 0), cell_zero.h);
+    // Native: line_height=8, bevel_width=2, control_pad=4 → 8 + 2×(2+4) = 20.
+    const pm = core.PixelMetrics{};
+    const native_ctx = core.LayoutContext{ .textWidthFn = core.layout.cell.textWidthFn, .line_height = 8, .pixel = &pm };
+    const nat_sz = nud.control.measure(.{ .w = 40, .h = 100 }, native_ctx);
+    try testing.expectEqual(@as(u16, 20), nat_sz.h);
+    // Zero-height contract still holds in native ctx.
+    const nat_zero = nud.control.measure(.{ .w = 40, .h = 0 }, native_ctx);
+    try testing.expectEqual(@as(u16, 0), nat_zero.h);
 }
 
 test "NumericUpDown: measureFn suffix width uses ctx.textWidth (revert-proof: scaled ctx gives wider measure)" {
