@@ -89,13 +89,20 @@ pub const TextBlock = struct {
         const m = pc.m;
         const r = pc.r;
 
-        // No frame, no fill chrome — a label is content only. Ink the text in the theme's fg (or the
-        // per-instance override), padded off the edge, over the theme bg.
+        // No frame, no fill chrome — a label is content only, and its PAINT must agree with its
+        // MEASURE (bare textWidth × line_height, no pad). The old `+control_pad` offset on both axes
+        // disagreed: in a rect exactly line_height tall it pushed the glyph's bottom `pad` rows past
+        // the clip — '_' (ink only on its bottom row) vanished entirely and descenders were amputated
+        // (metal-found on the wifiui panel: a typed SSID's underscores read back as spaces) — and
+        // x+pad clipped the label's last columns. Ink at the rect origin; center vertically when the
+        // parent arranged us taller than one line (a chrome-tall row) so the baseline sits naturally.
         const text_color: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
         const text_rgba = painter.resolveColor(text_color, false);
         const bg_rgba = painter.resolveColor(theme.color(.bg), true);
-        const pad = @as(u32, m.control_pad);
-        painter.drawText(r.x +| pad, r.y +| pad, currentText(self), text_rgba, bg_rgba);
+        _ = m;
+        const lh = @as(u32, painter.ps.metrics.line_height);
+        const ty = if (r.h > lh) r.y +| (r.h - lh) / 2 else r.y;
+        painter.drawText(r.x, ty, currentText(self), text_rgba, bg_rgba);
     }
 };
 

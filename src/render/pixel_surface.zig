@@ -3115,6 +3115,35 @@ test "S10 showcase NATIVE: real Border⊃StackPanel⊃[Button,Checkbox] arranged
     try testing.expectEqual(bevel_light, ps.get(bx, by)); // the button's lit top-left bevel pixel
 }
 
+test "TextBlock native paint agrees with measure: '_' (bottom-row ink) survives an exactly-line_height-tall label" {
+    // Regression (2026-07-03, metal-found via the wifiui panel): TextBlock painted at +control_pad on
+    // both axes while measuring bare textWidth×line_height, so a label arranged EXACTLY at its measure
+    // clipped the glyph's bottom pad rows — '_' (ink only on its bottom row) vanished ("underscores
+    // read as spaces"), descenders were amputated, and the last columns were cut. Paint now inks at
+    // the rect origin (vertically centered only when the rect is TALLER than one line).
+    const ctrls = @import("../controls/controls.zig");
+    var tb = ctrls.TextBlock.init("_");
+    tb.control.native_paint = true;
+    const pctx = layoutContext(font8x8_metrics);
+    const d = tb.control.measure(.{ .w = 80, .h = 8 }, pctx);
+    try testing.expectEqual(@as(u16, 8), d.w); // one glyph: 8 px — the exact-fit arrange below is the trap
+    tb.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = 8 });
+
+    var ps = try PixelSurface.init(testing.allocator, 8, 8);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+    tb.control.render(&adapter.surface);
+    paintSurface(&tb.control, &ps, &s7_native_theme, &adapter);
+
+    // font8x8 '_' = 0xFF on glyph row 7 (its ONLY ink). With origin-anchored paint the whole row lands
+    // inside the 8px clip; under the old +pad offset it fell past the rect and read as a space.
+    const fg = default_pixel_theme.resolveCell(s7_native_theme.color(.fg), false);
+    try testing.expectEqual(fg, ps.get(0, 7)); // leftmost column too — no x-pad clipping the glyph
+    try testing.expectEqual(fg, ps.get(7, 7)); // rightmost column of the full-width underscore row
+}
+
 test "setNativePaintAll flips a whole tree: every node engages native paint on a pixel theme" {
     const ctrls = @import("../controls/controls.zig");
     const deco = @import("../controls/decorators/decorators.zig");
