@@ -8,6 +8,15 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — TextBlock native paint agrees with measure (2026-07-03, `main`, metal-found)
+Prism gate green; metal-verified on the 1000HA. TextBlock's `paintFn` inked at `+control_pad` on
+both axes while `measure` reported bare `textWidth × line_height` — an exact-fit label clipped the
+glyph's bottom pad ROWS (`_`, whose only ink is its bottom row, vanished — a typed SSID's
+underscores read back as spaces on the Enix wifiui panel — and g/j/p/q/y descenders were silently
+amputated in every native label) and last pad COLUMNS. Labels now paint at the rect origin,
+vertically centered only in a taller-than-one-line rect; a regression host test pins `_` at both
+corners of an exact-fit label. Lesson: a control's paint must land inside its own measure.
+
 ## prism — TextInput mask mode (2026-07-02, `main`)
 Prism gate green. `TextInput.mask` — a secret field (a passphrase): every DISPLAY face shows one `*`
 per grapheme cluster while the buffer keeps the real text (`slice()` stays the trusted read). Masked
