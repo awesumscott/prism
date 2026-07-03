@@ -20,6 +20,7 @@ const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const TextBlock = @import("text_block.zig").TextBlock;
+const ScrollViewer = @import("scroll_viewer.zig").ScrollViewer;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -51,6 +52,11 @@ pub const List = struct {
     ///   * `nat_pad` — `bevel_width + control_pad` (the sunken frame + interior inset, both sides).
     nat_lh: u16 = 0,
     nat_pad: u16 = 0,
+    /// Cell-mode cursor-follow: if set, `setSelected` calls `sv.ensureVisible` with the selected row's
+    /// content-space coordinates so the enclosing viewport scrolls to keep the item visible. Wire this
+    /// when wrapping a long List in a `ScrollViewer` for cell-mode scrolling — native mode has its own
+    /// `scrollToSelected` / `paintFn` virtualization and does not use this link.
+    follow_sv: ?*ScrollViewer = null,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -134,6 +140,19 @@ pub const List = struct {
         self.selected = clamped;
         if (self.selected_sig) |s| s.set(clamped);
         self.scrollToSelected(); // native: keep the new selection inside the visible row window
+        // Cell-mode cursor-follow: notify the enclosing ScrollViewer (if wired) so the viewport
+        // scrolls to keep the selection visible. Rows are arranged at y=0,1,… inside the SV's
+        // content space (the SV re-arranges the List at origin 0,0 in its scratch), so rect.y
+        // IS the content-space row index after the first layout pass.
+        if (self.follow_sv) |sv| {
+            const row = &self.rows[clamped];
+            const ry = row.control.rect.y;
+            // Use the arranged height; fall back to desired, then to 1 (single cell row).
+            const rh: u16 = if (row.control.rect.h > 0) row.control.rect.h
+                            else if (row.control.desired.h > 0) row.control.desired.h
+                            else 1;
+            sv.ensureVisible(ry, rh);
+        }
         if (old != clamped) self.control.invalidate(.visual);
         if (confirm) {
             if (self.on_confirm) |h| h(&self.control, clamped, self.control.ctx);
@@ -702,4 +721,68 @@ test "List native virt: an empty list does not scroll or panic (scroll_top stays
     list.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 40 };
     list.scrollToSelected(); // must be a no-op (selectedIndex() is null)
     try testing.expectEqual(@as(usize, 0), list.scroll_top);
+}
+
+// ── 01KWBWDEC: cell-mode follow_sv — List + ScrollViewer viewport cursor-follow ─────────────────
+
+test "List.follow_sv: setSelected scrolls the enclosing ScrollViewer to keep selection visible" {
+    // Build a 20-item List wrapped in a 5-row ScrollViewer and wire follow_sv.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const items = [_][]const u8{
+        "i00", "i01", "i02", "i03", "i04", "i05", "i06", "i07", "i08", "i09",
+        "i10", "i11", "i12", "i13", "i14", "i15", "i16", "i17", "i18", "i19",
+    };
+    var list = try List.init(a, &items);
+    var sv = ScrollViewer.init(testing.allocator, &list.control);
+    defer sv.deinit();
+    list.follow_sv = &sv;
+    // Measure + arrange: the ScrollViewer arranges the List at (0,0), so row i → rect.y = i.
+    _ = sv.control.measure(.{ .w = 10, .h = 5 }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 5 }); // viewport 5 rows
+    // Initial selection at row 0: scroll_y stays 0 (already visible).
+    list.setSelected(0, false);
+    try testing.expectEqual(@as(u16, 0), sv.scroll_y);
+    // Select item 10 (rect.y=10): below the viewport (0+5=5 ≤ 10). sv.scroll_y should advance.
+    // ensureVisible(10, 1): bottom = 11, vp_bottom = 0+5 = 5 < 11 → scroll_y = 11-5 = 6.
+    list.setSelected(10, false);
+    try testing.expectEqual(@as(u16, 6), sv.scroll_y); // row 10 at viewport bottom (rows 6..10)
+    // Select item 19 (the last): scroll_y advances to max = 20-5 = 15.
+    list.setSelected(19, false);
+    try testing.expectEqual(@as(u16, 15), sv.scroll_y);
+    // Select item 0 again: above the viewport (0 < 15). sv.scroll_y snaps to 0.
+    list.setSelected(0, false);
+    try testing.expectEqual(@as(u16, 0), sv.scroll_y);
+}
+
+test "List.follow_sv: null (default) — no crash, native behavior unaffected" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "A", "B", "C" };
+    var list = try List.init(fba.allocator(), &items);
+    try testing.expect(list.follow_sv == null); // default
+    list.setSelected(2, false); // must not crash when follow_sv is null
+    try testing.expectEqual(@as(?usize, 2), list.selectedIndex());
+}
+
+test "List.follow_sv: wired with key navigation — arrows scroll the viewport" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const items = [_][]const u8{
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j",
+    };
+    var list = try List.init(a, &items);
+    var sv = ScrollViewer.init(testing.allocator, &list.control);
+    defer sv.deinit();
+    list.follow_sv = &sv;
+    _ = sv.control.measure(.{ .w = 4, .h = 3 }, core.layout.cell); // viewport 3 rows
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 3 });
+    // Navigate down past the initial viewport window via arrow keys.
+    // 5× Down from null: press 1 selects 0, presses 2-5 advance to 1,2,3,4 → selected = 4.
+    for (0..5) |_| _ = list.control.on_key.?(&list.control, 0x28);
+    try testing.expectEqual(@as(?usize, 4), list.selectedIndex());
+    // Row 4 at y=4, h=1: bottom=5 > scroll_y(0)+vp_h(3)=3. ensureVisible → scroll_y = 5-3 = 2.
+    try testing.expectEqual(@as(u16, 2), sv.scroll_y); // viewport now shows rows 2..4
 }

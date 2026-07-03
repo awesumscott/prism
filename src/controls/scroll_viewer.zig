@@ -125,6 +125,28 @@ pub const ScrollViewer = struct {
         self.control.invalidate(.visual); // scrolling re-paints (layout of the child is unchanged)
     }
 
+    /// Scroll minimally to make the range `[y, y+h)` (content-space rows) visible in the viewport.
+    /// Driven by a focusable child (e.g. a `List` with `follow_sv` set) after its cursor moves, so
+    /// the viewport follows the selection without the host needing to manage scroll offsets manually.
+    /// No-op when the range is already fully inside the current window. X-axis is not adjusted.
+    pub fn ensureVisible(self: *ScrollViewer, y: u16, h: u16) void {
+        const vp = self.viewport();
+        if (y < self.scroll_y) {
+            // Range starts above the viewport — snap up so `y` is at the top.
+            self.scroll_y = y;
+        } else {
+            const bottom = y +| h;
+            const vp_bottom = self.scroll_y +| vp.h;
+            if (bottom > vp_bottom) {
+                // Range extends below the viewport — advance minimally so the range bottom aligns
+                // with the viewport bottom (cursor-follow, least-motion scroll).
+                self.scroll_y = bottom -| vp.h;
+            }
+        }
+        self.clampScroll();
+        self.control.invalidate(.visual);
+    }
+
     fn applyDelta(v: u16, d: i32) u16 {
         const nv = @as(i32, v) + d;
         if (nv < 0) return 0;
@@ -503,4 +525,53 @@ test "ScrollViewer: row-band scratch — huge child does not allocate a full-ext
     try testing.expectEqualStrings("C", s.at(0, 2).glyph()); // row 5 → C
     // Scratch is still viewport-sized after scrolling.
     try testing.expectEqual(vp_h, sv.scratch_h);
+}
+
+// ── ensureVisible tests — cursor-follow for cell-mode List integration ───────────────────────────
+
+test "ScrollViewer.ensureVisible: no-op when range is already inside the viewport" {
+    var t = TextBlock.init("x");
+    var sv = ScrollViewer.init(testing.allocator, &t.control);
+    defer sv.deinit();
+    sv.scroll_y = 5;
+    sv.child_h = 20;
+    sv.control.rect = .{ .x = 0, .y = 0, .w = 10, .h = 5 }; // viewport rows 5..9
+    sv.ensureVisible(5, 1); // row 5 is exactly at the viewport top — already visible
+    try testing.expectEqual(@as(u16, 5), sv.scroll_y); // unchanged
+    sv.ensureVisible(9, 1); // row 9 is exactly at the viewport bottom — visible
+    try testing.expectEqual(@as(u16, 5), sv.scroll_y); // unchanged
+}
+
+test "ScrollViewer.ensureVisible: range above viewport — snaps scroll_y to y" {
+    var t = TextBlock.init("x");
+    var sv = ScrollViewer.init(testing.allocator, &t.control);
+    defer sv.deinit();
+    sv.scroll_y = 10;
+    sv.child_h = 30;
+    sv.control.rect = .{ .x = 0, .y = 0, .w = 10, .h = 5 }; // viewport rows 10..14
+    sv.ensureVisible(3, 1); // row 3 is above the viewport top (3 < 10)
+    try testing.expectEqual(@as(u16, 3), sv.scroll_y); // snapped to bring row 3 to the top
+}
+
+test "ScrollViewer.ensureVisible: range below viewport — advances scroll_y minimally" {
+    var t = TextBlock.init("x");
+    var sv = ScrollViewer.init(testing.allocator, &t.control);
+    defer sv.deinit();
+    sv.scroll_y = 0;
+    sv.child_h = 30;
+    sv.control.rect = .{ .x = 0, .y = 0, .w = 10, .h = 5 }; // viewport rows 0..4
+    sv.ensureVisible(8, 1); // row 8 is below the viewport bottom (8+1=9 > 0+5=5)
+    // Minimal advance: scroll_y = (8+1) - 5 = 4 → viewport rows 4..8, row 8 at the bottom.
+    try testing.expectEqual(@as(u16, 4), sv.scroll_y);
+}
+
+test "ScrollViewer.ensureVisible: clamps so viewport never exceeds content" {
+    var t = TextBlock.init("x");
+    var sv = ScrollViewer.init(testing.allocator, &t.control);
+    defer sv.deinit();
+    sv.child_h = 8;
+    sv.child_w = 10;
+    sv.control.rect = .{ .x = 0, .y = 0, .w = 10, .h = 5 }; // viewport h=5; max scroll = 8-5 = 3
+    sv.ensureVisible(7, 1); // row 7: bottom = 8; scroll_y = 8-5 = 3 → clamped (child_h-vp_h=3)
+    try testing.expectEqual(@as(u16, 3), sv.scroll_y); // at most child_h - vp_h
 }

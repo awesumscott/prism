@@ -17,7 +17,7 @@
 //! scene exposes `pageFocusItems` (the interactive controls per page, incl. the accordion section
 //! headers) and each host drives its own ring (Enix cell nav) or lets the platform own focus (win32).
 //!
-//! Allocator threaded, not owned: the four allocating controls (List/TreeView/TableView/ScrollViewer)
+//! Allocator threaded, not owned: the five allocating controls (List/TreeView/TableView/ScrollViewer×2)
 //! draw from the `alloc` the host hands `init` — a freestanding host passes a static `FixedBufferAllocator`
 //! over `.bss`; a hosted host passes an arena. The scene stores no arena, so it has no `deinit` (no signal
 //! subscriptions to unbind either — every control is static/unbound).
@@ -29,11 +29,16 @@ pub const NUM_PAGES = 8;
 
 // ── static item data (rodata — comptime-constant, no self-pointers, safe at file scope) ───────────
 
-// Page 4: List items (10 entries)
-const LIST_LEN = 10;
+// Page 4: List items (30 entries — intentionally longer than a typical viewport to exercise the
+// cell-mode ScrollViewer wrapper; the SV + follow_sv link keep the selection visible on arrow navigation).
+const LIST_LEN = 30;
 const list_items: [LIST_LEN][]const u8 = [_][]const u8{
     "item-000", "item-001", "item-002", "item-003", "item-004",
     "item-005", "item-006", "item-007", "item-008", "item-009",
+    "item-010", "item-011", "item-012", "item-013", "item-014",
+    "item-015", "item-016", "item-017", "item-018", "item-019",
+    "item-020", "item-021", "item-022", "item-023", "item-024",
+    "item-025", "item-026", "item-027", "item-028", "item-029",
 };
 
 // Page 4: PropertyGrid rows
@@ -166,14 +171,15 @@ pub const GalleryScene = struct {
     p3_kids:  [5]*prism.Control = undefined,
     p3_panel: prism.StackPanel  = undefined,
 
-    // === Page 4 "Lists": List, PropertyGrid, TreeView, TableView
-    p4_hdr:   prism.TextBlock    = undefined,
-    p4_lst:   prism.List         = undefined,
-    p4_pgrid: prism.PropertyGrid = undefined,
-    p4_tv:    prism.TreeView     = undefined,
-    p4_tbl:   prism.TableView    = undefined,
-    p4_kids:  [5]*prism.Control  = undefined,
-    p4_panel: prism.StackPanel   = undefined,
+    // === Page 4 "Lists": List (in a ScrollViewer for cell-mode long-list scroll), PropertyGrid, TreeView, TableView
+    p4_hdr:    prism.TextBlock    = undefined,
+    p4_lst:    prism.List         = undefined,
+    p4_sv_lst: prism.ScrollViewer = undefined, // cell-mode long-list viewport (native mode has built-in virtualization)
+    p4_pgrid:  prism.PropertyGrid = undefined,
+    p4_tv:     prism.TreeView     = undefined,
+    p4_tbl:    prism.TableView    = undefined,
+    p4_kids:   [5]*prism.Control  = undefined,
+    p4_panel:  prism.StackPanel   = undefined,
 
     // === Page 5 "Containers": GroupBox, Card, Expander, Accordion, SplitView, ScrollViewer
     p5_hdr:       prism.TextBlock   = undefined,
@@ -314,10 +320,17 @@ pub const GalleryScene = struct {
         self.p3_panel = prism.StackPanel.init(&self.p3_kids);
 
         // ── Page 4: Lists ──────────────────────────────────────────────────────────────────────────
-        self.p4_hdr = prism.TextBlock.init("[ List & Grid controls — arrows navigate ]");
+        self.p4_hdr = prism.TextBlock.init("[ List & Grid controls — arrows navigate/scroll ]");
 
+        // Long list (30 items) wrapped in a ScrollViewer for cell-mode scrolling. In native mode
+        // the List's own paintFn virtualizes the rows; in cell mode the whole row stack is rendered
+        // and an enclosing ScrollViewer provides the viewport. The `follow_sv` link keeps the
+        // selected item visible as the user navigates with arrow keys (cursor-follow, no page-reload).
         self.p4_lst = try prism.List.init(alloc, &list_items);
         self.p4_lst.setSelected(0, false);
+        self.p4_sv_lst = prism.ScrollViewer.init(alloc, &self.p4_lst.control);
+        self.p4_sv_lst.show_scrollbar = true;
+        self.p4_lst.follow_sv = &self.p4_sv_lst; // wire cell-mode cursor-follow
 
         self.p4_pgrid = prism.PropertyGrid.init(&prop_rows_data);
 
@@ -331,8 +344,8 @@ pub const GalleryScene = struct {
         self.p4_tbl = try prism.TableView.init(alloc, &tbl_cols_data, &tbl_rows_data);
 
         self.p4_kids = .{
-            &self.p4_hdr.control,   &self.p4_lst.control,
-            &self.p4_pgrid.control, &self.p4_tv.control,
+            &self.p4_hdr.control,      &self.p4_sv_lst.control, // ScrollViewer wraps the long List
+            &self.p4_pgrid.control,    &self.p4_tv.control,
             &self.p4_tbl.control,
         };
         self.p4_panel = prism.StackPanel.init(&self.p4_kids);
@@ -515,8 +528,8 @@ pub const GalleryScene = struct {
                 out[n] = &self.p3_cal.control;   n += 1;
                 out[n] = &self.p3_pager.control; n += 1;
             },
-            4 => { // Lists: List, PropertyGrid, TreeView, TableView
-                out[n] = &self.p4_lst.control;   n += 1;
+            4 => { // Lists: List (focus on the List — follow_sv scrolls the viewport), PropertyGrid, TreeView, TableView
+                out[n] = &self.p4_lst.control;   n += 1; // List handles arrow nav; follow_sv scrolls the SV viewport
                 out[n] = &self.p4_pgrid.control; n += 1;
                 out[n] = &self.p4_tv.control;    n += 1;
                 out[n] = &self.p4_tbl.control;   n += 1;
@@ -609,4 +622,23 @@ test "GalleryScene: pageFocusItems returns each page's interactive controls in t
     try testing.expectEqual(@as(usize, 5), scene.pageFocusItems(5, &items)); // Containers: 5 (incl. 2 acc headers)
     try testing.expect(items[1] == &scene.acc_secs[0].header_ctrl);
     try testing.expectEqual(@as(usize, 1), scene.pageFocusItems(7, &items)); // Misc: Console only
+}
+
+test "GalleryScene: Page 4 long list — ScrollViewer wrapper + follow_sv wired for cell-mode scroll" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var scene: GalleryScene = undefined;
+    try scene.init(arena.allocator());
+    // The List has 30 items — intentionally longer than a typical viewport.
+    try testing.expectEqual(@as(usize, LIST_LEN), scene.p4_lst.items.len);
+    // The ScrollViewer wraps the List.
+    try testing.expectEqual(&scene.p4_lst.control, scene.p4_sv_lst.child);
+    // The follow_sv link is wired so arrow navigation auto-scrolls the viewport.
+    try testing.expectEqual(&scene.p4_sv_lst, scene.p4_lst.follow_sv);
+    // The scrollbar gutter is enabled.
+    try testing.expect(scene.p4_sv_lst.show_scrollbar);
+    // pageFocusItems for page 4 still exposes the List (not the ScrollViewer) as the focus target.
+    var items: [8]*prism.Control = undefined;
+    try testing.expectEqual(@as(usize, 4), scene.pageFocusItems(4, &items));
+    try testing.expect(items[0] == &scene.p4_lst.control); // List gets focus (not the SV)
 }

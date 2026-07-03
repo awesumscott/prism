@@ -8,6 +8,25 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — cell-mode long-list scroll: ScrollViewer.ensureVisible + List.follow_sv + gallery wiring (2026-07-03, `main`)
+Prism gate green (1226 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Closes task 01KWBWDEC.
+- **`ScrollViewer.ensureVisible(y, h)`** (`src/controls/scroll_viewer.zig`). New public method: adjusts
+  `scroll_y` minimally to bring content-space rows `[y, y+h)` into the viewport — snap-up when above the
+  top, advance-minimally when below the bottom, always clamped. Intended as the cursor-follow hook for a
+  focusable child (e.g. `List`) that manages its own cursor but lives inside a scrolled viewport.
+  Four new host tests cover the no-op (already visible), snap-up, advance-down, and clamp-at-max cases.
+- **`List.follow_sv`** (`src/controls/list.zig`). New optional `?*ScrollViewer` field (null by default;
+  no existing behavior changes). When set, `setSelected` calls `sv.ensureVisible(row.rect.y, row.rect.h)`
+  after each selection change, keeping the selected item visible in cell mode. Native mode is unaffected
+  (`scrollToSelected`/`paintFn` virtualization handles that path independently). Three new host tests:
+  cursor-follow with `setSelected`, null-default no-crash, and arrow-key-driven viewport scroll.
+- **Gallery Page 4 wiring** (`src/gallery/gallery.zig`). The long list grows from 10 to 30 items (enough
+  to overflow a realistic cell viewport), wrapped in a `ScrollViewer` (`p4_sv_lst`, `show_scrollbar=true`),
+  with `follow_sv` wired. Arrow navigation on the List auto-scrolls the viewport; native mode continues
+  to use its own built-in virtualization. `pageFocusItems` still exposes the List (not the ScrollViewer)
+  as the focus target — the ScrollViewer is a passive layout wrapper; the List owns the key handler.
+  One new gallery test verifies the wiring (SV wraps the list, follow link is set, focus stays on List).
+
 ## prism — TTF proportional text: embedded font + baked kern + present-path wiring (2026-07-03, `main`)
 Prism gate green (1217 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). The TTF
 convergence (rendering-projections.md §2) lands its asset + wiring half: the `ttf` parser and
