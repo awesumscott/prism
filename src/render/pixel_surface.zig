@@ -1376,13 +1376,20 @@ pub const CellAdapter = struct {
             var cx: u16 = cx_lo;
             while (cx < cx_hi) : (cx += 1) {
                 const cell = self.surface.at(cx, cy);
-                if (cell.cont) continue; // covered by the wide-glyph to its left
                 const px = @as(u32, cx) * cw;
                 const py = @as(u32, cy) * ch_px;
                 if (px >= ps.width or py >= ps.height) continue;
+                const bg = ps.theme.resolveCell(cell.bg, true);
+                if (cell.cont) {
+                    // Wide-glyph continuation cell: the glyph was drawn by the primary (left) cell's
+                    // glyphDraw call (which draws exactly cell_w pixels wide). Paint background here so
+                    // no prior-frame bytes leak through — mirrors framebuffer.present's all-zero-row path
+                    // for cont cells. fillRect clips to the surface, so no OOB writes at the right edge.
+                    ps.fillRect(.{ .x = px, .y = py, .w = cw, .h = ch_px }, bg);
+                    continue;
+                }
                 // Resolve cell colors through the pixel theme (bridges ANSI enum → truecolor)
                 const fg = ps.theme.resolveCell(cell.fg, false);
-                const bg = ps.theme.resolveCell(cell.bg, true);
                 // Decode the first codepoint from the cluster
                 const glyph_bytes = cell.glyph();
                 const cp: u21 = blk: {
@@ -1658,6 +1665,36 @@ test "CellAdapter present path: a StackPanel scene (the prismdemo -w tree) raste
     // The interior (below the top border, inside the frame) has at least one lit label pixel — the
     // StackPanel's first child "hi" rendered at cell (1,1) → pixel origin (8,8); 'h' row 0 = 0xE0, col 0 lit.
     try testing.expectEqual(default_pixel_theme.fg, ps.get(8, 8));
+}
+
+test "CellAdapter: wide-glyph continuation cell gets background fill, not stale prior-frame bytes" {
+    // 16×8 surface = 2×1 cells at 8×8. Pre-poison the canvas with a non-zero sentinel — simulating prior-
+    // frame stale bytes. A width-2 cluster at (0,0) sets cont=true at (1,0); flush must paint the cont
+    // cell's pixel block (cols 8..15) with bg, not the poison. Regresses the flushRegion cont-skip bug
+    // (seam audit 2026-07-02): the old `if (cell.cont) continue` left stale 8px blocks on the pixel path.
+    var ps = try PixelSurface.init(testing.allocator, 16, 8);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    // Pre-poison: any prior-frame leftover (0xDEADBEEF). flush() must overwrite this.
+    @memset(ps.pixels, 0xDEADBEEF);
+
+    // Width-2 cluster at cell (0,0) with .default bg → theme bg (black). cont cell at (1,0) shares bg.
+    adapter.surface.putCluster(0, 0, "A", 2, .default, .default);
+    adapter.flush();
+
+    // Cont cell block (pixel cols 8..15, rows 0..7) must be bg (black) — NOT the 0xDEADBEEF sentinel.
+    const bg = default_pixel_theme.bg; // 0x000000
+    var y: u32 = 0;
+    while (y < 8) : (y += 1) {
+        var x: u32 = 8;
+        while (x < 16) : (x += 1) {
+            try testing.expectEqual(bg, ps.get(x, y));
+        }
+    }
 }
 
 test "layoutContext: pixel metrics produce pixel-coordinate desired sizes" {

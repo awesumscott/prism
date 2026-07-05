@@ -922,3 +922,12 @@ RadioButton-group/TextInput/ComboBox driving a live bound counter+progress, `m` 
 host tests (~301 total); host + Windows cross-build + all examples (gallery/live_gallery, Linux+Windows)
 green. The Enix `-Dtest` integration suite re-verified green (259 ok / 1..259, gate PASS) with the
 deepened prism core linked in.
+
+(18) **pixel cell-backend: wide-glyph continuation cell background fix.** `CellAdapter.flushRegion`
+(`pixel_surface.zig`) was skipping `.cont` cells with a bare `continue`, painting nothing — while the
+sibling `framebuffer.present` path (the font backend) paints them all-background (all-zero glyph rows).
+On the pixel backend the canvas is never cleared between frames, so a width-2 glyph from
+`Surface.putCluster` left its cont cell holding prior-frame bytes: visible 8px stale blocks. Fix:
+resolve the cont cell's bg and call `ps.fillRect` for the cell block, then continue — matching the
+framebuffer path's behavior exactly. A targeted host-unit test pre-poisons the canvas with `0xDEADBEEF`
+and asserts the cont block is bg after flush. Host tests + Windows cross-build green.
