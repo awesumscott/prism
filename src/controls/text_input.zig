@@ -655,8 +655,10 @@ pub fn TextInputTyped(comptime cap: usize) type {
         /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 EDIT). DEFINING feature: a
         /// SUNKEN (recessed) frame — the recessed input-field affordance. Drawn as: a sunken bg fill, the
         /// `sunkenFrame` bevel (shadow top/left, lit bottom/right), the text content inset by the bevel +
-        /// pad, a `|` caret at the caret column when focused, and a focus ring. Falls back (no-op) when not
-        /// engaged so the cell path is never regressed and `Theme.pixel == null` can't reach a primitive.
+        /// pad, a `|` caret at the actual cursor byte position when focused (matching the cell path), a
+        /// selection highlight (accent fill + inverted text) over the selected range, and a focus ring.
+        /// Falls back (no-op) when not engaged so the cell path is never regressed and
+        /// `Theme.pixel == null` can't reach a primitive.
         fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
             const self: *const Self = @fieldParentPtr("control", c);
             const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
@@ -676,33 +678,70 @@ pub fn TextInputTyped(comptime cap: usize) type {
             const dark = bevel.dark; // calculated shadow
             painter.sunkenFrame(r, light, dark, m.bevel_width);
 
-            // 3) The text content, inset by the bevel + control pad. fg unfocused, accent focused (the
-            //    cell render's color precedence). Single visual row (first line) — the native multiline
-            //    EDIT layout is a follow-on; a sunken single-line field is the staple here.
+            // 3) Text + caret/selection, inset by the bevel + control pad. fg unfocused, accent focused.
+            //    Single visual row (first line) — the native multiline EDIT layout is a follow-on.
+            //    Mask mode paints the star view (the native face must not leak the secret).
             const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
             const text_color: Color = if (c.sem_state.focused) theme.color(.accent) else base;
             const text_rgba = painter.resolveColor(text_color, false);
             const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
             const tx = r.x +| pad;
             const ty = r.y +| pad;
-            // First line only (up to a '\n' or end) — the pixel field shows one row. Mask mode paints
-            // the star view (the native face must not leak the secret any more than the cell face).
+            // First line only (up to a '\n' or end of buffer).
             const buf = self.slice();
             var line_end: usize = 0;
             while (line_end < buf.len and buf[line_end] != '\n') line_end += 1;
-            const line = self.displayOf(buf[0..line_end]);
-            painter.drawText(tx, ty, line, text_rgba, bg_rgba);
 
-            // 4) Caret — a `|` after the text on the first row, when focused (the EDIT caret affordance).
-            if (c.sem_state.focused) {
-                const caret_rgba = painter.resolveColor(theme.color(.accent), false);
-                const cw = @as(u32, painter.ps.metrics.font.cell_w);
-                const text_w = @as(u32, painter.ps.metrics.textWidth(null, line));
-                painter.drawText(tx +| text_w, ty, "|", caret_rgba, bg_rgba);
-                _ = cw;
+            if (!c.sem_state.focused) {
+                // Unfocused: plain text draw, no caret or selection.
+                painter.drawText(tx, ty, self.displayOf(buf[0..line_end]), text_rgba, bg_rgba);
+            } else if (self.selRange()) |rng| {
+                // Focused + active selection: pre-selection text, accent-filled selected region with
+                // inverted text, post-selection text. No `|` caret while selection is active — mirrors
+                // the cell render's renderRow logic.
+                const sel_lo = @min(rng.lo, line_end);
+                const sel_hi = @min(rng.hi, line_end);
+                const lh = @as(u32, painter.ps.metrics.line_height);
+
+                const pre_disp = self.displayOf(buf[0..sel_lo]);
+                const pre_w = @as(u32, painter.ps.metrics.textWidth(null, pre_disp));
+                if (pre_disp.len > 0) painter.drawText(tx, ty, pre_disp, text_rgba, bg_rgba);
+
+                const sel_disp = self.displayOf(buf[sel_lo..sel_hi]);
+                const sel_w = @as(u32, painter.ps.metrics.textWidth(null, sel_disp));
+                if (sel_disp.len > 0) {
+                    // Fill the selection region first so line_height gaps (atlas fonts) are covered.
+                    const accent_fill = painter.resolveColor(theme.color(.accent), true);
+                    const sel_fg = painter.resolveColor(theme.color(.bg), false);
+                    painter.fillRect(.{ .x = tx +| pre_w, .y = ty, .w = sel_w, .h = lh }, accent_fill);
+                    painter.drawText(tx +| pre_w, ty, sel_disp, sel_fg, accent_fill);
+                }
+
+                const post_disp = self.displayOf(buf[sel_hi..line_end]);
+                if (post_disp.len > 0)
+                    painter.drawText(tx +| pre_w +| sel_w, ty, post_disp, text_rgba, bg_rgba);
+            } else {
+                // Focused + no selection: pre-caret text, `|` caret at the cursor byte position,
+                // post-caret text shifted right. The caret x is derived from the display-width of
+                // the text BEFORE the caret — mirrors how the cell path walks grapheme clusters.
+                // `caret_in_line` clamps to line_end so a multiline caret on a later line appears
+                // after the first-line text (no mid-text caret on a line the caret isn't on).
+                const caret_in_line = @min(self.caret, line_end);
+
+                const pre_disp = self.displayOf(buf[0..caret_in_line]);
+                const pre_w = @as(u32, painter.ps.metrics.textWidth(null, pre_disp));
+                if (pre_disp.len > 0) painter.drawText(tx, ty, pre_disp, text_rgba, bg_rgba);
+
+                painter.drawText(tx +| pre_w, ty, "|", text_rgba, bg_rgba);
+
+                const post_disp = self.displayOf(buf[caret_in_line..line_end]);
+                if (post_disp.len > 0) {
+                    const caret_w = @as(u32, painter.ps.metrics.textWidth(null, "|"));
+                    painter.drawText(tx +| pre_w +| caret_w, ty, post_disp, text_rgba, bg_rgba);
+                }
             }
 
-            // 5) Focus ring — keyboard-focus affordance, inset by the theme's focus_ring metrics.
+            // 4) Focus ring — keyboard-focus affordance, inset by the theme's focus_ring metrics.
             if (c.sem_state.focused) {
                 const ring = painter.resolveColor(theme.color(.accent), false);
                 painter.focusRing(r, ring, m.focus_ring_inset);
@@ -1524,4 +1563,78 @@ test "TextInput native paint: the CELL render is UNCHANGED (dual-mode invariant)
     try testing.expectEqualStrings("A", s.at(0, 0).glyph());
     try testing.expectEqualStrings("B", s.at(1, 0).glyph());
     try testing.expectEqualStrings("|", s.at(2, 0).glyph()); // caret unperturbed by the paint slot
+}
+
+// ── S5 caret-position + selection tests (native paint) ──────────────────────────────────────────
+//
+// Geometry: default PixelMetrics (bevel_width=2, control_pad=4) → pad=6 → tx=6, ty=6.
+// Font: font8x8, cell_w=8. Accent = .yellow → palette[3] = 0xAA5500; bg = .black → 0x000000.
+//
+// Pixel identity probes use row 2 (y = ty+2 = 8) of a glyph cell:
+//   'A' glyph row 2 = 0xCC → col 0 (MSB) IS lit   → accent (yellow) when text_rgba = accent.
+//   '|' glyph row 2 = 0x18 → col 0 (MSB) NOT lit  → bg (black).
+//   'B' glyph row 2 = 0x66 → col 0 (MSB) NOT lit  → bg color (whatever the bg is for that region).
+
+test "TextInput native paint: caret x tracks cursor index (not always end-of-text)" {
+    // Two surfaces: one with caret at 2 (end of "AB"), one with caret at 0 (Home).
+    var ps_end = try PixelSurface.init(testing.allocator, 80, 24);
+    defer ps_end.deinit(testing.allocator);
+    var ps_home = try PixelSurface.init(testing.allocator, 80, 24);
+    defer ps_home.deinit(testing.allocator);
+
+    var ti = TextInput.init();
+    ti.setText("AB"); // caret = 2 (end)
+    ti.control.native_paint = true;
+    ti.control.sem_state.focused = true;
+    ti.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 24 };
+
+    // Paint with caret at end (2): layout is A B | — 'A' occupies the first cell at x=6.
+    var p1 = PixelPainter.init(&ps_end, .{ .x = 0, .y = 0, .w = 80, .h = 24 });
+    ti.control.paint(&p1, ti.control.rect, &native_test_theme);
+
+    // Paint with caret at 0 (Home): layout is | A B — '|' occupies the first cell at x=6.
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home → caret=0
+    try testing.expectEqual(@as(usize, 0), ti.caret);
+    var p2 = PixelPainter.init(&ps_home, .{ .x = 0, .y = 0, .w = 80, .h = 24 });
+    ti.control.paint(&p2, ti.control.rect, &native_test_theme);
+
+    // Pixel (tx, ty+2) = (6, 8): col 0 of the first 8-px glyph cell, row 2.
+    //   Caret at end: 'A' is at x=6 → 'A' col-0 IS lit → accent (yellow).
+    //   Caret at home: '|' is at x=6 → '|' col-0 NOT lit → bg (black).
+    const accent_rgba: Rgba = rgbaOf(.yellow);
+    const bg_rgba: Rgba = 0x000000;
+    try testing.expectEqual(accent_rgba, ps_end.get(6, 8));  // 'A' at x=6, col 0 row 2 lit
+    try testing.expectEqual(bg_rgba,     ps_home.get(6, 8)); // '|' at x=6, col 0 row 2 NOT lit
+}
+
+test "TextInput native paint: selection range is highlighted with accent fill" {
+    var ps = try PixelSurface.init(testing.allocator, 80, 24);
+    defer ps.deinit(testing.allocator);
+    var ti = TextInput.init();
+    ti.setText("ABC");
+    ti.control.native_paint = true;
+    ti.control.sem_state.focused = true;
+    ti.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 24 };
+
+    // Select B (bytes 1..2): Home → Right → Shift-Right.
+    _ = ti.control.on_key.?(&ti.control, 0xF006); // Home → caret=0
+    _ = ti.control.on_key.?(&ti.control, 0xF005); // Right → caret=1
+    _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right: anchor=1, caret=2 (B selected)
+    try testing.expectEqual(@as(usize, 1), ti.selRange().?.lo);
+    try testing.expectEqual(@as(usize, 2), ti.selRange().?.hi);
+
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 24 });
+    ti.control.paint(&painter, ti.control.rect, &native_test_theme);
+
+    // 'A' at x=6 (pre-sel, normal text): 'A' col 0 row 2 IS lit → accent (yellow). ✓
+    // 'B' at x=14 (selected): painted with sel_fg=black on accent_fill=yellow.
+    //   'B' col 0 row 2 NOT lit → background = accent_fill (yellow). ✓
+    // 'C' at x=22 (post-sel, normal text): 'C' glyph row 2 = 0xC0 → col 0 IS lit → accent. ✓
+    const accent: Rgba = rgbaOf(.yellow); // = 0xAA5500 both as ink and as fill in default palette
+    try testing.expectEqual(accent, ps.get(6,  8)); // 'A' col 0 row 2 lit (pre-sel, accent ink)
+    try testing.expectEqual(accent, ps.get(14, 8)); // 'B' col 0 row 2 NOT lit → accent_fill bg
+    try testing.expectEqual(accent, ps.get(22, 8)); // 'C' col 0 row 2 lit (post-sel, accent ink)
+
+    // Without the selection fix, 'B' at x=14 would be drawn on bg_rgba (black), so ps.get(14, 8)
+    // would be 0x000000. The expectEqual above confirms selection IS being painted.
 }
