@@ -8,6 +8,19 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — Image owner_draw native paint fix (2026-07-05, `main`)
+Prism gate green (host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Closes task 01KWSYS1.
+- **`Image.paintFn` + vtable wire** (`src/controls/image.zig`). `Image` had `owner_draw=true` but no
+  `paint` vtable, so `paintNode` fell back to `adapter.flushRegion` with a blank cell buffer — a blank
+  pixel rect in native render mode. The fix: a `paintFn` that opens with `beginPaint` (the shared preamble),
+  fills the bg, strokes an etched frame around the control rect (the pixel-mode border-box, matching the cell
+  render's box-drawing chars), then draws the marker (`[?]`) + optional alt text in the interior — centred
+  horizontally when alt is empty, left-aligned when present — mirroring `renderFn`'s layout exactly.
+  `resolveColor(self.fg, false)` respects the per-instance fg override as `renderFn` does. `.paint = paintFn`
+  added to the vtable; `paintEngages` helper wired. Five new host tests: native paint writes pixels (etched
+  frame, alt path and no-alt path separately), cell-only theme is a no-op, cell render is unchanged (dual-mode
+  invariant), and `hasPaint()` is true (vtable regression guard).
+
 ## prism — RemotePane partial-view indicator (2026-07-05, `main`)
 Prism gate green (host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Closes task 01KWJDMTP.
 - **`renderInto`/`renderToSurface` gain a `truncated` param + the `TRUNCATED_INDICATOR` row**
