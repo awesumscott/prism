@@ -13,11 +13,15 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
+const PixelRect = pixel_surface.PixelRect;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 const glyphs = core.glyphs;
 
 pub const Image = struct {
@@ -36,6 +40,7 @@ pub const Image = struct {
         .arrange = arrangeFn,
         .render = renderFn,
         .children = childrenFn,
+        .paint = paintFn,
         // widget = null — no native widget (cell placeholder; pixel backend maps this later)
         .owner_draw = true,
     };
@@ -157,6 +162,60 @@ pub const Image = struct {
         _ = c;
         return &.{};
     }
+
+    /// Backend-select decision (mirrors other owner_draw controls). Engages only on opt-in + a
+    /// pixel-capable theme; a cell-only theme never engages (closes the no-crash red-team case).
+    pub fn paintEngages(self: *const Image, theme: *const Theme) bool {
+        return self.control.paintEngages(theme);
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2 — a bordered placeholder). Draws an etched
+    /// frame around the control rect and the marker ("[?]") + alt text in the interior — the pixel
+    /// equivalent of the cell border-box + marker glyph. Layout mirrors `renderFn`: marker-only is
+    /// centred horizontally; marker + alt text is left-aligned inside the frame. No-op when paint
+    /// does not engage (cell-only theme / opt-out — the cell `renderFn` remains the primary path).
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const Image = @fieldParentPtr("control", c);
+        const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+        const painter = pc.painter;
+        const r = pc.r;
+
+        // 1) Fill background first so the border frame has a clean surface.
+        const bg = painter.resolveColor(.default, true);
+        painter.fillRect(r, bg);
+
+        // 2) Etched frame — the pixel-mode border box (mirrors the cell border-drawing chars).
+        //    Uses the raised bevel pair so the groove reads naturally on any theme background.
+        const bevel = painter.bevelPairPx(theme, .raised);
+        painter.etchedFrame(r, bevel.light, bevel.dark);
+
+        // 3) Interior content: inset by 2px for the two-line etched frame on each side.
+        if (r.w <= 4 or r.h <= 4) return;
+        const inner = PixelRect{ .x = r.x +| 2, .y = r.y +| 2, .w = r.w -| 4, .h = r.h -| 4 };
+        const lh = @as(u32, painter.ps.metrics.line_height);
+        if (lh == 0 or inner.h < lh) return;
+
+        // Resolve foreground: respects per-instance override (mirrors renderFn's inner_col logic).
+        const fg = painter.resolveColor(self.fg, false);
+
+        // Centre the content band vertically in the inner area (mirrors renderFn's mid_y).
+        const mid_y = inner.y +| pixel_surface.centerOffset(inner.h, lh);
+
+        // ASCII marker — the pixel font renders "[?]" reliably at any size.
+        const marker = "[?]";
+        if (self.alt.len == 0) {
+            // Just the marker, centred horizontally (mirrors renderFn's centered marker path).
+            const tw = @as(u32, painter.ps.metrics.textWidth(null, marker));
+            const tx = inner.x +| pixel_surface.centerOffset(inner.w, tw);
+            painter.drawText(tx, mid_y, marker, fg, bg);
+        } else {
+            // Marker + space + alt text, left-aligned inside the frame (mirrors renderFn's left path).
+            const marker_w = @as(u32, painter.ps.metrics.textWidth(null, marker));
+            const space_w = @as(u32, painter.ps.metrics.textWidth(null, " "));
+            painter.drawText(inner.x, mid_y, marker, fg, bg);
+            painter.drawText(inner.x +| marker_w +| space_w, mid_y, self.alt, fg, bg);
+        }
+    }
 };
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
@@ -235,4 +294,132 @@ test "Image: renders placeholder at the requested size (box spans w×h)" {
     // The outer edges (w=8, h=5) should be border cells.
     try testing.expectEqual(s.theme.color(.border), s.at(0, 0).fg); // top-left corner
     try testing.expectEqual(s.theme.color(.border), s.at(7, 4).fg); // bottom-right corner
+}
+
+// ── S10: native pixel paint — Image (bordered placeholder box in pixel mode) ──────────────────────
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    .pixel = .{}, // non-null ⇒ pixel-capable ⇒ paintEngages() is true when native_paint=true
+};
+
+const cell_only_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    // pixel = null (default) ⇒ cell-only ⇒ paintEngages() is always false
+};
+
+/// True iff at least one pixel in `pixels` is non-zero (any glyph or frame was drawn).
+fn hasNonZeroPixel(pixels: []const Rgba) bool {
+    for (pixels) |p| if (p != 0) return true;
+    return false;
+}
+
+test "Image native paint: paintFn writes pixels (etched frame + marker visible in native mode)" {
+    // A 160×64 image box arranged at the origin; native_paint = true.
+    // After paintFn the pixel buffer must be non-zero: the etched frame writes bevel_light (white =
+    // 0xFFFFFF non-zero) even when bg = black (0x000000 = 0). So hasNonZeroPixel catches the frame.
+    const PX_W: u32 = 160;
+    const PX_H: u32 = 64;
+    var img = Image.init("logo"); // non-empty alt so the left-aligned path exercises too
+    img.control.native_paint = true;
+    img.control.rect = .{ .x = 0, .y = 0, .w = @intCast(PX_W), .h = @intCast(PX_H) };
+
+    var pixels = [_]Rgba{0} ** (PX_W * PX_H);
+    var ps = PixelSurface{
+        .pixels = &pixels,
+        .width = PX_W,
+        .height = PX_H,
+        .pitch = PX_W,
+        .theme = &pixel_surface.default_pixel_theme,
+        .metrics = pixel_surface.font8x8_metrics,
+    };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
+    img.control.paint(&painter, img.control.rect, &native_test_theme);
+
+    // paintFn must have written pixels (the etched frame hits bevel_light = white = non-zero).
+    try testing.expect(hasNonZeroPixel(&pixels));
+}
+
+test "Image native paint: no-alt marker path writes pixels (centered marker in empty Image)" {
+    // Same as above but with an empty alt string, exercises the centred-marker path.
+    const PX_W: u32 = 120;
+    const PX_H: u32 = 48;
+    var img = Image.init(""); // empty alt ⇒ centred "[?]" path
+    img.control.native_paint = true;
+    img.control.rect = .{ .x = 0, .y = 0, .w = @intCast(PX_W), .h = @intCast(PX_H) };
+
+    var pixels = [_]Rgba{0} ** (PX_W * PX_H);
+    var ps = PixelSurface{
+        .pixels = &pixels,
+        .width = PX_W,
+        .height = PX_H,
+        .pitch = PX_W,
+        .theme = &pixel_surface.default_pixel_theme,
+        .metrics = pixel_surface.font8x8_metrics,
+    };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
+    img.control.paint(&painter, img.control.rect, &native_test_theme);
+
+    try testing.expect(hasNonZeroPixel(&pixels));
+}
+
+test "Image native paint: a cell-only theme (pixel == null) does NOT engage (no pixel writes)" {
+    // With a cell-only theme, paintEngages() returns false → paintFn is a no-op → no pixels written.
+    const PX_W: u32 = 120;
+    const PX_H: u32 = 48;
+    var img = Image.init("x");
+    img.control.native_paint = true;
+    img.control.rect = .{ .x = 0, .y = 0, .w = @intCast(PX_W), .h = @intCast(PX_H) };
+
+    try testing.expect(!img.paintEngages(&cell_only_theme)); // guard: confirms no-engage
+
+    var pixels = [_]Rgba{0} ** (PX_W * PX_H);
+    var ps = PixelSurface{
+        .pixels = &pixels,
+        .width = PX_W,
+        .height = PX_H,
+        .pitch = PX_W,
+        .theme = &pixel_surface.default_pixel_theme,
+        .metrics = pixel_surface.font8x8_metrics,
+    };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
+    img.control.paint(&painter, img.control.rect, &cell_only_theme);
+
+    // No pixels written (cell theme: paintFn bailed out immediately).
+    try testing.expect(!hasNonZeroPixel(&pixels));
+}
+
+test "Image native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    // native_paint = false (default) → cell renderFn is the only active path.
+    // Verifies the paint vtable does NOT disturb the cell projection when not engaged.
+    const saved = glyphs.mode;
+    glyphs.force(.ascii7);
+    defer glyphs.mode = saved;
+
+    var img = Image.initSized("test", 6, 4); // native_paint = false (default)
+    _ = img.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
+    img.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 4 });
+    var s = try Surface.init(testing.allocator, 6, 4);
+    defer s.deinit(testing.allocator);
+    img.control.render(&s);
+
+    // Cell border corners must still be present (same expectations as the pre-paint test).
+    try testing.expectEqualStrings("+", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("+", s.at(5, 0).glyph());
+    try testing.expectEqualStrings("+", s.at(0, 3).glyph());
+    try testing.expectEqualStrings("+", s.at(5, 3).glyph());
+}
+
+test "Image: hasPaint() is true (paint vtable present — paintNode takes the native branch)" {
+    // Regression guard: paintFn must be wired on the vtable so hasPaint() returns true,
+    // ensuring paintNode dispatches via the paint vtable (not the blank-cell flushRegion fallback).
+    const img = Image.init("x");
+    try testing.expect(img.control.hasPaint());
+    // owner_draw must also remain set (win32 backend still needs it).
+    try testing.expect(img.control.vtable.owner_draw);
 }
