@@ -786,3 +786,70 @@ test "List.follow_sv: wired with key navigation — arrows scroll the viewport" 
     // Row 4 at y=4, h=1: bottom=5 > scroll_y(0)+vp_h(3)=3. ensureVisible → scroll_y = 5-3 = 2.
     try testing.expectEqual(@as(u16, 2), sv.scroll_y); // viewport now shows rows 2..4
 }
+
+// ── 01KWFH2V1: Windows-style arrow-up nav — selection moves within viewport before scrolling ──────
+
+test "List native nav: arrow-up at list bottom moves selection within viewport before scrolling" {
+    // 10-item list, 3-row native viewport (pad=6, lh=8, rect.h=40 → inner_h=28 → vis=3).
+    // Navigate DOWN to the last item (index 9) via key presses so scroll_top=7, viewport=[7,8,9].
+    // Windows-style rule: pressing UP moves the SELECTION within the visible rows first;
+    // the viewport (scroll_top) only advances ONCE the selection would leave the top of the window.
+    var buf: [8192]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "i0", "i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8", "i9" };
+    var list = try List.init(fba.allocator(), &items);
+    list.control.native_paint = true;
+    _ = list.control.measure(.{ .w = 200, .h = 40 }, nativeCtx()); // 3 rows visible
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 40 });
+    // Navigate DOWN to the last item via arrow keys.
+    for (0..10) |_| _ = list.control.on_key.?(&list.control, 0x28);
+    try testing.expectEqual(@as(?usize, 9), list.selectedIndex());
+    try testing.expectEqual(@as(usize, 7), list.scroll_top); // viewport [7,8,9]
+    // UP press 1: selection moves 9→8, stays within viewport — scroll_top must NOT change.
+    _ = list.control.on_key.?(&list.control, 0x26);
+    try testing.expectEqual(@as(?usize, 8), list.selectedIndex());
+    try testing.expectEqual(@as(usize, 7), list.scroll_top); // still [7,8,9]
+    // UP press 2: selection moves 8→7 (viewport top) — scroll_top must still NOT change.
+    _ = list.control.on_key.?(&list.control, 0x26);
+    try testing.expectEqual(@as(?usize, 7), list.selectedIndex());
+    try testing.expectEqual(@as(usize, 7), list.scroll_top); // still [7,8,9], sel at top
+    // UP press 3: selection moves 7→6 (leaves the viewport top) — scroll_top advances by 1.
+    _ = list.control.on_key.?(&list.control, 0x26);
+    try testing.expectEqual(@as(?usize, 6), list.selectedIndex());
+    try testing.expectEqual(@as(usize, 6), list.scroll_top); // now [6,7,8]
+}
+
+test "List.follow_sv: arrow-up at list bottom moves selection within viewport before scrolling" {
+    // Cell-mode follow_sv variant: same Windows-style invariant. 10 items, 3-row viewport.
+    // Navigate DOWN all the way to item 9 → scroll_y=7, viewport=[7,8,9]. Then press UP:
+    //   - UP1/UP2: selection moves within viewport, scroll_y stays 7.
+    //   - UP3:     selection leaves viewport top → scroll_y advances to 6 (new viewport [6,7,8]).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const items = [_][]const u8{
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j",
+    };
+    var list = try List.init(a, &items);
+    var sv = ScrollViewer.init(testing.allocator, &list.control);
+    defer sv.deinit();
+    list.follow_sv = &sv;
+    _ = sv.control.measure(.{ .w = 4, .h = 3 }, core.layout.cell); // viewport 3 rows
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 3 });
+    // Navigate DOWN to the last item via arrow keys.
+    for (0..10) |_| _ = list.control.on_key.?(&list.control, 0x28);
+    try testing.expectEqual(@as(?usize, 9), list.selectedIndex());
+    try testing.expectEqual(@as(u16, 7), sv.scroll_y); // viewport [7,8,9]
+    // UP press 1: selection moves 9→8, within viewport — scroll_y must NOT change.
+    _ = list.control.on_key.?(&list.control, 0x26);
+    try testing.expectEqual(@as(?usize, 8), list.selectedIndex());
+    try testing.expectEqual(@as(u16, 7), sv.scroll_y); // still [7,8,9]
+    // UP press 2: selection moves 8→7 (viewport top) — scroll_y must still NOT change.
+    _ = list.control.on_key.?(&list.control, 0x26);
+    try testing.expectEqual(@as(?usize, 7), list.selectedIndex());
+    try testing.expectEqual(@as(u16, 7), sv.scroll_y); // still [7,8,9]
+    // UP press 3: selection moves 7→6 (leaves viewport top) — scroll_y advances to 6.
+    _ = list.control.on_key.?(&list.control, 0x26);
+    try testing.expectEqual(@as(?usize, 6), list.selectedIndex());
+    try testing.expectEqual(@as(u16, 6), sv.scroll_y); // now [6,7,8]
+}
