@@ -132,11 +132,18 @@ pub fn themedTrackbarColors(theme: *const prism.Theme) ThemedTrackbarColors {
 }
 
 // ── tests (host-side, pure logic only — no GDI calls) ────────────────────────────────────────────
-// Covers: theme→draw-color mapping (themedButtonColors/themedItemColors), Color→GDI RGB conversion
-// (colorToGdiRgb), and vtable propagation of theme pointers in prism controls (Button/TreeView/
-// TableView). Extracted from win32.zig so these run under `zig build test` on the host.
-// The actual GDI paint (paintThemedButton, WM_DRAWITEM/NM_CUSTOMDRAW write-back) is win32-only and
-// can only be verified on real Windows — those are the documented guess-list items for the next pass.
+// Covers: theme→draw-color mapping (themedButtonColors/themedItemColors/themedToolbarColors/
+// themedTrackbarColors), Color→GDI RGB conversion (colorToGdiRgb), and vtable propagation of theme
+// pointers in prism controls (Button/TreeView/TableView). Extracted from win32.zig so these run
+// under `zig build test` on the host.
+//
+// HOST-TEST RULING — paintThemedButton (task 01KWJDMS, 2026-07-05):
+//   The semantic/mapping logic (state → fill/text/bevel colors) is this file: themedButtonColors.
+//   The GDI draw sequence in paintThemedButton (FillRect/CreatePen/LineTo/DrawTextW/DrawFocusRect)
+//   is win32-only. The rect arithmetic (right-1, bottom-1, 2-px bevel segments, focus-rect inset-3)
+//   is too trivial to extract into a separate pure helper. DRAWITEMSTRUCT ABI is comptime-guarded
+//   (size/offsets) in win32.zig and runtime-tested there ("DRAWITEMSTRUCT:" test) for real Windows.
+//   Nothing further is extractable to this file — the GDI paint is the documented real-Windows item.
 const testing = std.testing;
 
 test "colorToGdiRgb: swaps R and B from the 0x00RRGGBB palette to GDI's 0x00BBGGRR COLORREF" {

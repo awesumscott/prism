@@ -619,11 +619,11 @@ extern "gdi32" fn DeleteObject(HGDIOBJ) callconv(.winapi) BOOL;
 //   DT_SINGLELINE  = 0x00000020 (wingdi.h — DrawTextW: draw on a single line)
 //   DT_NOCLIP      = 0x00000100 (wingdi.h — DrawTextW: do not clip to the rect)
 //
-// GUESS-LIST: DRAWITEMSTRUCT layout (field sizes + implicit padding on x64 — pointer fields align to 8).
-// The struct is extern-C with default alignment: five UINT fields (5×4 = 20 bytes), then 4 bytes of
-// implicit padding, then HWND (8 bytes, offset 24), HDC (8 bytes, offset 32), RECT (16 bytes, offset 40),
-// ULONG_PTR (8 bytes, offset 56). Total: 64 bytes on x64. Unverified on real Windows — flag for next pass.
-// Also GUESS-LIST: ODS_DEFAULT = 0x0020, ODA_SELECT = 0x0002, ODA_FOCUS = 0x0004 (all winuser.h literals).
+// DRAWITEMSTRUCT layout (x64): five UINT fields (5×4=20 bytes) + explicit _pad (4 bytes) to align HWND
+// to 8, then HWND@24 (8 bytes), HDC@32 (8 bytes), RECT@40 (16 bytes), ULONG_PTR@56 (8 bytes). Total: 64.
+// Locked by comptime assertions below; the "DRAWITEMSTRUCT:" runtime test verifies on real Windows.
+// GUESS-LIST (not yet verified on real Windows, unused in dispatch): ODS_DEFAULT=0x0020,
+// ODA_SELECT=0x0002, ODA_FOCUS=0x0004 — flagged for the next real-Windows pass.
 const WM_DRAWITEM: UINT = 0x002B;
 const ODT_BUTTON: UINT = 4;
 const ODA_DRAWENTIRE: UINT = 0x0001;
@@ -641,12 +641,22 @@ const DRAWITEMSTRUCT = extern struct {
     itemID: UINT,       // unused for buttons (menu/list item index for those kinds)
     itemAction: UINT,   // ODA_DRAWENTIRE / ODA_SELECT / ODA_FOCUS
     itemState: UINT,    // ODS_* flags: ODS_SELECTED (pressed), ODS_FOCUS (keyboard focus), …
-    _pad: u32 = 0,      // implicit padding: 5×UINT=20 bytes, HWND aligns to 8 → 4 bytes of pad (GUESS-LIST)
+    _pad: u32 = 0,      // explicit pad: 5×UINT=20 bytes + 4 bytes → HWND@24 (aligns to 8 on x64)
     hwndItem: HWND,     // handle to the button being drawn (offset 24 on x64)
     hDC: HDC,           // device context to draw into (offset 32 on x64)
     rcItem: RECT,       // bounding rect of the control in parent-client coords (offset 40)
     itemData: usize,    // application-defined value (ULONG_PTR; offset 56 on x64)
 };
+comptime {
+    // ABI guard: DRAWITEMSTRUCT layout must match winuser.h on x64. If padding drifts, WM_DRAWITEM
+    // would dereference the wrong hDC or rcItem. Checked at cross-compile time (x64-windows-gnu);
+    // the "DRAWITEMSTRUCT:" runtime test validates the same offsets on real Windows.
+    std.debug.assert(@sizeOf(DRAWITEMSTRUCT) == 64);
+    std.debug.assert(@offsetOf(DRAWITEMSTRUCT, "hwndItem") == 24);
+    std.debug.assert(@offsetOf(DRAWITEMSTRUCT, "hDC") == 32);
+    std.debug.assert(@offsetOf(DRAWITEMSTRUCT, "rcItem") == 40);
+    std.debug.assert(@offsetOf(DRAWITEMSTRUCT, "itemData") == 56);
+}
 // GDI text drawing + color setup (wingdi.h / winuser.h):
 extern "gdi32" fn SetTextColor(HDC, DWORD) callconv(.winapi) DWORD; // sets the text fg; returns prev
 extern "gdi32" fn SetBkColor(HDC, DWORD) callconv(.winapi) DWORD;   // sets the text bg; returns prev
@@ -1106,6 +1116,13 @@ pub const themedButtonColors = win32_theme.themedButtonColors;
 /// `WM_DRAWITEM` when `themed_draw == true`. GDI-only; not host-testable (win32 is Windows-only).
 /// Paints: background fill (FillRect) → top+left bevel lines (lit edge) → bottom+right bevel lines
 /// (shadow edge) → centered label text (DrawTextW) → focus rect if focused (DrawFocusRect).
+///
+/// HOST-TEST RULING (task 01KWJDMS): the semantic/mapping logic (state → fill/text/bevel colors) lives
+/// in `win32_theme.themedButtonColors` and is fully host-tested there. The rect arithmetic here
+/// (r=right-1, b=bottom-1, 2-pixel bevel segments, InflateRect(-3,-3) for the focus rect) is too
+/// trivial to extract independently. The GDI draw calls (FillRect/CreateSolidBrush/CreatePen/LineTo/
+/// DrawTextW/DrawFocusRect) are win32-only with no pure-logic analog — verified on real Windows only.
+/// `DRAWITEMSTRUCT` ABI is comptime-guarded (offsets/size) + runtime-tested ("DRAWITEMSTRUCT:" test).
 fn paintThemedButton(hdc: HDC, rc: RECT, colors: ThemedButtonColors, focused: bool, text: []const u8) void {
     // 1. Fill the background.
     if (CreateSolidBrush(colors.fill)) |br| {
@@ -3135,5 +3152,24 @@ test "NMTVLVCUSTOMDRAW: clrText/clrTextBk sit at the expected x64 offsets past t
     // The custom-draw stage/return constants are the verbatim commctrl.h literals.
     try testing.expectEqual(@as(DWORD, 0x00010001), CDDS_ITEMPREPAINT);
     try testing.expectEqual(@as(UINT, 0xFFFFFFF4), NM_CUSTOMDRAW);
+}
+
+test "DRAWITEMSTRUCT: x64 layout — five-UINT prefix + pointer-field offsets match winuser.h" {
+    // winuser.h DRAWITEMSTRUCT on x64: five UINT fields (5×4=20 bytes) + 4-byte explicit pad → HWND@24,
+    // HDC@32, RECT@40, ULONG_PTR@56. Total = 64 bytes. If these offsets drift, WM_DRAWITEM dereferences
+    // the wrong hDC or rcItem, silently corrupting the themed paint. Pairs with the comptime assertions
+    // that fire during the cross-build (x64-windows-gnu); this runtime form validates on real Windows.
+    try testing.expectEqual(@as(usize, 64), @sizeOf(DRAWITEMSTRUCT));
+    try testing.expectEqual(@as(usize, 24), @offsetOf(DRAWITEMSTRUCT, "hwndItem"));
+    try testing.expectEqual(@as(usize, 32), @offsetOf(DRAWITEMSTRUCT, "hDC"));
+    try testing.expectEqual(@as(usize, 40), @offsetOf(DRAWITEMSTRUCT, "rcItem"));
+    try testing.expectEqual(@as(usize, 56), @offsetOf(DRAWITEMSTRUCT, "itemData"));
+    // winuser.h verbatim constants used by WM_DRAWITEM dispatch and the BS_OWNERDRAW realize path:
+    try testing.expectEqual(@as(UINT, 0x002B), WM_DRAWITEM);
+    try testing.expectEqual(@as(UINT, 4), ODT_BUTTON);
+    try testing.expectEqual(@as(UINT, 0x0001), ODS_SELECTED);
+    try testing.expectEqual(@as(UINT, 0x0004), ODS_DISABLED);
+    try testing.expectEqual(@as(UINT, 0x0010), ODS_FOCUS);
+    try testing.expectEqual(@as(DWORD, 0x0000000B), BS_OWNERDRAW);
 }
 
