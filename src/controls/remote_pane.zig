@@ -205,13 +205,17 @@ pub fn renderInto(nodes: []const ReconNode, surface: *Surface, rect: Rect) u16 {
 /// pane into the (handle, node_id) pair it forwards to the embeddee — the INVOKE op already exists; this is
 /// purely the embedder-side hit→ordinal mapping, with no dependency on any host (S5 wires the forward).
 ///
-/// Returns null when the click is OUTSIDE the pane's drawable band: left of `rect.x`, above `rect.y`, or on
-/// a row past the LAST node actually drawn (`@min(node_count, rect.h)` rows — a taller projection truncates
-/// at the rect's bottom, exactly as `renderInto` clips, so a click in the empty tail maps to nothing). The
-/// horizontal extent is NOT bounded on the right: a row spans the pane width and a click anywhere on a drawn
-/// row selects that row's node (the pane is a list of full-width rows, not a 2-D widget grid).
+/// Returns null when the click is OUTSIDE the pane's rect: left of `rect.x`, right of `rect.x+rect.w`,
+/// above `rect.y`, or on a row past the LAST node actually drawn (`@min(node_count, rect.h)` rows — a taller
+/// projection truncates at the rect's bottom, exactly as `renderInto` clips, so a click in the empty tail
+/// maps to nothing). The horizontal bound is the SAME half-open `[x, x+w)` `Rect.contains` uses: the pane is
+/// a sub-rectangle (a SplitView half), so a click past its right edge belongs to the NEIGHBOUR, not this
+/// pane — mapping it to a row here would steal the neighbour's clicks (the S5 capstone's hit-clip exposed
+/// exactly this: a click 5px right of the pane resolved to a row). Rows still span the full pane width; the
+/// bound is the pane's own width, not a per-row extent.
 pub fn hitOrdinal(node_count: usize, rect: Rect, click_x: u16, click_y: u16) ?usize {
     if (click_x < rect.x or click_y < rect.y) return null; // left of / above the pane
+    if (click_x - rect.x >= rect.w) return null; // right of the pane (half-open [x, x+w); click_x>=rect.x here, no underflow)
     const drawn_rows: u16 = @intCast(@min(node_count, @as(usize, rect.h))); // renderInto's bottom clip
     const row: u16 = click_y - rect.y; // 0-based row within the pane == the node ordinal
     if (row >= drawn_rows) return null; // below the last drawn row (the truncated/empty tail)
@@ -620,9 +624,12 @@ test "remote_pane S4: hitOrdinal maps a window-relative click to the row's proje
     try testing.expectEqual(@as(?usize, 2), hitOrdinal(n, rect, 10, 6)); // last DRAWN row (h=3 ⇒ rows 0..2)
     // Past the bottom clip (row 3 of a 3-row pane) ⇒ null even though node 3/4 exist (truncated tail).
     try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 10, 7));
-    // Above / left of the pane ⇒ null (outside the drawable band).
+    // Above / left / right of the pane ⇒ null (outside the pane rect — half-open [x, x+w) × [y, y+h)).
     try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 10, 3)); // one row above rect.y
     try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 9, 4)); // one column left of rect.x
+    try testing.expectEqual(@as(?usize, 0), hitOrdinal(n, rect, 109, 4)); // rightmost in-pane column (x+w-1)
+    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 110, 4)); // x+w — belongs to the NEIGHBOUR (S5 hit-clip)
+    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 200, 4)); // well right of the pane
     // A SHORTER projection than the pane height: only the nodes that exist are hittable (min(count,h)).
     try testing.expectEqual(@as(?usize, 1), hitOrdinal(2, rect, 10, 5)); // 2 nodes ⇒ rows 0,1 drawn
     try testing.expectEqual(@as(?usize, null), hitOrdinal(2, rect, 10, 6)); // row 2 has no node
