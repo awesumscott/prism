@@ -158,10 +158,15 @@ pub fn anyNamed(nodes: []const ReconNode, want: []const u8) bool {
 
 /// Render the reconstructed tree into `surface` as one indented row per node, ORIGIN-anchored at the
 /// surface's (0,0) and clipped only to the surface bounds — the full-screen consumer's render (semview).
-/// Returns the row count drawn (≤ surface.h). Equivalent to `renderInto(nodes, surface, {0,0,w,h})`.
-pub fn renderToSurface(nodes: []const ReconNode, surface: *Surface) u16 {
-    return renderInto(nodes, surface, .{ .x = 0, .y = 0, .w = surface.w, .h = surface.h });
+/// `truncated` appends the partial-view indicator (the caller's `ReconResult.truncated`). Returns the row
+/// count drawn (≤ surface.h). Equivalent to `renderInto(nodes, surface, {0,0,w,h}, truncated)`.
+pub fn renderToSurface(nodes: []const ReconNode, surface: *Surface, truncated: bool) u16 {
+    return renderInto(nodes, surface, .{ .x = 0, .y = 0, .w = surface.w, .h = surface.h }, truncated);
 }
+
+/// The partial-view indicator row (01KWJDMTP): a styled marker telling the embedder's end-user the
+/// reconstruction is a PREFIX, not the whole remote tree. Drawn below the last node when `truncated`.
+pub const TRUNCATED_INDICATOR = "... (truncated)";
 
 /// Render the reconstructed tree into `surface` laid into the sub-rectangle `rect`, CLIPPED to the rect's
 /// boundary on every side — the RemotePane render. Each node is one indented row:
@@ -169,8 +174,12 @@ pub fn renderToSurface(nodes: []const ReconNode, surface: *Surface) u16 {
 /// Rows lay from `rect.y` down to `rect.y + rect.h` (a taller projection is truncated at the bottom edge);
 /// every `drawText` clips at `rect.x + rect.w` (a wider row is truncated at the right edge) AND at the
 /// surface's own bounds underneath. Returns the row count actually drawn (≤ rect.h, ≤ rows below surface.h).
+/// When `truncated` (the caller's `isTruncated()` / `ReconResult.truncated` — the wire's FLAG_TRUNCATED or
+/// the consumer's node-buffer clamp), a styled `TRUNCATED_INDICATOR` row is appended below the last node so
+/// a partial view is never shown as complete; it is subject to the SAME rect clip as a node row (a pane
+/// already full to its bottom edge clips the indicator too — the clip covers it).
 /// Pure over a `*Surface`, so the host suite renders into a static grid and asserts the clip.
-pub fn renderInto(nodes: []const ReconNode, surface: *Surface, rect: Rect) u16 {
+pub fn renderInto(nodes: []const ReconNode, surface: *Surface, rect: Rect, truncated: bool) u16 {
     const fg = Color.default;
     // The right clip column: the rect's own right edge, never past the surface (drawText also clips to its
     // `end` argument, so passing the min makes the rect boundary the binding clip on a too-wide projection).
@@ -191,6 +200,13 @@ pub fn renderInto(nodes: []const ReconNode, surface: *Surface, rect: Rect) u16 {
             }
         }
         y += 1;
+        drawn += 1;
+    }
+    // Partial-view indicator: below the last drawn node, clipped to the rect like any row (a full pane clips
+    // it away — the same bottom-edge clip the nodes obey). Styled `.yellow` to read as a warning, distinct
+    // from the `.default` node rows.
+    if (truncated and y < bottom) {
+        _ = draw.drawText(surface, rect.x, y, right, TRUNCATED_INDICATOR, Color.yellow);
         drawn += 1;
     }
     return drawn;
@@ -325,7 +341,7 @@ pub const RemotePane = struct {
     }
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const RemotePane = @fieldParentPtr("control", c);
-        _ = renderInto(self.tree(), s, c.rect); // lay the reconstruction into the arranged rect, clipped
+        _ = renderInto(self.tree(), s, c.rect, self.view_truncated); // reconstruction into the arranged rect, clipped + partial-view indicator
     }
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
@@ -464,7 +480,7 @@ test "RemotePane: a projection TALLER/WIDER than the rect is clipped at the bott
     var cells: [@as(usize, 64) * 24]core.Cell = [_]core.Cell{.{}} ** (@as(usize, 64) * 24);
     var surface = Surface{ .cells = &cells, .w = 64, .h = 24 };
     const rect = Rect{ .x = 5, .y = 5, .w = 12, .h = 4 }; // only 4 rows tall, 12 cols wide
-    const drawn = renderInto(tree, &surface, rect);
+    const drawn = renderInto(tree, &surface, rect, false);
 
     try testing.expectEqual(@as(u16, 4), drawn); // clipped to rect.h — 12 nodes, only 4 rows fit
     // Nothing painted past the right edge (x ≥ rect.x + rect.w = 17) on any row.
@@ -482,6 +498,49 @@ test "RemotePane: a projection TALLER/WIDER than the rect is clipped at the bott
         while (x < surface.w) : (x += 1) {
             try testing.expect(std.mem.eql(u8, surface.at(x, y2).glyph(), " "));
         }
+    }
+}
+
+test "RemotePane: the partial-view indicator draws below the last node when truncated, and is itself clipped" {
+    // Three nodes, rendered into a rect with ROOM below them: truncated ⇒ a "... (truncated)" row appears on
+    // the row right after the last node; not-truncated ⇒ it does not.
+    var nodes: [MAX_NODES]ReconNode = undefined;
+    var i: usize = 0;
+    while (i < 3) : (i += 1) {
+        nodes[i] = ReconNode{ .role = .label };
+        const nm = "node";
+        @memcpy(nodes[i].name_buf[0..nm.len], nm);
+        nodes[i].name_len = nm.len;
+    }
+    const tree = nodes[0..3];
+    var cells: [@as(usize, 64) * 24]core.Cell = [_]core.Cell{.{}} ** (@as(usize, 64) * 24);
+
+    // (a) room below (rect 8 tall, 3 nodes): the indicator draws on row 3 (the 4th row), drawn == nodes + 1.
+    {
+        var surface = Surface{ .cells = &cells, .w = 64, .h = 24 };
+        const rect = Rect{ .x = 0, .y = 0, .w = 40, .h = 8 };
+        const drawn = renderInto(tree, &surface, rect, true);
+        try testing.expectEqual(@as(u16, 4), drawn); // 3 node rows + the indicator row
+        try testing.expect(surfaceHas(&surface, TRUNCATED_INDICATOR));
+    }
+    // (b) not truncated: no indicator, drawn == node count.
+    {
+        var c2: [@as(usize, 64) * 24]core.Cell = [_]core.Cell{.{}} ** (@as(usize, 64) * 24);
+        var surface = Surface{ .cells = &c2, .w = 64, .h = 24 };
+        const rect = Rect{ .x = 0, .y = 0, .w = 40, .h = 8 };
+        const drawn = renderInto(tree, &surface, rect, false);
+        try testing.expectEqual(@as(u16, 3), drawn);
+        try testing.expect(!surfaceHas(&surface, TRUNCATED_INDICATOR));
+    }
+    // (c) the indicator obeys the SAME clip as a node row: a rect exactly as tall as the node count leaves no
+    // row below, so the indicator is clipped away (drawn == rect.h, no marker) — the clip covers it.
+    {
+        var c3: [@as(usize, 64) * 24]core.Cell = [_]core.Cell{.{}} ** (@as(usize, 64) * 24);
+        var surface = Surface{ .cells = &c3, .w = 64, .h = 24 };
+        const rect = Rect{ .x = 0, .y = 0, .w = 40, .h = 3 }; // exactly the 3 nodes — no room for the indicator
+        const drawn = renderInto(tree, &surface, rect, true);
+        try testing.expectEqual(@as(u16, 3), drawn); // nodes fill the rect; the indicator is bottom-clipped
+        try testing.expect(!surfaceHas(&surface, TRUNCATED_INDICATOR));
     }
 }
 

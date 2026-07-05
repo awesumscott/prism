@@ -8,8 +8,17 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
-## prism — TabControl paintFn: narrow-strip selected-tab priority pass (2026-07-03, `main`)
-Prism gate green (1198 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Closes task 01KWHPNF5.
+## prism — RemotePane partial-view indicator (2026-07-05, `main`)
+Prism gate green (host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Closes task 01KWJDMTP.
+- **`renderInto`/`renderToSurface` gain a `truncated` param + the `TRUNCATED_INDICATOR` row**
+  (`src/controls/remote_pane.zig`). `RemotePane.isTruncated()` was exposed and set by `setProjection`
+  (from `ReconResult.truncated` — the wire's `FLAG_TRUNCATED` or the consumer node-buffer clamp) but
+  `renderFn` never used it, so an embedder couldn't tell its end-user they were looking at a partial
+  tree. Now `renderFn` passes `view_truncated`, and a styled `.yellow` "`... (truncated)`" row is
+  appended below the last node — subject to the SAME rect clip as a node row (a full pane clips it away,
+  the clip covers it). `renderToSurface` threads the flag through too, so semview's serial dump shows
+  the marker alongside its existing truncation warn. Three new host-test cases: indicator draws with
+  room below, is absent when not truncated, and is bottom-clipped when the pane is exactly node-height.
 - **`TabControl.paintFn` narrow-strip guard** (`src/controls/tab_control.zig`). Ports the
   `sel_start >= strip_end` priority pass — already in `renderFn` and `tabAt` — to the native pixel
   `paintFn`. When all preceding tabs' `tab_spans` sum to at least `strip_end`, the selected tab
