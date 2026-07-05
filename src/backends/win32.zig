@@ -493,6 +493,15 @@ const NMTVLVCUSTOMDRAW = extern struct {
     clrText: DWORD,   // COLORREF for the item's foreground text (write at CDDS_ITEMPREPAINT)
     clrTextBk: DWORD, // COLORREF for the item's background
 };
+comptime {
+    // ABI guard: clrText must sit immediately after the 80-byte NMCUSTOMDRAW base and clrTextBk 4
+    // bytes later — matching commctrl.h NMTVCUSTOMDRAW and NMLVCUSTOMDRAW. Checked at cross-compile
+    // time for x64-windows; the runtime test "NMTVLVCUSTOMDRAW: clrText/clrTextBk…" validates on
+    // real Windows.
+    std.debug.assert(@sizeOf(NMCUSTOMDRAW) == 80);
+    std.debug.assert(@offsetOf(NMTVLVCUSTOMDRAW, "clrText") == 80);
+    std.debug.assert(@offsetOf(NMTVLVCUSTOMDRAW, "clrTextBk") == 84);
+}
 // NMLVCUSTOMDRAW — the LISTVIEW custom-draw payload (commctrl.h tagNMLVCUSTOMDRAW). The prefix matches
 // NMTVLVCUSTOMDRAW (clrText@80, clrTextBk@84); the LISTVIEW additionally carries `iSubItem` (the 0-based
 // column) at offset 88, read at CDDS_SUBITEMPREPAINT to theme each column (task 01KW49SRT). The real
