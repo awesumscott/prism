@@ -169,6 +169,12 @@ pub const SemanticWire = struct {
     /// property: this only ever writes events the projection RECORDED, so a redacted subtree's bytes are
     /// absent because they were never `open`ed (omit-before-serialize).
     pub fn serialize(self: *const SemanticWire, out: []u8) usize {
+        // Track truncation locally: starts from `overflowed` (an event/name/verb didn't fit the
+        // sink's FixedBuf bounds) and gains a second source — names stored in the arena that are
+        // longer than 255 bytes (the u8 wire field max) get clamped HERE, not in `open`. A name in
+        // the range (255, NAME_CAP] fits the arena so `overflowed` stays false, but the wire byte
+        // only holds 255 chars — the clamp must still raise FLAG_TRUNCATED so the reader learns.
+        var trunc = self.overflowed;
         var w: usize = 0;
         const put = struct {
             fn b(buf: []u8, at: *usize, v: u8) void {
@@ -176,18 +182,20 @@ pub const SemanticWire = struct {
                 at.* += 1;
             }
         }.b;
-        put(out, &w, if (self.overflowed) FLAG_TRUNCATED else 0); // header: surface truncation on the wire
+        put(out, &w, 0); // flags byte placeholder — finalized at out[0] once `trunc` is known
         for (self.events[0..self.n]) |e| {
             put(out, &w, @intFromEnum(e.kind));
             put(out, &w, @intFromEnum(e.role));
             put(out, &w, stateByte(e.state));
             const nl: u8 = @intCast(@min(e.name.len, 255));
+            if (nl < e.name.len) trunc = true; // serialize clamps this name — surface the drop
             put(out, &w, nl);
             var i: usize = 0;
             while (i < nl) : (i += 1) put(out, &w, e.name[i]);
             put(out, &w, @intCast(e.verbs.len));
             for (e.verbs) |v| put(out, &w, verbId(v));
         }
+        if (out.len > 0) out[0] = if (trunc) FLAG_TRUNCATED else 0; // finalize the flags byte
         return @min(w, out.len); // bytes actually written (clamped); the true length is tracked by w
     }
 
@@ -431,6 +439,43 @@ test "SemanticWire A4: truncation is SURFACED across the wire (FLAG_TRUNCATED �
     const fnn = fit.serialize(&fbuf);
     try testing.expect((fbuf[0] & SemanticWire.FLAG_TRUNCATED) == 0);
     try testing.expect(!Reader.init(fbuf[0..fnn]).truncated);
+}
+
+test "SemanticWire A4: name in (255, NAME_CAP) range — serialize clamp surfaces FLAG_TRUNCATED" {
+    // A name of 256 bytes fits the arena (NAME_CAP=1024) so `open` records it without setting
+    // `overflowed` — no FixedBuf clamp. But `serialize` packs name_len as a u8, so it clamps to
+    // 255. Before this fix that clamp was silent: FLAG_TRUNCATED was written from `overflowed`
+    // (false) BEFORE the loop, so the reader got a partial name with no truncation signal.
+    // After the fix: serialize detects `nl < e.name.len`, raises `trunc`, and writes FLAG_TRUNCATED
+    // at out[0] AFTER the loop — the reader learns the name was clipped.
+    var medium_name: [256]u8 = undefined;
+    @memset(&medium_name, 'a');
+    var tb = TextBlock.init("x");
+    tb.control.role = .label;
+    tb.control.name = &medium_name; // 256 bytes: fits arena, exceeds u8 wire field
+    var sink = SemanticWire{};
+    semanticView(&tb.control, .{}, &sink);
+    try testing.expect(!sink.overflowed); // the arena did NOT clamp — overflowed is false here
+
+    var buf: [NAME_CAP + 64]u8 = undefined;
+    const n = sink.serialize(&buf);
+    try testing.expect((buf[0] & SemanticWire.FLAG_TRUNCATED) != 0); // serialize clamp must set the flag
+    const rd = Reader.init(buf[0..n]);
+    try testing.expect(rd.truncated); // reader sees truncation
+
+    // REVERT-PROOF: a name of exactly 255 bytes fits the wire field — no flag.
+    var fit_name: [255]u8 = undefined;
+    @memset(&fit_name, 'b');
+    var tb2 = TextBlock.init("x");
+    tb2.control.role = .label;
+    tb2.control.name = &fit_name;
+    var fit = SemanticWire{};
+    semanticView(&tb2.control, .{}, &fit);
+    try testing.expect(!fit.overflowed);
+    var fbuf: [NAME_CAP + 64]u8 = undefined;
+    const fn2 = fit.serialize(&fbuf);
+    try testing.expect((fbuf[0] & SemanticWire.FLAG_TRUNCATED) == 0);
+    try testing.expect(!Reader.init(fbuf[0..fn2]).truncated);
 }
 
 test "SemanticWire: serialize → Reader round-trips the typed event stream" {

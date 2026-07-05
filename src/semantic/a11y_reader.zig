@@ -34,8 +34,15 @@ const Cap = core.Cap;
 
 /// Maximum entries in the flat transcript (nodes the viewer may observe + tombstones).
 pub const MAX_ENTRIES = 64;
-/// Maximum verbs per entry (attenuated to caps the viewer holds).
-pub const MAX_ENTRY_VERBS = 4;
+/// Max attenuated verbs per entry. MUST be ≥ the `Verb` enum's cardinality: a node can legitimately
+/// offer every verb (each gated by a cap the viewer holds), and the A11y transcript is a DISCOVERY
+/// surface — clamping below cardinality silently under-reports verbs the invoke path still enforces.
+/// The comptime assert below makes that under-report unrepresentable (mirrors `wire_sink.zig` A4).
+pub const MAX_ENTRY_VERBS = @typeInfo(Verb).@"enum".fields.len;
+comptime {
+    if (MAX_ENTRY_VERBS < @typeInfo(Verb).@"enum".fields.len)
+        @compileError("MAX_ENTRY_VERBS must be >= the Verb enum cardinality so A11yReader can surface every verb a node offers");
+}
 /// Maximum total name bytes (sum across all entries; fixed-budget arena).
 pub const NAME_ARENA_CAP = 1024;
 
@@ -394,4 +401,30 @@ test "A11yReader: narrate() produces human-readable AT output, sealed nodes show
     try testing.expect(std.mem.indexOf(u8, narration, "[invoke]") != null);
     try testing.expect(std.mem.indexOf(u8, narration, "sealed field") != null);
     try testing.expect(std.mem.indexOf(u8, narration, "Password") == null); // name hidden
+}
+
+test "A11yReader A4: MAX_ENTRY_VERBS covers the full Verb cardinality (no verb under-reported)" {
+    // The comptime invariant guarantees the build fails if MAX_ENTRY_VERBS < cardinality; this pins
+    // the RUNTIME consequence: a node offering every verb (each cap-held) discloses all of them in
+    // the transcript — the AT reader never silently under-reports a verb the invoke path enforces.
+    comptime try testing.expect(MAX_ENTRY_VERBS >= @typeInfo(Verb).@"enum".fields.len);
+
+    const ALLCAP: Cap = 1;
+    const all_acts = [_]Action{
+        .{ .verb = .invoke, .cap = ALLCAP },
+        .{ .verb = .toggle, .cap = ALLCAP },
+        .{ .verb = .set_value, .cap = ALLCAP },
+        .{ .verb = .focus, .cap = ALLCAP },
+        .{ .verb = .scroll, .cap = ALLCAP },
+        .{ .verb = .text, .cap = ALLCAP },
+    };
+    var btn = Button.init("All", &all_acts);
+    btn.control.name = "All";
+
+    var reader = A11yReader{};
+    semanticView(&btn.control, .{ .held = &.{ALLCAP} }, &reader);
+    try testing.expect(!reader.overflowed); // every verb fit — no silent clamp
+    const entries = reader.slice();
+    try testing.expectEqual(@as(usize, 1), entries.len);
+    try testing.expectEqual(@typeInfo(Verb).@"enum".fields.len, entries[0].verbs.len); // ALL verbs disclosed
 }

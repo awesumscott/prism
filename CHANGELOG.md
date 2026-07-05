@@ -922,3 +922,14 @@ RadioButton-group/TextInput/ComboBox driving a live bound counter+progress, `m` 
 host tests (~301 total); host + Windows cross-build + all examples (gallery/live_gallery, Linux+Windows)
 green. The Enix `-Dtest` integration suite re-verified green (259 ok / 1..259, gate PASS) with the
 deepened prism core linked in.
+(18) **prism semantic truncation-contract gaps closed (seam audit A4).** Two `truncation-is-surfaced`
+violations from the `docs/audits/2026-07-02/seam-prism-wm-apps.md` seam audit: (a) `wire_sink.zig`
+`serialize` clamped names in the (255, NAME\_CAP=1024] range to the u8 wire field without setting
+`FLAG_TRUNCATED` — the flag byte was written from `overflowed` BEFORE the loop, so the per-name clamp
+was invisible to the reader; fixed by tracking a local `trunc`, writing a placeholder flags byte, and
+fixing up `out[0]` after the loop. (b) `a11y_reader.zig` hard-coded `MAX_ENTRY_VERBS = 4`, below the
+`Verb` enum's cardinality of 6, so a node offering all verbs would silently drop two — the A11y
+transcript is a discovery surface and the under-report was genuine; fixed by deriving
+`MAX_ENTRY_VERBS = @typeInfo(Verb).@"enum".fields.len` + a comptime assert (mirroring the
+`wire_sink.zig` A4 pattern). One new host-unit test per fix (A4-labelled, revert-proofed). Host tests
+and Windows cross-build green.
