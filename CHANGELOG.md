@@ -8,6 +8,39 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — ScrollViewer native pixel-scroll composite (Projection 2) (2026-07-05, `main`)
+Prism gate green (host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Advances arc 01KW17
+(native-widget render, Projection 2) — closes the ScrollViewer deferral the RichText entry named as the
+one genuine remaining sub-slice.
+- **`ScrollViewer` gains a `paint` vtable + `paints_subtree = true`** (`src/controls/scroll_viewer.zig`).
+  In native/pixel mode the scroll is composited in PIXELS (the pixel twin of the cell row-band path):
+  fill the viewport bg, render the child into a private full-extent `PixelSurface` scratch via the same
+  native pipeline the surface root uses (`child.render` → `paintControlPolicy`, so a mixed cell/native
+  child subtree composites correctly), then pixel-scroll-BLIT the viewport window (offset by `scroll_x`/
+  `scroll_y`, which are pixel units because the tree was arranged on the pixel `LayoutContext`) into the
+  viewer's rect. Every write routes through `PixelPainter.put` → clipped to the painter's clip, so a
+  child larger than the viewport is truncated at the viewport edge.
+- **`paints_subtree = true`** makes the pixel `paintNode` walk treat ScrollViewer as a content-owning
+  paint LEAF: it does NOT recurse into the child a second time at the child's own (unscrolled, unclipped)
+  arranged rect — the ScrollViewer alone owns where the child's pixels land (the List/TableView
+  discipline). The flag is read ONLY by the pixel walk, so the cell composite (`renderFn`, the row-band
+  cell `Surface`) is byte-identical — the dual-mode invariant.
+- **Mixed-coord hazard (S10 finding) closed** by keeping ONE coordinate unit end-to-end: cell mode
+  arranges + composites in cells (the existing row-band scratch), pixel mode arranges + composites in
+  pixels. There is no cell↔pixel coord crossing in either pass — that crossing is exactly the hazard.
+- **Pixel scrollbar gutter** re-draws as a proportional accent thumb + ▲/▼ arrow triangles
+  (`renderGutterPx`, `fillRect`/`fillTriangle`), mirroring the cell `renderGutter` ratio/travel math.
+- **Five new host tests**: vertical scroll blits the correct child band and shifts on scroll; content
+  outside the viewport is pixel-clipped (a sentinel-fill proves the out-of-viewport pixels are untouched);
+  `paintFn` is a no-op under a cell-only theme (dual-mode gate); the pixel thumb renders and slides down
+  when scrolled; and the `paint` + `paints_subtree` wiring (with `widget` still null).
+- **Follow-on (not this slice)**: the pixel scratch is FULL-extent (`child_w × child_h` px), not
+  row-banded — `PixelSurface` has no `origin_y` translate and rects are unsigned, so the cell path's
+  row-band memory trick has no pixel analog without a new surface-origin primitive. A `ScrollViewer` over
+  a very tall child allocates a proportionally tall pixel scratch in native mode; the cell path is
+  unaffected. There is still NO win32 native-WIDGET mapping (`widget = null` — a toolkit scrolled-window
+  is Projection 3).
+
 ## prism — RichText native-mode paint (Projection 2) (2026-07-05, `main`)
 Prism gate green (1252 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Advances arc 01KW17
 (native-widget render, Projection 2).

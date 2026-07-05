@@ -17,9 +17,21 @@
 //! scratch.h and are also clipped. The child's arrange (at y=0) is UNCHANGED across frames. After the
 //! child render, `origin_y` is reset to 0 and the scratch rows 0..vp_h are blitted directly into the
 //! real surface (horizontal scroll is applied at blit time via `self.scroll_x`). The scratch buffer
-//! is allocated from a caller-supplied allocator (like `List`) and reused/grown across frames. This
-//! composites the scroll in software, so there is NO native widget mapping (a native ScrollViewer would
-//! instead clip via the toolkit's own scrolled-window — noted as a follow-on; `widget` is left null).
+//! is allocated from a caller-supplied allocator (like `List`) and reused/grown across frames.
+//!
+//! NATIVE PIXEL PATH (rendering Projection 2) — the `paint` vtable. In native/pixel render mode the same
+//! scroll is composited in PIXELS: the child is rendered into a private `PixelSurface` scratch at its full
+//! arranged (pixel) extent, then the viewport window is pixel-scroll-BLITTED into the real surface at the
+//! viewer's rect (offset by `scroll_x`/`scroll_y`, which are pixel units in this mode because the tree was
+//! arranged on the pixel `LayoutContext`). This keeps ONE coordinate unit end-to-end — the "mixed-coord
+//! composite" hazard (S10 finding) is closed by never mixing cell and pixel coords in one pass: cell mode
+//! arranges + composites in cells (the row-band scratch above), pixel mode arranges + composites in pixels.
+//! The scrollbar gutter re-draws as a pixel thumb (proportional fill + ▲/▼ triangles). A native ScrollViewer
+//! still has NO win32 native-WIDGET mapping (`widget` is left null — a toolkit scrolled-window is a
+//! Projection-3 follow-on); the pixel path is the self-rendered look. FOLLOW-ON: the pixel scratch is
+//! FULL-extent (child_w × child_h px), not row-banded — `PixelSurface` has no `origin_y` translate and
+//! rects are unsigned, so the cell path's row-band trick has no pixel analog without a surface-origin
+//! primitive; tracked separately.
 //!
 //! SCROLLBAR GUTTER — set `show_scrollbar = true` to reveal a 1-cell-wide proportional vertical gutter
 //! at the right edge of the viewer's rect. The gutter renders a thumb sized to `viewport_h / child_h`
@@ -31,12 +43,14 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Cell = core.Cell;
+const Theme = core.Theme;
 
 pub const ScrollViewer = struct {
     control: Control,
@@ -65,7 +79,21 @@ pub const ScrollViewer = struct {
     scratch_w: u16 = 0,
     scratch_h: u16 = 0, // always == viewport height (not child_h)
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
+    const vtable = Control.VTable{
+        .measure = measureFn,
+        .arrange = arrangeFn,
+        .render = renderFn,
+        .children = childrenFn,
+        // NATIVE pixel path (rendering Projection 2). The `paint` body composites the child in PIXELS
+        // (render → private PixelSurface scratch → pixel-scroll blit); `paints_subtree = true` makes the
+        // pixel `paintNode` walk treat ScrollViewer as a content-owning paint LEAF, so it does NOT recurse
+        // into the child a SECOND time at the child's own (unscrolled, unclipped) arranged rect — the
+        // ScrollViewer alone owns where the child's pixels land (the same discipline List/TableView use).
+        // The cell path (renderFn) is UNTOUCHED — `paints_subtree` is read ONLY by the pixel walk, so cell
+        // mode is byte-identical (the dual-mode invariant).
+        .paint = paintFn,
+        .paints_subtree = true,
+    };
 
     pub fn init(alloc: std.mem.Allocator, child: *Control) ScrollViewer {
         return .{ .control = .{ .vtable = &vtable, .role = .region, .on_key = onKey }, .child = child, .alloc = alloc };
@@ -281,6 +309,144 @@ pub const ScrollViewer = struct {
                     if (is_t) thumb_g else " ",
                     if (is_t) accent   else track_col);
             }
+        }
+    }
+
+    // ── native pixel paint (rendering Projection 2) ──────────────────────────────────────────────────
+
+    /// The backend-select DECISION (mirrors the other controls' `paintEngages`): native pixel paint engages
+    /// only when this control opted in (`native_paint`) AND the theme is pixel-capable; a cell-only theme
+    /// NEVER engages, leaving the cell composite (`renderFn`) intact — the dual-mode invariant.
+    pub fn paintEngages(self: *const ScrollViewer, theme: *const Theme) bool {
+        return self.control.paintEngages(theme);
+    }
+
+    /// Pixel-paint vtable body. Composites the scroll in PIXELS (the cell path's pixel twin): fill the
+    /// viewport bg, render the child into a private full-extent `PixelSurface` scratch via the SAME native
+    /// paint pipeline the surface root uses (`child.render` → `paintControlPolicy`, so a mixed cell/native
+    /// child subtree paints correctly), then pixel-scroll-BLIT the viewport window (offset by `scroll_x`/
+    /// `scroll_y` px) into the real surface at the viewer's rect — clipped by `painter.put` to the painter's
+    /// clip (viewport ∩ ancestors). Finally re-draw the scrollbar gutter as a pixel thumb. No-op fallback
+    /// when native paint is not selected, leaving the CellAdapter cell-render fallback intact.
+    ///
+    /// MIXED-COORD (S10): every coordinate here is PIXELS — the tree was arranged on the pixel
+    /// `LayoutContext`, so `child_w`/`child_h`/`scroll_x`/`scroll_y` are pixel units. The child is rendered
+    /// and blitted entirely in pixel space; the scroll is a pure pixel blit offset. There is no cell↔pixel
+    /// coord crossing in this pass (that crossing is exactly the hazard the finding warns about).
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *ScrollViewer = @constCast(@fieldParentPtr("control", c));
+        const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+        const painter = pc.painter;
+        const r = pc.r; // arranged pixel rect (PixelRect)
+        if (r.w == 0 or r.h == 0) return;
+        const ps = painter.ps;
+
+        // Fill the viewport background — native present clears only what it paints, and the pixel walk does
+        // NOT flush this node's cells (it took the native branch), so the viewport is exactly our output.
+        const bg = painter.resolveColor(.default, true);
+        painter.fillRect(r, bg);
+
+        // Pixel gutter width: one cell wide when the scrollbar is shown AND there's room for content beside
+        // it. (Computed locally in pixels — the cell-unit `gutterW` serves the cell path.)
+        const cw = @as(u32, ps.metrics.font.cell_w);
+        const gutter_px: u32 = if (self.show_scrollbar and r.w >= 2 *| cw) cw else 0;
+        const content_w = r.w -| gutter_px;
+        const vp_h = r.h;
+
+        // Composite the child: render it into a private pixel scratch, then blit the scrolled window.
+        child_blit: {
+            if (content_w == 0 or self.child_w == 0 or self.child_h == 0) break :child_blit;
+            var pscr = pixel_surface.PixelSurface.init(self.alloc, self.child_w, self.child_h) catch break :child_blit;
+            defer pscr.deinit(self.alloc);
+            // The scratch must paint with the SAME pixel theme/metrics/atlas as the real surface, and force
+            // the native backend (we want the child's pixel look, not a cell fallback, in the scratch).
+            pscr.theme = ps.theme;
+            pscr.metrics = ps.metrics;
+            pscr.atlas = ps.atlas;
+            pscr.backend_policy = .{ .override = .native };
+            var adapter = pixel_surface.CellAdapter.init(self.alloc, &pscr) catch break :child_blit;
+            defer adapter.deinit(self.alloc);
+            // Render the child's cell tree (harmless blanks for native leaves — never flushed), then paint
+            // its native subtree over it. This is the surface-root pipeline applied to the child alone, so a
+            // child that is itself a mixed cell/native tree composites exactly as it would at the top level.
+            self.child.render(&adapter.surface);
+            pixel_surface.paintControlPolicy(self.child, &pscr, theme, &adapter, .{ .override = .native });
+            // Blit the viewport window (rows scroll_y.., cols scroll_x..) into the viewer rect. Each pixel
+            // routes through `painter.put`, which clips to the painter's clip ∩ surface — so nothing escapes
+            // the viewport, and a wide/tall child is truncated at the viewport edge (the pixel clip).
+            var dy: u32 = 0;
+            while (dy < vp_h) : (dy += 1) {
+                const sy = @as(u32, self.scroll_y) +| dy;
+                if (sy >= self.child_h) break;
+                var dx: u32 = 0;
+                while (dx < content_w) : (dx += 1) {
+                    const sx = @as(u32, self.scroll_x) +| dx;
+                    if (sx >= self.child_w) break;
+                    painter.put(r.x +| dx, r.y +| dy, pscr.get(sx, sy));
+                }
+            }
+        }
+
+        // Pixel scrollbar gutter (thumb) — mirrors `renderGutter`'s proportional math in pixel space.
+        if (gutter_px > 0 and vp_h > 0) {
+            self.renderGutterPx(painter, theme, r, gutter_px);
+        }
+    }
+
+    /// Draw the vertical scrollbar gutter in PIXELS at the right edge of `r`, `gutter_px` wide: a track
+    /// fill, ▲/▼ arrow triangles in the top/bottom `line_height`-tall zones, and a proportional accent
+    /// thumb whose length = `viewport_h / child_h` of the track and whose position tracks `scroll_y`.
+    /// The pixel twin of `renderGutter` (same ratio/travel math, `fillRect`/`fillTriangle` instead of glyphs).
+    fn renderGutterPx(self: *const ScrollViewer, painter: *pixel_surface.PixelPainter, theme: *const Theme, r: pixel_surface.PixelRect, gutter_px: u32) void {
+        const ps = painter.ps;
+        const ch = @as(u32, ps.metrics.line_height);
+        const gx = r.x +| r.w -| gutter_px; // leftmost column of the gutter
+        const track_col = painter.ink(theme, .border);
+        const accent = painter.ink(theme, .accent);
+        const fg = painter.ink(theme, .fg);
+
+        // Track fill across the whole gutter column.
+        painter.fillRect(.{ .x = gx, .y = r.y, .w = gutter_px, .h = r.h }, track_col);
+
+        const arrow_h = @min(ch, r.h);
+        // ▲ up arrow: apex at the top-centre, base along the bottom of the top zone.
+        if (arrow_h >= 1) {
+            painter.fillTriangle(
+                gx +| gutter_px / 2, r.y,
+                gx, r.y +| arrow_h -| 1,
+                gx +| gutter_px -| 1, r.y +| arrow_h -| 1,
+                fg,
+            );
+        }
+        // ▼ down arrow: base along the top of the bottom zone, apex at the bottom-centre.
+        if (r.h > arrow_h) {
+            const by = r.y +| r.h -| arrow_h; // top of the bottom arrow zone
+            painter.fillTriangle(
+                gx, by,
+                gx +| gutter_px -| 1, by,
+                gx +| gutter_px / 2, r.y +| r.h -| 1,
+                fg,
+            );
+        }
+
+        // Thumb: proportional to viewport/content, positioned by scroll fraction, within the track between
+        // the two arrow zones. Needs room for a track between arrows; otherwise the arrows fill the gutter.
+        if (r.h > 2 *| ch) {
+            const track_top = r.y +| ch;
+            const track_h = r.h - 2 *| ch;
+            const child_h_f: f32 = @floatFromInt(@max(self.child_h, 1));
+            const view_h_f: f32 = @floatFromInt(r.h);
+            const ratio: f32 = std.math.clamp(view_h_f / child_h_f, 0.0, 1.0);
+            const raw_len: u32 = @intFromFloat(@max(1.0, @round(ratio * @as(f32, @floatFromInt(track_h)))));
+            const thumb_h: u32 = @min(raw_len, track_h);
+            const travel: u32 = track_h - thumb_h;
+            const max_scroll: u32 = if (self.child_h > r.h) self.child_h - r.h else 0;
+            const scroll_frac: f32 = if (max_scroll > 0)
+                @as(f32, @floatFromInt(self.scroll_y)) / @as(f32, @floatFromInt(max_scroll))
+            else
+                0.0;
+            const start: u32 = @intFromFloat(@round(scroll_frac * @as(f32, @floatFromInt(travel))));
+            painter.fillRect(.{ .x = gx, .y = track_top +| start, .w = gutter_px, .h = thumb_h }, accent);
         }
     }
 
@@ -574,4 +740,217 @@ test "ScrollViewer.ensureVisible: clamps so viewport never exceeds content" {
     sv.control.rect = .{ .x = 0, .y = 0, .w = 10, .h = 5 }; // viewport h=5; max scroll = 8-5 = 3
     sv.ensureVisible(7, 1); // row 7: bottom = 8; scroll_y = 8-5 = 3 → clamped (child_h-vp_h=3)
     try testing.expectEqual(@as(u16, 3), sv.scroll_y); // at most child_h - vp_h
+}
+
+// ── native pixel paint — ScrollViewer (Projection 2: pixel-scroll composite of the child) ───────────
+const Color = core.Color;
+const PixelSurface = pixel_surface.PixelSurface;
+const PixelPainter = pixel_surface.PixelPainter;
+const CellAdapter = pixel_surface.CellAdapter;
+const Rgba = pixel_surface.Rgba;
+
+/// A pixel-capable theme (pixel != null ⇒ `paintEngages` true when native_paint is set). Cell tokens
+/// match `theme.default` (black/green identity); `.accent` = yellow (the scrollbar thumb ink).
+const sv_native_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+/// A cell-only theme (pixel == null): `paintEngages` returns false → paintFn is a no-op.
+const sv_cell_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+};
+
+/// A native-paint stub leaf: measures to a FIXED 16×line_height cell-band and, on `paint`, fills its whole
+/// arranged pixel rect with a single color. Stacked in a `StackPanel`, several of these make a tall child
+/// with distinct color bands so a vertical scroll is directly observable in the blitted pixels.
+const BandStub = struct {
+    control: Control,
+    color: Color,
+    const vt = Control.VTable{ .measure = m, .arrange = a, .render = rnd, .children = kids, .paint = pnt };
+    fn init(color: Color) BandStub {
+        return .{ .control = .{ .vtable = &vt }, .color = color };
+    }
+    fn m(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
+        _ = c;
+        return .{ .w = @min(@as(u16, 16), avail.w), .h = @min(ctx.line_height, avail.h) };
+    }
+    fn a(c: *Control, final: Rect) void {
+        _ = c;
+        _ = final;
+    }
+    fn rnd(c: *const Control, s: *Surface) void {
+        _ = c;
+        _ = s;
+    }
+    fn kids(c: *const Control) []const *Control {
+        _ = c;
+        return &.{};
+    }
+    fn pnt(c: *const Control, po: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const BandStub = @fieldParentPtr("control", c);
+        const pcx = pixel_surface.beginPaint(c, po, rect, theme) orelse return;
+        pcx.painter.fillRect(pcx.r, pcx.painter.resolveColor(self.color, false));
+    }
+};
+
+test "ScrollViewer native paint: vertical scroll blits the correct child band; scrolling shifts it" {
+    const dpt = pixel_surface.default_pixel_theme; // the default surface theme (band + expected colors)
+    // 4 distinct 8px-tall color bands → a 32px-tall child; viewport 16px shows exactly 2 bands.
+    var b0 = BandStub.init(.red);
+    var b1 = BandStub.init(.green);
+    var b2 = BandStub.init(.blue);
+    var b3 = BandStub.init(.cyan);
+    var kids = [_]*Control{ &b0.control, &b1.control, &b2.control, &b3.control };
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    core.setNativePaintAll(&sv.control); // native_paint on the whole tree (the harness's job)
+
+    const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
+    const W: u16 = 16;
+    const H: u16 = 16;
+    _ = sv.control.measure(.{ .w = W, .h = H }, pctx);
+    try testing.expectEqual(@as(u16, 32), sv.child_h); // 4 bands × 8px (pixel-unit measure)
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = W, .h = H });
+
+    var ps = try PixelSurface.init(testing.allocator, W, H);
+    defer ps.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    // scroll_y = 0: band0 (red) at rows 0..7, band1 (green) at rows 8..15.
+    sv.control.render(&adapter.surface);
+    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+    try testing.expectEqual(dpt.resolveCell(.red, false), ps.get(0, 0));
+    try testing.expectEqual(dpt.resolveCell(.green, false), ps.get(0, 8));
+
+    // scroll down 8px: band1 (green) now at the viewport top, band2 (blue) below it.
+    sv.scroll_y = 8;
+    @memset(ps.pixels, 0);
+    sv.control.render(&adapter.surface);
+    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+    try testing.expectEqual(dpt.resolveCell(.green, false), ps.get(0, 0));
+    try testing.expectEqual(dpt.resolveCell(.blue, false), ps.get(0, 8));
+}
+
+test "ScrollViewer native paint: content outside the viewport is clipped (pixel clip)" {
+    const dpt = pixel_surface.default_pixel_theme;
+    const SENTINEL: Rgba = 0x00FFFFFF; // a marker no band uses — proves pixels OUTSIDE the viewport are untouched
+    var b0 = BandStub.init(.red);
+    var b1 = BandStub.init(.green);
+    var b2 = BandStub.init(.blue);
+    var b3 = BandStub.init(.cyan);
+    var kids = [_]*Control{ &b0.control, &b1.control, &b2.control, &b3.control };
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    core.setNativePaintAll(&sv.control);
+
+    const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
+    // Surface 16×24; viewport placed at y=4, only 16px tall → rows [0,4) and [20,24) are OUTSIDE it.
+    _ = sv.control.measure(.{ .w = 16, .h = 16 }, pctx);
+    sv.control.arrange(.{ .x = 0, .y = 4, .w = 16, .h = 16 });
+
+    var ps = try PixelSurface.init(testing.allocator, 16, 24);
+    defer ps.deinit(testing.allocator);
+    @memset(ps.pixels, SENTINEL); // fill everything with the marker first
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+    sv.control.render(&adapter.surface);
+    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+
+    // The top of the viewport (y=4) shows band0 (red) — the composite landed at the arranged origin.
+    try testing.expectEqual(dpt.resolveCell(.red, false), ps.get(0, 4));
+    // Above the viewport (rows 0..3) and below it (rows 20..23) stay the SENTINEL — the pixel clip held,
+    // so a child taller than the viewport never painted outside the viewer rect.
+    var y: u32 = 0;
+    while (y < 4) : (y += 1) try testing.expectEqual(SENTINEL, ps.get(0, y));
+    y = 20;
+    while (y < 24) : (y += 1) try testing.expectEqual(SENTINEL, ps.get(0, y));
+}
+
+test "ScrollViewer native paint: paintFn is a no-op under a cell-only theme (dual-mode gate)" {
+    var b0 = BandStub.init(.red);
+    var kids = [_]*Control{&b0.control};
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    sv.control.native_paint = true;
+    try testing.expect(!sv.paintEngages(&sv_cell_theme)); // cell theme ⇒ paint does NOT engage
+
+    const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
+    _ = sv.control.measure(.{ .w = 16, .h = 8 }, pctx);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 16, .h = 8 });
+
+    var ps = try PixelSurface.init(testing.allocator, 16, 8);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 8 });
+    // Directly invoke the paint vtable with a cell-only theme: it must bail (beginPaint → null) and write
+    // nothing, leaving the CellAdapter cell-render fallback to carry the cell projection.
+    sv.control.paint(&painter, sv.control.rect, &sv_cell_theme);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+}
+
+test "ScrollViewer native paint: pixel scrollbar thumb renders and moves down when scrolled" {
+    const accent = pixel_surface.default_pixel_theme.resolveCell(.yellow, false); // native_theme.accent = .yellow
+    // 8 bands (64px child) into a 24px viewport with the gutter shown → a real track (H > 2·cell_h) exists.
+    var bands: [8]BandStub = undefined;
+    var kids: [8]*Control = undefined;
+    const cols = [_]Color{ .red, .green, .blue, .cyan, .magenta, .yellow, .white, .red };
+    for (&bands, 0..) |*bnd, i| {
+        bnd.* = BandStub.init(cols[i]);
+        kids[i] = &bnd.control;
+    }
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    sv.show_scrollbar = true;
+    core.setNativePaintAll(&sv.control);
+
+    const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
+    const W: u16 = 24;
+    const H: u16 = 24;
+    _ = sv.control.measure(.{ .w = W, .h = H }, pctx);
+    try testing.expectEqual(@as(u16, 64), sv.child_h);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = W, .h = H });
+
+    var ps = try PixelSurface.init(testing.allocator, W, H);
+    defer ps.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    // Find the topmost row carrying the accent (thumb) ink in the gutter column (x = W-4, mid-gutter).
+    const gx: u32 = W - 4;
+    const firstAccentRow = struct {
+        fn f(surf: *PixelSurface, x: u32, acc: Rgba) ?u32 {
+            var yy: u32 = 0;
+            while (yy < surf.height) : (yy += 1) if (surf.get(x, yy) == acc) return yy;
+            return null;
+        }
+    }.f;
+
+    // scroll_y = 0 → thumb sits at the top of the track.
+    sv.control.render(&adapter.surface);
+    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+    const top0 = firstAccentRow(&ps, gx, accent) orelse return error.NoThumbAtTop;
+
+    // scroll to the bottom (max = child_h - vp_h = 40) → thumb slides DOWN the track.
+    sv.scroll_y = 40;
+    @memset(ps.pixels, 0);
+    sv.control.render(&adapter.surface);
+    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+    const top1 = firstAccentRow(&ps, gx, accent) orelse return error.NoThumbAtBottom;
+
+    try testing.expect(top1 > top0); // the thumb moved down when scrolled
+}
+
+test "ScrollViewer: the native paint vtable + paints_subtree leaf flag are wired" {
+    var t = TextBlock.init("x");
+    var sv = ScrollViewer.init(testing.allocator, &t.control);
+    defer sv.deinit();
+    try testing.expect(sv.control.hasPaint()); // a pixel paint body exists (Projection 2)
+    try testing.expect(sv.control.paintsSubtree()); // it owns its child's paint — the walk does not recurse
+    try testing.expect(sv.control.vtable.widget == null); // still NO win32 native-widget mapping (Projection 3)
 }
