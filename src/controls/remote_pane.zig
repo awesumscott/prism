@@ -175,9 +175,13 @@ pub const TRUNCATED_INDICATOR = "... (truncated)";
 /// every `drawText` clips at `rect.x + rect.w` (a wider row is truncated at the right edge) AND at the
 /// surface's own bounds underneath. Returns the row count actually drawn (≤ rect.h, ≤ rows below surface.h).
 /// When `truncated` (the caller's `isTruncated()` / `ReconResult.truncated` — the wire's FLAG_TRUNCATED or
-/// the consumer's node-buffer clamp), a styled `TRUNCATED_INDICATOR` row is appended below the last node so
-/// a partial view is never shown as complete; it is subject to the SAME rect clip as a node row (a pane
-/// already full to its bottom edge clips the indicator too — the clip covers it).
+/// the consumer's node-buffer clamp; NOT the rect clip below, which is a THIRD, render-only truncation this
+/// flag does not track), a styled `TRUNCATED_INDICATOR` row is appended below the last node. It is subject to
+/// the SAME rect clip as a node row, so a pane already FULL to its bottom edge clips the indicator away — i.e.
+/// the indicator surfaces truncation only when a row is free below the content, NOT when the tree also
+/// overflows the pane height. That over-full case is exactly when truncation is most likely, so an embedder
+/// that must never mis-show a partial tree should ALSO surface `isTruncated()` in its own chrome; this
+/// in-pane row is a best-effort hint, not a guarantee.
 /// Pure over a `*Surface`, so the host suite renders into a static grid and asserts the clip.
 pub fn renderInto(nodes: []const ReconNode, surface: *Surface, rect: Rect, truncated: bool) u16 {
     const fg = Color.default;
