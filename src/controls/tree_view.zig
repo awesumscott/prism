@@ -65,6 +65,12 @@ pub const TreeView = struct {
     scroll_top: usize = 0,
     /// Indentation per depth level, in the layout unit (cells). The marker + a space precede the label.
     indent: u16 = 2,
+    /// NATIVE pixel geometry captured by `measureFn` (mirrors `List.nat_lh` / `List.nat_pad`).
+    /// `nat_lh == 0` ⇒ CELL mode: pointer and scroll math treat the rect in cell units.
+    /// `nat_lh > 0` ⇒ NATIVE mode: `nat_lh` is the pixel row pitch (line_height); `nat_pad` is
+    /// the frame inset (bevel_width + control_pad) used to offset into the row region.
+    nat_lh: u16 = 0,
+    nat_pad: u16 = 0,
     /// Optional prism `Theme` override for the native owner-draw path (mirrors `Button.theme`). When
     /// non-null, the win32 backend themes the SysTreeView32 rows via NM_CUSTOMDRAW (item text/bg colors
     /// from this theme's tokens) instead of the OS system colors. `null` ⇒ OS visual style (the default).
@@ -183,13 +189,13 @@ pub const TreeView = struct {
         }
     }
 
-    /// Adjust `scroll_top` so that `cursor` is within the viewport. The viewport height is derived
-    /// from the control's current rect (in cell rows). If the control has not been arranged yet
-    /// (rect.h = 0), we defer the scroll adjustment to the next arrange pass — this avoids a
-    /// premature scroll_top update from key events that fire before the first layout.
+    /// Adjust `scroll_top` so that `cursor` is within the viewport. Uses `viewportRows()` which
+    /// is pixel-aware in NATIVE mode (divides inner_h by nat_lh) and cell-unit in CELL mode
+    /// (rect.h IS the row count). If the control has not been arranged yet (rect.h = 0), defer
+    /// the scroll adjustment to the next arrange pass — avoids premature update before first layout.
     fn scrollToCursor(self: *TreeView) void {
         if (self.control.rect.h == 0) return; // not yet laid out — defer to arrangeFn
-        const vh = @as(usize, self.control.rect.h);
+        const vh = self.viewportRows();
         // Scroll down: cursor is below the bottom of the viewport
         if (self.cursor >= self.scroll_top + vh) {
             self.scroll_top = self.cursor - vh + 1;
@@ -253,9 +259,13 @@ pub const TreeView = struct {
     /// `pointerDown` routes a non-`.invoke` click here (the TreeView exposes no `.invoke`; its activation
     /// lives in the cursor-keyed key handler). We map the ABSOLUTE click y to the visible row under it,
     /// MOVE the cursor there (so a click selects the row the way Up/Down would), and toggle that branch —
-    /// EXACTLY the act keyboard Enter performs on the cursor row. Each visible row is `arrange`d at screen
-    /// y = rect.y + (k - scroll_top) with h=1 (arrangeFn), so the clicked row index is
-    /// scroll_top + (y - rect.y); a click below the last row or above the top no-ops (clamped/guarded).
+    /// EXACTLY the act keyboard Enter performs on the cursor row.
+    ///
+    /// Row mapping (CELL mode): each visible row occupies exactly 1 cell (h=1 in arrangeFn), so the row
+    /// index is `scroll_top + (y - rect.y)` directly. Row mapping (NATIVE mode): rows start at `rect.y +
+    /// nat_pad` (the sunken-frame inset) and advance by `nat_lh` pixels each, so the row index is
+    /// `scroll_top + (y - rect.y - nat_pad) / nat_lh`. `nat_lh == 0` (the CELL sentinel) means divide by 1.
+    ///
     /// `caps` is honored for symmetry with the cap invariant (TreeView toggling is PUBLIC today, so the
     /// check is trivially satisfied; the parameter keeps the enforcement contract explicit). Returns true
     /// when a click landed on a row (consumed), false on an out-of-range click (the caller may fall through).
@@ -266,8 +276,16 @@ pub const TreeView = struct {
         if (self.rows.len == 0) return false;
         const r = self.control.rect;
         if (r.h == 0 or y < r.y) return false; // not yet laid out, or above the first visible row
-        const rel: usize = @intCast(y - r.y);
-        if (rel >= r.h) return false; // below the viewport's last visible row
+        const rel_raw: usize = @intCast(y - r.y);
+        // In NATIVE mode, rows begin at nat_pad pixels below rect.y (the sunken-frame inset). Subtract
+        // the pad first, then divide by the active row unit. In CELL mode nat_pad==0 and unit==1 — identity.
+        const pad_off: usize = self.nat_pad;
+        if (rel_raw < pad_off) return false; // click in the top frame, above the first row
+        const inner_rel: usize = rel_raw - pad_off;
+        const unit: usize = if (self.nat_lh > 0) self.nat_lh else 1;
+        const rel: usize = inner_rel / unit; // the row index within the current viewport window
+        const vp = self.viewportRows();
+        if (rel >= vp) return false; // below the viewport's last visible row (or in the bottom frame)
         const row = self.scroll_top + rel;
         if (row >= self.rows.len) return false; // past the last row (viewport taller than the forest)
         self.moveCursor(row); // a click selects the clicked row (mirrors Up/Down)
@@ -300,6 +318,15 @@ pub const TreeView = struct {
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *TreeView = @fieldParentPtr("control", c);
         const row_h = ctx.line_height;
+        // Native: capture the row pitch + frame inset for pointer hit-math and scroll viewport sizing.
+        // Mirrors `List.measureFn` exactly: bevel_width+control_pad gives the sunken-field offset.
+        if (ctx.pixel) |m| {
+            self.nat_pad = m.bevel_width +| m.control_pad;
+            self.nat_lh = ctx.line_height;
+        } else {
+            self.nat_lh = 0;
+            self.nat_pad = 0;
+        }
         var w: u16 = 0;
         for (self.rows) |row| {
             // row width = indent*depth + marker(1) + space(1) + label
@@ -307,8 +334,20 @@ pub const TreeView = struct {
             const rw = lead +| ctx.textWidth(row.node.label);
             w = @max(w, rw);
         }
-        const h = row_h *| @as(u16, @intCast(@min(self.rows.len, std.math.maxInt(u16))));
+        var h = row_h *| @as(u16, @intCast(@min(self.rows.len, std.math.maxInt(u16))));
+        if (self.nat_lh > 0) h +|= 2 *| self.nat_pad; // add the sunken frame inset (mirrors List)
         return .{ .w = @min(w, avail.w), .h = @min(h, avail.h) };
+    }
+
+    /// Rows visible in the NATIVE viewport: (inner field height) / row pitch. In CELL mode
+    /// (`nat_lh == 0`) rect.h IS the row count — return it directly. Mirrors `List.viewportRows`.
+    fn viewportRows(self: *const TreeView) usize {
+        if (self.nat_lh == 0) return @as(usize, self.control.rect.h);
+        const pad2: u32 = 2 *| @as(u32, self.nat_pad);
+        const h: u32 = self.control.rect.h;
+        const inner_h: u32 = if (h > pad2) h - pad2 else 0;
+        const fit = inner_h / @as(u32, self.nat_lh);
+        return if (fit == 0) 1 else @intCast(fit);
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {
@@ -662,6 +701,56 @@ test "TreeView: on_pointer click sets the cursor to the clicked row AND toggles 
     const rows_before = tv.rows.len;
     _ = prism_pointerDown(&tv.control, 0, 99, .{});
     try testing.expectEqual(rows_before, tv.rows.len);
+}
+
+// ── native pointer activation — 01KWJ743 ────────────────────────────────────────────────────────
+
+/// Default PixelMetrics: bevel_width=2, control_pad=4 → nat_pad=6; font8x8 line_height=8.
+const native_pm_ptr = core.PixelMetrics{};
+fn nativeCtxPtr() core.LayoutContext {
+    return pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &native_pm_ptr);
+}
+
+test "TreeView native pointer: pixel y resolves to the correct row via nat_lh division" {
+    // 3 nodes (two leaves, one branch in the middle). In native mode, pad=6px, row pitch=8px.
+    // Row k starts at inner_y = k × 8 (offset from the inner-field start at rect.y + pad).
+    // The fix: onPointer subtracts nat_pad then divides by nat_lh — a click at y=16 maps to
+    // inner_rel=10, rel=10/8=1 → row 1. Before the fix rel_raw=16 exceeded rows.len and no-opped.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var kids = [_]TreeNode{.{ .label = "child" }};
+    var roots = [_]TreeNode{
+        .{ .label = "one" },
+        .{ .label = "two", .children = &kids }, // a branch at row 1 — click should toggle it
+        .{ .label = "three" },
+    };
+    var tv = try TreeView.init(a, &roots);
+    tv.control.native_paint = true;
+    _ = tv.control.measure(.{ .w = 200, .h = 200 }, nativeCtxPtr());
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 200 });
+
+    // Verify the pixel geometry was captured at measure time.
+    try testing.expectEqual(@as(u16, 8), tv.nat_lh);
+    try testing.expectEqual(@as(u16, 6), tv.nat_pad);
+
+    // Click inside row 1 ("two", a branch): y = pad + 1×lh + 2 = 6 + 8 + 2 = 16.
+    // inner_rel = 16 − 6 = 10; rel = 10 / 8 = 1 → row 1.
+    try testing.expect(prism_pointerDown(&tv.control, 5, 16, .{}) != null);
+    try testing.expectEqual(@as(usize, 1), tv.cursor); // cursor moved to row 1
+    try testing.expect(roots[1].expanded);             // branch toggled (mirrors Enter on cursor row)
+
+    // Click inside row 0 ("one", a leaf): y = pad + 0×lh + 4 = 6 + 4 = 10.
+    // After the expand "two" is still row 1 (one, two, child, three ordering); "one" is still row 0.
+    // inner_rel = 10 − 6 = 4; rel = 4 / 8 = 0 → row 0.
+    try testing.expect(prism_pointerDown(&tv.control, 5, 10, .{}) != null);
+    try testing.expectEqual(@as(usize, 0), tv.cursor); // cursor moved back to row 0
+    try testing.expect(!roots[0].expanded);             // leaf — expanded stays false
+
+    // A click at y=2 (inside the top frame, rect.y=0, rel_raw=2 < pad=6): onPointer no-ops.
+    // pointerDown still returns the hit control (it's inside the rect), but the cursor is unchanged.
+    _ = prism_pointerDown(&tv.control, 5, 2, .{});
+    try testing.expectEqual(@as(usize, 0), tv.cursor); // unchanged — frame click does nothing
 }
 
 test "TreeView: collapsed children are NOT in children() (the ruling); expanding reveals them" {

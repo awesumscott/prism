@@ -8,6 +8,28 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — TreeView native-mode per-row pointer activation (2026-07-05, `main`)
+Prism gate green (1204+ host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Closes task 01KWJ743.
+- **`TreeView` gains `nat_lh` / `nat_pad` fields** (`src/controls/tree_view.zig`). Captured in
+  `measureFn` when `ctx.pixel` is non-null (mirrors `List.nat_lh` / `List.nat_pad` exactly): `nat_lh`
+  is the pixel row pitch (`ctx.line_height`), `nat_pad` is the sunken-frame inset (`bevel_width +
+  control_pad`). Measured height now adds `2 × nat_pad` in native mode (the same frame-aware
+  correction List applies — without it the last row clips past `inner_bottom`).
+- **`viewportRows()` helper** mirrors `List.viewportRows`: returns `(rect.h − 2×nat_pad) / nat_lh`
+  in native mode, `rect.h` in cell mode. Feeds both `scrollToCursor` and the pointer path.
+- **`scrollToCursor` is now pixel-aware**: switched from the raw `rect.h` (pixels in native mode,
+  incorrectly treated as a row count) to `viewportRows()`, so keyboard-driven scrolling works correctly
+  in native mode too.
+- **`onPointer` pixel hit-math fixed** (the primary fix): the old code used `y − rect.y` directly
+  as a row index, which in native mode is a pixel offset — far exceeding `rows.len`, so every click
+  silently no-opped via the `row >= rows.len` guard. The fix subtracts `nat_pad` first (the frame
+  inset), then divides by `nat_lh` (1 in cell mode — identity). Row hit is now precise to the
+  pixel row boundary.
+- **New host test** (`TreeView native pointer: pixel y resolves to the correct row via nat_lh
+  division`): uses `nativeCtxPtr()` / `layoutContextNative` at default `PixelMetrics` (pad=6,
+  lh=8), clicks at pixel y=16 (→ row 1) and y=10 (→ row 0), verifies cursor movement and branch
+  toggle; also verifies a click in the top frame (y=2 < pad=6) leaves cursor unchanged.
+
 ## prism — RemotePane partial-view indicator (2026-07-05, `main`)
 Prism gate green (host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Closes task 01KWJDMTP.
 - **`renderInto`/`renderToSurface` gain a `truncated` param + the `TRUNCATED_INDICATOR` row**
