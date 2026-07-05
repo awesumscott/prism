@@ -8,6 +8,23 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — RemotePane native-mode rasterization (2026-07-05, `main`)
+Prism gate green (1210 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Closes task 01KWSV.
+- **Root cause**: In native (pixel) render mode `DualMode.arrange` leaves the cell buffer blank
+  (native widgets paint themselves via their `paint` vtable). `RemotePane` had no `paint` vtable, so
+  `paintNode` fell to the cell fallback (`adapter.flushRegion`) which flushed blank cells → blank
+  pixels. Metal diag showed page/nodes/rect valid but zero pixels.
+- **Fix**: added `paintFn` to `RemotePane`'s vtable (`src/controls/remote_pane.zig`). The paint body
+  mirrors `renderInto`'s layout in pixel space — one row per node, indent + role + name/verbs — using
+  `PixelPainter.drawText` directly (allocation-free; no scratch cell surface). `Color.yellow` for the
+  partial-view indicator resolves through `PixelTheme.resolveCell`. `beginPaint` gates on
+  `native_paint && theme.pixel != null`, so the cell path (renderFn) is fully intact in cell mode.
+  `owner_draw = true` is preserved for the win32 backend.
+- **Three new host tests** (`paintFn rasterizes the projection to pixels in native mode`,
+  `paintFn is a no-op in cell mode`, `hasPaint() is true`) verify the fix and guard both dual-mode
+  invariants. `hasPaint()` is now true — `paintNode` takes the native branch and never calls the
+  blank-cell fallback.
+
 ## prism — TreeView native-mode per-row pointer activation (2026-07-05, `main`)
 Prism gate green (1204+ host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Closes task 01KWJ743.
 - **`TreeView` gains `nat_lh` / `nat_pad` fields** (`src/controls/tree_view.zig`). Captured in

@@ -23,6 +23,8 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const semantic = @import("../semantic/semantic.zig");
 const draw = @import("../render/draw.zig");
+const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
 
 const Control = core.Control;
 const Size = core.Size;
@@ -299,9 +301,11 @@ pub const RemotePane = struct {
         .render = renderFn,
         .children = childrenFn,
         // COMPOSITE control: it draws its own cells (the reconstructed projection) but has no native-widget
-        // mapping. owner_draw=true so a native backend rasterizes its cell Surface (semantic-ui.md), and a
-        // LAYOUT-ONLY backend doesn't leave it blank. (S1 only exercises the cell path.)
+        // mapping. owner_draw=true so the win32 backend rasterizes its cell Surface via a child window.
+        // paint=paintFn handles the PIXEL (Enix-native) backend: renders the reconstructed tree directly to
+        // pixels so the pane is NOT blank in native/pixel render mode (semantic-embed.md S1 capstone fix).
         .owner_draw = true,
+        .paint = paintFn,
     };
 
     /// Construct a pane bound to remote window `handle`, read under `caps`. Starts with an EMPTY projection
@@ -350,6 +354,74 @@ pub const RemotePane = struct {
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{}; // the remote tree is reconstructed DATA, not child controls (it lives across the boundary)
+    }
+
+    /// Pixel-paint body (Projection 2) — renders the reconstructed semantic tree DIRECTLY to pixels so
+    /// the pane is visible in native/pixel render mode (it has no `paint` vtable otherwise → `paintNode`
+    /// falls back to `adapter.flushRegion`, but the cell buffer is blank in native mode → blank pixels).
+    ///
+    /// Mirrors `renderInto`'s layout exactly in pixel space: one row per node, left-to-right
+    /// `<role>  <name>  [verb …]`, indented by `node.depth × 2 × cell_w` pixels. Background is filled
+    /// to the pixel theme's bg token first; `Color.default` resolves as fg/bg through `PixelTheme`; the
+    /// partial-view indicator (`TRUNCATED_INDICATOR`) is drawn in yellow below the last node if there is room.
+    ///
+    /// Allocation-free: no scratch cell buffer; pixels are written directly via `PixelPainter.drawText`.
+    /// Engages only when `native_paint = true` AND `theme.pixel != null` (the standard dual-mode gate):
+    /// cell mode (native_paint=false) returns immediately, leaving the cell render path (renderFn) intact.
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const core.Theme) void {
+        const self: *const RemotePane = @fieldParentPtr("control", c);
+        const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+        const painter = pc.painter;
+        const r = pc.r;
+        // Font dimensions — pixel stride between cells. `painter.ps.metrics` is the surface's FontMetrics,
+        // set by the DualMode harness to the same font as the CellAdapter fallback (the dual-mode point).
+        const cw = @as(u32, painter.ps.metrics.font.cell_w);
+        const ch = @as(u32, painter.ps.metrics.line_height);
+        const fg = painter.resolveColor(.default, false);
+        const bg = painter.resolveColor(.default, true);
+
+        // Clear the pane region to the background (native present clears only what it paints).
+        painter.fillRect(r, bg);
+
+        // Render each reconstructed node as one pixel row: indent + role + name/redacted + verbs.
+        // Mirrors renderInto's cell-unit layout, translated to pixel coordinates.
+        var row: u32 = 0;
+        for (self.tree()) |*node| {
+            const py = r.y +| row *| ch;
+            if (py >= r.y +| r.h) break; // clip to the rect height (the renderInto bottom-clip equivalent)
+            const indent: u32 = @as(u32, node.depth) *| 2;
+            var px = r.x +| indent *| cw;
+
+            // Role name (e.g. "button", "label") — draw then advance by its pixel width + 1-cell gap.
+            const role_str = roleName(node.role);
+            painter.drawText(px, py, role_str, fg, bg);
+            px +|= @as(u32, painter.ps.metrics.textWidth(null, role_str)) +| cw;
+
+            // Node name or tombstone indicator — advance past it; no trailing gap before verbs follow.
+            const name_str = if (node.tomb) "<redacted>" else node.name();
+            painter.drawText(px, py, name_str, fg, bg);
+            px +|= @as(u32, painter.ps.metrics.textWidth(null, name_str));
+
+            // Cap-attenuated verbs (public nodes only, never tombstones) — each preceded by a 1-cell gap.
+            if (!node.tomb) {
+                for (node.verbs[0..node.verb_n]) |v| {
+                    px +|= cw; // 1-cell gap mirrors renderInto's `x +| 1`
+                    const verb_str = verbName(v);
+                    painter.drawText(px, py, verb_str, fg, bg);
+                    px +|= @as(u32, painter.ps.metrics.textWidth(null, verb_str));
+                }
+            }
+            row += 1;
+        }
+        // Partial-view indicator: same clip as renderInto (only appears when a row below the last node
+        // is within the rect). Styled yellow to read as a warning, matching the cell path's Color.yellow.
+        if (self.view_truncated) {
+            const py = r.y +| row *| ch;
+            if (py < r.y +| r.h) {
+                const ind_fg = painter.resolveColor(.yellow, false);
+                painter.drawText(r.x, py, TRUNCATED_INDICATOR, ind_fg, bg);
+            }
+        }
     }
 };
 
@@ -696,4 +768,104 @@ test "remote_pane S4: hitOrdinal maps a window-relative click to the row's proje
     // A SHORTER projection than the pane height: only the nodes that exist are hittable (min(count,h)).
     try testing.expectEqual(@as(?usize, 1), hitOrdinal(2, rect, 10, 5)); // 2 nodes ⇒ rows 0,1 drawn
     try testing.expectEqual(@as(?usize, null), hitOrdinal(2, rect, 10, 6)); // row 2 has no node
+}
+
+// ── paint vtable tests: native/pixel render mode (the S1 capstone fix) ──────────────────────────────
+//
+// These exercise the Projection-2 `paintFn` path that the embedhost capstone exposed as blank: in
+// native (pixel) render mode the cell buffer is intentionally left blank by DualMode.arrange, so
+// RemotePane's old `owner_draw=true`-only vtable caused `paintNode` to flush blank cells → blank pixels.
+// The fix: a `paint` vtable renders the tree directly to a `PixelSurface` via `PixelPainter.drawText`.
+
+const psx = pixel_surface;
+/// A minimal pixel-capable theme for the paint tests: `pixel = .{}` (non-null) so `paintEngages` returns
+/// true when `native_paint = true`. Cell tokens match `theme.default` (black/green identity).
+const paint_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    .pixel = .{}, // non-null ⇒ pixel-capable ⇒ paintEngages() is true when native_paint=true
+};
+/// A cell-only theme (same tokens, pixel=null): `paintEngages` returns false → paintFn is a no-op.
+const cell_only_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+};
+
+/// Check that AT LEAST one pixel in `pixels` is non-zero (non-background — a glyph was drawn).
+fn hasNonZeroPixel(pixels: []const u32) bool {
+    for (pixels) |p| if (p != 0) return true;
+    return false;
+}
+
+test "RemotePane: paintFn rasterizes the projection to pixels in native mode (S1 capstone fix)" {
+    // Serialize a PUBLIC fixture (the same StackPanel + Run button + secret field as the core tests).
+    var buf: [1024]u8 = undefined;
+    const n = serializeFixture(&buf, .{}); // PUBLIC viewer — Run button present, API key absent
+
+    var pane = RemotePane.init(42, .{});
+    pane.setProjection(buf[0..n]);
+    try testing.expect(!pane.isTruncated());
+
+    // Arrange at pixel coordinates (native mode: rects are pixel units, not cell units).
+    // 160×64 pixels at the font8x8 cell size = 20×8 cells — enough for several rows.
+    const PX_W: u32 = 160;
+    const PX_H: u32 = 64;
+    pane.control.native_paint = true; // simulate DualMode.arrange's setNativePaintAll
+    pane.control.arrange(.{ .x = 0, .y = 0, .w = @intCast(PX_W), .h = @intCast(PX_H) });
+
+    // Set up a PixelSurface and zero it (so non-zero pixels prove paint wrote something).
+    var pixels = [_]u32{0} ** (PX_W * PX_H);
+    var ps = psx.PixelSurface{
+        .pixels = &pixels,
+        .width = PX_W,
+        .height = PX_H,
+        .pitch = PX_W,
+        .theme = &psx.default_pixel_theme,
+        .metrics = psx.font8x8_metrics,
+    };
+    var painter = psx.PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
+
+    // Invoke paintFn via the vtable (pixel-capable theme + native_paint=true → engages).
+    pane.control.paint(&painter, pane.control.rect, &paint_test_theme);
+
+    // paintFn must have written pixels — at least the "Run" button's role/name glyphs.
+    try testing.expect(hasNonZeroPixel(&pixels));
+}
+
+test "RemotePane: paintFn is a no-op in cell mode (cell-only theme → no pixel writes)" {
+    // Same fixture: with a cell-only theme, paintEngages() returns false → paintFn returns immediately
+    // without writing any pixels. This ensures the cell→present fallback is NOT disturbed by the paint vtable.
+    var buf: [1024]u8 = undefined;
+    const n = serializeFixture(&buf, .{});
+    var pane = RemotePane.init(42, .{});
+    pane.setProjection(buf[0..n]);
+    pane.control.native_paint = false; // cell mode: setNativePaintAll was NOT called
+
+    pane.control.arrange(.{ .x = 0, .y = 0, .w = 160, .h = 64 });
+
+    var pixels = [_]u32{0} ** (160 * 64);
+    var ps = psx.PixelSurface{
+        .pixels = &pixels,
+        .width = 160,
+        .height = 64,
+        .pitch = 160,
+        .theme = &psx.default_pixel_theme,
+        .metrics = psx.font8x8_metrics,
+    };
+    var painter = psx.PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 64 });
+
+    // cell-only theme → paintEngages() false → no-op (beginPaint returns null).
+    pane.control.paint(&painter, pane.control.rect, &cell_only_theme);
+
+    // No pixels should have been written (cell theme: paintFn bailed out immediately).
+    try testing.expect(!hasNonZeroPixel(&pixels));
+}
+
+test "RemotePane: hasPaint() is true (paint vtable present — paintNode takes the native branch)" {
+    // Regression guard: paintFn must be wired on the vtable so hasPaint() returns true,
+    // ensuring paintNode dispatches via the paint vtable (not the blank-cell flushRegion fallback).
+    const pane = RemotePane.init(0, .{});
+    try testing.expect(pane.control.hasPaint());
+    // owner_draw must also remain set (win32 backend still needs it).
+    try testing.expect(pane.control.vtable.owner_draw);
 }
