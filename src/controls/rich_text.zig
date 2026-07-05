@@ -16,11 +16,15 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const text = @import("../text/text.zig");
+const render = @import("../render/render.zig");
+const pixel_surface = render.pixel_surface;
+const PixelPainter = pixel_surface.PixelPainter;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
+const Theme = core.Theme;
 
 /// One styled span of text within a `RichText`. Each run contributes its own cell `fg`/`bg`.
 /// A `.default` color defers to the terminal/theme default.  Empty runs (`.text = ""`) are
@@ -42,6 +46,7 @@ pub const RichText = struct {
         .render = renderFn,
         .children = childrenFn,
         .widget = widgetFn,
+        .paint = paintFn,
     };
 
     /// Create a `RichText` from a slice of `Run` values.
@@ -123,6 +128,43 @@ pub const RichText = struct {
             if (run.text.len > 0) return .{ .kind = .label, .text = run.text };
         }
         return .{ .kind = .label, .text = "" };
+    }
+
+    /// The backend-select DECISION (mirrors `TextBlock.paintEngages`). Native pixel paint engages only
+    /// when this control opted in (`native_paint`) AND the theme is pixel-capable; a cell-only theme
+    /// NEVER engages — closing the no-crash red-team case before any pixel primitive runs.
+    pub fn paintEngages(self: *const RichText, theme: *const Theme) bool {
+        return self.control.paintEngages(theme);
+    }
+
+    /// Pixel-paint vtable body (rendering Projection 2). RichText is a Label (frameless, content-only —
+    /// the USER32 STATIC look), so it paints exactly like `TextBlock` EXCEPT each run carries its own
+    /// fg AND bg: the runs are laid inline left-to-right, advancing by each run's pixel `textWidth`
+    /// (the `Breadcrumb` advance idiom). A `.default` run color resolves to the theme fg/bg. Like the
+    /// label, MEASURE = bare `textWidth × line_height` (no pad), so PAINT inks at the rect origin and
+    /// centres vertically only when arranged taller than one line — keeping paint agreeing with measure
+    /// (the descender-clip fix from `text_block.zig`). No-op fallback when native paint is not selected,
+    /// leaving the CellAdapter cell-render fallback intact (the dual-mode invariant).
+    fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
+        const self: *const RichText = @fieldParentPtr("control", c);
+        const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
+        const painter = pc.painter;
+        const r = pc.r;
+        if (self.runs.len == 0) return;
+
+        const lh = @as(u32, painter.ps.metrics.line_height);
+        const ty = if (r.h > lh) r.y +| (r.h - lh) / 2 else r.y;
+        const right = r.x +| r.w;
+
+        var x = r.x;
+        for (self.runs) |run| {
+            if (x >= right) break;
+            if (run.text.len == 0) continue; // empty run: no columns (matches the cell render)
+            const fg = painter.resolveColor(if (run.fg == .default) theme.color(.fg) else run.fg, false);
+            const bg = painter.resolveColor(if (run.bg == .default) theme.color(.bg) else run.bg, true);
+            painter.drawText(x, ty, run.text, fg, bg);
+            x +|= @as(u32, painter.ps.metrics.textWidth(null, run.text));
+        }
     }
 };
 
@@ -330,4 +372,88 @@ test "RichText: three runs render in correct column order" {
     try testing.expectEqual(Color.green, s.at(1, 0).fg);
     try testing.expectEqualStrings("B", s.at(2, 0).glyph());
     try testing.expectEqual(Color.blue, s.at(2, 0).fg);
+}
+
+// ── native pixel paint — RichText (a per-run-colored Label; the USER32 STATIC, styled inline) ──────
+
+const PixelSurface = pixel_surface.PixelSurface;
+const Rgba = pixel_surface.Rgba;
+const palette = pixel_surface.default_palette;
+const paletteIndex = pixel_surface.paletteIndex;
+
+const native_test_theme = core.Theme{
+    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .pixel = .{},
+};
+
+fn rgbaOf(c: Color) Rgba {
+    return palette[paletteIndex(c, false)];
+}
+
+test "RichText native paint: each run inks its own fg color, laid inline" {
+    // Two runs, distinct fg colors, advanced by the 8px fixed-cell metrics — run 0 ("A") at x∈[0,8),
+    // run 1 ("B") at x∈[8,16). Confirm each color appears in its own column band.
+    var ps = try PixelSurface.init(testing.allocator, 64, 8);
+    defer ps.deinit(testing.allocator);
+    const runs = [_]Run{
+        .{ .text = "A", .fg = .red },
+        .{ .text = "B", .fg = .cyan },
+    };
+    var rt = RichText.init(&runs);
+    rt.control.native_paint = true;
+    rt.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 8 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 8 });
+    rt.control.paint(&painter, rt.control.rect, &native_test_theme);
+
+    const red = rgbaOf(.red);
+    const cyan = rgbaOf(.cyan);
+    const found = struct {
+        fn f(surf: *PixelSurface, x0: u32, x1: u32, col: Rgba) bool {
+            var y: u32 = 0;
+            while (y < 8) : (y += 1) {
+                var x: u32 = x0;
+                while (x < x1) : (x += 1) if (surf.get(x, y) == col) return true;
+            }
+            return false;
+        }
+    }.f;
+    try testing.expect(found(&ps, 0, 8, red)); // run 0 "A" (red) in its cell band
+    try testing.expect(found(&ps, 8, 16, cyan)); // run 1 "B" (cyan) advanced past run 0
+    // The colors do NOT bleed across the run boundary — cyan is absent from run 0's band.
+    try testing.expect(!found(&ps, 0, 8, cyan));
+}
+
+test "RichText native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
+    var ps = try PixelSurface.init(testing.allocator, 64, 8);
+    defer ps.deinit(testing.allocator);
+    const runs = [_]Run{.{ .text = "Hi", .fg = .green }};
+    var rt = RichText.init(&runs);
+    rt.control.native_paint = true;
+    rt.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 8 };
+    const cell_only = core.Theme{
+        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
+        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    };
+    try testing.expect(!rt.paintEngages(&cell_only));
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 8 });
+    rt.control.paint(&painter, rt.control.rect, &cell_only); // must not crash
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p); // nothing drawn natively
+}
+
+test "RichText native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
+    const runs = [_]Run{
+        .{ .text = "ab", .fg = .red },
+        .{ .text = "cd", .fg = .blue },
+    }; // native_paint = false (default)
+    var rt = RichText.init(&runs);
+    var s = try Surface.init(testing.allocator, 20, 1);
+    defer s.deinit(testing.allocator);
+    _ = rt.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
+    rt.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
+    rt.control.render(&s);
+    try testing.expectEqualStrings("a", s.at(0, 0).glyph());
+    try testing.expectEqual(Color.red, s.at(0, 0).fg);
+    try testing.expectEqualStrings("c", s.at(2, 0).glyph());
+    try testing.expectEqual(Color.blue, s.at(2, 0).fg); // unperturbed by the paint slot
 }

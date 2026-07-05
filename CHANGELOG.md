@@ -8,6 +8,30 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — RichText native-mode paint (Projection 2) (2026-07-05, `main`)
+Prism gate green (1252 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Advances arc 01KW17
+(native-widget render, Projection 2).
+- **`RichText` gains a `paint` vtable** (`src/controls/rich_text.zig`) — the last cell-only *text* leaf.
+  Its sibling `TextBlock` already painted native (a frameless USER32 STATIC); `RichText` is the same
+  Label with per-run fg **and** bg. The `paintFn` lays the runs inline left-to-right, advancing each by
+  its pixel `textWidth` (the `Breadcrumb` advance idiom), inking each run's own resolved fg over its own
+  resolved bg (a `.default` run color resolves to the theme fg/bg). Frameless like the label: MEASURE =
+  bare `textWidth × line_height`, so paint inks at the rect origin and centres vertically only when
+  arranged taller than one line — keeping paint agreeing with measure (the descender-clip fix inherited
+  from `text_block.zig`).
+- **`paintEngages` gates on `native_paint && theme.pixel != null`**, so the `renderFn` cell path is fully
+  intact in cell mode (dual-mode invariant). Empty runs contribute no columns in both projections.
+- **Three new host tests**: per-run fg inked in each run's own column band (no cross-run bleed), a
+  cell-only theme (`pixel == null`) does NOT engage (no crash, nothing drawn natively), and the cell
+  render is byte-for-byte unchanged.
+- **Projection-2 coverage after this**: every real cell-drawing *leaf* control now has a native `paint`.
+  The remaining paintless controls are correct-by-design — `Mount` (transparent swap seam), `Rebar`
+  (pure layout tray, tiled by its native toolbar children), `WindowLeaf` (compositor-composited opaque
+  leaf), and `menu`/`message_box` (backend-neutral, not retained `Control`s). `ScrollViewer` is the one
+  genuine deferral: its native pixel-composite (render the child into a *pixel* scratch, pixel-scroll
+  blit + a pixel thumb) is its own slice — it currently composites via a cell scratch `Surface` and is
+  documented as a follow-on (`widget = null`).
+
 ## prism — RemotePane native-mode rasterization (2026-07-05, `main`)
 Prism gate green (1210 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Closes task 01KWSV.
 - **Root cause**: In native (pixel) render mode `DualMode.arrange` leaves the cell buffer blank
