@@ -933,3 +933,12 @@ transcript is a discovery surface and the under-report was genuine; fixed by der
 `MAX_ENTRY_VERBS = @typeInfo(Verb).@"enum".fields.len` + a comptime assert (mirroring the
 `wire_sink.zig` A4 pattern). One new host-unit test per fix (A4-labelled, revert-proofed). Host tests
 and Windows cross-build green.
+
+(19) **pixel cell-backend: wide-glyph continuation cell background fix.** `CellAdapter.flushRegion`
+(`pixel_surface.zig`) was skipping `.cont` cells with a bare `continue`, painting nothing — while the
+sibling `framebuffer.present` path (the font backend) paints them all-background (all-zero glyph rows).
+On the pixel backend the canvas is never cleared between frames, so a width-2 glyph from
+`Surface.putCluster` left its cont cell holding prior-frame bytes: visible 8px stale blocks. Fix:
+resolve the cont cell's bg and call `ps.fillRect` for the cell block, then continue — matching the
+framebuffer path's behavior exactly. A targeted host-unit test pre-poisons the canvas with `0xDEADBEEF`
+and asserts the cont block is bg after flush. Host tests + Windows cross-build green.
