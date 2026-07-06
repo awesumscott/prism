@@ -227,19 +227,25 @@ pub fn renderInto(nodes: []const ReconNode, surface: *Surface, rect: Rect, trunc
 /// pane into the (handle, node_id) pair it forwards to the embeddee — the INVOKE op already exists; this is
 /// purely the embedder-side hit→ordinal mapping, with no dependency on any host (S5 wires the forward).
 ///
+/// `row_h` is the height of one node-row IN THE SAME UNITS as `rect` and `click_xy`:
+///   * cell mode  — `row_h = 1` (rect/click are in cell units; one row = one cell = 1 unit)
+///   * native/pixel mode — `row_h = line_height` (rect/click are in pixels; one row = ch pixels)
+/// Cell mode is the common case; callers in cell mode should always pass 1. `row_h` must be > 0.
+///
 /// Returns null when the click is OUTSIDE the pane's rect: left of `rect.x`, right of `rect.x+rect.w`,
-/// above `rect.y`, or on a row past the LAST node actually drawn (`@min(node_count, rect.h)` rows — a taller
-/// projection truncates at the rect's bottom, exactly as `renderInto` clips, so a click in the empty tail
-/// maps to nothing). The horizontal bound is the SAME half-open `[x, x+w)` `Rect.contains` uses: the pane is
-/// a sub-rectangle (a SplitView half), so a click past its right edge belongs to the NEIGHBOUR, not this
-/// pane — mapping it to a row here would steal the neighbour's clicks (the S5 capstone's hit-clip exposed
-/// exactly this: a click 5px right of the pane resolved to a row). Rows still span the full pane width; the
-/// bound is the pane's own width, not a per-row extent.
-pub fn hitOrdinal(node_count: usize, rect: Rect, click_x: u16, click_y: u16) ?usize {
+/// above `rect.y`, or on a row past the LAST node actually drawn (`@min(node_count, rect.h / row_h)` rows
+/// — a taller projection truncates at the rect's bottom, exactly as `renderInto`/`paintFn` clip, so a
+/// click in the empty tail maps to nothing). The horizontal bound is the SAME half-open `[x, x+w)`
+/// `Rect.contains` uses: the pane is a sub-rectangle (a SplitView half), so a click past its right edge
+/// belongs to the NEIGHBOUR, not this pane — mapping it to a row here would steal the neighbour's clicks
+/// (the S5 capstone's hit-clip exposed exactly this: a click 5px right of the pane resolved to a row).
+/// Rows still span the full pane width; the bound is the pane's own width, not a per-row extent.
+pub fn hitOrdinal(node_count: usize, rect: Rect, click_x: u16, click_y: u16, row_h: u16) ?usize {
     if (click_x < rect.x or click_y < rect.y) return null; // left of / above the pane
     if (click_x - rect.x >= rect.w) return null; // right of the pane (half-open [x, x+w); click_x>=rect.x here, no underflow)
-    const drawn_rows: u16 = @intCast(@min(node_count, @as(usize, rect.h))); // renderInto's bottom clip
-    const row: u16 = click_y - rect.y; // 0-based row within the pane == the node ordinal
+    const avail_rows: u16 = rect.h / row_h; // floor: how many complete rows fit in the rect (both units)
+    const drawn_rows: u16 = @intCast(@min(node_count, @as(usize, avail_rows))); // renderInto/paintFn bottom clip
+    const row: u16 = (click_y - rect.y) / row_h; // 0-based row ordinal (click_y>=rect.y checked above)
     if (row >= drawn_rows) return null; // below the last drawn row (the truncated/empty tail)
     return row;
 }
@@ -750,24 +756,54 @@ test "remote_pane core: out.len overflow sets ReconResult.truncated (consumer-si
 
 test "remote_pane S4: hitOrdinal maps a window-relative click to the row's projection-stable ordinal" {
     // A pane of 5 nodes arranged at (10, 4), 100 wide, 3 rows tall (so it TRUNCATES at 3 of 5 nodes — the
-    // renderInto bottom clip). One row per node, top-down, so row i == ordinal i.
+    // renderInto bottom clip). One row per node, top-down, so row i == ordinal i. row_h=1 (cell mode).
     const rect = Rect{ .x = 10, .y = 4, .w = 100, .h = 3 };
     const n: usize = 5;
     // A click on each drawn row resolves to that row's ordinal (the index resolveProjected lands on).
-    try testing.expectEqual(@as(?usize, 0), hitOrdinal(n, rect, 10, 4)); // top row, at the left edge
-    try testing.expectEqual(@as(?usize, 1), hitOrdinal(n, rect, 55, 5)); // mid-width is still that row
-    try testing.expectEqual(@as(?usize, 2), hitOrdinal(n, rect, 10, 6)); // last DRAWN row (h=3 ⇒ rows 0..2)
+    try testing.expectEqual(@as(?usize, 0), hitOrdinal(n, rect, 10, 4, 1)); // top row, at the left edge
+    try testing.expectEqual(@as(?usize, 1), hitOrdinal(n, rect, 55, 5, 1)); // mid-width is still that row
+    try testing.expectEqual(@as(?usize, 2), hitOrdinal(n, rect, 10, 6, 1)); // last DRAWN row (h=3 ⇒ rows 0..2)
     // Past the bottom clip (row 3 of a 3-row pane) ⇒ null even though node 3/4 exist (truncated tail).
-    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 10, 7));
+    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 10, 7, 1));
     // Above / left / right of the pane ⇒ null (outside the pane rect — half-open [x, x+w) × [y, y+h)).
-    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 10, 3)); // one row above rect.y
-    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 9, 4)); // one column left of rect.x
-    try testing.expectEqual(@as(?usize, 0), hitOrdinal(n, rect, 109, 4)); // rightmost in-pane column (x+w-1)
-    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 110, 4)); // x+w — belongs to the NEIGHBOUR (S5 hit-clip)
-    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 200, 4)); // well right of the pane
+    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 10, 3, 1)); // one row above rect.y
+    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 9, 4, 1)); // one column left of rect.x
+    try testing.expectEqual(@as(?usize, 0), hitOrdinal(n, rect, 109, 4, 1)); // rightmost in-pane column (x+w-1)
+    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 110, 4, 1)); // x+w — belongs to the NEIGHBOUR (S5 hit-clip)
+    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 200, 4, 1)); // well right of the pane
     // A SHORTER projection than the pane height: only the nodes that exist are hittable (min(count,h)).
-    try testing.expectEqual(@as(?usize, 1), hitOrdinal(2, rect, 10, 5)); // 2 nodes ⇒ rows 0,1 drawn
-    try testing.expectEqual(@as(?usize, null), hitOrdinal(2, rect, 10, 6)); // row 2 has no node
+    try testing.expectEqual(@as(?usize, 1), hitOrdinal(2, rect, 10, 5, 1)); // 2 nodes ⇒ rows 0,1 drawn
+    try testing.expectEqual(@as(?usize, null), hitOrdinal(2, rect, 10, 6, 1)); // row 2 has no node
+}
+
+test "remote_pane S4: hitOrdinal in pixel/native mode (row_h=ch) maps pixel clicks to node ordinals" {
+    // Native/pixel mode: rect and click are in PIXELS; row_h = line_height (here 16 to mirror font8x16).
+    // paintFn renders node i at y = rect.y + i * row_h, so a click at that pixel must → ordinal i.
+    // This is the embedhost native-mode click path: pointerToTree returns pixel coords (aligned to ch),
+    // pane.control.rect is in pixels, and forwardClick divides by row_h before hitOrdinal.
+    const ch: u16 = 16; // line_height for font8x16 — the native row height in pixels
+    // A 3-node pane at pixel (0,0), 512 wide, 480 px tall (30 rows at ch=16 — more than node_count).
+    const rect = Rect{ .x = 0, .y = 0, .w = 512, .h = 480 };
+    const n: usize = 3;
+    // Row 0 → pixels [0, 16); Row 1 → [16, 32); Row 2 → [32, 48).
+    try testing.expectEqual(@as(?usize, 0), hitOrdinal(n, rect, 0, 0, ch)); // first pixel of row 0
+    try testing.expectEqual(@as(?usize, 0), hitOrdinal(n, rect, 0, 15, ch)); // last pixel of row 0
+    try testing.expectEqual(@as(?usize, 1), hitOrdinal(n, rect, 0, 16, ch)); // first pixel of row 1
+    try testing.expectEqual(@as(?usize, 1), hitOrdinal(n, rect, 0, 31, ch)); // last pixel of row 1
+    try testing.expectEqual(@as(?usize, 2), hitOrdinal(n, rect, 0, 32, ch)); // first pixel of row 2
+    try testing.expectEqual(@as(?usize, 2), hitOrdinal(n, rect, 0, 47, ch)); // last pixel of row 2
+    // Row 3 (pixel 48+) — past the 3-node clip → null.
+    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 0, 48, ch));
+    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 0, 63, ch));
+    // x-bounds still hold (pixel units for width too).
+    try testing.expectEqual(@as(?usize, 0), hitOrdinal(n, rect, 511, 0, ch)); // rightmost pixel in-pane
+    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, rect, 512, 0, ch)); // x+w — out of pane
+    // Non-zero rect origin: pane at (32, 64) pixels.
+    const r2 = Rect{ .x = 32, .y = 64, .w = 256, .h = 480 };
+    try testing.expectEqual(@as(?usize, 0), hitOrdinal(n, r2, 32, 64, ch)); // top-left of pane
+    try testing.expectEqual(@as(?usize, 1), hitOrdinal(n, r2, 32, 80, ch)); // row 1 (64+16)
+    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, r2, 32, 63, ch)); // one pixel above the pane
+    try testing.expectEqual(@as(?usize, null), hitOrdinal(n, r2, 31, 64, ch)); // one pixel left
 }
 
 // ── paint vtable tests: native/pixel render mode (the S1 capstone fix) ──────────────────────────────
@@ -868,4 +904,95 @@ test "RemotePane: hasPaint() is true (paint vtable present — paintNode takes t
     try testing.expect(pane.control.hasPaint());
     // owner_draw must also remain set (win32 backend still needs it).
     try testing.expect(pane.control.vtable.owner_draw);
+}
+
+test "RemotePane: paintFn renders a tombstone as non-blank pixels in native mode (redaction path exercised)" {
+    // A pane whose ONLY node is a tombstone (existence-disclosed redacted field). paintFn must write
+    // non-zero pixels — the "<redacted>" text must have been drawn, proving the tomb branch in paintFn
+    // is exercised and produces visible output. Verifies: redaction == visible marker, NOT blank.
+    var pw = TextBlock.init("k");
+    pw.control.role = .field;
+    pw.control.name = "password";
+    pw.control.observe_cap = SECRET;
+    pw.control.tombstone = true;
+    var sink = SemanticWire{};
+    semanticView(&pw.control, .{}, &sink); // capless viewer — sees only the tombstone
+    var buf: [256]u8 = undefined;
+    const n = sink.serialize(&buf);
+
+    var pane = RemotePane.init(1, .{});
+    pane.setProjection(buf[0..n]);
+    try testing.expect(pane.tree().len == 1); // the tombstone reconstructed
+    try testing.expect(pane.tree()[0].tomb); // and is indeed sealed
+    try testing.expect(pane.tree()[0].name_len == 0); // nameless — the password bytes never reached the host
+
+    const PX_W: u32 = 160;
+    const PX_H: u32 = 64;
+    pane.control.native_paint = true;
+    pane.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
+
+    var pixels = [_]u32{0} ** (PX_W * PX_H);
+    var ps = psx.PixelSurface{
+        .pixels = &pixels,
+        .width = PX_W,
+        .height = PX_H,
+        .pitch = PX_W,
+        .theme = &psx.default_pixel_theme,
+        .metrics = psx.font8x8_metrics,
+    };
+    var painter = psx.PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
+    pane.control.paint(&painter, pane.control.rect, &paint_test_theme);
+
+    // paintFn drew the "<redacted>" tombstone marker — non-blank output.
+    try testing.expect(hasNonZeroPixel(&pixels));
+}
+
+test "RemotePane: paintFn cap-gate — owner view has MORE pixel content than public view (secret extra row)" {
+    // A fixture with a PUBLIC Run button + a SECRET API key field (same as serializeFixture).
+    // PUBLIC view  → only Run button reconstructs → fewer rows of drawn text → fewer non-zero pixels.
+    // OWNER  view  → Run + API key both reconstruct → more rows → more non-zero pixels.
+    // Proves the cap-gate holds through the PIXEL path: secret content is absent from the public pixel
+    // output, and present in the owner output. Background = 0x000000 (default_pixel_theme.bg) so the
+    // count of non-zero pixels counts only glyph pixels — reliable signal for "more rows drawn".
+    const PX_W: u32 = 160;
+    const PX_H: u32 = 64;
+
+    // --- public view ---
+    var buf_pub: [1024]u8 = undefined;
+    const n_pub = serializeFixture(&buf_pub, .{}); // PUBLIC-only: Run present, API key absent
+    var pane_pub = RemotePane.init(1, .{});
+    pane_pub.setProjection(buf_pub[0..n_pub]);
+    pane_pub.control.native_paint = true;
+    pane_pub.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
+    var pixels_pub = [_]u32{0} ** (PX_W * PX_H);
+    var ps_pub = psx.PixelSurface{
+        .pixels = &pixels_pub, .width = PX_W, .height = PX_H, .pitch = PX_W,
+        .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics,
+    };
+    var painter_pub = psx.PixelPainter.init(&ps_pub, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
+    pane_pub.control.paint(&painter_pub, pane_pub.control.rect, &paint_test_theme);
+
+    // --- owner view ---
+    var buf_own: [1024]u8 = undefined;
+    const n_own = serializeFixture(&buf_own, .{ .held = &.{SECRET} }); // OWNER: Run + API key present
+    var pane_own = RemotePane.init(2, .{});
+    pane_own.setProjection(buf_own[0..n_own]);
+    pane_own.control.native_paint = true;
+    pane_own.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
+    var pixels_own = [_]u32{0} ** (PX_W * PX_H);
+    var ps_own = psx.PixelSurface{
+        .pixels = &pixels_own, .width = PX_W, .height = PX_H, .pitch = PX_W,
+        .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics,
+    };
+    var painter_own = psx.PixelPainter.init(&ps_own, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
+    pane_own.control.paint(&painter_own, pane_own.control.rect, &paint_test_theme);
+
+    // Count non-zero (glyph) pixels in each view — bg=0x000000 so background pixels are 0.
+    var count_pub: usize = 0;
+    var count_own: usize = 0;
+    for (pixels_pub) |p| if (p != 0) { count_pub += 1; };
+    for (pixels_own) |p| if (p != 0) { count_own += 1; };
+
+    // The owner view drew MORE glyph pixels: the API key field adds an extra row the public view lacks.
+    try testing.expect(count_own > count_pub);
 }
