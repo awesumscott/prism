@@ -20,18 +20,23 @@
 //! is allocated from a caller-supplied allocator (like `List`) and reused/grown across frames.
 //!
 //! NATIVE PIXEL PATH (rendering Projection 2) — the `paint` vtable. In native/pixel render mode the same
-//! scroll is composited in PIXELS: the child is rendered into a private `PixelSurface` scratch at its full
-//! arranged (pixel) extent, then the viewport window is pixel-scroll-BLITTED into the real surface at the
-//! viewer's rect (offset by `scroll_x`/`scroll_y`, which are pixel units in this mode because the tree was
-//! arranged on the pixel `LayoutContext`). This keeps ONE coordinate unit end-to-end — the "mixed-coord
-//! composite" hazard (S10 finding) is closed by never mixing cell and pixel coords in one pass: cell mode
-//! arranges + composites in cells (the row-band scratch above), pixel mode arranges + composites in pixels.
-//! The scrollbar gutter re-draws as a pixel thumb (proportional fill + ▲/▼ triangles). A native ScrollViewer
-//! still has NO win32 native-WIDGET mapping (`widget` is left null — a toolkit scrolled-window is a
-//! Projection-3 follow-on); the pixel path is the self-rendered look. FOLLOW-ON: the pixel scratch is
-//! FULL-extent (child_w × child_h px), not row-banded — `PixelSurface` has no `origin_y` translate and
-//! rects are unsigned, so the cell path's row-band trick has no pixel analog without a surface-origin
-//! primitive; tracked separately.
+//! scroll is composited in PIXELS: the child is rendered into a private VIEWPORT-BANDED `PixelSurface`
+//! scratch (h ≈ viewport, NOT child_h — the pixel twin of the cell row-band above), then the viewport window
+//! is pixel-scroll-BLITTED into the real surface at the viewer's rect (offset by `scroll_x`/`scroll_y`, which
+//! are pixel units in this mode because the tree was arranged on the pixel `LayoutContext`). This keeps ONE
+//! coordinate unit end-to-end — the "mixed-coord composite" hazard (S10 finding) is closed by never mixing
+//! cell and pixel coords in one pass: cell mode arranges + composites in cells (the row-band scratch above),
+//! pixel mode arranges + composites in pixels. The scrollbar gutter re-draws as a pixel thumb (proportional
+//! fill + ▲/▼ triangles). A native ScrollViewer still has NO win32 native-WIDGET mapping (`widget` is left
+//! null — a toolkit scrolled-window is a Projection-3 follow-on); the pixel path is the self-rendered look.
+//!
+//! PIXEL SCROLL-ORIGIN (the row-band's pixel analog). The scratch is bounded to the viewport via
+//! `PixelSurface.origin_y` (the pixel twin of `Surface.origin_y`): the child paints at its natural full
+//! extent but only the rows in the band land in the scratch. Because the cell-adapter grid is indivisible,
+//! the origin is CELL-ALIGNED (`⌊scroll_y/line_h⌋·line_h`), the scratch carries one line of overhang, and the
+//! SUB-CELL remainder is applied as the blit read-offset — so the native scroll is a smooth sub-cell pixel
+//! translate (not row-quantized) while a very tall child no longer allocates a proportionally tall scratch.
+//! (rendering-projections.md §"The pixel scroll-origin primitive".)
 //!
 //! SCROLLBAR GUTTER — set `show_scrollbar = true` to reveal a 1-cell-wide proportional vertical gutter
 //! at the right edge of the viewer's rect. The gutter renders a thumb sized to `viewport_h / child_h`
@@ -353,10 +358,27 @@ pub const ScrollViewer = struct {
         const content_w = r.w -| gutter_px;
         const vp_h = r.h;
 
-        // Composite the child: render it into a private pixel scratch, then blit the scrolled window.
+        // Composite the child into a VIEWPORT-BANDED pixel scratch (h ≈ viewport, not child_h), then blit
+        // the scrolled window. The band uses `PixelSurface.origin_y` (the pixel twin of the cell row-band's
+        // `Surface.origin_y`): the child paints at its natural FULL-extent coords but only the rows in
+        // `[origin, origin + band_h)` land in the scratch. The origin is CELL-ALIGNED (`⌊scroll_y/lh⌋·lh`)
+        // — the cell-adapter grid is indivisible, so it can only fold on whole-cell boundaries — and the
+        // sub-cell remainder `rem = scroll_y − origin` is applied as the blit read-offset. That is what makes
+        // the scroll a smooth SUB-CELL pixel translate while keeping the scratch viewport-bounded (a 100 000-px
+        // child no longer allocates a 100 000-px scratch). See rendering-projections.md §"The pixel
+        // scroll-origin primitive".
         child_blit: {
             if (content_w == 0 or self.child_w == 0 or self.child_h == 0) break :child_blit;
-            var pscr = pixel_surface.PixelSurface.init(self.alloc, self.child_w, self.child_h) catch break :child_blit;
+            const lh: u32 = @max(@as(u32, ps.metrics.line_height), 1);
+            const origin_px: u32 = (@as(u32, self.scroll_y) / lh) * lh; // cell-aligned floor of scroll_y
+            const rem: u32 = @as(u32, self.scroll_y) - origin_px; // sub-cell remainder ∈ [0, lh)
+            // Band height = viewport + one line of overhang (covers the remainder so the topmost visible line
+            // is fully rendered, its partial produced by the blit read-offset — NOT by clipping a glyph).
+            // Capped at the child's extent below the origin so the scratch never exceeds the content it holds.
+            const child_below: u32 = @as(u32, self.child_h) -| origin_px;
+            const band_h: u32 = @min(vp_h +| lh, child_below);
+            if (band_h == 0) break :child_blit;
+            var pscr = pixel_surface.PixelSurface.init(self.alloc, self.child_w, band_h) catch break :child_blit;
             defer pscr.deinit(self.alloc);
             // The scratch must paint with the SAME pixel theme/metrics/atlas as the real surface, and force
             // the native backend (we want the child's pixel look, not a cell fallback, in the scratch).
@@ -366,18 +388,28 @@ pub const ScrollViewer = struct {
             pscr.backend_policy = .{ .override = .native };
             var adapter = pixel_surface.CellAdapter.init(self.alloc, &pscr) catch break :child_blit;
             defer adapter.deinit(self.alloc);
+            // Fold the child's absolute rows into the band: the PIXEL scratch folds pixel writes (native
+            // leaves), the CELL adapter surface folds cell-row writes (paintless/cell subtrees). Both fold to
+            // the SAME absolute origin (`origin_px == cell_origin·lh`), so a mixed cell/native child bands
+            // coherently — a native leaf and a cell sibling land at matching band rows.
+            pscr.origin_y = origin_px;
+            adapter.surface.origin_y = @intCast(origin_px / lh);
             // Render the child's cell tree (harmless blanks for native leaves — never flushed), then paint
             // its native subtree over it. This is the surface-root pipeline applied to the child alone, so a
             // child that is itself a mixed cell/native tree composites exactly as it would at the top level.
             self.child.render(&adapter.surface);
             pixel_surface.paintControlPolicy(self.child, &pscr, theme, &adapter, .{ .override = .native });
-            // Blit the viewport window (rows scroll_y.., cols scroll_x..) into the viewer rect. Each pixel
-            // routes through `painter.put`, which clips to the painter's clip ∩ surface — so nothing escapes
-            // the viewport, and a wide/tall child is truncated at the viewport edge (the pixel clip).
+            // Blit the viewport window into the viewer rect. The scratch is band-local now (origin reset to 0
+            // so `get` reads buffer rows directly): read band row `rem + dy` (the sub-cell remainder recovers
+            // the exact pixel offset) and column `scroll_x + dx` (horizontal scroll stays a blit offset — the
+            // band is full child width). Each pixel routes through `painter.put`, clipped to the painter's
+            // clip ∩ surface, so nothing escapes the viewport.
+            pscr.origin_y = 0;
             var dy: u32 = 0;
             while (dy < vp_h) : (dy += 1) {
-                const sy = @as(u32, self.scroll_y) +| dy;
-                if (sy >= self.child_h) break;
+                const sy = rem +| dy; // band-local row
+                if (sy >= band_h) break;
+                if (origin_px +| sy >= self.child_h) break; // past the child's content
                 var dx: u32 = 0;
                 while (dx < content_w) : (dx += 1) {
                     const sx = @as(u32, self.scroll_x) +| dx;
@@ -833,6 +865,39 @@ test "ScrollViewer native paint: vertical scroll blits the correct child band; s
     pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
     try testing.expectEqual(dpt.resolveCell(.green, false), ps.get(0, 0));
     try testing.expectEqual(dpt.resolveCell(.blue, false), ps.get(0, 8));
+}
+
+test "ScrollViewer native paint: SUB-CELL scroll shifts content by the exact pixel remainder" {
+    const dpt = pixel_surface.default_pixel_theme;
+    // 2 bands (red rows [0,8), green rows [8,16)) → a 16px child; viewport 8px tall (line_height 8).
+    var b0 = BandStub.init(.red);
+    var b1 = BandStub.init(.green);
+    var kids = [_]*Control{ &b0.control, &b1.control };
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    core.setNativePaintAll(&sv.control);
+
+    const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
+    const W: u16 = 8;
+    const H: u16 = 8;
+    _ = sv.control.measure(.{ .w = W, .h = H }, pctx);
+    try testing.expectEqual(@as(u16, 16), sv.child_h); // 2 bands × 8px
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = W, .h = H });
+
+    var ps = try PixelSurface.init(testing.allocator, W, H);
+    defer ps.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    // scroll_y = 4 — a SUB-CELL offset (line_height is 8, so this is NOT a whole-row scroll). The banded
+    // scratch folds on the CELL-aligned origin (⌊4/8⌋·8 = 0) and the remainder (4) is the blit read-offset,
+    // so content translates by EXACTLY 4px: the red→green boundary (content row 8) lands at viewport row 8−4=4.
+    sv.scroll_y = 4;
+    sv.control.render(&adapter.surface);
+    pixel_surface.paintSurface(&sv.control, &ps, &sv_native_theme, &adapter);
+    try testing.expectEqual(dpt.resolveCell(.red, false), ps.get(0, 3)); // still red just above the boundary
+    try testing.expectEqual(dpt.resolveCell(.green, false), ps.get(0, 4)); // green begins at viewport row 4
 }
 
 test "ScrollViewer native paint: content outside the viewport is clipped (pixel clip)" {

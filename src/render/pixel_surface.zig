@@ -388,6 +388,20 @@ pub const PixelSurface = struct {
     /// sets `.backend_policy = .{ .override = .cell }` (or `.native`) to force a backend; `paintSurface`
     /// resolves it. Per-surface, never global (multi-window mixed-mode — the purity rule).
     backend_policy: BackendPolicy = .{},
+    /// Vertical scroll-origin offset in PIXELS — the pixel twin of `core.Surface.origin_y`
+    /// (`docs/rendering-projections.md` §"The pixel scroll-origin primitive"). When non-zero, EVERY
+    /// write/read (`put`/`get`/`fillRect`/`blit`/`drawTextPixel`/`drawTextAtlas`) and
+    /// `CellAdapter.flushRegion` translate the absolute pixel row `y` to buffer row `y − origin_y`; rows
+    /// outside `[origin_y, origin_y + height)` fold to huge values and are clipped by the bounds check. This
+    /// lets a `ScrollViewer` render a tall child into a VIEWPORT-sized pixel scratch (h ≈ viewport, not
+    /// `child_h`): set `origin_y = ⌊scroll_y/line_h⌋·line_h` (cell-aligned — the cell-adapter grid is
+    /// indivisible) and the child's naturally-placed pixels `[origin_y, origin_y + height)` land in the band;
+    /// the sub-cell remainder is applied by the ScrollViewer's blit read-offset. Default 0 = no translation
+    /// (byte-identical to every existing surface — the translate is a wrapping-subtract of 0 and the fold
+    /// range spans the whole buffer). A fixed-cell glyph whose TOP straddles the band edge (`y < origin_y`)
+    /// is skipped whole (the bitmap `glyphDraw` can't start mid-glyph); the ScrollViewer's cell-aligned
+    /// origin makes this a no-op for line-based content — fills/shapes/blits fold per-pixel regardless.
+    origin_y: u32 = 0,
 
     /// Allocate a new `PixelSurface` with its own pixel buffer (`pitch = width`).
     pub fn init(alloc: std.mem.Allocator, width: u32, height: u32) !PixelSurface {
@@ -400,35 +414,46 @@ pub const PixelSurface = struct {
         alloc.free(self.pixels);
     }
 
-    /// Write one pixel at `(x, y)`. No-op if out of bounds (the universal clip floor).
+    /// Write one pixel at `(x, y)`. No-op if out of bounds (the universal clip floor). Respects
+    /// `origin_y`: the absolute row `y` folds to buffer row `y −% origin_y` (rows above the band wrap
+    /// huge ⇒ clipped) — the pixel twin of `core.Surface.set`'s translate.
     pub fn put(self: *PixelSurface, x: u32, y: u32, color: Rgba) void {
-        if (x >= self.width or y >= self.height) return;
-        self.pixels[y * self.pitch + x] = color;
+        const ty = y -% self.origin_y;
+        if (x >= self.width or ty >= self.height) return;
+        self.pixels[ty * self.pitch + x] = color;
     }
 
-    /// Read one pixel at `(x, y)`. Returns 0 if out of bounds.
+    /// Read one pixel at `(x, y)`. Returns 0 if out of bounds. Applies the same `origin_y` translate as
+    /// `put` (the pixel twin of `core.Surface.at`).
     pub fn get(self: *const PixelSurface, x: u32, y: u32) Rgba {
-        if (x >= self.width or y >= self.height) return 0;
-        return self.pixels[y * self.pitch + x];
+        const ty = y -% self.origin_y;
+        if (x >= self.width or ty >= self.height) return 0;
+        return self.pixels[ty * self.pitch + x];
     }
 
     /// Fill the rectangle `r` (pixel coords, half-open) with `color`. Clips to surface bounds.
-    /// Saturating arithmetic prevents wrap-around when `r.x + r.w` overflows u32.
+    /// Saturating arithmetic prevents wrap-around when `r.x + r.w` overflows u32. Respects `origin_y`:
+    /// the rows are folded into the band `[origin_y, origin_y + height)` (a rect straddling the band edge
+    /// fills only its visible sub-range, per-pixel) — the fill twin of the `put` translate.
     pub fn fillRect(self: *PixelSurface, r: PixelRect, color: Rgba) void {
+        const oy = self.origin_y;
         const x0 = r.x;
-        const y0 = r.y;
         const x1 = @min(x0 +| r.w, self.width);
-        const y1 = @min(y0 +| r.h, self.height);
-        if (x0 >= x1 or y0 >= y1) return;
-        var y = y0;
-        while (y < y1) : (y += 1) {
-            const row_start = y * self.pitch;
+        // Intersect the rect's absolute row span with the band's absolute window, then fold to buffer rows.
+        const ay0 = @max(r.y, oy);
+        const ay1 = @min(r.y +| r.h, oy +| self.height);
+        if (x0 >= x1 or ay0 >= ay1) return;
+        var y = ay0;
+        while (y < ay1) : (y += 1) {
+            const row_start = (y - oy) * self.pitch;
             @memset(self.pixels[row_start + x0 .. row_start + x1], color);
         }
     }
 
     /// Blit a source pixel slice into this surface at `(dx, dy)`. `src_pitch` is the source
-    /// stride (pixels per row). Clips source and destination — no OOB writes.
+    /// stride (pixels per row). Clips source and destination — no OOB writes. Respects `origin_y`:
+    /// destination rows fold into the band `[origin_y, origin_y + height)`, so a blit straddling the band
+    /// edge copies only its visible rows (the correct source rows preserved).
     pub fn blit(
         self: *PixelSurface,
         dx: u32,
@@ -438,14 +463,18 @@ pub const PixelSurface = struct {
         src_h: u32,
         src_pitch: u32,
     ) void {
-        if (dx >= self.width or dy >= self.height) return;
+        if (dx >= self.width) return;
+        const oy = self.origin_y;
+        // Absolute destination row span, intersected with the band window.
+        const ay0 = @max(dy, oy);
+        const ay1 = @min(dy +| src_h, oy +| self.height);
+        if (ay0 >= ay1) return;
         const copy_w = @min(src_w, self.width - dx);
-        const copy_h = @min(src_h, self.height - dy);
-        var sy: u32 = 0;
-        while (sy < copy_h) : (sy += 1) {
-            const src_off = sy * src_pitch;
+        var y = ay0;
+        while (y < ay1) : (y += 1) {
+            const src_off = (y - dy) * src_pitch; // y ≥ dy (ay0 ≥ dy)
             if (src_off + copy_w > src.len) break; // guard undersized src
-            const dst_start = (dy + sy) * self.pitch + dx;
+            const dst_start = (y - oy) * self.pitch + dx;
             @memcpy(self.pixels[dst_start..][0..copy_w], src[src_off..][0..copy_w]);
         }
     }
@@ -471,10 +500,19 @@ pub const PixelSurface = struct {
             self.drawTextAtlas(atl, x, y, clip_x1, clip_y1, str, fg, bg);
             return;
         }
+        // origin_y fold: a glyph whose TOP straddles the band edge (y < origin_y) can't be started
+        // mid-row by the fixed-cell glyphDraw, so it is skipped whole (see the field doc); the caller's
+        // cell-aligned origin makes this a no-op for line-based content. Bottom straddle is clipped via
+        // avail_h. `ty` is the buffer row the line's top folds to.
+        if (y < self.origin_y) return;
+        const ty = y - self.origin_y;
+        if (ty >= self.height) return;
         const cw = @as(u32, self.metrics.font.cell_w);
         const ch = @as(u32, self.metrics.line_height);
-        const avail_h = if (clip_y1 > y and y < self.height)
-            @min(clip_y1 - y, self.height - y)
+        // clip_y1 is an ABSOLUTE bottom edge; `clip_y1 - y` is a height delta (origin-invariant), capped
+        // by the remaining band rows below `ty`.
+        const avail_h = if (clip_y1 > y)
+            @min(clip_y1 - y, self.height - ty)
         else
             return;
         if (avail_h == 0) return;
@@ -488,7 +526,7 @@ pub const PixelSurface = struct {
             const avail_w = @min(clip_x1 - cx, self.width - cx);
             self.metrics.glyphDraw(
                 self.pixels, self.pitch,
-                cx, y, avail_w, @min(ch, avail_h),
+                cx, ty, avail_w, @min(ch, avail_h),
                 cp, fg, bg, self.metrics.font,
             );
             cx +|= cw;
@@ -513,9 +551,15 @@ pub const PixelSurface = struct {
         fg: Rgba,
         bg: Rgba,
     ) void {
+        // origin_y fold (see `drawTextPixel`): skip a line whose top straddles the band edge; fold `y`
+        // and the absolute bottom clip `clip_y1` into buffer rows. `drawGlyph` carries its own
+        // `< pixels.len` guards, so the folded-and-clamped `cy1` fully bounds the write.
+        if (y < self.origin_y) return;
+        const ty = y - self.origin_y;
+        if (ty >= self.height) return;
         const cx1 = @min(clip_x1, self.width);
-        const cy1 = @min(clip_y1, self.height);
-        ga.drawTextPixelAtlas(self.pixels, self.pitch, atlas, x, y, cx1, cy1, str, fg, bg);
+        const cy1 = @min(clip_y1 -% self.origin_y, self.height);
+        ga.drawTextPixelAtlas(self.pixels, self.pitch, atlas, x, ty, cx1, cy1, str, fg, bg);
     }
 };
 
@@ -1367,24 +1411,35 @@ pub const CellAdapter = struct {
         // last cell = ceil(end/size). Half-open in cells.
         const rx1 = region.x +| region.w;
         const ry1 = region.y +| region.h;
+        // origin_y fold (band rendering): `self.surface` folds absolute cell rows via its OWN
+        // `surface.origin_y` (= ps.origin_y/ch_px, set by the ScrollViewer), so `at(cx, absolute_cy)`
+        // reads the band-local cell; the WRITE is folded to `ps` buffer rows below. Bound the cell-row
+        // scan to the band's absolute window so a full-child region does NOT iterate O(child_h) — it
+        // touches only the ≈viewport rows actually present. When origin_y == 0 (the common path) the band
+        // window is `[0, ceil(height/ch_px)) == [0, surface.h)`, so this is byte-identical to the legacy
+        // scan (`cy_hi` was clamped to `surface.h`).
+        const band_cy_lo = ps.origin_y / ch_px;
+        const band_cy_hi = (ps.origin_y +| ps.height +| (ch_px - 1)) / ch_px; // ceil((origin+height)/ch)
         const cx_lo: u16 = @intCast(@min(region.x / cw, std.math.maxInt(u16)));
-        const cy_lo: u16 = @intCast(@min(region.y / ch_px, std.math.maxInt(u16)));
+        const cy_lo: u16 = @intCast(@min(@max(region.y / ch_px, band_cy_lo), std.math.maxInt(u16)));
         const cx_hi: u16 = @intCast(@min((rx1 + cw - 1) / cw, self.surface.w));
-        const cy_hi: u16 = @intCast(@min((ry1 + ch_px - 1) / ch_px, self.surface.h));
+        const cy_hi: u16 = @intCast(@min((ry1 + ch_px - 1) / ch_px, band_cy_hi));
         var cy: u16 = cy_lo;
         while (cy < cy_hi) : (cy += 1) {
+            const py = @as(u32, cy) * ch_px; // absolute pixel row of this cell's top
+            const ty = py -% ps.origin_y; // fold to the ps buffer band row
+            if (ty >= ps.height) continue; // above/below the band ⇒ nothing of this cell shows
             var cx: u16 = cx_lo;
             while (cx < cx_hi) : (cx += 1) {
                 const cell = self.surface.at(cx, cy);
                 const px = @as(u32, cx) * cw;
-                const py = @as(u32, cy) * ch_px;
-                if (px >= ps.width or py >= ps.height) continue;
+                if (px >= ps.width) continue;
                 const bg = ps.theme.resolveCell(cell.bg, true);
                 if (cell.cont) {
                     // Wide-glyph continuation cell: the glyph was drawn by the primary (left) cell's
                     // glyphDraw call (which draws exactly cell_w pixels wide). Paint background here so
                     // no prior-frame bytes leak through — mirrors framebuffer.present's all-zero-row path
-                    // for cont cells. fillRect clips to the surface, so no OOB writes at the right edge.
+                    // for cont cells. fillRect folds `origin_y` + clips to the surface (absolute `py`).
                     ps.fillRect(.{ .x = px, .y = py, .w = cw, .h = ch_px }, bg);
                     continue;
                 }
@@ -1399,10 +1454,12 @@ pub const CellAdapter = struct {
                     break :blk std.unicode.utf8Decode(seq) catch '?';
                 };
                 const avail_w = ps.width - px;
-                const avail_h = ps.height - py;
+                // glyphDraw writes directly to ps.pixels (bypassing put), so hand it the ALREADY-folded
+                // band row `ty` and the band-relative height budget.
+                const avail_h = ps.height - ty;
                 ps.metrics.glyphDraw(
                     ps.pixels, ps.pitch,
-                    px, py, avail_w, avail_h,
+                    px, ty, avail_w, avail_h,
                     cp, fg, bg, ps.metrics.font,
                 );
             }
@@ -1412,6 +1469,78 @@ pub const CellAdapter = struct {
 
 // ── tests ────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+
+// ── origin_y — the pixel scroll-origin primitive (rendering-projections.md) ─────────────────────────
+
+test "PixelSurface.origin_y: put/get fold absolute rows into the band; out-of-band clipped" {
+    var ps = try PixelSurface.init(testing.allocator, 4, 4); // band buffer = 4 rows
+    defer ps.deinit(testing.allocator);
+    ps.origin_y = 10; // band covers absolute rows [10, 14)
+    ps.put(1, 10, 0xAA); // absolute row 10 → buffer row 0
+    ps.put(2, 13, 0xBB); // absolute row 13 → buffer row 3
+    ps.put(3, 9, 0xCC); // above the band → clipped (no-op)
+    ps.put(3, 14, 0xDD); // below the band → clipped (no-op)
+    // get applies the SAME fold.
+    try testing.expectEqual(@as(Rgba, 0xAA), ps.get(1, 10));
+    try testing.expectEqual(@as(Rgba, 0xBB), ps.get(2, 13));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 9)); // never written (clipped)
+    try testing.expectEqual(@as(Rgba, 0), ps.get(3, 14));
+    // Raw buffer: the folded rows landed at buffer rows 0 and 3.
+    try testing.expectEqual(@as(Rgba, 0xAA), ps.pixels[0 * ps.pitch + 1]);
+    try testing.expectEqual(@as(Rgba, 0xBB), ps.pixels[3 * ps.pitch + 2]);
+}
+
+test "PixelSurface.origin_y: fillRect folds and per-pixel-clips a rect straddling the band top" {
+    var ps = try PixelSurface.init(testing.allocator, 4, 4);
+    defer ps.deinit(testing.allocator);
+    ps.origin_y = 8; // band = absolute rows [8, 12)
+    // A rect over absolute rows 6..9 straddles the band top: only rows 8,9 are visible → buffer rows 0,1.
+    ps.fillRect(.{ .x = 0, .y = 6, .w = 4, .h = 4 }, 0x77);
+    try testing.expectEqual(@as(Rgba, 0x77), ps.pixels[0 * ps.pitch + 0]); // abs row 8 → buffer 0
+    try testing.expectEqual(@as(Rgba, 0x77), ps.pixels[1 * ps.pitch + 0]); // abs row 9 → buffer 1
+    try testing.expectEqual(@as(Rgba, 0), ps.pixels[2 * ps.pitch + 0]); // abs row 10 not in the rect
+    // Absolute rows 6,7 (above the band) were dropped with NO OOB write — the buffer above stayed intact.
+}
+
+test "PixelSurface.origin_y: drawTextPixel folds a line to the band; a straddling-top line is skipped" {
+    var ps = try PixelSurface.init(testing.allocator, 16, 16);
+    defer ps.deinit(testing.allocator); // font8x8 metrics ⇒ line_height 8
+    ps.origin_y = 8; // band covers absolute rows [8, 24) → buffer [0, 16)
+    // A line whose TOP is above the band (absolute row 4 < origin 8) is skipped whole (the fixed-cell
+    // glyphDraw can't start mid-glyph) — the buffer stays untouched (and no OOB write occurs).
+    ps.drawTextPixel(0, 4, 16, 24, "A", 0xFFFFFF, 0x111111);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+    // A line AT the band origin folds to buffer row 0 — its glyph cell rasterizes there (bg fills the cell).
+    ps.drawTextPixel(0, 8, 16, 24, "A", 0xFFFFFF, 0x111111);
+    var any: bool = false;
+    for (0..8) |col| {
+        if (ps.pixels[0 * ps.pitch + col] != 0) any = true;
+    }
+    try testing.expect(any); // the 'A' cell landed at the band top (folded from absolute row 8)
+}
+
+test "PixelSurface.origin_y: CellAdapter.flushRegion folds cell rows into the band" {
+    var ps = try PixelSurface.init(testing.allocator, 16, 16); // band buffer 16 tall (2 cell rows)
+    defer ps.deinit(testing.allocator);
+    ps.origin_y = 8; // absolute pixel origin (cell row 1, cell_h = 8)
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+    adapter.surface.origin_y = 1; // cell-row origin (== ps.origin_y / cell_h) — the two folds must agree
+    // Store an 'A' at ABSOLUTE cell (0,1); the cell surface folds it to band cell row 0.
+    adapter.surface.putCluster(0, 1, "A", 1, .white, .black);
+    adapter.flushRegion(.{ .x = 0, .y = 0, .w = 16, .h = 16 });
+    // The glyph ink landed in the band's TOP cell (buffer pixel rows [0,8)) — folded from cell row 1.
+    const ink = default_pixel_theme.resolveCell(.white, false); // the 'A' foreground through the theme
+    var any: bool = false;
+    for (0..8) |row| for (0..8) |col| {
+        if (ps.pixels[row * ps.pitch + col] == ink) any = true;
+    };
+    try testing.expect(any);
+    // The band's SECOND cell (buffer rows [8,16), absolute cell row 2) is untouched — nothing was stored there.
+    for (8..16) |row| for (0..8) |col| {
+        try testing.expectEqual(@as(Rgba, 0), ps.pixels[row * ps.pitch + col]);
+    };
+}
 
 test "fillRect: fills the rect, clips to surface bounds, no OOB write" {
     var ps = try PixelSurface.init(testing.allocator, 8, 8);

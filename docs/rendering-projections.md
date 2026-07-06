@@ -307,6 +307,20 @@ These are the durable shapes the realized native projection settled on; the *why
   Keeping the native scroll math at *parity* with the cell path (same first-visible/cursor-follow rule) is
   what lets cell and native modes stay interchangeable views of one scrolled model — the mode switch never
   changes *which* rows you see, only how they're drawn.
+- **The pixel scroll-origin primitive (`PixelSurface.origin_y`).** A `ScrollViewer` renders its child into a
+  private scratch surface and blits the viewport window; the cell path bands that scratch to the *viewport*
+  height (not the child's) via `core.Surface.origin_y` so a 100 000-row child costs `viewport_h` rows, not
+  `child_h`. The pixel path needs the same memory bound (a pixel scratch is `4 × line_height ×` heavier per
+  row), so `PixelSurface` carries an `origin_y`: a write to absolute pixel row `y` folds to buffer row
+  `y − origin_y`, rows outside `[origin_y, origin_y + height)` clipped — the pixel twin of the cell primitive,
+  honored uniformly by `put`/`get`/`fillRect`/`blit`/the text seam AND by `CellAdapter.flushRegion` (so a
+  mixed cell/native child bands correctly). **Why the origin is cell-aligned, not the raw scroll offset:** a
+  cell is indivisible, so the cell-adapter buffer can only fold on whole-cell boundaries; the origin is
+  therefore snapped down to the nearest line (`⌊scroll_y / line_h⌋ · line_h`), the scratch is sized to
+  `viewport_h + line_h` (one extra line of overhang), and the *sub-cell remainder* is applied as the blit
+  read-offset. That is what makes a native scroll a **sub-cell pixel** translate (smooth, not row-quantized)
+  while keeping the scratch viewport-bounded — the cell path can only ever scroll by whole rows; the pixel
+  path gets true pixel-granular origin for free from the same banded scratch.
 
 ### Proportional text — the TTF convergence (the two coexisting font paths)
 

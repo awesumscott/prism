@@ -8,6 +8,31 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — the pixel scroll-origin primitive: viewport-banded native ScrollViewer scratch (Projection 2) (2026-07-06, `main`)
+Prism gate green (1262 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Closes the FOLLOW-ON the
+previous ScrollViewer entry named — the pixel scratch is no longer full-extent — and completes arc 01KW17's
+last native-render primitive. Design: `docs/rendering-projections.md` §"The pixel scroll-origin primitive".
+- **`PixelSurface.origin_y`** (`src/render/pixel_surface.zig`) — the pixel twin of `core.Surface.origin_y`.
+  A write/read at absolute pixel row `y` folds to buffer row `y − origin_y`; rows outside
+  `[origin_y, origin_y + height)` wrap huge and clip. Honored UNIFORMLY by `put`/`get`/`fillRect`/`blit`/
+  `drawTextPixel`/`drawTextAtlas` AND by `CellAdapter.flushRegion` (the two direct-`glyphDraw` sites), so a
+  MIXED cell/native child folds coherently. `origin_y == 0` is byte-identical to before (the translate is a
+  wrapping-subtract of 0 and the fold window spans the whole buffer) — every existing native-render path is
+  untouched. A fixed-cell glyph whose TOP straddles the band edge is skipped whole (the bitmap `glyphDraw`
+  can't start mid-glyph); fills/shapes/blits fold per-pixel regardless.
+- **`ScrollViewer.paintFn` now bands the pixel scratch to the VIEWPORT** (`src/controls/scroll_viewer.zig`),
+  not the child: a 100 000-px-tall child no longer allocates a 100 000-px scratch (the cell path's row-band
+  memory win, now on the pixel path). The child still arranges at full extent; only the banded rows land in
+  the scratch via `origin_y`.
+- **The origin is CELL-ALIGNED + a sub-cell remainder blit** — the reason it's a clean primitive: the
+  cell-adapter grid is indivisible, so the fold can only happen on whole-cell boundaries. The scratch origin
+  is `⌊scroll_y/line_h⌋·line_h`, the scratch carries one line of overhang, and `rem = scroll_y − origin` is
+  applied as the blit read-offset. Result: a native scroll is a smooth **sub-cell pixel** translate (not
+  row-quantized like the cell path) while the scratch stays viewport-bounded.
+- **Six new host tests**: `origin_y` fold for `put`/`get`, `fillRect` straddle-clip, `drawTextPixel`
+  fold + top-straddle skip, `flushRegion` cell-row fold; and a ScrollViewer SUB-CELL (4px) scroll proving
+  content translates by the exact pixel remainder. All prior ScrollViewer/native-paint tests unchanged + green.
+
 ## prism — ScrollViewer native pixel-scroll composite (Projection 2) (2026-07-05, `main`)
 Prism gate green (host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Advances arc 01KW17
 (native-widget render, Projection 2) — closes the ScrollViewer deferral the RichText entry named as the
