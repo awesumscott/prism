@@ -8,6 +8,32 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — arrow-key vocabulary convergence (0xF00x) + ScrollViewer pixel-mode arrow stride (2026-07-09, `main`)
+Prism gate green (host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Two cleanups; a third
+(Presenter canvas explicit-zero) turned out to target `user/prism_windowed.zig` — outside `annex/prism` —
+so it's left for the Enix-side owner (see the tracker note on 01KWSYADN).
+- **on_key arrow-key vocabulary, converged on the 0xF00x private-use block** (`src/controls/list.zig`,
+  `scroll_viewer.zig`, `tab_control.zig`, `table_view.zig`, `tree_view.zig`). These five controls were the
+  last holdouts on the VK-style `0x25`/`0x26`/`0x27`/`0x28` (Left/Up/Right/Down) codes; every other
+  arrow-consuming control (`combo_box`, `calendar`, `console`, `color_picker`, `date_picker`,
+  `completion_popup`, `context_menu`, `message_box`, `numeric_up_down`) already spoke the `enix_term.Key`
+  block (`0xF002`=Up, `0xF003`=Down, `0xF004`=Left, `0xF005`=Right — the same codes the terminal-backend
+  CSI decoder emits). Remapped every on_key switch arm + every host-test call site (~90 sites across the
+  five files) to the 0xF00x codes; PageUp/PageDown (`0x21`/`0x22`, `ScrollViewer` only) are untouched — a
+  separate vocabulary, out of this convergence's scope. One arrow vocabulary end-to-end inside prism now;
+  no control speaks VK codes. **Open question for the Enix side:** `user/prism_windowed.zig`'s
+  `toPrismKey` still MAPS arrow specials to the retired VK codes (`0x25`..`0x28`) — it needs the matching
+  update (to `0xF002`..`0xF005`) or these five controls stop receiving arrow keys when driven through the
+  windowed-app harness. That file is outside `annex/prism`, so the edit belongs to whoever owns
+  `user/` (tracker 01KWWVTM5 carries the note).
+- **`ScrollViewer` pixel-mode arrow-key stride** (`src/controls/scroll_viewer.zig`): arrow-key scrolling
+  advanced 1px per press in pixel/native mode (the same raw `step` field cell mode uses, unscaled). Added
+  `line_h` (cached from `LayoutContext.line_height` in `measureFn`: 1 in cell mode, the font's line height
+  in pixel mode) and scaled the arrow stride by it (`step *| line_h`) in `onKey`. Cell mode is
+  byte-identical (`line_h == 1` ⇒ stride == `step`, unchanged); pixel mode now advances a whole line per
+  press instead of crawling 1px at a time. Two new host tests: a pixel-mode stride/clamp case (font8x8,
+  8px line height) and a cell-mode non-regression case pinning `line_h == 1`.
+
 ## prism — the pixel scroll-origin primitive: viewport-banded native ScrollViewer scratch (Projection 2) (2026-07-06, `main`)
 Prism gate green (1262 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Closes the FOLLOW-ON the
 previous ScrollViewer entry named — the pixel scratch is no longer full-extent — and completes arc 01KW17's

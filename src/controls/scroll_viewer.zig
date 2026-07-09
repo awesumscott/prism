@@ -68,8 +68,16 @@ pub const ScrollViewer = struct {
     /// The child's measured full extent (cached from measure; the clamp uses it).
     child_w: u16 = 0,
     child_h: u16 = 0,
-    /// Per-keypress step (lines/cols for arrows). PageUp/Down move by the viewport height.
+    /// Per-keypress step, in LINES/COLS — cell mode: 1 unit == 1 cell (unchanged); pixel/native mode:
+    /// scaled by `line_h` (below) into an actual pixel stride, so an arrow press moves a whole line
+    /// instead of crawling 1px at a time. PageUp/Down move by the viewport height (already
+    /// unit-correct — `viewport()` reads `control.rect`, which carries whichever unit the tree was
+    /// arranged in).
     step: u16 = 1,
+    /// The measure-time `LayoutContext.line_height`, cached by `measureFn`: 1 in cell mode, the font's
+    /// line height (e.g. 8/16px) in pixel/native mode. `onKey` multiplies `step` by this to turn a
+    /// cell-unit step into a pixel stride.
+    line_h: u16 = 1,
     /// When true, a 1-cell-wide vertical scrollbar gutter is rendered at the right edge of the viewer.
     /// The child viewport is narrowed by 1 column to make room. The gutter is decorative (no focus/input).
     show_scrollbar: bool = false,
@@ -139,11 +147,15 @@ pub const ScrollViewer = struct {
         const self: *ScrollViewer = @fieldParentPtr("control", c);
         const vp = self.viewport();
         const page: u16 = if (vp.h > 1) vp.h - 1 else 1; // PageUp/Down leave one row of overlap
+        // Arrow stride: `step` (lines/cols) × `line_h` (1 in cell mode ⇒ unchanged; the font's line
+        // height in pixel mode ⇒ a whole-line pixel stride instead of a 1px crawl). Saturating so a
+        // large step/line_h combination clamps instead of wrapping.
+        const stride: i32 = @as(i32, self.step *| self.line_h);
         switch (key) {
-            0x26, 'k' => self.scrollBy(0, -@as(i32, self.step)), // Up
-            0x28, 'j' => self.scrollBy(0, @as(i32, self.step)), // Down
-            0x25 => self.scrollBy(-@as(i32, self.step), 0), // Left
-            0x27 => self.scrollBy(@as(i32, self.step), 0), // Right
+            0xF002, 'k' => self.scrollBy(0, -stride), // Up
+            0xF003, 'j' => self.scrollBy(0, stride), // Down
+            0xF004 => self.scrollBy(-stride, 0), // Left
+            0xF005 => self.scrollBy(stride, 0), // Right
             0x21 => self.scrollBy(0, -@as(i32, page)), // PageUp
             0x22 => self.scrollBy(0, @as(i32, page)), // PageDown
             else => return false,
@@ -188,6 +200,9 @@ pub const ScrollViewer = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *ScrollViewer = @fieldParentPtr("control", c);
+        // Cache the projection's line height for onKey's pixel-mode arrow stride (1 in cell mode, the
+        // font's line height in pixel/native mode — see `line_h`'s doc comment).
+        self.line_h = @max(ctx.line_height, 1);
         // Measure the child with a LARGE avail so it takes its natural (possibly oversized) extent —
         // the whole point of a scroll viewer is that the child isn't constrained to the viewport.
         const big = Size{ .w = std.math.maxInt(u16), .h = std.math.maxInt(u16) };
@@ -537,8 +552,8 @@ test "ScrollViewer: scrolling the offset moves the visible content" {
     _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 });
     // scroll down two rows: now C/D are visible at the top of the viewport
-    _ = sv.control.on_key.?(&sv.control, 0x28); // Down
-    _ = sv.control.on_key.?(&sv.control, 0x28); // Down
+    _ = sv.control.on_key.?(&sv.control, 0xF003); // Down
+    _ = sv.control.on_key.?(&sv.control, 0xF003); // Down
     try testing.expectEqual(@as(u16, 2), sv.scroll_y);
     var s = try Surface.init(testing.allocator, 10, 10);
     defer s.deinit(testing.allocator);
@@ -557,11 +572,52 @@ test "ScrollViewer: the offset clamps to child_extent − viewport (no over-scro
     _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 }); // viewport 2 tall
     // hammer Down far past the end: max scroll = 5 - 2 = 3
-    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, 0x28);
+    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, 0xF003);
     try testing.expectEqual(@as(u16, 3), sv.scroll_y); // clamped at 3, not 17
     // Up past the top clamps at 0
-    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, 0x26);
+    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, 0xF002);
     try testing.expectEqual(@as(u16, 0), sv.scroll_y);
+}
+
+test "ScrollViewer: pixel-mode arrow key scrolls by line_h, not 1px" {
+    // 4 bands × 8px (font8x8 line height) = a 32px child; a 16px viewport shows 2 bands at a time.
+    var b0 = BandStub.init(.red);
+    var b1 = BandStub.init(.green);
+    var b2 = BandStub.init(.blue);
+    var b3 = BandStub.init(.cyan);
+    var kids = [_]*Control{ &b0.control, &b1.control, &b2.control, &b3.control };
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+
+    const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
+    const W: u16 = 16;
+    const H: u16 = 16;
+    _ = sv.control.measure(.{ .w = W, .h = H }, pctx);
+    try testing.expectEqual(@as(u16, 8), sv.line_h); // font8x8's line height, cached off the pixel ctx
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = W, .h = H });
+
+    // One Down press advances a WHOLE line (8px) — before this fix it advanced 1px regardless of mode.
+    _ = sv.control.on_key.?(&sv.control, 0xF003);
+    try testing.expectEqual(@as(u16, 8), sv.scroll_y);
+
+    // Hammering Down still clamps at child_h(32) − viewport_h(16) = 16, not a runaway overshoot.
+    for (0..10) |_| _ = sv.control.on_key.?(&sv.control, 0xF003);
+    try testing.expectEqual(@as(u16, 16), sv.scroll_y);
+}
+
+test "ScrollViewer: cell-mode arrow-key stride is unaffected by the pixel-mode scaling (line_h == 1)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var built = try tallStack(a, &.{ "A", "B", "C", "D", "E" });
+    var sv = ScrollViewer.init(testing.allocator, &built.sp.control);
+    defer sv.deinit();
+    _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 1), sv.line_h); // cell ctx ⇒ line_height 1 ⇒ stride unchanged
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 });
+    _ = sv.control.on_key.?(&sv.control, 0xF003); // Down: still a single cell row
+    try testing.expectEqual(@as(u16, 1), sv.scroll_y);
 }
 
 test "ScrollViewer: it composites in software — no native widget mapping" {
@@ -653,7 +709,7 @@ test "ScrollViewer: gutter thumb moves down when scrolled to the bottom" {
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 5 });
     // scroll to the bottom (max_scroll = 10 - 4 = 6, since show_scrollbar reduces child viewport by 1 col
     // but NOT height — height is still 5; actual vp_h = 5)
-    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, 0x28); // scroll past end
+    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, 0xF003); // scroll past end
     var s = try Surface.init(testing.allocator, 5, 6);
     defer s.deinit(testing.allocator);
     sv.control.render(&s);
@@ -715,7 +771,7 @@ test "ScrollViewer: row-band scratch — huge child does not allocate a full-ext
 
     // Scroll down 3 rows and verify band content shifts.
     // labels[i] = A(i%3==0), B(i%3==1), C(i%3==2); rows 3..7 = A, B, C, A, B.
-    for (0..3) |_| _ = sv.control.on_key.?(&sv.control, 0x28);
+    for (0..3) |_| _ = sv.control.on_key.?(&sv.control, 0xF003);
     @memset(s.cells, .{});
     sv.control.render(&s);
     try testing.expectEqualStrings("A", s.at(0, 0).glyph()); // row 3 (3%3==0 → A) → viewport row 0

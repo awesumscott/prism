@@ -183,12 +183,12 @@ pub const List = struct {
         const self: *List = @fieldParentPtr("control", c);
         if (self.items.len == 0) return false;
         switch (key) {
-            0x26, 'k' => { // Up arrow
+            0xF002, 'k' => { // Up arrow
                 const cur = self.selected orelse self.items.len; // if none, Up selects last
                 if (cur > 0) self.setSelected(cur - 1, false);
                 return true;
             },
-            0x28, 'j' => { // Down arrow
+            0xF003, 'j' => { // Down arrow
                 const cur = self.selected orelse std.math.maxInt(usize);
                 const next = if (cur == std.math.maxInt(usize)) 0 else cur + 1;
                 if (next < self.items.len) self.setSelected(next, false);
@@ -429,25 +429,25 @@ test "List: Up/Down keys move selection; Down from null selects first; clamped a
     const items = [_][]const u8{ "A", "B", "C" };
     var list = try List.init(fba.allocator(), &items);
     // Down from null → selects index 0
-    _ = list.control.on_key.?(&list.control, 0x28);
+    _ = list.control.on_key.?(&list.control, 0xF003);
     try testing.expectEqual(@as(?usize, 0), list.selectedIndex());
     // Down → 1
-    _ = list.control.on_key.?(&list.control, 0x28);
+    _ = list.control.on_key.?(&list.control, 0xF003);
     try testing.expectEqual(@as(?usize, 1), list.selectedIndex());
     // Down → 2
-    _ = list.control.on_key.?(&list.control, 0x28);
+    _ = list.control.on_key.?(&list.control, 0xF003);
     try testing.expectEqual(@as(?usize, 2), list.selectedIndex());
     // Down at end — clamped, stays at 2 (no wrap)
-    _ = list.control.on_key.?(&list.control, 0x28);
+    _ = list.control.on_key.?(&list.control, 0xF003);
     try testing.expectEqual(@as(?usize, 2), list.selectedIndex());
     // Up → 1
-    _ = list.control.on_key.?(&list.control, 0x26);
+    _ = list.control.on_key.?(&list.control, 0xF002);
     try testing.expectEqual(@as(?usize, 1), list.selectedIndex());
     // Up → 0
-    _ = list.control.on_key.?(&list.control, 0x26);
+    _ = list.control.on_key.?(&list.control, 0xF002);
     try testing.expectEqual(@as(?usize, 0), list.selectedIndex());
     // Up at 0 — clamped, stays at 0
-    _ = list.control.on_key.?(&list.control, 0x26);
+    _ = list.control.on_key.?(&list.control, 0xF002);
     try testing.expectEqual(@as(?usize, 0), list.selectedIndex());
 }
 
@@ -781,7 +781,7 @@ test "List.follow_sv: wired with key navigation — arrows scroll the viewport" 
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 3 });
     // Navigate down past the initial viewport window via arrow keys.
     // 5× Down from null: press 1 selects 0, presses 2-5 advance to 1,2,3,4 → selected = 4.
-    for (0..5) |_| _ = list.control.on_key.?(&list.control, 0x28);
+    for (0..5) |_| _ = list.control.on_key.?(&list.control, 0xF003);
     try testing.expectEqual(@as(?usize, 4), list.selectedIndex());
     // Row 4 at y=4, h=1: bottom=5 > scroll_y(0)+vp_h(3)=3. ensureVisible → scroll_y = 5-3 = 2.
     try testing.expectEqual(@as(u16, 2), sv.scroll_y); // viewport now shows rows 2..4
@@ -802,19 +802,19 @@ test "List native nav: arrow-up at list bottom moves selection within viewport b
     _ = list.control.measure(.{ .w = 200, .h = 40 }, nativeCtx()); // 3 rows visible
     list.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 40 });
     // Navigate DOWN to the last item via arrow keys.
-    for (0..10) |_| _ = list.control.on_key.?(&list.control, 0x28);
+    for (0..10) |_| _ = list.control.on_key.?(&list.control, 0xF003);
     try testing.expectEqual(@as(?usize, 9), list.selectedIndex());
     try testing.expectEqual(@as(usize, 7), list.scroll_top); // viewport [7,8,9]
     // UP press 1: selection moves 9→8, stays within viewport — scroll_top must NOT change.
-    _ = list.control.on_key.?(&list.control, 0x26);
+    _ = list.control.on_key.?(&list.control, 0xF002);
     try testing.expectEqual(@as(?usize, 8), list.selectedIndex());
     try testing.expectEqual(@as(usize, 7), list.scroll_top); // still [7,8,9]
     // UP press 2: selection moves 8→7 (viewport top) — scroll_top must still NOT change.
-    _ = list.control.on_key.?(&list.control, 0x26);
+    _ = list.control.on_key.?(&list.control, 0xF002);
     try testing.expectEqual(@as(?usize, 7), list.selectedIndex());
     try testing.expectEqual(@as(usize, 7), list.scroll_top); // still [7,8,9], sel at top
     // UP press 3: selection moves 7→6 (leaves the viewport top) — scroll_top advances by 1.
-    _ = list.control.on_key.?(&list.control, 0x26);
+    _ = list.control.on_key.?(&list.control, 0xF002);
     try testing.expectEqual(@as(?usize, 6), list.selectedIndex());
     try testing.expectEqual(@as(usize, 6), list.scroll_top); // now [6,7,8]
 }
@@ -837,19 +837,19 @@ test "List.follow_sv: arrow-up at list bottom moves selection within viewport be
     _ = sv.control.measure(.{ .w = 4, .h = 3 }, core.layout.cell); // viewport 3 rows
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 3 });
     // Navigate DOWN to the last item via arrow keys.
-    for (0..10) |_| _ = list.control.on_key.?(&list.control, 0x28);
+    for (0..10) |_| _ = list.control.on_key.?(&list.control, 0xF003);
     try testing.expectEqual(@as(?usize, 9), list.selectedIndex());
     try testing.expectEqual(@as(u16, 7), sv.scroll_y); // viewport [7,8,9]
     // UP press 1: selection moves 9→8, within viewport — scroll_y must NOT change.
-    _ = list.control.on_key.?(&list.control, 0x26);
+    _ = list.control.on_key.?(&list.control, 0xF002);
     try testing.expectEqual(@as(?usize, 8), list.selectedIndex());
     try testing.expectEqual(@as(u16, 7), sv.scroll_y); // still [7,8,9]
     // UP press 2: selection moves 8→7 (viewport top) — scroll_y must still NOT change.
-    _ = list.control.on_key.?(&list.control, 0x26);
+    _ = list.control.on_key.?(&list.control, 0xF002);
     try testing.expectEqual(@as(?usize, 7), list.selectedIndex());
     try testing.expectEqual(@as(u16, 7), sv.scroll_y); // still [7,8,9]
     // UP press 3: selection moves 7→6 (leaves viewport top) — scroll_y advances to 6.
-    _ = list.control.on_key.?(&list.control, 0x26);
+    _ = list.control.on_key.?(&list.control, 0xF002);
     try testing.expectEqual(@as(?usize, 6), list.selectedIndex());
     try testing.expectEqual(@as(u16, 6), sv.scroll_y); // now [6,7,8]
 }

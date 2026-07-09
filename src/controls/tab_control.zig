@@ -185,12 +185,12 @@ pub const TabControl = struct {
         const cur = self.selectedIndex();
         switch (key) {
             // Arrow Left / 'h' (vi-style) — previous tab (clamped, no wrap)
-            0x25, 'h' => {
+            0xF004, 'h' => {
                 if (cur > 0) self.setSelected(cur - 1);
                 return true;
             },
             // Arrow Right / 'l' — next tab (clamped, no wrap)
-            0x27, 'l' => {
+            0xF005, 'l' => {
                 if (cur + 1 < self.pages.len) self.setSelected(cur + 1);
                 return true;
             },
@@ -497,15 +497,15 @@ test "TabControl: Left/Right switch the selected tab (clamped, no wrap)" {
     });
     try testing.expectEqual(@as(usize, 0), tc.selectedIndex());
     // Left at the first tab is consumed (a tabbed container owns the arrow) but clamps — no movement.
-    try testing.expect(tc.control.on_key.?(&tc.control, 0x25));
+    try testing.expect(tc.control.on_key.?(&tc.control, 0xF004));
     try testing.expectEqual(@as(usize, 0), tc.selectedIndex());
-    try testing.expect(tc.control.on_key.?(&tc.control, 0x27)); // Right → tab 1
+    try testing.expect(tc.control.on_key.?(&tc.control, 0xF005)); // Right → tab 1
     try testing.expectEqual(@as(usize, 1), tc.selectedIndex());
-    try testing.expect(tc.control.on_key.?(&tc.control, 0x27)); // Right → tab 2
+    try testing.expect(tc.control.on_key.?(&tc.control, 0xF005)); // Right → tab 2
     try testing.expectEqual(@as(usize, 2), tc.selectedIndex());
-    try testing.expect(tc.control.on_key.?(&tc.control, 0x27)); // Right at the last tab: clamped
+    try testing.expect(tc.control.on_key.?(&tc.control, 0xF005)); // Right at the last tab: clamped
     try testing.expectEqual(@as(usize, 2), tc.selectedIndex());
-    try testing.expect(tc.control.on_key.?(&tc.control, 0x25)); // Left → tab 1
+    try testing.expect(tc.control.on_key.?(&tc.control, 0xF004)); // Left → tab 1
     try testing.expectEqual(@as(usize, 1), tc.selectedIndex());
 }
 
@@ -535,7 +535,7 @@ test "TabControl: a bound Signal drives the selection (reactive)" {
     // children() = [tabA_stub, tabB_stub, page_content]; page is at index 2.
     try testing.expectEqual(&a.control, tc.control.vtable.children(&tc.control)[2]);
     // switching via the key writes the signal…
-    _ = tc.control.on_key.?(&tc.control, 0x27); // Right
+    _ = tc.control.on_key.?(&tc.control, 0xF005); // Right
     try testing.expectEqual(@as(usize, 1), sig.get());
     try testing.expectEqual(&b.control, tc.control.vtable.children(&tc.control)[2]);
     // …and writing the signal directly drives the selection too
