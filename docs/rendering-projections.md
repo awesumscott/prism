@@ -1,7 +1,8 @@
 # prism rendering projections — cell, self-pixel, native-widget
 
-`[exploration]` — captures the design space for how prism's one retained tree reaches a screen, and what
-each path costs. Decision record, not a commitment. Companion to the toolkit thesis in
+`[built]` — how prism's one retained tree reaches a screen: cell/terminal, cell-on-framebuffer, and the
+native-widget dual-mode arc (Projection 2) are shipped; native OS-hosted widgets (Projection 3) remain an
+explored, unbuilt side-arc (marked inline below). Companion to the toolkit thesis in
 `../../../docs/design/semantic-ui.md`. Red-teamed 2026-06-19 (record at the end); the body below is the
 post-red-team version.
 

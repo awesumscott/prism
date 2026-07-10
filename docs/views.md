@@ -1,8 +1,9 @@
 # prism Views — cohesive, separately-authored UI units
 
-`[exploration]` — how a chunk of UI becomes a reusable unit written in its own file, bound to a typed
-view-model. Decision record, not a commitment. Companion to `../../../docs/design/semantic-ui.md` (the
-thesis) and `rendering-projections.md`. Red-teamed 2026-06-19 (record at the end).
+`[built]` — how a chunk of UI becomes a reusable unit written in its own file, bound to a typed
+view-model; the View pattern is landed and proven (progman's `ProgmanVM`/`LaunchPaneView`/
+`ProcessesPaneView`). Companion to `../../../docs/design/semantic-ui.md` (the thesis) and
+`rendering-projections.md`. Red-teamed 2026-06-19 (record at the end).
 
 **Follow-ups BUILT 2026-06-19** (the red-team's three blockers/seriouses): `Signal.unsubscribe` +
 idempotent `subscribe` + `TextBlock.unbind` (View teardown is now possible → swap unblocked); the
@@ -176,13 +177,11 @@ the View at a fixed address, drive a command (`vm.increment()`), and assert via 
 
 ## Open questions / sequencing
 
-1. **Command→VM ergonomics** — ✅ RESOLVED: `Action.handler`/`on_change` carry `Control.ctx`
-   (`?*anyopaque`), set at wire time; the View `@ptrCast`s it. No `@fieldParentPtr`, nesting-safe.
-- **Signal teardown** — ✅ BUILT: `Signal.unsubscribe` + `TextBlock.unbind` + idempotent `subscribe` +
-  asserted overflow. (A `View.deinit` that walks its controls calling `unbind` is the convenience to add
-  with the first swap consumer.)
-- **The list allocator** — ✅ BUILT as `List` (arena-allocated rows; the first allocator-as-service). The
-  broader `Context{ vm, services }` bundle stays deferred until a *second* service (router/command bus).
+(Command→VM ergonomics, signal teardown, and the list allocator — the doc's original open questions —
+are resolved and stated as built where they belong above: "Bindings + commands", "Lifecycle, ownership,
+and the limits of 'swap'", and the "services bundle" note; `annex/prism/CHANGELOG.md` 2026-06-19 has the
+landed record.)
+
 - **Still open:** reusable generic Views — `View(comptime VM: type)` + a duck-typed VM interface for
   library-provided Views (a generic `Form`, a richer `List(comptime T)` with a per-item row factory), vs
   always app-authored.
