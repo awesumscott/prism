@@ -33,9 +33,10 @@ fn projectWalk(node: *const Control, caps: CapSet, visitor: anytype) bool {
 }
 
 /// Project `node` under `caps` into `sink`:
-///   sink.open(role, name, state, actions, caps) — an observable node (actions still cap-attenuated)
-///   sink.tomb(role)                              — an unobservable-but-tombstoned node (a sealed marker)
-///   sink.close(role)                             — end of an opened node's children
+///   sink.open(role, name, id, state, actions, caps) — an observable node (actions still cap-attenuated;
+///                                                     `id` = the author-assigned automation id, "" = none)
+///   sink.tomb(role)                                  — an unobservable-but-tombstoned node (a sealed marker)
+///   sink.close(role)                                 — end of an opened node's children
 /// Observable iff the viewer holds `observe_cap` (PUBLIC = always). Unobservable + untombstoned ⇒
 /// omitted entirely (silence), and its whole subtree with it. Drives the shared `projectWalk`.
 pub fn semanticView(node: *const Control, caps: CapSet, sink: anytype) void {
@@ -43,7 +44,7 @@ pub fn semanticView(node: *const Control, caps: CapSet, sink: anytype) void {
         s: @TypeOf(sink),
         caps: CapSet, // carried in the visitor (Zig has no capturing closures)
         fn open(self: @This(), n: *const Control) bool {
-            self.s.open(n.role, n.name, n.sem_state, n.actions, self.caps);
+            self.s.open(n.role, n.name, n.id, n.sem_state, n.actions, self.caps);
             return false;
         }
         fn tomb(self: @This(), n: *const Control) bool {
@@ -94,6 +95,39 @@ pub fn resolveProjected(node: *Control, caps: CapSet, ordinal: usize) ?*Control 
         }
     };
     var r = Resolver{ .target = ordinal };
+    _ = projectWalk(node, caps, &r);
+    return r.hit;
+}
+
+/// Resolve an author-assigned automation id to its `*Control` under `caps`, or null. The ACT-address
+/// twin of `resolveProjected` for the id-addressed act wire (Enix semantic-ui.md §Relocation, ruled
+/// 2026-07-10): the executor resolves the SAME id the gate resolved in the published snapshot, in its
+/// own live tree. Shares `projectWalk` — one walk, one redaction predicate, so a node the viewer can't
+/// observe is unresolvable BY CONSTRUCTION (its id never enters the projection). Matching is exact
+/// bytes; only OPENED (observable) nodes match — a tombstoned redacted node discloses existence, never
+/// its id (the tomb wire event carries role only). An empty `id` never matches (id-less nodes are not
+/// act-addressable). First match wins in-process; cross-process ambiguity is unrepresentable because
+/// the consumer's stream validator rejects duplicate-id streams wholesale.
+pub fn resolveById(node: *Control, caps: CapSet, id: []const u8) ?*Control {
+    if (id.len == 0) return null;
+    const Resolver = struct {
+        target: []const u8,
+        hit: ?*Control = null,
+        fn open(self: *@This(), n: *const Control) bool {
+            if (std.mem.eql(u8, n.id, self.target)) {
+                self.hit = @constCast(n);
+                return true; // stop the walk at the match
+            }
+            return false;
+        }
+        fn tomb(_: *@This(), _: *const Control) bool {
+            return false; // a sealed node's id is not disclosed, so it is not addressable
+        }
+        fn close(_: *@This(), _: *const Control) bool {
+            return false;
+        }
+    };
+    var r = Resolver{ .target = id };
     _ = projectWalk(node, caps, &r);
     return r.hit;
 }
@@ -242,6 +276,44 @@ test "resolveProjected: READ and INVOKE address the IDENTICAL node set (one walk
         try testing.expectEqual(own_seen.nodes[i], resolveProjected(&panel.control, .{ .held = &.{SECRET} }, i));
     }
     try testing.expectEqual(&sec.control, resolveProjected(&panel.control, .{ .held = &.{SECRET} }, 2).?);
+}
+
+test "resolveById: the id resolves under the SAME redaction predicate as the projection" {
+    const SECRET: Cap = 5;
+    var run = TextBlock.init("Run");
+    run.control.role = .button;
+    run.control.name = "Run";
+    run.control.id = "run";
+    run.control.actions = &.{.{ .verb = .invoke }};
+    var sec = TextBlock.init("k");
+    sec.control.role = .field;
+    sec.control.name = "API key";
+    sec.control.id = "apikey";
+    sec.control.observe_cap = SECRET; // redacted from a capless viewer
+    var panel = StackPanel.init(&.{ &run.control, &sec.control });
+
+    // A PUBLIC viewer resolves the public id, and CANNOT resolve a redacted node's id — the id never
+    // entered its projection (structurally unaddressable, the same guarantee ordinals had).
+    try testing.expectEqual(&run.control, resolveById(&panel.control, .{}, "run").?);
+    try testing.expect(resolveById(&panel.control, .{}, "apikey") == null);
+    // The SECRET holder resolves it — same walk, same predicate, wider caps.
+    try testing.expectEqual(&sec.control, resolveById(&panel.control, .{ .held = &.{SECRET} }, "apikey").?);
+    // An unknown id and the empty id resolve to nothing (id-less nodes are not act-addressable).
+    try testing.expect(resolveById(&panel.control, .{}, "nope") == null);
+    try testing.expect(resolveById(&panel.control, .{}, "") == null);
+}
+
+test "resolveById: a tombstoned redacted node's id is NOT addressable (existence-disclosure only)" {
+    const SECRET: Cap = 8;
+    var pw = TextBlock.init("k");
+    pw.control.role = .field;
+    pw.control.name = "password";
+    pw.control.id = "pw";
+    pw.control.observe_cap = SECRET;
+    pw.control.tombstone = true; // sealed marker: role only, never the id
+    var panel = StackPanel.init(&.{&pw.control});
+    try testing.expect(resolveById(&panel.control, .{}, "pw") == null); // sealed ⇒ unaddressable
+    try testing.expectEqual(&pw.control, resolveById(&panel.control, .{ .held = &.{SECRET} }, "pw").?);
 }
 
 test "resolveProjected: same-name nodes are DISAMBIGUATED by ordinal (the name-walk ambiguity is gone)" {

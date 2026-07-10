@@ -23,6 +23,7 @@ const Action = core.Action;
 const CapSet = core.CapSet;
 const Verb = core.Verb;
 const FixedBuf = core.FixedBuf;
+pub const ID_MAX = core.ID_MAX; // max automation-id bytes on the wire (re-exported for readers)
 
 /// The typed event tag. A projection is a pre-order stream of these, mirroring the open/tomb/close
 /// shape `semanticView` drives — but as a value an agent reads, not a rendered line.
@@ -37,6 +38,9 @@ pub const Event = struct {
     role: Role = .group,
     state: State = .{},
     name: []const u8 = "",
+    /// The author-assigned automation id ("" = none) — the act-wire address (`Control.id`). Only an
+    /// `open` event carries one; a tomb never does (a sealed node's id is not disclosed).
+    id: []const u8 = "",
     verbs: []const Verb = &.{},
 };
 
@@ -97,11 +101,18 @@ pub const SemanticWire = struct {
     // into stable backing for the sink's lifetime (the projection's `actions` slice is transient).
     verb_buf: [MAX_EVENTS][MAX_VERBS]Verb = undefined,
     overflowed: bool = false, // an event/name/verb didn't fit — the projection exceeded the bounds
+    bad_id: bool = false, // an authoring defect: an actable node without a usable id, or an oversize id
 
-    /// Project-sink: an observable node. Records a typed `open` event with the role/state/name and the
-    /// cap-ATTENUATED verbs (only those `caps` satisfies). The name is copied into the arena so the
-    /// event outlives the walk; a clamp on any bound sets `overflowed` (the reader can see truncation).
-    pub fn open(self: *SemanticWire, role: Role, name: []const u8, state: State, actions: []const Action, caps: CapSet) void {
+    /// Project-sink: an observable node. Records a typed `open` event with the role/state/name/id and
+    /// the cap-ATTENUATED verbs (only those `caps` satisfies). Name and id are copied into the arena so
+    /// the event outlives the walk; a clamp on any bound sets `overflowed` (the reader can see truncation).
+    ///
+    /// THE ID AUTHORING GATE (semantic-ui.md §Relocation, ruled 2026-07-10) is enforced HERE, at emit:
+    /// an ACTION-BEARING node whose id is missing or over `ID_MAX` is an authoring defect — its verbs
+    /// are NOT disclosed (an unaddressable control must never be advertised as actable: fail-closed)
+    /// and the stream is flagged `FLAG_BAD_ID`. An oversize id on ANY node is dropped whole, never
+    /// truncated (a clipped id could collide with a sibling's), and likewise flagged.
+    pub fn open(self: *SemanticWire, role: Role, name: []const u8, id: []const u8, state: State, actions: []const Action, caps: CapSet) void {
         if (self.n >= MAX_EVENTS) {
             self.overflowed = true;
             return;
@@ -112,20 +123,36 @@ pub const SemanticWire = struct {
         const stored = self.names.slice()[start..self.names.len];
         if (stored.len != name.len) self.overflowed = true; // the arena clamped
 
+        // The id: validate, then copy into the same arena (same lifetime rules as the name).
+        const id_ok = id.len > 0 and id.len <= ID_MAX;
+        if (id.len > ID_MAX) self.bad_id = true; // oversize ⇒ dropped whole + flagged
+        var stored_id: []const u8 = "";
+        if (id_ok) {
+            const istart = self.names.len;
+            self.names.put(id);
+            stored_id = self.names.slice()[istart..self.names.len];
+            if (stored_id.len != id.len) self.overflowed = true; // the arena clamped
+        }
+
         // Attenuate verbs by cap — the SAME rule SemanticText applies, but as typed enum values: a
         // verb whose cap the viewer doesn't hold is NEVER emitted (so a hidden action can't be replayed).
+        // The id gate rides in front: an actable node with no usable id discloses NO verbs at all.
         var vbuf = &self.verb_buf[self.n];
         var vn: usize = 0;
-        for (actions) |a| {
-            if (!caps.has(a.cap)) continue; // unheld ⇒ omit (attenuation = part of the projection)
-            if (vn >= MAX_VERBS) {
-                self.overflowed = true;
-                break;
+        if (actions.len > 0 and !id_ok) {
+            self.bad_id = true; // actable but unaddressable — refuse to advertise it as actable
+        } else {
+            for (actions) |a| {
+                if (!caps.has(a.cap)) continue; // unheld ⇒ omit (attenuation = part of the projection)
+                if (vn >= MAX_VERBS) {
+                    self.overflowed = true;
+                    break;
+                }
+                vbuf[vn] = a.verb;
+                vn += 1;
             }
-            vbuf[vn] = a.verb;
-            vn += 1;
         }
-        self.events[self.n] = .{ .kind = .open, .role = role, .state = state, .name = stored, .verbs = vbuf[0..vn] };
+        self.events[self.n] = .{ .kind = .open, .role = role, .state = state, .name = stored, .id = stored_id, .verbs = vbuf[0..vn] };
         self.n += 1;
     }
 
@@ -159,21 +186,28 @@ pub const SemanticWire = struct {
     /// event/name/verb didn't fit a `FixedBuf` bound) ACROSS the wire — without it, a clamp is silent to a
     /// reader paging the bytes, so it can't tell a short tree from a truncated one (the A4 surfacing gap).
     pub const FLAG_TRUNCATED: u8 = 1 << 0;
+    /// An authoring defect was refused at emit: an action-bearing node lacked a usable automation id (its
+    /// verbs were withheld), or a node's id exceeded `ID_MAX` (dropped whole). Surfaced so a consumer/test
+    /// can tell "this tree is honestly verb-less" from "this tree's author forgot an id".
+    pub const FLAG_BAD_ID: u8 = 1 << 1;
 
     /// Serialize the buffered events into `out` as a compact byte stream the transport pages. Layout:
-    ///   [flags:u8] then, per event: [kind:u8][role:u8][state:u8][name_len:u8][name…][verb_count:u8][verb:u8…]
-    /// (tomb/close carry name_len=0, verb_count=0). The leading `flags` byte surfaces truncation
-    /// (`FLAG_TRUNCATED` ⇒ the projection overflowed a bound and the tail was clamped) so the reader learns
-    /// of a silent drop. Returns the byte count written, clamped to `out.len` — a stream longer than one
-    /// chunk is the wire's to page (it serializes once, then ships windows of the result). The crucial
-    /// property: this only ever writes events the projection RECORDED, so a redacted subtree's bytes are
-    /// absent because they were never `open`ed (omit-before-serialize).
+    ///   [flags:u8] then, per event:
+    ///   [kind:u8][role:u8][state:u8][name_len:u8][name…][id_len:u8][id…][verb_count:u8][verb:u8…]
+    /// (tomb/close carry name_len=0, id_len=0, verb_count=0). The leading `flags` byte surfaces truncation
+    /// (`FLAG_TRUNCATED` ⇒ the projection overflowed a bound and the tail was clamped) and the id
+    /// authoring gate (`FLAG_BAD_ID`) so the reader learns of a silent drop. Returns the byte count
+    /// written, clamped to `out.len` — a stream longer than one chunk is the wire's to page (it serializes
+    /// once, then ships windows of the result). The crucial property: this only ever writes events the
+    /// projection RECORDED, so a redacted subtree's bytes are absent because they were never `open`ed
+    /// (omit-before-serialize).
     pub fn serialize(self: *const SemanticWire, out: []u8) usize {
         // Track truncation locally: starts from `overflowed` (an event/name/verb didn't fit the
         // sink's FixedBuf bounds) and gains a second source — names stored in the arena that are
         // longer than 255 bytes (the u8 wire field max) get clamped HERE, not in `open`. A name in
         // the range (255, NAME_CAP] fits the arena so `overflowed` stays false, but the wire byte
         // only holds 255 chars — the clamp must still raise FLAG_TRUNCATED so the reader learns.
+        // (Ids never hit that clamp: `open` bounds them to ID_MAX ≤ 255 or drops them.)
         var trunc = self.overflowed;
         var w: usize = 0;
         const put = struct {
@@ -192,10 +226,15 @@ pub const SemanticWire = struct {
             put(out, &w, nl);
             var i: usize = 0;
             while (i < nl) : (i += 1) put(out, &w, e.name[i]);
+            put(out, &w, @intCast(e.id.len)); // ≤ ID_MAX by the open() gate
+            for (e.id) |c| put(out, &w, c);
             put(out, &w, @intCast(e.verbs.len));
             for (e.verbs) |v| put(out, &w, verbId(v));
         }
-        if (out.len > 0) out[0] = if (trunc) FLAG_TRUNCATED else 0; // finalize the flags byte
+        var flags: u8 = 0;
+        if (trunc) flags |= FLAG_TRUNCATED;
+        if (self.bad_id) flags |= FLAG_BAD_ID;
+        if (out.len > 0) out[0] = flags; // finalize the flags byte
         return @min(w, out.len); // bytes actually written (clamped); the true length is tracked by w
     }
 
@@ -206,12 +245,36 @@ pub const SemanticWire = struct {
         for (self.events[0..self.n]) |e| {
             w += 4; // kind, role, state, name_len
             w += @min(e.name.len, 255);
+            w += 1; // id_len
+            w += e.id.len;
             w += 1; // verb_count
             w += e.verbs.len;
         }
         return w;
     }
 };
+
+/// Validate that every `open` event's non-empty id is UNIQUE within the stream — the consumer-side half
+/// of the id contract (semantic-ui.md §Relocation): a duplicate id makes "which one did you mean"
+/// ambiguous, so the consumer rejects the WHOLE stream fail-closed rather than tiebreaking. Walks only
+/// as far as the stream decodes — pair with a full-decode validity check (the store's `decodes`). More
+/// distinct ids than `MAX_EVENTS` (impossible for an honest producer, whose sink is so bounded) is also
+/// a reject: a stream too big to validate is not validated-by-assumption.
+pub fn streamIdsUnique(buf: []const u8) bool {
+    var ids: [MAX_EVENTS][]const u8 = undefined;
+    var n: usize = 0;
+    var rd = Reader.init(buf);
+    while (rd.next()) |e| {
+        if (e.kind != .open or e.id.len == 0) continue;
+        for (ids[0..n]) |seen| {
+            if (std.mem.eql(u8, seen, e.id)) return false; // duplicate ⇒ reject wholesale
+        }
+        if (n >= ids.len) return false; // more ids than any honest producer can emit
+        ids[n] = e.id; // points into `buf` — stable for this walk
+        n += 1;
+    }
+    return true;
+}
 
 /// A reader that walks a serialized event stream back into typed `Event`s — the consuming twin of
 /// `SemanticWire.serialize`, for the agent/test side. Names point INTO the source buffer (no copy).
@@ -223,16 +286,27 @@ pub const Reader = struct {
     /// follow are a PREFIX of the projection (the tail was dropped at a `FixedBuf` bound). A consumer can
     /// flag the view as partial rather than treating a clamped tree as complete (the A4 surfacing).
     truncated: bool = false,
+    /// True iff the producer refused an id authoring defect (`FLAG_BAD_ID`): an actable node's verbs
+    /// were withheld for want of a usable id, or an oversize id was dropped.
+    bad_id: bool = false,
 
     pub fn init(buf: []const u8) Reader {
         // Consume the leading flags byte (see SemanticWire.serialize). An empty stream has no header — then
-        // there were no events and nothing was truncated, so `truncated` stays false and `pos` stays 0.
+        // there were no events and nothing was truncated, so the flags stay false and `pos` stays 0.
         if (buf.len == 0) return .{ .buf = buf };
-        return .{ .buf = buf, .pos = 1, .truncated = (buf[0] & SemanticWire.FLAG_TRUNCATED) != 0 };
+        return .{
+            .buf = buf,
+            .pos = 1,
+            .truncated = (buf[0] & SemanticWire.FLAG_TRUNCATED) != 0,
+            .bad_id = (buf[0] & SemanticWire.FLAG_BAD_ID) != 0,
+        };
     }
 
-    /// Decode the next event, or null at end / on a truncated record. The returned `Event.verbs` points
-    /// into this reader's own `verb_scratch`, so consume it before the next `next()`.
+    /// Decode the next event, or null at end / on a truncated record. An `id_len` over `ID_MAX` is a
+    /// malformed record (no honest producer emits one — see the open() gate), so it fails the decode
+    /// exactly like a garbage enum tag: fail-closed, never "best effort". The returned `Event.verbs`
+    /// points into this reader's own `verb_scratch`, so consume it before the next `next()`; `name`/`id`
+    /// point into the source buffer.
     pub fn next(self: *Reader) ?Event {
         if (self.pos + 4 > self.buf.len) return null;
         const kind = checkedEnum(EventKind, self.buf[self.pos]) orelse return null;
@@ -244,6 +318,13 @@ pub const Reader = struct {
         const name = self.buf[p .. p + nl];
         p += nl;
         if (p >= self.buf.len) return null;
+        const il: usize = self.buf[p];
+        p += 1;
+        if (il > ID_MAX) return null; // malformed: no honest producer emits an oversize id
+        if (p + il > self.buf.len) return null;
+        const id = self.buf[p .. p + il];
+        p += il;
+        if (p >= self.buf.len) return null;
         const vc: usize = self.buf[p];
         p += 1;
         if (p + vc > self.buf.len or vc > self.verb_scratch.len) return null;
@@ -253,7 +334,7 @@ pub const Reader = struct {
         }
         p += vc;
         self.pos = p;
-        return .{ .kind = kind, .role = role, .state = state, .name = name, .verbs = self.verb_scratch[0..vn] };
+        return .{ .kind = kind, .role = role, .state = state, .name = name, .id = id, .verbs = self.verb_scratch[0..vn] };
     }
 };
 
@@ -274,6 +355,7 @@ fn buildFixture(save: *TextBlock, secret: *TextBlock, kids: *[2]*Control, form: 
     save.* = TextBlock.init("Run");
     save.control.role = .button;
     save.control.name = "Run";
+    save.control.id = "run"; // actable ⇒ the authoring gate requires an id
     save.control.actions = &.{.{ .verb = .invoke }}; // PUBLIC action
     secret.* = TextBlock.init("k");
     secret.control.role = .field;
@@ -346,6 +428,7 @@ test "SemanticWire: an attenuated verb is omitted from the wire (a hidden action
     var btn = TextBlock.init("Delete");
     btn.control.role = .button;
     btn.control.name = "Delete";
+    btn.control.id = "delete";
     btn.control.actions = &.{.{ .verb = .invoke, .cap = ADMIN }}; // gated action
 
     var capless = SemanticWire{};
@@ -392,6 +475,7 @@ test "SemanticWire A4: MAX_VERBS covers the full Verb cardinality (no verb under
     var btn = TextBlock.init("All");
     btn.control.role = .button;
     btn.control.name = "All";
+    btn.control.id = "all";
     // One action per Verb, all gated on the same held cap — a node that legitimately offers every verb.
     const acts = [_]Action{
         .{ .verb = .invoke, .cap = ALLCAP },
@@ -492,7 +576,8 @@ test "SemanticWire: serialize → Reader round-trips the typed event stream" {
     const n = sink.serialize(&buf);
     try testing.expectEqual(sink.serializedLen(), n); // it fit; len matches
 
-    // Decode it back and assert the button + its verb survive the byte trip as typed values.
+    // Decode it back and assert the button + its verb + its automation id survive the byte trip as
+    // typed values (the id is the act-wire address — it MUST round-trip byte-exactly).
     var rd = Reader.init(buf[0..n]);
     var saw_button_invoke = false;
     var count: usize = 0;
@@ -501,9 +586,101 @@ test "SemanticWire: serialize → Reader round-trips the typed event stream" {
         if (e.kind == .open and e.role == .button and std.mem.eql(u8, e.name, "Run")) {
             try testing.expectEqual(@as(usize, 1), e.verbs.len);
             try testing.expectEqual(Verb.invoke, e.verbs[0]);
+            try testing.expectEqualStrings("run", e.id);
             saw_button_invoke = true;
         }
     }
     try testing.expectEqual(sink.n, count); // every emitted event decoded
     try testing.expect(saw_button_invoke);
+}
+
+test "SemanticWire id gate: an actable node without an id is never advertised as actable" {
+    // The authoring gate (semantic-ui.md §Relocation): an action-bearing node with no id cannot be
+    // addressed over the act wire, so disclosing its verbs would advertise an act nobody can request.
+    // The sink withholds the verbs (fail-closed) and flags the stream so the defect is visible.
+    var btn = TextBlock.init("Run");
+    btn.control.role = .button;
+    btn.control.name = "Run";
+    btn.control.actions = &.{.{ .verb = .invoke }}; // PUBLIC action — but NO id
+    var sink = SemanticWire{};
+    semanticView(&btn.control, .{}, &sink);
+    try testing.expect(sink.bad_id);
+    try testing.expectEqual(@as(usize, 0), sink.events[0].verbs.len); // verbs withheld
+
+    var buf: [128]u8 = undefined;
+    const n = sink.serialize(&buf);
+    try testing.expect((buf[0] & SemanticWire.FLAG_BAD_ID) != 0);
+    const rd = Reader.init(buf[0..n]);
+    try testing.expect(rd.bad_id); // the reader surfaces the defect
+
+    // REVERT-PROOF: the same node WITH an id keeps its verbs and raises no flag.
+    var ok_btn = TextBlock.init("Run");
+    ok_btn.control.role = .button;
+    ok_btn.control.name = "Run";
+    ok_btn.control.id = "run";
+    ok_btn.control.actions = &.{.{ .verb = .invoke }};
+    var ok_sink = SemanticWire{};
+    semanticView(&ok_btn.control, .{}, &ok_sink);
+    try testing.expect(!ok_sink.bad_id);
+    try testing.expectEqual(@as(usize, 1), ok_sink.events[0].verbs.len);
+    var ok_buf: [128]u8 = undefined;
+    const ok_n = ok_sink.serialize(&ok_buf);
+    try testing.expect((ok_buf[0] & SemanticWire.FLAG_BAD_ID) == 0);
+    try testing.expect(!Reader.init(ok_buf[0..ok_n]).bad_id);
+}
+
+test "SemanticWire id gate: an oversize id is dropped whole (never truncated) and flagged" {
+    // Truncating an id could collide it with a sibling's — so an over-ID_MAX id is dropped entirely.
+    // On an actable node that also withholds the verbs (unaddressable ⇒ not advertised).
+    var big_id: [ID_MAX + 1]u8 = undefined;
+    @memset(&big_id, 'q');
+    var btn = TextBlock.init("Run");
+    btn.control.role = .button;
+    btn.control.name = "Run";
+    btn.control.id = &big_id;
+    btn.control.actions = &.{.{ .verb = .invoke }};
+    var sink = SemanticWire{};
+    semanticView(&btn.control, .{}, &sink);
+    try testing.expect(sink.bad_id);
+    try testing.expectEqual(@as(usize, 0), sink.events[0].id.len); // dropped, not clipped
+    try testing.expectEqual(@as(usize, 0), sink.events[0].verbs.len);
+
+    // A malformed stream CLAIMING an oversize id fails decode outright (fail-closed hostile bytes):
+    // header + one event whose id_len says ID_MAX+1.
+    var crafted = [_]u8{0} ** 16;
+    crafted[0] = 0; // flags
+    crafted[1] = @intFromEnum(EventKind.open);
+    crafted[2] = @intFromEnum(Role.button);
+    crafted[3] = 0; // state
+    crafted[4] = 0; // name_len
+    crafted[5] = ID_MAX + 1; // id_len over the bound ⇒ malformed
+    var rd = Reader.init(&crafted);
+    try testing.expect(rd.next() == null);
+}
+
+test "streamIdsUnique: duplicate open-event ids reject the stream; distinct ids pass" {
+    var a = TextBlock.init("A");
+    a.control.role = .button;
+    a.control.name = "A";
+    a.control.id = "go";
+    a.control.actions = &.{.{ .verb = .invoke }};
+    var b = TextBlock.init("B");
+    b.control.role = .button;
+    b.control.name = "B";
+    b.control.id = "go"; // DUPLICATE of a's id
+    b.control.actions = &.{.{ .verb = .invoke }};
+    var panel = StackPanel.init(&.{ &a.control, &b.control });
+    var sink = SemanticWire{};
+    semanticView(&panel.control, .{}, &sink);
+    var buf: [256]u8 = undefined;
+    const n = sink.serialize(&buf);
+    try testing.expect(!streamIdsUnique(buf[0..n])); // ambiguity ⇒ reject wholesale
+
+    // REVERT-PROOF: distinct ids validate (and id-less non-actable nodes don't count as duplicates).
+    b.control.id = "stop";
+    var sink2 = SemanticWire{};
+    semanticView(&panel.control, .{}, &sink2);
+    var buf2: [256]u8 = undefined;
+    const n2 = sink2.serialize(&buf2);
+    try testing.expect(streamIdsUnique(buf2[0..n2]));
 }

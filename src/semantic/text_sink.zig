@@ -17,7 +17,9 @@ pub const SemanticText = struct {
         var i: usize = 0;
         while (i < self.depth) : (i += 1) self.buf.put("  ");
     }
-    pub fn open(self: *SemanticText, role: Role, name: []const u8, state: State, actions: []const Action, caps: CapSet) void {
+    // The automation `id` is deliberately not rendered — this is the human-facing outline; the id is
+    // the machine address (the wire sink carries it).
+    pub fn open(self: *SemanticText, role: Role, name: []const u8, _: []const u8, state: State, actions: []const Action, caps: CapSet) void {
         self.indent();
         self.buf.put(@tagName(role));
         if (name.len > 0) {

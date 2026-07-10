@@ -8,6 +8,34 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — author-assigned automation ids on the semantic wire (2026-07-10, `main`)
+Prism gate green (1272 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). The prism half of the
+Enix act-leg text-id ruling (`../../docs/design/semantic-ui.md` §Relocation, ruled 2026-07-10 off the
+act-leg gate red-team) — the cross-process act address becomes an author-assigned text id instead of a
+positional ordinal.
+- **`Control.id`** (`src/core/control.zig`): the author-assigned automation id, ≤ **`ID_MAX`=16** bytes;
+  REQUIRED on an action-bearing node, optional elsewhere. The authoring contract: stable across runs and
+  app versions — the published ids ARE the app's declared automation API. Scope ruling: the requirement
+  binds AUTHOR-facing controls only; a composite's library-generated internal affordances (stepper +/−,
+  tab scroll arrows) carry no ids and stay wire-invisible — the composite's own semantic verb is its
+  automation API.
+- **The id rides the projection**: `semanticView` passes it to every sink (`open` gains an `id` param;
+  the text/a11y sinks discard it — they read content, they don't address it); `SemanticWire.serialize`
+  emits `[id_len][id…]` after the name in each open event; `Reader` decodes it fail-closed (an id_len
+  over `ID_MAX` kills the decode like a garbage enum tag — no honest producer emits one).
+- **The id authoring gate, enforced at emit** (`wire_sink.open`): an actable node with a missing or
+  oversize id has its verbs WITHHELD (an unaddressable control is never advertised as actable —
+  fail-closed) and the stream is flagged `FLAG_BAD_ID`; an oversize id is dropped whole, never truncated
+  (a clipped id could collide with a sibling's). Surfaced on `Reader.bad_id`.
+- **`resolveById`** (`src/semantic/projection.zig`): the executor-side twin of `resolveProjected` —
+  resolves an id to its `*Control` through the SAME `projectWalk` redaction predicate (one walk, one
+  predicate: a node the viewer can't observe is unresolvable by construction; a tombstoned node's id is
+  never addressable). **`streamIdsUnique`** (`wire_sink.zig`): the consumer-side duplicate reject — a
+  stream with two identical non-empty open-ids is rejected wholesale ("which one did you mean" stays
+  unrepresentable).
+- Host tests: id round-trip, the authoring gate + revert-proof, oversize-drop + crafted oversize-id_len
+  decode-fail, duplicate-reject + distinct-pass, `resolveById` under both classes + tombstone.
+
 ## prism — arrow-key vocabulary convergence (0xF00x) + ScrollViewer pixel-mode arrow stride (2026-07-09, `main`)
 Prism gate green (host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Two cleanups; a third
 (Presenter canvas explicit-zero) turned out to target `user/prism_windowed.zig` — outside `annex/prism` —

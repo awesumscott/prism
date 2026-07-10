@@ -450,6 +450,7 @@ fn serializeFixture(out: []u8, viewer: CapSet) usize {
     var run_tb = TextBlock.init("Run");
     run_tb.control.role = .button;
     run_tb.control.name = "Run";
+    run_tb.control.id = "run"; // actable ⇒ the wire sink's id authoring gate requires one
     const acts = [_]core.Action{.{ .verb = .invoke }}; // PUBLIC invoke
     run_tb.control.actions = &acts;
     var sec = TextBlock.init("k");

@@ -140,6 +140,11 @@ pub const PUBLIC: Cap = 0;
 /// typically a VM method that writes a `Signal`, which invalidates the bound view.
 pub const Action = struct { verb: Verb, cap: Cap = PUBLIC, handler: ?*const fn (*Control, ctx: ?*anyopaque) void = null };
 
+/// Max byte length of a `Control.id` (the author-assigned automation id). Short by design: an id is a
+/// stable machine name ("run", "path_input"), not prose, and the act wire carries it inline in a
+/// fixed-size IPC message. The wire sink treats a longer id as an authoring defect (fail-closed).
+pub const ID_MAX = 16;
+
 /// The set of caps a viewer holds. `PUBLIC` is always held. (A `[]const Cap` for the lib; a real
 /// holder's set rides the kernel cap-table.)
 pub const CapSet = struct {
@@ -193,6 +198,14 @@ pub const Control = struct {
     // cap-shaped). Defaults make a plain structural node: a public `group` with no actions.
     role: Role = .group,
     name: []const u8 = "",
+    /// The author-assigned automation id — the cross-process ACT address (Enix semantic-ui.md
+    /// §Relocation, ruled 2026-07-10). REQUIRED on an action-bearing node: the wire sink refuses to
+    /// disclose the verbs of an id-less (or over-`ID_MAX`) actable node, so an unaddressable control is
+    /// never advertised as actable. Optional on purely-informational nodes. The authoring contract:
+    /// stable across runs AND app versions — the published ids ARE the app's declared automation API
+    /// (an automator's stored script addresses them with no re-discovery READ). Unique within a tree;
+    /// a serialized stream with duplicate ids is rejected wholesale by the consumer's validator.
+    id: []const u8 = "",
     sem_state: State = .{},
     actions: []const Action = &.{},
     observe_cap: Cap = PUBLIC, // a viewer needs this cap to see the node at all (PUBLIC = always)

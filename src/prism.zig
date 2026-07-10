@@ -33,6 +33,7 @@ pub const Cap = core.Cap;
 pub const PUBLIC = core.PUBLIC;
 pub const Action = core.Action;
 pub const CapSet = core.CapSet;
+pub const ID_MAX = core.ID_MAX; // max automation-id bytes (Control.id — the act-wire address)
 pub const Invalidation = core.Invalidation;
 pub const Control = core.Control;
 pub const setNativePaintAll = core.setNativePaintAll; // flip a whole tree into the native-paint projection
@@ -249,6 +250,8 @@ pub const A11yEntry = semantic.A11yEntry; // one reading-order transcript entry 
 pub const invokeAction = semantic.invokeAction;
 pub const InvokeError = semantic.InvokeError;
 pub const resolveProjected = semantic.resolveProjected; // ordinal (projection-stable node id) → *Control
+pub const resolveById = semantic.resolveById; // automation id → *Control (the act-wire address)
+pub const streamIdsUnique = semantic.streamIdsUnique; // consumer-side duplicate-id stream reject (fail-closed)
 pub const MAX_VERBS = semantic.MAX_VERBS; // max verbs per wire node (bounds the SemanticWire verb_buf)
 
 // Pull every subsystem's tests into `zig build test` (each subsystem's tests live beside its code).

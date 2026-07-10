@@ -6,6 +6,7 @@ pub const semanticView = projection.semanticView;
 pub const invokeAction = projection.invokeAction;
 pub const InvokeError = projection.InvokeError;
 pub const resolveProjected = projection.resolveProjected;
+pub const resolveById = projection.resolveById; // automation id → *Control (the act-wire address)
 
 pub const SemanticText = @import("text_sink.zig").SemanticText;
 
@@ -15,6 +16,7 @@ pub const SemEvent = wire_sink.Event;
 pub const SemEventKind = wire_sink.EventKind;
 pub const SemWireReader = wire_sink.Reader;
 pub const MAX_VERBS = wire_sink.MAX_VERBS; // max attenuated verbs per wire node (bounds the verb_buf)
+pub const streamIdsUnique = wire_sink.streamIdsUnique; // consumer-side duplicate-id reject (fail-closed)
 
 const a11y = @import("a11y_reader.zig");
 pub const A11yReader = a11y.A11yReader;
