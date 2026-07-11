@@ -48,6 +48,8 @@ pub const ReconNode = struct {
     role: Role = .group,
     name_buf: [NAME_CAP]u8 = [_]u8{0} ** NAME_CAP,
     name_len: u8 = 0,
+    id_buf: [core.ID_MAX]u8 = [_]u8{0} ** core.ID_MAX,
+    id_len: u8 = 0,
     state: State = .{},
     depth: u8 = 0,
     tomb: bool = false,
@@ -65,6 +67,11 @@ pub const ReconNode = struct {
 
     pub fn name(self: *const ReconNode) []const u8 {
         return self.name_buf[0..self.name_len];
+    }
+    /// The author automation id ("" = none) — the ACT address a consumer sends over the invoke/key wire
+    /// (never the ordinal, which is a render/row convenience only). An id-less node is not act-addressable.
+    pub fn id(self: *const ReconNode) []const u8 {
+        return self.id_buf[0..self.id_len];
     }
     pub fn hasVerb(self: *const ReconNode, v: Verb) bool {
         for (self.verbs[0..self.verb_n]) |x| if (x == v) return true;
@@ -118,6 +125,9 @@ pub fn reconstruct(bytes: []const u8, out: []ReconNode) ReconResult {
                 const nl: u8 = @intCast(@min(e.name.len, ReconNode.NAME_CAP));
                 @memcpy(node.name_buf[0..nl], e.name[0..nl]);
                 node.name_len = nl;
+                const il: u8 = @intCast(@min(e.id.len, core.ID_MAX)); // the reader bounds id_len ≤ ID_MAX already
+                @memcpy(node.id_buf[0..il], e.id[0..il]);
+                node.id_len = il;
                 var vn: u8 = 0;
                 for (e.verbs) |v| {
                     if (vn >= node.verbs.len) break;
