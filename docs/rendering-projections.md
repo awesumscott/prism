@@ -1,8 +1,9 @@
 # prism rendering projections — cell, self-pixel, native-widget
 
 `[built]` — how prism's one retained tree reaches a screen: cell/terminal, cell-on-framebuffer, and the
-native-widget dual-mode arc (Projection 2) are shipped; native OS-hosted widgets (Projection 3) remain an
-explored, unbuilt side-arc (marked inline below). Companion to the toolkit thesis in
+native-widget dual-mode arc (Projection 2) are shipped; native OS-hosted widgets (Projection 3) are built
+for win32 (`src/backends/win32.zig` — USER32/comctl32; AppKit/GTK unexplored), with the remaining
+control-mapping gaps tracked under Enix arc 01KW18. Companion to the toolkit thesis in
 `../../../docs/design/semantic-ui.md`. Red-teamed 2026-06-19 (record at the end); the body below is the
 post-red-team version.
 
@@ -79,9 +80,14 @@ projection stays a first-class option** — a control renders as *either* a nati
 representation, chosen per program and/or per theme. (Text renders through either the bitmap font or, opt-in
 per surface, the proportional TTF path — see the font note below.)
 
-### 3. Native widgets — USER32 / AppKit / GTK (EXPLORATION; a separate framework)
+### 3. Native widgets — USER32 / AppKit / GTK (BUILT for win32; a separate framework)
 Project the tree onto native OS widgets; the **OS paints**. prism's `Control` is the logical/view-model
-element, the native HWND is the view. This reuses prism's **layout arithmetic** and **semantic/cap
+element, the native HWND is the view. The win32 host exists: `src/backends/win32.zig` + `win32_theme.zig`,
+the per-control `widget` vtable slot (`control.zig` — distinct from Projection 2's `paint`), 18 controls
+natively mapped (button/edit/tree/table/tab/toolbar/rebar/…), the `win32_window`/`win32_gallery` examples,
+gated by the `x86_64-windows-gnu` cross-build. Not yet run on a REAL Windows session (struct-layout
+guess-list unverified) and six controls still lack mappings — both tracked under Enix arc 01KW18.
+AppKit/GTK remain unexplored. The analysis below is the timeless why-it's-a-separate-framework record. This reuses prism's **layout arithmetic** and **semantic/cap
 model** — and almost nothing else. It is honest to call it *a separate per-toolkit host*, not a backend.
 
 What it reuses + supplies (the genuine value — these are what raw USER32 *lacks*):
@@ -180,8 +186,9 @@ native metrics, the injected `LayoutContext` — lives in `backends/`, which may
    (`../../../docs/design/render-mode.md`). Text renders through the bitmap font by default or the
    proportional TTF path opt-in per surface (the font note below).
 5. **Native widgets (OS-hosted, Projection 3)** is a per-toolkit side-arc (native look on Win/mac/Linux),
-   off the Enix path — pursue if a native desktop app becomes a goal, budgeted as its own framework. NOT
-   what §4 builds: on Enix prism *draws* the widgets (Projection 2), it does not host OS widgets.
+   off the Enix path — built for win32 as its own framework (§3); AppKit/GTK only if a native app on
+   those platforms becomes a goal. NOT what §4 builds: on Enix prism *draws* the widgets
+   (Projection 2), it does not host OS widgets.
 
 ## The native-widget arc — Projection 2, dual-mode (built)
 
