@@ -1129,3 +1129,26 @@ On the pixel backend the canvas is never cleared between frames, so a width-2 gl
 resolve the cont cell's bg and call `ps.fillRect` for the cell block, then continue — matching the
 framebuffer path's behavior exactly. A targeted host-unit test pre-poisons the canvas with `0xDEADBEEF`
 and asserts the cont block is bg after flush. Host tests + Windows cross-build green.
+
+(20) **win32 P3 follow-on wave: six native mappings + the first real-Windows run (2026-07-16, arc
+01KW18).** ScrollViewer (a custom `PrismScrollHost` child window with frame scrollbars, hosting the
+child subtree via the Rebar swapped-parent recursion; `setScroll` added), TextArea (multi-line EDIT —
+`ES_MULTILINE|ES_AUTOVSCROLL|ES_WANTRETURN|WS_VSCROLL`, CRLF-joined push, distinct `WidgetKind` from
+`.edit` by style, the `.numericupdown` trick), ContextMenu (`TrackPopupMenuEx` HMENU cascade, per-leaf
+cap-gated `MF_GRAYED`, fail-closed re-check at fire), and Popup/Flyout + CompletionPopup on ONE shared
+owned `WS_POPUP` shell (dismiss on `WA_INACTIVE`; Escape/Enter intercepted in `pumpUntilClosed` — no
+subclassing). All host-triggered popup-family realizations intercept in `realize()` before
+`mappedClass` (the `.statusbar` cast-back precedent); `vtable.widget` stays set as the discoverable
+has-a-mapping contract. Tooltip is NOT mapped — blocked on backend hover/overlay plumbing that doesn't
+exist (no `WM_MOUSEMOVE`/`TrackMouseEvent`); recorded, constants pre-transcribed (tracker 01KXK2Q75).
+**The guess-list era ended the same day:** WSL→Windows interop proved viable, so a new
+`build-win32-verify` step cross-builds a headless probe that RAN ON THE REAL HOST — 12/12 structural/
+behavioral checks pass after fixing THREE genuine transcription bugs the probe caught
+(`TVN_SELCHANGEDW` held the ANSI value — tree selection notifies never matched; `TB_BUTTONSTRUCTSIZE`
+held `WM_USER+52` vs the real `+30`; `RB_INSERTBAND_W` held the ANSI `+1` vs the real `+10`). The
+probe found two methodology facts now documented in-code: comctl32 paint callbacks need an on-screen
+window (not merely `WS_VISIBLE`), and header-forwarding behavior requires the comctl32-v6 manifest.
+Non-runtime-exercised guesses are marked CHECKED (header cross-ref) vs VERIFIED (runtime) — honestly.
+A force-analysis example (`win32_popup_demo`) is load-bearing: Zig's lazy per-decl analysis let a real
+compile error pass the cross-build until the demo referenced the new API. Host tests + Windows
+cross-build + the on-Windows probe all green on the merged tree.
