@@ -100,6 +100,17 @@ pub const ScrollViewer = struct {
     scratch: ?Surface = null,
     scratch_w: u16 = 0,
     scratch_h: u16 = 0, // always == viewport height (not child_h)
+    /// Observability counter (host-testable; no global registry — mirrors `AtlasCache`'s plain `u64`
+    /// counter fields, `render/font.zig:68-71`): incremented every time `paintFn`'s private pixel
+    /// child-composite scratch (`PixelSurface`/`CellAdapter`, allocated below) fails to allocate and the
+    /// `catch break :child_blit` skips the whole child composite for that frame. Before this counter
+    /// existed, that capacity miss rendered as a blank pane with ZERO diagnostic signal — a subtree
+    /// silently vanishing, indistinguishable from "nothing to paint" (01KXMNW: a 64 KiB scratch this
+    /// swallow hid for a full metal session). The swallow-and-degrade behavior is UNCHANGED (prism's
+    /// established OOM convention — e.g. `controls/tree_view.zig`'s "on OOM keep the stale rows"); this
+    /// only makes the miss loud. A consumer (e.g. Enix's udiag) polls this after paint and logs/counts it
+    /// at the debug tier.
+    child_composite_oom: u64 = 0,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -425,7 +436,10 @@ pub const ScrollViewer = struct {
             const child_below: u32 = @as(u32, self.child_h) -| origin_px;
             const band_h: u32 = @min(vp_h +| lh, child_below);
             if (band_h == 0) break :child_blit;
-            var pscr = pixel_surface.PixelSurface.init(self.alloc, self.child_w, band_h) catch break :child_blit;
+            var pscr = pixel_surface.PixelSurface.init(self.alloc, self.child_w, band_h) catch {
+                self.child_composite_oom += 1;
+                break :child_blit;
+            };
             defer pscr.deinit(self.alloc);
             // The scratch must paint with the SAME pixel theme/metrics/atlas as the real surface, and force
             // the native backend (we want the child's pixel look, not a cell fallback, in the scratch).
@@ -433,7 +447,10 @@ pub const ScrollViewer = struct {
             pscr.metrics = ps.metrics;
             pscr.atlas = ps.atlas;
             pscr.backend_policy = .{ .override = .native };
-            var adapter = pixel_surface.CellAdapter.init(self.alloc, &pscr) catch break :child_blit;
+            var adapter = pixel_surface.CellAdapter.init(self.alloc, &pscr) catch {
+                self.child_composite_oom += 1;
+                break :child_blit;
+            };
             defer adapter.deinit(self.alloc);
             // Fold the child's absolute rows into the band: the PIXEL scratch folds pixel writes (native
             // leaves), the CELL adapter surface folds cell-row writes (paintless/cell subtrees). Both fold to
@@ -1132,4 +1149,87 @@ test "ScrollViewer: the native paint vtable + paints_subtree leaf flag are wired
     try testing.expect(sv.control.hasPaint()); // a pixel paint body exists (Projection 2)
     try testing.expect(sv.control.paintsSubtree()); // it owns its child's paint — the walk does not recurse
     try testing.expect(sv.control.vtable.widget != null); // ALSO maps to a win32 native widget (Projection 3)
+}
+
+// ── child-composite OOM signal (01KXMRZ) ────────────────────────────────────────────────────────
+//
+// `paintFn`'s private child-composite scratch (`PixelSurface`/`CellAdapter`, allocated from
+// `self.alloc`) used to fail SILENTLY: a bare `catch break :child_blit` skipped the whole child
+// composite for that frame with zero diagnostic signal — a subtree just vanished, indistinguishable
+// from "nothing to paint" (01KXMNW: a 64 KiB scratch this hid for a full metal session before anyone
+// noticed). These tests force each of the two allocation sites to fail in isolation (via
+// `std.testing.FailingAllocator`, which fails exactly the Nth successful-allocation attempt) and
+// assert `child_composite_oom` fires — the swallow itself is UNCHANGED (still degrades to a blank
+// pane), but the miss is no longer invisible.
+//
+// `paintFn` is invoked DIRECTLY (as "paintFn is a no-op under a cell-only theme" above does), not via
+// the outer `sv.control.render(...)` + `paintSurface(...)` pair the other native-paint tests use —
+// that outer `.render()` call is the CELL row-band path (`renderFn`), which allocates its OWN scratch
+// from the same `self.alloc` and would consume the `FailingAllocator`'s budget before `paintFn` ever
+// runs. The destination `PixelSurface`/`PixelPainter` are built on a separate, healthy allocator
+// (`testing.allocator`) — only the ScrollViewer's own private scratch is starved.
+
+test "ScrollViewer paintFn: PixelSurface scratch OOM (scroll_viewer.zig:428) increments child_composite_oom" {
+    // fail_index = 0: the VERY FIRST allocation `self.alloc` sees fails — that's the `PixelSurface.init`
+    // call at the top of the child_blit block (scroll_viewer.zig:428).
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    var t = TextBlock.init("x");
+    var sv = ScrollViewer.init(failing.allocator(), &t.control);
+    defer sv.deinit();
+    core.setNativePaintAll(&sv.control);
+
+    const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
+    _ = sv.control.measure(.{ .w = 16, .h = 8 }, pctx);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 16, .h = 8 });
+
+    var ps = try PixelSurface.init(testing.allocator, 16, 8);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 8 });
+
+    try testing.expectEqual(@as(u64, 0), sv.child_composite_oom);
+    sv.control.paint(&painter, sv.control.rect, &sv_native_theme);
+    try testing.expectEqual(@as(u64, 1), sv.child_composite_oom); // the miss is now LOUD
+}
+
+test "ScrollViewer paintFn: CellAdapter scratch OOM (scroll_viewer.zig:436) increments child_composite_oom" {
+    // fail_index = 1: the FIRST allocation (PixelSurface.init, the pixel band) succeeds; the SECOND
+    // (CellAdapter.init's cell Surface, scroll_viewer.zig:436) fails. Isolates the SECOND swallow site
+    // from the first — both `catch` arms must independently signal, not just the earlier one.
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 1 });
+    var t = TextBlock.init("x");
+    var sv = ScrollViewer.init(failing.allocator(), &t.control);
+    defer sv.deinit();
+    core.setNativePaintAll(&sv.control);
+
+    const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
+    _ = sv.control.measure(.{ .w = 16, .h = 8 }, pctx);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 16, .h = 8 });
+
+    var ps = try PixelSurface.init(testing.allocator, 16, 8);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 8 });
+
+    try testing.expectEqual(@as(u64, 0), sv.child_composite_oom);
+    sv.control.paint(&painter, sv.control.rect, &sv_native_theme);
+    try testing.expectEqual(@as(u64, 1), sv.child_composite_oom); // the SECOND site is loud too
+}
+
+test "ScrollViewer paintFn: a HEALTHY allocator never increments child_composite_oom (no false positives)" {
+    // The counter must stay at 0 across ordinary paints — it signals an actual capacity miss, not
+    // "a composite happened."
+    var t = TextBlock.init("x");
+    var sv = ScrollViewer.init(testing.allocator, &t.control);
+    defer sv.deinit();
+    core.setNativePaintAll(&sv.control);
+
+    const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
+    _ = sv.control.measure(.{ .w = 16, .h = 8 }, pctx);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 16, .h = 8 });
+
+    var ps = try PixelSurface.init(testing.allocator, 16, 8);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 8 });
+
+    sv.control.paint(&painter, sv.control.rect, &sv_native_theme);
+    try testing.expectEqual(@as(u64, 0), sv.child_composite_oom);
 }
