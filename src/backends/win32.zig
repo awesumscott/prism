@@ -130,6 +130,17 @@ extern "user32" fn AppendMenuW(HMENU, UINT, UINT_PTR, LPCWSTR) callconv(.winapi)
 extern "user32" fn SetMenu(HWND, HMENU) callconv(.winapi) BOOL;
 extern "user32" fn DestroyMenu(HMENU) callconv(.winapi) BOOL;
 extern "user32" fn DestroyWindow(HWND) callconv(.winapi) BOOL;
+// TrackPopupMenuEx (winuser.h): pops a context/cascade menu at (x, y) SCREEN coords, `hwnd` is the
+// "owner" that receives its WM_COMMAND (or, with TPM_RETURNCMD, the call blocks and returns the chosen
+// command id directly — no WM_COMMAND routing needed for a one-shot popup). `lptpm` (extra exclusion
+// rect) is unused here (null). GUESS-LIST item (unverified on real Windows).
+extern "user32" fn TrackPopupMenuEx(HMENU, UINT, i32, i32, HWND, ?*anyopaque) callconv(.winapi) BOOL;
+// ClientToScreen (winuser.h): converts a client-coordinate POINT (in place) to screen coordinates —
+// used to anchor a TrackPopupMenu / an owned popup shell window at a control's already-arranged rect.
+extern "user32" fn ClientToScreen(HWND, *POINT) callconv(.winapi) BOOL;
+// IsChild (winuser.h): true iff `hwndChild` is a child (at any depth) of `hwndParent` — used by the
+// popup-shell message-loop filter to test "did this key land somewhere under an open popup shell".
+extern "user32" fn IsChild(HWND, HWND) callconv(.winapi) BOOL;
 // Accelerator table: build from an ACCEL[] (key + command-id pairs), TranslateAccelerator in the message
 // loop maps a matched Alt-key to a WM_COMMAND on the window, DestroyAcceleratorTable on teardown.
 extern "user32" fn CreateAcceleratorTableW([*]ACCEL, i32) callconv(.winapi) HACCEL;
@@ -147,6 +158,7 @@ extern "gdi32" fn SetDIBitsToDevice(HDC, i32, i32, DWORD, DWORD, i32, i32, UINT,
 const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF0000; // caption + sysmenu + thickframe + min/max box
 const WS_CHILD: DWORD = 0x40000000;
 const WS_VISIBLE: DWORD = 0x10000000;
+const WS_POPUP: DWORD = 0x80000000; // an OWNED top-level surface (Popup/CompletionPopup's shared shell)
 const WS_CLIPCHILDREN: DWORD = 0x02000000; // parent doesn't paint under child rects → far less flicker
 // WM_SETREDRAW + RedrawWindow: batch a multi-HWND rebuild so the window paints ONCE (no intermediate
 // flicker), then force a full child repaint (RDW_ALLCHILDREN) so freshly-created children — notably a
@@ -180,6 +192,22 @@ const BM_SETCHECK: UINT = 0x00F1;
 const WM_PAINT: UINT = 0x000F; // (winuser.h WM_PAINT = 15) — paint the invalid region (owner-draw children)
 const WM_ERASEBKGND: UINT = 0x0014; // (winuser.h = 20) — erase the bg; we own-paint, so we swallow it
 const WM_INITMENUPOPUP: UINT = 0x0117; // (winuser.h = 279) — a popup menu is about to be displayed
+
+// ── Popup-family (ContextMenu / Popup / CompletionPopup) messages + flags (winuser.h) — transcribed
+// verbatim from wine's include/winuser.h + winuser.rh. ─────────────────────────────────────────────────
+const WM_ACTIVATE: UINT = 0x0006; // an owned popup shell losing/gaining activation (dismiss-on-focus-loss)
+const WA_INACTIVE: u16 = 0; // WM_ACTIVATE LOWORD(wParam): the window is being deactivated
+const WA_ACTIVE: u16 = 1; // WM_ACTIVATE LOWORD(wParam): activated by other than a mouse click (unused, kept for completeness)
+const WM_KEYDOWN: UINT = 0x0100; // (== WM_KEYFIRST) — a plain LISTBOX fires no notification for Enter, so
+// the message loop intercepts this directly for a completion popup's accept-on-Enter (see `pumpUntilClosed`).
+const VK_RETURN: usize = 0x0D;
+const VK_ESCAPE: usize = 0x1B;
+const WS_EX_TOOLWINDOW: DWORD = 0x00000080; // no taskbar entry / no Alt-Tab slot — a transient flyout shell
+// TrackPopupMenu(Ex) flags (winuser.h "Flags for TrackPopupMenu"): alignment bits are 0 (left/top-align is
+// the zero default) so only the non-zero bits we actually pass are named.
+const TPM_RIGHTBUTTON: UINT = 0x0002; // track right-clicks too (a context menu is usually invoked by one)
+const TPM_RETURNCMD: UINT = 0x0100; // block and return the chosen command id instead of posting WM_COMMAND
+const MF_GRAYED: UINT = 0x00000001; // AppendMenuW/EnableMenuItem: shown but disabled (cap-denied entries)
 
 // ── MessageBoxW MB_* flags (winuser.h): a button-set flag OR'd with an icon flag; the return is an ID*. ─
 const MB_OK: UINT = 0x00000000;
@@ -221,6 +249,7 @@ const SWP_NOACTIVATE: UINT = 0x0010;
 // ── LISTBOX styles + messages (winuser.h). ───────────────────────────────────────────────────────────
 const LBS_NOTIFY: DWORD = 0x0001; // send WM_COMMAND on selection change / double-click
 const LB_ADDSTRING: UINT = 0x0180; // append an item; returns its index
+const LB_RESETCONTENT: UINT = 0x0184; // remove all items (CompletionPopup shell: repopulate on re-show)
 const LB_SETCURSEL: UINT = 0x0186; // select item wParam (−1 clears)
 const LB_GETCURSEL: UINT = 0x0188; // returns the selected index (LB_ERR = -1 if none)
 const LBN_SELCHANGE: u16 = 1; // WM_COMMAND HIWORD notify: the listbox's selection changed (user-driven)
@@ -1279,6 +1308,167 @@ fn themeHeaderCustomDraw(th: *const prism.Theme, lp: LPARAM) LRESULT {
 const class_name = std.unicode.utf8ToUtf16LeStringLiteral("PrismWindow");
 var class_registered = false;
 
+// ── Popup-family native mapping (ContextMenu / Popup / CompletionPopup) — shared plumbing ────────────
+// The three "popup" controls (a right-click menu, a generic flyout, an autocomplete dropdown) share one
+// problem: an OS-owned SURFACE placed relative to an anchor, dismissed when the user's attention leaves
+// it. ContextMenu gets this for free — USER32's own `TrackPopupMenuEx` already owns a popup HWND + dismiss
+// + focus, so its mapping (`Window.showContextMenu` below) needs no shell of its own; it just builds an
+// HMENU cascade straight off the control's own `items`/`sub_items` (mirroring `Window.appendItems`'s
+// menu-bar builder) and cap-gates each leaf. win32 has no such generic "float a control" primitive, so
+// `Popup` and `CompletionPopup` share ONE hand-rolled owned `WS_POPUP` SHELL: one small window class
+// (`cls_popup_shell`), created once per control instance (cached in `Window.popup_shells`, keyed by the
+// control's pointer) and repositioned/reused on subsequent shows, torn down in `Window.deinit`. The
+// shell's own WndProc's only job is `WM_ACTIVATE(WA_INACTIVE)` → hide (the native analogue of the neutral
+// "outside-click closes" contract both controls document) plus forwarding a completion listbox's
+// `LBN_DBLCLK`; everything about WHAT is inside the shell differs (`Popup` realizes an arbitrary child
+// subtree into it; `CompletionPopup` creates one native LISTBOX) and lives in each control's own
+// `Window.show*` method.
+
+const MAX_CM_ITEMS = 128; // a ContextMenu cascade's flat native command-id space (ALL depths share it —
+// TrackPopupMenu returns one flat id regardless of submenu nesting, same as the menu bar's `menu_cmds`).
+
+/// Append a ContextMenu's `items` into `hmenu` (preorder), mirroring `Window.appendItems`'s menu-bar
+/// builder but for the cap-carrying `Item` model: a separator → `MF_SEPARATOR`; a branch → a
+/// `CreatePopupMenu` recursed into (the cap-carrying `sub_items` if present, else the legacy
+/// `menu_item.children` wrapped at PUBLIC — the SAME two-path fallback `ContextMenu.openSubmenu` uses) +
+/// `MF_POPUP`; a leaf → `MF_STRING` with a fresh flat command id, `MF_GRAYED` when `caps` doesn't hold the
+/// item's cap. `id_map[id-1]` records the leaf's `Item` pointer so `Window.showContextMenu` can map the
+/// chosen command id back to it and re-check the cap before firing (fail-closed, mirroring `activate`).
+/// A branch's OWN cap is NOT grayed here — TrackPopupMenu has no submenu-open cap hook to hang it on (see
+/// the OPEN_QUESTION in the report about per-child cap ATTENUATION, which this flat native cascade does
+/// not re-derive: it grays each LEAF by its own cap, same as the cell/pixel `activate` does today).
+fn appendContextMenuItems(
+    hmenu: HMENU,
+    items: []const prism.ContextMenuItem,
+    caps: prism.CapSet,
+    id_map: []?*const prism.ContextMenuItem,
+    next_id: *u16,
+) !void {
+    var buf: [256]u16 = undefined;
+    for (items) |*it| {
+        if (it.menu_item.isSeparator()) {
+            _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, null);
+            continue;
+        }
+        const label = toWide(&buf, it.menu_item.label) catch continue; // a bad label ⇒ skip this item
+        if (it.isBranch()) {
+            const popup = CreatePopupMenu() orelse return error.CreateMenuFailed;
+            if (it.sub_items.len > 0) {
+                try appendContextMenuItems(popup, it.sub_items, caps, id_map, next_id);
+            } else {
+                // Legacy cap-agnostic children: wrap each as a PUBLIC Item, exactly as `openSubmenu` does.
+                var wrapped: [prism.CTX_MAX_SUB_ITEMS]prism.ContextMenuItem = undefined;
+                const n = @min(it.menu_item.children.len, wrapped.len);
+                for (it.menu_item.children[0..n], 0..) |child_mi, i| wrapped[i] = .{ .menu_item = child_mi };
+                try appendContextMenuItems(popup, wrapped[0..n], caps, id_map, next_id);
+            }
+            _ = AppendMenuW(hmenu, MF_POPUP | MF_STRING, @intFromPtr(popup), label);
+        } else {
+            if (@as(usize, next_id.*) - 1 >= id_map.len) return error.MenuFull;
+            const id = next_id.*;
+            id_map[id - 1] = it;
+            next_id.* += 1;
+            const flags: UINT = MF_STRING | (if (caps.has(it.cap)) 0 else MF_GRAYED);
+            _ = AppendMenuW(hmenu, flags, id, label);
+        }
+    }
+}
+
+/// Which owned-window shell a `PopupShellEntry` hosts: `Popup`'s arbitrary child subtree, or
+/// `CompletionPopup`'s native LISTBOX. Only one of `.popup`/`.completion` on `PopupShellData` is set,
+/// matching this tag.
+const PopupShellKind = enum { popup, completion };
+
+/// Per-shell state stashed at `GWLP_USERDATA` on the shell HWND — lets `popupShellProc` (which only ever
+/// gets an HWND from the OS) reach back to the concrete prism control to fire `hide()`/`on_accept`. Heap-
+/// allocated (one per shown Popup/CompletionPopup instance, via `page_allocator`), freed in `Window.deinit`.
+const PopupShellData = struct {
+    kind: PopupShellKind,
+    popup: ?*prism.Popup = null, // set when kind == .popup
+    completion: ?*prism.CompletionPopup = null, // set when kind == .completion
+    listbox_hwnd: HWND = null, // completion only: the native candidate-list child (routes LBN_DBLCLK/Enter)
+};
+
+/// One open shell: the prism control it belongs to (the lookup key — `Popup.control`/`CompletionPopup.control`),
+/// its shell HWND, and the heap `PopupShellData` GWLP_USERDATA points at (kept here too so `deinit`/the
+/// message-loop filters don't need a GWLP_USERDATA round-trip for every lookup).
+const PopupShellEntry = struct { control: *prism.Control, hwnd: HWND, data: *PopupShellData };
+const MAX_POPUP_SHELLS = 16; // generous cap on concurrently-open Popup/CompletionPopup instances
+
+const cls_popup_shell: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("prism_popup_shell");
+var popup_shell_class_registered = false;
+
+fn ensurePopupShellClassRegistered(hinst: HINSTANCE) void {
+    if (popup_shell_class_registered) return;
+    const wc = WNDCLASSEXW{
+        .cbSize = @sizeOf(WNDCLASSEXW),
+        .lpfnWndProc = popupShellProc,
+        .hInstance = hinst,
+        .hCursor = LoadCursorW(null, @ptrFromInt(IDC_ARROW)),
+        .hbrBackground = @ptrFromInt(COLOR_WINDOW + 1),
+        .lpszClassName = cls_popup_shell,
+    };
+    if (RegisterClassExW(&wc) != 0) popup_shell_class_registered = true;
+}
+
+fn popupShellDataFrom(hwnd: HWND) ?*PopupShellData {
+    const p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (p == 0) return null;
+    return @ptrFromInt(@as(usize, @bitCast(p)));
+}
+
+/// Hide `shell_hwnd` and notify the owning control (`Popup.hide()`/`CompletionPopup.hide()`) — the shared
+/// dismiss action for BOTH `WM_ACTIVATE(WA_INACTIVE)` (focus-loss) and an Escape keypress anywhere under
+/// the shell (see `Window.pumpUntilClosed`). Does NOT destroy the shell — it's reused on the next show.
+fn dismissPopupShell(shell_hwnd: HWND, data: *PopupShellData) void {
+    switch (data.kind) {
+        .popup => if (data.popup) |p| p.hide(),
+        .completion => if (data.completion) |c| c.hide(),
+    }
+    _ = ShowWindow(shell_hwnd, SW_HIDE);
+}
+
+/// Accept the currently-selected row of a CompletionPopup shell's candidate LISTBOX (fires `on_accept`,
+/// sets `accepted`) and hide the shell. Shared by the shell's own `WM_COMMAND(LBN_DBLCLK)` handling and
+/// `Window.pumpUntilClosed`'s Enter-key interception (a plain LISTBOX fires no notification for Enter).
+fn acceptCompletionAndDismiss(shell_hwnd: HWND, data: *PopupShellData) void {
+    const cp = data.completion orelse return dismissPopupShell(shell_hwnd, data);
+    const lb = data.listbox_hwnd orelse return dismissPopupShell(shell_hwnd, data);
+    const sel = SendMessageW(lb, LB_GETCURSEL, 0, 0);
+    if (sel != CB_ERR) { // CB_ERR == LB_ERR (shared -1 "no selection" sentinel, already defined above)
+        const idx: usize = @intCast(sel);
+        if (idx < cp.candidates.len) {
+            if (cp.on_accept) |cb| cb(cp.ctx, cp.candidates[idx]);
+            cp.accepted = true;
+        }
+    }
+    cp.hide();
+    _ = ShowWindow(shell_hwnd, SW_HIDE);
+}
+
+/// The popup shell's own WndProc: `WM_ACTIVATE(WA_INACTIVE)` (the shell lost activation — the user clicked
+/// elsewhere) dismisses it; `WM_COMMAND` with an `LBN_DBLCLK` notification (forwarded here from the child
+/// LISTBOX a CompletionPopup shell hosts) accepts the double-clicked candidate. Everything else defaults.
+fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
+    switch (msg) {
+        WM_ACTIVATE => {
+            const state: u16 = @truncate(wparam & 0xFFFF);
+            if (state == WA_INACTIVE) {
+                if (popupShellDataFrom(hwnd)) |d| dismissPopupShell(hwnd, d);
+            }
+            return 0;
+        },
+        WM_COMMAND => {
+            const notify: u16 = @truncate((wparam >> 16) & 0xFFFF);
+            if (notify == LBN_DBLCLK) {
+                if (popupShellDataFrom(hwnd)) |d| acceptCompletionAndDismiss(hwnd, d);
+            }
+            return 0;
+        },
+        else => return DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
 // ── MessageBox: the neutral modal mapped onto the OS modal (MessageBoxW) ─────────────────────────────
 const mb = prism.message_box;
 
@@ -2017,6 +2207,12 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
         // RBS_VARHEIGHT allows per-band heights; RBS_BANDBORDERS adds inter-band separators.
         // Child toolbars are inserted as bands via RB_INSERTBAND_W after create.
         .rebar => .{ cls_rebar, WS_CHILD | WS_VISIBLE | RBS_VARHEIGHT | RBS_BANDBORDERS },
+        // Popup-family kinds (ContextMenu/Popup/CompletionPopup) are OWNED WS_POPUP surfaces, not a
+        // fixed-class WS_CHILD widget — `realize()` intercepts all three and returns BEFORE this function
+        // is ever called for them (see the popup-family early-return there), so this arm is provably dead
+        // — kept (rather than folded into the exhaustiveness guard via an `else`) so a genuine new
+        // `WidgetKind` variant still can't silently fall through unmapped.
+        .context_menu, .flyout_popup, .completion_list => unreachable,
     };
 }
 
@@ -2051,6 +2247,13 @@ pub const Window = struct {
     haccel: HACCEL = null,
     accels: [MAX_ACCELS]ACCEL = undefined,
     n_accels: usize = 0,
+    // Popup-family shell registry (Popup/CompletionPopup's shared OWNED WS_POPUP window — see the
+    // "Popup-family native mapping" section below). Keyed by the owning control's pointer so `showPopup`/
+    // `showCompletionPopup` can reuse an already-created shell instead of leaking a fresh HWND on every
+    // show, and so `pumpUntilClosed`'s dismiss-key filter can find "does this HWND belong to an open
+    // shell". A shell's heap `PopupShellData` is freed when the shell is torn down (`deinit`).
+    n_popup_shells: usize = 0,
+    popup_shells: [MAX_POPUP_SHELLS]PopupShellEntry = undefined,
 
     /// Open a top-level window with the native title bar. `title` is the caption text; `width`/`height`
     /// are the outer window size in pixels. Shows the window; call `pumpUntilClosed` to run it.
@@ -2244,6 +2447,18 @@ pub const Window = struct {
     fn realize(self: *Window, c: *prism.Control) !void {
         if (c.vtable.widget) |widgetFn| {
             const spec = widgetFn(c);
+            // Popup-family kinds (ContextMenu/Popup/CompletionPopup) are NOT realized here: they're OWNED
+            // WS_POPUP surfaces built on demand by `showContextMenu`/`showPopup`/`showCompletionPopup`
+            // (host-triggered — a right-click, a dropdown-open, an autocomplete-trigger), not a fixed-class
+            // WS_CHILD widget the static tree walk creates at `present`-time. A host that embeds one of
+            // these directly in the static tree (unusual but not forbidden — they render/measure fine as
+            // ordinary cell/pixel controls otherwise) gets a silent no-HWND no-op here, matching their
+            // neutral "hidden ⇒ no children()/footprint" cell semantics; `mappedClass` never sees these
+            // three kinds (see its own comment).
+            switch (spec.kind) {
+                .context_menu, .flyout_popup, .completion_list => return,
+                else => {},
+            }
             const r = c.rect;
             // EXHAUSTIVENESS GUARD: `mappedClass` is a `switch` with NO `else` — a new `WidgetKind` variant
             // breaks the WINDOWS cross-build here (a compile error, not a silent blank), so the native path
@@ -2369,6 +2584,9 @@ pub const Window = struct {
                     // We handle them below — record the rebar HWND, realize each child toolbar, then call
                     // populateRebar to insert each realized toolbar HWND as a band.
                     .rebar => {}, // handled below (multi-step: realize children then insert as bands)
+                    // Popup-family kinds never reach this switch — `realize()` returns before `mappedClass`
+                    // (and thus before any `CreateWindowExW`/this population switch) runs for them.
+                    .context_menu, .flyout_popup, .completion_list => unreachable,
                 }
                 // NumericUpDown needs a companion updown spinner HWND: create it separately, link it to
                 // the buddy EDIT via UDM_SETBUDDY (auto-positions the spinner, resizes both), and record
@@ -2733,6 +2951,9 @@ pub const Window = struct {
                 .toolbar => {},
                 // Rebar: the container geometry is static (bands are resize-by-user); no sync push needed.
                 .rebar => {},
+                // Popup-family kinds never produce a WidgetEntry (`realize()` returns before pushing one for
+                // them — see there), so `e.kind` can never actually be one of these.
+                .context_menu, .flyout_popup, .completion_list => unreachable,
             }
             e.control.needs_render = false; // pushed ⇒ clean, so we don't re-push every tick
         }
@@ -2798,6 +3019,8 @@ pub const Window = struct {
             // WM_VSCROLL (not WM_COMMAND); tab is WM_NOTIFY; statusbar is display-only; tree/table
             // selection is OS-driven via WM_NOTIFY (NM_*/LVN_*/TVN_*; driving prism cursor = follow-on).
             .label, .edit, .progress, .group, .slider, .scrollbar, .tab, .statusbar, .tree, .table, .rebar => {},
+            // Popup-family kinds never produce a WidgetEntry (see `sync()`'s matching arm above).
+            .context_menu, .flyout_popup, .completion_list => unreachable,
         }
     }
 
@@ -3102,12 +3325,227 @@ pub const Window = struct {
         _ = RedrawWindow(self.hwnd, null, null, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
     }
 
+    // ── Popup-family show/hide (ContextMenu / Popup / CompletionPopup) — see the module-level "Popup-
+    // family native mapping" section above for the shared shape this implements. ─────────────────────────
+
+    /// Show `cm` as a native `TrackPopupMenuEx` cascade anchored at `cm.control.rect`'s top-left (CLIENT
+    /// coords of THIS window — the caller arranges `cm.control` via `ContextMenu.rectFor` + `.arrange`
+    /// exactly as the cell/pixel projections already require). `caps` cap-gates every leaf (`MF_GRAYED`);
+    /// blocks until the user picks an item or dismisses the menu (TrackPopupMenu owns its own popup HWND,
+    /// dismiss, and focus — no shell window is needed here). Fires the chosen leaf's action directly
+    /// (re-checking its cap first — fail-closed even if a grayed entry were somehow clicked).
+    pub fn showContextMenu(self: *Window, cm: *prism.ContextMenu, caps: prism.CapSet) void {
+        var pt = POINT{ .x = @intCast(cm.control.rect.x), .y = @intCast(cm.control.rect.y) };
+        _ = ClientToScreen(self.hwnd, &pt);
+        var id_map: [MAX_CM_ITEMS]?*const prism.ContextMenuItem = [_]?*const prism.ContextMenuItem{null} ** MAX_CM_ITEMS;
+        var next_id: u16 = 1;
+        const hmenu = CreatePopupMenu() orelse return;
+        defer _ = DestroyMenu(hmenu);
+        appendContextMenuItems(hmenu, cm.items, caps, &id_map, &next_id) catch return;
+        const flags: UINT = TPM_RETURNCMD | TPM_RIGHTBUTTON;
+        const chosen = TrackPopupMenuEx(hmenu, flags, pt.x, pt.y, self.hwnd, null);
+        if (chosen <= 0) return; // cancelled / no selection
+        const idx: usize = @intCast(chosen - 1);
+        if (idx >= id_map.len) return;
+        const it = id_map[idx] orelse return;
+        if (!caps.has(it.cap)) return; // defense in depth (MF_GRAYED already should have blocked the click)
+        if (it.menu_item.action) |act| act(it.menu_item.ctx);
+    }
+
+    /// Find the open shell (if any) belonging to `control` (a `Popup.control` or `CompletionPopup.control`
+    /// pointer — the registry's lookup key). Returns its index into `popup_shells`.
+    fn popupShellEntryIdx(self: *Window, control: *const prism.Control) ?usize {
+        for (self.popup_shells[0..self.n_popup_shells], 0..) |e, i| {
+            if (e.control == control) return i;
+        }
+        return null;
+    }
+
+    /// Move + resize + (re)show an already-created shell at `rect` (CLIENT coords of this window,
+    /// converted to screen coords here).
+    fn repositionPopupShell(self: *Window, hwnd: HWND, rect: prism.Rect) void {
+        var pt = POINT{ .x = @intCast(rect.x), .y = @intCast(rect.y) };
+        _ = ClientToScreen(self.hwnd, &pt);
+        _ = SetWindowPos(hwnd, HWND_TOP, pt.x, pt.y, @intCast(rect.w), @intCast(rect.h), 0);
+        _ = ShowWindow(hwnd, SW_SHOW);
+    }
+
+    /// Create a fresh owned `WS_POPUP` shell at `rect` (CLIENT coords of this window), tagged with `data`
+    /// for the shell's own WndProc. Shown immediately (`SW_SHOW` — takes activation, so a later click
+    /// elsewhere fires the `WM_ACTIVATE(WA_INACTIVE)` dismiss; a flyout that must not steal focus on open
+    /// is a documented follow-on, not needed by either current caller).
+    fn createPopupShell(self: *Window, rect: prism.Rect, data: *PopupShellData) !HWND {
+        ensurePopupShellClassRegistered(self.hinst);
+        var pt = POINT{ .x = @intCast(rect.x), .y = @intCast(rect.y) };
+        _ = ClientToScreen(self.hwnd, &pt);
+        const hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            cls_popup_shell,
+            std.unicode.utf8ToUtf16LeStringLiteral(""),
+            WS_POPUP | WS_BORDER,
+            pt.x,
+            pt.y,
+            @intCast(rect.w),
+            @intCast(rect.h),
+            self.hwnd, // OWNER — WS_POPUP (not WS_CHILD) makes this an owned TOP-LEVEL window, not a child
+            null,
+            self.hinst,
+            null,
+        );
+        if (hwnd == null) return error.CreateWindowFailed;
+        _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, @bitCast(@intFromPtr(data)));
+        _ = ShowWindow(hwnd, SW_SHOW);
+        return hwnd;
+    }
+
+    /// Show `popup` in its owned shell, anchored + sized to `rect` (CLIENT coords of this window — the
+    /// caller computes it via `Popup.rectFor` exactly as the cell/pixel path does). First show: creates
+    /// the shell, then RE-ARRANGES `popup.control` at a ZERO-origin rect the size of `rect` (so `child`'s
+    /// arranged rect lands in the shell's OWN local coordinate space, not this window's — the shell's
+    /// on-screen position already carries the anchor) before realizing `child` recursively into the shell
+    /// HWND (reusing the same "swap `self.hwnd` to a different parent for the duration" trick the rebar's
+    /// band children already use). A later show of the SAME instance just repositions + re-shows.
+    pub fn showPopup(self: *Window, popup: *prism.Popup, rect: prism.Rect) !void {
+        popup.show();
+        if (self.popupShellEntryIdx(&popup.control)) |idx| {
+            self.repositionPopupShell(self.popup_shells[idx].hwnd, rect);
+            return;
+        }
+        const data = try std.heap.page_allocator.create(PopupShellData);
+        errdefer std.heap.page_allocator.destroy(data);
+        data.* = .{ .kind = .popup, .popup = popup };
+        const hwnd = try self.createPopupShell(rect, data);
+        if (self.n_popup_shells >= self.popup_shells.len) {
+            _ = DestroyWindow(hwnd);
+            std.heap.page_allocator.destroy(data);
+            return error.PopupShellFull;
+        }
+        self.popup_shells[self.n_popup_shells] = .{ .control = &popup.control, .hwnd = hwnd, .data = data };
+        self.n_popup_shells += 1;
+        // Arrange against the shell's TRUE client size (its OUTER size is `rect.w`×`rect.h`, but WS_BORDER
+        // eats a couple of non-client pixels — the same client/outer distinction `layoutTree` already
+        // handles for the main window via `GetClientRect`).
+        var crc: RECT = undefined;
+        _ = GetClientRect(hwnd, &crc);
+        const cw: u16 = @intCast(@max(0, crc.right - crc.left));
+        const ch: u16 = @intCast(@max(0, crc.bottom - crc.top));
+        _ = popup.control.measure(.{ .w = cw, .h = ch }, layoutPx(&self.measure_ctx));
+        popup.control.arrange(.{ .x = 0, .y = 0, .w = cw, .h = ch }); // shell-local — see doc above
+        const saved_hwnd = self.hwnd;
+        self.hwnd = hwnd;
+        self.realize(popup.child) catch {};
+        self.hwnd = saved_hwnd;
+    }
+
+    /// Hide `popup`'s shell (if shown). Does not destroy it — a later `showPopup` reuses the same HWND.
+    pub fn hidePopup(self: *Window, popup: *prism.Popup) void {
+        popup.hide();
+        if (self.popupShellEntryIdx(&popup.control)) |idx| _ = ShowWindow(self.popup_shells[idx].hwnd, SW_HIDE);
+    }
+
+    /// Show `cp` in the SAME shell kind `showPopup` uses, but hosting a native LISTBOX (populated from
+    /// `cp.candidates`/`cp.selected`) instead of realizing an arbitrary child. `rect` is CLIENT coords of
+    /// this window (from `CompletionPopup.rectFor`). A later show of the same instance repositions +
+    /// repopulates the listbox (candidates may have changed between shows — e.g. a REPL's live filter).
+    pub fn showCompletionPopup(self: *Window, cp: *prism.CompletionPopup, rect: prism.Rect) !void {
+        cp.show();
+        if (self.popupShellEntryIdx(&cp.control)) |idx| {
+            const e = self.popup_shells[idx];
+            self.repositionPopupShell(e.hwnd, rect);
+            if (e.data.listbox_hwnd) |lb| {
+                _ = SendMessageW(lb, LB_RESETCONTENT, 0, 0);
+                populateStrings(lb, LB_ADDSTRING, cp.candidates);
+                if (cp.candidates.len > 0) _ = SendMessageW(lb, LB_SETCURSEL, @min(cp.selected, cp.candidates.len - 1), 0);
+            }
+            return;
+        }
+        const data = try std.heap.page_allocator.create(PopupShellData);
+        errdefer std.heap.page_allocator.destroy(data);
+        data.* = .{ .kind = .completion, .completion = cp };
+        const hwnd = try self.createPopupShell(rect, data);
+        if (self.n_popup_shells >= self.popup_shells.len) {
+            _ = DestroyWindow(hwnd);
+            std.heap.page_allocator.destroy(data);
+            return error.PopupShellFull;
+        }
+        self.popup_shells[self.n_popup_shells] = .{ .control = &cp.control, .hwnd = hwnd, .data = data };
+        self.n_popup_shells += 1;
+        // Size the listbox to the shell's TRUE client area (its OUTER size is `rect.w`×`rect.h`; WS_BORDER
+        // eats a couple of non-client pixels — see the matching comment in `showPopup`).
+        var crc: RECT = undefined;
+        _ = GetClientRect(hwnd, &crc);
+        const cw: i32 = @max(0, crc.right - crc.left);
+        const ch: i32 = @max(0, crc.bottom - crc.top);
+        const listbox = CreateWindowExW(
+            0,
+            cls_listbox,
+            std.unicode.utf8ToUtf16LeStringLiteral(""),
+            WS_CHILD | WS_VISIBLE | LBS_NOTIFY,
+            0,
+            0,
+            cw,
+            ch,
+            hwnd,
+            null,
+            self.hinst,
+            null,
+        );
+        if (listbox != null) {
+            if (GetStockObject(DEFAULT_GUI_FONT)) |font| _ = SendMessageW(listbox, WM_SETFONT, @intFromPtr(font), 1);
+            populateStrings(listbox, LB_ADDSTRING, cp.candidates);
+            if (cp.candidates.len > 0) _ = SendMessageW(listbox, LB_SETCURSEL, @min(cp.selected, cp.candidates.len - 1), 0);
+            data.listbox_hwnd = listbox;
+        }
+    }
+
+    /// Hide `cp`'s shell (if shown). Does not destroy it — a later `showCompletionPopup` reuses the HWND.
+    pub fn hideCompletionPopup(self: *Window, cp: *prism.CompletionPopup) void {
+        cp.hide();
+        if (self.popupShellEntryIdx(&cp.control)) |idx| _ = ShowWindow(self.popup_shells[idx].hwnd, SW_HIDE);
+    }
+
+    /// Does `hwnd` belong to (or lie inside) an open popup shell? Used by `pumpUntilClosed`'s Escape
+    /// filter — Escape must dismiss the shell no matter which native child inside it has focus.
+    fn popupShellContaining(self: *Window, hwnd: HWND) ?usize {
+        for (self.popup_shells[0..self.n_popup_shells], 0..) |e, i| {
+            if (e.hwnd == hwnd or IsChild(e.hwnd, hwnd) != 0) return i;
+        }
+        return null;
+    }
+
+    /// Is `hwnd` specifically a CompletionPopup shell's candidate LISTBOX? (Narrower than
+    /// `popupShellContaining` — Enter accepts only a completion popup, never a generic Popup's child.)
+    fn completionListboxShell(self: *Window, hwnd: HWND) ?usize {
+        for (self.popup_shells[0..self.n_popup_shells], 0..) |e, i| {
+            if (e.data.kind == .completion and e.data.listbox_hwnd == hwnd) return i;
+        }
+        return null;
+    }
+
     /// Run the standard message loop until the window is closed (WM_QUIT). Blocks. If a menu accelerator
     /// table was built (`setMenu` with mnemonic-bearing commands), `TranslateAcceleratorW` runs first so an
     /// Alt-<letter> is turned into the command's WM_COMMAND before normal translate/dispatch.
     pub fn pumpUntilClosed(self: *Window) void {
         var msg: MSG = undefined;
         while (GetMessageW(&msg, null, 0, 0) > 0) {
+            // Popup-family dismiss/accept keys, intercepted HERE (not via a per-HWND subclass — this
+            // codebase deliberately avoids subclassing standard controls) because Escape must dismiss a
+            // shell regardless of which native child inside it has focus, and a plain LISTBOX fires no
+            // notification for Enter at all.
+            if (msg.message == WM_KEYDOWN and msg.wParam == VK_ESCAPE) {
+                if (self.popupShellContaining(msg.hwnd)) |idx| {
+                    const e = self.popup_shells[idx];
+                    dismissPopupShell(e.hwnd, e.data);
+                    continue;
+                }
+            }
+            if (msg.message == WM_KEYDOWN and msg.wParam == VK_RETURN) {
+                if (self.completionListboxShell(msg.hwnd)) |idx| {
+                    const e = self.popup_shells[idx];
+                    acceptCompletionAndDismiss(e.hwnd, e.data);
+                    continue;
+                }
+            }
             // An accelerator match is consumed here (posts WM_COMMAND to the window); otherwise translate +
             // dispatch as usual. TranslateAcceleratorW returns nonzero when it handled the message.
             if (self.haccel != null and TranslateAcceleratorW(self.hwnd, self.haccel, &msg) != 0) continue;
@@ -3118,6 +3556,8 @@ pub const Window = struct {
 
     /// Release the accelerator table + menu (the HWND's child windows + timer die with the window). Frees any
     /// owner-draw children's heap `OwnerDrawData` (the HWNDs die with the parent, but the heap data wouldn't).
+    /// Also destroys every open popup shell + frees its heap `PopupShellData` — a shell is an OWNED, not a
+    /// WS_CHILD, top-level window, so it does NOT die automatically with the main window.
     /// Safe to call after `pumpUntilClosed` returns; idempotent.
     pub fn deinit(self: *Window) void {
         if (self.haccel) |h| {
@@ -3133,6 +3573,11 @@ pub const Window = struct {
             if (e.od_data) |d| std.heap.page_allocator.destroy(d);
         }
         self.n_widgets = 0;
+        for (self.popup_shells[0..self.n_popup_shells]) |e| {
+            _ = DestroyWindow(e.hwnd);
+            std.heap.page_allocator.destroy(e.data);
+        }
+        self.n_popup_shells = 0;
     }
 };
 
