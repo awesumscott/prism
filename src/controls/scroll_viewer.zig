@@ -27,8 +27,17 @@
 //! coordinate unit end-to-end — the "mixed-coord composite" hazard (S10 finding) is closed by never mixing
 //! cell and pixel coords in one pass: cell mode arranges + composites in cells (the row-band scratch above),
 //! pixel mode arranges + composites in pixels. The scrollbar gutter re-draws as a pixel thumb (proportional
-//! fill + ▲/▼ triangles). A native ScrollViewer still has NO win32 native-WIDGET mapping (`widget` is left
-//! null — a toolkit scrolled-window is a Projection-3 follow-on); the pixel path is the self-rendered look.
+//! fill + ▲/▼ triangles).
+//!
+//! NATIVE WIDGET MAPPING (rendering Projection 3, win32 P3 01KXK2Q6) — `widget` maps to `WidgetKind
+//! .scrollviewer`: the win32 backend hosts a plain `PrismScrollHost` child window with its OWN frame
+//! scrollbars (WS_HSCROLL|WS_VSCROLL) and re-parents this ScrollViewer's SINGLE child subtree under it
+//! (the Rebar kind's swapped-parent recursion, reused verbatim), so Windows clips + repositions the
+//! subtree for free — the only way to get real native clipping/scrolling in a backend where every other
+//! widget kind is a flat child of the top-level window. `setScroll` (below) is the absolute-position
+//! entry point a native host drives from WM_HSCROLL/WM_VSCROLL (as opposed to `onKey`'s relative
+//! `scrollBy`). The widget mapping is independent of the pixel `paint` path above — a win32-hosted
+//! ScrollViewer never engages `paintFn` (the OS clips/scrolls its real child HWNDs instead).
 //!
 //! PIXEL SCROLL-ORIGIN (the row-band's pixel analog). The scratch is bounded to the viewport via
 //! `PixelSurface.origin_y` (the pixel twin of `Surface.origin_y`): the child paints at its natural full
@@ -106,10 +115,22 @@ pub const ScrollViewer = struct {
         // mode is byte-identical (the dual-mode invariant).
         .paint = paintFn,
         .paints_subtree = true,
+        // NATIVE widget mapping (rendering Projection 3, win32 P3 01KXK2Q6) — see the file-header doc
+        // comment "NATIVE WIDGET MAPPING". Independent of `paint` above (a different backend).
+        .widget = widgetFn,
     };
 
     pub fn init(alloc: std.mem.Allocator, child: *Control) ScrollViewer {
         return .{ .control = .{ .vtable = &vtable, .role = .region, .on_key = onKey }, .child = child, .alloc = alloc };
+    }
+
+    /// The native-widget projection (win32 P3): `.scrollviewer`, carrying the child's full measured
+    /// extent (`content_w`/`content_h`, cached by `measureFn`) and the current scroll offset
+    /// (`scroll_x`/`scroll_y`) — everything a native host needs to size + position its own frame
+    /// scrollbars (SetScrollInfo) without reaching into private fields.
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const ScrollViewer = @fieldParentPtr("control", c);
+        return .{ .kind = .scrollviewer, .content_w = self.child_w, .content_h = self.child_h, .scroll_x = self.scroll_x, .scroll_y = self.scroll_y };
     }
 
     pub fn deinit(self: *ScrollViewer) void {
@@ -168,6 +189,17 @@ pub const ScrollViewer = struct {
         self.scroll_y = applyDelta(self.scroll_y, dy);
         self.clampScroll();
         self.control.invalidate(.visual); // scrolling re-paints (layout of the child is unchanged)
+    }
+
+    /// Set the scroll offset directly to the ABSOLUTE `(x, y)`, then clamp + invalidate — the counterpart
+    /// to `scrollBy`'s relative delta. A native-widget backend (win32's `.scrollviewer` mapping, reading
+    /// its own frame scrollbar's WM_HSCROLL/WM_VSCROLL) works in absolute positions, not deltas, so it
+    /// drives the model through this rather than reconstructing a delta to feed `scrollBy`.
+    pub fn setScroll(self: *ScrollViewer, x: u16, y: u16) void {
+        self.scroll_x = x;
+        self.scroll_y = y;
+        self.clampScroll();
+        self.control.invalidate(.visual);
     }
 
     /// Scroll minimally to make the range `[y, y+h)` (content-space rows) visible in the viewport.
@@ -620,11 +652,37 @@ test "ScrollViewer: cell-mode arrow-key stride is unaffected by the pixel-mode s
     try testing.expectEqual(@as(u16, 1), sv.scroll_y);
 }
 
-test "ScrollViewer: it composites in software — no native widget mapping" {
+test "ScrollViewer: maps to WidgetKind.scrollviewer, carrying content extent + scroll offset (win32 P3)" {
     var t = TextBlock.init("x");
     var sv = ScrollViewer.init(testing.allocator, &t.control);
     defer sv.deinit();
-    try testing.expect(sv.control.vtable.widget == null);
+    _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 });
+    _ = sv.control.on_key.?(&sv.control, 0xF003); // Down: scroll_y becomes nonzero (clamped by content)
+    const wgt = sv.control.vtable.widget.?(&sv.control);
+    try testing.expectEqual(core.WidgetKind.scrollviewer, wgt.kind);
+    try testing.expectEqual(sv.child_w, wgt.content_w);
+    try testing.expectEqual(sv.child_h, wgt.content_h);
+    try testing.expectEqual(sv.scroll_x, wgt.scroll_x);
+    try testing.expectEqual(sv.scroll_y, wgt.scroll_y);
+}
+
+test "ScrollViewer.setScroll: sets the ABSOLUTE offset, clamped to child_extent − viewport" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var built = try tallStack(a, &.{ "A", "B", "C", "D", "E" }); // 5 rows
+    var sv = ScrollViewer.init(testing.allocator, &built.sp.control);
+    defer sv.deinit();
+    _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 }); // viewport 2 tall; max scroll = 5 - 2 = 3
+
+    sv.setScroll(0, 2);
+    try testing.expectEqual(@as(u16, 2), sv.scroll_y);
+
+    // Past the end clamps to child_h - viewport_h (3), same clamp `scrollBy`/onKey honor.
+    sv.setScroll(0, 999);
+    try testing.expectEqual(@as(u16, 3), sv.scroll_y);
 }
 
 test "ScrollViewer: the single child is the only tree child" {
@@ -1073,5 +1131,5 @@ test "ScrollViewer: the native paint vtable + paints_subtree leaf flag are wired
     defer sv.deinit();
     try testing.expect(sv.control.hasPaint()); // a pixel paint body exists (Projection 2)
     try testing.expect(sv.control.paintsSubtree()); // it owns its child's paint — the walk does not recurse
-    try testing.expect(sv.control.vtable.widget == null); // still NO win32 native-widget mapping (Projection 3)
+    try testing.expect(sv.control.vtable.widget != null); // ALSO maps to a win32 native widget (Projection 3)
 }

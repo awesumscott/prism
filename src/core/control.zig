@@ -68,6 +68,12 @@ pub const WidgetKind = enum {
     // descriptor carries `items` (the toolbar band captions, one per child ToolBar) and `text` (the rebar
     // frame caption, if any). Children are realized inside REBARBANDINFO bands. GUESS-LIST: all RB_*/RBS_*
     // constants for the next real-Windows pass.
+    scrollviewer, // a clipped, scrolled content viewport (ScrollViewer → win32 a custom `PrismScrollHost`
+    // child window with its OWN frame scrollbars (WS_HSCROLL|WS_VSCROLL) hosting the single child subtree
+    // via the Rebar kind's swapped-parent recursion / GtkScrolledWindow / NSScrollView); the descriptor
+    // carries `content_w`/`content_h` (the child's full measured extent) and `scroll_x`/`scroll_y` (the
+    // current offset), all in the projection's pixel/cell unit. The viewport size is the control's own
+    // arranged `rect`, not carried in the descriptor.
 };
 
 /// One node of a `.tree` descriptor's flattened forest: its `label`, its `depth` (0 = a root), and whether
@@ -125,6 +131,12 @@ pub const NativeWidget = struct {
     /// "draw with the OS visual style" (the default for all kinds). Pointer must outlive the realize pass;
     /// typically points at a long-lived theme constant (`&theme.default`, `&theme.classic`, etc.).
     theme: ?*const Theme = null,
+    /// A `.scrollviewer` kind's content extent (the child's full measured size) and current scroll
+    /// offset, all in the projection's pixel/cell unit. 0 for non-scrollviewer kinds.
+    content_w: u16 = 0,
+    content_h: u16 = 0,
+    scroll_x: u16 = 0,
+    scroll_y: u16 = 0,
 };
 
 /// A capability id. `0` = public (no cap required — structural nodes, labels). Real caps are opaque

@@ -148,6 +148,7 @@ const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF0000; // caption + sysmenu + thickframe
 const WS_CHILD: DWORD = 0x40000000;
 const WS_VISIBLE: DWORD = 0x10000000;
 const WS_CLIPCHILDREN: DWORD = 0x02000000; // parent doesn't paint under child rects → far less flicker
+const WS_HSCROLL: DWORD = 0x00100000; // the window's OWN frame horizontal scrollbar (winuser.h)
 // WM_SETREDRAW + RedrawWindow: batch a multi-HWND rebuild so the window paints ONCE (no intermediate
 // flicker), then force a full child repaint (RDW_ALLCHILDREN) so freshly-created children — notably a
 // COMBOBOX, which otherwise may not paint until interacted with — show immediately.
@@ -280,7 +281,10 @@ const SCROLLINFO = extern struct {
 };
 extern "user32" fn SetScrollInfo(HWND, i32, *const SCROLLINFO, BOOL) callconv(.winapi) i32;
 extern "user32" fn GetScrollInfo(HWND, i32, *SCROLLINFO) callconv(.winapi) BOOL;
+extern "user32" fn GetParent(HWND) callconv(.winapi) HWND;
 const SB_CTL: i32 = 2; // the nBar arg to SetScrollInfo/GetScrollInfo for a standalone scrollbar control
+const SB_HORZ: i32 = 0; // the nBar arg for a WINDOW'S OWN frame horizontal scrollbar (WS_HSCROLL; winuser.h)
+const SB_VERT: i32 = 1; // the nBar arg for a WINDOW'S OWN frame vertical scrollbar (WS_VSCROLL; winuser.h)
 const cls_scrollbar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SCROLLBAR");
 
 // ── TAB control messages + TCITEMW (commctrl.h). ─────────────────────────────────────────────────────
@@ -692,7 +696,9 @@ fn ensureCommonControls() void {
     common_controls_inited = true;
 }
 const cls_ownerdraw: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("PrismOwnerDraw");
+const cls_scrollhost: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("PrismScrollHost");
 var ownerdraw_class_registered = false;
+var scrollhost_class_registered = false;
 const cls_treeview: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SysTreeView32"); // WC_TREEVIEW
 const cls_listview: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SysListView32"); // WC_LISTVIEW
 
@@ -898,6 +904,14 @@ const WidgetEntry = struct {
     /// (fetched via LVM_GETHEADER at realize). `null` for every other kind. The NM_CUSTOMDRAW handler
     /// matches a header notification's `hwndFrom` against this so the header paints in the theme too.
     header_hwnd: HWND = null,
+    /// Heap `ScrollHostData` for a `.scrollviewer` entry's GWLP_USERDATA (freed on teardown, mirroring
+    /// `od_data`). `null` for every other kind.
+    sh_data: ?*ScrollHostData = null,
+    /// True when this widget entry's HWND is a child of a `.scrollviewer` scroll host (not the top-level
+    /// window) — the ScrollViewer analog of `rebar_child`. Its OWN scroll-host entry destroys first (a
+    /// lower `n_widgets` index, cascade-destroying every child HWND), so `destroyEntry` skips a SECOND
+    /// `DestroyWindow` on these (already-dead) handles and only frees their own heap data, if any.
+    scroll_child: bool = false,
 };
 
 // A menu leaf's recorded command: the action to run + its opaque ctx. The id it lives at is its index in
@@ -1655,6 +1669,107 @@ fn ownerDrawDataFrom(hwnd: HWND) ?*OwnerDrawData {
     return @ptrFromInt(@as(usize, @bitCast(p)));
 }
 
+// ── ScrollViewer native mapping (`.scrollviewer`, win32 P3 01KXK2Q6) — a scroll-host child window ──────
+// A `.scrollviewer` control has no single win32 class to map to (there is no native "scrolled panel"
+// class); the mapping instead hosts a plain custom-class child window with its OWN frame scrollbars
+// (WS_HSCROLL|WS_VSCROLL) and re-parents the ScrollViewer's single child subtree under it — see
+// `Window.realize`'s `.scrollviewer` branch, which reuses the Rebar kind's swapped-`self.hwnd` recursion
+// verbatim. Because every descendant HWND is then a real child of this host, Windows clips them to its
+// bounds for free, and "scrolling" is just repositioning them (`repositionScrollChildren`) — the flat-
+// parented backend's only way to get native clip+scroll (every OTHER widget kind parents flat to the
+// top-level window).
+
+/// GWLP_USERDATA payload for a `.scrollviewer` scroll host: the bound ScrollViewer control (recovered via
+/// `@fieldParentPtr` in `scrollHostProc`) plus a back-pointer to the owning `Window` — the WndProc is a
+/// free function with only the HWND, unlike a `Window` method, so it needs this to reach `self.widgets[]`
+/// and reposition realized children on a native scrollbar drag.
+const ScrollHostData = struct { control: *prism.Control, window: *Window };
+
+/// Register the `PrismScrollHost` window class once. Unlike `PrismOwnerDraw` this class paints nothing
+/// itself (no CS_HREDRAW|CS_VREDRAW, no WM_PAINT override) — its child HWNDs cover the client area and
+/// DefWindowProcW's default erase is enough. Background brush matches the top-level window's
+/// (COLOR_BTNFACE) so an under-scrolled sliver reads as panel bg, not black.
+fn ensureScrollHostClass(hinst: HINSTANCE) void {
+    if (scrollhost_class_registered) return;
+    const wc = WNDCLASSEXW{
+        .cbSize = @sizeOf(WNDCLASSEXW),
+        .lpfnWndProc = scrollHostProc,
+        .hInstance = hinst,
+        .hCursor = LoadCursorW(null, @ptrFromInt(IDC_ARROW)),
+        .hbrBackground = @ptrFromInt(COLOR_BTNFACE + 1),
+        .lpszClassName = cls_scrollhost,
+    };
+    if (RegisterClassExW(&wc) != 0) scrollhost_class_registered = true;
+}
+
+/// The `.scrollviewer` scroll host's WndProc. WM_HSCROLL/WM_VSCROLL here are the window's OWN frame
+/// scrollbar (WS_HSCROLL/WS_VSCROLL are STYLES on this HWND, not a child SCROLLBAR-class control), so they
+/// arrive HERE directly rather than bubbling to a parent's WM_HSCROLL like the standalone `.scrollbar`
+/// kind's `onScrollBarScroll` does. Drives the bound ScrollViewer's offset via `setScroll` (the same
+/// reactive path a Signal write uses), commits the resolved position back to the native scrollbar
+/// (SetScrollInfo), and repositions every realized child immediately (mirrors the standalone ScrollBar's
+/// "push back immediately, don't wait for the next sync tick"). Everything else defaults.
+///
+/// GUESS-LIST: the discrete scroll-code arithmetic (LINEUP/DOWN/PAGEUP/DOWN/TOP/BOTTOM → new nPos) mirrors
+/// `onScrollBarScroll`'s existing, working math for the standalone `.scrollbar` kind — transcribed, not
+/// reinterpreted. Not yet exercised on a real Windows session (win32-only; no host test possible).
+fn scrollHostProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
+    switch (msg) {
+        WM_HSCROLL, WM_VSCROLL => {
+            const d = scrollHostDataFrom(hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+            const sv: *prism.ScrollViewer = @fieldParentPtr("control", d.control);
+            const bar: i32 = if (msg == WM_HSCROLL) SB_HORZ else SB_VERT;
+            const code: u16 = @truncate(wparam);
+            const hi: i32 = @intCast(@as(i16, @truncate(@as(isize, @bitCast(wparam >> 16)))));
+            var si = SCROLLINFO{ .fMask = SIF_ALL };
+            if (GetScrollInfo(hwnd, bar, &si) == 0) return DefWindowProcW(hwnd, msg, wparam, lparam);
+            const travel_max: i32 = @max(0, si.nMax - @as(i32, @intCast(si.nPage)) + 1);
+            const new_pos: i32 = switch (code) {
+                SB_LINEUP => si.nPos - 1,
+                SB_LINEDOWN => si.nPos + 1,
+                SB_PAGEUP => si.nPos - @as(i32, @intCast(si.nPage)),
+                SB_PAGEDOWN => si.nPos + @as(i32, @intCast(si.nPage)),
+                SB_TOP => 0,
+                SB_BOTTOM => travel_max,
+                SB_THUMBTRACK, SB_THUMBPOSITION => hi,
+                else => si.nPos, // SB_ENDSCROLL / unknown code → no change
+            };
+            const clamped: u16 = @intCast(@max(0, @min(new_pos, travel_max)));
+            const new_x: u16 = if (bar == SB_HORZ) clamped else sv.scroll_x;
+            const new_y: u16 = if (bar == SB_VERT) clamped else sv.scroll_y;
+            sv.setScroll(new_x, new_y); // reactive: clamps + invalidates, the same path a Signal write uses
+            var push = SCROLLINFO{ .fMask = SIF_POS, .nPos = clamped };
+            _ = SetScrollInfo(hwnd, bar, &push, 1);
+            d.window.repositionScrollChildren(hwnd, sv.scroll_x, sv.scroll_y);
+            return 0;
+        },
+        else => return DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn scrollHostDataFrom(hwnd: HWND) ?*ScrollHostData {
+    const p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (p == 0) return null;
+    return @ptrFromInt(@as(usize, @bitCast(p)));
+}
+
+/// Native SCROLLINFO for one axis of a `.scrollviewer` scroll host, in RAW units — unlike `scrollbarInfo`'s
+/// [0,1]→SCROLLBAR_MAX normalization (needed there because the standalone ScrollBar/Slider model IS
+/// normalized), ScrollViewer's own model already IS pixel/cell offsets, so `content`/`viewport`/`pos` pass
+/// straight through. `nMax` is INCLUSIVE (the win32 convention: effective travel is nMax − nPage + 1), so
+/// `nMax = content − 1` when content > 0. `pos` is clamped to `content` so a stale offset (content shrank
+/// since the offset was last pushed) never exceeds the new range.
+fn scrollHostRangeInfo(content: u16, viewport: u16, pos: u16) SCROLLINFO {
+    const max: i32 = if (content > 0) @as(i32, content) - 1 else 0;
+    return .{
+        .fMask = SIF_RANGE | SIF_PAGE | SIF_POS,
+        .nMin = 0,
+        .nMax = max,
+        .nPage = @max(@as(UINT, viewport), 1),
+        .nPos = @intCast(@min(pos, content)),
+    };
+}
+
 /// Paint `control`'s cell render into `hdc` (the child's client DC). Measures/arranges the control's subtree
 /// into a transient cell Surface sized to the client area in cells (px / cell), renders it, rasterizes to a
 /// top-down 32bpp DIB, and blits. Transient buffers come from `page_allocator` (Windows-only path) and are
@@ -2017,6 +2132,10 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
         // RBS_VARHEIGHT allows per-band heights; RBS_BANDBORDERS adds inter-band separators.
         // Child toolbars are inserted as bands via RB_INSERTBAND_W after create.
         .rebar => .{ cls_rebar, WS_CHILD | WS_VISIBLE | RBS_VARHEIGHT | RBS_BANDBORDERS },
+        // A scroll host: a plain custom-class child window with its OWN frame scrollbars. WS_CLIPCHILDREN
+        // matters here (unlike most other kinds) — this window hosts REAL native children (its re-parented
+        // subtree), so it must not paint over them during its own erase/redraw.
+        .scrollviewer => .{ cls_scrollhost, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_HSCROLL | WS_VSCROLL },
     };
 }
 
@@ -2249,6 +2368,9 @@ pub const Window = struct {
             // breaks the WINDOWS cross-build here (a compile error, not a silent blank), so the native path
             // can't fall out of sync with the enum. The post-create population switch below also has no else.
             const mapped = mappedClass(spec.kind);
+            // The scroll host is an APP-registered class (like PrismOwnerDraw) — lazily register it before
+            // the shared CreateWindowExW below, mirroring `realizeOwnerDraw`'s `ensureOwnerDrawClass` call.
+            if (spec.kind == .scrollviewer) ensureScrollHostClass(self.hinst);
             var buf: [512]u16 = undefined;
             const id = self.n_widgets + 1; // control id = widget index + 1 (WM_COMMAND LOWORD)
             // WS_GROUP bounds an auto-radio mutual-exclusion run: it marks the FIRST control of a group, and
@@ -2369,6 +2491,7 @@ pub const Window = struct {
                     // We handle them below — record the rebar HWND, realize each child toolbar, then call
                     // populateRebar to insert each realized toolbar HWND as a band.
                     .rebar => {}, // handled below (multi-step: realize children then insert as bands)
+                    .scrollviewer => {}, // handled below (swapped-parent recursion + SCROLLINFO setup)
                 }
                 // NumericUpDown needs a companion updown spinner HWND: create it separately, link it to
                 // the buddy EDIT via UDM_SETBUDDY (auto-positions the spinner, resizes both), and record
@@ -2498,6 +2621,48 @@ pub const Window = struct {
                     populateRebar(child, tb_hwnds[0..n_bands], spec.items);
                     self.prev_radio = false;
                     return; // children already realized above; skip the standard recursion
+                } else if (spec.kind == .scrollviewer) {
+                    // A ScrollViewer: `child` is the PrismScrollHost container at the viewport's arranged
+                    // rect. Set its own frame-scrollbar range/page/position for both axes from the
+                    // descriptor's content extent + current offset, record its WidgetEntry, then realize
+                    // the ScrollViewer's SINGLE child subtree AS A CHILD OF THIS HOST — the Rebar branch's
+                    // swapped-`self.hwnd` recursion above, reused verbatim. `ScrollViewer.arrangeFn` always
+                    // arranges its child at (0,0,child_w,child_h) regardless of the viewport rect (see
+                    // scroll_viewer.zig), so every descendant's `c.rect` is ALREADY host-local — no
+                    // coordinate translation needed here, unlike the rebar bands (which get positioned by
+                    // the rebar itself).
+                    const hinfo = scrollHostRangeInfo(spec.content_w, r.w, spec.scroll_x);
+                    const vinfo = scrollHostRangeInfo(spec.content_h, r.h, spec.scroll_y);
+                    _ = SetScrollInfo(child, SB_HORZ, &hinfo, 1);
+                    _ = SetScrollInfo(child, SB_VERT, &vinfo, 1);
+                    const sh_data = std.heap.page_allocator.create(ScrollHostData) catch null;
+                    if (sh_data) |d| {
+                        d.* = .{ .control = c, .window = self };
+                        _ = SetWindowLongPtrW(child, GWLP_USERDATA, @bitCast(@intFromPtr(d)));
+                    }
+                    if (self.n_widgets < self.widgets.len) {
+                        self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .scrollviewer, .sh_data = sh_data, .tab_page = self.realize_tab_page };
+                        self.n_widgets += 1;
+                    }
+                    const saved_parent = self.hwnd;
+                    self.hwnd = child; // realize the single child as a scroll-host sub-window
+                    const n_before = self.n_widgets;
+                    for (c.vtable.children(c)) |sv_child| {
+                        self.realize(sv_child) catch {};
+                    }
+                    self.hwnd = saved_parent; // restore the top-level window as parent
+                    // Tag every entry just realized under the host so `destroyEntry` skips a second
+                    // DestroyWindow on them (the host's own destroy cascades its native children first).
+                    for (self.widgets[n_before..self.n_widgets]) |*we| {
+                        we.scroll_child = true;
+                    }
+                    // Honor a nonzero INITIAL scroll offset (rare, but correctness-complete): children were
+                    // just created at their UNSCROLLED local position.
+                    if (spec.scroll_x != 0 or spec.scroll_y != 0) {
+                        self.repositionScrollChildren(child, spec.scroll_x, spec.scroll_y);
+                    }
+                    self.prev_radio = false;
+                    return; // children already realized above; skip the standard trailing recursion
                 } else {
                     if (self.n_widgets < self.widgets.len) {
                         self.widgets[self.n_widgets] = .{
@@ -2655,6 +2820,43 @@ pub const Window = struct {
             // An owner-draw child must re-rasterize at the new size: MoveWindow + the class's CS_HREDRAW|
             // CS_VREDRAW already invalidate it, but force a repaint so the cell grid re-tiles cleanly.
             if (e.owner_draw) _ = InvalidateRect(e.hwnd, null, 1);
+            // A scroll host's viewport just moved to `r` (its new arranged rect): refresh both axes'
+            // SetScrollInfo range/page against the new viewport size (the max scroll position shifts with
+            // it) and re-derive child positions from the (possibly re-clamped) offset — `scroll_child`
+            // entries need no special handling above (their MoveWindow is already relative to the ACTUAL
+            // win32 parent, the host, not `self.hwnd`).
+            if (e.kind == .scrollviewer) {
+                if (e.control.vtable.widget) |wfn| {
+                    const spec = wfn(e.control);
+                    const hinfo = scrollHostRangeInfo(spec.content_w, r.w, spec.scroll_x);
+                    const vinfo = scrollHostRangeInfo(spec.content_h, r.h, spec.scroll_y);
+                    _ = SetScrollInfo(e.hwnd, SB_HORZ, &hinfo, 1);
+                    _ = SetScrollInfo(e.hwnd, SB_VERT, &vinfo, 1);
+                    self.repositionScrollChildren(e.hwnd, spec.scroll_x, spec.scroll_y);
+                }
+            }
+        }
+    }
+
+    /// Reposition every realized widget whose immediate native parent is `host` (a `.scrollviewer` scroll
+    /// host) so it lands at its already-correct LOCAL rect minus the current `(scroll_x, scroll_y)`. Win32
+    /// `MoveWindow` positions are always relative to the IMMEDIATE parent, and `ScrollViewer.arrangeFn`
+    /// arranges its child at a (0,0) origin regardless of the viewport rect (scroll_viewer.zig), so every
+    /// descendant's `control.rect` is ALREADY host-local — re-deriving from it is the flat-parented
+    /// backend's whole answer to "scroll a child window" (every other widget kind parents flat to the
+    /// top-level window, so there is no existing nested-HWND scroll primitive to reuse here). A child
+    /// scrolled above/left of the viewport lands at a NEGATIVE coordinate — fine, `host` clips it (a win32
+    /// child window is always clipped to its immediate parent's client rect). Driven from BOTH the native
+    /// drag path (`scrollHostProc`'s WM_HSCROLL/WM_VSCROLL) and the model-driven path (`sync`'s
+    /// `.scrollviewer` push, `relayout`'s viewport-resize refresh above), so a Signal-driven `ensureVisible`
+    /// and a mouse-dragged native thumb converge on the same visual result.
+    fn repositionScrollChildren(self: *Window, host: HWND, scroll_x: u16, scroll_y: u16) void {
+        for (self.widgets[0..self.n_widgets]) |we| {
+            if (GetParent(we.hwnd) != host) continue;
+            const rc = we.control.rect;
+            const x: i32 = @as(i32, rc.x) - @as(i32, scroll_x);
+            const y: i32 = @as(i32, rc.y) - @as(i32, scroll_y);
+            _ = MoveWindow(we.hwnd, x, y, @intCast(rc.w), @intCast(rc.h), 1);
         }
     }
 
@@ -2733,6 +2935,17 @@ pub const Window = struct {
                 .toolbar => {},
                 // Rebar: the container geometry is static (bands are resize-by-user); no sync push needed.
                 .rebar => {},
+                // A model-driven scroll change (e.g. `ensureVisible`, or a Signal that resized the child
+                // content) — re-push both axes' range/page/pos and reposition the realized children to
+                // match, converging with a native scrollbar-drag's own immediate push (`scrollHostProc`).
+                .scrollviewer => {
+                    const vp = e.control.rect;
+                    const hinfo = scrollHostRangeInfo(spec.content_w, vp.w, spec.scroll_x);
+                    const vinfo = scrollHostRangeInfo(spec.content_h, vp.h, spec.scroll_y);
+                    _ = SetScrollInfo(e.hwnd, SB_HORZ, &hinfo, 1);
+                    _ = SetScrollInfo(e.hwnd, SB_VERT, &vinfo, 1);
+                    self.repositionScrollChildren(e.hwnd, spec.scroll_x, spec.scroll_y);
+                },
             }
             e.control.needs_render = false; // pushed ⇒ clean, so we don't re-push every tick
         }
@@ -2798,6 +3011,9 @@ pub const Window = struct {
             // WM_VSCROLL (not WM_COMMAND); tab is WM_NOTIFY; statusbar is display-only; tree/table
             // selection is OS-driven via WM_NOTIFY (NM_*/LVN_*/TVN_*; driving prism cursor = follow-on).
             .label, .edit, .progress, .group, .slider, .scrollbar, .tab, .statusbar, .tree, .table, .rebar => {},
+            // A scroll host's frame scrollbar is WM_HSCROLL/WM_VSCROLL sent directly to ITS OWN WndProc
+            // (`scrollHostProc`), never WM_COMMAND to the top-level window — same reasoning as slider/scrollbar.
+            .scrollviewer => {},
         }
     }
 
@@ -3079,8 +3295,16 @@ pub const Window = struct {
             if (e.od_data) |d| std.heap.page_allocator.destroy(d);
             return;
         }
+        // Scroll-host children (flagged `scroll_child`): the host's own entry destroys first (a lower
+        // `n_widgets` index — see `realize`'s `.scrollviewer` branch), which cascades its native children.
+        // Skip a second DestroyWindow on these (already-dead) handles; just free any heap data.
+        if (e.scroll_child) {
+            if (e.od_data) |d| std.heap.page_allocator.destroy(d);
+            return;
+        }
         _ = DestroyWindow(e.hwnd);
         if (e.od_data) |d| std.heap.page_allocator.destroy(d);
+        if (e.sh_data) |d| std.heap.page_allocator.destroy(d);
     }
 
     /// Tear down the realized child HWNDs and re-realize the current tree — used when the live subtree
@@ -3128,9 +3352,10 @@ pub const Window = struct {
             _ = DestroyMenu(m);
             self.hmenu = null;
         }
-        // Free owner-draw heap data (the parent window's destruction reaps the child HWNDs themselves).
+        // Free owner-draw + scroll-host heap data (the parent window's destruction reaps the child HWNDs).
         for (self.widgets[0..self.n_widgets]) |e| {
             if (e.od_data) |d| std.heap.page_allocator.destroy(d);
+            if (e.sh_data) |d| std.heap.page_allocator.destroy(d);
         }
         self.n_widgets = 0;
     }
