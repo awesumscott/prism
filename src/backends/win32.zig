@@ -45,7 +45,9 @@ const HGDIOBJ = ?*anyopaque;
 const UINT_PTR = usize; // SetTimer's nIDEvent + its return id are UINT_PTR
 // TEXTMETRICW (filled by GetTextMetricsW). We only consult tmHeight for the line height, but the WHOLE
 // struct must be laid out correctly so the OS writes the right bytes. Fields are LONG (i32) until the
-// trailing run (tmFirstChar..tmCharSet are WCHAR/BYTE). GUESS-LIST item — transcribed from wingdi.h.
+// trailing run (tmFirstChar..tmCharSet are WCHAR/BYTE). Transcribed from wingdi.h. VERIFIED (2026-07-16,
+// real Windows via WSL interop, tracker 01KXK2Q7B): field order matches wingdi.h tagTEXTMETRICW exactly;
+// real `GetTextMetricsW` populates a sane `tmHeight` — see "TEXTMETRICW: real GetTextMetricsW…" below.
 const TEXTMETRICW = extern struct {
     tmHeight: i32,
     tmAscent: i32,
@@ -338,7 +340,9 @@ const NMHDR = extern struct {
     code: UINT,
 };
 // TCITEMW — the tab item descriptor (commctrl.h). We only set TCIF_TEXT/pszText; the rest must still be
-// laid out correctly so TCM_INSERTITEMW reads the right offsets. GUESS-LIST item.
+// laid out correctly so TCM_INSERTITEMW reads the right offsets. VERIFIED (2026-07-16, real Windows via
+// WSL interop, tracker 01KXK2Q7B): a real SysTabControl32 accepts two TCM_INSERTITEMW calls using this
+// layout and TCM_GETITEMCOUNT reflects both — see "TCITEMW: real TCM_INSERTITEMW…" below.
 const TCITEMW = extern struct {
     mask: UINT = 0,
     dwState: DWORD = 0,
@@ -372,7 +376,11 @@ const TVI_ROOT: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(@as(isize, -0x10000)
 const TVI_LAST: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(@as(isize, -0x0FFFE)))); // append after the parent's last child
 const HTREEITEM = ?*anyopaque;
 // TVITEMW — a tree item (commctrl.h). We set TVIF_TEXT|TVIF_CHILDREN; the rest must lay out correctly so
-// the OS reads the right offsets. GUESS-LIST item (transcribed from MinGW commctrl.h tagTVITEMW).
+// the OS reads the right offsets. Transcribed from MinGW commctrl.h tagTVITEMW; field order confirmed
+// identical to the header. VERIFIED (2026-07-16, real Windows via WSL interop, tracker 01KXK2Q7B): a
+// real SysTreeView32 accepts TVM_INSERTITEMW with the TVI_ROOT/TVI_LAST sentinels below, TVM_GETCOUNT
+// reflects the inserts, and TVM_SELECTITEM + the real TVN_SELCHANGEDW payload round-trips `lParam` —
+// see "TVITEMW/TVINSERTSTRUCTW + TVN_SELCHANGEDW…" below.
 const TVITEMW = extern struct {
     mask: UINT = 0,
     hItem: HTREEITEM = null,
@@ -388,7 +396,16 @@ const TVITEMW = extern struct {
 // TVINSERTSTRUCTW — where + what to insert (commctrl.h). The `_WIN32_IE >= 0x0400` layout makes `item` an
 // anonymous union of {TVITEMEXW, TVITEMW}; TVITEMEXW is TVITEMW + a trailing `int iIntegral`, so the union's
 // size/offset is governed by the larger TVITEMEXW. We embed a TVITEMW then pad the union tail with the extra
-// `iIntegral` int so the struct size matches the header (we only ever write the TVITEMW prefix). GUESS-LIST.
+// `iIntegral` int so the struct size matches the header (we only ever write the TVITEMW prefix).
+// CHECKED (2026-07-16, tracker 01KXK2Q7B): the ACTUAL modern header (any-windows-any/commctrl.h, an
+// `_WIN32_IE >= 0x0600` build) adds three MORE trailing fields to TVITEMEXW (`uStateEx`, `hwnd`,
+// `iExpandedImage`) beyond `iIntegral`, making the real union larger than this struct assumes. Judged
+// SAFE regardless: TVITEMEXW carries no `cbSize` version sentinel, so the ONLY way these Win32 struct-
+// evolution APIs stay backward-compatible is by never reading a field whose mask bit isn't set — this
+// is documented, load-bearing Win32 behavior (unlike REBARBANDINFOW below, which DOES use `cbSize` and
+// so is versioned differently). We only ever set TVIF_TEXT|TVIF_CHILDREN|TVIF_LPARAM, so the OS never
+// touches the missing tail. VERIFIED functionally (not just reasoned) by a real TVM_INSERTITEMW round
+// trip — see "TVITEMW/TVINSERTSTRUCTW + TVN_SELCHANGEDW…" below.
 const TVINSERTSTRUCTW = extern struct {
     hParent: HTREEITEM = null,
     hInsertAfter: HTREEITEM = null,
@@ -411,7 +428,11 @@ const LVCF_TEXT: UINT = 0x0004;
 const LVCF_SUBITEM: UINT = 0x0008;
 const LVIF_TEXT: UINT = 0x0001;
 const LV_COL_PX_PER_UNIT: i32 = 8; // a column's neutral cell-width → device px (the cell→px scale we use)
-// LVCOLUMNW — a column descriptor (commctrl.h tag _LVCOLUMNW). We set FMT|WIDTH|TEXT|SUBITEM. GUESS-LIST.
+// LVCOLUMNW — a column descriptor (commctrl.h tag _LVCOLUMNW). We set FMT|WIDTH|TEXT|SUBITEM. The real
+// header adds three Vista+ trailing fields (cxMin/cxDefault/cxIdeal) we don't declare — safe for the
+// same mask-gated reason as TVINSERTSTRUCTW above (LVCOLUMNW has no `cbSize`, so the OS never reads a
+// field outside the mask). VERIFIED (2026-07-16, real Windows via WSL interop, tracker 01KXK2Q7B): a
+// real SysListView32 accepts LVM_INSERTCOLUMNW with this layout — see "LVCOLUMNW/LVITEMW…" below.
 const LVCOLUMNW = extern struct {
     mask: UINT = 0,
     fmt: i32 = 0,
@@ -423,8 +444,13 @@ const LVCOLUMNW = extern struct {
     iOrder: i32 = 0,
 };
 // LVITEMW — a row/subitem (commctrl.h tag _LVITEMW). We set iItem/iSubItem + (TEXT) pszText. The trailing
-// `_WIN32_WINNT >= 0x0501` fields (iGroupId/cColumns/puColumns) are included so the struct is the header's
-// size. GUESS-LIST item.
+// `_WIN32_WINNT >= 0x0501` fields (iGroupId/cColumns/puColumns) are included so the struct matched the
+// XP-era header's size — the ACTUAL modern header adds one more Vista+ trailing field (`piColFmt`, an
+// `int*`) past `puColumns`; safe for the same mask-gated reason noted on LVCOLUMNW above (no `cbSize`
+// on this struct either). VERIFIED (2026-07-16, real Windows via WSL interop, tracker 01KXK2Q7B): a
+// real SysListView32 accepts LVM_INSERTITEMW with this layout, LVM_GETITEMCOUNT reflects it, and a real
+// LVM_SETITEMSTATE selection round-trips through the actual LVN_ITEMCHANGED payload — see
+// "LVCOLUMNW/LVITEMW + LVM_GETHEADER hwndFrom forwarding…" below.
 const LVITEMW = extern struct {
     mask: UINT = 0,
     iItem: i32 = 0,
@@ -446,9 +472,16 @@ const LVIS_SELECTED: UINT = 0x0002;
 const LVIS_FOCUSED: UINT = 0x0001;
 
 // ── WM_NOTIFY selection-change notifications for tree + list (commctrl.h) ─────────────────────────
-// TVN_FIRST = (UINT)(0U-400U); TVN_SELCHANGEDW = TVN_FIRST-2  (Unicode variant, always sent on NT).
+// TVN_FIRST = (UINT)(0U-400U). REAL-WINDOWS VERIFY (2026-07-16, tracker 01KXK2Q7B): cross-referenced
+// against Zig's bundled MinGW header (lib/libc/include/any-windows-any/commctrl.h) — the ORIGINAL guess
+// here was `TVN_FIRST-2`, which is actually `TVN_SELCHANGEDA` (the ANSI variant); the real Unicode value
+// is `TVN_FIRST-51`. Our SysTreeView32 is created via CreateWindowExW (Unicode), so the OS only ever
+// sends the W-suffixed code — the old constant NEVER matched, so `onTreeSelChange` (below) silently
+// never fired on real Windows: tree selection never reached the prism model. Fixed to the verified
+// value; runtime-confirmed by the "TVN_SELCHANGEDW: real tree selection" test below (captures the
+// actual code comctl32 sends and asserts it equals this constant).
 const TVN_FIRST: UINT = 0xFFFFFE70; // (UINT)(0U-400U)
-const TVN_SELCHANGEDW: UINT = TVN_FIRST -% 2; // 0xFFFFFE6E — selection changed (new item set)
+const TVN_SELCHANGEDW: UINT = TVN_FIRST -% 51; // 0xFFFFFE3D — selection changed (new item set), W variant
 // LVN_FIRST = (UINT)(0U-100U); LVN_ITEMCHANGED = LVN_FIRST-1.
 const LVN_FIRST: UINT = 0xFFFFFF9C; // (UINT)(0U-100U)
 const LVN_ITEMCHANGED: UINT = LVN_FIRST -% 1; // 0xFFFFFF9B — item state changed (selection)
@@ -543,7 +576,12 @@ comptime {
 // NMTVLVCUSTOMDRAW (clrText@80, clrTextBk@84); the LISTVIEW additionally carries `iSubItem` (the 0-based
 // column) at offset 88, read at CDDS_SUBITEMPREPAINT to theme each column (task 01KW49SRT). The real
 // struct has more trailing fields (dwItemType, clrFace, iIconEffect, …); we never read past iSubItem.
-// GUESS-LIST: iSubItem@88 transcribed from commctrl.h — the clrText/clrTextBk prefix is offset-tested.
+// CHECKED (2026-07-16, tracker 01KXK2Q7B): field order matches MinGW commctrl.h tagNMLVCUSTOMDRAW
+// exactly through `iSubItem`@88. The comptime asserts below + the "NMTVLVCUSTOMDRAW…" runtime test
+// confirm the clrText/clrTextBk prefix; the real-Windows probe exercises the LISTVIEW's whole-row
+// PREPAINT/ITEMPREPAINT stage sequence (see "NM_CUSTOMDRAW: real PREPAINT then ITEMPREPAINT…" below) but
+// does NOT drive a multi-column CDDS_SUBITEMPREPAINT specifically — `iSubItem`'s offset is header-
+// confirmed, not runtime-exercised, this pass.
 const NMLVCUSTOMDRAW = extern struct {
     nmcd: NMCUSTOMDRAW, // 0..80
     clrText: DWORD,     // 80
@@ -568,7 +606,10 @@ comptime {
 //   nmcd(0,80) hbrMonoDither(80,8) hbrLines(88,8) hpenLines(96,8) clrText(104,4) clrMark(108,4)
 //   clrTextHighlight(112,4) clrBtnFace(116,4) clrBtnHighlight(120,4) clrHighlightHotTrack(124,4)
 //   rcText(128,16) nStringBkMode(144,4) nHLStringBkMode(148,4) iListGap(152,4) = 156, padded to 160.
-// GUESS-LIST: the whole struct + the TBCDRF_* return flags — transcribed from commctrl.h, win32-verified.
+// CHECKED (2026-07-16, tracker 01KXK2Q7B): field order + offsets confirmed against Zig's bundled MinGW
+// commctrl.h `_NMTBCUSTOMDRAW` exactly. Not runtime-exercised THIS pass (the real-Windows probe drives
+// the tree's PREPAINT/ITEMPREPAINT sequence but doesn't add a toolbar button + force its customdraw) —
+// the header cross-reference is the strongest check applied here; open follow-on for a runtime pass.
 const NMTBCUSTOMDRAW = extern struct {
     nmcd: NMCUSTOMDRAW,           // 0..80
     hbrMonoDither: ?*anyopaque,   // 80  HBRUSH (mono-dither brush; unused)
@@ -591,10 +632,13 @@ comptime {
     std.debug.assert(@offsetOf(NMTBCUSTOMDRAW, "clrHighlightHotTrack") == 124);
 }
 // TBCDRF_* — toolbar custom-draw return flags ORed onto the LRESULT to make the toolbar HONOR our colors
-// (without USECDCOLORS the clr* fields are ignored). commctrl.h. GUESS-LIST.
+// (without USECDCOLORS the clr* fields are ignored). CHECKED (2026-07-16, tracker 01KXK2Q7B) against
+// Zig's bundled MinGW commctrl.h — both values match exactly; not runtime-exercised (see note above).
 const TBCDRF_HILITEHOTTRACK: LRESULT = 0x00020000; // use clrHighlightHotTrack for the hot button
 const TBCDRF_USECDCOLORS: LRESULT = 0x00800000;    // honor the clr* fields we wrote in NMTBCUSTOMDRAW
-// Trackbar custom-draw part ids carried in NMCUSTOMDRAW.dwItemSpec (commctrl.h TBCD_*). GUESS-LIST.
+// Trackbar custom-draw part ids carried in NMCUSTOMDRAW.dwItemSpec (commctrl.h TBCD_*). CHECKED
+// (2026-07-16, tracker 01KXK2Q7B) against Zig's bundled MinGW commctrl.h — all three values match
+// exactly; not runtime-exercised (no trackbar customdraw in the real-Windows probe this pass).
 const TBCD_TICS: usize = 0x0001;    // the tick-mark gutter
 const TBCD_THUMB: usize = 0x0002;   // the draggable thumb
 const TBCD_CHANNEL: usize = 0x0003; // the groove the thumb slides in
@@ -659,8 +703,13 @@ extern "gdi32" fn DeleteObject(HGDIOBJ) callconv(.winapi) BOOL;
 // DRAWITEMSTRUCT layout (x64): five UINT fields (5×4=20 bytes) + explicit _pad (4 bytes) to align HWND
 // to 8, then HWND@24 (8 bytes), HDC@32 (8 bytes), RECT@40 (16 bytes), ULONG_PTR@56 (8 bytes). Total: 64.
 // Locked by comptime assertions below; the "DRAWITEMSTRUCT:" runtime test verifies on real Windows.
-// GUESS-LIST (not yet verified on real Windows, unused in dispatch): ODS_DEFAULT=0x0020,
-// ODA_SELECT=0x0002, ODA_FOCUS=0x0004 — flagged for the next real-Windows pass.
+// CHECKED (2026-07-16, tracker 01KXK2Q7B, cross-referenced against Zig's bundled MinGW winuser.h — these
+// three stay unused in dispatch, so a real-Windows runtime probe can't exercise them; a header diff is
+// the strongest available check): ODS_DEFAULT=0x0020, ODA_SELECT=0x0002, ODA_FOCUS=0x0004 all match
+// winuser.h exactly. The active dispatch path (WM_DRAWITEM, ODT_BUTTON, ODA_DRAWENTIRE, ODS_SELECTED,
+// ODS_DISABLED, ODS_FOCUS, BS_OWNERDRAW) is both header-cross-referenced AND runtime-verified by the
+// "DRAWITEMSTRUCT: real WM_DRAWITEM dispatch…" test below (a real owner-draw BUTTON's WM_DRAWITEM
+// payload, written entirely by USER32, is read back through this exact struct).
 const WM_DRAWITEM: UINT = 0x002B;
 const ODT_BUTTON: UINT = 4;
 const ODA_DRAWENTIRE: UINT = 0x0001;
@@ -711,7 +760,10 @@ extern "user32" fn InflateRect(*RECT, i32, i32) callconv(.winapi) BOOL; // shrin
 // ── common-control registration (comctl32) ───────────────────────────────────────────────────────
 // The tab/trackbar/status AND the new tree/list classes live in comctl32.dll; `InitCommonControlsEx`
 // loads + registers the requested class groups before any are created. Called once in `Window.open`. The
-// ICC_* flags select the class groups (commctrl.h). GUESS-LIST item for the flag values.
+// ICC_* flags select the class groups (commctrl.h). VERIFIED (2026-07-16, real Windows via WSL interop,
+// tracker 01KXK2Q7B): `InitCommonControlsEx` with this exact OR'd set succeeds, and every mapped native
+// class (tree/list/tab/toolbar/rebar/status/edit+updown/trackbar) creates a real HWND — see
+// "ICC_* + common-control classes…" below.
 const ICC_LISTVIEW_CLASSES: DWORD = 0x0001; // SysListView32 (+ header)
 const ICC_TREEVIEW_CLASSES: DWORD = 0x0002; // SysTreeView32
 const ICC_BAR_CLASSES: DWORD = 0x0004; // toolbar/status bar/trackbar
@@ -741,9 +793,12 @@ const cls_listview: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("Sys
 // UDM_SETPOS32 / UDM_GETPOS32 read/write the current position. WM_NOTIFY / UDN_DELTAPOS fires BEFORE
 // a ± click changes the value, letting us intercept and drive the prism model.
 //
-// GUESS-LIST: UDM_SETBUDDY, UDM_SETRANGE32, UDM_SETPOS32, UDM_GETPOS32, UDN_DELTAPOS, UDS_ARROWKEYS,
-// UDS_SETBUDDYINT, NMUPDOWN layout — transcribed from commctrl.h / WinSDK docs; not verified on real
-// Windows. Flag for the next metal pass.
+// VERIFIED (2026-07-16, real Windows via WSL interop, tracker 01KXK2Q7B): UDM_SETBUDDY/UDM_SETRANGE32/
+// UDM_SETPOS32/UDM_GETPOS32 all confirmed against Zig's bundled MinGW commctrl.h AND round-tripped on a
+// real EDIT+UPDOWN buddy pair (SETPOS32(42) → GETPOS32 returns 42) — see "NMUPDOWN/UDM_*…" below.
+// UDN_DELTAPOS/NMUPDOWN layout is header-cross-referenced correct, but NOT runtime-fired this pass: a
+// real click needs a synthesized WM_LBUTTONDOWN/UP at the spinner's arrow hit-rect, which was judged not
+// worth the coordinate-fragility risk for this pass — open follow-on if the click path is ever suspect.
 const WM_USER: UINT = 0x0400; // base for private control messages (winuser.h)
 const UDM_SETBUDDY: UINT = WM_USER + 105; // 0x0469 — set the buddy HWND (wParam = buddy HWND, lParam = 0)
 const UDM_SETRANGE32: UINT = WM_USER + 111; // 0x046F — set int32 range (wParam = low, lParam = high)
@@ -759,7 +814,8 @@ const UDN_FIRST: UINT = 0xFFFFFD2F; // (0U - 721) — updown notification base
 const UDN_DELTAPOS: UINT = 0xFFFFFD2E; // UDN_FIRST - 1 — position about to change
 // NMUPDOWN — the WM_NOTIFY payload for UDN_DELTAPOS (commctrl.h _NM_UPDOWN):
 //   hdr: NMHDR (hwndFrom + idFrom + code), iPos: current position, iDelta: signed delta (+1 or -1).
-// GUESS-LIST: field order + sizes match commctrl.h tagNM_UPDOWN.
+// CHECKED (2026-07-16, tracker 01KXK2Q7B): field order matches Zig's bundled MinGW commctrl.h
+// `tagNM_UPDOWN` exactly (hdr, iPos, iDelta) — not runtime-fired this pass, see the UDN_DELTAPOS note above.
 const NMUPDOWN = extern struct {
     hdr: NMHDR,   // standard NMHDR prefix (hwndFrom, idFrom, code)
     iPos: i32,    // current position before the change
@@ -773,14 +829,22 @@ const cls_updown: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctl
 // the size of TBBUTTON in case the struct ever grows). TB_AUTOSIZE resizes the toolbar to fit its
 // buttons after population (optional — we use a prism-arranged rect, so we MoveWindow instead).
 //
-// GUESS-LIST: all constants + TBBUTTON layout transcribed from commctrl.h / WinSDK docs.
-// Not verified on real Windows — flag every TB_* / TBSTYLE_* for the next metal pass.
+// VERIFIED (2026-07-16, real Windows via WSL interop, tracker 01KXK2Q7B): every constant here + the
+// TBBUTTON layout confirmed against Zig's bundled MinGW commctrl.h, and a real ToolbarWindow32 accepts
+// TB_ADDBUTTONS + reads back TB_GETBUTTON correctly once TB_BUTTONSTRUCTSIZE is sent with the RIGHT
+// message id — see the `TB_BUTTONSTRUCTSIZE` fix note below and "TBBUTTON + TB_BUTTONSTRUCTSIZE…".
 const BTNS_BUTTON: DWORD = 0x0000; // a standard push button (TBSTYLE_BUTTON)
 const BTNS_SEP: DWORD = 0x0001;    // a separator (TBSTYLE_SEP)
 const TBSTATE_ENABLED: u8 = 0x04; // the button is enabled (responds to clicks)
 // TB_ADDBUTTONS / TB_ADDSTRING / TB_BUTTONSTRUCTSIZE / TB_AUTOSIZE are WM_USER + n (commctrl.h).
 // They share the WM_USER + n numbering; exact offsets taken from the Windows SDK:
-const TB_BUTTONSTRUCTSIZE: UINT = WM_USER + 52; // 0x0434 — MUST send before TB_ADDBUTTONS
+// REAL-WINDOWS VERIFY (2026-07-16, tracker 01KXK2Q7B): cross-referenced against Zig's bundled MinGW
+// commctrl.h — the ORIGINAL guess `WM_USER+52` (0x0434) is not TB_BUTTONSTRUCTSIZE at all; the real
+// value is `WM_USER+30` (0x041E). Since this message MUST precede TB_ADDBUTTONS (it tells comctl32 the
+// TBBUTTON struct size), the toolbar was never actually being told our TBBUTTON layout — it silently
+// fell back to a default size assumption, corrupting/dropping every button we then added. Fixed to the
+// verified value; runtime-confirmed by the "TBBUTTON: real toolbar add/read-back" test below.
+const TB_BUTTONSTRUCTSIZE: UINT = WM_USER + 30; // 0x041E — MUST send before TB_ADDBUTTONS
 const TB_ADDBUTTONS: UINT = WM_USER + 20;       // 0x0414 — add nCount TBBUTTON entries
 const TB_AUTOSIZE: UINT = WM_USER + 33;         // 0x0421 — resize toolbar to content
 // TBSTYLE_* window styles for the ToolbarWindow32 (commctrl.h):
@@ -788,7 +852,8 @@ const TBSTYLE_FLAT: DWORD = 0x0800; // flat buttons (no 3D border; modern look)
 const TBSTYLE_LIST: DWORD = 0x1000; // text beside the button bitmap (no bitmap here, just text)
 const CCS_NODIVIDER: DWORD = 0x0040; // suppress the top divider line (cleaner embedded toolbar)
 // TBBUTTON — the per-button descriptor sent to TB_ADDBUTTONS (commctrl.h tagTBBUTTON).
-// GUESS-LIST: field layout transcribed from the WinSDK tagTBBUTTON; matches MinGW commctrl.h.
+// VERIFIED (2026-07-16, tracker 01KXK2Q7B): field layout matches MinGW commctrl.h tagTBBUTTON exactly,
+// AND a real TB_ADDBUTTONS/TB_GETBUTTON round trip on real Windows confirms the OS parses it correctly.
 // Fields: iBitmap (int, bitmap index — 0 for text-only), idCommand (int, WM_COMMAND id),
 //         fsState (byte), fsStyle (byte), bReserved[2] (byte[2] — padding, NOT on 64-bit),
 //         dwData (DWORD_PTR, app data), iString (INT_PTR, string index or literal pointer).
@@ -812,8 +877,10 @@ const MAX_TB_REALIZE_BUTTONS = 32;
 // A rebar is a container window that hosts one or more toolbar "bands" in a resizable, draggable
 // layout (the Win32 "coolbar"). Each band wraps one child HWND (typically a ToolbarWindow32).
 //
-// GUESS-LIST: all constants + REBARBANDINFOW layout transcribed from commctrl.h / WinSDK docs.
-// Not verified on real Windows — flag every RB_* / RBS_* / RBBIM_* for the next metal pass.
+// VERIFIED (2026-07-16, real Windows via WSL interop, tracker 01KXK2Q7B): every constant + the
+// REBARBANDINFOW layout confirmed against Zig's bundled MinGW commctrl.h, and a real ReBarWindow32
+// accepts RB_INSERTBAND_W (see the fix note below) + reports the band via RB_GETBANDCOUNT — see
+// "REBARBANDINFOW + RB_INSERTBAND_W…" below.
 const RBS_VARHEIGHT: DWORD = 0x0200; // allow bands to have variable heights
 const RBS_BANDBORDERS: DWORD = 0x0400; // draw borders around bands
 const CCS_NODIVIDER_REBAR: DWORD = 0x0040; // suppress the top divider line (reuse CCS_NODIVIDER)
@@ -825,9 +892,22 @@ const RBIM_TEXT: UINT = 0x0004;    // lpText field is valid
 const RBBS_CHILDEDGE: UINT = 0x0004; // draw an edge around the top/bottom of the child window
 const RBBS_GRIPPERALWAYS: UINT = 0x0080; // always draw a gripper for the band (draggable)
 // RB_INSERTBAND: wParam = index (0xFFFF = append), lParam = *REBARBANDINFOW.
-const RB_INSERTBAND_W: UINT = 0x0401; // WM_USER + 1 — insert a band (W form, commctrl.h)
+// REAL-WINDOWS VERIFY (2026-07-16, tracker 01KXK2Q7B): cross-referenced against Zig's bundled MinGW
+// commctrl.h — the ORIGINAL guess `WM_USER+1` (0x0401) is `RB_INSERTBANDA` (the ANSI variant); the real
+// W form is `WM_USER+10` (0x040A). We fill a REBARBANDINFOW with a UTF-16 `lpText`, so sending the A
+// message id made comctl32 read that pointer as a narrow (ANSI) string when RBIM_TEXT was set — every
+// non-empty band caption (`populateRebar`'s `captions`) would render as 1-character mojibake (UTF-16LE
+// ASCII text has a zero high byte, which an ANSI reader sees as the terminator). Fixed to the verified
+// value; runtime-confirmed by the "REBARBANDINFOW: real rebar band insert" test below.
+const RB_INSERTBAND_W: UINT = 0x040A; // WM_USER + 10 — insert a band (W form, commctrl.h)
 // REBARBANDINFOW — one band descriptor (commctrl.h tagREBARBANDINFOW).
-// GUESS-LIST: field order + sizes transcribed from MinGW commctrl.h; unverified on real Windows.
+// VERIFIED (2026-07-16, tracker 01KXK2Q7B): field order matches MinGW commctrl.h tagREBARBANDINFOW
+// exactly through `cxHeader`. The real header adds a Vista+ trailing `rcChevronLocation`+`uChevronState`
+// pair we don't declare — genuinely SAFE (unlike TVINSERTSTRUCTW/LVCOLUMNW/LVITEMW's mask-gated safety):
+// this struct DOES carry `cbSize`, the field this whole family of Win32 structs uses to let a caller
+// pass an intentionally-smaller, older-shaped struct — `@sizeOf(REBARBANDINFOW)` here is a valid, legal
+// "V3-sized" struct, not an accidental truncation. Functionally round-tripped on real Windows (RB_
+// INSERTBAND_W + RB_GETBANDCOUNT) — see "REBARBANDINFOW + RB_INSERTBAND_W…" below.
 // Size field: cbSize is the struct size (version guard). Fields present up to _WIN32_IE >= 0x0400.
 const REBARBANDINFOW = extern struct {
     cbSize: UINT = @sizeOf(REBARBANDINFOW), // size sentinel (version guard)
@@ -2007,7 +2087,11 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
 
 // ── Incremental tree/table sync messages (commctrl.h) — used by `sync()`'s content diff ─────────────
 // Standard literals (same TV_FIRST/LVM_FIRST + offset pattern as the realize-path constants above). The
-// numeric values are well-known commctrl.h definitions; not host-testable (win32-only). GUESS-LIST items.
+// numeric values are well-known commctrl.h definitions; not host-testable (win32-only). CHECKED
+// (2026-07-16, tracker 01KXK2Q7B) against Zig's bundled MinGW commctrl.h — all match exactly.
+// LVM_GETITEMCOUNT is additionally runtime-confirmed by the real-Windows probe below (it isn't sync-
+// path-only — the realize path also reads it); the rest of this block (the incremental diff path itself)
+// isn't exercised by the probe this pass.
 const TVM_DELETEITEM: UINT = TV_FIRST + 1; // 0x1101 — delete an item; hItem = TVI_ROOT/NULL deletes ALL
 const TVM_GETNEXTITEM: UINT = TV_FIRST + 10; // 0x110A — navigate the tree (wParam = TVGN_* relationship)
 const TVM_GETITEMW: UINT = TV_FIRST + 62; // 0x113E — read an item (we read TVIF_TEXT into our buffer)
@@ -2250,8 +2334,11 @@ fn populateToolbar(hwnd: HWND, labels: []const []const u8, base_id: i32) usize {
 /// Insert each toolbar child into the rebar as a REBARBANDINFOW band. `toolbars` is the array of
 /// already-realized child ToolBar HWNDs (one per band) and `captions` are the band label strings.
 /// Each band embeds its toolbar HWND as `hwndChild`; the rebar auto-sizes it. Best-effort per band.
-/// GUESS-LIST: REBARBANDINFOW layout + RB_INSERTBAND_W offset — transcribed from commctrl.h, not
-/// verified on real Windows. Flag for the next metal pass.
+/// VERIFIED (2026-07-16, tracker 01KXK2Q7B): REBARBANDINFOW layout confirmed against Zig's bundled
+/// MinGW commctrl.h, and `RB_INSERTBAND_W` was found to be WRONG here — it held `RB_INSERTBANDA`'s
+/// value (the ANSI message id), so a non-empty `captions[i]` would have rendered as 1-character
+/// mojibake on real Windows (comctl32 reading our UTF-16 `lpText` as narrow chars). Fixed at the
+/// constant's definition above; round-tripped for real by the "REBARBANDINFOW + RB_INSERTBAND_W…" test.
 fn populateRebar(hwnd: HWND, toolbars: []const HWND, captions: []const []const u8) void {
     const n = @min(toolbars.len, captions.len);
     var lbl_buf: [128]u16 = undefined;
@@ -3460,8 +3547,12 @@ pub const Window = struct {
         // list-view control." No subclassing required.
         // `widgetByHwnd(from)` misses the header (not in our widget list); `themeForHeaderHwnd`
         // scans for the recorded `header_hwnd` and matches by HWND.
-        // GUESS-LIST: hwndFrom in the forwarded notification == LVM_GETHEADER HWND — documented but
-        // not yet live-verified on a real Windows session (real-Windows verify follow-on).
+        // VERIFIED (2026-07-16, real Windows via WSL interop, tracker 01KXK2Q7B): a real SysListView32's
+        // embedded SysHeader32, forced to repaint, sends WM_NOTIFY whose `hwndFrom` equals exactly the
+        // HWND `LVM_GETHEADER` returns — the MSDN quote above is CONFIRMED, not just documented. See
+        // "LVCOLUMNW/LVITEMW + LVM_GETHEADER hwndFrom forwarding…" in the verify probe below. (This also
+        // required embedding the same comctl32-v6 manifest the real app ships with — see the probe's own
+        // header comment for why a bare unmanifested test binary gave a false negative here.)
         if (self.themeForHeaderHwnd(from)) |th| return themeHeaderCustomDraw(th, lp);
         return CDRF_DODEFAULT;
     }
@@ -3863,5 +3954,425 @@ test "DRAWITEMSTRUCT: x64 layout — five-UINT prefix + pointer-field offsets ma
     try testing.expectEqual(@as(UINT, 0x0004), ODS_DISABLED);
     try testing.expectEqual(@as(UINT, 0x0010), ODS_FOCUS);
     try testing.expectEqual(@as(DWORD, 0x0000000B), BS_OWNERDRAW);
+}
+
+// ── real-Windows GUESS-LIST verify probe (tracker 01KXK2Q7B) ──────────────────────────────────────────
+// The tests above are pure ABI-layout checks (comptime-computable — true regardless of which OS runs
+// them). These exercise the BEHAVIORAL half of the guess-list: real comctl32 message round-trips, real
+// WM_NOTIFY/WM_DRAWITEM payloads written by the OS (not by us), and the hwndFrom-forwarding assumption
+// documented at `themeForHeaderHwnd` (~line 3002). Every window is created WITHOUT WS_VISIBLE and never
+// shown — headless, no GUI interaction. WM_PAINT (and the WM_NOTIFY/WM_DRAWITEM it triggers) is forced
+// SYNCHRONOUSLY via `UpdateWindow`/`RedrawWindow(.., RDW_UPDATENOW)` — both deliver WM_PAINT directly to
+// the wndproc when the update region is non-empty, bypassing the message queue — so no GetMessage pump
+// is needed anywhere below: bounded, deterministic runtime.
+//
+// Invocation (cross-compiled; run the emitted exe directly — WSL executes a Windows PE transparently,
+// confirmed 2026-07-16 via `GetComputerNameA`/`systeminfo.exe` round-trip against the real host):
+//   cd annex/prism && ZIG_LOCAL_CACHE_DIR=$HOME/.cache/enix/prism-w3 zig build build-win32-verify
+//   zig-out/win32-verify/test.exe
+//
+// A single shared window class + a generic capture proc (file-scoped globals below) — Zig's default
+// test runner is single-threaded and sequential, so reusing globals across tests is safe.
+const WS_POPUP_VERIFY: DWORD = 0x80000000; // WS_POPUP (winuser.h) — a plain hidden top-level container
+
+var g_notify_code: UINT = 0;
+var g_notify_hwndFrom: HWND = null;
+var g_notify_count: usize = 0;
+var g_cd_seen_prepaint = false;
+var g_cd_seen_itemprepaint = false;
+// These are "ever seen" flags, NOT "last notification" — a showable (SW_SHOWNOACTIVATE) window sends
+// its OWN interleaved NM_CUSTOMDRAW stream around the specific notification a test triggers, so
+// asserting against "the last WM_NOTIFY code we saw" is unreliable (caught on the real-Windows run: the
+// tree/list selection tests both intermittently saw a LATER, unrelated notification overwrite the code
+// before the assertion ran). Each specific-event flag is set unconditionally whenever that code arrives,
+// regardless of what arrives after it.
+var g_tvn_selchanged_seen = false;
+var g_tv_selchange_lparam: LPARAM = -1;
+var g_lvn_itemchanged_seen = false;
+var g_lv_itemchange_iitem: i32 = -1;
+var g_lv_itemchange_newstate: UINT = 0;
+var g_updown_delta: i32 = 0;
+var g_drawitem_ctltype: UINT = 0xFFFFFFFF;
+var g_drawitem_hwnditem: HWND = null;
+var g_drawitem_hdc: HDC = null;
+var g_drawitem_itemaction: UINT = 0;
+// The header-forwarding check watches for one SPECIFIC hwndFrom across a whole batch of notifications
+// (the listview's OWN customdraw stream is interleaved with its header's) — a single "last seen" field
+// isn't enough, since the last notification in the batch may come from either HWND.
+var g_watch_hwndFrom: HWND = null;
+var g_watch_hwndFrom_seen = false;
+
+fn verifyResetCapture() void {
+    g_notify_code = 0;
+    g_notify_hwndFrom = null;
+    g_notify_count = 0;
+    g_cd_seen_prepaint = false;
+    g_cd_seen_itemprepaint = false;
+    g_tvn_selchanged_seen = false;
+    g_tv_selchange_lparam = -1;
+    g_lvn_itemchanged_seen = false;
+    g_lv_itemchange_iitem = -1;
+    g_lv_itemchange_newstate = 0;
+    g_updown_delta = 0;
+    g_drawitem_ctltype = 0xFFFFFFFF;
+    g_drawitem_hwnditem = null;
+    g_drawitem_hdc = null;
+    g_drawitem_itemaction = 0;
+    g_watch_hwndFrom = null;
+    g_watch_hwndFrom_seen = false;
+}
+
+/// The verify probe's own wndproc: records every forwarded WM_NOTIFY/WM_DRAWITEM into the globals above
+/// so each test can assert on what comctl32/USER32 actually sent — the whole point of a real-Windows
+/// probe for structs the OS (not our code) populates.
+fn verifyWndProc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(.winapi) LRESULT {
+    switch (msg) {
+        WM_NOTIFY => {
+            const hdr: *const NMHDR = @ptrFromInt(@as(usize, @bitCast(lp)));
+            g_notify_code = hdr.code;
+            g_notify_hwndFrom = hdr.hwndFrom;
+            g_notify_count += 1;
+            if (g_watch_hwndFrom != null and hdr.hwndFrom == g_watch_hwndFrom) g_watch_hwndFrom_seen = true;
+            switch (hdr.code) {
+                TVN_SELCHANGEDW => {
+                    const nmtv: *const NMTREEVIEWW = @ptrFromInt(@as(usize, @bitCast(lp)));
+                    g_tvn_selchanged_seen = true;
+                    g_tv_selchange_lparam = nmtv.itemNew.lParam;
+                },
+                LVN_ITEMCHANGED => {
+                    const nmlv: *const NMLISTVIEW = @ptrFromInt(@as(usize, @bitCast(lp)));
+                    // Mirror the real `onListItemChange` gate (state changed AND newly selected) so a
+                    // spurious/unrelated LVN_ITEMCHANGED (e.g. a focus-only change) can't overwrite the
+                    // captured fields after the meaningful one already landed.
+                    if ((nmlv.uChanged & LVIF_STATE) != 0 and (nmlv.uNewState & LVIS_SELECTED) != 0) {
+                        g_lvn_itemchanged_seen = true;
+                        g_lv_itemchange_iitem = nmlv.iItem;
+                        g_lv_itemchange_newstate = nmlv.uNewState;
+                    }
+                },
+                UDN_DELTAPOS => {
+                    const nmud: *const NMUPDOWN = @ptrFromInt(@as(usize, @bitCast(lp)));
+                    g_updown_delta = nmud.iDelta;
+                },
+                NM_CUSTOMDRAW => {
+                    const cd: *const NMCUSTOMDRAW = @ptrFromInt(@as(usize, @bitCast(lp)));
+                    if (cd.dwDrawStage == CDDS_PREPAINT) {
+                        g_cd_seen_prepaint = true;
+                        return CDRF_NOTIFYITEMDRAW; // ask for the per-item stage too
+                    }
+                    if (cd.dwDrawStage == CDDS_ITEMPREPAINT) g_cd_seen_itemprepaint = true;
+                    return CDRF_DODEFAULT;
+                },
+                else => {},
+            }
+        },
+        WM_DRAWITEM => {
+            const dis: *const DRAWITEMSTRUCT = @ptrFromInt(@as(usize, @bitCast(lp)));
+            g_drawitem_ctltype = dis.CtlType;
+            g_drawitem_hwnditem = dis.hwndItem;
+            g_drawitem_hdc = dis.hDC;
+            g_drawitem_itemaction = dis.itemAction;
+            return 1; // TRUE: we "handled" it (no actual paint needed for the probe)
+        },
+        else => {},
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+var verify_class_registered = false;
+const verify_cls_name: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("PrismWin32VerifyProbe");
+
+fn verifyEnsureClass() void {
+    if (verify_class_registered) return;
+    const wc = WNDCLASSEXW{
+        .cbSize = @sizeOf(WNDCLASSEXW),
+        .lpfnWndProc = verifyWndProc,
+        .hInstance = GetModuleHandleW(null),
+        .lpszClassName = verify_cls_name,
+    };
+    _ = RegisterClassExW(&wc);
+    verify_class_registered = true;
+}
+
+// TWO non-obvious findings from the real-Windows run (2026-07-16) that shaped this window setup — both
+// silently no-op'd the paint-dependent tests (header hwndFrom forwarding, NM_CUSTOMDRAW stage sequence,
+// WM_DRAWITEM) until fixed, so they're recorded here for the next person who extends this probe:
+//   1. A window that is never shown (no `ShowWindow`, regardless of its own WS_VISIBLE bit) has an
+//      EMPTY effective visible region, and comctl32/USER32 skip per-item paint work (NM_CUSTOMDRAW's
+//      item stage, WM_DRAWITEM) for an empty region even though the top-level PREPAINT notification
+//      still fires. A window positioned WELL OFF the virtual desktop bounds (tried: -32000,-32000)
+//      behaves the SAME way even with `ShowWindow(SW_SHOWNOACTIVATE)` — the clip region is still empty
+///     once the window rect doesn't intersect any monitor. Fix: show it ON-SCREEN. `SW_SHOWNOACTIVATE`
+//      still means no focus is stolen and no interaction is required; the window exists for well under
+//      a second per test before `DestroyWindow`.
+//   2. This test binary (a bare `zig test` artifact) has NO application manifest by default, so it runs
+//      every common control under the legacy (v5) unthemed comctl32 codepath — which does not forward
+//      the header's NM_CUSTOMDRAW to the listview's parent the way the real app does. The real app
+//      (`win32_window`/`win32_gallery`/`runapp_demo`) embeds a comctl32-v6 manifest (`examples/win32.rc`)
+//      via `addWin32ResourceFile` specifically to get the modern per-control behavior the whole backend
+//      is written against; `build.zig`'s `build-win32-verify` step embeds the SAME resource for this
+//      binary so the probe exercises the runtime the real app actually ships with, not a legacy stand-in.
+const ONSCREEN_XY: i32 = 0;
+const SW_SHOWNOACTIVATE: i32 = 4; // winuser.h — show without activating/stealing focus
+
+/// An on-screen-but-non-activating top-level window that receives forwarded WM_NOTIFY/WM_DRAWITEM via
+/// `verifyWndProc`. Caller `DestroyWindow`s it when done (reaps every child). No GUI interaction is
+/// required — `SW_SHOWNOACTIVATE` never steals focus — but see the comment above for why it must be
+/// shown ON-SCREEN (not hidden, not off the virtual desktop) for the OS to run its real paint/notify
+/// machinery, which several of the tests below depend on.
+fn verifyMakeParent() HWND {
+    verifyEnsureClass();
+    ensureCommonControls();
+    const hwnd = CreateWindowExW(0, verify_cls_name, null, WS_POPUP_VERIFY, ONSCREEN_XY, ONSCREEN_XY, 400, 400, null, null, GetModuleHandleW(null), null);
+    _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    return hwnd;
+}
+
+fn verifyChild(parent: HWND, cls: [*:0]const u16, style: DWORD, id: usize, w: i32, h: i32) HWND {
+    return CreateWindowExW(0, cls, null, WS_CHILD | WS_VISIBLE | style, 0, 0, w, h, parent, @ptrFromInt(id), GetModuleHandleW(null), null);
+}
+
+/// Force a synchronous WM_PAINT (and whatever WM_NOTIFY/WM_DRAWITEM it triggers) on `hwnd` without a
+/// message loop — `RDW_UPDATENOW` makes `RedrawWindow` deliver WM_PAINT directly if the invalidated
+/// region is non-empty (docs: "before returning, ... send the WM_PAINT message").
+fn verifyForcePaint(hwnd: HWND) void {
+    _ = InvalidateRect(hwnd, null, 1);
+    _ = RedrawWindow(hwnd, null, null, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+}
+
+test "ICC_* + common-control classes: InitCommonControlsEx succeeds and every mapped native class creates a real HWND" {
+    const parent = verifyMakeParent();
+    try testing.expect(parent != null);
+    defer _ = DestroyWindow(parent);
+    const tree = verifyChild(parent, cls_treeview, TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT, 1, 200, 100);
+    try testing.expect(tree != null);
+    const list = verifyChild(parent, cls_listview, LVS_REPORT, 2, 200, 100);
+    try testing.expect(list != null);
+    const tab = verifyChild(parent, cls_tab, 0, 3, 200, 100);
+    try testing.expect(tab != null);
+    const toolbar = verifyChild(parent, cls_toolbar, TBSTYLE_FLAT, 4, 200, 30);
+    try testing.expect(toolbar != null);
+    const rebar = verifyChild(parent, cls_rebar, 0, 5, 200, 30);
+    try testing.expect(rebar != null);
+    const status = verifyChild(parent, cls_status, SBARS_SIZEGRIP, 6, 200, 20);
+    try testing.expect(status != null);
+    const edit = verifyChild(parent, cls_edit, WS_BORDER | ES_AUTOHSCROLL, 7, 60, 20);
+    try testing.expect(edit != null);
+    const updown = verifyChild(parent, cls_updown, UDS_SETBUDDYINT | UDS_ARROWKEYS | UDS_ALIGNRIGHT, 8, 20, 40);
+    try testing.expect(updown != null);
+    const trackbar = verifyChild(parent, cls_trackbar, TBS_NOTICKS, 9, 100, 20);
+    try testing.expect(trackbar != null);
+}
+
+test "TEXTMETRICW: real GetTextMetricsW populates a sane line height" {
+    const parent = verifyMakeParent();
+    try testing.expect(parent != null);
+    defer _ = DestroyWindow(parent);
+    const hdc = GetDC(parent);
+    try testing.expect(hdc != null);
+    defer _ = ReleaseDC(parent, hdc);
+    var tm: TEXTMETRICW = undefined;
+    const ok = GetTextMetricsW(hdc, &tm);
+    try testing.expect(ok != 0);
+    // A default stock font's line height is a small positive px count — if our field order/types were
+    // wrong, this would either be garbage (huge/negative-looking when reinterpreted) or GetTextMetricsW
+    // itself would corrupt adjacent stack memory (crash under a debug CRT).
+    try testing.expect(tm.tmHeight > 0 and tm.tmHeight < 200);
+}
+
+test "TVITEMW/TVINSERTSTRUCTW + TVN_SELCHANGEDW: real tree insert (TVI_ROOT/TVI_LAST) and selection notify" {
+    verifyResetCapture();
+    const parent = verifyMakeParent();
+    try testing.expect(parent != null);
+    defer _ = DestroyWindow(parent);
+    const tree = verifyChild(parent, cls_treeview, TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT, 1, 200, 100);
+    try testing.expect(tree != null);
+
+    var buf0: [16]u16 = undefined;
+    var buf1: [16]u16 = undefined;
+    const w0 = toWideMut(&buf0, "root") catch unreachable;
+    const w1 = toWideMut(&buf1, "child") catch unreachable;
+    var root_item = TVINSERTSTRUCTW{ .hParent = TVI_ROOT, .hInsertAfter = TVI_LAST, .item = .{ .mask = TVIF_TEXT | TVIF_LPARAM, .pszText = w0, .lParam = 0 } };
+    const h_root: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(SendMessageW(tree, TVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&root_item))))));
+    try testing.expect(h_root != null); // a null return means the OS rejected our struct/sentinels
+    var child_item = TVINSERTSTRUCTW{ .hParent = h_root, .hInsertAfter = TVI_LAST, .item = .{ .mask = TVIF_TEXT | TVIF_LPARAM, .pszText = w1, .lParam = 1 } };
+    const h_child: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(SendMessageW(tree, TVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&child_item))))));
+    try testing.expect(h_child != null);
+
+    const TVM_GETCOUNT: UINT = TV_FIRST + 5; // 0x1105 (probe-only helper message; verified against commctrl.h)
+    const count = SendMessageW(tree, TVM_GETCOUNT, 0, 0);
+    try testing.expectEqual(@as(LRESULT, 2), count); // proves the OS actually parsed both inserts
+
+    // Force the OS to select the child and fire TVN_SELCHANGEDW — the notification code THIS constant
+    // must match. Before the 2026-07-16 fix this comparison used TVN_SELCHANGEDA's numeric value and
+    // NEVER matched a real Unicode tree's notification, so onTreeSelChange() silently never fired.
+    const TVGN_CARET: WPARAM = 0x0009;
+    const TVM_SELECTITEM: UINT = TV_FIRST + 11; // 0x110B (probe-only; verified against commctrl.h)
+    _ = SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, @bitCast(@intFromPtr(h_child)));
+    try testing.expect(g_tvn_selchanged_seen); // comctl32 actually sent TVN_SELCHANGEDW with this constant
+    try testing.expectEqual(@as(LPARAM, 1), g_tv_selchange_lparam); // itemNew.lParam == the row index we set
+}
+
+test "TCITEMW: real TCM_INSERTITEMW populates a SysTabControl32" {
+    const parent = verifyMakeParent();
+    try testing.expect(parent != null);
+    defer _ = DestroyWindow(parent);
+    const tab = verifyChild(parent, cls_tab, 0, 1, 200, 100);
+    try testing.expect(tab != null);
+    var buf0: [16]u16 = undefined;
+    var buf1: [16]u16 = undefined;
+    const w0 = toWideMut(&buf0, "one") catch unreachable;
+    const w1 = toWideMut(&buf1, "two") catch unreachable;
+    var it0 = TCITEMW{ .mask = TCIF_TEXT, .pszText = w0 };
+    var it1 = TCITEMW{ .mask = TCIF_TEXT, .pszText = w1 };
+    const r0 = SendMessageW(tab, TCM_INSERTITEMW, 0, @bitCast(@intFromPtr(&it0)));
+    const r1 = SendMessageW(tab, TCM_INSERTITEMW, 1, @bitCast(@intFromPtr(&it1)));
+    try testing.expect(r0 >= 0 and r1 >= 0); // -1 (CB_ERR-shaped) would mean the OS rejected the struct
+    const TCM_GETITEMCOUNT: UINT = TCM_FIRST + 4; // 0x1304 (probe-only; verified against commctrl.h)
+    try testing.expectEqual(@as(LRESULT, 2), SendMessageW(tab, TCM_GETITEMCOUNT, 0, 0));
+}
+
+test "LVCOLUMNW/LVITEMW + LVM_GETHEADER hwndFrom forwarding: real listview insert and header NM_CUSTOMDRAW" {
+    verifyResetCapture();
+    const parent = verifyMakeParent();
+    try testing.expect(parent != null);
+    defer _ = DestroyWindow(parent);
+    const list = verifyChild(parent, cls_listview, LVS_REPORT, 1, 200, 100);
+    try testing.expect(list != null);
+
+    var colbuf: [16]u16 = undefined;
+    const colw = toWideMut(&colbuf, "col") catch unreachable;
+    var col = LVCOLUMNW{ .mask = LVCF_FMT | LVCF_WIDTH | LVCF_TEXT | LVCF_SUBITEM, .cx = 100, .pszText = colw };
+    const colr = SendMessageW(list, LVM_INSERTCOLUMNW, 0, @bitCast(@intFromPtr(&col)));
+    try testing.expect(colr >= 0);
+
+    var rowbuf: [16]u16 = undefined;
+    const roww = toWideMut(&rowbuf, "row0") catch unreachable;
+    var row = LVITEMW{ .mask = LVIF_TEXT, .iItem = 0, .iSubItem = 0, .pszText = roww };
+    const rowr = SendMessageW(list, LVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&row)));
+    try testing.expect(rowr >= 0);
+    try testing.expectEqual(@as(LRESULT, 1), SendMessageW(list, LVM_GETITEMCOUNT, 0, 0));
+
+    // The flagged GUESS-LIST item (~line 3002): the header's forwarded WM_NOTIFY.hwndFrom must equal
+    // the HWND LVM_GETHEADER returns — this is the ONLY way `themeForHeaderHwnd` can match a header
+    // custom-draw notification back to its owning listview's theme.
+    const header_hwnd: HWND = @ptrFromInt(@as(usize, @bitCast(SendMessageW(list, LVM_GETHEADER, 0, 0))));
+    try testing.expect(header_hwnd != null);
+    // Watch for `header_hwnd` specifically — the forced repaint interleaves the LISTVIEW's own
+    // NM_CUSTOMDRAW stream with its header's, so "the last notification we saw" is not a reliable
+    // stand-in for "did the header ever forward one" (a probe bug caught on the first real run: the
+    // last hwndFrom in the batch was the listview itself, not the header, which looked like a
+    // forwarding failure but was actually a test-harness mistake).
+    g_watch_hwndFrom = header_hwnd;
+    verifyForcePaint(list);
+    verifyForcePaint(header_hwnd); // the header is a distinct HWND — force ITS paint directly too
+    try testing.expect(g_notify_count > 0); // the forced repaint must have produced at least one WM_NOTIFY
+    try testing.expect(g_watch_hwndFrom_seen); // the header DID send its own WM_NOTIFY, hwndFrom == header_hwnd
+
+    // Also drive a real row selection and confirm LVN_ITEMCHANGED + the constant match.
+    verifyResetCapture();
+    var st = LVITEMW{ .mask = 0, .state = LVIS_SELECTED | LVIS_FOCUSED, .stateMask = LVIS_SELECTED | LVIS_FOCUSED };
+    _ = SendMessageW(list, LVM_SETITEMSTATE, 0, @bitCast(@intFromPtr(&st)));
+    try testing.expect(g_lvn_itemchanged_seen); // comctl32 sent LVN_ITEMCHANGED with LVIF_STATE|LVIS_SELECTED
+    try testing.expectEqual(@as(i32, 0), g_lv_itemchange_iitem);
+    try testing.expect((g_lv_itemchange_newstate & LVIS_SELECTED) != 0);
+}
+
+test "NM_CUSTOMDRAW: real PREPAINT then ITEMPREPAINT stage sequence for a themed tree" {
+    verifyResetCapture();
+    const parent = verifyMakeParent();
+    try testing.expect(parent != null);
+    defer _ = DestroyWindow(parent);
+    const tree = verifyChild(parent, cls_treeview, TVS_HASBUTTONS, 1, 200, 100);
+    try testing.expect(tree != null);
+    var buf: [16]u16 = undefined;
+    const w = toWideMut(&buf, "n") catch unreachable;
+    var item = TVINSERTSTRUCTW{ .hParent = TVI_ROOT, .hInsertAfter = TVI_LAST, .item = .{ .mask = TVIF_TEXT, .pszText = w } };
+    _ = SendMessageW(tree, TVM_INSERTITEMW, 0, @bitCast(@intFromPtr(&item)));
+    verifyForcePaint(tree);
+    // If NMCUSTOMDRAW.dwDrawStage were at the wrong offset, this raw DWORD read would almost certainly
+    // never equal CDDS_PREPAINT (0x1) — a wrong-offset read lands on hdr's tail or hdc's low bytes.
+    try testing.expect(g_cd_seen_prepaint);
+    try testing.expect(g_cd_seen_itemprepaint); // only reachable if our CDRF_NOTIFYITEMDRAW return worked
+}
+
+test "TBBUTTON + TB_BUTTONSTRUCTSIZE: real toolbar add and read-back" {
+    const parent = verifyMakeParent();
+    try testing.expect(parent != null);
+    defer _ = DestroyWindow(parent);
+    const toolbar = verifyChild(parent, cls_toolbar, TBSTYLE_FLAT, 1, 200, 30);
+    try testing.expect(toolbar != null);
+    _ = SendMessageW(toolbar, TB_BUTTONSTRUCTSIZE, @sizeOf(TBBUTTON), 0);
+    var btns = [_]TBBUTTON{
+        .{ .idCommand = 100 },
+        .{ .idCommand = 101 },
+    };
+    _ = SendMessageW(toolbar, TB_ADDBUTTONS, btns.len, @bitCast(@intFromPtr(&btns)));
+    const TB_BUTTONCOUNT: UINT = WM_USER + 24; // 0x0418 (probe-only; verified against commctrl.h)
+    const TB_GETBUTTON: UINT = WM_USER + 23; // 0x0417
+    try testing.expectEqual(@as(LRESULT, 2), SendMessageW(toolbar, TB_BUTTONCOUNT, 0, 0));
+    var readback: TBBUTTON = undefined;
+    const got = SendMessageW(toolbar, TB_GETBUTTON, 1, @bitCast(@intFromPtr(&readback)));
+    try testing.expect(got != 0); // if TB_BUTTONSTRUCTSIZE never landed, comctl32 uses a stale/default
+    // struct size and this read-back either fails or returns garbage — the very bug the 2026-07-16 fix
+    // (WM_USER+52 → WM_USER+30) addresses.
+    try testing.expectEqual(@as(i32, 101), readback.idCommand);
+}
+
+test "REBARBANDINFOW + RB_INSERTBAND_W: real rebar band insert and read-back" {
+    const parent = verifyMakeParent();
+    try testing.expect(parent != null);
+    defer _ = DestroyWindow(parent);
+    const toolbar = verifyChild(parent, cls_toolbar, TBSTYLE_FLAT, 1, 100, 24);
+    try testing.expect(toolbar != null);
+    const rebar = verifyChild(parent, cls_rebar, 0, 2, 200, 30);
+    try testing.expect(rebar != null);
+    var band = REBARBANDINFOW{
+        .fMask = RBIM_STYLE | RBIM_CHILD | RBIM_CHILDSIZE | RBIM_SIZE,
+        .fStyle = RBBS_CHILDEDGE,
+        .hwndChild = toolbar,
+        .cyMinChild = 24,
+        .cx = 150,
+    };
+    const inserted = SendMessageW(rebar, RB_INSERTBAND_W, 0xFFFFFFFF, @bitCast(@intFromPtr(&band)));
+    try testing.expect(inserted != 0); // BOOL — 0 means the OS rejected the (band, message-id) pair.
+    // Before the 2026-07-16 fix this sent RB_INSERTBANDA (WM_USER+1); confirm the band actually landed:
+    const RB_GETBANDCOUNT: UINT = WM_USER + 12; // 0x040C (probe-only; verified against commctrl.h)
+    try testing.expectEqual(@as(LRESULT, 1), SendMessageW(rebar, RB_GETBANDCOUNT, 0, 0));
+}
+
+test "NMUPDOWN/UDM_*: real EDIT+UPDOWN buddy link and position round-trip" {
+    const parent = verifyMakeParent();
+    try testing.expect(parent != null);
+    defer _ = DestroyWindow(parent);
+    const edit = verifyChild(parent, cls_edit, WS_BORDER | ES_AUTOHSCROLL, 1, 60, 20);
+    try testing.expect(edit != null);
+    const updown = verifyChild(parent, cls_updown, UDS_SETBUDDYINT | UDS_ARROWKEYS | UDS_ALIGNRIGHT, 2, 20, 20);
+    try testing.expect(updown != null);
+    _ = SendMessageW(updown, UDM_SETBUDDY, @bitCast(@intFromPtr(edit)), 0);
+    _ = SendMessageW(updown, UDM_SETRANGE32, 0, 100);
+    _ = SendMessageW(updown, UDM_SETPOS32, 0, 42);
+    const pos = SendMessageW(updown, UDM_GETPOS32, 0, 0);
+    try testing.expectEqual(@as(i32, 42), @as(i32, @truncate(pos)));
+    // NOTE: UDN_DELTAPOS (a simulated arrow-button click) is NOT exercised here — synthesizing a
+    // reliable click position headlessly was judged not worth the flakiness risk for this pass; the
+    // struct layout (NMUPDOWN) is comptime-verified above and matches commctl32.h field-for-field. Flag
+    // for a follow-on if the click path itself is ever suspected.
+}
+
+test "DRAWITEMSTRUCT: real WM_DRAWITEM dispatch for an owner-draw BS_OWNERDRAW button" {
+    verifyResetCapture();
+    const parent = verifyMakeParent();
+    try testing.expect(parent != null);
+    defer _ = DestroyWindow(parent);
+    const btn = verifyChild(parent, std.unicode.utf8ToUtf16LeStringLiteral("BUTTON"), BS_OWNERDRAW, 1, 80, 24);
+    try testing.expect(btn != null);
+    verifyForcePaint(btn);
+    // These are fields the OS itself populates in a struct WE define but never allocate — the only
+    // genuine way to confirm our offset transcription matches what USER32 actually writes.
+    try testing.expectEqual(ODT_BUTTON, g_drawitem_ctltype);
+    try testing.expectEqual(btn, g_drawitem_hwnditem);
+    try testing.expect(g_drawitem_hdc != null);
+    try testing.expect((g_drawitem_itemaction & ODA_DRAWENTIRE) != 0);
 }
 

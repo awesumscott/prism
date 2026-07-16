@@ -168,4 +168,41 @@ pub fn build(b: *std.Build) void {
     });
     const win32_window_view_unit = b.addTest(.{ .root_module = win32_window_view_mod });
     test_step.dependOn(&b.addRunArtifact(win32_window_view_unit).step);
+
+    // ── real-Windows GUESS-LIST verify probe (tracker 01KXK2Q7B) ────────────────────────────────────
+    // A test binary FIXED to x86_64-windows-gnu regardless of `-Dtarget` (win32.zig is Windows-only, so
+    // this can never build/run on the host — it's meant to be copied to / executed under real Windows).
+    // `zig build build-win32-verify` cross-compiles it; run the emitted exe directly (WSL executes a
+    // Windows PE transparently, confirmed 2026-07-16) to exercise the win32 backend's GUESS-LIST structs
+    // and behavioral assumptions (hwndFrom forwarding, real WM_NOTIFY/WM_DRAWITEM payloads) against a
+    // real OS. Not wired into `test_step` — it never runs on the host, only via an explicit invocation.
+    const win32_verify_target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .windows, .abi = .gnu });
+    const win32_verify_prism = b.createModule(.{
+        .root_source_file = b.path("src/prism.zig"),
+        .target = win32_verify_target,
+        .optimize = optimize,
+    });
+    const win32_verify_mod = b.createModule(.{
+        .root_source_file = b.path("src/backends/win32.zig"),
+        .target = win32_verify_target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = win32_verify_prism }},
+    });
+    win32_verify_mod.linkSystemLibrary("user32", .{});
+    win32_verify_mod.linkSystemLibrary("gdi32", .{});
+    win32_verify_mod.linkSystemLibrary("comctl32", .{});
+    // Embed the SAME comctl32-v6 manifest the real examples use (win32.rc) — without it this test binary
+    // runs against the legacy (v5) unthemed comctl32 codepath, which behaves differently enough that a
+    // behavioral check (e.g. the header NM_CUSTOMDRAW forwarding) can validly pass/fail differently than
+    // it would under the real app's actual (v6-manifested) runtime. Found 2026-07-16: the header-
+    // forwarding probe never saw a header-sourced notification until this was added.
+    win32_verify_mod.addWin32ResourceFile(.{ .file = b.path("examples/win32.rc") });
+    const win32_verify_test = b.addTest(.{ .root_module = win32_verify_mod, .name = "win32-verify" });
+    const win32_verify_install = b.addInstallArtifact(win32_verify_test, .{
+        .dest_dir = .{ .override = .{ .custom = "win32-verify" } },
+    });
+    b.step(
+        "build-win32-verify",
+        "Cross-compile the win32 GUESS-LIST verify probe (x86_64-windows-gnu test binary) to zig-out/win32-verify/ — run the emitted exe on real Windows to see PASS/FAIL",
+    ).dependOn(&win32_verify_install.step);
 }
