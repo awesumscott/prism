@@ -20,7 +20,14 @@
 //! the host because only the host owns the input devices. `ContextMenu` follows the same contract.
 //!
 //! **Semantic face**: `role = .group` (a container; the child carries the interactive roles).
-//! **Composite cell control**: `widget = null` (a native popup-window mapping is a later track).
+//! **Native mapping**: `widget` returns `.flyout_popup` (a discoverability tag only — the child subtree is
+//! arbitrary, so it isn't scalar `NativeWidget` payload; see `core.WidgetKind.flyout_popup`'s doc comment).
+//! The win32 backend's `showPopup` takes `*Popup` directly: it creates (or reuses) an OWNED `WS_POPUP`
+//! shell window at `control.rect` (already anchored + sized by `rectFor` in whatever unit the active
+//! `LayoutContext` uses — pixels in native mode), realizes `child` recursively INTO that shell (reusing
+//! the same "swap `self.hwnd` to a different parent for the duration of a sub-realize" trick the rebar's
+//! band children already use), and dismisses the shell on focus loss (`WM_ACTIVATE(WA_INACTIVE)`) — the
+//! native analogue of the neutral outside-click contract above. `CompletionPopup` shares this same shell.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -59,7 +66,7 @@ pub const Popup = struct {
         .render = renderFn,
         .children = childrenFn,
         .paint = paintFn,
-        // widget = null — native popup-window mapping is a later track
+        .widget = widgetFn,
     };
 
     pub fn init(child: *Control) Popup {
@@ -151,6 +158,15 @@ pub const Popup = struct {
     /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
     pub fn paintEngages(self: *const Popup, theme: *const Theme) bool {
         return self.control.paintEngages(theme);
+    }
+
+    /// Native-widget mapping (win32 owned `WS_POPUP` shell, see the file doc comment). A bare
+    /// `.flyout_popup`-kind descriptor with no payload — the wrapped `child` is an arbitrary subtree, not
+    /// scalar data a generic descriptor can carry; the win32 backend's `showPopup` takes `*Popup` directly
+    /// and reaches `child` off it. Present only so `vtable.widget != null` is discoverable/host-testable.
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        _ = c;
+        return .{ .kind = .flyout_popup };
     }
 
     /// Pixel-paint vtable body (Projection 2) — a RAISED floating panel: an opaque bg fill under a raised
@@ -273,11 +289,18 @@ test "Popup: onEscape hides + consumes; wantsClose on an outside (null) hit" {
     try testing.expect(!Popup.wantsClose(&body.control)); // a hit inside ⇒ keep open
 }
 
-test "Popup: role = .group, no native widget" {
+test "Popup: role = .group" {
     var body = TextBlock.init("x");
     const pop = Popup.init(&body.control);
     try testing.expectEqual(core.Role.group, pop.control.role);
-    try testing.expect(pop.control.vtable.widget == null);
+}
+
+test "Popup: maps to WidgetKind.flyout_popup (native owned-window mapping)" {
+    var body = TextBlock.init("x");
+    const pop = Popup.init(&body.control);
+    try testing.expect(pop.control.vtable.widget != null);
+    const wgt = pop.control.vtable.widget.?(&pop.control);
+    try testing.expectEqual(core.WidgetKind.flyout_popup, wgt.kind);
 }
 
 // ── native pixel paint — the raised floating panel (rendering Projection 2) ─────────────────────────
