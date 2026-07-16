@@ -26,8 +26,14 @@
 //! and keeps it in view (mirroring the `scrollToCursor` idiom in `TableView`). Wrap-around (bottom→top or
 //! top→bottom) resets the offset to follow the cursor to whichever end it landed on.
 //!
-//! **Semantic face**: `role = .listbox` (an interactive selection list). `widget = null` (a native
-//! dropdown/autocomplete mapping is a later track — TTM_*/layered-window follow-on).
+//! **Semantic face**: `role = .listbox` (an interactive selection list).
+//! **Native mapping**: `widget` returns `.completion_list` carrying `items`/`selected` (the existing
+//! `NativeWidget` list fields — see `core.WidgetKind.completion_list`'s doc comment). The win32 backend's
+//! `showCompletionPopup` shares the SAME owned `WS_POPUP` shell `Popup`'s `.flyout_popup` mapping uses, but
+//! hosts a native `LISTBOX` child (populated from `candidates`/`selected`) instead of realizing an
+//! arbitrary child subtree. Accepts on `LBN_DBLCLK` (the listbox forwards it to the shell as `WM_COMMAND`)
+//! or Enter (intercepted in the message loop — a plain `LISTBOX` fires no notification for Enter); dismiss
+//! on focus loss reuses the shell's shared `WM_ACTIVATE(WA_INACTIVE)` handling.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -81,7 +87,7 @@ pub const CompletionPopup = struct {
         .render = renderFn,
         .children = childrenFn,
         .paint = paintFn,
-        // widget = null — native dropdown/autocomplete mapping is a later track
+        .widget = widgetFn,
     };
 
     pub fn init(candidates: []const []const u8) CompletionPopup {
@@ -228,6 +234,15 @@ pub const CompletionPopup = struct {
         return self.control.paintEngages(theme);
     }
 
+    /// Native-widget mapping (win32 owned `WS_POPUP` shell + a native LISTBOX, see the file doc comment).
+    /// Unlike `ContextMenu`/`Popup`, the candidate list IS scalar data the generic `NativeWidget` descriptor
+    /// already carries (`items`/`selected` — the same fields `ComboBox`/`List` populate), so this mapping
+    /// is a genuine data-bearing descriptor, not a bare tag.
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        const self: *const CompletionPopup = @fieldParentPtr("control", c);
+        return .{ .kind = .completion_list, .items = self.candidates, .selected = self.selected };
+    }
+
     /// Pixel-paint vtable body (rendering Projection 2 — the native autocomplete list panel). DEFINING
     /// feature: a SUNKEN panel with one text row per visible candidate and an accent-filled selection
     /// highlight on the selected row (like the LISTBOX). Rows are drawn here (the pixel backend's
@@ -330,7 +345,20 @@ test "CompletionPopup: init — default state" {
     try testing.expect(!cp.open);
     try testing.expect(!cp.accepted);
     try testing.expectEqual(core.Role.list, cp.control.role);
-    try testing.expect(cp.control.vtable.widget == null);
+}
+
+test "CompletionPopup: maps to WidgetKind.completion_list, descriptor carries candidates + selected" {
+    var cp = CompletionPopup.init(&sample_candidates);
+    try testing.expect(cp.control.vtable.widget != null);
+    var wgt = cp.control.vtable.widget.?(&cp.control);
+    try testing.expectEqual(core.WidgetKind.completion_list, wgt.kind);
+    try testing.expectEqual(@as(usize, 4), wgt.items.len);
+    try testing.expectEqualStrings("beta", wgt.items[1]);
+    try testing.expectEqual(@as(usize, 0), wgt.selected);
+
+    cp.move(1); // select "beta"
+    wgt = cp.control.vtable.widget.?(&cp.control);
+    try testing.expectEqual(@as(usize, 1), wgt.selected);
 }
 
 test "CompletionPopup: show resets cursor and accepted, hide closes" {
