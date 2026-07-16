@@ -16,8 +16,13 @@
 //! inline `sig_buf` owned by the control. Bind via `bindOutput`. The signal slice is valid until
 //! the next mutation. Single-line access is via `lineSlice`.
 //!
-//! **Semantic face**: `role = .field`, focusable. No native widget (`widget = null`) — multi-line
-//! EDIT mapping is a later track.
+//! **Semantic face**: `role = .field`, focusable. Maps to `WidgetKind.textarea` (win32 P3 01KXK2Q77,
+//! mirroring `TextInput`'s single-line `.edit` mapping): `widgetFn` serializes the active lines CRLF-
+//! joined into `native_buf` (a scratch field distinct from the `\n`-joined `sig_buf` the outbound Signal
+//! uses). As with `TextInput`, this is a ONE-WAY push (model → native `SetWindowTextW`) — the win32
+//! backend does not read keystrokes back out of the real EDIT HWND for `.edit` OR `.textarea` today (a
+//! native EDIT owns its own text entirely once realized; the model only re-syncs when a Signal/host
+//! mutation dirties the control).
 //!
 //! **Keys not consumed**: Tab, Escape (so a FocusRing can act on them).
 
@@ -63,6 +68,12 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         sig_buf: [max_lines * (line_cap + 1)]u8 = undefined,
         /// Valid byte count in `sig_buf` (updated on every notifyChange that has an out_sig).
         sig_len: usize = 0,
+        /// Native-widget serialization scratch (win32 P3): all active lines CRLF-joined (`\r\n` — the
+        /// win32 multiline EDIT control's line-break convention; a bare `\n` is not reliably treated as a
+        /// line break by WM_SETTEXT on a plain ES_MULTILINE edit). Populated on-demand by `widgetFn`,
+        /// independent of `sig_buf` above (which is `\n`-joined for the outbound Signal — a different
+        /// consumer). Sized for the worst case: every line at `line_cap`, plus 2 CRLF bytes per line.
+        native_buf: [max_lines * (line_cap + 2)]u8 = undefined,
 
         const vtable = Control.VTable{
             .measure = measureFn,
@@ -70,9 +81,29 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             .render = renderFn,
             .children = childrenFn,
             .paint = paintFn,
-            // widget = null: multi-line native EDIT mapping is a later track
+            .widget = widgetFn, // win32 P3 01KXK2Q77 — WidgetKind.textarea (see the file-header doc comment)
             .owner_draw = true,
         };
+
+        /// The native-widget projection (win32 P3): `.textarea`, carrying all active lines CRLF-joined
+        /// into `native_buf` (see its doc comment for why CRLF, not the outbound Signal's `\n`).
+        fn widgetFn(c: *const Control) core.NativeWidget {
+            const self: *Self = @constCast(@fieldParentPtr("control", c)); // scratch-buffer mutation, like ScrollViewer.renderFn
+            var pos: usize = 0;
+            for (0..self.num_lines) |ri| {
+                const line = self.lineSlice(ri);
+                const room = self.native_buf.len -| pos;
+                const n = @min(line.len, room);
+                @memcpy(self.native_buf[pos..][0..n], line[0..n]);
+                pos += n;
+                if (ri + 1 < self.num_lines and pos + 1 < self.native_buf.len) {
+                    self.native_buf[pos] = '\r';
+                    self.native_buf[pos + 1] = '\n';
+                    pos += 2;
+                }
+            }
+            return .{ .kind = .textarea, .text = self.native_buf[0..pos] };
+        }
 
         /// Initialise with one empty line.
         pub fn init() Self {
@@ -595,11 +626,37 @@ test "TextArea: renders all lines; caret on active row when focused" {
     try testing.expectEqualStrings("|", s.at(1, 1).glyph());
 }
 
-test "TextArea: role = .field, focusable, no native widget" {
+test "TextArea: role = .field, focusable, maps to WidgetKind.textarea (win32 P3)" {
     const ta = TextArea.init();
     try testing.expectEqual(core.Role.field, ta.control.role);
     try testing.expect(ta.control.on_key != null);
-    try testing.expect(ta.control.vtable.widget == null);
+    try testing.expect(ta.control.vtable.widget != null);
+}
+
+// ── win32 P3: WidgetKind.textarea mapping (01KXK2Q77) ───────────────────────────────────────────────
+
+test "TextArea: maps to WidgetKind.textarea" {
+    var ta = TextArea.init();
+    _ = ta.control.on_key.?(&ta.control, 'X');
+    const wgt = ta.control.vtable.widget.?(&ta.control);
+    try testing.expectEqual(core.WidgetKind.textarea, wgt.kind);
+}
+
+test "TextArea: widget() CRLF-joins active lines (the win32 multiline EDIT convention)" {
+    var ta = TextArea.init();
+    _ = ta.control.on_key.?(&ta.control, 'A');
+    _ = ta.control.on_key.?(&ta.control, 'B');
+    _ = ta.control.on_key.?(&ta.control, '\r'); // split: line 0 = "AB", line 1 = ""
+    _ = ta.control.on_key.?(&ta.control, 'C');
+    const wgt = ta.control.vtable.widget.?(&ta.control);
+    try testing.expectEqualStrings("AB\r\nC", wgt.text);
+}
+
+test "TextArea: widget() on a single-line buffer carries just that line (no trailing CRLF)" {
+    var ta = TextArea.init();
+    _ = ta.control.on_key.?(&ta.control, 'Z');
+    const wgt = ta.control.vtable.widget.?(&ta.control);
+    try testing.expectEqualStrings("Z", wgt.text);
 }
 
 // ── out_sig ──────────────────────────────────────────────────────────────────────────────────────

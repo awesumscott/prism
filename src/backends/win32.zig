@@ -164,6 +164,10 @@ const BS_AUTOCHECKBOX: DWORD = 0x0003;
 const WS_BORDER: DWORD = 0x00800000;
 const ES_LEFT: DWORD = 0x0000;
 const ES_AUTOHSCROLL: DWORD = 0x0080;
+// ── EDIT styles for `.textarea` (TextArea's multi-line mapping — winuser.h). ─────────────────────────
+const ES_MULTILINE: DWORD = 0x0004; // a multi-line edit (Enter inserts a newline instead of the default action)
+const ES_AUTOVSCROLL: DWORD = 0x0040; // auto-scroll vertically past the visible bottom as the caret advances
+const ES_WANTRETURN: DWORD = 0x1000; // Enter inserts a newline into the control (instead of a dialog default-button)
 const PBM_SETRANGE32: UINT = 0x0406; // commctrl: set the progress range as two i32s (wParam=low, lParam=high)
 const PBM_SETPOS: UINT = 0x0402; // commctrl: set the progress position (wParam=pos)
 const PROGRESS_RANGE: i32 = 1000; // we map value 0.0–1.0 onto 0–1000 for smooth fill
@@ -2096,6 +2100,13 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
         .button => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON },
         .checkbox => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX },
         .edit => .{ cls_edit, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_LEFT | ES_AUTOHSCROLL },
+        // A multi-line EDIT (TextArea, 01KXK2Q77): the SAME "EDIT" class as `.edit`, distinguished by
+        // style — ES_MULTILINE (multi-line + Enter-splits-a-line semantics), ES_AUTOVSCROLL + WS_VSCROLL
+        // (scroll as the caret advances past the visible bottom), ES_WANTRETURN (Enter inserts a newline
+        // rather than firing a dialog default button). Mirrors `.numericupdown` reusing `cls_edit` under a
+        // DIFFERENT kind for the same reason: the win32 CLASS is shared, the STYLE + kind-specific
+        // behavior are not.
+        .textarea => .{ cls_edit, WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | ES_LEFT | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN },
         .progress => .{ cls_progress, WS_CHILD | WS_VISIBLE },
         // A self-managing radio (mutual exclusion within its WS_GROUP run); BM_SETCHECK syncs it.
         .radio => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON | WS_GROUP },
@@ -2437,6 +2448,7 @@ pub const Window = struct {
                 var table_header_hwnd: HWND = null;
                 switch (spec.kind) {
                     .label, .button, .edit, .group => {}, // caption-only: set by the window text already
+                    .textarea => {}, // caption-only, like `.edit` — set by the CreateWindowExW text already
                     .checkbox, .radio => if (spec.checked) {
                         _ = SendMessageW(child, BM_SETCHECK, 1, 0);
                     },
@@ -2889,6 +2901,13 @@ pub const Window = struct {
                         _ = SetWindowTextW(e.hwnd, wide);
                     } else |_| {}
                 },
+                .textarea => {
+                    // Same push as `.edit` — `spec.text` is already CRLF-joined by `TextArea.widgetFn`.
+                    var buf: [512]u16 = undefined;
+                    if (toWide(&buf, spec.text)) |wide| {
+                        _ = SetWindowTextW(e.hwnd, wide);
+                    } else |_| {}
+                },
                 .checkbox, .radio => {
                     _ = SendMessageW(e.hwnd, BM_SETCHECK, if (spec.checked) 1 else 0, 0);
                 },
@@ -3014,6 +3033,9 @@ pub const Window = struct {
             // A scroll host's frame scrollbar is WM_HSCROLL/WM_VSCROLL sent directly to ITS OWN WndProc
             // (`scrollHostProc`), never WM_COMMAND to the top-level window — same reasoning as slider/scrollbar.
             .scrollviewer => {},
+            // Same one-way push as `.edit` (see the file-header note in text_area.zig): the win32 backend
+            // does not read EN_CHANGE keystrokes back out of a multiline EDIT into the model today.
+            .textarea => {},
         }
     }
 

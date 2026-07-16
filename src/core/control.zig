@@ -74,6 +74,12 @@ pub const WidgetKind = enum {
     // carries `content_w`/`content_h` (the child's full measured extent) and `scroll_x`/`scroll_y` (the
     // current offset), all in the projection's pixel/cell unit. The viewport size is the control's own
     // arranged `rect`, not carried in the descriptor.
+    textarea, // a multi-line editable text field (TextArea → win32 EDIT with ES_MULTILINE|ES_AUTOVSCROLL|
+    // ES_WANTRETURN / GTK TextView); a DISTINCT kind from `.edit` (TextInput's single-line mapping) because
+    // the win32 class style differs (ES_MULTILINE etc.) even though both realize the same "EDIT" class —
+    // the same distinction `.numericupdown` already draws against `.edit` for its buddy field. The
+    // descriptor's `text` carries all active lines CRLF-joined (the win32 multiline EDIT line-break
+    // convention); see `TextArea.widgetFn`.
 };
 
 /// One node of a `.tree` descriptor's flattened forest: its `label`, its `depth` (0 = a root), and whether
