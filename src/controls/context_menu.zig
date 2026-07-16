@@ -41,7 +41,13 @@
 //! Separators are excluded from the semantic tree (they are presentation-only, not interactive).
 //! **Dismiss contract** (host-owned): identical to `Popup` — Escape pops, an outside-click closes.
 //! **Glyph tiers + theme** throughout.
-//! **Composite cell control**: `widget = null` (a native `TrackPopupMenu` mapping is a later track).
+//! **Native mapping**: `widget` returns `.context_menu` (a discoverability tag only — see
+//! `core.WidgetKind.context_menu`'s doc comment). The win32 backend's `showContextMenu` reads `items`/
+//! `sub_items` DIRECTLY off this struct (not through the generic descriptor) and drives a real
+//! `TrackPopupMenuEx` cascade, cap-gating each entry (`MF_GRAYED`) against a caller-supplied `CapSet` and
+//! re-checking the fired item's cap before invoking its action (the same fail-closed enforcement
+//! `activate` performs for the cell/pixel projections). TrackPopupMenu owns its own popup HWND, dismiss,
+//! and focus — no shell-window plumbing needed (contrast `Popup`/`CompletionPopup`, which share one).
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -161,7 +167,7 @@ pub const ContextMenu = struct {
         .render = renderFn,
         .children = childrenFn,
         .paint = paintFn,
-        // widget = null — a native TrackPopupMenu mapping is a later track
+        .widget = widgetFn,
     };
 
     pub fn init(items: []const Item) ContextMenu {
@@ -485,6 +491,18 @@ pub const ContextMenu = struct {
         return self.control.paintEngages(theme);
     }
 
+    /// Native-widget mapping (win32 `TrackPopupMenuEx`, see the file doc comment). Returns a bare
+    /// `.context_menu`-kind descriptor with NO item payload — unlike a leaf's caption or a list's flat
+    /// `items`, a cascading cap-carrying submenu tree isn't a scalar the generic `NativeWidget` descriptor
+    /// can carry without re-deriving `attenuateChildCap`'s membrane a second time; the win32 backend's
+    /// `showContextMenu` takes `*ContextMenu` directly and reads `items`/`sub_items` off it (the
+    /// `.statusbar` kind's `@fieldParentPtr` cast-back is the existing precedent for this shape). Present
+    /// only so `vtable.widget != null` is a discoverable, host-testable "has a native mapping" contract.
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        _ = c;
+        return .{ .kind = .context_menu };
+    }
+
     /// Pixel-paint vtable body (rendering Projection 2 — the USER32 `TrackPopupMenu` panel). DEFINING
     /// feature: a RAISED popup panel — a `bevelFrame` (lit top/left, shadow bottom/right) over a bg fill —
     /// carrying one text row per item, an accent-filled selection highlight on the highlighted row, and a
@@ -594,11 +612,18 @@ test "ContextMenu: init highlights the first selectable row" {
     const cm = ContextMenu.init(&items);
     try testing.expectEqual(@as(usize, 0), cm.highlight);
     try testing.expectEqual(core.Role.list, cm.control.role);
-    try testing.expect(cm.control.vtable.widget == null);
     // Three non-separator items → three semantic child stubs.
     const kids = cm.control.vtable.children(&cm.control);
     try testing.expectEqual(@as(usize, 3), kids.len);
     try testing.expectEqual(core.Role.menuitem, kids[0].role);
+}
+
+test "ContextMenu: maps to WidgetKind.context_menu (native TrackPopupMenu mapping)" {
+    const items = sampleItems();
+    const cm = ContextMenu.init(&items);
+    try testing.expect(cm.control.vtable.widget != null);
+    const wgt = cm.control.vtable.widget.?(&cm.control);
+    try testing.expectEqual(core.WidgetKind.context_menu, wgt.kind);
 }
 
 test "ContextMenu: move skips separators and wraps" {

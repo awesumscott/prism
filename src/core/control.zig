@@ -80,6 +80,27 @@ pub const WidgetKind = enum {
     // the same distinction `.numericupdown` already draws against `.edit` for its buddy field. The
     // descriptor's `text` carries all active lines CRLF-joined (the win32 multiline EDIT line-break
     // convention); see `TextArea.widgetFn`.
+    // ── popup-family native mappings (append-only) — OWNED top-level surfaces, not WS_CHILD widgets. A
+    // leaf/panel's `widget` fn is consumed by the GENERIC `realize()` tree walk (which only has a
+    // `*Control` + this descriptor to go on); these three are instead shown/hidden by dedicated,
+    // backend-exposed functions that take the CONCRETE control type directly (the `.statusbar` kind's
+    // `@fieldParentPtr` cast-back is the existing precedent for "the descriptor alone doesn't carry
+    // enough — read the concrete struct"). `widget` stays set on these anyway so `vtable.widget != null`
+    // is a discoverable, host-testable "this control has a native mapping" contract, matching every other
+    // mapped control. `realize()` intercepts all three BEFORE `mappedClass` (which has no arm for them —
+    // see win32.zig for the shared shape).
+    context_menu, // ContextMenu → win32 `TrackPopupMenuEx` (an HMENU cascade built straight from the
+    // control's own `items`/`sub_items`, cap-gated MF_GRAYED against a caller-supplied CapSet at show
+    // time — TrackPopupMenu owns its own popup HWND, dismiss, and focus, so no shell/window plumbing is
+    // needed here at all).
+    flyout_popup, // Popup/Flyout → win32 an OWNED WS_POPUP shell window hosting the ONE wrapped child
+    // subtree (realized recursively into the shell HWND, reusing the existing "reparent for the duration
+    // of a sub-realize" trick already used for rebar band children); dismissed on focus loss via
+    // WM_ACTIVATE(WA_INACTIVE) delivered to the shell.
+    completion_list, // CompletionPopup → win32 the SAME owned WS_POPUP shell (shared with `.flyout_popup`)
+    // hosting a native LISTBOX child populated from the control's own `candidates`/`selected`; accepts on
+    // LBN_DBLCLK (forwarded to the shell as WM_COMMAND) or Enter (intercepted in the message loop, since a
+    // plain LISTBOX fires no notification for Enter — see `pumpUntilClosed`).
 };
 
 /// One node of a `.tree` descriptor's flattened forest: its `label`, its `depth` (0 = a root), and whether
