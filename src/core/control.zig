@@ -80,14 +80,14 @@ pub const WidgetKind = enum {
     // the same distinction `.numericupdown` already draws against `.edit` for its buddy field. The
     // descriptor's `text` carries all active lines CRLF-joined (the win32 multiline EDIT line-break
     // convention); see `TextArea.widgetFn`.
-    // ── popup-family native mappings (append-only) — OWNED top-level surfaces, not WS_CHILD widgets. A
-    // leaf/panel's `widget` fn is consumed by the GENERIC `realize()` tree walk (which only has a
-    // `*Control` + this descriptor to go on); these three are instead shown/hidden by dedicated,
+    // ── popup-family + tooltip native mappings (append-only) — OWNED top-level surfaces, not WS_CHILD
+    // widgets. A leaf/panel's `widget` fn is consumed by the GENERIC `realize()` tree walk (which only has
+    // a `*Control` + this descriptor to go on); these are instead shown/hidden by dedicated,
     // backend-exposed functions that take the CONCRETE control type directly (the `.statusbar` kind's
     // `@fieldParentPtr` cast-back is the existing precedent for "the descriptor alone doesn't carry
     // enough — read the concrete struct"). `widget` stays set on these anyway so `vtable.widget != null`
     // is a discoverable, host-testable "this control has a native mapping" contract, matching every other
-    // mapped control. `realize()` intercepts all three BEFORE `mappedClass` (which has no arm for them —
+    // mapped control. `realize()` intercepts all of them BEFORE `mappedClass` (which has no arm for them —
     // see win32.zig for the shared shape).
     context_menu, // ContextMenu → win32 `TrackPopupMenuEx` (an HMENU cascade built straight from the
     // control's own `items`/`sub_items`, cap-gated MF_GRAYED against a caller-supplied CapSet at show
@@ -101,6 +101,14 @@ pub const WidgetKind = enum {
     // hosting a native LISTBOX child populated from the control's own `candidates`/`selected`; accepts on
     // LBN_DBLCLK (forwarded to the shell as WM_COMMAND) or Enter (intercepted in the message loop, since a
     // plain LISTBOX fires no notification for Enter — see `pumpUntilClosed`).
+    tooltip, // Tooltip → win32 a SHARED `TOOLTIPS_CLASS` (comctl32) control in TRACKING mode (`TTF_TRACK`/
+    // `TTM_TRACKACTIVATE`/`TTM_TRACKPOSITION` — see `win32_tooltip.zig`'s module doc for why TRACK mode,
+    // not the more common hover-subclass mode: the latter needs backend-owned mouse tracking win32.zig
+    // doesn't have; TRACK mode is host-triggered, like the popup family, needing none). Same "OWNED
+    // surface, not a WS_CHILD widget" shape as the popup-family kinds above: `realize()` intercepts it
+    // BEFORE `mappedClass` (no arm for it there either), and `win32.zig`'s `showTooltip`/`hideTooltip`
+    // (not the generic tree walk) take `*Tooltip` directly. `widget` stays set for the same
+    // discoverable-contract reason the popup family's does.
 };
 
 /// One node of a `.tree` descriptor's flattened forest: its `label`, its `depth` (0 = a root), and whether

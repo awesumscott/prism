@@ -8,7 +8,12 @@
 //! **Semantic face**: `role = .label` (an advisory annotation, not interactive — no actions, no keys).
 //! **Glyph tiers**: a real box frame on cp437/unicode, ASCII `+ - |` on ascii7. Theme: `hover` border
 //! token (it reads as the hover affordance), `fg` text on the `bg` field.
-//! **Composite cell control**: `widget = null` (a later track maps it to a native tooltip / `TTM_*`).
+//! **Native mapping**: `widget` returns `.tooltip` (a discoverability tag only — see
+//! `core.WidgetKind.tooltip`'s doc comment). The win32 backend's `showTooltip`/`hideTooltip` take
+//! `*Tooltip` directly and drive a SHARED `TOOLTIPS_CLASS` control in TRACKING mode (`TTF_TRACK` +
+//! `TTM_TRACKACTIVATE`/`TTM_TRACKPOSITION` — see `win32_tooltip.zig`'s module doc for why TRACK mode: it
+//! is HOST-TRIGGERED, matching the trigger contract documented above, without needing the backend to own
+//! continuous mouse tracking, which win32.zig does not have (tracker 01KXK2Q75)).
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -43,7 +48,7 @@ pub const Tooltip = struct {
         .render = renderFn,
         .children = childrenFn,
         .paint = paintFn,
-        // widget = null — a native tooltip mapping is a later track
+        .widget = widgetFn,
     };
 
     pub fn init(text: []const u8) Tooltip {
@@ -106,6 +111,15 @@ pub const Tooltip = struct {
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
         return &.{};
+    }
+
+    /// `.tooltip`-kind descriptor with no payload — the win32 backend's `showTooltip` reads `text`
+    /// directly off `*Tooltip` (the `.statusbar`/`.context_menu` kinds' `@fieldParentPtr` cast-back is the
+    /// existing precedent for this shape). Present only so `vtable.widget != null` is a discoverable,
+    /// host-testable "has a native mapping" contract, matching every other mapped control.
+    fn widgetFn(c: *const Control) core.NativeWidget {
+        _ = c;
+        return .{ .kind = .tooltip };
     }
 
     /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
@@ -221,12 +235,18 @@ test "Tooltip: renders a bordered label into the overlay (ascii7 frame + text)" 
     try testing.expectEqualStrings("i", s.at(r.x + 2, r.y + 1).glyph());
 }
 
-test "Tooltip: role = .label, not interactive, no native widget" {
+test "Tooltip: role = .label, not interactive" {
     const tip = Tooltip.init("x");
     try testing.expectEqual(core.Role.label, tip.control.role);
     try testing.expect(tip.control.on_key == null);
-    try testing.expect(tip.control.vtable.widget == null);
     try testing.expectEqual(@as(usize, 0), tip.control.vtable.children(&tip.control).len);
+}
+
+test "Tooltip: maps to WidgetKind.tooltip (native TTF_TRACK mapping)" {
+    const tip = Tooltip.init("x");
+    try testing.expect(tip.control.vtable.widget != null);
+    const wgt = tip.control.vtable.widget.?(&tip.control);
+    try testing.expectEqual(core.WidgetKind.tooltip, wgt.kind);
 }
 
 // ── native pixel paint — the raised info panel + advisory text (rendering Projection 2) ─────────────

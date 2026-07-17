@@ -14,6 +14,9 @@ const builtin = @import("builtin");
 const prism = @import("prism");
 // Platform-free theme helpers (extracted so their tests run on the host under `zig build test`).
 const win32_theme = @import("win32_theme.zig");
+// Platform-free Tooltip TTM_*/TOOLINFOW helpers (same extraction reason — see its module doc for the
+// TRACK-mode scope-fence rationale, tracker 01KXK2Q75).
+const win32_tooltip = @import("win32_tooltip.zig");
 
 comptime {
     if (builtin.os.tag != .windows) @compileError("prism_win32 is Windows-only (build it for a -windows target)");
@@ -1321,6 +1324,11 @@ pub const themedToolbarColors = win32_theme.themedToolbarColors;
 pub const ThemedTrackbarColors = win32_theme.ThemedTrackbarColors;
 pub const themedTrackbarColors = win32_theme.themedTrackbarColors;
 
+// Tooltip TTM_*/TOOLINFOW: definitions in win32_tooltip.zig (re-exported here so callers that already
+// import `prism_win32` see the whole surface without a second import).
+pub const TOOLINFOW = win32_tooltip.TOOLINFOW;
+pub const trackToolInfo = win32_tooltip.trackToolInfo;
+
 /// Read the `dwDrawStage` from an NM_CUSTOMDRAW lParam (every payload begins with NMCUSTOMDRAW), so the
 /// dispatcher can branch on the stage before casting to the per-control payload struct.
 fn stageOf(lp: LPARAM) DWORD {
@@ -2424,12 +2432,12 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
         // matters here (unlike most other kinds) — this window hosts REAL native children (its re-parented
         // subtree), so it must not paint over them during its own erase/redraw.
         .scrollviewer => .{ cls_scrollhost, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_HSCROLL | WS_VSCROLL },
-        // Popup-family kinds (ContextMenu/Popup/CompletionPopup) are OWNED WS_POPUP surfaces, not a
-        // fixed-class WS_CHILD widget — `realize()` intercepts all three and returns BEFORE this function
-        // is ever called for them (see the popup-family early-return there), so this arm is provably dead
+        // Popup-family kinds (ContextMenu/Popup/CompletionPopup) + Tooltip are OWNED surfaces, not a
+        // fixed-class WS_CHILD widget — `realize()` intercepts all of them and returns BEFORE this
+        // function is ever called for them (see the early-return there), so this arm is provably dead
         // — kept (rather than folded into the exhaustiveness guard via an `else`) so a genuine new
         // `WidgetKind` variant still can't silently fall through unmapped.
-        .context_menu, .flyout_popup, .completion_list => unreachable,
+        .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
     };
 }
 
@@ -2471,6 +2479,11 @@ pub const Window = struct {
     // shell". A shell's heap `PopupShellData` is freed when the shell is torn down (`deinit`).
     n_popup_shells: usize = 0,
     popup_shells: [MAX_POPUP_SHELLS]PopupShellEntry = undefined,
+    // Tooltip native mapping (win32 P3, tracker 01KXK2Q75) — the ONE shared TRACKING tooltip control
+    // (see the "Tooltip native mapping" section below). Lazily created on the first `showTooltip`;
+    // `tooltip_shown` lets `hideTooltip` no-op cheaply when nothing is currently tracked-active.
+    tooltip_hwnd: HWND = null,
+    tooltip_shown: bool = false,
 
     /// Open a top-level window with the native title bar. `title` is the caption text; `width`/`height`
     /// are the outer window size in pixels. Shows the window; call `pumpUntilClosed` to run it.
@@ -2664,16 +2677,17 @@ pub const Window = struct {
     fn realize(self: *Window, c: *prism.Control) !void {
         if (c.vtable.widget) |widgetFn| {
             const spec = widgetFn(c);
-            // Popup-family kinds (ContextMenu/Popup/CompletionPopup) are NOT realized here: they're OWNED
-            // WS_POPUP surfaces built on demand by `showContextMenu`/`showPopup`/`showCompletionPopup`
-            // (host-triggered — a right-click, a dropdown-open, an autocomplete-trigger), not a fixed-class
-            // WS_CHILD widget the static tree walk creates at `present`-time. A host that embeds one of
-            // these directly in the static tree (unusual but not forbidden — they render/measure fine as
-            // ordinary cell/pixel controls otherwise) gets a silent no-HWND no-op here, matching their
-            // neutral "hidden ⇒ no children()/footprint" cell semantics; `mappedClass` never sees these
-            // three kinds (see its own comment).
+            // Popup-family kinds (ContextMenu/Popup/CompletionPopup) + Tooltip are NOT realized here:
+            // they're OWNED surfaces built/shown on demand by `showContextMenu`/`showPopup`/
+            // `showCompletionPopup`/`showTooltip` (host-triggered — a right-click, a dropdown-open, an
+            // autocomplete-trigger, a hover decision), not a fixed-class WS_CHILD widget the static tree
+            // walk creates at `present`-time. A host that embeds one of these directly in the static tree
+            // (unusual but not forbidden — they render/measure fine as ordinary cell/pixel controls
+            // otherwise) gets a silent no-HWND no-op here, matching their neutral "hidden ⇒ no
+            // children()/footprint" cell semantics; `mappedClass` never sees these kinds (see its own
+            // comment).
             switch (spec.kind) {
-                .context_menu, .flyout_popup, .completion_list => return,
+                .context_menu, .flyout_popup, .completion_list, .tooltip => return,
                 else => {},
             }
             const r = c.rect;
@@ -2806,9 +2820,9 @@ pub const Window = struct {
                     // populateRebar to insert each realized toolbar HWND as a band.
                     .rebar => {}, // handled below (multi-step: realize children then insert as bands)
                     .scrollviewer => {}, // handled below (swapped-parent recursion + SCROLLINFO setup)
-                    // Popup-family kinds never reach this switch — `realize()` returns before `mappedClass`
-                    // (and thus before any `CreateWindowExW`/this population switch) runs for them.
-                    .context_menu, .flyout_popup, .completion_list => unreachable,
+                    // Popup-family kinds + Tooltip never reach this switch — `realize()` returns before
+                    // `mappedClass` (and thus before any `CreateWindowExW`/this population switch) runs for them.
+                    .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
                 }
                 // NumericUpDown needs a companion updown spinner HWND: create it separately, link it to
                 // the buddy EDIT via UDM_SETBUDDY (auto-positions the spinner, resizes both), and record
@@ -3270,9 +3284,9 @@ pub const Window = struct {
                     _ = SetScrollInfo(e.hwnd, SB_VERT, &vinfo, 1);
                     self.repositionScrollChildren(e.hwnd, spec.scroll_x, spec.scroll_y);
                 },
-                // Popup-family kinds never produce a WidgetEntry (`realize()` returns before pushing one for
-                // them — see there), so `e.kind` can never actually be one of these.
-                .context_menu, .flyout_popup, .completion_list => unreachable,
+                // Popup-family kinds + Tooltip never produce a WidgetEntry (`realize()` returns before
+                // pushing one for them — see there), so `e.kind` can never actually be one of these.
+                .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
             }
             e.control.needs_render = false; // pushed ⇒ clean, so we don't re-push every tick
         }
@@ -3344,8 +3358,8 @@ pub const Window = struct {
             // Same one-way push as `.edit` (see the file-header note in text_area.zig): the win32 backend
             // does not read EN_CHANGE keystrokes back out of a multiline EDIT into the model today.
             .textarea => {},
-            // Popup-family kinds never produce a WidgetEntry (see `sync()`'s matching arm above).
-            .context_menu, .flyout_popup, .completion_list => unreachable,
+            // Popup-family kinds + Tooltip never produce a WidgetEntry (see `sync()`'s matching arm above).
+            .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
         }
     }
 
@@ -3841,6 +3855,72 @@ pub const Window = struct {
         if (self.popupShellEntryIdx(&cp.control)) |idx| _ = ShowWindow(self.popup_shells[idx].hwnd, SW_HIDE);
     }
 
+    // ── Tooltip native mapping (win32 P3, tracker 01KXK2Q75) — see `win32_tooltip.zig`'s module doc for
+    // the TRACK-mode scope-fence rationale (no backend hover/mouse-move plumbing needed or added). ONE
+    // shared TOOLTIPS_CLASS control services every `Tooltip` instance shown through this Window (ordinary
+    // win32 tooltip usage never shows more than one tip at a time); `showTooltip`/`hideTooltip` are
+    // HOST-TRIGGERED (exactly like `showPopup`/`showContextMenu`) — the caller decides when a tip should
+    // appear (its own hover loop, a focus event, anything) and calls these at that moment. ─────────────────
+
+    /// The one shared tracking tool's stable identity (`TOOLINFOW.uId`) — must be the SAME value across
+    /// every `TTM_ADDTOOLW`/`TTM_TRACKACTIVATE`/`TTM_TRACKPOSITION`/`TTM_UPDATETIPTEXTW` call for it.
+    const TOOLTIP_TOOL_ID: usize = 1;
+
+    /// Lazily create the shared tracking-tooltip control (`TOOLTIPS_CLASS`, `TTS_ALWAYSTIP`) and register
+    /// its one TRACK-mode tool (`TTM_ADDTOOLW` with an empty placeholder text — `showTooltip` sets the
+    /// real text on every show via `TTM_UPDATETIPTEXTW`). Idempotent: a later call reuses the same HWND.
+    fn ensureTooltipCreated(self: *Window) !HWND {
+        if (self.tooltip_hwnd) |h| return h;
+        const hwnd = CreateWindowExW(
+            0,
+            win32_tooltip.TOOLTIPS_CLASSW,
+            std.unicode.utf8ToUtf16LeStringLiteral(""),
+            WS_POPUP | win32_tooltip.TTS_ALWAYSTIP,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            self.hwnd,
+            null,
+            self.hinst,
+            null,
+        );
+        if (hwnd == null) return error.CreateWindowFailed;
+        var ti = win32_tooltip.trackToolInfo(self.hwnd, TOOLTIP_TOOL_ID, std.unicode.utf8ToUtf16LeStringLiteral(""));
+        _ = SendMessageW(hwnd, win32_tooltip.TTM_ADDTOOLW, 0, @bitCast(@intFromPtr(&ti)));
+        self.tooltip_hwnd = hwnd;
+        return hwnd;
+    }
+
+    /// Show `tip` (its `.text`) tracked at `rect`'s top-left (CLIENT coords of THIS window — the caller
+    /// computes it via `Tooltip.rectFor` exactly as the cell/pixel projections already require, mirroring
+    /// `showPopup`/`showContextMenu`'s existing convention). Updates the shared tool's text
+    /// (`TTM_UPDATETIPTEXTW`), repositions it (`TTM_TRACKPOSITION`, SCREEN coords), then activates it
+    /// (`TTM_TRACKACTIVATE` TRUE). A later call (same or a different `Tooltip`) repositions + re-texts the
+    /// SAME shared tool — only one tip is ever shown at a time, matching ordinary tooltip usage.
+    pub fn showTooltip(self: *Window, tip: *const prism.Tooltip, rect: prism.Rect) !void {
+        const hwnd = try self.ensureTooltipCreated();
+        var buf: [512]u16 = undefined;
+        const wide = try toWide(&buf, tip.text);
+        var ti = win32_tooltip.trackToolInfo(self.hwnd, TOOLTIP_TOOL_ID, wide);
+        _ = SendMessageW(hwnd, win32_tooltip.TTM_UPDATETIPTEXTW, 0, @bitCast(@intFromPtr(&ti)));
+        var pt = POINT{ .x = rect.x, .y = rect.y };
+        _ = ClientToScreen(self.hwnd, &pt);
+        _ = SendMessageW(hwnd, win32_tooltip.TTM_TRACKPOSITION, 0, makeLong(pt.x, pt.y));
+        _ = SendMessageW(hwnd, win32_tooltip.TTM_TRACKACTIVATE, 1, @bitCast(@intFromPtr(&ti)));
+        self.tooltip_shown = true;
+    }
+
+    /// Deactivate the shared tracking tool (`TTM_TRACKACTIVATE` FALSE). No-op if nothing is currently
+    /// shown or the tooltip control was never created (nothing to hide).
+    pub fn hideTooltip(self: *Window) void {
+        if (!self.tooltip_shown) return;
+        const hwnd = self.tooltip_hwnd orelse return;
+        var ti = win32_tooltip.trackToolInfo(self.hwnd, TOOLTIP_TOOL_ID, std.unicode.utf8ToUtf16LeStringLiteral(""));
+        _ = SendMessageW(hwnd, win32_tooltip.TTM_TRACKACTIVATE, 0, @bitCast(@intFromPtr(&ti)));
+        self.tooltip_shown = false;
+    }
+
     /// Does `hwnd` belong to (or lie inside) an open popup shell? Used by `pumpUntilClosed`'s Escape
     /// filter — Escape must dismiss the shell no matter which native child inside it has focus.
     fn popupShellContaining(self: *Window, hwnd: HWND) ?usize {
@@ -3916,6 +3996,10 @@ pub const Window = struct {
             std.heap.page_allocator.destroy(e.data);
         }
         self.n_popup_shells = 0;
+        if (self.tooltip_hwnd) |h| {
+            _ = DestroyWindow(h);
+            self.tooltip_hwnd = null;
+        }
     }
 };
 
