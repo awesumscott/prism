@@ -229,6 +229,96 @@ test "AtlasCache: eviction is LRU and bounded by capacity" {
     try std.testing.expectEqual(@as(u64, 2), cache.evictions);
 }
 
+// ── Golden rasterization tests (real embedded font, not the synthetic square fixture) ──────────────
+//
+// `ttf.zig`'s own rasterizer tests use a *synthetic* single-contour filled square — it proves the
+// scanline fill paints SOMETHING, but a square has no inner counter-contour, so it never exercises
+// the non-zero-winding cancellation a real letterform constantly needs (an 'o'/'e'/'a' is an outer
+// contour + an inner hole wound the opposite way). These tests rasterize actual glyphs from the
+// embedded Lato font at a fixed size (24px) and pin exact bitmap geometry + specific pixel spans —
+// a real regression gate on the from-scratch parser + fill, not just "it produced some ink."
+// Values below were captured by executing `rasterizeGlyph` against the real asset (not hand-derived
+// geometry) — see the coverage/advance numbers; the rasterizer is unhinted + deterministic (no OS
+// text stack, no font-hinting bytecode), so these are stable across runs on the same asset.
+
+test "rasterizeGlyph (real font): 'i' is two DISJOINT contours — the dot and the stem, with an empty gap row between" {
+    const a = std.testing.allocator;
+    const font = try embeddedFont();
+    const gid = font.glyphIndex('i');
+    var gb = try font.rasterizeGlyph(a, gid, 24);
+    defer gb.deinit(a);
+
+    try std.testing.expectEqual(@as(u32, 6), gb.w);
+    try std.testing.expectEqual(@as(u32, 20), gb.h);
+    try std.testing.expectEqual(@as(i32, 0), gb.left);
+    try std.testing.expectApproxEqAbs(@as(f32, 6.144), gb.advance, 0.01);
+
+    // The dot (row y=2) is solid ink at its two center columns.
+    try std.testing.expect(gb.cov[2 * gb.w + 2] >= 200);
+    try std.testing.expect(gb.cov[2 * gb.w + 3] >= 200);
+    // Row y=5 is the gap between dot and stem: entirely empty across the glyph's width.
+    for (0..gb.w) |x| try std.testing.expectEqual(@as(u8, 0), gb.cov[5 * gb.w + x]);
+    // The stem (row y=8, well below the gap) is solid ink at the SAME columns as the dot.
+    try std.testing.expect(gb.cov[8 * gb.w + 2] >= 200);
+    try std.testing.expect(gb.cov[8 * gb.w + 3] >= 200);
+}
+
+test "rasterizeGlyph (real font): 'l' is ONE contour — no gap row where 'i' has one" {
+    const a = std.testing.allocator;
+    const font = try embeddedFont();
+    const gid = font.glyphIndex('l');
+    var gb = try font.rasterizeGlyph(a, gid, 24);
+    defer gb.deinit(a);
+
+    try std.testing.expectEqual(@as(u32, 6), gb.w);
+    try std.testing.expectEqual(@as(u32, 20), gb.h);
+    try std.testing.expectApproxEqAbs(@as(f32, 6.144), gb.advance, 0.01);
+
+    // Unlike 'i', row y=5 is INK, not a gap — 'l' is a single unbroken stem.
+    try std.testing.expect(gb.cov[5 * gb.w + 2] >= 200);
+    try std.testing.expect(gb.cov[5 * gb.w + 3] >= 200);
+}
+
+test "rasterizeGlyph (real font): 'H' crossbar is contiguous full-width ink; a row above it has a gap between the two stems" {
+    const a = std.testing.allocator;
+    const font = try embeddedFont();
+    const gid = font.glyphIndex('H');
+    var gb = try font.rasterizeGlyph(a, gid, 24);
+    defer gb.deinit(a);
+
+    try std.testing.expectEqual(@as(u32, 17), gb.w);
+    try std.testing.expectEqual(@as(u32, 20), gb.h);
+    try std.testing.expectApproxEqAbs(@as(f32, 18.144), gb.advance, 0.01);
+
+    // Crossbar row (y=10): contiguous solid ink from the left stem to the right stem.
+    for (1..15) |x| try std.testing.expect(gb.cov[10 * gb.w + x] >= 200);
+    // Two rows above the crossbar (y=2): the two stems are still disjoint — the middle is empty.
+    for (6..10) |x| try std.testing.expectEqual(@as(u8, 0), gb.cov[2 * gb.w + x]);
+    try std.testing.expect(gb.cov[2 * gb.w + 1] >= 200); // left stem
+    try std.testing.expect(gb.cov[2 * gb.w + 13] >= 200); // right stem
+}
+
+test "rasterizeGlyph (real font): 'o' has a HOLE at its center — non-zero winding cancels the inner counter-contour" {
+    // The synthetic square fixture (ttf.zig) has no inner contour, so it can never catch a winding-
+    // rule regression that fills counters solid. 'o' is a real two-contour glyph (outer ring +
+    // inner counter, wound opposite) — its center pixel MUST be empty despite being surrounded by ink.
+    const a = std.testing.allocator;
+    const font = try embeddedFont();
+    const gid = font.glyphIndex('o');
+    var gb = try font.rasterizeGlyph(a, gid, 24);
+    defer gb.deinit(a);
+
+    try std.testing.expectEqual(@as(u32, 15), gb.w);
+    try std.testing.expectEqual(@as(u32, 16), gb.h);
+    try std.testing.expectApproxEqAbs(@as(f32, 13.344), gb.advance, 0.01);
+
+    // Center of the bounding box: the counter (hole) — must be empty.
+    try std.testing.expectEqual(@as(u8, 0), gb.cov[8 * gb.w + 7]);
+    // The ring itself, left and right of the hole at the same row, is solid ink.
+    try std.testing.expect(gb.cov[8 * gb.w + 2] >= 200);
+    try std.testing.expect(gb.cov[8 * gb.w + 12] >= 200);
+}
+
 test "AtlasCache: capacity floored at 1; a single slot evicts on every distinct size" {
     const alloc = std.testing.allocator;
     var cache = try AtlasCache.init(alloc, 0); // floored to 1
