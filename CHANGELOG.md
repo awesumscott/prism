@@ -8,6 +8,18 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — golden real-font rasterization tests close the winding-rule coverage hole (2026-07-17, `main`)
+Prism gate green (1286 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Four golden
+tests in `src/render/font.zig` pin the embedded Lato rasterization against the real engine: `i`
+(two disjoint contours + verified gap row), `l` (contrast: unbroken stem), `H` (contiguous
+crossbar + inter-stem gap), `o` (center hole — non-zero-winding cancellation, which every prior
+fixture — a synthetic single-contour square — structurally could not exercise; a winding bug
+filling counters solid would have passed the whole suite). Provenance note: the TTF engine itself
+(runtime parser, baked kern, size-keyed atlas cache, `PixelSurface.atlas` present-path wiring with
+the 8×16 fallback) shipped 2026-07-03 (`7142ec33`); tracker 01KXK310X was filed 07-15 off
+`render-mode.md`'s stale open question — the doc is now reconciled and the task closed with this
+test-hardening delta.
+
 ## prism — author-assigned automation ids on the semantic wire (2026-07-10, `main`)
 Prism gate green (1272 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). The prism half of the
 Enix act-leg text-id ruling (`../../docs/design/semantic-ui.md` §Relocation, ruled 2026-07-10 off the
