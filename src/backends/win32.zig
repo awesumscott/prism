@@ -1433,21 +1433,55 @@ var class_registered = false;
 const MAX_CM_ITEMS = 128; // a ContextMenu cascade's flat native command-id space (ALL depths share it —
 // TrackPopupMenu returns one flat id regardless of submenu nesting, same as the menu bar's `menu_cmds`).
 
+/// `id_map` entry: the original `Item` (for its label/action) paired with its EFFECTIVE cap — the result
+/// of walking `attenuateChildCap` down every enclosing cap-carrying `sub_items` branch from the root to
+/// this item (see `appendContextMenuItems`). `Window.showContextMenu` re-checks THIS cap (not the item's
+/// raw declared `.cap`) before firing, so the fail-safe recheck enforces the same membrane the graying did.
+const IdEntry = struct {
+    item: *const prism.ContextMenuItem,
+    cap: prism.Cap,
+};
+
 /// Append a ContextMenu's `items` into `hmenu` (preorder), mirroring `Window.appendItems`'s menu-bar
 /// builder but for the cap-carrying `Item` model: a separator → `MF_SEPARATOR`; a branch → a
 /// `CreatePopupMenu` recursed into (the cap-carrying `sub_items` if present, else the legacy
 /// `menu_item.children` wrapped at PUBLIC — the SAME two-path fallback `ContextMenu.openSubmenu` uses) +
-/// `MF_POPUP`; a leaf → `MF_STRING` with a fresh flat command id, `MF_GRAYED` when `caps` doesn't hold the
-/// item's cap. `id_map[id-1]` records the leaf's `Item` pointer so `Window.showContextMenu` can map the
-/// chosen command id back to it and re-check the cap before firing (fail-closed, mirroring `activate`).
-/// A branch's OWN cap is NOT grayed here — TrackPopupMenu has no submenu-open cap hook to hang it on (see
-/// the OPEN_QUESTION in the report about per-child cap ATTENUATION, which this flat native cascade does
-/// not re-derive: it grays each LEAF by its own cap, same as the cell/pixel `activate` does today).
+/// `MF_POPUP`; a leaf → `MF_STRING` with a fresh flat command id. Both leaf and branch entries are
+/// `MF_GRAYED` when `caps` doesn't hold the item's EFFECTIVE cap.
+///
+/// `attenuate_against` is the eager-attenuation membrane. `TrackPopupMenu` gives no submenu-open callback
+/// to re-derive `attenuateChildCap` lazily the way `ContextMenu.openSubmenu` does per-open, so this walks
+/// the WHOLE `sub_items` tree eagerly at build time instead: `null` at the top level (an item's own
+/// declared `.cap` is used as-is, exactly like `ContextMenu.activate` on a root item — nothing to
+/// attenuate against yet); `Some(parent_effective_cap)` when recursing into a branch's cap-carrying
+/// `sub_items`, in which case each child's declared cap is attenuated against the BRANCH's own effective
+/// cap (`ctxAttenuateChildCap`) before use — the same per-open chain `openSubmenu` performs, just computed
+/// for every depth up front rather than one level at a time as the user navigates. The legacy
+/// `menu_item.children` fallback stays un-attenuated (`null`), matching `openSubmenu`'s PUBLIC-open legacy
+/// path (their `.cap` is always `PUBLIC`, so attenuation would be a no-op anyway).
+///
+/// A branch's own popup header is now grayed too (parity with `openSubmenu`'s `caps.has(it.cap)` entry
+/// gate) — closes the one path where an unauthorized branch's children could otherwise be *reached* in the
+/// native tree even though each child's own cap was still individually enforced.
+///
+/// `id_map[id-1]` records the leaf's `Item` pointer + its EFFECTIVE cap (`IdEntry`) so
+/// `Window.showContextMenu` can map the chosen command id back to it and re-check the SAME attenuated cap
+/// before firing (fail-closed, mirroring `activate`).
+///
+/// **Residual deviation from the cell/pixel path** (a genuine Win32 API limitation, not an oversight):
+/// `TrackPopupMenuEx` needs the complete `HMENU` cascade built before it can run, so the ENTIRE tree
+/// (including branches an unauthorized viewer can't enter) is constructed and its labels live in the
+/// native menu object for the duration of the call — the cell/pixel `openSubmenu` path, by contrast, never
+/// materializes a child `ContextMenu` at all until the (authorized) open happens, so an unauthorized
+/// branch's children are never represented in memory. Since every entry (leaf AND branch header) is still
+/// individually cap-gated (`MF_GRAYED`) and re-checked on fire against its attenuated cap, this is a
+/// structural label-presence difference, not an authority or invocation gap.
 fn appendContextMenuItems(
     hmenu: HMENU,
     items: []const prism.ContextMenuItem,
+    attenuate_against: ?prism.Cap,
     caps: prism.CapSet,
-    id_map: []?*const prism.ContextMenuItem,
+    id_map: []?IdEntry,
     next_id: *u16,
 ) !void {
     var buf: [256]u16 = undefined;
@@ -1457,24 +1491,33 @@ fn appendContextMenuItems(
             continue;
         }
         const label = toWide(&buf, it.menu_item.label) catch continue; // a bad label ⇒ skip this item
+        // The membrane: attenuate this item's declared cap against its enclosing branch's effective cap
+        // (null at the top level ⇒ used as-is, matching `activate`/`openSubmenu`'s root-item behavior).
+        const effective_cap = if (attenuate_against) |parent_cap|
+            prism.ctxAttenuateChildCap(parent_cap, it.cap)
+        else
+            it.cap;
         if (it.isBranch()) {
             const popup = CreatePopupMenu() orelse return error.CreateMenuFailed;
             if (it.sub_items.len > 0) {
-                try appendContextMenuItems(popup, it.sub_items, caps, id_map, next_id);
+                // Cap-carrying path: recurse with THIS branch's own effective cap as the next parent, so
+                // the attenuation composes down arbitrarily deep nesting (same as `openSubmenu`'s chain).
+                try appendContextMenuItems(popup, it.sub_items, effective_cap, caps, id_map, next_id);
             } else {
                 // Legacy cap-agnostic children: wrap each as a PUBLIC Item, exactly as `openSubmenu` does.
                 var wrapped: [prism.CTX_MAX_SUB_ITEMS]prism.ContextMenuItem = undefined;
                 const n = @min(it.menu_item.children.len, wrapped.len);
                 for (it.menu_item.children[0..n], 0..) |child_mi, i| wrapped[i] = .{ .menu_item = child_mi };
-                try appendContextMenuItems(popup, wrapped[0..n], caps, id_map, next_id);
+                try appendContextMenuItems(popup, wrapped[0..n], null, caps, id_map, next_id);
             }
-            _ = AppendMenuW(hmenu, MF_POPUP | MF_STRING, @intFromPtr(popup), label);
+            const branch_flags: UINT = MF_POPUP | MF_STRING | (if (caps.has(effective_cap)) 0 else MF_GRAYED);
+            _ = AppendMenuW(hmenu, branch_flags, @intFromPtr(popup), label);
         } else {
             if (@as(usize, next_id.*) - 1 >= id_map.len) return error.MenuFull;
             const id = next_id.*;
-            id_map[id - 1] = it;
+            id_map[id - 1] = .{ .item = it, .cap = effective_cap };
             next_id.* += 1;
-            const flags: UINT = MF_STRING | (if (caps.has(it.cap)) 0 else MF_GRAYED);
+            const flags: UINT = MF_STRING | (if (caps.has(effective_cap)) 0 else MF_GRAYED);
             _ = AppendMenuW(hmenu, flags, id, label);
         }
     }
@@ -3681,26 +3724,31 @@ pub const Window = struct {
 
     /// Show `cm` as a native `TrackPopupMenuEx` cascade anchored at `cm.control.rect`'s top-left (CLIENT
     /// coords of THIS window — the caller arranges `cm.control` via `ContextMenu.rectFor` + `.arrange`
-    /// exactly as the cell/pixel projections already require). `caps` cap-gates every leaf (`MF_GRAYED`);
-    /// blocks until the user picks an item or dismisses the menu (TrackPopupMenu owns its own popup HWND,
-    /// dismiss, and focus — no shell window is needed here). Fires the chosen leaf's action directly
-    /// (re-checking its cap first — fail-closed even if a grayed entry were somehow clicked).
+    /// exactly as the cell/pixel projections already require). `caps` cap-gates every leaf AND every branch
+    /// header (`MF_GRAYED`) against its EFFECTIVE cap — `attenuateChildCap` walked eagerly down the whole
+    /// `sub_items` tree at build time (see `appendContextMenuItems`), the native-path equivalent of the
+    /// cell/pixel `openSubmenu`'s per-open membrane. Blocks until the user picks an item or dismisses the
+    /// menu (TrackPopupMenu owns its own popup HWND, dismiss, and focus — no shell window needed here).
+    /// Fires the chosen leaf's action directly, re-checking its EFFECTIVE (attenuated) cap first — fail-
+    /// closed even if a grayed entry were somehow clicked, and enforcing the SAME cap the graying used
+    /// (not the item's raw declared `.cap`, which the membrane may have narrowed to `CTX_CAP_UNREACHABLE`).
     pub fn showContextMenu(self: *Window, cm: *prism.ContextMenu, caps: prism.CapSet) void {
         var pt = POINT{ .x = @intCast(cm.control.rect.x), .y = @intCast(cm.control.rect.y) };
         _ = ClientToScreen(self.hwnd, &pt);
-        var id_map: [MAX_CM_ITEMS]?*const prism.ContextMenuItem = [_]?*const prism.ContextMenuItem{null} ** MAX_CM_ITEMS;
+        var id_map: [MAX_CM_ITEMS]?IdEntry = [_]?IdEntry{null} ** MAX_CM_ITEMS;
         var next_id: u16 = 1;
         const hmenu = CreatePopupMenu() orelse return;
         defer _ = DestroyMenu(hmenu);
-        appendContextMenuItems(hmenu, cm.items, caps, &id_map, &next_id) catch return;
+        appendContextMenuItems(hmenu, cm.items, null, caps, &id_map, &next_id) catch return;
         const flags: UINT = TPM_RETURNCMD | TPM_RIGHTBUTTON;
         const chosen = TrackPopupMenuEx(hmenu, flags, pt.x, pt.y, self.hwnd, null);
         if (chosen <= 0) return; // cancelled / no selection
         const idx: usize = @intCast(chosen - 1);
         if (idx >= id_map.len) return;
-        const it = id_map[idx] orelse return;
-        if (!caps.has(it.cap)) return; // defense in depth (MF_GRAYED already should have blocked the click)
-        if (it.menu_item.action) |act| act(it.menu_item.ctx);
+        const entry = id_map[idx] orelse return;
+        if (entry.cap == prism.CTX_CAP_UNREACHABLE) return; // fail-closed: an attenuated/forged child never fires (mirrors ContextMenu.activate)
+        if (!caps.has(entry.cap)) return; // defense in depth (MF_GRAYED already should have blocked the click) — checks the EFFECTIVE cap
+        if (entry.item.menu_item.action) |act| act(entry.item.menu_item.ctx);
     }
 
     /// Find the open shell (if any) belonging to `control` (a `Popup.control` or `CompletionPopup.control`
