@@ -8,6 +8,21 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — win32 native ContextMenu gets the capability-attenuation membrane (2026-07-25, `main`)
+Prism gate green (1293 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). The native
+`ContextMenu` path (`src/backends/win32.zig`) graded each leaf `MF_GRAYED` against its *raw declared*
+cap and never called `attenuateChildCap` — so a submenu's leaves didn't inherit the parent branch's
+attenuated capability, unlike the cell/pixel `openSubmenu` path. Since `TrackPopupMenuEx` has no
+submenu-open callback, `appendContextMenuItems` now pre-attenuates the whole `sub_items` tree eagerly
+at build time (each recursion passes down the branch's own effective cap) and grays a branch header
+whose effective cap isn't held. A real enforcement bug surfaced alongside: the post-selection fail-safe
+recheck validated the *raw* cap, so an over-broad child correctly grayed in the UI could still fire if
+the user held its declared cap — fixed by storing the effective cap in `id_map` and rechecking that.
+Residual (a genuine Win32 limitation, documented in-code): `TrackPopupMenuEx` needs the whole `HMENU`
+built up front, so an unauthorized branch's item *labels* exist transiently in the native object — a
+label-presence difference, not an authority/invocation gap (every entry stays cap-gated + re-checked on
+fire). (01KXMM6)
+
 ## prism — golden real-font rasterization tests close the winding-rule coverage hole (2026-07-17, `main`)
 Prism gate green (1286 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Four golden
 tests in `src/render/font.zig` pin the embedded Lato rasterization against the real engine: `i`
