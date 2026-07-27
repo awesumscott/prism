@@ -50,6 +50,12 @@ pub const ReconNode = struct {
     name_len: u8 = 0,
     id_buf: [core.ID_MAX]u8 = [_]u8{0} ** core.ID_MAX,
     id_len: u8 = 0,
+    /// The node's LIVE display value ("" = none) — a `TextInput`'s typed buffer, distinct from `name`
+    /// (the static label, which an edit never changes). See `wire_sink.zig`'s `Event.value` doc: sourced
+    /// from the producer's `Control.vtable.widget(node).text`, so a masked field's value is already
+    /// starred here, never the secret.
+    value_buf: [VALUE_CAP]u8 = [_]u8{0} ** VALUE_CAP,
+    value_len: u8 = 0,
     state: State = .{},
     depth: u8 = 0,
     tomb: bool = false,
@@ -59,6 +65,9 @@ pub const ReconNode = struct {
     /// Max reconstructed node-name bytes. The wire allows up to 255; a representative UI tree's names are
     /// short, so 48 is ample and keeps `ReconNode` small (the consumer holds a fixed `[MAX_NODES]` array).
     pub const NAME_CAP = 48;
+    /// Max reconstructed node-value bytes — sized like `NAME_CAP` (a representative embedded field's live
+    /// text, e.g. a shell's command line, is short; a longer value clamps rather than blowing up ReconNode).
+    pub const VALUE_CAP = 48;
     /// Max cap-attenuated verbs a node carries on the wire — DERIVED from prism's `SemanticWire.MAX_VERBS`
     /// (= the Verb enum cardinality, A4). Deriving it (not a hand-pinned literal) keeps this ReconNode's
     /// verb array in lockstep with the wire's `SemWireReader.verb_scratch` cap, so the copy in `reconstruct`
@@ -72,6 +81,10 @@ pub const ReconNode = struct {
     /// (never the ordinal, which is a render/row convenience only). An id-less node is not act-addressable.
     pub fn id(self: *const ReconNode) []const u8 {
         return self.id_buf[0..self.id_len];
+    }
+    /// The node's live display value ("" = none / no widget face) — see the field doc above.
+    pub fn value(self: *const ReconNode) []const u8 {
+        return self.value_buf[0..self.value_len];
     }
     pub fn hasVerb(self: *const ReconNode, v: Verb) bool {
         for (self.verbs[0..self.verb_n]) |x| if (x == v) return true;
@@ -128,6 +141,9 @@ pub fn reconstruct(bytes: []const u8, out: []ReconNode) ReconResult {
                 const il: u8 = @intCast(@min(e.id.len, core.ID_MAX)); // the reader bounds id_len ≤ ID_MAX already
                 @memcpy(node.id_buf[0..il], e.id[0..il]);
                 node.id_len = il;
+                const vl: u8 = @intCast(@min(e.value.len, ReconNode.VALUE_CAP));
+                @memcpy(node.value_buf[0..vl], e.value[0..vl]);
+                node.value_len = vl;
                 var vn: u8 = 0;
                 for (e.verbs) |v| {
                     if (vn >= node.verbs.len) break;
@@ -168,6 +184,17 @@ pub fn anyNamed(nodes: []const ReconNode, want: []const u8) bool {
     return false;
 }
 
+/// Does forwarding THIS keystroke to `node` mean "run its default action" rather than "edit its text"?
+/// Enter (`\r`/`\n`) asks for INVOKE when the addressed node offers that verb — `TextInput.onKey`
+/// deliberately leaves Enter unconsumed "for an enclosing FocusRing to act on" (its own doc comment); an
+/// embedder forwarding keys with no FocusRing of its own (semantic-embed.md's B′ note: "the HOST decides
+/// when to address an INVOKE at 'input' instead of forwarding another KEY") is exactly that missing
+/// decision-maker, and this is the one-line rule it applies. Anything else (a printed char, an arrow,
+/// Backspace, Tab) stays a plain KEY forward — never misroutes a real edit into a spurious invoke.
+pub fn wantsInvokeOnKey(key: u32, node: *const ReconNode) bool {
+    return (key == '\r' or key == '\n') and node.hasVerb(.invoke);
+}
+
 /// Render the reconstructed tree into `surface` as one indented row per node, ORIGIN-anchored at the
 /// surface's (0,0) and clipped only to the surface bounds — the full-screen consumer's render (semview).
 /// `truncated` appends the partial-view indicator (the caller's `ReconResult.truncated`). Returns the row
@@ -196,7 +223,6 @@ pub const TRUNCATED_INDICATOR = "... (truncated)";
 /// in-pane row is a best-effort hint, not a guarantee.
 /// Pure over a `*Surface`, so the host suite renders into a static grid and asserts the clip.
 pub fn renderInto(nodes: []const ReconNode, surface: *Surface, rect: Rect, truncated: bool) u16 {
-    const fg = Color.default;
     // The right clip column: the rect's own right edge, never past the surface (drawText also clips to its
     // `end` argument, so passing the min makes the rect boundary the binding clip on a too-wide projection).
     const right: u16 = @min(rect.x +| rect.w, surface.w);
@@ -206,11 +232,26 @@ pub fn renderInto(nodes: []const ReconNode, surface: *Surface, rect: Rect, trunc
     var y: u16 = rect.y;
     for (nodes) |*node| {
         if (y >= bottom) break; // clip to the rect's bottom edge (a taller-than-rect projection truncates)
+        // The focus AFFORDANCE: the wire's `state.focused` bit already round-trips onto `ReconNode.state`
+        // (SemanticText has rendered it for a while — `*focused` — this pane just never read it). Without
+        // this a remote field NEVER visibly looks selectable, no matter what act reaches it (the S5
+        // "no field" gap): a focused row draws in the accent color + a leading marker so it reads as
+        // distinct at a glance, never merely inferred from position.
+        const fg: Color = if (node.state.focused) Color.yellow else Color.default;
         const indent: u16 = @as(u16, node.depth) *| 2;
         var x = rect.x +| indent;
+        if (node.state.focused) x = draw.drawText(surface, x, y, right, ">", fg);
         x = draw.drawText(surface, x, y, right, roleName(node.role), fg);
         x = draw.drawText(surface, x +| 1, y, right, if (node.tomb) "<redacted>" else node.name(), fg);
         if (!node.tomb) {
+            // The LIVE value (e.g. a TextInput's typed buffer) — distinct from `name`, which never
+            // changes on edit. Shown only when non-empty and different from the name (most nodes have no
+            // widget face, or their value duplicates their name — printing it twice would just be noise).
+            const val = node.value();
+            if (val.len > 0 and !std.mem.eql(u8, val, node.name())) {
+                x = draw.drawText(surface, x +| 1, y, right, "=", fg);
+                x = draw.drawText(surface, x +| 1, y, right, val, fg);
+            }
             for (node.verbs[0..node.verb_n]) |v| {
                 x = draw.drawText(surface, x +| 1, y, right, verbName(v), fg);
             }
@@ -763,6 +804,21 @@ test "remote_pane core: out.len overflow sets ReconResult.truncated (consumer-si
     var pane = RemotePane.init(1, .{});
     pane.setProjection(buf[0..nb]);
     try testing.expect(!pane.isTruncated()); // MAX_NODES is ample — view is complete
+}
+
+test "wantsInvokeOnKey: Enter asks for INVOKE only when the node offers it; any other key stays a KEY forward" {
+    var invokable = ReconNode{};
+    invokable.verbs[0] = .invoke;
+    invokable.verb_n = 1;
+    var textOnly = ReconNode{};
+    textOnly.verbs[0] = .text;
+    textOnly.verb_n = 1;
+
+    try testing.expect(wantsInvokeOnKey('\r', &invokable));
+    try testing.expect(wantsInvokeOnKey('\n', &invokable));
+    try testing.expect(!wantsInvokeOnKey('\r', &textOnly)); // no .invoke verb ⇒ Enter stays a raw KEY
+    try testing.expect(!wantsInvokeOnKey('a', &invokable)); // a printed char is never an invoke, even if offered
+    try testing.expect(!wantsInvokeOnKey(0xF004, &invokable)); // an arrow sentinel stays a KEY forward
 }
 
 test "remote_pane S4: hitOrdinal maps a window-relative click to the row's projection-stable ordinal" {

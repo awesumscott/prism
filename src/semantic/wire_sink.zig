@@ -41,6 +41,14 @@ pub const Event = struct {
     /// The author-assigned automation id ("" = none) — the act-wire address (`Control.id`). Only an
     /// `open` event carries one; a tomb never does (a sealed node's id is not disclosed).
     id: []const u8 = "",
+    /// The node's LIVE display value ("" = none / not applicable) — DISTINCT from `name` (the author's
+    /// static label/identity). Sourced from `Control.vtable.widget(node).text` when the control has one
+    /// (a `TextInput`'s live typed buffer, a `Checkbox`'s label, …); `name` never changes on edit, so
+    /// without this a viewer paging the projection could never observe a field's typed content — only
+    /// its static caption. Same redaction/mask discipline as everything else on this event: sourced from
+    /// the SAME `widgetFn` the pixel/mask paths already trust (a masked `TextInput` reports stars here
+    /// too, never the secret).
+    value: []const u8 = "",
     verbs: []const Verb = &.{},
 };
 
@@ -112,7 +120,7 @@ pub const SemanticWire = struct {
     /// are NOT disclosed (an unaddressable control must never be advertised as actable: fail-closed)
     /// and the stream is flagged `FLAG_BAD_ID`. An oversize id on ANY node is dropped whole, never
     /// truncated (a clipped id could collide with a sibling's), and likewise flagged.
-    pub fn open(self: *SemanticWire, role: Role, name: []const u8, id: []const u8, state: State, actions: []const Action, caps: CapSet) void {
+    pub fn open(self: *SemanticWire, role: Role, name: []const u8, id: []const u8, state: State, actions: []const Action, caps: CapSet, value: []const u8) void {
         if (self.n >= MAX_EVENTS) {
             self.overflowed = true;
             return;
@@ -134,6 +142,13 @@ pub const SemanticWire = struct {
             if (stored_id.len != id.len) self.overflowed = true; // the arena clamped
         }
 
+        // The live value: same arena, same clamp discipline as `name` — no authoring gate (unlike the
+        // id, an absent/empty value is simply "this node has no live content", never an authoring defect).
+        const vstart = self.names.len;
+        self.names.put(value);
+        const stored_value = self.names.slice()[vstart..self.names.len];
+        if (stored_value.len != value.len) self.overflowed = true; // the arena clamped
+
         // Attenuate verbs by cap — the SAME rule SemanticText applies, but as typed enum values: a
         // verb whose cap the viewer doesn't hold is NEVER emitted (so a hidden action can't be replayed).
         // The id gate rides in front: an actable node with no usable id discloses NO verbs at all.
@@ -152,7 +167,7 @@ pub const SemanticWire = struct {
                 vn += 1;
             }
         }
-        self.events[self.n] = .{ .kind = .open, .role = role, .state = state, .name = stored, .id = stored_id, .verbs = vbuf[0..vn] };
+        self.events[self.n] = .{ .kind = .open, .role = role, .state = state, .name = stored, .id = stored_id, .value = stored_value, .verbs = vbuf[0..vn] };
         self.n += 1;
     }
 
@@ -193,8 +208,8 @@ pub const SemanticWire = struct {
 
     /// Serialize the buffered events into `out` as a compact byte stream the transport pages. Layout:
     ///   [flags:u8] then, per event:
-    ///   [kind:u8][role:u8][state:u8][name_len:u8][name…][id_len:u8][id…][verb_count:u8][verb:u8…]
-    /// (tomb/close carry name_len=0, id_len=0, verb_count=0). The leading `flags` byte surfaces truncation
+    ///   [kind:u8][role:u8][state:u8][name_len:u8][name…][id_len:u8][id…][value_len:u8][value…][verb_count:u8][verb:u8…]
+    /// (tomb/close carry name_len=0, id_len=0, value_len=0, verb_count=0). The leading `flags` byte surfaces truncation
     /// (`FLAG_TRUNCATED` ⇒ the projection overflowed a bound and the tail was clamped) and the id
     /// authoring gate (`FLAG_BAD_ID`) so the reader learns of a silent drop. Returns the byte count
     /// written, clamped to `out.len` — a stream longer than one chunk is the wire's to page (it serializes
@@ -228,6 +243,11 @@ pub const SemanticWire = struct {
             while (i < nl) : (i += 1) put(out, &w, e.name[i]);
             put(out, &w, @intCast(e.id.len)); // ≤ ID_MAX by the open() gate
             for (e.id) |c| put(out, &w, c);
+            const vl: u8 = @intCast(@min(e.value.len, 255));
+            if (vl < e.value.len) trunc = true; // serialize clamps this value — surface the drop
+            put(out, &w, vl);
+            var vi: usize = 0;
+            while (vi < vl) : (vi += 1) put(out, &w, e.value[vi]);
             put(out, &w, @intCast(e.verbs.len));
             for (e.verbs) |v| put(out, &w, verbId(v));
         }
@@ -247,6 +267,8 @@ pub const SemanticWire = struct {
             w += @min(e.name.len, 255);
             w += 1; // id_len
             w += e.id.len;
+            w += 1; // value_len
+            w += @min(e.value.len, 255);
             w += 1; // verb_count
             w += e.verbs.len;
         }
@@ -325,6 +347,12 @@ pub const Reader = struct {
         const id = self.buf[p .. p + il];
         p += il;
         if (p >= self.buf.len) return null;
+        const vl: usize = self.buf[p];
+        p += 1;
+        if (p + vl > self.buf.len) return null;
+        const value = self.buf[p .. p + vl];
+        p += vl;
+        if (p >= self.buf.len) return null;
         const vc: usize = self.buf[p];
         p += 1;
         if (p + vc > self.buf.len or vc > self.verb_scratch.len) return null;
@@ -334,7 +362,7 @@ pub const Reader = struct {
         }
         p += vc;
         self.pos = p;
-        return .{ .kind = kind, .role = role, .state = state, .name = name, .id = id, .verbs = self.verb_scratch[0..vn] };
+        return .{ .kind = kind, .role = role, .state = state, .name = name, .id = id, .value = value, .verbs = self.verb_scratch[0..vn] };
     }
 };
 

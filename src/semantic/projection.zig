@@ -44,7 +44,21 @@ pub fn semanticView(node: *const Control, caps: CapSet, sink: anytype) void {
         s: @TypeOf(sink),
         caps: CapSet, // carried in the visitor (Zig has no capturing closures)
         fn open(self: @This(), n: *const Control) bool {
-            self.s.open(n.role, n.name, n.id, n.sem_state, n.actions, self.caps);
+            // The node's LIVE EDITABLE value ("" if it has none) — DISTINCT from `n.name` (the static
+            // author label/identity, which an edit never changes). Restricted to `.edit`-kind widgets
+            // (TextInput's typed buffer) rather than every `vtable.widget`: a Button/CellButton's `.text`
+            // is often a cosmetic glyph independently RENAMED from `.name` for the agent-facing identity
+            // (progman deliberately sets a close-button's `.name = "close"` while its glyph stays "x") —
+            // surfacing that glyph as a second "value" would be redundant noise, not live content. `.edit`
+            // is the one kind whose text genuinely changes independent of its static name post-construction.
+            // Sourced from the SAME `widgetFn` the pixel/mask paths already trust, so a masked field's
+            // value is already starred here, never the secret (text_input.zig's `widgetFn` respects `mask`
+            // before this ever sees it).
+            const value: []const u8 = if (n.vtable.widget) |w| blk: {
+                const wgt = w(n);
+                break :blk if (wgt.kind == .edit) wgt.text else "";
+            } else "";
+            self.s.open(n.role, n.name, n.id, n.sem_state, n.actions, self.caps, value);
             return false;
         }
         fn tomb(self: @This(), n: *const Control) bool {

@@ -2,6 +2,7 @@
 //! verifiable demo/test output). An action shows only if the viewer holds its cap. Other sinks (an
 //! automation/AT bridge, a structured-wire encoder) implement the same open/tomb/close shape.
 
+const std = @import("std");
 const core = @import("../core/core.zig");
 const Role = core.Role;
 const State = core.State;
@@ -19,12 +20,20 @@ pub const SemanticText = struct {
     }
     // The automation `id` is deliberately not rendered — this is the human-facing outline; the id is
     // the machine address (the wire sink carries it).
-    pub fn open(self: *SemanticText, role: Role, name: []const u8, _: []const u8, state: State, actions: []const Action, caps: CapSet) void {
+    pub fn open(self: *SemanticText, role: Role, name: []const u8, _: []const u8, state: State, actions: []const Action, caps: CapSet, value: []const u8) void {
         self.indent();
         self.buf.put(@tagName(role));
         if (name.len > 0) {
             self.buf.put(" \"");
             self.buf.put(name);
+            self.buf.put("\"");
+        }
+        // The live value (a TextInput's typed buffer, …) — shown only when it differs from the static
+        // name (most controls have no widget face, or their value IS their name; printing a redundant
+        // duplicate would just be noise in the debug outline).
+        if (value.len > 0 and !std.mem.eql(u8, value, name)) {
+            self.buf.put(" = \"");
+            self.buf.put(value);
             self.buf.put("\"");
         }
         if (state.focused) self.buf.put(" *focused");

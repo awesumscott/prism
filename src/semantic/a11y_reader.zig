@@ -93,7 +93,7 @@ pub const A11yReader = struct {
     /// Sink: an observable node. Records a flat entry (role + name + state + attenuated verbs).
     /// Depth/nesting is intentionally discarded — the AT transcript is document-order, not a tree.
     /// The automation `id` is discarded too: the transcript reads content, it doesn't address it.
-    pub fn open(self: *A11yReader, role: Role, name: []const u8, _: []const u8, state: State, actions: []const Action, caps: CapSet) void {
+    pub fn open(self: *A11yReader, role: Role, name: []const u8, _: []const u8, state: State, actions: []const Action, caps: CapSet, _: []const u8) void {
         if (self.n >= MAX_ENTRIES) {
             self.overflowed = true;
             return;
