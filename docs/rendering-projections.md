@@ -83,10 +83,13 @@ per surface, the proportional TTF path — see the font note below.)
 ### 3. Native widgets — USER32 / AppKit / GTK (BUILT for win32; a separate framework)
 Project the tree onto native OS widgets; the **OS paints**. prism's `Control` is the logical/view-model
 element, the native HWND is the view. The win32 host exists: `src/backends/win32.zig` + `win32_theme.zig`,
-the per-control `widget` vtable slot (`control.zig` — distinct from Projection 2's `paint`), 18 controls
-natively mapped (button/edit/tree/table/tab/toolbar/rebar/…), the `win32_window`/`win32_gallery` examples,
-gated by the `x86_64-windows-gnu` cross-build. Not yet run on a REAL Windows session (struct-layout
-guess-list unverified) and six controls still lack mappings — both tracked under Enix arc 01KW18.
+the per-control `widget` vtable slot (`control.zig` — distinct from Projection 2's `paint`), the leaf
+controls mapped onto real HWND classes (button/edit/tree/table/tab/toolbar/rebar/…), the
+`win32_window`/`win32_gallery` examples, gated by the `x86_64-windows-gnu` cross-build. A control that
+is composite, transparent, or layout-only returns no `widget` **by design** — the unmapped set is a
+property of the control's role, not a backlog; read the per-control `widget` slot for the current truth.
+Still not run on a REAL Windows session, so the struct-layout guess-list stays unverified — the
+cross-build proves ABI/link correctness only, never that a widget renders or behaves.
 AppKit/GTK remain unexplored. The analysis below is the timeless why-it's-a-separate-framework record. This reuses prism's **layout arithmetic** and **semantic/cap
 model** — and almost nothing else. It is honest to call it *a separate per-toolkit host*, not a backend.
 
