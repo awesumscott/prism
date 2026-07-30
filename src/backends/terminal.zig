@@ -159,9 +159,9 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.m
 
         switch (mb.classifyKey(key)) {
             .confirm => return mb.resultAt(req.buttons, focused),
-            .cancel  => return .closed,
-            .move    => |d| focused = mb.moveFocus(req.buttons, focused, d),
-            .ignore  => {},
+            .cancel => return .closed,
+            .move => |d| focused = mb.moveFocus(req.buttons, focused, d),
+            .ignore => {},
         }
     }
 }

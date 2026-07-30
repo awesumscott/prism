@@ -41,15 +41,17 @@ pub fn main() !void {
 
     const fb = prism.framebuffer.Framebuffer{
         .pixels = pixels,
-        .width  = PW,
+        .width = PW,
         .height = PH,
-        .pitch  = PW,
+        .pitch = PW,
     };
     prism.framebuffer.present(&surface, fb, FONT, &prism.framebuffer.default_palette);
 
     // Count non-zero pixels to prove the tree actually painted something.
     var nonzero: usize = 0;
-    for (pixels) |p| if (p != 0) { nonzero += 1; };
+    for (pixels) |p| if (p != 0) {
+        nonzero += 1;
+    };
 
     std.debug.print(
         "GalleryView → framebuffer render: {d}×{d} cells → {d}×{d} px ({d} non-zero pixels)\n",
@@ -62,7 +64,9 @@ pub fn main() !void {
     @memset(pixels, 0);
     prism.framebuffer.present(&surface, fb, FONT, &prism.framebuffer.default_palette);
     var nonzero2: usize = 0;
-    for (pixels) |p| if (p != 0) { nonzero2 += 1; };
+    for (pixels) |p| if (p != 0) {
+        nonzero2 += 1;
+    };
     std.debug.print(
         "[after vm.increment(); re-blit: {d} non-zero pixels]\n",
         .{nonzero2},

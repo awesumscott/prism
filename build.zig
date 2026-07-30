@@ -14,8 +14,8 @@ const examples = [_]struct { name: []const u8, terminal: bool = false, win32: bo
     .{ .name = "live_gallery", .terminal = true }, // interactive gallery — full control breadth in a real TTY
     .{ .name = "runapp_demo", .app = true }, // multi-projection entry point: one tree, `--mode {terminal,window,native,semantic}`
     .{ .name = "a11y_reader" }, // AT-style accessibility consumer — A11yReader over the shared app tree
-    .{ .name = "cell_gallery" },     // GalleryView via the cell projection (headless, runs anywhere)
-    .{ .name = "fb_gallery" },       // GalleryView via the framebuffer projection (headless, renders to heap buffer)
+    .{ .name = "cell_gallery" }, // GalleryView via the cell projection (headless, runs anywhere)
+    .{ .name = "fb_gallery" }, // GalleryView via the framebuffer projection (headless, renders to heap buffer)
 };
 
 pub fn build(b: *std.Build) void {

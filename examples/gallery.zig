@@ -21,7 +21,7 @@ pub fn main() !void {
 
     // ── Signals ────────────────────────────────────────────────────────────────────────────────────
     var radio_group = prism.Signal(usize).init(0);
-    var slider_val  = prism.Signal(f32).init(0.4);
+    var slider_val = prism.Signal(f32).init(0.4);
     var progress_val = prism.Signal(f32).init(0.65);
 
     // ── 1. TextBlock samples ───────────────────────────────────────────────────────────────────────
@@ -32,9 +32,9 @@ pub fn main() !void {
     var sep0 = prism.Separator.initOriented(.horizontal);
 
     // ── 2. Button row ─────────────────────────────────────────────────────────────────────────────
-    var btn_ok     = prism.Button.init("  OK  ", &.{.{ .verb = .invoke }});
+    var btn_ok = prism.Button.init("  OK  ", &.{.{ .verb = .invoke }});
     var btn_cancel = prism.Button.init("Cancel", &.{.{ .verb = .invoke }});
-    var btn_help   = prism.Button.init(" Help ", &.{.{ .verb = .invoke }});
+    var btn_help = prism.Button.init(" Help ", &.{.{ .verb = .invoke }});
     const btn_kids = [_]*prism.Control{
         &btn_ok.control, &btn_cancel.control, &btn_help.control,
     };
@@ -43,14 +43,14 @@ pub fn main() !void {
     btn_row.spacing = 1;
 
     // ── 3. Checkbox ───────────────────────────────────────────────────────────────────────────────
-    var cb_wrap  = prism.Checkbox.init("Enable word wrap", false);
-    var cb_bold  = prism.Checkbox.init("Bold text",        true);
-    var cb_debug = prism.Checkbox.init("Debug output",     false);
+    var cb_wrap = prism.Checkbox.init("Enable word wrap", false);
+    var cb_bold = prism.Checkbox.init("Bold text", true);
+    var cb_debug = prism.Checkbox.init("Debug output", false);
 
     // ── 4. RadioButton group ──────────────────────────────────────────────────────────────────────
-    var rb0 = prism.RadioButton.init("Left",   0, &radio_group);
+    var rb0 = prism.RadioButton.init("Left", 0, &radio_group);
     var rb1 = prism.RadioButton.init("Centre", 1, &radio_group);
-    var rb2 = prism.RadioButton.init("Right",  2, &radio_group);
+    var rb2 = prism.RadioButton.init("Right", 2, &radio_group);
     const rb_kids = [_]*prism.Control{
         &rb0.control, &rb1.control, &rb2.control,
     };
@@ -86,7 +86,7 @@ pub fn main() !void {
     var scroll_label = prism.TextBlock.init("Scrollbars:");
 
     // ── 10. ToolBar ───────────────────────────────────────────────────────────────────────────────
-    var tb_new  = prism.Button.init("[New]",  &.{.{ .verb = .invoke }});
+    var tb_new = prism.Button.init("[New]", &.{.{ .verb = .invoke }});
     var tb_open = prism.Button.init("[Open]", &.{.{ .verb = .invoke }});
     var tb_save = prism.Button.init("[Save]", &.{.{ .verb = .invoke }});
     const toolbar_kids = [_]*prism.Control{
@@ -96,27 +96,27 @@ pub fn main() !void {
 
     // ── 11. TreeView ──────────────────────────────────────────────────────────────────────────────
     var tree_children_a = [_]prism.TreeNode{
-        .{ .label = "kernel",  .children = &.{} },
-        .{ .label = "user",    .children = &.{} },
-        .{ .label = "annex",   .children = &.{} },
+        .{ .label = "kernel", .children = &.{} },
+        .{ .label = "user", .children = &.{} },
+        .{ .label = "annex", .children = &.{} },
     };
     var tree_roots = [_]prism.TreeNode{
-        .{ .label = "src",  .children = &tree_children_a, .expanded = true },
+        .{ .label = "src", .children = &tree_children_a, .expanded = true },
         .{ .label = "docs", .children = &.{} },
-        .{ .label = "tools",.children = &.{} },
+        .{ .label = "tools", .children = &.{} },
     };
     var tree = try prism.TreeView.init(alloc, &tree_roots);
     var tree_label = prism.TextBlock.init("Files:");
 
     // ── 12. TableView ─────────────────────────────────────────────────────────────────────────────
     const columns = [_]prism.Column{
-        .{ .title = "Name",    .width = 16 },
-        .{ .title = "Version", .width = 8  },
-        .{ .title = "Status",  .width = 10 },
+        .{ .title = "Name", .width = 16 },
+        .{ .title = "Version", .width = 8 },
+        .{ .title = "Status", .width = 10 },
     };
-    const row0 = [_][]const u8{ "zig",      "0.16",   "installed" };
-    const row1 = [_][]const u8{ "prism",    "wave-4", "wip"       };
-    const row2 = [_][]const u8{ "enixnet",  "2.1",    "live"      };
+    const row0 = [_][]const u8{ "zig", "0.16", "installed" };
+    const row1 = [_][]const u8{ "prism", "wave-4", "wip" };
+    const row2 = [_][]const u8{ "enixnet", "2.1", "live" };
     const table_rows = [_][]const []const u8{ &row0, &row1, &row2 };
     var table = try prism.TableView.init(alloc, &columns, &table_rows);
     var table_label = prism.TextBlock.init("Packages:");
@@ -124,7 +124,7 @@ pub fn main() !void {
     // ── 13. TabControl with two pages ─────────────────────────────────────────────────────────────
     // Page 1: a small form with Checkbox + ComboBox
     const form_items_a = [_]prism.Track{ .{ .fixed = 12 }, .{ .star = 1 } };
-    const form_rows_a  = [_]prism.Track{ .auto, .auto };
+    const form_rows_a = [_]prism.Track{ .auto, .auto };
     var form_lbl_a0 = prism.TextBlock.init("Wrap");
     var form_lbl_a1 = prism.TextBlock.init("Fruit");
     const form_kids_a = [_]*prism.Control{
@@ -138,13 +138,13 @@ pub fn main() !void {
     var form_grid_a = prism.Grid.init(&form_items_a, &form_rows_a, &form_kids_a, &form_place_a);
 
     // Page 2: Slider + ProgressBar
-    var page2_lbl_sl  = prism.TextBlock.init("Volume");
-    var page2_lbl_pr  = prism.TextBlock.init("Loading");
+    var page2_lbl_sl = prism.TextBlock.init("Volume");
+    var page2_lbl_pr = prism.TextBlock.init("Loading");
     const form_items_b = [_]prism.Track{ .{ .fixed = 10 }, .{ .star = 1 } };
-    const form_rows_b  = [_]prism.Track{ .auto, .auto };
-    const form_kids_b  = [_]*prism.Control{
-        &page2_lbl_sl.control,  &slider.control,
-        &page2_lbl_pr.control,  &progress.control,
+    const form_rows_b = [_]prism.Track{ .auto, .auto };
+    const form_kids_b = [_]*prism.Control{
+        &page2_lbl_sl.control, &slider.control,
+        &page2_lbl_pr.control, &progress.control,
     };
     const form_place_b = [_]prism.GridPos{
         .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 1 },
@@ -154,7 +154,7 @@ pub fn main() !void {
 
     const tab_pages = [_]prism.TabPage{
         .{ .title = "Settings", .content = &form_grid_a.control },
-        .{ .title = "Values",   .content = &form_grid_b.control },
+        .{ .title = "Values", .content = &form_grid_b.control },
     };
     var tabs = prism.TabControl.init(&tab_pages);
 
@@ -191,12 +191,12 @@ pub fn main() !void {
     scroll_row.spacing = 1;
 
     const main_kids = [_]*prism.Control{
-        &empty0.control,           &rb_box.control,
-        &input_label.control,      &text_input.control,
-        &empty1.control,           &cb_stack.control,
-        &scroll_label.control,     &scroll_row.control,
-        &tree_label.control,       &tree.control,
-        &table_label.control,      &table.control,
+        &empty0.control,       &rb_box.control,
+        &input_label.control,  &text_input.control,
+        &empty1.control,       &cb_stack.control,
+        &scroll_label.control, &scroll_row.control,
+        &tree_label.control,   &tree.control,
+        &table_label.control,  &table.control,
     };
     const main_place = [_]prism.GridPos{
         .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 1 },
@@ -219,7 +219,7 @@ pub fn main() !void {
 
     // Outer DockPanel: toolbar top, status bottom, body fills centre
     const dock_kids = [_]*prism.Control{
-        &toolbar.control,    // top
+        &toolbar.control, // top
         &status_bar.control, // bottom
         &body_stack.control, // fill (last child)
     };

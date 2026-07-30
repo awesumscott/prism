@@ -46,11 +46,11 @@ pub const TTS_NOFADE: u32 = 0x20;
 // TTF_* — `TOOLINFO.uFlags` (commctrl.h).
 pub const TTF_IDISHWND: u32 = 0x0001; // uId is an HWND (the whole tool window IS the tool) — hover-subclass mode
 pub const TTF_SUBCLASS: u32 = 0x0010; // the tooltip subclasses the tool window to catch WM_MOUSEMOVE itself —
-    // hover-subclass mode; recorded for the successor, unused by this file's TRACK-mode builder.
+// hover-subclass mode; recorded for the successor, unused by this file's TRACK-mode builder.
 pub const TTF_TRACK: u32 = 0x0020; // a TRACKING tool: shown/hidden/positioned via TTM_TRACKACTIVATE/
-    // TTM_TRACKPOSITION, never by the control's own mouse tracking — the mode `trackToolInfo` builds.
+// TTM_TRACKPOSITION, never by the control's own mouse tracking — the mode `trackToolInfo` builds.
 pub const TTF_ABSOLUTE: u32 = 0x0080; // with TTF_TRACK: use the TTM_TRACKPOSITION point EXACTLY (no
-    // cursor-avoidance adjustment) — set unconditionally by `trackToolInfo`.
+// cursor-avoidance adjustment) — set unconditionally by `trackToolInfo`.
 
 // TTM_* — tooltip control messages (commctrl.h; `WM_USER` = 0x0400).
 const WM_USER: u32 = 0x0400;

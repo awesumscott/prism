@@ -58,14 +58,14 @@ const GalleryVM = struct {
 
     fn init() GalleryVM {
         return .{
-            .count_sig        = prism.Signal([]const u8).init("counter: 0"),
-            .flag_sig         = prism.Signal([]const u8).init("flag: off"),
-            .slider_val       = prism.Signal(f32).init(0.3),
-            .radio_sig        = prism.Signal(usize).init(0),
-            .radio_label_sig  = prism.Signal([]const u8).init("align: Left"),
-            .text_echo_sig    = prism.Signal([]const u8).init(""),
-            .combo_sig        = prism.Signal(usize).init(0),
-            .combo_label_sig  = prism.Signal([]const u8).init("fruit: Apples"),
+            .count_sig = prism.Signal([]const u8).init("counter: 0"),
+            .flag_sig = prism.Signal([]const u8).init("flag: off"),
+            .slider_val = prism.Signal(f32).init(0.3),
+            .radio_sig = prism.Signal(usize).init(0),
+            .radio_label_sig = prism.Signal([]const u8).init("align: Left"),
+            .text_echo_sig = prism.Signal([]const u8).init(""),
+            .combo_sig = prism.Signal(usize).init(0),
+            .combo_label_sig = prism.Signal([]const u8).init("fruit: Apples"),
         };
     }
 
@@ -75,9 +75,18 @@ const GalleryVM = struct {
         self.count_bi ^= 1;
     }
 
-    pub fn increment(self: *GalleryVM) void { self.count += 1; self.refreshCount(); }
-    pub fn decrement(self: *GalleryVM) void { self.count -= 1; self.refreshCount(); }
-    pub fn reset(self: *GalleryVM)     void { self.count = 0;  self.refreshCount(); }
+    pub fn increment(self: *GalleryVM) void {
+        self.count += 1;
+        self.refreshCount();
+    }
+    pub fn decrement(self: *GalleryVM) void {
+        self.count -= 1;
+        self.refreshCount();
+    }
+    pub fn reset(self: *GalleryVM) void {
+        self.count = 0;
+        self.refreshCount();
+    }
 
     pub fn setFlag(self: *GalleryVM, on: bool) void {
         self.flag = on;
@@ -146,48 +155,48 @@ const GalleryView = struct {
 
     // labels (col 0)
     lbl_title: prism.TextBlock,
-    lbl_hint:  prism.TextBlock,
-    lbl_m:     prism.TextBlock,
-    lbl_btns:  prism.TextBlock,
+    lbl_hint: prism.TextBlock,
+    lbl_m: prism.TextBlock,
+    lbl_btns: prism.TextBlock,
     lbl_count: prism.TextBlock,
     lbl_check: prism.TextBlock,
     lbl_slide: prism.TextBlock,
-    lbl_prog:  prism.TextBlock,
+    lbl_prog: prism.TextBlock,
     lbl_radio: prism.TextBlock,
-    lbl_text:  prism.TextBlock,
+    lbl_text: prism.TextBlock,
     lbl_combo: prism.TextBlock,
-    lbl_sep:   prism.TextBlock,
+    lbl_sep: prism.TextBlock,
 
     // display values (col 1, non-interactive)
-    v_count:       prism.TextBlock,
-    v_flag:        prism.TextBlock,
+    v_count: prism.TextBlock,
+    v_flag: prism.TextBlock,
     v_radio_label: prism.TextBlock,
-    v_text_echo:   prism.TextBlock,
+    v_text_echo: prism.TextBlock,
     v_combo_label: prism.TextBlock,
 
     // interactive controls (col 1, enter the focus ring)
-    btn_inc:    prism.Button,
-    btn_dec:    prism.Button,
-    btn_reset:  prism.Button,
-    cb_flag:    prism.Checkbox,
-    slider:     prism.Slider,
-    progress:   prism.ProgressBar,
-    rb0:        prism.RadioButton,
-    rb1:        prism.RadioButton,
-    rb2:        prism.RadioButton,
+    btn_inc: prism.Button,
+    btn_dec: prism.Button,
+    btn_reset: prism.Button,
+    cb_flag: prism.Checkbox,
+    slider: prism.Slider,
+    progress: prism.ProgressBar,
+    rb0: prism.RadioButton,
+    rb1: prism.RadioButton,
+    rb2: prism.RadioButton,
     text_input: prism.TextInput,
-    combo:      prism.ComboBox,
+    combo: prism.ComboBox,
 
     // sub-layouts
-    btn_kids:    [3]*prism.Control,
-    btn_grid:    prism.Grid,
-    rb_kids:     [3]*prism.Control,
-    rb_grid:     prism.Grid,
-    form_kids:   [16]*prism.Control,
-    form:        prism.Grid,
-    outer_kids:  [4]*prism.Control,
-    outer:       prism.StackPanel,
-    border:      prism.Border,
+    btn_kids: [3]*prism.Control,
+    btn_grid: prism.Grid,
+    rb_kids: [3]*prism.Control,
+    rb_grid: prism.Grid,
+    form_kids: [16]*prism.Control,
+    form: prism.Grid,
+    outer_kids: [4]*prism.Control,
+    outer: prism.StackPanel,
+    border: prism.Border,
 
     // focus order: all interactive controls left-to-right, top-to-bottom
     focus_items: [9]*prism.Control,
@@ -204,13 +213,13 @@ const GalleryView = struct {
         self.lbl_m.fg = .cyan;
         self.lbl_sep = prism.TextBlock.init("");
 
-        self.lbl_btns  = prism.TextBlock.init("Buttons");
+        self.lbl_btns = prism.TextBlock.init("Buttons");
         self.lbl_count = prism.TextBlock.init("Counter");
         self.lbl_check = prism.TextBlock.init("Checkbox");
         self.lbl_slide = prism.TextBlock.init("Slider");
-        self.lbl_prog  = prism.TextBlock.init("Progress");
+        self.lbl_prog = prism.TextBlock.init("Progress");
         self.lbl_radio = prism.TextBlock.init("Radio");
-        self.lbl_text  = prism.TextBlock.init("TextInput");
+        self.lbl_text = prism.TextBlock.init("TextInput");
         self.lbl_combo = prism.TextBlock.init("ComboBox");
 
         // display values (bound to VM signals)
@@ -235,11 +244,11 @@ const GalleryView = struct {
         self.v_combo_label.fg = .yellow;
 
         // buttons
-        self.btn_inc   = prism.Button.init("+Inc", &.{.{ .verb = .invoke, .handler = onInc }});
-        self.btn_dec   = prism.Button.init("-Dec", &.{.{ .verb = .invoke, .handler = onDec }});
+        self.btn_inc = prism.Button.init("+Inc", &.{.{ .verb = .invoke, .handler = onInc }});
+        self.btn_dec = prism.Button.init("-Dec", &.{.{ .verb = .invoke, .handler = onDec }});
         self.btn_reset = prism.Button.init("Reset", &.{.{ .verb = .invoke, .handler = onReset }});
-        self.btn_inc.control.ctx   = self;
-        self.btn_dec.control.ctx   = self;
+        self.btn_inc.control.ctx = self;
+        self.btn_dec.control.ctx = self;
         self.btn_reset.control.ctx = self;
 
         // checkbox
@@ -258,9 +267,9 @@ const GalleryView = struct {
         self.progress.bindValue(&vm.slider_val);
 
         // radio buttons — shared group signal
-        self.rb0 = prism.RadioButton.init("Left",   0, &vm.radio_sig);
+        self.rb0 = prism.RadioButton.init("Left", 0, &vm.radio_sig);
         self.rb1 = prism.RadioButton.init("Centre", 1, &vm.radio_sig);
-        self.rb2 = prism.RadioButton.init("Right",  2, &vm.radio_sig);
+        self.rb2 = prism.RadioButton.init("Right", 2, &vm.radio_sig);
         self.rb0.on_change = onRadio;
         self.rb1.on_change = onRadio;
         self.rb2.on_change = onRadio;
@@ -337,9 +346,15 @@ const GalleryView = struct {
 
     // ── command handlers (ctx → GalleryView → vm) ────────────────────────────────────────────────
 
-    fn onInc(_: *prism.Control, ctx: ?*anyopaque) void  { view(ctx).vm.increment(); }
-    fn onDec(_: *prism.Control, ctx: ?*anyopaque) void  { view(ctx).vm.decrement(); }
-    fn onReset(_: *prism.Control, ctx: ?*anyopaque) void { view(ctx).vm.reset(); }
+    fn onInc(_: *prism.Control, ctx: ?*anyopaque) void {
+        view(ctx).vm.increment();
+    }
+    fn onDec(_: *prism.Control, ctx: ?*anyopaque) void {
+        view(ctx).vm.decrement();
+    }
+    fn onReset(_: *prism.Control, ctx: ?*anyopaque) void {
+        view(ctx).vm.reset();
+    }
 
     fn onFlag(_: *prism.Control, on: bool, ctx: ?*anyopaque) void {
         view(ctx).vm.setFlag(on);
@@ -391,7 +406,7 @@ pub fn main() !void {
 
     var ring = prism.FocusRing.init(&gv.focus_items);
     var front = try prism.Surface.init(alloc, term.w, term.h);
-    var back  = try prism.Surface.init(alloc, term.w, term.h);
+    var back = try prism.Surface.init(alloc, term.w, term.h);
     defer front.deinit(alloc);
     defer back.deinit(alloc);
     var force_full = true;
@@ -405,7 +420,7 @@ pub fn main() !void {
             front.deinit(alloc);
             back.deinit(alloc);
             front = try prism.Surface.init(alloc, term.w, term.h);
-            back  = try prism.Surface.init(alloc, term.w, term.h);
+            back = try prism.Surface.init(alloc, term.w, term.h);
             last_w = term.w;
             last_h = term.h;
             sched.invalidateAll();
@@ -431,10 +446,10 @@ pub fn main() !void {
             if (k == 'm') {
                 // Pop a MessageBox via the terminal modal loop.
                 const req = prism.message_box.Request{
-                    .title   = "Gallery MessageBox",
-                    .text    = "This is a modal message box. Choose an option.",
+                    .title = "Gallery MessageBox",
+                    .text = "This is a modal message box. Choose an option.",
                     .buttons = .yes_no_cancel,
-                    .icon    = .info,
+                    .icon = .info,
                 };
                 const result = try terminal.messageBoxModal(&term, req);
                 _ = result; // The gallery just demonstrates the loop; ignores the result.

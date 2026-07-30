@@ -16,10 +16,10 @@ const prism = @import("prism");
 /// GDI's COLORREF byte order is B, G, R from low to high — the INVERSE of framebuffer `0x00RRGGBB`.
 /// The `colorToGdiRgb` helper does the swap; callers pass theme tokens, receive GDI-ready values.
 pub const ThemedButtonColors = struct {
-    fill: u32,          // the fill color for FillRect (GDI COLORREF: 0x00BBGGRR)
-    text: u32,          // the text color for SetTextColor (GDI COLORREF)
-    border_light: u32,  // the top/left bevel edge (GDI COLORREF)
-    border_dark: u32,   // the bottom/right bevel edge (GDI COLORREF)
+    fill: u32, // the fill color for FillRect (GDI COLORREF: 0x00BBGGRR)
+    text: u32, // the text color for SetTextColor (GDI COLORREF)
+    border_light: u32, // the top/left bevel edge (GDI COLORREF)
+    border_dark: u32, // the bottom/right bevel edge (GDI COLORREF)
 };
 
 /// Map a prism `Color` to a GDI `COLORREF` (`0x00BBGGRR`). Uses the same `default_palette` the
@@ -28,8 +28,8 @@ pub fn colorToGdiRgb(c: prism.Color) u32 {
     // `default_palette` is `0x00RRGGBB`; GDI COLORREF is `0x00BBGGRR` — swap R and B.
     const rgb = prism.framebuffer.default_palette[prism.framebuffer.paletteIndex(c, false)];
     const r: u32 = (rgb >> 16) & 0xFF;
-    const g: u32 = (rgb >>  8) & 0xFF;
-    const b: u32 = (rgb      ) & 0xFF;
+    const g: u32 = (rgb >> 8) & 0xFF;
+    const b: u32 = (rgb) & 0xFF;
     return (b << 16) | (g << 8) | r; // GDI COLORREF: B in the top byte, R in the low byte
 }
 
@@ -56,10 +56,10 @@ pub fn themedButtonColors(theme: *const prism.Theme, pressed: bool, focused: boo
     // Bevel: pressed → recessed (dark on top-left, light on bottom-right); normal → raised (light on top-left).
     const bv = theme.bevel(if (pressed) .recessed else .raised);
     return .{
-        .fill         = colorToGdiRgb(fill_token),
-        .text         = colorToGdiRgb(text_token),
+        .fill = colorToGdiRgb(fill_token),
+        .text = colorToGdiRgb(text_token),
         .border_light = colorToGdiRgb(bv.light),
-        .border_dark  = colorToGdiRgb(bv.dark),
+        .border_dark = colorToGdiRgb(bv.dark),
     };
 }
 
@@ -68,7 +68,7 @@ pub fn themedButtonColors(theme: *const prism.Theme, pressed: bool, focused: boo
 /// The resolved item colors for one themed common-control (tree/list) NM_CUSTOMDRAW item paint.
 /// Both fields are GDI `COLORREF` (`0x00BBGGRR`) values, ready to write into NM{TV,LV}CUSTOMDRAW.
 pub const ThemedItemColors = struct {
-    text: u32,    // clrText  — the item's foreground text color
+    text: u32, // clrText  — the item's foreground text color
     text_bk: u32, // clrTextBk — the item's row background
 };
 
@@ -93,10 +93,10 @@ pub fn themedItemColors(theme: *const prism.Theme, selected: bool) ThemedItemCol
 /// `COLORREF` (`0x00BBGGRR`) values, written into the NMTBCUSTOMDRAW payload at CDDS_ITEMPREPAINT (the
 /// toolbar honors them only when the parent also returns `TBCDRF_USECDCOLORS`).
 pub const ThemedToolbarColors = struct {
-    text: u32,          // clrText — the button label text
-    btn_face: u32,      // clrBtnFace — the button face fill (the normal, un-hot button background)
+    text: u32, // clrText — the button label text
+    btn_face: u32, // clrBtnFace — the button face fill (the normal, un-hot button background)
     btn_highlight: u32, // clrBtnHighlight — the pressed/checked button fill
-    hot_track: u32,     // clrHighlightHotTrack — the hovered (hot-tracked) button fill
+    hot_track: u32, // clrHighlightHotTrack — the hovered (hot-tracked) button fill
 };
 
 /// Derive the GDI colors for a themed toolbar from a `Theme`. Pure — no GDI, no win32 — host-testable.
@@ -119,7 +119,7 @@ pub fn themedToolbarColors(theme: *const prism.Theme) ThemedToolbarColors {
 /// with `FillRect`; these two GDI `COLORREF`s are the brush colors.
 pub const ThemedTrackbarColors = struct {
     channel: u32, // the groove the thumb slides in (a recessed surface — the `theme.border` tone)
-    thumb: u32,   // the draggable thumb (the `theme.accent` cue, like a pressed button / selected row)
+    thumb: u32, // the draggable thumb (the `theme.accent` cue, like a pressed button / selected row)
 };
 
 /// Derive the GDI colors for a themed trackbar from a `Theme`. Pure — host-testable. The channel reads
@@ -154,9 +154,9 @@ test "colorToGdiRgb: swaps R and B from the 0x00RRGGBB palette to GDI's 0x00BBGG
     //   .blue    = 0x0000AA → GDI 0xAA0000  (B=0xAA → high byte; R=0x00 → low byte)
     //   .white   = 0xAAAAAA → GDI 0xAAAAAA  (all channels the same)
     try testing.expectEqual(@as(u32, 0x000000), colorToGdiRgb(.black));
-    try testing.expectEqual(@as(u32, 0x0000AA), colorToGdiRgb(.red));   // R=AA in low byte; B=00 in high
+    try testing.expectEqual(@as(u32, 0x0000AA), colorToGdiRgb(.red)); // R=AA in low byte; B=00 in high
     try testing.expectEqual(@as(u32, 0x00AA00), colorToGdiRgb(.green)); // G unchanged
-    try testing.expectEqual(@as(u32, 0xAA0000), colorToGdiRgb(.blue));  // B=AA in high byte; R=00 in low
+    try testing.expectEqual(@as(u32, 0xAA0000), colorToGdiRgb(.blue)); // B=AA in high byte; R=00 in low
     try testing.expectEqual(@as(u32, 0xAAAAAA), colorToGdiRgb(.white)); // symmetric
 }
 
@@ -164,10 +164,10 @@ test "themedButtonColors: default theme, normal state → bg fill, fg text, beve
     // The default theme: bg=.black, fg=.green, bevel_light=.white, bevel_dark=.black, accent=.yellow.
     // Normal (not pressed, not focused, not disabled): fill=bg, text=fg, bevel=raised (light on top-left).
     const colors = themedButtonColors(&prism.theme.default, false, false, false);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg), colors.fill);   // fill = bg token
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.fg), colors.text);   // text = fg token
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg), colors.fill); // fill = bg token
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.fg), colors.text); // text = fg token
     try testing.expectEqual(colorToGdiRgb(prism.theme.default.bevel_light), colors.border_light); // lit top-left
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bevel_dark),  colors.border_dark);  // shadow btm-right
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bevel_dark), colors.border_dark); // shadow btm-right
 }
 
 test "themedButtonColors: pressed state → accent fill, bg text, bevel RECESSED (dark on top-left)" {
@@ -175,16 +175,16 @@ test "themedButtonColors: pressed state → accent fill, bg text, bevel RECESSED
     // default theme: accent=.yellow, bg=.black; recessed = bevel_dark on top-left, bevel_light on btm-right.
     const colors = themedButtonColors(&prism.theme.default, true, false, false);
     try testing.expectEqual(colorToGdiRgb(prism.theme.default.accent), colors.fill); // fill = accent (engaged)
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg),     colors.text); // text = bg (inverted)
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg), colors.text); // text = bg (inverted)
     // Recessed bevel: bevel_dark on top-left, bevel_light on bottom-right (inverted vs raised).
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bevel_dark),  colors.border_light); // recessed top-left
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bevel_light), colors.border_dark);  // recessed btm-right
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bevel_dark), colors.border_light); // recessed top-left
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bevel_light), colors.border_dark); // recessed btm-right
 }
 
 test "themedButtonColors: disabled state → fill=bg, text=border (dimmed), bevel=raised" {
     // Disabled: same fill as normal, text dimmed to the border token, bevel raised (not recessed).
     const colors = themedButtonColors(&prism.theme.default, false, false, true);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg),     colors.fill); // fill unchanged
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg), colors.fill); // fill unchanged
     try testing.expectEqual(colorToGdiRgb(prism.theme.default.border), colors.text); // text dimmed to border
     try testing.expectEqual(colorToGdiRgb(prism.theme.default.bevel_light), colors.border_light); // raised
 }
@@ -192,17 +192,17 @@ test "themedButtonColors: disabled state → fill=bg, text=border (dimmed), beve
 test "themedButtonColors: light theme → white fill, black text, white/black bevel (normal state)" {
     // light theme: bg=.white, fg=.black, bevel_light=.white, bevel_dark=.black
     const colors = themedButtonColors(&prism.theme.light, false, false, false);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.light.bg),          colors.fill);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.light.fg),          colors.text);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.light.bg), colors.fill);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.light.fg), colors.text);
     try testing.expectEqual(colorToGdiRgb(prism.theme.light.bevel_light), colors.border_light);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.light.bevel_dark),  colors.border_dark);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.light.bevel_dark), colors.border_dark);
 }
 
 test "themedButtonColors: classic theme pressed → blue accent fill, bevel recessed" {
     // classic: accent=.blue; pressed = accent fill + recessed bevel.
     const colors = themedButtonColors(&prism.theme.classic, true, false, false);
     try testing.expectEqual(colorToGdiRgb(prism.theme.classic.accent), colors.fill);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.classic.bg),     colors.text); // bg ink on accent fill
+    try testing.expectEqual(colorToGdiRgb(prism.theme.classic.bg), colors.text); // bg ink on accent fill
 }
 
 test "Button: widgetFn propagates theme pointer when set" {
@@ -227,21 +227,21 @@ test "Button: widgetFn propagates theme pointer when set" {
 test "themedItemColors: default theme, unselected row → fg text on bg background" {
     // default theme: bg=.black, fg=.green, accent=.yellow. A normal row is fg ink on the bg field.
     const colors = themedItemColors(&prism.theme.default, false);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.fg), colors.text);    // text = fg token
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.fg), colors.text); // text = fg token
     try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg), colors.text_bk); // bg   = bg token
 }
 
 test "themedItemColors: default theme, selected row → bg text inverted on accent fill" {
     // A selected row inverts like a pressed button: bg ink on an accent fill (the "engaged" cue).
     const colors = themedItemColors(&prism.theme.default, true);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg),     colors.text);    // text = bg (inverted)
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg), colors.text); // text = bg (inverted)
     try testing.expectEqual(colorToGdiRgb(prism.theme.default.accent), colors.text_bk); // bg   = accent fill
 }
 
 test "themedItemColors: light theme selected → black ink on a blue accent fill" {
     // light theme: bg=.white, fg=.black, accent=.blue. Proves the mapping tracks the active theme.
     const colors = themedItemColors(&prism.theme.light, true);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.light.bg),     colors.text);    // black ink
+    try testing.expectEqual(colorToGdiRgb(prism.theme.light.bg), colors.text); // black ink
     try testing.expectEqual(colorToGdiRgb(prism.theme.light.accent), colors.text_bk); // blue fill
 }
 
@@ -281,16 +281,16 @@ test "themedToolbarColors: default theme → fg text, bg face, accent pressed, h
     // default theme: bg=.black, fg=.green, accent=.yellow, hover=<theme.hover>. The toolbar mirrors the
     // button/item contract: label=fg, face=bg, pressed=accent, hovered=hover.
     const colors = themedToolbarColors(&prism.theme.default);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.fg),     colors.text);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg),     colors.btn_face);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.fg), colors.text);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.bg), colors.btn_face);
     try testing.expectEqual(colorToGdiRgb(prism.theme.default.accent), colors.btn_highlight);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.default.hover),  colors.hot_track);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.default.hover), colors.hot_track);
 }
 
 test "themedToolbarColors: light theme tracks the active theme tokens" {
     const colors = themedToolbarColors(&prism.theme.light);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.light.fg),     colors.text);
-    try testing.expectEqual(colorToGdiRgb(prism.theme.light.bg),     colors.btn_face);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.light.fg), colors.text);
+    try testing.expectEqual(colorToGdiRgb(prism.theme.light.bg), colors.btn_face);
     try testing.expectEqual(colorToGdiRgb(prism.theme.light.accent), colors.btn_highlight);
 }
 
@@ -323,7 +323,7 @@ test "header NM_CUSTOMDRAW surface: always themedItemColors(selected=false) — 
     // Policy: header color = fg text on bg background (the normal non-accent surface), for all themes.
     const themes = [_]*const prism.Theme{
         &prism.theme.default, // bg=black, fg=green, accent=yellow
-        &prism.theme.light,   // bg=white, fg=black, accent=blue
+        &prism.theme.light, // bg=white, fg=black, accent=blue
         &prism.theme.classic, // bg=white, fg=black, accent=blue
     };
     for (themes) |th| {
@@ -347,9 +347,9 @@ test "iSubItem uniform-row dispatch: selection state drives color, column index 
     try testing.expectEqual(colorToGdiRgb(th.bg), unsel.text_bk);
     // Selected row: every column → bg text on accent fill (the "engaged / selected" cue).
     const sel = themedItemColors(th, true);
-    try testing.expectEqual(colorToGdiRgb(th.bg),     sel.text);
+    try testing.expectEqual(colorToGdiRgb(th.bg), sel.text);
     try testing.expectEqual(colorToGdiRgb(th.accent), sel.text_bk);
     // Selection state DOES change the colors (the dispatch is not degenerate).
-    try testing.expect(unsel.text    != sel.text);
+    try testing.expect(unsel.text != sel.text);
     try testing.expect(unsel.text_bk != sel.text_bk);
 }

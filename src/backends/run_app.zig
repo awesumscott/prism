@@ -414,7 +414,10 @@ test "cell+fb integration: Card renders consistently across projections — dime
     const black = prism.framebuffer.default_palette[prism.framebuffer.paletteIndex(.default, true)];
     var any_lit: bool = false;
     for (pixels) |p| {
-        if (p != black) { any_lit = true; break; }
+        if (p != black) {
+            any_lit = true;
+            break;
+        }
     }
     try testing.expect(any_lit);
 }

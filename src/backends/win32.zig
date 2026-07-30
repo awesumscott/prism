@@ -284,19 +284,19 @@ const SBS_HORZ: DWORD = 0x0000; // horizontal standalone scrollbar (winuser.h)
 const SBS_VERT: DWORD = 0x0001; // vertical standalone scrollbar (winuser.h)
 // Scroll codes carried in WM_HSCROLL/WM_VSCROLL LOWORD(wParam) for a scrollbar control (NOT the
 // same as a trackbar, which sends only SB_THUMBPOSITION via WM_HSCROLL):
-const SB_LINEUP: u16 = 0;       // one line/step toward the minimum (winuser.h)
-const SB_LINEDOWN: u16 = 1;     // one line/step toward the maximum (winuser.h)
-const SB_PAGEUP: u16 = 2;       // one page toward the minimum (winuser.h SB_PAGEUP)
-const SB_PAGEDOWN: u16 = 3;     // one page toward the maximum (winuser.h SB_PAGEDOWN)
+const SB_LINEUP: u16 = 0; // one line/step toward the minimum (winuser.h)
+const SB_LINEDOWN: u16 = 1; // one line/step toward the maximum (winuser.h)
+const SB_PAGEUP: u16 = 2; // one page toward the minimum (winuser.h SB_PAGEUP)
+const SB_PAGEDOWN: u16 = 3; // one page toward the maximum (winuser.h SB_PAGEDOWN)
 const SB_THUMBPOSITION: u16 = 4; // thumb released at the HIWORD position (absolute, winuser.h)
-const SB_THUMBTRACK: u16 = 5;   // thumb is being dragged; HIWORD = current track position (winuser.h)
-const SB_TOP: u16 = 6;          // scroll to minimum (keyboard Home, winuser.h)
-const SB_BOTTOM: u16 = 7;       // scroll to maximum (keyboard End, winuser.h)
-const SB_ENDSCROLL: u16 = 8;    // scroll complete (thumb released; winuser.h)
+const SB_THUMBTRACK: u16 = 5; // thumb is being dragged; HIWORD = current track position (winuser.h)
+const SB_TOP: u16 = 6; // scroll to minimum (keyboard Home, winuser.h)
+const SB_BOTTOM: u16 = 7; // scroll to maximum (keyboard End, winuser.h)
+const SB_ENDSCROLL: u16 = 8; // scroll complete (thumb released; winuser.h)
 // SIF_* flags for the SCROLLINFO.fMask field (winuser.h):
-const SIF_RANGE: UINT = 0x0001;  // nMin and nMax are valid
-const SIF_PAGE: UINT = 0x0002;   // nPage is valid
-const SIF_POS: UINT = 0x0004;    // nPos is valid
+const SIF_RANGE: UINT = 0x0001; // nMin and nMax are valid
+const SIF_PAGE: UINT = 0x0002; // nPage is valid
+const SIF_POS: UINT = 0x0004; // nPos is valid
 const SIF_TRACKPOS: UINT = 0x0010; // nTrackPos is valid (read-only; set by OS during thumb drag)
 const SIF_ALL: UINT = SIF_RANGE | SIF_PAGE | SIF_POS; // set all three at once
 // The scrollbar's fixed integer range: we map value∈[0,1] onto 0–SCROLLBAR_MAX and derive
@@ -310,7 +310,7 @@ const WM_VSCROLL: UINT = 0x0115; // vertical scroll — a vertical scrollbar thu
 // GetScrollInfo: read the scrollbar's current state into a SCROLLINFO. Returns nonzero on success.
 const SCROLLINFO = extern struct {
     cbSize: UINT = @sizeOf(SCROLLINFO),
-    fMask: UINT = 0,    // which fields to set/get (SIF_*)
+    fMask: UINT = 0, // which fields to set/get (SIF_*)
     nMin: i32 = 0,
     nMax: i32 = 0,
     nPage: UINT = 0,
@@ -532,7 +532,7 @@ const CDDS_PREPAINT: DWORD = 0x00000001; // about to paint the whole control (th
 const CDDS_ITEM: DWORD = 0x00010000; // an item-level stage bit (ORed with the paint phase)
 const CDDS_ITEMPREPAINT: DWORD = CDDS_ITEM | CDDS_PREPAINT; // 0x00010001 — about to paint one item/row
 const CDRF_DODEFAULT: LRESULT = 0x00000000; // let the control paint as it would by default
-const CDRF_NEWFONT: LRESULT = 0x00000002;   // we changed font/colors in the payload — repaint with them
+const CDRF_NEWFONT: LRESULT = 0x00000002; // we changed font/colors in the payload — repaint with them
 const CDRF_SKIPDEFAULT: LRESULT = 0x00000004; // we painted this part ourselves — don't let the control overdraw
 const CDRF_NOTIFYITEMDRAW: LRESULT = 0x00000020; // also send me the per-item (CDDS_ITEMPREPAINT) callbacks
 // CDRF_NOTIFYSUBITEMDRAW shares CDRF_NOTIFYITEMDRAW's bit (0x20) — commctrl.h: "flags are the same, we
@@ -552,8 +552,8 @@ const NMCUSTOMDRAW = extern struct {
     hdc: HDC,
     rc: RECT,
     dwItemSpec: usize, // DWORD_PTR — the item id/handle (HTREEITEM for a tree, row index for a list)
-    uItemState: UINT,  // CDIS_* flags (CDIS_SELECTED, …)
-    _pad1: u32 = 0,    // align lItemlParam to offset 72 on x64
+    uItemState: UINT, // CDIS_* flags (CDIS_SELECTED, …)
+    _pad1: u32 = 0, // align lItemlParam to offset 72 on x64
     lItemlParam: LPARAM,
 };
 // NM{TV,LV}CUSTOMDRAW — the tree/list custom-draw payloads. Both place `clrText` immediately after the
@@ -563,7 +563,7 @@ const NMCUSTOMDRAW = extern struct {
 // ABI-safe to overlay (we only write into the first two color words of a larger live buffer).
 const NMTVLVCUSTOMDRAW = extern struct {
     nmcd: NMCUSTOMDRAW,
-    clrText: DWORD,   // COLORREF for the item's foreground text (write at CDDS_ITEMPREPAINT)
+    clrText: DWORD, // COLORREF for the item's foreground text (write at CDDS_ITEMPREPAINT)
     clrTextBk: DWORD, // COLORREF for the item's background
 };
 comptime {
@@ -587,9 +587,9 @@ comptime {
 // confirmed, not runtime-exercised, this pass.
 const NMLVCUSTOMDRAW = extern struct {
     nmcd: NMCUSTOMDRAW, // 0..80
-    clrText: DWORD,     // 80
-    clrTextBk: DWORD,   // 84
-    iSubItem: i32,      // 88 — the column at CDDS_SUBITEMPREPAINT (item stage carries iSubItem == 0)
+    clrText: DWORD, // 80
+    clrTextBk: DWORD, // 84
+    iSubItem: i32, // 88 — the column at CDDS_SUBITEMPREPAINT (item stage carries iSubItem == 0)
 };
 comptime {
     // ABI guard (checked at win32-target compile time): clrText/clrTextBk must overlay the same words as
@@ -614,20 +614,20 @@ comptime {
 // the tree's PREPAINT/ITEMPREPAINT sequence but doesn't add a toolbar button + force its customdraw) —
 // the header cross-reference is the strongest check applied here; open follow-on for a runtime pass.
 const NMTBCUSTOMDRAW = extern struct {
-    nmcd: NMCUSTOMDRAW,           // 0..80
-    hbrMonoDither: ?*anyopaque,   // 80  HBRUSH (mono-dither brush; unused)
-    hbrLines: ?*anyopaque,        // 88  HBRUSH (etched-line brush; unused)
-    hpenLines: ?*anyopaque,       // 96  HPEN  (etched-line pen; unused)
-    clrText: DWORD,               // 104 button label text
-    clrMark: DWORD,               // 108 marked-button color (unused)
-    clrTextHighlight: DWORD,      // 112 text on a highlighted button (unused)
-    clrBtnFace: DWORD,            // 116 the button face fill
-    clrBtnHighlight: DWORD,       // 120 a pressed/checked button fill
-    clrHighlightHotTrack: DWORD,  // 124 a hot-tracked (hovered) button fill
-    rcText: RECT,                 // 128..144 the label rect (unused; we don't relayout text)
-    nStringBkMode: i32,           // 144 TRANSPARENT/OPAQUE for the string bg (unused)
-    nHLStringBkMode: i32,         // 148 the highlighted-string bg mode (unused)
-    iListGap: i32,                // 152 list-style icon↔text gap (unused)
+    nmcd: NMCUSTOMDRAW, // 0..80
+    hbrMonoDither: ?*anyopaque, // 80  HBRUSH (mono-dither brush; unused)
+    hbrLines: ?*anyopaque, // 88  HBRUSH (etched-line brush; unused)
+    hpenLines: ?*anyopaque, // 96  HPEN  (etched-line pen; unused)
+    clrText: DWORD, // 104 button label text
+    clrMark: DWORD, // 108 marked-button color (unused)
+    clrTextHighlight: DWORD, // 112 text on a highlighted button (unused)
+    clrBtnFace: DWORD, // 116 the button face fill
+    clrBtnHighlight: DWORD, // 120 a pressed/checked button fill
+    clrHighlightHotTrack: DWORD, // 124 a hot-tracked (hovered) button fill
+    rcText: RECT, // 128..144 the label rect (unused; we don't relayout text)
+    nStringBkMode: i32, // 144 TRANSPARENT/OPAQUE for the string bg (unused)
+    nHLStringBkMode: i32, // 148 the highlighted-string bg mode (unused)
+    iListGap: i32, // 152 list-style icon↔text gap (unused)
 };
 comptime {
     std.debug.assert(@offsetOf(NMTBCUSTOMDRAW, "clrText") == 104);
@@ -638,12 +638,12 @@ comptime {
 // (without USECDCOLORS the clr* fields are ignored). CHECKED (2026-07-16, tracker 01KXK2Q7B) against
 // Zig's bundled MinGW commctrl.h — both values match exactly; not runtime-exercised (see note above).
 const TBCDRF_HILITEHOTTRACK: LRESULT = 0x00020000; // use clrHighlightHotTrack for the hot button
-const TBCDRF_USECDCOLORS: LRESULT = 0x00800000;    // honor the clr* fields we wrote in NMTBCUSTOMDRAW
+const TBCDRF_USECDCOLORS: LRESULT = 0x00800000; // honor the clr* fields we wrote in NMTBCUSTOMDRAW
 // Trackbar custom-draw part ids carried in NMCUSTOMDRAW.dwItemSpec (commctrl.h TBCD_*). CHECKED
 // (2026-07-16, tracker 01KXK2Q7B) against Zig's bundled MinGW commctrl.h — all three values match
 // exactly; not runtime-exercised (no trackbar customdraw in the real-Windows probe this pass).
-const TBCD_TICS: usize = 0x0001;    // the tick-mark gutter
-const TBCD_THUMB: usize = 0x0002;   // the draggable thumb
+const TBCD_TICS: usize = 0x0001; // the tick-mark gutter
+const TBCD_THUMB: usize = 0x0002; // the draggable thumb
 const TBCD_CHANNEL: usize = 0x0003; // the groove the thumb slides in
 
 // ── owner-draw bridge (DIB blit of a composite's cell render) — GDI structs/consts (wingdi.h). ──────
@@ -718,23 +718,23 @@ const ODT_BUTTON: UINT = 4;
 const ODA_DRAWENTIRE: UINT = 0x0001;
 const ODS_SELECTED: UINT = 0x0001; // button is pressed (held down)
 const ODS_DISABLED: UINT = 0x0004;
-const ODS_FOCUS: UINT = 0x0010;    // the button has keyboard focus
+const ODS_FOCUS: UINT = 0x0010; // the button has keyboard focus
 const BS_OWNERDRAW: DWORD = 0x0000000B; // the parent window handles all drawing (winuser.h)
-const TRANSPARENT_BK: i32 = 1;    // SetBkMode(hdc, TRANSPARENT): text bg is not painted (wingdi.h = 1)
-const DT_CENTER: UINT = 0x00000001;     // center text horizontally
-const DT_VCENTER: UINT = 0x00000004;    // center text vertically within the rect
+const TRANSPARENT_BK: i32 = 1; // SetBkMode(hdc, TRANSPARENT): text bg is not painted (wingdi.h = 1)
+const DT_CENTER: UINT = 0x00000001; // center text horizontally
+const DT_VCENTER: UINT = 0x00000004; // center text vertically within the rect
 const DT_SINGLELINE: UINT = 0x00000020; // draw on a single line
 const DRAWITEMSTRUCT = extern struct {
-    CtlType: UINT,      // ODT_BUTTON = 4
-    CtlID: UINT,        // the child control's command id (matches our widget id)
-    itemID: UINT,       // unused for buttons (menu/list item index for those kinds)
-    itemAction: UINT,   // ODA_DRAWENTIRE / ODA_SELECT / ODA_FOCUS
-    itemState: UINT,    // ODS_* flags: ODS_SELECTED (pressed), ODS_FOCUS (keyboard focus), …
-    _pad: u32 = 0,      // explicit pad: 5×UINT=20 bytes + 4 bytes → HWND@24 (aligns to 8 on x64)
-    hwndItem: HWND,     // handle to the button being drawn (offset 24 on x64)
-    hDC: HDC,           // device context to draw into (offset 32 on x64)
-    rcItem: RECT,       // bounding rect of the control in parent-client coords (offset 40)
-    itemData: usize,    // application-defined value (ULONG_PTR; offset 56 on x64)
+    CtlType: UINT, // ODT_BUTTON = 4
+    CtlID: UINT, // the child control's command id (matches our widget id)
+    itemID: UINT, // unused for buttons (menu/list item index for those kinds)
+    itemAction: UINT, // ODA_DRAWENTIRE / ODA_SELECT / ODA_FOCUS
+    itemState: UINT, // ODS_* flags: ODS_SELECTED (pressed), ODS_FOCUS (keyboard focus), …
+    _pad: u32 = 0, // explicit pad: 5×UINT=20 bytes + 4 bytes → HWND@24 (aligns to 8 on x64)
+    hwndItem: HWND, // handle to the button being drawn (offset 24 on x64)
+    hDC: HDC, // device context to draw into (offset 32 on x64)
+    rcItem: RECT, // bounding rect of the control in parent-client coords (offset 40)
+    itemData: usize, // application-defined value (ULONG_PTR; offset 56 on x64)
 };
 comptime {
     // ABI guard: DRAWITEMSTRUCT layout must match winuser.h on x64. If padding drifts, WM_DRAWITEM
@@ -748,14 +748,14 @@ comptime {
 }
 // GDI text drawing + color setup (wingdi.h / winuser.h):
 extern "gdi32" fn SetTextColor(HDC, DWORD) callconv(.winapi) DWORD; // sets the text fg; returns prev
-extern "gdi32" fn SetBkColor(HDC, DWORD) callconv(.winapi) DWORD;   // sets the text bg; returns prev
-extern "gdi32" fn SetBkMode(HDC, i32) callconv(.winapi) i32;         // TRANSPARENT(1)/OPAQUE(2); returns prev
+extern "gdi32" fn SetBkColor(HDC, DWORD) callconv(.winapi) DWORD; // sets the text bg; returns prev
+extern "gdi32" fn SetBkMode(HDC, i32) callconv(.winapi) i32; // TRANSPARENT(1)/OPAQUE(2); returns prev
 extern "gdi32" fn DrawFocusRect(HDC, *const RECT) callconv(.winapi) BOOL; // XOR-draws the focus dotted rect
 extern "user32" fn DrawTextW(HDC, [*]const u16, i32, *RECT, UINT) callconv(.winapi) i32;
 // CreatePen + drawing primitives for the themed border:
 const PS_SOLID: i32 = 0; // solid pen style (wingdi.h)
 const HPEN = ?*anyopaque;
-extern "gdi32" fn CreatePen(i32, i32, DWORD) callconv(.winapi) HPEN;     // CreatePen(style, width, color)
+extern "gdi32" fn CreatePen(i32, i32, DWORD) callconv(.winapi) HPEN; // CreatePen(style, width, color)
 extern "gdi32" fn MoveToEx(HDC, i32, i32, ?*POINT) callconv(.winapi) BOOL;
 extern "gdi32" fn LineTo(HDC, i32, i32) callconv(.winapi) BOOL;
 extern "user32" fn InflateRect(*RECT, i32, i32) callconv(.winapi) BOOL; // shrink/grow a RECT in place
@@ -808,9 +808,9 @@ const UDM_SETRANGE32: UINT = WM_USER + 111; // 0x046F — set int32 range (wPara
 const UDM_SETPOS32: UINT = WM_USER + 113; // 0x0471 — set the position as int32 (wParam = 0, lParam = pos)
 const UDM_GETPOS32: UINT = WM_USER + 114; // 0x0472 — returns the current int32 position
 const UDS_SETBUDDYINT: DWORD = 0x0002; // auto-write the value into the buddy EDIT as a number string
-const UDS_ARROWKEYS: DWORD = 0x0020;   // intercept Up/Down arrow keys and change the value
-const UDS_ALIGNRIGHT: DWORD = 0x0004;  // place the spinner to the RIGHT of the buddy
-const UDS_AUTOBUDDY: DWORD = 0x0010;   // auto-select the previous window in z-order as the buddy
+const UDS_ARROWKEYS: DWORD = 0x0020; // intercept Up/Down arrow keys and change the value
+const UDS_ALIGNRIGHT: DWORD = 0x0004; // place the spinner to the RIGHT of the buddy
+const UDS_AUTOBUDDY: DWORD = 0x0010; // auto-select the previous window in z-order as the buddy
 // UDN_FIRST = (0U - 721) = 0xFFFFFD2F (commctrl.h); UDN_DELTAPOS = UDN_FIRST - 1 = 0xFFFFFD2E.
 // Fires as WM_NOTIFY BEFORE the position changes; lParam → NMUPDOWN lets us drive the prism value.
 const UDN_FIRST: UINT = 0xFFFFFD2F; // (0U - 721) — updown notification base
@@ -820,9 +820,9 @@ const UDN_DELTAPOS: UINT = 0xFFFFFD2E; // UDN_FIRST - 1 — position about to ch
 // CHECKED (2026-07-16, tracker 01KXK2Q7B): field order matches Zig's bundled MinGW commctrl.h
 // `tagNM_UPDOWN` exactly (hdr, iPos, iDelta) — not runtime-fired this pass, see the UDN_DELTAPOS note above.
 const NMUPDOWN = extern struct {
-    hdr: NMHDR,   // standard NMHDR prefix (hwndFrom, idFrom, code)
-    iPos: i32,    // current position before the change
-    iDelta: i32,  // the signed delta (positive = up/increment, negative = down/decrement)
+    hdr: NMHDR, // standard NMHDR prefix (hwndFrom, idFrom, code)
+    iPos: i32, // current position before the change
+    iDelta: i32, // the signed delta (positive = up/increment, negative = down/decrement)
 };
 const cls_updown: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctls_updown32"); // UPDOWN_CLASS
 
@@ -837,7 +837,7 @@ const cls_updown: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctl
 // TB_ADDBUTTONS + reads back TB_GETBUTTON correctly once TB_BUTTONSTRUCTSIZE is sent with the RIGHT
 // message id — see the `TB_BUTTONSTRUCTSIZE` fix note below and "TBBUTTON + TB_BUTTONSTRUCTSIZE…".
 const BTNS_BUTTON: DWORD = 0x0000; // a standard push button (TBSTYLE_BUTTON)
-const BTNS_SEP: DWORD = 0x0001;    // a separator (TBSTYLE_SEP)
+const BTNS_SEP: DWORD = 0x0001; // a separator (TBSTYLE_SEP)
 const TBSTATE_ENABLED: u8 = 0x04; // the button is enabled (responds to clicks)
 // TB_ADDBUTTONS / TB_ADDSTRING / TB_BUTTONSTRUCTSIZE / TB_AUTOSIZE are WM_USER + n (commctrl.h).
 // They share the WM_USER + n numbering; exact offsets taken from the Windows SDK:
@@ -848,8 +848,8 @@ const TBSTATE_ENABLED: u8 = 0x04; // the button is enabled (responds to clicks)
 // fell back to a default size assumption, corrupting/dropping every button we then added. Fixed to the
 // verified value; runtime-confirmed by the "TBBUTTON: real toolbar add/read-back" test below.
 const TB_BUTTONSTRUCTSIZE: UINT = WM_USER + 30; // 0x041E — MUST send before TB_ADDBUTTONS
-const TB_ADDBUTTONS: UINT = WM_USER + 20;       // 0x0414 — add nCount TBBUTTON entries
-const TB_AUTOSIZE: UINT = WM_USER + 33;         // 0x0421 — resize toolbar to content
+const TB_ADDBUTTONS: UINT = WM_USER + 20; // 0x0414 — add nCount TBBUTTON entries
+const TB_AUTOSIZE: UINT = WM_USER + 33; // 0x0421 — resize toolbar to content
 // TBSTYLE_* window styles for the ToolbarWindow32 (commctrl.h):
 const TBSTYLE_FLAT: DWORD = 0x0800; // flat buttons (no 3D border; modern look)
 const TBSTYLE_LIST: DWORD = 0x1000; // text beside the button bitmap (no bitmap here, just text)
@@ -863,13 +863,13 @@ const CCS_NODIVIDER: DWORD = 0x0040; // suppress the top divider line (cleaner e
 // On x64 the struct is 32 bytes (iBitmap:4 idCommand:4 state:1 style:1 reserved[6]:6 dwData:8 iStr:8).
 // On x86 it is 20 bytes (reserved is [2]). We target x64; the cross-build uses x86_64-windows-gnu.
 const TBBUTTON = extern struct {
-    iBitmap: i32 = 0,      // bitmap index (I_IMAGENONE = -2 for text-only; 0 also works with no imagelist)
-    idCommand: i32,         // the WM_COMMAND id fired when the button is clicked
+    iBitmap: i32 = 0, // bitmap index (I_IMAGENONE = -2 for text-only; 0 also works with no imagelist)
+    idCommand: i32, // the WM_COMMAND id fired when the button is clicked
     fsState: u8 = TBSTATE_ENABLED, // button state (TBSTATE_ENABLED = clickable)
-    fsStyle: u8 = BTNS_BUTTON,     // button style (BTNS_BUTTON = push)
+    fsStyle: u8 = BTNS_BUTTON, // button style (BTNS_BUTTON = push)
     bReserved: [6]u8 = .{0} ** 6, // alignment padding — 6 bytes on x64 to align dwData to 8
-    dwData: usize = 0,     // app-defined data (unused here)
-    iString: isize = -1,   // string index / pointer (-1 = no text label via imagelist strings)
+    dwData: usize = 0, // app-defined data (unused here)
+    iString: isize = -1, // string index / pointer (-1 = no text label via imagelist strings)
 };
 // The toolbar window class (WC_TOOLBAR, commctrl.h):
 const cls_toolbar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("ToolbarWindow32"); // WC_TOOLBAR
@@ -887,11 +887,11 @@ const MAX_TB_REALIZE_BUTTONS = 32;
 const RBS_VARHEIGHT: DWORD = 0x0200; // allow bands to have variable heights
 const RBS_BANDBORDERS: DWORD = 0x0400; // draw borders around bands
 const CCS_NODIVIDER_REBAR: DWORD = 0x0040; // suppress the top divider line (reuse CCS_NODIVIDER)
-const RBIM_STYLE: UINT = 0x0001;   // fStyle field is valid
-const RBIM_CHILD: UINT = 0x0010;   // hwndChild field is valid
+const RBIM_STYLE: UINT = 0x0001; // fStyle field is valid
+const RBIM_CHILD: UINT = 0x0010; // hwndChild field is valid
 const RBIM_CHILDSIZE: UINT = 0x0020; // cxMinChild/cyMinChild/cyIntegral are valid
-const RBIM_SIZE: UINT = 0x0040;    // cx (ideal width) field is valid
-const RBIM_TEXT: UINT = 0x0004;    // lpText field is valid
+const RBIM_SIZE: UINT = 0x0040; // cx (ideal width) field is valid
+const RBIM_TEXT: UINT = 0x0004; // lpText field is valid
 const RBBS_CHILDEDGE: UINT = 0x0004; // draw an edge around the top/bottom of the child window
 const RBBS_GRIPPERALWAYS: UINT = 0x0080; // always draw a gripper for the band (draggable)
 // RB_INSERTBAND: wParam = index (0xFFFF = append), lParam = *REBARBANDINFOW.
@@ -914,23 +914,23 @@ const RB_INSERTBAND_W: UINT = 0x040A; // WM_USER + 10 — insert a band (W form,
 // Size field: cbSize is the struct size (version guard). Fields present up to _WIN32_IE >= 0x0400.
 const REBARBANDINFOW = extern struct {
     cbSize: UINT = @sizeOf(REBARBANDINFOW), // size sentinel (version guard)
-    fMask: UINT = 0,     // which fields below are valid (RBIM_* flags)
-    fStyle: UINT = 0,    // band style (RBBS_* flags)
-    clrFore: DWORD = 0,  // foreground color (unused when RBIM_COLORS not set)
-    clrBack: DWORD = 0,  // background color (unused when RBIM_COLORS not set)
+    fMask: UINT = 0, // which fields below are valid (RBIM_* flags)
+    fStyle: UINT = 0, // band style (RBBS_* flags)
+    clrFore: DWORD = 0, // foreground color (unused when RBIM_COLORS not set)
+    clrBack: DWORD = 0, // background color (unused when RBIM_COLORS not set)
     lpText: ?[*:0]u16 = null, // band caption (RBIM_TEXT; null = no label)
-    cch: UINT = 0,       // lpText length in chars (RBIM_TEXT)
-    iImage: i32 = -1,    // image-list index (-1 = none; RBIM_IMAGE not set here)
+    cch: UINT = 0, // lpText length in chars (RBIM_TEXT)
+    iImage: i32 = -1, // image-list index (-1 = none; RBIM_IMAGE not set here)
     hwndChild: HWND = null, // the child HWND to embed (RBIM_CHILD)
-    cxMinChild: UINT = 0,   // minimum child width in px (RBIM_CHILDSIZE)
-    cyMinChild: UINT = 0,   // minimum child height in px (RBIM_CHILDSIZE)
-    cx: UINT = 0,       // current/ideal band width (RBIM_SIZE)
+    cxMinChild: UINT = 0, // minimum child width in px (RBIM_CHILDSIZE)
+    cyMinChild: UINT = 0, // minimum child height in px (RBIM_CHILDSIZE)
+    cx: UINT = 0, // current/ideal band width (RBIM_SIZE)
     hbmBack: ?*anyopaque = null, // background bitmap (unused; keep field so the struct is the header size)
-    wID: UINT = 0,       // band id (unused — we identify bands by index)
-    cyChild: UINT = 0,   // initial child height (RBIM_CHILDSIZE; 0 = let the rebar decide)
+    wID: UINT = 0, // band id (unused — we identify bands by index)
+    cyChild: UINT = 0, // initial child height (RBIM_CHILDSIZE; 0 = let the rebar decide)
     cyMaxChild: UINT = 0,
     cyIntegral: UINT = 0, // step by which child grows (RBIM_CHILDSIZE; 0 = unrestricted)
-    cxIdeal: UINT = 0,  // ideal band width (RBIM_IDEALSIZE; advisory, for the gripper)
+    cxIdeal: UINT = 0, // ideal band width (RBIM_IDEALSIZE; advisory, for the gripper)
     lParam: LPARAM = 0, // application-defined value
     cxHeader: UINT = 0, // header width; 0 = default
 };
@@ -1269,7 +1269,7 @@ fn paintThemedButton(hdc: HDC, rc: RECT, colors: ThemedButtonColors, focused: bo
     if (CreatePen(PS_SOLID, 1, colors.border_light)) |pen| {
         const prev = SelectObject(hdc, pen);
         _ = MoveToEx(hdc, rc.left, rc.top, null);
-        _ = LineTo(hdc, r, rc.top);       // top edge
+        _ = LineTo(hdc, r, rc.top); // top edge
         _ = MoveToEx(hdc, rc.left, rc.top, null);
         _ = LineTo(hdc, rc.left, b_edge); // left edge
         // inner pixel of the lit edge (1 pixel in from the outer)
@@ -1284,9 +1284,9 @@ fn paintThemedButton(hdc: HDC, rc: RECT, colors: ThemedButtonColors, focused: bo
     if (CreatePen(PS_SOLID, 1, colors.border_dark)) |pen| {
         const prev = SelectObject(hdc, pen);
         _ = MoveToEx(hdc, rc.left, b_edge, null);
-        _ = LineTo(hdc, r, b_edge);   // bottom edge
+        _ = LineTo(hdc, r, b_edge); // bottom edge
         _ = MoveToEx(hdc, r, rc.top, null);
-        _ = LineTo(hdc, r, b_edge);   // right edge
+        _ = LineTo(hdc, r, b_edge); // right edge
         // inner shadow pixel
         _ = MoveToEx(hdc, rc.left + 1, b_edge - 1, null);
         _ = LineTo(hdc, r - 1, b_edge - 1);
@@ -1748,9 +1748,9 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
                 if (bar != null) {
                     if (w.widgetByHwnd(bar)) |e| {
                         switch (e.kind) {
-                            .slider    => w.onSliderScroll(bar),
+                            .slider => w.onSliderScroll(bar),
                             .scrollbar => w.onScrollBarScroll(bar, wparam),
-                            else       => {},
+                            else => {},
                         }
                     }
                     return 0;
@@ -2129,10 +2129,12 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
     @memset(pixels, 0); // black behind any unwritten edge cells (rare; the bg fill already covered it)
     _ = prism.framebuffer.rasterizeToDib(&surface, pixels, w_px, h_px, od_font, od_palette);
 
-    var bmi = BITMAPINFO{ .bmiHeader = .{
-        .biWidth = @intCast(w_px),
-        .biHeight = -@as(i32, @intCast(h_px)), // top-down: our row 0 is the window top
-    } };
+    var bmi = BITMAPINFO{
+        .bmiHeader = .{
+            .biWidth = @intCast(w_px),
+            .biHeight = -@as(i32, @intCast(h_px)), // top-down: our row 0 is the window top
+        },
+    };
     _ = SetDIBitsToDevice(hdc, 0, 0, w_px, h_px, 0, 0, 0, h_px, pixels.ptr, &bmi, DIB_RGB_COLORS);
 }
 
@@ -2397,19 +2399,19 @@ fn populateRebar(hwnd: HWND, toolbars: []const HWND, captions: []const []const u
         const tb_hwnd = toolbars[i];
         if (tb_hwnd == null) continue;
         var band = REBARBANDINFOW{
-            .fMask    = RBIM_STYLE | RBIM_CHILD | RBIM_CHILDSIZE | RBIM_SIZE,
-            .fStyle   = RBBS_CHILDEDGE | RBBS_GRIPPERALWAYS,
+            .fMask = RBIM_STYLE | RBIM_CHILD | RBIM_CHILDSIZE | RBIM_SIZE,
+            .fStyle = RBBS_CHILDEDGE | RBBS_GRIPPERALWAYS,
             .hwndChild = tb_hwnd,
             .cxMinChild = 0, // let the toolbar set its own minimum
             .cyMinChild = 24, // sensible default in px (GUESS-LIST — measure from toolbar HWND follow-on)
-            .cx        = 200, // initial ideal width in px (resizable by the user dragging the gripper)
+            .cx = 200, // initial ideal width in px (resizable by the user dragging the gripper)
         };
         // Set band caption if the label is non-empty.
         if (captions[i].len > 0) {
             if (toWideMut(&lbl_buf, captions[i])) |wide| {
                 band.fMask |= RBIM_TEXT;
                 band.lpText = wide;
-                band.cch    = @intCast(std.mem.len(wide));
+                band.cch = @intCast(std.mem.len(wide));
             } else |_| {}
         }
         // Append (wParam = 0xFFFFFFFF = append at end).
@@ -2883,7 +2885,10 @@ pub const Window = struct {
                         cls_updown,
                         std.unicode.utf8ToUtf16LeStringLiteral(""),
                         WS_CHILD | WS_VISIBLE | UDS_SETBUDDYINT | UDS_ARROWKEYS | UDS_ALIGNRIGHT,
-                        0, 0, 0, 0, // size/position auto-set by UDM_SETBUDDY
+                        0,
+                        0,
+                        0,
+                        0, // size/position auto-set by UDM_SETBUDDY
                         self.hwnd,
                         null, // no control id — identified by hwndFrom in WM_NOTIFY
                         self.hinst,
@@ -3423,7 +3428,10 @@ pub const Window = struct {
         // cached entry exists), show/hide page groups instead of destroying + recreating the whole set.
         var has_cache = false;
         for (self.widgets[0..self.n_widgets]) |we| {
-            if (we.tab_page >= 0) { has_cache = true; break; }
+            if (we.tab_page >= 0) {
+                has_cache = true;
+                break;
+            }
         }
         if (has_cache) {
             // Show/hide pass: hide all entries NOT on new_page, show all on new_page.
@@ -3497,13 +3505,13 @@ pub const Window = struct {
         if (GetScrollInfo(from, SB_CTL, &si) == 0) return;
         const page_i: i32 = @intCast(si.nPage);
         const new_pos: i32 = switch (code) {
-            SB_LINEUP   => si.nPos - 1,
+            SB_LINEUP => si.nPos - 1,
             SB_LINEDOWN => si.nPos + 1,
-            SB_PAGEUP   => si.nPos - page_i,
+            SB_PAGEUP => si.nPos - page_i,
             SB_PAGEDOWN => si.nPos + page_i,
-            SB_TOP      => 0,
-            SB_BOTTOM   => SCROLLBAR_MAX,
-            else        => si.nPos, // unknown code → no change
+            SB_TOP => 0,
+            SB_BOTTOM => SCROLLBAR_MAX,
+            else => si.nPos, // unknown code → no change
         };
         // Clamp to [0, SCROLLBAR_MAX − nPage + 1] (the effective travel).
         const travel = SCROLLBAR_MAX - page_i + 1;
@@ -4507,4 +4515,3 @@ test "DRAWITEMSTRUCT: real WM_DRAWITEM dispatch for an owner-draw BS_OWNERDRAW b
     try testing.expect(g_drawitem_hdc != null);
     try testing.expect((g_drawitem_itemaction & ODA_DRAWENTIRE) != 0);
 }
-

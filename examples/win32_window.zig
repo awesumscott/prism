@@ -57,7 +57,7 @@ pub fn main() !void {
     // 4. Wire the retitle callback into the VM. The Window outlives the View (both on the stack,
     //    `view.deinit()` called before `w.deinit()` below), so the ctx pointer is valid for the
     //    whole pump loop.
-    vm.retitle_fn  = doRetitle;
+    vm.retitle_fn = doRetitle;
     vm.retitle_ctx = &w;
 
     // 5. Build and attach the menu bar (the View's content is pure data; the menu is a host concern
@@ -73,10 +73,14 @@ pub fn main() !void {
     const menu_bar = [_]prism.menu.MenuItem{
         // on_open fires via WM_INITMENUPOPUP when the branch popup opens (a11y + binding notification).
         .{ .label = "&File", .children = &file_items, .on_open = struct {
-            fn open(ctx: ?*anyopaque) void { doRetitle(ctx, "menu: File opened"); }
+            fn open(ctx: ?*anyopaque) void {
+                doRetitle(ctx, "menu: File opened");
+            }
         }.open, .on_open_ctx = &w },
         .{ .label = "&Help", .children = &help_items, .on_open = struct {
-            fn open(ctx: ?*anyopaque) void { doRetitle(ctx, "menu: Help opened"); }
+            fn open(ctx: ?*anyopaque) void {
+                doRetitle(ctx, "menu: Help opened");
+            }
         }.open, .on_open_ctx = &w },
     };
     try w.setMenu(&menu_bar);

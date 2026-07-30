@@ -52,7 +52,7 @@ pub const WindowVM = struct {
 
     pub fn init() WindowVM {
         return .{
-            .status      = prism.Signal([]const u8).init("Vertical stack (click below):"),
+            .status = prism.Signal([]const u8).init("Vertical stack (click below):"),
             .radio_group = prism.Signal(usize).init(0),
         };
     }
@@ -63,8 +63,12 @@ pub const WindowVM = struct {
         if (self.retitle_fn) |f| f(self.retitle_ctx, msg);
     }
 
-    pub fn onTop(self: *WindowVM)            void { self.announce("clicked: Top");       }
-    pub fn onMiddle(self: *WindowVM)         void { self.announce("clicked: Middle");    }
+    pub fn onTop(self: *WindowVM) void {
+        self.announce("clicked: Top");
+    }
+    pub fn onMiddle(self: *WindowVM) void {
+        self.announce("clicked: Middle");
+    }
     pub fn onToggle(self: *WindowVM, on: bool) void {
         self.announce(if (on) "checkbox: ON" else "checkbox: OFF");
     }
@@ -84,8 +88,8 @@ pub const WindowVM = struct {
 
 const combo_items = [_][]const u8{ "Red", "Green", "Blue" };
 
-const three_cols  = [_]prism.Track{ .{ .star = 1 }, .{ .star = 1 }, .{ .star = 1 } };
-const one_row     = [_]prism.Track{.{ .star = 1 }};
+const three_cols = [_]prism.Track{ .{ .star = 1 }, .{ .star = 1 }, .{ .star = 1 } };
+const one_row = [_]prism.Track{.{ .star = 1 }};
 const three_place = [_]prism.GridPos{
     .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 1 }, .{ .row = 0, .col = 2 },
 };
@@ -96,45 +100,45 @@ pub const WindowView = struct {
     vm: *WindowVM,
 
     // left cell: status label + buttons + checkbox
-    l_left:   prism.TextBlock,
-    b_top:    prism.Button,
-    b_mid:    prism.Button,
-    cb:       prism.Checkbox,
+    l_left: prism.TextBlock,
+    b_top: prism.Button,
+    b_mid: prism.Button,
+    cb: prism.Checkbox,
     left_kids: [4]*prism.Control,
-    left:     prism.StackPanel,
+    left: prism.StackPanel,
 
     // right cell: combo + slider + radio group
-    combo:    prism.ComboBox,
-    slider:   prism.Slider,
-    radio_a:  prism.RadioButton,
-    radio_b:  prism.RadioButton,
+    combo: prism.ComboBox,
+    slider: prism.Slider,
+    radio_a: prism.RadioButton,
+    radio_b: prism.RadioButton,
     radios_kids: [2]*prism.Control,
-    radios:   prism.StackPanel,
-    group:    prism.GroupBox,
+    radios: prism.StackPanel,
+    group: prism.GroupBox,
     right_kids: [3]*prism.Control,
-    right:    prism.StackPanel,
+    right: prism.StackPanel,
 
     // third cell: TreeView + TableView backed by an inline arena.
     // Node DATA stored as fixed arrays in the View so the slices outlive the control without an
     // additional heap trip — the arena only backs the TreeView/TableView internal indices.
-    arena:        std.heap.ArenaAllocator,
-    tree_kids:    [2]prism.TreeNode,            // children of "src" branch
-    tree_roots:   [2]prism.TreeNode,            // the two top-level forest roots
-    tree:         prism.TreeView,
-    table_cols:   [2]prism.Column,
-    table_row0:   [2][]const u8,
-    table_row1:   [2][]const u8,
-    table_rows:   [2][]const []const u8,
-    table:        prism.TableView,
+    arena: std.heap.ArenaAllocator,
+    tree_kids: [2]prism.TreeNode, // children of "src" branch
+    tree_roots: [2]prism.TreeNode, // the two top-level forest roots
+    tree: prism.TreeView,
+    table_cols: [2]prism.Column,
+    table_row0: [2][]const u8,
+    table_row1: [2][]const u8,
+    table_rows: [2][]const []const u8,
+    table: prism.TableView,
     third_kids_c: [2]*prism.Control,
-    third:        prism.StackPanel,
+    third: prism.StackPanel,
 
     // 3×1 grid + status bar + dock
-    grid_kids:  [3]*prism.Control,
-    grid:       prism.Grid,
+    grid_kids: [3]*prism.Control,
+    grid: prism.Grid,
     status_bar: prism.StatusBar,
-    dock_kids:  [2]*prism.Control,
-    dock:       prism.DockPanel,
+    dock_kids: [2]*prism.Control,
+    dock: prism.DockPanel,
 
     /// Wire the whole subtree in place over `vm`. Fallible: allocates the TreeView/TableView indices
     /// from `alloc` (an ArenaAllocator is stored inline; the caller owns no per-element cleanup).
@@ -145,13 +149,13 @@ pub const WindowView = struct {
         // left cell
         self.l_left = prism.TextBlock.init("Vertical stack (click below):");
         self.l_left.bindText(&vm.status);
-        self.b_top = prism.Button.init("Top",    &.{.{ .verb = .invoke, .handler = onTop    }});
+        self.b_top = prism.Button.init("Top", &.{.{ .verb = .invoke, .handler = onTop }});
         self.b_mid = prism.Button.init("Middle", &.{.{ .verb = .invoke, .handler = onMiddle }});
         self.cb = prism.Checkbox.init("A checkbox", false);
         self.cb.on_change = onToggle;
         self.b_top.control.ctx = self;
         self.b_mid.control.ctx = self;
-        self.cb.control.ctx    = self;
+        self.cb.control.ctx = self;
         self.left_kids = .{ &self.l_left.control, &self.b_top.control, &self.b_mid.control, &self.cb.control };
         self.left = prism.StackPanel.init(&self.left_kids);
 
@@ -186,7 +190,7 @@ pub const WindowView = struct {
 
         self.table_cols = .{ .{ .title = "Name", .width = 10 }, .{ .title = "Size", .width = 6 } };
         self.table_row0 = .{ "build.zig", "2 KB" };
-        self.table_row1 = .{ "README",    "5 KB" };
+        self.table_row1 = .{ "README", "5 KB" };
         self.table_rows = .{ &self.table_row0, &self.table_row1 };
         self.table = try prism.TableView.init(a, &self.table_cols, &self.table_rows);
 
@@ -270,7 +274,7 @@ test "WindowVM.announce: fires the retitle callback when wired (revert-proof)" {
     // Wire the callback — simulate what the win32 host does:
     //   vm.retitle_fn  = S.retitle;
     //   vm.retitle_ctx = null; // (the real host would pass &w)
-    vm.retitle_fn  = S.retitle;
+    vm.retitle_fn = S.retitle;
     vm.retitle_ctx = null;
     vm.announce("clicked: Top");
     // BOTH the signal AND the callback must have been reached.
