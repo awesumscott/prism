@@ -173,9 +173,18 @@ pub const CompletionPopup = struct {
     /// Returns false for navigation (cursor moved, no dismiss) or unrecognised keys.
     pub fn onKey(self: *CompletionPopup, key: u21) bool {
         switch (key) {
-            0xF002 => { self.move(-1); return false; }, // Up
-            0xF003 => { self.move(1);  return false; }, // Down
-            '\r', '\n', ' ' => { self.accept(); return self.accepted; },
+            0xF002 => {
+                self.move(-1);
+                return false;
+            }, // Up
+            0xF003 => {
+                self.move(1);
+                return false;
+            }, // Down
+            '\r', '\n', ' ' => {
+                self.accept();
+                return self.accepted;
+            },
             else => return false,
         }
     }
@@ -381,7 +390,8 @@ test "CompletionPopup: move wraps within the candidate list" {
     try testing.expectEqual(@as(usize, 0), cp.selected);
     cp.move(1); // → 1
     try testing.expectEqual(@as(usize, 1), cp.selected);
-    cp.move(1); cp.move(1); // → 3
+    cp.move(1);
+    cp.move(1); // → 3
     try testing.expectEqual(@as(usize, 3), cp.selected);
     cp.move(1); // wrap → 0
     try testing.expectEqual(@as(usize, 0), cp.selected);
@@ -414,7 +424,7 @@ test "CompletionPopup: onKey Up/Down navigate, Enter accepts" {
     try testing.expect(!cp.onKey(0xF002)); // Up → selected 0
     try testing.expectEqual(@as(usize, 0), cp.selected);
     try testing.expect(!cp.onKey(0xF003)); // Down → 1
-    try testing.expect(cp.onKey('\r'));    // Enter → accept "beta", returns true
+    try testing.expect(cp.onKey('\r')); // Enter → accept "beta", returns true
     try testing.expect(cp.accepted);
     try testing.expectEqual(@as(u32, 1), cp_accept_count);
     try testing.expectEqualStrings("beta", cp_last_chosen);
@@ -537,7 +547,9 @@ test "CompletionPopup: scroll — fewer candidates than max_visible, offset stay
     var cp = CompletionPopup.init(&sample_candidates);
     cp.show();
     // Move through all candidates
-    cp.move(1); cp.move(1); cp.move(1);
+    cp.move(1);
+    cp.move(1);
+    cp.move(1);
     try testing.expectEqual(@as(usize, 3), cp.selected);
     try testing.expectEqual(@as(usize, 0), cp.scroll_offset); // no scroll needed
     cp.move(1); // wrap back to 0
@@ -551,7 +563,9 @@ test "CompletionPopup: scroll — exactly max_visible candidates, offset stays 0
     var cp = CompletionPopup.init(&exactly);
     cp.max_visible = 4;
     cp.show();
-    cp.move(1); cp.move(1); cp.move(1); // cursor at 3 (last)
+    cp.move(1);
+    cp.move(1);
+    cp.move(1); // cursor at 3 (last)
     try testing.expectEqual(@as(usize, 3), cp.selected);
     try testing.expectEqual(@as(usize, 0), cp.scroll_offset); // exactly full, no scroll
 }
@@ -562,7 +576,9 @@ test "CompletionPopup: scroll — cursor down past visible window scrolls offset
     cp.show();
 
     // Move down to index 3 — still within first window [0..4), offset stays 0
-    cp.move(1); cp.move(1); cp.move(1);
+    cp.move(1);
+    cp.move(1);
+    cp.move(1);
     try testing.expectEqual(@as(usize, 3), cp.selected);
     try testing.expectEqual(@as(usize, 0), cp.scroll_offset);
 
@@ -572,7 +588,9 @@ test "CompletionPopup: scroll — cursor down past visible window scrolls offset
     try testing.expectEqual(@as(usize, 1), cp.scroll_offset);
 
     // Move to index 7 — offset must be 4 (7 - 4 + 1 = 4)
-    cp.move(1); cp.move(1); cp.move(1);
+    cp.move(1);
+    cp.move(1);
+    cp.move(1);
     try testing.expectEqual(@as(usize, 7), cp.selected);
     try testing.expectEqual(@as(usize, 4), cp.scroll_offset);
 
@@ -596,7 +614,9 @@ test "CompletionPopup: scroll — cursor up past visible window scrolls offset b
     try testing.expectEqual(@as(usize, 5), cp.scroll_offset);
 
     // Move up to 4 — now above offset (4 < 5), offset must follow
-    cp.move(-1); cp.move(-1); cp.move(-1);
+    cp.move(-1);
+    cp.move(-1);
+    cp.move(-1);
     try testing.expectEqual(@as(usize, 4), cp.selected);
     try testing.expectEqual(@as(usize, 4), cp.scroll_offset);
 
@@ -704,8 +724,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 
@@ -736,7 +762,10 @@ test "CompletionPopup native paint: a sunken panel + an accent-filled selection-
     var found = false;
     var x: u32 = pad;
     while (x < 110) : (x += 1) {
-        if (ps.get(x, row1_y + 2) == accent) { found = true; break; }
+        if (ps.get(x, row1_y + 2) == accent) {
+            found = true;
+            break;
+        }
     }
     try testing.expect(found); // the selection highlight is present on the selected row
 }
@@ -747,8 +776,14 @@ test "CompletionPopup native paint: a cell-only theme (pixel == null) does NOT e
     cp.control.native_paint = true;
     cp.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     try testing.expect(!cp.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 120, 64);

@@ -26,16 +26,16 @@ pub const Rebar = struct {
     band_cache: [MAX_REBAR_BANDS][]const u8 = undefined,
 
     const vtable = Control.VTable{
-        .measure  = measureFn,
-        .arrange  = arrangeFn,
-        .render   = renderFn,
+        .measure = measureFn,
+        .arrange = arrangeFn,
+        .render = renderFn,
         .children = childrenFn,
-        .widget   = widgetFn,
+        .widget = widgetFn,
     };
 
     pub fn init(children: []const *Control) Rebar {
         return .{
-            .control  = .{ .vtable = &vtable, .role = .group },
+            .control = .{ .vtable = &vtable, .role = .group },
             .children = children,
         };
     }
@@ -95,7 +95,7 @@ const ToolBar = controls.ToolBar;
 const Button = controls.Button;
 
 test "Rebar: maps to WidgetKind.rebar; band_cache carries child labels" {
-    var b1 = Button.init("Cut",  &.{.{ .verb = .invoke }});
+    var b1 = Button.init("Cut", &.{.{ .verb = .invoke }});
     var b2 = Button.init("Copy", &.{.{ .verb = .invoke }});
     var tb = ToolBar.init(&.{ &b1.control, &b2.control });
     var rb = Rebar.init(&.{&tb.control});

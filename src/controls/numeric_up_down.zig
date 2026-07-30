@@ -516,8 +516,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 
@@ -553,8 +559,14 @@ test "NumericUpDown native paint: a cell-only theme (pixel == null) does NOT eng
     nud.control.native_paint = true; // opted in...
     nud.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 24 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .blue, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .blue,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     try testing.expect(!nud.paintEngages(&cell_only)); // ...but the theme vetoes native paint
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });

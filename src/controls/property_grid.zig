@@ -94,7 +94,10 @@ pub const PropertyGrid = struct {
     /// Commit the current edit: fire `on_commit` and exit edit mode.
     pub fn commitEdit(self: *PropertyGrid) void {
         if (!self.editing) return;
-        const sel = self.selected orelse { self.editing = false; return; };
+        const sel = self.selected orelse {
+            self.editing = false;
+            return;
+        };
         if (self.on_commit) |h| {
             h(&self.control, sel, self.edit_field.slice(), self.control.ctx);
         }
@@ -116,8 +119,14 @@ pub const PropertyGrid = struct {
         if (self.editing) {
             // Route keys to the inline TextInput first.
             switch (key) {
-                '\r', '\n' => { self.commitEdit(); return true; },
-                0x1B => { self.cancelEdit(); return true; }, // Escape
+                '\r', '\n' => {
+                    self.commitEdit();
+                    return true;
+                },
+                0x1B => {
+                    self.cancelEdit();
+                    return true;
+                }, // Escape
                 '\t' => return false, // let FocusRing act on Tab
                 else => {
                     // All other keys go to the text input (including Backspace, arrows, etc.)
@@ -130,7 +139,10 @@ pub const PropertyGrid = struct {
             // Not editing: Enter on a selected row starts edit.
             switch (key) {
                 '\r', '\n' => {
-                    if (self.selected != null) { self.beginEdit(); return true; }
+                    if (self.selected != null) {
+                        self.beginEdit();
+                        return true;
+                    }
                     return false;
                 },
                 else => return false,
@@ -522,8 +534,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 fn rgbaOf(col: Color, is_bg: bool) Rgba {
@@ -555,7 +573,10 @@ test "PropertyGrid native paint: a sunken frame + a column divider + an accent s
     while (y < 40 and !found_div) : (y += 1) {
         var x: u32 = 8;
         while (x < 120) : (x += 1) {
-            if (ps.get(x, y) == border) { found_div = true; break; }
+            if (ps.get(x, y) == border) {
+                found_div = true;
+                break;
+            }
         }
     }
     try testing.expect(found_div);
@@ -566,7 +587,10 @@ test "PropertyGrid native paint: a sunken frame + a column divider + an accent s
     while (y < 48 and !found_sel) : (y += 1) {
         var x: u32 = 0;
         while (x < 200) : (x += 1) {
-            if (ps.get(x, y) == accent) { found_sel = true; break; }
+            if (ps.get(x, y) == accent) {
+                found_sel = true;
+                break;
+            }
         }
     }
     try testing.expect(found_sel);
@@ -578,8 +602,14 @@ test "PropertyGrid native paint: a cell-only theme does NOT engage (no crash; su
     pg.control.native_paint = true;
     pg.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 48 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black, // .pixel = null
     };
     try testing.expect(!pg.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 200, 48);

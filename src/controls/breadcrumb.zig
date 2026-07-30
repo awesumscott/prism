@@ -288,7 +288,7 @@ test "Breadcrumb: three segments — separator between each pair, last is accent
     try testing.expectEqualStrings(">", s.at(6, 0).glyph());
     try testing.expectEqualStrings("C", s.at(8, 0).glyph());
     try testing.expectEqual(core.Color.yellow, s.at(8, 0).fg); // last = accent
-    try testing.expectEqual(core.Color.green, s.at(4, 0).fg);  // middle = fg
+    try testing.expectEqual(core.Color.green, s.at(4, 0).fg); // middle = fg
 }
 
 test "Breadcrumb: render clips gracefully at rect boundary (narrow rect)" {
@@ -333,8 +333,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 fn rgbaOf(col: Color, is_bg: bool) Rgba {
@@ -356,7 +362,10 @@ test "Breadcrumb native paint: the trail strip inks the last segment in accent (
     while (y < 20 and !found_accent) : (y += 1) {
         var x: u32 = 0;
         while (x < 200) : (x += 1) {
-            if (ps.get(x, y) == accent) { found_accent = true; break; }
+            if (ps.get(x, y) == accent) {
+                found_accent = true;
+                break;
+            }
         }
     }
     try testing.expect(found_accent);
@@ -367,7 +376,10 @@ test "Breadcrumb native paint: the trail strip inks the last segment in accent (
     while (y < 20 and !found_fg) : (y += 1) {
         var x: u32 = 0;
         while (x < 60) : (x += 1) {
-            if (ps.get(x, y) == fg) { found_fg = true; break; }
+            if (ps.get(x, y) == fg) {
+                found_fg = true;
+                break;
+            }
         }
     }
     try testing.expect(found_fg);
@@ -378,8 +390,14 @@ test "Breadcrumb native paint: a cell-only theme does NOT engage (no crash; surf
     bc.control.native_paint = true;
     bc.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black, // .pixel = null
     };
     try testing.expect(!bc.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 200, 20);

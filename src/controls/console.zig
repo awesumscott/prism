@@ -83,15 +83,15 @@ pub fn ConsoleTyped(
 
         // ── appearance ───────────────────────────────────────────────────────────────────────────────
 
-        fg: Color = .default,          // output text; `.default` → theme `.fg`
-        prompt_fg: Color = .default,   // prompt string; `.default` → theme `.accent`
+        fg: Color = .default, // output text; `.default` → theme `.fg`
+        prompt_fg: Color = .default, // prompt string; `.default` → theme `.accent`
 
         const vtable = Control.VTable{
-            .measure  = measureFn,
-            .arrange  = arrangeFn,
-            .render   = renderFn,
+            .measure = measureFn,
+            .arrange = arrangeFn,
+            .render = renderFn,
             .children = childrenFn,
-            .paint    = paintFn,
+            .paint = paintFn,
             // widget = null — cell-composite only
             .owner_draw = true,
         };
@@ -102,7 +102,7 @@ pub fn ConsoleTyped(
             var self: Self = .{
                 .control = .{
                     .vtable = &vtable,
-                    .role   = .region,
+                    .role = .region,
                     .on_key = onKey,
                 },
             };
@@ -144,8 +144,8 @@ pub fn ConsoleTyped(
         /// line is committed immediately so the next call starts fresh.
         pub fn appendLine(self: *Self, text: []const u8) void {
             if (self.partial) self.flushLine(); // flush any partial line
-            self.append(text);                   // write into the fresh head slot
-            self.flushLine();                   // commit it as a complete line
+            self.append(text); // write into the fresh head slot
+            self.flushLine(); // commit it as a complete line
         }
 
         /// Number of live (committed) lines in the ring (≤ max_lines).
@@ -174,7 +174,7 @@ pub fn ConsoleTyped(
         /// Scroll down by `n` lines; clears `scroll_held` when reaching the bottom.
         pub fn scrollDown(self: *Self, n: usize) void {
             if (n >= self.scroll_up) {
-                self.scroll_up  = 0;
+                self.scroll_up = 0;
                 self.scroll_held = false;
             } else {
                 self.scroll_up -= n;
@@ -229,27 +229,27 @@ pub fn ConsoleTyped(
                 std.mem.copyBackwards(u8, self.input[col + encoded.len ..][0..tail], self.input[col..][0..tail]);
             }
             @memcpy(self.input[col..][0..encoded.len], encoded);
-            self.input_len     += encoded.len;
-            self.input_caret   += encoded.len;
+            self.input_len += encoded.len;
+            self.input_caret += encoded.len;
             self.control.invalidate(.visual);
         }
 
         fn inputDeleteLeft(self: *Self) void {
             if (self.input_caret == 0) return;
             const new_caret = prevScalar(&self.input, self.input_caret);
-            const seq_len   = self.input_caret - new_caret;
-            const tail      = self.input_len - self.input_caret;
+            const seq_len = self.input_caret - new_caret;
+            const tail = self.input_len - self.input_caret;
             if (tail > 0) {
                 std.mem.copyForwards(u8, self.input[new_caret..][0..tail], self.input[self.input_caret..][0..tail]);
             }
-            self.input_len   -= seq_len;
-            self.input_caret  = new_caret;
+            self.input_len -= seq_len;
+            self.input_caret = new_caret;
             self.control.invalidate(.visual);
         }
 
         fn inputSubmit(self: *Self) void {
             if (self.on_submit) |h| h(&self.control, self.inputSlice(), self.control.ctx);
-            self.input_len   = 0;
+            self.input_len = 0;
             self.input_caret = 0;
             self.control.invalidate(.visual);
         }
@@ -259,12 +259,30 @@ pub fn ConsoleTyped(
         fn onKey(c: *Control, key: u21) bool {
             const self: *Self = @fieldParentPtr("control", c);
             return switch (key) {
-                0xF002 => blk: { self.scrollUp(1);   break :blk true; }, // Up
-                0xF003 => blk: { self.scrollDown(1); break :blk true; }, // Down
-                0x21   => blk: { self.scrollUp(10);  break :blk true; }, // PageUp
-                0x22   => blk: { self.scrollDown(10);break :blk true; }, // PageDown
-                '\x08', '\x7F' => blk: { self.inputDeleteLeft(); break :blk true; }, // Backspace
-                '\r', '\n'     => blk: { self.inputSubmit();     break :blk true; }, // Enter
+                0xF002 => blk: {
+                    self.scrollUp(1);
+                    break :blk true;
+                }, // Up
+                0xF003 => blk: {
+                    self.scrollDown(1);
+                    break :blk true;
+                }, // Down
+                0x21 => blk: {
+                    self.scrollUp(10);
+                    break :blk true;
+                }, // PageUp
+                0x22 => blk: {
+                    self.scrollDown(10);
+                    break :blk true;
+                }, // PageDown
+                '\x08', '\x7F' => blk: {
+                    self.inputDeleteLeft();
+                    break :blk true;
+                }, // Backspace
+                '\r', '\n' => blk: {
+                    self.inputSubmit();
+                    break :blk true;
+                }, // Enter
                 0xF004 => blk: { // Left
                     if (self.input_caret > 0) {
                         self.input_caret = prevScalar(&self.input, self.input_caret);
@@ -320,7 +338,7 @@ pub fn ConsoleTyped(
             if (r.w == 0 or r.h == 0) return;
 
             const base_col: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-            const prm_col: Color  = if (self.prompt_fg == .default) s.theme.color(.accent) else self.prompt_fg;
+            const prm_col: Color = if (self.prompt_fg == .default) s.theme.color(.accent) else self.prompt_fg;
             const end_x = r.x +| r.w;
 
             // The input row occupies the bottom-most cell row.
@@ -330,9 +348,9 @@ pub fn ConsoleTyped(
 
             // ── scrollback ──────────────────────────────────────────────────────────────────────────
             const count = self.lineCount();
-            const view_end: usize   = if (self.scroll_up >= count) 0 else count - self.scroll_up;
+            const view_end: usize = if (self.scroll_up >= count) 0 else count - self.scroll_up;
             const view_start: usize = if (view_end > sb_rows) view_end - sb_rows else 0;
-            const view_count        = view_end - view_start;
+            const view_count = view_end - view_start;
 
             var di: usize = 0;
             while (di < view_count) : (di += 1) {
@@ -441,7 +459,7 @@ pub const Console = ConsoleTyped(64, 256, 256);
 /// Documentation stub for common capacity choices (not stored in any control).
 pub const ConsoleConfig = struct {
     max_lines: usize = 64,
-    line_cap:  usize = 256,
+    line_cap: usize = 256,
     input_cap: usize = 256,
 };
 
@@ -477,7 +495,7 @@ test "Console: append accumulates in the partial head line" {
     // Now: "foobar" committed (slot 0), "baz" committed (slot 1)
     try testing.expectEqual(@as(usize, 2), c.lineCount());
     try testing.expectEqualStrings("foobar", c.lineSlice(0));
-    try testing.expectEqualStrings("baz",    c.lineSlice(1));
+    try testing.expectEqualStrings("baz", c.lineSlice(1));
 }
 
 test "Console: ring wraps — oldest entry overwritten" {
@@ -713,8 +731,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 
@@ -750,7 +774,10 @@ test "Console native paint: a sunken frame + a scrollback text pixel + the input
     while (x < pad + 5 * 8) : (x += 1) {
         var y: u32 = pad;
         while (y < pad + lh) : (y += 1) {
-            if (ps.get(x, y) == fg) { found_text = true; break; }
+            if (ps.get(x, y) == fg) {
+                found_text = true;
+                break;
+            }
         }
         if (found_text) break;
     }
@@ -765,7 +792,10 @@ test "Console native paint: a sunken frame + a scrollback text pixel + the input
     while (x < 120 - pad) : (x += 1) {
         var y: u32 = input_ty;
         while (y < input_ty + lh) : (y += 1) {
-            if (ps.get(x, y) == accent) { found_caret = true; break; }
+            if (ps.get(x, y) == accent) {
+                found_caret = true;
+                break;
+            }
         }
         if (found_caret) break;
     }
@@ -778,8 +808,14 @@ test "Console native paint: a cell-only theme (pixel == null) does NOT engage (n
     c.control.native_paint = true;
     c.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 48 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     try testing.expect(!c.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 120, 48);

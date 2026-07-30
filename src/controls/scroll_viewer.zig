@@ -335,12 +335,12 @@ pub const ScrollViewer = struct {
     fn renderGutter(self: *const ScrollViewer, s: *Surface, r: Rect) void {
         const gx = r.x + r.w - 1; // rightmost column
         const vp_h = r.h;
-        const accent    = s.theme.color(.accent);
+        const accent = s.theme.color(.accent);
         const track_col = s.theme.color(.border);
-        const fg_col    = s.theme.color(.fg);
+        const fg_col = s.theme.color(.fg);
         const uni = core.glyphs.current() == .unicode or core.glyphs.current() == .cp437;
-        const up_g:    []const u8 = if (uni) "▲" else "^";
-        const dn_g:    []const u8 = if (uni) "▼" else "v";
+        const up_g: []const u8 = if (uni) "▲" else "^";
+        const dn_g: []const u8 = if (uni) "▼" else "v";
         const thumb_g: []const u8 = if (uni) "█" else "#";
 
         _ = render.drawText(s, gx, r.y, gx + 1, up_g, fg_col);
@@ -351,26 +351,25 @@ pub const ScrollViewer = struct {
             const track_h: u16 = vp_h - 2;
             // thumb_ratio = min(viewport_h, child_h) / max(child_h, 1)
             const child_h_f: f32 = @floatFromInt(@max(self.child_h, 1));
-            const view_h_f: f32  = @floatFromInt(vp_h);
-            const ratio: f32     = std.math.clamp(view_h_f / child_h_f, 0.0, 1.0);
+            const view_h_f: f32 = @floatFromInt(vp_h);
+            const ratio: f32 = std.math.clamp(view_h_f / child_h_f, 0.0, 1.0);
             // Thumb length: round(ratio * track_h), minimum 1, at most track_h.
             const raw_len: u16 = @intFromFloat(@max(1.0, @round(ratio * @as(f32, @floatFromInt(track_h)))));
             const thumb_h: u16 = @min(raw_len, track_h);
-            const travel: u16  = track_h - thumb_h;
+            const travel: u16 = track_h - thumb_h;
             // Position the thumb based on scroll_y / max_scroll_y.
             const vp = self.viewport();
             const max_scroll: u16 = if (self.child_h > vp.h) self.child_h - vp.h else 0;
             const scroll_frac: f32 = if (max_scroll > 0)
                 @as(f32, @floatFromInt(self.scroll_y)) / @as(f32, @floatFromInt(max_scroll))
-            else 0.0;
+            else
+                0.0;
             const start: u16 = @intFromFloat(@round(scroll_frac * @as(f32, @floatFromInt(travel))));
             var row: u16 = 0;
             while (row < track_h) : (row += 1) {
                 const gy = r.y + 1 + row;
                 const is_t = row >= start and row < start + thumb_h;
-                _ = render.drawText(s, gx, gy, gx + 1,
-                    if (is_t) thumb_g else " ",
-                    if (is_t) accent   else track_col);
+                _ = render.drawText(s, gx, gy, gx + 1, if (is_t) thumb_g else " ", if (is_t) accent else track_col);
             }
         }
     }
@@ -508,9 +507,12 @@ pub const ScrollViewer = struct {
         // ▲ up arrow: apex at the top-centre, base along the bottom of the top zone.
         if (arrow_h >= 1) {
             painter.fillTriangle(
-                gx +| gutter_px / 2, r.y,
-                gx, r.y +| arrow_h -| 1,
-                gx +| gutter_px -| 1, r.y +| arrow_h -| 1,
+                gx +| gutter_px / 2,
+                r.y,
+                gx,
+                r.y +| arrow_h -| 1,
+                gx +| gutter_px -| 1,
+                r.y +| arrow_h -| 1,
                 fg,
             );
         }
@@ -518,9 +520,12 @@ pub const ScrollViewer = struct {
         if (r.h > arrow_h) {
             const by = r.y +| r.h -| arrow_h; // top of the bottom arrow zone
             painter.fillTriangle(
-                gx, by,
-                gx +| gutter_px -| 1, by,
-                gx +| gutter_px / 2, r.y +| r.h -| 1,
+                gx,
+                by,
+                gx +| gutter_px -| 1,
+                by,
+                gx +| gutter_px / 2,
+                r.y +| r.h -| 1,
                 fg,
             );
         }
@@ -915,14 +920,26 @@ const Rgba = pixel_surface.Rgba;
 /// A pixel-capable theme (pixel != null ⇒ `paintEngages` true when native_paint is set). Cell tokens
 /// match `theme.default` (black/green identity); `.accent` = yellow (the scrollbar thumb ink).
 const sv_native_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 /// A cell-only theme (pixel == null): `paintEngages` returns false → paintFn is a no-op.
 const sv_cell_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .white,
+    .bevel_dark = .black,
 };
 
 /// A native-paint stub leaf: measures to a FIXED 16×line_height cell-band and, on `paint`, fills its whole

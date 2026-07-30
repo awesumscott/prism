@@ -115,7 +115,8 @@ pub const ColorPicker = struct {
     // ── vtable ────────────────────────────────────────────────────────────────────────────────────
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
-        _ = c; _ = ctx;
+        _ = c;
+        _ = ctx;
         if (avail.w == 0 or avail.h == 0) return .{ .w = 0, .h = 0 };
         return .{
             .w = @min(COLOR_PICKER_W, avail.w),
@@ -124,7 +125,8 @@ pub const ColorPicker = struct {
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c; _ = final;
+        _ = c;
+        _ = final;
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {
@@ -221,10 +223,24 @@ pub const ColorPicker = struct {
     fn onKey(c: *Control, key: u21) bool {
         const self: *ColorPicker = @fieldParentPtr("control", c);
         switch (key) {
-            0xF005, 0xF003 => { self.adjustSelection(1);  return true; }, // Right/Up → next
-            0xF004, 0xF002 => { self.adjustSelection(-1); return true; }, // Left/Down → prev
-            0xF006 => { self.selected = PALETTE[0]; self.control.invalidate(.visual); return true; }, // Home
-            0xF007 => { self.selected = PALETTE[PALETTE.len - 1]; self.control.invalidate(.visual); return true; }, // End
+            0xF005, 0xF003 => {
+                self.adjustSelection(1);
+                return true;
+            }, // Right/Up → next
+            0xF004, 0xF002 => {
+                self.adjustSelection(-1);
+                return true;
+            }, // Left/Down → prev
+            0xF006 => {
+                self.selected = PALETTE[0];
+                self.control.invalidate(.visual);
+                return true;
+            }, // Home
+            0xF007 => {
+                self.selected = PALETTE[PALETTE.len - 1];
+                self.control.invalidate(.visual);
+                return true;
+            }, // End
             else => return false,
         }
     }
@@ -372,8 +388,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .magenta,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .magenta,
     .pixel = .{},
 };
 fn rgbaOf(col: Color, is_bg: bool) Rgba {
@@ -399,7 +421,10 @@ test "ColorPicker native paint: filled swatches + an accent focus ring on the se
     while (x < 36) : (x += 1) {
         var y: u32 = 0;
         while (y < 32) : (y += 1) {
-            if (ps.get(x, y) == accent) { found = true; break; }
+            if (ps.get(x, y) == accent) {
+                found = true;
+                break;
+            }
         }
         if (found) break;
     }
@@ -411,8 +436,14 @@ test "ColorPicker native paint: a cell-only theme does NOT engage (no crash; sur
     cp.control.native_paint = true;
     cp.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 32 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black, // .pixel = null
     };
     try testing.expect(!cp.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 160, 32);

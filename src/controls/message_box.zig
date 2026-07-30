@@ -180,13 +180,13 @@ pub const ModalAction = union(enum) {
 /// Pure: no terminal state read or written — tests may call this directly.
 pub fn classifyKey(key: u21) ModalAction {
     return switch (key) {
-        '\r', '\n', ' ' => .confirm,         // Enter / Space: confirm focused button
-        0x1B            => .cancel,           // Esc: close without pressing a button
-        '\t'            => .{ .move = 1 },   // Tab: next button
-        0x19            => .{ .move = -1 },  // Shift-Tab / back-tab code
-        0xF005, 0xF003  => .{ .move = 1 },   // Right / Down arrow (prism virtual)
-        0xF004, 0xF002  => .{ .move = -1 },  // Left / Up arrow (prism virtual)
-        else            => .ignore,
+        '\r', '\n', ' ' => .confirm, // Enter / Space: confirm focused button
+        0x1B => .cancel, // Esc: close without pressing a button
+        '\t' => .{ .move = 1 }, // Tab: next button
+        0x19 => .{ .move = -1 }, // Shift-Tab / back-tab code
+        0xF005, 0xF003 => .{ .move = 1 }, // Right / Down arrow (prism virtual)
+        0xF004, 0xF002 => .{ .move = -1 }, // Left / Up arrow (prism virtual)
+        else => .ignore,
     };
 }
 
@@ -347,9 +347,9 @@ test "cell renderer: clamps to a narrow surface without overflowing bounds" {
 
 test "moveFocus: wraps forward and backward through a button set" {
     // yes_no_cancel has 3 buttons (indices 0, 1, 2)
-    try testing.expectEqual(@as(usize, 1), moveFocus(.yes_no_cancel, 0, 1));  // 0 → 1
-    try testing.expectEqual(@as(usize, 2), moveFocus(.yes_no_cancel, 1, 1));  // 1 → 2
-    try testing.expectEqual(@as(usize, 0), moveFocus(.yes_no_cancel, 2, 1));  // 2 → 0 (wrap)
+    try testing.expectEqual(@as(usize, 1), moveFocus(.yes_no_cancel, 0, 1)); // 0 → 1
+    try testing.expectEqual(@as(usize, 2), moveFocus(.yes_no_cancel, 1, 1)); // 1 → 2
+    try testing.expectEqual(@as(usize, 0), moveFocus(.yes_no_cancel, 2, 1)); // 2 → 0 (wrap)
     try testing.expectEqual(@as(usize, 2), moveFocus(.yes_no_cancel, 0, -1)); // 0 → 2 (wrap back)
     try testing.expectEqual(@as(usize, 0), moveFocus(.yes_no_cancel, 1, -1)); // 1 → 0
 }
@@ -363,36 +363,36 @@ test "classifyKey: Enter and Space confirm; Esc cancels" {
     try testing.expectEqual(ModalAction.confirm, classifyKey('\r'));
     try testing.expectEqual(ModalAction.confirm, classifyKey('\n'));
     try testing.expectEqual(ModalAction.confirm, classifyKey(' '));
-    try testing.expectEqual(ModalAction.cancel,  classifyKey(0x1B));
+    try testing.expectEqual(ModalAction.cancel, classifyKey(0x1B));
 }
 
 test "classifyKey: Tab moves +1, Shift-Tab moves -1" {
     switch (classifyKey('\t')) {
         .move => |d| try testing.expectEqual(@as(isize, 1), d),
-        else  => return error.WrongVariant,
+        else => return error.WrongVariant,
     }
     switch (classifyKey(0x19)) {
         .move => |d| try testing.expectEqual(@as(isize, -1), d),
-        else  => return error.WrongVariant,
+        else => return error.WrongVariant,
     }
 }
 
 test "classifyKey: arrow virtual keys move focus (Left/Up back, Right/Down forward)" {
     switch (classifyKey(0xF005)) { // Right
         .move => |d| try testing.expectEqual(@as(isize, 1), d),
-        else  => return error.WrongVariant,
+        else => return error.WrongVariant,
     }
     switch (classifyKey(0xF004)) { // Left
         .move => |d| try testing.expectEqual(@as(isize, -1), d),
-        else  => return error.WrongVariant,
+        else => return error.WrongVariant,
     }
     switch (classifyKey(0xF003)) { // Down
         .move => |d| try testing.expectEqual(@as(isize, 1), d),
-        else  => return error.WrongVariant,
+        else => return error.WrongVariant,
     }
     switch (classifyKey(0xF002)) { // Up
         .move => |d| try testing.expectEqual(@as(isize, -1), d),
-        else  => return error.WrongVariant,
+        else => return error.WrongVariant,
     }
 }
 
@@ -411,28 +411,28 @@ test "state machine round-trip: navigate yes_no_cancel by key sequence, confirm"
     const tab = classifyKey('\t');
     switch (tab) {
         .move => |d| focus = moveFocus(buttons, focus, d),
-        else  => {},
+        else => {},
     }
     try testing.expectEqual(@as(usize, 1), focus); // now on No
 
     const tab2 = classifyKey('\t');
     switch (tab2) {
         .move => |d| focus = moveFocus(buttons, focus, d),
-        else  => {},
+        else => {},
     }
     try testing.expectEqual(@as(usize, 2), focus); // now on Cancel
 
     const shift_tab = classifyKey(0x19);
     switch (shift_tab) {
         .move => |d| focus = moveFocus(buttons, focus, d),
-        else  => {},
+        else => {},
     }
     try testing.expectEqual(@as(usize, 1), focus); // back on No
 
     const enter = classifyKey('\r');
     switch (enter) {
         .confirm => try testing.expectEqual(Result.no, resultAt(buttons, focus)),
-        else     => return error.WrongVariant,
+        else => return error.WrongVariant,
     }
 }
 
@@ -557,10 +557,10 @@ test "ModalState + OverlayLayer: modal renders OVER the main tree and overlay st
 
     // ── open the modal ───────────────────────────────────────────────────────────────────
     var modal: ?ModalState = ModalState.init(.{
-        .title   = "Confirm",
-        .text    = "Save changes?",
+        .title = "Confirm",
+        .text = "Save changes?",
         .buttons = .yes_no,
-        .icon    = .warning,
+        .icon = .warning,
     });
 
     // ── frame 2: modal open — renders OVER everything ──────────────────────────────────

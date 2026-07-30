@@ -239,8 +239,14 @@ test "Border: the frame inks from the theme's border token; a swapped theme driv
     }
     // a swapped theme ⇒ its border color reaches the frame cells (the seam, end-to-end)
     const custom = core.Theme{
-        .bg = .black,    .fg = .white, .accent = .yellow, .danger = .red,
-        .hover = .cyan,  .border = .magenta, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .white,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .magenta,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     const d = bd.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     bd.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
@@ -291,12 +297,24 @@ test "Border: theme swap drives the frame — each preset inks its own `border` 
     // Two presets with DISTINCT `border` tokens: the cell frame carries each preset's border, proving the
     // theme drives appearance, not the control — and uniformly (tl and br are the SAME color, not two-tone).
     const dark = core.Theme{
-        .bg = .black,        .fg = .green,   .accent = .yellow, .danger = .red,
-        .hover = .cyan,      .border = .green, .bevel_light = .cyan, .bevel_dark = .blue,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .cyan,
+        .bevel_dark = .blue,
     };
     const bright = core.Theme{
-        .bg = .white,        .fg = .black,   .accent = .blue, .danger = .red,
-        .hover = .cyan,      .border = .magenta, .bevel_light = .yellow, .bevel_dark = .blue,
+        .bg = .white,
+        .fg = .black,
+        .accent = .blue,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .magenta,
+        .bevel_light = .yellow,
+        .bevel_dark = .blue,
     };
     inline for (.{ .{ &dark, core.Color.green }, .{ &bright, core.Color.magenta } }) |case| {
         var s = try Surface.init(testing.allocator, d.w, d.h);
@@ -335,8 +353,14 @@ const paletteIndex = pixel_surface.paletteIndex;
 
 // A pixel-capable theme with DISTINCT bevel tokens so each pixel edge is identifiable.
 const native_test_theme = core.Theme{
-    .bg = .black,    .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan,  .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{}, // pixel metrics at defaults ⇒ native paint is theme-eligible
 };
 fn rgbaOf(col: Color) Rgba {
@@ -382,8 +406,14 @@ test "Border native paint: a cell-only theme does NOT engage (no crash; surface 
     bd.control.native_paint = true;
     bd.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 24 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black, // .pixel = null
     };
     try testing.expect(!bd.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 24 });

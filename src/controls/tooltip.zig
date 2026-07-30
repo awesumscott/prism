@@ -256,8 +256,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 fn rgbaOf(col: Color, is_bg: bool) Rgba {
@@ -275,7 +281,7 @@ test "Tooltip native paint: a raised bevel frame + the advisory text inked fg (t
     // Raised bevel: lit top/left, shadow bottom/right.
     const lit = rgbaOf(.cyan, false);
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct);
-    try testing.expectEqual(lit, ps.get(0, 0));  // lit top-left
+    try testing.expectEqual(lit, ps.get(0, 0)); // lit top-left
     try testing.expectEqual(shadow, ps.get(63, 23)); // shadow bottom-right (calculated)
     // The advisory text inks fg (green) somewhere in the interior.
     const fg = rgbaOf(.green, false);
@@ -284,7 +290,10 @@ test "Tooltip native paint: a raised bevel frame + the advisory text inked fg (t
     while (y < 20 and !found) : (y += 1) {
         var x: u32 = 4;
         while (x < 60) : (x += 1) {
-            if (ps.get(x, y) == fg) { found = true; break; }
+            if (ps.get(x, y) == fg) {
+                found = true;
+                break;
+            }
         }
     }
     try testing.expect(found);
@@ -295,8 +304,14 @@ test "Tooltip native paint: a cell-only theme does NOT engage (no crash; surface
     tip.control.native_paint = true;
     tip.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black, // .pixel = null
     };
     try testing.expect(!tip.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 64, 24);

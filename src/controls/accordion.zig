@@ -513,8 +513,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 fn rgbaOf(col: Color, is_bg: bool) Rgba {
@@ -534,7 +540,7 @@ test "Accordion native paint: a header strip draws a raised bevel + the title (t
     hdr.paint(&painter, hdr.rect, &native_test_theme);
     // Raised bevel: lit top/left, shadow bottom/right.
     const lit = rgbaOf(.cyan, false); // bevel_light
-    try testing.expectEqual(lit, ps.get(0, 0));   // lit top-left
+    try testing.expectEqual(lit, ps.get(0, 0)); // lit top-left
     try testing.expectEqual(pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct), ps.get(159, 19)); // shadow bottom-right (calculated)
     // The title inks fg (green) somewhere in the strip.
     const fg = rgbaOf(.green, false);
@@ -543,7 +549,10 @@ test "Accordion native paint: a header strip draws a raised bevel + the title (t
     while (y < 20 and !found) : (y += 1) {
         var x: u32 = 0;
         while (x < 160) : (x += 1) {
-            if (ps.get(x, y) == fg) { found = true; break; }
+            if (ps.get(x, y) == fg) {
+                found = true;
+                break;
+            }
         }
     }
     try testing.expect(found);
@@ -580,8 +589,14 @@ test "Accordion native paint: a cell-only theme does NOT engage (no crash; surfa
     secs[0].header_ctrl.rect = .{ .x = 0, .y = 0, .w = 160, .h = 20 };
     secs[0].content.rect = .{ .x = 0, .y = 20, .w = 160, .h = 40 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black, // .pixel = null
     };
     try testing.expect(!acc.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 160, 80);

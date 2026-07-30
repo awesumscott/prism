@@ -598,10 +598,14 @@ pub const LabelField = struct {
         const self: *const LabelField = @fieldParentPtr("control", c);
         return .{ .kind = .label, .text = self.text };
     }
-    fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size { return .{}; }
+    fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size {
+        return .{};
+    }
     fn arrangeFn(_: *Control, _: Rect) void {}
     fn renderFn(_: *const Control, _: *Surface) void {}
-    fn childrenFn(_: *const Control) []const *Control { return &.{}; }
+    fn childrenFn(_: *const Control) []const *Control {
+        return &.{};
+    }
 };
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
@@ -738,14 +742,14 @@ test "TreeView native pointer: pixel y resolves to the correct row via nat_lh di
     // inner_rel = 16 − 6 = 10; rel = 10 / 8 = 1 → row 1.
     try testing.expect(prism_pointerDown(&tv.control, 5, 16, .{}) != null);
     try testing.expectEqual(@as(usize, 1), tv.cursor); // cursor moved to row 1
-    try testing.expect(roots[1].expanded);             // branch toggled (mirrors Enter on cursor row)
+    try testing.expect(roots[1].expanded); // branch toggled (mirrors Enter on cursor row)
 
     // Click inside row 0 ("one", a leaf): y = pad + 0×lh + 4 = 6 + 4 = 10.
     // After the expand "two" is still row 1 (one, two, child, three ordering); "one" is still row 0.
     // inner_rel = 10 − 6 = 4; rel = 4 / 8 = 0 → row 0.
     try testing.expect(prism_pointerDown(&tv.control, 5, 10, .{}) != null);
     try testing.expectEqual(@as(usize, 0), tv.cursor); // cursor moved back to row 0
-    try testing.expect(!roots[0].expanded);             // leaf — expanded stays false
+    try testing.expect(!roots[0].expanded); // leaf — expanded stays false
 
     // A click at y=2 (inside the top frame, rect.y=0, rel_raw=2 < pad=6): onPointer no-ops.
     // pointerDown still returns the hit control (it's inside the rect), but the cursor is unchanged.
@@ -1086,8 +1090,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 
@@ -1143,8 +1153,14 @@ test "TreeView native paint: a cell-only theme (pixel == null) does NOT engage (
     tv.control.native_paint = true;
     tv.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 96 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     try testing.expect(!tv.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 160, 96);

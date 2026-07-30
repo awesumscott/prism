@@ -360,13 +360,25 @@ pub const SplitView = struct {
         const self: *SplitView = @fieldParentPtr("control", c);
         switch (self.orientation) {
             .horizontal => switch (key) {
-                0xF004 => { self.setRatio(self.ratio - self.step); return true; }, // Left
-                0xF005 => { self.setRatio(self.ratio + self.step); return true; }, // Right
+                0xF004 => {
+                    self.setRatio(self.ratio - self.step);
+                    return true;
+                }, // Left
+                0xF005 => {
+                    self.setRatio(self.ratio + self.step);
+                    return true;
+                }, // Right
                 else => {},
             },
             .vertical => switch (key) {
-                0xF003 => { self.setRatio(self.ratio - self.step); return true; }, // Up
-                0xF002 => { self.setRatio(self.ratio + self.step); return true; }, // Down
+                0xF003 => {
+                    self.setRatio(self.ratio - self.step);
+                    return true;
+                }, // Up
+                0xF002 => {
+                    self.setRatio(self.ratio + self.step);
+                    return true;
+                }, // Down
                 else => {},
             },
         }
@@ -834,8 +846,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black,    .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan,  .border = .magenta, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .magenta,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 fn rgbaOf(col: Color) Rgba {
@@ -891,8 +909,14 @@ test "SplitView native paint: a cell-only theme does NOT engage (no crash; surfa
     sv.control.native_paint = true;
     sv.control.rect = .{ .x = 0, .y = 0, .w = 40, .h = 24 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .magenta, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .magenta,
+        .bevel_light = .white,
+        .bevel_dark = .black, // .pixel = null
     };
     try testing.expect(!sv.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 40, .h = 24 });

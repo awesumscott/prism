@@ -246,10 +246,19 @@ pub const TableView = struct {
     /// Rebuild the sort permutation for the current sort_col / sort_asc. Identity if sort_col is null.
     fn rebuildPerm(self: *TableView) void {
         const n = self.rows.len;
-        if (n == 0) { self.perm = null; return; }
-        const sc = self.sort_col orelse { self.perm = null; return; };
+        if (n == 0) {
+            self.perm = null;
+            return;
+        }
+        const sc = self.sort_col orelse {
+            self.perm = null;
+            return;
+        };
         // Allocate (arena-backed; leaks intentionally, like items/kids).
-        const p = self.alloc.alloc(usize, n) catch { self.perm = null; return; };
+        const p = self.alloc.alloc(usize, n) catch {
+            self.perm = null;
+            return;
+        };
         for (p, 0..) |*v, i| v.* = i;
         const SortCtx = struct {
             asc: bool,
@@ -716,10 +725,14 @@ pub const CellField = struct {
         const self: *const CellField = @fieldParentPtr("control", c);
         return .{ .kind = .edit, .text = self.text };
     }
-    fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size { return .{}; }
+    fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size {
+        return .{};
+    }
     fn arrangeFn(_: *Control, _: Rect) void {}
     fn renderFn(_: *const Control, _: *Surface) void {}
-    fn childrenFn(_: *const Control) []const *Control { return &.{}; }
+    fn childrenFn(_: *const Control) []const *Control {
+        return &.{};
+    }
 };
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
@@ -882,8 +895,8 @@ test "TableView: clickHeader sorts ascending on first click; descending on secon
     const cols = [_]Column{ .{ .title = "Name", .width = 8 }, .{ .title = "Score", .width = 5 } };
     const rows = [_][]const []const u8{
         &.{ "charlie", "30" },
-        &.{ "alice",   "10" },
-        &.{ "bob",     "20" },
+        &.{ "alice", "10" },
+        &.{ "bob", "20" },
     };
     var tbl = try TableView.init(a, &cols, &rows);
     // no sort by default: display order = data order
@@ -1193,7 +1206,7 @@ test "TableView: .field child carries empty text for missing cells (ragged rows)
     try testing.expectEqual(@as(usize, 3), fields.len); // one field per column, even if cell is absent
     try testing.expectEqualStrings("x", fields[0].vtable.widget.?(fields[0]).text); // present
     try testing.expectEqualStrings("y", fields[1].vtable.widget.?(fields[1]).text); // present
-    try testing.expectEqualStrings("",  fields[2].vtable.widget.?(fields[2]).text); // missing → ""
+    try testing.expectEqualStrings("", fields[2].vtable.widget.?(fields[2]).text); // missing → ""
 }
 
 // ── S9: native pixel paint — TableView (sunken grid + raised header + selection highlight) ──────────
@@ -1204,8 +1217,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 
@@ -1260,8 +1279,14 @@ test "TableView native paint: a cell-only theme (pixel == null) does NOT engage 
     tbl.control.native_paint = true;
     tbl.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 64 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .blue, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .blue,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     try testing.expect(!tbl.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 160, 64);
@@ -1640,7 +1665,10 @@ test "TableView native virt: cursor-follow scrolls the window; the cursor row pa
     var found = false;
     var x: u32 = pad;
     while (x < 390) : (x += 1) {
-        if (ps.get(x, cur_y) == accent) { found = true; break; }
+        if (ps.get(x, cur_y) == accent) {
+            found = true;
+            break;
+        }
     }
     try testing.expect(found); // the cursor row is rendered within the viewport — reachable, not clipped off
 

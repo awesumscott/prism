@@ -409,8 +409,14 @@ test "StackPanel(vertical): Center alignment applies on the width (cross) axis" 
 
 // A theme with density.gap = 1 (mirroring the `classic` preset's contract).
 const sp_dense_theme = core.Theme{
-    .bg = .white, .fg = .black, .accent = .blue, .danger = .red,
-    .hover = .cyan, .border = .black, .bevel_light = .white, .bevel_dark = .black,
+    .bg = .white,
+    .fg = .black,
+    .accent = .blue,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .black,
+    .bevel_light = .white,
+    .bevel_dark = .black,
     .density = .{ .pad = 1, .gap = 1 },
 };
 
@@ -472,8 +478,14 @@ test "StackPanel: explicit spacing=2 wins over theme density (non-breaking)" {
 // ── fillBackground tests ─────────────────────────────────────────────────────────────────────────
 
 const sp_blue_theme = core.Theme{
-    .bg = .blue, .fg = .white, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .white, .bevel_light = .white, .bevel_dark = .black,
+    .bg = .blue,
+    .fg = .white,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .white,
+    .bevel_light = .white,
+    .bevel_dark = .black,
 };
 
 test "StackPanel: render fills background with surface theme.bg before children" {

@@ -415,7 +415,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
                     break :blk true;
                 },
                 // ── plain navigation (collapses selection) ──────────────────────────────────────────
-                0xF004 => self.caretLeft(),  // Left arrow
+                0xF004 => self.caretLeft(), // Left arrow
                 0xF005 => self.caretRight(), // Right arrow
                 0xF006 => blk: { // Home: start of buffer in single-line; start of current line in multi-line
                     self.caret = if (self.multiline) self.lineStart(self.caret) else 0;
@@ -430,7 +430,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
                     break :blk true;
                 },
                 // ── shift-navigation (extends selection) ───────────────────────────────────────────
-                0xF008 => self.selLeft(),  // Shift-Left
+                0xF008 => self.selLeft(), // Shift-Left
                 0xF009 => self.selRight(), // Shift-Right
                 0xF00A => blk: { // Shift-Home: to line-start in multiline; buffer-start in single-line
                     self.startOrExtendSel();
@@ -560,7 +560,9 @@ pub fn TextInputTyped(comptime cap: usize) type {
         fn renderRow(
             self: *const Self,
             s: *Surface,
-            x0: u16, y: u16, end: u16,
+            x0: u16,
+            y: u16,
+            end: u16,
             col: Color,
             byte_start: usize,
             byte_end: usize,
@@ -1126,7 +1128,7 @@ test "TextInput: typing replaces selection" {
     _ = ti.control.on_key.?(&ti.control, 0xF006); // Home → caret=0
     _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right: sel 0..1
     _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right: sel 0..2
-    _ = ti.control.on_key.?(&ti.control, 'X');    // replace AB with X
+    _ = ti.control.on_key.?(&ti.control, 'X'); // replace AB with X
     try testing.expectEqualStrings("XCDE", ti.slice());
     try testing.expectEqual(@as(usize, 1), ti.caret);
     try testing.expect(ti.sel_anchor == null);
@@ -1229,14 +1231,14 @@ test "TextInput: Ctrl-C copies selection; Ctrl-V pastes" {
     _ = ti.control.on_key.?(&ti.control, 0xF006); // Home → 0
     _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right ×2 → sel 0..2 (HE)
     _ = ti.control.on_key.?(&ti.control, 0xF009);
-    _ = ti.control.on_key.?(&ti.control, 0x03);   // Ctrl-C: copy "HE"
+    _ = ti.control.on_key.?(&ti.control, 0x03); // Ctrl-C: copy "HE"
 
     try testing.expectEqual(@as(usize, 2), TextInput.clipboard_len);
     try testing.expectEqualStrings("HE", TextInput.clipboard_buf[0..TextInput.clipboard_len]);
 
     // Move to end, paste
     _ = ti.control.on_key.?(&ti.control, 0xF007); // End → caret=5, sel cleared
-    _ = ti.control.on_key.?(&ti.control, 0x16);   // Ctrl-V: paste "HE"
+    _ = ti.control.on_key.?(&ti.control, 0x16); // Ctrl-V: paste "HE"
     try testing.expectEqualStrings("HELLOHE", ti.slice());
     try testing.expectEqual(@as(usize, 7), ti.caret);
 }
@@ -1249,7 +1251,7 @@ test "TextInput: Ctrl-X cuts selection to clipboard" {
     _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right ×3 → sel 0..3 (ABC)
     _ = ti.control.on_key.?(&ti.control, 0xF009);
     _ = ti.control.on_key.?(&ti.control, 0xF009);
-    _ = ti.control.on_key.?(&ti.control, 0x18);   // Ctrl-X: cut
+    _ = ti.control.on_key.?(&ti.control, 0x18); // Ctrl-X: cut
 
     try testing.expectEqualStrings("ABC", TextInput.clipboard_buf[0..TextInput.clipboard_len]);
     try testing.expectEqualStrings("DE", ti.slice());
@@ -1265,7 +1267,7 @@ test "TextInput: Ctrl-V with selection replaces selection with clipboard" {
     _ = ti.control.on_key.?(&ti.control, 0xF006); // Home
     _ = ti.control.on_key.?(&ti.control, 0xF009); // Shift-Right ×2
     _ = ti.control.on_key.?(&ti.control, 0xF009);
-    _ = ti.control.on_key.?(&ti.control, 0x03);   // Ctrl-C: clipboard = "ZZ"
+    _ = ti.control.on_key.?(&ti.control, 0x03); // Ctrl-C: clipboard = "ZZ"
 
     // In a fresh input, select the middle char and paste
     var ti2 = TextInput.init();
@@ -1273,7 +1275,7 @@ test "TextInput: Ctrl-V with selection replaces selection with clipboard" {
     _ = ti2.control.on_key.?(&ti2.control, 0xF006); // Home → caret=0
     _ = ti2.control.on_key.?(&ti2.control, 0xF005); // Right → caret=1
     _ = ti2.control.on_key.?(&ti2.control, 0xF009); // Shift-Right: sel 1..2 (B)
-    _ = ti2.control.on_key.?(&ti2.control, 0x16);   // Ctrl-V: replace B with "ZZ"
+    _ = ti2.control.on_key.?(&ti2.control, 0x16); // Ctrl-V: replace B with "ZZ"
     try testing.expectEqualStrings("AZZC", ti2.slice());
     try testing.expectEqual(@as(usize, 3), ti2.caret);
 }
@@ -1482,8 +1484,14 @@ const paletteIndex = pixel_surface.paletteIndex;
 
 // Distinct bevel/accent/fg colors so each pixel edge is identifiable; pixel metrics enabled.
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 
@@ -1542,8 +1550,14 @@ test "TextInput native paint: a cell-only theme (pixel == null) does NOT engage 
     ti.control.native_paint = true;
     ti.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     try testing.expect(!ti.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
@@ -1603,8 +1617,8 @@ test "TextInput native paint: caret x tracks cursor index (not always end-of-tex
     //   Caret at home: '|' is at x=6 → '|' col-0 NOT lit → bg (black).
     const accent_rgba: Rgba = rgbaOf(.yellow);
     const bg_rgba: Rgba = 0x000000;
-    try testing.expectEqual(accent_rgba, ps_end.get(6, 8));  // 'A' at x=6, col 0 row 2 lit
-    try testing.expectEqual(bg_rgba,     ps_home.get(6, 8)); // '|' at x=6, col 0 row 2 NOT lit
+    try testing.expectEqual(accent_rgba, ps_end.get(6, 8)); // 'A' at x=6, col 0 row 2 lit
+    try testing.expectEqual(bg_rgba, ps_home.get(6, 8)); // '|' at x=6, col 0 row 2 NOT lit
 }
 
 test "TextInput native paint: selection range is highlighted with accent fill" {
@@ -1631,7 +1645,7 @@ test "TextInput native paint: selection range is highlighted with accent fill" {
     //   'B' col 0 row 2 NOT lit → background = accent_fill (yellow). ✓
     // 'C' at x=22 (post-sel, normal text): 'C' glyph row 2 = 0xC0 → col 0 IS lit → accent. ✓
     const accent: Rgba = rgbaOf(.yellow); // = 0xAA5500 both as ink and as fill in default palette
-    try testing.expectEqual(accent, ps.get(6,  8)); // 'A' col 0 row 2 lit (pre-sel, accent ink)
+    try testing.expectEqual(accent, ps.get(6, 8)); // 'A' col 0 row 2 lit (pre-sel, accent ink)
     try testing.expectEqual(accent, ps.get(14, 8)); // 'B' col 0 row 2 NOT lit → accent_fill bg
     try testing.expectEqual(accent, ps.get(22, 8)); // 'C' col 0 row 2 lit (post-sel, accent ink)
 

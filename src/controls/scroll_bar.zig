@@ -140,21 +140,45 @@ pub const ScrollBar = struct {
         const page = self.thumbRatio();
         switch (key) {
             0xF003 => { // Up
-                if (is_vert) { self.adjust(-step); return true; }
+                if (is_vert) {
+                    self.adjust(-step);
+                    return true;
+                }
             },
             0xF002 => { // Down
-                if (is_vert) { self.adjust(step); return true; }
+                if (is_vert) {
+                    self.adjust(step);
+                    return true;
+                }
             },
             0xF004 => { // Left
-                if (!is_vert) { self.adjust(-step); return true; }
+                if (!is_vert) {
+                    self.adjust(-step);
+                    return true;
+                }
             },
             0xF005 => { // Right
-                if (!is_vert) { self.adjust(step); return true; }
+                if (!is_vert) {
+                    self.adjust(step);
+                    return true;
+                }
             },
-            0xF006 => { self.setValue(0.0); return true; }, // Home
-            0xF007 => { self.setValue(1.0); return true; }, // End
-            0x21   => { self.adjust(-page); return true; }, // PageUp
-            0x22   => { self.adjust(page);  return true; }, // PageDown
+            0xF006 => {
+                self.setValue(0.0);
+                return true;
+            }, // Home
+            0xF007 => {
+                self.setValue(1.0);
+                return true;
+            }, // End
+            0x21 => {
+                self.adjust(-page);
+                return true;
+            }, // PageUp
+            0x22 => {
+                self.adjust(page);
+                return true;
+            }, // PageDown
             '\t', 0x1B => return false, // pass through
             else => {},
         }
@@ -181,19 +205,19 @@ pub const ScrollBar = struct {
         const self: *const ScrollBar = @fieldParentPtr("control", c);
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
-        const accent    = s.theme.color(.accent);
+        const accent = s.theme.color(.accent);
         const track_col = s.theme.color(.border);
-        const fg_col    = s.theme.color(.fg);
+        const fg_col = s.theme.color(.fg);
         switch (self.orientation) {
-            .vertical   => renderVertical(self, s, r, accent, track_col, fg_col),
+            .vertical => renderVertical(self, s, r, accent, track_col, fg_col),
             .horizontal => renderHorizontal(self, s, r, accent, track_col, fg_col),
         }
     }
 
     fn renderVertical(self: *const ScrollBar, s: *Surface, r: Rect, accent: Color, track_col: Color, fg_col: Color) void {
         const uni = core.glyphs.current() == .unicode;
-        const up_g:    []const u8 = if (uni) "▲" else "^";
-        const dn_g:    []const u8 = if (uni) "▼" else "v";
+        const up_g: []const u8 = if (uni) "▲" else "^";
+        const dn_g: []const u8 = if (uni) "▼" else "v";
         const thumb_g: []const u8 = if (uni) "█" else "#";
 
         _ = render.drawText(s, r.x, r.y, r.x + 1, up_g, fg_col);
@@ -203,23 +227,21 @@ pub const ScrollBar = struct {
         if (r.h >= 3) {
             const track_h: u16 = r.h - 2;
             const thumb_h = thumbLen(self.thumbRatio(), track_h);
-            const travel  = track_h - thumb_h;
+            const travel = track_h - thumb_h;
             const start: u16 = @intFromFloat(@round(self.currentValue() * @as(f32, @floatFromInt(travel))));
             var row: u16 = 0;
             while (row < track_h) : (row += 1) {
                 const y = r.y + 1 + row;
                 const is_t = row >= start and row < start + thumb_h;
-                _ = render.drawText(s, r.x, y, r.x + 1,
-                    if (is_t) thumb_g else " ",
-                    if (is_t) accent  else track_col);
+                _ = render.drawText(s, r.x, y, r.x + 1, if (is_t) thumb_g else " ", if (is_t) accent else track_col);
             }
         }
     }
 
     fn renderHorizontal(self: *const ScrollBar, s: *Surface, r: Rect, accent: Color, track_col: Color, fg_col: Color) void {
         const uni = core.glyphs.current() == .unicode;
-        const lt_g:    []const u8 = if (uni) "◀" else "<";
-        const rt_g:    []const u8 = if (uni) "▶" else ">";
+        const lt_g: []const u8 = if (uni) "◀" else "<";
+        const rt_g: []const u8 = if (uni) "▶" else ">";
         const thumb_g: []const u8 = if (uni) "█" else "=";
         const track_g: []const u8 = "-";
 
@@ -230,15 +252,13 @@ pub const ScrollBar = struct {
         if (r.w >= 3) {
             const track_w: u16 = r.w - 2;
             const thumb_w = thumbLen(self.thumbRatio(), track_w);
-            const travel  = track_w - thumb_w;
+            const travel = track_w - thumb_w;
             const start: u16 = @intFromFloat(@round(self.currentValue() * @as(f32, @floatFromInt(travel))));
             var col: u16 = 0;
             while (col < track_w) : (col += 1) {
                 const x = r.x + 1 + col;
                 const is_t = col >= start and col < start + thumb_w;
-                _ = render.drawText(s, x, r.y, x + 1,
-                    if (is_t) thumb_g else track_g,
-                    if (is_t) accent   else track_col);
+                _ = render.drawText(s, x, r.y, x + 1, if (is_t) thumb_g else track_g, if (is_t) accent else track_col);
             }
         }
     }
@@ -310,9 +330,15 @@ pub const ScrollBar = struct {
             const off: u32 = @intFromFloat(@round(std.math.clamp(self.currentValue(), 0.0, 1.0) * @as(f32, @floatFromInt(travel))));
             const face = painter.resolveColor(theme.color(.bg), true);
             const thumb_rect = if (is_vert) PixelRect{
-                .x = r.x, .y = r.y +| btn +| off, .w = r.w, .h = thumb_len,
+                .x = r.x,
+                .y = r.y +| btn +| off,
+                .w = r.w,
+                .h = thumb_len,
             } else PixelRect{
-                .x = r.x +| btn +| off, .y = r.y, .w = thumb_len, .h = r.h,
+                .x = r.x +| btn +| off,
+                .y = r.y,
+                .w = thumb_len,
+                .h = r.h,
             };
             painter.fillRect(thumb_rect, face);
             painter.bevelFrame(thumb_rect, light, dark, bw);
@@ -376,8 +402,8 @@ test "ScrollBar: thumb position at value=0 is start; value=1 is end (vertical)" 
     const travel: u16 = track_h - thumb_h;
     const start0: u16 = @intFromFloat(@round(0.0 * @as(f32, @floatFromInt(travel))));
     const start1: u16 = @intFromFloat(@round(1.0 * @as(f32, @floatFromInt(travel))));
-    try testing.expectEqual(@as(u16, 0),     start0);
-    try testing.expectEqual(travel,          start1);
+    try testing.expectEqual(@as(u16, 0), start0);
+    try testing.expectEqual(travel, start1);
     // thumb cannot extend past end of track
     try testing.expect(start1 + thumb_h <= track_h);
 }
@@ -528,8 +554,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 
@@ -573,8 +605,14 @@ test "ScrollBar native paint: a cell-only theme (pixel == null) does NOT engage 
     sb.control.native_paint = true;
     sb.control.rect = .{ .x = 0, .y = 0, .w = 16, .h = 120 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     try testing.expect(!sb.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 120 });

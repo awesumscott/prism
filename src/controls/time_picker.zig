@@ -33,7 +33,7 @@ const Field = enum { hour, minute };
 
 pub const TimePicker = struct {
     control: Control,
-    hour: u8 = 0,   // 0–23
+    hour: u8 = 0, // 0–23
     minute: u8 = 0, // 0–59
     /// Which field is currently active for key input.
     active: Field = .hour,
@@ -84,11 +84,17 @@ pub const TimePicker = struct {
     }
 
     pub fn unbindHour(self: *TimePicker) void {
-        if (self.hour_sig) |s| { s.unsubscribe(&self.control); self.hour_sig = null; }
+        if (self.hour_sig) |s| {
+            s.unsubscribe(&self.control);
+            self.hour_sig = null;
+        }
     }
 
     pub fn unbindMinute(self: *TimePicker) void {
-        if (self.minute_sig) |s| { s.unsubscribe(&self.control); self.minute_sig = null; }
+        if (self.minute_sig) |s| {
+            s.unsubscribe(&self.control);
+            self.minute_sig = null;
+        }
     }
 
     pub fn currentHour(self: *const TimePicker) u8 {
@@ -144,7 +150,8 @@ pub const TimePicker = struct {
     // ── vtable ────────────────────────────────────────────────────────────────────────────────────
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
-        _ = c; _ = ctx;
+        _ = c;
+        _ = ctx;
         if (avail.w == 0 or avail.h == 0) return .{ .w = 0, .h = 0 };
         return .{
             .w = @min(TIME_PICKER_W, avail.w),
@@ -153,7 +160,8 @@ pub const TimePicker = struct {
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c; _ = final;
+        _ = c;
+        _ = final;
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {
@@ -186,8 +194,14 @@ pub const TimePicker = struct {
         x = render.drawText(s, x, r.y, end_x, " ", base);
 
         const tier = glyphs.current();
-        const up_g: []const u8 = switch (tier) { .ascii7 => "^", .cp437, .unicode => "\xe2\x96\xb2" };
-        const dn_g: []const u8 = switch (tier) { .ascii7 => "v", .cp437, .unicode => "\xe2\x96\xbc" };
+        const up_g: []const u8 = switch (tier) {
+            .ascii7 => "^",
+            .cp437, .unicode => "\xe2\x96\xb2",
+        };
+        const dn_g: []const u8 = switch (tier) {
+            .ascii7 => "v",
+            .cp437, .unicode => "\xe2\x96\xbc",
+        };
         x = render.drawText(s, x, r.y, end_x, up_g, border);
         _ = render.drawText(s, x, r.y, end_x, dn_g, border);
     }
@@ -269,10 +283,12 @@ pub const TimePicker = struct {
                 return false; // pass to FocusRing
             },
             0xF003, 0xF005 => { // Up / Right → increment
-                self.adjustActive(1); return true;
+                self.adjustActive(1);
+                return true;
             },
             0xF002, 0xF004 => { // Down / Left → decrement
-                self.adjustActive(-1); return true;
+                self.adjustActive(-1);
+                return true;
             },
             0xF006 => { // Home → zero the active field
                 if (self.active == .hour) self.setHour(0) else self.setMinute(0);
@@ -331,7 +347,7 @@ test "TimePicker: adjustActive wraps at both ends (hour field)" {
     tp.active = .hour;
     tp.adjustActive(-1); // 0 - 1 wraps to 23
     try testing.expectEqual(@as(u8, 23), tp.currentHour());
-    tp.adjustActive(1);  // 23 + 1 wraps to 0
+    tp.adjustActive(1); // 23 + 1 wraps to 0
     try testing.expectEqual(@as(u8, 0), tp.currentHour());
 }
 
@@ -340,7 +356,7 @@ test "TimePicker: adjustActive wraps at both ends (minute field)" {
     tp.active = .minute;
     tp.adjustActive(-1); // 0 - 1 wraps to 59
     try testing.expectEqual(@as(u8, 59), tp.currentMinute());
-    tp.adjustActive(1);  // 59 + 1 wraps to 0
+    tp.adjustActive(1); // 59 + 1 wraps to 0
     try testing.expectEqual(@as(u8, 0), tp.currentMinute());
 }
 
@@ -377,7 +393,9 @@ test "TimePicker: on_change fires on hour + minute change, not on same value" {
         fn f(c: *Control, h: u8, m: u8, ctx: ?*anyopaque) void {
             _ = c;
             const cx: *Ctx = @ptrCast(@alignCast(ctx.?));
-            cx.last_h = h; cx.last_m = m; cx.count += 1;
+            cx.last_h = h;
+            cx.last_m = m;
+            cx.count += 1;
         }
     }.f;
     tp.control.ctx = &ctx_data;
@@ -441,8 +459,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 fn rgbaOf(col: Color, is_bg: bool) Rgba {
@@ -468,7 +492,10 @@ test "TimePicker native paint: a sunken field + the formatted time inked (the de
     while (y < 16 and !found) : (y += 1) {
         var x: u32 = 0;
         while (x < 80) : (x += 1) {
-            if (ps.get(x, y) == fg) { found = true; break; }
+            if (ps.get(x, y) == fg) {
+                found = true;
+                break;
+            }
         }
     }
     try testing.expect(found);
@@ -479,8 +506,14 @@ test "TimePicker native paint: a cell-only theme does NOT engage (no crash; surf
     tp.control.native_paint = true;
     tp.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black, // .pixel = null
     };
     try testing.expect(!tp.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 120, 24);

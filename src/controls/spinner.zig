@@ -153,7 +153,7 @@ pub const Spinner = struct {
         // 8 clock positions (unit offsets ×, ÷ by the cell radius) — the frame index picks one.
         const radius: u32 = if (cell > 4) cell / 2 - 1 else 1;
         const offs = [8][2]i32{
-            .{ 0, -1 }, .{ 1, -1 }, .{ 1, 0 }, .{ 1, 1 },
+            .{ 0, -1 }, .{ 1, -1 }, .{ 1, 0 },  .{ 1, 1 },
             .{ 0, 1 },  .{ -1, 1 }, .{ -1, 0 }, .{ -1, -1 },
         };
         const idx = self.frame % offs.len;
@@ -298,8 +298,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 fn rgbaOf(col: Color, is_bg: bool) Rgba {
@@ -321,7 +327,10 @@ test "Spinner native paint: the current frame draws an accent throbber mark (the
     while (y < 16 and !found) : (y += 1) {
         var x: u32 = 0;
         while (x < 16) : (x += 1) {
-            if (ps.get(x, y) == accent) { found = true; break; }
+            if (ps.get(x, y) == accent) {
+                found = true;
+                break;
+            }
         }
     }
     try testing.expect(found);
@@ -334,8 +343,14 @@ test "Spinner native paint: a cell-only theme does NOT engage (no crash; surface
     sp.control.native_paint = true;
     sp.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 16 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black, // .pixel = null
     };
     try testing.expect(!sp.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 16 });

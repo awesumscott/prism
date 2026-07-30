@@ -237,8 +237,14 @@ const paletteIndex = pixel_surface.paletteIndex;
 const Color = core.Color;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 fn rgbaOf(c: Color, is_bg: bool) Rgba {
@@ -269,8 +275,14 @@ test "Separator native paint: a cell-only theme (pixel == null) does NOT engage 
     sep.control.native_paint = true;
     sep.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 8 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .blue, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .blue,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     try testing.expect(!sep.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 32, 8);

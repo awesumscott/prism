@@ -884,14 +884,26 @@ const psx = pixel_surface;
 /// A minimal pixel-capable theme for the paint tests: `pixel = .{}` (non-null) so `paintEngages` returns
 /// true when `native_paint = true`. Cell tokens match `theme.default` (black/green identity).
 const paint_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .white,
+    .bevel_dark = .black,
     .pixel = .{}, // non-null ⇒ pixel-capable ⇒ paintEngages() is true when native_paint=true
 };
 /// A cell-only theme (same tokens, pixel=null): `paintEngages` returns false → paintFn is a no-op.
 const cell_only_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .white,
+    .bevel_dark = .black,
 };
 
 /// Check that AT LEAST one pixel in `pixels` is non-zero (non-background — a glyph was drawn).
@@ -1033,8 +1045,12 @@ test "RemotePane: paintFn cap-gate — owner view has MORE pixel content than pu
     pane_pub.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     var pixels_pub = [_]u32{0} ** (PX_W * PX_H);
     var ps_pub = psx.PixelSurface{
-        .pixels = &pixels_pub, .width = PX_W, .height = PX_H, .pitch = PX_W,
-        .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics,
+        .pixels = &pixels_pub,
+        .width = PX_W,
+        .height = PX_H,
+        .pitch = PX_W,
+        .theme = &psx.default_pixel_theme,
+        .metrics = psx.font8x8_metrics,
     };
     var painter_pub = psx.PixelPainter.init(&ps_pub, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     pane_pub.control.paint(&painter_pub, pane_pub.control.rect, &paint_test_theme);
@@ -1048,8 +1064,12 @@ test "RemotePane: paintFn cap-gate — owner view has MORE pixel content than pu
     pane_own.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     var pixels_own = [_]u32{0} ** (PX_W * PX_H);
     var ps_own = psx.PixelSurface{
-        .pixels = &pixels_own, .width = PX_W, .height = PX_H, .pitch = PX_W,
-        .theme = &psx.default_pixel_theme, .metrics = psx.font8x8_metrics,
+        .pixels = &pixels_own,
+        .width = PX_W,
+        .height = PX_H,
+        .pitch = PX_W,
+        .theme = &psx.default_pixel_theme,
+        .metrics = psx.font8x8_metrics,
     };
     var painter_own = psx.PixelPainter.init(&ps_own, .{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
     pane_own.control.paint(&painter_own, pane_own.control.rect, &paint_test_theme);
@@ -1057,8 +1077,12 @@ test "RemotePane: paintFn cap-gate — owner view has MORE pixel content than pu
     // Count non-zero (glyph) pixels in each view — bg=0x000000 so background pixels are 0.
     var count_pub: usize = 0;
     var count_own: usize = 0;
-    for (pixels_pub) |p| if (p != 0) { count_pub += 1; };
-    for (pixels_own) |p| if (p != 0) { count_own += 1; };
+    for (pixels_pub) |p| if (p != 0) {
+        count_pub += 1;
+    };
+    for (pixels_own) |p| if (p != 0) {
+        count_own += 1;
+    };
 
     // The owner view drew MORE glyph pixels: the API key field adds an extra row the public view lacks.
     try testing.expect(count_own > count_pub);

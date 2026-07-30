@@ -476,8 +476,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 
@@ -501,7 +507,10 @@ test "Slider native paint: a raised thumb box + an accent-filled groove portion"
     var found_accent = false;
     var x: u32 = 3;
     while (x < 40) : (x += 1) {
-        if (ps.get(x, groove_y) == accent) { found_accent = true; break; }
+        if (ps.get(x, groove_y) == accent) {
+            found_accent = true;
+            break;
+        }
     }
     try testing.expect(found_accent); // the accent fill is present left of the thumb
 
@@ -510,7 +519,10 @@ test "Slider native paint: a raised thumb box + an accent-filled groove portion"
     var found_thumb = false;
     var tx: u32 = 0;
     while (tx < 120) : (tx += 1) {
-        if (ps.get(tx, 0) == lit) { found_thumb = true; break; } // top edge of the raised thumb
+        if (ps.get(tx, 0) == lit) {
+            found_thumb = true;
+            break;
+        } // top edge of the raised thumb
     }
     try testing.expect(found_thumb); // the raised thumb's lit top edge is present
 }
@@ -522,8 +534,14 @@ test "Slider native paint: a cell-only theme (pixel == null) does NOT engage (no
     sl.control.native_paint = true;
     sl.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     try testing.expect(!sl.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });

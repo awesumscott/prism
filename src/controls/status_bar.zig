@@ -255,8 +255,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 fn rgbaOf(c: Color, is_bg: bool) Rgba {
@@ -287,7 +293,10 @@ test "StatusBar native paint: a SUNKEN band — shadow top/left, lit bottom/righ
     while (y < 24 and !found) : (y += 1) {
         var x: u32 = 0;
         while (x < 60) : (x += 1) {
-            if (ps.get(x, y) == fg) { found = true; break; }
+            if (ps.get(x, y) == fg) {
+                found = true;
+                break;
+            }
         }
     }
     try testing.expect(found);
@@ -299,8 +308,14 @@ test "StatusBar native paint: a cell-only theme (pixel == null) does NOT engage 
     sb.control.native_paint = true;
     sb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .blue, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .blue,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     try testing.expect(!sb.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 120, 24);

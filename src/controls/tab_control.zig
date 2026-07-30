@@ -42,10 +42,14 @@ const tab_stub_vtable = Control.VTable{
     .render = tabStubRender,
     .children = tabStubChildren,
 };
-fn tabStubMeasure(_: *Control, _: Size, _: core.LayoutContext) Size { return .{}; }
+fn tabStubMeasure(_: *Control, _: Size, _: core.LayoutContext) Size {
+    return .{};
+}
 fn tabStubArrange(_: *Control, _: Rect) void {}
 fn tabStubRender(_: *const Control, _: *Surface) void {}
-fn tabStubChildren(_: *const Control) []const *Control { return &.{}; }
+fn tabStubChildren(_: *const Control) []const *Control {
+    return &.{};
+}
 
 /// The scroll action offered by each tab stub (switches to that tab; the host maps it to `selectTab`).
 /// One shared const is safe because the action is identical for all tab stubs (cap = PUBLIC, verb = scroll).
@@ -552,7 +556,7 @@ test "TabControl a11y: children() exposes tab stubs (role=button) + selected pag
     var pc = TextBlock.init("content-C");
     var tc = TabControl.init(&.{
         .{ .title = "Alpha", .content = &pa.control },
-        .{ .title = "Beta",  .content = &pb.control },
+        .{ .title = "Beta", .content = &pb.control },
         .{ .title = "Gamma", .content = &pc.control },
     });
     const kids = tc.control.vtable.children(&tc.control);
@@ -577,13 +581,13 @@ test "TabControl a11y: selected tab stub carries state.selected=true; others fal
     });
     // Tab 0 selected by default
     const kids0 = tc.control.vtable.children(&tc.control);
-    try testing.expect(kids0[0].sem_state.selected);  // X is selected
+    try testing.expect(kids0[0].sem_state.selected); // X is selected
     try testing.expect(!kids0[1].sem_state.selected); // Y is not
 
     tc.setSelected(1);
     const kids1 = tc.control.vtable.children(&tc.control);
     try testing.expect(!kids1[0].sem_state.selected); // X no longer selected
-    try testing.expect(kids1[1].sem_state.selected);  // Y now selected
+    try testing.expect(kids1[1].sem_state.selected); // Y now selected
 }
 
 test "TabControl a11y: each tab stub carries scroll verb for switching" {
@@ -630,8 +634,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black,    .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan,  .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 fn rgbaOf(col: Color) Rgba {
@@ -663,7 +673,10 @@ test "TabControl native paint: a raised tab STRIP + page panel frame are drawn (
     while (y < ps.metrics.line_height +| 4 and !found_accent) : (y += 1) {
         var x: u32 = 0;
         while (x < 60) : (x += 1) {
-            if (ps.get(x, y) == accent) { found_accent = true; break; }
+            if (ps.get(x, y) == accent) {
+                found_accent = true;
+                break;
+            }
         }
     }
     try testing.expect(found_accent);
@@ -681,8 +694,14 @@ test "TabControl native paint: a cell-only theme does NOT engage (no crash; surf
     tc.control.native_paint = true;
     tc.control.rect = .{ .x = 0, .y = 0, .w = 96, .h = 64 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black, // .pixel = null
     };
     try testing.expect(!tc.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 64 });
@@ -714,7 +733,7 @@ test "TabControl native paint: narrow-strip priority pass renders selected tab a
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
     var tc = TabControl.init(&.{
-        .{ .title = "Programs",  .content = &a.control },
+        .{ .title = "Programs", .content = &a.control },
         .{ .title = "Processes", .content = &b.control },
     });
     tc.selectTab(1);
@@ -736,7 +755,10 @@ test "TabControl native paint: narrow-strip priority pass renders selected tab a
     while (y <= @as(u32, line_h) +| 4) : (y += 1) {
         var xi: u32 = 0;
         while (xi < 30) : (xi += 1) {
-            if (ps.get(xi, y) == accent) { found_accent = true; break; }
+            if (ps.get(xi, y) == accent) {
+                found_accent = true;
+                break;
+            }
         }
         if (found_accent) break;
     }
@@ -748,7 +770,10 @@ test "TabControl native paint: narrow-strip priority pass renders selected tab a
     while (y <= @as(u32, line_h) +| 4) : (y += 1) {
         var xi: u32 = 0;
         while (xi < 30) : (xi += 1) {
-            if (ps.get(xi, y) == fg_color) { found_fg = true; break; }
+            if (ps.get(xi, y) == fg_color) {
+                found_fg = true;
+                break;
+            }
         }
         if (found_fg) break;
     }
@@ -765,7 +790,7 @@ test "TabControl: narrow strip with non-zero selected tab — selected tab rende
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
     var tc = TabControl.init(&.{
-        .{ .title = "Programs",  .content = &a.control },
+        .{ .title = "Programs", .content = &a.control },
         .{ .title = "Processes", .content = &b.control },
     });
     tc.selectTab(1); // select "Processes" (index 1, which would be off-screen at width 8)
@@ -812,7 +837,7 @@ test "TabControl: normal-width strip is unaffected by the narrow-strip guard" {
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
     var tc = TabControl.init(&.{
-        .{ .title = "Programs",  .content = &a.control },
+        .{ .title = "Programs", .content = &a.control },
         .{ .title = "Processes", .content = &b.control },
     });
     tc.selectTab(1);

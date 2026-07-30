@@ -148,9 +148,7 @@ pub const List = struct {
             const row = &self.rows[clamped];
             const ry = row.control.rect.y;
             // Use the arranged height; fall back to desired, then to 1 (single cell row).
-            const rh: u16 = if (row.control.rect.h > 0) row.control.rect.h
-                            else if (row.control.desired.h > 0) row.control.desired.h
-                            else 1;
+            const rh: u16 = if (row.control.rect.h > 0) row.control.rect.h else if (row.control.desired.h > 0) row.control.desired.h else 1;
             sv.ensureVisible(ry, rh);
         }
         if (old != clamped) self.control.invalidate(.visual);
@@ -573,8 +571,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 
@@ -625,8 +629,14 @@ test "List native paint: a cell-only theme (pixel == null) does NOT engage (no c
     list.control.native_paint = true;
     list.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     try testing.expect(!list.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 120, 64);
@@ -697,7 +707,10 @@ test "List native virt: cursor-follow scrolls the window; the selected row paint
     var found = false;
     var x: u32 = pad;
     while (x < 190) : (x += 1) {
-        if (ps.get(x, sel_y) == accent) { found = true; break; }
+        if (ps.get(x, sel_y) == accent) {
+            found = true;
+            break;
+        }
     }
     try testing.expect(found); // the selected row is rendered within the viewport — reachable, not clipped off
 }

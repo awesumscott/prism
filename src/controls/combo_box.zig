@@ -226,9 +226,12 @@ pub const ComboBox = struct {
         const wedge_h: u32 = @max(2, btn.h / 5);
         const wedge_top = btn.y +| (if (btn.h > wedge_h) (btn.h - wedge_h) / 2 else 0);
         painter.fillTriangle(
-            cx -| wedge_h, wedge_top,
-            cx +| wedge_h, wedge_top,
-            cx, wedge_top +| wedge_h,
+            cx -| wedge_h,
+            wedge_top,
+            cx +| wedge_h,
+            wedge_top,
+            cx,
+            wedge_top +| wedge_h,
             arrow_rgba,
         );
 
@@ -384,8 +387,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 
@@ -421,7 +430,10 @@ test "ComboBox native paint: a sunken edit field + a raised drop-down arrow butt
     while (y < 22 and !found_arrow) : (y += 1) {
         var x: u32 = btn_x + 2;
         while (x < 120 - 2) : (x += 1) {
-            if (ps.get(x, y) == arrow) { found_arrow = true; break; }
+            if (ps.get(x, y) == arrow) {
+                found_arrow = true;
+                break;
+            }
         }
     }
     try testing.expect(found_arrow); // the dropdown wedge is present
@@ -434,8 +446,14 @@ test "ComboBox native paint: a cell-only theme (pixel == null) does NOT engage (
     cb.control.native_paint = true;
     cb.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 24 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     try testing.expect(!cb.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });

@@ -310,8 +310,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 fn rgbaOf(col: Color, is_bg: bool) Rgba {
@@ -330,10 +336,10 @@ test "Popup native paint: a raised bevel frame over an opaque field (the definin
     // Raised bevel: lit (bevel_light) top/left edge, shadow (calculated) bottom/right edge.
     const lit = rgbaOf(.cyan, false); // bevel_light
     const shadow = pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct); // calculated shadow
-    try testing.expectEqual(lit, ps.get(0, 0));   // lit top-left
-    try testing.expectEqual(lit, ps.get(0, 5));   // lit left edge
-    try testing.expectEqual(shadow, ps.get(63, 39));  // shadow bottom-right
-    try testing.expectEqual(shadow, ps.get(63, 20));  // shadow right edge
+    try testing.expectEqual(lit, ps.get(0, 0)); // lit top-left
+    try testing.expectEqual(lit, ps.get(0, 5)); // lit left edge
+    try testing.expectEqual(shadow, ps.get(63, 39)); // shadow bottom-right
+    try testing.expectEqual(shadow, ps.get(63, 20)); // shadow right edge
 }
 
 test "Popup native paint: a cell-only theme does NOT engage (no crash; surface stays zero)" {
@@ -342,8 +348,14 @@ test "Popup native paint: a cell-only theme does NOT engage (no crash; surface s
     pop.control.native_paint = true;
     pop.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 40 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black, // .pixel = null
     };
     try testing.expect(!pop.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 64, 40);

@@ -302,14 +302,26 @@ const PixelSurface = pixel_surface.PixelSurface;
 const Rgba = pixel_surface.Rgba;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .white,
+    .bevel_dark = .black,
     .pixel = .{}, // non-null ⇒ pixel-capable ⇒ paintEngages() is true when native_paint=true
 };
 
 const cell_only_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .white,
+    .bevel_dark = .black,
     // pixel = null (default) ⇒ cell-only ⇒ paintEngages() is always false
 };
 

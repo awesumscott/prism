@@ -290,8 +290,8 @@ test "Grid: star columns account for column gap space" {
 
 test "Grid: per-child margin insets child within its cell" {
     var a = TextBlock.init("A");
-    const cols = [_]Track{ .{ .fixed = 10 } };
-    const rows = [_]Track{ .{ .fixed = 5 } };
+    const cols = [_]Track{.{ .fixed = 10 }};
+    const rows = [_]Track{.{ .fixed = 5 }};
     const kids = [_]*Control{&a.control};
     const place = [_]GridPos{.{ .col = 0, .row = 0 }};
     const child_attrs = [_]GridChildAttrs{.{
@@ -311,8 +311,14 @@ test "Grid: per-child margin insets child within its cell" {
 // ── density seeding tests ────────────────────────────────────────────────────────────────────────
 
 const grid_dense_theme = core.Theme{
-    .bg = .white, .fg = .black, .accent = .blue, .danger = .red,
-    .hover = .cyan, .border = .black, .bevel_light = .white, .bevel_dark = .black,
+    .bg = .white,
+    .fg = .black,
+    .accent = .blue,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .black,
+    .bevel_light = .white,
+    .bevel_dark = .black,
     .density = .{ .pad = 1, .gap = 1 },
 };
 
@@ -365,14 +371,20 @@ test "Grid: explicit spacing_col=0 wins over theme density (non-breaking)" {
 // ── fillBackground test ──────────────────────────────────────────────────────────────────────────
 
 const grid_blue_theme = core.Theme{
-    .bg = .blue, .fg = .white, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .white, .bevel_light = .white, .bevel_dark = .black,
+    .bg = .blue,
+    .fg = .white,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .white,
+    .bevel_light = .white,
+    .bevel_dark = .black,
 };
 
 test "Grid: render fills background with surface theme.bg before children" {
     var a = TextBlock.init("A");
-    const cols = [_]Track{ .{ .fixed = 5 } };
-    const rows = [_]Track{ .{ .fixed = 3 } };
+    const cols = [_]Track{.{ .fixed = 5 }};
+    const rows = [_]Track{.{ .fixed = 3 }};
     const kids = [_]*Control{&a.control};
     const place = [_]GridPos{.{ .col = 0, .row = 0 }};
     var g = Grid.init(&cols, &rows, &kids, &place);

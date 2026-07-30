@@ -307,8 +307,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .blue,     .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan,  .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .blue,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 fn rgbaOf(col: Color) Rgba {
@@ -349,7 +355,10 @@ test "Card native paint: the optional title is inked over the face" {
     while (y < 20 and !found) : (y += 1) {
         var x: u32 = 0;
         while (x < 40) : (x += 1) {
-            if (ps.get(x, y) == title) { found = true; break; }
+            if (ps.get(x, y) == title) {
+                found = true;
+                break;
+            }
         }
     }
     try testing.expect(found);
@@ -363,8 +372,14 @@ test "Card native paint: a cell-only theme does NOT engage (no crash; surface st
     card.control.native_paint = true;
     card.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 32 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black, // .pixel = null
     };
     try testing.expect(!card.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 32 });

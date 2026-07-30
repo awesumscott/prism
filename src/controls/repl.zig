@@ -146,11 +146,11 @@ pub fn ReplTyped(
         control: Control,
 
         const vtable = Control.VTable{
-            .measure  = measureFn,
-            .arrange  = arrangeFn,
-            .render   = renderFn,
+            .measure = measureFn,
+            .arrange = arrangeFn,
+            .render = renderFn,
             .children = childrenFn,
-            .paint    = paintFn,
+            .paint = paintFn,
             // widget = null — cell-composite only
             .owner_draw = true,
         };
@@ -160,7 +160,7 @@ pub fn ReplTyped(
                 .console = Inner.init(),
                 .control = .{
                     .vtable = &vtable,
-                    .role   = .region,
+                    .role = .region,
                     .on_key = onKey,
                 },
             };
@@ -218,7 +218,7 @@ pub fn ReplTyped(
         pub fn applyCompletion(self: *Self, text: []const u8) void {
             const n = @min(text.len, input_cap);
             @memcpy(self.console.input[0..n], text[0..n]);
-            self.console.input_len   = n;
+            self.console.input_len = n;
             self.console.input_caret = n;
             self.control.invalidate(.visual);
         }
@@ -269,7 +269,7 @@ pub fn ReplTyped(
 
             if (new_pos == 0) {
                 // Return to live buffer.
-                self.console.input_len   = self.saved_input_len;
+                self.console.input_len = self.saved_input_len;
                 self.console.input_caret = self.saved_input_len;
                 @memcpy(self.console.input[0..self.saved_input_len], self.saved_input[0..self.saved_input_len]);
             } else {
@@ -278,7 +278,7 @@ pub fn ReplTyped(
                 const entry = self.histSlice(entry_i);
                 const n = @min(entry.len, input_cap);
                 @memcpy(self.console.input[0..n], entry[0..n]);
-                self.console.input_len   = n;
+                self.console.input_len = n;
                 self.console.input_caret = n;
             }
             self.hist_pos = new_pos;
@@ -421,7 +421,7 @@ pub fn ReplTyped(
                                     self.console.input_caret = self.console.input_len;
                                     const n = @min(chunk, avail);
                                     @memcpy(self.console.input[self.console.input_len..][0..n], remaining[0..n]);
-                                    self.console.input_len   += n;
+                                    self.console.input_len += n;
                                     self.console.input_caret += n;
                                     remaining = remaining[chunk..];
                                 }
@@ -520,7 +520,10 @@ test "Repl: submit echoes '<prompt><cmd>' and pushes history" {
     // Scrollback has "% ls"
     var found = false;
     for (0..r.lineCount()) |i| {
-        if (std.mem.eql(u8, r.console.lineSlice(i), "% ls")) { found = true; break; }
+        if (std.mem.eql(u8, r.console.lineSlice(i), "% ls")) {
+            found = true;
+            break;
+        }
     }
     try testing.expect(found);
     // Input cleared
@@ -549,7 +552,10 @@ test "Repl: on_eval result is appended to scrollback" {
     // "42" should be in the scrollback
     var found = false;
     for (0..r.lineCount()) |i| {
-        if (std.mem.eql(u8, r.console.lineSlice(i), "42")) { found = true; break; }
+        if (std.mem.eql(u8, r.console.lineSlice(i), "42")) {
+            found = true;
+            break;
+        }
     }
     try testing.expect(found);
 }
@@ -713,8 +719,8 @@ test "Repl popup seam: Tab opens popup when all seam fields are wired" {
     var popup = CompletionPopup.init(&popup_test_candidates);
     var layer = OverlayLayer{};
 
-    r.popup         = &popup;
-    r.popup_layer   = &layer;
+    r.popup = &popup;
+    r.popup_layer = &layer;
     r.on_candidates = candidatesFn;
 
     // Arrange the Repl so it has a rect (the popup anchors relative to it).
@@ -733,8 +739,8 @@ test "Repl popup seam: Tab with no candidates does not open popup" {
     var popup = CompletionPopup.init(&.{});
     var layer = OverlayLayer{};
 
-    r.popup         = &popup;
-    r.popup_layer   = &layer;
+    r.popup = &popup;
+    r.popup_layer = &layer;
     r.on_candidates = noCandidatesFn; // returns null
 
     _ = r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
@@ -750,8 +756,8 @@ test "Repl popup seam: keys routed to popup while open; Enter accepts + replaces
 
     var popup = CompletionPopup.init(&popup_test_candidates);
     var layer = OverlayLayer{};
-    r.popup         = &popup;
-    r.popup_layer   = &layer;
+    r.popup = &popup;
+    r.popup_layer = &layer;
     r.on_candidates = candidatesFn;
 
     _ = r.control.measure(.{ .w = 40, .h = 8 }, core.layout.cell);
@@ -779,8 +785,8 @@ test "Repl popup seam: Esc closes popup without changing input" {
 
     var popup = CompletionPopup.init(&popup_test_candidates);
     var layer = OverlayLayer{};
-    r.popup         = &popup;
-    r.popup_layer   = &layer;
+    r.popup = &popup;
+    r.popup_layer = &layer;
     r.on_candidates = candidatesFn;
 
     _ = r.control.measure(.{ .w = 40, .h = 8 }, core.layout.cell);
@@ -814,8 +820,8 @@ test "Repl popup seam: closePopup dismisses an open popup" {
     var r = TestRepl.init();
     var popup = CompletionPopup.init(&popup_test_candidates);
     var layer = OverlayLayer{};
-    r.popup         = &popup;
-    r.popup_layer   = &layer;
+    r.popup = &popup;
+    r.popup_layer = &layer;
     r.on_candidates = candidatesFn;
 
     _ = r.control.measure(.{ .w = 40, .h = 8 }, core.layout.cell);
@@ -842,11 +848,11 @@ test "Repl popup seam: popup seam takes priority over suffix seam on Tab" {
         }
     }.f;
     var r = TestRepl.init();
-    r.on_complete   = completeFn;  // suffix seam set
+    r.on_complete = completeFn; // suffix seam set
     r.on_candidates = candidatesFn; // popup seam ALSO set → wins
     var popup = CompletionPopup.init(&popup_test_candidates);
     var layer = OverlayLayer{};
-    r.popup       = &popup;
+    r.popup = &popup;
     r.popup_layer = &layer;
 
     _ = r.control.measure(.{ .w = 40, .h = 8 }, core.layout.cell);
@@ -925,8 +931,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 
@@ -964,7 +976,10 @@ test "Repl native paint: a sunken frame + the input line is legible in native mo
     while (x < 120 - pad) : (x += 1) {
         var y: u32 = input_ty;
         while (y < input_ty + lh) : (y += 1) {
-            if (ps.get(x, y) == fg) { found = true; break; }
+            if (ps.get(x, y) == fg) {
+                found = true;
+                break;
+            }
         }
         if (found) break;
     }
@@ -977,8 +992,14 @@ test "Repl native paint: a cell-only theme (pixel == null) does NOT engage (no c
     r.control.native_paint = true;
     r.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 48 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     try testing.expect(!r.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 120, 48);

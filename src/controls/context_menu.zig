@@ -135,10 +135,14 @@ const stub_vtable = Control.VTable{
     .render = stubRender,
     .children = stubChildren,
 };
-fn stubMeasure(_: *Control, _: Size, _: core.LayoutContext) Size { return .{}; }
+fn stubMeasure(_: *Control, _: Size, _: core.LayoutContext) Size {
+    return .{};
+}
 fn stubArrange(_: *Control, _: Rect) void {}
 fn stubRender(_: *const Control, _: *Surface) void {}
-fn stubChildren(_: *const Control) []const *Control { return &.{}; }
+fn stubChildren(_: *const Control) []const *Control {
+    return &.{};
+}
 
 pub const ContextMenu = struct {
     control: Control,
@@ -376,8 +380,14 @@ pub const ContextMenu = struct {
     /// without a layer reference. Mirrors `message_box.classifyKey`'s virtual-key codes.
     pub fn onKey(self: *ContextMenu, key: u21, caps: CapSet) bool {
         switch (key) {
-            0xF002 => { self.move(-1); return false; }, // Up
-            0xF003 => { self.move(1); return false; },  // Down
+            0xF002 => {
+                self.move(-1);
+                return false;
+            }, // Up
+            0xF003 => {
+                self.move(1);
+                return false;
+            }, // Down
             '\r', '\n', ' ' => return self.activate(caps),
             else => return false,
         }
@@ -403,8 +413,14 @@ pub const ContextMenu = struct {
         bounds: Size,
     ) bool {
         switch (key) {
-            0xF002 => { self.move(-1); return false; }, // Up
-            0xF003 => { self.move(1); return false; },  // Down
+            0xF002 => {
+                self.move(-1);
+                return false;
+            }, // Up
+            0xF003 => {
+                self.move(1);
+                return false;
+            }, // Down
             0xF004 => { // Right-arrow: open submenu on a branch
                 _ = self.openSubmenu(child, child_items_buf, layer, parent_rect, bounds, caps);
                 return false;
@@ -825,8 +841,8 @@ const sub_children_global = [_]menu.MenuItem{
     .{ .label = "Sub2", .action = subAction },
 };
 const branch_items_global = [_]Item{
-    .{ .menu_item = .{ .label = "&Edit", .children = &sub_children_global } },       // branch, PUBLIC
-    .{ .menu_item = .{ .label = "&View", .action = cmAction } },                      // leaf, PUBLIC
+    .{ .menu_item = .{ .label = "&Edit", .children = &sub_children_global } }, // branch, PUBLIC
+    .{ .menu_item = .{ .label = "&View", .action = cmAction } }, // leaf, PUBLIC
     .{ .menu_item = .{ .label = "&Format", .children = &sub_children_global }, .cap = 7 }, // branch, cap=7
 };
 const sub_children_global_items = [_]Item{
@@ -1027,8 +1043,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 fn rgbaOf(c: Color, is_bg: bool) Rgba {
@@ -1056,7 +1078,10 @@ test "ContextMenu native paint: a RAISED panel + an accent-filled selection-high
     var found = false;
     var x: u32 = pad;
     while (x < 110) : (x += 1) {
-        if (ps.get(x, pad + 2) == accent) { found = true; break; }
+        if (ps.get(x, pad + 2) == accent) {
+            found = true;
+            break;
+        }
     }
     try testing.expect(found); // the selection highlight is present on the highlighted row
 }
@@ -1067,8 +1092,14 @@ test "ContextMenu native paint: a cell-only theme (pixel == null) does NOT engag
     cm.control.native_paint = true;
     cm.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 80 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .blue, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .blue,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     try testing.expect(!cm.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 120, 80);

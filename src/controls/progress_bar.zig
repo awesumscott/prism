@@ -286,8 +286,10 @@ pub const ProgressBar = struct {
         // 2) The accent fill. Inset by the bevel so the fill sits inside the trough wall.
         const pad = bw;
         const inner = PixelRect{
-            .x = r.x +| pad, .y = r.y +| pad,
-            .w = r.w -| (2 *| pad), .h = r.h -| (2 *| pad),
+            .x = r.x +| pad,
+            .y = r.y +| pad,
+            .w = r.w -| (2 *| pad),
+            .h = r.h -| (2 *| pad),
         };
         if (inner.w > 0 and inner.h > 0) {
             if (self.indeterminate) {
@@ -565,8 +567,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 
@@ -591,7 +599,10 @@ test "ProgressBar native paint: a sunken trough with an accent fill at 50% (hori
     var right_has_accent = false;
     var x: u32 = 60; // well past the 50% mark
     while (x < 98) : (x += 1) {
-        if (ps.get(x, cy) == accent) { right_has_accent = true; break; }
+        if (ps.get(x, cy) == accent) {
+            right_has_accent = true;
+            break;
+        }
     }
     try testing.expect(!right_has_accent); // right region is NOT accent-filled (it's the trough)
     // Sunken frame: top-left band reads the calculated shadow (a darken of the lit edge) on a sunken control.
@@ -608,8 +619,14 @@ test "ProgressBar native paint: a cell-only theme (pixel == null) does NOT engag
     pb.control.native_paint = true;
     pb.control.rect = .{ .x = 0, .y = 0, .w = 100, .h = 24 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     try testing.expect(!pb.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 100, .h = 24 });

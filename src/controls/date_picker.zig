@@ -69,16 +69,28 @@ pub const DatePicker = struct {
 
     // ── accessors ─────────────────────────────────────────────────────────────────────────────────
 
-    pub fn getYear(self: *const DatePicker) u16 { return self.calendar.year; }
-    pub fn getMonth(self: *const DatePicker) u8  { return self.calendar.month; }
-    pub fn getDay(self: *const DatePicker) u8    { return self.calendar.currentDay(); }
+    pub fn getYear(self: *const DatePicker) u16 {
+        return self.calendar.year;
+    }
+    pub fn getMonth(self: *const DatePicker) u8 {
+        return self.calendar.month;
+    }
+    pub fn getDay(self: *const DatePicker) u8 {
+        return self.calendar.currentDay();
+    }
 
     /// Navigate to a different month (+1 or -1). Rolls the year. Clamps day to new month length.
     pub fn advanceMonth(self: *DatePicker, delta: i8) void {
         var m: i16 = @as(i16, self.calendar.month) + delta;
         var y: i16 = @as(i16, @intCast(self.calendar.year));
-        if (m < 1) { m += 12; y -= 1; }
-        if (m > 12) { m -= 12; y += 1; }
+        if (m < 1) {
+            m += 12;
+            y -= 1;
+        }
+        if (m > 12) {
+            m -= 12;
+            y += 1;
+        }
         if (y < 1 or y > 9999) return;
         self.calendar.year = @intCast(y);
         self.calendar.month = @intCast(m);
@@ -202,8 +214,14 @@ pub const DatePicker = struct {
     fn onKey(c: *Control, key: u21) bool {
         const self: *DatePicker = @fieldParentPtr("control", c);
         switch (key) {
-            '[', ',' => { self.advanceMonth(-1); return true; },
-            ']', '.' => { self.advanceMonth(1);  return true; },
+            '[', ',' => {
+                self.advanceMonth(-1);
+                return true;
+            },
+            ']', '.' => {
+                self.advanceMonth(1);
+                return true;
+            },
             0xF002, 0xF003, 0xF004, 0xF005 => {
                 return self.calendar.control.on_key.?(&self.calendar.control, key);
             },
@@ -220,9 +238,12 @@ fn drawDownArrow(painter: *PixelPainter, box: PixelRect, color: pixel_surface.Rg
     const y0 = box.y +| box.h / 2 -| half / 2;
     // Three vertices: top-left, top-right, bottom-center (point-down ▼).
     painter.fillTriangle(
-        cx -| half, y0,
-        cx +| half, y0,
-        cx, y0 +| half,
+        cx -| half,
+        y0,
+        cx +| half,
+        y0,
+        cx,
+        y0 +| half,
         color,
     );
 }
@@ -333,8 +354,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 fn rgbaOf(col: Color, is_bg: bool) Rgba {
@@ -360,7 +387,10 @@ test "DatePicker native paint: a sunken field + the formatted date inked (the de
     while (y < 16 and !found) : (y += 1) {
         var x: u32 = 0;
         while (x < 100) : (x += 1) {
-            if (ps.get(x, y) == fg) { found = true; break; }
+            if (ps.get(x, y) == fg) {
+                found = true;
+                break;
+            }
         }
     }
     try testing.expect(found);
@@ -371,8 +401,14 @@ test "DatePicker native paint: a cell-only theme does NOT engage (no crash; surf
     dp.control.native_paint = true;
     dp.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 24 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black, // .pixel = null
     };
     try testing.expect(!dp.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 160, 24);

@@ -465,8 +465,14 @@ test "Button native paint: a cell-only theme (pixel == null) does NOT engage nat
     b.control.native_paint = true; // opted in...
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
     const cell_only_theme = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black,
         // .pixel left null ⇒ cell-only.
     };
     try testing.expect(!b.paintEngages(&cell_only_theme)); // ...but the theme vetoes native paint

@@ -264,8 +264,14 @@ test "GroupBox: the frame inks from the theme's border token; title from fg" {
     var t = TextBlock.init("x");
     var gb = GroupBox.init("T", &t.control);
     const custom = core.Theme{
-        .bg = .black,        .fg = .cyan,    .accent = .yellow, .danger = .red,
-        .hover = .white,     .border = .magenta, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .cyan,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .white,
+        .border = .magenta,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     const d = gb.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     gb.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
@@ -287,8 +293,14 @@ test "GroupBox: cell frame is uniform `border` token even when raised; title sta
     var gb = GroupBox.init("T", &t.control);
     gb.elevation = .raised;
     const custom = core.Theme{
-        .bg = .black,        .fg = .cyan,    .accent = .yellow, .danger = .red,
-        .hover = .white,     .border = .magenta, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .cyan,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .white,
+        .border = .magenta,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     const d = gb.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     gb.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
@@ -313,8 +325,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black,    .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan,  .border = .green, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 fn rgbaOf(col: Color) Rgba {
@@ -347,7 +365,10 @@ test "GroupBox native paint: an ETCHED groove frame is drawn (the defining featu
     while (x < 64 and !found) : (x += 1) {
         var y: u32 = 0;
         while (y < ps.metrics.line_height) : (y += 1) {
-            if (ps.get(x, y) == title) { found = true; break; }
+            if (ps.get(x, y) == title) {
+                found = true;
+                break;
+            }
         }
     }
     try testing.expect(found);
@@ -361,8 +382,14 @@ test "GroupBox native paint: a cell-only theme does NOT engage (no crash; surfac
     gb.control.native_paint = true;
     gb.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 40 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black, // .pixel = null
     };
     try testing.expect(!gb.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 40 });

@@ -126,7 +126,8 @@ pub const Calendar = struct {
     // ── vtable ────────────────────────────────────────────────────────────────────────────────────
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
-        _ = c; _ = ctx;
+        _ = c;
+        _ = ctx;
         if (avail.h == 0 or avail.w == 0) return .{ .w = 0, .h = 0 };
         return .{
             .w = @min(CAL_MIN_W, avail.w),
@@ -266,19 +267,31 @@ pub const Calendar = struct {
         const max = daysInMonth(self.year, self.month);
         switch (key) {
             0xF005 => { // Right → next day
-                if (cur < max) { self.setDay(cur + 1); return true; }
+                if (cur < max) {
+                    self.setDay(cur + 1);
+                    return true;
+                }
                 return false;
             },
             0xF004 => { // Left → prev day
-                if (cur > 1) { self.setDay(cur - 1); return true; }
+                if (cur > 1) {
+                    self.setDay(cur - 1);
+                    return true;
+                }
                 return false;
             },
             0xF002 => { // Down → next week
-                if (cur + 7 <= max) { self.setDay(cur + 7); return true; }
+                if (cur + 7 <= max) {
+                    self.setDay(cur + 7);
+                    return true;
+                }
                 return false;
             },
             0xF003 => { // Up → prev week
-                if (cur > 7) { self.setDay(cur - 7); return true; }
+                if (cur > 7) {
+                    self.setDay(cur - 7);
+                    return true;
+                }
                 return false;
             },
             else => return false,
@@ -296,25 +309,25 @@ test "Calendar: weekdayOf1st — Sakamoto against known dates" {
     try testing.expectEqual(@as(u8, 2), weekdayOf1st(2000, 2)); // 2000-02-01 = Tuesday
     try testing.expectEqual(@as(u8, 5), weekdayOf1st(2024, 3)); // 2024-03-01 = Friday (leap)
     try testing.expectEqual(@as(u8, 3), weekdayOf1st(1999, 12)); // 1999-12-01 = Wednesday
-    try testing.expectEqual(@as(u8, 0), weekdayOf1st(2025, 6));  // 2025-06-01 = Sunday
-    try testing.expectEqual(@as(u8, 4), weekdayOf1st(2026, 1));  // 2026-01-01 = Thursday
-    try testing.expectEqual(@as(u8, 1), weekdayOf1st(2024, 1));  // 2024-01-01 = Monday
+    try testing.expectEqual(@as(u8, 0), weekdayOf1st(2025, 6)); // 2025-06-01 = Sunday
+    try testing.expectEqual(@as(u8, 4), weekdayOf1st(2026, 1)); // 2026-01-01 = Thursday
+    try testing.expectEqual(@as(u8, 1), weekdayOf1st(2024, 1)); // 2024-01-01 = Monday
 }
 
 test "Calendar: daysInMonth — 28/29/30/31 all correct" {
     try testing.expectEqual(@as(u8, 31), daysInMonth(2025, 1));
-    try testing.expectEqual(@as(u8, 28), daysInMonth(2025, 2));  // not a leap year
-    try testing.expectEqual(@as(u8, 29), daysInMonth(2024, 2));  // 2024 is a leap year
+    try testing.expectEqual(@as(u8, 28), daysInMonth(2025, 2)); // not a leap year
+    try testing.expectEqual(@as(u8, 29), daysInMonth(2024, 2)); // 2024 is a leap year
     try testing.expectEqual(@as(u8, 30), daysInMonth(2025, 4));
     try testing.expectEqual(@as(u8, 31), daysInMonth(2025, 12));
-    try testing.expectEqual(@as(u8, 29), daysInMonth(2000, 2));  // divisible by 400 = leap
-    try testing.expectEqual(@as(u8, 28), daysInMonth(1900, 2));  // divisible by 100, not 400 = not leap
+    try testing.expectEqual(@as(u8, 29), daysInMonth(2000, 2)); // divisible by 400 = leap
+    try testing.expectEqual(@as(u8, 28), daysInMonth(1900, 2)); // divisible by 100, not 400 = not leap
 }
 
 test "Calendar: isLeap" {
-    try testing.expect(isLeap(2000));  // div 400
+    try testing.expect(isLeap(2000)); // div 400
     try testing.expect(!isLeap(1900)); // div 100, not 400
-    try testing.expect(isLeap(2024));  // div 4, not 100
+    try testing.expect(isLeap(2024)); // div 4, not 100
     try testing.expect(!isLeap(2025)); // not div 4
 }
 
@@ -451,8 +464,14 @@ const palette = pixel_surface.default_palette;
 const paletteIndex = pixel_surface.paletteIndex;
 
 const native_test_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .blue, .bevel_light = .cyan, .bevel_dark = .red,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .blue,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
     .pixel = .{},
 };
 fn rgbaOf(col: Color, is_bg: bool) Rgba {
@@ -470,7 +489,7 @@ test "Calendar native paint: a sunken frame + an accent-filled selected-day high
     cal.control.paint(&painter, cal.control.rect, &native_test_theme);
     // Sunken frame: top-left band reads bevel_dark (shadow); bottom-right reads bevel_light (lit).
     const lit = rgbaOf(.cyan, false); // bevel_light
-    try testing.expectEqual(pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct), ps.get(0, 0));     // sunken top-left = calculated shadow
+    try testing.expectEqual(pixel_surface.shade(lit, pixel_surface.bevel_shadow_pct), ps.get(0, 0)); // sunken top-left = calculated shadow
     try testing.expectEqual(lit, ps.get(159, 119)); // sunken bottom-right = lit
     // The selected-day highlight inks accent (yellow) somewhere in the day-grid region.
     const accent = rgbaOf(.yellow, true);
@@ -479,7 +498,10 @@ test "Calendar native paint: a sunken frame + an accent-filled selected-day high
     while (y < 120 and !found) : (y += 1) {
         var x: u32 = 0;
         while (x < 160) : (x += 1) {
-            if (ps.get(x, y) == accent) { found = true; break; }
+            if (ps.get(x, y) == accent) {
+                found = true;
+                break;
+            }
         }
     }
     try testing.expect(found);
@@ -490,8 +512,14 @@ test "Calendar native paint: a cell-only theme does NOT engage (no crash; surfac
     cal.control.native_paint = true;
     cal.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 120 };
     const cell_only = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black, // .pixel = null
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black, // .pixel = null
     };
     try testing.expect(!cal.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 160, 120);
