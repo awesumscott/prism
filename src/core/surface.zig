@@ -92,8 +92,14 @@ test "fillBackground: paints a region in the theme's bg token (the bg consumer)"
     defer s.deinit(testing.allocator);
     // a theme whose bg ≠ .default so the fill is observable
     const t = theme_mod.Theme{
-        .bg = .blue, .fg = .white, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .white, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .blue,
+        .fg = .white,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .white,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     t.fillBackground(&s, geometry.Rect{ .x = 1, .y = 1, .w = 2, .h = 1 });
     try testing.expectEqual(Color.blue, s.at(1, 1).bg); // inside the rect ⇒ theme bg

@@ -525,9 +525,16 @@ pub const PixelSurface = struct {
             const cp = std.unicode.utf8Decode(str[i..end]) catch '?';
             const avail_w = @min(clip_x1 - cx, self.width - cx);
             self.metrics.glyphDraw(
-                self.pixels, self.pitch,
-                cx, ty, avail_w, @min(ch, avail_h),
-                cp, fg, bg, self.metrics.font,
+                self.pixels,
+                self.pitch,
+                cx,
+                ty,
+                avail_w,
+                @min(ch, avail_h),
+                cp,
+                fg,
+                bg,
+                self.metrics.font,
             );
             cx +|= cw;
             i += seq_len;
@@ -750,11 +757,14 @@ pub const PixelPainter = struct {
     /// fills per row, TableView fills the whole band once), since the two differ only there.
     pub fn rowText(
         self: *PixelPainter,
-        x: u32, y: u32,
+        x: u32,
+        y: u32,
         str: []const u8,
         selected: bool,
-        normal_ink: Rgba, normal_bg: Rgba,
-        sel_ink: Rgba, sel_bg: Rgba,
+        normal_ink: Rgba,
+        normal_bg: Rgba,
+        sel_ink: Rgba,
+        sel_bg: Rgba,
     ) void {
         self.drawText(x, y, str, if (selected) sel_ink else normal_ink, if (selected) sel_bg else normal_bg);
     }
@@ -828,18 +838,33 @@ pub const PixelPainter = struct {
     /// a single pixel / line — they never write out-of-bounds.
     pub fn fillTriangle(
         self: *PixelPainter,
-        x0: u32, y0: u32,
-        x1: u32, y1: u32,
-        x2: u32, y2: u32,
+        x0: u32,
+        y0: u32,
+        x1: u32,
+        y1: u32,
+        x2: u32,
+        y2: u32,
         color: Rgba,
     ) void {
         // Sort vertices by Y ascending (bubble sort on 3 elements).
-        var ax = x0; var ay = y0;
-        var bx = x1; var by = y1;
-        var cx = x2; var cy = y2;
-        if (ay > by) { std.mem.swap(u32, &ax, &bx); std.mem.swap(u32, &ay, &by); }
-        if (ay > cy) { std.mem.swap(u32, &ax, &cx); std.mem.swap(u32, &ay, &cy); }
-        if (by > cy) { std.mem.swap(u32, &bx, &cx); std.mem.swap(u32, &by, &cy); }
+        var ax = x0;
+        var ay = y0;
+        var bx = x1;
+        var by = y1;
+        var cx = x2;
+        var cy = y2;
+        if (ay > by) {
+            std.mem.swap(u32, &ax, &bx);
+            std.mem.swap(u32, &ay, &by);
+        }
+        if (ay > cy) {
+            std.mem.swap(u32, &ax, &cx);
+            std.mem.swap(u32, &ay, &cy);
+        }
+        if (by > cy) {
+            std.mem.swap(u32, &bx, &cx);
+            std.mem.swap(u32, &by, &cy);
+        }
         // ay <= by <= cy. Scan row by row from ay to cy (inclusive).
         if (ay == cy) {
             // All three on the same row — draw a horizontal segment.
@@ -905,8 +930,10 @@ pub const PixelPainter = struct {
     /// All pixel writes route through `put()` → painter clip ∩ surface bounds.
     pub fn strokeLine(
         self: *PixelPainter,
-        x0: u32, y0: u32,
-        x1: u32, y1: u32,
+        x0: u32,
+        y0: u32,
+        x1: u32,
+        y1: u32,
         color: Rgba,
         thickness: u32,
     ) void {
@@ -1048,8 +1075,10 @@ pub fn centerOffset(outer: u32, inner: u32) u32 {
 /// (keeps the coordinate-clamped writes in unsigned range for `put()`). All actual boundary
 /// enforcement is done by `put()` → painter clip ∩ surface bounds.
 fn bresenham(painter: *PixelPainter, sx: i64, sy: i64, ex: i64, ey: i64, color: Rgba) void {
-    var x0 = sx; var y0 = sy;
-    const x1 = ex; const y1 = ey;
+    var x0 = sx;
+    var y0 = sy;
+    const x1 = ex;
+    const y1 = ey;
     const dx: i64 = @intCast(@abs(x1 - x0));
     const dy: i64 = @intCast(@abs(y1 - y0));
     const sx_step: i64 = if (x1 >= x0) 1 else -1;
@@ -1061,8 +1090,14 @@ fn bresenham(painter: *PixelPainter, sx: i64, sy: i64, ex: i64, ey: i64, color: 
         }
         if (x0 == x1 and y0 == y1) break;
         const e2 = 2 * err;
-        if (e2 > -dy) { err -= dy; x0 += sx_step; }
-        if (e2 < dx)  { err += dx; y0 += sy_step; }
+        if (e2 > -dy) {
+            err -= dy;
+            x0 += sx_step;
+        }
+        if (e2 < dx) {
+            err += dx;
+            y0 += sy_step;
+        }
     }
 }
 
@@ -1458,9 +1493,16 @@ pub const CellAdapter = struct {
                 // band row `ty` and the band-relative height budget.
                 const avail_h = ps.height - ty;
                 ps.metrics.glyphDraw(
-                    ps.pixels, ps.pitch,
-                    px, ty, avail_w, avail_h,
-                    cp, fg, bg, ps.metrics.font,
+                    ps.pixels,
+                    ps.pitch,
+                    px,
+                    ty,
+                    avail_w,
+                    avail_h,
+                    cp,
+                    fg,
+                    bg,
+                    ps.metrics.font,
                 );
             }
         }
@@ -2125,14 +2167,26 @@ test "paint seam: the CELL backend is unaffected — a control with paint() stil
 /// `BackendPolicy.resolve` defaults it to `.native`. Cell tokens mirror `theme.default` so a cell render of
 /// the same control is identical to the cell-theme case (the dual-mode invariant rests on this).
 const s7_native_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .white,
+    .bevel_dark = .black,
     .pixel = .{}, // non-null ⇒ pixel-capable ⇒ theme default is .native
 };
 /// A cell-only theme (the same cell tokens, `pixel == null`) — `resolve` ALWAYS yields `.cell` for it.
 const s7_cell_theme = core.Theme{
-    .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-    .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+    .bg = .black,
+    .fg = .green,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .white,
+    .bevel_dark = .black,
     // .pixel left null ⇒ cell-only.
 };
 
@@ -2366,8 +2420,14 @@ test "bevelPairPx: lit from bevel_light, shadow is the calculated darken; recess
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
     // cell tokens: bevel_light=.white → resolveCell → 0xAAAAAA, border=.green → 0x00AA00.
     const t = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black,
     };
     const lit = painter.resolveColor(t.color(.bevel_light), false);
     const shadow = shade(lit, bevel_shadow_pct);
@@ -2473,7 +2533,7 @@ test "bevelFrame: narrow rect — shadow does not overwrite lit edge (w < 2×thi
     painter.bevelFrame(.{ .x = 0, .y = 0, .w = 3, .h = 8 }, light, dark, 2);
     try testing.expectEqual(light, ps.get(0, 0)); // top-left corner: lit
     try testing.expectEqual(light, ps.get(1, 0)); // x=1, y=0: lit (left-band width=2; shadow must not reach here)
-    try testing.expectEqual(dark, ps.get(2, 0));  // x=2, y=0: shadow right-edge (clamped 1px at x=2)
+    try testing.expectEqual(dark, ps.get(2, 0)); // x=2, y=0: shadow right-edge (clamped 1px at x=2)
 }
 
 test "etchedFrame: outer recessed + inner raised → engraved groove" {
@@ -3570,8 +3630,14 @@ test "paintControl: a paints_subtree container is a paint LEAF — its child's p
     var container = core.Control{ .vtable = &subtree_container_vt, .native_paint = true, .rect = .{ .x = 0, .y = 0, .w = 20, .h = 20 } };
 
     const theme = core.Theme{
-        .bg = .black, .fg = .green, .accent = .yellow, .danger = .red,
-        .hover = .cyan, .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black,
         .pixel = .{},
     };
     var ps = try PixelSurface.init(testing.allocator, 20, 20);

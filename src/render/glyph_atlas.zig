@@ -820,7 +820,7 @@ test "GlyphAtlas.lookup: finds a known glyph and returns fallback for unknown" {
 test "GlyphAtlas.lookup: space returns a zero-ink entry with space_advance" {
     const atlas = &test_atlas;
     const sp = atlas.lookup(' ');
-    try testing.expectEqual(@as(u8, 0), sp.width);  // no ink
+    try testing.expectEqual(@as(u8, 0), sp.width); // no ink
     try testing.expectEqual(@as(u8, 4), sp.advance); // space_advance
 }
 
@@ -943,7 +943,7 @@ test "drawTextPixelAtlas: clips at clip_x1 — glyphs past the clip are skipped"
 }
 
 test "blendRgba: extremes are exact, midpoint blends per channel" {
-    try testing.expectEqual(@as(Rgba, 0x000000), blendRgba(0x000000, 0xFFFFFF, 0));   // cov=0 → bg
+    try testing.expectEqual(@as(Rgba, 0x000000), blendRgba(0x000000, 0xFFFFFF, 0)); // cov=0 → bg
     try testing.expectEqual(@as(Rgba, 0xFFFFFF), blendRgba(0x000000, 0xFFFFFF, 255)); // cov=255 → fg
     // 50% blend of black(0) and white(255): each channel ≈ 127–128.
     const mid = blendRgba(0x000000, 0xFFFFFF, 128);

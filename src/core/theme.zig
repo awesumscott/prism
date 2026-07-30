@@ -582,15 +582,25 @@ test "dual-mode invariant: cell tokens are UNCHANGED regardless of pixel field" 
     // A theme with pixel=null (cell-only) and pixel=.{} (native enabled) must resolve the SAME
     // cell tokens. This is the revert-proof guard for the hard constraint.
     const cell_only = Theme{
-        .bg = .black, .fg = .green, .accent = .yellow,
-        .danger = .red, .hover = .cyan,
-        .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black,
         .pixel = null, // cell-only
     };
     const native_too = Theme{
-        .bg = .black, .fg = .green, .accent = .yellow,
-        .danger = .red, .hover = .cyan,
-        .border = .green, .bevel_light = .white, .bevel_dark = .black,
+        .bg = .black,
+        .fg = .green,
+        .accent = .yellow,
+        .danger = .red,
+        .hover = .cyan,
+        .border = .green,
+        .bevel_light = .white,
+        .bevel_dark = .black,
         .pixel = .{}, // pixel metrics present — must NOT affect cell tokens
     };
     // Cell tokens identical in both modes:

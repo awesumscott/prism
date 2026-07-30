@@ -43,32 +43,32 @@ const list_items: [LIST_LEN][]const u8 = [_][]const u8{
 
 // Page 4: PropertyGrid rows
 const prop_rows_data: [4]prism.PropertyRow = .{
-    .{ .name = "arch",    .value = "i686"      },
-    .{ .name = "kernel",  .value = "Enix 0.1"  },
+    .{ .name = "arch", .value = "i686" },
+    .{ .name = "kernel", .value = "Enix 0.1" },
     .{ .name = "display", .value = "dual-mode" },
-    .{ .name = "cells",   .value = "128x48"    },
+    .{ .name = "cells", .value = "128x48" },
 };
 
 // Page 4: TableView columns + rows
 const tbl_cols_data = [_]prism.Column{
-    .{ .title = "Control",  .width = 14 },
-    .{ .title = "Type",     .width = 8  },
-    .{ .title = "On-key",   .width = 7  },
+    .{ .title = "Control", .width = 14 },
+    .{ .title = "Type", .width = 8 },
+    .{ .title = "On-key", .width = 7 },
 };
-const tbl_r0 = [_][]const u8{ "Button",    "action",  "yes" };
-const tbl_r1 = [_][]const u8{ "TextInput", "edit",    "yes" };
-const tbl_r2 = [_][]const u8{ "Slider",    "value",   "yes" };
-const tbl_r3 = [_][]const u8{ "StatusBar", "display", "no"  };
-const tbl_r4 = [_][]const u8{ "Separator", "display", "no"  };
+const tbl_r0 = [_][]const u8{ "Button", "action", "yes" };
+const tbl_r1 = [_][]const u8{ "TextInput", "edit", "yes" };
+const tbl_r2 = [_][]const u8{ "Slider", "value", "yes" };
+const tbl_r3 = [_][]const u8{ "StatusBar", "display", "no" };
+const tbl_r4 = [_][]const u8{ "Separator", "display", "no" };
 const tbl_rows_data = [_][]const []const u8{
     &tbl_r0, &tbl_r1, &tbl_r2, &tbl_r3, &tbl_r4,
 };
 
 // Page 1: RichText runs
 const rich_runs_data: [3]prism.RichTextRun = .{
-    .{ .text = "rich ",   .fg = .cyan   },
+    .{ .text = "rich ", .fg = .cyan },
     .{ .text = "styled ", .fg = .yellow },
-    .{ .text = "text",    .fg = .green  },
+    .{ .text = "text", .fg = .green },
 };
 
 // Page 1: ComboBox options
@@ -76,9 +76,9 @@ const combo_opts: [4][]const u8 = .{ "native", "cell", "pixel", "tui" };
 
 // Page 3: Breadcrumb segments
 const crumb_segs_data: [3]prism.BreadcrumbSegment = .{
-    .{ .label = "home"   },
-    .{ .label = "prism"  },
-    .{ .label = "gallery"},
+    .{ .label = "home" },
+    .{ .label = "prism" },
+    .{ .label = "gallery" },
 };
 
 // Page 7: CompletionPopup candidates
@@ -87,15 +87,15 @@ const cands: [6][]const u8 = .{
 };
 
 // Page 7: ContextMenu items
-const ctx_mi_a = prism.menu.MenuItem{ .label = "&Copy"  };
+const ctx_mi_a = prism.menu.MenuItem{ .label = "&Copy" };
 const ctx_mi_b = prism.menu.MenuItem{ .label = "&Paste" };
 const ctx_mi_sep = prism.menu.MenuItem{ .separator = true };
 const ctx_mi_d = prism.menu.MenuItem{ .label = "&About" };
 const ctx_items_data: [4]prism.ContextMenuItem = .{
-    .{ .menu_item = ctx_mi_a   },
-    .{ .menu_item = ctx_mi_b   },
+    .{ .menu_item = ctx_mi_a },
+    .{ .menu_item = ctx_mi_b },
     .{ .menu_item = ctx_mi_sep },
-    .{ .menu_item = ctx_mi_d   },
+    .{ .menu_item = ctx_mi_d },
 };
 
 // Page 6: StatusBar panes
@@ -103,9 +103,18 @@ const status_panes_data: [2][]const u8 = .{ "prism gallery", "gallery v0" };
 
 // Page 5: ScrollViewer content row labels (12 rows — taller than any realistic viewport)
 const sv_labels: [12][]const u8 = .{
-    "SV row 00 — arrow keys scroll", "SV row 01", "SV row 02", "SV row 03",
-    "SV row 04",  "SV row 05",  "SV row 06",  "SV row 07",
-    "SV row 08",  "SV row 09",  "SV row 10",  "SV row 11",
+    "SV row 00 — arrow keys scroll",
+    "SV row 01",
+    "SV row 02",
+    "SV row 03",
+    "SV row 04",
+    "SV row 05",
+    "SV row 06",
+    "SV row 07",
+    "SV row 08",
+    "SV row 09",
+    "SV row 10",
+    "SV row 11",
 };
 
 // Page 0: the Run button's `.invoke` action (comptime-const slice → promoted to a static constant; the
@@ -126,124 +135,124 @@ const tb_btn2_actions = [_]prism.Action{.{ .verb = .invoke }};
 /// tree/accordion node arrays mutate in place (fields, fixed up in `init`). `init` in place, never move.
 pub const GalleryScene = struct {
     // === Page 0 "Basic": Button, Checkbox, RadioButton×2, TextInput, ProgressBar, Separator, TextBlock
-    p0_hdr:         prism.TextBlock     = undefined,
-    p0_btn:         prism.Button        = undefined, // invoke → onRun (sets run_flag; the host polls runClicked)
-    p0_chk:         prism.Checkbox      = undefined,
+    p0_hdr: prism.TextBlock = undefined,
+    p0_btn: prism.Button = undefined, // invoke → onRun (sets run_flag; the host polls runClicked)
+    p0_chk: prism.Checkbox = undefined,
     p0_radio_group: prism.Signal(usize) = undefined,
-    p0_ra:          prism.RadioButton   = undefined,
-    p0_rb:          prism.RadioButton   = undefined,
-    p0_field:       prism.TextInput     = undefined,
-    p0_bar:         prism.ProgressBar   = undefined,
-    p0_sep:         prism.Separator     = undefined,
-    p0_lbl:         prism.TextBlock     = undefined,
-    p0_kids:        [10]*prism.Control  = undefined,
-    p0_panel:       prism.StackPanel    = undefined,
+    p0_ra: prism.RadioButton = undefined,
+    p0_rb: prism.RadioButton = undefined,
+    p0_field: prism.TextInput = undefined,
+    p0_bar: prism.ProgressBar = undefined,
+    p0_sep: prism.Separator = undefined,
+    p0_lbl: prism.TextBlock = undefined,
+    p0_kids: [10]*prism.Control = undefined,
+    p0_panel: prism.StackPanel = undefined,
 
     // === Page 1 "Text": TextArea, RichText, ComboBox, Badge, Avatar, Tag, Spinner
-    p1_hdr:    prism.TextBlock   = undefined,
-    p1_ta:     prism.TextArea    = undefined,
-    p1_rich:   prism.RichText    = undefined,
-    p1_combo:  prism.ComboBox    = undefined,
-    p1_badge:  prism.Badge       = undefined,
-    p1_avatar: prism.Avatar      = undefined,
-    p1_tag:    prism.Tag         = undefined, // closable (on_key)
-    p1_spin:   prism.Spinner     = undefined, // tick() called each frame
-    p1_kids:   [8]*prism.Control = undefined,
-    p1_panel:  prism.StackPanel  = undefined,
+    p1_hdr: prism.TextBlock = undefined,
+    p1_ta: prism.TextArea = undefined,
+    p1_rich: prism.RichText = undefined,
+    p1_combo: prism.ComboBox = undefined,
+    p1_badge: prism.Badge = undefined,
+    p1_avatar: prism.Avatar = undefined,
+    p1_tag: prism.Tag = undefined, // closable (on_key)
+    p1_spin: prism.Spinner = undefined, // tick() called each frame
+    p1_kids: [8]*prism.Control = undefined,
+    p1_panel: prism.StackPanel = undefined,
 
     // === Page 2 "Values": Slider, NumericUpDown, Stepper, ColorPicker, TimePicker, ScrollBar
-    p2_hdr:     prism.TextBlock     = undefined,
-    p2_slider:  prism.Slider        = undefined,
-    p2_nud:     prism.NumericUpDown = undefined,
-    p2_stepper: prism.Stepper       = undefined,
-    p2_color:   prism.ColorPicker   = undefined,
-    p2_tpick:   prism.TimePicker    = undefined,
-    p2_sbar:    prism.ScrollBar     = undefined, // horizontal
-    p2_kids:    [7]*prism.Control   = undefined,
-    p2_panel:   prism.StackPanel    = undefined,
+    p2_hdr: prism.TextBlock = undefined,
+    p2_slider: prism.Slider = undefined,
+    p2_nud: prism.NumericUpDown = undefined,
+    p2_stepper: prism.Stepper = undefined,
+    p2_color: prism.ColorPicker = undefined,
+    p2_tpick: prism.TimePicker = undefined,
+    p2_sbar: prism.ScrollBar = undefined, // horizontal
+    p2_kids: [7]*prism.Control = undefined,
+    p2_panel: prism.StackPanel = undefined,
 
     // === Page 3 "Date & Nav": DatePicker, Calendar, Pagination, Breadcrumb
-    p3_hdr:   prism.TextBlock   = undefined,
-    p3_dpick: prism.DatePicker  = undefined,
-    p3_cal:   prism.Calendar    = undefined,
-    p3_pager: prism.Pagination  = undefined,
-    p3_crumb: prism.Breadcrumb  = undefined,
-    p3_kids:  [5]*prism.Control = undefined,
-    p3_panel: prism.StackPanel  = undefined,
+    p3_hdr: prism.TextBlock = undefined,
+    p3_dpick: prism.DatePicker = undefined,
+    p3_cal: prism.Calendar = undefined,
+    p3_pager: prism.Pagination = undefined,
+    p3_crumb: prism.Breadcrumb = undefined,
+    p3_kids: [5]*prism.Control = undefined,
+    p3_panel: prism.StackPanel = undefined,
 
     // === Page 4 "Lists": List (in a ScrollViewer for cell-mode long-list scroll), PropertyGrid, TreeView, TableView
-    p4_hdr:    prism.TextBlock    = undefined,
-    p4_lst:    prism.List         = undefined,
+    p4_hdr: prism.TextBlock = undefined,
+    p4_lst: prism.List = undefined,
     p4_sv_lst: prism.ScrollViewer = undefined, // cell-mode long-list viewport (native mode has built-in virtualization)
-    p4_pgrid:  prism.PropertyGrid = undefined,
-    p4_tv:     prism.TreeView     = undefined,
-    p4_tbl:    prism.TableView    = undefined,
-    p4_kids:   [5]*prism.Control  = undefined,
-    p4_panel:  prism.StackPanel   = undefined,
+    p4_pgrid: prism.PropertyGrid = undefined,
+    p4_tv: prism.TreeView = undefined,
+    p4_tbl: prism.TableView = undefined,
+    p4_kids: [5]*prism.Control = undefined,
+    p4_panel: prism.StackPanel = undefined,
 
     // === Page 5 "Containers": GroupBox, Card, Expander, Accordion, SplitView, ScrollViewer
-    p5_hdr:       prism.TextBlock   = undefined,
-    p5_gb_lbl:    prism.TextBlock   = undefined,
-    p5_gb:        prism.GroupBox    = undefined,
-    p5_card_lbl:  prism.TextBlock   = undefined,
-    p5_card:      prism.Card        = undefined,
-    p5_exp_lbl:   prism.TextBlock   = undefined,
-    p5_exp:       prism.Expander    = undefined, // interactive: Enter toggles
-    p5_acc_la:    prism.TextBlock   = undefined,
-    p5_acc_lb:    prism.TextBlock   = undefined,
-    p5_acc:       prism.Accordion   = undefined, // section headers in ring after fixup
-    p5_split_l:   prism.TextBlock   = undefined,
-    p5_split_r:   prism.TextBlock   = undefined,
-    p5_split:     prism.SplitView   = undefined, // interactive: Left/Right adjust divider
-    p5_sv_lbls:   [12]prism.TextBlock  = undefined,
-    p5_sv_kids:   [12]*prism.Control   = undefined,
-    p5_sv_panel:  prism.StackPanel     = undefined,
-    p5_sv:        prism.ScrollViewer   = undefined, // interactive: arrows scroll
-    p5_kids:      [7]*prism.Control    = undefined,
-    p5_panel:     prism.StackPanel     = undefined,
+    p5_hdr: prism.TextBlock = undefined,
+    p5_gb_lbl: prism.TextBlock = undefined,
+    p5_gb: prism.GroupBox = undefined,
+    p5_card_lbl: prism.TextBlock = undefined,
+    p5_card: prism.Card = undefined,
+    p5_exp_lbl: prism.TextBlock = undefined,
+    p5_exp: prism.Expander = undefined, // interactive: Enter toggles
+    p5_acc_la: prism.TextBlock = undefined,
+    p5_acc_lb: prism.TextBlock = undefined,
+    p5_acc: prism.Accordion = undefined, // section headers in ring after fixup
+    p5_split_l: prism.TextBlock = undefined,
+    p5_split_r: prism.TextBlock = undefined,
+    p5_split: prism.SplitView = undefined, // interactive: Left/Right adjust divider
+    p5_sv_lbls: [12]prism.TextBlock = undefined,
+    p5_sv_kids: [12]*prism.Control = undefined,
+    p5_sv_panel: prism.StackPanel = undefined,
+    p5_sv: prism.ScrollViewer = undefined, // interactive: arrows scroll
+    p5_kids: [7]*prism.Control = undefined,
+    p5_panel: prism.StackPanel = undefined,
 
     // === Page 6 "Nav": Repl, StatusBar, ToolBar, Rebar, Image
-    p6_hdr:     prism.TextBlock   = undefined,
-    p6_repl:    prism.Repl        = undefined, // interactive: full REPL pane
-    p6_status:  prism.StatusBar   = undefined,
-    p6_tb_btn1: prism.Button      = undefined,
-    p6_tb_btn2: prism.Button      = undefined,
+    p6_hdr: prism.TextBlock = undefined,
+    p6_repl: prism.Repl = undefined, // interactive: full REPL pane
+    p6_status: prism.StatusBar = undefined,
+    p6_tb_btn1: prism.Button = undefined,
+    p6_tb_btn2: prism.Button = undefined,
     p6_tb_kids: [2]*prism.Control = undefined,
-    p6_toolbar: prism.ToolBar     = undefined,
+    p6_toolbar: prism.ToolBar = undefined,
     p6_rb_kids: [1]*prism.Control = undefined,
-    p6_rebar:   prism.Rebar       = undefined,
-    p6_img:     prism.Image       = undefined,
-    p6_kids:    [5]*prism.Control = undefined,
-    p6_panel:   prism.StackPanel  = undefined,
+    p6_rebar: prism.Rebar = undefined,
+    p6_img: prism.Image = undefined,
+    p6_kids: [5]*prism.Control = undefined,
+    p6_panel: prism.StackPanel = undefined,
 
     // === Page 7 "Misc": CompletionPopup, Popup, Tooltip, ContextMenu, Console
     //   + TextBlock placeholders for menu/message_box/remote_pane (no standalone Control)
-    p7_hdr:        prism.TextBlock       = undefined,
+    p7_hdr: prism.TextBlock = undefined,
     p7_completion: prism.CompletionPopup = undefined,
-    p7_popup_lbl:  prism.TextBlock       = undefined,
-    p7_popup:      prism.Popup           = undefined,
-    p7_tip:        prism.Tooltip         = undefined,
-    p7_ctx:        prism.ContextMenu     = undefined,
-    p7_console:    prism.Console         = undefined, // interactive: on_key; scrollback + input
-    p7_ph_menu:    prism.TextBlock       = undefined,
-    p7_ph_msgbox:  prism.TextBlock       = undefined,
-    p7_ph_remote:  prism.TextBlock       = undefined,
-    p7_kids:       [10]*prism.Control    = undefined,
-    p7_panel:      prism.StackPanel      = undefined,
+    p7_popup_lbl: prism.TextBlock = undefined,
+    p7_popup: prism.Popup = undefined,
+    p7_tip: prism.Tooltip = undefined,
+    p7_ctx: prism.ContextMenu = undefined,
+    p7_console: prism.Console = undefined, // interactive: on_key; scrollback + input
+    p7_ph_menu: prism.TextBlock = undefined,
+    p7_ph_msgbox: prism.TextBlock = undefined,
+    p7_ph_remote: prism.TextBlock = undefined,
+    p7_kids: [10]*prism.Control = undefined,
+    p7_panel: prism.StackPanel = undefined,
 
     // === TabControl + outer Border ===
     tab_pages: [NUM_PAGES]prism.TabPage = undefined,
-    tab_ctl:   prism.TabControl         = undefined,
-    outer:     prism.Border             = undefined,
-    root_ctrl: *prism.Control           = undefined,
+    tab_ctl: prism.TabControl = undefined,
+    outer: prism.Border = undefined,
+    root_ctrl: *prism.Control = undefined,
 
     // === mutable node data (fields so the scene is self-contained + relocatable-once) ===
-    tv_branch_children: [2]prism.TreeNode      = undefined, // TreeView (Page 4): 3 roots, root[0] has 2 children
-    tv_roots:           [3]prism.TreeNode      = undefined,
-    acc_secs:           [2]prism.AccordionSection = undefined, // Accordion sections (Page 5): 2 expandable
+    tv_branch_children: [2]prism.TreeNode = undefined, // TreeView (Page 4): 3 roots, root[0] has 2 children
+    tv_roots: [3]prism.TreeNode = undefined,
+    acc_secs: [2]prism.AccordionSection = undefined, // Accordion sections (Page 5): 2 expandable
 
     // === scene state ===
-    run_flag:     bool  = false, // set by the Run button's .invoke handler (a click reached the live tree)
+    run_flag: bool = false, // set by the Run button's .invoke handler (a click reached the live tree)
     current_page: usize = 0,
 
     /// Wire the whole 8-page subtree in place. Run ONCE at a stable address (the controls hold pointers
@@ -254,36 +263,36 @@ pub const GalleryScene = struct {
         self.current_page = 0;
 
         // ── Page 0: Basic ──────────────────────────────────────────────────────────────────────────
-        self.p0_hdr   = prism.TextBlock.init("[ Basic controls — Tab cycles focus ]");
-        self.p0_btn   = prism.Button.init("Run", &run_actions);
+        self.p0_hdr = prism.TextBlock.init("[ Basic controls — Tab cycles focus ]");
+        self.p0_btn = prism.Button.init("Run", &run_actions);
         self.p0_btn.control.ctx = self; // the invoke handler recovers the scene through this (views.md)
-        self.p0_chk   = prism.Checkbox.init("enabled", true);
+        self.p0_chk = prism.Checkbox.init("enabled", true);
         self.p0_radio_group = prism.Signal(usize).init(0);
-        self.p0_ra    = prism.RadioButton.init("native", 0, &self.p0_radio_group);
-        self.p0_rb    = prism.RadioButton.init("cell",   1, &self.p0_radio_group);
+        self.p0_ra = prism.RadioButton.init("native", 0, &self.p0_radio_group);
+        self.p0_rb = prism.RadioButton.init("cell", 1, &self.p0_radio_group);
         self.p0_field = prism.TextInput.init();
-        self.p0_bar   = prism.ProgressBar.init("progress");
+        self.p0_bar = prism.ProgressBar.init("progress");
         self.p0_bar.value = 0.6;
-        self.p0_sep   = prism.Separator.init();
-        self.p0_lbl   = prism.TextBlock.init("TextBlock: static label (display only)");
-        self.p0_kids  = .{
-            &self.p0_hdr.control,   &self.p0_btn.control,   &self.p0_chk.control,
-            &self.p0_ra.control,    &self.p0_rb.control,    &self.p0_field.control,
-            &self.p0_bar.control,   &self.p0_sep.control,   &self.p0_lbl.control,
-            &self.p0_lbl.control,   // filler to reach 10 (same pointer, harmless dupe)
+        self.p0_sep = prism.Separator.init();
+        self.p0_lbl = prism.TextBlock.init("TextBlock: static label (display only)");
+        self.p0_kids = .{
+            &self.p0_hdr.control, &self.p0_btn.control, &self.p0_chk.control,
+            &self.p0_ra.control,  &self.p0_rb.control,  &self.p0_field.control,
+            &self.p0_bar.control, &self.p0_sep.control, &self.p0_lbl.control,
+            &self.p0_lbl.control, // filler to reach 10 (same pointer, harmless dupe)
         };
         self.p0_panel = prism.StackPanel.init(self.p0_kids[0..9]);
 
         // ── Page 1: Text ───────────────────────────────────────────────────────────────────────────
-        self.p1_hdr    = prism.TextBlock.init("[ Text controls ]");
-        self.p1_ta     = prism.TextArea.init();
-        self.p1_rich   = prism.RichText.init(&rich_runs_data);
-        self.p1_combo  = prism.ComboBox.initNamed("mode", &combo_opts);
-        self.p1_badge  = prism.Badge.init("42");
+        self.p1_hdr = prism.TextBlock.init("[ Text controls ]");
+        self.p1_ta = prism.TextArea.init();
+        self.p1_rich = prism.RichText.init(&rich_runs_data);
+        self.p1_combo = prism.ComboBox.initNamed("mode", &combo_opts);
+        self.p1_badge = prism.Badge.init("42");
         self.p1_avatar = prism.Avatar.init("SK");
-        self.p1_tag    = prism.Tag.initClosable("gallery", .{ .verb = .invoke });
-        self.p1_spin   = prism.Spinner.init();
-        self.p1_kids   = .{
+        self.p1_tag = prism.Tag.initClosable("gallery", .{ .verb = .invoke });
+        self.p1_spin = prism.Spinner.init();
+        self.p1_kids = .{
             &self.p1_hdr.control,   &self.p1_ta.control,    &self.p1_rich.control,
             &self.p1_combo.control, &self.p1_badge.control, &self.p1_avatar.control,
             &self.p1_tag.control,   &self.p1_spin.control,
@@ -291,28 +300,28 @@ pub const GalleryScene = struct {
         self.p1_panel = prism.StackPanel.init(&self.p1_kids);
 
         // ── Page 2: Values ─────────────────────────────────────────────────────────────────────────
-        self.p2_hdr     = prism.TextBlock.init("[ Value controls — arrows adjust ]");
-        self.p2_slider  = prism.Slider.initNamed("volume", 0.0, 1.0, 0.1, 0.5);
-        self.p2_nud     = prism.NumericUpDown.initNamed("count", 0.0, 10.0, 1.0, 3.0);
+        self.p2_hdr = prism.TextBlock.init("[ Value controls — arrows adjust ]");
+        self.p2_slider = prism.Slider.initNamed("volume", 0.0, 1.0, 0.1, 0.5);
+        self.p2_nud = prism.NumericUpDown.initNamed("count", 0.0, 10.0, 1.0, 3.0);
         self.p2_stepper = prism.Stepper.init(5, 1);
-        self.p2_color   = prism.ColorPicker.init(.green);
-        self.p2_tpick   = prism.TimePicker.init(14, 30);
-        self.p2_sbar    = prism.ScrollBar.initNamed("scroll", .horizontal);
-        self.p2_kids    = .{
-            &self.p2_hdr.control,    &self.p2_slider.control,
-            &self.p2_nud.control,    &self.p2_stepper.control,
-            &self.p2_color.control,  &self.p2_tpick.control,
+        self.p2_color = prism.ColorPicker.init(.green);
+        self.p2_tpick = prism.TimePicker.init(14, 30);
+        self.p2_sbar = prism.ScrollBar.initNamed("scroll", .horizontal);
+        self.p2_kids = .{
+            &self.p2_hdr.control,   &self.p2_slider.control,
+            &self.p2_nud.control,   &self.p2_stepper.control,
+            &self.p2_color.control, &self.p2_tpick.control,
             &self.p2_sbar.control,
         };
         self.p2_panel = prism.StackPanel.init(&self.p2_kids);
 
         // ── Page 3: Date & Nav ─────────────────────────────────────────────────────────────────────
-        self.p3_hdr   = prism.TextBlock.init("[ Date & Navigation controls ]");
+        self.p3_hdr = prism.TextBlock.init("[ Date & Navigation controls ]");
         self.p3_dpick = prism.DatePicker.init(2026, 7, 1);
-        self.p3_cal   = prism.Calendar.init(2026, 7);
+        self.p3_cal = prism.Calendar.init(2026, 7);
         self.p3_pager = prism.Pagination.init(10, 0);
         self.p3_crumb = prism.Breadcrumb.init(&crumb_segs_data);
-        self.p3_kids  = .{
+        self.p3_kids = .{
             &self.p3_hdr.control,   &self.p3_dpick.control,
             &self.p3_cal.control,   &self.p3_pager.control,
             &self.p3_crumb.control,
@@ -344,25 +353,25 @@ pub const GalleryScene = struct {
         self.p4_tbl = try prism.TableView.init(alloc, &tbl_cols_data, &tbl_rows_data);
 
         self.p4_kids = .{
-            &self.p4_hdr.control,      &self.p4_sv_lst.control, // ScrollViewer wraps the long List
-            &self.p4_pgrid.control,    &self.p4_tv.control,
+            &self.p4_hdr.control,   &self.p4_sv_lst.control, // ScrollViewer wraps the long List
+            &self.p4_pgrid.control, &self.p4_tv.control,
             &self.p4_tbl.control,
         };
         self.p4_panel = prism.StackPanel.init(&self.p4_kids);
 
         // ── Page 5: Containers ─────────────────────────────────────────────────────────────────────
-        self.p5_hdr      = prism.TextBlock.init("[ Container controls — Enter/arrows interact ]");
-        self.p5_gb_lbl   = prism.TextBlock.init("GroupBox child content");
-        self.p5_gb       = prism.GroupBox.init("grouped", &self.p5_gb_lbl.control);
+        self.p5_hdr = prism.TextBlock.init("[ Container controls — Enter/arrows interact ]");
+        self.p5_gb_lbl = prism.TextBlock.init("GroupBox child content");
+        self.p5_gb = prism.GroupBox.init("grouped", &self.p5_gb_lbl.control);
         self.p5_card_lbl = prism.TextBlock.init("Card body text");
-        self.p5_card     = prism.Card.init("Card title", &self.p5_card_lbl.control);
-        self.p5_exp_lbl  = prism.TextBlock.init("Expander: revealed on Enter");
-        self.p5_exp      = prism.Expander.init("expander", &self.p5_exp_lbl.control);
-        self.p5_acc_la   = prism.TextBlock.init("Alpha section body");
-        self.p5_acc_lb   = prism.TextBlock.init("Beta section body");
+        self.p5_card = prism.Card.init("Card title", &self.p5_card_lbl.control);
+        self.p5_exp_lbl = prism.TextBlock.init("Expander: revealed on Enter");
+        self.p5_exp = prism.Expander.init("expander", &self.p5_exp_lbl.control);
+        self.p5_acc_la = prism.TextBlock.init("Alpha section body");
+        self.p5_acc_lb = prism.TextBlock.init("Beta section body");
         // Accordion sections (mutable: expanded toggled in place)
         self.acc_secs[0] = .{ .title = "Alpha", .content = &self.p5_acc_la.control };
-        self.acc_secs[1] = .{ .title = "Beta",  .content = &self.p5_acc_lb.control };
+        self.acc_secs[1] = .{ .title = "Beta", .content = &self.p5_acc_lb.control };
         self.p5_acc = prism.Accordion.init(&self.acc_secs, false);
         // Fix up _accordion back-pointers: Zig 0.16 doesn't guarantee RLS for field assignment.
         // sec._accordion inside init points to a stack local that is now stale. Repoint them.
@@ -370,7 +379,7 @@ pub const GalleryScene = struct {
 
         self.p5_split_l = prism.TextBlock.init("left pane (Left/Right adjusts divider)");
         self.p5_split_r = prism.TextBlock.init("right pane");
-        self.p5_split   = prism.SplitView.init(&self.p5_split_l.control, &self.p5_split_r.control);
+        self.p5_split = prism.SplitView.init(&self.p5_split_l.control, &self.p5_split_r.control);
 
         // ScrollViewer child: 12 TextBlock rows (taller than any realistic viewport → scrollable)
         for (&self.p5_sv_lbls, 0..) |*lbl, i| lbl.* = prism.TextBlock.init(sv_labels[i]);
@@ -388,20 +397,20 @@ pub const GalleryScene = struct {
         self.p5_panel = prism.StackPanel.init(&self.p5_kids);
 
         // ── Page 6: Nav ────────────────────────────────────────────────────────────────────────────
-        self.p6_hdr  = prism.TextBlock.init("[ Nav controls — Repl: type commands ]");
+        self.p6_hdr = prism.TextBlock.init("[ Nav controls — Repl: type commands ]");
         self.p6_repl = prism.Repl.init();
         self.p6_repl.setPrompt("$ ");
         self.p6_repl.appendLine("prism gallery — Repl control");
         self.p6_repl.appendLine("type a command, press Enter");
 
-        self.p6_status  = prism.StatusBar.init(&status_panes_data);
+        self.p6_status = prism.StatusBar.init(&status_panes_data);
         self.p6_tb_btn1 = prism.Button.init("File", &tb_btn1_actions);
         self.p6_tb_btn2 = prism.Button.init("Edit", &tb_btn2_actions);
         self.p6_tb_kids = .{ &self.p6_tb_btn1.control, &self.p6_tb_btn2.control };
         self.p6_toolbar = prism.ToolBar.init(&self.p6_tb_kids);
-        self.p6_rb_kids = .{ &self.p6_toolbar.control };
-        self.p6_rebar   = prism.Rebar.init(&self.p6_rb_kids);
-        self.p6_img     = prism.Image.init("[logo.png]");
+        self.p6_rb_kids = .{&self.p6_toolbar.control};
+        self.p6_rebar = prism.Rebar.init(&self.p6_rb_kids);
+        self.p6_img = prism.Image.init("[logo.png]");
 
         self.p6_kids = .{
             &self.p6_hdr.control,    &self.p6_repl.control,
@@ -417,7 +426,7 @@ pub const GalleryScene = struct {
         self.p7_completion.show(); // sets open=true so it renders its candidate list
 
         self.p7_popup_lbl = prism.TextBlock.init("Popup child content");
-        self.p7_popup     = prism.Popup.init(&self.p7_popup_lbl.control);
+        self.p7_popup = prism.Popup.init(&self.p7_popup_lbl.control);
         self.p7_popup.open = true;
 
         self.p7_tip = prism.Tooltip.init("hover text here");
@@ -432,29 +441,29 @@ pub const GalleryScene = struct {
         //   menu      — namespace API only (MenuItem model, no retained Control widget)
         //   message_box — modal API: prism.message_box.Request/Result/ModalState, not a retained Control
         //   remote_pane — needs a live remote peer over IPC (prism.RemotePane + reconstruct)
-        self.p7_ph_menu   = prism.TextBlock.init("[menu] namespace: MenuItem model + parseMnemonic");
+        self.p7_ph_menu = prism.TextBlock.init("[menu] namespace: MenuItem model + parseMnemonic");
         self.p7_ph_msgbox = prism.TextBlock.init("[message_box] modal API: Request/Result/ModalState");
         self.p7_ph_remote = prism.TextBlock.init("[remote_pane] needs live remote peer");
 
         self.p7_kids = .{
-            &self.p7_hdr.control,      &self.p7_completion.control,
-            &self.p7_popup.control,    &self.p7_tip.control,
-            &self.p7_ctx.control,      &self.p7_console.control,
-            &self.p7_ph_menu.control,  &self.p7_ph_msgbox.control,
+            &self.p7_hdr.control,     &self.p7_completion.control,
+            &self.p7_popup.control,   &self.p7_tip.control,
+            &self.p7_ctx.control,     &self.p7_console.control,
+            &self.p7_ph_menu.control, &self.p7_ph_msgbox.control,
             &self.p7_ph_remote.control, &self.p7_ph_remote.control, // filler (9 real kids)
         };
         self.p7_panel = prism.StackPanel.init(self.p7_kids[0..9]);
 
         // ── TabControl: 8 pages (TabControl itself = one of the 49 controls) ─────────────────────────
         self.tab_pages = .{
-            .{ .title = "Basic",  .content = &self.p0_panel.control },
-            .{ .title = "Text",   .content = &self.p1_panel.control },
+            .{ .title = "Basic", .content = &self.p0_panel.control },
+            .{ .title = "Text", .content = &self.p1_panel.control },
             .{ .title = "Values", .content = &self.p2_panel.control },
-            .{ .title = "Date",   .content = &self.p3_panel.control },
-            .{ .title = "Lists",  .content = &self.p4_panel.control },
+            .{ .title = "Date", .content = &self.p3_panel.control },
+            .{ .title = "Lists", .content = &self.p4_panel.control },
             .{ .title = "Cntnrs", .content = &self.p5_panel.control },
-            .{ .title = "Nav",    .content = &self.p6_panel.control },
-            .{ .title = "Misc",   .content = &self.p7_panel.control },
+            .{ .title = "Nav", .content = &self.p6_panel.control },
+            .{ .title = "Misc", .content = &self.p7_panel.control },
         };
         self.tab_ctl = prism.TabControl.init(&self.tab_pages);
         self.tab_ctl.selectTab(self.current_page);
@@ -504,50 +513,80 @@ pub const GalleryScene = struct {
         var n: usize = 0;
         switch (p) {
             0 => { // Basic: Button, Checkbox, RadioA, RadioB, TextInput
-                out[n] = &self.p0_btn.control;   n += 1;
-                out[n] = &self.p0_chk.control;   n += 1;
-                out[n] = &self.p0_ra.control;    n += 1;
-                out[n] = &self.p0_rb.control;    n += 1;
-                out[n] = &self.p0_field.control; n += 1;
+                out[n] = &self.p0_btn.control;
+                n += 1;
+                out[n] = &self.p0_chk.control;
+                n += 1;
+                out[n] = &self.p0_ra.control;
+                n += 1;
+                out[n] = &self.p0_rb.control;
+                n += 1;
+                out[n] = &self.p0_field.control;
+                n += 1;
             },
             1 => { // Text: TextArea, ComboBox, Tag (closable)
-                out[n] = &self.p1_ta.control;    n += 1;
-                out[n] = &self.p1_combo.control; n += 1;
-                out[n] = &self.p1_tag.control;   n += 1;
+                out[n] = &self.p1_ta.control;
+                n += 1;
+                out[n] = &self.p1_combo.control;
+                n += 1;
+                out[n] = &self.p1_tag.control;
+                n += 1;
             },
             2 => { // Values: Slider, NumericUpDown, Stepper, ColorPicker, TimePicker, ScrollBar
-                out[n] = &self.p2_slider.control;  n += 1;
-                out[n] = &self.p2_nud.control;     n += 1;
-                out[n] = &self.p2_stepper.control; n += 1;
-                out[n] = &self.p2_color.control;   n += 1;
-                out[n] = &self.p2_tpick.control;   n += 1;
-                out[n] = &self.p2_sbar.control;    n += 1;
+                out[n] = &self.p2_slider.control;
+                n += 1;
+                out[n] = &self.p2_nud.control;
+                n += 1;
+                out[n] = &self.p2_stepper.control;
+                n += 1;
+                out[n] = &self.p2_color.control;
+                n += 1;
+                out[n] = &self.p2_tpick.control;
+                n += 1;
+                out[n] = &self.p2_sbar.control;
+                n += 1;
             },
             3 => { // Date & Nav: DatePicker, Calendar, Pagination
-                out[n] = &self.p3_dpick.control; n += 1;
-                out[n] = &self.p3_cal.control;   n += 1;
-                out[n] = &self.p3_pager.control; n += 1;
+                out[n] = &self.p3_dpick.control;
+                n += 1;
+                out[n] = &self.p3_cal.control;
+                n += 1;
+                out[n] = &self.p3_pager.control;
+                n += 1;
             },
             4 => { // Lists: List (focus on the List — follow_sv scrolls the viewport), PropertyGrid, TreeView, TableView
-                out[n] = &self.p4_lst.control;   n += 1; // List handles arrow nav; follow_sv scrolls the SV viewport
-                out[n] = &self.p4_pgrid.control; n += 1;
-                out[n] = &self.p4_tv.control;    n += 1;
-                out[n] = &self.p4_tbl.control;   n += 1;
+                out[n] = &self.p4_lst.control;
+                n += 1; // List handles arrow nav; follow_sv scrolls the SV viewport
+                out[n] = &self.p4_pgrid.control;
+                n += 1;
+                out[n] = &self.p4_tv.control;
+                n += 1;
+                out[n] = &self.p4_tbl.control;
+                n += 1;
             },
             5 => { // Containers: Expander, Accordion sec headers, SplitView, ScrollViewer
-                out[n] = &self.p5_exp.control;         n += 1;
-                out[n] = &self.acc_secs[0].header_ctrl; n += 1;
-                out[n] = &self.acc_secs[1].header_ctrl; n += 1;
-                out[n] = &self.p5_split.control;       n += 1;
-                out[n] = &self.p5_sv.control;          n += 1;
+                out[n] = &self.p5_exp.control;
+                n += 1;
+                out[n] = &self.acc_secs[0].header_ctrl;
+                n += 1;
+                out[n] = &self.acc_secs[1].header_ctrl;
+                n += 1;
+                out[n] = &self.p5_split.control;
+                n += 1;
+                out[n] = &self.p5_sv.control;
+                n += 1;
             },
             6 => { // Nav: Repl, ToolBar buttons
-                out[n] = &self.p6_repl.control;    n += 1;
-                out[n] = &self.p6_tb_btn1.control; n += 1;
-                out[n] = &self.p6_tb_btn2.control; n += 1;
+                out[n] = &self.p6_repl.control;
+                n += 1;
+                out[n] = &self.p6_tb_btn1.control;
+                n += 1;
+                out[n] = &self.p6_tb_btn2.control;
+                n += 1;
             },
             7 => { // Misc: Console
-                out[n] = &self.p7_console.control; n += 1;
+                out[n] = &self.p7_console.control;
+                n += 1;
             },
             else => {},
         }

@@ -75,8 +75,20 @@ fn hangulLvOrLvt(cp: u21) ?GcbProp {
 
 // ── GCB property ──────────────────────────────────────────────────────────────────────────────────
 const GcbProp = enum {
-    CR, LF, Control, Extend, ZWJ, RegionalIndicator,
-    Prepend, SpacingMark, L, V, T, LV, LVT, Other,
+    CR,
+    LF,
+    Control,
+    Extend,
+    ZWJ,
+    RegionalIndicator,
+    Prepend,
+    SpacingMark,
+    L,
+    V,
+    T,
+    LV,
+    LVT,
+    Other,
 };
 
 fn gcbProp(cp: u21) GcbProp {
@@ -234,21 +246,24 @@ pub const GraphemeIterator = struct {
             if (hangul_tail == .L and (pp == .L or pp == .V or pp == .LV or pp == .LVT)) {
                 self.i += peek.len;
                 hangul_tail = pp;
-                extpic_active = false; incb_active = false;
+                extpic_active = false;
+                incb_active = false;
                 continue;
             }
             // GB7: (LV|V) × (V|T)
             if ((hangul_tail == .LV or hangul_tail == .V) and (pp == .V or pp == .T)) {
                 self.i += peek.len;
                 hangul_tail = pp;
-                extpic_active = false; incb_active = false;
+                extpic_active = false;
+                incb_active = false;
                 continue;
             }
             // GB8: (LVT|T) × T
             if ((hangul_tail == .LVT or hangul_tail == .T) and pp == .T) {
                 self.i += peek.len;
                 hangul_tail = .T;
-                extpic_active = false; incb_active = false;
+                extpic_active = false;
+                incb_active = false;
                 continue;
             }
 
@@ -378,9 +393,7 @@ fn inRanges(cp: u21, ranges: []const [2]u21) bool {
     var hi: usize = ranges.len;
     while (lo < hi) {
         const mid = lo + (hi - lo) / 2;
-        if (cp < ranges[mid][0]) hi = mid
-        else if (cp > ranges[mid][1]) lo = mid + 1
-        else return true;
+        if (cp < ranges[mid][0]) hi = mid else if (cp > ranges[mid][1]) lo = mid + 1 else return true;
     }
     return false;
 }

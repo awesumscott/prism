@@ -203,7 +203,9 @@ pub const FrameClock = struct {
     /// How many transitions are currently active. Useful for tests / assertions.
     pub fn activeCount(self: *const FrameClock) usize {
         var n: usize = 0;
-        for (&self.slots) |*s| if (s.active) { n += 1; };
+        for (&self.slots) |*s| if (s.active) {
+            n += 1;
+        };
         return n;
     }
 };
