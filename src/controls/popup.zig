@@ -42,13 +42,8 @@ const Surface = core.Surface;
 const Color = core.Color;
 const Theme = core.Theme;
 const glyphs = core.glyphs;
-
-fn box(unicode_form: []const u8, ascii_form: []const u8) []const u8 {
-    return switch (glyphs.current()) {
-        .ascii7 => ascii_form,
-        .cp437, .unicode => unicode_form,
-    };
-}
+const box_chrome = @import("box_chrome.zig");
+const box = box_chrome.box;
 
 pub const Popup = struct {
     control: Control,
@@ -141,8 +136,7 @@ pub const Popup = struct {
         if (r.w == 0 or r.h == 0) return;
         const border = s.theme.color(.border);
         const bg = s.theme.color(.bg);
-        const fg = s.theme.color(.fg);
-        drawBox(s, r, border, bg, fg);
+        drawBox(s, r, border, bg);
         if (r.w >= 3 and r.h >= 3) self.child.render(s);
     }
 
@@ -184,39 +178,7 @@ pub const Popup = struct {
     }
 };
 
-/// A bordered box: interior filled with `bg` blanks (so the popup is opaque over the main tree), frame in
-/// `border`. `fg` is carried for symmetry with siblings (interior text is the child's job here).
-fn drawBox(s: *Surface, r: Rect, border: Color, bg: Color, fg: Color) void {
-    _ = fg;
-    if (r.w < 2 or r.h < 2) return;
-    const tl = box("┌", "+");
-    const tr = box("┐", "+");
-    const bl = box("└", "+");
-    const br = box("┘", "+");
-    const hh = box("─", "-");
-    const vv = box("│", "|");
-    const x1 = r.x + r.w - 1;
-    const y1 = r.y + r.h - 1;
-    var yy: u16 = r.y + 1;
-    while (yy < y1) : (yy += 1) {
-        var xx: u16 = r.x + 1;
-        while (xx < x1) : (xx += 1) s.putCluster(xx, yy, " ", 1, border, bg);
-    }
-    s.putCluster(r.x, r.y, tl, 1, border, bg);
-    s.putCluster(x1, r.y, tr, 1, border, bg);
-    s.putCluster(r.x, y1, bl, 1, border, bg);
-    s.putCluster(x1, y1, br, 1, border, bg);
-    var x: u16 = r.x + 1;
-    while (x < x1) : (x += 1) {
-        s.putCluster(x, r.y, hh, 1, border, bg);
-        s.putCluster(x, y1, hh, 1, border, bg);
-    }
-    var y: u16 = r.y + 1;
-    while (y < y1) : (y += 1) {
-        s.putCluster(r.x, y, vv, 1, border, bg);
-        s.putCluster(x1, y, vv, 1, border, bg);
-    }
-}
+const drawBox = box_chrome.drawBox;
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;

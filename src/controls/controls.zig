@@ -122,6 +122,7 @@ pub const remote_pane = @import("remote_pane.zig"); // the reconstruct→render 
 pub const WindowLeaf = @import("window_leaf.zig").WindowLeaf; // the opaque-pixel tiling leaf (tiling-as-prism.md keystone)
 
 test {
+    _ = @import("box_chrome.zig");
     _ = @import("text_block.zig");
     _ = @import("button.zig");
     _ = @import("checkbox.zig");

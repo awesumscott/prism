@@ -14,15 +14,8 @@ const render = @import("../render/render.zig");
 const unicode = @import("../text/unicode.zig");
 const Surface = core.Surface;
 const Color = core.Color;
-
-/// Pick the box-drawing form for the current glyph tier: a real frame on cp437/unicode, ASCII `+ - |` on
-/// ascii7. (The library's `core.glyphs` only holds the tier DECISION; controls own their own glyph sets.)
-fn box(unicode_form: []const u8, ascii_form: []const u8) []const u8 {
-    return switch (core.glyphs.current()) {
-        .ascii7 => ascii_form,
-        .cp437, .unicode => unicode_form,
-    };
-}
+const box_chrome = @import("box_chrome.zig");
+const box = box_chrome.box;
 
 /// The fixed button sets a modal may offer. Kept SMALL + closed (the recurring real choices) so every
 /// backend can map all of them; a free-form custom-button modal is a deliberate non-goal of this concept
@@ -261,37 +254,7 @@ pub const ModalState = struct {
     }
 };
 
-fn drawBox(s: *Surface, r: core.Rect, fg: Color, bg: Color) void {
-    if (r.w < 2 or r.h < 2) return;
-    const tl = box("┌", "+");
-    const tr = box("┐", "+");
-    const bl = box("└", "+");
-    const br = box("┘", "+");
-    const h = box("─", "-");
-    const v = box("│", "|");
-    const x1 = r.x + r.w - 1;
-    const y1 = r.y + r.h - 1;
-    // fill interior with bg blanks first
-    var yy: u16 = r.y + 1;
-    while (yy < y1) : (yy += 1) {
-        var xx: u16 = r.x + 1;
-        while (xx < x1) : (xx += 1) s.putCluster(xx, yy, " ", 1, fg, bg);
-    }
-    s.putCluster(r.x, r.y, tl, 1, fg, bg);
-    s.putCluster(x1, r.y, tr, 1, fg, bg);
-    s.putCluster(r.x, y1, bl, 1, fg, bg);
-    s.putCluster(x1, y1, br, 1, fg, bg);
-    var x: u16 = r.x + 1;
-    while (x < x1) : (x += 1) {
-        s.putCluster(x, r.y, h, 1, fg, bg);
-        s.putCluster(x, y1, h, 1, fg, bg);
-    }
-    var y: u16 = r.y + 1;
-    while (y < y1) : (y += 1) {
-        s.putCluster(r.x, y, v, 1, fg, bg);
-        s.putCluster(x1, y, v, 1, fg, bg);
-    }
-}
+const drawBox = box_chrome.drawBox;
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
