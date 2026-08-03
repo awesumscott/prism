@@ -21,6 +21,7 @@ const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const TextBlock = @import("text_block.zig").TextBlock;
 const ScrollViewer = @import("scroll_viewer.zig").ScrollViewer;
+const followCursor = @import("scroll_cursor.zig").followCursor;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -254,9 +255,7 @@ pub const List = struct {
     fn scrollToSelected(self: *List) void {
         if (self.nat_lh == 0 or self.control.rect.h == 0) return;
         const sel = self.selectedIndex() orelse return;
-        const vis = self.viewportRows();
-        if (sel >= self.scroll_top + vis) self.scroll_top = sel - vis + 1; // selection below the viewport
-        if (sel < self.scroll_top) self.scroll_top = sel; // selection above the viewport
+        followCursor(&self.scroll_top, sel, self.viewportRows());
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {

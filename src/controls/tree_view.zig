@@ -26,6 +26,7 @@ const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
+const followCursor = @import("scroll_cursor.zig").followCursor;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -195,15 +196,7 @@ pub const TreeView = struct {
     /// the scroll adjustment to the next arrange pass — avoids premature update before first layout.
     fn scrollToCursor(self: *TreeView) void {
         if (self.control.rect.h == 0) return; // not yet laid out — defer to arrangeFn
-        const vh = self.viewportRows();
-        // Scroll down: cursor is below the bottom of the viewport
-        if (self.cursor >= self.scroll_top + vh) {
-            self.scroll_top = self.cursor - vh + 1;
-        }
-        // Scroll up: cursor is above the top of the viewport
-        if (self.cursor < self.scroll_top) {
-            self.scroll_top = self.cursor;
-        }
+        followCursor(&self.scroll_top, self.cursor, self.viewportRows());
     }
 
     fn setExpanded(self: *TreeView, node: *TreeNode, want: bool) void {

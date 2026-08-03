@@ -123,6 +123,7 @@ pub const WindowLeaf = @import("window_leaf.zig").WindowLeaf; // the opaque-pixe
 
 test {
     _ = @import("box_chrome.zig");
+    _ = @import("scroll_cursor.zig");
     _ = @import("text_block.zig");
     _ = @import("button.zig");
     _ = @import("checkbox.zig");

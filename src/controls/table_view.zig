@@ -37,6 +37,7 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Button = @import("button.zig").Button;
+const followCursor = @import("scroll_cursor.zig").followCursor;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -343,15 +344,7 @@ pub const TableView = struct {
     /// the first layout.
     fn scrollToCursor(self: *TableView) void {
         if (self.control.rect.h == 0) return; // not yet laid out — defer to arrangeFn
-        const data_vh = self.dataViewportRows();
-        // Scroll down: cursor is below the bottom of the viewport
-        if (self.row_cursor >= self.scroll_top + data_vh) {
-            self.scroll_top = self.row_cursor - data_vh + 1;
-        }
-        // Scroll up: cursor is above the top of the viewport
-        if (self.row_cursor < self.scroll_top) {
-            self.scroll_top = self.row_cursor;
-        }
+        followCursor(&self.scroll_top, self.row_cursor, self.dataViewportRows());
     }
 
     fn onKey(c: *Control, key: u21) bool {

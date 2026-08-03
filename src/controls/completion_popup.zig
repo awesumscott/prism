@@ -42,6 +42,7 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const unicode = @import("../text/unicode.zig");
+const followCursor = @import("scroll_cursor.zig").followCursor;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -127,15 +128,7 @@ pub const CompletionPopup = struct {
     /// Adjust `scroll_offset` so `selected` stays within the visible window of `max_visible` rows.
     /// Mirrors `TableView.scrollToCursor`. Called by `move` after each cursor update.
     fn scrollToCursor(self: *CompletionPopup) void {
-        const mv: usize = self.max_visible;
-        // Scroll down: cursor is below the bottom of the visible window.
-        if (self.selected >= self.scroll_offset + mv) {
-            self.scroll_offset = self.selected - mv + 1;
-        }
-        // Scroll up: cursor is above the top of the visible window.
-        if (self.selected < self.scroll_offset) {
-            self.scroll_offset = self.selected;
-        }
+        followCursor(&self.scroll_offset, self.selected, self.max_visible);
     }
 
     /// Move the selection cursor by `delta` (+1 down, -1 up), wrapping. No-op if no candidates.
