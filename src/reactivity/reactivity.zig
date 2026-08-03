@@ -8,6 +8,8 @@ pub const unsubscribeComputed = @import("computed.zig").unsubscribeComputed;
 pub const TwoWay = @import("two_way.zig").TwoWay;
 
 test {
+    _ = @import("subscriber_list.zig");
+    _ = @import("nop_control.zig");
     _ = @import("signal.zig");
     _ = @import("computed.zig");
     _ = @import("two_way.zig");

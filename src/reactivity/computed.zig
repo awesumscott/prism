@@ -32,6 +32,10 @@ const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Signal = @import("signal.zig").Signal;
+const sub_list = @import("subscriber_list.zig");
+const SubscriberList = sub_list.SubscriberList;
+const contentEql = sub_list.contentEql;
+const nop_vtable = @import("nop_control.zig").nop_vtable;
 
 /// Maximum number of declared source signals a `Computed` may depend on.
 pub const MAX_SOURCES = 8;
@@ -47,8 +51,7 @@ pub fn Computed(comptime T: type) type {
         computing: bool = false, // re-entrancy guard (source changes while computing)
 
         // ── subscribers (Controls that bind to this Computed, same as Signal) ────────────────────
-        subs: [MAX_SUBS]struct { control: *Control, level: Invalidation } = undefined,
-        n_subs: usize = 0,
+        list: SubscriberList(MAX_SUBS) = .{},
 
         // ── source binding ───────────────────────────────────────────────────────────────────────
         // Sources are stored as type-erased pointers to avoid a comptime tuple of varying Signal
@@ -59,24 +62,9 @@ pub fn Computed(comptime T: type) type {
         compute_ctx: ?*anyopaque,
 
         // Stub Control embedded in Self.  Source Signals subscribe to this; its on_invalidate
-        // hook calls _on_source_changed which recomputes + fans out.
-        _stub: Control = .{ .vtable = &_stub_vt },
-
-        // ── stub vtable (no-op; the stub is never rendered/measured/arranged) ────────────────────
-        const _stub_vt = Control.VTable{
-            .measure = _nop_measure,
-            .arrange = _nop_arrange,
-            .render = _nop_render,
-            .children = _nop_children,
-        };
-        fn _nop_measure(_: *Control, _: Size, _: LayoutContext) Size {
-            return .{};
-        }
-        fn _nop_arrange(_: *Control, _: Rect) void {}
-        fn _nop_render(_: *const Control, _: *Surface) void {}
-        fn _nop_children(_: *const Control) []const *Control {
-            return &.{};
-        }
+        // hook calls _on_source_changed which recomputes + fans out. The stub is never rendered/
+        // measured/arranged, so it carries the shared no-op vtable (`nop_control.zig`).
+        _stub: Control = .{ .vtable = &nop_vtable },
 
         // ── init / wire / unwire ─────────────────────────────────────────────────────────────────
 
@@ -92,7 +80,7 @@ pub fn Computed(comptime T: type) type {
                 .compute_fn = compute_fn,
                 .compute_ctx = compute_ctx,
                 ._stub = .{
-                    .vtable = &_stub_vt,
+                    .vtable = &nop_vtable,
                     .on_invalidate = _on_source_changed,
                 },
             };
@@ -129,21 +117,12 @@ pub fn Computed(comptime T: type) type {
         /// Subscribe a Control to this Computed.  When the derived value changes (a source fired),
         /// `c` is invalidated at `level`.  Idempotent (same pair → no duplicate).
         pub fn subscribe(self: *Self, c: *Control, level: Invalidation) void {
-            for (self.subs[0..self.n_subs]) |s| if (s.control == c and s.level == level) return;
-            std.debug.assert(self.n_subs < MAX_SUBS);
-            self.subs[self.n_subs] = .{ .control = c, .level = level };
-            self.n_subs += 1;
+            self.list.subscribe(c, level);
         }
 
         /// Drop all subscriptions for `c` (swap-remove).  Call on View teardown.
         pub fn unsubscribe(self: *Self, c: *Control) void {
-            var i: usize = 0;
-            while (i < self.n_subs) {
-                if (self.subs[i].control == c) {
-                    self.subs[i] = self.subs[self.n_subs - 1];
-                    self.n_subs -= 1;
-                } else i += 1;
-            }
+            self.list.unsubscribe(c);
         }
 
         // ── internal: the stub's on_invalidate callback ──────────────────────────────────────────
@@ -164,7 +143,7 @@ pub fn Computed(comptime T: type) type {
             self.computing = false;
 
             // Memoization: only fan out if the value actually changed.
-            if (eql(self.cached, new_val)) {
+            if (contentEql(T, self.cached, new_val)) {
                 self.dirty = false;
                 return;
             }
@@ -172,14 +151,7 @@ pub fn Computed(comptime T: type) type {
             self.dirty = false;
 
             // Fan out to Control subscribers — same as Signal.set.
-            for (self.subs[0..self.n_subs]) |s| s.control.invalidate(s.level);
-        }
-
-        fn eql(a: T, b: T) bool {
-            return switch (@typeInfo(T)) {
-                .pointer => |p| if (p.size == .slice) std.mem.eql(p.child, a, b) else a == b,
-                else => std.meta.eql(a, b),
-            };
+            self.list.notify();
         }
     };
 }

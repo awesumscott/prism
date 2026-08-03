@@ -22,6 +22,7 @@ const Size = core.Size;
 const Rect = core.Rect;
 const Surface = core.Surface;
 const Signal = @import("signal.zig").Signal;
+const nop_vtable = @import("nop_control.zig").nop_vtable;
 
 pub fn TwoWay(comptime T: type) type {
     return struct {
@@ -32,32 +33,18 @@ pub fn TwoWay(comptime T: type) type {
         syncing: bool = false, // re-entrancy guard
 
         // Two stubs: stub_a subscribes to `a` and propagates changes to `b`;
-        //            stub_b subscribes to `b` and propagates changes to `a`.
-        _stub_a: Control = .{ .vtable = &_nop_vt },
-        _stub_b: Control = .{ .vtable = &_nop_vt },
-
-        const _nop_vt = Control.VTable{
-            .measure = _nop_measure,
-            .arrange = _nop_arrange,
-            .render = _nop_render,
-            .children = _nop_children,
-        };
-        fn _nop_measure(_: *Control, _: Size, _: LayoutContext) Size {
-            return .{};
-        }
-        fn _nop_arrange(_: *Control, _: Rect) void {}
-        fn _nop_render(_: *const Control, _: *Surface) void {}
-        fn _nop_children(_: *const Control) []const *Control {
-            return &.{};
-        }
+        //            stub_b subscribes to `b` and propagates changes to `a`. Neither is ever
+        //            rendered/measured/arranged, so both carry the shared no-op vtable.
+        _stub_a: Control = .{ .vtable = &nop_vtable },
+        _stub_b: Control = .{ .vtable = &nop_vtable },
 
         /// Create the binding.  Call `wire()` afterwards to activate it.
         pub fn init(a: *Signal(T), b: *Signal(T)) Self {
             return .{
                 .a = a,
                 .b = b,
-                ._stub_a = .{ .vtable = &_nop_vt, .on_invalidate = _a_changed },
-                ._stub_b = .{ .vtable = &_nop_vt, .on_invalidate = _b_changed },
+                ._stub_a = .{ .vtable = &nop_vtable, .on_invalidate = _a_changed },
+                ._stub_b = .{ .vtable = &nop_vtable, .on_invalidate = _b_changed },
             };
         }
 

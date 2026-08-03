@@ -444,16 +444,16 @@ test "GalleryView: teardown drops every subscription (no dangling sub after dein
     var gv: GalleryView = undefined;
     try gv.init(&vm, testing.allocator);
     // bound before teardown
-    try testing.expect(vm.count_sig.n_subs > 0);
-    try testing.expect(vm.slider_val.n_subs > 0);
-    try testing.expect(vm.radio_sig.n_subs > 0);
+    try testing.expect(vm.count_sig.list.n_subs > 0);
+    try testing.expect(vm.slider_val.list.n_subs > 0);
+    try testing.expect(vm.radio_sig.list.n_subs > 0);
 
     gv.deinit();
 
     // every signal the View bound to is now empty → a later `set` can't invalidate a freed control.
-    try testing.expectEqual(@as(usize, 0), vm.count_sig.n_subs);
-    try testing.expectEqual(@as(usize, 0), vm.radio_label_sig.n_subs);
-    try testing.expectEqual(@as(usize, 0), vm.combo_label_sig.n_subs);
-    try testing.expectEqual(@as(usize, 0), vm.slider_val.n_subs);
-    try testing.expectEqual(@as(usize, 0), vm.radio_sig.n_subs);
+    try testing.expectEqual(@as(usize, 0), vm.count_sig.list.n_subs);
+    try testing.expectEqual(@as(usize, 0), vm.radio_label_sig.list.n_subs);
+    try testing.expectEqual(@as(usize, 0), vm.combo_label_sig.list.n_subs);
+    try testing.expectEqual(@as(usize, 0), vm.slider_val.list.n_subs);
+    try testing.expectEqual(@as(usize, 0), vm.radio_sig.list.n_subs);
 }

@@ -7,6 +7,9 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const Control = core.Control;
 const Invalidation = core.Invalidation;
+const sub_list = @import("subscriber_list.zig");
+const SubscriberList = sub_list.SubscriberList;
+const contentEql = sub_list.contentEql;
 
 pub fn Signal(comptime T: type) type {
     return struct {
@@ -14,8 +17,7 @@ pub fn Signal(comptime T: type) type {
         const MAX_SUBS = 16; // UI signals have a handful of bindings; fixed set ⇒ no allocation.
 
         value: T,
-        subs: [MAX_SUBS]struct { control: *Control, level: Invalidation } = undefined,
-        n_subs: usize = 0,
+        list: SubscriberList(MAX_SUBS) = .{},
 
         pub fn init(v: T) Self {
             return .{ .value = v };
@@ -25,39 +27,21 @@ pub fn Signal(comptime T: type) type {
         }
         /// Register an explicit dependency: when this signal changes, invalidate `c` at `level`.
         /// Idempotent — re-subscribing the same `(control, level)` is a no-op (so a re-wire can't grow
-        /// duplicate entries). A genuine overflow past `MAX_SUBS` distinct subscribers is a bug, asserted
-        /// (loud in Debug/ReleaseSafe) rather than silently dropped.
+        /// duplicate entries).
         pub fn subscribe(self: *Self, c: *Control, level: Invalidation) void {
-            for (self.subs[0..self.n_subs]) |s| if (s.control == c and s.level == level) return;
-            std.debug.assert(self.n_subs < MAX_SUBS);
-            self.subs[self.n_subs] = .{ .control = c, .level = level };
-            self.n_subs += 1;
+            self.list.subscribe(c, level);
         }
         /// Drop every subscription for `c` (swap-remove). Called on View teardown so a freed control is
         /// never invalidated through a dangling pointer — the prerequisite for swapping a live View.
         pub fn unsubscribe(self: *Self, c: *Control) void {
-            var i: usize = 0;
-            while (i < self.n_subs) {
-                if (self.subs[i].control == c) {
-                    self.subs[i] = self.subs[self.n_subs - 1];
-                    self.n_subs -= 1;
-                } else i += 1;
-            }
+            self.list.unsubscribe(c);
         }
         /// Write a new value; if it actually changed, invalidate every subscriber (a no-op write does
         /// NOT invalidate — the fine-grained "one field → one node" property).
         pub fn set(self: *Self, v: T) void {
-            if (eql(self.value, v)) return;
+            if (contentEql(T, self.value, v)) return;
             self.value = v;
-            for (self.subs[0..self.n_subs]) |s| s.control.invalidate(s.level);
-        }
-
-        fn eql(a: T, b: T) bool {
-            return switch (@typeInfo(T)) {
-                // slices ([]const u8 etc.): compare contents so a same-text rebuild doesn't invalidate
-                .pointer => |p| if (p.size == .slice) std.mem.eql(p.child, a, b) else a == b,
-                else => std.meta.eql(a, b),
-            };
+            self.list.notify();
         }
     };
 }
@@ -105,9 +89,9 @@ test "Signal: subscribe is idempotent; unsubscribe stops invalidation" {
     var sig = Signal(u32).init(0);
     sig.subscribe(&c, .visual);
     sig.subscribe(&c, .visual); // idempotent ⇒ still one entry
-    try testing.expectEqual(@as(usize, 1), sig.n_subs);
+    try testing.expectEqual(@as(usize, 1), sig.list.n_subs);
     sig.unsubscribe(&c);
-    try testing.expectEqual(@as(usize, 0), sig.n_subs);
+    try testing.expectEqual(@as(usize, 0), sig.list.n_subs);
     c.needs_render = false;
     sig.set(9); // no subscribers ⇒ no invalidation through the (now dangling-safe) old pointer
     try testing.expect(!c.needs_render);

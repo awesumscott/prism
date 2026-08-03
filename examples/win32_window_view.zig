@@ -318,11 +318,11 @@ test "WindowView: teardown drops status binding (no dangling sub after deinit)" 
     var vm = WindowVM.init();
     var view: WindowView = undefined;
     try view.init(&vm, testing.allocator);
-    try testing.expect(vm.status.n_subs > 0);
-    try testing.expect(vm.radio_group.n_subs > 0);
+    try testing.expect(vm.status.list.n_subs > 0);
+    try testing.expect(vm.radio_group.list.n_subs > 0);
     view.deinit();
-    try testing.expectEqual(@as(usize, 0), vm.status.n_subs);
-    try testing.expectEqual(@as(usize, 0), vm.radio_group.n_subs);
+    try testing.expectEqual(@as(usize, 0), vm.status.list.n_subs);
+    try testing.expectEqual(@as(usize, 0), vm.radio_group.list.n_subs);
 }
 
 test "WindowView: third cell has a TreeView with node data (revert-proof for dynamic-controls wiring)" {
