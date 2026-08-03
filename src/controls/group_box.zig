@@ -144,7 +144,6 @@ pub const GroupBox = struct {
         return (&self.child)[0..1];
     }
 
-
     /// Pixel-paint vtable body (Projection 2) — the classic USER32 group box: an ETCHED groove frame with
     /// the title text notched into the top edge (the groove broken where the title sits, the text inked in
     /// fg over the bg). Draws the FRAME + title only; the child content is descended by the dispatcher.

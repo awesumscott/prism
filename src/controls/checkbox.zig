@@ -159,7 +159,6 @@ pub const Checkbox = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 checkbox). DEFINING feature: a
     /// SUNKEN `checkbox_box_px` indicator box with a check glyph when checked, the proportional label to its
     /// right, and a focus ring when focused. No-op fallback when not engaged (cell path never regressed,

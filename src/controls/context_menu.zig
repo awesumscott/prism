@@ -496,7 +496,6 @@ pub const ContextMenu = struct {
         return self.sem_kids[0..self.sem_n];
     }
 
-
     /// Native-widget mapping (win32 `TrackPopupMenuEx`, see the file doc comment). Returns a bare
     /// `.context_menu`-kind descriptor with NO item payload — unlike a leaf's caption or a list's flat
     /// `items`, a cascading cap-carrying submenu tree isn't a scalar the generic `NativeWidget` descriptor

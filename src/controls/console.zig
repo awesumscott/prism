@@ -380,7 +380,6 @@ pub fn ConsoleTyped(
             return &.{};
         }
 
-
         /// Pixel-paint vtable body (rendering Projection 2 — the self-rendered terminal pane). DEFINING
         /// look: a SUNKEN text field (recessed bg fill + `sunkenFrame` bevel), the scrollback rows drawn
         /// top-down at pixel `line_height` pitch, and the input row (prompt + text + `|` caret when

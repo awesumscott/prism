@@ -299,7 +299,6 @@ pub const List = struct {
         return self.kids;
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 LISTBOX). DEFINING feature: a
     /// SUNKEN frame around a recessed row region, with the SELECTION highlight (accent-filled row) marking
     /// the selected item. Each row's text is drawn here (the pixel backend's `paintControl` is flat — it

@@ -91,7 +91,6 @@ pub const Badge = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2 — a native filled pill). DEFINING feature: the whole
     /// rect inked with the accent (or the per-instance override) as a solid PILL, the count/text drawn over
     /// it in the bg color. A thin raised bevel gives the pill a subtle edge. Falls back (no-op) when not

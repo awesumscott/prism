@@ -211,7 +211,6 @@ pub const TimePicker = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (Projection 2) — the native spin-field look: a SUNKEN edit field showing the
     /// formatted `HH:MM` (the active sub-field inked accent when focused), with a RAISED up/down spin
     /// affordance (▲/▼ triangles drawn via `fillTriangle`) at the right. No-op fallback when not engaged.

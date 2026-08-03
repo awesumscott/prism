@@ -130,7 +130,6 @@ pub const RichText = struct {
         return .{ .kind = .label, .text = "" };
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2). RichText is a Label (frameless, content-only —
     /// the USER32 STATIC look), so it paints exactly like `TextBlock` EXCEPT each run carries its own
     /// fg AND bg: the runs are laid inline left-to-right, advancing by each run's pixel `textWidth`

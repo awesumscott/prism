@@ -143,7 +143,6 @@ pub const Tag = struct {
         return false;
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2 — a native chip/pill). DEFINING feature: a RAISED
     /// accent-filled face (a beveled chip) carrying the label in the bg color; a closable tag adds a small
     /// `×` at the right end drawn by two crossing `strokeLine` diagonals. Falls back (no-op) when not

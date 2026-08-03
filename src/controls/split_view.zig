@@ -304,7 +304,6 @@ pub const SplitView = struct {
         return m._children_buf[0..2];
     }
 
-
     /// Pixel-paint vtable body (Projection 2) — draws the divider SASH only: a raised beveled grip at the
     /// split position (a wider, 3-D grip than the 1-cell cell divider). The two child panes are descended by
     /// the dispatcher, not painted here.

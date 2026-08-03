@@ -415,7 +415,6 @@ pub const TreeView = struct {
         return self.kids; // exactly the visible rows — collapsed subtrees are NOT here (the ruling)
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2 — the native SysTreeView32). DEFINING features: a
     /// SUNKEN frame around the row region; per visible row a depth-indented label; a thin vertical
     /// indent-guide line per indent level drawn via `strokeLine`; a RAISED +/- expand marker box on every

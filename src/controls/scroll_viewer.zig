@@ -376,7 +376,6 @@ pub const ScrollViewer = struct {
 
     // ── native pixel paint (rendering Projection 2) ──────────────────────────────────────────────────
 
-
     /// Pixel-paint vtable body. Composites the scroll in PIXELS (the cell path's pixel twin): fill the
     /// viewport bg, render the child into a private full-extent `PixelSurface` scratch via the SAME native
     /// paint pipeline the surface root uses (`child.render` → `paintControlPolicy`, so a mixed cell/native

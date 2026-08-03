@@ -274,7 +274,6 @@ pub const ScrollBar = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 SCROLLBAR). DEFINING feature: a
     /// RAISED proportional thumb riding a recessed track between two raised arrow buttons. The arrow-button
     /// span at each end is `scrollbar_thick` (a square button on the scroll axis). No-op fallback when not

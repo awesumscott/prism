@@ -558,7 +558,6 @@ pub const TableView = struct {
         return self.kids; // one listitem per data row (the header is chrome, not a semantic item)
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2 — the native SysListView32 report-mode grid).
     /// DEFINING feature: a SUNKEN grid frame around a RAISED header row of column titles, then data rows
     /// below — the selected (cursor) row inked as an accent highlight. Optional 1px column dividers in the

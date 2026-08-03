@@ -227,7 +227,6 @@ pub const Slider = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2 — the native msctls_trackbar32). DEFINING feature: a
     /// recessed (sunken) groove running the full width, the portion LEFT of the thumb inked in accent, and a
     /// RAISED thumb box at the value column. No-op fallback when not engaged.

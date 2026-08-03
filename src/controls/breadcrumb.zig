@@ -139,7 +139,6 @@ pub const Breadcrumb = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (Projection 2) — the trail is inline text, so the honest native projection is
     /// a flat panel strip carrying each segment label (earlier segments fg, the last/current segment accent)
     /// joined by separators (`>` in the border token). No-op fallback when not engaged.

@@ -148,7 +148,6 @@ pub const Popup = struct {
         return self_mut._children[0..1];
     }
 
-
     /// Native-widget mapping (win32 owned `WS_POPUP` shell, see the file doc comment). A bare
     /// `.flyout_popup`-kind descriptor with no payload — the wrapped `child` is an arbitrary subtree, not
     /// scalar data a generic descriptor can carry; the win32 backend's `showPopup` takes `*Popup` directly

@@ -314,7 +314,6 @@ pub const TabControl = struct {
         return self.sem_all[0 .. n + 1];
     }
 
-
     /// Pixel-paint vtable body (Projection 2) — the SysTabControl32 look: a strip of raised beveled tabs
     /// (the selected one drawn merged into the page, no shadow line beneath it) above a beveled page-panel
     /// frame. The selected page's CONTENT is descended by the dispatcher, not painted here.

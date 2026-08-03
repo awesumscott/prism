@@ -185,7 +185,6 @@ pub const Accordion = struct {
         return self_mut._children_buf[0..n];
     }
 
-
     /// Pixel-paint vtable body (Projection 2) — the Accordion's OWN chrome: a thin ETCHED frame around each
     /// EXPANDED section's body region (the engraved content-pane look). The section HEADER strips paint
     /// themselves (their own vtable `paint`); the content children paint themselves (the pixel dispatcher

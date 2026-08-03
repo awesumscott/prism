@@ -102,7 +102,6 @@ pub const Button = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2 — the FIRST real native control). Draws a graphical
     /// native-looking button: a beveled (raised) or sunken (pressed) frame, a subtle face gradient, the
     /// label in centered text, and a focus ring when focused — all composed from the S2 `PixelPainter`

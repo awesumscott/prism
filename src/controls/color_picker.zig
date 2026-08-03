@@ -176,7 +176,6 @@ pub const ColorPicker = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (Projection 2) — the native swatch row: each palette color drawn as a filled
     /// `fillRect` swatch with a thin bevel frame, and the SELECTED swatch ringed by a `focusRing` in the
     /// accent (the selection cue). Each swatch resolves its `Color` token through `resolveColor`. No-op

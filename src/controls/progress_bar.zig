@@ -254,7 +254,6 @@ pub const ProgressBar = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2 — the native PROGRESS_CLASS). DEFINING feature: a
     /// SUNKEN trough with an accent fill proportional to the value — horizontal fills left-to-right,
     /// vertical bottom-up, indeterminate shows a ~1/4 accent band at `marquee_pos`. No-op when not engaged.

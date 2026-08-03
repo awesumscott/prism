@@ -264,7 +264,6 @@ pub const NumericUpDown = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2 — the native msctls_updown32 + buddy EDIT). DEFINING
     /// feature: a SUNKEN value field across the left + a stacked pair of RAISED spin buttons (up ▲ / down ▼)
     /// at the right end, each arrow a true filled triangle via `fillTriangle`. Falls back (no-op) when not

@@ -160,7 +160,6 @@ pub const DatePicker = struct {
         return (&self._cal_child)[0..1];
     }
 
-
     /// Pixel-paint vtable body (Projection 2) — the native combo-field look: a SUNKEN edit field across the
     /// top (header) line showing the formatted `YYYY-MM-DD`, with a small RAISED drop affordance (a ▼
     /// triangle drawn via `fillTriangle`) at the right. Draws ONLY the FIELD chrome — the embedded calendar

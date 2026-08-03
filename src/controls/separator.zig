@@ -100,7 +100,6 @@ pub const Separator = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2). DEFINING feature: an ETCHED engraved RULE — the
     /// USER32 `EDGE_ETCHED` groove reduced to a single line. A separator is only 1 unit thick, so an
     /// `etchedFrame` would degenerate; instead the two 1px groove walls are drawn directly with `fillRect`:

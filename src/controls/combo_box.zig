@@ -173,7 +173,6 @@ pub const ComboBox = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2 — the native COMBOBOX). DEFINING feature: a SUNKEN
     /// edit field showing the selected item text, with a RAISED drop-down arrow BUTTON at the right end (a
     /// downward ▼ triangle drawn via `fillTriangle`). No-op when not engaged.

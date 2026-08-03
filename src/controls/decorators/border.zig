@@ -129,7 +129,6 @@ pub const Border = struct {
         return (&self.child)[0..1];
     }
 
-
     /// Pixel-paint vtable body (Projection 2) — draws the FRAME only. `.flat` (the default) draws an etched
     /// groove (the engraved single-line USER32 `EDGE_ETCHED` look — the native analogue of the plain cell
     /// frame); `.raised`/`.recessed` draw a bevel whose lit/shadow edges the theme already resolves. The

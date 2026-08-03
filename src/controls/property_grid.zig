@@ -221,7 +221,6 @@ pub const PropertyGrid = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (Projection 2) — the native property sheet: a SUNKEN field around alternating
     /// name | value rows, a 1px vertical divider (border token) between the two columns, the name column in
     /// the border token + the value column in fg, and the selected row inked as an accent-filled highlight.

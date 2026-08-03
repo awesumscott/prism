@@ -394,7 +394,6 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             return &.{};
         }
 
-
         /// Pixel-paint vtable body (rendering Projection 2 — the multi-line native EDIT). DEFINING feature:
         /// a SUNKEN frame around a recessed multi-line text region. Draws: a sunken bg fill, the
         /// `sunkenFrame` bevel, each active line of text (one pixel-line-height row apart), a `|` caret on

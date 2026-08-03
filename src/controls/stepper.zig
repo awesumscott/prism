@@ -212,7 +212,6 @@ pub const Stepper = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (Projection 2) — the native wizard rail: a flat panel band carrying a marker
     /// box per step (done/current = accent fill, pending = bg + a border outline) joined by connector bars
     /// (accent when the segment is complete, i.e. before the current step). No-op fallback when not engaged.

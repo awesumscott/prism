@@ -167,7 +167,6 @@ pub const Card = struct {
         return @as(*[1]*Control, @ptrCast(&self_mut.child))[0..1];
     }
 
-
     /// Pixel-paint vtable body (Projection 2) — the raised PANEL surface: a filled face inside a raised (or
     /// `.recessed`/`.flat`) beveled frame, with the optional title inked at the top of the interior. The
     /// "plain filled/raised container surface" of the S6 scope (USER32 `Static`-frame / a material card).

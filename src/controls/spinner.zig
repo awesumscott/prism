@@ -128,7 +128,6 @@ pub const Spinner = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (Projection 2) — the throbber's CURRENT static frame: an accent "lit segment"
     /// mark placed at one of 8 clock positions around the glyph cell's center (the frame index selects the
     /// angle), the native analogue of the braille/ASCII spinner glyph. The optional label inks fg to the

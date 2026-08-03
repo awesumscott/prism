@@ -89,7 +89,6 @@ pub const Avatar = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2 — a native avatar chip). DEFINING feature: a filled
     /// disc face (accent or the per-instance override) with the initials centered in the bg color, drawn
     /// via `fillCircle`. Falls back (no-op) when not engaged.

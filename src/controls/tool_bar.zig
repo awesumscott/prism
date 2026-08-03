@@ -140,7 +140,6 @@ pub const ToolBar = struct {
         return self.children;
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2). DEFINING feature: a RAISED band across the toolbar
     /// rect — a subtle top→bottom face gradient (the lit highlight fading toward bg) under a raised
     /// `bevelFrame` (lit top/left, shadow bottom/right). The child buttons paint themselves via the

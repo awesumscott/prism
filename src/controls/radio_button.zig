@@ -167,7 +167,6 @@ pub const RadioButton = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 radio). DEFINING feature: a
     /// round indicator disc (outer `fillCircle` in bg, inner `strokeCircle` ring in bevel, inner `fillCircle`
     /// dot when selected). Label to the right + a focus ring when focused. No-op fallback when not engaged.

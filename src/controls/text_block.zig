@@ -71,7 +71,6 @@ pub const TextBlock = struct {
         return &.{}; // a leaf
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2). A Label is the simplest native control: its
     /// DEFINING feature is proportional/cell pixel text with NO frame (the USER32 STATIC look). Inset by the
     /// theme's `control_pad` so the text doesn't hug the rect edge. Falls back (no-op) when native paint is

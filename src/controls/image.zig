@@ -163,7 +163,6 @@ pub const Image = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2 — a bordered placeholder). Draws an etched
     /// frame around the control rect and the marker ("[?]") + alt text in the interior — the pixel
     /// equivalent of the cell border-box + marker glyph. Layout mirrors `renderFn`: marker-only is

@@ -460,7 +460,6 @@ pub fn ReplTyped(
             return &.{}; // the Console is embedded — not a separate tree node
         }
 
-
         /// Pixel-paint vtable body (rendering Projection 2). The Repl adds only history/eval STATE, no
         /// pixels of its own — the embedded `Console` owns the ENTIRE visual (scrollback + input row +
         /// caret). So, exactly as `renderFn` delegates the cell render, this delegates the pixel paint to

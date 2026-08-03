@@ -118,7 +118,6 @@ pub const StatusBar = struct {
         return &.{}; // a leaf strip (the panes are text, not child controls)
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2 — the USER32 `msctls_statusbar32`). DEFINING feature:
     /// a SUNKEN band (`sunkenFrame`: shadow top/left, lit bottom/right) over a bg fill, with a thin ETCHED
     /// divider drawn between adjacent panes and each pane's text inked fg. Pane edges come from the shared

@@ -648,7 +648,6 @@ pub fn TextInputTyped(comptime cap: usize) type {
             return &.{};
         }
 
-
         /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 EDIT). DEFINING feature: a
         /// SUNKEN (recessed) frame — the recessed input-field affordance. Drawn as: a sunken bg fill, the
         /// `sunkenFrame` bevel (shadow top/left, lit bottom/right), the text content inset by the bevel +

@@ -215,7 +215,6 @@ pub const Pagination = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (Projection 2) — the page strip is mostly inline text, so the honest native
     /// projection is a flat panel band (bg fill) carrying the prev/next arrows + each page number, with the
     /// CURRENT page drawn as a RAISED accent button (the active-element cue). No-op fallback when not engaged.

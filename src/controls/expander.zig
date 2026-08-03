@@ -156,7 +156,6 @@ pub const Expander = struct {
         return false;
     }
 
-
     /// Pixel-paint vtable body (rendering Projection 2 — a native disclosure header). DEFINING feature: a
     /// disclosure marker box at the header's left — a small filled square outline with a horizontal `-`
     /// bar (always) plus a vertical `|` bar when COLLAPSED, so it reads `+` collapsed / `-` expanded — all

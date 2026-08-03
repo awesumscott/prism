@@ -187,7 +187,6 @@ pub const Calendar = struct {
         return &.{};
     }
 
-
     /// Pixel-paint vtable body (Projection 2) — the native month grid: a SUNKEN field, a header row (the
     /// `Su Mo … Sa` weekday labels in the border token), the day numbers laid out in a 7-column grid, and
     /// the selected day inked as an accent-filled highlight cell. No-op fallback when not engaged.
