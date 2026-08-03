@@ -147,6 +147,47 @@ pub const PixelTheme = struct {
     }
 };
 
+// ── PixelTheme field-list convergence guard ────────────────────────────────────────────────────
+// `PixelTheme`'s 8 role fields above hand-mirror `core.ColorToken`'s tag set (`Rgba`-valued here vs.
+// `Color`-valued on `core.Theme`) rather than being generated from it: Zig's `@Type` can build a
+// struct's FIELD list from a comptime loop, but not attach the `color()`/`resolveCell()` methods
+// above to the result (declarations aren't part of `std.builtin.Type.Struct` — there is no comptime
+// way to hand a generated type its own methods), so a full derivation fights the same wall
+// `theme_bridge.zig`'s mirror hits for a different reason (`docs/design/theming.md`
+// §"Convergence-Guarded Geometry"). This is exactly the fallback the audit anticipated: a comptime
+// assertion that the two field sets agree. Both `Theme.color()` and `PixelTheme.color()` are already
+// exhaustive `switch`es over `ColorToken` (a new tag is a compile error in both), but exhaustiveness
+// alone does NOT force a real field to back each switch arm — a lazy `.newrole => 0` (or a reused
+// existing field) would satisfy the switch without ever declaring `newrole` on the struct. This block
+// closes that gap: for every `ColorToken` tag, both `PixelTheme` and `core.Theme` must carry an
+// actual field of that name, of the right value type. A role added to one side and not the other is
+// now a `@compileError` here, not a silent gap.
+comptime {
+    for (@typeInfo(core.ColorToken).@"enum".fields) |tok| {
+        if (!@hasField(PixelTheme, tok.name)) @compileError(
+            "core.ColorToken." ++ tok.name ++ " has no matching PixelTheme field — add `" ++
+                tok.name ++ ": Rgba` to PixelTheme (pixel_surface.zig)",
+        );
+        if (@FieldType(PixelTheme, tok.name) != Rgba) @compileError(
+            "PixelTheme." ++ tok.name ++ " must be Rgba (u32), like every other role field",
+        );
+        if (!@hasField(core.Theme, tok.name)) @compileError(
+            "core.ColorToken." ++ tok.name ++ " has no matching core.Theme field — the cell-mode Theme is missing a role too",
+        );
+        if (@FieldType(core.Theme, tok.name) != core.Color) @compileError(
+            "core.Theme." ++ tok.name ++ " must be Color, like every other role field",
+        );
+    }
+}
+
+/// Resolve a cell-mode `Color` to its truecolor `Rgba` through `default_palette`/`paletteIndex` — the
+/// same lookup `resolveCell` uses for non-`.default` colors. `is_bg` is threaded through for
+/// signature parity with `paletteIndex`; it never actually matters for `default_pixel_theme`'s 8
+/// role colors below because none of them is `.default` (only `.default` branches on `is_bg`).
+fn paletteRgba(c: core.Color) Rgba {
+    return default_palette[paletteIndex(c, false)];
+}
+
 /// The ruled default pixel theme — black/green hacker identity, same as `theme.default` but
 /// in truecolor. Derived from the `default_palette` (the classic dim 8-colour ANSI set) so the
 /// visual identity matches the cell projection exactly.
@@ -160,6 +201,44 @@ pub const default_pixel_theme = PixelTheme{
     .bevel_light = 0xAAAAAA, // white (ANSI 7)
     .bevel_dark = 0x000000, // black
 };
+
+// ── default_pixel_theme convergence guard ──────────────────────────────────────────────────────
+// The comment above claims `default_pixel_theme` is "derived from `default_palette` ... so the
+// visual identity matches the cell projection exactly" — true when written, but (until this guard)
+// an UNCHECKED claim: the struct above is a hand-typed literal with no comptime or test drift-guard,
+// unlike the structurally identical prism↔compositor convergence in `user/theme_bridge.zig`, which
+// IS comptime-asserted (`docs/design/theming.md` §"Convergence-Guarded Geometry" — the reusable
+// pattern this instantiates). Same idiom here: derive the truecolor value from the canonical
+// cell-mode source (`core.default_theme`) through the SAME palette lookup `resolveCell` uses, and
+// `@compileError` on any field that disagrees with the hand-typed literal above — matching
+// `theme_bridge.zig`'s per-field `@compileError` block shape rather than inventing a new guard shape.
+comptime {
+    const want = core.default_theme;
+    if (default_pixel_theme.bg != paletteRgba(want.bg)) @compileError(
+        "default_pixel_theme.bg drifted from theme.default.bg (via default_palette) — update one or the other",
+    );
+    if (default_pixel_theme.fg != paletteRgba(want.fg)) @compileError(
+        "default_pixel_theme.fg drifted from theme.default.fg (via default_palette) — update one or the other",
+    );
+    if (default_pixel_theme.accent != paletteRgba(want.accent)) @compileError(
+        "default_pixel_theme.accent drifted from theme.default.accent (via default_palette) — update one or the other",
+    );
+    if (default_pixel_theme.danger != paletteRgba(want.danger)) @compileError(
+        "default_pixel_theme.danger drifted from theme.default.danger (via default_palette) — update one or the other",
+    );
+    if (default_pixel_theme.hover != paletteRgba(want.hover)) @compileError(
+        "default_pixel_theme.hover drifted from theme.default.hover (via default_palette) — update one or the other",
+    );
+    if (default_pixel_theme.border != paletteRgba(want.border)) @compileError(
+        "default_pixel_theme.border drifted from theme.default.border (via default_palette) — update one or the other",
+    );
+    if (default_pixel_theme.bevel_light != paletteRgba(want.bevel_light)) @compileError(
+        "default_pixel_theme.bevel_light drifted from theme.default.bevel_light (via default_palette) — update one or the other",
+    );
+    if (default_pixel_theme.bevel_dark != paletteRgba(want.bevel_dark)) @compileError(
+        "default_pixel_theme.bevel_dark drifted from theme.default.bevel_dark (via default_palette) — update one or the other",
+    );
+}
 
 // ── FontMetrics ─────────────────────────────────────────────────────────────────────────────────
 
