@@ -8,6 +8,43 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — reuse sweep: five collapses, zero net behaviour change (2026-08-03)
+Prism gate green (1305 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Implementation
+lane off `../../docs/audits/2026-08-03-reuse-sweep/{prism-core-render,prism-controls}.md` (the
+latter never landed in this worktree; findings were relayed directly and independently re-verified
+against source at HEAD before any deletion). Five collapses, each its own commit so a bad one can be
+bisected out:
+1. **45 `paintEngages` wrappers** (`src/controls/*.zig` ×44 + `decorators/border.zig`) — every one a
+   3-line pass-through to the already-`pub` `Control.paintEngages`, confirmed byte-identical by
+   diffing every extracted body programmatically, not spot-checked. Deleted; call sites now read
+   `self.control.paintEngages` directly.
+2. **Popup-family bordered-box chrome** (`popup.zig`, `tooltip.zig`, `completion_popup.zig`,
+   `context_menu.zig`, `message_box.zig`) — new `src/controls/box_chrome.zig` owns `box()`/`drawBox()`.
+   `Popup.drawBox`'s dead unused `fg` parameter (`_ = fg;`) is dropped in the shared version, along
+   with the now-unused `const fg = ...` at its one call site.
+3. **Reactivity subscriber-list machinery** (`signal.zig`, `computed.zig`) — new
+   `src/reactivity/subscriber_list.zig` owns `SubscriberList(MAX)` (subscribe/unsubscribe/notify) +
+   the paired `contentEql` value-equality helper. `computed.zig`/`two_way.zig`'s byte-identical no-op
+   `Control.VTable` stub collapses to one `nop_control.zig` constant.
+4. **The cursor-follow scroll adjustment** (`list.zig`, `tree_view.zig`, `table_view.zig`,
+   `completion_popup.zig`) — new `src/controls/scroll_cursor.zig` owns `followCursor`. Each
+   control's own "how many rows fit" computation stays separate: read line-by-line, `List`/
+   `TreeView`/`TableView`'s cell-mode branches genuinely diverge (full row count vs. raw rect height
+   vs. header-row-adjusted), so merging them would have been wrong, not just verbose.
+   `ScrollViewer.ensureVisible` (a continuous range, not a discrete cursor) is untouched.
+5. **The frame `Glyphs` type + single-line glyph set** (`decorators/border.zig`, `group_box.zig`,
+   `card.zig`) — new `src/controls/frame_glyphs.zig`. `Border` keeps its own thickness-aware picker
+   (it alone supports a double-line frame); `Border`'s and `GroupBox`'s near-identical `arrangeFn`
+   was left alone (2 sites, modest win, judged not worth an `anytype`-generic wrapper around a
+   vtable-dispatched function).
+
+Reported, not fixed (a behaviour call for Scott, per the audit's own scope fence): 5 of 7 panels
+(`Canvas`/`DockPanel`/`UniformGrid`/`WrapPanel`/`TileBox`) skip the background fill `StackPanel`/
+`Grid` do before rendering children; `TabControl.bindSelected` and `RadioButton.bindGroup` both
+subscribe a Control to a shared `Signal` with no paired `unbind`/teardown anywhere in either file
+(the group signal in the radio case typically outlives an individual radio — a real dangling-
+subscriber risk).
+
 ## prism — win32 native ContextMenu gets the capability-attenuation membrane (2026-07-25, `main`)
 Prism gate green (1293 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). The native
 `ContextMenu` path (`src/backends/win32.zig`) graded each leaf `MF_GRAYED` against its *raw declared*
