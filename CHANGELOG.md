@@ -1216,3 +1216,41 @@ Non-runtime-exercised guesses are marked CHECKED (header cross-ref) vs VERIFIED 
 A force-analysis example (`win32_popup_demo`) is load-bearing: Zig's lazy per-decl analysis let a real
 compile error pass the cross-build until the demo referenced the new API. Host tests + Windows
 cross-build + the on-Windows probe all green on the merged tree.
+
+## Reuse-sweep collapse + a real theme drift guard (2026-08-03)
+
+Two slices out of the whole-tree reuse sweep (`../../docs/audits/2026-08-03-reuse-sweep/`).
+
+**Boilerplate collapse (01KZ2N8C9).** 45 `paintEngages` wrappers deleted — every one extracted and
+diffed first, not spot-checked, and all 45 were pure pass-throughs around an already-`pub` base. The
+popup chrome `box()`/`drawBox()` pair became `box_chrome.zig` across popup/tooltip/completion_popup/
+context_menu/message_box, dropping the dead `fg` parameter only `Popup.drawBox` still carried. Also
+shared: `followCursor` (list/tree_view/table_view/completion_popup), `frame_glyphs`
+(border/group_box/card), a `SubscriberList` behind `signal`/`computed`, and the no-op `Control.VTable`
+that `computed` and `two_way` each declared.
+
+Two things were deliberately **not** collapsed, on a line-by-line read rather than the audit's claim:
+`viewportRows` genuinely diverges across List/TreeView/TableView in its cell-mode branch (full row
+count vs raw rect height vs header-adjusted), so merging would have been wrong rather than merely
+verbose; and `Border`/`GroupBox`'s identical `arrangeFn` is real duplication at only two sites, not
+worth an `anytype` wrapper around a vtable-dispatched function. The 259 `@fieldParentPtr` recovery
+casts were left entirely alone — `core/control.zig`'s own doc comment records that Zig has no
+closures, which makes them structural rather than accidental.
+
+**PixelTheme drift guard (01KZ2XAW6).** `render/pixel_surface.zig`'s `PixelTheme` is a fifth
+declaration of the 8-role token vocabulary, found only by tracing `prism_theme.zig`'s
+`launcher_pixel` — nobody had listed it. Full `@Type` derivation was attempted and ruled out on
+evidence: `std.builtin.Type.Struct` carries no `decls`, so a generated type cannot be handed
+`PixelTheme.color()`/`resolveCell()`. Instead a comptime block iterates `ColorToken`'s fields and
+asserts via `@hasField`/`@FieldType` that **both** `PixelTheme` (`Rgba`) and `core.Theme` (`Color`)
+carry a real field per tag — which closes a gap the existing exhaustive switches never covered, since
+a switch arm can be satisfied by a hardcoded value rather than a genuine field. `default_pixel_theme`
+claimed by comment to derive from `default_palette` but was a hand-typed literal; it now carries a
+per-field `@compileError` guard following `theme_bridge.zig`'s existing convergence idiom.
+
+Both guards were proven to fire, and proven *precisely*: removing `PixelTheme.border` **with the
+switch arm patched to a literal**, so only the new guard could catch it, broke the build with the
+right message; perturbing `default_pixel_theme.fg` by one broke the convergence guard in isolation.
+Both reverted. The two token vocabularies were **not** merged — only field names are cross-checked.
+
+1305/1305 host tests and the `x86_64-windows-gnu` cross-build green on the merged tree.
