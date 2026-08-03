@@ -501,11 +501,6 @@ pub const ContextMenu = struct {
         return self.sem_kids[0..self.sem_n];
     }
 
-    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
-    /// theme; a cell-only theme never engages (closes the no-crash red-team case before any pixel primitive).
-    pub fn paintEngages(self: *const ContextMenu, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Native-widget mapping (win32 `TrackPopupMenuEx`, see the file doc comment). Returns a bare
     /// `.context_menu`-kind descriptor with NO item payload — unlike a leaf's caption or a list's flat
@@ -1101,7 +1096,7 @@ test "ContextMenu native paint: a cell-only theme (pixel == null) does NOT engag
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!cm.paintEngages(&cell_only));
+    try testing.expect(!cm.control.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 120, 80);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 80 });

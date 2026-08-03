@@ -274,11 +274,6 @@ pub const ScrollBar = struct {
         return &.{};
     }
 
-    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
-    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
-    pub fn paintEngages(self: *const ScrollBar, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 SCROLLBAR). DEFINING feature: a
     /// RAISED proportional thumb riding a recessed track between two raised arrow buttons. The arrow-button
@@ -614,7 +609,7 @@ test "ScrollBar native paint: a cell-only theme (pixel == null) does NOT engage 
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!sb.paintEngages(&cell_only));
+    try testing.expect(!sb.control.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 16, .h = 120 });
     sb.control.paint(&painter, sb.control.rect, &cell_only);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);

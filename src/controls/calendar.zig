@@ -187,11 +187,6 @@ pub const Calendar = struct {
         return &.{};
     }
 
-    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
-    /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
-    pub fn paintEngages(self: *const Calendar, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (Projection 2) — the native month grid: a SUNKEN field, a header row (the
     /// `Su Mo … Sa` weekday labels in the border token), the day numbers laid out in a 7-column grid, and
@@ -521,7 +516,7 @@ test "Calendar native paint: a cell-only theme does NOT engage (no crash; surfac
         .bevel_light = .white,
         .bevel_dark = .black, // .pixel = null
     };
-    try testing.expect(!cal.paintEngages(&cell_only));
+    try testing.expect(!cal.control.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 160, 120);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 120 });

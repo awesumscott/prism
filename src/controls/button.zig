@@ -102,16 +102,6 @@ pub const Button = struct {
         return &.{};
     }
 
-    /// The backend-select DECISION (the S4 proof of selectability). Native pixel paint engages only when
-    /// this Button opted in (`native_paint`) AND the active theme is pixel-capable (`Theme.pixel != null`,
-    /// i.e. a "native"/pixel theme, set on the surface the pixel backend paints through). A cell-only theme
-    /// (`pixel == null`) NEVER engages native paint even with `native_paint = true` — so a terminal program
-    /// keeps the cell look, and the self-red-team case (a cell-only theme must not crash the paint path) is
-    /// closed at the decision, before any pixel primitive runs. S7 generalizes the LEFT operand: instead of
-    /// a per-control bool, a per-surface backend policy (theme-default + program-override) supplies it.
-    pub fn paintEngages(self: *const Button, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the FIRST real native control). Draws a graphical
     /// native-looking button: a beveled (raised) or sunken (pressed) frame, a subtle face gradient, the
@@ -475,7 +465,7 @@ test "Button native paint: a cell-only theme (pixel == null) does NOT engage nat
         .bevel_dark = .black,
         // .pixel left null ⇒ cell-only.
     };
-    try testing.expect(!b.paintEngages(&cell_only_theme)); // ...but the theme vetoes native paint
+    try testing.expect(!b.control.paintEngages(&cell_only_theme)); // ...but the theme vetoes native paint
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
     b.control.paint(&painter, b.control.rect, &cell_only_theme); // must not crash
     // Nothing was drawn natively — the surface is still all-zero (the fallback path owns the real pixels).
@@ -488,7 +478,7 @@ test "Button native paint: opt-OUT (native_paint = false) does not engage even w
     var ps = try PixelSurface.init(testing.allocator, 48, 24);
     defer ps.deinit(testing.allocator);
     var b = Button.init("Go", &.{}); // native_paint defaults to false
-    try testing.expect(!b.paintEngages(&native_test_theme));
+    try testing.expect(!b.control.paintEngages(&native_test_theme));
     b.control.rect = .{ .x = 0, .y = 0, .w = 48, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
     b.control.paint(&painter, b.control.rect, &native_test_theme);

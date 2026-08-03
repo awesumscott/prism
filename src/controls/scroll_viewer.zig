@@ -376,12 +376,6 @@ pub const ScrollViewer = struct {
 
     // ── native pixel paint (rendering Projection 2) ──────────────────────────────────────────────────
 
-    /// The backend-select DECISION (mirrors the other controls' `paintEngages`): native pixel paint engages
-    /// only when this control opted in (`native_paint`) AND the theme is pixel-capable; a cell-only theme
-    /// NEVER engages, leaving the cell composite (`renderFn`) intact — the dual-mode invariant.
-    pub fn paintEngages(self: *const ScrollViewer, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body. Composites the scroll in PIXELS (the cell path's pixel twin): fill the
     /// viewport bg, render the child into a private full-extent `PixelSurface` scratch via the SAME native
@@ -1091,7 +1085,7 @@ test "ScrollViewer native paint: paintFn is a no-op under a cell-only theme (dua
     var sv = ScrollViewer.init(testing.allocator, &sp.control);
     defer sv.deinit();
     sv.control.native_paint = true;
-    try testing.expect(!sv.paintEngages(&sv_cell_theme)); // cell theme ⇒ paint does NOT engage
+    try testing.expect(!sv.control.paintEngages(&sv_cell_theme)); // cell theme ⇒ paint does NOT engage
 
     const pctx = pixel_surface.layoutContext(pixel_surface.font8x8_metrics);
     _ = sv.control.measure(.{ .w = 16, .h = 8 }, pctx);

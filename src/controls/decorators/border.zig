@@ -128,13 +128,6 @@ pub const Border = struct {
         return (&self.child)[0..1];
     }
 
-    /// The backend-select DECISION (mirrors `Button.paintEngages`). Native pixel paint engages only when
-    /// this Border opted in (`native_paint`) AND the active theme is pixel-capable (`Theme.pixel != null`).
-    /// A cell-only theme NEVER engages — so the self-red-team case (cell-only theme must not crash) closes
-    /// at the decision, before any pixel primitive runs.
-    pub fn paintEngages(self: *const Border, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (Projection 2) — draws the FRAME only. `.flat` (the default) draws an etched
     /// groove (the engraved single-line USER32 `EDGE_ETCHED` look — the native analogue of the plain cell
@@ -415,7 +408,7 @@ test "Border native paint: a cell-only theme does NOT engage (no crash; surface 
         .bevel_light = .white,
         .bevel_dark = .black, // .pixel = null
     };
-    try testing.expect(!bd.paintEngages(&cell_only));
+    try testing.expect(!bd.control.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 24 });
     bd.control.paint(&painter, bd.control.rect, &cell_only); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
@@ -426,7 +419,7 @@ test "Border native paint: opt-OUT (native_paint=false) does not engage even wit
     var ps = try PixelSurface.init(testing.allocator, 32, 24);
     defer ps.deinit(testing.allocator);
     var bd = Border.init(&t.control); // native_paint defaults false
-    try testing.expect(!bd.paintEngages(&native_test_theme));
+    try testing.expect(!bd.control.paintEngages(&native_test_theme));
     bd.control.rect = .{ .x = 0, .y = 0, .w = 32, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 24 });
     bd.control.paint(&painter, bd.control.rect, &native_test_theme);

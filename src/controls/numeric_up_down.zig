@@ -264,11 +264,6 @@ pub const NumericUpDown = struct {
         return &.{};
     }
 
-    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
-    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
-    pub fn paintEngages(self: *const NumericUpDown, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native msctls_updown32 + buddy EDIT). DEFINING
     /// feature: a SUNKEN value field across the left + a stacked pair of RAISED spin buttons (up ▲ / down ▼)
@@ -568,7 +563,7 @@ test "NumericUpDown native paint: a cell-only theme (pixel == null) does NOT eng
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!nud.paintEngages(&cell_only)); // ...but the theme vetoes native paint
+    try testing.expect(!nud.control.paintEngages(&cell_only)); // ...but the theme vetoes native paint
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
     nud.control.paint(&painter, nud.control.rect, &cell_only); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);

@@ -154,11 +154,6 @@ pub const Popup = struct {
         return self_mut._children[0..1];
     }
 
-    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
-    /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
-    pub fn paintEngages(self: *const Popup, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Native-widget mapping (win32 owned `WS_POPUP` shell, see the file doc comment). A bare
     /// `.flyout_popup`-kind descriptor with no payload — the wrapped `child` is an arbitrary subtree, not
@@ -357,7 +352,7 @@ test "Popup native paint: a cell-only theme does NOT engage (no crash; surface s
         .bevel_light = .white,
         .bevel_dark = .black, // .pixel = null
     };
-    try testing.expect(!pop.paintEngages(&cell_only));
+    try testing.expect(!pop.control.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 64, 40);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 40 });

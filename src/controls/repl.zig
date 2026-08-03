@@ -460,11 +460,6 @@ pub fn ReplTyped(
             return &.{}; // the Console is embedded — not a separate tree node
         }
 
-        /// Backend-select decision (mirrors `Console.paintEngages`). Engages only on opt-in + a
-        /// pixel-capable theme; a cell-only theme never engages (closes the no-crash red-team case).
-        pub fn paintEngages(self: *const Self, theme: *const Theme) bool {
-            return self.control.paintEngages(theme);
-        }
 
         /// Pixel-paint vtable body (rendering Projection 2). The Repl adds only history/eval STATE, no
         /// pixels of its own — the embedded `Console` owns the ENTIRE visual (scrollback + input row +
@@ -1001,7 +996,7 @@ test "Repl native paint: a cell-only theme (pixel == null) does NOT engage (no c
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!r.paintEngages(&cell_only));
+    try testing.expect(!r.control.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 120, 48);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 48 });

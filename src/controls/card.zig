@@ -173,11 +173,6 @@ pub const Card = struct {
         return @as(*[1]*Control, @ptrCast(&self_mut.child))[0..1];
     }
 
-    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
-    /// a cell-only theme NEVER engages (the self-red-team crash case closes here before any pixel primitive).
-    pub fn paintEngages(self: *const Card, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (Projection 2) — the raised PANEL surface: a filled face inside a raised (or
     /// `.recessed`/`.flat`) beveled frame, with the optional title inked at the top of the interior. The
@@ -381,7 +376,7 @@ test "Card native paint: a cell-only theme does NOT engage (no crash; surface st
         .bevel_light = .white,
         .bevel_dark = .black, // .pixel = null
     };
-    try testing.expect(!card.paintEngages(&cell_only));
+    try testing.expect(!card.control.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 32 });
     card.control.paint(&painter, card.control.rect, &cell_only); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);

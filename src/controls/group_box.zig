@@ -150,11 +150,6 @@ pub const GroupBox = struct {
         return (&self.child)[0..1];
     }
 
-    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
-    /// a cell-only theme NEVER engages (the self-red-team crash case closes here before any pixel primitive).
-    pub fn paintEngages(self: *const GroupBox, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (Projection 2) — the classic USER32 group box: an ETCHED groove frame with
     /// the title text notched into the top edge (the groove broken where the title sits, the text inked in
@@ -391,7 +386,7 @@ test "GroupBox native paint: a cell-only theme does NOT engage (no crash; surfac
         .bevel_light = .white,
         .bevel_dark = .black, // .pixel = null
     };
-    try testing.expect(!gb.paintEngages(&cell_only));
+    try testing.expect(!gb.control.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 40 });
     gb.control.paint(&painter, gb.control.rect, &cell_only); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);

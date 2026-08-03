@@ -211,11 +211,6 @@ pub const TimePicker = struct {
         return &.{};
     }
 
-    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
-    /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
-    pub fn paintEngages(self: *const TimePicker, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (Projection 2) — the native spin-field look: a SUNKEN edit field showing the
     /// formatted `HH:MM` (the active sub-field inked accent when focused), with a RAISED up/down spin
@@ -515,7 +510,7 @@ test "TimePicker native paint: a cell-only theme does NOT engage (no crash; surf
         .bevel_light = .white,
         .bevel_dark = .black, // .pixel = null
     };
-    try testing.expect(!tp.paintEngages(&cell_only));
+    try testing.expect(!tp.control.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });

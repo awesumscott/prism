@@ -118,11 +118,6 @@ pub const StatusBar = struct {
         return &.{}; // a leaf strip (the panes are text, not child controls)
     }
 
-    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
-    /// theme; a cell-only theme never engages (closes the no-crash red-team case before any pixel primitive).
-    pub fn paintEngages(self: *const StatusBar, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the USER32 `msctls_statusbar32`). DEFINING feature:
     /// a SUNKEN band (`sunkenFrame`: shadow top/left, lit bottom/right) over a bg fill, with a thin ETCHED
@@ -317,7 +312,7 @@ test "StatusBar native paint: a cell-only theme (pixel == null) does NOT engage 
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!sb.paintEngages(&cell_only));
+    try testing.expect(!sb.control.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 120, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });

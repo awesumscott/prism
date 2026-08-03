@@ -380,11 +380,6 @@ pub fn ConsoleTyped(
             return &.{};
         }
 
-        /// Backend-select decision (mirrors `TextArea.paintEngages`). Engages only on opt-in + a
-        /// pixel-capable theme; a cell-only theme never engages (closes the no-crash red-team case).
-        pub fn paintEngages(self: *const Self, theme: *const Theme) bool {
-            return self.control.paintEngages(theme);
-        }
 
         /// Pixel-paint vtable body (rendering Projection 2 — the self-rendered terminal pane). DEFINING
         /// look: a SUNKEN text field (recessed bg fill + `sunkenFrame` bevel), the scrollback rows drawn
@@ -817,7 +812,7 @@ test "Console native paint: a cell-only theme (pixel == null) does NOT engage (n
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!c.paintEngages(&cell_only));
+    try testing.expect(!c.control.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 120, 48);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 48 });

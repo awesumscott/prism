@@ -91,11 +91,6 @@ pub const Badge = struct {
         return &.{};
     }
 
-    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
-    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
-    pub fn paintEngages(self: *const Badge, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — a native filled pill). DEFINING feature: the whole
     /// rect inked with the accent (or the per-instance override) as a solid PILL, the count/text drawn over
@@ -257,7 +252,7 @@ test "Badge native paint: a cell-only theme (pixel == null) does NOT engage (no 
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!b.paintEngages(&cell_only));
+    try testing.expect(!b.control.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 24 });
     b.control.paint(&painter, b.control.rect, &cell_only);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);

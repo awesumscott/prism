@@ -122,11 +122,6 @@ pub const Tooltip = struct {
         return .{ .kind = .tooltip };
     }
 
-    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
-    /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
-    pub fn paintEngages(self: *const Tooltip, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (Projection 2) — a RAISED info panel (the classic tooltip chrome): an opaque
     /// hover-tinted bg fill under a raised bevel frame, with the advisory `text` inked fg over it. No-op
@@ -313,7 +308,7 @@ test "Tooltip native paint: a cell-only theme does NOT engage (no crash; surface
         .bevel_light = .white,
         .bevel_dark = .black, // .pixel = null
     };
-    try testing.expect(!tip.paintEngages(&cell_only));
+    try testing.expect(!tip.control.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 64, 24);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });

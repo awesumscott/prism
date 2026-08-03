@@ -100,11 +100,6 @@ pub const Separator = struct {
         return &.{};
     }
 
-    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
-    /// theme; a cell-only theme never engages (closes the no-crash red-team case before any pixel primitive).
-    pub fn paintEngages(self: *const Separator, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2). DEFINING feature: an ETCHED engraved RULE — the
     /// USER32 `EDGE_ETCHED` groove reduced to a single line. A separator is only 1 unit thick, so an
@@ -284,7 +279,7 @@ test "Separator native paint: a cell-only theme (pixel == null) does NOT engage 
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!sep.paintEngages(&cell_only));
+    try testing.expect(!sep.control.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 32, 8);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 8 });

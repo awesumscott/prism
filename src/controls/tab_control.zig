@@ -314,11 +314,6 @@ pub const TabControl = struct {
         return self.sem_all[0 .. n + 1];
     }
 
-    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
-    /// a cell-only theme NEVER engages (the self-red-team crash case closes here before any pixel primitive).
-    pub fn paintEngages(self: *const TabControl, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (Projection 2) — the SysTabControl32 look: a strip of raised beveled tabs
     /// (the selected one drawn merged into the page, no shadow line beneath it) above a beveled page-panel
@@ -703,7 +698,7 @@ test "TabControl native paint: a cell-only theme does NOT engage (no crash; surf
         .bevel_light = .white,
         .bevel_dark = .black, // .pixel = null
     };
-    try testing.expect(!tc.paintEngages(&cell_only));
+    try testing.expect(!tc.control.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 64 });
     tc.control.paint(&painter, tc.control.rect, &cell_only); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);

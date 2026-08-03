@@ -167,11 +167,6 @@ pub const RadioButton = struct {
         return &.{};
     }
 
-    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
-    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
-    pub fn paintEngages(self: *const RadioButton, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 radio). DEFINING feature: a
     /// round indicator disc (outer `fillCircle` in bg, inner `strokeCircle` ring in bevel, inner `fillCircle`
@@ -452,7 +447,7 @@ test "RadioButton native paint: a cell-only theme (pixel == null) does NOT engag
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!ra.paintEngages(&cell_only));
+    try testing.expect(!ra.control.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 80, 16);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 16 });

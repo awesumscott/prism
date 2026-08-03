@@ -565,11 +565,6 @@ pub const TableView = struct {
         return self.kids; // one listitem per data row (the header is chrome, not a semantic item)
     }
 
-    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
-    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
-    pub fn paintEngages(self: *const TableView, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native SysListView32 report-mode grid).
     /// DEFINING feature: a SUNKEN grid frame around a RAISED header row of column titles, then data rows
@@ -1288,7 +1283,7 @@ test "TableView native paint: a cell-only theme (pixel == null) does NOT engage 
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!tbl.paintEngages(&cell_only));
+    try testing.expect(!tbl.control.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 160, 64);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 64 });

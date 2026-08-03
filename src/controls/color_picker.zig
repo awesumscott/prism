@@ -176,11 +176,6 @@ pub const ColorPicker = struct {
         return &.{};
     }
 
-    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
-    /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
-    pub fn paintEngages(self: *const ColorPicker, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (Projection 2) — the native swatch row: each palette color drawn as a filled
     /// `fillRect` swatch with a thin bevel frame, and the SELECTED swatch ringed by a `focusRing` in the
@@ -445,7 +440,7 @@ test "ColorPicker native paint: a cell-only theme does NOT engage (no crash; sur
         .bevel_light = .white,
         .bevel_dark = .black, // .pixel = null
     };
-    try testing.expect(!cp.paintEngages(&cell_only));
+    try testing.expect(!cp.control.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 160, 32);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 32 });

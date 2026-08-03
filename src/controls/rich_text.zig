@@ -130,12 +130,6 @@ pub const RichText = struct {
         return .{ .kind = .label, .text = "" };
     }
 
-    /// The backend-select DECISION (mirrors `TextBlock.paintEngages`). Native pixel paint engages only
-    /// when this control opted in (`native_paint`) AND the theme is pixel-capable; a cell-only theme
-    /// NEVER engages — closing the no-crash red-team case before any pixel primitive runs.
-    pub fn paintEngages(self: *const RichText, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2). RichText is a Label (frameless, content-only —
     /// the USER32 STATIC look), so it paints exactly like `TextBlock` EXCEPT each run carries its own
@@ -447,7 +441,7 @@ test "RichText native paint: a cell-only theme (pixel == null) does NOT engage (
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!rt.paintEngages(&cell_only));
+    try testing.expect(!rt.control.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 8 });
     rt.control.paint(&painter, rt.control.rect, &cell_only); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p); // nothing drawn natively

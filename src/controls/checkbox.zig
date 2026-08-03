@@ -159,11 +159,6 @@ pub const Checkbox = struct {
         return &.{};
     }
 
-    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
-    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
-    pub fn paintEngages(self: *const Checkbox, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 checkbox). DEFINING feature: a
     /// SUNKEN `checkbox_box_px` indicator box with a check glyph when checked, the proportional label to its
@@ -493,7 +488,7 @@ test "Checkbox native paint: a cell-only theme (pixel == null) does NOT engage (
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!cb.paintEngages(&cell_only));
+    try testing.expect(!cb.control.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 16 });
     cb.control.paint(&painter, cb.control.rect, &cell_only);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);

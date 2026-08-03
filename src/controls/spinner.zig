@@ -128,11 +128,6 @@ pub const Spinner = struct {
         return &.{};
     }
 
-    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
-    /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
-    pub fn paintEngages(self: *const Spinner, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (Projection 2) — the throbber's CURRENT static frame: an accent "lit segment"
     /// mark placed at one of 8 clock positions around the glyph cell's center (the frame index selects the
@@ -352,7 +347,7 @@ test "Spinner native paint: a cell-only theme does NOT engage (no crash; surface
         .bevel_light = .white,
         .bevel_dark = .black, // .pixel = null
     };
-    try testing.expect(!sp.paintEngages(&cell_only));
+    try testing.expect(!sp.control.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 32, .h = 16 });
     sp.control.paint(&painter, sp.control.rect, &cell_only); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);

@@ -304,11 +304,6 @@ pub const SplitView = struct {
         return m._children_buf[0..2];
     }
 
-    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
-    /// a cell-only theme NEVER engages (the self-red-team crash case closes here before any pixel primitive).
-    pub fn paintEngages(self: *const SplitView, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (Projection 2) — draws the divider SASH only: a raised beveled grip at the
     /// split position (a wider, 3-D grip than the 1-cell cell divider). The two child panes are descended by
@@ -918,7 +913,7 @@ test "SplitView native paint: a cell-only theme does NOT engage (no crash; surfa
         .bevel_light = .white,
         .bevel_dark = .black, // .pixel = null
     };
-    try testing.expect(!sv.paintEngages(&cell_only));
+    try testing.expect(!sv.control.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 40, .h = 24 });
     sv.control.paint(&painter, sv.control.rect, &cell_only); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);

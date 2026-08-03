@@ -185,11 +185,6 @@ pub const Accordion = struct {
         return self_mut._children_buf[0..n];
     }
 
-    /// The backend-select DECISION (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel theme;
-    /// a cell-only theme NEVER engages (closes the no-crash red-team case before any pixel primitive runs).
-    pub fn paintEngages(self: *const Accordion, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (Projection 2) — the Accordion's OWN chrome: a thin ETCHED frame around each
     /// EXPANDED section's body region (the engraved content-pane look). The section HEADER strips paint
@@ -198,7 +193,7 @@ pub const Accordion = struct {
     fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
         const self: *const Accordion = @fieldParentPtr("control", c);
         const painter = PixelPainter.from(painter_opaque);
-        if (!self.paintEngages(theme)) return;
+        if (!self.control.paintEngages(theme)) return;
         _ = rect; // the frames are placed from each section's arranged header/content rects
 
         const bevel = painter.bevelPairPx(theme, .raised);
@@ -598,7 +593,7 @@ test "Accordion native paint: a cell-only theme does NOT engage (no crash; surfa
         .bevel_light = .white,
         .bevel_dark = .black, // .pixel = null
     };
-    try testing.expect(!acc.paintEngages(&cell_only));
+    try testing.expect(!acc.control.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 160, 80);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 80 });

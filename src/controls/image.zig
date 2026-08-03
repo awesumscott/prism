@@ -163,11 +163,6 @@ pub const Image = struct {
         return &.{};
     }
 
-    /// Backend-select decision (mirrors other owner_draw controls). Engages only on opt-in + a
-    /// pixel-capable theme; a cell-only theme never engages (closes the no-crash red-team case).
-    pub fn paintEngages(self: *const Image, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — a bordered placeholder). Draws an etched
     /// frame around the control rect and the marker ("[?]") + alt text in the interior — the pixel
@@ -388,7 +383,7 @@ test "Image native paint: a cell-only theme (pixel == null) does NOT engage (no 
     img.control.native_paint = true;
     img.control.rect = .{ .x = 0, .y = 0, .w = @intCast(PX_W), .h = @intCast(PX_H) };
 
-    try testing.expect(!img.paintEngages(&cell_only_theme)); // guard: confirms no-engage
+    try testing.expect(!img.control.paintEngages(&cell_only_theme)); // guard: confirms no-engage
 
     var pixels = [_]Rgba{0} ** (PX_W * PX_H);
     var ps = PixelSurface{

@@ -237,11 +237,6 @@ pub const CompletionPopup = struct {
         return &.{};
     }
 
-    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
-    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
-    pub fn paintEngages(self: *const CompletionPopup, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Native-widget mapping (win32 owned `WS_POPUP` shell + a native LISTBOX, see the file doc comment).
     /// Unlike `ContextMenu`/`Popup`, the candidate list IS scalar data the generic `NativeWidget` descriptor
@@ -785,7 +780,7 @@ test "CompletionPopup native paint: a cell-only theme (pixel == null) does NOT e
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!cp.paintEngages(&cell_only));
+    try testing.expect(!cp.control.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 120, 64);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 64 });

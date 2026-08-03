@@ -71,12 +71,6 @@ pub const TextBlock = struct {
         return &.{}; // a leaf
     }
 
-    /// The backend-select decision (mirrors `Button.paintEngages`): native pixel paint engages only when
-    /// this label opted in AND the theme is pixel-capable. A cell-only theme NEVER engages — closing the
-    /// self-red-team case (no crash on `Theme.pixel == null`) before any pixel primitive runs.
-    pub fn paintEngages(self: *const TextBlock, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2). A Label is the simplest native control: its
     /// DEFINING feature is proportional/cell pixel text with NO frame (the USER32 STATIC look). Inset by the
@@ -263,7 +257,7 @@ test "TextBlock native paint: a cell-only theme (pixel == null) does NOT engage 
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!t.paintEngages(&cell_only));
+    try testing.expect(!t.control.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 16 });
     t.control.paint(&painter, t.control.rect, &cell_only); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p); // nothing drawn natively

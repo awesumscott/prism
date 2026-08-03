@@ -3422,7 +3422,7 @@ test "S10 showcase NATIVE: real Border⊃StackPanel⊃[Button,Checkbox] arranged
     // 1px line is recessed (bevel_dark top/left, bevel_light bottom/right), the INNER 1px wall inverted.
     // So the inner top-left wall pixel (1,1) is the raised lit token (bevel_light = white) — a STROKED
     // edge from the native paint body, NOT a rasterized box-drawing glyph (the dual-mode discriminator).
-    try testing.expect(frame.paintEngages(&s7_native_theme));
+    try testing.expect(frame.control.paintEngages(&s7_native_theme));
     const bevel_light = default_pixel_theme.resolveCell(.white, false);
     const bevel_dark = default_pixel_theme.resolveCell(.black, false);
     try testing.expectEqual(bevel_light, ps.get(1, 1)); // inner raised groove wall (lit), native stroke
@@ -3432,7 +3432,7 @@ test "S10 showcase NATIVE: real Border⊃StackPanel⊃[Button,Checkbox] arranged
     // The Button painted natively: its bevel frame lights the top edge with bevel_light (white). The
     // button sits at the StackPanel's first row inside the frame — its arranged pixel rect top-left.
     // Its native paint engaged (opt-in × pixel theme) — proven by a lit bevel edge at its rect origin.
-    try testing.expect(btn.paintEngages(&s7_native_theme));
+    try testing.expect(btn.control.paintEngages(&s7_native_theme));
     const bx: u32 = @intCast(btn.control.rect.x);
     const by: u32 = @intCast(btn.control.rect.y);
     try testing.expectEqual(bevel_light, ps.get(bx, by)); // the button's lit top-left bevel pixel
@@ -3494,11 +3494,10 @@ test "setNativePaintAll flips a whole tree: every node engages native paint on a
     try testing.expect(panel.control.native_paint);
 
     // And the paint-capable nodes ENGAGE on a pixel theme (no blank holes): the base decision reads the
-    // base flag, so the per-control `paintEngages` wrappers (which delegate to it) all report true.
+    // base flag, so every control reports true through `Control.paintEngages`.
     try testing.expect(frame.control.paintEngages(&s7_native_theme));
     try testing.expect(btn.control.paintEngages(&s7_native_theme));
     try testing.expect(chk.control.paintEngages(&s7_native_theme));
-    try testing.expect(frame.paintEngages(&s7_native_theme)); // the concrete wrapper agrees with the base
     // A cell-only theme still vetoes (the flag is set, but the theme is not pixel-capable).
     try testing.expect(!btn.control.paintEngages(&s7_cell_theme));
 }

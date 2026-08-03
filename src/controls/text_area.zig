@@ -394,11 +394,6 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             return &.{};
         }
 
-        /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-
-        /// capable theme; a cell-only theme never engages (closes the no-crash red-team case).
-        pub fn paintEngages(self: *const Self, theme: *const Theme) bool {
-            return self.control.paintEngages(theme);
-        }
 
         /// Pixel-paint vtable body (rendering Projection 2 — the multi-line native EDIT). DEFINING feature:
         /// a SUNKEN frame around a recessed multi-line text region. Draws: a sunken bg fill, the
@@ -745,7 +740,7 @@ test "TextArea native paint: a cell-only theme (pixel == null) does NOT engage (
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!ta.paintEngages(&cell_only));
+    try testing.expect(!ta.control.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 48 });
     ta.control.paint(&painter, ta.control.rect, &cell_only);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);

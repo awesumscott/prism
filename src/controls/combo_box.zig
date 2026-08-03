@@ -173,11 +173,6 @@ pub const ComboBox = struct {
         return &.{};
     }
 
-    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
-    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
-    pub fn paintEngages(self: *const ComboBox, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native COMBOBOX). DEFINING feature: a SUNKEN
     /// edit field showing the selected item text, with a RAISED drop-down arrow BUTTON at the right end (a
@@ -455,7 +450,7 @@ test "ComboBox native paint: a cell-only theme (pixel == null) does NOT engage (
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!cb.paintEngages(&cell_only));
+    try testing.expect(!cb.control.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 24 });
     cb.control.paint(&painter, cb.control.rect, &cell_only);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);

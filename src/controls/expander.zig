@@ -156,11 +156,6 @@ pub const Expander = struct {
         return false;
     }
 
-    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
-    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
-    pub fn paintEngages(self: *const Expander, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — a native disclosure header). DEFINING feature: a
     /// disclosure marker box at the header's left — a small filled square outline with a horizontal `-`
@@ -407,7 +402,7 @@ test "Expander native paint: a cell-only theme (pixel == null) does NOT engage (
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!exp.paintEngages(&cell_only));
+    try testing.expect(!exp.control.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 80, .h = 12 });
     exp.control.paint(&painter, exp.control.rect, &cell_only);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);

@@ -422,11 +422,6 @@ pub const TreeView = struct {
         return self.kids; // exactly the visible rows — collapsed subtrees are NOT here (the ruling)
     }
 
-    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
-    /// theme; a cell-only theme never engages (closes the no-crash red-team case before any pixel runs).
-    pub fn paintEngages(self: *const TreeView, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native SysTreeView32). DEFINING features: a
     /// SUNKEN frame around the row region; per visible row a depth-indented label; a thin vertical
@@ -1162,7 +1157,7 @@ test "TreeView native paint: a cell-only theme (pixel == null) does NOT engage (
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!tv.paintEngages(&cell_only));
+    try testing.expect(!tv.control.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 160, 96);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 96 });

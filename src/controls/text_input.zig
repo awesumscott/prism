@@ -648,11 +648,6 @@ pub fn TextInputTyped(comptime cap: usize) type {
             return &.{};
         }
 
-        /// Backend-select decision (mirrors `Button.paintEngages`). Native paint engages only on opt-in +
-        /// a pixel-capable theme; a cell-only theme never engages (closes the no-crash red-team case).
-        pub fn paintEngages(self: *const Self, theme: *const Theme) bool {
-            return self.control.paintEngages(theme);
-        }
 
         /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 EDIT). DEFINING feature: a
         /// SUNKEN (recessed) frame — the recessed input-field affordance. Drawn as: a sunken bg fill, the
@@ -1559,7 +1554,7 @@ test "TextInput native paint: a cell-only theme (pixel == null) does NOT engage 
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!ti.paintEngages(&cell_only));
+    try testing.expect(!ti.control.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
     ti.control.paint(&painter, ti.control.rect, &cell_only); // must not crash
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);

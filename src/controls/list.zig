@@ -300,11 +300,6 @@ pub const List = struct {
         return self.kids;
     }
 
-    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
-    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
-    pub fn paintEngages(self: *const List, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 LISTBOX). DEFINING feature: a
     /// SUNKEN frame around a recessed row region, with the SELECTION highlight (accent-filled row) marking
@@ -638,7 +633,7 @@ test "List native paint: a cell-only theme (pixel == null) does NOT engage (no c
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!list.paintEngages(&cell_only));
+    try testing.expect(!list.control.paintEngages(&cell_only));
     var ps = try PixelSurface.init(testing.allocator, 120, 64);
     defer ps.deinit(testing.allocator);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 64 });

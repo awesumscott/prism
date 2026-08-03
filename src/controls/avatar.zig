@@ -89,11 +89,6 @@ pub const Avatar = struct {
         return &.{};
     }
 
-    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
-    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
-    pub fn paintEngages(self: *const Avatar, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — a native avatar chip). DEFINING feature: a filled
     /// disc face (accent or the per-instance override) with the initials centered in the bg color, drawn
@@ -279,7 +274,7 @@ test "Avatar native paint: a cell-only theme (pixel == null) does NOT engage (no
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!a.paintEngages(&cell_only));
+    try testing.expect(!a.control.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 48, .h = 48 });
     a.control.paint(&painter, a.control.rect, &cell_only);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);

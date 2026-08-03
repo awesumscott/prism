@@ -254,11 +254,6 @@ pub const ProgressBar = struct {
         return &.{};
     }
 
-    /// Backend-select decision (mirrors `Button.paintEngages`). Engages only on opt-in + a pixel-capable
-    /// theme; a cell-only theme never engages (closes the no-crash red-team case).
-    pub fn paintEngages(self: *const ProgressBar, theme: *const Theme) bool {
-        return self.control.paintEngages(theme);
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native PROGRESS_CLASS). DEFINING feature: a
     /// SUNKEN trough with an accent fill proportional to the value — horizontal fills left-to-right,
@@ -628,7 +623,7 @@ test "ProgressBar native paint: a cell-only theme (pixel == null) does NOT engag
         .bevel_light = .white,
         .bevel_dark = .black,
     };
-    try testing.expect(!pb.paintEngages(&cell_only));
+    try testing.expect(!pb.control.paintEngages(&cell_only));
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 100, .h = 24 });
     pb.control.paint(&painter, pb.control.rect, &cell_only);
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
