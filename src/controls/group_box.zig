@@ -20,12 +20,11 @@ const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
 const Theme = core.Theme;
+const frame_glyphs = @import("frame_glyphs.zig");
 
 pub const GroupBox = struct {
     /// The six pieces of a box frame (same glyph policy as `Border`).
-    const Glyphs = struct { tl: []const u8, tr: []const u8, bl: []const u8, br: []const u8, h: []const u8, v: []const u8 };
-    const light: Glyphs = .{ .tl = "┌", .tr = "┐", .bl = "└", .br = "┘", .h = "─", .v = "│" };
-    const ascii: Glyphs = .{ .tl = "+", .tr = "+", .bl = "+", .br = "+", .h = "-", .v = "|" };
+    const Glyphs = frame_glyphs.Glyphs;
 
     control: Control,
     child: *Control,
@@ -54,12 +53,7 @@ pub const GroupBox = struct {
         return .{ .kind = .group, .text = self.title };
     }
 
-    fn currentGlyphs() Glyphs {
-        return switch (core.glyphs.current()) {
-            .unicode, .cp437 => light,
-            .ascii7 => ascii,
-        };
-    }
+    const currentGlyphs = frame_glyphs.current;
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *GroupBox = @fieldParentPtr("control", c);

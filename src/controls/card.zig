@@ -22,11 +22,10 @@ const Surface = core.Surface;
 const Color = core.Color;
 const Theme = core.Theme;
 const glyphs = core.glyphs;
+const frame_glyphs = @import("frame_glyphs.zig");
 
 pub const Card = struct {
-    const Glyphs = struct { tl: []const u8, tr: []const u8, bl: []const u8, br: []const u8, h: []const u8, v: []const u8 };
-    const unicode_g: Glyphs = .{ .tl = "┌", .tr = "┐", .bl = "└", .br = "┘", .h = "─", .v = "│" };
-    const ascii_g: Glyphs = .{ .tl = "+", .tr = "+", .bl = "+", .br = "+", .h = "-", .v = "|" };
+    const Glyphs = frame_glyphs.Glyphs;
 
     control: Control,
     /// The single content child inside the card.
@@ -61,12 +60,7 @@ pub const Card = struct {
         };
     }
 
-    fn currentGlyphs() Glyphs {
-        return switch (glyphs.current()) {
-            .unicode, .cp437 => unicode_g,
-            .ascii7 => ascii_g,
-        };
-    }
+    const currentGlyphs = frame_glyphs.current;
 
     /// Extra interior rows consumed by the title (0 or 1).
     fn titleRows(self: *const Card) u16 {

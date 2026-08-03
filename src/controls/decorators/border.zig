@@ -14,14 +14,15 @@ const Rect = core.Rect;
 const Surface = core.Surface;
 const Color = core.Color;
 const Theme = core.Theme;
+const frame_glyphs = @import("../frame_glyphs.zig");
 
 pub const Border = struct {
     /// The six pieces of a box frame.
-    pub const Glyphs = struct { tl: []const u8, tr: []const u8, bl: []const u8, br: []const u8, h: []const u8, v: []const u8 };
-    const light: Glyphs = .{ .tl = "┌", .tr = "┐", .bl = "└", .br = "┘", .h = "─", .v = "│" }; // U+250x
+    pub const Glyphs = frame_glyphs.Glyphs;
+    const light = frame_glyphs.single; // U+250x
     const double: Glyphs = .{ .tl = "╔", .tr = "╗", .bl = "╚", .br = "╝", .h = "═", .v = "║" }; // U+255x
     // 7-bit fallbacks: no box-drawing, so single is `+ - |`; double hints heaviness with `=`.
-    const ascii_light: Glyphs = .{ .tl = "+", .tr = "+", .bl = "+", .br = "+", .h = "-", .v = "|" };
+    const ascii_light = frame_glyphs.single_ascii;
     const ascii_double: Glyphs = .{ .tl = "+", .tr = "+", .bl = "+", .br = "+", .h = "=", .v = "|" };
 
     control: Control,
