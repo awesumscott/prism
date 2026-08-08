@@ -6,6 +6,10 @@
 //! subscribers). This is zero-allocation — the signal lives in the caller's frame or a View;
 //! radios hold a non-owning pointer to it. No `RadioGroup` wrapper struct needed.
 //!
+//! **Teardown**: `bindGroup` subscribes into the shared signal's subscriber list; call
+//! `unbindGroup` before the `RadioButton` (or the group signal) is freed/reused, or the group's
+//! next `set()` walks a dangling `*Control` — mirrors `ComboBox.unbind` / `Calendar.unbindDay`.
+//!
 //! **Checked state**: `isChecked()` = `group.get() == index`. `sem_state.checked` is re-synced
 //! in `widgetFn` + `renderFn` so the semantic projection + native backend are always current.
 //!
@@ -89,9 +93,19 @@ pub const RadioButton = struct {
 
     /// Subscribe this radio to the group signal for reactive repaints.
     /// Call this AFTER the `RadioButton` variable is pinned (stored in its final location),
-    /// i.e. after `var ra = RadioButton.init(...)` — not inside a chain.
+    /// i.e. after `var ra = RadioButton.init(...)` — not inside a chain. Idempotent (the
+    /// underlying `SubscriberList.subscribe` de-dupes), so a repeat `bindGroup()` call is safe.
     pub fn bindGroup(self: *RadioButton) void {
         self.group.subscribe(&self.control, .visual);
+    }
+
+    /// Unsubscribe this radio from the group signal (teardown). Call before the `RadioButton` — or
+    /// the group `Signal` itself — is freed or its storage reused, so the group's subscriber list
+    /// never holds a dangling `*Control` (a use-after-free the NEXT `group.set()` would walk into).
+    /// Mirrors `ComboBox.unbind` / `Calendar.unbindDay`. Safe to call even if `bindGroup` was never
+    /// invoked (unsubscribing an absent entry is a no-op).
+    pub fn unbindGroup(self: *RadioButton) void {
+        self.group.unsubscribe(&self.control);
     }
 
     /// Whether this radio is currently selected.
@@ -328,6 +342,26 @@ test "RadioButton: selection invalidates siblings (signal subscription via bindG
     rb.select();
     try testing.expect(ra.control.needs_render); // sibling invalidated
     try testing.expect(rb.control.needs_render); // self invalidated (as subscriber)
+}
+
+test "RadioButton: unbindGroup stops signal invalidation (teardown safety — no dangling subscriber)" {
+    var group = Signal(usize).init(0);
+    var ra = RadioButton.init("Alpha", 0, &group);
+    var rb = RadioButton.init("Beta", 1, &group);
+    ra.bindGroup();
+    rb.bindGroup();
+
+    // Tear down ra only (simulates ra being destroyed/its storage reused).
+    ra.unbindGroup();
+    ra.control.needs_render = false;
+    rb.control.needs_render = false;
+
+    // A subsequent group change must NOT reach ra (it's unsubscribed) but MUST still reach rb
+    // (still bound) — this would fail if unbindGroup were a no-op / absent, since ra would be
+    // invalidated through the now-supposedly-dangling pointer just like rb.
+    group.set(1);
+    try testing.expect(!ra.control.needs_render); // torn down — no dangling invalidation
+    try testing.expect(rb.control.needs_render); // still bound — normal reactivity intact
 }
 
 test "RadioButton: renders '(•) label' when selected, '( ) label' when not" {
