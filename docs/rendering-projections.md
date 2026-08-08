@@ -4,7 +4,7 @@
 native-widget dual-mode arc (Projection 2) are shipped; native OS-hosted widgets (Projection 3) are built
 for win32 (`src/backends/win32.zig` — USER32/comctl32; AppKit/GTK unexplored), with the remaining
 control-mapping gaps tracked under Enix arc 01KW18. Companion to the toolkit thesis in
-`../../../docs/design/semantic-ui.md`. Red-teamed 2026-06-19 (record at the end); the body below is the
+`../../../docs/design/subsystems/semantic-ui.md`. Red-teamed 2026-06-19 (record at the end); the body below is the
 post-red-team version.
 
 ## Thesis recap
@@ -186,7 +186,7 @@ native metrics, the injected `LayoutContext` — lives in `backends/`, which may
    this for Enix rather than waiting on proportional pixels.
 4. **Self-rendered pixel (native widgets)** — **BUILT** as the native-widget dual-mode arc (below): the
    `LayoutContext` measure-pivot, the per-control `paint` bodies, and the session-wide cell↔native switch
-   (`../../../docs/design/render-mode.md`). Text renders through the bitmap font by default or the
+   (`../../../docs/design/subsystems/render-mode.md`). Text renders through the bitmap font by default or the
    proportional TTF path opt-in per surface (the font note below).
 5. **Native widgets (OS-hosted, Projection 3)** is a per-toolkit side-arc (native look on Win/mac/Linux),
    off the Enix path — built for win32 as its own framework (§3); AppKit/GTK only if a native app on

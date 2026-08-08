@@ -6,7 +6,7 @@ capability-gated *semantic* projection (role / state / `{verb, cap}` actions). T
 GUI, shell TUI programs, accessibility, and agent control — without scraping. A WPF/MVVM × SpectreConsole
 mash-up, but the semantic face is first-class and the actions are capabilities.
 
-Design + rationale: `../../docs/design/semantic-ui.md` + `docs/` (the projection + Views notes); backlog
+Design + rationale: `../../docs/design/subsystems/semantic-ui.md` + `docs/` (the projection + Views notes); backlog
 in `docs/TODO.md`. Lives in `annex/` (Enix's home for standalone in-between projects); built standalone
 first, to be adopted into Enix as the GUI + automation-tree foundation (display-server DM4).
 
@@ -110,7 +110,7 @@ interactive terminal) compose ~20 of them in one tree.
 appearance *policy*: a different authority + lifetime; a pixel backend BUILDS its LayoutContext font metrics
 *from* the theme — composition, not merge). Presets: `default` (black/green hacker), `light`,
 `high_contrast`, `classic`. Controls resolve colors through `s.theme`; bevel tokens drive raised/recessed
-elevation. (`docs/design/theming.md`.)
+elevation. (`docs/design/subsystems/theming.md`.)
 
 **Win32 native projection** (`backends/win32.zig`): the fourth projection — the same `Control` tree drives
 real USER32 widgets (an HWND per leaf) with GDI text measurement, reactive `sync()`, native menus
@@ -120,7 +120,7 @@ Windows-only; cross-compiles `-Dtarget=x86_64-windows-gnu`.
 **Enix adoption — DM4 M0 (done):** prism compiles into an Enix ring-3 ELF and renders a `Control` tree to a
 cell `Surface` (`user/prismdemo.zig`, QEMU-TAP asserted). **Next:** M1 (present the Surface to the screen via
 `render/vga_text.zig` / `render/framebuffer.zig` + keyboard input), M2 (the cap-gated `semanticView` over the
-display-server window protocol — the design's red-team trigger, `docs/design/semantic-ui.md`). Standalone
+display-server window protocol — the design's red-team trigger, `docs/design/subsystems/semantic-ui.md`). Standalone
 tails: full UAX-#29 behind the unicode seam, per-subtree incremental measure, a pixel `Surface` backend.
 
 ## Run

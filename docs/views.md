@@ -2,7 +2,7 @@
 
 `[built]` — how a chunk of UI becomes a reusable unit written in its own file, bound to a typed
 view-model; the View pattern is landed and proven (progman's `ProgmanVM`/`LaunchPaneView`/
-`ProcessesPaneView`). Companion to `../../../docs/design/semantic-ui.md` (the thesis) and
+`ProcessesPaneView`). Companion to `../../../docs/design/subsystems/semantic-ui.md` (the thesis) and
 `rendering-projections.md`. Red-teamed 2026-06-19 (record at the end).
 
 **Follow-ups BUILT 2026-06-19** (the red-team's three blockers/seriouses): `Signal.unsubscribe` +
@@ -191,7 +191,7 @@ landed record.)
   `Control.ctx` — the reference for breaking an app's grown subtree out into a View. Remaining: a
   `View.deinit`/swap convenience and the generic-View shape, each when a consumer forces it.
 - **`TableView` control columns (a `DataGridViewButtonColumn` equivalent)** — `[candidate]`, forced by its
-  first consumer: progman's Processes tab (`../../../docs/design/render-mode.md` Arc 1), where each running-
+  first consumer: progman's Processes tab (`../../../docs/design/subsystems/render-mode.md` Arc 1), where each running-
   window row needs interactive focus/close/force affordances, not just text. `TableView` v1 cells are
   caller-supplied **strings** (it mirrors `SysListView32` report mode — which itself has no native button
   cells). This adds a **control column**: a `Column` may declare its cells as an interactive control (a
