@@ -216,8 +216,8 @@ pub const WindowView = struct {
     /// Unbind signal subscriptions and release the internal arena (frees TreeView/TableView indices).
     pub fn deinit(self: *WindowView) void {
         self.l_left.unbind();
-        self.vm.radio_group.unsubscribe(&self.radio_a.control);
-        self.vm.radio_group.unsubscribe(&self.radio_b.control);
+        self.radio_a.unbindGroup();
+        self.radio_b.unbindGroup();
         self.arena.deinit();
     }
 

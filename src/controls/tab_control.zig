@@ -98,11 +98,26 @@ pub const TabControl = struct {
 
     /// Bind a `Signal(usize)` as the selected-index source. The signal drives the selection; switching
     /// tabs writes it (so a bound view re-renders reactively). Subscribe the control to it at `.measure`
-    /// (a tab change re-lays-out the page).
+    /// (a tab change re-lays-out the page). Unsubscribes any PRIOR bound signal first (mirrors
+    /// `ComboBox.bindIndex` / `Calendar.bindDay`) so re-binding to a new signal can never leave a stale
+    /// subscription on the old one.
     pub fn bindSelected(self: *TabControl, sig: *Signal(usize)) void {
+        if (self.selected_sig) |old| old.unsubscribe(&self.control);
         self.selected_sig = sig;
         sig.subscribe(&self.control, .measure);
         self.selected = self.clampIndex(sig.get());
+    }
+
+    /// Drop the signal binding (teardown). Call before the `TabControl` — or the bound `Signal` itself —
+    /// is freed or its storage reused, so the signal's subscriber list never holds a dangling `*Control`
+    /// (a use-after-free the NEXT `sig.set()` would walk into). Falls back to the local `self.selected`
+    /// mirror. Mirrors `ComboBox.unbind` / `Calendar.unbindDay`. Safe to call even if `bindSelected` was
+    /// never invoked.
+    pub fn unbindSelected(self: *TabControl) void {
+        if (self.selected_sig) |s| {
+            s.unsubscribe(&self.control);
+            self.selected_sig = null;
+        }
     }
 
     fn widgetFn(c: *const Control) core.NativeWidget {
@@ -539,6 +554,47 @@ test "TabControl: a bound Signal drives the selection (reactive)" {
     // …and writing the signal directly drives the selection too
     sig.set(0);
     try testing.expectEqual(&a.control, tc.control.vtable.children(&tc.control)[2]);
+}
+
+test "TabControl: unbindSelected stops signal invalidation (teardown safety — no dangling subscriber)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var tc = TabControl.init(&.{
+        .{ .title = "A", .content = &a.control },
+        .{ .title = "B", .content = &b.control },
+    });
+    var sig = Signal(usize).init(0);
+    tc.bindSelected(&sig);
+
+    tc.unbindSelected();
+    tc.control.needs_measure = false;
+
+    // This would fail if unbindSelected were a no-op / absent: the control would still be a
+    // subscriber and `sig.set` would re-mark it dirty through the (now supposedly dangling) pointer.
+    sig.set(1);
+    try testing.expect(!tc.control.needs_measure); // torn down — no dangling invalidation
+    // The selection falls back to the local mirror (unaffected by the now-unbound signal).
+    try testing.expectEqual(@as(usize, 0), tc.selectedIndex());
+}
+
+test "TabControl: bindSelected re-binding unsubscribes the PRIOR signal (no stale subscription)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var tc = TabControl.init(&.{
+        .{ .title = "A", .content = &a.control },
+        .{ .title = "B", .content = &b.control },
+    });
+    var sig1 = Signal(usize).init(0);
+    var sig2 = Signal(usize).init(0);
+    tc.bindSelected(&sig1);
+    tc.bindSelected(&sig2); // re-bind to a different signal
+
+    tc.control.needs_measure = false;
+    sig1.set(1); // the OLD signal — must no longer reach the control
+    try testing.expect(!tc.control.needs_measure);
+
+    sig2.set(1); // the NEW signal — must still drive the control
+    try testing.expect(tc.control.needs_measure);
 }
 
 // ── TabControl semantic (a11y) face tests ────────────────────────────────────────────────────────

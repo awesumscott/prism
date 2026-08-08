@@ -8,6 +8,32 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — radio_button/tab_control teardown: unbindGroup + unbindSelected close the dangling-subscriber gap (2026-08-08)
+`RadioButton.bindGroup` and `TabControl.bindSelected` subscribed into a shared `Signal(usize)`'s
+subscriber list with no way back out — every OTHER bindable control (`ComboBox.bindIndex`/`unbind`,
+`Calendar.bindDay`/`unbindDay`, `List`/`Pagination`/`NumericUpDown`/`ProgressBar`/`ScrollBar`/`Slider`/
+`Stepper`/`TimePicker`) already ships the paired unsubscribe; these two didn't, so a destroyed or
+storage-reused control left a dangling `*Control` in the group/selection signal's fixed subscriber
+list — the next `set()` on that signal walks it (use-after-free). Fixed on the same template:
+- `RadioButton.unbindGroup()` — unsubscribes from `self.group`.
+- `TabControl.unbindSelected()` — unsubscribes from `self.selected_sig`, clears it (falls back to the
+  local `self.selected` mirror), mirroring `ComboBox.unbind`.
+- `TabControl.bindSelected` now also unsubscribes any PRIOR bound signal before subscribing the new
+  one (it previously didn't — a second `bindSelected` call, e.g. re-binding a `TabControl` to a
+  different signal, silently accumulated a stale subscription on the old one).
+
+Two live call sites in `examples/` were already hand-rolling the missing unsubscribe via
+`group.unsubscribe(&radio.control)` directly against the VM's raw signal (with a comment noting
+"RadioButton has no unbindGroup helper") — `gallery_view.zig`'s and `win32_window_view.zig`'s
+`deinit()` now call the new `unbindGroup()` instead.
+
+Each new method got a **negative-control-proven** host test (`RadioButton: unbindGroup stops signal
+invalidation`, `TabControl: unbindSelected stops signal invalidation`, `TabControl: bindSelected
+re-binding unsubscribes the PRIOR signal`): temporarily reverting the fix to a no-op body reliably
+failed all three (plus the two example-file teardown tests that now depend on the real
+`unbindGroup`), then the real implementation was restored and re-verified. 1308/1308 host tests +
+the `x86_64-windows-gnu` cross-build green.
+
 ## prism — reuse sweep: five collapses, zero net behaviour change (2026-08-03)
 Prism gate green (1305 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Implementation
 lane off `../../docs/audits/2026-08-03-reuse-sweep/{prism-core-render,prism-controls}.md` (the

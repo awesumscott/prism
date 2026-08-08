@@ -346,11 +346,9 @@ pub const GalleryView = struct {
         self.v_combo.unbind();
         self.slider.unbind();
         self.progress.unbind();
-        // RadioButton has no unbindGroup helper; drop each one's subscription from the group signal
-        // directly (it's a plain Signal(usize) the View bound via bindGroup).
-        self.vm.radio_sig.unsubscribe(&self.rb0.control);
-        self.vm.radio_sig.unsubscribe(&self.rb1.control);
-        self.vm.radio_sig.unsubscribe(&self.rb2.control);
+        self.rb0.unbindGroup();
+        self.rb1.unbindGroup();
+        self.rb2.unbindGroup();
         self.arena.deinit();
     }
 
