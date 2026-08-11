@@ -3,6 +3,16 @@
 //! and recover themselves via `@fieldParentPtr` — the fn-pointer model (Zig has no capturing closures),
 //! extensible (a DataTemplate can produce any Control subtree) unlike a closed tagged union. The
 //! projection + invocation FUNCTIONS that consume the semantic face live in `semantic/`.
+//!
+//! RENDER CONTRACT — backgrounds (ruled 2026-08-11, tracker 01KZ3BW1N): the presenting harness clears
+//! the whole surface every frame BEFORE `render` runs (every in-tree host does — `enix_term.present`
+//! and prism_windowed's `DualMode.arrange` `@memset` the cell surface; `presentNative` fills the pixel
+//! canvas with the theme bg first), so a control is NOT responsible for filling its own rect: cells it
+//! doesn't write stay background by contract, not by luck. StackPanel/Grid filling their rects is an
+//! optimization/idiom, not an obligation the other panels violate; ScrollViewer's full-rect cover is
+//! its own double-buffering need (it composites a scratch band across scroll positions). A host that
+//! embeds prism controls WITHOUT clearing per frame breaks this contract — clear first, or revisit
+//! 01KZ3BW1N before relying on stale-pixel behavior.
 
 const std = @import("std");
 const geometry = @import("geometry.zig");

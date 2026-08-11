@@ -8,6 +8,18 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — background render contract documented: the harness clears, controls don't fill (2026-08-11)
+The 2026-08-03 reuse sweep found 5 of 7 panels (Canvas/DockPanel/UniformGrid/WrapPanel/TileBox) and
+RemotePane's cell path never fill their rect background while StackPanel/Grid do — one question, three
+sites: is a control responsible for its own background? Tracing every in-tree host settled it: the
+presenting harness clears the whole surface every frame (`enix_term.present` and prism_windowed's
+`DualMode.arrange` `@memset` the cell surface; `presentNative` fills the pixel canvas with the theme bg
+first, its own comment saying why), so the non-filling panels were latent-by-contract, not bugs. Ruling
+recorded at the family root (`core/control.zig` module doc, "RENDER CONTRACT — backgrounds"): controls
+are NOT individually responsible for their background; ScrollViewer's full-rect cover is its own
+double-buffering need, not the family norm. Residual assumption, revisit if it breaks: prism controls
+are never region roots in a host that doesn't clear per frame. (Tracker 01KZ3BW1N.)
+
 ## prism — radio_button/tab_control teardown: unbindGroup + unbindSelected close the dangling-subscriber gap (2026-08-08)
 `RadioButton.bindGroup` and `TabControl.bindSelected` subscribed into a shared `Signal(usize)`'s
 subscriber list with no way back out — every OTHER bindable control (`ComboBox.bindIndex`/`unbind`,
