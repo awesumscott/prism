@@ -8,6 +8,19 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — small-dedup batch: 7 extractions + a latent `TextBlock.bindText` dangling-subscriber fix (2026-08-11)
+Reuse-sweep batch (tracker 01KZQJR5A, items (a)–(h) of the 2026-08-11 followups list; item (b)
+scrollToCursor dissolved on reading — already extracted 2026-08-03 as `controls/scroll_cursor.zig`):
+leaf-stub `noopArrange`/`noopChildren` mixins in `core/control.zig` (27 controls converged);
+`panels/panel_attrs.zig` `attrsAt` shared by all 6 panels; byte-scalar `nextScalar`/`prevScalar`
+hoisted to `text/unicode.zig` (text_input's 3×-inlined copies included); `controls/frame_geom.zig`
+framed-child measure/arrange shared by Border/GroupBox; `signal.zig` `bindOptional`/`unbindOptional`
+converging 12 bind/unbind pairs — which also FIXED a real latent bug (`TextBlock.bindText` never
+unsubscribed the old signal on re-bind; `radio_button.bindGroup` deliberately left distinct);
+`examples/projections.zig` moved onto `app_tree.buildTree`; shared `framebuffer.blitBitmapGlyph`
+for the 1-bit glyph inner loop. Verified: `zig build test` + windows cross-build green, plus live
+`run-projections`/`run-a11y_reader` runtime checks (act denial, seal/reveal, checkbox).
+
 ## prism — `backends/terminal.zig` drives the shared `enix_term.Decoder` instead of two hand-rolled ESC/CSI decoders (2026-08-11)
 Reuse-sweep finding (`docs/audits/.../followups-2026-08-11-user-prism.md` task 5, tracker 01KZQJR52):
 `run()`'s arrow-key handling and `messageBoxModal()`'s key-decode `blk:` block each hand-rolled the
