@@ -529,7 +529,7 @@ pub const TreeItem = struct {
     /// Single-element slice backing the `childrenFn` return. Points into `label_field`.
     field_kid: [1]*Control,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = childrenFn };
 
     fn init(node: *TreeNode) TreeItem {
         var item = TreeItem{
@@ -552,7 +552,6 @@ pub const TreeItem = struct {
     fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size {
         return .{ .w = 0, .h = 1 };
     }
-    fn arrangeFn(_: *Control, _: Rect) void {}
     fn renderFn(_: *const Control, _: *Surface) void {} // the TreeView paints the row; the item is state-only
     fn childrenFn(c: *const Control) []const *Control {
         const self: *const TreeItem = @fieldParentPtr("control", c);
@@ -569,9 +568,9 @@ pub const LabelField = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .widget = widgetFn,
     };
 
@@ -588,11 +587,7 @@ pub const LabelField = struct {
     fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size {
         return .{};
     }
-    fn arrangeFn(_: *Control, _: Rect) void {}
     fn renderFn(_: *const Control, _: *Surface) void {}
-    fn childrenFn(_: *const Control) []const *Control {
-        return &.{};
-    }
 };
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────

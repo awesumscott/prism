@@ -21,6 +21,8 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
+const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
+const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -57,9 +59,9 @@ pub const NumericUpDown = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         // Native widget mapping: msctls_updown32 + buddy EDIT. The win32 backend creates two HWNDs per
         // control (buddy EDIT at the arranged rect + the updown spinner auto-positioned by UDM_SETBUDDY),
         // reading nud_min/nud_max + the raw value from the descriptor. Cell + non-win32 backends use the
@@ -149,18 +151,13 @@ pub const NumericUpDown = struct {
 
     /// Bind to a `Signal(f32)`. Reads through it; `sig.set(v)` drives the control.
     pub fn bindValue(self: *NumericUpDown, sig: *Signal(f32)) void {
-        if (self.value_sig) |old| old.unsubscribe(&self.control);
-        self.value_sig = sig;
-        sig.subscribe(&self.control, .visual);
+        bindOptional(f32, &self.value_sig, &self.control, sig, .visual);
         self.value = std.math.clamp(sig.get(), self.min, self.max);
     }
 
     /// Drop the signal binding. Falls back to `self.value`.
     pub fn unbind(self: *NumericUpDown) void {
-        if (self.value_sig) |s| {
-            s.unsubscribe(&self.control);
-            self.value_sig = null;
-        }
+        unbindOptional(f32, &self.value_sig, &self.control);
     }
 
     /// Format the current value into `buf`. Returns the written slice.
@@ -225,10 +222,6 @@ pub const NumericUpDown = struct {
         };
     }
 
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final;
-    }
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const NumericUpDown = @fieldParentPtr("control", c);
@@ -259,10 +252,6 @@ pub const NumericUpDown = struct {
         _ = render.drawText(s, x, r.y, end, dn_glyph, spin_col);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{};
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native msctls_updown32 + buddy EDIT). DEFINING
     /// feature: a SUNKEN value field across the left + a stacked pair of RAISED spin buttons (up ▲ / down ▼)

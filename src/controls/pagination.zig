@@ -21,6 +21,8 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
+const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
+const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -53,9 +55,9 @@ pub const Pagination = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — cell-composite only
         .owner_draw = true,
@@ -111,18 +113,13 @@ pub const Pagination = struct {
 
     /// Bind to a `Signal(usize)`. Reads through the signal; `sig.set(p)` drives the pagination.
     pub fn bindPage(self: *Pagination, sig: *Signal(usize)) void {
-        if (self.page_sig) |old| old.unsubscribe(&self.control);
-        self.page_sig = sig;
-        sig.subscribe(&self.control, .visual);
+        bindOptional(usize, &self.page_sig, &self.control, sig, .visual);
         self.current = @min(sig.get(), self.page_count - 1);
     }
 
     /// Drop the signal binding.
     pub fn unbind(self: *Pagination) void {
-        if (self.page_sig) |s| {
-            s.unsubscribe(&self.control);
-            self.page_sig = null;
-        }
+        unbindOptional(usize, &self.page_sig, &self.control);
     }
 
     // ── measure: "< p1 p2 [p3] p4 p5 >" (each page number + brackets for current) ─────────────
@@ -166,10 +163,6 @@ pub const Pagination = struct {
         return .{ .w = w, .h = @min(ctx.line_height, avail.h) };
     }
 
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final;
-    }
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Pagination = @fieldParentPtr("control", c);
@@ -210,10 +203,6 @@ pub const Pagination = struct {
         _ = render.drawText(s, x, r.y, end, nextGlyph(), next_col);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{};
-    }
 
     /// Pixel-paint vtable body (Projection 2) — the page strip is mostly inline text, so the honest native
     /// projection is a flat panel band (bg fill) carrying the prev/next arrows + each page number, with the

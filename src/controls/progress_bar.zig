@@ -27,6 +27,8 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
+const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
+const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -56,9 +58,9 @@ pub const ProgressBar = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .widget = widgetFn,
         .paint = paintFn,
     };
@@ -94,18 +96,12 @@ pub const ProgressBar = struct {
 
     /// Bind to a `Signal(f32)`. Reads through the signal from now on; a `sig.set(v)` triggers a repaint.
     pub fn bindValue(self: *ProgressBar, sig: *Signal(f32)) void {
-        // Unsubscribe any prior binding before subscribing the new one.
-        if (self.value_sig) |old| old.unsubscribe(&self.control);
-        self.value_sig = sig;
-        sig.subscribe(&self.control, .visual);
+        bindOptional(f32, &self.value_sig, &self.control, sig, .visual);
     }
 
     /// Drop the signal binding (e.g. on View teardown). Falls back to `self.value`.
     pub fn unbind(self: *ProgressBar) void {
-        if (self.value_sig) |s| {
-            s.unsubscribe(&self.control);
-            self.value_sig = null;
-        }
+        unbindOptional(f32, &self.value_sig, &self.control);
     }
 
     /// Advance the indeterminate marquee band by one cell and invalidate visually. Safe to call
@@ -144,10 +140,6 @@ pub const ProgressBar = struct {
         };
     }
 
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final;
-    }
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const ProgressBar = @fieldParentPtr("control", c);
@@ -249,10 +241,6 @@ pub const ProgressBar = struct {
         }
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{};
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native PROGRESS_CLASS). DEFINING feature: a
     /// SUNKEN trough with an accent fill proportional to the value — horizontal fills left-to-right,

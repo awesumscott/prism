@@ -59,9 +59,9 @@ pub const PropertyGrid = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .paint = paintFn,
         // widget = null: no direct native mapping; composite cell render.
         .owner_draw = true,
@@ -167,10 +167,6 @@ pub const PropertyGrid = struct {
         return .{ .w = w, .h = h };
     }
 
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final;
-    }
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const PropertyGrid = @fieldParentPtr("control", c);
@@ -216,10 +212,6 @@ pub const PropertyGrid = struct {
         }
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{};
-    }
 
     /// Pixel-paint vtable body (Projection 2) — the native property sheet: a SUNKEN field around alternating
     /// name | value rows, a 1px vertical divider (border token) between the two columns, the name column in

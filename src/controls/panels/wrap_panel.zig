@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const core = @import("../../core/core.zig");
+const panel_attrs = @import("panel_attrs.zig");
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -36,7 +37,7 @@ pub const WrapPanel = struct {
     }
 
     fn attrsAt(self: *const WrapPanel, i: usize) WrapChildAttrs {
-        return if (i < self.child_attrs.len) self.child_attrs[i] else .{};
+        return panel_attrs.attrsAt(WrapChildAttrs, self.child_attrs, i);
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {

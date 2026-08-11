@@ -22,6 +22,8 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
+const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
+const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -102,9 +104,7 @@ pub const TabControl = struct {
     /// `ComboBox.bindIndex` / `Calendar.bindDay`) so re-binding to a new signal can never leave a stale
     /// subscription on the old one.
     pub fn bindSelected(self: *TabControl, sig: *Signal(usize)) void {
-        if (self.selected_sig) |old| old.unsubscribe(&self.control);
-        self.selected_sig = sig;
-        sig.subscribe(&self.control, .measure);
+        bindOptional(usize, &self.selected_sig, &self.control, sig, .measure);
         self.selected = self.clampIndex(sig.get());
     }
 
@@ -114,10 +114,7 @@ pub const TabControl = struct {
     /// mirror. Mirrors `ComboBox.unbind` / `Calendar.unbindDay`. Safe to call even if `bindSelected` was
     /// never invoked.
     pub fn unbindSelected(self: *TabControl) void {
-        if (self.selected_sig) |s| {
-            s.unsubscribe(&self.control);
-            self.selected_sig = null;
-        }
+        unbindOptional(usize, &self.selected_sig, &self.control);
     }
 
     fn widgetFn(c: *const Control) core.NativeWidget {

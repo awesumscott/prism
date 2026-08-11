@@ -36,6 +36,9 @@ pub const TileBox = tile_box.TileBox;
 pub const TileOrientation = tile_box.Orientation; // distinct from StackPanel's `Orientation`
 pub const MAX_TILE_PEERS = tile_box.MAX_PEERS;
 
+const panel_attrs = @import("panel_attrs.zig");
+pub const attrsAt = panel_attrs.attrsAt;
+
 test {
     _ = stack_panel;
     _ = grid;
@@ -44,4 +47,5 @@ test {
     _ = wrap_panel;
     _ = uniform_grid;
     _ = tile_box;
+    _ = panel_attrs;
 }

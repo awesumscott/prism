@@ -33,6 +33,7 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
+const unicode = @import("../text/unicode.zig");
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -77,9 +78,9 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
 
         const vtable = Control.VTable{
             .measure = measureFn,
-            .arrange = arrangeFn,
+            .arrange = core.noopArrange,
             .render = renderFn,
-            .children = childrenFn,
+            .children = core.noopChildren,
             .paint = paintFn,
             .widget = widgetFn, // win32 P3 01KXK2Q77 — WidgetKind.textarea (see the file-header doc comment)
             .owner_draw = true,
@@ -131,22 +132,11 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         }
 
         // ── UTF-8 helpers ────────────────────────────────────────────────────────────────────────────
-
-        /// Advance `pos` past one UTF-8 scalar in `buf[0..len]`. Returns new pos.
-        fn nextScalar(buf: []const u8, pos: usize, len: usize) usize {
-            if (pos >= len) return pos;
-            const first = buf[pos];
-            const seq: usize = if (first < 0x80) 1 else if (first < 0xE0) 2 else if (first < 0xF0) 3 else 4;
-            return @min(pos + seq, len);
-        }
-
-        /// Step one UTF-8 scalar left from `pos` in `buf`. Returns new pos.
-        fn prevScalar(buf: []const u8, pos: usize) usize {
-            if (pos == 0) return 0;
-            var p = pos - 1;
-            while (p > 0 and (buf[p] & 0xC0) == 0x80) p -= 1;
-            return p;
-        }
+        // `nextScalar`/`prevScalar` now live on `text/unicode.zig` (reuse-sweep 2026-08-11, shared
+        // with `console.zig`/`text_input.zig`). Thin aliases kept so the call sites below read the
+        // same as before the extraction.
+        const nextScalar = unicode.nextScalar;
+        const prevScalar = unicode.prevScalar;
 
         // ── editing primitives ────────────────────────────────────────────────────────────────────────
 
@@ -364,10 +354,6 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             return .{ .w = w, .h = h };
         }
 
-        fn arrangeFn(c: *Control, final: Rect) void {
-            _ = c;
-            _ = final;
-        }
 
         fn renderFn(c: *const Control, s: *Surface) void {
             const self: *const Self = @fieldParentPtr("control", c);
@@ -389,10 +375,6 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             }
         }
 
-        fn childrenFn(c: *const Control) []const *Control {
-            _ = c;
-            return &.{};
-        }
 
         /// Pixel-paint vtable body (rendering Projection 2 — the multi-line native EDIT). DEFINING feature:
         /// a SUNKEN frame around a recessed multi-line text region. Draws: a sunken bg fill, the

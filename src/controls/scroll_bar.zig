@@ -31,6 +31,8 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
+const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
+const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -58,9 +60,9 @@ pub const ScrollBar = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .widget = widgetFn,
         .paint = paintFn,
     };
@@ -120,17 +122,12 @@ pub const ScrollBar = struct {
 
     /// Bind a `Signal(f32)`. Reads through the signal; external `sig.set(v)` drives the bar.
     pub fn bindValue(self: *ScrollBar, sig: *Signal(f32)) void {
-        if (self.value_sig) |old| old.unsubscribe(&self.control);
-        self.value_sig = sig;
-        sig.subscribe(&self.control, .visual);
+        bindOptional(f32, &self.value_sig, &self.control, sig, .visual);
     }
 
     /// Drop the signal binding. Falls back to `self.value`.
     pub fn unbind(self: *ScrollBar) void {
-        if (self.value_sig) |s| {
-            s.unsubscribe(&self.control);
-            self.value_sig = null;
-        }
+        unbindOptional(f32, &self.value_sig, &self.control);
     }
 
     fn onKey(c: *Control, key: u21) bool {
@@ -199,7 +196,6 @@ pub const ScrollBar = struct {
         };
     }
 
-    fn arrangeFn(_: *Control, _: Rect) void {}
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const ScrollBar = @fieldParentPtr("control", c);
@@ -270,9 +266,6 @@ pub const ScrollBar = struct {
         return @min(raw, track_len);
     }
 
-    fn childrenFn(_: *const Control) []const *Control {
-        return &.{};
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 SCROLLBAR). DEFINING feature: a
     /// RAISED proportional thumb riding a recessed track between two raised arrow buttons. The arrow-button

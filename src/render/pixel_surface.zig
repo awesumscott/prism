@@ -303,23 +303,11 @@ fn bitmapGlyphDraw(
     bg: Rgba,
     font: BitmapFont,
 ) void {
-    const rows = font.glyph(cp);
-    const glyph_w = @as(u32, font.cell_w);
-    const glyph_h = @as(u32, font.cell_h);
-    // Clip to both the glyph's own dimensions AND the caller's clip rect
-    const draw_w = @min(glyph_w, clip_w);
-    const draw_h = @min(glyph_h, clip_h);
-    var gy: u32 = 0;
-    while (gy < draw_h) : (gy += 1) {
-        const py = dy + gy;
-        const row = rows[@intCast(gy)];
-        var gx: u32 = 0;
-        while (gx < draw_w) : (gx += 1) {
-            const px = dx + gx;
-            const on = (row >> @intCast(7 - gx)) & 1 != 0;
-            pixels[py * pitch + px] = if (on) fg else bg;
-        }
-    }
+    // The blit inner loop itself lives on `framebuffer.zig` (shared with `present`'s cell→framebuffer
+    // path — reuse-sweep 2026-08-11, prism-core-render.md finding 1); `clip_w`/`clip_h` here are
+    // already the caller's own clip rect (not derived from a fixed surface bound the way `present`'s
+    // `fb.width -| base_x` is), so they pass straight through as `max_w`/`max_h`.
+    fb.blitBitmapGlyph(pixels, pitch, dx, dy, clip_w, clip_h, font.glyph(cp), font.cell_w, font.cell_h, fg, bg);
 }
 
 /// Default font metrics wrapping `font8x8` (the 8×8 bitmap font from `framebuffer.zig`).

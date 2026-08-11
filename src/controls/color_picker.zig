@@ -54,9 +54,9 @@ pub const ColorPicker = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — composite cell control
         .owner_draw = true,
@@ -124,10 +124,6 @@ pub const ColorPicker = struct {
         };
     }
 
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final;
-    }
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const ColorPicker = @fieldParentPtr("control", c);
@@ -171,10 +167,6 @@ pub const ColorPicker = struct {
         }
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{};
-    }
 
     /// Pixel-paint vtable body (Projection 2) — the native swatch row: each palette color drawn as a filled
     /// `fillRect` swatch with a thin bevel frame, and the SELECTED swatch ringed by a `focusRing` in the

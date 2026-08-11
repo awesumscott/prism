@@ -41,9 +41,9 @@ pub const Tag = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — composite cell only
         .owner_draw = true,
@@ -93,10 +93,6 @@ pub const Tag = struct {
         return .{ .w = @min(w, avail.w), .h = ctx.nativeControlH(avail.h) };
     }
 
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final;
-    }
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Tag = @fieldParentPtr("control", c);
@@ -123,10 +119,6 @@ pub const Tag = struct {
         _ = render.drawText(s, x, r.y, end, " ]", chrome);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{};
-    }
 
     fn onKey(c: *Control, key: u21) bool {
         const self: *Tag = @fieldParentPtr("control", c);

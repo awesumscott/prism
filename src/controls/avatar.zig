@@ -31,9 +31,9 @@ pub const Avatar = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — composite cell only
         .owner_draw = true,
@@ -63,10 +63,6 @@ pub const Avatar = struct {
         return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
     }
 
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final;
-    }
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Avatar = @fieldParentPtr("control", c);
@@ -84,10 +80,6 @@ pub const Avatar = struct {
         _ = render.drawText(s, x, r.y, end, "]", fill);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{};
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — a native avatar chip). DEFINING feature: a filled
     /// disc face (accent or the per-instance override) with the initials centered in the bg color, drawn

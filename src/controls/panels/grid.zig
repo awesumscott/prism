@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const core = @import("../../core/core.zig");
+const panel_attrs = @import("panel_attrs.zig");
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -55,7 +56,7 @@ pub const Grid = struct {
     }
 
     fn attrsAt(self: *const Grid, i: usize) GridChildAttrs {
-        return if (i < self.child_attrs.len) self.child_attrs[i] else .{};
+        return panel_attrs.attrsAt(GridChildAttrs, self.child_attrs, i);
     }
 
     /// The max desired extent of the children in track `t` along one axis (for `.auto` resolution).

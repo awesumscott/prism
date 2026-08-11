@@ -46,6 +46,31 @@ pub fn Signal(comptime T: type) type {
     };
 }
 
+/// Shared body for a control's `bindX(self, sig)`: re-point an optional `?*Signal(T)` FIELD (passed
+/// by pointer, e.g. `&self.value_sig`) at `sig`, unsubscribing any prior binding first so a re-bind
+/// can never leave a stale subscriber. Extracted 2026-08-11 (reuse-sweep followups, prism-controls.md
+/// finding 5c) from the byte-identical unsubscribe-then-resubscribe prefix in `calendar.zig`,
+/// `combo_box.zig`, `list.zig`, `numeric_up_down.zig`, `pagination.zig`, `progress_bar.zig`,
+/// `radio_button.zig`, `scroll_bar.zig`, `slider.zig`, `stepper.zig`, `tab_control.zig`,
+/// `text_block.zig`, `time_picker.zig` (13 bind/unbind pairs). A control whose `bindX` does more than
+/// this (e.g. `TimePicker` also clamps an initial value off the new signal) calls this FIRST, then
+/// does its own extra step — that part is genuinely control-specific and does not converge.
+pub fn bindOptional(comptime T: type, sig_field: *?*Signal(T), c: *Control, sig: *Signal(T), level: Invalidation) void {
+    if (sig_field.*) |old| old.unsubscribe(c);
+    sig_field.* = sig;
+    sig.subscribe(c, level);
+}
+
+/// Shared body for a control's `unbindX(self)`: drop the binding held in an optional `?*Signal(T)`
+/// FIELD (passed by pointer) if one is set, unsubscribing `c` and nulling the field so the control
+/// falls back to its own local value. See `bindOptional` above for the extraction note.
+pub fn unbindOptional(comptime T: type, sig_field: *?*Signal(T), c: *Control) void {
+    if (sig_field.*) |s| {
+        s.unsubscribe(c);
+        sig_field.* = null;
+    }
+}
+
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
 
@@ -95,4 +120,49 @@ test "Signal: subscribe is idempotent; unsubscribe stops invalidation" {
     c.needs_render = false;
     sig.set(9); // no subscribers ⇒ no invalidation through the (now dangling-safe) old pointer
     try testing.expect(!c.needs_render);
+}
+
+const StubForBind = struct {
+    fn measure(_: *Control, _: core.Size, _: core.LayoutContext) core.Size {
+        return .{};
+    }
+    fn arrange(_: *Control, _: core.Rect) void {}
+    fn render(_: *const Control, _: *core.Surface) void {}
+    fn children(_: *const Control) []const *Control {
+        return &.{};
+    }
+    const vt = Control.VTable{ .measure = measure, .arrange = arrange, .render = render, .children = children };
+};
+
+test "bindOptional: subscribes the control and stores the signal in the field" {
+    var c = Control{ .vtable = &StubForBind.vt };
+    var sig = Signal(u32).init(1);
+    var field: ?*Signal(u32) = null;
+    bindOptional(u32, &field, &c, &sig, .visual);
+    try testing.expectEqual(@as(usize, 1), sig.list.n_subs);
+    try testing.expect(field == &sig);
+}
+
+test "bindOptional: re-binding unsubscribes the OLD signal first (no stale subscriber)" {
+    var c = Control{ .vtable = &StubForBind.vt };
+    var sig_a = Signal(u32).init(1);
+    var sig_b = Signal(u32).init(2);
+    var field: ?*Signal(u32) = null;
+    bindOptional(u32, &field, &c, &sig_a, .visual);
+    bindOptional(u32, &field, &c, &sig_b, .visual);
+    try testing.expectEqual(@as(usize, 0), sig_a.list.n_subs); // old binding dropped
+    try testing.expectEqual(@as(usize, 1), sig_b.list.n_subs);
+    try testing.expect(field == &sig_b);
+}
+
+test "unbindOptional: unsubscribes and nulls the field; a no-op on an already-null field" {
+    var c = Control{ .vtable = &StubForBind.vt };
+    var sig = Signal(u32).init(1);
+    var field: ?*Signal(u32) = null;
+    bindOptional(u32, &field, &c, &sig, .visual);
+    unbindOptional(u32, &field, &c);
+    try testing.expectEqual(@as(usize, 0), sig.list.n_subs);
+    try testing.expect(field == null);
+    unbindOptional(u32, &field, &c); // already null ⇒ no crash, no-op
+    try testing.expect(field == null);
 }

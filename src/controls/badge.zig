@@ -30,9 +30,9 @@ pub const Badge = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — composite cell only
         .owner_draw = true,
@@ -67,12 +67,6 @@ pub const Badge = struct {
         return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
     }
 
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final;
-        // Leaf — no children to arrange.
-    }
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Badge = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -84,11 +78,6 @@ pub const Badge = struct {
         var x = render.drawText(s, r.x, r.y, end, br.lead, col);
         x = render.drawText(s, x, r.y, end, self.text, col);
         _ = render.drawText(s, x, r.y, end, br.trail, col);
-    }
-
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{};
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — a native filled pill). DEFINING feature: the whole

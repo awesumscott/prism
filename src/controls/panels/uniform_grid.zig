@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const core = @import("../../core/core.zig");
+const panel_attrs = @import("panel_attrs.zig");
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -37,7 +38,7 @@ pub const UniformGrid = struct {
     }
 
     fn attrsAt(self: *const UniformGrid, i: usize) UniformGridChildAttrs {
-        return if (i < self.child_attrs.len) self.child_attrs[i] else .{};
+        return panel_attrs.attrsAt(UniformGridChildAttrs, self.child_attrs, i);
     }
 
     /// Derive the effective rows/cols from the child count and the configured rows/cols values.

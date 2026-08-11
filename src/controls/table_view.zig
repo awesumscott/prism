@@ -668,7 +668,7 @@ pub const RowItem = struct {
     /// Per-cell `.field` children (arena-allocated, parallel to `TableView.columns`). Set by `TableView.init`.
     fields: []*Control,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = childrenFn };
 
     fn init(name: []const u8, field_kids: []*Control) RowItem {
         return .{
@@ -679,7 +679,6 @@ pub const RowItem = struct {
     fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size {
         return .{ .w = 0, .h = 1 };
     }
-    fn arrangeFn(_: *Control, _: Rect) void {}
     fn renderFn(_: *const Control, _: *Surface) void {}
     fn childrenFn(c: *const Control) []const *Control {
         const self: *const RowItem = @fieldParentPtr("control", c);
@@ -696,9 +695,9 @@ pub const CellField = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .widget = widgetFn,
     };
 
@@ -715,11 +714,7 @@ pub const CellField = struct {
     fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size {
         return .{};
     }
-    fn arrangeFn(_: *Control, _: Rect) void {}
     fn renderFn(_: *const Control, _: *Surface) void {}
-    fn childrenFn(_: *const Control) []const *Control {
-        return &.{};
-    }
 };
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────

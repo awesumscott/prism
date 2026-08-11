@@ -68,19 +68,54 @@ pub fn present(surface: *const Surface, fb: Framebuffer, font: BitmapFont, palet
             const bg = palette[paletteIndex(cell.bg, true)];
             const base_x = @as(u32, x) * font.cell_w;
             const base_y = @as(u32, y) * font.cell_h;
-            var gy: u8 = 0;
-            while (gy < font.cell_h) : (gy += 1) {
-                const py = base_y + gy;
-                if (py >= fb.height) break;
-                const row = rows[gy];
-                var gx: u8 = 0;
-                while (gx < font.cell_w) : (gx += 1) {
-                    const px = base_x + gx;
-                    if (px >= fb.width) break;
-                    const on = (row >> @intCast(7 - gx)) & 1 != 0;
-                    fb.pixels[py * fb.pitch + px] = if (on) fg else bg;
-                }
-            }
+            blitBitmapGlyph(
+                fb.pixels,
+                fb.pitch,
+                base_x,
+                base_y,
+                fb.width -| base_x,
+                fb.height -| base_y,
+                rows,
+                font.cell_w,
+                font.cell_h,
+                fg,
+                bg,
+            );
+        }
+    }
+}
+
+/// Shared 1-bit MSB-first glyph-blit inner loop: paint `rows` (up to 16 8-bit rows, bit 7 = leftmost
+/// pixel — the `BitmapFont` convention) into `pixels` at `(dx, dy)`, `cell_w`×`cell_h` pixels, clipped
+/// to `max_w`×`max_h` (a caller passes however much room is actually left to draw into — `present`
+/// above passes the remaining framebuffer extent past `(dx, dy)`; `pixel_surface.bitmapGlyphDraw`
+/// passes its own caller-supplied clip rect directly, since it isn't blitting against a fixed bound).
+/// Extracted 2026-08-11 (reuse-sweep followups, prism-core-render.md finding 1) from the byte-identical
+/// duplicate of this loop in `present` (above) and `pixel_surface.bitmapGlyphDraw`.
+pub fn blitBitmapGlyph(
+    pixels: []u32,
+    pitch: u32,
+    dx: u32,
+    dy: u32,
+    max_w: u32,
+    max_h: u32,
+    rows: [16]u8,
+    cell_w: u8,
+    cell_h: u8,
+    fg: u32,
+    bg: u32,
+) void {
+    const draw_h = @min(@as(u32, cell_h), max_h);
+    const draw_w = @min(@as(u32, cell_w), max_w);
+    var gy: u32 = 0;
+    while (gy < draw_h) : (gy += 1) {
+        const py = dy + gy;
+        const row = rows[@intCast(gy)];
+        var gx: u32 = 0;
+        while (gx < draw_w) : (gx += 1) {
+            const px = dx + gx;
+            const on = (row >> @intCast(7 - gx)) & 1 != 0;
+            pixels[py * pitch + px] = if (on) fg else bg;
         }
     }
 }
