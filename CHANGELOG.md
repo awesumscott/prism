@@ -8,6 +8,43 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — `backends/terminal.zig` drives the shared `enix_term.Decoder` instead of two hand-rolled ESC/CSI decoders (2026-08-11)
+Reuse-sweep finding (`docs/audits/.../followups-2026-08-11-user-prism.md` task 5, tracker 01KZQJR52):
+`run()`'s arrow-key handling and `messageBoxModal()`'s key-decode `blk:` block each hand-rolled the
+same VT `ESC [ <params> <final>` / `ESC O <final>` state machine that `enix_term.Decoder` (already
+built for exactly this, `backends/enix_term.zig`) already implements and host-tests. Both now call
+`prism.enix_term.Decoder.feed()`/`.state`, reachable via the barrel (`prism.enix_term`) without a new
+import — `enix_term.zig` was already written to be re-exported that way.
+
+Converted conservatively, not mechanically: read both hand-rolled decoders byte-for-byte before
+touching anything, since the two already DISAGREED on one edge case — `run()` treated "ESC followed by
+a non-CSI byte" (e.g. an Alt-combo) as consumed-and-ignored, while `messageBoxModal()` treated the same
+case as a lone Escape (cancel). `Decoder.feed()` only expresses the `messageBoxModal()` reading (ESC +
+anything-not-`[`/`O` always resolves to `Key.esc`) — but the two call sites (`feed()` returning
+`Key.esc` mid-drain vs. `flush()`/the `orelse` idle branch resolving a genuinely dangling ESC) stayed
+distinguishable at each call site, so `run()`'s original behavior reproduces exactly: check `dec.feed()`
+vs. the idle path separately rather than collapsing both to one "quit on Escape" branch. Also found (and
+fixed, in the same change): the decoder's `.csi` state returns `.pending` both while still waiting on
+CSI param bytes AND once it has silently resolved an unmodeled final (Home/End/F-keys) back to
+`.ground` — the `Result` alone can't tell those apart, so a naive `.pending => continue` would treat the
+NEXT keypress as more of the same escape sequence. Distinguished via `dec.state != .csi` at each drain
+site. Both loops kept the original SYNCHRONOUS read-ahead structure (a fresh `Decoder` per top-level
+key, draining the whole VT sequence within one `readByte` burst) rather than switching to a
+persistent-across-ticks decoder — the latter is the more idiomatic use of `Decoder`'s designed
+per-tick-feed API, but would have added up to ~400ms of input latency to arrow/Escape handling (each
+outer-loop iteration re-renders before polling again), a real regression for a feature with no host TTY
+gate to catch it.
+
+Verified: `zig build` and `zig build -Dtarget=x86_64-windows-gnu` both compile clean (dashboard/
+live_gallery are the two examples that reach `run()`/`messageBoxModal()` respectively; both native and
+`.exe` artifacts confirmed freshly built), plus `zig build test` (unaffected — no new host-testable seam
+was introduced; the existing `enix_term.Decoder` tests are unchanged). **Residual: no behavioral
+verification.** `terminal.zig` has never been host-unit-tested (needs a real TTY, same as
+`term_posix.zig`) and this reconciliation added no new pure/host-testable seam — it's entirely
+compile-checked. Arrow-key focus movement, Tab/Enter/Space routing, Esc-quit, the message-box modal's
+button navigation, and the Alt-combo/Home/End-key edge cases all need a metal or manual TTY check before
+this is trusted behaviorally (`prism-dashboard`/`prism-live_gallery`, interactively, in a real terminal).
+
 ## prism — background render contract documented: the harness clears, controls don't fill (2026-08-11)
 The 2026-08-03 reuse sweep found 5 of 7 panels (Canvas/DockPanel/UniformGrid/WrapPanel/TileBox) and
 RemotePane's cell path never fill their rect background while StackPanel/Grid do — one question, three

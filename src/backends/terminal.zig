@@ -69,26 +69,52 @@ pub fn run(root: *prism.Control, focus_items: []const *prism.Control) !void {
 
         if (term.readByte()) |k| {
             if (k == 'q' or k == 3) break; // q / Ctrl-C
-            if (k == 27) {
-                // ESC is ambiguous: a lone press is Escape (quit), but arrow/function keys arrive as a
-                // VT sequence `ESC [ <params> <final>` (or `ESC O <final>`). Read the follow-on: nothing
-                // ⇒ a real Escape; otherwise consume the whole sequence so its bytes never leak to the
-                // screen, and map the arrows to focus movement.
-                const k2 = term.readByte() orelse break; // no continuation ⇒ lone Escape ⇒ quit
-                if (k2 == '[' or k2 == 'O') {
-                    var fin = term.readByte() orelse 0;
-                    while (fin >= 0x30 and fin <= 0x3F) fin = term.readByte() orelse 0; // skip params (e.g. 1;5)
-                    switch (fin) {
-                        'A', 'D' => ring.move(-1), // Up / Left ⇒ previous control
-                        'B', 'C' => ring.move(1), //  Down / Right ⇒ next control
-                        else => {}, // Home/End/F-keys/… ignored for now (but consumed, not leaked)
+            // Drive the shared `enix_term.Decoder` for the ESC/CSI state machine instead of hand-rolling
+            // it here. A fresh decoder per top-level key (not persisted across outer-loop iterations)
+            // keeps the exact same SYNCHRONOUS read-ahead timing the hand-rolled version had — draining
+            // the whole VT sequence within this one iteration rather than waiting a full render tick per
+            // byte (which would add up to ~400ms of input latency to arrows/Escape).
+            var dec: prism.enix_term.Decoder = .{};
+            switch (dec.feed(k)) {
+                .key => |key| {
+                    // Ground-state pass-through (k != ESC). Tab cycles focus; Enter/Space activate the
+                    // focused control's cap-checked action. A consumed key invalidated something (focus
+                    // move or the bound signal) ⇒ next frame paints.
+                    _ = ring.handleKey(key);
+                },
+                .pending => {
+                    // k == ESC, ambiguous: a lone press is Escape (quit), but arrow/function keys arrive
+                    // as a VT sequence `ESC [ <params> <final>` (or `ESC O <final>`). Read the follow-on:
+                    // nothing ⇒ a real Escape; otherwise consume the whole sequence so its bytes never
+                    // leak to the screen, and map the arrows to focus movement.
+                    const k2 = term.readByte() orelse break; // no continuation ⇒ lone Escape ⇒ quit
+                    switch (dec.feed(k2)) {
+                        .key => {}, // ESC + a non-CSI byte (e.g. an Alt-combo): consumed and ignored.
+                        .pending => { // CSI/SS3 opened — drain params + final.
+                            while (true) {
+                                const b = term.readByte() orelse break; // starved mid-sequence: consumed, ignored
+                                switch (dec.feed(b)) {
+                                    .pending => {
+                                        // The decoder's `.csi` state returns `.pending` both while still
+                                        // waiting on param bytes AND once it has silently resolved an
+                                        // unmodeled final (Home/End/F-keys) back to `.ground` — the two
+                                        // are distinguished by `dec.state`, not the `Result` alone.
+                                        if (dec.state != .csi) break; // unmodeled final: consumed, ignored
+                                        continue; // skip params (e.g. 1;5)
+                                    },
+                                    .key => |key| {
+                                        if (key == prism.enix_term.Key.up or key == prism.enix_term.Key.left) {
+                                            ring.move(-1); // Up / Left ⇒ previous control
+                                        } else if (key == prism.enix_term.Key.down or key == prism.enix_term.Key.right) {
+                                            ring.move(1); // Down / Right ⇒ next control
+                                        }
+                                        break;
+                                    },
+                                }
+                            }
+                        },
                     }
-                }
-                // ESC + a non-CSI byte (e.g. an Alt-combo) is consumed and ignored — neither quits nor leaks.
-            } else {
-                // Tab cycles focus; Enter/Space activate the focused control's cap-checked action. A
-                // consumed key invalidated something (focus move or the bound signal) ⇒ next frame paints.
-                _ = ring.handleKey(k);
+                },
             }
         }
     }
@@ -134,27 +160,35 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.m
         surf = prev;
         prev = tmp;
 
-        // Read next key.
+        // Read next key. Drives the shared `enix_term.Decoder` for the ESC/CSI state machine (same
+        // synchronous read-ahead structure the hand-rolled version used, so timing is unchanged); a
+        // fresh decoder per key since state never needs to persist across `readByte` calls that return
+        // null here (unlike `run()`, this loop always blocks-via-`continue` until a byte arrives).
         const raw = term.readByte() orelse continue;
+        var dec: prism.enix_term.Decoder = .{};
         const key: u21 = blk: {
-            if (raw == 27) {
-                // ESC or VT arrow sequence — peek ahead.
-                const k2 = term.readByte() orelse break :blk 0x1B;
-                if (k2 == '[' or k2 == 'O') {
-                    var fin = term.readByte() orelse 0;
-                    while (fin >= 0x30 and fin <= 0x3F) fin = term.readByte() orelse 0;
-                    break :blk switch (fin) {
-                        'A' => @as(u21, 0xF002), // Up
-                        'B' => @as(u21, 0xF003), // Down
-                        'C' => @as(u21, 0xF005), // Right
-                        'D' => @as(u21, 0xF004), // Left
-                        else => 0, // unknown sequence ⇒ ignore
-                    };
-                }
-                // ESC + something not CSI ⇒ treat as lone ESC
-                break :blk 0x1B;
+            switch (dec.feed(raw)) {
+                .key => |k| break :blk k, // ground-state pass-through (raw != ESC)
+                .pending => {}, // raw == ESC — peek ahead below
             }
-            break :blk @as(u21, raw);
+            const k2 = term.readByte() orelse break :blk prism.enix_term.Key.esc;
+            switch (dec.feed(k2)) {
+                .key => break :blk prism.enix_term.Key.esc, // ESC + non-CSI byte ⇒ treat as lone ESC
+                .pending => {}, // CSI/SS3 opened ('[' or 'O') — drain params + final below
+            }
+            while (true) {
+                const b = term.readByte() orelse break :blk 0; // starved mid-sequence ⇒ ignore
+                switch (dec.feed(b)) {
+                    .pending => {
+                        // `.pending` here means either "still waiting on param bytes" or "just resolved
+                        // an unmodeled final (Home/End/F-keys) back to `.ground`" — distinguish via
+                        // `dec.state` (the `Result` alone can't tell the two apart).
+                        if (dec.state != .csi) break :blk 0; // unmodeled final ⇒ ignore, same as original
+                        continue; // skip params/intermediates
+                    },
+                    .key => |k| break :blk k, // an arrow — the only `.key` this state yields
+                }
+            }
         };
 
         switch (mb.classifyKey(key)) {
