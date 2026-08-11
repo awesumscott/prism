@@ -15,6 +15,7 @@ const Surface = core.Surface;
 const Color = core.Color;
 const Theme = core.Theme;
 const frame_glyphs = @import("../frame_glyphs.zig");
+const frame_geom = @import("../frame_geom.zig");
 
 pub const Border = struct {
     /// The six pieces of a box frame.
@@ -67,23 +68,12 @@ pub const Border = struct {
         const self: *Border = @fieldParentPtr("control", c);
         self.inset_w = ctx.textWidth("│"); // one vertical-edge glyph wide (cell ⇒ 1)
         self.inset_h = ctx.line_height; //    one line tall          (cell ⇒ 1)
-        const dw = 2 *| self.inset_w;
-        const dh = 2 *| self.inset_h;
-        const inner = Size{ .w = if (avail.w > dw) avail.w - dw else 0, .h = if (avail.h > dh) avail.h - dh else 0 };
-        const d = self.child.measure(inner, ctx);
-        return .{ .w = d.w +| dw, .h = d.h +| dh };
+        const m = frame_geom.measureFramedChild(self, avail, ctx);
+        return .{ .w = m.child.w +| m.dw, .h = m.child.h +| m.dh };
     }
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *Border = @fieldParentPtr("control", c);
-        const dw = 2 *| self.inset_w;
-        const dh = 2 *| self.inset_h;
-        const inner = Rect{
-            .x = final.x +| self.inset_w,
-            .y = final.y +| self.inset_h,
-            .w = if (final.w > dw) final.w - dw else 0,
-            .h = if (final.h > dh) final.h - dh else 0,
-        };
-        self.child.arrange(inner);
+        frame_geom.arrangeFramedChild(self, final);
     }
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Border = @fieldParentPtr("control", c);

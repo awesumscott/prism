@@ -21,6 +21,7 @@ const Surface = core.Surface;
 const Color = core.Color;
 const Theme = core.Theme;
 const frame_glyphs = @import("frame_glyphs.zig");
+const frame_geom = @import("frame_geom.zig");
 
 pub const GroupBox = struct {
     /// The six pieces of a box frame (same glyph policy as `Border`).
@@ -59,28 +60,17 @@ pub const GroupBox = struct {
         const self: *GroupBox = @fieldParentPtr("control", c);
         self.inset_w = ctx.textWidth("│"); // one vertical-edge glyph wide (cell ⇒ 1)
         self.inset_h = ctx.line_height; //    one line tall              (cell ⇒ 1)
-        const dw = 2 *| self.inset_w;
-        const dh = 2 *| self.inset_h;
-        const inner = Size{ .w = if (avail.w > dw) avail.w - dw else 0, .h = if (avail.h > dh) avail.h - dh else 0 };
-        const d = self.child.measure(inner, ctx);
+        const m = frame_geom.measureFramedChild(self, avail, ctx);
         // The frame must also be wide enough to show the title in its top edge ("─ title ─"): the
         // title plus a one-glyph lead-in on each side. Take the max of child-driven and title-driven width.
         const title_w: u16 = if (self.title.len == 0) 0 else ctx.textWidth(self.title) +| (2 *| self.inset_w);
-        const content_w = @max(d.w, title_w);
-        return .{ .w = content_w +| dw, .h = d.h +| dh };
+        const content_w = @max(m.child.w, title_w);
+        return .{ .w = content_w +| m.dw, .h = m.child.h +| m.dh };
     }
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *GroupBox = @fieldParentPtr("control", c);
-        const dw = 2 *| self.inset_w;
-        const dh = 2 *| self.inset_h;
-        const inner = Rect{
-            .x = final.x +| self.inset_w,
-            .y = final.y +| self.inset_h,
-            .w = if (final.w > dw) final.w - dw else 0,
-            .h = if (final.h > dh) final.h - dh else 0,
-        };
-        self.child.arrange(inner);
+        frame_geom.arrangeFramedChild(self, final);
     }
 
     fn renderFn(c: *const Control, s: *Surface) void {

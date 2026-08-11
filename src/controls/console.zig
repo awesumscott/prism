@@ -88,9 +88,9 @@ pub fn ConsoleTyped(
 
         const vtable = Control.VTable{
             .measure = measureFn,
-            .arrange = arrangeFn,
+            .arrange = core.noopArrange,
             .render = renderFn,
-            .children = childrenFn,
+            .children = core.noopChildren,
             .paint = paintFn,
             // widget = null — cell-composite only
             .owner_draw = true,
@@ -206,20 +206,11 @@ pub fn ConsoleTyped(
         }
 
         // ── input helpers ────────────────────────────────────────────────────────────────────────────
-
-        fn nextScalar(buf: []const u8, pos: usize, len: usize) usize {
-            if (pos >= len) return pos;
-            const first = buf[pos];
-            const seq: usize = if (first < 0x80) 1 else if (first < 0xE0) 2 else if (first < 0xF0) 3 else 4;
-            return @min(pos + seq, len);
-        }
-
-        fn prevScalar(buf: []const u8, pos: usize) usize {
-            if (pos == 0) return 0;
-            var p = pos - 1;
-            while (p > 0 and (buf[p] & 0xC0) == 0x80) p -= 1;
-            return p;
-        }
+        // `nextScalar`/`prevScalar` now live on `text/unicode.zig` (reuse-sweep 2026-08-11, shared
+        // with `text_area.zig`/`text_input.zig`). Thin aliases kept so the call sites below read the
+        // same as before the extraction.
+        const nextScalar = unicode.nextScalar;
+        const prevScalar = unicode.prevScalar;
 
         fn inputInsert(self: *Self, encoded: []const u8) void {
             if (self.input_len + encoded.len > input_cap) return;
@@ -327,10 +318,6 @@ pub fn ConsoleTyped(
             return avail; // Console takes all available space
         }
 
-        fn arrangeFn(c: *Control, final: Rect) void {
-            _ = c;
-            _ = final;
-        }
 
         fn renderFn(c: *const Control, s: *Surface) void {
             const self: *const Self = @fieldParentPtr("control", c);
@@ -375,10 +362,6 @@ pub fn ConsoleTyped(
             }
         }
 
-        fn childrenFn(c: *const Control) []const *Control {
-            _ = c;
-            return &.{};
-        }
 
         /// Pixel-paint vtable body (rendering Projection 2 — the self-rendered terminal pane). DEFINING
         /// look: a SUNKEN text field (recessed bg fill + `sunkenFrame` bevel), the scrollback rows drawn

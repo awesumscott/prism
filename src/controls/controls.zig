@@ -125,6 +125,7 @@ test {
     _ = @import("box_chrome.zig");
     _ = @import("scroll_cursor.zig");
     _ = @import("frame_glyphs.zig");
+    _ = @import("frame_geom.zig");
     _ = @import("text_block.zig");
     _ = @import("button.zig");
     _ = @import("checkbox.zig");

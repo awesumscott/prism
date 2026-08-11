@@ -364,6 +364,36 @@ pub fn displayWidth(text: []const u8) u16 {
     return w;
 }
 
+// ── byte-level scalar stepping (caret/cursor math) ─────────────────────────────────────────────────
+// `nextScalar`/`prevScalar` step by one UTF-8 SCALAR (a single code point's leading + continuation
+// bytes), decoded off the leading byte alone — NOT grapheme-cluster-aware (a combining mark or an
+// emoji ZWJ sequence steps as several scalars, not one visual unit; see `GraphemeIterator` above for
+// that). Extracted 2026-08-11 (reuse-sweep followups, prism-core-render.md finding 7) from three
+// byte-identical-modulo-field-names copies (`text_area.zig`, `console.zig`) plus a 3×-inlined copy in
+// `text_input.zig` — every one of the four callers is doing simple caret/cursor arithmetic over a raw
+// byte buffer, where the cheaper leading-byte-only decode (vs. `GraphemeIterator`'s full UAX-#29 walk)
+// is the right primitive: a text-EDITING caret moving by scalar (not by cluster) matches how every
+// other control here has behaved since before this extraction, so this is a location change only, not
+// a behavior change.
+
+/// Advance `pos` past one UTF-8 scalar in `buf[0..len]`, clamped to `len`. Returns `pos` unchanged if
+/// already at or past `len`.
+pub fn nextScalar(buf: []const u8, pos: usize, len: usize) usize {
+    if (pos >= len) return pos;
+    const first = buf[pos];
+    const seq: usize = if (first < 0x80) 1 else if (first < 0xE0) 2 else if (first < 0xF0) 3 else 4;
+    return @min(pos + seq, len);
+}
+
+/// Step one UTF-8 scalar left from `pos` in `buf`, skipping continuation bytes (`10xxxxxx`). Returns
+/// 0 if already at 0.
+pub fn prevScalar(buf: []const u8, pos: usize) usize {
+    if (pos == 0) return 0;
+    var p = pos - 1;
+    while (p > 0 and (buf[p] & 0xC0) == 0x80) p -= 1;
+    return p;
+}
+
 // Tables MUST be sorted + disjoint — enforced at compile time.
 comptime {
     assertSortedDisjoint(&data.zero);
@@ -1283,6 +1313,23 @@ test "charWidth: ascii=1, CJK/fullwidth/emoji=2, combining/control=0" {
     try testing.expectEqual(@as(u2, 0), charWidth(0x0301)); // combining acute accent
     try testing.expectEqual(@as(u2, 0), charWidth(0x200D)); // ZWJ
     try testing.expectEqual(@as(u2, 0), charWidth(0x09)); // tab (control)
+}
+
+test "nextScalar: steps over ascii, 2/3/4-byte sequences, and clamps at len" {
+    const s = "a\u{e9}\u{4e2d}\u{1f600}"; // 'a' (1B), 'é' (2B), '中' (3B), '😀' (4B)
+    try testing.expectEqual(@as(usize, 1), nextScalar(s, 0, s.len));
+    try testing.expectEqual(@as(usize, 3), nextScalar(s, 1, s.len));
+    try testing.expectEqual(@as(usize, 6), nextScalar(s, 3, s.len));
+    try testing.expectEqual(@as(usize, s.len), nextScalar(s, 6, s.len));
+    try testing.expectEqual(@as(usize, s.len), nextScalar(s, s.len, s.len)); // already at end
+}
+
+test "prevScalar: steps back over a multi-byte sequence, skipping continuation bytes; floors at 0" {
+    const s = "a\u{4e2d}b"; // 'a' (1B), '中' (3B), 'b' (1B)
+    try testing.expectEqual(@as(usize, 4), prevScalar(s, 5)); // from end of 'b' → start of 'b'
+    try testing.expectEqual(@as(usize, 1), prevScalar(s, 4)); // from start of 'b' → start of '中'
+    try testing.expectEqual(@as(usize, 0), prevScalar(s, 1)); // from start of '中' → start of 'a'
+    try testing.expectEqual(@as(usize, 0), prevScalar(s, 0)); // already at 0
 }
 
 test "displayWidth: counts columns, not bytes" {

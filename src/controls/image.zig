@@ -37,9 +37,9 @@ pub const Image = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — no native widget (cell placeholder; pixel backend maps this later)
         .owner_draw = true,
@@ -76,10 +76,6 @@ pub const Image = struct {
         return .{ .w = w, .h = h };
     }
 
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final;
-    }
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Image = @fieldParentPtr("control", c);
@@ -158,10 +154,6 @@ pub const Image = struct {
         }
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{};
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — a bordered placeholder). Draws an etched
     /// frame around the control rect and the marker ("[?]") + alt text in the interior — the pixel

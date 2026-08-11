@@ -21,6 +21,8 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
+const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
+const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -85,9 +87,9 @@ pub const Stepper = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — cell-composite only
         .owner_draw = true,
@@ -125,17 +127,12 @@ pub const Stepper = struct {
 
     /// Bind to a `Signal(usize)`. Reads through the signal; `sig.set(s)` drives the stepper.
     pub fn bindStep(self: *Stepper, sig: *Signal(usize)) void {
-        if (self.step_sig) |old| old.unsubscribe(&self.control);
-        self.step_sig = sig;
-        sig.subscribe(&self.control, .visual);
+        bindOptional(usize, &self.step_sig, &self.control, sig, .visual);
         self.current = @min(sig.get(), self.step_count - 1);
     }
 
     pub fn unbind(self: *Stepper) void {
-        if (self.step_sig) |s| {
-            s.unsubscribe(&self.control);
-            self.step_sig = null;
-        }
+        unbindOptional(usize, &self.step_sig, &self.control);
     }
 
     // ── step glyph width in cells ───────────────────────────────────────────────────────────────
@@ -172,10 +169,6 @@ pub const Stepper = struct {
         return .{ .w = w, .h = @min(ctx.line_height, avail.h) };
     }
 
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final;
-    }
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Stepper = @fieldParentPtr("control", c);
@@ -207,10 +200,6 @@ pub const Stepper = struct {
         }
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{};
-    }
 
     /// Pixel-paint vtable body (Projection 2) — the native wizard rail: a flat panel band carrying a marker
     /// box per step (done/current = accent fill, pending = bg + a border outline) joined by connector bars

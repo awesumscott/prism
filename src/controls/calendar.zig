@@ -21,6 +21,8 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
+const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
+const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -70,9 +72,9 @@ pub const Calendar = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — composite cell control; no WidgetKind variant added. `owner_draw` ⇒ the native
         // backend rasterizes its month-grid cell render to pixels rather than leaving it blank (display-only
@@ -96,17 +98,12 @@ pub const Calendar = struct {
     // ── Signal binding ────────────────────────────────────────────────────────────────────────────
 
     pub fn bindDay(self: *Calendar, sig: *Signal(u8)) void {
-        if (self.day_sig) |old| old.unsubscribe(&self.control);
-        self.day_sig = sig;
-        sig.subscribe(&self.control, .visual);
+        bindOptional(u8, &self.day_sig, &self.control, sig, .visual);
         self.selected_day = sig.get();
     }
 
     pub fn unbindDay(self: *Calendar) void {
-        if (self.day_sig) |s| {
-            s.unsubscribe(&self.control);
-            self.day_sig = null;
-        }
+        unbindOptional(u8, &self.day_sig, &self.control);
     }
 
     /// Current effective selected day (reads through signal if bound).
@@ -135,10 +132,6 @@ pub const Calendar = struct {
         };
     }
 
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final;
-    }
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Calendar = @fieldParentPtr("control", c);
@@ -182,10 +175,6 @@ pub const Calendar = struct {
         }
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{};
-    }
 
     /// Pixel-paint vtable body (Projection 2) — the native month grid: a SUNKEN field, a header row (the
     /// `Su Mo … Sa` weekday labels in the border token), the day numbers laid out in a 7-column grid, and

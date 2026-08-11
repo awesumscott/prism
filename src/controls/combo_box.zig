@@ -23,6 +23,8 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
+const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
+const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -45,9 +47,9 @@ pub const ComboBox = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .widget = widgetFn,
         .paint = paintFn,
     };
@@ -95,17 +97,12 @@ pub const ComboBox = struct {
 
     /// Bind to a `Signal(usize)`. Reads through the signal from now on; `sig.set(n)` drives the combo.
     pub fn bindIndex(self: *ComboBox, sig: *Signal(usize)) void {
-        if (self.index_sig) |old| old.unsubscribe(&self.control);
-        self.index_sig = sig;
-        sig.subscribe(&self.control, .visual);
+        bindOptional(usize, &self.index_sig, &self.control, sig, .visual);
     }
 
     /// Drop the signal binding. Falls back to `self.index`.
     pub fn unbind(self: *ComboBox) void {
-        if (self.index_sig) |s| {
-            s.unsubscribe(&self.control);
-            self.index_sig = null;
-        }
+        unbindOptional(usize, &self.index_sig, &self.control);
     }
 
     fn onKey(c: *Control, key: u21) bool {
@@ -146,10 +143,6 @@ pub const ComboBox = struct {
         return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
     }
 
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final;
-    }
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const ComboBox = @fieldParentPtr("control", c);
@@ -168,10 +161,6 @@ pub const ComboBox = struct {
         _ = render.drawText(s, x, r.y, end, marker, col);
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{};
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native COMBOBOX). DEFINING feature: a SUNKEN
     /// edit field showing the selected item text, with a RAISED drop-down arrow BUTTON at the right end (a

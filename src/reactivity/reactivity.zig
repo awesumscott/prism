@@ -2,6 +2,8 @@
 //! collections.
 
 pub const Signal = @import("signal.zig").Signal;
+pub const bindOptional = @import("signal.zig").bindOptional;
+pub const unbindOptional = @import("signal.zig").unbindOptional;
 pub const Computed = @import("computed.zig").Computed;
 pub const subscribeComputed = @import("computed.zig").subscribeComputed;
 pub const unsubscribeComputed = @import("computed.zig").unsubscribeComputed;

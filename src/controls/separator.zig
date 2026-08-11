@@ -28,9 +28,9 @@ pub const Separator = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .paint = paintFn,
         // widget = null — no native widget (purely visual)
         .owner_draw = true,
@@ -58,10 +58,6 @@ pub const Separator = struct {
         };
     }
 
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final;
-    }
 
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Separator = @fieldParentPtr("control", c);
@@ -95,10 +91,6 @@ pub const Separator = struct {
         }
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{};
-    }
 
     /// Pixel-paint vtable body (rendering Projection 2). DEFINING feature: an ETCHED engraved RULE — the
     /// USER32 `EDGE_ETCHED` groove reduced to a single line. A separator is only 1 unit thick, so an

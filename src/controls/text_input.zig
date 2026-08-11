@@ -46,6 +46,7 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const text_mod = @import("../text/text.zig");
+const unicode = @import("../text/unicode.zig");
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Control = core.Control;
 const Size = core.Size;
@@ -113,9 +114,9 @@ pub fn TextInputTyped(comptime cap: usize) type {
 
         const vtable = Control.VTable{
             .measure = measureFn,
-            .arrange = arrangeFn,
+            .arrange = core.noopArrange,
             .render = renderFn,
-            .children = childrenFn,
+            .children = core.noopChildren,
             .widget = widgetFn,
             .paint = paintFn,
         };
@@ -220,8 +221,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 return;
             }
             if (self.caret == 0) return;
-            var pos = self.caret - 1;
-            while (pos > 0 and (self.buf[pos] & 0xC0) == 0x80) pos -= 1;
+            const pos = unicode.prevScalar(&self.buf, self.caret);
             const seq_len = self.caret - pos;
             const tail = self.len - self.caret;
             if (tail > 0)
@@ -241,9 +241,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 return true;
             }
             if (self.caret == 0) return false;
-            var pos = self.caret - 1;
-            while (pos > 0 and (self.buf[pos] & 0xC0) == 0x80) pos -= 1;
-            self.caret = pos;
+            self.caret = unicode.prevScalar(&self.buf, self.caret);
             self.control.invalidate(.visual);
             return true;
         }
@@ -258,9 +256,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 return true;
             }
             if (self.caret >= self.len) return false;
-            const first = self.buf[self.caret];
-            const seq: usize = if (first < 0x80) 1 else if (first < 0xE0) 2 else if (first < 0xF0) 3 else 4;
-            self.caret = @min(self.caret + seq, self.len);
+            self.caret = unicode.nextScalar(&self.buf, self.caret, self.len);
             self.control.invalidate(.visual);
             return true;
         }
@@ -272,9 +268,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 self.control.invalidate(.visual);
                 return true;
             }
-            var pos = self.caret - 1;
-            while (pos > 0 and (self.buf[pos] & 0xC0) == 0x80) pos -= 1;
-            self.caret = pos;
+            self.caret = unicode.prevScalar(&self.buf, self.caret);
             self.control.invalidate(.visual);
             return true;
         }
@@ -286,9 +280,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 self.control.invalidate(.visual);
                 return true;
             }
-            const first = self.buf[self.caret];
-            const seq: usize = if (first < 0x80) 1 else if (first < 0xE0) 2 else if (first < 0xF0) 3 else 4;
-            self.caret = @min(self.caret + seq, self.len);
+            self.caret = unicode.nextScalar(&self.buf, self.caret, self.len);
             self.control.invalidate(.visual);
             return true;
         }
@@ -363,9 +355,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
             if (desired >= le) return le;
             var pos = ls;
             while (pos < desired) {
-                const first = self.buf[pos];
-                const seq: usize = if (first < 0x80) 1 else if (first < 0xE0) 2 else if (first < 0xF0) 3 else 4;
-                const next = @min(pos + seq, le);
+                const next = unicode.nextScalar(&self.buf, pos, le);
                 if (next > desired) break;
                 pos = next;
             }
@@ -514,10 +504,6 @@ pub fn TextInputTyped(comptime cap: usize) type {
             return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
         }
 
-        fn arrangeFn(c: *Control, final: Rect) void {
-            _ = c;
-            _ = final;
-        }
 
         /// Render the text + caret + selection highlight into the surface.
         ///
@@ -643,10 +629,6 @@ pub fn TextInputTyped(comptime cap: usize) type {
             }
         }
 
-        fn childrenFn(c: *const Control) []const *Control {
-            _ = c;
-            return &.{};
-        }
 
         /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 EDIT). DEFINING feature: a
         /// SUNKEN (recessed) frame — the recessed input-field affordance. Drawn as: a sunken bg fill, the

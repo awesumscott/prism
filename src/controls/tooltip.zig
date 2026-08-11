@@ -39,9 +39,9 @@ pub const Tooltip = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .paint = paintFn,
         .widget = widgetFn,
     };
@@ -83,11 +83,6 @@ pub const Tooltip = struct {
         return .{ .w = @min(want.w, avail.w), .h = @min(want.h, avail.h) };
     }
 
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final; // a leaf: the base already stored `rect`; nothing else to place
-    }
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Tooltip = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -103,10 +98,6 @@ pub const Tooltip = struct {
         }
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{};
-    }
 
     /// `.tooltip`-kind descriptor with no payload — the win32 backend's `showTooltip` reads `text`
     /// directly off `*Tooltip` (the `.statusbar`/`.context_menu` kinds' `@fieldParentPtr` cast-back is the

@@ -9,6 +9,8 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
+const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
+const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -35,16 +37,15 @@ pub const TextBlock = struct {
     /// Bind the text to a signal: register the dependency (text width affects layout ⇒ `.measure`)
     /// and read through it from then on. A `sig.set("...")` invalidates this control's measure.
     pub fn bindText(self: *TextBlock, sig: *Signal([]const u8)) void {
-        self.text_sig = sig;
-        sig.subscribe(&self.control, .measure);
+        // `bindOptional` unsubscribes any PRIOR binding first (this used to skip that step — a
+        // second `bindText` call on an already-bound TextBlock would leave the old signal's
+        // subscriber list holding a stale entry; fixed as part of the 2026-08-11 convergence).
+        bindOptional([]const u8, &self.text_sig, &self.control, sig, .measure);
     }
     /// Drop the binding (unsubscribe from the bound signal) — call on View teardown before the control's
     /// memory goes away, so the signal never invalidates a dangling control.
     pub fn unbind(self: *TextBlock) void {
-        if (self.text_sig) |s| {
-            s.unsubscribe(&self.control);
-            self.text_sig = null;
-        }
+        unbindOptional([]const u8, &self.text_sig, &self.control);
     }
     fn currentText(self: anytype) []const u8 {
         return if (self.text_sig) |s| s.get() else self.text;

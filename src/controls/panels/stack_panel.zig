@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const core = @import("../../core/core.zig");
+const panel_attrs = @import("panel_attrs.zig");
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -56,7 +57,7 @@ pub const StackPanel = struct {
     }
 
     fn attrsAt(self: *const StackPanel, i: usize) ChildAttrs {
-        return if (i < self.child_attrs.len) self.child_attrs[i] else .{};
+        return panel_attrs.attrsAt(ChildAttrs, self.child_attrs, i);
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {

@@ -58,7 +58,7 @@ pub const Checkbox = struct {
     // The toggle is auto-wired as a public `.toggle` action whose handler flips the state — so an agent
     // can drive the checkbox by verb, and the keyboard routes through the same action (below).
     const actions = [_]core.Action{.{ .verb = .toggle, .handler = toggleHandler }};
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .widget = widgetFn, .paint = paintFn };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const Checkbox = @fieldParentPtr("control", c);
@@ -114,10 +114,6 @@ pub const Checkbox = struct {
         // square and the text glyph have room. Cell: line_height unchanged.
         return .{ .w = w, .h = ctx.nativeIndicatorH(avail.h) };
     }
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final;
-    }
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Checkbox = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -153,10 +149,6 @@ pub const Checkbox = struct {
             const x = render.drawText(s, r.x, r.y, end, box, col);
             _ = render.drawText(s, x, r.y, end, self.label, col);
         }
-    }
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{};
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 checkbox). DEFINING feature: a

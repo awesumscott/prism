@@ -38,7 +38,7 @@ pub const Button = struct {
     /// Pointer must outlive the realize pass; typically `&theme.default`, `&theme.classic`, etc.
     theme: ?*const core.Theme = null,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = core.noopChildren, .widget = widgetFn, .paint = paintFn };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const Button = @fieldParentPtr("control", c);
@@ -71,10 +71,6 @@ pub const Button = struct {
         // chrome fits in one row). See LayoutContext.nativeControlH for the formula.
         return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
     }
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final;
-    }
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Button = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -96,10 +92,6 @@ pub const Button = struct {
         var x = render.drawText(s, r.x, r.y, end, "[ ", lead);
         x = render.drawText(s, x, r.y, end, self.label, col);
         _ = render.drawText(s, x, r.y, end, " ]", trail);
-    }
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{};
     }
 
     /// Pixel-paint vtable body (rendering Projection 2 — the FIRST real native control). Draws a graphical

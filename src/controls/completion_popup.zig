@@ -79,9 +79,9 @@ pub const CompletionPopup = struct {
 
     const vtable = Control.VTable{
         .measure = measureFn,
-        .arrange = arrangeFn,
+        .arrange = core.noopArrange,
         .render = renderFn,
-        .children = childrenFn,
+        .children = core.noopChildren,
         .paint = paintFn,
         .widget = widgetFn,
     };
@@ -184,11 +184,6 @@ pub const CompletionPopup = struct {
         return .{ .w = @min(want.w, avail.w), .h = @min(want.h, avail.h) };
     }
 
-    fn arrangeFn(c: *Control, final: Rect) void {
-        _ = c;
-        _ = final; // rows drawn directly in render; no retained child controls
-    }
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const CompletionPopup = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -220,10 +215,6 @@ pub const CompletionPopup = struct {
         }
     }
 
-    fn childrenFn(c: *const Control) []const *Control {
-        _ = c;
-        return &.{};
-    }
 
     /// Native-widget mapping (win32 owned `WS_POPUP` shell + a native LISTBOX, see the file doc comment).
     /// Unlike `ContextMenu`/`Popup`, the candidate list IS scalar data the generic `NativeWidget` descriptor

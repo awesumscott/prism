@@ -475,6 +475,19 @@ pub fn setNativePaintAll(root: *Control) void {
     for (root.vtable.children(root)) |child| setNativePaintAll(child);
 }
 
+/// Shared `VTable.arrange` body for a leaf control (nothing to position — it has no children and its
+/// own rect is already set by the caller). Point a leaf's vtable at this instead of hand-writing
+/// `fn arrangeFn(_: *Control, _: Rect) void {}` per file (reuse-sweep 2026-08-03, prism-controls.md
+/// finding 3 / followups-2026-08-11-user-prism.md item 9).
+pub fn noopArrange(_: *Control, _: Rect) void {}
+
+/// Shared `VTable.children` body for a leaf control (no children). Point a leaf's vtable at this
+/// instead of hand-writing `fn childrenFn(_: *const Control) []const *Control { return &.{}; }` per
+/// file (reuse-sweep 2026-08-03, prism-controls.md finding 3 / followups-2026-08-11-user-prism.md item 9).
+pub fn noopChildren(_: *const Control) []const *Control {
+    return &.{};
+}
+
 // ── per-subtree incremental-measure: convergence-lock tests ───────────────────────────────────────
 // These lock the memo's two contracts: (1) a CLEAN subtree is not re-measured (asserted via a
 // per-control measure-call counter), while a dirtied node + its ancestor spine ARE; (2) the

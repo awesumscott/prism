@@ -19,6 +19,8 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
+const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
+const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
 const TextBlock = @import("text_block.zig").TextBlock;
 const ScrollViewer = @import("scroll_viewer.zig").ScrollViewer;
 const followCursor = @import("scroll_cursor.zig").followCursor;
@@ -160,22 +162,17 @@ pub const List = struct {
 
     /// Bind to a `Signal(usize)`. External `sig.set(n)` drives the List selection.
     pub fn bindSelected(self: *List, sig: *Signal(usize)) void {
-        if (self.selected_sig) |old| old.unsubscribe(&self.control);
-        self.selected_sig = sig;
+        bindOptional(usize, &self.selected_sig, &self.control, sig, .visual);
         // Sync local state from the signal's current value.
         if (self.items.len > 0) {
             const v = sig.get();
             self.selected = if (v < self.items.len) v else null;
         }
-        sig.subscribe(&self.control, .visual);
     }
 
     /// Drop the signal binding.
     pub fn unbindSelected(self: *List) void {
-        if (self.selected_sig) |s| {
-            s.unsubscribe(&self.control);
-            self.selected_sig = null;
-        }
+        unbindOptional(usize, &self.selected_sig, &self.control);
     }
 
     fn onKey(c: *Control, key: u21) bool {
