@@ -76,7 +76,6 @@ pub const Image = struct {
         return .{ .w = w, .h = h };
     }
 
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Image = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -153,7 +152,6 @@ pub const Image = struct {
             }
         }
     }
-
 
     /// Pixel-paint vtable body (rendering Projection 2 — a bordered placeholder). Draws an etched
     /// frame around the control rect and the marker ("[?]") + alt text in the interior — the pixel

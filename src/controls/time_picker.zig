@@ -151,7 +151,6 @@ pub const TimePicker = struct {
         };
     }
 
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const TimePicker = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -193,7 +192,6 @@ pub const TimePicker = struct {
         x = render.drawText(s, x, r.y, end_x, up_g, border);
         _ = render.drawText(s, x, r.y, end_x, dn_g, border);
     }
-
 
     /// Pixel-paint vtable body (Projection 2) — the native spin-field look: a SUNKEN edit field showing the
     /// formatted `HH:MM` (the active sub-field inked accent when focused), with a RAISED up/down spin

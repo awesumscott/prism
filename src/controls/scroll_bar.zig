@@ -196,7 +196,6 @@ pub const ScrollBar = struct {
         };
     }
 
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const ScrollBar = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -265,7 +264,6 @@ pub const ScrollBar = struct {
         const raw: u16 = @intFromFloat(@max(1.0, @round(ratio * @as(f32, @floatFromInt(track_len)))));
         return @min(raw, track_len);
     }
-
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 SCROLLBAR). DEFINING feature: a
     /// RAISED proportional thumb riding a recessed track between two raised arrow buttons. The arrow-button

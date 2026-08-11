@@ -183,7 +183,6 @@ pub const Slider = struct {
         return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
     }
 
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Slider = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -214,7 +213,6 @@ pub const Slider = struct {
             _ = render.drawText(s, x, r.y, x +| 1, "]", bracket_col);
         }
     }
-
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native msctls_trackbar32). DEFINING feature: a
     /// recessed (sunken) groove running the full width, the portion LEFT of the thumb inked in accent, and a

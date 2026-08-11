@@ -154,7 +154,6 @@ pub const RadioButton = struct {
         return .{ .w = w, .h = ctx.nativeIndicatorH(avail.h) };
     }
 
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const RadioButton = @fieldParentPtr("control", c);
         // Sync sem_state for the projection (render path is the cheapest point to do this).
@@ -171,7 +170,6 @@ pub const RadioButton = struct {
         const x = render.drawText(s, r.x, r.y, end, bullet, col);
         _ = render.drawText(s, x, r.y, end, self.label, col);
     }
-
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 radio). DEFINING feature: a
     /// round indicator disc (outer `fillCircle` in bg, inner `strokeCircle` ring in bevel, inner `fillCircle`

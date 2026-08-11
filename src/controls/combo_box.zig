@@ -143,7 +143,6 @@ pub const ComboBox = struct {
         return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
     }
 
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const ComboBox = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -160,7 +159,6 @@ pub const ComboBox = struct {
         };
         _ = render.drawText(s, x, r.y, end, marker, col);
     }
-
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native COMBOBOX). DEFINING feature: a SUNKEN
     /// edit field showing the selected item text, with a RAISED drop-down arrow BUTTON at the right end (a

@@ -354,7 +354,6 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             return .{ .w = w, .h = h };
         }
 
-
         fn renderFn(c: *const Control, s: *Surface) void {
             const self: *const Self = @fieldParentPtr("control", c);
             const r = c.rect;
@@ -374,7 +373,6 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
                 }
             }
         }
-
 
         /// Pixel-paint vtable body (rendering Projection 2 — the multi-line native EDIT). DEFINING feature:
         /// a SUNKEN frame around a recessed multi-line text region. Draws: a sunken bg fill, the

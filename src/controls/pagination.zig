@@ -163,7 +163,6 @@ pub const Pagination = struct {
         return .{ .w = w, .h = @min(ctx.line_height, avail.h) };
     }
 
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Pagination = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -202,7 +201,6 @@ pub const Pagination = struct {
         const next_col: Color = if (cur + 1 >= self.page_count) base_fg else accent;
         _ = render.drawText(s, x, r.y, end, nextGlyph(), next_col);
     }
-
 
     /// Pixel-paint vtable body (Projection 2) — the page strip is mostly inline text, so the honest native
     /// projection is a flat panel band (bg fill) carrying the prev/next arrows + each page number, with the

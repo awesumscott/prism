@@ -63,7 +63,6 @@ pub const Avatar = struct {
         return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
     }
 
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Avatar = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -79,7 +78,6 @@ pub const Avatar = struct {
         x = render.drawText(s, x, r.y, end, self.visibleInitials(), text_col);
         _ = render.drawText(s, x, r.y, end, "]", fill);
     }
-
 
     /// Pixel-paint vtable body (rendering Projection 2 — a native avatar chip). DEFINING feature: a filled
     /// disc face (accent or the per-instance override) with the initials centered in the bg color, drawn

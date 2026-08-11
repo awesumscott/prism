@@ -104,7 +104,6 @@ pub const Spinner = struct {
         return .{ .w = w, .h = ctx.line_height };
     }
 
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Spinner = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -118,7 +117,6 @@ pub const Spinner = struct {
             _ = render.drawText(s, x, r.y, end, self.label, col);
         }
     }
-
 
     /// Pixel-paint vtable body (Projection 2) — the throbber's CURRENT static frame: an accent "lit segment"
     /// mark placed at one of 8 clock positions around the glyph cell's center (the frame index selects the

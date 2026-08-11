@@ -124,7 +124,6 @@ pub const ColorPicker = struct {
         };
     }
 
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const ColorPicker = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -166,7 +165,6 @@ pub const ColorPicker = struct {
             }
         }
     }
-
 
     /// Pixel-paint vtable body (Projection 2) — the native swatch row: each palette color drawn as a filled
     /// `fillRect` swatch with a thin bevel frame, and the SELECTED swatch ringed by a `focusRing` in the

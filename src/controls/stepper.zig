@@ -169,7 +169,6 @@ pub const Stepper = struct {
         return .{ .w = w, .h = @min(ctx.line_height, avail.h) };
     }
 
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Stepper = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -199,7 +198,6 @@ pub const Stepper = struct {
             }
         }
     }
-
 
     /// Pixel-paint vtable body (Projection 2) — the native wizard rail: a flat panel band carrying a marker
     /// box per step (done/current = accent fill, pending = bg + a border outline) joined by connector bars

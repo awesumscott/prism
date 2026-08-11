@@ -140,7 +140,6 @@ pub const ProgressBar = struct {
         };
     }
 
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const ProgressBar = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -240,7 +239,6 @@ pub const ProgressBar = struct {
             y +|= 1;
         }
     }
-
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native PROGRESS_CLASS). DEFINING feature: a
     /// SUNKEN trough with an accent fill proportional to the value — horizontal fills left-to-right,

@@ -98,7 +98,6 @@ pub const Tooltip = struct {
         }
     }
 
-
     /// `.tooltip`-kind descriptor with no payload — the win32 backend's `showTooltip` reads `text`
     /// directly off `*Tooltip` (the `.statusbar`/`.context_menu` kinds' `@fieldParentPtr` cast-back is the
     /// existing precedent for this shape). Present only so `vtable.widget != null` is a discoverable,

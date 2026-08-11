@@ -504,7 +504,6 @@ pub fn TextInputTyped(comptime cap: usize) type {
             return .{ .w = w, .h = ctx.nativeControlH(avail.h) };
         }
 
-
         /// Render the text + caret + selection highlight into the surface.
         ///
         /// When unfocused: render all text in the base fg color, no caret.
@@ -628,7 +627,6 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 }
             }
         }
-
 
         /// Pixel-paint vtable body (rendering Projection 2 — the native USER32 EDIT). DEFINING feature: a
         /// SUNKEN (recessed) frame — the recessed input-field affordance. Drawn as: a sunken bg fill, the

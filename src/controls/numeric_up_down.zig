@@ -222,7 +222,6 @@ pub const NumericUpDown = struct {
         };
     }
 
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const NumericUpDown = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -251,7 +250,6 @@ pub const NumericUpDown = struct {
         x = render.drawText(s, x, r.y, end, up_glyph, spin_col);
         _ = render.drawText(s, x, r.y, end, dn_glyph, spin_col);
     }
-
 
     /// Pixel-paint vtable body (rendering Projection 2 — the native msctls_updown32 + buddy EDIT). DEFINING
     /// feature: a SUNKEN value field across the left + a stacked pair of RAISED spin buttons (up ▲ / down ▼)

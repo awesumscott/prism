@@ -132,7 +132,6 @@ pub const Calendar = struct {
         };
     }
 
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Calendar = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -174,7 +173,6 @@ pub const Calendar = struct {
             grid_row += 1;
         }
     }
-
 
     /// Pixel-paint vtable body (Projection 2) — the native month grid: a SUNKEN field, a header row (the
     /// `Su Mo … Sa` weekday labels in the border token), the day numbers laid out in a 7-column grid, and

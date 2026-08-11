@@ -93,7 +93,6 @@ pub const Tag = struct {
         return .{ .w = @min(w, avail.w), .h = ctx.nativeControlH(avail.h) };
     }
 
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const Tag = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -118,7 +117,6 @@ pub const Tag = struct {
         }
         _ = render.drawText(s, x, r.y, end, " ]", chrome);
     }
-
 
     fn onKey(c: *Control, key: u21) bool {
         const self: *Tag = @fieldParentPtr("control", c);

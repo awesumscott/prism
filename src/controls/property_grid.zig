@@ -167,7 +167,6 @@ pub const PropertyGrid = struct {
         return .{ .w = w, .h = h };
     }
 
-
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const PropertyGrid = @fieldParentPtr("control", c);
         const r = c.rect;
@@ -211,7 +210,6 @@ pub const PropertyGrid = struct {
             }
         }
     }
-
 
     /// Pixel-paint vtable body (Projection 2) — the native property sheet: a SUNKEN field around alternating
     /// name | value rows, a 1px vertical divider (border token) between the two columns, the name column in

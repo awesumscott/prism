@@ -215,7 +215,6 @@ pub const CompletionPopup = struct {
         }
     }
 
-
     /// Native-widget mapping (win32 owned `WS_POPUP` shell + a native LISTBOX, see the file doc comment).
     /// Unlike `ContextMenu`/`Popup`, the candidate list IS scalar data the generic `NativeWidget` descriptor
     /// already carries (`items`/`selected` — the same fields `ComboBox`/`List` populate), so this mapping

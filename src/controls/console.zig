@@ -318,7 +318,6 @@ pub fn ConsoleTyped(
             return avail; // Console takes all available space
         }
 
-
         fn renderFn(c: *const Control, s: *Surface) void {
             const self: *const Self = @fieldParentPtr("control", c);
             const r = c.rect;
@@ -361,7 +360,6 @@ pub fn ConsoleTyped(
                 }
             }
         }
-
 
         /// Pixel-paint vtable body (rendering Projection 2 — the self-rendered terminal pane). DEFINING
         /// look: a SUNKEN text field (recessed bg fill + `sunkenFrame` bevel), the scrollback rows drawn
