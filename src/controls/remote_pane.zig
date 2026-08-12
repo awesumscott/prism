@@ -184,6 +184,21 @@ pub fn anyNamed(nodes: []const ReconNode, want: []const u8) bool {
     return false;
 }
 
+/// True iff some reconstructed (non-tomb) node's `state.focused` bit is set — the consumer-side
+/// SEMANTIC-PROJECTION query for 01KWHRVE's window-level focus signal: a screen-reader/embedding-host
+/// consumer reconstructs ANOTHER window's tree and asks "does anything here claim the keyboard?" without
+/// needing to know which control it is. A tomb (existence-disclosed, redacted) node carries no live state
+/// by construction, so it never counts. Paired with `anyNamed`'s shape (a boolean existence query over the
+/// typed reconstruction, not the raw wire bytes) — the twin that closes the loop `takeFocus`/`ringSetFocus`
+/// opened at the ring-header LEVEL: this proves the bit actually reaches a PUBLISHED, cap-attenuated tree a
+/// non-owner consumer can page, not merely the producer's own ring.
+pub fn anyFocused(nodes: []const ReconNode) bool {
+    for (nodes) |*node| {
+        if (!node.tomb and node.state.focused) return true;
+    }
+    return false;
+}
+
 /// Does forwarding THIS keystroke to `node` mean "run its default action" rather than "edit its text"?
 /// Enter (`\r`/`\n`) asks for INVOKE when the addressed node offers that verb — `TextInput.onKey`
 /// deliberately leaves Enter unconsumed "for an enclosing FocusRing to act on" (its own doc comment); an
@@ -560,6 +575,41 @@ test "remote_pane core: an OWNER projection (full caps) DOES reconstruct the sec
     try testing.expect(findByRoleName(t, .button, "Run") != null); // still there
     const sec = findByRoleName(t, .field, "API key") orelse return error.SecretMissingForOwner;
     try testing.expect(sec.depth == 1); // also a child of the root panel
+}
+
+/// A minimal single-button PUBLIC fixture whose `sem_state.focused` bit is set as directed — the
+/// `anyFocused` twin of `serializeFixture` above (whose own "Run" button never carries a focus cue).
+/// Reused by both legs of the paired anyFocused test below so the ONLY thing that differs between them
+/// is the bit under test (debugging.md's "no negative-only assertion without a paired positive").
+fn serializeFocusFixture(out: []u8, focused: bool) usize {
+    var run_tb = TextBlock.init("Run");
+    run_tb.control.role = .button;
+    run_tb.control.name = "Run";
+    run_tb.control.id = "run"; // actable ⇒ the wire sink's id authoring gate requires one
+    run_tb.control.sem_state.focused = focused;
+    const acts = [_]core.Action{.{ .verb = .invoke }};
+    run_tb.control.actions = &acts;
+    var sink = SemanticWire{};
+    semanticView(&run_tb.control, .{}, &sink); // PUBLIC viewer (holds no caps)
+    return sink.serialize(out);
+}
+
+test "remote_pane core: anyFocused is TRUE when the reconstructed tree carries a focused node — 01KWHRVE's semantic-projection twin (positive leg)" {
+    var buf: [256]u8 = undefined;
+    const n = serializeFocusFixture(&buf, true);
+    var out: [MAX_NODES]ReconNode = undefined;
+    const r = reconstruct(buf[0..n], &out);
+    try testing.expect(!r.truncated);
+    try testing.expect(anyFocused(out[0..r.n])); // the reconstructed "Run" button's state.focused survived the trip
+}
+
+test "remote_pane core: anyFocused is FALSE when no reconstructed node is focused — the paired negative (a background window's projection)" {
+    var buf: [256]u8 = undefined;
+    const n = serializeFocusFixture(&buf, false);
+    var out: [MAX_NODES]ReconNode = undefined;
+    const r = reconstruct(buf[0..n], &out);
+    try testing.expect(!r.truncated);
+    try testing.expect(!anyFocused(out[0..r.n]));
 }
 
 test "RemotePane: renders a serialized projection into its arranged sub-rect, clipped at the rect boundary" {
