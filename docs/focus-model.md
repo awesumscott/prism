@@ -1,0 +1,151 @@
+# prism focus model — focus is a TWO-FACTOR fact
+
+`[candidate]` — ruled 2026-08-12 (tracker 01KZTA4B3); promotes to `[built]` when the projection gate
+(§The gate) and its paired host-unit tests land. Companion to `rendering-projections.md` (the render
+projections that consume the second factor) and `../../../docs/design/subsystems/semantic-ui.md` (the
+Enix-side thesis that owns the `State` vocabulary and the cross-process publish seam).
+
+## The problem
+
+A control's `sem_state.focused` answers **"am I my tree's focus target?"** — a purely tree-local
+question, and the only one prism could ever answer on its own. A consumer of the *published* semantic
+tree (a screen reader, an embedding host, an automation agent) is asking a different question:
+**"is the user's keyboard on this control right now?"** Those differ by one factor prism does not
+own — whether the window/surface presenting the tree currently holds keyboard focus.
+
+Nothing in the library carried that factor, so every emitted `focused` bit was the tree-local answer
+wearing the cross-process name. A tree presented in a background window asserted a lit control to
+anyone reading it. That is not a cosmetic defect: the semantic projection is a **trust surface**
+(`semantic-ui.md`), and a tree that lies about where the keyboard is, is a tree that lies.
+
+The same second factor is wanted by the render projections. A background window painting a lit cursor
+is wrong for the same reason and by the same bit.
+
+## The shape
+
+**One bit, two consumption points, ZERO stored copies.**
+
+- `sem_state.focused` keeps its tree-local meaning, unchanged and window-independent. Every existing
+  writer (`FocusRing`, `TableView`'s row/column cursor, `Repl`/`SplitView`-style ad-hoc focus) stays
+  correct as written. No control opts in to anything.
+- The window-level factor **enters the library as an application-set value, never as an import.**
+  prism has no window manager and must never acquire one; the embedding application is the only
+  thing that knows, and it says so at each consumption point.
+- The **conjunction is computed where the fact leaves the tree**, not stored back into it.
+
+### The gate (the semantic consumption point)
+
+`semanticView` gains a per-call view context, the sibling of the `caps` it already takes:
+
+```zig
+pub const ViewCtx = struct {
+    caps: CapSet = .{},
+    /// Does the surface/window presenting this tree currently hold the keyboard? A standalone
+    /// terminal or win32 program that IS the focus owner passes `true`; a windowed client passes
+    /// its window manager's live answer. NO DEFAULT — every call site states it.
+    host_focused: bool,
+};
+pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void
+```
+
+and the walk's adapter emits the conjunction:
+
+```zig
+.focused = n.sem_state.focused and view.host_focused
+```
+
+That one line is the whole gate. It sits in `semantic/projection.zig`'s single `projectWalk` adapter —
+the one walk every sink rides (`SemanticWire`, `A11yReader`, `SemanticText`, and any sink not yet
+written). **A control cannot honour it and cannot forget it, because a control never participates in
+it.** A new focusable control written by an author who has never read this document is correct.
+
+`host_focused` carries **no default** on purpose: an omitted field is a compile error at every call
+site, so a new publisher cannot inherit the bug by silence. This is the forgettability axis the ruling
+is optimised for — the alternative shapes below all fail on it.
+
+`caps` keeps its default because a defaulted `caps` fails CLOSED (an unstated cap set sees less);
+a defaulted `host_focused` would fail OPEN (an unstated window state over-claims focus). Defaults are
+allowed exactly where forgetting is safe.
+
+### The visual consumption point
+
+The cell render body already receives a `*Surface`, and `Surface.theme` is the established precedent:
+a **per-window policy field on the object every render already holds**, threaded with zero vtable
+churn (`core/surface.zig`). `host_focused` joins it there, and its pixel twin joins `PixelSurface`
+(which `PixelPainter` wraps). A focus-cue ink site reads the conjunction, not the raw bit.
+
+Two consumption points, two per-call context objects, both owned by the presenting harness. Neither
+can go stale, because neither is a copy: each is read from the live source at the moment it is used.
+
+## Why not the alternatives
+
+**A per-`Control` field set by a tree walk** (`Control.host_focused` + a `setHostFocused(root, b)`
+recursion) is the shape the house idiom suggests — it is exactly `setNativePaintAll`
+(`core/control.zig`), which is load-bearing and landed. It is rejected because it makes a **stale copy
+per node**, and `setNativePaintAll`'s own documented failure mode is the proof: *"a paint-capable node
+left false renders a BLANK HOLE."* That is survivable for a mode flip run ONCE at init and never
+changed. Window focus changes at runtime, and an application that rebuilds a subtree between two focus
+edges re-seeds the new nodes at the field's default — over-claiming focus for exactly the subtree that
+just changed. The one application with the live bug (Enix's `progman`) rebuilds its process pane on
+every running-set change. A shape whose failure mode is "correct except in the app that motivated it"
+is not a shape.
+
+**A render-time parameter** threaded into `render`/`paint` is rejected twice over: it changes the
+vtable for every control in the library to fix a *visual* problem the `Surface` field already fixes
+with no signature at all — and it does not address the semantic half **at all**, because the
+projection walk does not go through `render`. It answers the wrong question.
+
+**A state-set-time mirror** — the shape prism ships today via `FocusRing.unlight()`/`relight()`, driven
+from the application's focus-lost callback — is rejected on a code trace, not a preference. It writes
+the conjunction *into* `sem_state.focused` on the focus edge, and anything that recomputes that field
+afterwards silently wins. `TableView` recomputes it **inside `renderFn` and `paintFn`**
+(`cell.sem_state.focused = sel and (ci == self.col_cursor)`, set on every cell every frame so no cell
+is left stale). So in a host whose frame is *focus-edge → render → publish*, the clear is issued, the
+render overwrites it, and the publish ships `true` — in the same wake, every wake. The gate and the
+recompute race; the recompute always wins. **This is the mechanical reason the gate belongs at
+consumption time and not at state-set time**, and it generalises: any per-frame-recomputed state
+defeats any edge-written mask over it.
+
+`unlight`/`relight` are not deleted — they keep their original, still-correct purpose (clearing and
+re-asserting the cue across a rebuild that re-initialises controls). What ends is their use as a
+*window-focus mirror*: under this ruling an application does not mirror window focus into its tree at
+all. It answers the question at the two points the question is asked.
+
+## Invariants + implications
+
+- **`sem_state.focused` is tree-local, always.** Storing a window-level fact in it is the defect this
+  document exists to close; a mask written back into the tree re-creates it.
+- **The emitted `State.focused` is the conjunction.** A consumer reading the wire may take it at face
+  value: a `true` means the keyboard is there.
+- **A tree with no window is `host_focused = true`.** A standalone terminal or native-widget program
+  IS the focus owner; the library's own examples and tests say so explicitly rather than by default.
+- **The gate is a mask, never a filter.** A background window still publishes its whole tree — same
+  nodes, same verbs, same ids. Only the `focused` bit differs. Focus is not a redaction predicate
+  (that is `observe_cap`'s job), and conflating them would make a background window's tree
+  unaddressable.
+- **The library guarantees the bit at the moment of projection, not afterwards.** What happens to a
+  published snapshot after the publishing application stops publishing is the embedding platform's
+  problem, and the platform must state its own bound (Enix does, in `semantic-ui.md`).
+- **The visual half is per-ink-site.** A control that inks a focus cue must read the conjunction; the
+  semantic half needs no such discipline. That asymmetry is the ruling's one soft edge — a forgetting
+  there is a cosmetic defect (a lit cue in a background window), never a lying tree. Making it
+  unforgettable too requires moving the stored bit out of the wire-facing `State` type (so
+  `sem_state.focused` cannot be *read* by habit either); that is a larger vocabulary change, tracked
+  separately rather than assumed here.
+
+## Test obligation
+
+Paired positive and negative, at the library gate (`zig build test`), against a tree whose focus state
+is **recomputed by render** — a `TableView` with a control column, rendered so `renderFn` has actually
+written the cursor cell's `focused` — because a fixture that only ever *sets* the bit cannot catch the
+race that motivated the ruling:
+
+- `host_focused = false` ⇒ no emitted event carries `state.focused` (the negative).
+- `host_focused = true` ⇒ exactly one does, and it is the cursor cell (the paired positive, without
+  which "no focused node ever" would pass a negative-only assertion).
+
+A second pair over a `FocusRing`-lit control proves the gate is control-agnostic rather than
+`TableView`-special. The visual half gets its own pair when it lands: the same tree rendered into two
+surfaces differing only in `host_focused`, asserting the cue-bearing cells DIFFER, and that the
+unfocused surface matches a surface rendered with the cursor moved away (the cue is genuinely absent,
+not merely different).
