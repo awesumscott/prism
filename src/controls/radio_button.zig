@@ -165,7 +165,7 @@ pub const RadioButton = struct {
         const r = c.rect;
         const end = r.x +| r.w;
         const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-        const col: Color = if (c.sem_state.focused) s.theme.color(.accent) else base;
+        const col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
         const bullet = if (self.isChecked()) "(•) " else "( ) ";
         const x = render.drawText(s, r.x, r.y, end, bullet, col);
         _ = render.drawText(s, x, r.y, end, self.label, col);
@@ -197,7 +197,7 @@ pub const RadioButton = struct {
         const dark = painter.bevelPairPx(theme, .raised).dark; // calculated sunken-ring shadow (was bevel_dark)
         painter.strokeCircle(cx, cy, r_outer, dark);
 
-        const mark_color: Color = if (c.sem_state.focused) theme.color(.accent) else if (self.fg == .default) theme.color(.fg) else self.fg;
+        const mark_color: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else if (self.fg == .default) theme.color(.fg) else self.fg;
         const mark_rgba = painter.resolveColor(mark_color, false);
 
         // 2) The center DOT when selected — a small filled disc at the indicator centre (the "•" cue).
@@ -213,7 +213,7 @@ pub const RadioButton = struct {
         painter.drawText(label_x, label_y, self.label, mark_rgba, bg_rgba);
 
         // 4) Focus ring around the whole control.
-        if (c.sem_state.focused) {
+        if (c.focused and painter.ps.host_focused) {
             const ring = painter.resolveColor(theme.color(.accent), false);
             painter.focusRing(r, ring, m.focus_ring_inset);
         }
@@ -437,7 +437,7 @@ test "RadioButton native paint: focused draws a focus ring in the accent color" 
     var group = Signal(usize).init(0);
     var ra = RadioButton.init("A", 0, &group);
     ra.control.native_paint = true;
-    ra.control.sem_state.focused = true;
+    ra.control.focused = true;
     ra.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
     var ps = try PixelSurface.init(testing.allocator, 80, 16);
     defer ps.deinit(testing.allocator);

@@ -8,6 +8,34 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — the focus projection gate + the tree-local bit leaves the wire `State` (2026-08-13)
+Tracker 01KZTV4VN/01KZTTZMA, `docs/focus-model.md` (now `[built]`). `semanticView` gains `ViewCtx { caps,
+host_focused }` (`host_focused` carries no default — every call site is a compile error until it states
+one); the walk's `Adapter.open` emits `.focused = n.focused and view.host_focused` — the conjunction,
+computed once, at the single chokepoint every sink (`SemanticWire`/`A11yReader`/`SemanticText`) rides.
+`core/control.zig` splits what was one `State` type into two: `TreeState` (`Control.sem_state`'s type —
+`disabled`/`checked`/`selected`/`hovered`, no `focused` field at all) and `State` (the WIRE/PROJECTED
+type, byte-layout-unchanged, still carrying `focused` as the value the two consumption points
+synthesize fresh). The tree-local INPUT moved to a sibling field, `Control.focused`, written by
+`FocusRing`/`TableView`'s cursor/an app's ad-hoc focus exactly as before. `sem_state.focused = x` and a
+paint site reading `sem_state.focused` are now compile errors — the write-back race finding 01KZTA4B3
+diagnosed (a per-frame-recomputed `TableView` cursor cell always beats an edge-written focus-clear mask)
+is structurally closed, not merely fixed at the one site that tripped it. The visual consumption point
+(`Surface.host_focused`/`PixelSurface.host_focused`, defaulting `true`) lands alongside it — every
+ink site across the library (button/checkbox/combo_box/radio_button/slider/accordion/color_picker/
+console/date_picker/expander/numeric_up_down/tag/text_area/text_input/time_picker/table_view) now reads
+`c.focused and s.host_focused`, never the raw bit. ~130 call sites revisited, all compiler-named.
+
+Paired host-unit tests (`zig build test` + the Windows cross-build), against a tree whose focus state is
+RECOMPUTED BY RENDER (a `TableView` control column, rendered so `renderFn` actually wrote the cursor
+cell's base bit) — a fixture that only ever *sets* the bit cannot catch the race the ruling closes:
+`host_focused = false` ⇒ no emitted event carries `state.focused`; `host_focused = true` ⇒ exactly one
+does, and it is the cursor cell. A second pair over a `FocusRing`-lit `Button` proves the gate is
+control-agnostic. Revert-proof empirically confirmed at landing: deleting `and view.host_focused` from
+the Adapter makes both new tests fail (1320/1322 pass, exactly the 2 gate tests fail), and the visual
+ink-site edits were verified via `zig build test` compiling clean end-to-end (no dedicated visual pair
+yet — that is tracker 01KZTV1BY).
+
 ## prism — small-dedup batch: 7 extractions + a latent `TextBlock.bindText` dangling-subscriber fix (2026-08-11)
 Reuse-sweep batch (tracker 01KZQJR5A, items (a)–(h) of the 2026-08-11 followups list; item (b)
 scrollToCursor dissolved on reading — already extracted 2026-08-03 as `controls/scroll_cursor.zig`):

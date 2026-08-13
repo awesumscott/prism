@@ -263,7 +263,9 @@ fn runNative(root: *prism.Control, opts: Options) !void {
 /// (over a channel); offered standalone here for a headless agent harness.
 fn runSemantic(root: *prism.Control, opts: Options) !void {
     var sink = prism.SemanticText{};
-    prism.semanticView(root, opts.caps, &sink);
+    // A standalone headless run has no window manager — it IS the focus owner (focus-model.md
+    // "A tree with no window is host_focused = true").
+    prism.semanticView(root, .{ .caps = opts.caps, .host_focused = true }, &sink);
     std.debug.print("{s}", .{sink.slice()});
 }
 
@@ -347,7 +349,7 @@ test "semantic mode projects the tree under a cap-set (smoke)" {
     const root = try buildSmallTree(testing.allocator);
     defer destroySmallTree(testing.allocator, root);
     var sink = prism.SemanticText{};
-    prism.semanticView(root, .{}, &sink);
+    prism.semanticView(root, .{ .host_focused = true }, &sink);
     try testing.expect(sink.slice().len > 0);
 }
 

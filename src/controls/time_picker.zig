@@ -162,8 +162,9 @@ pub const TimePicker = struct {
         const border = s.theme.color(.border);
 
         // "HH" — accent if hour is active+focused
-        const h_col: Color = if (c.sem_state.focused and self.active == .hour) accent else base;
-        const m_col: Color = if (c.sem_state.focused and self.active == .minute) accent else base;
+        const focused = c.focused and s.host_focused;
+        const h_col: Color = if (focused and self.active == .hour) accent else base;
+        const m_col: Color = if (focused and self.active == .minute) accent else base;
 
         var buf: [5]u8 = undefined;
         const time_str = std.fmt.bufPrint(&buf, "{d:0>2}:{d:0>2}", .{
@@ -234,8 +235,9 @@ pub const TimePicker = struct {
         // 3) The formatted time text, active sub-field accent-inked when focused.
         const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
         const accent = theme.color(.accent);
-        const h_col: Color = if (c.sem_state.focused and self.active == .hour) accent else base;
-        const m_col: Color = if (c.sem_state.focused and self.active == .minute) accent else base;
+        const focused = c.focused and painter.ps.host_focused;
+        const h_col: Color = if (focused and self.active == .hour) accent else base;
+        const m_col: Color = if (focused and self.active == .minute) accent else base;
         const border_rgba = painter.resolveColor(theme.color(.border), false);
         var buf: [5]u8 = undefined;
         const time_str = std.fmt.bufPrint(&buf, "{d:0>2}:{d:0>2}", .{ self.currentHour(), self.currentMinute() }) catch "??:??";

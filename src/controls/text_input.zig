@@ -520,14 +520,15 @@ pub fn TextInputTyped(comptime cap: usize) type {
             if (r.w == 0 or r.h == 0) return;
             const end = r.x +| r.w;
             const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-            const col: Color = if (c.sem_state.focused) s.theme.color(.accent) else base;
+            const focused = c.focused and s.host_focused;
+            const col: Color = if (focused) s.theme.color(.accent) else base;
 
             if (self.multiline) {
                 self.renderMultiLine(c, s, r, end, col);
                 return;
             }
 
-            if (!c.sem_state.focused) {
+            if (!focused) {
                 // Unfocused: single-pass, no caret. Mask mode draws the star view, never the secret.
                 _ = render.drawText(s, r.x, r.y, end, self.displayOf(self.slice()), col);
                 return;
@@ -541,7 +542,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
         /// `byte_start`/`byte_end` delimit the slice into `buf` for this row (excluding the '\n').
         /// `row_byte_offset` is the byte offset of `byte_start` from the buffer start, used to
         /// compare against `caret` and `sel_anchor` for per-row caret/selection placement.
-        /// Only called when `c.sem_state.focused = true`.
+        /// Only called when `c.focused = true`.
         fn renderRow(
             self: *const Self,
             s: *Surface,
@@ -617,7 +618,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
             while (i <= txt.len and row < row_max) : (i += 1) {
                 const at_end = (i == txt.len);
                 if (at_end or txt[i] == '\n') {
-                    if (c.sem_state.focused) {
+                    if (c.focused and s.host_focused) {
                         self.renderRow(s, r.x, row, end, col, line_start_b, i);
                     } else {
                         _ = render.drawText(s, r.x, row, end, self.displayOf(txt[line_start_b..i]), col);
@@ -658,7 +659,8 @@ pub fn TextInputTyped(comptime cap: usize) type {
             //    Single visual row (first line) — the native multiline EDIT layout is a follow-on.
             //    Mask mode paints the star view (the native face must not leak the secret).
             const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
-            const text_color: Color = if (c.sem_state.focused) theme.color(.accent) else base;
+            const focused = c.focused and painter.ps.host_focused;
+            const text_color: Color = if (focused) theme.color(.accent) else base;
             const text_rgba = painter.resolveColor(text_color, false);
             const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
             const tx = r.x +| pad;
@@ -668,7 +670,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
             var line_end: usize = 0;
             while (line_end < buf.len and buf[line_end] != '\n') line_end += 1;
 
-            if (!c.sem_state.focused) {
+            if (!focused) {
                 // Unfocused: plain text draw, no caret or selection.
                 painter.drawText(tx, ty, self.displayOf(buf[0..line_end]), text_rgba, bg_rgba);
             } else if (self.selRange()) |rng| {
@@ -718,7 +720,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
             }
 
             // 4) Focus ring — keyboard-focus affordance, inset by the theme's focus_ring metrics.
-            if (c.sem_state.focused) {
+            if (focused) {
                 const ring = painter.resolveColor(theme.color(.accent), false);
                 painter.focusRing(r, ring, m.focus_ring_inset);
             }
@@ -751,7 +753,7 @@ test "TextInput mask: cell render shows one star per cluster, never the secret; 
     for (0..7) |x| try testing.expectEqualStrings("*", s.at(@intCast(x), 0).glyph());
     try testing.expectEqualStrings(" ", s.at(7, 0).glyph()); // exactly cluster-count stars, no more
     // Focused: the caret walk path — caret at end after setText, so 7 stars then "|".
-    ti.control.sem_state.focused = true;
+    ti.control.focused = true;
     ti.control.render(&s);
     for (0..7) |x| try testing.expectEqualStrings("*", s.at(@intCast(x), 0).glyph());
     try testing.expectEqualStrings("|", s.at(7, 0).glyph());
@@ -899,12 +901,12 @@ test "TextInput: renders text, caret visible when focused" {
     var s = try Surface.init(testing.allocator, 20, 1);
     defer s.deinit(testing.allocator);
     // unfocused: text only, no caret
-    ti.control.sem_state.focused = false;
+    ti.control.focused = false;
     ti.control.render(&s);
     try testing.expectEqualStrings("A", s.at(0, 0).glyph());
     try testing.expectEqualStrings("B", s.at(1, 0).glyph());
     // focused: caret "|" appears after text (caret = 2 = len)
-    ti.control.sem_state.focused = true;
+    ti.control.focused = true;
     ti.control.render(&s);
     try testing.expectEqualStrings("A", s.at(0, 0).glyph());
     try testing.expectEqualStrings("B", s.at(1, 0).glyph());
@@ -935,10 +937,10 @@ test "TextInput: theme drives colors — focused ⇒ accent, unfocused ⇒ fg" {
     ti.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
     defer s.deinit(testing.allocator);
-    ti.control.sem_state.focused = false;
+    ti.control.focused = false;
     ti.control.render(&s);
     try testing.expectEqual(core.Color.green, s.at(0, 0).fg); // default theme fg = green
-    ti.control.sem_state.focused = true;
+    ti.control.focused = true;
     ti.control.render(&s);
     try testing.expectEqual(core.Color.yellow, s.at(0, 0).fg); // default theme accent = yellow
 }
@@ -955,7 +957,7 @@ test "TextInput: caret renders at mid-text position (not always at end)" {
     ti.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
     var s = try Surface.init(testing.allocator, 10, 1);
     defer s.deinit(testing.allocator);
-    ti.control.sem_state.focused = true;
+    ti.control.focused = true;
     ti.control.render(&s);
     // col 0 = A, col 1 = | (caret), col 2 = B, col 3 = C
     try testing.expectEqualStrings("A", s.at(0, 0).glyph());
@@ -971,7 +973,7 @@ test "TextInput: caret at start (position 0) renders | before all text" {
     ti.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
     var s = try Surface.init(testing.allocator, 10, 1);
     defer s.deinit(testing.allocator);
-    ti.control.sem_state.focused = true;
+    ti.control.focused = true;
     ti.control.render(&s);
     try testing.expectEqualStrings("|", s.at(0, 0).glyph());
     try testing.expectEqualStrings("X", s.at(1, 0).glyph());
@@ -985,7 +987,7 @@ test "TextInput: caret at end renders | after all text (preserved behavior)" {
     ti.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
     var s = try Surface.init(testing.allocator, 10, 1);
     defer s.deinit(testing.allocator);
-    ti.control.sem_state.focused = true;
+    ti.control.focused = true;
     ti.control.render(&s);
     try testing.expectEqualStrings("A", s.at(0, 0).glyph());
     try testing.expectEqualStrings("B", s.at(1, 0).glyph());
@@ -1149,7 +1151,7 @@ test "TextInput: selected cells have inverted colors (accent bg, bg-color fg)" {
     ti.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
     var s = try Surface.init(testing.allocator, 10, 1);
     defer s.deinit(testing.allocator);
-    ti.control.sem_state.focused = true;
+    ti.control.focused = true;
 
     // Position caret at 1, then Shift-Right → select B (bytes 1..2)
     _ = ti.control.on_key.?(&ti.control, 0xF006); // Home → 0
@@ -1181,7 +1183,7 @@ test "TextInput: no caret shown when selection is active" {
     ti.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 1 });
     var s = try Surface.init(testing.allocator, 10, 1);
     defer s.deinit(testing.allocator);
-    ti.control.sem_state.focused = true;
+    ti.control.focused = true;
     // Select all (0..2)
     _ = ti.control.on_key.?(&ti.control, 0xF006); // Home
     _ = ti.control.on_key.?(&ti.control, 0xF00B); // Shift-End → sel 0..2
@@ -1415,7 +1417,7 @@ test "TextInput multiline: render lays out N lines — each line appears on its 
     ti.multiline = true;
     ti.setText("Foo\nBar\nBaz");
     ti.control.rect = .{ .x = 0, .y = 0, .w = 40, .h = 5 };
-    ti.control.sem_state.focused = false; // unfocused: no caret, simplest render path
+    ti.control.focused = false; // unfocused: no caret, simplest render path
     ti.control.vtable.render(&ti.control, &s);
 
     // Row 0 should have 'F', 'o', 'o' at x=0,1,2
@@ -1498,7 +1500,7 @@ test "TextInput native paint: focused draws a focus ring + caret in the accent c
     var ti = TextInput.init();
     ti.setText("Hi");
     ti.control.native_paint = true;
-    ti.control.sem_state.focused = true;
+    ti.control.focused = true;
     ti.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 24 };
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 24 });
     ti.control.paint(&painter, ti.control.rect, &native_test_theme);
@@ -1546,7 +1548,7 @@ test "TextInput native paint: the CELL render is UNCHANGED (dual-mode invariant)
     ti.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);
     defer s.deinit(testing.allocator);
-    ti.control.sem_state.focused = true;
+    ti.control.focused = true;
     ti.control.render(&s);
     try testing.expectEqualStrings("A", s.at(0, 0).glyph());
     try testing.expectEqualStrings("B", s.at(1, 0).glyph());
@@ -1573,7 +1575,7 @@ test "TextInput native paint: caret x tracks cursor index (not always end-of-tex
     var ti = TextInput.init();
     ti.setText("AB"); // caret = 2 (end)
     ti.control.native_paint = true;
-    ti.control.sem_state.focused = true;
+    ti.control.focused = true;
     ti.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 24 };
 
     // Paint with caret at end (2): layout is A B | — 'A' occupies the first cell at x=6.
@@ -1601,7 +1603,7 @@ test "TextInput native paint: selection range is highlighted with accent fill" {
     var ti = TextInput.init();
     ti.setText("ABC");
     ti.control.native_paint = true;
-    ti.control.sem_state.focused = true;
+    ti.control.focused = true;
     ti.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 24 };
 
     // Select B (bytes 1..2): Home → Right → Shift-Right.

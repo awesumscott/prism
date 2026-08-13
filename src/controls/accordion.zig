@@ -243,7 +243,7 @@ pub const Accordion = struct {
         if (r.w == 0 or r.h == 0) return;
         const end = r.x +| r.w;
         const base: Color = s.theme.color(.fg);
-        const col: Color = if (c.sem_state.focused) s.theme.color(.accent) else base;
+        const col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
         const tier = glyphs.current();
         const arrow: []const u8 = switch (tier) {
             .ascii7 => if (sec.expanded) "v" else ">",
@@ -303,7 +303,7 @@ pub const Accordion = struct {
         }
 
         // Title text, inked fg (accent when focused), to the right of the marker.
-        const col: Color = if (c.sem_state.focused) theme.color(.accent) else theme.color(.fg);
+        const col: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else theme.color(.fg);
         const col_rgba = painter.resolveColor(col, false);
         painter.drawText(mk_x +| mk +| @as(u32, m.control_pad), r.y +| pad, sec.title, col_rgba, bg_rgba);
     }

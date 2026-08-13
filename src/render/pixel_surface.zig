@@ -469,6 +469,11 @@ pub const PixelSurface = struct {
     /// is skipped whole (the bitmap `glyphDraw` can't start mid-glyph); the ScrollViewer's cell-aligned
     /// origin makes this a no-op for line-based content — fills/shapes/blits fold per-pixel regardless.
     origin_y: u32 = 0,
+    /// The pixel twin of `core.Surface.host_focused` (focus-model.md; tracker 01KZTV4VN/01KZTV1BY): does
+    /// the window presenting this surface currently hold the keyboard? A native-paint focus-ring ink site
+    /// reads `control.focused and painter.ps.host_focused`, never the raw bit, so a backgrounded window
+    /// never paints a lit focus ring. Defaults `true` (a standalone/unmanaged surface IS the focus owner).
+    host_focused: bool = true,
 
     /// Allocate a new `PixelSurface` with its own pixel buffer (`pitch = width`).
     pub fn init(alloc: std.mem.Allocator, width: u32, height: u32) !PixelSurface {

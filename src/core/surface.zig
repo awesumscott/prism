@@ -18,6 +18,14 @@ pub const Surface = struct {
     /// `*Surface`, so a control reads `s.theme` during render (zero vtable churn). Defaults to the
     /// built-in black/green identity; swap it for a different window's appearance.
     theme: *const theme_mod.Theme = &theme_mod.default,
+    /// Does the window/surface presenting this tree currently hold the keyboard? The visual half of the
+    /// two-factor focus fact (focus-model.md; tracker 01KZTV4VN/01KZTV1BY) — a focus-cue ink site reads
+    /// `control.focused and s.host_focused`, never the raw `control.focused` bit alone, so a backgrounded
+    /// window never paints a lit cursor. Defaults `true` (a standalone terminal program with no window
+    /// manager IS the focus owner), matching `ViewCtx.host_focused`'s semantic-side no-default rationale
+    /// stated the other way: a render surface that no windowed harness ever configures should paint as a
+    /// focus owner, not silently suppress every cue.
+    host_focused: bool = true,
     /// Vertical origin offset for row-band rendering. When non-zero, `set(x, y, c)` and `at(x, y)`
     /// translate `y` by subtracting `origin_y` before the bounds check and cell index. A write to
     /// row `origin_y` lands at row 0 in `cells`; rows before `origin_y` wrap to huge values and are

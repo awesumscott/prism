@@ -139,7 +139,7 @@ pub const ColorPicker = struct {
             for (PALETTE, 0..) |_, i| {
                 const sx: u16 = r.x +| (@as(u16, @intCast(i)) * SWATCH_W);
                 if (sx + 2 > end_x) break;
-                const marker_col = if (c.sem_state.focused) accent else base;
+                const marker_col = if (c.focused and s.host_focused) accent else base;
                 if (i == sel_idx) {
                     _ = render.drawText(s, sx, r.y, sx + 2, "[]", marker_col);
                 } else {

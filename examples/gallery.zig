@@ -263,6 +263,6 @@ pub fn main() !void {
     // ── Semantic view (untrusted agent sees the public control structure) ──────────────────────────
     std.debug.print("\nsemantic projection (untrusted agent, no caps):\n", .{});
     var sem = prism.SemanticText{};
-    prism.semanticView(&root.control, .{}, &sem);
+    prism.semanticView(&root.control, .{ .host_focused = true }, &sem);
     std.debug.print("{s}", .{sem.slice()});
 }

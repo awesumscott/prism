@@ -542,7 +542,7 @@ pub const TableView = struct {
                 // inks its label in `accent` via `sem_state.focused` (button.zig). Set on every control
                 // cell each render so there's never a stale-focused cell.
                 if (self.cellButton(ri, ci)) |cell| {
-                    cell.sem_state.focused = sel and (ci == self.col_cursor);
+                    cell.focused = sel and (ci == self.col_cursor);
                     cell.render(s);
                     continue;
                 }
@@ -636,7 +636,7 @@ pub const TableView = struct {
                     // via the Button's `sem_state.focused` cue — otherwise an all-button grid shows NO
                     // visible cursor in native (the highlight only inks TEXT cells). Set on every cell so
                     // there's never a stale-focused one.
-                    cell.sem_state.focused = is_sel and (ci == self.col_cursor);
+                    cell.focused = is_sel and (ci == self.col_cursor);
                     const bw = @min(@as(u32, col.width) *| cw, inner_right -| cx);
                     const cell_rect = Rect{
                         .x = @intCast(@min(cx, std.math.maxInt(u16))),
@@ -1328,7 +1328,7 @@ test "TableView control column: the focused cell (row+col cursor) gets sem_state
     // Revert-proof for the metal bug (1000HA): a TableView whose every column is a button gave NO visible
     // selection feedback, because the row accent only inks TEXT cells. The cursor must drive the focused
     // control cell's Button focus cue (sem_state.focused → accent label, button.zig). Drop the renderFn
-    // `cell.sem_state.focused = ...` line → every cell renders identically and this assert fails.
+    // `cell.focused = ...` line → every cell renders identically and this assert fails.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1340,8 +1340,53 @@ test "TableView control column: the focused cell (row+col cursor) gets sem_state
     tbl.col_cursor = 1; // cursor on the control column
     var s = try layoutAndRender(&tbl, testing.allocator, 24, 6);
     defer s.deinit(testing.allocator);
-    try testing.expect(tbl.cellButton(1, 1).?.sem_state.focused); // the focused cell is marked
-    try testing.expect(!tbl.cellButton(0, 1).?.sem_state.focused); // a non-cursor cell is not
+    try testing.expect(tbl.cellButton(1, 1).?.focused); // the focused cell is marked
+    try testing.expect(!tbl.cellButton(0, 1).?.focused); // a non-cursor cell is not
+}
+
+test "semanticView: the host_focused gate on a TableView cursor cell RECOMPUTED BY RENDER (01KZTTZMA)" {
+    // The fixture the ruling's own test obligation demands: a tree whose `focused` state is recomputed
+    // BY RENDER (table_view.zig's renderFn sets `cell.focused = sel and (ci == col_cursor)` on every
+    // render), because a fixture that only ever SETS the bit once cannot catch the write-back race
+    // finding 01KZTA4B3 documents (a per-frame recompute always wins over an edge-written mask). Render
+    // first, so the tree-local base bit is genuinely live, THEN project it under the gate.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const btns = [_]CellButton{ .{ .label = "X" }, .{ .label = "X" } };
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Act", .width = 6, .buttons = &btns } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "-" }, &.{ "beta", "-" } };
+    var tbl = try TableView.init(a, &cols, &rows);
+    tbl.setRowCursor(1);
+    tbl.col_cursor = 1;
+    var s = try layoutAndRender(&tbl, testing.allocator, 24, 6); // renderFn actually wrote the base bit
+    defer s.deinit(testing.allocator);
+    try testing.expect(tbl.cellButton(1, 1).?.focused); // sanity: the tree-local base bit IS lit here
+    try testing.expect(!tbl.cellButton(0, 1).?.focused); // …and nowhere else
+
+    // NEGATIVE: a backgrounded window (host_focused = false) — NO emitted event carries state.focused,
+    // even though the tree-local base bit above is true. Alone this would pass vacuously if the gate
+    // emitted `false` unconditionally, so it is paired with the positive leg below (substrate contract:
+    // a negative-only assertion is forbidden).
+    var neg = semantic.SemanticWire{};
+    semantic.semanticView(&tbl.control, .{ .host_focused = false }, &neg);
+    for (neg.slice()) |e| try testing.expect(!e.state.focused);
+
+    // PAIRED POSITIVE: host_focused = true — EXACTLY ONE emitted event carries state.focused (the
+    // cursor cell's button; the sanity checks above pin which tree-local node that is).
+    var pos = semantic.SemanticWire{};
+    semantic.semanticView(&tbl.control, .{ .host_focused = true }, &pos);
+    var focused_count: usize = 0;
+    for (pos.slice()) |e| {
+        if (e.kind == .open and e.state.focused) focused_count += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), focused_count);
+
+    // REVERT-PROOF (documented — the mechanism has no toggle to flip from a test): projection.zig's
+    // Adapter.open emits `.focused = n.focused and view.host_focused`. Delete the `and view.host_focused`
+    // conjunct (emit `n.focused` raw) and the NEGATIVE leg above finds the cursor cell focused=true even
+    // under host_focused=false — since the sanity check proves the tree-local bit really is lit there —
+    // so this test fails the moment the gate is reverted.
 }
 
 test "TableView control column: text cells stay BYTE-IDENTICAL (a text column is untouched)" {
@@ -1456,7 +1501,7 @@ test "TableView control column: the cell projects as an actionable .button child
     try testing.expectEqual(core.Verb.invoke, cells[1].actions[0].verb);
     // And it surfaces in the semantic projection as an actionable button.
     var sink = semantic.SemanticText{};
-    semantic.semanticView(&tbl.control, .{}, &sink);
+    semantic.semanticView(&tbl.control, .{ .host_focused = true }, &sink);
     try testing.expect(std.mem.indexOf(u8, sink.slice(), "button \"Run\" {invoke}") != null);
 }
 
@@ -1588,8 +1633,8 @@ test "TableView native paint: the focused cell (row+col cursor) gets sem_state.f
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 200, .h = 96 });
     tbl.control.paint(&painter, tbl.control.rect, &native_test_theme);
 
-    try testing.expect(tbl.cellButton(1, 1).?.sem_state.focused); // the cursor cell is inked focused in native
-    try testing.expect(!tbl.cellButton(0, 1).?.sem_state.focused); // a non-cursor cell is not
+    try testing.expect(tbl.cellButton(1, 1).?.focused); // the cursor cell is inked focused in native
+    try testing.expect(!tbl.cellButton(0, 1).?.focused); // a non-cursor cell is not
 }
 
 // ── 01KW9AVCY: native scrolling / virtualization — paint+arrange honor scroll_top + cursor-follow ──────

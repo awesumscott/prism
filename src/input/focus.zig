@@ -13,7 +13,7 @@ pub const FocusRing = struct {
 
     pub fn init(items: []const *Control) FocusRing {
         if (items.len > 0) {
-            items[0].sem_state.focused = true;
+            items[0].focused = true;
             items[0].invalidate(.visual);
         }
         return .{ .items = items };
@@ -24,13 +24,13 @@ pub const FocusRing = struct {
     /// Move focus by `delta` (+1 next, -1 prev), wrapping; repaint the controls losing/gaining focus.
     pub fn move(self: *FocusRing, delta: isize) void {
         if (self.items.len == 0) return;
-        self.items[self.idx].sem_state.focused = false;
+        self.items[self.idx].focused = false;
         self.items[self.idx].invalidate(.visual);
         const n: isize = @intCast(self.items.len);
         var ni: isize = @as(isize, @intCast(self.idx)) + delta;
         ni = @mod(ni, n);
         self.idx = @intCast(ni);
-        self.items[self.idx].sem_state.focused = true;
+        self.items[self.idx].focused = true;
         self.items[self.idx].invalidate(.visual);
     }
     /// Clear the focus cue on the current item — the step BEFORE an external rebuild replaces the
@@ -39,7 +39,7 @@ pub const FocusRing = struct {
     /// hand-rolled ritual every host re-derived around control re-inits.)
     pub fn unlight(self: *const FocusRing) void {
         if (self.focused()) |f| {
-            f.sem_state.focused = false;
+            f.focused = false;
             f.invalidate(.visual);
         }
     }
@@ -48,7 +48,7 @@ pub const FocusRing = struct {
     /// index survives, the flag does not).
     pub fn relight(self: *const FocusRing) void {
         if (self.focused()) |f| {
-            f.sem_state.focused = true;
+            f.focused = true;
             f.invalidate(.visual);
         }
     }
@@ -87,16 +87,16 @@ test "FocusRing: tab cycles focus + routes other keys to the focused control" {
     b.control.on_key = testKeyHandler;
     const items = [_]*Control{ &a.control, &b.control };
     var ring = FocusRing.init(&items);
-    try testing.expect(a.control.sem_state.focused);
-    try testing.expect(!b.control.sem_state.focused);
+    try testing.expect(a.control.focused);
+    try testing.expect(!b.control.focused);
     test_key_hits = 0;
     try testing.expect(ring.handleKey('x')); // routed to the focused control (a)
     try testing.expectEqual(@as(u32, 1), test_key_hits);
     try testing.expect(ring.handleKey('\t')); // Tab → focus moves to b
-    try testing.expect(!a.control.sem_state.focused);
-    try testing.expect(b.control.sem_state.focused);
+    try testing.expect(!a.control.focused);
+    try testing.expect(b.control.focused);
     try testing.expect(ring.handleKey(0x19)); // Shift-Tab → back to a (wraps)
-    try testing.expect(a.control.sem_state.focused);
+    try testing.expect(a.control.focused);
 }
 
 test "FocusRing: unlight clears the cue; relight re-asserts it after an external re-init" {
@@ -104,11 +104,11 @@ test "FocusRing: unlight clears the cue; relight re-asserts it after an external
     var b = TextBlock.init("b");
     const items = [_]*Control{ &a.control, &b.control };
     var ring = FocusRing.init(&items);
-    try testing.expect(a.control.sem_state.focused);
+    try testing.expect(a.control.focused);
     ring.unlight(); // before a rebuild replaces the controls
-    try testing.expect(!a.control.sem_state.focused);
+    try testing.expect(!a.control.focused);
     a.control.sem_state = .{}; // an external rebuild re-inits the control (default state)
     ring.relight(); // after the rebuild: the ring's index survives, the flag is re-asserted
-    try testing.expect(a.control.sem_state.focused);
-    try testing.expect(!b.control.sem_state.focused);
+    try testing.expect(a.control.focused);
+    try testing.expect(!b.control.focused);
 }

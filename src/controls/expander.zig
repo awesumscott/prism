@@ -116,7 +116,7 @@ pub const Expander = struct {
 
         // Header row
         const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-        const hdr_col: Color = if (c.sem_state.focused) s.theme.color(.accent) else base;
+        const hdr_col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
 
         const tier = glyphs.current();
         // Arrow glyph: ▸ (collapsed) or ▾ (expanded); ascii7: ">" or "v"
@@ -174,7 +174,7 @@ pub const Expander = struct {
         const dark_c = bevel.dark; // calculated shadow
         const bg_rgba = painter.resolveColor(theme.color(.bg), true);
         const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
-        const hdr_color: Color = if (c.sem_state.focused) theme.color(.accent) else base;
+        const hdr_color: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else base;
         const hdr_rgba = painter.resolveColor(hdr_color, false);
         const marker_rgba = painter.resolveColor(theme.color(.border), false);
 

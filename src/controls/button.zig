@@ -80,7 +80,7 @@ pub const Button = struct {
         const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
         // Precedence: focus (accent) wins, then pointer-hover (the theme's hover token), then base
         // fg/override. `hovered` is set on `sem_state` by whoever owns the pointer (compositor/native).
-        const col: Color = if (c.sem_state.focused) s.theme.color(.accent) else if (c.sem_state.hovered) s.theme.color(.hover) else base;
+        const col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else if (c.sem_state.hovered) s.theme.color(.hover) else base;
         // The bracket chrome carries the bevel (a one-row button has no box frame). On the cell/ASCII
         // projection both brackets ink in ONE uniform color (`theme.bevelCell`) — a left/right bracket in
         // different colours only reads as a bug, and the old `trail = bevel_dark` vanished on a black bg.
@@ -147,7 +147,7 @@ pub const Button = struct {
         //    matching the cell render's precedence). Fixed-cell text via the painter's font metrics: a
         //    self-contained path needing no caller-owned atlas. (Swapping in `drawTextProportional` for the
         //    proportional look is a later refinement once a Button carries/derives an atlas — see S8/adoption.)
-        const label_color: Color = if (c.sem_state.focused)
+        const label_color: Color = if (c.focused and painter.ps.host_focused)
             theme.color(.accent)
         else if (self.fg != .default)
             self.fg
@@ -171,7 +171,7 @@ pub const Button = struct {
 
         // 4) Focus ring — the keyboard-focus affordance, inset by the theme's focus_ring metrics, drawn LAST
         //    so it sits above the face + label. Only when focused.
-        if (c.sem_state.focused) {
+        if (c.focused and painter.ps.host_focused) {
             const ring = painter.ink(theme, .accent);
             painter.focusRing(r, ring, m.focus_ring_inset);
         }
@@ -222,7 +222,7 @@ test "Button: the default theme inks fg from the theme, focus from its accent" {
     defer s.deinit(testing.allocator);
     renderButton(&b, &s);
     try testing.expectEqual(core.Color.green, s.at(2, 0).fg); // unfocused ⇒ theme fg (green)
-    b.control.sem_state.focused = true;
+    b.control.focused = true;
     renderButton(&b, &s);
     try testing.expectEqual(core.Color.yellow, s.at(2, 0).fg); // focused ⇒ theme accent (yellow)
 }
@@ -234,7 +234,7 @@ test "Button: pointer hover inks the theme's hover token; focus still wins over 
     b.control.sem_state.hovered = true; // pointer over the button (set by whoever owns the pointer)
     renderButton(&b, &s);
     try testing.expectEqual(core.Color.cyan, s.at(2, 0).fg); // hovered ⇒ theme hover (cyan)
-    b.control.sem_state.focused = true; // focus + hover both set
+    b.control.focused = true; // focus + hover both set
     renderButton(&b, &s);
     try testing.expectEqual(core.Color.yellow, s.at(2, 0).fg); // focus takes precedence over hover
 }
@@ -256,10 +256,10 @@ test "Button: a SWAPPED theme drives the focus color end-to-end (the seam works)
     var s = try Surface.init(testing.allocator, 6, 1);
     defer s.deinit(testing.allocator);
     s.theme = &custom; // swap the per-window appearance policy
-    b.control.sem_state.focused = true;
+    b.control.focused = true;
     renderButton(&b, &s);
     try testing.expectEqual(core.Color.magenta, s.at(2, 0).fg); // the custom accent reached the cell
-    b.control.sem_state.focused = false;
+    b.control.focused = false;
     renderButton(&b, &s);
     try testing.expectEqual(core.Color.cyan, s.at(2, 0).fg); // unfocused ⇒ the custom fg
 }
@@ -403,7 +403,7 @@ test "Button native paint: focused draws a focus ring in the accent color" {
     var ps = try PixelSurface.init(testing.allocator, 48, 24);
     defer ps.deinit(testing.allocator);
     var b = Button.init("Go", &.{});
-    b.control.sem_state.focused = true;
+    b.control.focused = true;
     paintNative(&b, &ps, 48, 24);
 
     // The focus ring inks the accent (yellow) at focus_ring_inset (=1) inside the rect, every other pixel.
