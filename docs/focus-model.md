@@ -77,6 +77,32 @@ churn (`core/surface.zig`). `host_focused` joins it there, and its pixel twin jo
 Two consumption points, two per-call context objects, both owned by the presenting harness. Neither
 can go stale, because neither is a copy: each is read from the live source at the moment it is used.
 
+### The tree-local bit leaves the wire `State` (ruled 2026-08-13)
+
+The conjunction above closes forgettability on the **semantic** side — a control never participates in
+the walk's `and`, so it cannot forget it. It leaves the **visual** side open: the tree-local input,
+`sem_state.focused`, is still a field on the wire-facing `State` (`control.zig`), so a focus-cue ink
+site can read *that raw bit* by habit and paint a lit cue in a background window (`host_focused = false`
+but the stored bit `true`), and a new control can `sem_state.focused = …` and re-introduce the
+write-back the conjunction was meant to retire. Documented, not prevented.
+
+**Ruling: the tree-local focus fact moves OFF `State` onto a `Control` base field, and `State.focused`
+becomes DERIVE-ONLY** — the value the two consumption points compute (`base_focused and host_focused`),
+never stored. `FocusRing` / `TableView` / an app's ad-hoc focus write the base field; the walk adapter
+and the ink site read the conjunction. Then `sem_state.focused = x` does not compile, and neither does
+reading `sem_state.focused` in a paint site — the mistake becomes *unrepresentable*, matching what
+`host_focused`'s no-default already does for the window factor. This makes `State` asymmetric —
+`selected`/`checked`/`hovered` stay stored, `focused` becomes derived — and the asymmetry is the type
+telling the truth: `focused` is the only flag with a factor **outside** the tree (a background window's
+list still genuinely *has* a selected row and can be hovered without focus). `State` is the append-only
+wire-stable struct, so relocating the bit before the vocabulary calcifies is the perfect-the-foundations
+call, not churn to avoid: ~130 `sem_state.focused` sites in `annex/prism/src` and ~34 on the Enix side
+each get revisited, and the compiler names every one.
+
+This is done **together with** `semantic-ui.md`'s decoupled-publish ruling: that publish computes
+`focused` at the projection walk (never written back), which *is* the derive-only half of this split —
+one coherent change across the two repos.
+
 ## Why not the alternatives
 
 **A per-`Control` field set by a tree walk** (`Control.host_focused` + a `setHostFocused(root, b)`
