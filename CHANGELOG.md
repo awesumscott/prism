@@ -8,6 +8,24 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — win32 native mode grows its input half: FocusRing keyboard routing + `Window.on_tick` (2026-08-13)
+Tracker 01KZYA166 (the commlink win GUI face). Native mode could paint a cell-composite (`owner_draw`
+DIB-blit) and click it (sub-cell hit-test) but had NO character input path at all — typed text only ever
+reached native EDIT widgets, so a Repl/Console composite was read-only in a native window.
+`backends/win32.zig`: the top-level wndProc now routes WM_CHAR through an app-installed
+`prism.FocusRing` (`Window.setFocusRing`; UTF-16 surrogate pairs folded to one u21) and maps the arrow
+VKs from WM_KEYDOWN to the `enix_term.Key` private-use codes — the terminal loop's exact `handleKey`
+dispatch, same codes, so Tab cycles focus and a Repl gets its history/eval keys unchanged. A consumed
+key triggers an immediate `sync()` (echo never waits out the timer). Native child widgets keep their own
+OS keyboard focus and never bubble WM_CHAR to the top level — the two focus authorities partition
+(rendering-projections.md §3). `Window.on_tick`/`tick_ctx` fire from the sync timer's WM_TIMER before
+the dirty-control push — the native analog of `RunOptions.on_tick` (below), for the same first consumer:
+`run_app.zig`'s `native` arm now wires `focus_from`/`focus_items` + the new `Options.on_tick` through
+(its `terminal` arm forwards `on_tick` via `runOpts` too). First consumer: the Enix repo's
+`commlink-win`, whose Windows default face is now a native win32 GUI of the SAME Repl tree (`--tui`
+keeps the shell face). Gate: host `zig build test` + the win-gnu cross-build, both green; live
+typing on a real Windows session rides the standing real-Windows validation row (01KYPBMPZ).
+
 ## prism — `runOpts`: an `on_tick` pump + configurable quit keys on the terminal loop (2026-08-13)
 `backends/terminal.zig` gains `RunOptions { on_tick, tick_ctx, quit_keys }` and `runOpts(root,
 focus_items, opts)`; `run` delegates with the defaults, byte-for-byte behavior-unchanged for every

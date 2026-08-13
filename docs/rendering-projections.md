@@ -88,6 +88,14 @@ controls mapped onto real HWND classes (button/edit/tree/table/tab/toolbar/rebar
 `win32_window`/`win32_gallery` examples, gated by the `x86_64-windows-gnu` cross-build. A control that
 is composite, transparent, or layout-only returns no `widget` **by design** — the unmapped set is a
 property of the control's role, not a backlog; read the per-control `widget` slot for the current truth.
+A composite with `owner_draw = true` appears as its cell render DIB-blitted into a pixel child window,
+with sub-cell click hit-testing — and, since the commlink win face (2026-08-13), with **keyboard**: the
+top-level window routes WM_CHAR (+ arrow VKs, mapped to the `enix_term.Key` codes) through an app-installed
+`FocusRing` (`Window.setFocusRing`) — the terminal loop's exact dispatch, so a Repl/Console composite is
+typeable natively. Native child widgets hold their own OS keyboard focus and never bubble WM_CHAR to the
+top level, so the two focus authorities partition rather than fight. `Window.on_tick` (fired from the sync
+timer before the dirty-control push) is the native analog of `prism_terminal`'s `RunOptions.on_tick` — the
+periodic app pump a networked program needs; `runApp` forwards both focus and tick into the `native` arm.
 Still not run on a REAL Windows session, so the struct-layout guess-list stays unverified — the
 cross-build proves ABI/link correctness only, never that a widget renders or behaves.
 AppKit/GTK remain unexplored. The analysis below is the timeless why-it's-a-separate-framework record. This reuses prism's **layout arithmetic** and **semantic/cap
@@ -108,7 +116,9 @@ What it **discards** (why it's a third framework, not cheap reuse):
   swap + ANSI diff, and `runLive` itself are all **dead** here — Windows' own `InvalidateRect` replaces
   the dirty-flag model.
 - **Focus conflicts.** prism's `FocusRing` owns tab order + `focused` state; Win32 has its own
-  `WM_SETFOCUS`/`IsDialogMessage` traversal. Two focus authorities must be reconciled.
+  `WM_SETFOCUS`/`IsDialogMessage` traversal. Two focus authorities must be reconciled — the current
+  reconciliation is a partition: native children keep OS focus/traversal; the top-level window's
+  keyboard routes through the app's `FocusRing` to cell-composites (see §3's owner-draw note).
 - **Measure must sometimes *defer*, not compute.** A native button sizes itself (`BCM_GETIDEALSIZE`),
   which needs the live HWND — platform state a control must not hold. So native sizing is a
   **backend-owned preferred-size pass keyed by control identity**, *not* the pure text-metric below.

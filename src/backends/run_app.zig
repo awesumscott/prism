@@ -64,7 +64,8 @@ pub const Options = struct {
     /// The cell grid the non-terminal render modes lay the tree out on (`terminal` queries the real TTY).
     width: u16 = 60,
     height: u16 = 20,
-    /// Focus order for `terminal` mode (Tab/arrows). The other modes don't keyboard-cycle on the host.
+    /// Focus order for the `terminal` and `native` modes (Tab/arrows; native routes WM_CHAR/arrow-VKs
+    /// through the same ring, so cell-composite controls are typeable there too — win32 `setFocusRing`).
     /// Usually empty when the tree is built inside `runApp` (the focus pointers live in the freshly-built
     /// tree, so use `focus_from` instead); a fixed-projection embed can pass them directly.
     focus_items: []const *prism.Control = &.{},
@@ -78,6 +79,11 @@ pub const Options = struct {
     window_sink: WindowSink = .summary,
     /// Window title for `native` mode.
     title: []const u8 = "prism",
+    /// Per-iteration app hook for the `terminal` and `native` loops (socket drains, keepalive cadences —
+    /// see `prism_terminal.RunOptions.on_tick`, whose contract this forwards; native fires it from the
+    /// sync timer's WM_TIMER before the dirty-control push).
+    on_tick: ?*const fn (?*anyopaque) void = null,
+    tick_ctx: ?*anyopaque = null,
 };
 
 /// Build the platform-free `*Control` tree (the WHOLE program — VM/Signals/handlers/semantic face) and
@@ -96,7 +102,7 @@ pub fn runApp(buildTree: *const fn (std.mem.Allocator) anyerror!*prism.Control, 
     switch (mode) {
         .terminal => {
             const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
-            try terminal.run(root, focus);
+            try terminal.runOpts(root, focus, .{ .on_tick = opts.on_tick, .tick_ctx = opts.tick_ctx });
         },
         .window => try runWindow(alloc, root, opts),
         .native => try runNative(root, opts),
@@ -245,7 +251,9 @@ fn writePpm(fb: prism.framebuffer.Framebuffer) void {
 }
 
 /// `native` mode: delegate to the OS widgets. Windows-only — on any other host it's a clear, loud stub
-/// (the OS widget set doesn't exist), so the demo still cross-compiles everywhere.
+/// (the OS widget set doesn't exist), so the demo still cross-compiles everywhere. The focus order and
+/// `on_tick` hook wire through exactly as in `terminal` mode: keys route via the same `FocusRing`
+/// (typed input reaches cell-composite controls), the tick fires from the sync timer.
 fn runNative(root: *prism.Control, opts: Options) !void {
     if (builtin.os.tag != .windows) {
         std.debug.print("prism: `native` mode is Windows-only (build for a -windows target)\n", .{});
@@ -253,6 +261,11 @@ fn runNative(root: *prism.Control, opts: Options) !void {
     }
     var w = try win32.Window.open(opts.title, @as(i32, opts.width) * 8, @as(i32, opts.height) * 16);
     try w.present(root);
+    const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
+    var ring = prism.FocusRing.init(focus);
+    if (focus.len > 0) w.setFocusRing(&ring);
+    w.on_tick = opts.on_tick;
+    w.tick_ctx = opts.tick_ctx;
     w.startSync();
     w.pumpUntilClosed();
     w.deinit();

@@ -210,8 +210,15 @@ const WA_INACTIVE: u16 = 0; // WM_ACTIVATE LOWORD(wParam): the window is being d
 const WA_ACTIVE: u16 = 1; // WM_ACTIVATE LOWORD(wParam): activated by other than a mouse click (unused, kept for completeness)
 const WM_KEYDOWN: UINT = 0x0100; // (== WM_KEYFIRST) — a plain LISTBOX fires no notification for Enter, so
 // the message loop intercepts this directly for a completion popup's accept-on-Enter (see `pumpUntilClosed`).
+const WM_CHAR: UINT = 0x0102; // translated character input (post-TranslateMessage) — routed to the focus ring
 const VK_RETURN: usize = 0x0D;
 const VK_ESCAPE: usize = 0x1B;
+// Arrow VKs (winuser.h): they generate no WM_CHAR, so the focus-ring routing maps them from WM_KEYDOWN
+// to the same neutral `enix_term.Key` codes the terminal backend's VT decoder yields.
+const VK_LEFT: usize = 0x25;
+const VK_UP: usize = 0x26;
+const VK_RIGHT: usize = 0x27;
+const VK_DOWN: usize = 0x28;
 const WS_EX_TOOLWINDOW: DWORD = 0x00000080; // no taskbar entry / no Alt-Tab slot — a transient flyout shell
 // TrackPopupMenu(Ex) flags (winuser.h "Flags for TrackPopupMenu"): alignment bits are 0 (left/top-align is
 // the zero default) so only the non-zero bits we actually pass are named.
@@ -1798,10 +1805,43 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         WM_TIMER => {
-            // Our reactive-sync tick: push any model changes (Signal-driven dirty controls) to the HWNDs.
+            // Our reactive-sync tick: fire the app's per-tick hook (socket drains, cadences), then push
+            // any model changes (Signal-driven dirty controls, incl. the hook's own) to the HWNDs.
             if (wparam == SYNC_TIMER_ID) {
-                if (windowFromHwnd(hwnd)) |w| w.sync();
+                if (windowFromHwnd(hwnd)) |w| {
+                    if (w.on_tick) |tick| tick(w.tick_ctx);
+                    w.sync();
+                }
                 return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+        WM_CHAR => {
+            // Translated character input on the TOP-LEVEL window (a native child with focus gets its own
+            // WM_CHAR and never bubbles here) → the focus ring, same codes as the terminal loop's ground
+            // pass ('\r' Enter, 0x08 Backspace, '\t' Tab-cycles-focus, 0x1B Esc, printables).
+            if (windowFromHwnd(hwnd)) |w| {
+                w.onChar(@truncate(wparam));
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+        WM_KEYDOWN => {
+            // Arrows only: they generate no WM_CHAR, so map the VKs to the neutral `enix_term.Key` codes
+            // prism's controls already understand (Repl history nav, Console scroll). Everything else
+            // falls through — TranslateMessage turns it into the WM_CHAR handled above.
+            if (windowFromHwnd(hwnd)) |w| {
+                const key: ?u21 = switch (wparam) {
+                    VK_UP => prism.enix_term.Key.up,
+                    VK_DOWN => prism.enix_term.Key.down,
+                    VK_LEFT => prism.enix_term.Key.left,
+                    VK_RIGHT => prism.enix_term.Key.right,
+                    else => null,
+                };
+                if (key) |k| {
+                    w.routeKey(k);
+                    return 0;
+                }
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
@@ -2529,6 +2569,20 @@ pub const Window = struct {
     // `tooltip_shown` lets `hideTooltip` no-op cheaply when nothing is currently tracked-active.
     tooltip_hwnd: HWND = null,
     tooltip_shown: bool = false,
+    // Native-mode keyboard routing (the input half of the composite/owner-draw projection): a keypress on
+    // the TOP-LEVEL window routes through this ring exactly like the terminal loop's `ring.handleKey` —
+    // same u21 codes (printables + the `enix_term.Key` private-use arrows), so a cell-composite control
+    // (Repl, Console, TextArea's composite face) is typeable in native mode. Native child widgets (EDIT,
+    // BUTTON…) hold their own keyboard focus and never bubble WM_CHAR here, so the two paths can't fight.
+    focus_ring: ?*prism.FocusRing = null,
+    // WM_CHAR delivers UTF-16 code units: a supplementary-plane char arrives as two messages (high then
+    // low surrogate); the high half parks here until its partner folds both into one u21.
+    pending_high_surrogate: u16 = 0,
+    // Per-tick app hook, fired from the sync timer's WM_TIMER BEFORE `sync()` (so model changes it makes
+    // are pushed the same tick) — the native-mode analog of `prism_terminal.RunOptions.on_tick` (a
+    // networked app drains its sockets / runs its keepalive cadence here).
+    on_tick: ?*const fn (?*anyopaque) void = null,
+    tick_ctx: ?*anyopaque = null,
 
     /// Open a top-level window with the native title bar. `title` is the caption text; `width`/`height`
     /// are the outer window size in pixels. Shows the window; call `pumpUntilClosed` to run it.
@@ -3349,6 +3403,40 @@ pub const Window = struct {
     /// Stop the sync tick (optional; the timer dies with the window anyway).
     pub fn stopSync(self: *Window) void {
         _ = KillTimer(self.hwnd, SYNC_TIMER_ID);
+    }
+
+    /// Install the keyboard focus ring (native-mode typing for cell-composite controls). The ring must
+    /// outlive the message loop — it lives in the caller's frame, like the terminal loop's. Call after
+    /// `present` (routing needs USERDATA, which `present` sets).
+    pub fn setFocusRing(self: *Window, ring: *prism.FocusRing) void {
+        self.focus_ring = ring;
+    }
+
+    /// One WM_CHAR code unit → u21 → the ring. Folds a UTF-16 surrogate pair (two WM_CHARs) into one
+    /// codepoint; an unpaired half is dropped (malformed input, nothing sane to route).
+    fn onChar(self: *Window, cu: u16) void {
+        if (cu >= 0xD800 and cu <= 0xDBFF) { // high surrogate: park until the low half arrives
+            self.pending_high_surrogate = cu;
+            return;
+        }
+        var key: u21 = cu;
+        if (cu >= 0xDC00 and cu <= 0xDFFF) { // low surrogate: fold with the parked high half
+            const hi = self.pending_high_surrogate;
+            self.pending_high_surrogate = 0;
+            if (hi == 0) return; // unpaired low half: drop
+            key = 0x10000 + ((@as(u21, hi) - 0xD800) << 10) + (@as(u21, cu) - 0xDC00);
+        } else {
+            self.pending_high_surrogate = 0; // any non-surrogate voids a dangling high half
+        }
+        self.routeKey(key);
+    }
+
+    /// Route a neutral key code through the focus ring (no ring installed ⇒ inert, the pre-existing
+    /// click-only native mode). A consumed key dirtied a control, so push it NOW — a keystroke's echo
+    /// shouldn't wait out the sync timer's cadence.
+    fn routeKey(self: *Window, key: u21) void {
+        const ring = self.focus_ring orelse return;
+        if (ring.handleKey(key)) self.sync();
     }
 
     /// A child widget sent a WM_COMMAND: `id` = its control id, `notify` = the HIWORD notification code.
