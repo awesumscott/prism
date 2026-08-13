@@ -3305,14 +3305,22 @@ pub const Window = struct {
     /// change should also `relayout`, a noted follow-on).
     pub fn sync(self: *Window) void {
         for (self.widgets[0..self.n_widgets]) |e| {
-            if (!e.control.needs_render) continue;
-            // An owner-draw composite re-rasterizes on a model change: just invalidate it (its WM_PAINT
-            // re-renders the cell Surface). It has no `widget()` descriptor to push.
+            // An owner-draw composite re-rasterizes on a model change ANYWHERE in its subtree: a
+            // `.visual` invalidate marks ONLY the touched node (control.zig — no upward spine walk),
+            // and a composite's dirty node is usually a CHILD (a Repl keystroke dirties its Console,
+            // never the Repl root), so gating on the root's own flag missed every keystroke — typed
+            // input only appeared when Enter happened to dirty the root (found live, the commlink win
+            // GUI's first real session). Walk the subtree; its WM_PAINT re-renders the whole cell
+            // Surface anyway, and the flags are cleared here so a quiescent composite goes back to
+            // costing nothing. It has no `widget()` descriptor to push.
             if (e.owner_draw) {
-                _ = InvalidateRect(e.hwnd, null, 1);
-                e.control.needs_render = false;
+                if (subtreeNeedsRender(e.control)) {
+                    _ = InvalidateRect(e.hwnd, null, 1);
+                    clearSubtreeRender(e.control);
+                }
                 continue;
             }
+            if (!e.control.needs_render) continue;
             const spec = if (e.control.vtable.widget) |w| w(e.control) else continue;
             switch (e.kind) {
                 .label, .button, .edit, .group => {
@@ -3392,6 +3400,23 @@ pub const Window = struct {
             }
             e.control.needs_render = false; // pushed ⇒ clean, so we don't re-push every tick
         }
+    }
+
+    /// Does any node in this control's subtree need a render pass? The owner-draw dirty test
+    /// (`sync` above): a composite is repainted as a whole, so dirt anywhere inside it means the
+    /// DIB must re-rasterize — the subtree walk is what a `.visual` invalidate's mark-only-self
+    /// semantics require of a whole-composite consumer.
+    fn subtreeNeedsRender(c: *prism.Control) bool {
+        if (c.needs_render) return true;
+        for (c.vtable.children(c)) |k| if (subtreeNeedsRender(k)) return true;
+        return false;
+    }
+
+    /// Clear `needs_render` across the subtree — paired with `subtreeNeedsRender` after the
+    /// composite's InvalidateRect is queued, so a quiescent composite stops re-invalidating.
+    fn clearSubtreeRender(c: *prism.Control) void {
+        c.needs_render = false;
+        for (c.vtable.children(c)) |k| clearSubtreeRender(k);
     }
 
     /// Install a `WM_TIMER` tick that calls `sync()` on its own cadence — the live demonstration that a

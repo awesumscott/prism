@@ -23,8 +23,13 @@ the dirty-control push — the native analog of `RunOptions.on_tick` (below), fo
 `run_app.zig`'s `native` arm now wires `focus_from`/`focus_items` + the new `Options.on_tick` through
 (its `terminal` arm forwards `on_tick` via `runOpts` too). First consumer: the Enix repo's
 `commlink-win`, whose Windows default face is now a native win32 GUI of the SAME Repl tree (`--tui`
-keeps the shell face). Gate: host `zig build test` + the win-gnu cross-build, both green; live
-typing on a real Windows session rides the standing real-Windows validation row (01KYPBMPZ).
+keeps the shell face). Gate: host `zig build test` + the win-gnu cross-build, both green.
+LIVE-VERIFIED on Scott's real Windows session same day — which surfaced one fix: `sync()`'s
+owner-draw arm gated on the composite ROOT's `needs_render`, but a `.visual` invalidate marks only
+the touched node (no upward spine walk), and a Repl keystroke dirties its Console CHILD — so typed
+input never echoed until Enter happened to dirty the root. The owner-draw dirty test is now a
+subtree walk (`subtreeNeedsRender`/`clearSubtreeRender`), which any whole-composite consumer of
+mark-only-self `.visual` semantics requires.
 
 ## prism — `runOpts`: an `on_tick` pump + configurable quit keys on the terminal loop (2026-08-13)
 `backends/terminal.zig` gains `RunOptions { on_tick, tick_ctx, quit_keys }` and `runOpts(root,
