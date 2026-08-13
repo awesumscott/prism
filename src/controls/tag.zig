@@ -99,7 +99,7 @@ pub const Tag = struct {
         if (r.w == 0 or r.h == 0) return;
         const end = r.x +| r.w;
 
-        const focused = c.sem_state.focused;
+        const focused = c.focused and s.host_focused;
         // Color resolution:
         //   - Focused: everything inks accent.
         //   - Unfocused, explicit fg: use the override.
@@ -148,7 +148,7 @@ pub const Tag = struct {
         const lit_c = bevel.light;
         const dark_c = bevel.dark; // calculated shadow
         // The chip face: accent when focused (or default), else the per-instance fg override.
-        const face_color: Color = if (c.sem_state.focused) theme.color(.accent) else if (self.fg != .default) self.fg else theme.color(.accent);
+        const face_color: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else if (self.fg != .default) self.fg else theme.color(.accent);
         const face_rgba = painter.resolveColor(face_color, true);
         const label_rgba = painter.resolveColor(theme.color(.bg), false);
 
@@ -253,7 +253,7 @@ test "Tag: render — focused tag inks everything in accent" {
     defer glyphs.mode = saved;
 
     var t = Tag.init("go");
-    t.control.sem_state.focused = true;
+    t.control.focused = true;
     _ = t.control.measure(.{ .w = 20, .h = 1 }, core.layout.cell);
     t.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 1 });
     var s = try Surface.init(testing.allocator, 20, 1);

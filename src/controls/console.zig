@@ -349,7 +349,7 @@ pub fn ConsoleTyped(
             const x_after_prompt = render.drawText(s, r.x, input_y, end_x, self.prompt, prm_col);
             _ = render.drawText(s, x_after_prompt, input_y, end_x, self.inputSlice(), base_col);
 
-            if (c.sem_state.focused) {
+            if (c.focused and s.host_focused) {
                 // Compute the caret's render column: prompt width + display width of text before caret.
                 // `input_caret` is a byte offset always at a UTF-8 boundary; displayWidth walks
                 // grapheme clusters so double-width characters advance the column by 2.
@@ -416,7 +416,7 @@ pub fn ConsoleTyped(
             const prompt_w = @as(u32, painter.ps.metrics.textWidth(null, self.prompt));
             const after_prompt_x = x0 +| prompt_w;
             painter.drawText(after_prompt_x, input_ty, self.inputSlice(), base_rgba, bg_rgba);
-            if (c.sem_state.focused) {
+            if (c.focused and painter.ps.host_focused) {
                 // Caret pixel offset = advance of the text before the caret (byte offset at a UTF-8
                 // boundary). Uses the font's monospace advance — the native analogue of the cell path's
                 // display-column caret; the bitmap font advances one cell_w per codepoint.
@@ -612,7 +612,7 @@ test "Console: render — scrollback above, input row at bottom" {
     c.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     var s = try Surface.init(testing.allocator, 20, 5);
     defer s.deinit(testing.allocator);
-    c.control.sem_state.focused = true;
+    c.control.focused = true;
     c.control.render(&s);
 
     // Row 0: "output" in scrollback
@@ -664,7 +664,7 @@ test "Console: caret advances by display width for wide (double-width) chars" {
     c.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 3 });
     var s = try Surface.init(testing.allocator, 20, 3);
     defer s.deinit(testing.allocator);
-    c.control.sem_state.focused = true;
+    c.control.focused = true;
     c.control.render(&s);
 
     // Input row is row 2 (h=3, input at bottom = row 2).
@@ -691,7 +691,7 @@ test "Console: caret advances correctly for ASCII chars (byte == display width)"
     c.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 3 });
     var s = try Surface.init(testing.allocator, 20, 3);
     defer s.deinit(testing.allocator);
-    c.control.sem_state.focused = true;
+    c.control.focused = true;
     c.control.render(&s);
 
     // Prompt cols 0-1; 'A' at col 2; 'B' at col 3; caret at col 4.
@@ -728,7 +728,7 @@ test "Console native paint: a sunken frame + a scrollback text pixel + the input
     _ = c.control.on_key.?(&c.control, 'x'); // input buffer "x", caret at 1
     c.control.native_paint = true;
     c.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 48 };
-    c.control.sem_state.focused = true;
+    c.control.focused = true;
 
     var ps = try PixelSurface.init(testing.allocator, 120, 48);
     defer ps.deinit(testing.allocator);
@@ -815,7 +815,7 @@ test "Console native paint: the CELL render is UNCHANGED (dual-mode invariant)" 
     c.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     var s = try Surface.init(testing.allocator, 20, 5);
     defer s.deinit(testing.allocator);
-    c.control.sem_state.focused = true;
+    c.control.focused = true;
     c.control.render(&s);
     // Same expectations as the pre-paint "render — scrollback above, input row at bottom" test.
     try testing.expectEqualStrings("o", s.at(0, 0).glyph());

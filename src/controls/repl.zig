@@ -451,7 +451,7 @@ pub fn ReplTyped(
         fn renderFn(c: *const Control, s: *Surface) void {
             const self: *const Self = @fieldParentPtr("control", c);
             // Propagate focus state so the Console renders the caret correctly.
-            @constCast(&self.console.control).sem_state.focused = c.sem_state.focused;
+            @constCast(&self.console.control).focused = c.focused;
             self.console.control.render(s);
         }
 
@@ -472,7 +472,7 @@ pub fn ReplTyped(
             const self: *const Self = @fieldParentPtr("control", c);
             if (!c.paintEngages(theme)) return; // cell-only theme / opt-out: leave the CellAdapter fallback
             const console_ctrl = @constCast(&self.console.control);
-            console_ctrl.sem_state.focused = c.sem_state.focused;
+            console_ctrl.focused = c.focused;
             console_ctrl.native_paint = c.native_paint;
             self.console.control.vtable.paint.?(&self.console.control, painter_opaque, rect, theme);
         }
@@ -637,7 +637,7 @@ test "Repl: render delegates to Console (ascii7 mode)" {
     r.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     var s = try Surface.init(testing.allocator, 20, 5);
     defer s.deinit(testing.allocator);
-    r.control.sem_state.focused = true;
+    r.control.focused = true;
     r.control.render(&s);
 
     // Scrollback: "output" at row 0
@@ -946,7 +946,7 @@ test "Repl native paint: a sunken frame + the input line is legible in native mo
     inline for ("ls") |ch| _ = r.control.on_key.?(&r.control, ch); // input buffer "ls"
     r.control.native_paint = true;
     r.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 48 };
-    r.control.sem_state.focused = true;
+    r.control.focused = true;
 
     var ps = try PixelSurface.init(testing.allocator, 120, 48);
     defer ps.deinit(testing.allocator);
@@ -1016,7 +1016,7 @@ test "Repl native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
     r.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     var s = try Surface.init(testing.allocator, 20, 5);
     defer s.deinit(testing.allocator);
-    r.control.sem_state.focused = true;
+    r.control.focused = true;
     r.control.render(&s);
     // Same expectations as the pre-paint "render delegates to Console" test.
     try testing.expectEqualStrings("o", s.at(0, 0).glyph());

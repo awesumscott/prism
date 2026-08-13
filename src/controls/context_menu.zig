@@ -757,7 +757,7 @@ test "ContextMenu a11y: semantic projection emits one menuitem per non-separator
     const items = sampleItems();
     const cm = ContextMenu.init(&items);
     var v = semantic.SemanticText{};
-    semantic.semanticView(&cm.control, .{ .held = &.{5} }, &v);
+    semantic.semanticView(&cm.control, .{ .caps = .{ .held = &.{5} }, .host_focused = true }, &v);
     const out = v.slice();
     // The list root appears first, then 3 menuitem children indented.
     try testing.expect(std.mem.indexOf(u8, out, "list") != null);
@@ -781,7 +781,7 @@ test "ContextMenu a11y: revert-proof — without the stubs, no menuitem nodes ap
     // Also prove the old code path (no kids) would have produced no menuitem in the text projection.
     // We can't un-init, so just confirm the item-level role appears in the actual output.
     var v = semantic.SemanticText{};
-    semantic.semanticView(&cm.control, .{}, &v);
+    semantic.semanticView(&cm.control, .{ .host_focused = true }, &v);
     try testing.expect(std.mem.indexOf(u8, v.slice(), "menuitem") != null);
 }
 

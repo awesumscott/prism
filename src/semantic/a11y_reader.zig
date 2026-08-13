@@ -218,7 +218,7 @@ test "A11yReader: reading-order transcript matches expected roles and names" {
     panel.control.name = "settings";
 
     var reader = A11yReader{};
-    semanticView(&panel.control, .{}, &reader);
+    semanticView(&panel.control, .{ .host_focused = true }, &reader);
 
     const entries = reader.slice();
     // Expected reading order: group "settings", label "title", button "Save", toggle "wrap text"
@@ -244,7 +244,7 @@ test "A11yReader: cap-attenuation — an ADMIN-gated verb is absent without the 
 
     // Without ADMIN: button visible (PUBLIC observe_cap), but invoke is absent.
     var no_cap = A11yReader{};
-    semanticView(&btn.control, .{}, &no_cap);
+    semanticView(&btn.control, .{ .host_focused = true }, &no_cap);
     const e_no = no_cap.slice();
     try testing.expectEqual(@as(usize, 1), e_no.len);
     try testing.expectEqual(Role.button, e_no[0].role);
@@ -252,7 +252,7 @@ test "A11yReader: cap-attenuation — an ADMIN-gated verb is absent without the 
 
     // With ADMIN: invoke appears.
     var with_cap = A11yReader{};
-    semanticView(&btn.control, .{ .held = &.{ADMIN} }, &with_cap);
+    semanticView(&btn.control, .{ .caps = .{ .held = &.{ADMIN} }, .host_focused = true }, &with_cap);
     const e_with = with_cap.slice();
     try testing.expectEqual(@as(usize, 1), e_with.len);
     try testing.expectEqual(@as(usize, 1), e_with[0].verbs.len);
@@ -284,7 +284,7 @@ test "A11yReader LOAD-BEARING: redacted subtree name NEVER enters the transcript
 
     // ── capless viewer: "API key" must be ABSENT ──────────────────────────────────────────────────
     var capless = A11yReader{};
-    semanticView(&panel.control, .{}, &capless);
+    semanticView(&panel.control, .{ .host_focused = true }, &capless);
 
     // 1. Check the Entry slice — no entry has "API key" as name.
     for (capless.slice()) |e| {
@@ -312,7 +312,7 @@ test "A11yReader LOAD-BEARING: redacted subtree name NEVER enters the transcript
 
     // ── REVERT-PROOF: the SAME tree with SECRET DOES put "API key" in the transcript ────────────
     var holder = A11yReader{};
-    semanticView(&panel.control, .{ .held = &.{SECRET} }, &holder);
+    semanticView(&panel.control, .{ .caps = .{ .held = &.{SECRET} }, .host_focused = true }, &holder);
     var found_key = false;
     for (holder.slice()) |e| {
         if (std.mem.eql(u8, e.name, "API key")) found_key = true;
@@ -331,7 +331,7 @@ test "A11yReader: tombstoned (sealed) node appears as a sealed entry with empty 
     pw.control.tombstone = true; // existence-disclosed: a sealed marker is emitted
 
     var reader = A11yReader{};
-    semanticView(&pw.control, .{}, &reader);
+    semanticView(&pw.control, .{ .host_focused = true }, &reader);
 
     const entries = reader.slice();
     try testing.expectEqual(@as(usize, 1), entries.len);
@@ -346,14 +346,15 @@ test "A11yReader: tombstoned (sealed) node appears as a sealed entry with empty 
 test "A11yReader: state fields (focused, checked, disabled) are preserved in the entry" {
     var btn = Button.init("OK", &.{.{ .verb = .invoke }});
     btn.control.name = "OK";
-    btn.control.sem_state = .{ .focused = true, .checked = false, .disabled = false };
+    btn.control.focused = true;
+    btn.control.sem_state = .{ .checked = false, .disabled = false };
 
     var cb = Checkbox.init("bold", true);
 
     var panel = StackPanel.init(&.{ &btn.control, &cb.control });
 
     var reader = A11yReader{};
-    semanticView(&panel.control, .{}, &reader);
+    semanticView(&panel.control, .{ .host_focused = true }, &reader);
 
     const entries = reader.slice();
     // Find the button entry and assert focused = true.
@@ -392,7 +393,7 @@ test "A11yReader: narrate() produces human-readable AT output, sealed nodes show
     var panel = StackPanel.init(&.{ &lbl.control, &btn.control, &hidden.control });
 
     var reader = A11yReader{};
-    semanticView(&panel.control, .{}, &reader);
+    semanticView(&panel.control, .{ .host_focused = true }, &reader);
 
     var buf: [1024]u8 = undefined;
     const narration = reader.narrate(&buf);
@@ -423,7 +424,7 @@ test "A11yReader A4: MAX_ENTRY_VERBS covers the full Verb cardinality (no verb u
     btn.control.name = "All";
 
     var reader = A11yReader{};
-    semanticView(&btn.control, .{ .held = &.{ALLCAP} }, &reader);
+    semanticView(&btn.control, .{ .caps = .{ .held = &.{ALLCAP} }, .host_focused = true }, &reader);
     try testing.expect(!reader.overflowed); // every verb fit — no silent clamp
     const entries = reader.slice();
     try testing.expectEqual(@as(usize, 1), entries.len);

@@ -242,6 +242,7 @@ pub const easeOutQuad = scheduling.easeOutQuad; // fast-in / decelerate (hover-i
 pub const easeInOutCubic = scheduling.easeInOutCubic; // symmetric S-curve (focus-ring fade)
 const semantic = @import("semantic/semantic.zig");
 pub const semanticView = semantic.semanticView;
+pub const ViewCtx = semantic.ViewCtx; // caps + host_focused — semanticView's per-call view context (focus-model.md)
 pub const SemanticText = semantic.SemanticText;
 pub const SemanticWire = semantic.SemanticWire; // structured-wire encoder sink (M2: cap-gated tree over IPC)
 pub const SemEvent = semantic.SemEvent; // one typed projection event (open/tomb/close)

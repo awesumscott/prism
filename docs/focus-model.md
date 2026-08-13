@@ -1,13 +1,19 @@
 # prism focus model — focus is a TWO-FACTOR fact
 
-`[candidate]` — ruled 2026-08-12 (tracker 01KZTA4B3); promotes to `[built]` when the projection gate
-(§The gate) and its paired host-unit tests land. Companion to `rendering-projections.md` (the render
-projections that consume the second factor) and `../../../docs/design/subsystems/semantic-ui.md` (the
-Enix-side thesis that owns the `State` vocabulary and the cross-process publish seam).
+`[built]` — the projection gate (§The gate) and the tree-local-bit-leaves-`State` split (§"The
+tree-local bit leaves the wire `State`") have both landed in `annex/prism`, with their paired host-unit
+tests (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build). The visual consumption
+point's OWN dedicated paired test (a tree rendered into two `Surface`s differing only in `host_focused`,
+asserting the cue-bearing cells differ) has not — `Surface.host_focused`/`PixelSurface.host_focused`
+exist and every ink site reads the conjunction, but that specific pair is tracker 01KZTV1BY's to land.
+Companion to `rendering-projections.md` (the render projections that consume the second factor) and
+`../../../docs/design/subsystems/semantic-ui.md` (the Enix-side thesis that owns the `State` vocabulary
+and the cross-process publish seam).
 
 ## The problem
 
-A control's `sem_state.focused` answers **"am I my tree's focus target?"** — a purely tree-local
+A control's `focused` field (`Control.focused`, `core/control.zig`) answers **"am I my tree's focus
+target?"** — a purely tree-local
 question, and the only one prism could ever answer on its own. A consumer of the *published* semantic
 tree (a screen reader, an embedding host, an automation agent) is asking a different question:
 **"is the user's keyboard on this control right now?"** Those differ by one factor prism does not
@@ -25,7 +31,7 @@ is wrong for the same reason and by the same bit.
 
 **One bit, two consumption points, ZERO stored copies.**
 
-- `sem_state.focused` keeps its tree-local meaning, unchanged and window-independent. Every existing
+- `Control.focused` keeps its tree-local meaning, unchanged and window-independent. Every existing
   writer (`FocusRing`, `TableView`'s row/column cursor, `Repl`/`SplitView`-style ad-hoc focus) stays
   correct as written. No control opts in to anything.
 - The window-level factor **enters the library as an application-set value, never as an import.**
@@ -51,7 +57,7 @@ pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void
 and the walk's adapter emits the conjunction:
 
 ```zig
-.focused = n.sem_state.focused and view.host_focused
+.focused = n.focused and view.host_focused
 ```
 
 That one line is the whole gate. It sits in `semantic/projection.zig`'s single `projectWalk` adapter —
@@ -77,31 +83,36 @@ churn (`core/surface.zig`). `host_focused` joins it there, and its pixel twin jo
 Two consumption points, two per-call context objects, both owned by the presenting harness. Neither
 can go stale, because neither is a copy: each is read from the live source at the moment it is used.
 
-### The tree-local bit leaves the wire `State` (ruled 2026-08-13)
+### The tree-local bit leaves the wire `State` (ruled 2026-08-13, LANDED)
 
 The conjunction above closes forgettability on the **semantic** side — a control never participates in
-the walk's `and`, so it cannot forget it. It leaves the **visual** side open: the tree-local input,
-`sem_state.focused`, is still a field on the wire-facing `State` (`control.zig`), so a focus-cue ink
-site can read *that raw bit* by habit and paint a lit cue in a background window (`host_focused = false`
-but the stored bit `true`), and a new control can `sem_state.focused = …` and re-introduce the
-write-back the conjunction was meant to retire. Documented, not prevented.
+the walk's `and`, so it cannot forget it. Left open on the **visual** side: the tree-local input used to
+be a field on the wire-facing `State` (`control.zig`), so a focus-cue ink site could read *that raw bit*
+by habit and paint a lit cue in a background window (`host_focused = false` but the stored bit `true`),
+and a new control could re-introduce the write-back the conjunction was meant to retire.
 
-**Ruling: the tree-local focus fact moves OFF `State` onto a `Control` base field, and `State.focused`
-becomes DERIVE-ONLY** — the value the two consumption points compute (`base_focused and host_focused`),
-never stored. `FocusRing` / `TableView` / an app's ad-hoc focus write the base field; the walk adapter
-and the ink site read the conjunction. Then `sem_state.focused = x` does not compile, and neither does
-reading `sem_state.focused` in a paint site — the mistake becomes *unrepresentable*, matching what
-`host_focused`'s no-default already does for the window factor. This makes `State` asymmetric —
-`selected`/`checked`/`hovered` stay stored, `focused` becomes derived — and the asymmetry is the type
-telling the truth: `focused` is the only flag with a factor **outside** the tree (a background window's
-list still genuinely *has* a selected row and can be hovered without focus). `State` is the append-only
-wire-stable struct, so relocating the bit before the vocabulary calcifies is the perfect-the-foundations
-call, not churn to avoid: ~130 `sem_state.focused` sites in `annex/prism/src` and ~34 on the Enix side
-each get revisited, and the compiler names every one.
+**Landed shape:** `control.zig` now declares TWO types where there was one. `TreeState` (`Control.sem_state`'s
+type) carries `disabled`/`checked`/`selected`/`hovered` — no `focused` field at all, so `sem_state.focused
+= x` and a paint site reading `sem_state.focused` are both compile errors, unrepresentable rather than
+merely wrong. The tree-local INPUT moved to a sibling field, `Control.focused: bool`, written by
+`FocusRing`/`TableView`'s cursor/an app's ad-hoc focus exactly as before (just not through `sem_state`).
+`State` (the WIRE/PROJECTED type — `Event.state` in `wire_sink.zig`, what `SemanticText`/`A11yReader`/
+`SemanticWire`/`RemotePane`'s reconstruction all still see) is BYTE-LAYOUT-UNCHANGED, keeping `focused`
+as a field: the two consumption points (`semantic/projection.zig`'s `Adapter.open`, the visual ink
+sites) synthesize a fresh `State` value with `.focused = n.focused and host_focused` at emission time —
+never read back from a stored `Control` field. This makes `State`'s SOURCE asymmetric — `Control`
+stores `selected`/`checked`/`hovered` directly but derives `focused` fresh every emission — and the
+asymmetry is the type telling the truth: `focused` is the only flag with a factor **outside** the tree
+(a background window's list still genuinely *has* a selected row and can be hovered without focus). No
+wire-layout change resulted (`stateByte`/`stateFromByte`/`SemVerb`/`MAX_VERBS` all untouched — confirmed
+at landing: `SemVerb`/`MAX_VERBS` derive from the unrelated `Verb` enum's cardinality, never from
+`State`), so `annex/prism`'s existing sinks and the `RemotePane` reconstruction needed no changes at
+the type level — only the ~130 `annex/prism/src` and ~34 Enix call sites that touched the STORED
+tree-local bit, all compiler-named, all revisited.
 
-This is done **together with** `semantic-ui.md`'s decoupled-publish ruling: that publish computes
+This landed **together with** `semantic-ui.md`'s decoupled-publish ruling: that publish computes
 `focused` at the projection walk (never written back), which *is* the derive-only half of this split —
-one coherent change across the two repos.
+one coherent change across the two repos (tracker 01KZTV4VN/01KZTTZMA/01KZVFJHY).
 
 ## Why not the alternatives
 
@@ -139,8 +150,9 @@ all. It answers the question at the two points the question is asked.
 
 ## Invariants + implications
 
-- **`sem_state.focused` is tree-local, always.** Storing a window-level fact in it is the defect this
-  document exists to close; a mask written back into the tree re-creates it.
+- **`Control.focused` is tree-local, always.** Storing a window-level fact in it is the defect this
+  document exists to close; a mask written back into the tree re-creates it — and since 2026-08-13 it
+  cannot even be attempted through `sem_state` (that type has no `focused` field to write).
 - **The emitted `State.focused` is the conjunction.** A consumer reading the wire may take it at face
   value: a `true` means the keyboard is there.
 - **A tree with no window is `host_focused = true`.** A standalone terminal or native-widget program
@@ -152,26 +164,35 @@ all. It answers the question at the two points the question is asked.
 - **The library guarantees the bit at the moment of projection, not afterwards.** What happens to a
   published snapshot after the publishing application stops publishing is the embedding platform's
   problem, and the platform must state its own bound (Enix does, in `semantic-ui.md`).
-- **The visual half is per-ink-site.** A control that inks a focus cue must read the conjunction; the
-  semantic half needs no such discipline. That asymmetry is the ruling's one soft edge — a forgetting
-  there is a cosmetic defect (a lit cue in a background window), never a lying tree. Making it
-  unforgettable too requires moving the stored bit out of the wire-facing `State` type (so
-  `sem_state.focused` cannot be *read* by habit either); that is a larger vocabulary change, tracked
-  separately rather than assumed here.
+- **The visual half is per-ink-site — the ruling's one SURVIVING soft edge.** A control that inks a
+  focus cue must read the conjunction (`c.focused and s.host_focused`); the semantic half needs no such
+  discipline (the walk adapter is the one mandatory chokepoint every sink rides). 2026-08-13 closed the
+  *stored-bit* half of this hole — `sem_state` (the type `Control` actually stores) has no `focused`
+  field, so a paint site can no longer read a WIRE-shaped raw bit by habit — but `Control.focused`
+  itself (the tree-local base field) is an ordinary public field, and a new ink site can still write
+  `if (c.focused)` alone, forgetting `and s.host_focused`, and compile clean. That residual is a
+  cosmetic defect (a lit cue in a background window), never a lying tree — the semantic wire, the trust
+  surface, cannot lie either way.
 
 ## Test obligation
 
-Paired positive and negative, at the library gate (`zig build test`), against a tree whose focus state
-is **recomputed by render** — a `TableView` with a control column, rendered so `renderFn` has actually
-written the cursor cell's `focused` — because a fixture that only ever *sets* the bit cannot catch the
-race that motivated the ruling:
+**LANDED** (`annex/prism/src/controls/table_view.zig`, `annex/prism/src/semantic/projection.zig`) —
+paired positive and negative, at the library gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu`
+cross-build), against a tree whose focus state is **recomputed by render** — a `TableView` with a
+control column, rendered so `renderFn` has actually written the cursor cell's `focused` — because a
+fixture that only ever *sets* the bit cannot catch the race that motivated the ruling:
 
 - `host_focused = false` ⇒ no emitted event carries `state.focused` (the negative).
 - `host_focused = true` ⇒ exactly one does, and it is the cursor cell (the paired positive, without
   which "no focused node ever" would pass a negative-only assertion).
+- Revert-proof, empirically confirmed at landing: deleting `and view.host_focused` from the Adapter
+  makes both legs below fail (the negative leg finds the cursor cell focused despite `host_focused =
+  false`).
 
-A second pair over a `FocusRing`-lit control proves the gate is control-agnostic rather than
-`TableView`-special. The visual half gets its own pair when it lands: the same tree rendered into two
-surfaces differing only in `host_focused`, asserting the cue-bearing cells DIFFER, and that the
-unfocused surface matches a surface rendered with the cursor moved away (the cue is genuinely absent,
-not merely different).
+A second pair over a `FocusRing`-lit `Button` (`projection.zig`) proves the gate is control-agnostic
+rather than `TableView`-special. **STILL OPEN** (tracker 01KZTV1BY): the visual half's OWN pair — the
+same tree rendered into two `Surface`s differing only in `host_focused`, asserting the cue-bearing cells
+DIFFER, and that the unfocused surface matches a surface rendered with the cursor moved away (the cue is
+genuinely absent, not merely different). `Surface.host_focused`/`PixelSurface.host_focused` exist and
+every ink site reads the conjunction (landed as part of 01KZTV4VN's visual consumption point), but this
+specific paired assertion has not been written.

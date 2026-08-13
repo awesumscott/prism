@@ -25,7 +25,7 @@ pub fn main() !void {
     // ── View 1: capless AT (a screen reader with no special authority) ────────────────────────────
     std.debug.print("=== A11yReader — capless viewer (no caps held) ===\n", .{});
     var capless = prism.A11yReader{};
-    prism.semanticView(form, .{}, &capless);
+    prism.semanticView(form, .{ .host_focused = true }, &capless);
     var buf1: [4096]u8 = undefined;
     const narration1 = capless.narrate(&buf1);
     std.debug.print("{s}\n", .{narration1});
@@ -35,7 +35,7 @@ pub fn main() !void {
     // ── View 2: full-authority AT (ADMIN + SECRET) ────────────────────────────────────────────────
     std.debug.print("=== A11yReader — full-authority viewer (ADMIN + SECRET) ===\n", .{});
     var full = prism.A11yReader{};
-    prism.semanticView(form, .{ .held = &.{ app_tree.ADMIN, app_tree.SECRET } }, &full);
+    prism.semanticView(form, .{ .caps = .{ .held = &.{ app_tree.ADMIN, app_tree.SECRET } }, .host_focused = true }, &full);
     var buf2: [4096]u8 = undefined;
     const narration2 = full.narrate(&buf2);
     std.debug.print("{s}\n", .{narration2});
@@ -59,6 +59,6 @@ pub fn main() !void {
     // unobservable node, so neither sink can receive or record a secret name.
     std.debug.print("\nComparison — SemanticWire (structured, nested) over the same tree:\n", .{});
     var wire = prism.SemanticWire{};
-    prism.semanticView(form, .{}, &wire);
+    prism.semanticView(form, .{ .host_focused = true }, &wire);
     std.debug.print("  wire events: {d} (open+close pairs = depth-aware; A11yReader entries: {d} = flat)\n", .{ wire.slice().len, capless.slice().len });
 }

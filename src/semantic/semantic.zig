@@ -3,6 +3,7 @@
 
 const projection = @import("projection.zig");
 pub const semanticView = projection.semanticView;
+pub const ViewCtx = projection.ViewCtx; // the caps+host_focused context semanticView takes (focus-model.md)
 pub const invokeAction = projection.invokeAction;
 pub const InvokeError = projection.InvokeError;
 pub const resolveProjected = projection.resolveProjected;

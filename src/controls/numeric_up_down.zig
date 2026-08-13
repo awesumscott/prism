@@ -228,7 +228,7 @@ pub const NumericUpDown = struct {
         if (r.w == 0 or r.h == 0) return;
         const end = r.x +| r.w;
         const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-        const val_col: Color = if (c.sem_state.focused) s.theme.color(.accent) else base;
+        const val_col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
         const spin_col = s.theme.color(.border);
 
         var buf: [32]u8 = undefined;
@@ -282,7 +282,7 @@ pub const NumericUpDown = struct {
 
             // The formatted value text, inset by the bevel + pad. fg unfocused, accent focused.
             const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
-            const val_color: Color = if (c.sem_state.focused) theme.color(.accent) else base;
+            const val_color: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else base;
             const val_rgba = painter.resolveColor(val_color, false);
             const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
             var buf: [32]u8 = undefined;

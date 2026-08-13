@@ -402,7 +402,7 @@ test "SemanticWire: an owner/full-cap projection emits the button + its invoke v
     buildFixture(&save, &secret, &kids, &form, SECRET);
 
     var sink = SemanticWire{};
-    semanticView(&form.control, .{ .held = &.{SECRET} }, &sink); // full authority
+    semanticView(&form.control, .{ .caps = .{ .held = &.{SECRET} }, .host_focused = true }, &sink); // full authority
 
     // Find the button open event + assert it carries the .invoke verb as a TYPED value (not a string).
     var saw_button = false;
@@ -428,7 +428,7 @@ test "SemanticWire: redaction BEFORE serialize — a PUBLIC-only viewer's bytes 
     buildFixture(&save, &secret, &kids, &form, SECRET);
 
     var sink = SemanticWire{};
-    semanticView(&form.control, .{}, &sink); // PUBLIC-only: holds no caps
+    semanticView(&form.control, .{ .host_focused = true }, &sink); // PUBLIC-only: holds no caps
 
     // The structural claim: the secret node was never `open`ed, so no event carries its name…
     for (sink.slice()) |e| {
@@ -445,7 +445,7 @@ test "SemanticWire: redaction BEFORE serialize — a PUBLIC-only viewer's bytes 
     // REVERT-PROOF (the omit-before-serialize guard): projecting the SAME tree with the SECRET cap puts
     // "API key" into the stream — so a green redaction test isn't a vacuous "the name was never there."
     var full = SemanticWire{};
-    semanticView(&form.control, .{ .held = &.{SECRET} }, &full);
+    semanticView(&form.control, .{ .caps = .{ .held = &.{SECRET} }, .host_focused = true }, &full);
     var fbuf: [512]u8 = undefined;
     const fn_ = full.serialize(&fbuf);
     try testing.expect(std.mem.indexOf(u8, fbuf[0..fn_], "API key") != null);
@@ -460,7 +460,7 @@ test "SemanticWire: an attenuated verb is omitted from the wire (a hidden action
     btn.control.actions = &.{.{ .verb = .invoke, .cap = ADMIN }}; // gated action
 
     var capless = SemanticWire{};
-    semanticView(&btn.control, .{}, &capless);
+    semanticView(&btn.control, .{ .host_focused = true }, &capless);
     // The node is observable (PUBLIC) so it appears (open + close = 2 events for a leaf) — but the open
     // carries ZERO verbs (the invoke is attenuated away).
     try testing.expectEqual(@as(usize, 2), capless.n); // open, close
@@ -469,7 +469,7 @@ test "SemanticWire: an attenuated verb is omitted from the wire (a hidden action
     try testing.expectEqual(@as(usize, 0), capless.events[0].verbs.len);
 
     var holder = SemanticWire{};
-    semanticView(&btn.control, .{ .held = &.{ADMIN} }, &holder);
+    semanticView(&btn.control, .{ .caps = .{ .held = &.{ADMIN} }, .host_focused = true }, &holder);
     try testing.expectEqual(@as(usize, 1), holder.events[0].verbs.len);
     try testing.expectEqual(Verb.invoke, holder.events[0].verbs[0]);
 }
@@ -483,7 +483,7 @@ test "SemanticWire: a tombstoned redacted node emits a sealed marker (role only,
     pw.control.tombstone = true; // opted into existence-disclosure
 
     var sink = SemanticWire{};
-    semanticView(&pw.control, .{}, &sink); // capless
+    semanticView(&pw.control, .{ .host_focused = true }, &sink); // capless
     try testing.expectEqual(@as(usize, 1), sink.n);
     try testing.expectEqual(EventKind.tomb, sink.events[0].kind);
     try testing.expectEqual(Role.field, sink.events[0].role);
@@ -516,7 +516,7 @@ test "SemanticWire A4: MAX_VERBS covers the full Verb cardinality (no verb under
     btn.control.actions = &acts;
 
     var sink = SemanticWire{};
-    semanticView(&btn.control, .{ .held = &.{ALLCAP} }, &sink);
+    semanticView(&btn.control, .{ .caps = .{ .held = &.{ALLCAP} }, .host_focused = true }, &sink);
     try testing.expect(!sink.overflowed); // every verb fit — no silent clamp
     try testing.expectEqual(@typeInfo(Verb).@"enum".fields.len, sink.events[0].verbs.len); // ALL verbs disclosed
 }
@@ -531,7 +531,7 @@ test "SemanticWire A4: truncation is SURFACED across the wire (FLAG_TRUNCATED �
     tb.control.role = .label;
     tb.control.name = &huge_name; // overflows the name arena ⇒ clamp ⇒ overflowed
     var sink = SemanticWire{};
-    semanticView(&tb.control, .{}, &sink);
+    semanticView(&tb.control, .{ .host_focused = true }, &sink);
     try testing.expect(sink.overflowed); // the producer saw the clamp
 
     var buf: [NAME_CAP + 64]u8 = undefined;
@@ -545,7 +545,7 @@ test "SemanticWire A4: truncation is SURFACED across the wire (FLAG_TRUNCATED �
     small.control.role = .label;
     small.control.name = "ok";
     var fit = SemanticWire{};
-    semanticView(&small.control, .{}, &fit);
+    semanticView(&small.control, .{ .host_focused = true }, &fit);
     try testing.expect(!fit.overflowed);
     var fbuf: [128]u8 = undefined;
     const fnn = fit.serialize(&fbuf);
@@ -566,7 +566,7 @@ test "SemanticWire A4: name in (255, NAME_CAP) range — serialize clamp surface
     tb.control.role = .label;
     tb.control.name = &medium_name; // 256 bytes: fits arena, exceeds u8 wire field
     var sink = SemanticWire{};
-    semanticView(&tb.control, .{}, &sink);
+    semanticView(&tb.control, .{ .host_focused = true }, &sink);
     try testing.expect(!sink.overflowed); // the arena did NOT clamp — overflowed is false here
 
     var buf: [NAME_CAP + 64]u8 = undefined;
@@ -582,7 +582,7 @@ test "SemanticWire A4: name in (255, NAME_CAP) range — serialize clamp surface
     tb2.control.role = .label;
     tb2.control.name = &fit_name;
     var fit = SemanticWire{};
-    semanticView(&tb2.control, .{}, &fit);
+    semanticView(&tb2.control, .{ .host_focused = true }, &fit);
     try testing.expect(!fit.overflowed);
     var fbuf: [NAME_CAP + 64]u8 = undefined;
     const fn2 = fit.serialize(&fbuf);
@@ -599,7 +599,7 @@ test "SemanticWire: serialize → Reader round-trips the typed event stream" {
     buildFixture(&save, &secret, &kids, &form, SECRET);
 
     var sink = SemanticWire{};
-    semanticView(&form.control, .{ .held = &.{SECRET} }, &sink);
+    semanticView(&form.control, .{ .caps = .{ .held = &.{SECRET} }, .host_focused = true }, &sink);
     var buf: [512]u8 = undefined;
     const n = sink.serialize(&buf);
     try testing.expectEqual(sink.serializedLen(), n); // it fit; len matches
@@ -631,7 +631,7 @@ test "SemanticWire id gate: an actable node without an id is never advertised as
     btn.control.name = "Run";
     btn.control.actions = &.{.{ .verb = .invoke }}; // PUBLIC action — but NO id
     var sink = SemanticWire{};
-    semanticView(&btn.control, .{}, &sink);
+    semanticView(&btn.control, .{ .host_focused = true }, &sink);
     try testing.expect(sink.bad_id);
     try testing.expectEqual(@as(usize, 0), sink.events[0].verbs.len); // verbs withheld
 
@@ -648,7 +648,7 @@ test "SemanticWire id gate: an actable node without an id is never advertised as
     ok_btn.control.id = "run";
     ok_btn.control.actions = &.{.{ .verb = .invoke }};
     var ok_sink = SemanticWire{};
-    semanticView(&ok_btn.control, .{}, &ok_sink);
+    semanticView(&ok_btn.control, .{ .host_focused = true }, &ok_sink);
     try testing.expect(!ok_sink.bad_id);
     try testing.expectEqual(@as(usize, 1), ok_sink.events[0].verbs.len);
     var ok_buf: [128]u8 = undefined;
@@ -668,7 +668,7 @@ test "SemanticWire id gate: an oversize id is dropped whole (never truncated) an
     btn.control.id = &big_id;
     btn.control.actions = &.{.{ .verb = .invoke }};
     var sink = SemanticWire{};
-    semanticView(&btn.control, .{}, &sink);
+    semanticView(&btn.control, .{ .host_focused = true }, &sink);
     try testing.expect(sink.bad_id);
     try testing.expectEqual(@as(usize, 0), sink.events[0].id.len); // dropped, not clipped
     try testing.expectEqual(@as(usize, 0), sink.events[0].verbs.len);
@@ -699,7 +699,7 @@ test "streamIdsUnique: duplicate open-event ids reject the stream; distinct ids 
     b.control.actions = &.{.{ .verb = .invoke }};
     var panel = StackPanel.init(&.{ &a.control, &b.control });
     var sink = SemanticWire{};
-    semanticView(&panel.control, .{}, &sink);
+    semanticView(&panel.control, .{ .host_focused = true }, &sink);
     var buf: [256]u8 = undefined;
     const n = sink.serialize(&buf);
     try testing.expect(!streamIdsUnique(buf[0..n])); // ambiguity ⇒ reject wholesale
@@ -707,7 +707,7 @@ test "streamIdsUnique: duplicate open-event ids reject the stream; distinct ids 
     // REVERT-PROOF: distinct ids validate (and id-less non-actable nodes don't count as duplicates).
     b.control.id = "stop";
     var sink2 = SemanticWire{};
-    semanticView(&panel.control, .{}, &sink2);
+    semanticView(&panel.control, .{ .host_focused = true }, &sink2);
     var buf2: [256]u8 = undefined;
     const n2 = sink2.serialize(&buf2);
     try testing.expect(streamIdsUnique(buf2[0..n2]));

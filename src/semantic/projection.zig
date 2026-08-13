@@ -32,17 +32,38 @@ fn projectWalk(node: *const Control, caps: CapSet, visitor: anytype) bool {
     return visitor.close(node);
 }
 
-/// Project `node` under `caps` into `sink`:
+/// The per-call view context `semanticView` takes, the sibling of the `caps` it already took
+/// (focus-model.md "The gate"; tracker 01KZTTZMA). `host_focused` carries NO default: every call site
+/// is a compile error until it states one, so a new publisher cannot inherit the window-focus-lying bug
+/// by omission (the forgettability axis this shape is optimised for). `caps` keeps its default because
+/// an omitted `caps` fails CLOSED (an unstated cap set sees less); a defaulted `host_focused` would fail
+/// OPEN (an unstated window state over-claims focus) — defaults are allowed exactly where forgetting is
+/// safe.
+pub const ViewCtx = struct {
+    caps: CapSet = .{},
+    /// Does the surface/window presenting this tree currently hold the keyboard? A standalone terminal
+    /// or win32 program that IS the focus owner passes `true`; a windowed client passes its window
+    /// manager's live answer (Enix: `window.isFocused()`, a level read — see `semantic-ui.md` "Window
+    /// focus"). An `--embed` role is NOT the focus owner and passes `false`.
+    host_focused: bool,
+};
+
+/// Project `node` under `view` into `sink`:
 ///   sink.open(role, name, id, state, actions, caps) — an observable node (actions still cap-attenuated;
 ///                                                     `id` = the author-assigned automation id, "" = none)
 ///   sink.tomb(role)                                  — an unobservable-but-tombstoned node (a sealed marker)
 ///   sink.close(role)                                 — end of an opened node's children
 /// Observable iff the viewer holds `observe_cap` (PUBLIC = always). Unobservable + untombstoned ⇒
 /// omitted entirely (silence), and its whole subtree with it. Drives the shared `projectWalk`.
-pub fn semanticView(node: *const Control, caps: CapSet, sink: anytype) void {
+///
+/// THE GATE (focus-model.md): the emitted `state.focused` is the CONJUNCTION `n.focused and
+/// view.host_focused` — computed HERE, at the one walk every sink rides, never read from a stored
+/// per-node copy. A control cannot honour it and cannot forget it, because a control never
+/// participates in it (`Control.focused` holds only the tree-local half; see `core/control.zig`).
+pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void {
     const Adapter = struct {
         s: @TypeOf(sink),
-        caps: CapSet, // carried in the visitor (Zig has no capturing closures)
+        view: ViewCtx, // carried in the visitor (Zig has no capturing closures)
         fn open(self: @This(), n: *const Control) bool {
             // The node's LIVE EDITABLE value ("" if it has none) — DISTINCT from `n.name` (the static
             // author label/identity, which an edit never changes). Restricted to `.edit`-kind widgets
@@ -58,7 +79,14 @@ pub fn semanticView(node: *const Control, caps: CapSet, sink: anytype) void {
                 const wgt = w(n);
                 break :blk if (wgt.kind == .edit) wgt.text else "";
             } else "";
-            self.s.open(n.role, n.name, n.id, n.sem_state, n.actions, self.caps, value);
+            const state: core.State = .{
+                .focused = n.focused and self.view.host_focused, // the gate — computed here, never stored
+                .disabled = n.sem_state.disabled,
+                .checked = n.sem_state.checked,
+                .selected = n.sem_state.selected,
+                .hovered = n.sem_state.hovered,
+            };
+            self.s.open(n.role, n.name, n.id, state, n.actions, self.view.caps, value);
             return false;
         }
         fn tomb(self: @This(), n: *const Control) bool {
@@ -70,7 +98,7 @@ pub fn semanticView(node: *const Control, caps: CapSet, sink: anytype) void {
             return false;
         }
     };
-    _ = projectWalk(node, caps, Adapter{ .s = sink, .caps = caps });
+    _ = projectWalk(node, view.caps, Adapter{ .s = sink, .view = view });
 }
 
 /// The PROJECTION-STABLE node id: a node's 0-based ordinal among the nodes `semanticView` emits as
@@ -168,6 +196,8 @@ const SemanticText = @import("text_sink.zig").SemanticText;
 const controls = @import("../controls/controls.zig");
 const TextBlock = controls.TextBlock;
 const StackPanel = controls.StackPanel;
+const Button = controls.Button;
+const FocusRing = @import("../input/focus.zig").FocusRing;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Cap = core.Cap;
 
@@ -191,7 +221,7 @@ test "semanticView: redaction-default + opt-in tombstone + per-action attenuatio
 
     // Viewer with no caps: Save{invoke} shown; Delete visible but its invoke attenuated; field SEALED.
     var v1 = SemanticText{};
-    semanticView(&form.control, .{}, &v1);
+    semanticView(&form.control, .{ .host_focused = true }, &v1);
     try testing.expect(std.mem.indexOf(u8, v1.slice(), "button \"Save\" {invoke}") != null);
     try testing.expect(std.mem.indexOf(u8, v1.slice(), "button \"Delete\"") != null);
     try testing.expect(std.mem.indexOf(u8, v1.slice(), "Delete\" {invoke}") == null); // attenuated away
@@ -200,7 +230,7 @@ test "semanticView: redaction-default + opt-in tombstone + per-action attenuatio
 
     // Viewer holding both caps: Delete's invoke appears; the field is fully visible (no seal).
     var v2 = SemanticText{};
-    semanticView(&form.control, .{ .held = &.{ ADMIN, SECRET } }, &v2);
+    semanticView(&form.control, .{ .caps = .{ .held = &.{ ADMIN, SECRET } }, .host_focused = true }, &v2);
     try testing.expect(std.mem.indexOf(u8, v2.slice(), "Delete\" {invoke}") != null);
     try testing.expect(std.mem.indexOf(u8, v2.slice(), "field \"API key\"") != null);
     try testing.expect(std.mem.indexOf(u8, v2.slice(), "sealed") == null);
@@ -219,7 +249,7 @@ test "semanticView: a redacted (non-tombstoned) node is omitted with its whole s
     var root = StackPanel.init(&.{ &shown.control, &hidden.control });
 
     var v = SemanticText{};
-    semanticView(&root.control, .{}, &v);
+    semanticView(&root.control, .{ .host_focused = true }, &v);
     try testing.expect(std.mem.indexOf(u8, v.slice(), "shown") != null);
     try testing.expect(std.mem.indexOf(u8, v.slice(), "inner-secret") == null); // subtree gone, not walked
     try testing.expect(std.mem.indexOf(u8, v.slice(), "sealed") == null); // not tombstoned ⇒ silent
@@ -389,7 +419,7 @@ test "invokeAction enforces the cap the projection hides: a guessed hidden verb 
     btn.control.actions = &.{.{ .verb = .invoke, .cap = ADMIN, .handler = testInvokeHandler }};
     // a capless viewer's projection hides the action entirely (discovery)…
     var v = SemanticText{};
-    semanticView(&btn.control, .{}, &v);
+    semanticView(&btn.control, .{ .host_focused = true }, &v);
     try testing.expect(std.mem.indexOf(u8, v.slice(), "{invoke}") == null);
     // …and even if the agent guesses the verb anyway, the invoke is Denied (enforcement, not just hiding)
     test_invoke_count = 0;
@@ -414,4 +444,28 @@ test "invokeAction handler can write a Signal, invalidating the bound view (verb
     try invokeAction(&btn.control, .invoke, .{});
     try testing.expect(std.mem.eql(u8, sig.get(), "after"));
     try testing.expect(bound.control.needs_measure); // the bound label was invalidated by the verb
+}
+
+test "semanticView: the host_focused gate is control-agnostic — a FocusRing-lit Button (not TableView-special)" {
+    // The SECOND fixture of 01KZTTZMA's test obligation: proves the gate at the walk adapter, not any
+    // one control's render body. `FocusRing.init` lights the tree-local base bit directly (no render
+    // pass involved here — table_view.zig's test covers the render-recomputed shape).
+    var btn = Button.init("Go", &.{});
+    var items = [_]*Control{&btn.control};
+    _ = FocusRing.init(&items); // items[0].focused = true
+    try testing.expect(btn.control.focused); // sanity: the tree-local base bit IS lit
+
+    // NEGATIVE: host_focused = false — the emitted event never carries `*focused`, though the tree-local
+    // bit above is true.
+    var neg = SemanticText{};
+    semanticView(&btn.control, .{ .host_focused = false }, &neg);
+    try testing.expect(std.mem.indexOf(u8, neg.slice(), "*focused") == null);
+
+    // PAIRED POSITIVE: host_focused = true — the button's own event carries `*focused`.
+    var pos = SemanticText{};
+    semanticView(&btn.control, .{ .host_focused = true }, &pos);
+    try testing.expect(std.mem.indexOf(u8, pos.slice(), "*focused") != null);
+
+    // REVERT-PROOF (documented): delete `and view.host_focused` from the Adapter and the negative leg
+    // above finds `*focused` present despite host_focused=false, failing this test.
 }

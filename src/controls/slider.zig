@@ -194,7 +194,7 @@ pub const Slider = struct {
 
         const accent = s.theme.color(.accent);
         const border = s.theme.color(.border);
-        const bracket_col: Color = if (c.sem_state.focused) accent else border;
+        const bracket_col: Color = if (c.focused and s.host_focused) accent else border;
 
         var x = r.x;
         // Opening bracket
@@ -262,7 +262,7 @@ pub const Slider = struct {
         painter.bevelFrame(thumb, light, dark, bw);
 
         // 5) Focus ring around the whole control when focused.
-        if (c.sem_state.focused) {
+        if (c.focused and painter.ps.host_focused) {
             const ring = painter.resolveColor(theme.color(.accent), false);
             painter.focusRing(r, ring, m.focus_ring_inset);
         }

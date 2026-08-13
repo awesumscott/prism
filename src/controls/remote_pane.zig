@@ -526,7 +526,7 @@ fn serializeFixture(out: []u8, viewer: CapSet) usize {
     var kids = [_]*Control{ &run_tb.control, &sec.control };
     var panel = StackPanel.init(&kids);
     var sink = SemanticWire{};
-    semanticView(&panel.control, viewer, &sink);
+    semanticView(&panel.control, .{ .caps = viewer, .host_focused = true }, &sink);
     return sink.serialize(out);
 }
 
@@ -586,11 +586,11 @@ fn serializeFocusFixture(out: []u8, focused: bool) usize {
     run_tb.control.role = .button;
     run_tb.control.name = "Run";
     run_tb.control.id = "run"; // actable ⇒ the wire sink's id authoring gate requires one
-    run_tb.control.sem_state.focused = focused;
+    run_tb.control.focused = focused;
     const acts = [_]core.Action{.{ .verb = .invoke }};
     run_tb.control.actions = &acts;
     var sink = SemanticWire{};
-    semanticView(&run_tb.control, .{}, &sink); // PUBLIC viewer (holds no caps)
+    semanticView(&run_tb.control, .{ .host_focused = true }, &sink); // PUBLIC viewer (holds no caps)
     return sink.serialize(out);
 }
 
@@ -767,7 +767,7 @@ test "remote_pane core: a tomb (existence-disclosed redacted node) reconstructs 
     pw.control.observe_cap = SECRET;
     pw.control.tombstone = true;
     var sink = SemanticWire{};
-    semanticView(&pw.control, .{}, &sink); // capless viewer
+    semanticView(&pw.control, .{ .host_focused = true }, &sink); // capless viewer
     var buf: [256]u8 = undefined;
     const n = sink.serialize(&buf);
 
@@ -792,7 +792,7 @@ test "remote_pane core: wire FLAG_TRUNCATED propagates into ReconResult.truncate
     tb.control.role = .label;
     tb.control.name = &huge_name;
     var sink = SemanticWire{};
-    semanticView(&tb.control, .{}, &sink);
+    semanticView(&tb.control, .{ .host_focused = true }, &sink);
     try testing.expect(sink.overflowed); // the producer side saw the clamp
 
     var buf: [2048]u8 = undefined;
@@ -808,7 +808,7 @@ test "remote_pane core: wire FLAG_TRUNCATED propagates into ReconResult.truncate
     small_tb.control.role = .label;
     small_tb.control.name = "ok";
     var small_sink = SemanticWire{};
-    semanticView(&small_tb.control, .{}, &small_sink);
+    semanticView(&small_tb.control, .{ .host_focused = true }, &small_sink);
     try testing.expect(!small_sink.overflowed);
     var small_buf: [128]u8 = undefined;
     const snb = small_sink.serialize(&small_buf);
@@ -829,7 +829,7 @@ test "remote_pane core: out.len overflow sets ReconResult.truncated (consumer-si
     var kids = [_]*Control{ &btn1.control, &btn2.control };
     var panel = StackPanel.init(&kids);
     var sink = SemanticWire{};
-    semanticView(&panel.control, .{}, &sink);
+    semanticView(&panel.control, .{ .host_focused = true }, &sink);
     try testing.expect(!sink.overflowed); // producer fit fine — no wire truncation
 
     var buf: [512]u8 = undefined;
@@ -1045,7 +1045,7 @@ test "RemotePane: paintFn renders a tombstone as non-blank pixels in native mode
     pw.control.observe_cap = SECRET;
     pw.control.tombstone = true;
     var sink = SemanticWire{};
-    semanticView(&pw.control, .{}, &sink); // capless viewer — sees only the tombstone
+    semanticView(&pw.control, .{ .host_focused = true }, &sink); // capless viewer — sees only the tombstone
     var buf: [256]u8 = undefined;
     const n = sink.serialize(&buf);
 

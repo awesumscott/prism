@@ -24,6 +24,27 @@ const Theme = @import("theme.zig").Theme;
 
 // ── the capability-shaped semantic face (data; the consuming functions live in semantic/) ────────────
 pub const Role = enum { group, region, label, button, field, toggle, list, listitem, menuitem };
+/// The tree-local semantic flags a `Control` stores directly. `focused` is deliberately ABSENT — ruled
+/// 2026-08-13 (tracker 01KZTV4VN, `../../docs/focus-model.md` "The tree-local bit leaves the wire
+/// State"): it is the one flag with a factor OUTSIDE the tree (the window's keyboard-focus state), so
+/// storing it here would let `sem_state.focused = x` / a paint site reading `sem_state.focused` silently
+/// re-open the write-back race the ruling closes. The tree-local INPUT lives on `Control.focused`
+/// (below); the PROJECTED `State.focused` (the conjunction with `host_focused`) is synthesized fresh at
+/// the two consumption points (the projection walk adapter, the visual ink site) and never stored.
+pub const TreeState = packed struct {
+    disabled: bool = false,
+    checked: bool = false,
+    selected: bool = false,
+    hovered: bool = false, // pointer is over the control (set by whoever owns the pointer: compositor /
+    // native backend / a mouse-event router); the cell render inks the theme's `hover` token for it.
+};
+/// The PROJECTED/EMITTED semantic state — what a sink receives and what crosses the wire
+/// (`wire_sink.zig`'s `stateByte`/`Event.state`). `focused` here is the CONJUNCTION
+/// (`Control.focused and host_focused`); it is computed by the projection adapter / the visual ink site
+/// and is never itself stored on a `Control` — see `TreeState` above. Kept as its own type (rather than
+/// re-adding `focused` to `TreeState`) so the wire byte layout and every existing sink
+/// (`SemanticText`/`A11yReader`/`SemanticWire`) stay signature- and layout-UNCHANGED by this split —
+/// only the STORED tree-local input left the type `Control` keeps.
 pub const State = packed struct {
     focused: bool = false,
     disabled: bool = false,
@@ -263,7 +284,16 @@ pub const Control = struct {
     /// (an automator's stored script addresses them with no re-discovery READ). Unique within a tree;
     /// a serialized stream with duplicate ids is rejected wholesale by the consumer's validator.
     id: []const u8 = "",
-    sem_state: State = .{},
+    sem_state: TreeState = .{},
+    /// The tree-local keyboard-focus INPUT — "am I my tree's focus target?" (focus-model.md's first
+    /// factor). Deliberately NOT part of `sem_state`/`TreeState`: it is the one flag with a second
+    /// factor OUTSIDE the tree (the presenting window's `host_focused`), so it is written by
+    /// `FocusRing`/`TableView`'s cursor/an app's ad-hoc focus, and READ ONLY at the two consumption
+    /// points that compute the conjunction (`semantic/projection.zig`'s walk adapter; the visual ink
+    /// site via `Surface.host_focused`/`PixelSurface.host_focused`). Never read directly by a paint
+    /// site or emitted directly onto the wire — that is what `State.focused` (the derived conjunction)
+    /// is for.
+    focused: bool = false,
     actions: []const Action = &.{},
     observe_cap: Cap = PUBLIC, // a viewer needs this cap to see the node at all (PUBLIC = always)
     tombstone: bool = false, // if unobservable, emit an opaque seal instead of omitting

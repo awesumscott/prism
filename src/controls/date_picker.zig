@@ -134,7 +134,7 @@ pub const DatePicker = struct {
         const border = s.theme.color(.border);
 
         // Header row: "YYYY-MM-DD" in accent if focused, fg otherwise
-        const hdr_col: Color = if (c.sem_state.focused) accent else base;
+        const hdr_col: Color = if (c.focused and s.host_focused) accent else base;
         var buf: [10]u8 = undefined;
         const date_str = std.fmt.bufPrint(&buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{
             self.calendar.year,
@@ -196,7 +196,7 @@ pub const DatePicker = struct {
 
         // 3) The formatted date text, inked fg (accent when focused), inset by the bevel + pad.
         const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
-        const txt_col: Color = if (c.sem_state.focused) theme.color(.accent) else base;
+        const txt_col: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else base;
         const txt_rgba = painter.resolveColor(txt_col, false);
         var buf: [10]u8 = undefined;
         const date_str = std.fmt.bufPrint(&buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{

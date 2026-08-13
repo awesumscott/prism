@@ -148,7 +148,7 @@ pub const ComboBox = struct {
         const r = c.rect;
         const end = r.x +| r.w;
         const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-        const col: Color = if (c.sem_state.focused) s.theme.color(.accent) else base;
+        const col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
         // Draw selected item text, then a space, then the "▼" dropdown marker.
         const text = self.selectedText();
         var x = render.drawText(s, r.x, r.y, end, text, col);
@@ -217,7 +217,7 @@ pub const ComboBox = struct {
         );
 
         // 4) Focus ring around the whole control when focused.
-        if (c.sem_state.focused) {
+        if (c.focused and painter.ps.host_focused) {
             const ring = painter.resolveColor(theme.color(.accent), false);
             painter.focusRing(r, ring, m.focus_ring_inset);
         }

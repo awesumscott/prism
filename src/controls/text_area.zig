@@ -360,7 +360,8 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             if (r.w == 0 or r.h == 0) return;
             const end = r.x +| r.w;
             const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-            const col: Color = if (c.sem_state.focused) s.theme.color(.accent) else base;
+            const focused = c.focused and s.host_focused;
+            const col: Color = if (focused) s.theme.color(.accent) else base;
             const rows_avail: u16 = r.h;
             for (0..self.num_lines) |ri| {
                 if (ri >= rows_avail) break;
@@ -368,7 +369,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
                 const line = self.lineSlice(ri);
                 const x_after = render.drawText(s, r.x, y, end, line, col);
                 // Draw caret on the active row when focused
-                if (c.sem_state.focused and ri == self.caret_row and x_after < end) {
+                if (focused and ri == self.caret_row and x_after < end) {
                     _ = render.drawText(s, x_after, y, end, "|", s.theme.color(.accent));
                 }
             }
@@ -398,7 +399,8 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             // 3) Each active line, stacked by the pixel line height, inset by the bevel + pad. fg unfocused,
             //    accent focused. Caret `|` after the active row's text when focused.
             const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
-            const text_color: Color = if (c.sem_state.focused) theme.color(.accent) else base;
+            const focused = c.focused and painter.ps.host_focused;
+            const text_color: Color = if (focused) theme.color(.accent) else base;
             const text_rgba = painter.resolveColor(text_color, false);
             const caret_rgba = painter.resolveColor(theme.color(.accent), false);
             const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
@@ -411,14 +413,14 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
                 if (ty +| lh > inner_bottom) break; // past the inner field
                 const line = self.lineSlice(ri);
                 painter.drawText(x0, ty, line, text_rgba, bg_rgba);
-                if (c.sem_state.focused and ri == self.caret_row) {
+                if (focused and ri == self.caret_row) {
                     const text_w = @as(u32, painter.ps.metrics.textWidth(null, line));
                     painter.drawText(x0 +| text_w, ty, "|", caret_rgba, bg_rgba);
                 }
             }
 
             // 4) Focus ring.
-            if (c.sem_state.focused) {
+            if (focused) {
                 const ring = painter.resolveColor(theme.color(.accent), false);
                 painter.focusRing(r, ring, m.focus_ring_inset);
             }
@@ -590,7 +592,7 @@ test "TextArea: renders all lines; caret on active row when focused" {
     ta.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     var s = try Surface.init(testing.allocator, 20, 5);
     defer s.deinit(testing.allocator);
-    ta.control.sem_state.focused = true;
+    ta.control.focused = true;
     ta.control.render(&s);
     // Row 0: "Hi" (no caret — not the active row)
     try testing.expectEqualStrings("H", s.at(0, 0).glyph());

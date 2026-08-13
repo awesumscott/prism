@@ -121,7 +121,7 @@ pub const Checkbox = struct {
         // Theme-resolved: focus → accent, otherwise the theme's fg (an explicit per-instance `fg`
         // override, ≠ .default, still wins).
         const base: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-        const col: Color = if (c.sem_state.focused) s.theme.color(.accent) else base;
+        const col: Color = if (c.focused and s.host_focused) s.theme.color(.accent) else base;
         const m = self.currentMarks();
         const box = if (self.checked) m.on else m.off;
 
@@ -176,7 +176,7 @@ pub const Checkbox = struct {
         painter.sunkenFrame(box_rect, light, dark, m.bevel_width);
 
         // 2) The check glyph — a `✓` (proportional/cell) inside the box when checked, in the fg/accent.
-        const mark_color: Color = if (c.sem_state.focused) theme.color(.accent) else if (self.fg == .default) theme.color(.fg) else self.fg;
+        const mark_color: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else if (self.fg == .default) theme.color(.fg) else self.fg;
         const mark_rgba = painter.resolveColor(mark_color, false);
         if (self.checked) {
             const inset = @as(u32, m.bevel_width) +| 1;
@@ -190,7 +190,7 @@ pub const Checkbox = struct {
         painter.drawText(label_x, label_y, self.label, mark_rgba, bg_rgba);
 
         // 4) Focus ring around the whole control when focused.
-        if (c.sem_state.focused) {
+        if (c.focused and painter.ps.host_focused) {
             const ring = painter.resolveColor(theme.color(.accent), false);
             painter.focusRing(r, ring, m.focus_ring_inset);
         }
@@ -449,7 +449,7 @@ test "Checkbox native paint: focused draws a focus ring in the accent color" {
     var ps = try PixelSurface.init(testing.allocator, 80, 16);
     defer ps.deinit(testing.allocator);
     var cb = Checkbox.init("On", false);
-    cb.control.sem_state.focused = true;
+    cb.control.focused = true;
     paintCb(&cb, &ps, 80, 16);
     const accent = rgbaOf(.yellow);
     var found = false;
