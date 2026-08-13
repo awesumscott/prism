@@ -8,6 +8,18 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — `runOpts`: an `on_tick` pump + configurable quit keys on the terminal loop (2026-08-13)
+`backends/terminal.zig` gains `RunOptions { on_tick, tick_ctx, quit_keys }` and `runOpts(root,
+focus_items, opts)`; `run` delegates with the defaults, byte-for-byte behavior-unchanged for every
+existing caller. `on_tick` fires once per loop iteration (bounded by `readByte`'s ~100 ms poll
+window) — the side-channel pump a networked app needs to drain a socket/queue inside the loop; a
+control mutated from the tick invalidates exactly like a key, so the next frame paints it with no
+extra plumbing. `quit_keys` (default `{'q', 3}` — the historical pair) lets an app whose input line
+must be able to TYPE `q` (a chat, an editor) narrow quitting to Ctrl-C; a lone Escape still quits
+via the decoder's no-continuation resolution. First consumer: the Enix repo's `commlink`
+cross-platform chat tester (`tools/commlink` — its win32/linux host legs run this loop; verified
+live cross-stack win32↔WSL). Gate: host `zig build test` + the win-gnu cross-build, both green.
+
 ## prism — the focus projection gate + the tree-local bit leaves the wire `State` (2026-08-13)
 Tracker 01KZTV4VN/01KZTTZMA, `docs/focus-model.md` (now `[built]`). `semanticView` gains `ViewCtx { caps,
 host_focused }` (`host_focused` carries no default — every call site is a compile error until it states

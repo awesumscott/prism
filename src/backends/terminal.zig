@@ -15,12 +15,33 @@ pub const Terminal = switch (builtin.os.tag) {
     else => @import("term_posix.zig").Terminal, // linux, macos, *bsd
 };
 
+/// Options for `runOpts` — everything `run` defaults.
+pub const RunOptions = struct {
+    /// Called once per loop iteration (bounded by `readByte`'s ~100 ms poll window): the app's
+    /// side-channel pump — poll a socket, drain a queue, refresh a status line. Mutating a control
+    /// (append/invalidate) marks the next frame dirty exactly like a key would, so whatever the
+    /// tick produced paints on the following iteration with no extra plumbing. The first networked
+    /// consumer is commlink (the Enix repo's cross-platform chat tester).
+    on_tick: ?*const fn (ctx: ?*anyopaque) void = null,
+    tick_ctx: ?*anyopaque = null,
+    /// Raw bytes that quit the loop. The default keeps `run`'s historical `q`/Ctrl-C; an app whose
+    /// input line must be able to TYPE `q` (a chat, an editor) narrows this to Ctrl-C alone. A lone
+    /// Escape always quits (it's the decoder's no-continuation resolution, not a member of this set).
+    quit_keys: []const u8 = &.{ 'q', 3 },
+};
+
 /// Drive an interactive app to quit. Owns the terminal (raw mode + alt-screen), then loops:
 /// lay-out→render→minimal-diff→present→swap over `root` (only when something is dirty — an idle tick
 /// paints nothing), routing Tab/arrows to `focus_items` and Enter/Space to the focused control's
 /// cap-checked action. Re-sized each frame. `q`/Esc/Ctrl-C quits. The caller builds the tree + the focus
 /// order (typically a View's `root()` + its `focus_items`); this owns the terminal + the loop.
 pub fn run(root: *prism.Control, focus_items: []const *prism.Control) !void {
+    return runOpts(root, focus_items, .{});
+}
+
+/// `run` with the defaults overridable (`RunOptions`): a per-iteration `on_tick` pump and a
+/// configurable quit-key set. Same loop, same ownership.
+pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: RunOptions) !void {
     const alloc = std.heap.page_allocator;
     var term = try Terminal.init();
     defer term.deinit();
@@ -38,6 +59,7 @@ pub fn run(root: *prism.Control, focus_items: []const *prism.Control) !void {
     var last_h = term.h;
 
     while (true) {
+        if (opts.on_tick) |tick| tick(opts.tick_ctx);
         term.querySize();
         if (term.w != last_w or term.h != last_h) {
             front.deinit(alloc);
@@ -68,7 +90,7 @@ pub fn run(root: *prism.Control, focus_items: []const *prism.Control) !void {
         }
 
         if (term.readByte()) |k| {
-            if (k == 'q' or k == 3) break; // q / Ctrl-C
+            if (std.mem.indexOfScalar(u8, opts.quit_keys, k) != null) break; // default: q / Ctrl-C
             // Drive the shared `enix_term.Decoder` for the ESC/CSI state machine instead of hand-rolling
             // it here. A fresh decoder per top-level key (not persisted across outer-loop iterations)
             // keeps the exact same SYNCHRONOUS read-ahead timing the hand-rolled version had — draining
