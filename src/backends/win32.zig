@@ -113,6 +113,7 @@ extern "user32" fn LoadCursorW(HINSTANCE, LPCWSTR) callconv(.winapi) HCURSOR;
 extern "user32" fn SetWindowTextW(HWND, [*:0]const u16) callconv(.winapi) BOOL;
 extern "user32" fn GetWindowTextW(HWND, [*]u16, i32) callconv(.winapi) i32;
 extern "user32" fn GetClientRect(HWND, *RECT) callconv(.winapi) BOOL;
+extern "user32" fn GetWindowRect(HWND, *RECT) callconv(.winapi) BOOL;
 extern "user32" fn SendMessageW(HWND, UINT, WPARAM, LPARAM) callconv(.winapi) LRESULT;
 extern "user32" fn MoveWindow(HWND, i32, i32, i32, i32, BOOL) callconv(.winapi) BOOL;
 extern "user32" fn SetWindowPos(HWND, HWND, i32, i32, i32, i32, UINT) callconv(.winapi) BOOL;
@@ -1158,6 +1159,7 @@ fn layoutPx(mc: *const WinMeasureCtx) prism.LayoutContext {
         .unit_w = mc.char_w,
         .unit_h = mc.line_h,
         .pixel = &win32_pixel_metrics, // native projection → per-control bevel/pad chrome in measure
+        .statusbar_is_chrome = true, // msctls_statusbar32 CCS_BOTTOM auto-docks OUTSIDE the laid-out area — its in-tree slot collapses and layoutTree() shrinks the client rect by the LIVE bar height instead (the dead-band fix, 2026-08-14)
     };
 }
 
@@ -2783,6 +2785,12 @@ pub const Window = struct {
         self.measure_ctx = primeMeasureFont();
         self.layoutTree();
         try self.realize(root);
+        // First-present correction for the status-bar chrome: the pre-realize layoutTree had no bar
+        // HWND to measure (statusBarChromeH() == 0), so the tree was laid out one bar-height too
+        // tall. Now that realize created the bar (the OS sized it), re-lay and move everything into
+        // the client-minus-bar rect. One extra pass, only when a bar exists; no visible flicker —
+        // nothing painted between realize and this correction.
+        if (self.statusBarChromeH() != 0) self.relayout();
         // The realize pass paints the initial state; clear render-dirty so the first `sync()` tick is a
         // no-op (every control starts `needs_render = true`).
         for (self.widgets[0..self.n_widgets]) |e| e.control.needs_render = false;
@@ -2793,13 +2801,34 @@ pub const Window = struct {
         var rc: RECT = undefined;
         _ = GetClientRect(self.hwnd, &rc);
         const w: u16 = @intCast(@max(0, rc.right - rc.left));
-        const h: u16 = @intCast(@max(0, rc.bottom - rc.top));
+        var h: u16 = @intCast(@max(0, rc.bottom - rc.top));
+        // The native status bar is WINDOW CHROME (CCS_BOTTOM: it auto-docks at the true client
+        // bottom and ignores any layout rect). Its in-tree slot measures 0 (`statusbar_is_chrome`),
+        // and the tree is laid out in client-minus-bar so the bottom-most laid-out control sits
+        // directly ABOVE the real bar. Both halves together kill the dead band the dock's unused
+        // slot left between the prompt row and the bar (the 2026-08-14 commlink eyeball). The LIVE
+        // HWND height is authoritative (DPI-correct); before the bar is realized this subtracts 0 —
+        // `present` runs a correcting relayout right after `realize` for that first pass.
+        h -= self.statusBarChromeH();
         _ = root.measure(.{ .w = w, .h = h }, layoutPx(&self.measure_ctx));
         root.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
         if (debug_layout) {
             std.debug.print("[layout] client {d}x{d} line_h={d} char_w={d}\n", .{ w, h, self.measure_ctx.line_h, self.measure_ctx.char_w });
             dumpRects(root, 0);
         }
+    }
+
+    /// Height of the realized native status bar HWND (0 when the tree carries none, or before it
+    /// is realized). GetWindowRect on the bar — the OS sized it, so this is DPI-true.
+    fn statusBarChromeH(self: *Window) u16 {
+        for (self.widgets[0..self.n_widgets]) |e| {
+            if (e.kind == .statusbar) {
+                var wr: RECT = undefined;
+                if (GetWindowRect(e.hwnd, &wr) != 0) return @intCast(@max(0, wr.bottom - wr.top));
+                return 0;
+            }
+        }
+        return 0;
     }
 
     fn realize(self: *Window, c: *prism.Control) !void {

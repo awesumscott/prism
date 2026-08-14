@@ -79,6 +79,11 @@ pub const StatusBar = struct {
     // A status bar is one row tall and spans the offered width (it docks across the bottom of its host).
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         _ = c;
+        if (avail.h == 0) return .{ .w = 0, .h = 0 }; // the zero-height contract, before any branch
+        // OS-chrome projection (win32): the real bar auto-docks OUTSIDE the laid-out area and the
+        // backend shrinks the layout rect by its height — an in-tree slot here would be a dead band
+        // of padding above the real bar (LayoutContext.statusbar_is_chrome doc). Collapse it.
+        if (ctx.statusbar_is_chrome) return .{ .w = avail.w, .h = 0 };
         // Bevel-inclusive height in native (the sunken top edge + pad must not eat the pane text — the
         // metal "status text cut in half" bug); cell projection still resolves to one row (line_height).
         return .{ .w = avail.w, .h = ctx.nativeControlH(avail.h) };
@@ -168,6 +173,25 @@ test "StatusBar: one row tall, spans the offered width" {
     try testing.expectEqual(@as(u16, 60), d.w); // spans the width
     try testing.expectEqual(@as(u16, 1), d.h); // one cell row in the cell projection
     try testing.expectEqual(@as(u16, 0), sb.control.measure(.{ .w = 60, .h = 0 }, core.layout.cell).h);
+}
+
+test "StatusBar: statusbar_is_chrome collapses the in-tree slot; every other projection keeps its row (both directions)" {
+    const panes = [_][]const u8{ "a", "b" };
+    var sb = StatusBar.init(&panes);
+    // OS-chrome projection (win32): the real bar auto-docks OUTSIDE the laid-out area, so the
+    // in-tree slot must be 0 — a nonzero slot here is the dead band between the bottom-most
+    // control and the real bar (the 2026-08-14 commlink eyeball).
+    var chrome_ctx = core.layout.cell;
+    chrome_ctx.statusbar_is_chrome = true;
+    const d = sb.control.measure(.{ .w = 60, .h = 24 }, chrome_ctx);
+    try testing.expectEqual(@as(u16, 0), d.h);
+    try testing.expectEqual(@as(u16, 60), d.w); // still spans (the dock's cross-extent math sees a real width)
+    // The zero-height contract precedes the branch.
+    try testing.expectEqual(@as(u16, 0), sb.control.measure(.{ .w = 60, .h = 0 }, chrome_ctx).h);
+    // The POSITIVE direction: a non-chrome projection is untouched by the flag's existence — the
+    // cell row survives (the software-pixel projections likewise keep their in-tree chrome-
+    // inclusive row; they carry PixelMetrics but leave the flag false).
+    try testing.expectEqual(@as(u16, 1), sb.control.measure(.{ .w = 60, .h = 24 }, core.layout.cell).h);
 }
 
 test "StatusBar: maps to WidgetKind.statusbar, descriptor carries the pane texts in items" {

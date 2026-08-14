@@ -45,6 +45,15 @@ pub const LayoutContext = struct {
     /// vertical room their bevel frame + padding need (the "sliver button" fix — rendering-projections.md
     /// §"The native-widget arc"). Cell projection leaves this null and is UNTOUCHED by this field.
     pixel: ?*const PixelMetrics = null,
+    /// True ONLY in a projection whose status bar is OS-SUPPLIED WINDOW CHROME that positions itself
+    /// outside the laid-out area (win32's msctls_statusbar32: CCS_BOTTOM auto-docks at the true client
+    /// bottom and ignores any rect the layout assigns). `StatusBar.measure` then collapses its in-tree
+    /// slot to 0 and the backend lays the tree out in client-minus-bar — the standard win32 shape.
+    /// Without BOTH halves, the dock reserves a slot the bar never occupies: a dead band of padding
+    /// between the bottom-most laid-out control and the real bar (the 2026-08-14 win32 commlink
+    /// eyeball). Distinct from `pixel != null` on purpose: the software-pixel projections (the Enix
+    /// windowed face) carry PixelMetrics but DRAW their bar in-tree, so they leave this false.
+    statusbar_is_chrome: bool = false,
 
     /// Natural display width of `str` in this projection's unit. Delegates to `textWidthFn` with
     /// the per-projection `text_ctx` opaque — callers use this method and are insulated from the

@@ -8,6 +8,21 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — the native status bar is window chrome: the dead-band fix (2026-08-14)
+Scott's win32 commlink eyeball (the 01KZZ6HW4 check): no overlap — the opposite, a ~2-row dead
+band between the prompt row and the bar. Root cause, measured via `--layout-debug` rect dumps: the
+dock reserved a `nativeControlH` bottom slot for the StatusBar control, but `msctls_statusbar32`
+(CCS_BOTTOM) IGNORES its assigned rect and auto-docks at the true client bottom — so the reserved
+slot was pure dead space and the bar drew over the Border's bottom margin below it. Fix, the
+standard win32 shape: `LayoutContext.statusbar_is_chrome` (set ONLY by the win32 backend — the
+software-pixel projections carry PixelMetrics but draw their bar in-tree and leave it false),
+`StatusBar.measure` collapses its slot to 0 under it, and `layoutTree` lays the tree out in
+client-minus-live-bar-height (`GetWindowRect` on the bar HWND — DPI-true; `present` runs one
+correcting relayout after the first `realize` since the pre-realize pass has no HWND to measure).
+Verified by before/after rect dumps (656x473 → layout area 656x453 with the OS bar at 453..473,
+prompt row directly above at the Border's symmetric inset) + the both-directions measure unit test.
+Gate: host tests + the windows-gnu cross-build, green.
+
 ## prism — the prompt-line + log contracts: TextInput `on_submit`/native Enter readback, TextArea log stance (2026-08-14)
 Tracker 01KZYVNDZ + 01KZYVNE8 (the commlink standard-controls rework — Scott's ruling after the
 custom-console shape burned two live sessions). Three pieces:
