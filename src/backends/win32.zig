@@ -3478,11 +3478,24 @@ pub const Window = struct {
     }
 
     /// Route a neutral key code through the focus ring (no ring installed ⇒ inert, the pre-existing
-    /// click-only native mode). A consumed key dirtied a control, so push it NOW — a keystroke's echo
-    /// shouldn't wait out the sync timer's cadence.
+    /// click-only native mode). The focused owner-draw entry is then invalidated UNCONDITIONALLY:
+    /// a composite may hide its internals from `children()` (Repl's embedded Console — "not a
+    /// separate tree node"), so neither the root flag NOR the subtree walk can see the keystroke's
+    /// dirt; the focus target is known right here, which is the one place the blindness is
+    /// bridgeable (found live: typed text in the commlink win GUI stayed invisible until Enter
+    /// dirtied the composite root). A repaint on an ignored key is a wasted DIB blit, not a bug.
     fn routeKey(self: *Window, key: u21) void {
         const ring = self.focus_ring orelse return;
-        if (ring.handleKey(key)) self.sync();
+        _ = ring.handleKey(key);
+        if (ring.focused()) |f| {
+            for (self.widgets[0..self.n_widgets]) |e| {
+                if (e.owner_draw and e.control == f) {
+                    _ = InvalidateRect(e.hwnd, null, 1);
+                    break;
+                }
+            }
+        }
+        self.sync();
     }
 
     /// A child widget sent a WM_COMMAND: `id` = its control id, `notify` = the HIWORD notification code.
