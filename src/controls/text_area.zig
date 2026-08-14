@@ -449,12 +449,22 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             const text_rgba = painter.resolveColor(text_color, false);
             const caret_rgba = painter.resolveColor(theme.color(.accent), false);
             const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);
-            const lh = @as(u32, painter.ps.metrics.line_height);
+            const lh = @as(u32, @max(1, painter.ps.metrics.line_height));
             const x0 = r.x +| pad;
             const inner_bottom = r.y +| r.h -| pad;
-            var ri: usize = 0;
+            // follow_tail (the LOG stance) — the PIXEL face's tail window, mirroring renderFn's:
+            // this loop was top-anchored from line 0, so a log taller than the field never showed
+            // its newest lines (found live on the Enix -w face — the cell-face fix alone didn't
+            // cover the windowed-pixel present, and the win32 native EDIT masked it there).
+            const inner_h = (r.h -| pad -| pad);
+            const cap_lines: usize = @max(1, inner_h / lh);
+            const first: usize = if (self.follow_tail and self.num_lines > cap_lines)
+                self.num_lines - cap_lines
+            else
+                0;
+            var ri: usize = first;
             while (ri < self.num_lines) : (ri += 1) {
-                const ty = r.y +| pad +| @as(u32, @intCast(ri)) *| lh;
+                const ty = r.y +| pad +| @as(u32, @intCast(ri - first)) *| lh;
                 if (ty +| lh > inner_bottom) break; // past the inner field
                 const line = self.lineSlice(ri);
                 painter.drawText(x0, ty, line, text_rgba, bg_rgba);
@@ -784,6 +794,43 @@ test "TextArea native paint: a SUNKEN frame — shadow top/left, lit bottom/righ
     const shadow = pixel_surface.shade(light, pixel_surface.bevel_shadow_pct);
     try testing.expectEqual(shadow, ps.get(0, 0)); // top-left → calculated shadow (sunken)
     try testing.expectEqual(light, ps.get(63, 47)); // bottom-right → lit
+}
+
+test "TextArea native paint: follow_tail windows onto the tail when lines exceed the field" {
+    // 10 lines cannot fit a 48px field minus bevel+pad chrome at any line_height ≥ 8, so the tail
+    // window must engage — asserted as PAINT DIVERGENCE between the two stances on identical
+    // content (identical output = the window silently didn't engage, the exact shipped bug: the
+    // CELL face windowed while this pixel face stayed top-anchored, and only the cell face had a
+    // test — the Enix -w log then never scrolled live).
+    var ta = TextArea.init();
+    ta.control.native_paint = true;
+    ta.control.rect = .{ .x = 0, .y = 0, .w = 64, .h = 48 };
+    for ([_][]const u8{ "a", "b", "c", "d", "e", "f", "g", "h", "i", "j" }) |l| ta.appendLine(l);
+
+    var ps_top = try PixelSurface.init(testing.allocator, 64, 48);
+    defer ps_top.deinit(testing.allocator);
+    var p1 = PixelPainter.init(&ps_top, .{ .x = 0, .y = 0, .w = 64, .h = 48 });
+    ta.follow_tail = false;
+    ta.control.paint(&p1, ta.control.rect, &native_test_theme);
+
+    var ps_tail = try PixelSurface.init(testing.allocator, 64, 48);
+    defer ps_tail.deinit(testing.allocator);
+    var p2 = PixelPainter.init(&ps_tail, .{ .x = 0, .y = 0, .w = 64, .h = 48 });
+    ta.follow_tail = true;
+    ta.control.paint(&p2, ta.control.rect, &native_test_theme);
+
+    var differs = false;
+    var y: u32 = 0;
+    outer: while (y < 48) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 64) : (x += 1) {
+            if (!std.meta.eql(ps_top.get(x, y), ps_tail.get(x, y))) {
+                differs = true;
+                break :outer;
+            }
+        }
+    }
+    try testing.expect(differs);
 }
 
 test "TextArea native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {

@@ -31,6 +31,13 @@ custom-console shape burned two live sessions). Three pieces:
   fill/grow/drop/truncate, follow_tail tail-window vs top-anchored default.
 Gate: host `zig build test` + the win-gnu cross-build, green. First consumer: commlink (all
 faces); the Enix `-w` face metal-verified same day (live prompt echo + Enter→log on the panel).
+FOLLOW-UP same day (Scott's live report — the Enix log didn't scroll): `follow_tail` had been
+wired into the CELL render only, but the Enix `-w` window presents through the windowed-PIXEL
+path, whose `paintFn` line loop was top-anchored — and only the cell face had a test, so the gap
+shipped invisibly (the win32 native EDIT masked it there). `paintFn` now tail-windows identically,
+with a paint-divergence host test (same content, both stances, outputs MUST differ once lines
+exceed the field — the test shape that would have caught the shipped gap). Metal-verified: a
+40-message flood shows its tail pinned to the bottom of the panel log.
 
 ## prism — win32 native mode grows its input half: FocusRing keyboard routing + `Window.on_tick` (2026-08-13)
 Tracker 01KZYA166 (the commlink win GUI face). Native mode could paint a cell-composite (`owner_draw`
