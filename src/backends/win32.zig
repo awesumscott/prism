@@ -2526,6 +2526,23 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
     };
 }
 
+/// Layout probe (off by default): a host app sets this (e.g. a `--layout-debug` flag) to dump the
+/// arranged rect tree to stderr on every present/relayout — the measured answer to "which rect is
+/// wrong" when native geometry misbehaves on a machine you can't attach to (console-subsystem exes
+/// show stderr in the launching terminal).
+pub var debug_layout: bool = false;
+
+fn dumpRects(c: *prism.Control, depth: usize) void {
+    const pad = "                                ";
+    const r = c.rect;
+    const d = c.desired;
+    std.debug.print("[layout] {s}rect x={d} y={d} w={d} h={d} (desired {d}x{d}, od={}, widget={})\n", .{
+        pad[0..@min(depth * 2, pad.len)], r.x, r.y, r.w, r.h, d.w, d.h,
+        c.vtable.owner_draw,             c.vtable.widget != null,
+    });
+    for (c.vtable.children(c)) |k| dumpRects(k, depth + 1);
+}
+
 pub const Window = struct {
     hwnd: HWND,
     hinst: HINSTANCE,
@@ -2771,6 +2788,10 @@ pub const Window = struct {
         const h: u16 = @intCast(@max(0, rc.bottom - rc.top));
         _ = root.measure(.{ .w = w, .h = h }, layoutPx(&self.measure_ctx));
         root.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
+        if (debug_layout) {
+            std.debug.print("[layout] client {d}x{d} line_h={d} char_w={d}\n", .{ w, h, self.measure_ctx.line_h, self.measure_ctx.char_w });
+            dumpRects(root, 0);
+        }
     }
 
     fn realize(self: *Window, c: *prism.Control) !void {

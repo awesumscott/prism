@@ -423,17 +423,19 @@ pub const font8x16 = BitmapFont{ .cell_w = 8, .cell_h = 16, .glyph = glyph8x16 }
 // swizzle is needed. (A big-endian host would need a byte swap; Enix's native target is x86, win32 is x86/
 // x64 only — asserted by the backend's `comptime` os-tag guard.)
 
-/// The cell-grid dimensions that tile a `w_px × h_px` pixel rect with `font` cells (rounded UP so the
-/// last partial cell still has a row/column to paint into; the pixel blit clips the overhang). Returned as
-/// `{ cols, rows }`. A zero pixel extent ⇒ zero cells.
+/// The cell-grid dimensions that fit INSIDE a `w_px × h_px` pixel rect with `font` cells (rounded
+/// DOWN — every returned row/column is fully paintable). Rounding UP was the original choice ("the
+/// pixel blit clips the overhang") and it was wrong for any bottom/right-anchored content: a
+/// Console/Repl places its INPUT LINE on the last grid row, so a non-multiple rect height clipped
+/// the input line to its top few pixels (found live in the commlink win32 GUI, 2026-08-13). A ≤1-cell
+/// background strip at the edge beats a clipped last row for every real layout. A rect smaller than
+/// one cell ⇒ zero cells (the owner-draw paint early-outs).
 pub fn cellGridFor(w_px: u32, h_px: u32, font: BitmapFont) struct { cols: u16, rows: u16 } {
     const cw = @max(@as(u32, 1), font.cell_w);
     const ch = @max(@as(u32, 1), font.cell_h);
-    const cols = (w_px + cw - 1) / cw;
-    const rows = (h_px + ch - 1) / ch;
     return .{
-        .cols = @intCast(@min(cols, std.math.maxInt(u16))),
-        .rows = @intCast(@min(rows, std.math.maxInt(u16))),
+        .cols = @intCast(@min(w_px / cw, std.math.maxInt(u16))),
+        .rows = @intCast(@min(h_px / ch, std.math.maxInt(u16))),
     };
 }
 
@@ -475,19 +477,21 @@ test "present: blits a cell's glyph into the framebuffer with fg/bg colours" {
     try testing.expectEqual(black, pixels[3 * 16 + 8]);
 }
 
-test "cellGridFor: rounds the cell grid UP to cover a partial last cell" {
-    // 17×9 px with an 8×8 font ⇒ 3 cols (24px ≥ 17), 2 rows (16px ≥ 9) so the overhang still has a cell
+test "cellGridFor: rounds the cell grid DOWN so every row is fully paintable (input-line clip fix)" {
+    // 17×9 px with an 8×8 font ⇒ 2 cols (16px ≤ 17), 1 row (8px ≤ 9): the partial edge becomes a bg
+    // strip, never a clipped row — a Console/Repl's bottom-anchored input line must land on a FULL row.
     const g = cellGridFor(17, 9, font8x8);
-    try testing.expectEqual(@as(u16, 3), g.cols);
-    try testing.expectEqual(@as(u16, 2), g.rows);
-    // exact multiples don't over-allocate a spare row/col
+    try testing.expectEqual(@as(u16, 2), g.cols);
+    try testing.expectEqual(@as(u16, 1), g.rows);
+    // exact multiples fit exactly
     const exact = cellGridFor(16, 8, font8x8);
     try testing.expectEqual(@as(u16, 2), exact.cols);
     try testing.expectEqual(@as(u16, 1), exact.rows);
-    // a zero extent ⇒ zero cells
+    // a zero extent (or smaller than one cell) ⇒ zero cells
     const zero = cellGridFor(0, 0, font8x8);
     try testing.expectEqual(@as(u16, 0), zero.cols);
     try testing.expectEqual(@as(u16, 0), zero.rows);
+    try testing.expectEqual(@as(u16, 0), cellGridFor(7, 7, font8x8).rows);
 }
 
 test "rasterizeToDib: fills a caller buffer as a 0x00RRGGBB DIB (the owner-draw blit source)" {
@@ -635,6 +639,6 @@ test "font8x16: present blits a glyph at the 16-tall cell pitch" {
     const g = cellGridFor(8, 16, font8x16);
     try testing.expectEqual(@as(u16, 1), g.cols);
     try testing.expectEqual(@as(u16, 1), g.rows);
-    // a 17-px-tall rect spills to 2 rows
-    try testing.expectEqual(@as(u16, 2), cellGridFor(8, 17, font8x16).rows);
+    // a 17-px-tall rect still fits only 1 FULL row (floor — the 1px overhang is a bg strip)
+    try testing.expectEqual(@as(u16, 1), cellGridFor(8, 17, font8x16).rows);
 }
