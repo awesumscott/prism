@@ -111,6 +111,7 @@ extern "user32" fn DispatchMessageW(*const MSG) callconv(.winapi) LRESULT;
 extern "user32" fn PostQuitMessage(i32) callconv(.winapi) void;
 extern "user32" fn LoadCursorW(HINSTANCE, LPCWSTR) callconv(.winapi) HCURSOR;
 extern "user32" fn SetWindowTextW(HWND, [*:0]const u16) callconv(.winapi) BOOL;
+extern "user32" fn GetWindowTextW(HWND, [*]u16, i32) callconv(.winapi) i32;
 extern "user32" fn GetClientRect(HWND, *RECT) callconv(.winapi) BOOL;
 extern "user32" fn SendMessageW(HWND, UINT, WPARAM, LPARAM) callconv(.winapi) LRESULT;
 extern "user32" fn MoveWindow(HWND, i32, i32, i32, i32, BOOL) callconv(.winapi) BOOL;
@@ -185,6 +186,13 @@ const ES_AUTOHSCROLL: DWORD = 0x0080;
 const ES_MULTILINE: DWORD = 0x0004; // a multi-line edit (Enter inserts a newline instead of the default action)
 const ES_AUTOVSCROLL: DWORD = 0x0040; // auto-scroll vertically past the visible bottom as the caret advances
 const ES_WANTRETURN: DWORD = 0x1000; // Enter inserts a newline into the control (instead of a dialog default-button)
+const EM_SETSEL: UINT = 0x00B1; // EDIT: set the selection/caret (wParam=start, lParam=end; huge = clamp to end)
+const EM_SCROLLCARET: UINT = 0x00B7; // EDIT: scroll the caret into view (the follow-tail pin)
+const EM_SETREADONLY: UINT = 0x00CF; // EDIT: set/clear ES_READONLY at runtime (the log stance)
+// The `.textarea` sync push scratch: a chat-log TextArea is thousands of bytes CRLF-joined, far past
+// the 512-unit stack idiom every other text push uses. Module-level is safe — sync runs only on the
+// UI/message-loop thread.
+var textarea_wide_buf: [16384]u16 = undefined;
 const PBM_SETRANGE32: UINT = 0x0406; // commctrl: set the progress range as two i32s (wParam=low, lParam=high)
 const PBM_SETPOS: UINT = 0x0402; // commctrl: set the progress position (wParam=pos)
 const PROGRESS_RANGE: i32 = 1000; // we map value 0.0–1.0 onto 0–1000 for smooth fill
@@ -2537,8 +2545,8 @@ fn dumpRects(c: *prism.Control, depth: usize) void {
     const r = c.rect;
     const d = c.desired;
     std.debug.print("[layout] {s}rect x={d} y={d} w={d} h={d} (desired {d}x{d}, od={}, widget={})\n", .{
-        pad[0..@min(depth * 2, pad.len)], r.x, r.y, r.w, r.h, d.w, d.h,
-        c.vtable.owner_draw,             c.vtable.widget != null,
+        pad[0..@min(depth * 2, pad.len)], r.x,                     r.y, r.w, r.h, d.w, d.h,
+        c.vtable.owner_draw,              c.vtable.widget != null,
     });
     for (c.vtable.children(c)) |k| dumpRects(k, depth + 1);
 }
@@ -2884,7 +2892,16 @@ pub const Window = struct {
                 var table_header_hwnd: HWND = null;
                 switch (spec.kind) {
                     .label, .button, .edit, .group => {}, // caption-only: set by the window text already
-                    .textarea => {}, // caption-only, like `.edit` — set by the CreateWindowExW text already
+                    .textarea => {
+                        // Caption set by CreateWindowExW already; apply the LOG stance (01KZYVNE8):
+                        // read_only via the runtime message (no per-kind style fork in mappedClass),
+                        // and an initial tail pin so a pre-populated log opens at its end.
+                        if (spec.read_only) _ = SendMessageW(child, EM_SETREADONLY, 1, 0);
+                        if (spec.follow_tail) {
+                            _ = SendMessageW(child, EM_SETSEL, 0x0FFF_FFFF, 0x0FFF_FFFF);
+                            _ = SendMessageW(child, EM_SCROLLCARET, 0, 0);
+                        }
+                    },
                     .checkbox, .radio => if (spec.checked) {
                         _ = SendMessageW(child, BM_SETCHECK, 1, 0);
                     },
@@ -3352,10 +3369,18 @@ pub const Window = struct {
                     } else |_| {}
                 },
                 .textarea => {
-                    // Same push as `.edit` — `spec.text` is already CRLF-joined by `TextArea.widgetFn`.
-                    var buf: [512]u16 = undefined;
-                    if (toWide(&buf, spec.text)) |wide| {
+                    // Same push as `.edit` — `spec.text` is already CRLF-joined by `TextArea.widgetFn` —
+                    // but through the LARGE module scratch (single UI thread): a chat-log TextArea
+                    // (01KZYVNE8) is thousands of bytes, and the old 512-unit stack buffer made toWide
+                    // FAIL (error, not truncate) ⇒ the push silently vanished once the log grew.
+                    if (toWide(&textarea_wide_buf, spec.text)) |wide| {
                         _ = SetWindowTextW(e.hwnd, wide);
+                        if (spec.follow_tail) {
+                            // The LOG stance: pin the view to the end after every push (caret to the
+                            // text end, then scroll the caret into view — the EDIT idiom).
+                            _ = SendMessageW(e.hwnd, EM_SETSEL, 0x0FFF_FFFF, 0x0FFF_FFFF);
+                            _ = SendMessageW(e.hwnd, EM_SCROLLCARET, 0, 0);
+                        }
                     } else |_| {}
                 },
                 .checkbox, .radio => {
@@ -4164,6 +4189,31 @@ pub const Window = struct {
                     const e = self.popup_shells[idx];
                     acceptCompletionAndDismiss(e.hwnd, e.data);
                     continue;
+                }
+                // Enter on a focused native EDIT (01KZYVNDZ — the prompt-line contract): the OS has
+                // owned the EDIT's live text since realize (the backend's model→HWND push is one-way),
+                // so first read the native text BACK into the model (`Control.set_text`), then
+                // synthesize '\r' through the control's own `on_key` — the exact submit path the cell
+                // face runs (TextInput fires `on_submit` and consumes when set). Consumed ⇒ sync now
+                // (the handler likely cleared the model — push the empty text back to the HWND) and
+                // swallow the message (a single-line EDIT would just beep). Not consumed (no hook) ⇒
+                // fall through, the historical do-nothing Enter.
+                if (self.widgetByHwnd(msg.hwnd)) |e| {
+                    if (e.kind == .edit) {
+                        if (e.control.set_text) |st| {
+                            var wbuf: [1024]u16 = undefined;
+                            const n = GetWindowTextW(msg.hwnd, &wbuf, wbuf.len);
+                            var u8buf: [3072]u8 = undefined; // 1024 UTF-16 units ⇒ ≤ 3072 UTF-8 bytes
+                            const len = std.unicode.utf16LeToUtf8(&u8buf, wbuf[0..@intCast(@max(0, n))]) catch 0;
+                            st(e.control, u8buf[0..len]);
+                        }
+                        if (e.control.on_key) |h| {
+                            if (h(e.control, '\r')) {
+                                self.sync();
+                                continue;
+                            }
+                        }
+                    }
                 }
             }
             // An accelerator match is consumed here (posts WM_COMMAND to the window); otherwise translate +

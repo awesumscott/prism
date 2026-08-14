@@ -162,6 +162,13 @@ pub const NativeWidget = struct {
     kind: WidgetKind,
     text: []const u8 = "",
     checked: bool = false,
+    /// LOG stance for a text-bearing kind (01KZYVNE8, the chat-log contract — TextArea sets both
+    /// from its own fields): `follow_tail` keeps the view pinned to the END after every content
+    /// push (native: EM_SETSEL end + EM_SCROLLCARET after the SetWindowTextW; the cell face windows
+    /// its render to the tail independently); `read_only` realizes the native EDIT with
+    /// EM_SETREADONLY (the cell face's equivalent is simply not focusing the control).
+    follow_tail: bool = false,
+    read_only: bool = false,
     /// Numeric value in [0, 1] (used by ProgressBar + Slider + ScrollBar; ignored by other kinds). Exposed
     /// here so an agent can read the value through the semantic face without casting to the concrete type.
     value: f32 = 0,
@@ -300,6 +307,12 @@ pub const Control = struct {
     // Routed input: a focusable control sets `on_key`; the FocusRing dispatches a keypress to the
     // focused control's handler (returns true if it consumed the key). null ⇒ not interactive.
     on_key: ?*const fn (*Control, key: u21) bool = null,
+    /// Optional model-text injection hook (the native-backend readback seam, 01KZYVNDZ): a backend
+    /// that lets the OS own live text (win32's real EDIT — a one-way model→HWND push otherwise)
+    /// writes the authoritative native text back into the model through this before synthesizing
+    /// the key that acts on it (Enter → the control's own `on_key` submit path). Set by text
+    /// controls at init (TextInput); null for everything else.
+    set_text: ?*const fn (*Control, text: []const u8) void = null,
     // An opaque owner pointer (typically the View that built this control), set at wire time and handed
     // to the control's callbacks (`Action.handler`, `Checkbox.on_change`) so they reach their context
     // without `@fieldParentPtr` position-coupling. null ⇒ no owner.

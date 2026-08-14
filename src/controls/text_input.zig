@@ -76,6 +76,14 @@ pub fn TextInputTyped(comptime cap: usize) type {
         fg: Color = .default,
         /// Optional callback fired on every edit. Receives the current text slice.
         on_change: ?*const fn (*Control, text: []const u8, ctx: ?*anyopaque) void = null,
+        /// Optional submit hook (the prompt-line contract, 01KZYVNDZ): in SINGLE-LINE mode Enter
+        /// fires this with the current text and is CONSUMED (without it Enter passes through to the
+        /// host, the historical behavior — unchanged when unset, and unchanged in multiline mode,
+        /// where Enter keeps inserting '\n'). The handler typically acts on the text then calls
+        /// `setText("")` to clear the prompt. The win32 native face honors the same hook: the
+        /// message pump intercepts VK_RETURN on a focused `.edit` HWND, reads the native text back
+        /// into the model (`Control.set_text`), and fires this — see `pumpUntilClosed`.
+        on_submit: ?*const fn (*Control, text: []const u8, ctx: ?*anyopaque) void = null,
         /// Optional outbound signal. Every edit calls `out_sig.set(current_text)`.
         out_sig: ?*Signal([]const u8) = null,
         /// Multi-line mode. When false (default), Enter passes through; the control is a single visual
@@ -134,8 +142,16 @@ pub fn TextInputTyped(comptime cap: usize) type {
                     .vtable = &vtable,
                     .role = .field,
                     .on_key = onKey,
+                    .set_text = setTextHook,
                 },
             };
+        }
+
+        /// `Control.set_text` adapter — the native-backend readback seam (a win32 EDIT owns its
+        /// live text; the pump injects it here before synthesizing Enter through `onKey`).
+        fn setTextHook(c: *Control, txt: []const u8) void {
+            const self: *Self = @fieldParentPtr("control", c);
+            self.setText(txt);
         }
 
         /// Current text content as a const slice into the inline buffer.
@@ -456,10 +472,16 @@ pub fn TextInputTyped(comptime cap: usize) type {
                     self.clipboardPaste();
                     break :blk true;
                 },
-                '\r', '\n' => blk: { // Enter: pass through in single-line mode; insert '\n' in multi-line mode
-                    if (!self.multiline) break :blk false;
-                    self.replaceSelection("\n");
-                    break :blk true;
+                '\r', '\n' => blk: { // Enter: submit (single-line + on_submit) / pass through / insert '\n' (multiline)
+                    if (self.multiline) {
+                        self.replaceSelection("\n");
+                        break :blk true;
+                    }
+                    if (self.on_submit) |h| {
+                        h(&self.control, self.slice(), self.control.ctx);
+                        break :blk true; // consumed — the prompt-line contract (01KZYVNDZ)
+                    }
+                    break :blk false; // no hook: pass through to the host (historical behavior)
                 },
                 '\t', 0x1B => false, // Tab/Escape: always pass through to caller
                 else => blk: {
@@ -856,6 +878,38 @@ test "TextInput: Enter and Tab are not consumed" {
     var ti = TextInput.init();
     try testing.expect(!ti.control.on_key.?(&ti.control, '\r'));
     try testing.expect(!ti.control.on_key.?(&ti.control, '\t'));
+}
+
+var test_submit_buf: [256]u8 = undefined;
+var test_submit_len: usize = 0;
+var test_submit_count: u32 = 0;
+fn testOnSubmit(_: *Control, txt: []const u8, _: ?*anyopaque) void {
+    test_submit_count += 1;
+    test_submit_len = txt.len;
+    @memcpy(test_submit_buf[0..txt.len], txt);
+}
+
+test "TextInput: on_submit consumes Enter in single-line mode and carries the text; unset passes through" {
+    var ti = TextInput.init();
+    inline for ("hey") |ch| _ = ti.control.on_key.?(&ti.control, ch);
+    // Unset: Enter passes through (the historical single-line behavior — a FocusRing/host acts on it).
+    try testing.expect(!ti.control.on_key.?(&ti.control, '\r'));
+    // Set: Enter fires the hook with the current text and is CONSUMED (the prompt-line contract).
+    test_submit_count = 0;
+    ti.on_submit = testOnSubmit;
+    try testing.expect(ti.control.on_key.?(&ti.control, '\r'));
+    try testing.expectEqual(@as(u32, 1), test_submit_count);
+    try testing.expectEqualStrings("hey", test_submit_buf[0..test_submit_len]);
+    // Multiline mode is untouched by the hook: Enter still inserts '\n', never submits.
+    ti.multiline = true;
+    try testing.expect(ti.control.on_key.?(&ti.control, '\r'));
+    try testing.expectEqual(@as(u32, 1), test_submit_count);
+}
+
+test "TextInput: Control.set_text injects text through the native-readback seam" {
+    var ti = TextInput.init();
+    ti.control.set_text.?(&ti.control, "from-native");
+    try testing.expectEqualStrings("from-native", ti.slice());
 }
 
 var test_change_text_buf: [256]u8 = undefined;

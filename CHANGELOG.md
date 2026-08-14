@@ -8,6 +8,30 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — the prompt-line + log contracts: TextInput `on_submit`/native Enter readback, TextArea log stance (2026-08-14)
+Tracker 01KZYVNDZ + 01KZYVNE8 (the commlink standard-controls rework — Scott's ruling after the
+custom-console shape burned two live sessions). Three pieces:
+- **TextInput `on_submit`** — single-line Enter fires the hook with the current text and is
+  CONSUMED (unset: passes through, the historical behavior; multiline: still inserts `\n`). The
+  win32 native face honors the SAME hook with no new plumbing: `pumpUntilClosed` intercepts
+  VK_RETURN on a focused `.edit` HWND, reads the native text back into the model through the new
+  `Control.set_text` instance hook (`GetWindowTextW` → UTF-8 → `TextInput.setText`; the backend's
+  text push was one-way model→HWND before this), then synthesizes `'\r'` through the control's own
+  `on_key` — the cell face's exact submit path. A consumed submit syncs immediately (the handler
+  typically `setText("")`s, and the push clears the EDIT).
+- **TextArea as a LOG** — `appendLine` (fills the initial empty line, grows, drops the OLDEST at
+  `max_lines` by shifting; truncates at `line_cap`) + two stance flags surfaced through
+  `NativeWidget`: `follow_tail` (cell render windows onto the LAST rows that fit — the cell face
+  had NO viewport at all, a log taller than its rect rendered from the top; native: EM_SETSEL end +
+  EM_SCROLLCARET after every text push and at realize) and `read_only` (native EM_SETREADONLY at
+  realize; the cell-face equivalent is the host not focusing the log). The `.textarea` sync push
+  also moved to a 16K-unit module scratch — the old 512-unit stack buffer made `toWide` FAIL
+  (error, not truncate) once a log grew, silently vanishing the push.
+- Host tests: submit consume/pass-through/multiline, `set_text` injection, appendLine
+  fill/grow/drop/truncate, follow_tail tail-window vs top-anchored default.
+Gate: host `zig build test` + the win-gnu cross-build, green. First consumer: commlink (all
+faces); the Enix `-w` face metal-verified same day (live prompt echo + Enter→log on the panel).
+
 ## prism — win32 native mode grows its input half: FocusRing keyboard routing + `Window.on_tick` (2026-08-13)
 Tracker 01KZYA166 (the commlink win GUI face). Native mode could paint a cell-composite (`owner_draw`
 DIB-blit) and click it (sub-cell hit-test) but had NO character input path at all — typed text only ever

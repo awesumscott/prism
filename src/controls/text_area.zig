@@ -60,6 +60,13 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         caret_col: usize = 0,
         /// Per-instance foreground override; `.default` ⇒ use `s.theme.color(.fg)`.
         fg: Color = .default,
+        /// LOG stance (01KZYVNE8 — the chat-log contract; both default off, the editor behavior):
+        /// `follow_tail` windows the cell render to the LAST rows that fit the rect (an appended
+        /// line is always visible) and tells the native backend to scroll-to-end after each text
+        /// push; `read_only` realizes the native EDIT read-only (cell-face read-only-ness is the
+        /// host simply not putting the log in its focus ring).
+        follow_tail: bool = false,
+        read_only: bool = false,
         /// Optional callback fired on every edit. Receives the control and its opaque ctx.
         on_change: ?*const fn (*Control, ctx: ?*anyopaque) void = null,
         /// Optional outbound signal. Every edit serialises all lines (joined by `\n`) into `sig_buf`
@@ -103,7 +110,38 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
                     pos += 2;
                 }
             }
-            return .{ .kind = .textarea, .text = self.native_buf[0..pos] };
+            return .{
+                .kind = .textarea,
+                .text = self.native_buf[0..pos],
+                .follow_tail = self.follow_tail,
+                .read_only = self.read_only,
+            };
+        }
+
+        /// Append one line at the END (the LOG api, 01KZYVNE8): fills the initial empty line first,
+        /// then grows; at `max_lines` the OLDEST line is dropped (a shift — the log is a ring in
+        /// spirit, an array in storage). Truncates to `line_cap`. Fires the change plumbing like any
+        /// edit (invalidate + on_change + out_sig), so every face repaints/pushes.
+        pub fn appendLine(self: *Self, txt: []const u8) void {
+            const row = blk: {
+                if (self.num_lines == 1 and self.line_len[0] == 0) break :blk 0; // the fresh empty line
+                if (self.num_lines < max_lines) {
+                    self.num_lines += 1;
+                    break :blk self.num_lines - 1;
+                }
+                // Full: drop the oldest (shift every line up one slot).
+                for (1..max_lines) |i| {
+                    @memcpy(self.lines[i - 1][0..self.line_len[i]], self.lines[i][0..self.line_len[i]]);
+                    self.line_len[i - 1] = self.line_len[i];
+                }
+                break :blk max_lines - 1;
+            };
+            const n = @min(txt.len, line_cap);
+            @memcpy(self.lines[row][0..n], txt[0..n]);
+            self.line_len[row] = n;
+            self.caret_row = row;
+            self.caret_col = n;
+            self.notifyChange();
         }
 
         /// Initialise with one empty line.
@@ -363,9 +401,16 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             const focused = c.focused and s.host_focused;
             const col: Color = if (focused) s.theme.color(.accent) else base;
             const rows_avail: u16 = r.h;
-            for (0..self.num_lines) |ri| {
-                if (ri >= rows_avail) break;
-                const y = r.y +| @as(u16, @intCast(ri));
+            // follow_tail (the LOG stance): window the render onto the LAST rows that fit, so an
+            // appended line is always visible. Editor default: top-anchored from row 0, unchanged.
+            const first: usize = if (self.follow_tail and self.num_lines > rows_avail)
+                self.num_lines - rows_avail
+            else
+                0;
+            for (first..self.num_lines) |ri| {
+                const vis = ri - first;
+                if (vis >= rows_avail) break;
+                const y = r.y +| @as(u16, @intCast(vis));
                 const line = self.lineSlice(ri);
                 const x_after = render.drawText(s, r.x, y, end, line, col);
                 // Draw caret on the active row when focused
@@ -433,6 +478,42 @@ pub const TextArea = TextAreaTyped(16, 128);
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+
+test "TextArea: appendLine fills the fresh line, grows, then drops the oldest at capacity" {
+    var ta = TextAreaTyped(3, 8).init();
+    ta.appendLine("a"); // fills the initial empty line — no phantom blank row above the first entry
+    ta.appendLine("b");
+    ta.appendLine("c");
+    try testing.expectEqual(@as(usize, 3), ta.num_lines);
+    try testing.expectEqualStrings("a", ta.lineSlice(0));
+    try testing.expectEqualStrings("c", ta.lineSlice(2));
+    ta.appendLine("d"); // at capacity: "a" drops, everything shifts up
+    try testing.expectEqual(@as(usize, 3), ta.num_lines);
+    try testing.expectEqualStrings("b", ta.lineSlice(0));
+    try testing.expectEqualStrings("d", ta.lineSlice(2));
+    // truncation at line_cap, not overflow
+    ta.appendLine("0123456789");
+    try testing.expectEqualStrings("01234567", ta.lineSlice(2));
+}
+
+test "TextArea: follow_tail windows the cell render onto the LAST rows that fit" {
+    var ta = TextAreaTyped(8, 8).init();
+    ta.follow_tail = true;
+    for ([_][]const u8{ "l0", "l1", "l2", "l3", "l4" }) |l| ta.appendLine(l);
+    var s = try Surface.init(testing.allocator, 4, 3);
+    defer s.deinit(testing.allocator);
+    ta.control.rect = .{ .x = 0, .y = 0, .w = 4, .h = 3 }; // 3 visible rows, 5 lines ⇒ show l2..l4
+    ta.control.render(&s);
+    try testing.expectEqualStrings("2", s.at(1, 0).glyph()); // top visible row = l2, NOT l0
+    try testing.expectEqualStrings("3", s.at(1, 1).glyph());
+    try testing.expectEqualStrings("4", s.at(1, 2).glyph());
+    // editor default (follow_tail off) stays top-anchored — the pre-existing behavior
+    ta.follow_tail = false;
+    var s2 = try Surface.init(testing.allocator, 4, 3);
+    defer s2.deinit(testing.allocator);
+    ta.control.render(&s2);
+    try testing.expectEqualStrings("0", s2.at(1, 0).glyph());
+}
 
 test "TextArea: init has one empty line, caret at (0,0)" {
     const ta = TextArea.init();
