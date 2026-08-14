@@ -8,6 +8,28 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — log scrollback-paging + the terminal host-key seam (2026-08-14)
+Tracker 01KZZ6HWB (Scott's ruling: PgUp/PgDn paging yes; input history no — chat, not shell).
+- **TextArea paging (log stance)**: `page_offset` — lines paged UP from the TAIL (offset-from-tail
+  on purpose: stable under `appendLine`'s drop-oldest eviction; the documented v1 cost is a paged
+  reader's window sliding one line per arrival) — consumed by BOTH software faces (cell render +
+  pixel paint, same clamped math); `pageUp()/pageDown()` stride by the last-seen viewport height
+  and re-pin at the bottom (offset 0 → follow_tail resumes). The win32 native EDIT owns its own
+  scroll state instead: the backend EM_SCROLLs it directly on VK_PRIOR/VK_NEXT (first follow-tail
+  textarea — the one-log consumer shape), and the sync arm's scroll-to-end now GATES on
+  was-already-at-bottom (GetScrollInfo before the text push) so a paged-up reader is never yanked
+  down by an arriving message — the standard chat-log contract, all faces.
+- **enix_term**: `Key.pgup/pgdn` (0xF00C/0xF00D — prism-internal sentinels; wire/display.zig's
+  WIN_SEM lockstep hasn't adopted pgup and is that surface's to extend) + the Decoder's
+  `~`-family parse by parameter VALUE (`ESC[5~`/`6~`; `ESC[15~` — F5 — must never read as PgUp,
+  and a `;`-modifier form is swallowed whole; unit-tested both ways).
+- **terminal.zig `RunOptions.on_key`** — a host-first key hook tried before the loop's default
+  routing on both the ground and VT-sequence paths. commlink's TUI face uses it for PgUp/PgDn (the
+  log is outside the focus ring — no default path could reach it) AND to send Left/Right to the
+  focused input's caret instead of the arrows→focus-move default (arrows-edit, the chat ruling).
+  Null = historical behavior, other consumers untouched.
+Gate: host tests + the windows-gnu cross-build, green (+ Enix -Dtest compile / zig build unit).
+
 ## prism — the native status bar is window chrome: the dead-band fix (2026-08-14)
 Scott's win32 commlink eyeball (the 01KZZ6HW4 check): no overlap — the opposite, a ~2-row dead
 band between the prompt row and the bar. Root cause, measured via `--layout-debug` rect dumps: the

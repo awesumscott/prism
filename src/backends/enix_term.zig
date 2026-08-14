@@ -30,6 +30,13 @@ pub const Key = struct {
     pub const down: u21 = 0xF003;
     pub const left: u21 = 0xF004;
     pub const right: u21 = 0xF005;
+    // 0xF006..0xF00B are TextInput's Home/End/Shift-nav block (text_input.zig header) — the next
+    // free sentinels in prism's 0xF000..0xF00F block are 0xF00C/0xF00D. (wire/display.zig's
+    // WIN_SEM lockstep mapping puts SpecialKey.page_up at a DIFFERENT code (0xF014, outside its
+    // sentinel ceiling) — that automation surface hasn't adopted pgup yet; when it does, the
+    // lockstep is its to extend. These are prism-internal routing sentinels, not the wire's.)
+    pub const pgup: u21 = 0xF00C;
+    pub const pgdn: u21 = 0xF00D;
     pub const esc: u21 = 0x1B;
 };
 
@@ -54,6 +61,10 @@ pub const Io = struct {
 /// ambiguity. `flush` resolves a dangling ESC to Escape when input is known idle.
 pub const Decoder = struct {
     state: enum { ground, esc, csi } = .ground,
+    /// Accumulated CSI parameter VALUE (`ESC[5~` → 5). The VALUE, not the last digit — `ESC[15~`
+    /// (F5) ends in '5' and must never read as PgUp (`ESC[5~`). `null` after a ';' or non-digit
+    /// param byte: a multi-param / modifier sequence is not one we model — swallow it whole.
+    csi_param: ?u16 = 0,
 
     pub const Result = union(enum) {
         key: u21,
@@ -73,6 +84,7 @@ pub const Decoder = struct {
             .esc => {
                 if (b == '[' or b == 'O') {
                     self.state = .csi;
+                    self.csi_param = 0;
                     return .pending;
                 }
                 // ESC followed by an ordinary byte: a lone Escape, and `b` is a fresh ground byte. We can
@@ -83,15 +95,28 @@ pub const Decoder = struct {
                 return .{ .key = Key.esc };
             },
             .csi => {
-                // Skip CSI parameter bytes (digits, ';') until the final byte (0x40..0x7e).
-                if (b >= 0x30 and b <= 0x3f) return .pending; // params/intermediates — keep waiting
+                // Accumulate CSI parameter bytes (digits; ';'/'<'/etc. invalidate) until the final
+                // byte (0x40..0x7e).
+                if (b >= 0x30 and b <= 0x3f) {
+                    if (self.csi_param) |v| {
+                        self.csi_param = if (b >= '0' and b <= '9') v *| 10 +| (b - '0') else null;
+                    }
+                    return .pending; // params/intermediates — keep waiting
+                }
                 self.state = .ground;
                 return switch (b) {
                     'A' => .{ .key = Key.up },
                     'B' => .{ .key = Key.down },
                     'C' => .{ .key = Key.right },
                     'D' => .{ .key = Key.left },
-                    else => .pending, // an unmodeled final (Home/End/F-keys): consumed, yields nothing
+                    // The `~`-terminated family (the kernel's own emissions — src/kernel/input.zig):
+                    // PgUp = `ESC[5~`, PgDn = `ESC[6~`. Matched by parameter VALUE (see csi_param).
+                    '~' => switch (self.csi_param orelse 0) {
+                        5 => .{ .key = Key.pgup },
+                        6 => .{ .key = Key.pgdn },
+                        else => .pending, // Home/End/Del/F-keys: consumed, yields nothing (unmodeled)
+                    },
+                    else => .pending, // an unmodeled final: consumed, yields nothing
                 };
             },
         }
@@ -181,6 +206,37 @@ test "Decoder: ESC O <final> form, parameterized CSI, and a lone ESC via flush" 
     try testing.expect(d.feed(0x1b) == .pending);
     try testing.expectEqual(Key.esc, d.flush().?);
     try testing.expect(d.flush() == null); // idempotent once resolved
+}
+
+test "Decoder: `~`-family decodes by parameter VALUE — PgUp/PgDn land; F5 (15~) is NOT PgUp; Ctrl-PgUp (5;5~) is swallowed" {
+    var d = Decoder{};
+    // PgUp = ESC [ 5 ~ (the kernel's own emission, src/kernel/input.zig).
+    _ = d.feed(0x1b);
+    _ = d.feed('[');
+    try testing.expect(d.feed('5') == .pending);
+    try testing.expectEqual(Key.pgup, d.feed('~').key);
+    // PgDn = ESC [ 6 ~.
+    _ = d.feed(0x1b);
+    _ = d.feed('[');
+    _ = d.feed('6');
+    try testing.expectEqual(Key.pgdn, d.feed('~').key);
+    // The trap this parse exists for: F5 = ESC [ 1 5 ~ — its LAST DIGIT is '5', but the parameter
+    // VALUE is 15, so it must NOT decode as PgUp (a last-byte match would).
+    _ = d.feed(0x1b);
+    _ = d.feed('[');
+    _ = d.feed('1');
+    _ = d.feed('5');
+    try testing.expect(d.feed('~') == .pending); // unmodeled: consumed, yields nothing
+    // A modifier form (ESC [ 5 ; 5 ~, Ctrl-PgUp): the ';' invalidates the single-param value —
+    // swallowed whole rather than misread as a bare PgUp.
+    _ = d.feed(0x1b);
+    _ = d.feed('[');
+    _ = d.feed('5');
+    _ = d.feed(';');
+    _ = d.feed('5');
+    try testing.expect(d.feed('~') == .pending);
+    // And the decoder is back in ground: the next plain byte passes straight through.
+    try testing.expectEqual(@as(u21, 'x'), d.feed('x').key);
 }
 
 const Cap = struct {

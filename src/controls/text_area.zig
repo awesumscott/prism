@@ -67,6 +67,19 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         /// host simply not putting the log in its focus ring).
         follow_tail: bool = false,
         read_only: bool = false,
+        /// Log scrollback-paging (01KZZ6HWB): how many lines the viewport is paged UP from the tail
+        /// (0 = pinned to the tail — the plain follow_tail behavior). Offset-from-TAIL on purpose:
+        /// it is stable under `appendLine`'s drop-oldest eviction (an absolute first-line anchor
+        /// would slide as the ring shifts); the accepted v1 cost is that new arrivals shift a
+        /// paged-up reader's window by one line each. Consumed by BOTH software faces (cell render
+        /// + pixel paint); the win32 native EDIT owns its own scroll state instead (the backend
+        /// EM_SCROLLs it directly — the TextInput one-way-model precedent). Only meaningful under
+        /// `follow_tail` (the log stance; the editor default has no viewport scrolling at all).
+        page_offset: usize = 0,
+        /// Viewport height in LINES as last seen by a software render/paint pass — what one PgUp/
+        /// PgDn stride means. Written by renderFn/paintFn (scratch-state mutation through *const,
+        /// the widgetFn/ScrollViewer precedent); 0 until the first pass (pageUp strides ≥1 anyway).
+        last_view_rows: usize = 0,
         /// Optional callback fired on every edit. Receives the control and its opaque ctx.
         on_change: ?*const fn (*Control, ctx: ?*anyopaque) void = null,
         /// Optional outbound signal. Every edit serialises all lines (joined by `\n`) into `sig_buf`
@@ -142,6 +155,25 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             self.caret_row = row;
             self.caret_col = n;
             self.notifyChange();
+        }
+
+        /// Page the log viewport up one viewport-stride (the host routes PgUp here — a log is
+        /// read-only and outside the focus ring, so the key arrives via the host, never on_key).
+        /// Clamped so the window never pages above the first line. Software faces only (see
+        /// `page_offset`); the win32 native EDIT is EM_SCROLLed by the backend instead.
+        pub fn pageUp(self: *Self) void {
+            const stride = @max(1, self.last_view_rows);
+            const max_off = self.num_lines -| stride; // top-most window: first line visible
+            self.page_offset = @min(self.page_offset +| stride, max_off);
+            self.control.invalidate(.visual);
+        }
+
+        /// Page the log viewport down one viewport-stride; reaching (or passing) the tail re-pins
+        /// it (`page_offset` 0 → plain follow_tail resumes and new arrivals stay visible).
+        pub fn pageDown(self: *Self) void {
+            const stride = @max(1, self.last_view_rows);
+            self.page_offset -|= stride;
+            self.control.invalidate(.visual);
         }
 
         /// Initialise with one empty line.
@@ -393,7 +425,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         }
 
         fn renderFn(c: *const Control, s: *Surface) void {
-            const self: *const Self = @fieldParentPtr("control", c);
+            const self: *Self = @constCast(@fieldParentPtr("control", c)); // last_view_rows scratch write (the widgetFn precedent)
             const r = c.rect;
             if (r.w == 0 or r.h == 0) return;
             const end = r.x +| r.w;
@@ -401,10 +433,13 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             const focused = c.focused and s.host_focused;
             const col: Color = if (focused) s.theme.color(.accent) else base;
             const rows_avail: u16 = r.h;
-            // follow_tail (the LOG stance): window the render onto the LAST rows that fit, so an
-            // appended line is always visible. Editor default: top-anchored from row 0, unchanged.
+            self.last_view_rows = rows_avail; // the PgUp/PgDn stride (pageUp/pageDown doc)
+            // follow_tail (the LOG stance): window the render onto the LAST rows that fit — minus
+            // any paged-up offset (clamped so the top-most window still shows the first line; a
+            // stale over-large offset from lines evicted since the page-up self-heals here) — so
+            // an appended line is always visible when pinned. Editor default: top-anchored, unchanged.
             const first: usize = if (self.follow_tail and self.num_lines > rows_avail)
-                self.num_lines - rows_avail
+                (self.num_lines - rows_avail) -| @min(self.page_offset, self.num_lines - rows_avail)
             else
                 0;
             for (first..self.num_lines) |ri| {
@@ -425,7 +460,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         /// `sunkenFrame` bevel, each active line of text (one pixel-line-height row apart), a `|` caret on
         /// the active row when focused, and a focus ring. No-op fallback when not engaged.
         fn paintFn(c: *const Control, painter_opaque: *anyopaque, rect: Rect, theme: *const Theme) void {
-            const self: *const Self = @fieldParentPtr("control", c);
+            const self: *Self = @constCast(@fieldParentPtr("control", c)); // last_view_rows scratch write (the widgetFn precedent)
             const pc = pixel_surface.beginPaint(c, painter_opaque, rect, theme) orelse return;
             const painter = pc.painter;
             const m = pc.m;
@@ -458,8 +493,9 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             // cover the windowed-pixel present, and the win32 native EDIT masked it there).
             const inner_h = (r.h -| pad -| pad);
             const cap_lines: usize = @max(1, inner_h / lh);
+            self.last_view_rows = cap_lines; // the PgUp/PgDn stride on this face
             const first: usize = if (self.follow_tail and self.num_lines > cap_lines)
-                self.num_lines - cap_lines
+                (self.num_lines - cap_lines) -| @min(self.page_offset, self.num_lines - cap_lines) // paged-up window, clamped at the first line (renderFn's math, pixel twin)
             else
                 0;
             var ri: usize = first;
@@ -523,6 +559,58 @@ test "TextArea: follow_tail windows the cell render onto the LAST rows that fit"
     defer s2.deinit(testing.allocator);
     ta.control.render(&s2);
     try testing.expectEqualStrings("0", s2.at(1, 0).glyph());
+}
+
+test "TextArea: PgUp/PgDn page the follow_tail window; bottoming out re-pins; the editor face is untouched (both directions)" {
+    var ta = TextAreaTyped(8, 8).init();
+    ta.follow_tail = true;
+    for ([_][]const u8{ "l0", "l1", "l2", "l3", "l4", "l5", "l6" }) |l| ta.appendLine(l);
+    var s = try Surface.init(testing.allocator, 4, 3);
+    defer s.deinit(testing.allocator);
+    ta.control.rect = .{ .x = 0, .y = 0, .w = 4, .h = 3 };
+    ta.control.render(&s); // pinned: l4..l6 — and primes last_view_rows (the PgUp stride) = 3
+    try testing.expectEqualStrings("4", s.at(1, 0).glyph());
+    ta.pageUp(); // one viewport up: l1..l3
+    ta.control.render(&s);
+    try testing.expectEqualStrings("1", s.at(1, 0).glyph());
+    try testing.expectEqualStrings("3", s.at(1, 2).glyph());
+    ta.pageUp(); // clamped at the top: l0..l2 (never above the first line)
+    ta.control.render(&s);
+    try testing.expectEqualStrings("0", s.at(1, 0).glyph());
+    ta.pageUp(); // already at the top: stays
+    ta.control.render(&s);
+    try testing.expectEqualStrings("0", s.at(1, 0).glyph());
+    ta.pageDown();
+    ta.pageDown(); // back past the tail: RE-PINS (offset 0)…
+    try testing.expectEqual(@as(usize, 0), ta.page_offset);
+    ta.appendLine("l7"); // …so a new arrival is visible again (the follow_tail contract resumes)
+    ta.control.render(&s);
+    try testing.expectEqualStrings("7", s.at(1, 2).glyph());
+    // POSITIVE direction — paging is a follow_tail (log) behavior only: the editor face ignores
+    // a stray offset and stays top-anchored (l0..l7 stored, cap 8 — nothing evicted).
+    ta.follow_tail = false;
+    ta.page_offset = 2;
+    ta.control.render(&s);
+    try testing.expectEqualStrings("0", s.at(1, 0).glyph()); // top-anchored: the first stored line
+}
+
+test "TextArea: a paged-up window is eviction-stable — appendLine at capacity keeps a valid window (offset clamps, no underflow)" {
+    var ta = TextAreaTyped(4, 8).init();
+    ta.follow_tail = true;
+    for ([_][]const u8{ "a", "b", "c", "d" }) |l| ta.appendLine(l); // at cap
+    var s = try Surface.init(testing.allocator, 4, 2);
+    defer s.deinit(testing.allocator);
+    ta.control.rect = .{ .x = 0, .y = 0, .w = 4, .h = 2 };
+    ta.control.render(&s); // pinned: c,d; stride = 2
+    ta.pageUp(); // window a,b (offset 2 = the max)
+    ta.control.render(&s);
+    try testing.expectEqualStrings("a", s.at(0, 0).glyph());
+    // Eviction under a paged-up reader: "a" drops, everything shifts. The offset-from-tail anchor
+    // stays valid (the window slides by one — the documented v1 cost) and NEVER underflows.
+    ta.appendLine("e");
+    ta.control.render(&s);
+    try testing.expectEqualStrings("b", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("c", s.at(0, 1).glyph());
 }
 
 test "TextArea: init has one empty line, caret at (0,0)" {

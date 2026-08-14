@@ -28,6 +28,15 @@ pub const RunOptions = struct {
     /// input line must be able to TYPE `q` (a chat, an editor) narrows this to Ctrl-C alone. A lone
     /// Escape always quits (it's the decoder's no-continuation resolution, not a member of this set).
     quit_keys: []const u8 = &.{ 'q', 3 },
+    /// Host-first key hook, tried for EVERY decoded key (ground bytes AND resolved VT sequences)
+    /// BEFORE the loop's default routing (ring.handleKey / the arrows→focus-move mapping). Return
+    /// true = consumed. This is how an app claims keys the defaults would mis-route for its shape —
+    /// commlink (01KZZ6HWB): PgUp/PgDn page its read-only log (which is outside the focus ring, so
+    /// no default path can ever reach it), and Left/Right go to the focused input's CARET instead
+    /// of the focus-move default (a one-focusable chat has nothing to move focus to; arrows-edit
+    /// is the chat ruling, 2026-08-14). Null = the historical behavior, untouched.
+    on_key: ?*const fn (ctx: ?*anyopaque, key: u21) bool = null,
+    key_ctx: ?*anyopaque = null,
 };
 
 /// Drive an interactive app to quit. Owns the terminal (raw mode + alt-screen), then loops:
@@ -99,9 +108,12 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
             var dec: prism.enix_term.Decoder = .{};
             switch (dec.feed(k)) {
                 .key => |key| {
-                    // Ground-state pass-through (k != ESC). Tab cycles focus; Enter/Space activate the
-                    // focused control's cap-checked action. A consumed key invalidated something (focus
-                    // move or the bound signal) ⇒ next frame paints.
+                    // Ground-state pass-through (k != ESC). The host hook goes first (RunOptions.on_key);
+                    // unconsumed: Tab cycles focus; Enter/Space activate the focused control's
+                    // cap-checked action. A consumed key invalidated something ⇒ next frame paints.
+                    if (opts.on_key) |hk| {
+                        if (hk(opts.key_ctx, key)) continue;
+                    }
                     _ = ring.handleKey(key);
                 },
                 .pending => {
@@ -125,6 +137,11 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
                                         continue; // skip params (e.g. 1;5)
                                     },
                                     .key => |key| {
+                                        // The host hook first (RunOptions.on_key) — this is where a
+                                        // PgUp/PgDn (Key.pgup/pgdn) or a hook-claimed arrow lands.
+                                        if (opts.on_key) |hk| {
+                                            if (hk(opts.key_ctx, key)) break;
+                                        }
                                         if (key == prism.enix_term.Key.up or key == prism.enix_term.Key.left) {
                                             ring.move(-1); // Up / Left ⇒ previous control
                                         } else if (key == prism.enix_term.Key.down or key == prism.enix_term.Key.right) {

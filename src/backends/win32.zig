@@ -188,6 +188,7 @@ const ES_MULTILINE: DWORD = 0x0004; // a multi-line edit (Enter inserts a newlin
 const ES_AUTOVSCROLL: DWORD = 0x0040; // auto-scroll vertically past the visible bottom as the caret advances
 const ES_WANTRETURN: DWORD = 0x1000; // Enter inserts a newline into the control (instead of a dialog default-button)
 const EM_SETSEL: UINT = 0x00B1; // EDIT: set the selection/caret (wParam=start, lParam=end; huge = clamp to end)
+const EM_SCROLL: UINT = 0x00B5; // EDIT: scroll vertically without moving the caret (wParam = SB_PAGEUP/SB_PAGEDOWN — the log-paging verb)
 const EM_SCROLLCARET: UINT = 0x00B7; // EDIT: scroll the caret into view (the follow-tail pin)
 const EM_SETREADONLY: UINT = 0x00CF; // EDIT: set/clear ES_READONLY at runtime (the log stance)
 // The `.textarea` sync push scratch: a chat-log TextArea is thousands of bytes CRLF-joined, far past
@@ -222,6 +223,8 @@ const WM_KEYDOWN: UINT = 0x0100; // (== WM_KEYFIRST) — a plain LISTBOX fires n
 const WM_CHAR: UINT = 0x0102; // translated character input (post-TranslateMessage) — routed to the focus ring
 const VK_RETURN: usize = 0x0D;
 const VK_ESCAPE: usize = 0x1B;
+const VK_PRIOR: usize = 0x21; // PgUp
+const VK_NEXT: usize = 0x22; // PgDn
 // Arrow VKs (winuser.h): they generate no WM_CHAR, so the focus-ring routing maps them from WM_KEYDOWN
 // to the same neutral `enix_term.Key` codes the terminal backend's VT decoder yields.
 const VK_LEFT: usize = 0x25;
@@ -3402,11 +3405,23 @@ pub const Window = struct {
                     // but through the LARGE module scratch (single UI thread): a chat-log TextArea
                     // (01KZYVNE8) is thousands of bytes, and the old 512-unit stack buffer made toWide
                     // FAIL (error, not truncate) ⇒ the push silently vanished once the log grew.
+                    // The at-bottom check must read the scroll state BEFORE the text push resets it.
+                    // At-bottom iff nPos has reached the top of the last page (nPos + nPage > nMax,
+                    // GetScrollInfo's inclusive-nMax convention); a scrollbar-less short log reads
+                    // 0+0 >= 0 → pinned, the right default.
+                    var si = SCROLLINFO{ .fMask = SIF_ALL };
+                    const was_at_bottom = if (spec.follow_tail and GetScrollInfo(e.hwnd, SB_VERT, &si) != 0)
+                        si.nPos + @as(i32, @intCast(si.nPage)) >= si.nMax
+                    else
+                        true;
                     if (toWide(&textarea_wide_buf, spec.text)) |wide| {
                         _ = SetWindowTextW(e.hwnd, wide);
-                        if (spec.follow_tail) {
+                        if (spec.follow_tail and was_at_bottom) {
                             // The LOG stance: pin the view to the end after every push (caret to the
-                            // text end, then scroll the caret into view — the EDIT idiom).
+                            // text end, then scroll the caret into view — the EDIT idiom) — but ONLY
+                            // when the reader was already at the bottom: a paged-up reader
+                            // (PgUp, 01KZZ6HWB) must not be yanked down by every arriving message
+                            // (the standard chat-log contract). Paging back to the bottom re-pins.
                             _ = SendMessageW(e.hwnd, EM_SETSEL, 0x0FFF_FFFF, 0x0FFF_FFFF);
                             _ = SendMessageW(e.hwnd, EM_SCROLLCARET, 0, 0);
                         }
@@ -4199,6 +4214,19 @@ pub const Window = struct {
     /// Run the standard message loop until the window is closed (WM_QUIT). Blocks. If a menu accelerator
     /// table was built (`setMenu` with mnemonic-bearing commands), `TranslateAcceleratorW` runs first so an
     /// Alt-<letter> is turned into the command's WM_COMMAND before normal translate/dispatch.
+    /// The first realized follow-tail textarea's HWND (the window's LOG, in the current one-log
+    /// consumer shape) — the PgUp/PgDn scroll target. Null when the tree has none.
+    fn firstFollowTailTextarea(self: *Window) ?HWND {
+        for (self.widgets[0..self.n_widgets]) |e| {
+            if (e.kind == .textarea) {
+                if (e.control.vtable.widget) |wfn| {
+                    if (wfn(e.control).follow_tail) return e.hwnd;
+                }
+            }
+        }
+        return null;
+    }
+
     pub fn pumpUntilClosed(self: *Window) void {
         var msg: MSG = undefined;
         while (GetMessageW(&msg, null, 0, 0) > 0) {
@@ -4210,6 +4238,18 @@ pub const Window = struct {
                 if (self.popupShellContaining(msg.hwnd)) |idx| {
                     const e = self.popup_shells[idx];
                     dismissPopupShell(e.hwnd, e.data);
+                    continue;
+                }
+            }
+            // PgUp/PgDn page the log (01KZZ6HWB): scrolling is pure VIEW state the native EDIT
+            // already owns, so no control-model plumbing — EM_SCROLL the first follow-tail
+            // textarea directly, wherever focus lives (a chat's focus sits in the prompt EDIT,
+            // where these keys are otherwise inert). First-match is v1's rule: one log per window
+            // is the current consumer shape (commlink); a second textarea would want focus-aware
+            // routing, which can land with its consumer.
+            if (msg.message == WM_KEYDOWN and (msg.wParam == VK_PRIOR or msg.wParam == VK_NEXT)) {
+                if (self.firstFollowTailTextarea()) |sb_hwnd| {
+                    _ = SendMessageW(sb_hwnd, EM_SCROLL, if (msg.wParam == VK_PRIOR) SB_PAGEUP else SB_PAGEDOWN, 0);
                     continue;
                 }
             }
