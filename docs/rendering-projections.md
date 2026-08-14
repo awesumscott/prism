@@ -272,7 +272,11 @@ click→invoke wiring (`hit_test.zig` library-half done; the Enix-wiring half is
 parallel dependency of the interactive demo, not of the render slices themselves. **Maintenance**: this is
 a third live render path (cell-terminal, cell-framebuffer, native-pixel) — the cell-fallback keeps the
 test surface bounded (an unported control needs no native test), but each ported control carries a golden
-pixel-buffer test.
+pixel-buffer test. **A BEHAVIOR change to a multi-projection control must land — and be TESTED — on
+every face it has** (`renderFn`, `paintFn`, the native widget arm): the 2026-08-14 `follow_tail` fix
+went to the cell render with a cell test while the consumer's live face was the windowed-PIXEL
+`paintFn`, so the fix "passed" and the shipped face stayed broken. The test the gap needed is cheap
+and generic — paint the same content under both behavior stances and assert the outputs DIFFER.
 
 **The arrange-unit contract (the mixed-tree invariant).** The mixed-subtree recursion (`paintNode`) is
 correct *only given consistent rects*: a native node interprets `control.rect` as raw pixels; a cell node's
