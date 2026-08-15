@@ -1,11 +1,9 @@
 # prism focus model — focus is a TWO-FACTOR fact
 
-`[built]` — the projection gate (§The gate) and the tree-local-bit-leaves-`State` split (§"The
-tree-local bit leaves the wire `State`") have both landed in `annex/prism`, with their paired host-unit
-tests (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build). The visual consumption
-point's OWN dedicated paired test (a tree rendered into two `Surface`s differing only in `host_focused`,
-asserting the cue-bearing cells differ) has not — `Surface.host_focused`/`PixelSurface.host_focused`
-exist and every ink site reads the conjunction, but that specific pair is tracker 01KZTV1BY's to land.
+`[built]` — the projection gate (§The gate), the tree-local-bit-leaves-`State` split (§"The tree-local
+bit leaves the wire `State`"), and the visual consumption point's own dedicated paired test have all
+landed in `annex/prism`, with their paired host-unit tests (`zig build test` + the
+`-Dtarget=x86_64-windows-gnu` cross-build; tracker 01KZTV1BY closed the last of these, 2026-08-15).
 Companion to `rendering-projections.md` (the render projections that consume the second factor) and
 `../../../docs/design/subsystems/semantic-ui.md` (the Enix-side thesis that owns the `State` vocabulary
 and the cross-process publish seam).
@@ -190,9 +188,13 @@ fixture that only ever *sets* the bit cannot catch the race that motivated the r
   false`).
 
 A second pair over a `FocusRing`-lit `Button` (`projection.zig`) proves the gate is control-agnostic
-rather than `TableView`-special. **STILL OPEN** (tracker 01KZTV1BY): the visual half's OWN pair — the
-same tree rendered into two `Surface`s differing only in `host_focused`, asserting the cue-bearing cells
-DIFFER, and that the unfocused surface matches a surface rendered with the cursor moved away (the cue is
-genuinely absent, not merely different). `Surface.host_focused`/`PixelSurface.host_focused` exist and
-every ink site reads the conjunction (landed as part of 01KZTV4VN's visual consumption point), but this
-specific paired assertion has not been written.
+rather than `TableView`-special.
+
+**LANDED** (tracker 01KZTV1BY, 2026-08-15): the visual half's OWN pair, `src/controls/button.zig` —
+one over the cell `Surface` (the same focused `Button` tree, rendered into two `Surface`s differing
+only in `host_focused`; the cue-bearing cell DIFFERS between the two, and the `host_focused=false`
+cell matches, byte-for-byte, a THIRD render whose control was never focused at all — proof the cue is
+genuinely absent, not merely recolored) and one over `PixelSurface` (same shape, over `paintFn`'s focus
+ring, comparing whole pixel buffers rather than scanning for one ring pixel). Both revert-proof,
+empirically confirmed at landing: deleting either ink site's `and s.host_focused` /
+`and painter.ps.host_focused` fails its respective test.

@@ -291,6 +291,46 @@ test "Button: an explicit per-instance fg overrides the theme (escape hatch)" {
     try testing.expectEqual(core.Color.red, s.at(2, 0).fg);
 }
 
+// ── Surface.host_focused — the visual half of the focus gate (focus-model.md; 01KZTV1BY) ──────────
+//
+// The cell-render consumption point's own paired test: the SAME focused Button tree, rendered into
+// two Surfaces differing ONLY in `host_focused`, and a third genuinely-unfocused control as the
+// negative's cross-check (a "they differ" assertion alone would pass on ANY pixel change, so the
+// unfocused-surface leg must MATCH an actually-unfocused render, not merely differ from the lit one).
+// Revert-proof: deleting `and s.host_focused` from `renderFn`'s `col` expression makes the backgrounded
+// leg equal the focused-lit leg instead of the truly-unfocused one, failing the match below.
+
+test "Button: renderFn reads the conjunction — host_focused=false suppresses the cue and MATCHES a genuinely-unfocused render" {
+    var s_focused_owner = try Surface.init(testing.allocator, 6, 1); // focused=true, host_focused=true (default)
+    defer s_focused_owner.deinit(testing.allocator);
+    var b_owner = Button.init("Go", &.{});
+    b_owner.control.focused = true;
+    renderButton(&b_owner, &s_focused_owner);
+
+    var s_focused_bg = try Surface.init(testing.allocator, 6, 1); // focused=true, but a BACKGROUNDED window
+    defer s_focused_bg.deinit(testing.allocator);
+    s_focused_bg.host_focused = false;
+    var b_bg = Button.init("Go", &.{});
+    b_bg.control.focused = true;
+    renderButton(&b_bg, &s_focused_bg);
+
+    var s_unfocused = try Surface.init(testing.allocator, 6, 1); // the cursor genuinely moved away
+    defer s_unfocused.deinit(testing.allocator);
+    var b_away = Button.init("Go", &.{}); // control.focused left at its default (false) — DISTINCT instance
+    renderButton(&b_away, &s_unfocused);
+
+    // POSITIVE: the cue-bearing cell (the label, x=2) really differs between the two `focused=true` trees —
+    // proving `host_focused` genuinely gates the ink, not a no-op.
+    try testing.expect(!std.meta.eql(s_focused_owner.at(2, 0), s_focused_bg.at(2, 0)));
+    try testing.expectEqual(core.Color.yellow, s_focused_owner.at(2, 0).fg); // the owner sees the accent cue
+
+    // NEGATIVE (the one a "they differ" check alone would miss): the backgrounded-but-focused surface
+    // is not just DIFFERENT from the lit one, it is IDENTICAL to a surface whose control was never
+    // focused at all — the cue is genuinely absent, not merely recolored.
+    try testing.expect(std.meta.eql(s_focused_bg.at(2, 0), s_unfocused.at(2, 0)));
+    try testing.expectEqual(core.Color.green, s_focused_bg.at(2, 0).fg); // theme fg, same as the truly-unfocused cell
+}
+
 // ── native measure — chrome-inclusive height via ctx.pixel (the "sliver button" fix) ──────────────
 //
 // The native measure pivot: when LayoutContext carries PixelMetrics, measureFn returns
@@ -418,6 +458,41 @@ test "Button native paint: focused draws a focus ring in the accent color" {
         }
     }
     try testing.expect(found_ring); // the focus ring is present when focused
+}
+
+// PixelSurface.host_focused — the pixel twin of the Surface pair above, same shape: the SAME focused
+// Button paints into two PixelSurfaces differing ONLY in `host_focused`, and the backgrounded leg must
+// MATCH a genuinely-unfocused paint pixel-for-pixel (not merely differ from the lit one — "found_ring"
+// alone would pass if the ring merely moved or recolored). Revert-proof: deleting `and painter.ps.
+// host_focused` from `paintFn`'s focus-ring gate makes the backgrounded buffer equal the lit one instead
+// of the truly-unfocused one, failing the `expectEqualSlices` below.
+test "Button native paint: host_focused=false suppresses the focus ring and MATCHES a genuinely-unfocused paint" {
+    var ps_owner = try PixelSurface.init(testing.allocator, 48, 24); // focused=true, host_focused=true
+    defer ps_owner.deinit(testing.allocator);
+    var b_owner = Button.init("Go", &.{});
+    b_owner.control.focused = true;
+    paintNative(&b_owner, &ps_owner, 48, 24);
+
+    var ps_bg = try PixelSurface.init(testing.allocator, 48, 24); // focused=true, BACKGROUNDED window
+    defer ps_bg.deinit(testing.allocator);
+    ps_bg.host_focused = false;
+    var b_bg = Button.init("Go", &.{});
+    b_bg.control.focused = true;
+    paintNative(&b_bg, &ps_bg, 48, 24);
+
+    var ps_unfocused = try PixelSurface.init(testing.allocator, 48, 24); // the cursor genuinely moved away
+    defer ps_unfocused.deinit(testing.allocator);
+    var b_away = Button.init("Go", &.{}); // control.focused left at its default (false) — DISTINCT instance
+    paintNative(&b_away, &ps_unfocused, 48, 24);
+
+    // POSITIVE: the two `focused=true` paints genuinely differ SOMEWHERE (the ring pixel found earlier
+    // above proves it's the ring; here we just need the buffers to be non-identical).
+    try testing.expect(!std.mem.eql(u32, ps_owner.pixels, ps_bg.pixels));
+
+    // NEGATIVE (the one "no ring found" alone would miss): the backgrounded-but-focused buffer is not
+    // just different from the lit one, it is IDENTICAL, pixel-for-pixel, to a buffer painted from a
+    // control that was never focused at all — the cue is genuinely absent, not merely recolored/moved.
+    try testing.expectEqualSlices(u32, ps_unfocused.pixels, ps_bg.pixels);
 }
 
 test "Button native paint: pressed draws a SUNKEN bevel — shadow top/left, lit bottom/right (inverted)" {

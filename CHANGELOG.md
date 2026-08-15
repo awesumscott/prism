@@ -8,6 +8,31 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — the visual focus gate's own paired test (2026-08-15)
+Tracker 01KZTV1BY, closing the residual the 2026-08-13 entry above named ("no dedicated visual pair
+yet"). `Surface.host_focused`/`PixelSurface.host_focused` and every focus-cue ink site reading the
+conjunction (`c.focused and s.host_focused` / `painter.ps.host_focused`) were already landed on `main`
+as part of that entry — verified at HEAD, not rebuilt. What was missing was the visual consumption
+point's OWN paired test (`docs/focus-model.md` §"Test obligation" called this out explicitly as still
+open), so a revert of one ink site's `and s.host_focused` compiled clean and was caught by nothing.
+
+Two new paired tests in `src/controls/button.zig`, one per consumption point, both against the SAME
+focused `Button` tree rendered/painted into instances differing ONLY in `host_focused`:
+- **Cell (`Surface`)**: the label cell's color at `host_focused=true` vs `host_focused=false` — POSITIVE
+  (they differ: `host_focused` genuinely gates the ink) and NEGATIVE (the `host_focused=false` cell is
+  not merely different, it's byte-identical to a THIRD, distinct `Button` instance whose `control.focused`
+  was never set at all — the cue is genuinely absent, not just recolored).
+- **Pixel (`PixelSurface`)**: same shape over the native `paintFn`'s focus ring, comparing whole
+  `pixels` buffers (`expectEqualSlices`) rather than scanning for one ring pixel, so a ring that merely
+  moved or recolored would still fail the match.
+Revert-proof, empirically confirmed at landing (not merely reasoned): deleting `and s.host_focused` from
+`renderFn`'s `col` expression fails the cell test; deleting `and painter.ps.host_focused` from `paintFn`'s
+focus-ring gate fails the pixel test with a 49th-index buffer mismatch. Both reverted after confirming.
+1332/1332 host tests and the `x86_64-windows-gnu` cross-build green on the restored tree.
+
+`docs/focus-model.md`'s "Test obligation" section and its opening `[built]` line updated to record this
+pair as landed — the visual half's dedicated test is no longer a named gap.
+
 ## prism — log scrollback-paging + the terminal host-key seam (2026-08-14)
 Tracker 01KZZ6HWB (Scott's ruling: PgUp/PgDn paging yes; input history no — chat, not shell).
 - **TextArea paging (log stance)**: `page_offset` — lines paged UP from the TAIL (offset-from-tail
