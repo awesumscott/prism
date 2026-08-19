@@ -8,6 +8,38 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — the `.visual`/`.measure`/`.arrange` bubble's short-circuit was unsound; walk unconditionally instead (2026-08-19)
+Opus review findings 1 and 8 against the two entries below (no tracker id filed — an in-flight review
+fix, not a scheduled task). **Finding 1 (bug):** the `.visual` short-circuit's debug assert (added by
+the entry two below) fires on the FIRST click of any win32 app. `win32.zig`'s `realize()` creates a
+`WidgetEntry` — and so ever clears `needs_render` — only for a control with a non-null `vtable.widget`;
+a layout-only panel (StackPanel: no native mapping) is never realized, so its `needs_render` stays at
+the field default (`true`) forever, while a realized ancestor further up the SAME spine (GroupBox:
+native `.group` mapping) DOES get cleared by `present()`. A tree shaped GroupBox → StackPanel →
+RadioButton is therefore already in a violating state (a clean ancestor above a dirty one) the instant
+`present()` returns, with no invalidate involved at all. The short-circuit then stopped at StackPanel
+(read dirty) and left GroupBox wrongly clean — panicking the assert on the very first click (Debug/
+ReleaseSafe), or silently dropping the GroupBox repaint where the assert doesn't run (ReleaseFast).
+`.measure`/`.arrange` had the same class of bug one level worse: their break condition checked
+`needs_measure`/`needs_arrange`, flags `win32.zig` never clears anywhere, so they read `true` forever
+and the walk broke at the very FIRST parent on every single `.measure`/`.arrange` invalidate, never
+propagating `needs_render` past one level. This falsifies the closing claim of the entry two below
+(corrected in place there) that win32.zig's clears "can't violate [the invariant] on their own" — that
+review checked only that each individual write was a clear, never the unevenness of which nodes get
+cleared AT ALL.
+
+Fix: walk unconditionally to the root on all three invalidation levels instead of relying on the
+short-circuit's invariant to hold. Tree depth is small (~10), so the extra writes past the first dirty
+ancestor are nil cost. This supersedes the entry two below entirely — its `std.debug.assert`, the
+`ancestorsRenderDirty` helper, its `INVARIANT:` doc comment, and its two dedicated tests are all
+removed (**Finding 8**, the helper's unbounded walk on a parent cycle, is moot with the helper gone).
+Reworked the "stops at the first already-dirty ancestor" test into one that pins the actual fix: a
+GroupBox(cleared)/StackPanel(never cleared)/RadioButton(cleared) shaped spine, where the walk must now
+reach and dirty the clean grandparent instead of stopping at the already-dirty middle node. Added the
+analogous `.measure` pin (the same partially-dirty-spine shape, one level down). `zig build test`, the
+`x86_64-windows-gnu` cross-build, and root `zig build -Dtest=true` (prism is vendored into user
+programs) all green.
+
 ## prism — PgUp/PgDn routes by FOCUS first, not the first follow-tail textarea (2026-08-19)
 Tracker 01KZZK04P (partial — left open, see below). `Window.pumpUntilClosed`'s PgUp/PgDn intercept
 previously called `firstFollowTailTextarea()` unconditionally whenever ANY follow-tail textarea
@@ -63,6 +95,31 @@ stops at the first already-dirty ancestor, leaves a clean sibling untouched — 
 `.measure`/`.arrange` convergence tests). `controls/repl.zig` adds two tests: a directly-invalidated
 `console.control` bubbling to the outer Repl (the described Signal-dirt shape), and the live
 typed-character case. `zig build test` and the `x86_64-windows-gnu` cross-build both green.
+
+## prism — `.visual` bubble's short-circuit invariant: doc + debug assert + a test that can fail (2026-08-19)
+Tracker 01M0DSSY7 (Opus review D S9 on the commit above). The `.visual` bubble stops at the first
+already-render-dirty ancestor — sound only if `needs_render(x) ⇒ needs_render(parent(x))` holds
+transitively to the root, so that finding one dirty ancestor means the whole rest of the spine above
+it is already dirty too. That invariant was never named or checked, and the commit's own "stops at the
+first already-dirty ancestor" test *constructed* a violating spine (root dirty, grandparent clean) and
+then asserted the lossy consequence — grandparent staying clean — as if it were the correct outcome,
+rather than asserting the construction itself is illegal.
+
+Fix: added an `INVARIANT:` doc comment on the bubble path in `Control.invalidate`'s `.visual` case,
+plus a `std.debug.assert` at the exact short-circuit point, checked via a new `ancestorsRenderDirty`
+helper (walks from the stopping ancestor's parent to the root, false at the first clean node).
+Reworked the "stops at the first already-dirty ancestor" test to construct an invariant-respecting
+spine (both root and grandparent already dirty) instead of the violating one. Added two direct tests
+of `ancestorsRenderDirty` — true on an intact spine, false on the exact "root dirty, grandparent
+clean" shape the old test used to enshrine — so the checker is proven able to fail, not just proven to
+compile (docs/debugging.md's diagnostic-integrity rule). win32.zig's direct per-entry `needs_render`
+writes were reviewed against the invariant and are all clears (`= false`); **that review was
+incomplete — corrected by the entry above this one**, which found the invariant DOES break: `realize()`
+clears `needs_render` only on nodes it gives a `WidgetEntry` (a non-null `vtable.widget`), so a
+layout-only panel's clear never happens at all while a realized ANCESTOR's clear does — a clear on an
+ancestor while an unrealized descendant stays dirty forever IS a violation, live in every win32 tree
+from the instant `present()` returns. `zig build test` and the `x86_64-windows-gnu`
+cross-build both green; root `zig build -Dtest=true` (prism is vendored into user programs) also green.
 
 ## prism — the visual focus gate's own paired test (2026-08-15)
 Tracker 01KZTV1BY, closing the residual the 2026-08-13 entry above named ("no dedicated visual pair
