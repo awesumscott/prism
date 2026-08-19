@@ -440,6 +440,17 @@ pub fn ReplTyped(
 
         fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
             const self: *Self = @fieldParentPtr("control", c);
+            // Wire the embedded Console's `.parent` to the LIVE `c` (01KZZ6HWJ): `childrenFn` returns
+            // `&.{}` (the Console is "not a separate tree node"), so the generic child-wiring loop in
+            // `Control.measure`/`arrange` (`for (children(self)) |k| k.parent = self`) never reaches it —
+            // a `.visual` invalidate fired on `console.control` directly (Console's own `onKey` handlers
+            // for typing/backspace/caret-move, which do NOT also invalidate the outer Repl control) would
+            // otherwise never bubble to `self.control.needs_render`, leaving win32.zig's owner-draw
+            // `subtreeNeedsRender` walk blind to it (it can only descend via `children()`). Wiring it HERE
+            // (not at `init`, which only holds a stack-temporary `self` before the caller's copy settles
+            // at its final address) mirrors the base walk's own "wired during the walk" convention —
+            // `c` is the caller's real, stable pointer to this control.
+            self.console.control.parent = c;
             return self.console.control.measure(avail, ctx);
         }
 
@@ -646,6 +657,38 @@ test "Repl: render delegates to Console (ascii7 mode)" {
     try testing.expectEqualStrings(">", s.at(0, 4).glyph());
     try testing.expectEqualStrings(" ", s.at(1, 4).glyph());
     try testing.expectEqualStrings("x", s.at(2, 4).glyph());
+}
+
+test "Repl: a `.visual` invalidate fired directly on the embedded Console bubbles to the outer control (01KZZ6HWJ)" {
+    // The children()-hiding-composite gap: Console has no Signal bindings of its own today (every
+    // existing mutation site routes through a Repl wrapper method that ALSO invalidates the outer
+    // control), so this simulates what a live Signal bound directly to the embedded child would do —
+    // the exact "background Signal update" shape the tracker task names. `measure` must run first to
+    // wire `console.control.parent` (see measureFn); a keystroke-driven mutation (below) also proves
+    // the same bubbling for Console's own `onKey` handlers, which do NOT separately invalidate `self.control`.
+    var r = TestRepl.init();
+    _ = r.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell); // wires console.control.parent
+    r.control.needs_render = false;
+    r.console.control.needs_render = false;
+
+    r.console.control.invalidate(.visual); // simulated child-local Signal dirt, NOT via a Repl method
+    try testing.expect(r.console.control.needs_render);
+    try testing.expect(r.control.needs_render); // bubbled up the newly-wired parent spine
+}
+
+test "Repl: typing a character (no Enter) marks the outer control dirty (01KZZ6HWJ)" {
+    // Console's `inputInsert` (driven by Repl's onKey delegation for an ordinary printable key) invalidates
+    // ONLY `console.control` — Repl's onKey delegates directly with no wrapping `self.control.invalidate`.
+    // Before the parent-spine fix this left the outer Repl's `needs_render` false until Enter (or another
+    // Repl-wrapped mutation) happened to dirty the root — the "typed input invisible until Enter" shape.
+    var r = TestRepl.init();
+    _ = r.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    r.control.needs_render = false;
+    r.console.control.needs_render = false;
+
+    _ = r.control.on_key.?(&r.control, 'x'); // ordinary char, not Up/Down/Tab
+    try testing.expect(r.console.control.needs_render);
+    try testing.expect(r.control.needs_render); // now visible to win32.zig's subtreeNeedsRender(root)
 }
 
 test "Repl: role = .region, focusable, no native widget" {
