@@ -500,7 +500,22 @@ pub const Control = struct {
                     par.needs_render = true;
                 }
             },
-            .visual => self.needs_render = true,
+            .visual => {
+                self.needs_render = true;
+                // Propagate UP the spine (mirrors `.measure`/`.arrange`, 01KZZ6HWJ): a `children()`-hiding
+                // composite (Repl's embedded Console — "not a separate tree node") has NO downward path from
+                // its root to the dirtied child, so `subtreeNeedsRender`'s walk (win32.zig's owner-draw sync)
+                // can never see a child-local `.visual` mark that isn't ALSO routed through the parent's own
+                // wrapper methods. Bubbling here closes that gap generically — for ANY embedded child whose
+                // `.parent` is wired to the composite root (see Repl.init), not just the keyboard path
+                // win32.zig's `routeKey` already patches (its "focused-entry invalidate" comment). Stop at
+                // the first already-render-dirty ancestor, same short-circuit as the other two levels.
+                var p = self.parent;
+                while (p) |par| : (p = par.parent) {
+                    if (par.needs_render) break;
+                    par.needs_render = true;
+                }
+            },
         }
         if (self.on_invalidate) |cb| cb(self);
     }
@@ -843,4 +858,48 @@ test "incremental arrange: a changed input rect re-arranges an unflagged-clean n
     try testing.expectEqual(@as(usize, 2), b.arr_calls);
     try testing.expectEqual(Rect{ .x = 10, .y = 0, .w = 50, .h = 1 }, a.control.rect);
     try testing.expectEqual(Rect{ .x = 10, .y = 1, .w = 50, .h = 1 }, b.control.rect);
+}
+
+// ── `.visual` invalidate: parent-spine bubbling (01KZZ6HWJ) ──────────────────────────────────────────
+// `.measure`/`.arrange` already cascade UP the `parent` spine (the tests above); `.visual` did NOT — a
+// child-local paint-only invalidate marked only `self.needs_render`, so a whole-composite consumer that
+// can only see the ROOT's flag (win32.zig's owner-draw `subtreeNeedsRender`, gated behind `children()`
+// for a composite that deliberately hides its internals — Repl's embedded Console) stayed blind to dirt
+// on a child it cannot descend to. This locks the same contract `.measure`/`.arrange` already have:
+// bubble to the first already-render-dirty ancestor (or the root), leaving a clean sibling untouched.
+
+test "invalidate(.visual) propagates up the parent spine; a clean sibling is untouched" {
+    var a = Probe.init(3);
+    var b = Probe.init(5);
+    var root = Box.init(&.{ &a.control, &b.control });
+    const avail = Size{ .w = 100, .h = 100 };
+
+    // Measure wires child→parent links (the same precondition `.measure`/`.arrange` bubbling relies on).
+    _ = root.control.measure(avail, cell);
+    root.control.needs_render = false;
+    a.control.needs_render = false;
+    b.control.needs_render = false;
+
+    b.control.invalidate(.visual);
+    try testing.expect(b.control.needs_render); // the dirtied node itself
+    try testing.expect(root.control.needs_render); // bubbled to the ancestor spine
+    try testing.expect(!a.control.needs_render); // clean sibling NOT marked
+}
+
+test "invalidate(.visual) stops at the first already-render-dirty ancestor" {
+    var a = Probe.init(3);
+    var root = Box.init(&.{&a.control});
+    var grandparent = Box.init(&.{&root.control});
+    const avail = Size{ .w = 100, .h = 100 };
+
+    _ = grandparent.control.measure(avail, cell); // wires root.parent = grandparent, a.parent = root
+    grandparent.control.needs_render = false;
+    root.control.needs_render = true; // simulate root already marked by a prior, unrelated dirty
+    a.control.needs_render = false;
+
+    a.control.invalidate(.visual);
+    try testing.expect(a.control.needs_render);
+    try testing.expect(root.control.needs_render); // unchanged (was already true)
+    // The walk stops AT root (already dirty) — grandparent's flag is never touched by THIS invalidate.
+    try testing.expect(!grandparent.control.needs_render);
 }
