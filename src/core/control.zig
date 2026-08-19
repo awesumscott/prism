@@ -473,14 +473,18 @@ pub const Control = struct {
                 self.needs_measure = true;
                 self.needs_arrange = true;
                 self.needs_render = true;
-                // Propagate UP the spine: a node's size change can resize every ancestor, so each
-                // ancestor must re-measure (and re-descend) too. Without this the incremental memo
-                // would short-circuit a clean ancestor and never reach the dirtied node. Stop at the
-                // first already-measure-dirty ancestor — its own chain to the root is already marked
-                // (the invariant the scheduler's per-frame `clearDirty` resets).
+                // Propagate UP the spine, UNCONDITIONALLY to the root: a node's size change can
+                // resize every ancestor, so each ancestor must re-measure (and re-descend) too.
+                // Walked all the way rather than short-circuiting at the first already-dirty
+                // ancestor — see the note on `.visual` below for why "stop early, trust the rest of
+                // the spine is already marked" is UNSOUND here: a real consumer (win32.zig) clears
+                // dirty flags per-node on an uneven schedule (only realized/widget-mapped nodes get
+                // `needs_render` cleared at all; `needs_measure`/`needs_arrange` are never cleared
+                // anywhere in win32.zig), so an ancestor can read as already-dirty while a node
+                // further up its own chain reads clean. Tree depth is small (~10), so walking
+                // unconditionally is nil-cost.
                 var p = self.parent;
                 while (p) |par| : (p = par.parent) {
-                    if (par.needs_measure) break;
                     par.needs_measure = true;
                     par.needs_arrange = true;
                     par.needs_render = true;
@@ -489,13 +493,9 @@ pub const Control = struct {
             .arrange => {
                 self.needs_arrange = true;
                 self.needs_render = true;
-                // Propagate UP the spine (mirrors `.measure`): a node's re-arrange may shift a child's
-                // slot, so each ancestor must re-arrange (and re-descend) too — without this the
-                // incremental memo would short-circuit a clean ancestor and never reach the dirtied
-                // node. Stop at the first already-arrange-dirty ancestor (its chain to root is marked).
+                // Propagate UP the spine (mirrors `.measure`), UNCONDITIONALLY — see the note there.
                 var p = self.parent;
                 while (p) |par| : (p = par.parent) {
-                    if (par.needs_arrange) break;
                     par.needs_arrange = true;
                     par.needs_render = true;
                 }
@@ -508,11 +508,29 @@ pub const Control = struct {
                 // can never see a child-local `.visual` mark that isn't ALSO routed through the parent's own
                 // wrapper methods. Bubbling here closes that gap generically — for ANY embedded child whose
                 // `.parent` is wired to the composite root (see Repl.init), not just the keyboard path
-                // win32.zig's `routeKey` already patches (its "focused-entry invalidate" comment). Stop at
-                // the first already-render-dirty ancestor, same short-circuit as the other two levels.
+                // win32.zig's `routeKey` already patches (its "focused-entry invalidate" comment).
+                //
+                // NOT short-circuited at the first already-dirty ancestor (Opus review finding, 2026-08-19,
+                // fixing a first-click-panics-every-win32-app bug). The earlier version stopped there,
+                // trusting `needs_render(x) ⇒ needs_render(parent(x))` to already hold transitively to the
+                // root — sound only if every clear of a node's `needs_render` keeps the WHOLE tree's clears
+                // in lockstep. It does not: `win32.zig`'s `realize()` only creates a `WidgetEntry` (and so
+                // only ever clears `needs_render`) for a control with a non-null `vtable.widget`; a
+                // LAYOUT-ONLY control (StackPanel, and any panel/decorator with no native mapping) is never
+                // realized, so its `needs_render` is never cleared by the backend and simply stays at the
+                // field default (`true`) forever. A tree shaped GroupBox(realized, cleared) →
+                // StackPanel(layout-only, never cleared) → RadioButton(realized) is therefore ALREADY in a
+                // violating state — a clean ancestor above a dirty one — the instant `present()` returns,
+                // with no invalidate involved at all. The old short-circuit then stopped at StackPanel (read
+                // dirty) and left GroupBox wrongly clean, so a click's `.visual` invalidate on the radio
+                // never reached the GroupBox that needed to repaint (and asserted-panicked in Debug/
+                // ReleaseSafe once the invariant was checked). Walking unconditionally sidesteps the whole
+                // invariant instead of relying on it: every ancestor is force-set dirty regardless of what
+                // it already reads, so a partially-cleared spine can no longer produce a stale-clean
+                // ancestor. Tree depth is small (~10), so the extra writes past the first dirty ancestor
+                // are nil cost.
                 var p = self.parent;
                 while (p) |par| : (p = par.parent) {
-                    if (par.needs_render) break;
                     par.needs_render = true;
                 }
             },
@@ -865,8 +883,8 @@ test "incremental arrange: a changed input rect re-arranges an unflagged-clean n
 // child-local paint-only invalidate marked only `self.needs_render`, so a whole-composite consumer that
 // can only see the ROOT's flag (win32.zig's owner-draw `subtreeNeedsRender`, gated behind `children()`
 // for a composite that deliberately hides its internals — Repl's embedded Console) stayed blind to dirt
-// on a child it cannot descend to. This locks the same contract `.measure`/`.arrange` already have:
-// bubble to the first already-render-dirty ancestor (or the root), leaving a clean sibling untouched.
+// on a child it cannot descend to. This locks the contract: bubble ALL THE WAY to the root, leaving a
+// clean sibling untouched.
 
 test "invalidate(.visual) propagates up the parent spine; a clean sibling is untouched" {
     var a = Probe.init(3);
@@ -886,20 +904,63 @@ test "invalidate(.visual) propagates up the parent spine; a clean sibling is unt
     try testing.expect(!a.control.needs_render); // clean sibling NOT marked
 }
 
-test "invalidate(.visual) stops at the first already-render-dirty ancestor" {
+// Pins the exact partially-cleared-spine shape that panicked/dropped repaints on the FIRST click of
+// any win32 app (Opus review finding, 2026-08-19): `win32.zig`'s `realize()` only creates a
+// `WidgetEntry` — and so only ever clears `needs_render` — for a control with a non-null
+// `vtable.widget`. A layout-only panel (StackPanel: no native mapping) is never realized, so its
+// `needs_render` is never cleared by the backend and stays at the field default (`true`) forever,
+// while a realized ancestor further up the SAME spine (GroupBox: has a native `.group` mapping) DOES
+// get cleared by `present()`. `grandparent` below stands in for that realized-and-cleared GroupBox,
+// `root` for the never-cleared StackPanel sitting directly under it, `a` for the realized RadioButton
+// leaf whose click fires the invalidate. The OLD short-circuit ("stop at the first already-dirty
+// ancestor, trust the rest of the spine above it") stopped at `root` (read dirty) and left
+// `grandparent` wrongly clean — exactly the violation `needs_render(x) ⇒ needs_render(parent(x))`
+// forbids, and (with the invariant debug-asserted) the exact panic. The fix walks unconditionally, so
+// `grandparent` MUST end up dirty too.
+test "invalidate(.visual) walks past an already-dirty ancestor to reach a clean one further up (the GroupBox/StackPanel/RadioButton shape)" {
     var a = Probe.init(3);
     var root = Box.init(&.{&a.control});
     var grandparent = Box.init(&.{&root.control});
     const avail = Size{ .w = 100, .h = 100 };
 
     _ = grandparent.control.measure(avail, cell); // wires root.parent = grandparent, a.parent = root
-    grandparent.control.needs_render = false;
-    root.control.needs_render = true; // simulate root already marked by a prior, unrelated dirty
-    a.control.needs_render = false;
+    grandparent.control.needs_render = false; // GroupBox: realized, cleared by a prior present()
+    root.control.needs_render = true; // StackPanel: layout-only, never cleared — "looks" already dirty
+    a.control.needs_render = false; // RadioButton: realized, cleared by the prior present()
 
     a.control.invalidate(.visual);
-    try testing.expect(a.control.needs_render);
+    try testing.expect(a.control.needs_render); // the dirtied node itself
     try testing.expect(root.control.needs_render); // unchanged (was already true)
-    // The walk stops AT root (already dirty) — grandparent's flag is never touched by THIS invalidate.
-    try testing.expect(!grandparent.control.needs_render);
+    // The walk does NOT stop at root just because it read dirty — it must still reach and dirty the
+    // clean grandparent above it, or a whole-subtree consumer (win32.zig's `subtreeNeedsRender`/`sync`)
+    // never repaints GroupBox and the click silently drops a frame (or, with the invariant asserted,
+    // panics).
+    try testing.expect(grandparent.control.needs_render);
+}
+
+// The `.measure` twin of the shape above (Finding 1b): the OLD break condition checked
+// `par.needs_measure`, a flag `win32.zig` never clears anywhere — so under the win32 backend
+// `needs_measure` reads `true` forever (the field default, never falsified), meaning the old
+// short-circuit broke at the FIRST parent on every single `.measure` invalidate and never reached a
+// grandparent, dropping `needs_render` propagation past one level. Reproduces that exact state
+// (`root.needs_measure` already true, as it always is under win32) and asserts the walk still reaches
+// and dirties a clean grandparent.
+test "invalidate(.measure) walks past an already measure-dirty ancestor to reach a clean one further up" {
+    var a = Probe.init(3);
+    var root = Box.init(&.{&a.control});
+    var grandparent = Box.init(&.{&root.control});
+    const avail = Size{ .w = 100, .h = 100 };
+
+    _ = grandparent.control.measure(avail, cell); // wires root.parent = grandparent, a.parent = root
+    clearMeasure(&grandparent.control); // clean the whole spine, mirroring a completed layout pass
+    root.control.needs_measure = true; // simulate win32's reality: never cleared, "looks" dirty forever
+    root.control.needs_render = false;
+    grandparent.control.needs_render = false;
+
+    a.control.invalidate(.measure);
+    try testing.expect(a.control.needs_measure);
+    try testing.expect(root.control.needs_measure); // unchanged (was already true)
+    // Must still reach the clean grandparent — not stop at root just because it read measure-dirty.
+    try testing.expect(grandparent.control.needs_measure);
+    try testing.expect(grandparent.control.needs_render);
 }
