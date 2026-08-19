@@ -4241,14 +4241,26 @@ pub const Window = struct {
                     continue;
                 }
             }
-            // PgUp/PgDn page the log (01KZZ6HWB): scrolling is pure VIEW state the native EDIT
-            // already owns, so no control-model plumbing — EM_SCROLL the first follow-tail
-            // textarea directly, wherever focus lives (a chat's focus sits in the prompt EDIT,
-            // where these keys are otherwise inert). First-match is v1's rule: one log per window
-            // is the current consumer shape (commlink); a second textarea would want focus-aware
-            // routing, which can land with its consumer.
+            // PgUp/PgDn page a log (01KZZ6HWB, focus-aware since 01KZZK04P): scrolling is pure VIEW
+            // state the native EDIT already owns, so no control-model plumbing. Route by FOCUS first —
+            // `msg.hwnd` IS the focused HWND receiving this WM_KEYDOWN, so if it's itself a realized
+            // textarea (follow_tail log OR a plain editor), EM_SCROLL it directly: a focused editable
+            // textarea pages ITSELF, never a sibling log elsewhere in the window. Before this, ANY
+            // follow-tail textarea in the tree unconditionally stole PgUp/PgDn away from whatever
+            // actually had focus (a second textarea, or even an unrelated one, went inert). Only when
+            // focus is on neither (a chat's prompt EDIT, a button, …) do we fall back to the first
+            // follow-tail textarea — the one-log consumer shape (commlink), where PgUp/PgDn is
+            // otherwise inert on the focused prompt. That fallback is still a first-match placeholder
+            // for TWO unfocused logs — a real proximity tie-break (nearest to what, by what metric)
+            // has no consumer yet to validate it against; left for the second-textarea consumer.
             if (msg.message == WM_KEYDOWN and (msg.wParam == VK_PRIOR or msg.wParam == VK_NEXT)) {
-                if (self.firstFollowTailTextarea()) |sb_hwnd| {
+                const target: ?HWND = blk: {
+                    if (self.widgetByHwnd(msg.hwnd)) |e| {
+                        if (e.kind == .textarea) break :blk e.hwnd;
+                    }
+                    break :blk self.firstFollowTailTextarea();
+                };
+                if (target) |sb_hwnd| {
                     _ = SendMessageW(sb_hwnd, EM_SCROLL, if (msg.wParam == VK_PRIOR) SB_PAGEUP else SB_PAGEDOWN, 0);
                     continue;
                 }

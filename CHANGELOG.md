@@ -8,6 +8,32 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — PgUp/PgDn routes by FOCUS first, not the first follow-tail textarea (2026-08-19)
+Tracker 01KZZK04P (partial — left open, see below). `Window.pumpUntilClosed`'s PgUp/PgDn intercept
+previously called `firstFollowTailTextarea()` unconditionally whenever ANY follow-tail textarea
+existed anywhere in the tree — a genuine live defect beyond the documented "one log per window" v1
+scope: a second textarea (or even an unrelated control) with focus went inert on PgUp/PgDn, its
+keys silently hijacked to a log elsewhere in the window that didn't have focus.
+
+Fixed the unambiguous half: the intercept now checks `msg.hwnd` (the focused HWND receiving the
+WM_KEYDOWN) via `widgetByHwnd` first — if it's itself a realized `.textarea` (a follow-tail log OR a
+plain editor), `EM_SCROLL` targets it directly, never a sibling. Only when focus is on neither (the
+chat's prompt EDIT, a button, …) does it fall back to `firstFollowTailTextarea()`, unchanged — the
+one-log consumer shape (commlink)'s existing behavior.
+
+**Left open**: the fallback's first-match choice among TWO OR MORE *unfocused* follow-tail
+textareas is still a placeholder — no proximity tie-break metric (geometric rect distance? z-order?
+registration order?) has a consumer to validate it against, and this codebase has no existing
+screen-distance convention to borrow (`hit_test.zig`'s "nearest" means nearest tree ANCESTOR, not
+screen distance). Per the task's own pick-up trigger, this resolves when a real second-textarea
+(both unfocused) consumer exists.
+
+No test coverage is possible for either half: `win32.zig` is Windows-only
+(`@compileError`-guarded off non-Windows targets), so `zig build test` never compiles it on a Linux
+host — only the `x86_64-windows-gnu` cross-build exercises it, and that's compile-only (no Windows
+runtime here to run `pumpUntilClosed`'s message loop against). Both gates green at landing;
+real-world Windows-visual verification is separate/later, per every other `win32.zig` change here.
+
 ## prism — `.visual` invalidate bubbles up the parent spine (2026-08-19)
 Tracker 01KZZ6HWJ (known gap: signal-driven dirt inside a `children()`-hiding composite never
 repaints). `Control.invalidate(.visual)` only set `self.needs_render` — unlike `.measure`/`.arrange`,
