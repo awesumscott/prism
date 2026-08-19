@@ -314,6 +314,31 @@ pub const TableView = struct {
 
     fn refreshItemState(self: *TableView) void {
         for (self.items, 0..) |*it, i| it.control.sem_state = .{ .selected = (i == self.row_cursor) };
+        self.refreshCellFocus();
+    }
+
+    /// Render-independent cell-focus recompute (01M0DSSXS). `cell.focused` on a control-column cell used
+    /// to be written INSIDE `renderFn`/`paintFn` ("every cell each render, so none goes stale") — correct
+    /// only while render was the tree's first (and only) consumer. Semantic publish now fires from
+    /// `App.on_input_settled`, BEFORE the render decision (`semantic-ui.md`'s decoupled-publish ruling), so
+    /// a render-timed recompute is recomputed too LATE for that earlier consumer: a publish that lands
+    /// before this wake's render still ships whatever `cell.focused` held from the PREVIOUS render — one
+    /// wake behind, while the row-level `selected` cue (set here too) is fresh. `row_cursor`/`col_cursor`
+    /// are the cursor's own edge — nothing else ever changes which cell is focused — so recomputing HERE,
+    /// once per cursor move rather than once per render, makes the bit correct for every consumer
+    /// regardless of which one runs first this wake (`focus-model.md`'s recompute-at-consumption ruling,
+    /// applied to this control's own tree-local source: compute where the fact is KNOWN, not wherever it
+    /// happens to be read). Every column is walked (not just control columns — `cellButton` is a cheap
+    /// no-op for a text column), so a rebuilt tree (`setRows`) and a bare cursor move share one path.
+    fn refreshCellFocus(self: *TableView) void {
+        const focus_ri: ?usize = if (self.row_cursor < self.rows.len) self.sortedRow(self.row_cursor) else null;
+        for (self.columns, 0..) |_, ci| {
+            for (0..self.items.len) |ri| {
+                if (self.cellButton(ri, ci)) |cell| {
+                    cell.focused = focus_ri != null and ri == focus_ri.? and ci == self.col_cursor;
+                }
+            }
+        }
     }
 
     fn clampCursors(self: *TableView) void {
@@ -362,6 +387,7 @@ pub const TableView = struct {
             0xF004, 'h' => { // Left — previous column
                 if (self.col_cursor > 0) {
                     self.col_cursor -= 1;
+                    self.refreshCellFocus(); // 01M0DSSXS: recompute at the cursor-move edge, not at render
                     self.control.invalidate(.visual);
                 }
                 return true;
@@ -369,6 +395,7 @@ pub const TableView = struct {
             0xF005, 'l' => { // Right — next column
                 if (self.col_cursor + 1 < self.columns.len) {
                     self.col_cursor += 1;
+                    self.refreshCellFocus(); // 01M0DSSXS: recompute at the cursor-move edge, not at render
                     self.control.invalidate(.visual);
                 }
                 return true;
@@ -539,10 +566,10 @@ pub const TableView = struct {
                 // ink with `row_col`, so the row/cell cursor would be INVISIBLE (the metal bug: a
                 // TableView whose every column is a button gave no selection feedback). Drive the grid
                 // cursor through the Button's own focus cue: the focused cell (cursor row + cursor column)
-                // inks its label in `accent` via `sem_state.focused` (button.zig). Set on every control
-                // cell each render so there's never a stale-focused cell.
+                // inks its label in `accent` via `sem_state.focused` (button.zig). `cell.focused` is set by
+                // `refreshCellFocus` at cursor-move (01M0DSSXS) — render-independent, so a semantic publish
+                // firing before this render still sees the current cursor's cell — never written here.
                 if (self.cellButton(ri, ci)) |cell| {
-                    cell.focused = sel and (ci == self.col_cursor);
                     cell.render(s);
                     continue;
                 }
@@ -634,9 +661,9 @@ pub const TableView = struct {
                 if (self.cellButton(ri, ci)) |cell| {
                     // Native cursor feedback (mirrors renderFn): the focused cell inks its label in accent
                     // via the Button's `sem_state.focused` cue — otherwise an all-button grid shows NO
-                    // visible cursor in native (the highlight only inks TEXT cells). Set on every cell so
-                    // there's never a stale-focused one.
-                    cell.focused = is_sel and (ci == self.col_cursor);
+                    // visible cursor in native (the highlight only inks TEXT cells). `cell.focused` is set
+                    // by `refreshCellFocus` at cursor-move (01M0DSSXS), never written here — see renderFn's
+                    // twin comment.
                     const bw = @min(@as(u32, col.width) *| cw, inner_right -| cx);
                     const cell_rect = Rect{
                         .x = @intCast(@min(cx, std.math.maxInt(u16))),
@@ -1327,8 +1354,10 @@ test "TableView control column: cell renders the embedded Button chrome ([ label
 test "TableView control column: the focused cell (row+col cursor) gets sem_state.focused — the grid cursor" {
     // Revert-proof for the metal bug (1000HA): a TableView whose every column is a button gave NO visible
     // selection feedback, because the row accent only inks TEXT cells. The cursor must drive the focused
-    // control cell's Button focus cue (sem_state.focused → accent label, button.zig). Drop the renderFn
-    // `cell.focused = ...` line → every cell renders identically and this assert fails.
+    // control cell's Button focus cue (sem_state.focused → accent label, button.zig), computed at
+    // cursor-move by `refreshCellFocus` (01M0DSSXS), NOT at render. Render still runs here (proving it no
+    // longer touches `cell.focused` at all — the bit survives a render pass unchanged); drop the
+    // `refreshCellFocus` call in `onKey`/`refreshItemState` and this assert fails regardless.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1336,20 +1365,45 @@ test "TableView control column: the focused cell (row+col cursor) gets sem_state
     const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Act", .width = 6, .buttons = &btns } };
     const rows = [_][]const []const u8{ &.{ "alpha", "-" }, &.{ "beta", "-" } };
     var tbl = try TableView.init(a, &cols, &rows);
-    tbl.setRowCursor(1); // cursor on row 1
-    tbl.col_cursor = 1; // cursor on the control column
+    tbl.setRowCursor(1); // cursor on row 1 (moveRow → refreshItemState → refreshCellFocus)
+    tbl.col_cursor = 1; // cursor on the control column (direct field write, like onKey's own assignment)
+    tbl.refreshCellFocus(); // the SAME edge-time recompute onKey's Left/Right performs after that write
     var s = try layoutAndRender(&tbl, testing.allocator, 24, 6);
     defer s.deinit(testing.allocator);
     try testing.expect(tbl.cellButton(1, 1).?.focused); // the focused cell is marked
     try testing.expect(!tbl.cellButton(0, 1).?.focused); // a non-cursor cell is not
 }
 
-test "semanticView: the host_focused gate on a TableView cursor cell RECOMPUTED BY RENDER (01KZTTZMA)" {
+test "TableView control column: cell focus updates at cursor-move with NO render pass (01M0DSSXS)" {
+    // The review finding's own regression case: semantic publish now fires from `on_input_settled`, BEFORE
+    // the render decision, so `cell.focused` must already be correct the instant the cursor moves — no
+    // `layoutAndRender` (or any render/paint call) runs anywhere in this test. Before the fix this could
+    // only pass by accident (Button's zero-value default); reverting `refreshCellFocus`'s call sites
+    // (onKey's Left/Right, `refreshItemState`) leaves every cell unfocused and both asserts below fail.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const btns = [_]CellButton{ .{ .label = "X" }, .{ .label = "X" } };
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Act", .width = 6, .buttons = &btns } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "-" }, &.{ "beta", "-" } };
+    var tbl = try TableView.init(a, &cols, &rows);
+    // Row cursor via the real onKey path (Down), column cursor via the real onKey path (Right) — the exact
+    // edges a Processes-pane user drives, never a bare field write.
+    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down → row_cursor 1
+    _ = tbl.control.on_key.?(&tbl.control, 0xF005); // Right → col_cursor 1
+    try testing.expect(tbl.cellButton(1, 1).?.focused); // the cursor's cell — lit with no render ever run
+    try testing.expect(!tbl.cellButton(0, 1).?.focused); // every other cell in the button column — never lit
+}
+
+test "semanticView: the host_focused gate on a TableView cursor cell RECOMPUTED AT CURSOR-MOVE (01M0DSSXS)" {
     // The fixture the ruling's own test obligation demands: a tree whose `focused` state is recomputed
-    // BY RENDER (table_view.zig's renderFn sets `cell.focused = sel and (ci == col_cursor)` on every
-    // render), because a fixture that only ever SETS the bit once cannot catch the write-back race
-    // finding 01KZTA4B3 documents (a per-frame recompute always wins over an edge-written mask). Render
-    // first, so the tree-local base bit is genuinely live, THEN project it under the gate.
+    // through the control's REAL mechanism, not hand-set once — a fixture that only ever SETS the bit once
+    // cannot catch the write-back race finding 01KZTA4B3 documents (a per-frame recompute always wins over
+    // an edge-written mask). That mechanism used to be renderFn/paintFn (01KZTTZMA); 01M0DSSXS relocated it
+    // to cursor-move (`refreshCellFocus`) because semantic publish now fires BEFORE render
+    // (`on_input_settled`), so a render-timed recompute would be one wake stale for that earlier consumer.
+    // No render pass runs in this test at all — the gate below reads a bit that is correct independent of
+    // render, which is the whole point of the relocation.
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1359,8 +1413,7 @@ test "semanticView: the host_focused gate on a TableView cursor cell RECOMPUTED 
     var tbl = try TableView.init(a, &cols, &rows);
     tbl.setRowCursor(1);
     tbl.col_cursor = 1;
-    var s = try layoutAndRender(&tbl, testing.allocator, 24, 6); // renderFn actually wrote the base bit
-    defer s.deinit(testing.allocator);
+    tbl.refreshCellFocus(); // the SAME cursor-move recompute onKey's Left/Right performs
     try testing.expect(tbl.cellButton(1, 1).?.focused); // sanity: the tree-local base bit IS lit here
     try testing.expect(!tbl.cellButton(0, 1).?.focused); // …and nowhere else
 
@@ -1614,8 +1667,9 @@ test "TableView native arrange: a hitTest at a row's arranged cell rect resolves
 
 test "TableView native paint: the focused cell (row+col cursor) gets sem_state.focused — native cursor feedback" {
     // Without this the native (all-button) grid shows NO visible cursor — the highlight only inks TEXT cells,
-    // and the doubled-paint that previously leaked a cursor cue is now gone (BUG #1). The paint must set the
-    // focused Button cue itself (mirrors renderFn).
+    // and the doubled-paint that previously leaked a cursor cue is now gone (BUG #1). The focused Button cue
+    // is set by `refreshCellFocus` at cursor-move (01M0DSSXS), not by paint — this test proves paint leaves
+    // it alone (still correct after a paint pass).
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1625,6 +1679,7 @@ test "TableView native paint: the focused cell (row+col cursor) gets sem_state.f
     var tbl = try TableView.init(a, &cols, &rows);
     tbl.setRowCursor(1);
     tbl.col_cursor = 1;
+    tbl.refreshCellFocus(); // the SAME edge-time recompute onKey's Left/Right performs
     tbl.control.native_paint = true;
     tbl.control.rect = .{ .x = 0, .y = 0, .w = 200, .h = 96 };
 
