@@ -510,9 +510,23 @@ pub const Control = struct {
                 // `.parent` is wired to the composite root (see Repl.init), not just the keyboard path
                 // win32.zig's `routeKey` already patches (its "focused-entry invalidate" comment). Stop at
                 // the first already-render-dirty ancestor, same short-circuit as the other two levels.
+                //
+                // INVARIANT: `needs_render(x) ⇒ needs_render(parent(x))`, transitively, all the way to the
+                // root. Stopping at the first dirty ancestor `par` is sound ONLY because every earlier
+                // bubble that set `par.needs_render` also set it on everything above `par` — so finding
+                // `par` dirty is trusted to mean the WHOLE rest of the spine above it is dirty too, and this
+                // walk need not re-touch it. If that ever stops holding (a direct `needs_render = true`
+                // write that bypasses `invalidate`, or a clear that un-dirties a node while a dirty
+                // descendant survives underneath it), the short-circuit silently drops a repaint for every
+                // node above the broken link — a whole-subtree consumer (win32.zig's `subtreeNeedsRender`/
+                // `sync`) can only see flags that are actually set. Debug-assert it at the exact point the
+                // short-circuit is taken (`ancestorsRenderDirty`, below) rather than merely hoping it holds.
                 var p = self.parent;
                 while (p) |par| : (p = par.parent) {
-                    if (par.needs_render) break;
+                    if (par.needs_render) {
+                        std.debug.assert(ancestorsRenderDirty(par.parent));
+                        break;
+                    }
                     par.needs_render = true;
                 }
             },
@@ -520,6 +534,21 @@ pub const Control = struct {
         if (self.on_invalidate) |cb| cb(self);
     }
 };
+
+/// Debug-only checker for the `.visual` bubble's short-circuit invariant (see the `INVARIANT:` comment
+/// in `Control.invalidate`): every ancestor from `start` up to the root must already have
+/// `needs_render == true`. Returns `false` at the first violation rather than blindly walking to the
+/// root, so the SAME check can be `std.debug.assert`ed on the production path (`invalidate`) and called
+/// directly by a host-unit test against both a spine that upholds the invariant and one that doesn't —
+/// a diagnostic must be able to fail, and a bare `assert(true)` at the call site would never prove this
+/// checker actually distinguishes the two.
+fn ancestorsRenderDirty(start: ?*Control) bool {
+    var p = start;
+    while (p) |par| : (p = par.parent) {
+        if (!par.needs_render) return false;
+    }
+    return true;
+}
 
 /// Flip an entire control tree into the native-paint projection: set `native_paint = true` on `root`
 /// and every descendant reachable via `children()`. Load-bearing, not convenience (render-mode.md,
@@ -886,20 +915,54 @@ test "invalidate(.visual) propagates up the parent spine; a clean sibling is unt
     try testing.expect(!a.control.needs_render); // clean sibling NOT marked
 }
 
-test "invalidate(.visual) stops at the first already-render-dirty ancestor" {
+test "invalidate(.visual) stops at the first already-render-dirty ancestor (spine intact above it)" {
     var a = Probe.init(3);
     var root = Box.init(&.{&a.control});
     var grandparent = Box.init(&.{&root.control});
     const avail = Size{ .w = 100, .h = 100 };
 
     _ = grandparent.control.measure(avail, cell); // wires root.parent = grandparent, a.parent = root
-    grandparent.control.needs_render = false;
+    // A spine that UPHOLDS the invariant the short-circuit relies on: root is already dirty, and so is
+    // everything above it (the state a prior bubble would actually leave behind) — NOT the violating
+    // "root dirty, grandparent clean" shape a previous version of this test constructed and then
+    // asserted the lossy consequence of. See the `ancestorsRenderDirty` tests below for that shape.
+    grandparent.control.needs_render = true;
     root.control.needs_render = true; // simulate root already marked by a prior, unrelated dirty
     a.control.needs_render = false;
 
     a.control.invalidate(.visual);
     try testing.expect(a.control.needs_render);
     try testing.expect(root.control.needs_render); // unchanged (was already true)
-    // The walk stops AT root (already dirty) — grandparent's flag is never touched by THIS invalidate.
-    try testing.expect(!grandparent.control.needs_render);
+    // The walk stops AT root (already dirty) — grandparent is untouched by THIS invalidate, but it was
+    // already dirty too, so the invariant holds and no repaint is lost.
+    try testing.expect(grandparent.control.needs_render);
+}
+
+// ── the invariant itself: `needs_render(x) ⇒ needs_render(ancestors(x))` (Opus review D S9, 01M0DSSY7)
+// ────────────────────────────────────────────────────────────────────────────────────────────────────
+// The short-circuit above is sound ONLY if this holds everywhere, always. `ancestorsRenderDirty` is the
+// checker `invalidate` debug-asserts at the stop point; test it directly against both a spine that
+// upholds the invariant and one that doesn't — the exact "root dirty, grandparent clean" shape the OLD
+// version of the test above constructed and then asserted the LOSSY consequence of (grandparent
+// silently staying clean) instead of asserting that the construction itself is illegal. A checker that
+// can't tell the two states apart is worse than no checker (docs/debugging.md: a diagnostic must be
+// ABLE to fail).
+test "ancestorsRenderDirty: true when the whole ancestor spine is already dirty" {
+    var grandparent = Box.init(&.{});
+    var root = Box.init(&.{});
+    root.control.parent = &grandparent.control;
+    root.control.needs_render = true;
+    grandparent.control.needs_render = true;
+
+    try testing.expect(ancestorsRenderDirty(&root.control));
+}
+
+test "ancestorsRenderDirty: false when an ancestor is clean under a dirty descendant" {
+    var grandparent = Box.init(&.{});
+    var root = Box.init(&.{});
+    root.control.parent = &grandparent.control;
+    root.control.needs_render = true; // the exact state the old, deleted test called "fine"
+    grandparent.control.needs_render = false; // ...but this violates the invariant
+
+    try testing.expect(!ancestorsRenderDirty(&root.control));
 }
