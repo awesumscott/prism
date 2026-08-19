@@ -8,6 +8,36 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## prism — `.visual` invalidate bubbles up the parent spine (2026-08-19)
+Tracker 01KZZ6HWJ (known gap: signal-driven dirt inside a `children()`-hiding composite never
+repaints). `Control.invalidate(.visual)` only set `self.needs_render` — unlike `.measure`/`.arrange`,
+which already cascade up the `parent` spine. A composite that deliberately hides its internals from
+`children()` (Repl's embedded Console — "not a separate tree node") has no downward path from its
+root to a dirtied child, so win32.zig's owner-draw `subtreeNeedsRender` walk (gated on `children()`)
+can't see a child-local `.visual` mark that isn't also routed through a parent wrapper method.
+
+Fix: `.visual` now bubbles up the SAME parent spine `.measure`/`.arrange` already use (stopping at
+the first already-render-dirty ancestor). `Repl.measureFn` wires `console.control.parent` to the live
+`c` pointer it receives (not at `init`, which only holds a stack-temporary before the caller's copy
+settles at its final address) — mirroring the base walk's own "wired during the walk" convention,
+since the generic child-wiring loop in `Control.measure`/`arrange` never reaches a `children()`-hidden
+child.
+
+No live consumer hit the originally-described gap (commlink moved to standard controls; Console has
+no `Signal` bindings of its own), but the fix also retroactively closes a real, currently-live shape
+in Repl itself: typing an ordinary character delegates straight to Console's `onKey` and invalidates
+only `console.control` — before this fix that dirt was invisible to the outer Repl's
+`subtreeNeedsRender` walk until Enter (or another Repl-wrapped mutation) happened to also dirty the
+root. win32.zig's `routeKey` already patches the keyboard-focused-entry case as a backstop (found live
+in the commlink win GUI, 2026-08-14); this fix makes that patch redundant for Repl specifically but
+leaves it in place as defense-in-depth for every other owner-draw composite.
+
+Tests: `core/control.zig` locks the general `.visual` bubbling contract (propagates to the parent,
+stops at the first already-dirty ancestor, leaves a clean sibling untouched — mirroring the existing
+`.measure`/`.arrange` convergence tests). `controls/repl.zig` adds two tests: a directly-invalidated
+`console.control` bubbling to the outer Repl (the described Signal-dirt shape), and the live
+typed-character case. `zig build test` and the `x86_64-windows-gnu` cross-build both green.
+
 ## prism — the visual focus gate's own paired test (2026-08-15)
 Tracker 01KZTV1BY, closing the residual the 2026-08-13 entry above named ("no dedicated visual pair
 yet"). `Surface.host_focused`/`PixelSurface.host_focused` and every focus-cue ink site reading the
