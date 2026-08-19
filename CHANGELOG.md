@@ -64,6 +64,27 @@ stops at the first already-dirty ancestor, leaves a clean sibling untouched — 
 `console.control` bubbling to the outer Repl (the described Signal-dirt shape), and the live
 typed-character case. `zig build test` and the `x86_64-windows-gnu` cross-build both green.
 
+## prism — `.visual` bubble's short-circuit invariant: doc + debug assert + a test that can fail (2026-08-19)
+Tracker 01M0DSSY7 (Opus review D S9 on the commit above). The `.visual` bubble stops at the first
+already-render-dirty ancestor — sound only if `needs_render(x) ⇒ needs_render(parent(x))` holds
+transitively to the root, so that finding one dirty ancestor means the whole rest of the spine above
+it is already dirty too. That invariant was never named or checked, and the commit's own "stops at the
+first already-dirty ancestor" test *constructed* a violating spine (root dirty, grandparent clean) and
+then asserted the lossy consequence — grandparent staying clean — as if it were the correct outcome,
+rather than asserting the construction itself is illegal.
+
+Fix: added an `INVARIANT:` doc comment on the bubble path in `Control.invalidate`'s `.visual` case,
+plus a `std.debug.assert` at the exact short-circuit point, checked via a new `ancestorsRenderDirty`
+helper (walks from the stopping ancestor's parent to the root, false at the first clean node).
+Reworked the "stops at the first already-dirty ancestor" test to construct an invariant-respecting
+spine (both root and grandparent already dirty) instead of the violating one. Added two direct tests
+of `ancestorsRenderDirty` — true on an intact spine, false on the exact "root dirty, grandparent
+clean" shape the old test used to enshrine — so the checker is proven able to fail, not just proven to
+compile (docs/debugging.md's diagnostic-integrity rule). win32.zig's direct per-entry `needs_render`
+writes were reviewed against the invariant and are all clears (`= false`), which can't violate it on
+their own; left unchanged, no defect found there. `zig build test` and the `x86_64-windows-gnu`
+cross-build both green; root `zig build -Dtest=true` (prism is vendored into user programs) also green.
+
 ## prism — the visual focus gate's own paired test (2026-08-15)
 Tracker 01KZTV1BY, closing the residual the 2026-08-13 entry above named ("no dedicated visual pair
 yet"). `Surface.host_focused`/`PixelSurface.host_focused` and every focus-cue ink site reading the
