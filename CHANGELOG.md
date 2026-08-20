@@ -8,6 +8,17 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## 2026-08-20
+
+- **TableView: sort-vs-focus coherence** — `clickHeader` now recomputes item state after
+  `rebuildPerm()` (the only perm-mutation site that skipped it; pre-relocation `renderFn` had
+  self-healed the stale cell cursor every frame, so the 01M0DSSXS render-independence fix exposed
+  the gap), and `refreshItemState`'s row-level `selected` bit maps through `sortedRow()` like the
+  cell-focus bit already did — under an active sort both cues now name the same data row the
+  cursor sits on. Two probe-verified host tests (each reverted fix fails exactly its own test);
+  `focus-model.md`'s "cursor-move is the ONLY edge" sentence corrected (a sort changes which cell
+  the same cursor names). Gate: `zig build test` 1340/1340 + the x86_64-windows-gnu cross-build.
+
 ## prism — the `.visual`/`.measure`/`.arrange` bubble's short-circuit was unsound; walk unconditionally instead (2026-08-19)
 Opus review findings 1 and 8 against the two entries below (no tracker id filed — an in-flight review
 fix, not a scheduled task). **Finding 1 (bug):** the `.visual` short-circuit's debug assert (added by
