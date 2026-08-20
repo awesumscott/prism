@@ -148,11 +148,15 @@ put semantic publish on `App.on_input_settled`, BEFORE render, which exposed the
 stale race for THIS bit — `renderFn`/`paintFn` were still its sole writer, computed one consumer too
 late for the earlier one. Tracker 01M0DSSXS relocated the write to a cursor-move-time
 `refreshCellFocus` (`table_view.zig`), called from `refreshItemState`/`onKey`. This is not a reversion
-to a state-set-time mask: `row_cursor`/`col_cursor` are the bit's own sole source of truth, cursor-move
-is the ONLY edge that can change them, and render/paint no longer write the field at all — one writer,
-at the fact's real origin, every consumer reading it fresh regardless of which runs first. The
-antipattern this section rejects is a mask racing an INDEPENDENT recompute; here the competing
-recompute was deleted, not out-raced.)
+to a state-set-time mask: `row_cursor`/`col_cursor` are the bit's own sole source of truth, and
+render/paint no longer write the field at all — one writer, at the fact's real origin, every consumer
+reading it fresh regardless of which runs first. (Cursor-move is not the ONLY edge that can change
+WHICH cell those cursors name, though — 01M0F4DCZ found `clickHeader`'s sort-permutation rebuild
+changes the mapping `refreshCellFocus` reads (`sortedRow(row_cursor)`) without moving the cursors
+themselves, so it recomputes at that edge too. The one-writer invariant survives: `refreshCellFocus`
+is still the only place the bit is set, just called from a second edge.) The antipattern this section
+rejects is a mask racing an INDEPENDENT recompute; here the competing recompute was deleted, not
+out-raced.)
 
 `unlight`/`relight` are not deleted — they keep their original, still-correct purpose (clearing and
 re-asserting the cue across a rebuild that re-initialises controls). What ends is their use as a

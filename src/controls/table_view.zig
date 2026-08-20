@@ -241,6 +241,10 @@ pub const TableView = struct {
             self.sort_asc = true;
         }
         self.rebuildPerm();
+        // 01M0F4DCZ: rebuildPerm changes which DATA row row_cursor now names (refreshCellFocus maps
+        // through sortedRow) — recompute focus/selection at this edge too, not just at cursor-move,
+        // or the accent cursor + semantic publish keep naming the pre-sort cell until the user moves.
+        self.refreshItemState();
         self.control.invalidate(.visual);
     }
 
@@ -313,7 +317,12 @@ pub const TableView = struct {
     }
 
     fn refreshItemState(self: *TableView) void {
-        for (self.items, 0..) |*it, i| it.control.sem_state = .{ .selected = (i == self.row_cursor) };
+        // 01M0F4DCZ: `i` here is a DATA row index (self.items is keyed by data row), but `row_cursor` is
+        // a DISPLAY index (renderFn compares `di == row_cursor`) — under an active sort those differ, so
+        // comparing raw `i == row_cursor` lands the row-level `selected` bit on the wrong item. Map through
+        // `sortedRow`, same as `refreshCellFocus` does for the cell-level `focused` bit below.
+        const sel_ri: ?usize = if (self.row_cursor < self.rows.len) self.sortedRow(self.row_cursor) else null;
+        for (self.items, 0..) |*it, i| it.control.sem_state = .{ .selected = sel_ri != null and i == sel_ri.? };
         self.refreshCellFocus();
     }
 
@@ -324,8 +333,11 @@ pub const TableView = struct {
     /// a render-timed recompute is recomputed too LATE for that earlier consumer: a publish that lands
     /// before this wake's render still ships whatever `cell.focused` held from the PREVIOUS render — one
     /// wake behind, while the row-level `selected` cue (set here too) is fresh. `row_cursor`/`col_cursor`
-    /// are the cursor's own edge — nothing else ever changes which cell is focused — so recomputing HERE,
-    /// once per cursor move rather than once per render, makes the bit correct for every consumer
+    /// are the cursor's own edge, but they are not the ONLY thing that changes which cell is focused
+    /// (01M0F4DCZ): `focus_ri` below is `sortedRow(row_cursor)`, so a sort-permutation rebuild changes
+    /// which DATA row the SAME cursor values name — `clickHeader` calls this (via `refreshItemState`)
+    /// for exactly that reason. Recomputing HERE, at every edge that can move the named cell — cursor
+    /// move OR perm rebuild — rather than once per render, makes the bit correct for every consumer
     /// regardless of which one runs first this wake (`focus-model.md`'s recompute-at-consumption ruling,
     /// applied to this control's own tree-local source: compute where the fact is KNOWN, not wherever it
     /// happens to be read). Every column is walked (not just control columns — `cellButton` is a cheap
@@ -1002,6 +1014,67 @@ test "TableView: sort reorders display rows but caller's data slice is not mutat
     try testing.expectEqualStrings("a", tbl.rows[tbl.sortedRow(0)][0]);
     try testing.expectEqualStrings("b", tbl.rows[tbl.sortedRow(1)][0]);
     try testing.expectEqualStrings("c", tbl.rows[tbl.sortedRow(2)][0]);
+}
+
+test "TableView: clickHeader recomputes cell focus + row selected for the cursor's NEW data row (01M0F4DCZ finding 1)" {
+    // Regression from the 01M0DSSXS relocation: clickHeader rebuilds the sort permutation but (pre-fix)
+    // never recomputes focus/selection, so a sort left both cues naming the PRE-sort data row until the
+    // user next moved the cursor. row_cursor never changes value here (stays 0) — only the mapping
+    // `sortedRow(row_cursor)` reads changes, because `rebuildPerm` just ran. Revert the
+    // `self.refreshItemState()` call added to `clickHeader` (right after `self.rebuildPerm()`) and this
+    // fails: both assertions below still see data row 0 ("charlie") lit instead of data row 1 ("alice").
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const btns = [_]CellButton{ .{ .label = "X" }, .{ .label = "X" }, .{ .label = "X" } };
+    const cols = [_]Column{.{ .title = "Name", .width = 8, .buttons = &btns }};
+    const rows = [_][]const []const u8{ &.{"charlie"}, &.{"alice"}, &.{"bob"} };
+    var tbl = try TableView.init(a, &cols, &rows);
+    // row_cursor is 0 (default); ascending sort puts "alice" (data row 1) first, so sortedRow(0) == 1.
+    tbl.clickHeader(0);
+    try testing.expectEqual(@as(usize, 1), tbl.sortedRow(0));
+    try testing.expectEqual(@as(usize, 0), tbl.row_cursor); // the cursor value itself never moved
+
+    // Cell focus (finding 1's headline symptom) must follow the NEW mapping, not the pre-sort data row.
+    try testing.expect(tbl.cellButton(1, 0).?.focused);
+    try testing.expect(!tbl.cellButton(0, 0).?.focused);
+    try testing.expect(!tbl.cellButton(2, 0).?.focused);
+
+    // Row-level `selected` must name the SAME data row as the cell focus above.
+    const kids = tbl.control.vtable.children(&tbl.control);
+    try testing.expect(kids[1].sem_state.selected);
+    try testing.expect(!kids[0].sem_state.selected);
+    try testing.expect(!kids[2].sem_state.selected);
+}
+
+test "TableView: refreshItemState maps `selected` through sortedRow, not raw row_cursor, under an active sort (01M0F4DCZ finding 2)" {
+    // Pre-existing, adjacent bug: refreshItemState compared `i == self.row_cursor` where `i` is a DATA
+    // row index but `row_cursor` is a DISPLAY index (renderFn compares `di == row_cursor`; refreshCellFocus
+    // already maps correctly via sortedRow). With an active sort those indices diverge, so the row-level
+    // `selected` bit landed on the wrong item even though the cell-level `focused` bit was right. Revert
+    // `refreshItemState`'s `sel_ri := sortedRow(row_cursor)` back to a raw `i == self.row_cursor` compare
+    // and this fails: it marks data row 2 ("bob") selected instead of data row 0 ("charlie").
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cols = [_]Column{.{ .title = "Name", .width = 8 }};
+    const rows = [_][]const []const u8{ &.{"charlie"}, &.{"alice"}, &.{"bob"} };
+    var tbl = try TableView.init(a, &cols, &rows);
+    tbl.clickHeader(0); // ascending: display order alice(data 1), bob(data 2), charlie(data 0)
+    try testing.expectEqual(@as(usize, 1), tbl.sortedRow(0));
+    try testing.expectEqual(@as(usize, 2), tbl.sortedRow(1));
+    try testing.expectEqual(@as(usize, 0), tbl.sortedRow(2));
+    // Drive the cursor to display row 2 via the real key path (moveRow → refreshItemState), same as a
+    // Processes-pane user would.
+    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down → row_cursor 1 (display)
+    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down → row_cursor 2 (display)
+    try testing.expectEqual(@as(usize, 2), tbl.row_cursor);
+    // Display row_cursor=2 maps to DATA row 0 ("charlie") — selected must land there, not on data index 2
+    // ("bob"), which is exactly what a raw `i == row_cursor` comparison would mark.
+    const kids = tbl.control.vtable.children(&tbl.control);
+    try testing.expect(kids[0].sem_state.selected);
+    try testing.expect(!kids[1].sem_state.selected);
+    try testing.expect(!kids[2].sem_state.selected);
 }
 
 // ── virtualization tests ─────────────────────────────────────────────────────────────────────────
