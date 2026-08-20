@@ -133,13 +133,26 @@ projection walk does not go through `render`. It answers the wrong question.
 **A state-set-time mirror** — the shape prism ships today via `FocusRing.unlight()`/`relight()`, driven
 from the application's focus-lost callback — is rejected on a code trace, not a preference. It writes
 the conjunction *into* `sem_state.focused` on the focus edge, and anything that recomputes that field
-afterwards silently wins. `TableView` recomputes it **inside `renderFn` and `paintFn`**
+afterwards silently wins. `TableView` used to recompute it **inside `renderFn` and `paintFn`**
 (`cell.sem_state.focused = sel and (ci == self.col_cursor)`, set on every cell every frame so no cell
 is left stale). So in a host whose frame is *focus-edge → render → publish*, the clear is issued, the
 render overwrites it, and the publish ships `true` — in the same wake, every wake. The gate and the
 recompute race; the recompute always wins. **This is the mechanical reason the gate belongs at
 consumption time and not at state-set time**, and it generalises: any per-frame-recomputed state
 defeats any edge-written mask over it.
+
+(`sem_state` has since dropped its `focused` field entirely (§"The tree-local bit leaves the wire
+`State`"), so the quoted write no longer compiles as shown; the illustration is the historical trace.
+The `Control.focused` grid-cursor bit it motivated has ALSO since moved: Enix's `progman` (01KZX0GNF)
+put semantic publish on `App.on_input_settled`, BEFORE render, which exposed the identical one-wake-
+stale race for THIS bit — `renderFn`/`paintFn` were still its sole writer, computed one consumer too
+late for the earlier one. Tracker 01M0DSSXS relocated the write to a cursor-move-time
+`refreshCellFocus` (`table_view.zig`), called from `refreshItemState`/`onKey`. This is not a reversion
+to a state-set-time mask: `row_cursor`/`col_cursor` are the bit's own sole source of truth, cursor-move
+is the ONLY edge that can change them, and render/paint no longer write the field at all — one writer,
+at the fact's real origin, every consumer reading it fresh regardless of which runs first. The
+antipattern this section rejects is a mask racing an INDEPENDENT recompute; here the competing
+recompute was deleted, not out-raced.)
 
 `unlight`/`relight` are not deleted — they keep their original, still-correct purpose (clearing and
 re-asserting the cue across a rebuild that re-initialises controls). What ends is their use as a
@@ -176,9 +189,12 @@ all. It answers the question at the two points the question is asked.
 
 **LANDED** (`annex/prism/src/controls/table_view.zig`, `annex/prism/src/semantic/projection.zig`) —
 paired positive and negative, at the library gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu`
-cross-build), against a tree whose focus state is **recomputed by render** — a `TableView` with a
-control column, rendered so `renderFn` has actually written the cursor cell's `focused` — because a
-fixture that only ever *sets* the bit cannot catch the race that motivated the ruling:
+cross-build), against a tree whose focus state is **recomputed through the control's real mechanism**,
+not hand-set once — a fixture that only ever *sets* the bit cannot catch the write-back race that
+motivated the ruling. As of 01M0DSSXS that mechanism is a `TableView` cursor-move (`refreshCellFocus`),
+not render — the gate test runs NO render pass at all, proving the bit is correct independent of which
+consumer runs first this wake (previously it was `renderFn`/`paintFn` themselves, before that same
+relocation moved them out of the write path):
 
 - `host_focused = false` ⇒ no emitted event carries `state.focused` (the negative).
 - `host_focused = true` ⇒ exactly one does, and it is the cursor cell (the paired positive, without
