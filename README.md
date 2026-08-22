@@ -134,5 +134,6 @@ zig build run -Dlive     # interactive: the same dashboard in your terminal — 
                          #   Enter/Space invokes the focused button, the bound counter updates (q quits)
 python3 tools/gen-unicode.py <UCD-dir>   # regenerate the Unicode width tables for a new release
 ```
-Prefix builds with `ZIG_LOCAL_CACHE_DIR=$HOME/.cache/enix/prism` — the repo's per-purpose convention.
-Not `/tmp`: it is a 16 G tmpfs that concurrent build caches ENOSPC into a phantom SIGBUS. Needs Zig 0.16.
+Prefix builds with `ZIG_LOCAL_CACHE_DIR=$HOME/.cache/enix/local` — the repo's ONE shared cache
+(`01M0NF7JC`). Not `/tmp`: it is a 16 G tmpfs that concurrent build caches ENOSPC into a phantom SIGBUS.
+Needs Zig 0.16.
