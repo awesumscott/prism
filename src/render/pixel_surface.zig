@@ -1527,6 +1527,14 @@ pub const CellAdapter = struct {
         // scan (`cy_hi` was clamped to `surface.h`).
         const band_cy_lo = ps.origin_y / ch_px;
         const band_cy_hi = (ps.origin_y +| ps.height +| (ch_px - 1)) / ch_px; // ceil((origin+height)/ch)
+        // 01M0WYPJQ: the outward snap above decides which cells to CONSULT; it must never decide how many
+        // PIXELS get painted. Every write below is clipped back to `region`, or a node whose rect is not a
+        // whole multiple of the cell size repaints up to (cell-1) pixels OUTSIDE itself, over whatever the
+        // paint order put there. Metal-found on the 1000HA: progman's non-cell-aligned TabControl region
+        // (h=548, cell_h=16) spilled 16-(548%16)=12 rows over the bottom-docked StatusBar, erasing the
+        // bar's own frame edges and the top of every glyph ("Tab: switch" read "lab. switch").
+        const reg_x1 = region.x +| region.w;
+        const reg_y1 = region.y +| region.h;
         const cx_lo: u16 = @intCast(@min(region.x / cw, std.math.maxInt(u16)));
         const cy_lo: u16 = @intCast(@min(@max(region.y / ch_px, band_cy_lo), std.math.maxInt(u16)));
         const cx_hi: u16 = @intCast(@min((rx1 + cw - 1) / cw, self.surface.w));
@@ -1542,12 +1550,27 @@ pub const CellAdapter = struct {
                 const px = @as(u32, cx) * cw;
                 if (px >= ps.width) continue;
                 const bg = ps.theme.resolveCell(cell.bg, true);
+                // Clip this cell's WRITE to `region` (see the note above the snap).
+                if (px >= reg_x1 or py >= reg_y1) continue;
+                const cell_x1 = @min(px +| cw, reg_x1);
+                const cell_y1 = @min(py +| ch_px, reg_y1);
+                if (px < region.x or py < region.y) {
+                    // Straddles the region's TOP/LEFT edge: the glyph belongs to the cell's own origin,
+                    // which lies outside this region, so painting it here would draw a neighbour's cell.
+                    // Paint only the in-region background — never the glyph.
+                    const ix = @max(px, region.x);
+                    const iy = @max(py, region.y);
+                    ps.fillRect(.{ .x = ix, .y = iy, .w = cell_x1 -| ix, .h = cell_y1 -| iy }, bg);
+                    continue;
+                }
+                const clip_w = cell_x1 -| px;
+                const clip_h = cell_y1 -| py;
                 if (cell.cont) {
                     // Wide-glyph continuation cell: the glyph was drawn by the primary (left) cell's
                     // glyphDraw call (which draws exactly cell_w pixels wide). Paint background here so
                     // no prior-frame bytes leak through — mirrors framebuffer.present's all-zero-row path
                     // for cont cells. fillRect folds `origin_y` + clips to the surface (absolute `py`).
-                    ps.fillRect(.{ .x = px, .y = py, .w = cw, .h = ch_px }, bg);
+                    ps.fillRect(.{ .x = px, .y = py, .w = clip_w, .h = clip_h }, bg);
                     continue;
                 }
                 // Resolve cell colors through the pixel theme (bridges ANSI enum → truecolor)
@@ -1560,10 +1583,10 @@ pub const CellAdapter = struct {
                     const seq = glyph_bytes[0..@min(n, glyph_bytes.len)];
                     break :blk std.unicode.utf8Decode(seq) catch '?';
                 };
-                const avail_w = ps.width - px;
+                const avail_w = @min(clip_w, ps.width - px);
                 // glyphDraw writes directly to ps.pixels (bypassing put), so hand it the ALREADY-folded
                 // band row `ty` and the band-relative height budget.
-                const avail_h = ps.height - ty;
+                const avail_h = @min(clip_h, ps.height - ty);
                 ps.metrics.glyphDraw(
                     ps.pixels,
                     ps.pitch,
@@ -1817,6 +1840,85 @@ test "CellAdapter: flush rasterizes a cell surface into the pixel buffer" {
     // Cell 1 (x=8..15): blank ' ' → all background (black)
     try testing.expectEqual(@as(Rgba, 0x000000), ps.get(8, 0));
     try testing.expectEqual(@as(Rgba, 0x000000), ps.get(15, 7));
+}
+
+test "CellAdapter.flushRegion: a NON-cell-aligned region never writes outside itself (01M0WYPJQ)" {
+    // METAL-FOUND on the 1000HA. `flushRegion` snaps the pixel region OUTWARD to whole cells to decide
+    // which cells to CONSULT -- correct -- but used to paint each cell in FULL, so a region whose height
+    // is not a multiple of cell_h repainted up to (cell_h - 1) rows BELOW itself. In progman that was the
+    // TabControl's fill region (h=548, cell_h=16) spilling 16-(548%16)=12 rows over the bottom-docked
+    // StatusBar -- erasing the bar's own frame edges and the top of every glyph, so "Tab: switch" read
+    // "lab. switch". The paint order made the fill child land last, so the bar always lost.
+    //
+    // The contract: the cell snap chooses cells, `region` bounds the PIXELS.
+    var ps = try PixelSurface.init(testing.allocator, 16, 32); // 2x4 cells at 8x8
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+
+    // Every cell carries a FULL-BLOCK glyph, so any cell that paints writes non-background pixels --
+    // a blank cell surface would make this pass vacuously (rule 5: the probe must be able to fail).
+    var cy: u16 = 0;
+    while (cy < adapter.surface.h) : (cy += 1) {
+        var cx: u16 = 0;
+        while (cx < adapter.surface.w) : (cx += 1) adapter.surface.putCluster(cx, cy, "█", 1, .red, .default);
+    }
+
+    // Paint a SENTINEL below the region: this stands in for the status bar's pixels.
+    const sentinel: Rgba = 0x00FF00;
+    var x: u32 = 0;
+    while (x < 16) : (x += 1) {
+        var y: u32 = 20;
+        while (y < 32) : (y += 1) ps.put(x, y, sentinel);
+    }
+
+    // Region height 20 is NOT a multiple of cell_h (8): it ends mid-cell-row-2 (rows 16..23).
+    adapter.flushRegion(.{ .x = 0, .y = 0, .w = 16, .h = 20 });
+
+    // Rows 0..19 belong to the region and may be painted.
+    try testing.expect(ps.get(0, 19) != sentinel); // the partial cell row DID paint its in-region part
+
+    // Rows 20..31 are OUTSIDE the region: the sentinel must survive untouched. Before the fix, cell row 2
+    // painted rows 16..23 in full and clobbered 20..23.
+    var y: u32 = 20;
+    while (y < 32) : (y += 1) {
+        x = 0;
+        while (x < 16) : (x += 1) try testing.expectEqual(sentinel, ps.get(x, y));
+    }
+}
+
+test "CellAdapter.flushRegion: a region starting mid-cell never writes ABOVE itself (01M0WYPJQ)" {
+    // The same outward snap applies at the TOP edge (cy_lo = floor), so a region whose origin is not
+    // cell-aligned could repaint rows above itself. Paired with the test above so neither edge is
+    // covered only in one direction.
+    var ps = try PixelSurface.init(testing.allocator, 16, 32);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+
+    var adapter = try CellAdapter.init(testing.allocator, &ps);
+    defer adapter.deinit(testing.allocator);
+    var cy: u16 = 0;
+    while (cy < adapter.surface.h) : (cy += 1) {
+        var cx: u16 = 0;
+        while (cx < adapter.surface.w) : (cx += 1) adapter.surface.putCluster(cx, cy, "█", 1, .red, .default);
+    }
+
+    const sentinel: Rgba = 0x0000FF;
+    var x: u32 = 0;
+    while (x < 16) : (x += 1) {
+        var y: u32 = 0;
+        while (y < 12) : (y += 1) ps.put(x, y, sentinel);
+    }
+
+    adapter.flushRegion(.{ .x = 0, .y = 12, .w = 16, .h = 20 }); // starts mid cell row 1 (rows 8..15)
+
+    var y: u32 = 0;
+    while (y < 12) : (y += 1) {
+        x = 0;
+        while (x < 16) : (x += 1) try testing.expectEqual(sentinel, ps.get(x, y));
+    }
 }
 
 test "CellAdapter + Border + TextBlock: pixel render of a framed label (cell layout)" {

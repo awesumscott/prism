@@ -240,6 +240,21 @@ covering that node's arranged pixel rect (snapped *outward* to cell boundaries �
 so a cell child of a native frame must be arranged in the frame's interior, inset off the frame's own
 pixels, exactly as the cell `render` already insets it).
 
+**The outward snap chooses which cells to CONSULT; `region` bounds the PIXELS written.** These are two
+different rectangles and conflating them breaks the clip-nesting invariant above from underneath. A region
+whose height is not a whole multiple of `line_height` covers a partial final cell row: that row must be
+consulted (its top rows are genuinely inside the region) but painted only as far as the region reaches.
+Painting the cell in full writes up to `cell − 1` pixels outside the node — over whatever the paint order
+put there, with no clip to stop it, because `glyphDraw` writes straight into the pixel buffer and is bounded
+by the SURFACE, not by the node. The same applies at the top/left edge, where `floor` can start a cell above
+the region; there the glyph belongs to a cell whose origin is outside the region, so only its in-region
+background may be painted, never the glyph. Metal-found on the 1000HA 2026-08-25 (01M0WYPJQ): progman's
+TabControl fill region (h=548, cell 16) spilled `16 − (548 mod 16) = 12` rows onto the bottom-docked
+`StatusBar`, erasing the bar's own frame edges and the top of every glyph — "Tab: switch" read
+"lab. switch" for as long as that chrome had existed. Nothing in the layout was wrong: measure, arrange,
+the paint rect and `inner` all agreed; the pixels were simply repainted afterwards by a sibling that had
+been asked to paint a smaller area than it did.
+
 **The content-owning paint leaf (`VTable.paints_subtree`).** A container whose *content* is its rows —
 `List`, `TableView` — paints the whole control itself (frame, header, every data row/cell) inside its one
 native `paintFn`. For those, the `paintNode` walk **must NOT recurse into the children**, or every row

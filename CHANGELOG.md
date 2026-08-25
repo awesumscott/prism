@@ -1669,3 +1669,28 @@ Both reverted. The two token vocabularies were **not** merged — only field nam
 - **Gate status:** RED at the wave's end — after the deadline-read change (`readByte() orelse continue`) the host suite
   hangs on an exhausted fake Io (three test binaries measured at 100% CPU); tracked as 01M0TM9H8 (reopened) / 01M0VHVAT.
   The entries above were verified before that change; do not treat this section as a clean gate.
+
+- **`CellAdapter.flushRegion` no longer paints outside the region it was given** (01M0WYPJQ; two
+  regression tests, revert-proof executed; metal-verified on the 1000HA). The outward cell snap decides
+  which cells to CONSULT — correct, the adapter is a cell grid — but each cell was then painted in FULL,
+  so a region whose extent is not a whole multiple of the cell size repainted up to `cell − 1` pixels
+  OUTSIDE the node. `glyphDraw` writes straight into the pixel buffer bounded by the SURFACE, not by the
+  node, so nothing downstream clipped it. The write is now clipped back to `region` on all four edges; a
+  cell straddling the TOP/LEFT edge paints only its in-region background and never its glyph, since that
+  glyph belongs to a cell whose origin lies outside the region.
+
+  Found from the far end: progman's status bar had always rendered with the top of every glyph sliced off
+  ("Tab: switch" read "lab. switch"). Its TabControl fill region is `h=548` at cell 16, so
+  `16 − (548 mod 16) = 12` rows spilled onto the bottom-docked `StatusBar`, and since the fill child paints
+  last the bar always lost — including its own sunken-frame left/right edges, which is what ruled out a
+  text-positioning bug: a control cannot erase its own frame. Everything in the layout was correct
+  throughout — measure, arrange, the paint rect and `inner` all agreed on metal — which is why four
+  earlier hypotheses (arranged-vs-measured mismatch, the banded present, damage clipping, List's row loop)
+  all died. Confirmed by the arithmetic before the code was read: making the bar 24px taller moved the
+  artifact with it and changed the spill from 12 rows to 4, matching `16 − (h mod 16)` exactly.
+
+  The regression tests pin both edges: a non-cell-aligned region must leave a sentinel below it untouched,
+  and a region starting mid-cell must leave one above it untouched. Every cell in the fixture carries a
+  full-block glyph so a blank cell surface cannot make either pass vacuously. Revert-proof: removing the
+  region clamp fails the first with `expected 65280, found 11141120` — the sentinel replaced by the
+  spilled cell paint.
