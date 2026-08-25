@@ -255,14 +255,29 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
     // RISK-1: a dirty-flag scheduler gates the expensive measure/arrange/render pass — an idle prompt
     // (nothing invalidated since the last frame) skips it entirely instead of redoing it at whatever
     // rate the outer loop turns. `et_opts.force_full` (caller-owned, see `EnixTerminal.force_full`'s
-    // doc) is the independent override: set true initially (by the caller) and again by BUG-3's repaint
-    // seam, it forces a full paint regardless of the scheduler's dirty state.
+    // doc) is the override: set true initially (by the caller) and again by BUG-3's repaint seam, it
+    // forces a full paint EVEN WHEN the scheduler is otherwise idle — which means it must also force the
+    // scheduler to actually render `back` first (see the `invalidateAll` call in the loop below,
+    // review batch 2 / 01M0VHVAT): `presentDiff` assumes `back` already holds a freshly rendered frame,
+    // an assumption only the dirty-gated `sched.frame` normally guarantees.
     var sched = prism.Scheduler.init(root);
     const area = prism.Rect{ .x = 0, .y = 0, .w = et_opts.back.w, .h = et_opts.back.h };
     var idle_reads: u32 = 0;
 
     while (true) {
         if (opts.on_tick) |tick| tick(opts.tick_ctx);
+        // RISK-1 (review batch 2, 01M0VHVAT): `presentDiff` requires `back` to already hold a fully
+        // rendered frame (enix_term.zig's own doc on `presentDiff`) — but `sched.frame` only
+        // memsets+renders `back` when the tree is DIRTY; on an idle frame it returns false and leaves
+        // `back` holding whatever the PREVIOUS swap left there. A `force_full` re-arm (BUG-3's repaint
+        // seam) with the tree otherwise clean would then call `presentDiff` anyway (the `or` below) with
+        // a stale `back`: clear the screen, blank `front`, diff blank-front against stale-back, swap —
+        // the terminal goes blank (or shows two-frames-ago content) instead of repainting. Force the
+        // scheduler dirty FIRST whenever a full present is coming, so `back` is always freshly rendered
+        // before `presentDiff` reads it. On the already-dirty path this is a no-op-ish extra dirty-flag
+        // walk (the tree's already flagged); the cost lands only on the force_full-while-idle case this
+        // fix targets.
+        if (et_opts.force_full.*) sched.invalidateAll();
         const dirty = sched.frame(et_opts.back, area);
         if (dirty or et_opts.force_full.*) et.presentDiff(et_opts.io, et_opts.front, et_opts.back, et_opts.force_full);
 
@@ -1035,6 +1050,75 @@ test "runEnixTerminal (RISK-1): an idle prompt does not re-present after the fir
     try testing.expectEqual(@as(u32, 3), io_state.write_calls); // iter1: clear+delta (2) + post-Tab: delta (1)
     try testing.expect(b.control.focused);
     try testing.expect(!a.control.focused);
+}
+
+// Support for the next test only: an `on_tick` that mimics an OUTSIDE caller re-arming `force_full`
+// (BUG-3's repaint seam — prismsh.zig's `evalAndDrain`) on a chosen outer-loop turn, with the control
+// tree otherwise completely idle (no key ever arrives that turn, nothing else invalidates anything).
+var reamr_ff_target: ?*bool = null;
+var reamr_ff_on_iter: u32 = 0;
+fn reamrForceFullOnTick(_: ?*anyopaque) void {
+    iter_count += 1;
+    if (iter_count == reamr_ff_on_iter) {
+        if (reamr_ff_target) |p| p.* = true;
+    }
+}
+
+test "runEnixTerminal (RISK-1, review batch 2, 01M0VHVAT): a force_full re-arm on an otherwise-idle turn still repaints `back` before presentDiff reads it" {
+    // `presentDiff`'s own doc (enix_term.zig) assumes `back` already holds a freshly rendered frame —
+    // a contract only the dirty-gated `sched.frame` normally guarantees. A `force_full` re-arm with the
+    // tree otherwise clean (BUG-3's repaint seam firing with nothing else invalidated that turn) used to
+    // fall straight through to `presentDiff` with a STALE `back` (whatever the previous swap left in
+    // it): clear the screen, blank `front`, diff blank-front against stale-back, swap — a blank repaint
+    // instead of the real content. The fix (`if (et_opts.force_full.*) sched.invalidateAll();` before
+    // `sched.frame`, run_app.zig) forces the scheduler dirty FIRST whenever a full present is coming, so
+    // `back` is always freshly rendered before `presentDiff` reads it.
+    var a = prism.TextBlock.init("a");
+    var b = prism.TextBlock.init("b");
+    var kids = [_]*prism.Control{ &a.control, &b.control };
+    var panel = prism.StackPanel.init(&kids);
+    const root = &panel.control;
+
+    const w: u16 = 10;
+    const h: u16 = 3;
+    var front = try prism.Surface.init(testing.allocator, w, h);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, w, h);
+    defer back.deinit(testing.allocator);
+
+    var force_full: bool = true; // caller-set initial value, per EnixTerminal.force_full's contract
+    reamr_ff_target = &force_full;
+    reamr_ff_on_iter = 3; // re-arm force_full on the 3rd outer-loop turn — nothing else invalidates it
+    iter_count = 0;
+
+    // idle, idle, idle (turn 3's on_tick fires BEFORE the gate check and re-arms force_full there),
+    // quit. No `.byte` ever arrives, so nothing in the tree is ever invalidated by a key.
+    var io_state = ScriptedIo{ .plan = &.{ .idle, .idle, .idle, .quit } };
+
+    try runEnixTerminal(root, .{
+        .width = w,
+        .height = h,
+        .focus_items = &kids,
+        .on_tick = reamrForceFullOnTick,
+        .enix_terminal = .{
+            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    });
+
+    // Turn 1: the tree starts genuinely dirty (fresh Controls default `needs_render = true`) AND
+    // force_full is true from init — paints "a"/"b" into `back`, presents, swaps: `front` now holds the
+    // rendered content, `back` holds the (blanked) old front. Turn 2: idle, nothing re-armed, nothing
+    // dirty — no present; front/back unchanged. Turn 3: on_tick re-arms force_full with the tree STILL
+    // otherwise clean — the regression case. Without the fix, `back` stays the stale-blank surface from
+    // turn 1's swap and `presentDiff` still runs (force_full is true): clear + blank front, diff
+    // blank-vs-blank (no real content survives anywhere), swap — `front` ends up BLANK. With the fix,
+    // `sched.invalidateAll()` forces a real re-render of `back` first, so `front` ends up holding the
+    // actual glyphs again after the swap.
+    try testing.expectEqualStrings("a", front.at(0, 0).glyph());
+    try testing.expectEqualStrings("b", front.at(0, 1).glyph());
 }
 
 test "runEnixTerminal (01M0TM9H8's per-test guard): an Io that idles forever fails LOUD via error.EnixTerminalIdleExhausted instead of hanging" {
