@@ -373,4 +373,3 @@ test "DockPanel: the fill child never overlaps a bottom-docked child (progman's 
     // …and the bar reaches the panel's bottom edge (it is pinned there, not floating).
     try testing.expectEqual(@as(u16, H), sb.y +| sb.h);
 }
-
