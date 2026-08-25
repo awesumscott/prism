@@ -519,7 +519,7 @@ fn routeKeyHandler(_: *prism.Control, _: u21) bool {
     return true;
 }
 
-test "enixRouteKey: table — arrows move focus, tab/printables route through FocusRing, q/esc quit, k>=0x100 is a no-op" {
+test "enixRouteKey: table — Escape-only quit ('q' is an ordinary printable now), arrows move focus by default, raw_arrows routes them to on_key instead, tab/printables always reach FocusRing, k>=0x100 unmodeled is a no-op" {
     const et = prism.enix_term;
     var a = prism.TextBlock.init("a");
     var b = prism.TextBlock.init("b");
@@ -529,37 +529,50 @@ test "enixRouteKey: table — arrows move focus, tab/printables route through Fo
     var ring = prism.FocusRing.init(&items);
     try testing.expect(a.control.focused);
 
-    // 'q' and Escape quit (return false) and leave focus untouched.
-    try testing.expect(!enixRouteKey(&ring, 'q'));
-    try testing.expect(a.control.focused);
-    try testing.expect(!enixRouteKey(&ring, et.Key.esc));
+    // Escape quits (returns false); raw_arrows is irrelevant to it.
+    try testing.expect(!enixRouteKey(&ring, et.Key.esc, false));
     try testing.expect(a.control.focused);
 
-    // up/left move focus by -1 (wraps 0 -> 1 on this 2-item ring).
-    try testing.expect(enixRouteKey(&ring, et.Key.up));
+    // 'q' is no longer special (01M0TMZ71: prismsh-TUI needs it typeable) — it's an ordinary printable
+    // that reaches the focused control's on_key via FocusRing.handleKey, same as any other letter.
+    route_key_hits = 0;
+    try testing.expect(enixRouteKey(&ring, 'q', false));
+    try testing.expectEqual(@as(u32, 1), route_key_hits);
+    try testing.expect(a.control.focused); // 'q' doesn't move focus
+
+    // raw_arrows = false (default, prismtui's shape): up/left move focus by -1, down/right by +1;
+    // on_key never fires for an arrow.
+    route_key_hits = 0;
+    try testing.expect(enixRouteKey(&ring, et.Key.up, false));
     try testing.expect(b.control.focused);
-    try testing.expect(enixRouteKey(&ring, et.Key.left));
+    try testing.expect(enixRouteKey(&ring, et.Key.left, false));
     try testing.expect(a.control.focused);
-
-    // down/right move focus by +1.
-    try testing.expect(enixRouteKey(&ring, et.Key.down));
+    try testing.expect(enixRouteKey(&ring, et.Key.down, false));
     try testing.expect(b.control.focused);
-    try testing.expect(enixRouteKey(&ring, et.Key.right));
+    try testing.expect(enixRouteKey(&ring, et.Key.right, false));
     try testing.expect(a.control.focused);
+    try testing.expectEqual(@as(u32, 0), route_key_hits);
 
-    // Tab routes through FocusRing.handleKey (which itself special-cases '\t' as move(1)).
-    try testing.expect(enixRouteKey(&ring, '\t'));
+    // raw_arrows = true (prismsh-TUI's Repl history recall): arrows route to the focused control's
+    // on_key instead of moving the ring — focus does NOT move.
+    route_key_hits = 0;
+    try testing.expect(enixRouteKey(&ring, et.Key.up, true));
+    try testing.expect(a.control.focused); // unchanged — no focus move under raw_arrows
+    try testing.expectEqual(@as(u32, 1), route_key_hits);
+
+    // Tab still cycles focus explicitly regardless of raw_arrows (it's outside the arrow match arm).
+    try testing.expect(enixRouteKey(&ring, '\t', true));
     try testing.expect(b.control.focused);
 
     // A plain printable < 0x100 reaches the focused control's on_key via FocusRing.handleKey.
     route_key_hits = 0;
-    try testing.expect(enixRouteKey(&ring, 'x'));
+    try testing.expect(enixRouteKey(&ring, 'x', false));
     try testing.expectEqual(@as(u32, 1), route_key_hits);
 
-    // k >= 0x100 that isn't a modeled arrow/tab/esc is a no-op: no focus move, no handler hit.
+    // k >= 0x100 that isn't a modeled arrow/esc is a no-op: no focus move, no handler hit.
     route_key_hits = 0;
     const idx_before = ring.idx;
-    try testing.expect(enixRouteKey(&ring, 0xF100));
+    try testing.expect(enixRouteKey(&ring, 0xF100, false));
     try testing.expectEqual(idx_before, ring.idx);
     try testing.expectEqual(@as(u32, 0), route_key_hits);
 }
@@ -598,9 +611,11 @@ fn countPresent(_: ?*anyopaque) void {
     present_count += 1;
 }
 
-test "runEnixTerminal (fake Io): a plain key + a byte-by-byte arrow escape route correctly, one present per outer iteration, q quits" {
+test "runEnixTerminal (fake Io, raw_arrows=false): a plain key + a byte-by-byte arrow escape route correctly, one present per outer iteration, a trailing lone Escape quits" {
     var a = prism.TextBlock.init("a");
     var b = prism.TextBlock.init("b");
+    a.control.on_key = routeKeyHandler;
+    b.control.on_key = routeKeyHandler;
     var kids = [_]*prism.Control{ &a.control, &b.control };
     var panel = prism.StackPanel.init(&kids);
     const root = &panel.control;
@@ -612,10 +627,13 @@ test "runEnixTerminal (fake Io): a plain key + a byte-by-byte arrow escape route
     var back = try prism.Surface.init(testing.allocator, w, h);
     defer back.deinit(testing.allocator);
 
-    // 'a' (a plain key, routed but not a quit) — then an Up-arrow escape sequence delivered ONE BYTE
-    // PER readByte call (ESC, '[', 'A' — exercising the mid-escape read-ahead loop) — then 'q'.
-    var io_state = FakeIo{ .script = &.{ 'a', 0x1b, '[', 'A', 'q' } };
+    // 'a' (a plain key, routed to on_key) — then an Up-arrow escape sequence delivered ONE BYTE PER
+    // readByte call (ESC, '[', 'A' — exercising the mid-escape read-ahead loop) — then a lone ESC with
+    // nothing after it, which the inner loop's idle (null) read resolves via `Decoder.flush()` to quit
+    // (Escape is the ONLY quit key now — 'q' no longer terminates the loop, see the module doc comment).
+    var io_state = FakeIo{ .script = &.{ 'a', 0x1b, '[', 'A', 0x1b } };
     present_count = 0;
+    route_key_hits = 0;
 
     try runEnixTerminal(root, .{
         .width = w,
@@ -631,15 +649,60 @@ test "runEnixTerminal (fake Io): a plain key + a byte-by-byte arrow escape route
 
     // Exactly 3 outer-loop iterations reach `present` (on_tick fires once per iteration, right before
     // it): 'a' (iter 1), the whole ESC/[/A read-ahead resolves inside iter 2's inner loop without
-    // `present` running again, 'q' (iter 3) — which returns before a 4th present.
+    // `present` running again, the lone trailing ESC resolves via flush inside iter 3's inner loop and
+    // returns before a 4th present.
     try testing.expectEqual(@as(u32, 3), present_count);
-    // The Up arrow moved focus from a (index 0, FocusRing's initial focus) to b — move(-1) wraps on a
-    // 2-item ring.
+    // raw_arrows defaults to false: the Up arrow MOVED focus (from a, FocusRing's initial focus, to b —
+    // move(-1) wraps on a 2-item ring) and did NOT reach on_key — only 'a' did.
     try testing.expect(b.control.focused);
     try testing.expect(!a.control.focused);
+    try testing.expectEqual(@as(u32, 1), route_key_hits);
     // The sink saw the first present's full-screen clear (force_full on frame 1).
     try testing.expect(std.mem.indexOf(u8, io_state.sink(), "\x1b[2J") != null);
     try testing.expect(io_state.write_len > 0);
+}
+
+test "runEnixTerminal (fake Io, raw_arrows=true): the same arrow byte sequence routes to on_key instead of moving focus" {
+    var a = prism.TextBlock.init("a");
+    var b = prism.TextBlock.init("b");
+    a.control.on_key = routeKeyHandler;
+    b.control.on_key = routeKeyHandler;
+    var kids = [_]*prism.Control{ &a.control, &b.control };
+    var panel = prism.StackPanel.init(&kids);
+    const root = &panel.control;
+
+    const w: u16 = 10;
+    const h: u16 = 3;
+    var front = try prism.Surface.init(testing.allocator, w, h);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, w, h);
+    defer back.deinit(testing.allocator);
+
+    // Identical script to the raw_arrows=false test above ('a', then Up delivered byte-by-byte, then a
+    // trailing lone ESC) — only `enix_raw_arrows` differs, isolating that one variable.
+    var io_state = FakeIo{ .script = &.{ 'a', 0x1b, '[', 'A', 0x1b } };
+    present_count = 0;
+    route_key_hits = 0;
+
+    try runEnixTerminal(root, .{
+        .width = w,
+        .height = h,
+        .focus_items = &kids,
+        .on_tick = countPresent,
+        .enix_raw_arrows = true,
+        .enix_terminal = .{
+            .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte },
+            .front = &front,
+            .back = &back,
+        },
+    });
+
+    try testing.expectEqual(@as(u32, 3), present_count);
+    // raw_arrows=true: the Up arrow did NOT move focus — it routed to the focused control's on_key,
+    // same as 'a' did. Focus is still on `a` (FocusRing's initial focus) for both hits.
+    try testing.expect(a.control.focused);
+    try testing.expect(!b.control.focused);
+    try testing.expectEqual(@as(u32, 2), route_key_hits); // 'a' AND the Up arrow both reached on_key
 }
 
 test "runEnixTerminal (fake Io): a lone Escape (ESC then an idle read) resolves via Decoder.flush and quits" {
