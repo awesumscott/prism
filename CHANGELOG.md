@@ -8,6 +8,29 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## 2026-08-25
+
+- **`TextArea` paged-up log anchor STAYS PUT under arrivals** (01M00N960; `controls/text_area.zig`).
+  The scrollback anchor moved from an offset-from-the-TAIL to a LINE IDENTITY: `anchor_seq` names the
+  monotonic sequence number of the first visible line (`null` = pinned to the tail), and both software
+  faces resolve it through one shared `firstVisible`, so the cell and pixel projections can no longer
+  disagree about what "paged up" means. `pageUp`/`pageDown` keep their signatures — hosts are
+  unchanged — and `pageDown` reaching the tail re-pins to follow-tail exactly as before.
+
+  *Why.* v1 stored lines-from-the-tail because that is trivially eviction-stable, and accepted a
+  documented cost: every arriving line slid a paged-up reader's window by one, so text someone was
+  mid-way through reading crawled upward under them. Measured on the 1000HA (2026-08-14, commlink's
+  log under a live peer) and ruled (Scott, 2026-08-25): an arrival must not move what a paged-up
+  reader is looking at — the behavior every shipped pager has. What v1 actually ruled out was a raw
+  line INDEX, which does slide as the ring shifts; a monotonic SEQUENCE does not, because it names
+  the line rather than its position. `firstVisible` clamps a seq whose line has since been evicted to
+  the oldest line still held, so the anchor can never dangle.
+
+  Tests (both directions): a paged-up view whose first visible line is unchanged across four
+  arrivals, paired with PgDn-to-tail re-pinning so "stays put" cannot be satisfied by never moving at
+  all; the eviction clamp; and a face-agreement test pinning cell and pixel to the same resolver
+  across pinned / paged / clamped / viewport-taller-than-the-log states.
+
 ## 2026-08-20
 
 - **TableView: sort-vs-focus coherence** — `clickHeader` now recomputes item state after
