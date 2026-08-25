@@ -71,6 +71,8 @@ pub const Options = struct {
     /// The process args to parse a `--mode {terminal,window,native,semantic}` flag from. Pass
     /// `init.args` from a `main(init: std.process.Init.Minimal)` (Zig 0.16's capability-passed args). Null
     /// ⇒ no flag parse, `mode` is used verbatim (a test or a fixed-projection / freestanding embed).
+    /// Ignored on freestanding (the dispatch is comptime-split before the parse; `mode` is used verbatim
+    /// there — same shape as `enix_terminal`'s hosted-side ignore).
     args: ?std.process.Args = null,
     /// The cell grid the non-terminal render modes lay the tree out on (`terminal` queries the real TTY).
     width: u16 = 60,
