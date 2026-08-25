@@ -99,6 +99,14 @@ pub const Options = struct {
     /// when `mode == .terminal` resolves on a freestanding target — `runApp` returns
     /// `error.MissingEnixTerminal` otherwise. Ignored on every hosted target.
     enix_terminal: ?EnixTerminal = null,
+    /// Freestanding-Enix `.terminal` mode only: the arrow-key routing opt-out, mirroring `window.zig`'s
+    /// `raw_arrows` (the windowed backend's own escape hatch from its default arrow→focus-move remap).
+    /// `false` (default, prismtui's shape): arrows always move the `FocusRing` — never reach a control's
+    /// `on_key`. `true`: arrows route to the FOCUSED control's `on_key` like any other key (Tab/Shift-Tab
+    /// still cycle focus explicitly), so a control that decodes the arrow sentinels itself — e.g.
+    /// `prism.Repl.onKey` intercepting 0xF002/0xF003 for command-history recall — gets to (prismsh-TUI,
+    /// 01M0TMZ71). Ignored on every hosted target and outside `.terminal` mode.
+    enix_raw_arrows: bool = false,
 };
 
 /// I/O + storage `runApp`'s freestanding `.terminal` arm drives `prism.enix_term.present` through. This
@@ -131,16 +139,43 @@ pub fn runApp(buildTree: *const fn (std.mem.Allocator) anyerror!*prism.Control, 
         std.heap.page_allocator;
     const root = try buildTree(alloc);
 
-    const mode = if (opts.args) |a| (try modeFromArgs(alloc, a)) orelse opts.mode else opts.mode;
+    // `--mode` flag parsing (`Options.args`/`modeFromArgs`) is a HOSTED-only feature: `std.process.Args`
+    // has no freestanding leg — every Enix `runApp` caller leaves `opts.args = null` (there's no argv to
+    // parse it from the way this dispatcher expects). The `if` here MUST be comptime (branching on
+    // `builtin.os.tag`, not a runtime null-check on `opts.args`), or Zig still semantically analyzes
+    // `modeFromArgs`'s body — including `std.process.Args.iterateAllocator`, which pulls in
+    // `std.Io.Threaded` and references `posix.system.getrandom`/`IOV_MAX`, undefined on this freestanding
+    // target — for EVERY freestanding `.terminal`-mode consumer, even though the branch is always
+    // runtime-false there. A bare `if (opts.args) |a| …` (the original shape) is exactly that trap: it
+    // reads like dead code on Enix but isn't comptime-dead, so it broke `prismtui`/`prismsh`'s bare
+    // `zig build install` (no `-Dtest`) — caught building 01M0TMZ71, pre-existing since 01M0TM9H8 landed
+    // (this dispatcher itself), fixed at the source per CLAUDE.md's "a defect you're already touching".
+    const mode = if (builtin.os.tag == .freestanding)
+        opts.mode
+    else if (opts.args) |a|
+        (try modeFromArgs(alloc, a)) orelse opts.mode
+    else
+        opts.mode;
+
+    if (builtin.os.tag == .freestanding) {
+        // Freestanding Enix only ever drives `.terminal` (the module doc comment: "the ONLY mode
+        // wired for Enix today"). The other arms below (`window`/`native`/`semantic`) are
+        // host-oriented conveniences — they call `std.debug.print`, which pulls in
+        // `std.Io.Threaded`'s default random source (`posix.system.getrandom`/`IOV_MAX`), undefined
+        // for this bespoke freestanding target. A `switch` on a RUNTIME `mode` value analyzes EVERY
+        // arm regardless of which one executes, so merely reaching a `switch` that CONTAINS them —
+        // even when every freestanding caller's `mode` is always `.terminal` at runtime — broke the
+        // freestanding build (same shape as the `modeFromArgs` fix above; found building 01M0TMZ71,
+        // pre-existing since 01M0TM9H8 landed this dispatcher). This early return under a COMPTIME
+        // `if`, not a runtime mode check, is what actually keeps the switch below unanalyzed here —
+        // the same mechanism the old `.terminal`-arm freestanding/hosted split already relied on.
+        return runEnixTerminal(root, opts);
+    }
 
     switch (mode) {
         .terminal => {
-            if (builtin.os.tag == .freestanding) {
-                try runEnixTerminal(root, opts);
-            } else {
-                const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
-                try terminal.runOpts(root, focus, .{ .on_tick = opts.on_tick, .tick_ctx = opts.tick_ctx });
-            }
+            const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
+            try terminal.runOpts(root, focus, .{ .on_tick = opts.on_tick, .tick_ctx = opts.tick_ctx });
         },
         .window => try runWindow(alloc, root, opts),
         .native => try runNative(root, opts),
@@ -150,9 +185,12 @@ pub fn runApp(buildTree: *const fn (std.mem.Allocator) anyerror!*prism.Control, 
 
 /// The freestanding-Enix arm of `.terminal` mode — see `Options.enix_terminal`. Drives
 /// `prism.enix_term.present` in a loop matching `prismtui.zig`'s old hand-rolled `runInPlace`: arrows
-/// move focus via the shared `enix_term.Decoder`, everything else routes to the `FocusRing`, and `q` /
+/// move focus via the shared `enix_term.Decoder`, everything else routes to the `FocusRing`, and
 /// Escape returns control to the caller (this dispatcher owns no ulib/syscall knowledge, so restoring
-/// the tty + exiting is the app's job, same as it always was).
+/// the tty + exiting is the app's job, same as it always was). Quit is Escape-ONLY (not also `q`, as
+/// prismtui's original hand-rolled loop had it) — a text-input consumer (prismsh-TUI, 01M0TMZ71) needs
+/// the letter 'q' to reach its focused control as ordinary text, and this dispatcher's route is shared
+/// by every `.terminal`-mode app, so the demo-only shortcut had to go rather than fork the loop per-app.
 fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
     const et_opts = opts.enix_terminal orelse return error.MissingEnixTerminal;
     const et = prism.enix_term;
@@ -167,18 +205,18 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
 
         const raw = et_opts.io.readByte(et_opts.io.ctx) orelse continue;
         switch (dec.feed(raw)) {
-            .key => |k| if (!enixRouteKey(&ring, k)) return,
+            .key => |k| if (!enixRouteKey(&ring, k, opts.enix_raw_arrows)) return,
             .pending => {
                 // Mid-escape: pull the continuation bytes until the decoder yields a key (or resolves a
                 // lone Escape on idle) — same read-ahead shape `prismtui.runInPlace` used.
                 while (true) {
                     const b = et_opts.io.readByte(et_opts.io.ctx) orelse {
-                        if (dec.flush()) |k| if (!enixRouteKey(&ring, k)) return;
+                        if (dec.flush()) |k| if (!enixRouteKey(&ring, k, opts.enix_raw_arrows)) return;
                         break;
                     };
                     switch (dec.feed(b)) {
                         .key => |k| {
-                            const keep_going = enixRouteKey(&ring, k);
+                            const keep_going = enixRouteKey(&ring, k, opts.enix_raw_arrows);
                             if (!keep_going) return;
                             break;
                         },
@@ -191,14 +229,26 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
 }
 
 /// Route one decoded key exactly like `prismtui.zig`'s old `routeKey`: arrows move focus, everything
-/// else (printables, Tab, Enter/Space) goes to the `FocusRing`. Returns `false` on `q`/Escape, telling
-/// `runEnixTerminal` to return (the caller quits).
-fn enixRouteKey(ring: *prism.FocusRing, k: u21) bool {
+/// else (printables, Tab, Enter/Space) goes to the `FocusRing`. Returns `false` on Escape, telling
+/// `runEnixTerminal` to return (the caller quits) — Escape-only (see the module doc comment above
+/// `runEnixTerminal`): 'q' now routes to the focused control like any other printable.
+///
+/// `raw_arrows` (see `Options.enix_raw_arrows`): when true, arrows skip the focus-move default and route
+/// to the focused control's `on_key` instead, exactly like any other key — the arrow-key twin of
+/// `window.zig`'s own `raw_arrows` opt-out.
+fn enixRouteKey(ring: *prism.FocusRing, k: u21, raw_arrows: bool) bool {
     const et = prism.enix_term;
     switch (k) {
-        'q', et.Key.esc => return false,
-        et.Key.up, et.Key.left => ring.move(-1),
-        et.Key.down, et.Key.right => ring.move(1),
+        et.Key.esc => return false,
+        et.Key.up, et.Key.down, et.Key.left, et.Key.right => {
+            if (raw_arrows) {
+                _ = ring.handleKey(k);
+            } else if (k == et.Key.up or k == et.Key.left) {
+                ring.move(-1);
+            } else {
+                ring.move(1);
+            }
+        },
         else => if (k < 0x100) {
             _ = ring.handleKey(@intCast(k));
         },
