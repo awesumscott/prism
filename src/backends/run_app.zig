@@ -11,16 +11,27 @@
 //!
 //! Comptime-gating: each backend is reachable only on a target that supports it. `win32` is `@import`ed
 //! only when `builtin.os.tag == .windows` (it `@compileError`s elsewhere), so a Linux/macOS build never
-//! pulls the Windows-only module. The host TTY (`terminal`) is available on the hosted OSes. The Enix
-//! present path is a clear stub here (`error.Unsupported`) — the real Enix present is a later wave in the
-//! Enix repo (see `enix.zig`), not implemented in this host library.
+//! pulls the Windows-only module. The host TTY (`prism_terminal`, hence `std.posix`/`std.os.windows`) is
+//! available on the hosted OSes; it is `@import`ed only when `builtin.os.tag != .freestanding`, the same
+//! shape as `win32`. On freestanding (Enix) the `terminal` mode instead drives `prism.enix_term` — the
+//! in-place diff-present TUI driver — through caller-supplied I/O (`Options.enix_terminal`): this file
+//! stays platform-free (no `ulib`, no syscalls), so the freestanding app supplies the write/readByte
+//! fd-wiring and its own static front/back `Surface` storage (Enix prism apps run allocator-free), the
+//! same shape `enix_term.zig`'s own doc comment describes and `prismtui.zig` demonstrates. (Landed
+//! 01M0TM9H8 — the Enix arm was previously a stub; `enix_term.zig` existed but `runApp` never wired it.)
 //!
 //! See docs/rendering-projections.md and docs/TODO.md §"Multi-projection entry point".
 
 const std = @import("std");
 const builtin = @import("builtin");
 const prism = @import("prism");
-const terminal = @import("prism_terminal");
+
+// `prism_terminal` needs a hosted TTY (`std.posix`/`std.os.windows` underneath `term_posix`/
+// `term_windows`) — unavailable on a freestanding target (no OS to back it; `std.heap.page_allocator`
+// hits the same wall below). Importing it unconditionally would break every freestanding build, so gate
+// the `@import` itself, the same shape as `win32`. `void` on freestanding ⇒ the `.terminal` arm below
+// never references it there (it drives `prism.enix_term` instead — see the module doc comment).
+const terminal = if (builtin.os.tag == .freestanding) void else @import("prism_terminal");
 
 // The win32 backend is Windows-only (its body `@compileError`s on any other target). Importing it
 // unconditionally would break every non-Windows build, so gate the `@import` itself on the target OS.
@@ -84,6 +95,21 @@ pub const Options = struct {
     /// sync timer's WM_TIMER before the dirty-control push).
     on_tick: ?*const fn (?*anyopaque) void = null,
     tick_ctx: ?*anyopaque = null,
+    /// `terminal` mode on freestanding Enix (see the module doc comment and `EnixTerminal`). Required
+    /// when `mode == .terminal` resolves on a freestanding target — `runApp` returns
+    /// `error.MissingEnixTerminal` otherwise. Ignored on every hosted target.
+    enix_terminal: ?EnixTerminal = null,
+};
+
+/// I/O + storage `runApp`'s freestanding `.terminal` arm drives `prism.enix_term.present` through. This
+/// file is platform-free (no `ulib`, no syscalls) and Enix prism apps hold static, allocator-free cell
+/// storage rather than the heap-backed Surfaces `prism_terminal.runOpts` allocates for itself — so unlike
+/// the hosted path, the app supplies both the fd-wiring (`prismtui.zig`'s old `writeIo`/`readByteIo`,
+/// hoisted here) AND the two same-`width`×`height`-sized Surfaces to diff between.
+pub const EnixTerminal = struct {
+    io: prism.enix_term.Io,
+    front: *prism.Surface,
+    back: *prism.Surface,
 };
 
 /// Build the platform-free `*Control` tree (the WHOLE program — VM/Signals/handlers/semantic face) and
@@ -94,20 +120,90 @@ pub const Options = struct {
 /// the loop ends). The signature is generic so the caller can pass any builder
 /// (`fn(Allocator) anyerror!*Control`).
 pub fn runApp(buildTree: *const fn (std.mem.Allocator) anyerror!*prism.Control, opts: Options) !void {
-    const alloc = std.heap.page_allocator;
+    // `std.heap.page_allocator` does not exist on a freestanding target (no OS to back it — Zig demands
+    // `std.options.page_size_max` there, which this repo never sets; referencing it, not just calling
+    // it, is enough to fail the build). Every freestanding consumer builds its tree from static storage
+    // and ignores this allocator (the `.terminal` arm below, the only mode wired for Enix today, never
+    // allocates either), so a real value is unreachable — never dereferenced — there.
+    const alloc: std.mem.Allocator = if (builtin.os.tag == .freestanding)
+        .{ .ptr = undefined, .vtable = undefined }
+    else
+        std.heap.page_allocator;
     const root = try buildTree(alloc);
 
     const mode = if (opts.args) |a| (try modeFromArgs(alloc, a)) orelse opts.mode else opts.mode;
 
     switch (mode) {
         .terminal => {
-            const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
-            try terminal.runOpts(root, focus, .{ .on_tick = opts.on_tick, .tick_ctx = opts.tick_ctx });
+            if (builtin.os.tag == .freestanding) {
+                try runEnixTerminal(root, opts);
+            } else {
+                const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
+                try terminal.runOpts(root, focus, .{ .on_tick = opts.on_tick, .tick_ctx = opts.tick_ctx });
+            }
         },
         .window => try runWindow(alloc, root, opts),
         .native => try runNative(root, opts),
         .semantic => try runSemantic(root, opts),
     }
+}
+
+/// The freestanding-Enix arm of `.terminal` mode — see `Options.enix_terminal`. Drives
+/// `prism.enix_term.present` in a loop matching `prismtui.zig`'s old hand-rolled `runInPlace`: arrows
+/// move focus via the shared `enix_term.Decoder`, everything else routes to the `FocusRing`, and `q` /
+/// Escape returns control to the caller (this dispatcher owns no ulib/syscall knowledge, so restoring
+/// the tty + exiting is the app's job, same as it always was).
+fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
+    const et_opts = opts.enix_terminal orelse return error.MissingEnixTerminal;
+    const et = prism.enix_term;
+    const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
+    var ring = prism.FocusRing.init(focus);
+    var dec = et.Decoder{};
+    var force_full = true;
+
+    while (true) {
+        if (opts.on_tick) |tick| tick(opts.tick_ctx);
+        et.present(et_opts.io, root, et_opts.front, et_opts.back, &force_full);
+
+        const raw = et_opts.io.readByte(et_opts.io.ctx) orelse continue;
+        switch (dec.feed(raw)) {
+            .key => |k| if (!enixRouteKey(&ring, k)) return,
+            .pending => {
+                // Mid-escape: pull the continuation bytes until the decoder yields a key (or resolves a
+                // lone Escape on idle) — same read-ahead shape `prismtui.runInPlace` used.
+                while (true) {
+                    const b = et_opts.io.readByte(et_opts.io.ctx) orelse {
+                        if (dec.flush()) |k| if (!enixRouteKey(&ring, k)) return;
+                        break;
+                    };
+                    switch (dec.feed(b)) {
+                        .key => |k| {
+                            const keep_going = enixRouteKey(&ring, k);
+                            if (!keep_going) return;
+                            break;
+                        },
+                        .pending => {},
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// Route one decoded key exactly like `prismtui.zig`'s old `routeKey`: arrows move focus, everything
+/// else (printables, Tab, Enter/Space) goes to the `FocusRing`. Returns `false` on `q`/Escape, telling
+/// `runEnixTerminal` to return (the caller quits).
+fn enixRouteKey(ring: *prism.FocusRing, k: u21) bool {
+    const et = prism.enix_term;
+    switch (k) {
+        'q', et.Key.esc => return false,
+        et.Key.up, et.Key.left => ring.move(-1),
+        et.Key.down, et.Key.right => ring.move(1),
+        else => if (k < 0x100) {
+            _ = ring.handleKey(@intCast(k));
+        },
+    }
+    return true;
 }
 
 /// Parse `--mode <x>` / `--mode=<x>` from the process args, ignoring everything else. Returns null when no
