@@ -131,16 +131,25 @@ pub fn runApp(buildTree: *const fn (std.mem.Allocator) anyerror!*prism.Control, 
         std.heap.page_allocator;
     const root = try buildTree(alloc);
 
+    // Comptime-split the whole dispatch, not just the `.terminal` arm: on freestanding, `modeFromArgs`
+    // (std.process.Args iteration → std.Io internals) and the hosted projections (`runWindow`/`runNative`/
+    // `runSemantic` — std.debug/std allocation underneath) must never be ANALYZED, not merely never run —
+    // lazy analysis walks every arm of a runtime switch, and those std paths fail to compile for a
+    // freestanding target (same wall as `page_allocator` above; broke the -Dar9285probe user-ELF set).
+    if (builtin.os.tag == .freestanding) {
+        switch (opts.mode) {
+            .terminal => try runEnixTerminal(root, opts),
+            else => return error.Unsupported, // hosted-only projections; no compositor-side runApp arm yet
+        }
+        return;
+    }
+
     const mode = if (opts.args) |a| (try modeFromArgs(alloc, a)) orelse opts.mode else opts.mode;
 
     switch (mode) {
         .terminal => {
-            if (builtin.os.tag == .freestanding) {
-                try runEnixTerminal(root, opts);
-            } else {
-                const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
-                try terminal.runOpts(root, focus, .{ .on_tick = opts.on_tick, .tick_ctx = opts.tick_ctx });
-            }
+            const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
+            try terminal.runOpts(root, focus, .{ .on_tick = opts.on_tick, .tick_ctx = opts.tick_ctx });
         },
         .window => try runWindow(alloc, root, opts),
         .native => try runNative(root, opts),
