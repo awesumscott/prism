@@ -1628,3 +1628,21 @@ right message; perturbing `default_pixel_theme.fg` by one broke the convergence 
 Both reverted. The two token vocabularies were **not** merged — only field names are cross-checked.
 
 1305/1305 host tests and the `x86_64-windows-gnu` cross-build green on the merged tree.
+
+## 2026-08-24 — runApp's Enix console projection (host-verified) + the review follow-ups
+
+- `run_app.zig`: the multi-projection entry point's `.terminal` arm now drives `prism.enix_term` on freestanding Enix
+  through a caller-supplied `Options.enix_terminal` (I/O fn pointers + static front/back Surfaces — no heap, no syscalls
+  in the platform-free library), comptime-split from the hosted arms so `modeFromArgs`/`std.debug` are never analyzed on
+  freestanding (a first cut shipped a runtime switch and broke every non-`-Dtest` user-ELF flag set; fixed at merge). Gate:
+  `zig build test` (1345/1345 at the time of landing) + the x86_64-windows-gnu cross-build. (Enix side: `prismtui` converted,
+  `prismsh -t` added — recorded in the Enix CHANGELOG; 01M0TM9H8 / 01M0TMZ71.)
+- Host-test coverage for that arm: an `enixRouteKey` table test and fake-Io `runEnixTerminal` tests (both `raw_arrows`
+  polarities, the byte-by-byte mid-escape read-ahead, the lone-Escape-via-`Decoder.flush` quit); `runEnixTerminal` returns
+  `error.EnixTerminalGeometryMismatch` when a caller's `width`/`height` disagree with its Surfaces.
+- Contract changes from the review batches: Escape-only quit (`'q'` is typeable again — a shell input line needs it),
+  `Options.enix_raw_arrows` (arrows reach the focused control's `on_key`, for `Repl` history), `Options.quit_keys`
+  forwarded to the hosted arm, Escape offered to the focused control before quitting.
+- **Gate status:** RED at the wave's end — after the deadline-read change (`readByte() orelse continue`) the host suite
+  hangs on an exhausted fake Io (three test binaries measured at 100% CPU); tracked as 01M0TM9H8 (reopened) / 01M0VHVAT.
+  The entries above were verified before that change; do not treat this section as a clean gate.
