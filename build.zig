@@ -127,8 +127,15 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // Bisection aid (01M0TM9H8): filter test names by substring within a single `zig build test`
+    // invocation, e.g. `zig build test -Dtest-filter=runEnixTerminal` to isolate one test binary's
+    // hang without editing source. Applies to every test binary below (Zig's own `TestOptions.filters`,
+    // OR'd substring match) — a plain `zig build test` (no filter) runs everything, unchanged.
+    const test_filter = b.option([]const u8, "test-filter", "Filter test names by substring (all test binaries)");
+    const test_filters: []const []const u8 = if (test_filter) |f| &.{f} else &.{};
+
     const test_step = b.step("test", "Run prism unit tests");
-    const unit = b.addTest(.{ .root_module = prism });
+    const unit = b.addTest(.{ .root_module = prism, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(unit).step);
     // The platform-free win32 theme helpers (colorToGdiRgb / themedButtonColors / themedItemColors).
     // Extracted from win32.zig (which is @compileError-guarded Windows-only) so their host-unit
@@ -139,7 +146,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
-    const win32_theme_unit = b.addTest(.{ .root_module = win32_theme_mod });
+    const win32_theme_unit = b.addTest(.{ .root_module = win32_theme_mod, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(win32_theme_unit).step);
     // The platform-free win32 Tooltip TTM_*/TOOLINFOW helpers (tracker 01KXK2Q75). Same extraction
     // reason as win32_theme above; no `prism` import needed (pure struct/constant logic only).
@@ -148,11 +155,11 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    const win32_tooltip_unit = b.addTest(.{ .root_module = win32_tooltip_mod });
+    const win32_tooltip_unit = b.addTest(.{ .root_module = win32_tooltip_mod, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(win32_tooltip_unit).step);
     // The `runApp` dispatcher's host-testable half (mode parse + cell→framebuffer render-to-buffer +
     // the semantic projection smoke). A separate test root since it pulls the backend modules.
-    const app_unit = b.addTest(.{ .root_module = prism_app }); // inherits prism_app's user32/gdi32 link on Windows
+    const app_unit = b.addTest(.{ .root_module = prism_app, .filters = test_filters }); // inherits prism_app's user32/gdi32 link on Windows
     test_step.dependOn(&b.addRunArtifact(app_unit).step);
 
     // The gallery's View+VM (`examples/gallery_view.zig`) is projection-agnostic (imports only `prism`),
@@ -164,7 +171,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
-    const gallery_view_unit = b.addTest(.{ .root_module = gallery_view_mod });
+    const gallery_view_unit = b.addTest(.{ .root_module = gallery_view_mod, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(gallery_view_unit).step);
 
     // The win32_window View+VM (`examples/win32_window_view.zig`) is also projection-agnostic, so its
@@ -175,7 +182,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
-    const win32_window_view_unit = b.addTest(.{ .root_module = win32_window_view_mod });
+    const win32_window_view_unit = b.addTest(.{ .root_module = win32_window_view_mod, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(win32_window_view_unit).step);
 
     // ── real-Windows GUESS-LIST verify probe (tracker 01KXK2Q7B) ────────────────────────────────────

@@ -42,12 +42,28 @@ pub const Key = struct {
 
 /// The injected I/O surface. `ctx` is an opaque consumer pointer (e.g. nothing on Enix — fds are
 /// global — or a *Buffers in a host test). `write` emits all bytes (the ANSI delta); `readByte`
-/// returns the next input byte, or null if none is available right now (non-blocking — the loop
-/// re-renders and polls again). Both are plain function pointers so this file pulls in no platform code.
+/// returns a `ReadOutcome` (RISK-5, 01M0VHVAT — replaces a bare `?u8`, which could only say "a byte"
+/// or "nothing right now" and had no way to report a HARD stop distinctly from a momentary poll
+/// miss). Both are plain function pointers so this file pulls in no platform code.
 pub const Io = struct {
     ctx: ?*anyopaque = null,
     write: *const fn (ctx: ?*anyopaque, bytes: []const u8) void,
-    readByte: *const fn (ctx: ?*anyopaque) ?u8,
+    readByte: *const fn (ctx: ?*anyopaque) ReadOutcome,
+};
+
+/// A non-blocking read's outcome. `.byte` is ordinary input. `.idle` is the historical `null`
+/// contract UNCHANGED — "nothing available right now, try again" — the loop re-renders and polls
+/// again; on real hardware this is a live terminal legitimately waiting on the next keystroke, not a
+/// bug, and must never time out on its own. `.quit` is a HARD stop: EOF or an unrecoverable read
+/// error. The consumer (`run_app.zig`'s `runEnixTerminal`) treats `.quit` like an UNCONSUMABLE
+/// Escape — it returns immediately, bypassing the FocusRing entirely, because a broken file
+/// descriptor is not a keypress any control gets a vote on (RISK-5: the old `?u8` shims mapped
+/// EVERY non-byte outcome — a genuine timeout AND a genuine EOF/error alike — to `null`, so a closed
+/// or failed fd 0 produced a permanent hot idle-poll loop with no way out).
+pub const ReadOutcome = union(enum) {
+    byte: u8,
+    idle,
+    quit,
 };
 
 /// The arrow-key escape decoder — the platform-free heart of input handling, host-tested below. A VT
@@ -139,6 +155,12 @@ pub const Decoder = struct {
 /// FIRST present (`force_full`), clear the screen and diff against a blanked `front` so everything
 /// repaints. The caller owns the two same-sized surfaces (Enix prism apps use static buffers, no
 /// allocator). Returns nothing — the surfaces are swapped in place via the in/out pointers.
+///
+/// Unconditional: measures/arranges/renders `back` from scratch every call, regardless of whether
+/// anything actually changed (RISK-1, 01M0VHVAT — this is the expensive half `runEnixTerminal` now
+/// SKIPS on an idle frame by gating on a `prism.Scheduler` instead and calling `presentDiff` alone).
+/// Kept as-is for any direct caller (this file's own tests) that wants the simple, always-repaint
+/// shape with no dirty-tracking of its own.
 pub fn present(io: Io, root: *Control, front: *Surface, back: *Surface, force_full: *bool) void {
     const w = back.w;
     const h = back.h;
@@ -146,7 +168,15 @@ pub fn present(io: Io, root: *Control, front: *Surface, back: *Surface, force_fu
     root.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
     @memset(back.cells, .{});
     root.render(back);
+    presentDiff(io, front, back, force_full);
+}
 
+/// The diff+write+swap HALF of `present`, split out (RISK-1, 01M0VHVAT) so a caller holding its own
+/// dirty-tracker (a `prism.Scheduler`) can gate the expensive measure/arrange/render pass on real
+/// dirty state and still call this unconditionally every frame — cheap even when nothing changed,
+/// since `diffToAnsi` emits no bytes for an unchanged `back` vs. `front`. Assumes `back` already
+/// holds a fully laid-out + rendered frame (the caller's own responsibility, unlike `present` above).
+pub fn presentDiff(io: Io, front: *Surface, back: *Surface, force_full: *bool) void {
     if (force_full.*) {
         io.write(io.ctx, "\x1b[2J"); // clear the whole screen
         @memset(front.cells, .{}); // diff against blank ⇒ every cell repaints
@@ -249,8 +279,8 @@ const Cap = struct {
             self.len += 1;
         }
     }
-    fn noByte(_: ?*anyopaque) ?u8 {
-        return null;
+    fn noByte(_: ?*anyopaque) ReadOutcome {
+        return .idle;
     }
     fn slice(self: *const Cap) []const u8 {
         return self.buf[0..self.len];

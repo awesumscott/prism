@@ -26,7 +26,17 @@ pub const RunOptions = struct {
     tick_ctx: ?*anyopaque = null,
     /// Raw bytes that quit the loop. The default keeps `run`'s historical `q`/Ctrl-C; an app whose
     /// input line must be able to TYPE `q` (a chat, an editor) narrows this to Ctrl-C alone. A lone
-    /// Escape always quits (it's the decoder's no-continuation resolution, not a member of this set).
+    /// Escape quits UNLESS the host hook or the `FocusRing` claims it first (it's the decoder's
+    /// no-continuation resolution, not a member of this set — RISK-4/01M0VHVAX: a control with its own
+    /// reason to consume Escape, e.g. `prism.Repl.onKey` dismissing an open completion popup, gets to,
+    /// the same parity `run_app.zig`'s freestanding `enixRouteKey` established first).
+    ///
+    /// NOTE (NIT-6, 01M0VHVAX): `prism_app.runApp`'s freestanding-parity `Options.quit_keys` forwards
+    /// here but defaults STRICTER than this struct's own default — `&.{}` (Escape-only), not `&.{ 'q',
+    /// 3 }` — so Ctrl-C is dead by default for any `.terminal`-mode app launched through `runApp`
+    /// specifically (see that field's own doc for why: parity with the freestanding arm, which cannot
+    /// consult this field at all). A DIRECT `terminal.runOpts` caller (not through `runApp`) still gets
+    /// this struct's own `q`/Ctrl-C default, unaffected.
     quit_keys: []const u8 = &.{ 'q', 3 },
     /// Host-first key hook, tried for EVERY decoded key (ground bytes AND resolved VT sequences)
     /// BEFORE the loop's default routing (ring.handleKey / the arrows→focus-move mapping). Return
@@ -42,8 +52,9 @@ pub const RunOptions = struct {
 /// Drive an interactive app to quit. Owns the terminal (raw mode + alt-screen), then loops:
 /// lay-out→render→minimal-diff→present→swap over `root` (only when something is dirty — an idle tick
 /// paints nothing), routing Tab/arrows to `focus_items` and Enter/Space to the focused control's
-/// cap-checked action. Re-sized each frame. `q`/Esc/Ctrl-C quits. The caller builds the tree + the focus
-/// order (typically a View's `root()` + its `focus_items`); this owns the terminal + the loop.
+/// cap-checked action. Re-sized each frame. `q`/Ctrl-C quits; Esc quits too unless a control claims it
+/// first (`RunOptions.quit_keys`'s doc). The caller builds the tree + the focus order (typically a
+/// View's `root()` + its `focus_items`); this owns the terminal + the loop.
 pub fn run(root: *prism.Control, focus_items: []const *prism.Control) !void {
     return runOpts(root, focus_items, .{});
 }
@@ -121,7 +132,20 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
                     // as a VT sequence `ESC [ <params> <final>` (or `ESC O <final>`). Read the follow-on:
                     // nothing ⇒ a real Escape; otherwise consume the whole sequence so its bytes never
                     // leak to the screen, and map the arrows to focus movement.
-                    const k2 = term.readByte() orelse break; // no continuation ⇒ lone Escape ⇒ quit
+                    const k2 = term.readByte() orelse {
+                        // No continuation ⇒ a genuine lone Escape. RISK-4/01M0VHVAX (Escape PARITY with
+                        // the freestanding arm's `enixRouteKey`, run_app.zig): offer it to the host hook
+                        // then the FocusRing FIRST — a control with its own reason to consume Escape
+                        // (e.g. `prism.Repl.onKey` dismissing an open completion popup, repl.zig:353)
+                        // gets to, exactly like the freestanding arm already does. Only an UNCONSUMED
+                        // Escape quits; this is what makes the module doc's "Escape quits on BOTH arms
+                        // unless claimed" claim (run_app.zig `Options.quit_keys`) actually true again.
+                        if (opts.on_key) |hk| {
+                            if (hk(opts.key_ctx, prism.enix_term.Key.esc)) continue;
+                        }
+                        if (ring.handleKey(prism.enix_term.Key.esc)) continue;
+                        break; // nothing claimed it ⇒ quit
+                    };
                     switch (dec.feed(k2)) {
                         .key => {}, // ESC + a non-CSI byte (e.g. an Alt-combo): consumed and ignored.
                         .pending => { // CSI/SS3 opened — drain params + final.

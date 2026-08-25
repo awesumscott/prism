@@ -114,10 +114,14 @@ pub const Options = struct {
     /// 01M0TMZ71). Ignored on every hosted target and outside `.terminal` mode.
     enix_raw_arrows: bool = false,
     /// Extra raw bytes that quit the loop, forwarded to the HOSTED `.terminal` arm's
-    /// `terminal.RunOptions.quit_keys` (`prism_terminal.runOpts`). A lone Escape ALWAYS quits on both
-    /// arms regardless of this set (the decoder's no-continuation resolution — freestanding hardcodes
-    /// it in `enixRouteKey`, hosted resolves it the same way inside `terminal.runOpts`'s own loop, never
-    /// consulting `quit_keys` for it either); this field is only the ADDITIONAL-keys set.
+    /// `terminal.RunOptions.quit_keys` (`prism_terminal.runOpts`). A lone Escape quits on BOTH arms
+    /// UNLESS the focused control (or `on_key`) claims it — never unconditionally (01M0VHVAX: this
+    /// used to say "ALWAYS quits", which RISK-2's fix (below, `enixRouteKey`) falsified on the
+    /// freestanding side alone; `terminal.zig`'s hosted `runOpts` now offers a lone Escape to
+    /// `opts.on_key` then the `FocusRing` FIRST too, the same shape, so the two arms genuinely agree
+    /// again — see terminal.zig's own `runOpts` doc). This field is only the ADDITIONAL-keys set for
+    /// an UNCONSUMED key; the decoder's no-continuation Escape resolution itself is not gated by it on
+    /// either arm.
     ///
     /// Default `&.{}` (Escape-only) on PURPOSE — the opposite of `terminal.zig`'s own historical default
     /// (`&.{ 'q', 3 }`) — so the two `.terminal` arms agree by default: `runApp`'s doc comment (module
@@ -129,7 +133,29 @@ pub const Options = struct {
     /// the old `q`/Ctrl-C convenience (a demo with no text input) opts in explicitly:
     /// `.quit_keys = &.{ 'q', 3 }`. Freestanding never consults this field — its Escape-only route is
     /// already the value this default encodes, so nothing there needs to change to "agree".
+    ///
+    /// NIT-6 (01M0VHVAX): note this default is STRICTER than `terminal.zig`'s own documented app-level
+    /// convention ("narrows this to Ctrl-C alone" for a text-input app) — going through `runApp`, byte 3
+    /// (Ctrl-C) is dead by default too, not just `q`. DECIDED (not Scott's call — a mechanical parity
+    /// question, CLAUDE.md "Interactive... don't block on a decidable call"): keep it Escape-only, do
+    /// NOT special-case Ctrl-C back in. Re-adding it here would silently diverge from freestanding AGAIN
+    /// (freestanding literally cannot consult this field — "Freestanding never consults this field"
+    /// above — so a hosted-only Ctrl-C default reopens the exact silent-divergence bug this field exists
+    /// to close). Ctrl-C is one opt-in away (`.quit_keys = &.{3}`) for any app that wants it back.
     quit_keys: []const u8 = &.{},
+    /// TEST-ONLY escape hatch (01M0TM9H8's per-test guard): a bound on consecutive `.idle` outcomes
+    /// from `EnixTerminal.io.readByte` at the freestanding `.terminal` arm's OUTER loop before
+    /// `runEnixTerminal` gives up and returns `error.EnixTerminalIdleExhausted` instead of looping
+    /// forever. `null` (default) = unbounded — the correct PRODUCTION behavior: a live terminal
+    /// legitimately idles at the prompt waiting on the next keystroke, and that must never auto-quit.
+    /// A host test whose `Io` can idle without ever producing a `.byte`/`.quit` (a bug in the test's
+    /// own fixture, or a real regression in the loop) should set this to a small bound so it fails
+    /// LOUD in well under a second instead of pinning a CPU core for the run's whole timeout window —
+    /// the 2026-08-25 incident this guards against: three `zig build test` attempts sat a hung test
+    /// binary at 100% CPU for 45-50 minutes each before anyone read `ps` instead of assuming cache
+    /// contention. Independent of (belt-and-suspenders to) the `.quit`-on-exhaustion fix a well-formed
+    /// `FakeIo` fixture should make anyway — this bound exists for the NEXT test that doesn't.
+    max_idle_reads: ?u32 = null,
 };
 
 /// I/O + storage `runApp`'s freestanding `.terminal` arm drives `prism.enix_term.present` through. This
@@ -141,6 +167,15 @@ pub const EnixTerminal = struct {
     io: prism.enix_term.Io,
     front: *prism.Surface,
     back: *prism.Surface,
+    /// Caller-owned "force a full repaint next frame" flag (RISK-2, 01M0VHVAT) — same caller-owned-
+    /// storage pattern as `front`/`back` above. `runEnixTerminal` reads/writes THIS SAME location every
+    /// iteration (never a private copy), so code running OUTSIDE the loop through the same `tick_ctx`
+    /// (prismsh.zig's `evalAndDrain`, after it re-arms raw mode following a canonical-mode
+    /// `sh.evalLine` stint — BUG-3) can set it back to `true` and get a guaranteed full repaint on the
+    /// VERY NEXT iteration: the seam that erases whatever canonical-mode ECHO painted directly over the
+    /// frame while raw mode was off. The caller MUST initialize the pointee to `true` before the first
+    /// call (mirrors the old local `var force_full = true`) so the first frame still paints in full.
+    force_full: *bool,
 };
 
 /// Build the platform-free `*Control` tree (the WHOLE program — VM/Signals/handlers/semantic face) and
@@ -194,53 +229,83 @@ pub fn runApp(buildTree: *const fn (std.mem.Allocator) anyerror!*prism.Control, 
 }
 
 /// The freestanding-Enix arm of `.terminal` mode — see `Options.enix_terminal`. Drives
-/// `prism.enix_term.present` in a loop matching `prismtui.zig`'s old hand-rolled `runInPlace`: arrows
-/// move focus via the shared `enix_term.Decoder`, everything else routes to the `FocusRing`, and
-/// Escape returns control to the caller (this dispatcher owns no ulib/syscall knowledge, so restoring
-/// the tty + exiting is the app's job, same as it always was). Quit is Escape-ONLY (not also `q`, as
-/// prismtui's original hand-rolled loop had it) — a text-input consumer (prismsh-TUI, 01M0TMZ71) needs
-/// the letter 'q' to reach its focused control as ordinary text, and this dispatcher's route is shared
-/// by every `.terminal`-mode app, so the demo-only shortcut had to go rather than fork the loop per-app.
+/// `prism.enix_term.presentDiff` (gated on a `prism.Scheduler`'s dirty check — RISK-1) in a loop
+/// matching `prismtui.zig`'s old hand-rolled `runInPlace`: arrows move focus via the shared
+/// `enix_term.Decoder`, everything else routes to the `FocusRing`, and an UNCONSUMED Escape returns
+/// control to the caller (this dispatcher owns no ulib/syscall knowledge, so restoring the tty +
+/// exiting is the app's job, same as it always was). Quit is Escape-ONLY (not also `q`, as prismtui's
+/// original hand-rolled loop had it) — a text-input consumer (prismsh-TUI, 01M0TMZ71) needs the letter
+/// 'q' to reach its focused control as ordinary text, and this dispatcher's route is shared by every
+/// `.terminal`-mode app, so the demo-only shortcut had to go rather than fork the loop per-app.
 fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
     const et_opts = opts.enix_terminal orelse return error.MissingEnixTerminal;
-    // The Surfaces are the geometry source of truth here (see `Options.width` doc) — `et.present`
-    // layouts off `back.w`/`back.h`, never `opts.width`/`opts.height`. A caller that sets those fields
-    // to something other than the Surfaces it hands in gets a silently wrong layout with no diagnostic
-    // unless this is checked; fail loud instead (NIT-7). RISK-3: `back` alone isn't enough — `et.present`
-    // swaps only `.cells` between `front`/`back` (enix_term.zig), never `.w`/`.h`, so a front/back SIZE
-    // mismatch would leave `back.cells` the shorter buffer under the larger `w`/`h` on every other swap —
-    // a render indexing past the end. Check both dimensions against both surfaces.
+    // The Surfaces are the geometry source of truth here (see `Options.width` doc) — layout runs off
+    // `back.w`/`back.h`, never `opts.width`/`opts.height`. A caller that sets those fields to something
+    // other than the Surfaces it hands in gets a silently wrong layout with no diagnostic unless this is
+    // checked; fail loud instead (NIT-7). RISK-3: `back` alone isn't enough — `presentDiff` swaps only
+    // `.cells` between `front`/`back` (enix_term.zig), never `.w`/`.h`, so a front/back SIZE mismatch
+    // would leave `back.cells` the shorter buffer under the larger `w`/`h` on every other swap — a
+    // render indexing past the end. Check both dimensions against both surfaces.
     if (et_opts.back.w != opts.width or et_opts.back.h != opts.height or
         et_opts.front.w != opts.width or et_opts.front.h != opts.height) return error.EnixTerminalGeometryMismatch;
     const et = prism.enix_term;
     const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
     var ring = prism.FocusRing.init(focus);
     var dec = et.Decoder{};
-    var force_full = true;
+    // RISK-1: a dirty-flag scheduler gates the expensive measure/arrange/render pass — an idle prompt
+    // (nothing invalidated since the last frame) skips it entirely instead of redoing it at whatever
+    // rate the outer loop turns. `et_opts.force_full` (caller-owned, see `EnixTerminal.force_full`'s
+    // doc) is the independent override: set true initially (by the caller) and again by BUG-3's repaint
+    // seam, it forces a full paint regardless of the scheduler's dirty state.
+    var sched = prism.Scheduler.init(root);
+    const area = prism.Rect{ .x = 0, .y = 0, .w = et_opts.back.w, .h = et_opts.back.h };
+    var idle_reads: u32 = 0;
 
     while (true) {
         if (opts.on_tick) |tick| tick(opts.tick_ctx);
-        et.present(et_opts.io, root, et_opts.front, et_opts.back, &force_full);
+        const dirty = sched.frame(et_opts.back, area);
+        if (dirty or et_opts.force_full.*) et.presentDiff(et_opts.io, et_opts.front, et_opts.back, et_opts.force_full);
 
-        const raw = et_opts.io.readByte(et_opts.io.ctx) orelse continue;
-        switch (dec.feed(raw)) {
-            .key => |k| if (!enixRouteKey(&ring, k, opts.enix_raw_arrows)) return,
-            .pending => {
-                // Mid-escape: pull the continuation bytes until the decoder yields a key (or resolves a
-                // lone Escape on idle) — same read-ahead shape `prismtui.runInPlace` used.
-                while (true) {
-                    const b = et_opts.io.readByte(et_opts.io.ctx) orelse {
-                        if (dec.flush()) |k| if (!enixRouteKey(&ring, k, opts.enix_raw_arrows)) return;
-                        break;
-                    };
-                    switch (dec.feed(b)) {
-                        .key => |k| {
-                            const keep_going = enixRouteKey(&ring, k, opts.enix_raw_arrows);
-                            if (!keep_going) return;
-                            break;
-                        },
-                        .pending => {},
-                    }
+        switch (et_opts.io.readByte(et_opts.io.ctx)) {
+            // RISK-5: a hard I/O stop (EOF/unrecoverable error) quits UNCONDITIONALLY — bypassing the
+            // FocusRing entirely, unlike a genuine Escape KEY (below): a broken file descriptor is not
+            // a keypress any control gets a vote on. This is also 01M0TM9H8's hang fix: a `FakeIo` whose
+            // scripted input runs dry reports `.quit` (not `.idle` forever), so an exhausted test
+            // fixture terminates the loop instead of spinning `orelse continue` with no yield.
+            .quit => return,
+            .idle => {
+                idle_reads += 1;
+                if (opts.max_idle_reads) |max| if (idle_reads >= max) return error.EnixTerminalIdleExhausted;
+                continue;
+            },
+            .byte => |raw| {
+                idle_reads = 0;
+                switch (dec.feed(raw)) {
+                    .key => |k| if (!enixRouteKey(&ring, k, opts.enix_raw_arrows)) return,
+                    .pending => {
+                        // Mid-escape: pull the continuation bytes until the decoder yields a key (or
+                        // resolves a lone Escape on idle) — same read-ahead shape `prismtui.runInPlace`
+                        // used.
+                        while (true) {
+                            switch (et_opts.io.readByte(et_opts.io.ctx)) {
+                                .quit => return, // hard stop mid-escape: unconditional, same as above
+                                .idle => {
+                                    if (dec.flush()) |k| if (!enixRouteKey(&ring, k, opts.enix_raw_arrows)) return;
+                                    break;
+                                },
+                                .byte => |b| {
+                                    switch (dec.feed(b)) {
+                                        .key => |k| {
+                                            const keep_going = enixRouteKey(&ring, k, opts.enix_raw_arrows);
+                                            if (!keep_going) return;
+                                            break;
+                                        },
+                                        .pending => {},
+                                    }
+                                },
+                            }
+                        }
+                    },
                 }
             },
         }
@@ -551,9 +616,20 @@ test "semantic mode projects the tree under a cap-set (smoke)" {
 // is unaffected: these tests call the private fns directly, they don't touch `runApp`'s dispatch at all.
 
 var route_key_hits: u32 = 0;
-fn routeKeyHandler(_: *prism.Control, _: u21) bool {
+// Consumes every key EXCEPT Escape. A REAL DEFECT this fixture had before RISK-2 landed: it used to
+// consume unconditionally (`return true;`), which — once RISK-2 made `enixRouteKey` offer Escape to
+// the focused control FIRST — silently swallowed Escape too, so a script whose only quit signal was a
+// trailing lone Escape never actually quit (it kept looping, which is exactly how the outer loop's
+// `orelse continue` hang, 01M0TM9H8, was reachable at all: the fixture's own bug HID a real bug behind
+// a false "Escape still quits" assumption, in both the `runEnixTerminal` fake-Io tests AND this table's
+// own first assertion below, which asserted the OLD `!enixRouteKey(...)` behavior while actually
+// exercising the NEW consume-everything path — an assertion that could only have been passing against
+// a stale build; it was never re-run after RISK-2 landed, per 01M0TM9H8's "gate could not complete"
+// note). Declining Escape here models an ordinary control that doesn't special-case it (the popup-
+// dismiss case that SHOULD consume Escape is pinned separately, in the dedicated RISK-2 test below).
+fn routeKeyHandler(_: *prism.Control, k: u21) bool {
     route_key_hits += 1;
-    return true;
+    return k != prism.enix_term.Key.esc;
 }
 
 test "enixRouteKey: table — Escape-only quit ('q' is an ordinary printable now), arrows move focus by default, raw_arrows routes them to on_key instead, tab/printables always reach FocusRing, k>=0x100 unmodeled is a no-op" {
@@ -614,16 +690,25 @@ test "enixRouteKey: table — Escape-only quit ('q' is an ordinary printable now
     try testing.expectEqual(@as(u32, 0), route_key_hits);
 }
 
-/// A scripted, non-blocking `prism.enix_term.Io`: `readByte` walks `script` one byte at a time and
-/// returns `null` once exhausted (the "nothing available right now" contract `enix_term.Io` documents);
-/// `write` captures every emitted byte so a test can inspect the present-diff sink. Same fixture shape
-/// as `enix_term.zig`'s own host-test `Cap`.
+/// A scripted, non-blocking `prism.enix_term.Io`: `readByte` walks `script` one byte at a time and,
+/// once exhausted, reports `.quit` — NOT `.idle` forever (01M0TM9H8, the 2026-08-25 hang). A scripted
+/// test whose bytes run out has nothing more to say, EVER, exactly like a closed pipe reporting EOF —
+/// the old `?u8`-based fixture returned `null` (indistinguishable from "momentarily idle, try again"),
+/// so a script whose trailing Escape got CONSUMED by a control (RISK-2, rather than quitting the loop)
+/// left the OUTER loop's `orelse continue` spinning forever with no yield: three `zig build test`
+/// attempts sat a test binary at 100% CPU for 45-50 minutes each before anyone read `ps` instead of
+/// assuming shared-cache lock contention. `write` captures every emitted byte so a test can inspect the
+/// present-diff sink. Same fixture shape as `enix_term.zig`'s own host-test `Cap`, extended with `.quit`.
 ///
-/// NIT-1: `write_calls` counts `write` INVOCATIONS (not bytes) — `enix_term.present` calls `io.write`
-/// unconditionally every time it runs (once for the delta, plus once more for the force-full clear on
-/// the very first present — enix_term.zig's own `present` body), so this is the proof a real present
-/// actually ran, independent of the `on_tick` hook below (which fires BEFORE `et.present` each outer
-/// iteration and so would keep counting iterations even if `et.present` were deleted entirely).
+/// `.idle` (as opposed to `.quit`) is NOT modeled here — a fixed byte-script can't express "idle for a
+/// while, then something else happens" without extra state, and no existing test needs that; see
+/// `ScriptedIo` / `AlwaysIdleIo` below for the tests that specifically need `.idle`.
+///
+/// NIT-1: `write_calls` counts `write` INVOCATIONS (not bytes) — `presentDiff` calls `io.write`
+/// unconditionally every time it RUNS (once for the delta, plus once more for the force-full clear on
+/// the very first present), so this is the proof a real present actually ran, independent of the
+/// `on_tick` hook below (which fires BEFORE the dirty-gated present each outer iteration and so would
+/// keep counting iterations even if the present itself were skipped).
 const FakeIo = struct {
     script: []const u8,
     idx: usize = 0,
@@ -631,12 +716,12 @@ const FakeIo = struct {
     write_len: usize = 0,
     write_calls: u32 = 0,
 
-    fn readByte(ctx: ?*anyopaque) ?u8 {
+    fn readByte(ctx: ?*anyopaque) prism.enix_term.ReadOutcome {
         const self: *FakeIo = @ptrCast(@alignCast(ctx.?));
-        if (self.idx >= self.script.len) return null;
+        if (self.idx >= self.script.len) return .quit;
         const b = self.script[self.idx];
         self.idx += 1;
-        return b;
+        return .{ .byte = b };
     }
     fn write(ctx: ?*anyopaque, bytes: []const u8) void {
         const self: *FakeIo = @ptrCast(@alignCast(ctx.?));
@@ -649,6 +734,40 @@ const FakeIo = struct {
     fn sink(self: *const FakeIo) []const u8 {
         return self.write_buf[0..self.write_len];
     }
+};
+
+/// A minimal Io that reports EXACTLY the outcomes in `plan`, in order, then `@panic`s if asked for more
+/// (a test that over-reads its own script has a bug worth catching loud, not a fixture that silently
+/// masks it by falling back to some default). Used where a test needs `.idle` specifically —
+/// distinguishing "genuinely idle right now, try again" from `.quit` (EOF) — which the always-exhausts-
+/// to-`.quit` `FakeIo` above cannot express.
+const ScriptedIo = struct {
+    plan: []const prism.enix_term.ReadOutcome,
+    idx: usize = 0,
+    write_calls: u32 = 0,
+
+    fn readByte(ctx: ?*anyopaque) prism.enix_term.ReadOutcome {
+        const self: *ScriptedIo = @ptrCast(@alignCast(ctx.?));
+        if (self.idx >= self.plan.len) @panic("ScriptedIo: read past the end of its own plan");
+        const o = self.plan[self.idx];
+        self.idx += 1;
+        return o;
+    }
+    fn write(ctx: ?*anyopaque, _: []const u8) void {
+        const self: *ScriptedIo = @ptrCast(@alignCast(ctx.?));
+        self.write_calls += 1;
+    }
+};
+
+/// An Io that reports `.idle` unconditionally, forever — the fixture for 01M0TM9H8's per-test guard
+/// (`Options.max_idle_reads`): a well-formed test never wants to lean on the bound to terminate a REAL
+/// scenario (that's what `.quit` is for), but the guard itself needs an Io that WOULD spin forever
+/// without it, to prove the bound is what stops it.
+const AlwaysIdleIo = struct {
+    fn readByte(_: ?*anyopaque) prism.enix_term.ReadOutcome {
+        return .idle;
+    }
+    fn write(_: ?*anyopaque, _: []const u8) void {}
 };
 
 // NIT-1: renamed from `present_count`/`countPresent` — this counts LOOP ITERATIONS (the `on_tick` hook
@@ -678,9 +797,12 @@ test "runEnixTerminal (fake Io, raw_arrows=false): a plain key + a byte-by-byte 
 
     // 'a' (a plain key, routed to on_key) — then an Up-arrow escape sequence delivered ONE BYTE PER
     // readByte call (ESC, '[', 'A' — exercising the mid-escape read-ahead loop) — then a lone ESC with
-    // nothing after it, which the inner loop's idle (null) read resolves via `Decoder.flush()` to quit
-    // (Escape is the ONLY quit key now — 'q' no longer terminates the loop, see the module doc comment).
+    // nothing after it: the script is now EXHAUSTED, so the inner loop's next `readByte` reports
+    // `.quit` (FakeIo's contract, 01M0TM9H8) and `runEnixTerminal` returns UNCONDITIONALLY right there
+    // — it never even reaches `Decoder.flush()`/`enixRouteKey` for this trailing ESC (that path is
+    // pinned separately below, "ScriptedIo... resolves via Decoder.flush").
     var io_state = FakeIo{ .script = &.{ 'a', 0x1b, '[', 'A', 0x1b } };
+    var force_full: bool = true;
     iter_count = 0;
     route_key_hits = 0;
 
@@ -693,19 +815,23 @@ test "runEnixTerminal (fake Io, raw_arrows=false): a plain key + a byte-by-byte 
             .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte },
             .front = &front,
             .back = &back,
+            .force_full = &force_full,
         },
     });
 
     // Exactly 3 outer-loop iterations reach `present` (on_tick fires once per iteration, right before
     // it): 'a' (iter 1), the whole ESC/[/A read-ahead resolves inside iter 2's inner loop without
-    // `present` running again, the lone trailing ESC resolves via flush inside iter 3's inner loop and
-    // returns before a 4th present.
+    // `present` running again, the lone trailing ESC's continuation read reports `.quit` inside iter
+    // 3's inner loop and returns before a 4th present.
     try testing.expectEqual(@as(u32, 3), iter_count);
-    // NIT-1: `iter_count` alone only proves the loop turned 3 times, not that `et.present` ran each
-    // time (it's driven by `on_tick`, which fires BEFORE `et.present`). `write_calls` proves the
-    // presents actually happened: 2 writes on iter 1 (force_full's screen clear + the delta) + 1 write
-    // on each of iters 2 and 3 (delta only, force_full already cleared) = 4.
-    try testing.expectEqual(@as(u32, 4), io_state.write_calls);
+    // NIT-1 + RISK-1: `iter_count` alone only proves the loop turned 3 times, not that a present ran
+    // each time — since RISK-1 gates `presentDiff` on the `Scheduler`'s dirty check (or `force_full`),
+    // it now DOESN'T run every iteration: iter 1 presents (2 writes: force_full's clear + the delta).
+    // iter 2 does NOT present — nothing was invalidated between iter 1's frame (which cleared all dirty
+    // flags) and iter 2's gate check ('a' routed to `routeKeyHandler`, which never invalidates). The Up
+    // arrow's `ring.move` (inside iter 2's inner loop, AFTER the gate check already ran) invalidates the
+    // focus-changing controls, so iter 3 sees dirty state and presents (1 write, delta only). Total: 3.
+    try testing.expectEqual(@as(u32, 3), io_state.write_calls);
     // raw_arrows defaults to false: the Up arrow MOVED focus (from a, FocusRing's initial focus, to b —
     // move(-1) wraps on a 2-item ring) and did NOT reach on_key — only 'a' did.
     try testing.expect(b.control.focused);
@@ -735,6 +861,7 @@ test "runEnixTerminal (fake Io, raw_arrows=true): the same arrow byte sequence r
     // Identical script to the raw_arrows=false test above ('a', then Up delivered byte-by-byte, then a
     // trailing lone ESC) — only `enix_raw_arrows` differs, isolating that one variable.
     var io_state = FakeIo{ .script = &.{ 'a', 0x1b, '[', 'A', 0x1b } };
+    var force_full: bool = true;
     iter_count = 0;
     route_key_hits = 0;
 
@@ -748,11 +875,17 @@ test "runEnixTerminal (fake Io, raw_arrows=true): the same arrow byte sequence r
             .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte },
             .front = &front,
             .back = &back,
+            .force_full = &force_full,
         },
     });
 
     try testing.expectEqual(@as(u32, 3), iter_count);
-    try testing.expectEqual(@as(u32, 4), io_state.write_calls); // NIT-1 — see the raw_arrows=false test's comment
+    // RISK-1: unlike the raw_arrows=false test, NEITHER key here ever invalidates the tree —
+    // `routeKeyHandler` (both 'a' and, under raw_arrows=true, the Up arrow too) is a bare counter bump,
+    // and `raw_arrows=true` means the arrow never reaches `ring.move` (the only thing that WOULD
+    // invalidate). So only iter 1's initial-dirty frame ever presents; iters 2 and 3 are genuinely idle
+    // and the dirty-gate skips them — this is the exact CPU saving RISK-1 exists for.
+    try testing.expectEqual(@as(u32, 2), io_state.write_calls);
     // raw_arrows=true: the Up arrow did NOT move focus — it routed to the focused control's on_key,
     // same as 'a' did. Focus is still on `a` (FocusRing's initial focus) for both hits.
     try testing.expect(a.control.focused);
@@ -760,7 +893,7 @@ test "runEnixTerminal (fake Io, raw_arrows=true): the same arrow byte sequence r
     try testing.expectEqual(@as(u32, 2), route_key_hits); // 'a' AND the Up arrow both reached on_key
 }
 
-test "runEnixTerminal (fake Io): a lone Escape (ESC then an idle read) resolves via Decoder.flush and quits" {
+test "runEnixTerminal (fake Io): a lone Escape at an exhausted script quits via .quit (EOF), not Decoder.flush" {
     var a = prism.TextBlock.init("a");
     var b = prism.TextBlock.init("b");
     var kids = [_]*prism.Control{ &a.control, &b.control };
@@ -774,11 +907,14 @@ test "runEnixTerminal (fake Io): a lone Escape (ESC then an idle read) resolves 
     var back = try prism.Surface.init(testing.allocator, w, h);
     defer back.deinit(testing.allocator);
 
-    // ESC with nothing after it: the inner read-ahead loop's next readByte returns null (idle), so
-    // `Decoder.flush()` resolves the dangling ESC to Escape — a DIFFERENT path than a CSI final byte —
-    // and `enixRouteKey` quits on it exactly like 'q' does (same `switch` arm), so this can't also
-    // chain into a subsequent 'q' in one script: the function returns right here.
+    // ESC with nothing after it: the script is now EXHAUSTED, so the inner read-ahead loop's next
+    // `readByte` reports `.quit` (FakeIo's EOF contract, 01M0TM9H8) and `runEnixTerminal` returns
+    // UNCONDITIONALLY right there — it never reaches `Decoder.flush()`. See the SEPARATE test right
+    // below ("... resolves via Decoder.flush, distinct from a .quit EOF") for the genuinely-idle path,
+    // which needs `ScriptedIo` (a fixed byte-script can't express "idle, then nothing" distinctly from
+    // "exhausted" — that's exactly the ambiguity 01M0TM9H8's `.quit` outcome was added to resolve).
     var io_state = FakeIo{ .script = &.{0x1b} };
+    var force_full: bool = true;
     iter_count = 0;
 
     try runEnixTerminal(root, .{
@@ -790,6 +926,7 @@ test "runEnixTerminal (fake Io): a lone Escape (ESC then an idle read) resolves 
             .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte },
             .front = &front,
             .back = &back,
+            .force_full = &force_full,
         },
     });
 
@@ -798,6 +935,137 @@ test "runEnixTerminal (fake Io): a lone Escape (ESC then an idle read) resolves 
     try testing.expectEqual(@as(u32, 2), io_state.write_calls); // NIT-1: force_full's clear + the delta
     try testing.expect(a.control.focused);
     try testing.expect(std.mem.indexOf(u8, io_state.sink(), "\x1b[2J") != null);
+}
+
+test "runEnixTerminal (ScriptedIo): a lone Escape resolves via Decoder.flush on a genuine .idle, distinct from a .quit EOF" {
+    // The twin of the test above, but with the INPUT SOURCE genuinely idle (not exhausted) after the
+    // ESC — exercising `Decoder.flush()` specifically, which the `.quit`-on-exhaustion `FakeIo` fixture
+    // can no longer reach for a trailing lone Escape (01M0TM9H8 made the two outcomes distinct on
+    // purpose: `.idle` = "nothing right now, ask again", `.quit` = "EOF/hard stop, never ask again" —
+    // production `.idle` is exactly what a `u.readDeadline` timeout reports, e.g. `prismsh.zig`'s
+    // `tuiReadByteIo`).
+    var a = prism.TextBlock.init("a");
+    var b = prism.TextBlock.init("b");
+    var kids = [_]*prism.Control{ &a.control, &b.control };
+    var panel = prism.StackPanel.init(&kids);
+    const root = &panel.control;
+
+    const w: u16 = 10;
+    const h: u16 = 3;
+    var front = try prism.Surface.init(testing.allocator, w, h);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, w, h);
+    defer back.deinit(testing.allocator);
+
+    // ESC, then ONE genuinely-idle read: the inner read-ahead loop's next `readByte` reports `.idle`
+    // (not `.quit`), so `Decoder.flush()` resolves the dangling ESC to Escape — a DIFFERENT path than a
+    // CSI final byte — and `enixRouteKey` quits on it. `ScriptedIo` panics if asked for a THIRD read,
+    // pinning that the function returns right here and never loops back for more input.
+    var io_state = ScriptedIo{ .plan = &.{ .{ .byte = 0x1b }, .idle } };
+    var force_full: bool = true;
+    iter_count = 0;
+
+    try runEnixTerminal(root, .{
+        .width = w,
+        .height = h,
+        .focus_items = &kids,
+        .on_tick = countIter,
+        .enix_terminal = .{
+            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    });
+
+    // Same observable shape as the `.quit`-EOF test above (one present, focus untouched) — proving the
+    // two distinct outcomes (`.idle`+flush vs. `.quit`) converge on the same correct result.
+    try testing.expectEqual(@as(u32, 1), iter_count);
+    try testing.expect(a.control.focused);
+}
+
+test "runEnixTerminal (RISK-1): an idle prompt does not re-present after the first frame, and a real change makes it present again" {
+    // The dirty-gate's whole point, pinned directly: a control tree that never changes must NOT keep
+    // paying for measure+arrange+render+diff on every outer-loop turn. `ScriptedIo` drives several
+    // `.idle` outer-loop turns (each one on_tick-and-check-dirty, no key ever arrives), then a real key
+    // that DOES invalidate something (Tab, moving focus), then more `.idle` turns, then `.quit`.
+    var a = prism.TextBlock.init("a");
+    var b = prism.TextBlock.init("b");
+    var kids = [_]*prism.Control{ &a.control, &b.control };
+    var panel = prism.StackPanel.init(&kids);
+    const root = &panel.control;
+
+    const w: u16 = 10;
+    const h: u16 = 3;
+    var front = try prism.Surface.init(testing.allocator, w, h);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, w, h);
+    defer back.deinit(testing.allocator);
+
+    // idle, idle, idle (three genuinely-quiescent outer-loop turns) — then Tab (moves focus, dirties the
+    // tree) — then idle, idle again — then quit.
+    var io_state = ScriptedIo{ .plan = &.{
+        .idle,             .idle, .idle,
+        .{ .byte = '\t' }, .idle, .idle,
+        .quit,
+    } };
+    var force_full: bool = true;
+    iter_count = 0;
+
+    try runEnixTerminal(root, .{
+        .width = w,
+        .height = h,
+        .focus_items = &kids,
+        .on_tick = countIter,
+        .enix_terminal = .{
+            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    });
+
+    // 7 outer-loop turns total (3 idle + Tab + 2 idle, then the 7th read is the terminating .quit — the
+    // loop body that turn never reaches a present, it returns from inside the readByte switch).
+    try testing.expectEqual(@as(u32, 7), iter_count);
+    // Only 2 of those 7 turns actually present: the FIRST (everything starts dirty) and the one
+    // immediately after Tab moved focus (the only real change in the whole script). The 5 purely-idle
+    // turns present ZERO times between them — this IS the CPU saving RISK-1 exists for; before this
+    // fix every one of the 7 turns would have re-measured/re-arranged/re-rendered the tree regardless.
+    try testing.expectEqual(@as(u32, 3), io_state.write_calls); // iter1: clear+delta (2) + post-Tab: delta (1)
+    try testing.expect(b.control.focused);
+    try testing.expect(!a.control.focused);
+}
+
+test "runEnixTerminal (01M0TM9H8's per-test guard): an Io that idles forever fails LOUD via error.EnixTerminalIdleExhausted instead of hanging" {
+    // The regression this guards against: a test whose Io can go `.idle` without ever producing a
+    // `.byte`/`.quit` (a bug in a future fixture, or a real loop regression) used to spin the outer
+    // loop's `orelse continue` forever with zero pacing — a host CPU core pinned at 100% until the
+    // harness's OWN timeout finally killed it, tens of minutes later, misread as cache contention
+    // (2026-08-25). `max_idle_reads` converts that into an immediate, named test FAILURE.
+    var a = prism.TextBlock.init("a");
+    const root = &a.control;
+
+    const w: u16 = 10;
+    const h: u16 = 3;
+    var front = try prism.Surface.init(testing.allocator, w, h);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, w, h);
+    defer back.deinit(testing.allocator);
+
+    var force_full: bool = true;
+    const result = runEnixTerminal(root, .{
+        .width = w,
+        .height = h,
+        .max_idle_reads = 8, // small: this test must be FAST, not merely bounded
+        .enix_terminal = .{
+            .io = .{ .ctx = null, .write = AlwaysIdleIo.write, .readByte = AlwaysIdleIo.readByte },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    });
+    try testing.expectError(error.EnixTerminalIdleExhausted, result);
 }
 
 test "enixRouteKey: Escape is offered to the focused control FIRST — a control that consumes it (e.g. a popup dismiss) is NOT a quit (RISK-2)" {
@@ -868,6 +1136,7 @@ test "runEnixTerminal: returns error.EnixTerminalGeometryMismatch when opts.widt
     var back = try prism.Surface.init(testing.allocator, w, h);
     defer back.deinit(testing.allocator);
 
+    var force_full: bool = true; // geometry check fails before the loop ever reads this — value unused
     const result = runEnixTerminal(root, .{
         .width = w + 1, // deliberately mismatched against back.w
         .height = h,
@@ -875,6 +1144,7 @@ test "runEnixTerminal: returns error.EnixTerminalGeometryMismatch when opts.widt
             .io = .{ .ctx = null, .write = FakeIo.write, .readByte = FakeIo.readByte },
             .front = &front,
             .back = &back,
+            .force_full = &force_full,
         },
     });
     try testing.expectError(error.EnixTerminalGeometryMismatch, result);
@@ -896,6 +1166,7 @@ test "runEnixTerminal: returns error.EnixTerminalGeometryMismatch when front and
     var back = try prism.Surface.init(testing.allocator, w, h);
     defer back.deinit(testing.allocator);
 
+    var force_full: bool = true; // geometry check fails before the loop ever reads this — value unused
     const result = runEnixTerminal(root, .{
         .width = w, // agrees with back.w/back.h...
         .height = h,
@@ -903,6 +1174,7 @@ test "runEnixTerminal: returns error.EnixTerminalGeometryMismatch when front and
             .io = .{ .ctx = null, .write = FakeIo.write, .readByte = FakeIo.readByte },
             .front = &front, // ...but NOT with front.w
             .back = &back,
+            .force_full = &force_full,
         },
     });
     try testing.expectError(error.EnixTerminalGeometryMismatch, result);
