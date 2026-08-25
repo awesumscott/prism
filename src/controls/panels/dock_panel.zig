@@ -320,3 +320,57 @@ test "DockPanel: a frame SHORTER than the docked edges clamps the fill child to 
     try testing.expectEqual(@as(u16, 1), title.control.rect.h);
     try testing.expectEqual(@as(u16, 0), body.control.rect.h);
 }
+
+// ── progman's chrome shape: a bottom-docked StatusBar must not be overpainted by the fill child ──
+// Metal-observed on the 1000HA (2026-08-25, Scott): progman's status bar renders with the TOP of
+// every glyph sliced off — "Tab: switch" reads as "lab. switch". Measured from a panel grab: the
+// bar's band starts at y=566 but its text ink only survives from y=580, so ~13 rows of the bar were
+// painted over. progman's render tree is exactly this DockPanel shape — { TextBlock .top,
+// StatusBar .bottom, TabControl fill } with `last_child_fill` — and the fill child renders LAST, so
+// any overlap between its rect and the bar's is the bar losing.
+//
+// This pins the geometry contract the paint order depends on: the fill child's rect must END where
+// the bottom-docked child's rect BEGINS. Pure arrange arithmetic, so it needs no surface.
+const pixel_surface_dp = @import("../../render/pixel_surface.zig");
+const dp_native_pm = core.PixelMetrics{};
+const dp_native_theme = core.Theme{
+    .bg = .black,
+    .fg = .white,
+    .accent = .yellow,
+    .danger = .red,
+    .hover = .cyan,
+    .border = .green,
+    .bevel_light = .cyan,
+    .bevel_dark = .red,
+    .pixel = .{},
+};
+
+test "DockPanel: the fill child never overlaps a bottom-docked child (progman's status-bar band)" {
+    const StatusBar = @import("../status_bar.zig").StatusBar;
+
+    var title = TextBlock.init("progman");
+    var panes = [_][]const u8{ "Tab: switch", "arrows: nav", "Enter: act" };
+    var status = StatusBar.init(&panes);
+    var body = TextBlock.init("body"); // stands in for the TabControl: any greedy fill child
+
+    var kids = [_]*Control{ &title.control, &status.control, &body.control };
+    var docks = [_]Dock{ .top, .bottom, .top }; // the fill child's own dock is ignored (last_child_fill)
+    var panel = DockPanel.init(&kids);
+    panel.docks = &docks;
+
+    const ctx = pixel_surface_dp.layoutContextNative(pixel_surface_dp.font8x8_metrics, &dp_native_pm);
+    const W: u16 = 1024;
+    const H: u16 = 600;
+    _ = panel.control.measure(.{ .w = W, .h = H }, ctx);
+    panel.control.arrange(.{ .x = 0, .y = 0, .w = W, .h = H });
+
+    const sb = status.control.rect;
+    const fb = body.control.rect;
+    try testing.expect(sb.h > 0); // the bar got a real band (a zero-height bar would pass vacuously)
+    // THE CONTRACT: the fill child stops at the bar's top edge. If this fails, the fill child paints
+    // over the bar and the bar's text is clipped by exactly the overlap.
+    try testing.expectEqual(sb.y, fb.y +| fb.h);
+    // …and the bar reaches the panel's bottom edge (it is pinned there, not floating).
+    try testing.expectEqual(@as(u16, H), sb.y +| sb.h);
+}
+
