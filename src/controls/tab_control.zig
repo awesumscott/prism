@@ -224,10 +224,21 @@ pub const TabControl = struct {
         // than the bare glyph — see the `strip_h`/`control_pad` arithmetic `paintFn` used to re-derive on
         // its own). Computed ONCE here: `arrangeFn` and `paintFn` both read this STORED value (through
         // `pageRect` below), never re-deriving it, so the two cannot disagree on where the strip ends.
+        // THIRD reader: `tabAt` (the strip hit-test) also reads this field directly — before the
+        // `+| m.control_pad` term was added here (01M0XH5MX), `tabAt` used bare `line_height` while
+        // `paintFn` already drew `line_height + control_pad`, so the bottom `control_pad` px of every
+        // painted tab were dead to clicks. Any future change to this formula must keep `tabAt` in sync.
         self.strip_h = if (ctx.pixel) |m| ctx.line_height +| m.control_pad else ctx.line_height;
         // A native tab control draws a frame with a border; reserve a few px at the bottom (+ sides) so the
         // content sits inside it. Zero in the cell render (unit_h == 1 ⇒ no frame).
         self.frame_pad = if (ctx.unit_h > 1) 3 else 0;
+        // GEOMETRY REACH — the control's own MEASURED height (`reserve_h +| page_h` below) grows by
+        // `control_pad` (via `strip_h`, above) under ANY pixel context, not just win32: Enix's own
+        // native-look projection (`pixel_surface.layoutContextNative`, used by prism_windowed.zig /
+        // uvedit_ui.zig) sets `ctx.pixel` non-null too. `frame_pad`'s extra few px is narrower: it only
+        // fires when `ctx.unit_h > 1`, which `layoutContextNative` never sets (always 1) — only win32's
+        // own `layoutPx` (unit_h = the real GDI line height) does, so `frame_pad` reaches ONLY the win32
+        // backend, where it also shifts `realizeTabPages`'s non-selected-page geometry (win32.zig).
         // Tab strip width = sum of "[ title ]"-style cells across all titles (so a native strip /
         // the cell strip both fit); the page area gets the avail minus the strip height + frame inset.
         // Each tab's span is captured into `tab_spans` — the shared source paintFn + tabAt read.
@@ -932,6 +943,33 @@ test "TabControl: tabAt maps a strip hit to its tab; page area and off-strip ret
     try testing.expectEqual(@as(usize, 1), tc.tabAt(4, 0).?);
     try testing.expectEqual(@as(?usize, null), tc.tabAt(10, 0)); // past the tabs, still on the strip row
     try testing.expectEqual(@as(?usize, null), tc.tabAt(1, 1)); // the page area, below the strip
+}
+
+test "TabControl: tabAt reaches the bottom control_pad band under a pixel context (01M0XH5MX silent fix)" {
+    // Before 01M0XH5MX, `measureFn` stored `strip_h = line_height` even in a pixel projection, while
+    // `paintFn` independently drew a strip `line_height + control_pad` tall — so `tabAt` (which reads
+    // the stored `strip_h`) missed the bottom `control_pad` rows of every painted tab: clicks there fell
+    // through to a null hit. Unifying `strip_h` to include `control_pad` fixed `tabAt` along with
+    // arrange/paint. This pins that fix with a fixture where `control_pad` (4) is NOT zero — a
+    // frame_pad==0-style fixture would pass under either formula and prove nothing.
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var tc = TabControl.init(&.{
+        .{ .title = "One", .content = &a.control },
+        .{ .title = "Two", .content = &b.control },
+    });
+    const pm = native_test_theme.pixel.?; // control_pad = 4
+    const nctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm); // line_height = 8
+    _ = tc.control.measure(.{ .w = 60, .h = 64 }, nctx);
+    tc.control.arrange(.{ .x = 0, .y = 0, .w = 60, .h = 64 });
+    try testing.expectEqual(@as(u16, 12), tc.strip_h); // sanity: strip_h = line_height(8) + control_pad(4)
+    // Tab "One" spans " One " = 5 chars * 8px = cols [0, 40).
+    // Inside the strip, INCLUDING the bottom control_pad band (rows 8..11) that was dead before the fix:
+    try testing.expectEqual(@as(usize, 0), tc.tabAt(1, 0).?); // top row — worked even before the fix
+    try testing.expectEqual(@as(usize, 0), tc.tabAt(1, 8).?); // row 8 — the OLD (bare line_height) strip end
+    try testing.expectEqual(@as(usize, 0), tc.tabAt(1, 11).?); // row 11 — the strip's true last row
+    // Just outside the (fixed, taller) strip: the page area, not a tab hit.
+    try testing.expectEqual(@as(?usize, null), tc.tabAt(1, 12));
 }
 
 test "TabControl: tabAt mirrors the narrow-strip guard (selected tab alone at the strip start)" {

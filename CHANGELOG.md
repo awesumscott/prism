@@ -32,6 +32,24 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
   turned the test red (`ps.get(5, 46) != 0` failed — the panel no longer stopped where content did);
   restoring the fix turned it green again (1358/1358 host tests).
 
+  *Follow-up re-verify (01M0XRV3H), same day.* `self.strip_h` has a THIRD reader beyond
+  `arrangeFn`/`paintFn`: `tabAt` (the strip hit-test). Before this fix, `strip_h` stayed bare
+  `line_height` even in a pixel projection while `paintFn` already drew `line_height + control_pad` —
+  so `tabAt` missed the bottom `control_pad` px of every painted tab (dead to clicks); this fix closed
+  that silently, alongside the frame_pad unification. Also confirmed: `win32.zig`'s `realizeTabPages`
+  reads `tc.strip_h`/`tc.frame_pad` too, so non-selected native tab pages there shift by `control_pad`
+  (4px) from this change — `frame_pad` reaches ONLY win32 (its `layoutPx` is the one context with
+  `unit_h > 1`; Enix's own `layoutContextNative` hardcodes `unit_h = 1`, so the arrange/paint
+  `frame_pad` divergence this task fixed was never reachable in Enix production, only in host tests
+  that manually forced `unit_h > 1`). Ruled: `line_height + control_pad` stays the win32 formula
+  as-is — it matches this backend's established chrome-approximation architecture (every native-look
+  control sizes from static Win9x-literal `PixelMetrics`, never a live query), so a `TCM_ADJUSTRECT`
+  read for `TabControl` alone would be the one inconsistent control, not an improvement. Added a
+  `tabAt` pixel-context hit-test regression (control_pad genuinely non-zero) and documented the
+  measure-height reach at both `tab_control.zig`'s `measureFn` and `win32.zig`'s `realizeTabPages`.
+  Revert-proofed the same way (1359/1359 green; both new and pre-existing regression tests turn red
+  under the same sabotage).
+
 - **`TextArea` paged-up log anchor STAYS PUT under arrivals** (01M00N960; `controls/text_area.zig`).
   The scrollback anchor moved from an offset-from-the-TAIL to a LINE IDENTITY: `anchor_seq` names the
   monotonic sequence number of the first visible line (`null` = pinned to the tail), and both software

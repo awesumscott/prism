@@ -3212,6 +3212,19 @@ pub const Window = struct {
     /// Layout for non-selected pages: we derive the body rect from the TabControl's arranged `c.rect`
     /// using the same geometry as `arrangeFn` (strip_h rows for the tab bar, frame_pad inset) without
     /// touching the TabControl's `selected` field — the layout is purely additive (realize-time only).
+    ///
+    /// `tc.strip_h` here is `line_height + control_pad` (tab_control.zig's `measureFn`, since
+    /// 01M0XH5MX) — prism's OWN estimate of the real SysTabControl32 strip height, used only to
+    /// position/size these page HWNDs beneath the REAL native strip (Windows draws that strip itself;
+    /// `paintFn`'s bevel simulation is never invoked for a `.tab`-kind widget, since it's realized as a
+    /// real HWND, not owner-drawn). `line_height` alone under-estimated a real tab strip's height
+    /// (a real strip is taller than the bare font line — it carries its own internal padding); adding
+    /// `control_pad` — the SAME Win9x-literal chrome budget every other bevel control in this backend
+    /// already adds to its own `line_height` — is consistent with that established approximation
+    /// strategy, not a special case. A live `TCM_ADJUSTRECT` query against the real HWND would be more
+    /// exact, but every other control here (Button/CheckBox/ComboBox/…) sizes chrome from static
+    /// `PixelMetrics` literals rather than querying live native metrics, so a query-based TabControl
+    /// would be the one inconsistent control, not an improvement to the rest. Left as a formula.
     fn realizeTabPages(self: *Window, c: *prism.Control) void {
         const tc: *prism.TabControl = @fieldParentPtr("control", c);
         const n = tc.pages.len;
