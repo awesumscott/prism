@@ -10,6 +10,28 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 
 ## 2026-08-25
 
+- **`TabControl`: one page-rect source for arrange + paint** (01M0XH5MX; `controls/tab_control.zig`).
+  `arrangeFn` and `paintFn` used to compute the page rect two different ways: arrange subtracted
+  `frame_pad` from the page height, paint didn't; paint also re-derived `strip_h` from painter
+  metrics instead of reading the stored `self.strip_h` set at measure. Both now call one `pageRect`
+  helper. `measureFn`'s `self.strip_h` formula changed to match what `paintFn` needed (`line_height +
+  control_pad` in a pixel projection, `line_height` alone in the cell one) so the stored value is the
+  single source both paths read — nothing re-derives it independently anymore.
+
+  *frame_pad decision.* `frame_pad` reserves room for a native tab frame's OWN border/chrome OUTSIDE
+  prism's own draw output (its doc comment: content must not lap that frame's edge) — not a margin
+  prism's own page panel should paint into. So the panel `paintFn` fills + bevels is exactly the page
+  CONTENT's rect (frame_pad subtracted, matching arrange), not the full area below the strip; the
+  `frame_pad` band along the control's true bottom/right edge is left for that external chrome, in
+  both paths alike.
+
+  Test: a non-trivial-`frame_pad` fixture (forced via `ctx.unit_h > 1`) asserting the painted
+  page-panel's bottom bevel edge lands exactly at the arranged page rect's last row, with a paired
+  check that one row further (the `frame_pad` band, the true control edge) stays unpainted. Revert-
+  proofed by hand: restoring `paintFn`'s old `.h = rect.h - strip_h` (re-derived, no `frame_pad`) form
+  turned the test red (`ps.get(5, 46) != 0` failed — the panel no longer stopped where content did);
+  restoring the fix turned it green again (1358/1358 host tests).
+
 - **`TextArea` paged-up log anchor STAYS PUT under arrivals** (01M00N960; `controls/text_area.zig`).
   The scrollback anchor moved from an offset-from-the-TAIL to a LINE IDENTITY: `anchor_seq` names the
   monotonic sequence number of the first visible line (`null` = pinned to the tail), and both software
