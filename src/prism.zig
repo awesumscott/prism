@@ -217,7 +217,7 @@ pub const ReplTyped = controls.ReplTyped; // parameterised by (max_lines, line_c
 // ── embedded remote-projection control + its consumer core (semantic-embed.md S1) ──────────────────
 pub const RemotePane = controls.RemotePane; // a Control that renders a remote window's reconstructed projection, clipped to its rect
 pub const remote_pane = controls.remote_pane; // the prism-pure reconstruct→render core: ReconNode/reconstruct/renderInto/renderToSurface (semview's substrate)
-pub const WindowLeaf = controls.WindowLeaf; // the opaque-pixel tiling leaf: carries a window handle + epoch, receives an arranged rect the compositor blits into (tiling-as-prism.md)
+pub const WindowLeaf = controls.WindowLeaf; // the opaque-pixel tiling leaf: carries a window handle + incarnation, receives an arranged rect the compositor blits into (tiling-as-prism.md)
 
 // ── scenes: reusable, projection-agnostic multi-control compositions (docs/views.md) ───────────────
 // A whole gallery/app tree authored once, host-tested here, rendered by any backend (Enix DualMode,

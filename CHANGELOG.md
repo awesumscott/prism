@@ -31,6 +31,20 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
   all; the eviction clamp; and a face-agreement test pinning cell and pixel to the same resolver
   across pinned / paged / clamped / viewport-taller-than-the-log states.
 
+- **`WindowLeaf` identity field renamed `epoch` → `incarnation`** (01M0VEQCX; `controls/window_leaf.zig`).
+  The field, `init`/`rebind`/`isStale`/`matches` params, and every doc comment now name the token the
+  leaf actually needs: the winpool ALLOC-ONLY slot-reuse generation (resize-INVARIANT), not the
+  resize-sensitive pixel-stride `epoch` its comments had named since birth (2026-07-01) — a died-and-
+  reused slot must invalidate a bound leaf, but a mere RESIZE of the SAME window must not (the leaf's
+  pane and backing identity are unchanged). The behavior these tests pin was already correct (this
+  file's own consumer, `prism.WindowLeaf`, was never fed a resize-bumped token), but the doc/code split
+  was real: the field's comment claimed the epoch contract while the type's actual Enix-side caller
+  needed — and, after this task's Enix-side half, now gets — the incarnation one. Both-direction tests
+  renamed to match (`isStale`/`rebind`/`fromControl` cases); no behavioral change to this library. The
+  Enix-side adoption (threading `WinInfo.incarnation` through `compositor.zig`'s `onWindows` seam into
+  `PrismTiling`, replacing the `WinInfo.epoch` it had been feeding) is recorded in `../../docs/CHANGELOG.md`.
+  Gate: `zig build test` green + the x86_64-windows-gnu cross-build.
+
 ## 2026-08-20
 
 - **TableView: sort-vs-focus coherence** — `clickHeader` now recomputes item state after
