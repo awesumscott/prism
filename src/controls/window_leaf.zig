@@ -11,18 +11,24 @@
 //! prism leaf CARRY a handle + receive an arranged rect, not a new pixel pipeline.
 //!
 //! **Platform-free, like every prism control.** `WindowLeaf` holds an OPAQUE `handle` (a compositor window
-//! id — prism never dereferences it) and an `epoch` (identity guard, below). It draws NOTHING on a cell
-//! `Surface`: its pixels are the remote window's backing, which only the compositor can blit. `render` is a
-//! deliberate no-op — the leaf contributes GEOMETRY (an arranged rect the compositor reads via `paneRect`),
-//! not cells. So the whole file is host-testable with zero syscalls: the tests assert the arranged rect, the
-//! greedy measure, the identity/epoch predicates, and the vtable-keyed downcast the compositor uses.
+//! id — prism never dereferences it) and an `incarnation` (identity guard, below). It draws NOTHING on a
+//! cell `Surface`: its pixels are the remote window's backing, which only the compositor can blit. `render`
+//! is a deliberate no-op — the leaf contributes GEOMETRY (an arranged rect the compositor reads via
+//! `paneRect`), not cells. So the whole file is host-testable with zero syscalls: the tests assert the
+//! arranged rect, the greedy measure, the identity/incarnation predicates, and the vtable-keyed downcast the
+//! compositor uses.
 //!
-//! **The epoch guard (tiling-as-prism.md open-question "WindowLeaf ↔ ring/backing lifecycle").** A window
-//! handle is a winpool SLOT; a died-and-reused slot hosts a DIFFERENT window incarnation with a bumped
-//! `WinInfo.epoch` (the compositor's `pane_win_epoch` axis, `user/compositor.zig`). A leaf bound to
-//! `(handle, epoch)` must therefore refuse to inherit a pane whose incarnation has moved on — else a stale
-//! leaf would composite the NEW window's backing into the OLD leaf's rect. `isStale(current_epoch)` is that
-//! refusal: the compositor checks it before blitting and skips (or rebinds) a stale leaf.
+//! **The incarnation guard (tiling-as-prism.md; the design's now-retired open-question "WindowLeaf ↔
+//! ring/backing lifecycle").** A window handle is a winpool SLOT; a died-and-reused slot hosts a DIFFERENT
+//! window incarnation with a bumped `WinInfo.incarnation` (winpool's alloc-only slot-reuse token —
+//! resize-INVARIANT, and DELIBERATELY DISTINCT from `WinInfo.epoch`, the resize-sensitive pixel-stride
+//! token the compositor's `pane_win_epoch` mouse-hit guard uses — see winpool's `Epoch`/`Incarnation`
+//! split, 01KWHRTG4). A leaf bound to `(handle, incarnation)` must therefore refuse to inherit a pane whose
+//! incarnation has moved on — else a stale leaf would composite the NEW window's backing into the OLD
+//! leaf's rect. A top-level RESIZE bumps `epoch` but NOT `incarnation`, so it must NOT trip this guard: a
+//! resize is the SAME incarnation, same pane, same leaf — only a genuine slot reuse (alloc) does.
+//! `isStale(current_incarnation)` is that refusal: the compositor checks it before blitting and skips (or
+//! rebinds) a stale leaf.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -41,11 +47,13 @@ pub const WindowLeaf = struct {
     /// the winpool SLOT id the compositor blits from; prism never dereferences it. Addresses the window by
     /// HANDLE, never by focus (the same discipline `RemotePane` follows: an embedded leaf is never `focused`).
     handle: u32,
-    /// The winpool epoch (`WinInfo.epoch`, bumped per slot allocation) of the window incarnation this leaf
-    /// was bound to. The IDENTITY guard: a slot reused by a new window carries a different epoch, so a leaf
-    /// whose `epoch` no longer matches the live incarnation must not inherit the pane (`isStale`). Bound at
-    /// `init`/`rebind` time from the compositor's current epoch for `handle`.
-    epoch: u32,
+    /// The winpool incarnation (`WinInfo.incarnation`, bumped ONLY on alloc — resize-INVARIANT, 01KWHRTG4)
+    /// this leaf was bound to. The IDENTITY guard: a slot reused by a new window bumps its incarnation, so
+    /// a leaf whose `incarnation` no longer matches the live one must not inherit the pane (`isStale`). A
+    /// top-level RESIZE bumps the winpool `epoch` (the pixel-stride token) but NOT `incarnation` — the SAME
+    /// incarnation, so this guard must NOT fire on a mere resize. Bound at `init`/`rebind` time from the
+    /// compositor's current incarnation for `handle`.
+    incarnation: u32,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -57,36 +65,38 @@ pub const WindowLeaf = struct {
         // layout-only backend leaves it blank on purpose (the compositor fills it); the cell path is a no-op.
     };
 
-    /// Bind a leaf to remote window `handle` at winpool incarnation `epoch`. Starts UNARRANGED (its rect is
+    /// Bind a leaf to remote window `handle` at winpool `incarnation`. Starts UNARRANGED (its rect is
     /// the zero rect until the first `arrange` pass places it in the tiling tree).
-    pub fn init(handle: u32, epoch: u32) WindowLeaf {
-        return .{ .control = .{ .vtable = &vtable, .role = .region }, .handle = handle, .epoch = epoch };
+    pub fn init(handle: u32, incarnation: u32) WindowLeaf {
+        return .{ .control = .{ .vtable = &vtable, .role = .region }, .handle = handle, .incarnation = incarnation };
     }
 
-    /// Re-point this leaf at a (possibly new) window incarnation `(handle, epoch)` and mark it for repaint.
-    /// The reuse path: when a tiling slot is re-tenanted by a fresh incarnation, the layout tree keeps the
-    /// leaf node but rebinds its identity so `isStale` clears and the compositor resumes compositing. A
-    /// no-op rebind to the SAME identity does not invalidate (nothing changed).
-    pub fn rebind(self: *WindowLeaf, handle: u32, epoch: u32) void {
-        if (self.handle == handle and self.epoch == epoch) return;
+    /// Re-point this leaf at a (possibly new) window incarnation `(handle, incarnation)` and mark it for
+    /// repaint. The reuse path: when a tiling slot is re-tenanted by a fresh incarnation, the layout tree
+    /// keeps the leaf node but rebinds its identity so `isStale` clears and the compositor resumes
+    /// compositing. A no-op rebind to the SAME identity does not invalidate (nothing changed) — in
+    /// particular, a mere RESIZE (incarnation unchanged) is never a rebind.
+    pub fn rebind(self: *WindowLeaf, handle: u32, incarnation: u32) void {
+        if (self.handle == handle and self.incarnation == incarnation) return;
         self.handle = handle;
-        self.epoch = epoch;
+        self.incarnation = incarnation;
         self.control.invalidate(.visual); // identity changed ⇒ the compositor re-blits a different backing
     }
 
-    /// True iff this leaf still names the incarnation `current_epoch` describes for its handle. The
-    /// compositor calls this before blitting: a mismatch means the slot was reused by a NEW window (a bumped
-    /// winpool epoch), so this leaf is STALE and must not composite the new window's backing into the old
-    /// leaf's rect — the guard against a died-and-reused handle inheriting a stale pane.
-    pub fn isStale(self: *const WindowLeaf, current_epoch: u32) bool {
-        return self.epoch != current_epoch;
+    /// True iff this leaf still names the incarnation `current_incarnation` describes for its handle. The
+    /// compositor calls this before blitting: a mismatch means the slot was reused by a NEW window (a
+    /// bumped winpool incarnation), so this leaf is STALE and must not composite the new window's backing
+    /// into the old leaf's rect — the guard against a died-and-reused handle inheriting a stale pane. A
+    /// mere resize (incarnation unchanged) must NOT read as stale here — only a genuine slot reuse does.
+    pub fn isStale(self: *const WindowLeaf, current_incarnation: u32) bool {
+        return self.incarnation != current_incarnation;
     }
 
-    /// True iff this leaf names exactly the incarnation `(handle, epoch)` — the identity match the compositor
-    /// uses to find the leaf for a given live window (handle AND epoch, so a reused slot never matches the
-    /// prior tenant's leaf).
-    pub fn matches(self: *const WindowLeaf, handle: u32, epoch: u32) bool {
-        return self.handle == handle and self.epoch == epoch;
+    /// True iff this leaf names exactly the incarnation `(handle, incarnation)` — the identity match the
+    /// compositor uses to find the leaf for a given live window (handle AND incarnation, so a reused slot
+    /// never matches the prior tenant's leaf).
+    pub fn matches(self: *const WindowLeaf, handle: u32, incarnation: u32) bool {
+        return self.handle == handle and self.incarnation == incarnation;
     }
 
     /// The arranged rect the compositor pixel-composites the window backing into — the leaf's contribution to
@@ -129,7 +139,7 @@ pub const WindowLeaf = struct {
     }
 };
 
-// ── host tests: geometry, the greedy measure, the epoch guard, and the compositor's downcast seam ───────
+// ── host tests: geometry, the greedy measure, the incarnation guard, and the compositor's downcast seam ─
 const testing = std.testing;
 const cell = core.layout.cell;
 
@@ -169,11 +179,11 @@ test "WindowLeaf: it is a childless leaf, role .region, no native widget, not ow
     try testing.expect(!leaf.control.vtable.owner_draw); // it draws no cells — pixels are the window backing
 }
 
-test "WindowLeaf: the epoch guard — a bumped incarnation makes the bound leaf stale" {
-    var leaf = WindowLeaf.init(5, 3); // handle 5, incarnation epoch 3
+test "WindowLeaf: the incarnation guard — a bumped incarnation makes the bound leaf stale" {
+    var leaf = WindowLeaf.init(5, 3); // handle 5, incarnation 3
     try testing.expect(leaf.matches(5, 3)); // exact identity
     try testing.expect(!leaf.isStale(3)); // same incarnation ⇒ live, the compositor blits
-    // The slot 5 dies and is reused by a NEW window: the winpool epoch advances to 4.
+    // The slot 5 dies and is reused by a NEW window: the winpool incarnation advances to 4.
     try testing.expect(leaf.isStale(4)); // the leaf no longer names the live incarnation ⇒ do NOT inherit
     try testing.expect(!leaf.matches(5, 4)); // and it is not the new incarnation's leaf
     try testing.expect(!leaf.matches(6, 3)); // nor a different handle's
@@ -184,7 +194,7 @@ test "WindowLeaf: rebind re-points identity, clears staleness, invalidates for a
     leaf.control.needs_render = false; // simulate a clean, already-painted frame
     leaf.rebind(5, 4); // slot 5 re-tenanted by the next incarnation
     try testing.expect(leaf.matches(5, 4));
-    try testing.expect(!leaf.isStale(4)); // staleness cleared against the new live epoch
+    try testing.expect(!leaf.isStale(4)); // staleness cleared against the new live incarnation
     try testing.expect(leaf.control.needs_render); // identity changed ⇒ the compositor must re-composite
 
     // A no-op rebind to the same identity does not invalidate (nothing to re-blit).
@@ -197,7 +207,7 @@ test "WindowLeaf.fromControl: vtable-keyed downcast finds a window leaf, rejects
     var leaf = WindowLeaf.init(9, 2);
     const got = WindowLeaf.fromControl(&leaf.control) orelse return error.LeafNotRecognized;
     try testing.expectEqual(@as(u32, 9), got.handle);
-    try testing.expectEqual(@as(u32, 2), got.epoch);
+    try testing.expectEqual(@as(u32, 2), got.incarnation);
 
     // A different control type (its own distinct vtable) is NOT a window leaf ⇒ null.
     const TextBlock = @import("text_block.zig").TextBlock;
