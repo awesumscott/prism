@@ -1748,3 +1748,26 @@ Both reverted. The two token vocabularies were **not** merged — only field nam
   full-block glyph so a blank cell surface cannot make either pass vacuously. Revert-proof: removing the
   region clamp fails the first with `expected 65280, found 11141120` — the sentinel replaced by the
   spilled cell paint.
+
+- **Gallery family: hoisted the duplicated `GalleryVM`, fixed `gallery_view.zig`'s stale header, retired
+  `examples/gallery.zig` + `run-gallery`** (01KZ3BW2M, Scott-ruled option 2 — two trees by purpose). The
+  ~63-of-87-line byte-identical `GalleryVM` copy in `examples/live_gallery.zig` (measured by the
+  2026-08-03 reuse-sweep audit, confirmed again by the 2026-08-12 evidence map) is gone: `live_gallery.zig`
+  now imports `gallery_view.zig`'s `GalleryVM` instead of carrying its own definition. The two demos'
+  independent initial-Slider-position choices (0.4 vs 0.3) are real, not accidental, so the shared type
+  keeps `init()` (0.4, unchanged for `cell_gallery.zig`/`fb_gallery.zig`) alongside a new
+  `initSeeded(slider_seed: f32)` that `live_gallery.zig` calls with `0.3`; `live_gallery.zig`'s two extra
+  fields (`text_echo_sig`, `combo_sig`) and its `setText` command moved onto the shared type too — inert
+  for `gallery_view.zig`'s own consumers, which never touch them.
+  `gallery_view.zig`'s header (lines 6-7) claimed *"`win32_gallery.zig` is now a thin host: it inits this
+  View…"* — FALSE at HEAD (and already false when written): `win32_gallery.zig` hosts
+  `prism.gallery.GalleryScene` (the 49-control breadth showcase), not this file's `GalleryView`/`GalleryVM`
+  MVVM pair. Corrected to name the real split: `GalleryScene` (breadth, hosted by `win32_gallery.zig` +
+  Enix's `user/prismdemo.zig`) vs. this file's MVVM showcase (hosted by `cell_gallery.zig`/`fb_gallery.zig`,
+  and now imported by `live_gallery.zig`).
+  `examples/gallery.zig` (a fourth, ad hoc gallery tree — no VM, no test, no importer, no host) and the
+  `build.zig` `run-gallery` step it backed are retired; nothing else in the corpus referenced either
+  (`README.md`'s "the `examples/gallery` (headless)…" line updated to describe the actual two-tree split).
+  `GalleryScene` (`src/gallery/gallery.zig`) is untouched — static/non-VM by design (`docs/views.md`), not
+  part of this convergence. Gate: `zig build test` (1359/1359, unchanged — the hoist neither adds nor
+  removes a test) + the `x86_64-windows-gnu` cross-build, both green.

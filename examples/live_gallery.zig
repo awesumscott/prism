@@ -16,103 +16,20 @@
 //! Press `m` to pop a MessageBox modal (drives the terminal input loop from `message_box.zig`).
 //! `q` / Esc / Ctrl-C quits.
 //!
-//! Structure: a `GalleryVM` (the data + commands) + a `GalleryView` (the tree + focus order),
-//! wired to `terminal.run` exactly as `dashboard.zig`. The `m`-key MessageBox is intercepted in a
-//! thin wrapper around `run`.
+//! Structure: a `GalleryVM` (the data + commands, imported from `gallery_view.zig` — the shared
+//! definition also used by `cell_gallery.zig`/`fb_gallery.zig`) + this file's OWN `GalleryView` (the
+//! tree + focus order, extended with a TextInput row `gallery_view.zig`'s View doesn't have), wired
+//! to a hand-rolled frame loop (not `terminal.run` — see the entry point below for why). The `m`-key
+//! MessageBox is intercepted in that same loop.
 
 const std = @import("std");
 const prism = @import("prism");
 const terminal = @import("prism_terminal");
+const gallery_vm = @import("gallery_view.zig");
 
-// ── view-model ──────────────────────────────────────────────────────────────────────────────────
+// ── view-model: the shared `GalleryVM` (gallery_view.zig) — no local copy ────────────────────────
 
-const GalleryVM = struct {
-    // counter (driven by the three buttons)
-    count: i32 = 0,
-    count_sig: prism.Signal([]const u8),
-    count_buf: [2][32]u8 = undefined,
-    count_bi: u1 = 0,
-
-    // flag (driven by the Checkbox)
-    flag: bool = false,
-    flag_sig: prism.Signal([]const u8),
-
-    // slider value — shared with the ProgressBar via signal
-    slider_val: prism.Signal(f32),
-
-    // radio selection label
-    radio_sel: usize = 0,
-    radio_sig: prism.Signal(usize),
-    radio_label_sig: prism.Signal([]const u8),
-    radio_label_buf: [2][32]u8 = undefined,
-    radio_label_bi: u1 = 0,
-
-    // text-input echo
-    text_echo_sig: prism.Signal([]const u8),
-
-    // combo selection display
-    combo_sig: prism.Signal(usize),
-    combo_label_sig: prism.Signal([]const u8),
-    combo_label_buf: [2][32]u8 = undefined,
-    combo_label_bi: u1 = 0,
-
-    fn init() GalleryVM {
-        return .{
-            .count_sig = prism.Signal([]const u8).init("counter: 0"),
-            .flag_sig = prism.Signal([]const u8).init("flag: off"),
-            .slider_val = prism.Signal(f32).init(0.3),
-            .radio_sig = prism.Signal(usize).init(0),
-            .radio_label_sig = prism.Signal([]const u8).init("align: Left"),
-            .text_echo_sig = prism.Signal([]const u8).init(""),
-            .combo_sig = prism.Signal(usize).init(0),
-            .combo_label_sig = prism.Signal([]const u8).init("fruit: Apples"),
-        };
-    }
-
-    fn refreshCount(self: *GalleryVM) void {
-        const t = std.fmt.bufPrint(&self.count_buf[self.count_bi], "counter: {d}", .{self.count}) catch "counter";
-        self.count_sig.set(t);
-        self.count_bi ^= 1;
-    }
-
-    pub fn increment(self: *GalleryVM) void {
-        self.count += 1;
-        self.refreshCount();
-    }
-    pub fn decrement(self: *GalleryVM) void {
-        self.count -= 1;
-        self.refreshCount();
-    }
-    pub fn reset(self: *GalleryVM) void {
-        self.count = 0;
-        self.refreshCount();
-    }
-
-    pub fn setFlag(self: *GalleryVM, on: bool) void {
-        self.flag = on;
-        self.flag_sig.set(if (on) "flag: on" else "flag: off");
-    }
-
-    pub fn setRadio(self: *GalleryVM, idx: usize) void {
-        self.radio_sel = idx;
-        const labels = [_][]const u8{ "Left", "Centre", "Right" };
-        const lbl = if (idx < labels.len) labels[idx] else "?";
-        const t = std.fmt.bufPrint(&self.radio_label_buf[self.radio_label_bi], "align: {s}", .{lbl}) catch "align";
-        self.radio_label_sig.set(t);
-        self.radio_label_bi ^= 1;
-    }
-
-    pub fn setText(self: *GalleryVM, text: []const u8) void {
-        self.text_echo_sig.set(text);
-    }
-
-    pub fn setCombo(self: *GalleryVM, idx: usize, items: []const []const u8) void {
-        const lbl = if (idx < items.len) items[idx] else "?";
-        const t = std.fmt.bufPrint(&self.combo_label_buf[self.combo_label_bi], "fruit: {s}", .{lbl}) catch "fruit";
-        self.combo_label_sig.set(t);
-        self.combo_label_bi ^= 1;
-    }
-};
+const GalleryVM = gallery_vm.GalleryVM;
 
 // ── static layout tables (comptime-constant — no self-pointers) ─────────────────────────────────
 
@@ -393,7 +310,7 @@ const GalleryView = struct {
 pub fn main() !void {
     const alloc = std.heap.page_allocator;
 
-    var vm = GalleryVM.init();
+    var vm = GalleryVM.initSeeded(0.3);
     var gv: GalleryView = undefined;
     gv.init(&vm);
 

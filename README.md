@@ -101,8 +101,11 @@ is still `Denied`. Handlers write `Signal`s, so a verb produces a reactive updat
 **A broad control set** (`controls/`): the leaves, composites, layout panels, and value APIs listed in the
 source map above — the VB6/WPF/Avalonia/GTK/Cocoa parity set. Each is a *neutral prism concept* with a cell
 render + semantic face, and (where it's a native widget) a `WidgetKind` the win32 backend maps to a real
-USER32/commctrl control. The `examples/gallery` (headless) and `examples/live_gallery` (`run-live_gallery`,
-interactive terminal) compose ~20 of them in one tree.
+USER32/commctrl control. `src/gallery/gallery.zig`'s `GalleryScene` (49 controls, static/non-VM by
+design) composes the breadth of them in one tree — hosted natively by `examples/win32_gallery.zig` and
+by Enix's `user/prismdemo.zig`. `examples/gallery_view.zig`'s `GalleryVM`/`GalleryView` is the MVVM
+sibling (a smaller, reactive control set), hosted by `examples/cell_gallery.zig`/`fb_gallery.zig`
+(headless) and imported by `examples/live_gallery.zig` (`run-live_gallery`, interactive terminal).
 
 **Theming** (`core/theme.zig`): a `Theme` is a function from semantic role → tokens
 (`{bg,fg,accent,danger,hover,border,bevel_light,bevel_dark}` + `Density`), carried per-window on

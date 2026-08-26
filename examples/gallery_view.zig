@@ -3,8 +3,11 @@
 //! This file is the gallery's content factored into a self-contained, *projection-agnostic* unit: a
 //! `GalleryVM` (typed signals + command methods) and a `GalleryView` (the control subtree that binds
 //! to it). It imports ONLY `prism` — no backend — so it builds + host-tests anywhere and renders to
-//! ANY projection unchanged. `win32_gallery.zig` is now a thin host: it `init`s this View and hands
-//! `view.root()` to the win32 native `Window` (the cell/framebuffer hosts could do the same).
+//! ANY projection unchanged. This is the MVVM showcase (a smaller, reactive control set); the breadth
+//! showcase (49 controls, static/non-VM by design) is `prism.gallery.GalleryScene`
+//! (`src/gallery/gallery.zig`), hosted by `win32_gallery.zig` and Enix's `user/prismdemo.zig`. THIS
+//! View's thin hosts are `cell_gallery.zig` and `fb_gallery.zig`; `live_gallery.zig` imports THIS
+//! `GalleryVM` (below) behind its own View + a hand-rolled interactive-TTY loop.
 //!
 //! Format notes (see `docs/views.md`):
 //!   - The View RECEIVES a typed `*VM` (stored, not closure-captured), so the same View is authored in
@@ -48,14 +51,32 @@ pub const GalleryVM = struct {
     combo_label_buf: [2][32]u8 = undefined,
     combo_label_bi: u1 = 0,
 
+    // combo selection index — carried over from `live_gallery.zig`'s pre-hoist copy; this View's own
+    // ComboBox never binds it (unused by `cell_gallery.zig`/`fb_gallery.zig`), kept only so hoisting
+    // the VM doesn't change `live_gallery.zig`'s field shape.
+    combo_sig: prism.Signal(usize),
+
+    // text-input echo — `live_gallery.zig`-only (its TextInput row binds this); this View has no
+    // TextInput, so its own consumers never touch it.
+    text_echo_sig: prism.Signal([]const u8),
+
+    /// `gallery_view.zig`'s own seed (0.4). `live_gallery.zig` uses `initSeeded` with its own seed
+    /// (0.3) instead — the two demos' initial Slider positions are a real, independent choice per
+    /// host, not an accidental duplication, so hoisting the VM must not collapse them to one constant.
     pub fn init() GalleryVM {
+        return initSeeded(0.4);
+    }
+
+    pub fn initSeeded(slider_seed: f32) GalleryVM {
         return .{
             .count_sig = prism.Signal([]const u8).init("counter: 0"),
             .flag_sig = prism.Signal([]const u8).init("flag: off"),
-            .slider_val = prism.Signal(f32).init(0.4),
+            .slider_val = prism.Signal(f32).init(slider_seed),
             .radio_sig = prism.Signal(usize).init(0),
             .radio_label_sig = prism.Signal([]const u8).init("align: Left"),
             .combo_label_sig = prism.Signal([]const u8).init("fruit: Apples"),
+            .combo_sig = prism.Signal(usize).init(0),
+            .text_echo_sig = prism.Signal([]const u8).init(""),
         };
     }
 
@@ -97,6 +118,11 @@ pub const GalleryVM = struct {
         const t = std.fmt.bufPrint(&self.combo_label_buf[self.combo_label_bi], "fruit: {s}", .{lbl}) catch "fruit";
         self.combo_label_sig.set(t);
         self.combo_label_bi ^= 1;
+    }
+
+    /// `live_gallery.zig`-only command: its TextInput's `on_change` drives this.
+    pub fn setText(self: *GalleryVM, text: []const u8) void {
+        self.text_echo_sig.set(text);
     }
 };
 

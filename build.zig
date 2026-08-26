@@ -10,7 +10,6 @@ const examples = [_]struct { name: []const u8, terminal: bool = false, win32: bo
     .{ .name = "win32_window", .win32 = true }, // native USER32 window baseline (Windows targets only)
     .{ .name = "win32_gallery", .win32 = true }, // the full control gallery as native widgets (Windows only)
     .{ .name = "win32_popup_demo", .win32 = true }, // popup-family native mapping: ContextMenu/Popup/CompletionPopup (Windows only)
-    .{ .name = "gallery" }, // headless control gallery — all controls in one tree (`zig build run-gallery`)
     .{ .name = "live_gallery", .terminal = true }, // interactive gallery — full control breadth in a real TTY
     .{ .name = "runapp_demo", .app = true }, // multi-projection entry point: one tree, `--mode {terminal,window,native,semantic}`
     .{ .name = "a11y_reader" }, // AT-style accessibility consumer — A11yReader over the shared app tree
