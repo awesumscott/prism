@@ -49,7 +49,7 @@ pub const PRISM_ERR_TOO_SMALL: i32 = -10;
 pub const PRISM_ERR_IO: i32 = -11;
 
 pub const PRISM_ABI_MAJOR: u32 = 1;
-pub const PRISM_ABI_MINOR: u32 = 1; // §12: the generator + 14 new controls are additive (c-abi.md §10a)
+pub const PRISM_ABI_MINOR: u32 = 2; // §12: 17 more controls + CbKind.u8_u8/u8_enum are additive (01M1ST0DE, c-abi.md §10a)
 pub const PRISM_MAX_ACTIONS: usize = 4;
 pub const PRISM_CAP_PUBLIC: u16 = 0;
 pub const PRISM_SEM_FLAG_TRUNCATED: u8 = 0x01;
@@ -73,6 +73,14 @@ pub const PrismBoolFn = *const fn (?*PrismControl, u8, ?*anyopaque) callconv(.c)
 pub const PrismU32Fn = *const fn (?*PrismControl, u32, ?*anyopaque) callconv(.c) void;
 /// New in ABI minor 1: the on_change shape for an f32-valued control (Slider, ScrollBar, NumericUpDown, …).
 pub const PrismF32Fn = *const fn (?*PrismControl, f32, ?*anyopaque) callconv(.c) void;
+/// New in ABI minor 2 (01M1ST0DE): the on_change shape for a two-`u8`-valued control (TimePicker's
+/// hour+minute — the shape doesn't fit any single-value `CbKind`, hence this new one).
+pub const PrismU8U8Fn = *const fn (?*PrismControl, u8, u8, ?*anyopaque) callconv(.c) void;
+/// New in ABI minor 2: the on_change shape for an enum-valued control (ColorPicker's `Color`) — the tag
+/// crosses as `uint8_t` like every enum off the boundary (c-abi.md §5), but UNLIKE an incoming ctor arg
+/// this direction needs no `checkedEnum` check: the value is a real Zig enum already (produced
+/// internally by the control), so the trampoline just `@intFromEnum`s it.
+pub const PrismU8EnumFn = *const fn (?*PrismControl, u8, ?*anyopaque) callconv(.c) void;
 pub const PrismTickFn = *const fn (?*anyopaque) callconv(.c) void;
 
 /// `PrismRunOptions` (prism_c.h): opens with `struct_size` so a field can be added later without an ABI
@@ -291,6 +299,24 @@ pub fn onF32ChangeTrampoline(_: *prism.Control, value: f32, ctx: ?*anyopaque) vo
     node.tree.in_callback += 1;
     defer node.tree.in_callback -= 1;
     cb(@ptrCast(node), value, node.user);
+}
+/// The two-`u8`-valued on_change trampoline (TimePicker's hour+minute) — new in ABI minor 2.
+pub fn onU8U8ChangeTrampoline(_: *prism.Control, a: u8, b: u8, ctx: ?*anyopaque) void {
+    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const cb = node.u8u8_cb orelse return;
+    node.tree.in_callback += 1;
+    defer node.tree.in_callback -= 1;
+    cb(@ptrCast(node), a, b, node.user);
+}
+/// The enum-valued on_change trampoline (ColorPicker's `Color`) — new in ABI minor 2. Hardcoded to
+/// `prism.Color`, its only current consumer (same one-trampoline-per-Zig-type convention every other
+/// `CbKind` trampoline here already follows).
+pub fn onU8EnumChangeTrampoline(_: *prism.Control, value: prism.Color, ctx: ?*anyopaque) void {
+    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const cb = node.u8enum_cb orelse return;
+    node.tree.in_callback += 1;
+    defer node.tree.in_callback -= 1;
+    cb(@ptrCast(node), @intFromEnum(value), node.user);
 }
 
 /// Per-iteration `on_tick` trampoline for `prism_tree_run` — `prism_app.Options.on_tick` is a plain-Zig

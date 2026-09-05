@@ -25,6 +25,23 @@ const Kind = enum {
     windowleaf,
     tag,
     separator,
+    badge,
+    tooltip,
+    numericupdown,
+    pagination,
+    datepicker,
+    card,
+    expander,
+    popup,
+    dockpanel,
+    uniformgrid,
+    wrappanel,
+    rebar,
+    toolbar,
+    tilebox,
+    image,
+    timepicker,
+    colorpicker,
 };
 
 pub const Node = struct {
@@ -39,6 +56,8 @@ pub const Node = struct {
     bool_cb: ?cabi.PrismBoolFn = null,
     u32_cb: ?cabi.PrismU32Fn = null,
     f32_cb: ?cabi.PrismF32Fn = null,
+    u8u8_cb: ?cabi.PrismU8U8Fn = null,
+    u8enum_cb: ?cabi.PrismU8EnumFn = null,
     str_buf: std.ArrayListUnmanaged(u8) = .empty,
     name_buf: std.ArrayListUnmanaged(u8) = .empty,
     id_buf: std.ArrayListUnmanaged(u8) = .empty,
@@ -63,6 +82,23 @@ pub const Node = struct {
         windowleaf: prism.WindowLeaf,
         tag: prism.Tag,
         separator: prism.Separator,
+        badge: prism.Badge,
+        tooltip: prism.Tooltip,
+        numericupdown: prism.NumericUpDown,
+        pagination: prism.Pagination,
+        datepicker: prism.DatePicker,
+        card: prism.Card,
+        expander: prism.Expander,
+        popup: prism.Popup,
+        dockpanel: prism.DockPanel,
+        uniformgrid: prism.UniformGrid,
+        wrappanel: prism.WrapPanel,
+        rebar: prism.Rebar,
+        toolbar: prism.ToolBar,
+        tilebox: prism.TileBox,
+        image: prism.Image,
+        timepicker: prism.TimePicker,
+        colorpicker: prism.ColorPicker,
     },
 
     pub fn control(self: *Node) *prism.Control {
@@ -86,6 +122,23 @@ pub const Node = struct {
             .windowleaf => &self.body.windowleaf.control,
             .tag => &self.body.tag.control,
             .separator => &self.body.separator.control,
+            .badge => &self.body.badge.control,
+            .tooltip => &self.body.tooltip.control,
+            .numericupdown => &self.body.numericupdown.control,
+            .pagination => &self.body.pagination.control,
+            .datepicker => &self.body.datepicker.control,
+            .card => &self.body.card.control,
+            .expander => &self.body.expander.control,
+            .popup => &self.body.popup.control,
+            .dockpanel => &self.body.dockpanel.control,
+            .uniformgrid => &self.body.uniformgrid.control,
+            .wrappanel => &self.body.wrappanel.control,
+            .rebar => &self.body.rebar.control,
+            .toolbar => &self.body.toolbar.control,
+            .tilebox => &self.body.tilebox.control,
+            .image => &self.body.image.control,
+            .timepicker => &self.body.timepicker.control,
+            .colorpicker => &self.body.colorpicker.control,
         };
     }
 };
@@ -686,4 +739,364 @@ pub export fn prism_separator_new(t: ?*cabi.PrismTree, orientation: u8) callconv
     tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
     tree.last_error = cabi.PRISM_OK;
     return @ptrCast(node);
+}
+
+// ── badge ──
+pub export fn prism_badge_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (len > 0 and ptr == null) { tree.last_error = cabi.PRISM_ERR_NULL; return null; }
+    const text = cabi.copyToArena(tree, cabi.sliceOf(ptr, len)) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    node.* = .{ .kind = .badge, .tree = tree, .body = .{ .badge = prism.Badge.init(text) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+// ── tooltip ──
+pub export fn prism_tooltip_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (len > 0 and ptr == null) { tree.last_error = cabi.PRISM_ERR_NULL; return null; }
+    const text = cabi.copyToArena(tree, cabi.sliceOf(ptr, len)) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    node.* = .{ .kind = .tooltip, .tree = tree, .body = .{ .tooltip = prism.Tooltip.init(text) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+// ── numericupdown ──
+pub export fn prism_numericupdown_new(t: ?*cabi.PrismTree, min: f32, max: f32, step: f32, value: f32) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    node.* = .{ .kind = .numericupdown, .tree = tree, .body = .{ .numericupdown = prism.NumericUpDown.init(min, max, step, value) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+pub export fn prism_numericupdown_set_value(c: ?*cabi.PrismControl, v: f32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .numericupdown) return cabi.PRISM_ERR_KIND;
+    if (node.body.numericupdown.value_sig != null) return cabi.PRISM_ERR_STATE;
+    node.body.numericupdown.setValue(v);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_numericupdown_bind_value(c: ?*cabi.PrismControl, sig_h: ?*cabi.PrismSignal) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .numericupdown) return cabi.PRISM_ERR_KIND;
+    const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
+    if (sn.kind != .f32) return cabi.PRISM_ERR_KIND;
+    var ctrl_holder = &node.body.numericupdown;
+    const ctrl = &ctrl_holder.control;
+    if (!sn.body.f32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
+    if (ctrl_holder.value_sig) |old| old.unsubscribe(ctrl);
+    ctrl_holder.value_sig = &sn.body.f32;
+    ctrl.invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_numericupdown_unbind_value(c: ?*cabi.PrismControl) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .numericupdown) return cabi.PRISM_ERR_KIND;
+    node.body.numericupdown.unbind();
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_numericupdown_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismF32Fn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .numericupdown) return cabi.PRISM_ERR_KIND;
+    node.f32_cb = fn_;
+    node.body.numericupdown.on_change = if (fn_ != null) cabi.onF32ChangeTrampoline else null;
+    return cabi.PRISM_OK;
+}
+
+// ── pagination ──
+pub export fn prism_pagination_new(t: ?*cabi.PrismTree, page_count: u32, current: u32) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    node.* = .{ .kind = .pagination, .tree = tree, .body = .{ .pagination = prism.Pagination.init(@as(usize, page_count), @as(usize, current)) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+pub export fn prism_pagination_set_page(c: ?*cabi.PrismControl, v: u32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .pagination) return cabi.PRISM_ERR_KIND;
+    if (node.body.pagination.page_sig != null) return cabi.PRISM_ERR_STATE;
+    node.body.pagination.setPage(@as(usize, v));
+    return cabi.PRISM_OK;
+}
+pub export fn prism_pagination_bind_page(c: ?*cabi.PrismControl, sig_h: ?*cabi.PrismSignal) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .pagination) return cabi.PRISM_ERR_KIND;
+    const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
+    if (sn.kind != .u32) return cabi.PRISM_ERR_KIND;
+    var ctrl_holder = &node.body.pagination;
+    const ctrl = &ctrl_holder.control;
+    if (!sn.body.u32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
+    if (ctrl_holder.page_sig) |old| old.unsubscribe(ctrl);
+    ctrl_holder.page_sig = &sn.body.u32;
+    ctrl.invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_pagination_unbind_page(c: ?*cabi.PrismControl) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .pagination) return cabi.PRISM_ERR_KIND;
+    node.body.pagination.unbind();
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_pagination_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismU32Fn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .pagination) return cabi.PRISM_ERR_KIND;
+    node.u32_cb = fn_;
+    node.body.pagination.on_change = if (fn_ != null) cabi.onU32ChangeTrampoline else null;
+    return cabi.PRISM_OK;
+}
+
+// ── datepicker ──
+pub export fn prism_datepicker_new(t: ?*cabi.PrismTree, year: u16, month: u8, day: u8) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    node.* = .{ .kind = .datepicker, .tree = tree, .body = .{ .datepicker = prism.DatePicker.init(year, month, day) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+// ── card ──
+pub export fn prism_card_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (len > 0 and ptr == null) { tree.last_error = cabi.PRISM_ERR_NULL; return null; }
+    const title = cabi.copyToArena(tree, cabi.sliceOf(ptr, len)) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    const child_c = cabi.parentOneChild(tree, child_h) catch |err| { tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; };
+    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    node.* = .{ .kind = .card, .tree = tree, .body = .{ .card = prism.Card.init(title, child_c) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+// ── expander ──
+pub export fn prism_expander_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize, content_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (len > 0 and ptr == null) { tree.last_error = cabi.PRISM_ERR_NULL; return null; }
+    const title = cabi.copyToArena(tree, cabi.sliceOf(ptr, len)) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    const content_c = cabi.parentOneChild(tree, content_h) catch |err| { tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; };
+    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    node.* = .{ .kind = .expander, .tree = tree, .body = .{ .expander = prism.Expander.init(title, content_c) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+// ── popup ──
+pub export fn prism_popup_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const child_c = cabi.parentOneChild(tree, child_h) catch |err| { tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; };
+    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    node.* = .{ .kind = .popup, .tree = tree, .body = .{ .popup = prism.Popup.init(child_c) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+// ── dockpanel ──
+pub export fn prism_dockpanel_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const children_kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| { tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; } orelse { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    node.* = .{ .kind = .dockpanel, .tree = tree, .body = .{ .dockpanel = prism.DockPanel.init(children_kids) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+// ── uniformgrid ──
+pub export fn prism_uniformgrid_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const children_kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| { tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; } orelse { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    node.* = .{ .kind = .uniformgrid, .tree = tree, .body = .{ .uniformgrid = prism.UniformGrid.init(children_kids) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+// ── wrappanel ──
+pub export fn prism_wrappanel_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const children_kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| { tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; } orelse { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    node.* = .{ .kind = .wrappanel, .tree = tree, .body = .{ .wrappanel = prism.WrapPanel.init(children_kids) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+// ── rebar ──
+pub export fn prism_rebar_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const children_kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| { tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; } orelse { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    node.* = .{ .kind = .rebar, .tree = tree, .body = .{ .rebar = prism.Rebar.init(children_kids) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+// ── toolbar ──
+pub export fn prism_toolbar_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const children_kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| { tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; } orelse { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    node.* = .{ .kind = .toolbar, .tree = tree, .body = .{ .toolbar = prism.ToolBar.init(children_kids) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+// ── tilebox ──
+pub export fn prism_tilebox_new(t: ?*cabi.PrismTree, orientation: u8) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const orientation_v = cabi.checkedEnum(prism.TileOrientation, orientation) orelse { tree.last_error = cabi.PRISM_ERR_ARG; return null; };
+    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    node.* = .{ .kind = .tilebox, .tree = tree, .body = .{ .tilebox = prism.TileBox.init(orientation_v) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+// ── image ──
+pub export fn prism_image_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (len > 0 and ptr == null) { tree.last_error = cabi.PRISM_ERR_NULL; return null; }
+    const alt = cabi.copyToArena(tree, cabi.sliceOf(ptr, len)) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    node.* = .{ .kind = .image, .tree = tree, .body = .{ .image = prism.Image.init(alt) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+// ── timepicker ──
+pub export fn prism_timepicker_new(t: ?*cabi.PrismTree, hour: u8, minute: u8) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    node.* = .{ .kind = .timepicker, .tree = tree, .body = .{ .timepicker = prism.TimePicker.init(hour, minute) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+pub export fn prism_timepicker_set_hour(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .timepicker) return cabi.PRISM_ERR_KIND;
+    if (node.body.timepicker.hour_sig != null) return cabi.PRISM_ERR_STATE;
+    node.body.timepicker.setHour(v);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_timepicker_set_minute(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .timepicker) return cabi.PRISM_ERR_KIND;
+    if (node.body.timepicker.minute_sig != null) return cabi.PRISM_ERR_STATE;
+    node.body.timepicker.setMinute(v);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_timepicker_bind_hour(c: ?*cabi.PrismControl, sig_h: ?*cabi.PrismSignal) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .timepicker) return cabi.PRISM_ERR_KIND;
+    const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
+    if (sn.kind != .u8) return cabi.PRISM_ERR_KIND;
+    var ctrl_holder = &node.body.timepicker;
+    const ctrl = &ctrl_holder.control;
+    if (!sn.body.u8.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
+    if (ctrl_holder.hour_sig) |old| old.unsubscribe(ctrl);
+    ctrl_holder.hour_sig = &sn.body.u8;
+    ctrl.invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_timepicker_unbind_hour(c: ?*cabi.PrismControl) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .timepicker) return cabi.PRISM_ERR_KIND;
+    node.body.timepicker.unbindHour();
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_timepicker_bind_minute(c: ?*cabi.PrismControl, sig_h: ?*cabi.PrismSignal) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .timepicker) return cabi.PRISM_ERR_KIND;
+    const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
+    if (sn.kind != .u8) return cabi.PRISM_ERR_KIND;
+    var ctrl_holder = &node.body.timepicker;
+    const ctrl = &ctrl_holder.control;
+    if (!sn.body.u8.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
+    if (ctrl_holder.minute_sig) |old| old.unsubscribe(ctrl);
+    ctrl_holder.minute_sig = &sn.body.u8;
+    ctrl.invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_timepicker_unbind_minute(c: ?*cabi.PrismControl) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .timepicker) return cabi.PRISM_ERR_KIND;
+    node.body.timepicker.unbindMinute();
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_timepicker_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismU8U8Fn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .timepicker) return cabi.PRISM_ERR_KIND;
+    node.u8u8_cb = fn_;
+    node.body.timepicker.on_change = if (fn_ != null) cabi.onU8U8ChangeTrampoline else null;
+    return cabi.PRISM_OK;
+}
+
+// ── colorpicker ──
+pub export fn prism_colorpicker_new(t: ?*cabi.PrismTree, selected: u8) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const selected_v = cabi.checkedEnum(prism.Color, selected) orelse { tree.last_error = cabi.PRISM_ERR_ARG; return null; };
+    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    node.* = .{ .kind = .colorpicker, .tree = tree, .body = .{ .colorpicker = prism.ColorPicker.init(selected_v) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+pub export fn prism_colorpicker_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismU8EnumFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .colorpicker) return cabi.PRISM_ERR_KIND;
+    node.u8enum_cb = fn_;
+    node.body.colorpicker.on_change = if (fn_ != null) cabi.onU8EnumChangeTrampoline else null;
+    return cabi.PRISM_OK;
 }

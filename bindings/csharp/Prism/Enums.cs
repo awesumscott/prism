@@ -32,6 +32,15 @@ public enum Orientation : byte
     Horizontal = 1,
 }
 
+/// <summary>TileBox's own axis enum (tile_box.zig's `Orientation`) — a DISTINCT wire encoding from
+/// <see cref="Orientation"/> above (reversed ordinals: Horizontal=0, Vertical=1), so it needs its own
+/// C# type rather than reusing <see cref="Orientation"/> the way ScrollBar/Separator do.</summary>
+public enum TileOrientation : byte
+{
+    Horizontal = 0,
+    Vertical = 1,
+}
+
 /// <summary>Mirrors prism_c.h's `enum prism_run_mode`. Only Terminal and Native are wired in slice 1;
 /// Window and Semantic return PRISM_ERR_UNSUPPORTED from prism_tree_run.</summary>
 public enum RunMode : byte
