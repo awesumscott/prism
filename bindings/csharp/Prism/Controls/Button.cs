@@ -1,0 +1,46 @@
+using System.Text;
+using Prism.Native;
+
+namespace Prism.Controls;
+
+public sealed class Button : Control
+{
+    private Action<Button>? _clicked;
+    private bool _registered;
+
+    public unsafe Button(PrismTree tree, string text) : base(tree, Create(tree, text))
+    {
+    }
+
+    private static unsafe nint Create(PrismTree tree, string text)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        fixed (byte* p = bytes)
+        {
+            return NativeMethods.prism_button_new(tree.Handle, p, (nuint)bytes.Length);
+        }
+    }
+
+    /// <summary>Registers prism_button_on_click lazily on first subscribe (c-abi.md's convenience verb
+    /// == PRISM_VERB_INVOKE at PRISM_CAP_PUBLIC). An exception thrown inside a handler is parked by the
+    /// trampoline and surfaces from whatever managed call re-entered native code (Invoke, Frame, SendKey,
+    /// Run) — never from this `+=`.</summary>
+    public event Action<Button>? Clicked
+    {
+        add
+        {
+            EnsureRegistered();
+            _clicked += value;
+        }
+        remove => _clicked -= value;
+    }
+
+    private unsafe void EnsureRegistered()
+    {
+        if (_registered) return;
+        Tree.CheckThread();
+        int slot = RegisterActionSlot(c => _clicked?.Invoke((Button)c));
+        PrismException.ThrowIfError(NativeMethods.prism_button_on_click(Handle, Trampolines.ActionFnFor(slot)));
+        _registered = true;
+    }
+}
