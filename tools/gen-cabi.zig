@@ -370,19 +370,19 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         try raw(alloc, &buf, "\n// ── ");
         try raw(alloc, &buf, s.name);
         try raw(alloc, &buf, " ──\n");
-                const ctor_start = buf.items.len;
+        const ctor_start = buf.items.len;
         try emitZigCtor(alloc, &buf, s);
         // Prefix the just-appended ctor with "export " already added above; re-add for setters/binds/cbs below.
         _ = ctor_start;
         for (s.setters) |st| {
-                        try emitZigSetter(alloc, &buf, s, st);
+            try emitZigSetter(alloc, &buf, s, st);
         }
         for (s.binds) |b| {
-                        try emitZigBind(alloc, &buf, s, b);
+            try emitZigBind(alloc, &buf, s, b);
             // (unbind emitted as the second export inside emitZigBind's own "export " prefix below)
         }
         for (s.callbacks) |cb| {
-                        try emitZigCallback(alloc, &buf, s, cb);
+            try emitZigCallback(alloc, &buf, s, cb);
         }
     }
     return buf.toOwnedSlice(alloc);
@@ -478,10 +478,10 @@ fn cSharpArgType(k: spec.ArgKind) []const u8 {
 /// parameter name.
 fn csIdent(name: []const u8) []const u8 {
     inline for (.{
-        "checked",  "unchecked", "event", "string", "this",    "base",
-        "class",    "object",    "params", "ref",    "out",     "in",
-        "is",       "as",        "new",   "null",   "true",
-        "false",    "default",   "void",
+        "checked", "unchecked", "event",  "string", "this", "base",
+        "class",   "object",    "params", "ref",    "out",  "in",
+        "is",      "as",        "new",    "null",   "true", "false",
+        "default", "void",
     }) |r| {
         if (std.mem.eql(u8, name, r)) return "@" ++ r;
     }
@@ -601,19 +601,35 @@ fn setterPlaceholder(k: spec.SetterKind) []const u8 {
 }
 /// The CHANGED value a round-trip test writes (distinct from every ctor-sequence value above, and
 /// within every current control's own clamp range — c-abi.md §6/§12).
-fn setterChangedLiteral(k: spec.SetterKind) []const u8 {
+fn setterChangedLiteral(s: spec.ControlSpec, k: spec.SetterKind) []const u8 {
     return switch (k) {
-        .f32 => "0.9",
+        .f32 => f32ChangedLiteral(s),
         .u32_as_usize => "3",
         .color => "0", // no current spec uses .color; no glyph-observable round trip for a color write
         .child_opt => unreachable, // child_opt supplies its OWN handle variable — see emitSetterRoundTrip
     };
 }
-fn cbValueTy(k: spec.CbKind) []const u8 {
+/// The f32 a round-trip test writes. A control whose ctor carries a min/max RANGE (>= 2 f32 args —
+/// Slider, NumericUpDown: the ctor sequence puts min=0, max=1, value=0.5) gets `0`, the range's floor:
+/// it differs from the ctor value under EVERY rendering, including NumericUpDown's default
+/// `decimals = 0`, where 0.5 and 0.9 both round to "1" and a 0.9 write is invisible (measured 2026-09-05
+/// when the class-A and test-emitter lanes composed). A range-less control (ProgressBar, ScrollBar:
+/// value starts at 0) gets `0.9`, which is visibly not 0.
+fn f32ChangedLiteral(s: spec.ControlSpec) []const u8 {
+    var n_f32: usize = 0;
+    for (s.ctor) |a| {
+        if (a.kind == .f32) n_f32 += 1;
+    }
+    return if (n_f32 >= 2) "0" else "0.9";
+}
+/// The VALUE parameter list of a test callback for `k` — one param for every single-value kind, two for
+/// `u8_u8` (the TimePicker hour+minute shape). Names are `_` (the test counts firings, never reads them).
+fn cbValueParams(k: spec.CbKind) []const u8 {
     return switch (k) {
-        .bool_u8 => "u8",
-        .u32 => "u32",
-        .f32 => "f32",
+        .bool_u8, .u8_enum => "_: u8",
+        .u32 => "_: u32",
+        .f32 => "_: f32",
+        .u8_u8 => "_: u8, _: u8",
     };
 }
 
@@ -720,7 +736,7 @@ fn emitSetterRoundTrip(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
         try raw(alloc, buf, "    const rt_h = generated.prism_textblock_new(t, \"ZZ\", 2).?;\n");
         try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_set_{s}(ctrl, rt_h));\n", .{ s.name, st.suffix });
     } else {
-        try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_set_{s}(ctrl, {s}));\n", .{ s.name, st.suffix, setterChangedLiteral(st.kind) });
+        try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_set_{s}(ctrl, {s}));\n", .{ s.name, st.suffix, setterChangedLiteral(s, st.kind) });
     }
     try raw(alloc, buf, "    var painted: u8 = 0;\n    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));\n    try testing.expectEqual(@as(u8, 1), painted);\n");
     if (st.kind == .color or isColorOnlyRender(s.name)) {
@@ -763,13 +779,13 @@ fn emitCallbackTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, cb
     try raw(alloc, buf, "    var hits: u32 = 0;\n");
     try w(alloc, buf,
         \\    const Impl = struct {{
-        \\        fn cb(_: ?*cabi.PrismControl, _: {s}, ctx: ?*anyopaque) callconv(.c) void {{
+        \\        fn cb(_: ?*cabi.PrismControl, {s}, ctx: ?*anyopaque) callconv(.c) void {{
         \\            const p: *u32 = @ptrCast(@alignCast(ctx.?));
         \\            p.* += 1;
         \\        }}
         \\    }};
         \\
-    , .{cbValueTy(cb.kind)});
+    , .{cbValueParams(cb.kind)});
     try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_on_{s}(ctrl, Impl.cb));\n", .{ s.name, cb.suffix });
     try raw(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_control_set_user(ctrl, &hits));\n");
     // A matching-kind setter on the SAME control (every current callback control has one) proves the
@@ -782,10 +798,11 @@ fn emitCallbackTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, cb
         const compatible = switch (cb.kind) {
             .f32 => st.kind == .f32,
             .u32 => st.kind == .u32_as_usize,
-            .bool_u8 => false,
+            .u8_u8 => st.kind == .color, // TimePicker: set_hour/set_minute ride the raw-u8 `.color` setter kind
+            .bool_u8, .u8_enum => false,
         };
         if (compatible) {
-            try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_set_{s}(ctrl, {s}));\n", .{ s.name, st.suffix, setterChangedLiteral(st.kind) });
+            try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_set_{s}(ctrl, {s}));\n", .{ s.name, st.suffix, setterChangedLiteral(s, st.kind) });
             try raw(alloc, buf, "    try testing.expectEqual(@as(u32, 1), hits);\n");
             fired = true;
             break;
@@ -849,6 +866,20 @@ pub fn writeGeneratedTestZig(alloc: std.mem.Allocator) ![]u8 {
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
 // ── driver ─────────────────────────────────────────────────────────────────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
+/// Render emitted Zig through `std.zig.Ast` so every generated `.zig` artifact is canonically formatted
+/// BY CONSTRUCTION — the repo's `fmt-guard` (`make unit`) checks generated files like any other, and a
+/// generator that emits near-formatted text drifts from `zig fmt` on every template edit (measured
+/// 2026-09-05: four cabi files red, and transitively the prove-teeth kernel-build harness). A parse
+/// error here is a generator bug (the text would not compile either), so it fails loud.
+fn formatZig(alloc: std.mem.Allocator, src: []const u8) ![]u8 {
+    const z = try alloc.dupeZ(u8, src);
+    defer alloc.free(z);
+    var ast = try std.zig.Ast.parse(alloc, z, .zig);
+    defer ast.deinit(alloc);
+    if (ast.errors.len != 0) return error.GeneratedZigDoesNotParse;
+    return ast.renderAlloc(alloc);
+}
+
 fn writeFile(io: std.Io, path: []const u8, contents: []const u8) !void {
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = contents, .flags = .{ .truncate = true } });
 }
@@ -879,13 +910,17 @@ pub fn main(init: std.process.Init) !void {
         return error.MissingArg;
     };
 
-    const gen_zig = try writeGeneratedZig(alloc);
+    const gen_zig_raw = try writeGeneratedZig(alloc);
+    defer alloc.free(gen_zig_raw);
+    const gen_zig = try formatZig(alloc, gen_zig_raw);
     defer alloc.free(gen_zig);
     const header = try writeHeader(alloc);
     defer alloc.free(header);
     const native_methods = try writeNativeMethodsGenerated(alloc);
     defer alloc.free(native_methods);
-    const gen_test_zig = try writeGeneratedTestZig(alloc);
+    const gen_test_zig_raw = try writeGeneratedTestZig(alloc);
+    defer alloc.free(gen_test_zig_raw);
+    const gen_test_zig = try formatZig(alloc, gen_test_zig_raw);
     defer alloc.free(gen_test_zig);
 
     if (std.mem.eql(u8, mode, "write")) {

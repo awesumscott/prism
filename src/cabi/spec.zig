@@ -221,11 +221,17 @@ pub const specs = [_]ControlSpec{
     .{ .name = "tag", .Type = prism.Tag, .kind_tag = 17, .ctor = &.{
         .{ .name = "label", .kind = .str },
     } },
-    .{ .name = "separator", .Type = prism.Separator, .kind_tag = 18, .ctor_fn = "initOriented", .ctor = &.{
-        // `Separator.Orientation` is a module-level alias of `prism.Orientation` (separator.zig),
-        // not a member nested in the `Separator` struct itself.
-        .{ .name = "orientation", .kind = .u8_enum, .enum_name = "prism.Orientation" },
-    } },
+    .{
+        .name = "separator",
+        .Type = prism.Separator,
+        .kind_tag = 18,
+        .ctor_fn = "initOriented",
+        .ctor = &.{
+            // `Separator.Orientation` is a module-level alias of `prism.Orientation` (separator.zig),
+            // not a member nested in the `Separator` struct itself.
+            .{ .name = "orientation", .kind = .u8_enum, .enum_name = "prism.Orientation" },
+        },
+    },
 
     // ── remaining class-A (mechanical, same shapes as the 14 above — 01M1ST0DE) ───────────────────────
     .{ .name = "badge", .Type = prism.Badge, .kind_tag = 19, .ctor = &.{
