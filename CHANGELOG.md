@@ -10,6 +10,44 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 
 ## 2026-09-05
 
+- **The one-table generator + the full class-A control set over the C ABI** (01M1SKSW98, 01M1ST0DE,
+  01M1ST89S, review fallout 01M1SQ5S3; c-abi.md §12). `src/cabi/spec.zig` is the ONE table — a
+  `ControlSpec` per control (Type, ctor args, setters, binds, callbacks) — and `tools/gen-cabi.zig`
+  walks it, validating every entry against the real control type at comptime (`@hasField`/`@hasDecl`:
+  a spec naming a field the control lacks is a compile error in the generator, never a runtime
+  surprise), and emits FOUR artifacts: `src/cabi/generated.zig` (the per-control exports; the five
+  slice-1 controls regenerate symbol-for-symbol from frozen templates), `include/prism_c.h` (the whole
+  header — no longer hand-edited), `bindings/csharp/Prism/Generated/*.cs` (NativeMethods partial + one
+  wrapper per control), and `src/cabi/generated_test.zig` (mechanical per-control tests: ctor, wrong-kind
+  handle, every setter round-trip observed through `row_text`, every bind repaints on a signal set,
+  every callback fires). `zig build cabi-gen` regenerates; `zig build cabi-check` (in `zig build test`)
+  fails on a byte of drift — the same shape as `scenarios/generated.mk`. Emitted Zig is rendered through
+  `std.zig.Ast`, so it is `zig fmt`-canonical by construction. Coverage: 36 controls / 116 exports (from
+  5 / 50) — all class-A plus TimePicker and ColorPicker via two new callback shapes (`u8_u8`, `u8_enum`).
+  Class B (fixed-buffer text controls), C (descriptor-array controls), and D (four hand adapters) are
+  filed (01M1ST0DP / 01M1ST0DX / 01M1ST0E4). ABI minor → 2.
+
+  *Review fallout folded in* (Opus batch review of slice 1, 6 BUG / 10 RISK): `prism_signal_str_set`
+  read the buffer it had just freed; `prism_tree_set_focus` during `run` freed the loop's live
+  `FocusRing.items` (now ONE ring shared by `prism_tree_key` and the run loop; `set_focus` is
+  `PRISM_ERR_STATE` while running); `bind_*`/`unbind_*` never invalidated (a bind after layout rendered
+  stale); `run` mapped `error.Unsupported` to `PRISM_ERR_IO`; a `set_<field>` on a bound field was
+  silently shadowed (now `PRISM_ERR_STATE`); `row_text` NULL-buf panic; str_new OOM leak; C# trampolines'
+  catch body could itself throw; `RethrowIfParked` ordering; `Dispose` thread check; managed action slot
+  leaked on a failed native register. Plus one core defect the review's NIT exposed: `FocusRing.handleKey`
+  claimed Tab consumed on an EMPTY ring (`src/input/focus.zig`, fixed + tested).
+
+  *Integration defects caught at merge, all fixed:* the generator split had DROPPED the 20 Zig-side cabi
+  tests (the suite total fell only 1380 → 1362 because 8 C# tests were added — a green run hiding a
+  coverage loss; restored in `src/cabi/cabi_test.zig` + a test per review fix, with two hand revert-checks
+  confirming each can fail); the two wave-3 lanes composed into the predicted shared-enum break (new
+  `CbKind` members vs the new test emitter's exhaustive switches); the generated files were not
+  fmt-clean (failing `fmt-guard` and, transitively, prove-teeth's kernel-build arm); and NumericUpDown's
+  default `decimals = 0` rendered the emitted 0.5 → 0.9 round trip as "1" both times (the emitter now
+  writes the range floor for range-bearing ctors). Gate: `zig build test` 1469/1469 + cabi-check PASS,
+  `zig fmt --check` clean, `x86_64-windows-gnu` clean, `test.sh` 26/26, `nm` 116 == header 116, and the
+  Windows native run re-verified on the 116-export build (`win-validate.sh`).
+
 - **The C ABI + C# bindings, slice 1** (arc 01M1SKR9W; 01M1SKSVKB5 Zig, 01M1SKSVT8 C#, 01M1SKSW1W
   red-team; `docs/c-abi.md`, contract `include/prism_c.h`). prism programs can now be authored from C#
   over a shared library built from this tree: `src/cabi/cabi.zig` (the `prism_c` module →
