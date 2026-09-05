@@ -31,8 +31,27 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
   re-measure, the borrow rule for bound text, invoke_caps, built-in action seeding, destroy-during-run,
   versioned options struct). Gate: `zig build test` 1380/1380 (20 new cabi tests + 2 subscriber-list),
   `-Dtarget=x86_64-windows-gnu` clean, `dotnet test` 14/14 against the .so. The Windows native-mode run
-  (the doc's promotion trigger) and the one-table generator for the remaining control set are the
-  in-flight follow-ons (01M1SKSWG8, 01M1SKSW98).
+  (the doc's promotion trigger) landed the same day — next entry; the one-table generator for the
+  remaining control set is the in-flight follow-on (01M1SKSW98).
+- **C# bindings: native-USER32 mode verified on real Windows via WSL interop** (01M1SKSWG8, arc
+  01M1SKR9W). Slice 1 was Linux-only proven (host suite, the `x86_64-windows-gnu` cross-build linking,
+  and the xunit suite 14/14 against `libprism_c.so`); `docs/c-abi.md`'s promotion trigger — the same
+  managed code opening a native window on Windows — had never run. Cross-built `prism_c.dll` (`zig
+  build cabi -Dtarget=x86_64-windows-gnu`); its export table carries exactly the 50 `prism_*` symbols
+  in `include/prism_c.h` (verified via `objdump -p`'s PE export directory). Added
+  `Prism.Sample`/`Program.cs` flags: `--exit-after-ticks <n>` (counts `OnTick` firings, which fire on
+  the run thread per c-abi.md §8, and calls `RequestQuit` on the n-th — the only sound way to end a run
+  programmatically, since `RequestQuit` cannot be called off the run thread) and `--print-rows`
+  (`Layout(60,12)` + `Text()` to stdout before `Run`, proving the headless seam independent of run
+  mode). Published self-contained win-x64 and ran the exe directly from WSL bash (finding
+  2026-07-16): `--mode native --exit-after-ticks 20 --print-rows` opened a real USER32 window, pumped
+  20 ticks through the ABI, and closed via `RequestQuit`, exit 0 — this is the trigger. Also ran
+  `--mode terminal --exit-after-ticks 5` on Linux under a `script`-allocated pty (no TTY in the driving
+  shell), exit 0. Windows terminal (console) mode was attempted but not reachable this session: run
+  directly it hits `PRISM_ERR_IO` (no console attached over bare WSL interop), and the harness's own
+  worktree-isolation guard refuses `cmd.exe` outright; native mode is what the promotion trigger names,
+  so `docs/c-abi.md`'s status flips `[candidate]` → `[active]`. `bindings/csharp/win-validate.sh`
+  scripts steps 1-3 end to end for later re-verification.
 
 ## 2026-08-25
 

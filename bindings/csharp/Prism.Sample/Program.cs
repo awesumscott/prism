@@ -8,7 +8,17 @@ namespace Prism.Sample;
 /// binding covers (TextBlock, Button, Checkbox, StackPanel, Border — no Grid/Field, which are out of
 /// scope for slice 1): a title, a status TextBlock bound to a StringSignal, a Save button that sets the
 /// status, a cap-gated Delete button, and a Checkbox. `--mode terminal|native` picks the run mode
-/// (default terminal on Linux/macOS, native on Windows).</summary>
+/// (default terminal on Linux/macOS, native on Windows).
+///
+/// `--exit-after-ticks &lt;n&gt;` counts OnTick firings (which fire on the run thread per c-abi.md §8)
+/// and calls `tree.RequestQuit()` on the n-th — RequestQuit must be called on the run thread (c-abi.md
+/// §8), so a background timer cannot do this; the tick hook is the only sound way to end a run
+/// programmatically for an automated probe. A clean exit 0 with this flag set is therefore evidence
+/// that the run mode opened, pumped at least n ticks, and closed cleanly through the ABI.
+///
+/// `--print-rows` runs the headless seam (c-abi.md §9) before Run: Layout(60, 12) then Text() to
+/// stdout, so the same exe proves the headless seam on whatever OS it runs on, independent of the run
+/// mode.</summary>
 internal static class Program
 {
     private const ushort AdminCap = 1; // mirrors app_tree.zig's ADMIN cap gating Delete
@@ -16,6 +26,8 @@ internal static class Program
     private static int Main(string[] args)
     {
         var mode = ParseMode(args);
+        var exitAfterTicks = ParseExitAfterTicks(args);
+        var printRows = args.Contains("--print-rows");
 
         using var tree = new PrismTree();
         var status = new StringSignal(tree, "status: idle");
@@ -45,17 +57,31 @@ internal static class Program
         tree.Root = border;
         tree.SetFocus(save, delete, wrap);
 
+        if (printRows)
+        {
+            tree.Layout(60, 12);
+            Console.WriteLine(tree.Text());
+        }
+
         if (mode == RunMode.Terminal)
         {
             Console.WriteLine("Running in terminal mode. Tab to move focus, Enter/Space to activate, Esc to quit.");
         }
 
+        int ticks = 0;
         tree.Run(new RunOptions
         {
             Mode = mode,
             Width = 60,
             Height = 10,
             Title = "prism csharp sample",
+            OnTick = exitAfterTicks is int n
+                ? () =>
+                {
+                    ticks++;
+                    if (ticks >= n) tree.RequestQuit();
+                }
+                : null,
         });
 
         return 0;
@@ -77,5 +103,18 @@ internal static class Program
         }
 
         return OperatingSystem.IsWindows() ? RunMode.Native : RunMode.Terminal;
+    }
+
+    private static int? ParseExitAfterTicks(string[] args)
+    {
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--exit-after-ticks" && i + 1 < args.Length)
+            {
+                return int.Parse(args[i + 1]);
+            }
+        }
+
+        return null;
     }
 }

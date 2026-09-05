@@ -1,10 +1,20 @@
 # prism C ABI + C# bindings — authoring prism programs from another language
 
-`[candidate]` — promotion trigger: the slice-1 C# sample (Button + TextBlock bound to a string signal,
-StackPanel, Border, Checkbox) runs headless under xunit on Linux AND opens a native window on Windows
-from the same managed code. Companion to `rendering-projections.md` (the projections the ABI drives) and
-`../../../docs/design/subsystems/semantic-ui.md` (the semantic face the ABI must carry across). The
-contract itself is `../include/prism_c.h`; this doc is the *why* of its shape.
+`[active]` — promotion trigger met 2026-09-05: the cross-built `prism_c.dll` (x86_64-windows-gnu,
+`zig build cabi`) exports all 50 `prism_*` symbols from the header, and the slice-1 C# sample
+(`Prism.Sample`, published self-contained win-x64) ran on real Windows via WSL interop in BOTH the
+headless seam (`--print-rows`: `Layout`/`Text()` rendered the tree to stdout) and native USER32 mode
+(`--mode native --exit-after-ticks 20`: opened a window, pumped 20 `OnTick`s through the ABI, and closed
+via `RequestQuit`, exit 0) — the same managed code already proven headless under xunit on Linux
+(14/14, `libprism_c.so`) and, this run, over a real Linux terminal (`--mode terminal
+--exit-after-ticks 5` under a `script`-allocated pty, exit 0). Windows terminal mode (USER32-less,
+console-only) could not be exercised the same way: run directly via WSL interop it hits PRISM_ERR_IO (no
+console attached), and the harness's worktree-isolation guard refuses `cmd.exe` outright, so no console
+host was reachable from this session; native mode is the promotion-relevant arm (c-abi.md's own text
+below scopes native to Windows) and it is proven. Companion to `rendering-projections.md` (the
+projections the ABI drives) and `../../../docs/design/subsystems/semantic-ui.md` (the semantic face the
+ABI must carry across). The contract itself is `../include/prism_c.h`; this doc is the *why* of its
+shape.
 
 ## Problem
 
