@@ -1,0 +1,47 @@
+// ── Checkbox ────────────────────────────────────────────────────────────────────────────────────────
+export fn prism_checkbox_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize, checked: u8) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (len > 0 and ptr == null) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    const label = cabi.copyToArena(tree, cabi.sliceOf(ptr, len)) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .checkbox, .tree = tree, .body = undefined };
+    node.body = .{ .checkbox = prism.Checkbox.init(label, checked != 0) };
+    cabi.seedBuiltins(node); // Checkbox is BORN with a `.toggle` → toggleHandler built-in
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+export fn prism_checkbox_set_checked(c: ?*cabi.PrismControl, checked: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .checkbox) return cabi.PRISM_ERR_KIND;
+    node.body.checkbox.set(checked != 0);
+    return cabi.PRISM_OK;
+}
+export fn prism_checkbox_get_checked(c: ?*cabi.PrismControl, out_checked: ?*u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .checkbox) return cabi.PRISM_ERR_KIND;
+    const out = out_checked orelse return cabi.PRISM_ERR_NULL;
+    out.* = @intFromBool(node.body.checkbox.checked);
+    return cabi.PRISM_OK;
+}
+export fn prism_checkbox_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismBoolFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .checkbox) return cabi.PRISM_ERR_KIND;
+    node.bool_cb = fn_;
+    node.body.checkbox.on_change = if (fn_ != null) cabi.onChangeTrampoline else null;
+    return cabi.PRISM_OK;
+}
+

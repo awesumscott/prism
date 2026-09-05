@@ -1,0 +1,30 @@
+export fn prism_stackpanel_new(t: ?*cabi.PrismTree, orientation: u8, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const orient = cabi.checkedEnum(prism.Orientation, orientation) orelse {
+        tree.last_error = cabi.PRISM_ERR_ARG;
+        return null;
+    };
+    const kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| {
+        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        return null;
+    } orelse {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .stackpanel, .tree = tree, .body = undefined };
+    var sp = prism.StackPanel.init(kids);
+    sp.orientation = orient;
+    node.body = .{ .stackpanel = sp };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}

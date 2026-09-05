@@ -411,18 +411,18 @@ pub const Tree = struct {
 };
 
 // ── library / tree lifecycle ───────────────────────────────────────────────────────────────────────
-export fn prism_abi_version() callconv(.c) u32 {
+pub export fn prism_abi_version() callconv(.c) u32 {
     return (PRISM_ABI_MAJOR << 16) | PRISM_ABI_MINOR;
 }
 
-export fn prism_tree_new() callconv(.c) ?*PrismTree {
+pub export fn prism_tree_new() callconv(.c) ?*PrismTree {
     const alloc = std.heap.smp_allocator;
     const t = alloc.create(Tree) catch return null;
     t.* = Tree.initWith(alloc);
     return @ptrCast(t);
 }
 
-export fn prism_tree_destroy(t: ?*PrismTree) callconv(.c) i32 {
+pub export fn prism_tree_destroy(t: ?*PrismTree) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     if (tree.running or tree.in_callback > 0) return PRISM_ERR_STATE;
     const alloc = tree.galloc;
@@ -431,38 +431,38 @@ export fn prism_tree_destroy(t: ?*PrismTree) callconv(.c) i32 {
     return PRISM_OK;
 }
 
-export fn prism_tree_last_error(t: ?*PrismTree) callconv(.c) i32 {
+pub export fn prism_tree_last_error(t: ?*PrismTree) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     return tree.last_error;
 }
 
 // ── generic control surface (any kind) — every one of these touches only Node's COMMON fields plus its
 // public `control()` method, so none of them needs to live in `generated.zig` ───────────────────────
-export fn prism_control_set_user(c: ?*PrismControl, user: ?*anyopaque) callconv(.c) i32 {
+pub export fn prism_control_set_user(c: ?*PrismControl, user: ?*anyopaque) callconv(.c) i32 {
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     node.user = user;
     return PRISM_OK;
 }
-export fn prism_control_get_user(c: ?*PrismControl, out_user: ?*?*anyopaque) callconv(.c) i32 {
+pub export fn prism_control_get_user(c: ?*PrismControl, out_user: ?*?*anyopaque) callconv(.c) i32 {
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     const out = out_user orelse return PRISM_ERR_NULL;
     out.* = node.user;
     return PRISM_OK;
 }
-export fn prism_control_set_role(c: ?*PrismControl, role: u8) callconv(.c) i32 {
+pub export fn prism_control_set_role(c: ?*PrismControl, role: u8) callconv(.c) i32 {
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     const r = checkedEnum(prism.Role, role) orelse return PRISM_ERR_ARG;
     node.control().role = r;
     return PRISM_OK;
 }
-export fn prism_control_set_name(c: ?*PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+pub export fn prism_control_set_name(c: ?*PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     if (len > 0 and ptr == null) return PRISM_ERR_NULL;
     replaceBuf(u8, node.tree.galloc, &node.name_buf, sliceOf(ptr, len)) catch return PRISM_ERR_OOM;
     node.control().name = node.name_buf.items;
     return PRISM_OK;
 }
-export fn prism_control_set_id(c: ?*PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+pub export fn prism_control_set_id(c: ?*PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     if (len > prism.ID_MAX) return PRISM_ERR_ARG;
     if (len > 0 and ptr == null) return PRISM_ERR_NULL;
@@ -470,7 +470,7 @@ export fn prism_control_set_id(c: ?*PrismControl, ptr: ?[*]const u8, len: usize)
     node.control().id = node.id_buf.items;
     return PRISM_OK;
 }
-export fn prism_control_set_state(c: ?*PrismControl, state_bits: u8) callconv(.c) i32 {
+pub export fn prism_control_set_state(c: ?*PrismControl, state_bits: u8) callconv(.c) i32 {
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     const ctrl = node.control();
     ctrl.sem_state = .{
@@ -482,18 +482,18 @@ export fn prism_control_set_state(c: ?*PrismControl, state_bits: u8) callconv(.c
     ctrl.invalidate(.visual);
     return PRISM_OK;
 }
-export fn prism_control_set_observe_cap(c: ?*PrismControl, cap: u16, tombstone: u8) callconv(.c) i32 {
+pub export fn prism_control_set_observe_cap(c: ?*PrismControl, cap: u16, tombstone: u8) callconv(.c) i32 {
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     const ctrl = node.control();
     ctrl.observe_cap = cap;
     ctrl.tombstone = tombstone != 0;
     return PRISM_OK;
 }
-export fn prism_control_add_action(c: ?*PrismControl, verb: u8, cap: u16, fn_: ?PrismActionFn) callconv(.c) i32 {
+pub export fn prism_control_add_action(c: ?*PrismControl, verb: u8, cap: u16, fn_: ?PrismActionFn) callconv(.c) i32 {
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     return addAction(node, verb, cap, fn_);
 }
-export fn prism_control_invoke(c: ?*PrismControl, verb: u8, caps: ?[*]const u16, n: usize) callconv(.c) i32 {
+pub export fn prism_control_invoke(c: ?*PrismControl, verb: u8, caps: ?[*]const u16, n: usize) callconv(.c) i32 {
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     const v = checkedEnum(prism.Verb, verb) orelse return PRISM_ERR_ARG;
     if (n > 0 and caps == null) return PRISM_ERR_NULL;
@@ -503,7 +503,7 @@ export fn prism_control_invoke(c: ?*PrismControl, verb: u8, caps: ?[*]const u16,
     };
     return PRISM_OK;
 }
-export fn prism_control_rect(c: ?*PrismControl, out_x: ?*u16, out_y: ?*u16, out_w: ?*u16, out_h: ?*u16) callconv(.c) i32 {
+pub export fn prism_control_rect(c: ?*PrismControl, out_x: ?*u16, out_y: ?*u16, out_w: ?*u16, out_h: ?*u16) callconv(.c) i32 {
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     if (out_x == null or out_y == null or out_w == null or out_h == null) return PRISM_ERR_NULL;
     const r = node.control().rect;
@@ -515,7 +515,7 @@ export fn prism_control_rect(c: ?*PrismControl, out_x: ?*u16, out_y: ?*u16, out_
 }
 
 // ── signals (str / u8 / u32(usize) / f32 — census 2026-09-05, c-abi.md §6) ─────────────────────────
-export fn prism_signal_str_new(t: ?*PrismTree, ptr: ?[*]const u8, len: usize) callconv(.c) ?*PrismSignal {
+pub export fn prism_signal_str_new(t: ?*PrismTree, ptr: ?[*]const u8, len: usize) callconv(.c) ?*PrismSignal {
     const tree = treeOf(t) orelse return null;
     if (len > 0 and ptr == null) {
         tree.last_error = PRISM_ERR_NULL;
@@ -532,13 +532,16 @@ export fn prism_signal_str_new(t: ?*PrismTree, ptr: ?[*]const u8, len: usize) ca
     };
     node.body = .{ .str = prism.Signal([]const u8).init(node.str_buf.items) };
     tree.signal_list.append(tree.galloc, node) catch {
+        // R6 (cabi review 01M1SQ5S3P): this SignalNode never reaches `signal_list`, so
+        // `Tree.deinit` will never iterate it to free `str_buf` — release it here instead of leaking.
+        node.str_buf.deinit(tree.galloc);
         tree.last_error = PRISM_ERR_OOM;
         return null;
     };
     tree.last_error = PRISM_OK;
     return @ptrCast(node);
 }
-export fn prism_signal_str_set(s: ?*PrismSignal, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+pub export fn prism_signal_str_set(s: ?*PrismSignal, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
     const node = signalOf(s) orelse return PRISM_ERR_NULL;
     if (node.kind != .str) return PRISM_ERR_KIND;
     if (len > 0 and ptr == null) return PRISM_ERR_NULL;
@@ -550,10 +553,18 @@ export fn prism_signal_str_set(s: ?*PrismSignal, ptr: ?[*]const u8, len: usize) 
     // (the aliasing hazard `replaceBuf` avoids) — and `bytes` may itself alias the OLD buffer
     // (`set_text`-style feedback), which `replaceBuf`'s copy-then-swap handles too.
     replaceBuf(u8, node.tree.galloc, &node.str_buf, bytes) catch return PRISM_ERR_OOM;
-    sig.set(node.str_buf.items); // definitely different content ⇒ notifies subscribers
+    // BUG-1 (cabi review 01M1SQ5S3P): `replaceBuf` just freed the OLD `str_buf` allocation that
+    // `sig.value` still points at. `sig.set(...)` would internally re-compare `sig.value` (now
+    // DANGLING) against the new bytes via `contentEql` — a use-after-free read, and on an
+    // equal-LENGTH old/new pair a spurious "equal" that leaves `sig.value` dangling forever (the
+    // notify that should have re-pointed it never runs). The equality check above ALREADY proved
+    // `bytes` differs from the true old content, so bypass `Signal.set`'s own (now-unsound) compare
+    // entirely: assign the field and notify directly.
+    sig.value = node.str_buf.items;
+    sig.list.notify();
     return PRISM_OK;
 }
-export fn prism_signal_str_get(s: ?*PrismSignal, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
+pub export fn prism_signal_str_get(s: ?*PrismSignal, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
     const node = signalOf(s) orelse return PRISM_ERR_NULL;
     if (node.kind != .str) return PRISM_ERR_KIND;
     const op = out_ptr orelse return PRISM_ERR_NULL;
@@ -563,7 +574,7 @@ export fn prism_signal_str_get(s: ?*PrismSignal, out_ptr: ?*?[*]const u8, out_le
     ol.* = v.len;
     return PRISM_OK;
 }
-export fn prism_signal_u8_new(t: ?*PrismTree, v: u8) callconv(.c) ?*PrismSignal {
+pub export fn prism_signal_u8_new(t: ?*PrismTree, v: u8) callconv(.c) ?*PrismSignal {
     const tree = treeOf(t) orelse return null;
     const node = tree.arena.allocator().create(SignalNode) catch {
         tree.last_error = PRISM_ERR_OOM;
@@ -577,20 +588,20 @@ export fn prism_signal_u8_new(t: ?*PrismTree, v: u8) callconv(.c) ?*PrismSignal 
     tree.last_error = PRISM_OK;
     return @ptrCast(node);
 }
-export fn prism_signal_u8_set(s: ?*PrismSignal, v: u8) callconv(.c) i32 {
+pub export fn prism_signal_u8_set(s: ?*PrismSignal, v: u8) callconv(.c) i32 {
     const node = signalOf(s) orelse return PRISM_ERR_NULL;
     if (node.kind != .u8) return PRISM_ERR_KIND;
     node.body.u8.set(v);
     return PRISM_OK;
 }
-export fn prism_signal_u8_get(s: ?*PrismSignal, out_v: ?*u8) callconv(.c) i32 {
+pub export fn prism_signal_u8_get(s: ?*PrismSignal, out_v: ?*u8) callconv(.c) i32 {
     const node = signalOf(s) orelse return PRISM_ERR_NULL;
     if (node.kind != .u8) return PRISM_ERR_KIND;
     const out = out_v orelse return PRISM_ERR_NULL;
     out.* = node.body.u8.get();
     return PRISM_OK;
 }
-export fn prism_signal_u32_new(t: ?*PrismTree, v: u32) callconv(.c) ?*PrismSignal {
+pub export fn prism_signal_u32_new(t: ?*PrismTree, v: u32) callconv(.c) ?*PrismSignal {
     const tree = treeOf(t) orelse return null;
     const node = tree.arena.allocator().create(SignalNode) catch {
         tree.last_error = PRISM_ERR_OOM;
@@ -604,13 +615,13 @@ export fn prism_signal_u32_new(t: ?*PrismTree, v: u32) callconv(.c) ?*PrismSigna
     tree.last_error = PRISM_OK;
     return @ptrCast(node);
 }
-export fn prism_signal_u32_set(s: ?*PrismSignal, v: u32) callconv(.c) i32 {
+pub export fn prism_signal_u32_set(s: ?*PrismSignal, v: u32) callconv(.c) i32 {
     const node = signalOf(s) orelse return PRISM_ERR_NULL;
     if (node.kind != .u32) return PRISM_ERR_KIND;
     node.body.u32.set(@as(usize, v));
     return PRISM_OK;
 }
-export fn prism_signal_u32_get(s: ?*PrismSignal, out_v: ?*u32) callconv(.c) i32 {
+pub export fn prism_signal_u32_get(s: ?*PrismSignal, out_v: ?*u32) callconv(.c) i32 {
     const node = signalOf(s) orelse return PRISM_ERR_NULL;
     if (node.kind != .u32) return PRISM_ERR_KIND;
     const out = out_v orelse return PRISM_ERR_NULL;
@@ -620,7 +631,7 @@ export fn prism_signal_u32_get(s: ?*PrismSignal, out_v: ?*u32) callconv(.c) i32 
     out.* = std.math.cast(u32, node.body.u32.get()) orelse std.math.maxInt(u32);
     return PRISM_OK;
 }
-export fn prism_signal_f32_new(t: ?*PrismTree, v: f32) callconv(.c) ?*PrismSignal {
+pub export fn prism_signal_f32_new(t: ?*PrismTree, v: f32) callconv(.c) ?*PrismSignal {
     const tree = treeOf(t) orelse return null;
     const node = tree.arena.allocator().create(SignalNode) catch {
         tree.last_error = PRISM_ERR_OOM;
@@ -634,13 +645,13 @@ export fn prism_signal_f32_new(t: ?*PrismTree, v: f32) callconv(.c) ?*PrismSigna
     tree.last_error = PRISM_OK;
     return @ptrCast(node);
 }
-export fn prism_signal_f32_set(s: ?*PrismSignal, v: f32) callconv(.c) i32 {
+pub export fn prism_signal_f32_set(s: ?*PrismSignal, v: f32) callconv(.c) i32 {
     const node = signalOf(s) orelse return PRISM_ERR_NULL;
     if (node.kind != .f32) return PRISM_ERR_KIND;
     node.body.f32.set(v);
     return PRISM_OK;
 }
-export fn prism_signal_f32_get(s: ?*PrismSignal, out_v: ?*f32) callconv(.c) i32 {
+pub export fn prism_signal_f32_get(s: ?*PrismSignal, out_v: ?*f32) callconv(.c) i32 {
     const node = signalOf(s) orelse return PRISM_ERR_NULL;
     if (node.kind != .f32) return PRISM_ERR_KIND;
     const out = out_v orelse return PRISM_ERR_NULL;
@@ -649,7 +660,7 @@ export fn prism_signal_f32_get(s: ?*PrismSignal, out_v: ?*f32) callconv(.c) i32 
 }
 
 // ── the headless seam (c-abi.md §9) ────────────────────────────────────────────────────────────────
-export fn prism_tree_layout(t: ?*PrismTree, root: ?*PrismControl, w: u16, h: u16) callconv(.c) i32 {
+pub export fn prism_tree_layout(t: ?*PrismTree, root: ?*PrismControl, w: u16, h: u16) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const node = nodeOf(root) orelse return PRISM_ERR_NULL;
     if (node.tree != tree) return PRISM_ERR_ARG;
@@ -667,11 +678,19 @@ export fn prism_tree_layout(t: ?*PrismTree, root: ?*PrismControl, w: u16, h: u16
     _ = tree.scheduler.?.frame(&tree.surface.?, tree.area); // clears the surface, then renders
     return PRISM_OK;
 }
-export fn prism_tree_frame(t: ?*PrismTree, out_painted: ?*u8) callconv(.c) i32 {
+pub export fn prism_tree_frame(t: ?*PrismTree, out_painted: ?*u8) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     if (tree.scheduler == null or tree.surface == null) return PRISM_ERR_STATE;
     // `Scheduler.frame` already implements exactly the contract this export documents: measure iff
     // measure-dirty, arrange iff arrange-dirty, clear+render iff visual-dirty, no-op if clean.
+    // R9/R10 (cabi review 01M1SQ5S3P): no control's measure/arrange/render invokes a C callback today
+    // (none of the five slice-1 or 14 new controls' vtable fns call `on_change`/an action), and
+    // `SubscriberList.notify` (reactivity/subscriber_list.zig) only ever calls `Control.invalidate` —
+    // never a C callback either — so this call cannot re-enter a C callback and `tree.in_callback`
+    // needs no guard here. If a future control's `on_invalidate`-shaped hook is ever wired to fire FROM
+    // a `render`/`notify` path, that path must gain the same `in_callback` bracketing the four
+    // trampolines above use, and R16 (SubscriberList.notify's swap-remove-during-iterate hazard when a
+    // subscriber's own callback unsubscribes) becomes live at that point — see `docs/c-abi.md`.
     const painted = tree.scheduler.?.frame(&tree.surface.?, tree.area);
     if (out_painted) |op| op.* = @intFromBool(painted);
     return PRISM_OK;
@@ -683,9 +702,13 @@ inline fn putRowByte(buf: ?[*]u8, cap: usize, needed: *usize, byte: u8) void {
     if (needed.* < cap) buf.?[needed.*] = byte;
     needed.* += 1;
 }
-export fn prism_tree_row_text(t: ?*PrismTree, y: u16, buf: ?[*]u8, cap: usize, out_len: ?*usize) callconv(.c) i32 {
+pub export fn prism_tree_row_text(t: ?*PrismTree, y: u16, buf: ?[*]u8, cap: usize, out_len: ?*usize) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const ol = out_len orelse return PRISM_ERR_NULL;
+    // R1 (cabi review 01M1SQ5S3P): `putRowByte` below unwraps `buf.?` whenever `needed < cap` — a NULL
+    // `buf` with `cap > 0` reached that unconditionally and panicked. Every other buffer-pair export
+    // (`prism_tree_semantic`) already guards this; row_text didn't.
+    if (cap > 0 and buf == null) return PRISM_ERR_NULL;
     if (tree.surface == null) return PRISM_ERR_STATE;
     const s = &tree.surface.?;
     if (y >= s.h) return PRISM_ERR_ARG;
@@ -705,8 +728,13 @@ export fn prism_tree_row_text(t: ?*PrismTree, y: u16, buf: ?[*]u8, cap: usize, o
     if (needed > cap) return PRISM_ERR_TOO_SMALL;
     return PRISM_OK;
 }
-export fn prism_tree_set_focus(t: ?*PrismTree, controls: ?[*]const ?*PrismControl, n: usize) callconv(.c) i32 {
+pub export fn prism_tree_set_focus(t: ?*PrismTree, controls: ?[*]const ?*PrismControl, n: usize) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
+    // BUG-2 (cabi review 01M1SQ5S3P): `prism_tree_run` shares `&tree.ring` with the running loop
+    // (below), so a re-set is now VISIBLE to it rather than use-after-free — but re-pointing the focus
+    // order out from under a loop mid-iteration is still surprising behavior a caller almost certainly
+    // didn't intend from a callback; refuse it outright instead (defense in depth, per the fix note).
+    if (tree.running) return PRISM_ERR_STATE;
     if (n > 0 and controls == null) return PRISM_ERR_NULL;
     const items = tree.galloc.alloc(*prism.Control, n) catch return PRISM_ERR_OOM;
     var i: usize = 0;
@@ -727,14 +755,14 @@ export fn prism_tree_set_focus(t: ?*PrismTree, controls: ?[*]const ?*PrismContro
     tree.ring = prism.FocusRing.init(items);
     return PRISM_OK;
 }
-export fn prism_tree_key(t: ?*PrismTree, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
+pub export fn prism_tree_key(t: ?*PrismTree, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const out = out_consumed orelse return PRISM_ERR_NULL;
     const k = std.math.cast(u21, key) orelse return PRISM_ERR_ARG;
     out.* = @intFromBool(tree.ring.handleKey(k));
     return PRISM_OK;
 }
-export fn prism_tree_semantic(
+pub export fn prism_tree_semantic(
     t: ?*PrismTree,
     root: ?*PrismControl,
     caps: ?[*]const u16,
@@ -760,7 +788,7 @@ export fn prism_tree_semantic(
 }
 
 // ── the run loop ────────────────────────────────────────────────────────────────────────────────────
-export fn prism_tree_run(t: ?*PrismTree, root: ?*PrismControl, opts_ptr: ?*const PrismRunOptions) callconv(.c) i32 {
+pub export fn prism_tree_run(t: ?*PrismTree, root: ?*PrismControl, opts_ptr: ?*const PrismRunOptions) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const node = nodeOf(root) orelse return PRISM_ERR_NULL;
     const opts = opts_ptr orelse return PRISM_ERR_NULL;
@@ -779,6 +807,10 @@ export fn prism_tree_run(t: ?*PrismTree, root: ?*PrismControl, opts_ptr: ?*const
     if (opts.quit_keys_len > 0 and opts.quit_keys_ptr == null) return PRISM_ERR_NULL;
     const title: []const u8 = if (opts.title_len > 0) opts.title_ptr.?[0..opts.title_len] else &.{};
     const default_quit_keys = [_]u8{0x03}; // Ctrl-C, per prism_c.h's documented NULL default
+    // NIT (cabi review 01M1SQ5S3P): `quit_keys_ptr != NULL, quit_keys_len == 0` is a DELIBERATE empty
+    // set (Escape-only quit; the caller opted OUT of the Ctrl-C/`q` default) — distinct from `NULL`,
+    // which asks for the default above. `p[0..0]` already expresses this correctly; documented here so
+    // the distinction isn't mistaken for a caller bug on review.
     const quit_keys: []const u8 = if (opts.quit_keys_ptr) |p| p[0..opts.quit_keys_len] else &default_quit_keys;
 
     tree.run_on_tick = opts.on_tick;
@@ -795,15 +827,33 @@ export fn prism_tree_run(t: ?*PrismTree, root: ?*PrismControl, opts_ptr: ?*const
         .title = title,
         .quit_keys = quit_keys,
         .focus_items = tree.focus_items,
+        // BUG-2/BUG-5 (cabi review 01M1SQ5S3P): share `tree.ring` — the SAME FocusRing
+        // `prism_tree_key`/`prism_tree_set_focus` operate on — instead of letting the loop build its
+        // own independent one from `focus_items`. Two rings could desync (a `SendKey(Tab)` from
+        // outside the loop moved one, not the other) and, worse, a `set_focus` mid-run (now refused
+        // above, but the sharing is the real fix) would have freed the array the loop's OWN local ring
+        // still pointed at.
+        .ring = &tree.ring,
         .on_tick = if (opts.on_tick != null) tickTrampoline else null,
         .tick_ctx = tree,
         .on_key = rawArrowsOnKey,
         .key_ctx = tree,
         .quit_requested = &tree.quit_requested,
-    }) catch return PRISM_ERR_IO;
+    }) catch |err| {
+        // BUG-4 (cabi review 01M1SQ5S3P): every backend error used to collapse to PRISM_ERR_IO. A
+        // recognized-but-unavailable mode (native on non-Windows) is PRISM_ERR_UNSUPPORTED, not an I/O
+        // failure. `runRoot`'s error set is INFERRED and target-dependent (e.g. `error.Unsupported` is
+        // reachable only on a non-Windows build's `runNative` stub — a Windows build's inferred set
+        // doesn't contain it at all, and vice versa for the freestanding-only errors), so a `switch`
+        // naming it directly fails to compile on whichever target doesn't reach that arm. `@errorName`
+        // is a runtime string compare over ANY error value, sidestepping the whole static-membership
+        // question. Anything else (a real terminal/window I/O failure) stays PRISM_ERR_IO.
+        if (std.mem.eql(u8, @errorName(err), "Unsupported")) return PRISM_ERR_UNSUPPORTED;
+        return PRISM_ERR_IO;
+    };
     return PRISM_OK;
 }
-export fn prism_tree_request_quit(t: ?*PrismTree) callconv(.c) i32 {
+pub export fn prism_tree_request_quit(t: ?*PrismTree) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     if (!tree.running) return PRISM_ERR_STATE;
     tree.quit_requested = true;

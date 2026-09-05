@@ -1,0 +1,87 @@
+// ── TextBlock ───────────────────────────────────────────────────────────────────────────────────────
+export fn prism_textblock_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (len > 0 and ptr == null) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    const label = cabi.copyToArena(tree, cabi.sliceOf(ptr, len)) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .textblock, .tree = tree, .body = undefined };
+    node.body = .{ .textblock = prism.TextBlock.init(label) };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+export fn prism_textblock_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
+    // R5 (cabi review 01M1SQ5S3P): a bound TextBlock's displayed text is the SIGNAL's value
+    // (get_text reads through it) — a raw set_text here would silently write somewhere nobody reads,
+    // which is worse than an error. Unbind first, or set through the signal.
+    if (node.body.textblock.text_sig != null) return cabi.PRISM_ERR_STATE;
+    if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
+    cabi.replaceBuf(u8, node.tree.galloc, &node.str_buf, cabi.sliceOf(ptr, len)) catch return cabi.PRISM_ERR_OOM;
+    var tb = &node.body.textblock;
+    tb.text = node.str_buf.items;
+    tb.control.invalidate(.measure);
+    return cabi.PRISM_OK;
+}
+export fn prism_textblock_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
+    const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
+    const ol = out_len orelse return cabi.PRISM_ERR_NULL;
+    const tb = &node.body.textblock;
+    const txt: []const u8 = if (tb.text_sig) |sg| sg.get() else tb.text;
+    op.* = txt.ptr;
+    ol.* = txt.len;
+    return cabi.PRISM_OK;
+}
+export fn prism_textblock_bind_text(c: ?*cabi.PrismControl, str_sig: ?*cabi.PrismSignal) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
+    const sn = cabi.signalOf(str_sig) orelse return cabi.PRISM_ERR_NULL;
+    if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
+    var tb = &node.body.textblock;
+    const ctrl = &tb.control;
+    // Try the NEW signal FIRST — if it's already at PRISM_MAX_SUBS, nothing about the old binding is
+    // touched (c-abi.md §6: PRISM_ERR_FULL at PRISM_MAX_SUBS).
+    if (!sn.body.str.trySubscribe(ctrl, .measure)) return cabi.PRISM_ERR_FULL;
+    if (tb.text_sig) |old| old.unsubscribe(ctrl);
+    tb.text_sig = &sn.body.str;
+    // BUG-3 (cabi review 01M1SQ5S3P): the C ABI's bind bypasses the control's own `bindX` (which would
+    // call `bindOptional` → `subscribe`, an ASSERT-based path this layer can't use — c-abi.md §6), so it
+    // must invalidate by hand at the SAME level a real `bindX` would. Without this, a bind issued AFTER
+    // the first `prism_tree_layout` rendered stale text until an unrelated change happened to mark the
+    // tree dirty (Scheduler short-circuits a clean tree).
+    ctrl.invalidate(.measure);
+    return cabi.PRISM_OK;
+}
+export fn prism_textblock_unbind_text(c: ?*cabi.PrismControl) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
+    node.body.textblock.unbind();
+    node.control().invalidate(.measure); // BUG-3 — see bind_text's comment
+    return cabi.PRISM_OK;
+}
+export fn prism_textblock_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
+    const col = cabi.checkedEnum(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
+    node.body.textblock.fg = col;
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+

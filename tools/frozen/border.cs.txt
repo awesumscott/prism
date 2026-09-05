@@ -1,0 +1,6 @@
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_border_new(nint t, nint child);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_border_set_fg(nint c, byte color);
+

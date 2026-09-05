@@ -1,0 +1,3 @@
+PrismControl* prism_border_new(PrismTree* t, PrismControl* child);
+int32_t       prism_border_set_fg(PrismControl* c, uint8_t color);
+

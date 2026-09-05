@@ -1,0 +1,18 @@
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_textblock_new(nint t, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textblock_set_text(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textblock_get_text(nint c, byte** out_ptr, nuint* out_len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textblock_bind_text(nint c, nint str_sig);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textblock_unbind_text(nint c);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textblock_set_fg(nint c, byte color);
+

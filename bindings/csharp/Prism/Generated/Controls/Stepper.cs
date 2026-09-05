@@ -1,0 +1,67 @@
+using Prism.Native;
+using Prism.Signals;
+
+namespace Prism.Controls;
+
+// GENERATED (c-abi.md §12) from src/cabi/spec.zig's stepper entry.
+public sealed class Stepper : Control, IUInt32Changed
+{
+    private UIntSignal? _bound;
+    private Action<Stepper, uint>? _changed;
+    private bool _registered;
+
+    public UIntSignal? BoundSignal => _bound;
+
+    public Stepper(PrismTree tree, uint stepCount, uint current) : base(tree, Create(tree, stepCount, current))
+    {
+    }
+
+    private static nint Create(PrismTree tree, uint stepCount, uint current)
+    {
+        return PrismTree.CheckHandle(tree, NativeMethods.prism_stepper_new(tree.Handle, stepCount, current), nameof(NativeMethods.prism_stepper_new));
+    }
+
+    public uint Current
+    {
+        set
+        {
+            Tree.CheckThread();
+            PrismException.ThrowIfError(NativeMethods.prism_stepper_set_current(Handle, value));
+        }
+    }
+
+    public void BindStep(UIntSignal signal)
+    {
+        Tree.CheckThread();
+        ArgumentNullException.ThrowIfNull(signal);
+        PrismException.ThrowIfError(NativeMethods.prism_stepper_bind_step(Handle, signal.Handle));
+        _bound = signal;
+    }
+
+    public void Unbind()
+    {
+        Tree.CheckThread();
+        PrismException.ThrowIfError(NativeMethods.prism_stepper_unbind_step(Handle));
+        _bound = null;
+    }
+
+    public event Action<Stepper, uint>? Changed
+    {
+        add
+        {
+            EnsureRegistered();
+            _changed += value;
+        }
+        remove => _changed -= value;
+    }
+
+    private unsafe void EnsureRegistered()
+    {
+        if (_registered) return;
+        Tree.CheckThread();
+        PrismException.ThrowIfError(NativeMethods.prism_stepper_on_change(Handle, Trampolines.UInt32Fn));
+        _registered = true;
+    }
+
+    void IUInt32Changed.RaiseChanged(uint value) => _changed?.Invoke(this, value);
+}

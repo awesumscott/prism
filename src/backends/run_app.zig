@@ -90,6 +90,11 @@ pub const Options = struct {
     /// `buildTree` just allocated). When set, it takes precedence over `focus_items`. The returned slice
     /// must outlive the loop (it points into the tree).
     focus_from: ?*const fn (*prism.Control) []const *prism.Control = null,
+    /// Share the caller's OWN `FocusRing` (`.terminal`/`.native` only) instead of building a fresh local
+    /// one from `focus_items`/`focus_from` (BUG-2/BUG-5, cabi review 01M1SQ5S3P) — forwarded to
+    /// `terminal.RunOptions.ring`; `.native` uses it directly in place of its own local ring. `null`
+    /// (default): unchanged historical behavior.
+    ring: ?*prism.FocusRing = null,
     /// Cap-set the `semantic` projection is rendered against (an agent's held caps).
     caps: prism.CapSet = .{},
     /// What `window` mode emits on the host (no compositor): a one-line summary or a PPM image to stdout.
@@ -245,6 +250,7 @@ pub fn runRoot(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !v
                     .on_key = opts.on_key,
                     .key_ctx = opts.key_ctx,
                     .quit_requested = opts.quit_requested,
+                    .ring = opts.ring, // BUG-2/BUG-5: share the caller's ring when given one
                 });
             },
             .window => try runWindow(alloc, root, opts),
@@ -539,14 +545,23 @@ fn writePpm(fb: prism.framebuffer.Framebuffer) void {
 /// (typed input reaches cell-composite controls), the tick fires from the sync timer.
 fn runNative(root: *prism.Control, opts: Options) !void {
     if (builtin.os.tag != .windows) {
-        std.debug.print("prism: `native` mode is Windows-only (build for a -windows target)\n", .{});
+        // BUG-4 (cabi review 01M1SQ5S3P): this used to `std.debug.print` before returning — a stray
+        // stderr write on a LIBRARY path (any `prism_c` caller on a non-Windows host hitting `native`
+        // mode). `error.Unsupported` (→ PRISM_ERR_UNSUPPORTED at the C ABI) is already the diagnostic;
+        // an embedding host doesn't want unsolicited output for a condition its own status check names.
         return error.Unsupported;
     }
     var w = try win32.Window.open(opts.title, @as(i32, opts.width) * 8, @as(i32, opts.height) * 16);
     try w.present(root);
     const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
-    var ring = prism.FocusRing.init(focus);
-    if (focus.len > 0) w.setFocusRing(&ring);
+    // BUG-2/BUG-5: share the caller's ring (already correctly focused/positioned) instead of building a
+    // second, independent one from `focus` when the caller supplied one.
+    var local_ring: prism.FocusRing = undefined;
+    const ring: *prism.FocusRing = if (opts.ring) |r| r else blk: {
+        local_ring = prism.FocusRing.init(focus);
+        break :blk &local_ring;
+    };
+    if (focus.len > 0) w.setFocusRing(ring);
     if (opts.quit_requested) |qr| {
         // Wrap the caller's tick so a `prism_tree_request_quit` flag set from a callback (a menu
         // command, a button's action — anything that runs on this same window-procedure thread) is

@@ -3,6 +3,8 @@ using Prism.Native;
 
 namespace Prism.Controls;
 
+// GENERATED (c-abi.md §12) from src/cabi/spec.zig's FROZEN button entry — regenerated
+// symbol-for-symbol; edit tools/gen-cabi.zig's verbatim template, not this file.
 public sealed class Button : Control
 {
     private Action<Button>? _clicked;

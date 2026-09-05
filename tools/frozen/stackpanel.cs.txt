@@ -1,0 +1,3 @@
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_stackpanel_new(nint t, byte orientation, nint* children, nuint n);
+

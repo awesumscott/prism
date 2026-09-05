@@ -1,11 +1,17 @@
 /* prism_c.h — the C ABI of the prism UI toolkit (annex/prism/src/cabi/). Design: docs/c-abi.md.
  *
- * SLICE 1 — HAND-WRITTEN CONTRACT. Both the Zig implementation (src/cabi/cabi.zig) and the C# bindings
- * (bindings/csharp/Prism/) conform to THIS file. Once the generator lands (c-abi.md §12) this header is
- * a regenerated artifact; until then, a change here is a change to both sides.
+ * GENERATED (c-abi.md §12) from src/cabi/spec.zig by tools/gen-cabi.zig — `zig build cabi-check` fails
+ * the build if this file drifts from a fresh run of the generator. Edit spec.zig (or, for the five
+ * FROZEN slice-1 controls below, the verbatim template in tools/gen-cabi.zig) and regenerate; never
+ * hand-edit this file. The Zig implementation is src/cabi/cabi.zig (shared machinery) +
+ * src/cabi/generated.zig (per-control, including slice 1 — regenerated symbol-for-symbol); the C#
+ * bindings are bindings/csharp/Prism/ (hand-written shared machinery) +
+ * bindings/csharp/Prism/Generated/ (per-control, generated).
  *
  * Naming law (generator-shaped from day one): prism_<control>_new, prism_<control>_set_<field> /
- * _get_<field>, prism_<control>_bind_<field> / _unbind_<field>, prism_<control>_on_<event>.
+ * _get_<field>, prism_<control>_bind_<field> / _unbind_<field>, prism_<control>_on_<event>. <control> is
+ * the control's Zig type name, lowercased, with no separator (TextBlock -> textblock, ScrollBar ->
+ * scrollbar) — spec.zig's `name` field IS this string directly.
  *
  * Conventions (c-abi.md §2-§8):
  *   - Every handle is owned by its tree and freed ONLY by prism_tree_destroy. No per-control free.
@@ -24,6 +30,12 @@
  *     (PRISM_ERR_STATE).
  *   - A control belongs to one tree; passing it to another tree's function is PRISM_ERR_ARG where the
  *     function takes a tree, and undefined where it does not (prism_control_*).
+ *   - A control whose FIELD is currently bound to a signal (any prism_<ctrl>_bind_<field>) refuses a
+ *     raw prism_<ctrl>_set_<field> with PRISM_ERR_STATE — the bound signal, not the local value, is
+ *     what's displayed/read, so a raw write would be silently shadowed rather than taking effect
+ *     (cabi review 01M1SQ5S3P, R5). Unbind first, or write through the signal.
+ *   - prism_control_set_invoke_caps is PRISM_ERR_KIND on every control kind except Button/Checkbox —
+ *     the only two carrying an `invoke_caps` field today (cabi review 01M1SQ5S3P, NIT).
  */
 #ifndef PRISM_C_H
 #define PRISM_C_H
@@ -43,7 +55,8 @@ extern "C" {
 #define PRISM_ERR_ARG           -4   /* an argument was out of range (bad enum tag, over-cap id, w/h 0, key > 0x1FFFFF,
                                         y >= h, a child from another tree or already parented, re-registering a built-in verb) */
 #define PRISM_ERR_FULL          -5   /* a fixed-capacity slot set is full (PRISM_MAX_ACTIONS actions; PRISM_MAX_SUBS binds on one signal) */
-#define PRISM_ERR_STATE         -6   /* call out of order (row_text before layout, run re-entered, destroy/run from a callback) */
+#define PRISM_ERR_STATE         -6   /* call out of order (row_text before layout, run re-entered, destroy/run from a callback,
+                                        set_focus while running, set_<field> while that field is bound — see the conventions above) */
 #define PRISM_ERR_UNSUPPORTED   -7   /* the run mode is not available on this target / not built yet */
 #define PRISM_ERR_DENIED        -8   /* invoke: the caps presented do not satisfy the action's cap */
 #define PRISM_ERR_NOT_FOUND     -9   /* invoke: the control offers no action with that verb */
@@ -98,6 +111,11 @@ typedef struct PrismSignal PrismSignal;    /* a tree-owned Signal of one of the 
 /* ── callbacks ─────────────────────────────────────────────────────────────────────────────────── */
 typedef void (*prism_action_fn)(PrismControl* control, void* user);
 typedef void (*prism_bool_fn)(PrismControl* control, uint8_t value, void* user);
+/* ABI minor 1 (c-abi.md §12): the on_change shape for a usize-valued control (Stepper, …) — usize's
+ * wire width is uint32_t ("u32 carries prism's usize indices"), matching prism_signal_u32_*. */
+typedef void (*prism_u32_fn)(PrismControl* control, uint32_t value, void* user);
+/* ABI minor 1: the on_change shape for an f32-valued control (Slider, ScrollBar, …). */
+typedef void (*prism_f32_fn)(PrismControl* control, float value, void* user);
 typedef void (*prism_tick_fn)(void* user);
 
 /* ── library ───────────────────────────────────────────────────────────────────────────────────── */
@@ -105,7 +123,7 @@ typedef void (*prism_tick_fn)(void* user);
  * The C# side refuses a different major and probes optional symbols for a newer minor. */
 uint32_t prism_abi_version(void);
 #define PRISM_ABI_MAJOR 1u
-#define PRISM_ABI_MINOR 0u
+#define PRISM_ABI_MINOR 1u
 
 /* ── tree lifecycle ─────────────────────────────────────────────────────────────────────────────── */
 PrismTree* prism_tree_new(void);
@@ -133,8 +151,8 @@ int32_t prism_control_set_observe_cap(PrismControl* c, uint16_t cap, uint8_t tom
  * Re-registering a verb the caller added replaces it; re-registering a BUILT-IN verb is PRISM_ERR_ARG. */
 int32_t prism_control_add_action(PrismControl* c, uint8_t verb, uint16_t cap, prism_action_fn fn);
 /* The cap-set the control itself presents when the USER activates it (Enter/Space/click) — Button/
- * Checkbox `invoke_caps`. Empty by default, so a cap-gated action can only fire from the keyboard if the
- * control presents that cap. Copied. */
+ * Checkbox/RadioButton `invoke_caps`. Empty by default, so a cap-gated action can only fire from the
+ * keyboard if the control presents that cap. Copied. PRISM_ERR_KIND on any other control kind. */
 int32_t prism_control_set_invoke_caps(PrismControl* c, const uint16_t* caps, size_t n);
 /* Drive a verb the way an agent would: cap-checked through invokeAction (PRISM_ERR_DENIED /
  * PRISM_ERR_NOT_FOUND). `caps` is the presented cap-set, borrowed for the call only (NULL, 0 = PUBLIC). */
@@ -142,13 +160,15 @@ int32_t prism_control_invoke(PrismControl* c, uint8_t verb, const uint16_t* caps
 /* Arranged rect after the last layout (cells). */
 int32_t prism_control_rect(PrismControl* c, uint16_t* x, uint16_t* y, uint16_t* w, uint16_t* h);
 
-/* ── controls (slice 1) — constructors return NULL on failure; see prism_tree_last_error ─────────── */
+/* ── controls — slice 1 (FROZEN; regenerated symbol-for-symbol) — constructors return NULL on failure;
+ *    see prism_tree_last_error ───────────────────────────────────────────────────────────────────── */
 PrismControl* prism_textblock_new(PrismTree* t, const uint8_t* ptr, size_t len);
-int32_t       prism_textblock_set_text(PrismControl* c, const uint8_t* ptr, size_t len);
+int32_t       prism_textblock_set_text(PrismControl* c, const uint8_t* ptr, size_t len); /* PRISM_ERR_STATE while bound */
 int32_t       prism_textblock_get_text(PrismControl* c, const uint8_t** out_ptr, size_t* out_len); /* reads through a bound signal */
 int32_t       prism_textblock_bind_text(PrismControl* c, PrismSignal* str_sig);   /* PRISM_ERR_KIND if not a str signal; PRISM_ERR_FULL at PRISM_MAX_SUBS */
 int32_t       prism_textblock_unbind_text(PrismControl* c);
 int32_t       prism_textblock_set_fg(PrismControl* c, uint8_t color);
+
 
 PrismControl* prism_button_new(PrismTree* t, const uint8_t* ptr, size_t len);
 /* Convenience: register PRISM_VERB_INVOKE with PRISM_CAP_PUBLIC (== prism_control_add_action). */
@@ -166,6 +186,54 @@ int32_t       prism_checkbox_on_change(PrismControl* c, prism_bool_fn fn);
 PrismControl* prism_stackpanel_new(PrismTree* t, uint8_t orientation, PrismControl* const* children, size_t n);
 PrismControl* prism_border_new(PrismTree* t, PrismControl* child);
 int32_t       prism_border_set_fg(PrismControl* c, uint8_t color);
+
+/* ── controls — new (mechanical, ABI minor 1) ──────────────────────────────────────────────────────── */
+PrismControl* prism_avatar_new(PrismTree* t, const uint8_t* ptr, size_t len);
+
+PrismControl* prism_spinner_new(PrismTree* t);
+
+PrismControl* prism_progressbar_new(PrismTree* t, const uint8_t* ptr, size_t len);
+int32_t prism_progressbar_set_value(PrismControl* c, float v);
+int32_t prism_progressbar_bind_value(PrismControl* c, PrismSignal* sig);
+int32_t prism_progressbar_unbind_value(PrismControl* c);
+
+PrismControl* prism_slider_new(PrismTree* t, float min, float max, float step, float value);
+int32_t prism_slider_set_value(PrismControl* c, float v);
+int32_t prism_slider_bind_value(PrismControl* c, PrismSignal* sig);
+int32_t prism_slider_unbind_value(PrismControl* c);
+int32_t prism_slider_on_change(PrismControl* c, prism_f32_fn fn);
+
+PrismControl* prism_scrollbar_new(PrismTree* t, uint8_t orientation);
+int32_t prism_scrollbar_set_value(PrismControl* c, float v);
+int32_t prism_scrollbar_bind_value(PrismControl* c, PrismSignal* sig);
+int32_t prism_scrollbar_unbind_value(PrismControl* c);
+int32_t prism_scrollbar_on_change(PrismControl* c, prism_f32_fn fn);
+
+PrismControl* prism_stepper_new(PrismTree* t, uint32_t step_count, uint32_t current);
+int32_t prism_stepper_set_current(PrismControl* c, uint32_t v);
+int32_t prism_stepper_bind_step(PrismControl* c, PrismSignal* sig);
+int32_t prism_stepper_unbind_step(PrismControl* c);
+int32_t prism_stepper_on_change(PrismControl* c, prism_u32_fn fn);
+
+PrismControl* prism_calendar_new(PrismTree* t, uint16_t year, uint8_t month);
+int32_t prism_calendar_bind_day(PrismControl* c, PrismSignal* sig);
+int32_t prism_calendar_unbind_day(PrismControl* c);
+
+PrismControl* prism_groupbox_new(PrismTree* t, const uint8_t* ptr, size_t len, PrismControl* child);
+
+PrismControl* prism_mount_new(PrismTree* t, PrismControl* child);
+int32_t prism_mount_set_child(PrismControl* c, PrismControl* v);
+
+PrismControl* prism_canvas_new(PrismTree* t, PrismControl* const* children, size_t n);
+
+PrismControl* prism_splitview_new(PrismTree* t, PrismControl* first, PrismControl* second);
+int32_t prism_splitview_set_ratio(PrismControl* c, float v);
+
+PrismControl* prism_windowleaf_new(PrismTree* t, uint32_t handle, uint32_t incarnation);
+
+PrismControl* prism_tag_new(PrismTree* t, const uint8_t* ptr, size_t len);
+
+PrismControl* prism_separator_new(PrismTree* t, uint8_t orientation);
 
 /* ── signals — the four kinds the control set binds (census 2026-09-05: str ×4 controls, u32/usize ×5,
  *    f32 ×4, u8 ×3; no control binds bool or i32). u32 carries prism's usize indices. ─────────────── */
@@ -196,15 +264,18 @@ int32_t prism_tree_frame(PrismTree* t, uint8_t* out_painted);
 /* Row `y` (< h, else PRISM_ERR_ARG) of the last rendered Surface as UTF-8: every cell's cluster in order,
  * continuation cells skipped, control bytes as '?', trailing blanks NOT trimmed (a default cell is a
  * space). Writes up to `cap` bytes into `buf`; *out_len = bytes NEEDED (computed independently of what
- * fit). PRISM_ERR_TOO_SMALL if cap < needed (buf then holds a truncated prefix). PRISM_ERR_STATE before
- * the first layout. */
+ * fit). PRISM_ERR_TOO_SMALL if cap < needed (buf then holds a truncated prefix). PRISM_ERR_NULL if `buf`
+ * is NULL while `cap > 0`. PRISM_ERR_STATE before the first layout. */
 int32_t prism_tree_row_text(PrismTree* t, uint16_t y, uint8_t* buf, size_t cap, size_t* out_len);
 /* The Tab/Shift-Tab focus order (copied); also the order the run loop's FocusRing uses. Calling it again
- * unlights the previous ring first and resets focus to controls[0]. */
+ * unlights the previous ring first and resets focus to controls[0]. PRISM_ERR_STATE while prism_tree_run
+ * is on the stack (the running loop and this call now share ONE ring — c-abi review 01M1SQ5S3P — so a
+ * re-set is refused outright rather than silently re-pointing focus out from under a running loop). */
 int32_t prism_tree_set_focus(PrismTree* t, PrismControl* const* controls, size_t n);
 /* Route one key (<= 0x1FFFFF, else PRISM_ERR_ARG) through the FocusRing exactly as the terminal loop
- * would: Tab/Shift-Tab cycle; every other key goes to the focused control's on_key (arrows are NOT
- * remapped here — that is a backend policy). *out_consumed = 1 if something took it. */
+ * would: Tab/Shift-Tab cycle (consumed = 0 on an EMPTY ring — nothing to move focus to); every other key
+ * goes to the focused control's on_key (arrows are NOT remapped here — that is a backend policy).
+ * *out_consumed = 1 if something took it. */
 int32_t prism_tree_key(PrismTree* t, uint32_t key, uint8_t* out_consumed);
 /* The cap-gated semantic projection of `root` for a viewer holding `caps`, serialized through
  * SemanticWire into buf (byte 0 = PRISM_SEM_FLAG_* bits; at most PRISM_SEMANTIC_MAX_EVENTS events).
@@ -225,8 +296,10 @@ typedef struct PrismRunOptions {
     uint16_t        height;
     uint8_t         raw_arrows;   /* terminal: 1 = arrows go to the focused control's on_key instead of moving focus */
     uint8_t         _pad1[5];
-    const uint8_t*  quit_keys_ptr;/* terminal: raw bytes that quit the loop. NULL ⇒ { 0x03 } (Ctrl-C). A lone
-                                     Escape quits in every mode unless the focused control claims it. */
+    const uint8_t*  quit_keys_ptr;/* terminal: raw bytes that quit the loop. NULL ⇒ { 0x03 } (Ctrl-C); non-NULL with
+                                     quit_keys_len == 0 is a DELIBERATE empty set (Escape-only — the caller opted out
+                                     of the Ctrl-C/`q` default), distinct from NULL. A lone Escape quits in every mode
+                                     unless the focused control claims it. */
     size_t          quit_keys_len;
     const uint8_t*  title_ptr;    /* native mode window title */
     size_t          title_len;
@@ -235,7 +308,8 @@ typedef struct PrismRunOptions {
 } PrismRunOptions;
 /* Blocks until the program quits (terminal: a quit key / unclaimed Esc / prism_tree_request_quit; native:
  * window closed / prism_tree_request_quit). Uses the focus order from prism_tree_set_focus. PRISM_ERR_STATE
- * if re-entered while running. */
+ * if re-entered while running. PRISM_ERR_UNSUPPORTED for a recognized-but-unavailable mode (native on a
+ * non-Windows build). */
 int32_t prism_tree_run(PrismTree* t, PrismControl* root, const PrismRunOptions* opts);
 /* Ask a running loop to end after the current iteration (terminal: a flag the loop checks each pass;
  * native: Window.close). Callable from a callback. PRISM_ERR_STATE if not running. */

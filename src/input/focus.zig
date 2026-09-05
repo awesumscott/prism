@@ -56,10 +56,12 @@ pub const FocusRing = struct {
     /// to the focused control's handler. Returns true if the key was consumed.
     pub fn handleKey(self: *FocusRing, key: u21) bool {
         if (key == '\t') {
+            if (self.items.len == 0) return false; // nothing to move focus TO ⇒ not consumed
             self.move(1);
             return true;
         }
         if (key == 0x19) { // shift-tab (our back-tab code)
+            if (self.items.len == 0) return false;
             self.move(-1);
             return true;
         }
@@ -97,6 +99,13 @@ test "FocusRing: tab cycles focus + routes other keys to the focused control" {
     try testing.expect(b.control.focused);
     try testing.expect(ring.handleKey(0x19)); // Shift-Tab → back to a (wraps)
     try testing.expect(a.control.focused);
+}
+
+test "FocusRing: Tab/Shift-Tab on an EMPTY ring is NOT consumed (nothing to move focus to)" {
+    var ring = FocusRing.init(&.{});
+    try testing.expect(!ring.handleKey('\t'));
+    try testing.expect(!ring.handleKey(0x19));
+    try testing.expect(!ring.handleKey('x')); // no focused control either
 }
 
 test "FocusRing: unlight clears the cue; relight re-asserts it after an external re-init" {

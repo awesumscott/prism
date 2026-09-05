@@ -1,0 +1,10 @@
+/* ── controls — slice 1 (FROZEN; regenerated symbol-for-symbol) — constructors return NULL on failure;
+ *    see prism_tree_last_error ───────────────────────────────────────────────────────────────────── */
+PrismControl* prism_textblock_new(PrismTree* t, const uint8_t* ptr, size_t len);
+int32_t       prism_textblock_set_text(PrismControl* c, const uint8_t* ptr, size_t len); /* PRISM_ERR_STATE while bound */
+int32_t       prism_textblock_get_text(PrismControl* c, const uint8_t** out_ptr, size_t* out_len); /* reads through a bound signal */
+int32_t       prism_textblock_bind_text(PrismControl* c, PrismSignal* str_sig);   /* PRISM_ERR_KIND if not a str signal; PRISM_ERR_FULL at PRISM_MAX_SUBS */
+int32_t       prism_textblock_unbind_text(PrismControl* c);
+int32_t       prism_textblock_set_fg(PrismControl* c, uint8_t color);
+
+
