@@ -1,0 +1,153 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using Prism.Native;
+
+namespace Prism.Controls;
+
+/// <summary>Base of every prism control wrapper. Owns the native handle, the semantic-face setters
+/// common to every kind (Role/Name/Id/SetObserveCap), the generic cap-gated action surface
+/// (AddAction/Invoke), and the up-to-PRISM_MAX_ACTIONS local action-slot table that backs it (see
+/// Native/Trampolines.cs for why a slot, not the verb, is what a trampoline dispatches on).</summary>
+public abstract class Control
+{
+    private readonly Action<Control>?[] _actionSlots = new Action<Control>?[NativeMethods.MaxActions];
+    private protected readonly GCHandle SelfHandle;
+
+    public PrismTree Tree { get; }
+    internal nint Handle { get; }
+
+    private protected unsafe Control(PrismTree tree, nint handle)
+    {
+        Tree = tree ?? throw new ArgumentNullException(nameof(tree));
+        if (handle == 0) throw new PrismException(PrismStatus.Oom, "control constructor returned NULL");
+        Handle = handle;
+
+        SelfHandle = GCHandle.Alloc(this);
+        Tree.TrackHandle(SelfHandle);
+        PrismException.ThrowIfError(NativeMethods.prism_control_set_user(Handle, GCHandle.ToIntPtr(SelfHandle)));
+    }
+
+    public Role Role
+    {
+        set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_control_set_role(Handle, (byte)value)); }
+    }
+
+    public unsafe string Name
+    {
+        set
+        {
+            Tree.CheckThread();
+            var bytes = Encoding.UTF8.GetBytes(value);
+            fixed (byte* p = bytes)
+            {
+                PrismException.ThrowIfError(NativeMethods.prism_control_set_name(Handle, p, (nuint)bytes.Length));
+            }
+        }
+    }
+
+    public unsafe string Id
+    {
+        set
+        {
+            Tree.CheckThread();
+            var bytes = Encoding.UTF8.GetBytes(value);
+            fixed (byte* p = bytes)
+            {
+                PrismException.ThrowIfError(NativeMethods.prism_control_set_id(Handle, p, (nuint)bytes.Length));
+            }
+        }
+    }
+
+    public void SetObserveCap(ushort cap, bool tombstone)
+    {
+        Tree.CheckThread();
+        PrismException.ThrowIfError(NativeMethods.prism_control_set_observe_cap(Handle, cap, (byte)(tombstone ? 1 : 0)));
+    }
+
+    /// <summary>PRISM_STATE_* bits (ControlState). Repaints.</summary>
+    public ControlState State
+    {
+        set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_control_set_state(Handle, (byte)value)); }
+    }
+
+    /// <summary>The cap-set THIS control presents when the user activates it (Enter/Space/click) — a
+    /// Button/Checkbox's own `invoke_caps`. Empty by default, so a cap-gated action can only fire from
+    /// the keyboard/mouse if the control itself presents that cap. Copied by the native side.</summary>
+    public unsafe ushort[] InvokeCaps
+    {
+        set
+        {
+            Tree.CheckThread();
+            fixed (ushort* p = value)
+            {
+                PrismException.ThrowIfError(NativeMethods.prism_control_set_invoke_caps(Handle, p, (nuint)value.Length));
+            }
+        }
+    }
+
+    public unsafe Rect Rect
+    {
+        get
+        {
+            Tree.CheckThread();
+            ushort x, y, w, h;
+            PrismException.ThrowIfError(NativeMethods.prism_control_rect(Handle, &x, &y, &w, &h));
+            return new Rect(x, y, w, h);
+        }
+    }
+
+    /// <summary>Claims the next free action slot (0..PRISM_MAX_ACTIONS-1) for <paramref
+    /// name="callback"/>. Used both by the generic AddAction path and by Button/Checkbox's dedicated
+    /// convenience registrations, which reserve a slot the same way so a single Trampolines dispatch
+    /// mechanism covers every control kind.</summary>
+    private protected int RegisterActionSlot(Action<Control> callback)
+    {
+        for (int i = 0; i < _actionSlots.Length; i++)
+        {
+            if (_actionSlots[i] is null)
+            {
+                _actionSlots[i] = callback;
+                return i;
+            }
+        }
+        throw new PrismException(PrismStatus.Full, $"no free action slot (PRISM_MAX_ACTIONS = {NativeMethods.MaxActions})");
+    }
+
+    internal void InvokeSlot(int slot) => _actionSlots[slot]?.Invoke(this);
+
+    /// <summary>Registers a cap-gated action: prism_control_add_action(verb, cap, trampoline). Verbs
+    /// re-registered on the SAME slot replace their callback at the native layer (header comment); this
+    /// wrapper always claims a fresh local slot, so re-registering the exact same Verb twice on one
+    /// Control consumes two of its four slots — acceptable for slice 1's control set (no control here
+    /// registers the same verb twice).</summary>
+    public unsafe void AddAction(Verb verb, ushort cap, Action<Control> callback)
+    {
+        Tree.CheckThread();
+        int slot = RegisterActionSlot(callback);
+        PrismException.ThrowIfError(NativeMethods.prism_control_add_action(Handle, (byte)verb, cap, Trampolines.ActionFnFor(slot)));
+    }
+
+    /// <summary>Registers a cap-gated action with NO handler — prism_c.h's `fn` MAY be NULL: a
+    /// discoverable action (the semantic wire advertises it) that simply has nothing wired up on the
+    /// managed side (the app_tree.zig "Delete" shape: gated but unhandled until a later slice). Does not
+    /// consume a local action slot (there is no callback to dispatch). Re-registering a control's
+    /// built-in verb (e.g. Checkbox.Toggle) is PRISM_ERR_ARG regardless of whether a handler is given.</summary>
+    public unsafe void AddAction(Verb verb, ushort cap)
+    {
+        Tree.CheckThread();
+        PrismException.ThrowIfError(NativeMethods.prism_control_add_action(Handle, (byte)verb, cap, null));
+    }
+
+    /// <summary>Drives a verb the way an agent would: prism_control_invoke, cap-checked
+    /// (PRISM_ERR_DENIED / PRISM_ERR_NOT_FOUND). Rethrows any exception a callback fired during this
+    /// call parked on the tree (c-abi.md §4).</summary>
+    public unsafe void Invoke(Verb verb, params ushort[] caps)
+    {
+        Tree.CheckThread();
+        fixed (ushort* p = caps)
+        {
+            PrismException.ThrowIfError(NativeMethods.prism_control_invoke(Handle, (byte)verb, p, (nuint)caps.Length));
+        }
+        Tree.RethrowIfParked();
+    }
+}
