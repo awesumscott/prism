@@ -1,5 +1,5 @@
 // ── TextBlock ───────────────────────────────────────────────────────────────────────────────────────
-export fn prism_textblock_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize) callconv(.c) ?*cabi.PrismControl {
+pub export fn prism_textblock_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     if (len > 0 and ptr == null) {
         tree.last_error = cabi.PRISM_ERR_NULL;
@@ -24,7 +24,7 @@ export fn prism_textblock_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize
     tree.last_error = cabi.PRISM_OK;
     return @ptrCast(node);
 }
-export fn prism_textblock_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+pub export fn prism_textblock_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
     // R5 (cabi review 01M1SQ5S3P): a bound TextBlock's displayed text is the SIGNAL's value
@@ -38,7 +38,7 @@ export fn prism_textblock_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8, le
     tb.control.invalidate(.measure);
     return cabi.PRISM_OK;
 }
-export fn prism_textblock_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
+pub export fn prism_textblock_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
     const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
@@ -49,7 +49,7 @@ export fn prism_textblock_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]const 
     ol.* = txt.len;
     return cabi.PRISM_OK;
 }
-export fn prism_textblock_bind_text(c: ?*cabi.PrismControl, str_sig: ?*cabi.PrismSignal) callconv(.c) i32 {
+pub export fn prism_textblock_bind_text(c: ?*cabi.PrismControl, str_sig: ?*cabi.PrismSignal) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(str_sig) orelse return cabi.PRISM_ERR_NULL;
@@ -69,14 +69,14 @@ export fn prism_textblock_bind_text(c: ?*cabi.PrismControl, str_sig: ?*cabi.Pris
     ctrl.invalidate(.measure);
     return cabi.PRISM_OK;
 }
-export fn prism_textblock_unbind_text(c: ?*cabi.PrismControl) callconv(.c) i32 {
+pub export fn prism_textblock_unbind_text(c: ?*cabi.PrismControl) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
     node.body.textblock.unbind();
     node.control().invalidate(.measure); // BUG-3 — see bind_text's comment
     return cabi.PRISM_OK;
 }
-export fn prism_textblock_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
+pub export fn prism_textblock_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
     const col = cabi.checkedEnum(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;

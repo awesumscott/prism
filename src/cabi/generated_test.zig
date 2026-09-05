@@ -1,0 +1,460 @@
+//! GENERATED — do not hand-edit. Produced by `tools/gen-cabi.zig` from `src/cabi/spec.zig`
+//! (c-abi.md §12, tracker 01M1ST89S) — mechanical per-control tests for every NON-FROZEN spec
+//! entry (the five frozen slice-1 controls keep their hand-ported tests in `cabi_test.zig`
+//! instead — their bodies are stored verbatim templates, not derived, so a mechanical emitter has
+//! nothing to walk for them). `zig build cabi-check` fails the build if this file drifts from a
+//! fresh run.
+
+const std = @import("std");
+const testing = std.testing;
+const cabi = @import("cabi.zig");
+const generated = @import("generated.zig");
+
+fn newTree() cabi.Tree {
+    return cabi.Tree.initWith(testing.allocator);
+}
+fn treePtr(tree: *cabi.Tree) ?*cabi.PrismTree {
+    return @ptrCast(tree);
+}
+/// Concatenate every row `[0, h)` into one buffer for a before/after content comparison --
+/// the round-trip evidence for a setter/bind with no `get` export in the table's vocabulary.
+fn snapshotRows(t: ?*cabi.PrismTree, h: u16, buf: []u8) usize {
+    var total: usize = 0;
+    var y: u16 = 0;
+    while (y < h) : (y += 1) {
+        var row: [128]u8 = undefined;
+        var row_len: usize = 0;
+        if (cabi.prism_tree_row_text(t, y, &row, row.len, &row_len) != cabi.PRISM_OK) continue;
+        const take = @min(row_len, buf.len - total);
+        @memcpy(buf[total..][0..take], row[0..take]);
+        total += take;
+    }
+    return total;
+}
+
+test "generated: prism_avatar_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_avatar_new(t, "x", 1).?;
+    _ = ctrl;
+}
+
+test "generated: prism_spinner_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_spinner_new(t).?;
+    _ = ctrl;
+}
+
+test "generated: prism_progressbar_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_progressbar_new(t, "x", 1).?;
+    _ = ctrl;
+}
+
+test "generated: progressbar's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_progressbar_set_value(other, 0));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_progressbar_bind_value(other, null));
+}
+
+test "generated: prism_progressbar_set_value round trip (rendered output changes)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_progressbar_new(t, "x", 1).?;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_progressbar_set_value(ctrl, 0.9));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen]));
+}
+
+test "generated: prism_progressbar_bind_value then a signal set repaints" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_progressbar_new(t, "x", 1).?;
+    const sig = cabi.prism_signal_f32_new(t, 0.1).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_progressbar_bind_value(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_f32_set(sig, 0.9));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered
+}
+
+test "generated: prism_slider_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_slider_new(t, 0, 1, 0.1, 0.5).?;
+    _ = ctrl;
+}
+
+test "generated: slider's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_slider_set_value(other, 0));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_slider_bind_value(other, null));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_slider_on_change(other, null));
+}
+
+test "generated: prism_slider_set_value round trip (rendered output changes)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_slider_new(t, 0, 1, 0.1, 0.5).?;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_slider_set_value(ctrl, 0.9));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen]));
+}
+
+test "generated: prism_slider_bind_value then a signal set repaints" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_slider_new(t, 0, 1, 0.1, 0.5).?;
+    const sig = cabi.prism_signal_f32_new(t, 0.1).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_slider_bind_value(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_f32_set(sig, 0.9));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered
+}
+
+test "generated: prism_slider_on_change registers cleanly" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_slider_new(t, 0, 1, 0.1, 0.5).?;
+    var hits: u32 = 0;
+    const Impl = struct {
+        fn cb(_: ?*cabi.PrismControl, _: f32, ctx: ?*anyopaque) callconv(.c) void {
+            const p: *u32 = @ptrCast(@alignCast(ctx.?));
+            p.* += 1;
+        }
+    };
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_slider_on_change(ctrl, Impl.cb));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_control_set_user(ctrl, &hits));
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_slider_set_value(ctrl, 0.9));
+    try testing.expectEqual(@as(u32, 1), hits);
+}
+
+test "generated: prism_scrollbar_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_scrollbar_new(t, 0).?;
+    _ = ctrl;
+}
+
+test "generated: scrollbar's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_scrollbar_set_value(other, 0));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_scrollbar_bind_value(other, null));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_scrollbar_on_change(other, null));
+}
+
+test "generated: prism_scrollbar_set_value round trip (rendered output changes)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_scrollbar_new(t, 0).?;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_scrollbar_set_value(ctrl, 0.9));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen]));
+}
+
+test "generated: prism_scrollbar_bind_value then a signal set repaints" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_scrollbar_new(t, 0).?;
+    const sig = cabi.prism_signal_f32_new(t, 0.1).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_scrollbar_bind_value(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_f32_set(sig, 0.9));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered
+}
+
+test "generated: prism_scrollbar_on_change registers cleanly" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_scrollbar_new(t, 0).?;
+    var hits: u32 = 0;
+    const Impl = struct {
+        fn cb(_: ?*cabi.PrismControl, _: f32, ctx: ?*anyopaque) callconv(.c) void {
+            const p: *u32 = @ptrCast(@alignCast(ctx.?));
+            p.* += 1;
+        }
+    };
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_scrollbar_on_change(ctrl, Impl.cb));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_control_set_user(ctrl, &hits));
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_scrollbar_set_value(ctrl, 0.9));
+    try testing.expectEqual(@as(u32, 1), hits);
+}
+
+test "generated: prism_stepper_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_stepper_new(t, 5, 1).?;
+    _ = ctrl;
+}
+
+test "generated: stepper's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_stepper_set_current(other, 0));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_stepper_bind_step(other, null));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_stepper_on_change(other, null));
+}
+
+test "generated: prism_stepper_set_current round trip (rendered output changes)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_stepper_new(t, 5, 1).?;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_stepper_set_current(ctrl, 3));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    _ = blen; // color-only change (or no current .color spec) -- no glyph-observable round trip; painted=1 above is the assertion
+}
+
+test "generated: prism_stepper_bind_step then a signal set repaints" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_stepper_new(t, 5, 1).?;
+    const sig = cabi.prism_signal_u32_new(t, 1).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_stepper_bind_step(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_u32_set(sig, 3));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; painted=1 above is the assertion
+}
+
+test "generated: prism_stepper_on_change registers cleanly" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_stepper_new(t, 5, 1).?;
+    var hits: u32 = 0;
+    const Impl = struct {
+        fn cb(_: ?*cabi.PrismControl, _: u32, ctx: ?*anyopaque) callconv(.c) void {
+            const p: *u32 = @ptrCast(@alignCast(ctx.?));
+            p.* += 1;
+        }
+    };
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_stepper_on_change(ctrl, Impl.cb));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_control_set_user(ctrl, &hits));
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_stepper_set_current(ctrl, 3));
+    try testing.expectEqual(@as(u32, 1), hits);
+}
+
+test "generated: prism_calendar_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_calendar_new(t, 2024, 1).?;
+    _ = ctrl;
+}
+
+test "generated: calendar's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_calendar_bind_day(other, null));
+}
+
+test "generated: prism_calendar_bind_day then a signal set repaints" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_calendar_new(t, 2024, 1).?;
+    const sig = cabi.prism_signal_u8_new(t, 5).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_calendar_bind_day(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_u8_set(sig, 20));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; painted=1 above is the assertion
+}
+
+test "generated: prism_groupbox_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const child_h = generated.prism_textblock_new(t, "P", 1).?;
+    const ctrl = generated.prism_groupbox_new(t, "x", 1, child_h).?;
+    _ = ctrl;
+}
+
+test "generated: prism_mount_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_mount_new(t, null).?;
+    _ = ctrl;
+}
+
+test "generated: mount's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_mount_set_child(other, null));
+}
+
+test "generated: prism_mount_set_child round trip (rendered output changes)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_mount_new(t, null).?;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    const rt_h = generated.prism_textblock_new(t, "ZZ", 2).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_mount_set_child(ctrl, rt_h));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen]));
+}
+
+test "generated: prism_canvas_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_canvas_new(t, null, 0).?;
+    _ = ctrl;
+}
+
+test "generated: prism_splitview_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const first_h = generated.prism_textblock_new(t, "P", 1).?;
+    const second_h = generated.prism_textblock_new(t, "Q", 1).?;
+    const ctrl = generated.prism_splitview_new(t, first_h, second_h).?;
+    _ = ctrl;
+}
+
+test "generated: splitview's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_splitview_set_ratio(other, 0));
+}
+
+test "generated: prism_splitview_set_ratio round trip (rendered output changes)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const first_h = generated.prism_textblock_new(t, "P", 1).?;
+    const second_h = generated.prism_textblock_new(t, "Q", 1).?;
+    const ctrl = generated.prism_splitview_new(t, first_h, second_h).?;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_splitview_set_ratio(ctrl, 0.9));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen]));
+}
+
+test "generated: prism_windowleaf_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_windowleaf_new(t, 1, 1).?;
+    _ = ctrl;
+}
+
+test "generated: prism_tag_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_tag_new(t, "x", 1).?;
+    _ = ctrl;
+}
+
+test "generated: prism_separator_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_separator_new(t, 0).?;
+    _ = ctrl;
+}
+

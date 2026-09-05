@@ -865,4 +865,8 @@ test {
     // test block — its `export fn`s are retained regardless, but Zig's test collector only walks
     // `test {}` blocks it can SEE from a referenced file).
     _ = generated;
+    // The 20 tests ported from the pre-split monolithic cabi.zig (01M1ST89S) + the per-fix and
+    // generator-emitted mechanical tests.
+    _ = @import("cabi_test.zig");
+    _ = @import("generated_test.zig");
 }

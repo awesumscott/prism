@@ -325,7 +325,7 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    }
         \\};
         \\
-        \\export fn prism_control_set_invoke_caps(c: ?*cabi.PrismControl, caps: ?[*]const u16, n: usize) callconv(.c) i32 {
+        \\pub export fn prism_control_set_invoke_caps(c: ?*cabi.PrismControl, caps: ?[*]const u16, n: usize) callconv(.c) i32 {
         \\    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
         \\    if (node.kind != .button and node.kind != .checkbox) return cabi.PRISM_ERR_KIND;
         \\    if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
@@ -537,6 +537,293 @@ pub fn writeNativeMethodsGenerated(alloc: std.mem.Allocator) ![]u8 {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
+// ── generated_test.zig — mechanical per-control tests (01M1ST89S) ────────────────────────────────────
+// Every non-frozen spec'd control gets: ctor non-NULL; a combined wrong-kind check over every typed
+// export it has (setter/bind/callback — every one of those checks `node.kind` BEFORE touching its other
+// args, so a placeholder 0/null value is safe for the kind check regardless of the arg's real type);
+// each setter's round trip (no `get` export exists in the table's vocabulary, so the round trip is
+// OBSERVED via layout + row_text before/after, the same seam the bind test below already uses — proves
+// the value actually took effect, not just that the call returned PRISM_OK); each bind's
+// bind-then-signal-set-repaints contract (painted=1, and — except `calendar`, whose day highlight is
+// COLOR-only so no glyph changes — the rendered row differs); each callback registers cleanly and, when
+// the SAME control also has a matching-kind setter (every current callback control does), fires exactly
+// once on a REAL value change (docs/debugging.md §Diagnostic integrity: able to fail, not just able to
+// return PRISM_OK).
+//
+// Ctor argument values are picked PURELY from (ArgKind, occurrence-within-this-control's-ctor) — never
+// from the control's NAME — so a future spec entry (the sibling lane's ~17 more class-A controls, "the
+// SAME shapes with different field names" per c-abi.md §12) gets a working generated test with no
+// changes needed here. The occurrence-indexed sequences (f32: 0, 1, 0.1, 0.5; u32_as_usize: 5, 1) exist
+// because today's table has two SAME-kind ctor args on one control each (Slider's min/max/step/value;
+// Stepper's step_count/current) that need DISTINCT, ORDERED values — a single constant would construct
+// a degenerate control (min==max, or a step index that can never move) and silently break the round-trip
+// assertion below it.
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+
+fn setterArgTy(k: spec.SetterKind) []const u8 {
+    return switch (k) {
+        .f32 => "f32",
+        .u32_as_usize => "u32",
+        .color => "u8",
+        .child_opt => "?*cabi.PrismControl",
+    };
+}
+/// Placeholder value for the WRONG-KIND check only — every setter/bind/callback shim checks
+/// `node.kind` before it does anything else with this argument, so its actual value never matters.
+fn setterPlaceholder(k: spec.SetterKind) []const u8 {
+    return switch (k) {
+        .f32, .u32_as_usize, .color => "0",
+        .child_opt => "null",
+    };
+}
+/// The CHANGED value a round-trip test writes (distinct from every ctor-sequence value above, and
+/// within every current control's own clamp range — c-abi.md §6/§12).
+fn setterChangedLiteral(k: spec.SetterKind) []const u8 {
+    return switch (k) {
+        .f32 => "0.9",
+        .u32_as_usize => "3",
+        .color => "0", // no current spec uses .color; no glyph-observable round trip for a color write
+        .child_opt => unreachable, // child_opt supplies its OWN handle variable — see emitSetterRoundTrip
+    };
+}
+fn cbValueTy(k: spec.CbKind) []const u8 {
+    return switch (k) {
+        .bool_u8 => "u8",
+        .u32 => "u32",
+        .f32 => "f32",
+    };
+}
+
+/// Emit ctor-arg setup statements (child handles) + the ctor call itself, binding the result to
+/// `var_name` via `.?` (a NULL ctor return panics the test loudly — the same "must be able to fail"
+/// shape `cabi_test.zig`'s ported tests already use throughout).
+fn emitCtorSetupAndCall(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, var_name: []const u8) !void {
+    var f32_i: usize = 0;
+    var usize_i: usize = 0;
+    var child_i: usize = 0;
+    const child_labels = [_][]const u8{ "P", "Q", "R", "S" };
+    var args_buf = Buf.empty;
+    defer args_buf.deinit(alloc);
+    var first = true;
+    for (s.ctor) |a| {
+        if (!first) try raw(alloc, &args_buf, ", ");
+        first = false;
+        switch (a.kind) {
+            .str => try raw(alloc, &args_buf, "\"x\", 1"),
+            .u8 => try raw(alloc, &args_buf, "1"),
+            .u16 => try raw(alloc, &args_buf, "2024"),
+            .u32 => try raw(alloc, &args_buf, "1"),
+            .u32_as_usize => {
+                const seq = [_][]const u8{ "5", "1" };
+                try raw(alloc, &args_buf, seq[usize_i % seq.len]);
+                usize_i += 1;
+            },
+            .f32 => {
+                const seq = [_][]const u8{ "0", "1", "0.1", "0.5" };
+                try raw(alloc, &args_buf, seq[f32_i % seq.len]);
+                f32_i += 1;
+            },
+            .u8_enum => try raw(alloc, &args_buf, "0"),
+            .child => {
+                try w(alloc, buf, "    const {s}_h = generated.prism_textblock_new(t, \"{s}\", 1).?;\n", .{ a.name, child_labels[child_i % child_labels.len] });
+                child_i += 1;
+                try w(alloc, &args_buf, "{s}_h", .{a.name});
+            },
+            .child_opt => try raw(alloc, &args_buf, "null"),
+            .children => try raw(alloc, &args_buf, "null, 0"),
+        }
+    }
+    try w(alloc, buf, "    const {s} = generated.prism_{s}_new(t{s}{s}).?;\n", .{
+        var_name,
+        s.name,
+        if (s.ctor.len > 0) @as([]const u8, ", ") else @as([]const u8, ""),
+        args_buf.items,
+    });
+}
+
+fn emitCtorTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
+    try w(alloc, buf, "test \"generated: prism_{s}_new returns non-NULL\" {{\n", .{s.name});
+    try raw(alloc, buf, "    var tree = newTree();\n    defer tree.deinit();\n    const t = treePtr(&tree);\n");
+    try emitCtorSetupAndCall(alloc, buf, s, "ctrl");
+    try raw(alloc, buf, "    _ = ctrl;\n}\n\n");
+}
+
+fn emitKindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
+    if (s.setters.len == 0 and s.binds.len == 0 and s.callbacks.len == 0) return;
+    try w(alloc, buf, "test \"generated: {s}'s typed exports return PRISM_ERR_KIND on a wrong-kind handle\" {{\n", .{s.name});
+    try raw(alloc, buf, "    var tree = newTree();\n    defer tree.deinit();\n    const t = treePtr(&tree);\n");
+    if (std.mem.eql(u8, s.name, "avatar")) {
+        try raw(alloc, buf, "    const other = generated.prism_spinner_new(t).?;\n");
+    } else {
+        try raw(alloc, buf, "    const other = generated.prism_avatar_new(t, \"Z\", 1).?;\n");
+    }
+    for (s.setters) |st| {
+        try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_{s}_set_{s}(other, {s}));\n", .{ s.name, st.suffix, setterPlaceholder(st.kind) });
+    }
+    for (s.binds) |b| {
+        try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_{s}_bind_{s}(other, null));\n", .{ s.name, b.suffix });
+    }
+    for (s.callbacks) |cb| {
+        try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_{s}_on_{s}(other, null));\n", .{ s.name, cb.suffix });
+    }
+    try raw(alloc, buf, "}\n\n");
+}
+
+/// Controls whose bound/set field visibly changes ONLY by fg color (the glyphs stay identical) —
+/// `row_text` reads plain UTF-8 glyphs, never color, so no row-diff assertion can ever pass for these:
+/// `Calendar.selected_day` recolors the same digit; `Stepper.current` recolors the same circled-digit/
+/// connector glyphs without adding the bracket its own doc comment describes (verified against
+/// `renderFn` — a real gap, filed separately, not this emitter's to fix). `painted == 1` is still
+/// asserted unconditionally; only the stronger row-diff check is skipped for these two.
+fn isColorOnlyRender(name: []const u8) bool {
+    return std.mem.eql(u8, name, "calendar") or std.mem.eql(u8, name, "stepper");
+}
+
+// Layout size shared by every round-trip/bind mechanical test: tall enough (not just wide) that a
+// VERTICAL control with row-based positioning (ScrollBar's vertical thumb travels `r.h - 2` rows) has
+// real resolution to move between the two test values — at h=3 a vertical ScrollBar's 1-row track can
+// only ever show the thumb in the same place, which is a geometry artifact, not evidence the setter/bind
+// did nothing (measured: h=3 false-failed prism_scrollbar_set_value's round trip before this fix).
+const TEST_LAYOUT_W = 24;
+const TEST_LAYOUT_H = 12;
+
+fn emitSetterRoundTrip(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, st: spec.Setter) !void {
+    try w(alloc, buf, "test \"generated: prism_{s}_set_{s} round trip (rendered output changes)\" {{\n", .{ s.name, st.suffix });
+    try raw(alloc, buf, "    var tree = newTree();\n    defer tree.deinit();\n    const t = treePtr(&tree);\n");
+    try emitCtorSetupAndCall(alloc, buf, s, "ctrl");
+    try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, {d}, {d}));\n", .{ TEST_LAYOUT_W, TEST_LAYOUT_H });
+    try w(alloc, buf, "    var before: [512]u8 = undefined;\n    const blen = snapshotRows(t, {d}, &before);\n", .{TEST_LAYOUT_H});
+    if (st.kind == .child_opt) {
+        try raw(alloc, buf, "    const rt_h = generated.prism_textblock_new(t, \"ZZ\", 2).?;\n");
+        try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_set_{s}(ctrl, rt_h));\n", .{ s.name, st.suffix });
+    } else {
+        try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_set_{s}(ctrl, {s}));\n", .{ s.name, st.suffix, setterChangedLiteral(st.kind) });
+    }
+    try raw(alloc, buf, "    var painted: u8 = 0;\n    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));\n    try testing.expectEqual(@as(u8, 1), painted);\n");
+    if (st.kind == .color or isColorOnlyRender(s.name)) {
+        try raw(alloc, buf, "    _ = blen; // color-only change (or no current .color spec) -- no glyph-observable round trip; painted=1 above is the assertion\n");
+    } else {
+        try w(alloc, buf, "    var after: [512]u8 = undefined;\n    const alen = snapshotRows(t, {d}, &after);\n    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen]));\n", .{TEST_LAYOUT_H});
+    }
+    try raw(alloc, buf, "}\n\n");
+}
+
+fn emitBindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spec.Bind) !void {
+    try w(alloc, buf, "test \"generated: prism_{s}_bind_{s} then a signal set repaints\" {{\n", .{ s.name, b.suffix });
+    try raw(alloc, buf, "    var tree = newTree();\n    defer tree.deinit();\n    const t = treePtr(&tree);\n");
+    try emitCtorSetupAndCall(alloc, buf, s, "ctrl");
+    const tag = bindKindTag(b.kind);
+    const init_lit: []const u8, const changed_lit: []const u8 = switch (b.kind) {
+        .str => .{ "\"a\", 1", "\"bb\", 2" },
+        .u8 => .{ "5", "20" },
+        .u32 => .{ "1", "3" },
+        .f32 => .{ "0.1", "0.9" },
+    };
+    try w(alloc, buf, "    const sig = cabi.prism_signal_{s}_new(t, {s}).?;\n", .{ tag, init_lit });
+    try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_bind_{s}(ctrl, sig));\n", .{ s.name, b.suffix });
+    try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, {d}, {d}));\n", .{ TEST_LAYOUT_W, TEST_LAYOUT_H });
+    try w(alloc, buf, "    var before: [512]u8 = undefined;\n    const blen = snapshotRows(t, {d}, &before);\n", .{TEST_LAYOUT_H});
+    try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_{s}_set(sig, {s}));\n", .{ tag, changed_lit });
+    try raw(alloc, buf, "    var painted: u8 = 0;\n    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));\n    try testing.expectEqual(@as(u8, 1), painted);\n");
+    if (isColorOnlyRender(s.name)) {
+        try raw(alloc, buf, "    _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; painted=1 above is the assertion\n");
+    } else {
+        try w(alloc, buf, "    var after: [512]u8 = undefined;\n    const alen = snapshotRows(t, {d}, &after);\n    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered\n", .{TEST_LAYOUT_H});
+    }
+    try raw(alloc, buf, "}\n\n");
+}
+
+fn emitCallbackTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, cb: spec.Callback) !void {
+    try w(alloc, buf, "test \"generated: prism_{s}_on_{s} registers cleanly\" {{\n", .{ s.name, cb.suffix });
+    try raw(alloc, buf, "    var tree = newTree();\n    defer tree.deinit();\n    const t = treePtr(&tree);\n");
+    try emitCtorSetupAndCall(alloc, buf, s, "ctrl");
+    try raw(alloc, buf, "    var hits: u32 = 0;\n");
+    try w(alloc, buf,
+        \\    const Impl = struct {{
+        \\        fn cb(_: ?*cabi.PrismControl, _: {s}, ctx: ?*anyopaque) callconv(.c) void {{
+        \\            const p: *u32 = @ptrCast(@alignCast(ctx.?));
+        \\            p.* += 1;
+        \\        }}
+        \\    }};
+        \\
+    , .{cbValueTy(cb.kind)});
+    try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_on_{s}(ctrl, Impl.cb));\n", .{ s.name, cb.suffix });
+    try raw(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_control_set_user(ctrl, &hits));\n");
+    // A matching-kind setter on the SAME control (every current callback control has one) proves the
+    // callback actually FIRES, not just that registration returned PRISM_OK (docs/debugging.md
+    // §Diagnostic integrity — a check with no reachable failing path reads as coverage while proving
+    // nothing). A future callback-only control (none exist today) falls back to the registration-only
+    // check below instead of a compile error.
+    var fired = false;
+    for (s.setters) |st| {
+        const compatible = switch (cb.kind) {
+            .f32 => st.kind == .f32,
+            .u32 => st.kind == .u32_as_usize,
+            .bool_u8 => false,
+        };
+        if (compatible) {
+            try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_set_{s}(ctrl, {s}));\n", .{ s.name, st.suffix, setterChangedLiteral(st.kind) });
+            try raw(alloc, buf, "    try testing.expectEqual(@as(u32, 1), hits);\n");
+            fired = true;
+            break;
+        }
+    }
+    if (!fired) try raw(alloc, buf, "    _ = &hits; // no matching-kind setter on this control to trigger a real change -- registration-only check\n");
+    try raw(alloc, buf, "}\n\n");
+}
+
+pub fn writeGeneratedTestZig(alloc: std.mem.Allocator) ![]u8 {
+    var buf = Buf.empty;
+    defer buf.deinit(alloc);
+    try raw(alloc, &buf,
+        \\//! GENERATED — do not hand-edit. Produced by `tools/gen-cabi.zig` from `src/cabi/spec.zig`
+        \\//! (c-abi.md §12, tracker 01M1ST89S) — mechanical per-control tests for every NON-FROZEN spec
+        \\//! entry (the five frozen slice-1 controls keep their hand-ported tests in `cabi_test.zig`
+        \\//! instead — their bodies are stored verbatim templates, not derived, so a mechanical emitter has
+        \\//! nothing to walk for them). `zig build cabi-check` fails the build if this file drifts from a
+        \\//! fresh run.
+        \\
+        \\const std = @import("std");
+        \\const testing = std.testing;
+        \\const cabi = @import("cabi.zig");
+        \\const generated = @import("generated.zig");
+        \\
+        \\fn newTree() cabi.Tree {
+        \\    return cabi.Tree.initWith(testing.allocator);
+        \\}
+        \\fn treePtr(tree: *cabi.Tree) ?*cabi.PrismTree {
+        \\    return @ptrCast(tree);
+        \\}
+        \\/// Concatenate every row `[0, h)` into one buffer for a before/after content comparison --
+        \\/// the round-trip evidence for a setter/bind with no `get` export in the table's vocabulary.
+        \\fn snapshotRows(t: ?*cabi.PrismTree, h: u16, buf: []u8) usize {
+        \\    var total: usize = 0;
+        \\    var y: u16 = 0;
+        \\    while (y < h) : (y += 1) {
+        \\        var row: [128]u8 = undefined;
+        \\        var row_len: usize = 0;
+        \\        if (cabi.prism_tree_row_text(t, y, &row, row.len, &row_len) != cabi.PRISM_OK) continue;
+        \\        const take = @min(row_len, buf.len - total);
+        \\        @memcpy(buf[total..][0..take], row[0..take]);
+        \\        total += take;
+        \\    }
+        \\    return total;
+        \\}
+        \\
+        \\
+    );
+    inline for (specs) |s| {
+        if (s.frozen) continue;
+        try emitCtorTest(alloc, &buf, s);
+        try emitKindTest(alloc, &buf, s);
+        for (s.setters) |st| try emitSetterRoundTrip(alloc, &buf, s, st);
+        for (s.binds) |b| try emitBindTest(alloc, &buf, s, b);
+        for (s.callbacks) |cb| try emitCallbackTest(alloc, &buf, s, cb);
+    }
+    return buf.toOwnedSlice(alloc);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
 // ── driver ─────────────────────────────────────────────────────────────────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
 fn writeFile(io: std.Io, path: []const u8, contents: []const u8) !void {
@@ -575,20 +862,25 @@ pub fn main(init: std.process.Init) !void {
     defer alloc.free(header);
     const native_methods = try writeNativeMethodsGenerated(alloc);
     defer alloc.free(native_methods);
+    const gen_test_zig = try writeGeneratedTestZig(alloc);
+    defer alloc.free(gen_test_zig);
 
     if (std.mem.eql(u8, mode, "write")) {
         const gen_zig_path = args.next() orelse return error.MissingArg;
         const header_path = args.next() orelse return error.MissingArg;
         const native_methods_path = args.next() orelse return error.MissingArg;
+        const gen_test_zig_path = args.next() orelse return error.MissingArg;
         try writeFile(io, gen_zig_path, gen_zig);
         try writeFile(io, header_path, header);
         try writeFile(io, native_methods_path, native_methods);
+        try writeFile(io, gen_test_zig_path, gen_test_zig);
         return;
     } else if (std.mem.eql(u8, mode, "check")) {
         const tmp_dir = args.next() orelse return error.MissingArg;
         const gen_zig_real = args.next() orelse return error.MissingArg;
         const header_real = args.next() orelse return error.MissingArg;
         const native_methods_real = args.next() orelse return error.MissingArg;
+        const gen_test_zig_real = args.next() orelse return error.MissingArg;
 
         try std.Io.Dir.cwd().createDirPath(io, tmp_dir);
         const tmp_gen_zig = try std.fs.path.join(alloc, &.{ tmp_dir, "generated.zig" });
@@ -597,9 +889,12 @@ pub fn main(init: std.process.Init) !void {
         defer alloc.free(tmp_header);
         const tmp_native_methods = try std.fs.path.join(alloc, &.{ tmp_dir, "NativeMethods.Generated.cs" });
         defer alloc.free(tmp_native_methods);
+        const tmp_gen_test_zig = try std.fs.path.join(alloc, &.{ tmp_dir, "generated_test.zig" });
+        defer alloc.free(tmp_gen_test_zig);
         try writeFile(io, tmp_gen_zig, gen_zig);
         try writeFile(io, tmp_header, header);
         try writeFile(io, tmp_native_methods, native_methods);
+        try writeFile(io, tmp_gen_test_zig, gen_test_zig);
 
         var any_diff = false;
         if (try filesDiffer(io, tmp_gen_zig, gen_zig_real, alloc)) {
@@ -612,6 +907,10 @@ pub fn main(init: std.process.Init) !void {
         }
         if (try filesDiffer(io, tmp_native_methods, native_methods_real, alloc)) {
             std.debug.print("cabi-check: DRIFT in {s}\n", .{native_methods_real});
+            any_diff = true;
+        }
+        if (try filesDiffer(io, tmp_gen_test_zig, gen_test_zig_real, alloc)) {
+            std.debug.print("cabi-check: DRIFT in {s}\n", .{gen_test_zig_real});
             any_diff = true;
         }
         if (any_diff) {

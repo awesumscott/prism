@@ -1,5 +1,5 @@
 // ── Button ──────────────────────────────────────────────────────────────────────────────────────────
-export fn prism_button_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize) callconv(.c) ?*cabi.PrismControl {
+pub export fn prism_button_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     if (len > 0 and ptr == null) {
         tree.last_error = cabi.PRISM_ERR_NULL;
@@ -26,7 +26,7 @@ export fn prism_button_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize) c
     tree.last_error = cabi.PRISM_OK;
     return @ptrCast(node);
 }
-export fn prism_button_on_click(c: ?*cabi.PrismControl, fn_: ?cabi.PrismActionFn) callconv(.c) i32 {
+pub export fn prism_button_on_click(c: ?*cabi.PrismControl, fn_: ?cabi.PrismActionFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .button) return cabi.PRISM_ERR_KIND;
     return cabi.addAction(node, @intFromEnum(prism.Verb.invoke), cabi.PRISM_CAP_PUBLIC, fn_);
