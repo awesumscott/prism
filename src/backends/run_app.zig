@@ -196,7 +196,19 @@ pub fn runApp(buildTree: *const fn (std.mem.Allocator) anyerror!*prism.Control, 
     else
         std.heap.page_allocator;
     const root = try buildTree(alloc);
+    try runRoot(alloc, root, opts);
+}
 
+/// Drive an ALREADY-BUILT root through the chosen projection — the c-abi.md §1 extraction: `runApp` is
+/// now just `buildTree` + this. A prebuilt root is exactly what the C ABI (`cabi.zig`'s `prism_tree_run`)
+/// hands in: its tree is built incrementally through the C surface, never through a `buildTree` callback,
+/// so it needs the dispatch half of `runApp` without the "build a tree from an allocator" half. Smuggling
+/// a prebuilt root through `buildTree`'s `fn(Allocator) !*Control` shape via a global was the rejected
+/// alternative (c-abi.md "Rejected": hidden state to satisfy a signature) — this extraction is the
+/// signature fix instead. `alloc` is used only by the hosted `else` arm's `modeFromArgs` (when
+/// `opts.args` is set) and `runWindow`'s render-to-buffer path; freestanding never references it (same
+/// as `runApp` never did).
+pub fn runRoot(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !void {
     // Comptime-split the whole dispatch, not just the `.terminal` arm: on freestanding, `modeFromArgs`
     // (std.process.Args iteration → std.Io internals) and the hosted projections (`runWindow`/`runNative`/
     // `runSemantic` — std.debug/std allocation underneath) must never be ANALYZED, not merely never run —
@@ -204,6 +216,7 @@ pub fn runApp(buildTree: *const fn (std.mem.Allocator) anyerror!*prism.Control, 
     // freestanding target (same wall as `page_allocator` above; broke the -Dar9285probe user-ELF set).
     // The hosted half is the explicit `else` arm (not code after an early `return`) so the elision is
     // structural: a future hosted-only statement cannot be hoisted above the guard by accident.
+    // UNCHANGED from `runApp`'s old inline body — this is a pure extraction, not a behavior change.
     if (builtin.os.tag == .freestanding) {
         switch (opts.mode) {
             .terminal => try runEnixTerminal(root, opts),
