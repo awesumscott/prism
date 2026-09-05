@@ -1,4 +1,4 @@
-export fn prism_stackpanel_new(t: ?*cabi.PrismTree, orientation: u8, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
+pub export fn prism_stackpanel_new(t: ?*cabi.PrismTree, orientation: u8, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     const orient = cabi.checkedEnum(prism.Orientation, orientation) orelse {
         tree.last_error = cabi.PRISM_ERR_ARG;

@@ -1,4 +1,4 @@
-export fn prism_border_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
+pub export fn prism_border_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     const child_ctrl = cabi.parentOneChild(tree, child_h) catch |err| {
         tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
@@ -19,7 +19,7 @@ export fn prism_border_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl) ca
     tree.last_error = cabi.PRISM_OK;
     return @ptrCast(node);
 }
-export fn prism_border_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
+pub export fn prism_border_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .border) return cabi.PRISM_ERR_KIND;
     const col = cabi.checkedEnum(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;

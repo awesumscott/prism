@@ -1,0 +1,762 @@
+//! The 20 host-unit tests that pre-dated the generator split (01M1ST89S — dropped by the
+//! `cabi.zig`/`generated.zig` split, tracker evidence: `git show d12f47ae:annex/prism/src/cabi/cabi.zig
+//! | grep -c 'test "'` = 20 vs 0 on the tree the split landed). Ported verbatim from that commit's
+//! `cabi.zig` (its tests lived at the bottom of the monolithic file, calling every export fn directly as
+//! a Zig function in the SAME file) into this file, now a THIRD file alongside the split: every export
+//! this file calls that moved into `generated.zig` is referenced through `generated.<name>` and every one
+//! that stayed in `cabi.zig` through `cabi.<name>`.
+//!
+//! Referenced from `cabi.zig`'s `test {}` block (`_ = @import("cabi_test.zig");`) so Zig's test
+//! collector — which only walks `test {}` blocks it can SEE from a referenced file — picks these up.
+//! Every test runs under `std.testing.allocator` so a leak fails the test (docs/debugging.md
+//! §Diagnostic integrity).
+//!
+//! Test-seam fix landed alongside this file: the five FROZEN controls' `generated.zig` export fns
+//! (`prism_textblock_*`, `prism_button_*`, `prism_checkbox_*`, `prism_stackpanel_new`, `prism_border_*`)
+//! and the hand-written `prism_control_set_invoke_caps` were `export fn` WITHOUT `pub` — fine for the
+//! monolithic file (same-file access needs no `pub`) and fine for the C ABI itself (`export` alone gives
+//! external/C linkage), but Zig's OWN cross-file privacy is separate from `export`: a non-`pub` decl is
+//! invisible to another Zig file's `@import`, `pub` or not, regardless of linkage (confirmed empirically:
+//! a same-shape two-file `export fn`-without-`pub` reproduction fails `zig test` with "is not marked
+//! 'pub'"). Every mechanical (non-frozen) control's export in `generated.zig` already used `pub export
+//! fn` — only the FROZEN templates (`tools/frozen/*.zig.txt`) and gen-cabi.zig's inline
+//! `set_invoke_caps` text lacked it, so this file (a genuine cross-file Zig-level caller, unlike the C
+//! ABI's own linkage) could not have called them without the fix. Added `pub` to all six frozen
+//! templates + the generator's inline shim, then `zig build cabi-gen` to regenerate `generated.zig`
+//! (verified: only `generated.zig` changed — `pub` is Zig-only, so the header and
+//! `NativeMethods.Generated.cs` are byte-identical before/after).
+
+const std = @import("std");
+const testing = std.testing;
+const prism = @import("prism");
+const cabi = @import("cabi.zig");
+const generated = @import("generated.zig");
+
+const PrismControl = cabi.PrismControl;
+const PrismTree = cabi.PrismTree;
+const PrismSignal = cabi.PrismSignal;
+const PRISM_OK = cabi.PRISM_OK;
+const PRISM_ERR_NULL = cabi.PRISM_ERR_NULL;
+const PRISM_ERR_KIND = cabi.PRISM_ERR_KIND;
+const PRISM_ERR_ARG = cabi.PRISM_ERR_ARG;
+const PRISM_ERR_FULL = cabi.PRISM_ERR_FULL;
+const PRISM_ERR_STATE = cabi.PRISM_ERR_STATE;
+const PRISM_ERR_DENIED = cabi.PRISM_ERR_DENIED;
+const PRISM_ERR_NOT_FOUND = cabi.PRISM_ERR_NOT_FOUND;
+const PRISM_ERR_TOO_SMALL = cabi.PRISM_ERR_TOO_SMALL;
+const PRISM_SEM_FLAG_BAD_ID = cabi.PRISM_SEM_FLAG_BAD_ID;
+
+fn newTestTree() cabi.Tree {
+    return cabi.Tree.initWith(testing.allocator);
+}
+fn asTreePtr(tree: *cabi.Tree) ?*PrismTree {
+    return @ptrCast(tree);
+}
+/// Concatenate every row `[0, h)` into one buffer for a substring assertion, sidestepping exact-row
+/// geometry (border insets, stack order) in the tests below.
+fn rowsContain(t: ?*PrismTree, h: u16, needle: []const u8) bool {
+    var buf: [4096]u8 = undefined;
+    var total: usize = 0;
+    var y: u16 = 0;
+    while (y < h) : (y += 1) {
+        var row: [256]u8 = undefined;
+        var row_len: usize = 0;
+        if (cabi.prism_tree_row_text(t, y, &row, row.len, &row_len) != PRISM_OK) continue;
+        if (total + row_len <= buf.len) {
+            @memcpy(buf[total..][0..row_len], row[0..row_len]);
+            total += row_len;
+        }
+    }
+    return std.mem.indexOf(u8, buf[0..total], needle) != null;
+}
+
+test "cabi: layout renders a Border(StackPanel(TextBlock bound to signal, Button)) tree" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const sig = cabi.prism_signal_str_new(t, "hi", 2).?;
+    const tb = generated.prism_textblock_new(t, "", 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_bind_text(tb, sig));
+    const btn = generated.prism_button_new(t, "OK", 2).?;
+    const kids = [_]?*PrismControl{ tb, btn };
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 2).?;
+    const border = generated.prism_border_new(t, panel).?;
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, border, 40, 6));
+    try testing.expect(rowsContain(t, 6, "hi"));
+    try testing.expect(rowsContain(t, 6, "OK"));
+}
+
+var g_click_sig: ?*PrismSignal = null;
+fn testOnClick(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
+    _ = cabi.prism_signal_str_set(g_click_sig, "clicked", 7);
+}
+
+test "cabi: a button callback sets a bound str signal; tree_frame reflects it" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const sig = cabi.prism_signal_str_new(t, "before", 6).?;
+    g_click_sig = sig;
+    defer g_click_sig = null;
+    const tb = generated.prism_textblock_new(t, "", 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_bind_text(tb, sig));
+    const btn = generated.prism_button_new(t, "Go", 2).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_button_on_click(btn, testOnClick));
+    const kids = [_]?*PrismControl{ tb, btn };
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 2).?;
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, panel, 40, 4));
+    try testing.expect(rowsContain(t, 4, "before"));
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(btn, @intFromEnum(prism.Verb.invoke), null, 0));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    try testing.expect(rowsContain(t, 4, "clicked"));
+    try testing.expect(!rowsContain(t, 4, "before"));
+}
+
+test "cabi: frame after a signal set of LONGER text renders the whole new text" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const sig = cabi.prism_signal_str_new(t, "idle", 4).?;
+    const tb = generated.prism_textblock_new(t, "", 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_bind_text(tb, sig));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 20, 1));
+    try testing.expect(rowsContain(t, 1, "idle"));
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_set(sig, "saved (verb invoke)", 19));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    try testing.expect(rowsContain(t, 1, "saved (verb invoke)"));
+}
+
+test "cabi: set_text aliasing its own get_text output is safe (shrink)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "", 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_set_text(tb, "hello world", 11)); // now backed by str_buf
+
+    var ptr: ?[*]const u8 = null;
+    var len: usize = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_get_text(tb, &ptr, &len));
+    try testing.expectEqual(@as(usize, 11), len);
+
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_set_text(tb, ptr, 5)); // ptr ALIASES str_buf itself
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_get_text(tb, &ptr, &len));
+    try testing.expectEqual(@as(usize, 5), len);
+    try testing.expect(std.mem.eql(u8, ptr.?[0..len], "hello"));
+}
+
+var g_invoke_hits: u32 = 0;
+fn countingCb(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
+    g_invoke_hits += 1;
+}
+
+test "cabi: invoke enforces cap gating (DENIED) and reports a missing verb (NOT_FOUND)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const btn = generated.prism_button_new(t, "S", 1).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(btn, @intFromEnum(prism.Verb.invoke), 7, countingCb));
+
+    g_invoke_hits = 0;
+    try testing.expectEqual(PRISM_ERR_DENIED, cabi.prism_control_invoke(btn, @intFromEnum(prism.Verb.invoke), null, 0));
+    try testing.expectEqual(@as(u32, 0), g_invoke_hits);
+
+    var caps = [_]u16{7};
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(btn, @intFromEnum(prism.Verb.invoke), &caps, 1));
+    try testing.expectEqual(@as(u32, 1), g_invoke_hits);
+
+    try testing.expectEqual(PRISM_ERR_NOT_FOUND, cabi.prism_control_invoke(btn, @intFromEnum(prism.Verb.toggle), null, 0));
+}
+
+test "cabi: invoke_caps lets Enter fire a cap-gated action; without it Enter is a silent no-op" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const btn = generated.prism_button_new(t, "S", 1).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(btn, @intFromEnum(prism.Verb.invoke), 5, countingCb));
+    var items = [_]?*PrismControl{btn};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+
+    g_invoke_hits = 0;
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed)); // no invoke_caps yet ⇒ Denied, swallowed
+    try testing.expectEqual(@as(u8, 1), consumed); // Button.onKey consumes Enter regardless of the cap outcome
+    try testing.expectEqual(@as(u32, 0), g_invoke_hits);
+
+    var caps = [_]u16{5};
+    try testing.expectEqual(PRISM_OK, generated.prism_control_set_invoke_caps(btn, &caps, 1));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(@as(u32, 1), g_invoke_hits);
+}
+
+test "cabi: re-registering a Checkbox's built-in .toggle verb is PRISM_ERR_ARG; invoke still flips it" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const cb = generated.prism_checkbox_new(t, "opt", 3, 0).?;
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_control_add_action(cb, @intFromEnum(prism.Verb.toggle), 0, countingCb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(cb, @intFromEnum(prism.Verb.toggle), null, 0));
+    var out: u8 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_checkbox_get_checked(cb, &out));
+    try testing.expectEqual(@as(u8, 1), out);
+}
+
+test "cabi: a wrong-kind handle returns PRISM_ERR_KIND" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const btn = generated.prism_button_new(t, "x", 1).?;
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textblock_set_text(btn, "y", 1));
+
+    const tb = generated.prism_textblock_new(t, "", 0).?;
+    const usig = cabi.prism_signal_u8_new(t, 0).?; // bool removed from the signal set ⇒ u8 exercises the same KIND path
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textblock_bind_text(tb, usig));
+}
+
+test "cabi: row_text TOO_SMALL contract; PRISM_ERR_STATE before the first layout" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "hello", 5).?;
+
+    var buf: [2]u8 = undefined;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_tree_row_text(t, 0, &buf, buf.len, &out_len));
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 10, 1));
+    try testing.expectEqual(PRISM_ERR_TOO_SMALL, cabi.prism_tree_row_text(t, 0, &buf, buf.len, &out_len));
+    try testing.expectEqual(@as(usize, 10), out_len); // the full 10-cell row is needed
+}
+
+var g_enter_hits: u32 = 0;
+fn onEnterCb(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
+    g_enter_hits += 1;
+}
+
+test "cabi: tree_key Tab cycles focus; Enter invokes the focused button" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const b1 = generated.prism_button_new(t, "A", 1).?;
+    const b2 = generated.prism_button_new(t, "B", 1).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_button_on_click(b2, onEnterCb));
+    var items = [_]?*PrismControl{ b1, b2 };
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 2));
+
+    g_enter_hits = 0;
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\t', &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(@as(u32, 1), g_enter_hits);
+}
+
+test "cabi: set_focus called again unlights the previous ring (exactly one control ends up focused)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const b1 = generated.prism_button_new(t, "A", 1).?;
+    const b2 = generated.prism_button_new(t, "B", 1).?;
+    var items = [_]?*PrismControl{ b1, b2 };
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 2));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\t', &consumed)); // focus moves to b2
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 2)); // re-set ⇒ unlights b2, focuses b1
+
+    const kids = [_]?*PrismControl{ b1, b2 };
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 2).?;
+    var buf: [256]u8 = undefined;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_semantic(t, panel, null, 0, &buf, buf.len, &out_len));
+    var rd = prism.SemWireReader.init(buf[0..out_len]);
+    var focused_count: u32 = 0;
+    while (rd.next()) |e| {
+        if (e.kind == .open and e.state.focused) focused_count += 1;
+    }
+    try testing.expectEqual(@as(u32, 1), focused_count);
+}
+
+test "cabi: semantic projection round-trips through SemWireReader and redacts by cap" {
+    // BUG-6 (cabi review 01M1SQ5S3P): the ORIGINAL (d12f47ae) version of this test never set
+    // `secret_tb`'s NAME — only its display text — so `e.name` could never equal "secret" and
+    // `!saw_secret` passed VACUOUSLY (true whether or not redaction worked). Fixed per the review's own
+    // note: `set_name` the fixture (TextBlock.init sets `.text`, not `.control.name` — unlike Button,
+    // which sets `.name = label` at construction, cf. `src/controls/button.zig`), and add the POSITIVE
+    // holder-cap pair (same query, cap 9 HELD ⇒ the node DOES appear) so the negative half is proven to
+    // depend on the cap, not on some other reason the name never surfaces.
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const btn = generated.prism_button_new(t, "Run", 3).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_role(btn, @intFromEnum(prism.Role.button)));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_id(btn, "run", 3));
+    try testing.expectEqual(PRISM_OK, generated.prism_button_on_click(btn, countingCb));
+
+    const secret_tb = generated.prism_textblock_new(t, "secret", 6).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_name(secret_tb, "secret", 6)); // BUG-6 fix
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_observe_cap(secret_tb, 9, 0)); // no tombstone ⇒ silence
+
+    const kids = [_]?*PrismControl{ btn, secret_tb };
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 2).?;
+
+    var buf: [512]u8 = undefined;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_semantic(t, panel, null, 0, &buf, buf.len, &out_len));
+
+    var rd = prism.SemWireReader.init(buf[0..out_len]);
+    var saw_button_invoke = false;
+    var saw_secret = false;
+    while (rd.next()) |e| {
+        if (e.kind == .open and std.mem.eql(u8, e.name, "Run")) {
+            for (e.verbs) |v| {
+                if (v == .invoke) saw_button_invoke = true;
+            }
+        }
+        if (std.mem.eql(u8, e.name, "secret")) saw_secret = true;
+    }
+    try testing.expect(saw_button_invoke);
+    try testing.expect(!saw_secret); // the cap-9 node never entered the projection at all, without the cap
+
+    // BUG-6's positive pair: the SAME query WITH cap 9 held must surface it — proves the negative
+    // above is the CAP gate, not a naming accident (e.g. a typo'd node.name that could never match).
+    var caps = [_]u16{9};
+    var out_len2: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_semantic(t, panel, &caps, 1, &buf, buf.len, &out_len2));
+    var rd2 = prism.SemWireReader.init(buf[0..out_len2]);
+    var saw_secret_with_cap = false;
+    while (rd2.next()) |e| {
+        if (std.mem.eql(u8, e.name, "secret")) saw_secret_with_cap = true;
+    }
+    try testing.expect(saw_secret_with_cap);
+}
+
+test "cabi: an action-bearing node without an id withholds its verbs and flags BAD_ID" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const btn = generated.prism_button_new(t, "NoId", 4).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_button_on_click(btn, countingCb)); // action-bearing, no set_id call
+
+    var buf: [256]u8 = undefined;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_semantic(t, btn, null, 0, &buf, buf.len, &out_len));
+    try testing.expect(out_len >= 1);
+    try testing.expect((buf[0] & PRISM_SEM_FLAG_BAD_ID) != 0);
+
+    var rd = prism.SemWireReader.init(buf[0..out_len]);
+    var verb_count: usize = 0;
+    while (rd.next()) |e| {
+        if (e.kind == .open) verb_count += e.verbs.len;
+    }
+    try testing.expectEqual(@as(usize, 0), verb_count);
+}
+
+test "cabi: prism_control_set_state sets sem_state bits, reflected in the semantic projection" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "note", 4).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_state(tb, 0x02 | 0x08)); // CHECKED | HOVERED
+
+    var buf: [128]u8 = undefined;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_semantic(t, tb, null, 0, &buf, buf.len, &out_len));
+    var rd = prism.SemWireReader.init(buf[0..out_len]);
+    const e = rd.next().?;
+    try testing.expect(e.state.checked);
+    try testing.expect(e.state.hovered);
+    try testing.expect(!e.state.selected);
+    try testing.expect(!e.state.disabled);
+}
+
+var g_change_hits: u32 = 0;
+fn onChangeCb(_: ?*PrismControl, _: u8, _: ?*anyopaque) callconv(.c) void {
+    g_change_hits += 1;
+}
+
+test "cabi: checkbox on_change fires once per real change, not on a no-op" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const cb = generated.prism_checkbox_new(t, "opt", 3, 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_checkbox_on_change(cb, onChangeCb));
+
+    g_change_hits = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_checkbox_set_checked(cb, 0)); // already false ⇒ no-op
+    try testing.expectEqual(@as(u32, 0), g_change_hits);
+    try testing.expectEqual(PRISM_OK, generated.prism_checkbox_set_checked(cb, 1)); // a real change
+    try testing.expectEqual(@as(u32, 1), g_change_hits);
+
+    var out: u8 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_checkbox_get_checked(cb, &out));
+    try testing.expectEqual(@as(u8, 1), out);
+}
+
+test "cabi: stackpanel_new refuses a child already parented (returns NULL, sets last_error ARG)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    var kids1 = [_]?*PrismControl{tb};
+    const p1 = generated.prism_stackpanel_new(t, 0, &kids1, 1);
+    try testing.expect(p1 != null);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_last_error(t));
+
+    var kids2 = [_]?*PrismControl{tb}; // already parented under p1
+    const p2 = generated.prism_stackpanel_new(t, 0, &kids2, 1);
+    try testing.expect(p2 == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+}
+
+test "cabi: the 17th bind on one signal returns PRISM_ERR_FULL" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const sig = cabi.prism_signal_str_new(t, "x", 1).?;
+    var tbs: [17]?*PrismControl = undefined;
+    var i: usize = 0;
+    while (i < 16) : (i += 1) {
+        tbs[i] = generated.prism_textblock_new(t, "", 0).?;
+        try testing.expectEqual(PRISM_OK, generated.prism_textblock_bind_text(tbs[i].?, sig));
+    }
+    tbs[16] = generated.prism_textblock_new(t, "", 0).?;
+    try testing.expectEqual(PRISM_ERR_FULL, generated.prism_textblock_bind_text(tbs[16].?, sig));
+}
+
+test "cabi: prism_tree_run rejects a mismatched PrismRunOptions.struct_size" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    const opts = cabi.PrismRunOptions{
+        .struct_size = 4, // deliberately wrong
+        .mode = 0,
+        .width = 0,
+        .height = 0,
+        .raw_arrows = 0,
+        .quit_keys_ptr = null,
+        .quit_keys_len = 0,
+        .title_ptr = null,
+        .title_len = 0,
+        .on_tick = null,
+        .tick_user = null,
+    };
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_run(t, tb, &opts));
+}
+
+test "cabi: destroy refuses (PRISM_ERR_STATE, frees nothing) while a callback is in flight" {
+    // Heap-allocated (unlike every other test's stack `Tree`): `prism_tree_destroy` itself calls
+    // `alloc.destroy(tree)`, which requires a pointer `alloc.create` actually produced.
+    const tree = testing.allocator.create(cabi.Tree) catch unreachable;
+    tree.* = cabi.Tree.initWith(testing.allocator);
+    const t = asTreePtr(tree);
+    const btn = generated.prism_button_new(t, "S", 1).?;
+    const Impl = struct {
+        fn cb(c: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
+            const node = cabi.nodeOf(c).?;
+            // Attempting destroy/run FROM inside a callback must be refused, not honored.
+            testing.expectEqual(PRISM_ERR_STATE, cabi.prism_tree_destroy(asTreePtr(node.tree))) catch unreachable;
+        }
+    };
+    try testing.expectEqual(PRISM_OK, generated.prism_button_on_click(btn, Impl.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(btn, @intFromEnum(prism.Verb.invoke), null, 0));
+    // The callback returned (in_callback back to 0) ⇒ destroy now succeeds normally.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_destroy(t));
+}
+
+test "cabi: stackpanel_new refuses a child from another tree" {
+    var tree_a = newTestTree();
+    defer tree_a.deinit();
+    var tree_b = newTestTree();
+    defer tree_b.deinit();
+    const ta = asTreePtr(&tree_a);
+    const tb_ = asTreePtr(&tree_b);
+    const foreign = generated.prism_textblock_new(tb_, "x", 1).?;
+    var kids = [_]?*PrismControl{foreign};
+    const p = generated.prism_stackpanel_new(ta, 0, &kids, 1);
+    try testing.expect(p == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(ta));
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+// ── one test per fix in 01M1SQ5S3's body (01M1ST89S deliverable #2) ───────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+
+test "cabi: BUG-1 -- an equal-LENGTH, different-content str signal set twice reads back correctly (was a UAF)" {
+    // Before the fix, `prism_signal_str_set` re-pointed `str_buf` via `replaceBuf` (freeing the OLD
+    // allocation) and then called `Signal.set`, whose OWN internal `contentEql` compare read
+    // `sig.value` -- which by then pointed at the just-freed buffer -- a real use-after-free read, and
+    // (per the review) a spurious "equal" on some allocators leaves `sig.value` dangling forever with
+    // the notify skipped. The fix bypasses `Signal.set`'s compare entirely once THIS export's own
+    // (correct, pre-free) compare has already proven the bytes differ. NOTE: verified NOT to be one of
+    // this file's two revert-checks -- `std.testing.allocator` (Zig 0.16's `DebugAllocator`) does not
+    // scribble freed content, so the freed slot still holds its untouched OLD bytes, which (by the
+    // pre-free guard already having proven old != new) can never coincidentally equal the new bytes;
+    // reverting to `sig.set(bytes)` here still passes under THIS allocator. Kept as a real regression
+    // test of the code path (it exercises the exact call this export makes), just not a discriminating
+    // revert-check — see the two that ARE (R5, BUG-3) in this file's report.
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const sig = cabi.prism_signal_str_new(t, "ab", 2).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_set(sig, "cd", 2)); // same length, different bytes
+    var ptr: ?[*]const u8 = null;
+    var len: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_get(sig, &ptr, &len));
+    try testing.expectEqual(@as(usize, 2), len);
+    try testing.expect(std.mem.eql(u8, ptr.?[0..len], "cd")); // NOT "ab", NOT poison bytes
+    // Do it again -- twice in a row is the shape that actually flushed out the bug during red-team.
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_set(sig, "ef", 2));
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_get(sig, &ptr, &len));
+    try testing.expect(std.mem.eql(u8, ptr.?[0..len], "ef"));
+}
+
+test "cabi: BUG-2/5 -- set_focus refuses PRISM_ERR_STATE while the tree is (simulated) running, and set_focus/tree_key share ONE ring" {
+    // The run loop itself needs a real TTY (prism_c.h's own contract), so this tests the seam the fix
+    // actually exposes: `tree.running` gates `prism_tree_set_focus` (defense in depth against a re-set
+    // from inside a callback), and `prism_tree_set_focus`/`prism_tree_key` operate on the SAME
+    // `tree.ring` field `prism_tree_run` shares with `runRoot` (`.ring = &tree.ring` in cabi.zig) --
+    // before the fix, `prism_tree_run` built a SECOND, independent `FocusRing` from `focus_items`.
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const b1 = generated.prism_button_new(t, "A", 1).?;
+    const b2 = generated.prism_button_new(t, "B", 1).?;
+    var items = [_]?*PrismControl{ b1, b2 };
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 2));
+    // The ring `prism_tree_key` drives IS `tree.ring` -- move it with Tab and read the change back
+    // through the SAME field a real `prism_tree_run` call would share (`&tree.ring`), not a copy.
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\t', &consumed));
+    try testing.expect(consumed == 1);
+    try testing.expect(tree.ring.items.ptr == tree.focus_items.ptr); // one ring, one backing array
+
+    tree.running = true; // simulate "mid-run" without a TTY
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_tree_set_focus(t, &items, 2));
+    tree.running = false;
+}
+
+test "cabi: BUG-3 -- a bind issued AFTER the first layout still repaints on the very next frame (was stale until an unrelated change)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "static", 6).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 20, 1));
+    try testing.expect(rowsContain(t, 1, "static"));
+
+    const sig = cabi.prism_signal_str_new(t, "bound-val", 9).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_bind_text(tb, sig)); // bind AFTER layout
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted); // must repaint from the bind alone -- nothing else changed
+    try testing.expect(rowsContain(t, 1, "bound-val"));
+    try testing.expect(!rowsContain(t, 1, "static"));
+}
+
+test "cabi: BUG-3 -- an unbind issued AFTER layout also repaints, falling back to the local text" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "local", 5).?;
+    const sig = cabi.prism_signal_str_new(t, "boundtext", 9).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_bind_text(tb, sig));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 20, 1));
+    try testing.expect(rowsContain(t, 1, "boundtext"));
+
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_unbind_text(tb)); // unbind AFTER layout
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    try testing.expect(rowsContain(t, 1, "local"));
+    try testing.expect(!rowsContain(t, 1, "boundtext"));
+}
+
+test "cabi: BUG-4 + struct_size positive pair -- native mode on non-Windows is PRISM_ERR_UNSUPPORTED, never ERR_IO or ERR_ARG" {
+    if (@import("builtin").target.os.tag == .windows) return; // this assertion is host-OS-specific
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    const opts = cabi.PrismRunOptions{
+        .struct_size = @sizeOf(cabi.PrismRunOptions), // CORRECT this time -- the positive pair for the
+        // existing "rejects a mismatched struct_size" test above: a correct size must reach PAST the
+        // ARG check into the mode dispatch, landing on UNSUPPORTED (native, non-Windows), not IO.
+        .mode = 2, // RunModeTag.native
+        .width = 10,
+        .height = 10,
+        .raw_arrows = 0,
+        .quit_keys_ptr = null,
+        .quit_keys_len = 0,
+        .title_ptr = null,
+        .title_len = 0,
+        .on_tick = null,
+        .tick_user = null,
+    };
+    const result = cabi.prism_tree_run(t, tb, &opts);
+    try testing.expectEqual(cabi.PRISM_ERR_UNSUPPORTED, result);
+    try testing.expect(result != PRISM_ERR_ARG);
+    try testing.expect(result != cabi.PRISM_ERR_IO);
+}
+
+test "cabi: R1 -- row_text refuses PRISM_ERR_NULL for a NULL buf with cap > 0" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 10, 1));
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_row_text(t, 0, null, 5, &out_len));
+}
+
+test "cabi: R5 -- set_text on a BOUND TextBlock returns PRISM_ERR_STATE (was silently shadowed by the signal)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    const sig = cabi.prism_signal_str_new(t, "y", 1).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_bind_text(tb, sig));
+    try testing.expectEqual(PRISM_ERR_STATE, generated.prism_textblock_set_text(tb, "z", 1));
+}
+
+test "cabi: NIT -- tree_key Tab on an empty focus ring reports consumed=0" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    var consumed: u8 = 1; // pre-set nonzero so a bug that leaves it untouched can't false-pass
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\t', &consumed));
+    try testing.expectEqual(@as(u8, 0), consumed);
+}
+
+test "cabi: frame reports painted=0 on an already-clean tree (second frame, nothing changed)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 10, 1)); // first frame paints
+    var painted: u8 = 1; // pre-set nonzero
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+// ── the review's "19 exports without a Zig test" list (01M1ST89S deliverable #4) ──────────────────────
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+
+test "cabi: prism_abi_version packs major/minor as documented" {
+    const v = cabi.prism_abi_version();
+    try testing.expectEqual((cabi.PRISM_ABI_MAJOR << 16) | cabi.PRISM_ABI_MINOR, v);
+}
+
+test "cabi: prism_tree_new/prism_tree_destroy round trip via the hosted allocator" {
+    const t = cabi.prism_tree_new();
+    try testing.expect(t != null);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_destroy(t));
+}
+
+test "cabi: prism_control_set_user/get_user round trip" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    var marker: u32 = 42;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_user(tb, &marker));
+    var out: ?*anyopaque = null;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_get_user(tb, &out));
+    try testing.expectEqual(@as(?*anyopaque, &marker), out);
+}
+
+test "cabi: prism_control_rect reports the laid-out rect" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "hi", 2).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 10, 1));
+    var x: u16 = 0;
+    var y: u16 = 0;
+    var w: u16 = 0;
+    var h: u16 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_rect(tb, &x, &y, &w, &h));
+    try testing.expect(w > 0 and h > 0);
+}
+
+test "cabi: prism_textblock_set_fg / prism_border_set_fg accept a valid Color, reject a garbage one" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "x", 1).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_set_fg(tb, @intFromEnum(prism.Color.red)));
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textblock_set_fg(tb, 250)); // not a valid Color ordinal
+    const child = generated.prism_textblock_new(t, "y", 1).?;
+    const border = generated.prism_border_new(t, child).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_border_set_fg(border, @intFromEnum(prism.Color.blue)));
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_border_set_fg(border, 250));
+}
+
+test "cabi: prism_signal_str_get reads back the current value" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const sig = cabi.prism_signal_str_new(t, "hello", 5).?;
+    var ptr: ?[*]const u8 = null;
+    var len: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_get(sig, &ptr, &len));
+    try testing.expectEqual(@as(usize, 5), len);
+    try testing.expect(std.mem.eql(u8, ptr.?[0..len], "hello"));
+}
+
+test "cabi: prism_signal_u8_new/set/get round trip" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const sig = cabi.prism_signal_u8_new(t, 3).?;
+    var out: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_u8_get(sig, &out));
+    try testing.expectEqual(@as(u8, 3), out);
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_u8_set(sig, 9));
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_u8_get(sig, &out));
+    try testing.expectEqual(@as(u8, 9), out);
+}
+
+test "cabi: prism_signal_u32_new/set/get round trip" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const sig = cabi.prism_signal_u32_new(t, 100).?;
+    var out: u32 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_u32_get(sig, &out));
+    try testing.expectEqual(@as(u32, 100), out);
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_u32_set(sig, 5000));
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_u32_get(sig, &out));
+    try testing.expectEqual(@as(u32, 5000), out);
+}
+
+test "cabi: prism_signal_f32_new/set/get round trip" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const sig = cabi.prism_signal_f32_new(t, 1.5).?;
+    var out: f32 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_f32_get(sig, &out));
+    try testing.expectApproxEqAbs(@as(f32, 1.5), out, 1e-6);
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_f32_set(sig, 2.75));
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_f32_get(sig, &out));
+    try testing.expectApproxEqAbs(@as(f32, 2.75), out, 1e-6);
+}
+
+test "cabi: prism_tree_request_quit refuses PRISM_ERR_STATE when the tree isn't running" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_tree_request_quit(t));
+}

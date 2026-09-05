@@ -135,16 +135,18 @@ pub fn build(b: *std.Build) void {
     const gen_zig_path = "src/cabi/generated.zig";
     const header_path = "include/prism_c.h";
     const native_methods_path = "bindings/csharp/Prism/Generated/NativeMethods.Generated.cs";
+    const gen_test_zig_path = "src/cabi/generated_test.zig";
 
     const cabi_gen_run = b.addRunArtifact(gen_cabi_exe);
     cabi_gen_run.addArg("write");
     cabi_gen_run.addArg(b.path(gen_zig_path).getPath(b));
     cabi_gen_run.addArg(b.path(header_path).getPath(b));
     cabi_gen_run.addArg(b.path(native_methods_path).getPath(b));
-    b.step("cabi-gen", "Regenerate generated.zig / prism_c.h / NativeMethods.Generated.cs from spec.zig — run after editing spec.zig, then `zig build test` + bindings/csharp/test.sh, then commit").dependOn(&cabi_gen_run.step);
+    cabi_gen_run.addArg(b.path(gen_test_zig_path).getPath(b));
+    b.step("cabi-gen", "Regenerate generated.zig / prism_c.h / NativeMethods.Generated.cs / generated_test.zig from spec.zig — run after editing spec.zig, then `zig build test` + bindings/csharp/test.sh, then commit").dependOn(&cabi_gen_run.step);
 
     // `check` regenerates into a COLD tmp dir under the worktree (never /tmp — CLAUDE.md) and diffs
-    // byte-for-byte against the three committed artifacts above; fails the build on any drift (same
+    // byte-for-byte against the four committed artifacts above; fails the build on any drift (same
     // shape as scenarios/generated.mk / gen-udiag-budget.py --selftest in the Enix repo).
     const cabi_check_run = b.addRunArtifact(gen_cabi_exe);
     cabi_check_run.addArg("check");
@@ -152,7 +154,8 @@ pub fn build(b: *std.Build) void {
     cabi_check_run.addArg(b.path(gen_zig_path).getPath(b));
     cabi_check_run.addArg(b.path(header_path).getPath(b));
     cabi_check_run.addArg(b.path(native_methods_path).getPath(b));
-    const cabi_check_step = b.step("cabi-check", "Fail if generated.zig / prism_c.h / NativeMethods.Generated.cs differ from a fresh `gen-cabi` run");
+    cabi_check_run.addArg(b.path(gen_test_zig_path).getPath(b));
+    const cabi_check_step = b.step("cabi-check", "Fail if generated.zig / prism_c.h / NativeMethods.Generated.cs / generated_test.zig differ from a fresh `gen-cabi` run");
     cabi_check_step.dependOn(&cabi_check_run.step);
 
     inline for (examples) |ex| {

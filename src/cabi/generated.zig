@@ -143,7 +143,7 @@ pub const Node = struct {
     }
 };
 
-export fn prism_control_set_invoke_caps(c: ?*cabi.PrismControl, caps: ?[*]const u16, n: usize) callconv(.c) i32 {
+pub export fn prism_control_set_invoke_caps(c: ?*cabi.PrismControl, caps: ?[*]const u16, n: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .button and node.kind != .checkbox) return cabi.PRISM_ERR_KIND;
     if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
@@ -158,7 +158,7 @@ export fn prism_control_set_invoke_caps(c: ?*cabi.PrismControl, caps: ?[*]const 
 }
 
 // ── TextBlock ───────────────────────────────────────────────────────────────────────────────────────
-export fn prism_textblock_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize) callconv(.c) ?*cabi.PrismControl {
+pub export fn prism_textblock_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     if (len > 0 and ptr == null) {
         tree.last_error = cabi.PRISM_ERR_NULL;
@@ -183,7 +183,7 @@ export fn prism_textblock_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize
     tree.last_error = cabi.PRISM_OK;
     return @ptrCast(node);
 }
-export fn prism_textblock_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+pub export fn prism_textblock_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
     // R5 (cabi review 01M1SQ5S3P): a bound TextBlock's displayed text is the SIGNAL's value
@@ -197,7 +197,7 @@ export fn prism_textblock_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8, le
     tb.control.invalidate(.measure);
     return cabi.PRISM_OK;
 }
-export fn prism_textblock_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
+pub export fn prism_textblock_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
     const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
@@ -208,7 +208,7 @@ export fn prism_textblock_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]const 
     ol.* = txt.len;
     return cabi.PRISM_OK;
 }
-export fn prism_textblock_bind_text(c: ?*cabi.PrismControl, str_sig: ?*cabi.PrismSignal) callconv(.c) i32 {
+pub export fn prism_textblock_bind_text(c: ?*cabi.PrismControl, str_sig: ?*cabi.PrismSignal) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(str_sig) orelse return cabi.PRISM_ERR_NULL;
@@ -228,14 +228,14 @@ export fn prism_textblock_bind_text(c: ?*cabi.PrismControl, str_sig: ?*cabi.Pris
     ctrl.invalidate(.measure);
     return cabi.PRISM_OK;
 }
-export fn prism_textblock_unbind_text(c: ?*cabi.PrismControl) callconv(.c) i32 {
+pub export fn prism_textblock_unbind_text(c: ?*cabi.PrismControl) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
     node.body.textblock.unbind();
     node.control().invalidate(.measure); // BUG-3 — see bind_text's comment
     return cabi.PRISM_OK;
 }
-export fn prism_textblock_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
+pub export fn prism_textblock_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
     const col = cabi.checkedEnum(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
@@ -245,7 +245,7 @@ export fn prism_textblock_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c)
 }
 
 // ── Button ──────────────────────────────────────────────────────────────────────────────────────────
-export fn prism_button_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize) callconv(.c) ?*cabi.PrismControl {
+pub export fn prism_button_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     if (len > 0 and ptr == null) {
         tree.last_error = cabi.PRISM_ERR_NULL;
@@ -272,14 +272,14 @@ export fn prism_button_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize) c
     tree.last_error = cabi.PRISM_OK;
     return @ptrCast(node);
 }
-export fn prism_button_on_click(c: ?*cabi.PrismControl, fn_: ?cabi.PrismActionFn) callconv(.c) i32 {
+pub export fn prism_button_on_click(c: ?*cabi.PrismControl, fn_: ?cabi.PrismActionFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .button) return cabi.PRISM_ERR_KIND;
     return cabi.addAction(node, @intFromEnum(prism.Verb.invoke), cabi.PRISM_CAP_PUBLIC, fn_);
 }
 
 // ── Checkbox ────────────────────────────────────────────────────────────────────────────────────────
-export fn prism_checkbox_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize, checked: u8) callconv(.c) ?*cabi.PrismControl {
+pub export fn prism_checkbox_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize, checked: u8) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     if (len > 0 and ptr == null) {
         tree.last_error = cabi.PRISM_ERR_NULL;
@@ -304,20 +304,20 @@ export fn prism_checkbox_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize,
     tree.last_error = cabi.PRISM_OK;
     return @ptrCast(node);
 }
-export fn prism_checkbox_set_checked(c: ?*cabi.PrismControl, checked: u8) callconv(.c) i32 {
+pub export fn prism_checkbox_set_checked(c: ?*cabi.PrismControl, checked: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .checkbox) return cabi.PRISM_ERR_KIND;
     node.body.checkbox.set(checked != 0);
     return cabi.PRISM_OK;
 }
-export fn prism_checkbox_get_checked(c: ?*cabi.PrismControl, out_checked: ?*u8) callconv(.c) i32 {
+pub export fn prism_checkbox_get_checked(c: ?*cabi.PrismControl, out_checked: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .checkbox) return cabi.PRISM_ERR_KIND;
     const out = out_checked orelse return cabi.PRISM_ERR_NULL;
     out.* = @intFromBool(node.body.checkbox.checked);
     return cabi.PRISM_OK;
 }
-export fn prism_checkbox_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismBoolFn) callconv(.c) i32 {
+pub export fn prism_checkbox_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismBoolFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .checkbox) return cabi.PRISM_ERR_KIND;
     node.bool_cb = fn_;
@@ -325,7 +325,7 @@ export fn prism_checkbox_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismBoolF
     return cabi.PRISM_OK;
 }
 
-export fn prism_stackpanel_new(t: ?*cabi.PrismTree, orientation: u8, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
+pub export fn prism_stackpanel_new(t: ?*cabi.PrismTree, orientation: u8, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     const orient = cabi.checkedEnum(prism.Orientation, orientation) orelse {
         tree.last_error = cabi.PRISM_ERR_ARG;
@@ -355,7 +355,7 @@ export fn prism_stackpanel_new(t: ?*cabi.PrismTree, orientation: u8, children: ?
     tree.last_error = cabi.PRISM_OK;
     return @ptrCast(node);
 }
-export fn prism_border_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
+pub export fn prism_border_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     const child_ctrl = cabi.parentOneChild(tree, child_h) catch |err| {
         tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
@@ -376,7 +376,7 @@ export fn prism_border_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl) ca
     tree.last_error = cabi.PRISM_OK;
     return @ptrCast(node);
 }
-export fn prism_border_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
+pub export fn prism_border_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .border) return cabi.PRISM_ERR_KIND;
     const col = cabi.checkedEnum(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;

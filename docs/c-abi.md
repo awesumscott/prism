@@ -169,14 +169,20 @@ C#). Interop is `LibraryImport` (source-generated; no runtime marshalling stubs)
 
 **Landed** (01M1SKSW98, 2026-09-05). `src/cabi/spec.zig` is the one table: one `ControlSpec` per
 control the generator covers (`Type`, `kind_tag`, ctor args, setters, signal binds, callbacks).
-`tools/gen-cabi.zig` walks it and emits three artifacts: `src/cabi/generated.zig` (`Kind`, `Node` — the
+`tools/gen-cabi.zig` walks it and emits four artifacts: `src/cabi/generated.zig` (`Kind`, `Node` — the
 `body` union grows one arm per control — and every per-control export), `include/prism_c.h` (the WHOLE
-header), and `bindings/csharp/Prism/Generated/*.cs` (`NativeMethods.Generated.cs` + one wrapper class
-per control). The header is therefore a **committed, regenerated artifact** — `-femit-h` is not used,
-because it cannot emit the C# half and the two must never drift. `zig build cabi-check` (wired into
-`zig build test`) regenerates into a cold tmp dir under the worktree and diffs byte-for-byte against
-the three committed artifacts, failing the build on any drift; `zig build cabi-gen` regenerates in
-place after a `spec.zig` edit.
+header), `bindings/csharp/Prism/Generated/*.cs` (`NativeMethods.Generated.cs` + one wrapper class
+per control), and `src/cabi/generated_test.zig` (a mechanical host-unit test per non-frozen control:
+ctor non-NULL, a wrong-kind-handle check on every typed setter/bind/callback, each setter's round trip
+observed via layout + `row_text`, each bind's bind-then-signal-set-repaints contract, each callback's
+clean registration + real-change firing — 01M1ST89S). The header is therefore a **committed, regenerated
+artifact** — `-femit-h` is not used, because it cannot emit the C# half and the two must never drift.
+`zig build cabi-check` (wired into `zig build test`) regenerates into a cold tmp dir under the worktree
+and diffs byte-for-byte against the four committed artifacts, failing the build on any drift; `zig build
+cabi-gen` regenerates in place after a `spec.zig` edit. The five FROZEN controls' hand-ported tests
+(the 20 that pre-dated the generator split, plus a test per review fix) live in `src/cabi/cabi_test.zig`
+instead — a mechanical emitter has nothing to walk for a stored-template control — both files are
+pulled into `cabi.zig`'s `test {}` block.
 
 The five slice-1 controls stay **FROZEN**: `spec.zig` marks them `frozen = true`, and the generator
 emits their Zig body / header block / C# P/Invoke declarations from a **stored verbatim template**
