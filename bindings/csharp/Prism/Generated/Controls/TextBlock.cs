@@ -4,6 +4,8 @@ using Prism.Signals;
 
 namespace Prism.Controls;
 
+// GENERATED (c-abi.md §12) from src/cabi/spec.zig's FROZEN textblock entry — regenerated
+// symbol-for-symbol; edit tools/gen-cabi.zig's verbatim template, not this file.
 /// <summary>A label. Text is either set directly or bound to a StringSignal (Bind); binding to any other
 /// signal kind is a compile-time impossibility — Bind's parameter type IS StringSignal, there is no
 /// overload for Byte/UInt/FloatSignal (c-abi.md §6: a control's bindX names its T).</summary>

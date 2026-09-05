@@ -1,0 +1,4 @@
+PrismControl* prism_button_new(PrismTree* t, const uint8_t* ptr, size_t len);
+/* Convenience: register PRISM_VERB_INVOKE with PRISM_CAP_PUBLIC (== prism_control_add_action). */
+int32_t       prism_button_on_click(PrismControl* c, prism_action_fn fn);
+

@@ -1,0 +1,68 @@
+using Prism.Native;
+using Prism.Signals;
+
+namespace Prism.Controls;
+
+// GENERATED (c-abi.md §12) from src/cabi/spec.zig's slider entry.
+public sealed class Slider : Control, IFloatChanged
+{
+    private FloatSignal? _bound;
+    private Action<Slider, float>? _changed;
+    private bool _registered;
+
+    public FloatSignal? BoundSignal => _bound;
+
+    public Slider(PrismTree tree, float min, float max, float step, float value)
+        : base(tree, Create(tree, min, max, step, value))
+    {
+    }
+
+    private static nint Create(PrismTree tree, float min, float max, float step, float value)
+    {
+        return PrismTree.CheckHandle(tree, NativeMethods.prism_slider_new(tree.Handle, min, max, step, value), nameof(NativeMethods.prism_slider_new));
+    }
+
+    public float Value
+    {
+        set
+        {
+            Tree.CheckThread();
+            PrismException.ThrowIfError(NativeMethods.prism_slider_set_value(Handle, value));
+        }
+    }
+
+    public void Bind(FloatSignal signal)
+    {
+        Tree.CheckThread();
+        ArgumentNullException.ThrowIfNull(signal);
+        PrismException.ThrowIfError(NativeMethods.prism_slider_bind_value(Handle, signal.Handle));
+        _bound = signal;
+    }
+
+    public void Unbind()
+    {
+        Tree.CheckThread();
+        PrismException.ThrowIfError(NativeMethods.prism_slider_unbind_value(Handle));
+        _bound = null;
+    }
+
+    public event Action<Slider, float>? Changed
+    {
+        add
+        {
+            EnsureRegistered();
+            _changed += value;
+        }
+        remove => _changed -= value;
+    }
+
+    private unsafe void EnsureRegistered()
+    {
+        if (_registered) return;
+        Tree.CheckThread();
+        PrismException.ThrowIfError(NativeMethods.prism_slider_on_change(Handle, Trampolines.Float32Fn));
+        _registered = true;
+    }
+
+    void IFloatChanged.RaiseChanged(float value) => _changed?.Invoke(this, value);
+}

@@ -53,6 +53,13 @@ pub const RunOptions = struct {
     /// callback while `run`/`runOpts` is on the stack) end the loop without synthesizing a keystroke
     /// (the C ABI's `prism_tree_request_quit` — c-abi.md §10a).
     quit_requested: ?*const bool = null,
+    /// Share the caller's OWN `FocusRing` instead of building a fresh local one from `focus_items`
+    /// (BUG-2/BUG-5, cabi review 01M1SQ5S3P): the C ABI's `prism_tree_key`/`prism_tree_set_focus` operate
+    /// on `Tree.ring` directly, so a `prism_tree_run` that built its own LOCAL ring here went out of sync
+    /// with it — two independently-focused controls after a `SendKey(Tab)` from outside the loop, and a
+    /// `set_focus` mid-run freeing the array this loop's local ring still pointed at (use-after-free).
+    /// `null` (default): unchanged historical behavior — build a local ring from `focus_items`.
+    ring: ?*prism.FocusRing = null,
 };
 
 /// Drive an interactive app to quit. Owns the terminal (raw mode + alt-screen), then loops:
@@ -72,7 +79,11 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
     var term = try Terminal.init();
     defer term.deinit();
 
-    var ring = prism.FocusRing.init(focus_items);
+    var local_ring: prism.FocusRing = undefined;
+    const ring: *prism.FocusRing = if (opts.ring) |r| r else blk: {
+        local_ring = prism.FocusRing.init(focus_items);
+        break :blk &local_ring;
+    };
     var front = try prism.Surface.init(alloc, term.w, term.h);
     var back = try prism.Surface.init(alloc, term.w, term.h);
     defer front.deinit(alloc);
@@ -85,8 +96,12 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
     var last_h = term.h;
 
     while (true) {
-        if (opts.quit_requested) |qr| if (qr.*) break;
+        // NIT (cabi review 01M1SQ5S3P): quit_requested is checked AFTER on_tick (native's arm already had
+        // this right) — a tick that itself calls `prism_tree_request_quit` (an app's own "Exit" firing
+        // from the tick pump) then ends the loop on the SAME iteration instead of blocking on one more
+        // `readByte` first.
         if (opts.on_tick) |tick| tick(opts.tick_ctx);
+        if (opts.quit_requested) |qr| if (qr.*) break;
         term.querySize();
         if (term.w != last_w or term.h != last_h) {
             front.deinit(alloc);

@@ -1,0 +1,7 @@
+PrismControl* prism_checkbox_new(PrismTree* t, const uint8_t* ptr, size_t len, uint8_t checked);
+/* Fires on_change only if the value changed (so an on_change that writes the same value is a no-op;
+ * one that writes the OPPOSITE value recurses — caller error). */
+int32_t       prism_checkbox_set_checked(PrismControl* c, uint8_t checked);
+int32_t       prism_checkbox_get_checked(PrismControl* c, uint8_t* out_checked);
+int32_t       prism_checkbox_on_change(PrismControl* c, prism_bool_fn fn);
+

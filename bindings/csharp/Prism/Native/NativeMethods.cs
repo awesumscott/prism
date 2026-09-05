@@ -136,51 +136,7 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_control_rect(nint c, ushort* x, ushort* y, ushort* w, ushort* h);
 
-    // ── controls (slice 1) — constructors return NULL on failure; see prism_tree_last_error ──────
-    [LibraryImport(LibraryName)]
-    public static partial nint prism_textblock_new(nint t, byte* ptr, nuint len);
-
-    [LibraryImport(LibraryName)]
-    public static partial int prism_textblock_set_text(nint c, byte* ptr, nuint len);
-
-    [LibraryImport(LibraryName)]
-    public static partial int prism_textblock_get_text(nint c, byte** out_ptr, nuint* out_len);
-
-    [LibraryImport(LibraryName)]
-    public static partial int prism_textblock_bind_text(nint c, nint str_sig);
-
-    [LibraryImport(LibraryName)]
-    public static partial int prism_textblock_unbind_text(nint c);
-
-    [LibraryImport(LibraryName)]
-    public static partial int prism_textblock_set_fg(nint c, byte color);
-
-    [LibraryImport(LibraryName)]
-    public static partial nint prism_button_new(nint t, byte* ptr, nuint len);
-
-    [LibraryImport(LibraryName)]
-    public static partial int prism_button_on_click(nint c, delegate* unmanaged[Cdecl]<nint, nint, void> fn);
-
-    [LibraryImport(LibraryName)]
-    public static partial nint prism_checkbox_new(nint t, byte* ptr, nuint len, byte @checked);
-
-    [LibraryImport(LibraryName)]
-    public static partial int prism_checkbox_set_checked(nint c, byte @checked);
-
-    [LibraryImport(LibraryName)]
-    public static partial int prism_checkbox_get_checked(nint c, byte* out_checked);
-
-    [LibraryImport(LibraryName)]
-    public static partial int prism_checkbox_on_change(nint c, delegate* unmanaged[Cdecl]<nint, byte, nint, void> fn);
-
-    [LibraryImport(LibraryName)]
-    public static partial nint prism_stackpanel_new(nint t, byte orientation, nint* children, nuint n);
-
-    [LibraryImport(LibraryName)]
-    public static partial nint prism_border_new(nint t, nint child);
-
-    [LibraryImport(LibraryName)]
-    public static partial int prism_border_set_fg(nint c, byte color);
+    // ── controls (slice 1 + new) — GENERATED, see Generated/NativeMethods.Generated.cs ────────────
 
     // ── signals (fixed instantiation set: str / u8 / u32 / f32 — no bool or i32, census 2026-09-05) ─
     [LibraryImport(LibraryName)]

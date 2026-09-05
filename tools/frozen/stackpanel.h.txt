@@ -1,0 +1,3 @@
+/* Children are copied into the tree's arena at construction (a retained tree; no add/remove). A child
+ * may appear under exactly one parent and must belong to the same tree — else NULL + PRISM_ERR_ARG. */
+PrismControl* prism_stackpanel_new(PrismTree* t, uint8_t orientation, PrismControl* const* children, size_t n);

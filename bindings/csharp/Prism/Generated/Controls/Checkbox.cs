@@ -3,6 +3,8 @@ using Prism.Native;
 
 namespace Prism.Controls;
 
+// GENERATED (c-abi.md §12) from src/cabi/spec.zig's FROZEN checkbox entry — regenerated
+// symbol-for-symbol; edit tools/gen-cabi.zig's verbatim template, not this file.
 /// <summary>A Checkbox is BORN with a built-in Toggle action (c-abi.md §6/header: "a Checkbox is born
 /// with .toggle"). Calling AddAction(Verb.Toggle, ...) — with or without a handler — on a Checkbox is
 /// therefore PRISM_ERR_ARG (re-registering a built-in verb); use Changed to observe state changes and
@@ -40,8 +42,9 @@ public sealed class Checkbox : Control
         set
         {
             Tree.CheckThread();
-            PrismException.ThrowIfError(NativeMethods.prism_checkbox_set_checked(Handle, (byte)(value ? 1 : 0)));
-            Tree.RethrowIfParked();
+            int status = NativeMethods.prism_checkbox_set_checked(Handle, (byte)(value ? 1 : 0));
+            Tree.RethrowIfParked(); // R3 (cabi review 01M1SQ5S3P): before ThrowIfError — see PrismTree.Frame
+            PrismException.ThrowIfError(status);
         }
     }
 

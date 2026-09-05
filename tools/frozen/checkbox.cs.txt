@@ -1,0 +1,12 @@
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_checkbox_new(nint t, byte* ptr, nuint len, byte @checked);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_checkbox_set_checked(nint c, byte @checked);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_checkbox_get_checked(nint c, byte* out_checked);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_checkbox_on_change(nint c, delegate* unmanaged[Cdecl]<nint, byte, nint, void> fn);
+

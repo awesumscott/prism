@@ -110,8 +110,13 @@ public sealed class PrismTree : IDisposable
         CheckThread();
         ThrowIfDisposed();
         byte painted;
-        PrismException.ThrowIfError(NativeMethods.prism_tree_frame(Handle, &painted));
+        int status = NativeMethods.prism_tree_frame(Handle, &painted);
+        // R3 (cabi review 01M1SQ5S3P): rethrow a PARKED exception before checking the native STATUS —
+        // Run already has this order right. Checking status first would strand a parked exception
+        // (one raised inside a callback THIS call re-entered) into some later, unrelated call whenever
+        // the native call also returns a non-OK status.
         RethrowIfParked();
+        PrismException.ThrowIfError(status);
         return painted != 0;
     }
 
@@ -170,8 +175,9 @@ public sealed class PrismTree : IDisposable
         CheckThread();
         ThrowIfDisposed();
         byte consumed;
-        PrismException.ThrowIfError(NativeMethods.prism_tree_key(Handle, key, &consumed));
-        RethrowIfParked();
+        int status = NativeMethods.prism_tree_key(Handle, key, &consumed);
+        RethrowIfParked(); // R3: before ThrowIfError — see Frame's comment
+        PrismException.ThrowIfError(status);
         return consumed != 0;
     }
 
@@ -273,6 +279,7 @@ public sealed class PrismTree : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
+        CheckThread(); // R4 (cabi review 01M1SQ5S3P): every other public method here checks this
 
         if (Handle != 0)
         {

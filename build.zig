@@ -109,6 +109,52 @@ pub fn build(b: *std.Build) void {
     const cabi_step = b.step("cabi", "Build the prism C ABI shared library (libprism_c.so / prism_c.dll)");
     cabi_step.dependOn(&b.addInstallArtifact(prism_c_lib, .{}).step);
 
+    // ── the one-table generator (c-abi.md §12, tracker 01M1SKSW98) — ALWAYS built for the HOST (it runs
+    // during the build, never on the target), regardless of `-Dtarget` ─────────────────────────────────
+    // `spec.zig` is its own named module (not a relative `@import` from tools/) because Zig refuses a
+    // relative import that walks outside the importing file's module-root directory.
+    const spec_host_prism = b.createModule(.{
+        .root_source_file = b.path("src/prism.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const spec_mod = b.createModule(.{
+        .root_source_file = b.path("src/cabi/spec.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .imports = &.{.{ .name = "prism", .module = spec_host_prism }},
+    });
+    const gen_cabi_mod = b.createModule(.{
+        .root_source_file = b.path("tools/gen-cabi.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .imports = &.{.{ .name = "spec", .module = spec_mod }},
+    });
+    const gen_cabi_exe = b.addExecutable(.{ .name = "gen-cabi", .root_module = gen_cabi_mod });
+
+    const gen_zig_path = "src/cabi/generated.zig";
+    const header_path = "include/prism_c.h";
+    const native_methods_path = "bindings/csharp/Prism/Generated/NativeMethods.Generated.cs";
+
+    const cabi_gen_run = b.addRunArtifact(gen_cabi_exe);
+    cabi_gen_run.addArg("write");
+    cabi_gen_run.addArg(b.path(gen_zig_path).getPath(b));
+    cabi_gen_run.addArg(b.path(header_path).getPath(b));
+    cabi_gen_run.addArg(b.path(native_methods_path).getPath(b));
+    b.step("cabi-gen", "Regenerate generated.zig / prism_c.h / NativeMethods.Generated.cs from spec.zig — run after editing spec.zig, then `zig build test` + bindings/csharp/test.sh, then commit").dependOn(&cabi_gen_run.step);
+
+    // `check` regenerates into a COLD tmp dir under the worktree (never /tmp — CLAUDE.md) and diffs
+    // byte-for-byte against the three committed artifacts above; fails the build on any drift (same
+    // shape as scenarios/generated.mk / gen-udiag-budget.py --selftest in the Enix repo).
+    const cabi_check_run = b.addRunArtifact(gen_cabi_exe);
+    cabi_check_run.addArg("check");
+    cabi_check_run.addArg(b.path(".zig-cache/cabi-check-tmp").getPath(b));
+    cabi_check_run.addArg(b.path(gen_zig_path).getPath(b));
+    cabi_check_run.addArg(b.path(header_path).getPath(b));
+    cabi_check_run.addArg(b.path(native_methods_path).getPath(b));
+    const cabi_check_step = b.step("cabi-check", "Fail if generated.zig / prism_c.h / NativeMethods.Generated.cs differ from a fresh `gen-cabi` run");
+    cabi_check_step.dependOn(&cabi_check_run.step);
+
     inline for (examples) |ex| {
         // The Win32 example links USER32, so build it only for Windows targets (runtime os check ⇒
         // guard the body, not `continue`, which would be comptime control flow in an inline for).
@@ -170,6 +216,7 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run prism unit tests");
     const unit = b.addTest(.{ .root_module = prism, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(unit).step);
+    test_step.dependOn(cabi_check_step); // c-abi.md §12: generated.zig/prism_c.h/NativeMethods.Generated.cs must match spec.zig
     // The platform-free win32 theme helpers (colorToGdiRgb / themedButtonColors / themedItemColors).
     // Extracted from win32.zig (which is @compileError-guarded Windows-only) so their host-unit
     // tests run on any host. win32.zig re-exports everything here unchanged.

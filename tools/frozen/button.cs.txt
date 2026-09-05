@@ -1,0 +1,6 @@
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_button_new(nint t, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_button_on_click(nint c, delegate* unmanaged[Cdecl]<nint, nint, void> fn);
+

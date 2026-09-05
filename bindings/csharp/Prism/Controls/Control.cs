@@ -124,7 +124,16 @@ public abstract class Control
     {
         Tree.CheckThread();
         int slot = RegisterActionSlot(callback);
-        PrismException.ThrowIfError(NativeMethods.prism_control_add_action(Handle, (byte)verb, cap, Trampolines.ActionFnFor(slot)));
+        int status = NativeMethods.prism_control_add_action(Handle, (byte)verb, cap, Trampolines.ActionFnFor(slot));
+        if (status < 0)
+        {
+            // R7 (cabi review 01M1SQ5S3P): the native call failed (e.g. PRISM_ERR_FULL, or re-registering
+            // a built-in verb) — release the managed slot `RegisterActionSlot` just claimed, or it stays
+            // permanently reserved for a callback the native side never wired up, silently shrinking this
+            // control's effective PRISM_MAX_ACTIONS budget by one per failed call.
+            _actionSlots[slot] = null;
+            PrismException.ThrowIfError(status);
+        }
     }
 
     /// <summary>Registers a cap-gated action with NO handler — prism_c.h's `fn` MAY be NULL: a
@@ -144,10 +153,12 @@ public abstract class Control
     public unsafe void Invoke(Verb verb, params ushort[] caps)
     {
         Tree.CheckThread();
+        int status;
         fixed (ushort* p = caps)
         {
-            PrismException.ThrowIfError(NativeMethods.prism_control_invoke(Handle, (byte)verb, p, (nuint)caps.Length));
+            status = NativeMethods.prism_control_invoke(Handle, (byte)verb, p, (nuint)caps.Length);
         }
-        Tree.RethrowIfParked();
+        Tree.RethrowIfParked(); // R3 (cabi review 01M1SQ5S3P): before ThrowIfError — see PrismTree.Frame
+        PrismException.ThrowIfError(status);
     }
 }

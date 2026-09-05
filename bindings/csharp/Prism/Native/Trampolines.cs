@@ -39,7 +39,19 @@ internal static unsafe class Trampolines
         }
         catch (Exception ex)
         {
-            ctrl?.Tree.Park(ex);
+            // R2 (cabi review 01M1SQ5S3P): `Park` itself allocates (ExceptionDispatchInfo.Capture) and
+            // so can itself throw (OOM) — c-abi.md §4 is unconditional ("an exception escaping an
+            // unmanaged callback aborts the process"), so THAT throw must never escape this trampoline
+            // either. Best-effort: swallow it rather than let a park failure abort the process for what
+            // was already an exceptional path.
+            try
+            {
+                ctrl?.Tree.Park(ex);
+            }
+            catch
+            {
+                // Nothing more to do — see comment above.
+            }
         }
     }
 
@@ -54,7 +66,13 @@ internal static unsafe class Trampolines
         }
         catch (Exception ex)
         {
-            cb?.Tree.Park(ex);
+            try
+            {
+                cb?.Tree.Park(ex); // R2: Park can itself throw — see DispatchAction's comment
+            }
+            catch
+            {
+            }
         }
     }
 
@@ -69,7 +87,13 @@ internal static unsafe class Trampolines
         }
         catch (Exception ex)
         {
-            tree?.Park(ex);
+            try
+            {
+                tree?.Park(ex); // R2: Park can itself throw — see DispatchAction's comment
+            }
+            catch
+            {
+            }
         }
     }
 
@@ -84,5 +108,68 @@ internal static unsafe class Trampolines
 
     public static delegate* unmanaged[Cdecl]<nint, byte, nint, void> BoolFn => &BoolChanged;
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void Float32Changed(nint control, float value, nint user)
+    {
+        Control? ctrl = null;
+        try
+        {
+            var target = GCHandle.FromIntPtr(user).Target;
+            ctrl = target as Control;
+            (target as IFloatChanged)?.RaiseChanged(value);
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                ctrl?.Tree.Park(ex); // R2: Park can itself throw — see DispatchAction's comment
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    public static delegate* unmanaged[Cdecl]<nint, float, nint, void> Float32Fn => &Float32Changed;
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void UInt32Changed(nint control, uint value, nint user)
+    {
+        Control? ctrl = null;
+        try
+        {
+            var target = GCHandle.FromIntPtr(user).Target;
+            ctrl = target as Control;
+            (target as IUInt32Changed)?.RaiseChanged(value);
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                ctrl?.Tree.Park(ex);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    public static delegate* unmanaged[Cdecl]<nint, uint, nint, void> UInt32Fn => &UInt32Changed;
+
     public static delegate* unmanaged[Cdecl]<nint, void> TickFn => &Tick;
+}
+
+/// <summary>Implemented by a wrapper control whose native `on_change` carries an f32 value (Slider,
+/// ScrollBar, …) — `Trampolines.Float32Changed` dispatches to this instead of a per-control static
+/// callback (the same one trampoline serves every f32-valued control).</summary>
+internal interface IFloatChanged
+{
+    void RaiseChanged(float value);
+}
+
+/// <summary>Implemented by a wrapper control whose native `on_change` carries a usize-as-uint32 value
+/// (Stepper, …) — see <see cref="IFloatChanged"/>'s doc.</summary>
+internal interface IUInt32Changed
+{
+    void RaiseChanged(uint value);
 }

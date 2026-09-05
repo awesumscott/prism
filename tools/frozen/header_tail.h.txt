@@ -1,0 +1,84 @@
+/* ── signals — the four kinds the control set binds (census 2026-09-05: str ×4 controls, u32/usize ×5,
+ *    f32 ×4, u8 ×3; no control binds bool or i32). u32 carries prism's usize indices. ─────────────── */
+PrismSignal* prism_signal_str_new(PrismTree* t, const uint8_t* ptr, size_t len);
+int32_t      prism_signal_str_set(PrismSignal* s, const uint8_t* ptr, size_t len);   /* copies (staged; may alias get); no-op write is silent */
+int32_t      prism_signal_str_get(PrismSignal* s, const uint8_t** out_ptr, size_t* out_len);
+PrismSignal* prism_signal_u8_new(PrismTree* t, uint8_t v);
+int32_t      prism_signal_u8_set(PrismSignal* s, uint8_t v);
+int32_t      prism_signal_u8_get(PrismSignal* s, uint8_t* out_v);
+PrismSignal* prism_signal_u32_new(PrismTree* t, uint32_t v);
+int32_t      prism_signal_u32_set(PrismSignal* s, uint32_t v);
+int32_t      prism_signal_u32_get(PrismSignal* s, uint32_t* out_v);
+PrismSignal* prism_signal_f32_new(PrismTree* t, float v);
+int32_t      prism_signal_f32_set(PrismSignal* s, float v);
+int32_t      prism_signal_f32_get(PrismSignal* s, float* out_v);
+
+/* ── the headless seam (c-abi.md §9) ───────────────────────────────────────────────────────────── */
+/* Measure + arrange `root` (must belong to `t`) into a tree-owned cell Surface of w×h (cell layout
+ * metrics, default theme) and render it. Re-callable; a different size reallocates the Surface AND
+ * forces a full relayout + repaint (Scheduler.invalidateAll — a per-subtree memo would otherwise leave the
+ * fresh Surface blank). */
+int32_t prism_tree_layout(PrismTree* t, PrismControl* root, uint16_t w, uint16_t h);
+/* One frame over the last laid-out root with Scheduler.frame semantics: measure if measure-dirty (a bound
+ * TextBlock's text change IS measure-dirty), arrange if arrange-dirty, clear + render if visual-dirty;
+ * nothing if the tree is clean. *out_painted (may be NULL) = 1 if anything repainted. PRISM_ERR_STATE
+ * before the first layout. */
+int32_t prism_tree_frame(PrismTree* t, uint8_t* out_painted);
+/* Row `y` (< h, else PRISM_ERR_ARG) of the last rendered Surface as UTF-8: every cell's cluster in order,
+ * continuation cells skipped, control bytes as '?', trailing blanks NOT trimmed (a default cell is a
+ * space). Writes up to `cap` bytes into `buf`; *out_len = bytes NEEDED (computed independently of what
+ * fit). PRISM_ERR_TOO_SMALL if cap < needed (buf then holds a truncated prefix). PRISM_ERR_NULL if `buf`
+ * is NULL while `cap > 0`. PRISM_ERR_STATE before the first layout. */
+int32_t prism_tree_row_text(PrismTree* t, uint16_t y, uint8_t* buf, size_t cap, size_t* out_len);
+/* The Tab/Shift-Tab focus order (copied); also the order the run loop's FocusRing uses. Calling it again
+ * unlights the previous ring first and resets focus to controls[0]. PRISM_ERR_STATE while prism_tree_run
+ * is on the stack (the running loop and this call now share ONE ring — c-abi review 01M1SQ5S3P — so a
+ * re-set is refused outright rather than silently re-pointing focus out from under a running loop). */
+int32_t prism_tree_set_focus(PrismTree* t, PrismControl* const* controls, size_t n);
+/* Route one key (<= 0x1FFFFF, else PRISM_ERR_ARG) through the FocusRing exactly as the terminal loop
+ * would: Tab/Shift-Tab cycle (consumed = 0 on an EMPTY ring — nothing to move focus to); every other key
+ * goes to the focused control's on_key (arrows are NOT remapped here — that is a backend policy).
+ * *out_consumed = 1 if something took it. */
+int32_t prism_tree_key(PrismTree* t, uint32_t key, uint8_t* out_consumed);
+/* The cap-gated semantic projection of `root` for a viewer holding `caps`, serialized through
+ * SemanticWire into buf (byte 0 = PRISM_SEM_FLAG_* bits; at most PRISM_SEMANTIC_MAX_EVENTS events).
+ * Same buffer contract as prism_tree_row_text. */
+int32_t prism_tree_semantic(PrismTree* t, PrismControl* root, const uint16_t* caps, size_t n,
+                            uint8_t* buf, size_t cap, size_t* out_len);
+
+/* ── the run loop ──────────────────────────────────────────────────────────────────────────────── */
+/* Zero the struct, then set struct_size = sizeof(PrismRunOptions). The library rejects an unknown
+ * struct_size with PRISM_ERR_ARG (this is how fields are added without an ABI break). Layout on x86-64
+ * (Linux and Windows alike): struct_size@0 mode@4 width@6 height@8 raw_arrows@10 quit_keys_ptr@16
+ * quit_keys_len@24 title_ptr@32 title_len@40 on_tick@48 tick_user@56, sizeof 64. */
+typedef struct PrismRunOptions {
+    uint32_t        struct_size;  /* = sizeof(PrismRunOptions) */
+    uint8_t         mode;         /* enum prism_run_mode; TERMINAL + NATIVE in slice 1, others PRISM_ERR_UNSUPPORTED */
+    uint8_t         _pad0;
+    uint16_t        width;        /* non-terminal modes: the cell grid / initial window size */
+    uint16_t        height;
+    uint8_t         raw_arrows;   /* terminal: 1 = arrows go to the focused control's on_key instead of moving focus */
+    uint8_t         _pad1[5];
+    const uint8_t*  quit_keys_ptr;/* terminal: raw bytes that quit the loop. NULL ⇒ { 0x03 } (Ctrl-C); non-NULL with
+                                     quit_keys_len == 0 is a DELIBERATE empty set (Escape-only — the caller opted out
+                                     of the Ctrl-C/`q` default), distinct from NULL. A lone Escape quits in every mode
+                                     unless the focused control claims it. */
+    size_t          quit_keys_len;
+    const uint8_t*  title_ptr;    /* native mode window title */
+    size_t          title_len;
+    prism_tick_fn   on_tick;      /* per-iteration hook (may be NULL); fires on the run thread */
+    void*           tick_user;
+} PrismRunOptions;
+/* Blocks until the program quits (terminal: a quit key / unclaimed Esc / prism_tree_request_quit; native:
+ * window closed / prism_tree_request_quit). Uses the focus order from prism_tree_set_focus. PRISM_ERR_STATE
+ * if re-entered while running. PRISM_ERR_UNSUPPORTED for a recognized-but-unavailable mode (native on a
+ * non-Windows build). */
+int32_t prism_tree_run(PrismTree* t, PrismControl* root, const PrismRunOptions* opts);
+/* Ask a running loop to end after the current iteration (terminal: a flag the loop checks each pass;
+ * native: Window.close). Callable from a callback. PRISM_ERR_STATE if not running. */
+int32_t prism_tree_request_quit(PrismTree* t);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* PRISM_C_H */

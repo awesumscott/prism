@@ -167,11 +167,47 @@ C#). Interop is `LibraryImport` (source-generated; no runtime marshalling stubs)
 
 ### 12. The generator comes second, from one table
 
-Slice 1's exports and header are hand-written for the five controls, to prove the per-control shape.
-The remaining ~55 controls are not hand-written twice: a Zig program walks the controls barrel with
-`@typeInfo` and emits the export shims, `prism_c.h`, and the C# per-type wrappers from one table. The
-header is therefore a **committed, regenerated artifact** — `-femit-h` is not used, because it cannot
-emit the C# half and the two must never drift.
+**Landed** (01M1SKSW98, 2026-09-05). `src/cabi/spec.zig` is the one table: one `ControlSpec` per
+control the generator covers (`Type`, `kind_tag`, ctor args, setters, signal binds, callbacks).
+`tools/gen-cabi.zig` walks it and emits three artifacts: `src/cabi/generated.zig` (`Kind`, `Node` — the
+`body` union grows one arm per control — and every per-control export), `include/prism_c.h` (the WHOLE
+header), and `bindings/csharp/Prism/Generated/*.cs` (`NativeMethods.Generated.cs` + one wrapper class
+per control). The header is therefore a **committed, regenerated artifact** — `-femit-h` is not used,
+because it cannot emit the C# half and the two must never drift. `zig build cabi-check` (wired into
+`zig build test`) regenerates into a cold tmp dir under the worktree and diffs byte-for-byte against
+the three committed artifacts, failing the build on any drift; `zig build cabi-gen` regenerates in
+place after a `spec.zig` edit.
+
+The five slice-1 controls stay **FROZEN**: `spec.zig` marks them `frozen = true`, and the generator
+emits their Zig body / header block / C# P/Invoke declarations from a **stored verbatim template**
+(`tools/frozen/*.txt`, `@embedFile`d) rather than deriving them mechanically — their hand-tuned logic
+(Checkbox's built-in `.toggle` seeding, TextBlock's signal-aware `get_text`, the child-parenting
+validation) isn't expressible as a generic setter/bind/callback row. Their hand-written C# wrapper
+classes (`Controls/{TextBlock,Button,Checkbox,StackPanel,Border}.cs`) moved unchanged into
+`Generated/Controls/` — one source of truth, no hand-written duplicate. Every other spec entry
+(`frozen = false`) is genuinely mechanical: the generator derives its ctor/setter/bind/callback exports
+from the table alone, and a spec naming a field or method the control doesn't have is a **compile error
+in the generator itself** (`@hasField`/`@hasDecl` against `Type`), not a runtime surprise.
+
+**Coverage** (red-team 01M1SKSW1W's A=36/B=4/C=13/D=4 census, verified against source): 19 controls are
+in the table today — the 5 frozen slice-1 controls plus 14 new class-A mechanical ones (Avatar,
+Spinner, ProgressBar, Slider, ScrollBar, Stepper, Calendar, GroupBox, Mount, Canvas, SplitView,
+WindowLeaf, Tag, Separator) chosen to cover every ctor/bind/callback SHAPE the table's vocabulary
+expresses (plain-value ctors, child/child_opt/children ctors, an enum ctor via a `ctor_fn` override,
+str/u8/u32/f32 binds at both `.measure`/`.visual` invalidation, and bool/u32/f32 callbacks). The
+remaining ~17 class-A controls are the SAME shapes with different field names (a data-entry follow-on,
+not a new mechanism); class B (TextInput/TextArea/Console/Repl) needs a hand adapter (a fixed-capacity
+inline buffer + key-handling, not a settable field); class C (ComboBox/CompletionPopup/StatusBar/
+PropertyGrid/RichText/TabControl/Grid/Breadcrumb/TableView/ContextMenu/Accordion/TreeView/List) needs
+descriptor-array/mutable-slice support the table doesn't express; class D (RadioButton/Tag.initClosable/
+RemotePane/ScrollViewer) needs hand adapters; TimePicker/ColorPicker's two-value/enum-valued `on_change`
+don't fit the single-value callback vocabulary. See `docs/TODO.md` (arc 01M1SKR9W) for the filed
+follow-ons.
+
+Two BUGs found by a review of the landed slice (01M1SQ5S3P) became TEMPLATE rules, not one-off patches:
+every bind/unbind shim invalidates at its declared level immediately (a bind after layout must repaint,
+not wait for an unrelated change — BUG-3), and every setter with a `guard_bind_field` refuses
+(`PRISM_ERR_STATE`) while that field is bound rather than being silently shadowed by the signal (R5).
 
 ## Rejected
 
@@ -198,6 +234,7 @@ emit the C# half and the two must never drift.
 - The core (`src/core`, `src/controls`, …) never imports `cabi`; `cabi` compiles only for hosted targets.
 - No `*Control`, `[]const u8`, Zig error, or Zig panic crosses the boundary.
 - Every typed export checks `kind`; every enum off the boundary is check-converted.
-- The header and the C# bindings are generated from one table once the generator lands; until then the
-  hand-written header in `include/` IS the contract and both lanes conform to it.
+- The header and the C# bindings are generated from one table (`src/cabi/spec.zig` via
+  `tools/gen-cabi.zig`, §12); `zig build cabi-check` enforces that the committed artifacts never drift
+  from a fresh generation.
 - A managed exception is parked and rethrown on the managed side; it never unwinds native frames.
