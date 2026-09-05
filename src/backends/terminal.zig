@@ -47,6 +47,12 @@ pub const RunOptions = struct {
     /// is the chat ruling, 2026-08-14). Null = the historical behavior, untouched.
     on_key: ?*const fn (ctx: ?*anyopaque, key: u21) bool = null,
     key_ctx: ?*anyopaque = null,
+    /// Caller-owned "please end the loop" flag, checked at the TOP of every iteration (before the
+    /// next `readByte`, which otherwise blocks until a keystroke). `null` (default) = no external
+    /// quit path — unchanged behavior. Lets a program's own command (a "Exit" action, invoked from a
+    /// callback while `run`/`runOpts` is on the stack) end the loop without synthesizing a keystroke
+    /// (the C ABI's `prism_tree_request_quit` — c-abi.md §10a).
+    quit_requested: ?*const bool = null,
 };
 
 /// Drive an interactive app to quit. Owns the terminal (raw mode + alt-screen), then loops:
@@ -79,6 +85,7 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
     var last_h = term.h;
 
     while (true) {
+        if (opts.quit_requested) |qr| if (qr.*) break;
         if (opts.on_tick) |tick| tick(opts.tick_ctx);
         term.querySize();
         if (term.w != last_w or term.h != last_h) {

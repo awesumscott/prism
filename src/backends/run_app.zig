@@ -101,6 +101,16 @@ pub const Options = struct {
     /// sync timer's WM_TIMER before the dirty-control push).
     on_tick: ?*const fn (?*anyopaque) void = null,
     tick_ctx: ?*anyopaque = null,
+    /// Host-first key hook for `terminal` mode, forwarded verbatim to `terminal.RunOptions.on_key`/
+    /// `key_ctx` (the C ABI's `raw_arrows` rides this — cabi.zig installs its own hook here). `null`
+    /// (default) = unchanged historical routing. Ignored by every other mode.
+    on_key: ?*const fn (ctx: ?*anyopaque, key: u21) bool = null,
+    key_ctx: ?*anyopaque = null,
+    /// Caller-owned "please end the loop" flag (the C ABI's `prism_tree_request_quit` — c-abi.md
+    /// §10a): forwarded to `terminal.RunOptions.quit_requested` for `.terminal` mode; `.native` mode
+    /// wraps `on_tick` to poll it and close the window when set. `null` (default) = no external quit
+    /// path, unchanged behavior.
+    quit_requested: ?*const bool = null,
     /// `terminal` mode on freestanding Enix (see the module doc comment and `EnixTerminal`). Required
     /// when `mode == .terminal` resolves on a freestanding target — `runApp` returns
     /// `error.MissingEnixTerminal` otherwise. Ignored on every hosted target.
@@ -196,7 +206,19 @@ pub fn runApp(buildTree: *const fn (std.mem.Allocator) anyerror!*prism.Control, 
     else
         std.heap.page_allocator;
     const root = try buildTree(alloc);
+    try runRoot(alloc, root, opts);
+}
 
+/// Drive an ALREADY-BUILT root through the chosen projection — the c-abi.md §1 extraction: `runApp` is
+/// now just `buildTree` + this. A prebuilt root is exactly what the C ABI (`cabi.zig`'s `prism_tree_run`)
+/// hands in: its tree is built incrementally through the C surface, never through a `buildTree` callback,
+/// so it needs the dispatch half of `runApp` without the "build a tree from an allocator" half. Smuggling
+/// a prebuilt root through `buildTree`'s `fn(Allocator) !*Control` shape via a global was the rejected
+/// alternative (c-abi.md "Rejected": hidden state to satisfy a signature) — this extraction is the
+/// signature fix instead. `alloc` is used only by the hosted `else` arm's `modeFromArgs` (when
+/// `opts.args` is set) and `runWindow`'s render-to-buffer path; freestanding never references it (same
+/// as `runApp` never did).
+pub fn runRoot(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !void {
     // Comptime-split the whole dispatch, not just the `.terminal` arm: on freestanding, `modeFromArgs`
     // (std.process.Args iteration → std.Io internals) and the hosted projections (`runWindow`/`runNative`/
     // `runSemantic` — std.debug/std allocation underneath) must never be ANALYZED, not merely never run —
@@ -204,6 +226,7 @@ pub fn runApp(buildTree: *const fn (std.mem.Allocator) anyerror!*prism.Control, 
     // freestanding target (same wall as `page_allocator` above; broke the -Dar9285probe user-ELF set).
     // The hosted half is the explicit `else` arm (not code after an early `return`) so the elision is
     // structural: a future hosted-only statement cannot be hoisted above the guard by accident.
+    // UNCHANGED from `runApp`'s old inline body — this is a pure extraction, not a behavior change.
     if (builtin.os.tag == .freestanding) {
         switch (opts.mode) {
             .terminal => try runEnixTerminal(root, opts),
@@ -219,6 +242,9 @@ pub fn runApp(buildTree: *const fn (std.mem.Allocator) anyerror!*prism.Control, 
                     .on_tick = opts.on_tick,
                     .tick_ctx = opts.tick_ctx,
                     .quit_keys = opts.quit_keys, // RISK-1: forwarded, not silently defaulted — see Options.quit_keys
+                    .on_key = opts.on_key,
+                    .key_ctx = opts.key_ctx,
+                    .quit_requested = opts.quit_requested,
                 });
             },
             .window => try runWindow(alloc, root, opts),
@@ -521,10 +547,34 @@ fn runNative(root: *prism.Control, opts: Options) !void {
     const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
     var ring = prism.FocusRing.init(focus);
     if (focus.len > 0) w.setFocusRing(&ring);
-    w.on_tick = opts.on_tick;
-    w.tick_ctx = opts.tick_ctx;
-    w.startSync();
-    w.pumpUntilClosed();
+    if (opts.quit_requested) |qr| {
+        // Wrap the caller's tick so a `prism_tree_request_quit` flag set from a callback (a menu
+        // command, a button's action — anything that runs on this same window-procedure thread) is
+        // noticed on the NEXT sync tick and closes the window, exactly like the terminal arm's
+        // top-of-loop flag check (c-abi.md §10a). The wrapper struct lives on THIS stack frame, which
+        // outlives the whole `pumpUntilClosed` call.
+        const Wrap = struct {
+            win: *win32.Window,
+            user_tick: ?*const fn (?*anyopaque) void,
+            user_ctx: ?*anyopaque,
+            quit: *const bool,
+            fn tick(ctx: ?*anyopaque) void {
+                const self: *@This() = @ptrCast(@alignCast(ctx.?));
+                if (self.user_tick) |t| t(self.user_ctx);
+                if (self.quit.*) self.win.close();
+            }
+        };
+        var wrap = Wrap{ .win = &w, .user_tick = opts.on_tick, .user_ctx = opts.tick_ctx, .quit = qr };
+        w.on_tick = Wrap.tick;
+        w.tick_ctx = &wrap;
+        w.startSync();
+        w.pumpUntilClosed();
+    } else {
+        w.on_tick = opts.on_tick;
+        w.tick_ctx = opts.tick_ctx;
+        w.startSync();
+        w.pumpUntilClosed();
+    }
     w.deinit();
 }
 

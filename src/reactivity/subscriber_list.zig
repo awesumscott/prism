@@ -28,6 +28,21 @@ pub fn SubscriberList(comptime MAX: usize) type {
             self.n_subs += 1;
         }
 
+        /// Bool-returning twin of `subscribe`, for a caller that cannot tolerate the assert (the C ABI:
+        /// a foreign caller can drive an arbitrary number of binds, so overflow must be a status code,
+        /// never a process abort — c-abi.md §6, `PRISM_ERR_FULL` at `PRISM_MAX_SUBS`). Idempotent
+        /// identically to `subscribe`: re-subscribing an existing `(control, level)` pair succeeds
+        /// without consuming a new slot even when `n_subs == MAX` already (so the idempotent re-bind of
+        /// an already-subscribed control at exactly `MAX` is never wrongly rejected). `subscribe` itself
+        /// is UNCHANGED for Zig callers, which treat overflow as a bug, not a runtime condition.
+        pub fn trySubscribe(self: *Self, c: *Control, level: Invalidation) bool {
+            for (self.subs[0..self.n_subs]) |s| if (s.control == c and s.level == level) return true;
+            if (self.n_subs >= MAX) return false;
+            self.subs[self.n_subs] = .{ .control = c, .level = level };
+            self.n_subs += 1;
+            return true;
+        }
+
         /// Drop every subscription for `c` (swap-remove). Called on teardown so a freed control is
         /// never invalidated through a dangling pointer.
         pub fn unsubscribe(self: *Self, c: *Control) void {
@@ -83,6 +98,20 @@ test "SubscriberList: subscribe is idempotent; unsubscribe swap-removes" {
     try testing.expectEqual(@as(usize, 1), list.n_subs);
     list.unsubscribe(&c);
     try testing.expectEqual(@as(usize, 0), list.n_subs);
+}
+
+test "SubscriberList: trySubscribe succeeds up to MAX, is idempotent at MAX, then fails" {
+    var list = SubscriberList(2){};
+    var a = TestStub.ctrl();
+    var b = TestStub.ctrl();
+    var c = TestStub.ctrl();
+    try testing.expect(list.trySubscribe(&a, .visual));
+    try testing.expect(list.trySubscribe(&b, .visual));
+    try testing.expectEqual(@as(usize, 2), list.n_subs);
+    try testing.expect(list.trySubscribe(&a, .visual)); // idempotent re-bind at MAX ⇒ still succeeds
+    try testing.expectEqual(@as(usize, 2), list.n_subs);
+    try testing.expect(!list.trySubscribe(&c, .visual)); // a genuinely NEW subscriber past MAX ⇒ false
+    try testing.expectEqual(@as(usize, 2), list.n_subs); // rejected, not partially applied
 }
 
 test "SubscriberList: notify invalidates every registered subscriber at its own level" {

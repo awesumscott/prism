@@ -31,6 +31,12 @@ pub fn Signal(comptime T: type) type {
         pub fn subscribe(self: *Self, c: *Control, level: Invalidation) void {
             self.list.subscribe(c, level);
         }
+        /// Bool-returning twin of `subscribe` (the C ABI's bind path — c-abi.md §6): `false` at
+        /// `MAX_SUBS` distinct subscribers instead of the assert `subscribe` uses. See
+        /// `SubscriberList.trySubscribe` for the idempotence contract.
+        pub fn trySubscribe(self: *Self, c: *Control, level: Invalidation) bool {
+            return self.list.trySubscribe(c, level);
+        }
         /// Drop every subscription for `c` (swap-remove). Called on View teardown so a freed control is
         /// never invalidated through a dangling pointer — the prerequisite for swapping a live View.
         pub fn unsubscribe(self: *Self, c: *Control) void {

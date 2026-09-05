@@ -36,6 +36,11 @@ backends/     terminal — the `prism_terminal` runtime (Terminal dispatcher + t
                 term_posix (Linux/macOS/BSD) · term_windows (Win32 console) · enix (seam → render.vga_text)
               win32 — the `prism_win32` native-widget backend (USER32): window/title bar + `present`
                 maps leaf controls → STATIC/BUTTON child HWNDs (layout controls just position them)
+cabi/         the C ABI (`prism_c` module → libprism_c.so / prism_c.dll, the `cabi` build step): every
+                function in `include/prism_c.h` — TextBlock/Button/Checkbox/StackPanel/Border, the four
+                signal kinds, the headless layout/frame/row_text/key/semantic seam, and `prism_tree_run`
+                over `run_app.zig`'s `runRoot`. Design: `docs/c-abi.md`. A peer of `backends/`, imported
+                by nothing else.
 
 examples/     standalone programs (each its own exe + `zig build run-<name>`):
                 projections (headless tour — the default `zig build run`) · dashboard (interactive, needs a TTY)

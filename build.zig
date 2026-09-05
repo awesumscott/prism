@@ -75,6 +75,40 @@ pub fn build(b: *std.Build) void {
         prism_app.linkSystemLibrary("gdi32", .{});
     }
 
+    // The C ABI (docs/c-abi.md; the contract is include/prism_c.h) — a peer of `backends/`, imported by
+    // nothing else. Same import set as `prism_app` (+ prism_app itself), gated on Windows the identical
+    // way, since it drives `prism_app.runRoot` for `prism_tree_run`.
+    const cabi_imports: []const std.Build.Module.Import = if (is_windows) &.{
+        .{ .name = "prism", .module = prism },
+        .{ .name = "prism_terminal", .module = prism_terminal },
+        .{ .name = "prism_app", .module = prism_app },
+        .{ .name = "prism_win32", .module = prism_win32 },
+    } else &.{
+        .{ .name = "prism", .module = prism },
+        .{ .name = "prism_terminal", .module = prism_terminal },
+        .{ .name = "prism_app", .module = prism_app },
+    };
+    const prism_c = b.addModule("prism_c", .{
+        .root_source_file = b.path("src/cabi/cabi.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = cabi_imports,
+    });
+    const prism_c_lib = b.addLibrary(.{
+        .name = "prism_c",
+        .root_module = prism_c,
+        .linkage = .dynamic,
+    });
+    if (is_windows) {
+        prism_c.linkSystemLibrary("user32", .{});
+        prism_c.linkSystemLibrary("gdi32", .{});
+        prism_c.linkSystemLibrary("comctl32", .{});
+        prism_c.addWin32ResourceFile(.{ .file = b.path("examples/win32.rc") });
+    }
+    b.installArtifact(prism_c_lib); // installed by default (libprism_c.so / prism_c.dll)
+    const cabi_step = b.step("cabi", "Build the prism C ABI shared library (libprism_c.so / prism_c.dll)");
+    cabi_step.dependOn(&b.addInstallArtifact(prism_c_lib, .{}).step);
+
     inline for (examples) |ex| {
         // The Win32 example links USER32, so build it only for Windows targets (runtime os check ⇒
         // guard the body, not `continue`, which would be comptime control flow in an inline for).
@@ -160,6 +194,11 @@ pub fn build(b: *std.Build) void {
     // the semantic projection smoke). A separate test root since it pulls the backend modules.
     const app_unit = b.addTest(.{ .root_module = prism_app, .filters = test_filters }); // inherits prism_app's user32/gdi32 link on Windows
     test_step.dependOn(&b.addRunArtifact(app_unit).step);
+
+    // The C ABI's host-unit tests (cabi.zig calls its own `export fn`s directly as Zig functions over a
+    // `std.testing.allocator`-backed tree — a leak fails the test).
+    const cabi_unit = b.addTest(.{ .root_module = prism_c, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(cabi_unit).step);
 
     // The gallery's View+VM (`examples/gallery_view.zig`) is projection-agnostic (imports only `prism`),
     // so its View+VM unit tests run on the host — the win32 example is a thin host over it. A separate
