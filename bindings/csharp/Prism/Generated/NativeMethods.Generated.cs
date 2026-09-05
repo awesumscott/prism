@@ -251,4 +251,92 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_colorpicker_on_change(nint c, delegate* unmanaged[Cdecl]<nint, byte, nint, void> fn);
 
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_combobox_new(nint t, byte* ptr, nuint len, byte** itemsPtrs, nuint* itemsLens, nuint itemsN);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_combobox_set_index(nint c, uint v);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_combobox_bind_index(nint c, nint sig);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_combobox_unbind_index(nint c);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_combobox_on_change(nint c, delegate* unmanaged[Cdecl]<nint, uint, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_completionpopup_new(nint t, byte** candidatesPtrs, nuint* candidatesLens, nuint candidatesN);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_statusbar_new(nint t, byte** panesPtrs, nuint* panesLens, nuint panesN);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_propertygrid_new(nint t, PrismPropertyRow* rows, nuint rowsN);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_richtext_new(nint t, PrismRichTextRun* runs, nuint runsN);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_tabcontrol_new(nint t, PrismTabPage* pages, nuint pagesN);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tabcontrol_set_selected(nint c, uint v);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tabcontrol_bind_selected(nint c, nint sig);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tabcontrol_unbind_selected(nint c);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_grid_new(nint t, PrismGridTrack* cols, nuint colsN, PrismGridTrack* rows, nuint rowsN, nint* children, nuint n, PrismGridPos* placement, nuint placementN);
+
 }
+
+/// <summary>GENERATED (c-abi.md §12) descriptor mirrors for `items_struct`/`items_track` ctor
+/// args — one `[StructLayout(Sequential)]` struct per unique `desc_name`, blittable field for
+/// field with the header's `Prism<name>` typedef. Top-level (not nested in `NativeMethods`)
+/// so a wrapper class's own `Prism.Controls` namespace can reference `Prism.Native.Prism<name>`
+/// directly, same as every other native-layer type.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct PrismPropertyRow
+    {
+        public byte* name_ptr;
+        public nuint name_len;
+        public byte* value_ptr;
+        public nuint value_len;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct PrismRichTextRun
+    {
+        public byte* text_ptr;
+        public nuint text_len;
+        public byte fg;
+        public byte bg;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct PrismTabPage
+    {
+        public byte* title_ptr;
+        public nuint title_len;
+        public nint content;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PrismGridTrack
+    {
+        public byte kind;
+        public ushort v;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct PrismGridPos
+    {
+        public ushort row;
+        public ushort col;
+    }
+

@@ -13,9 +13,19 @@
 //! NumericUpDown, Pagination, DatePicker, Card, Expander, Popup, DockPanel, UniformGrid, WrapPanel,
 //! Rebar, ToolBar, TileBox, Image, TimePicker, ColorPicker) — the same shapes with different field
 //! names, PLUS `CbKind.u8_u8`/`u8_enum` (new in this wave) for TimePicker's two-value and ColorPicker's
-//! enum-valued `on_change`. 36 controls total (the full class-A census). Class B/C/D are NOT in this
-//! table — see the generator tasks' reports for the per-control omission list + follow-on tracker ids
-//! (01M1ST0DP/DX/E4).
+//! enum-valued `on_change`. 36 controls total (the full class-A census).
+//!
+//! 01M1ST0DX (this wave) added 7 class-C **descriptor-array** controls — ComboBox, CompletionPopup,
+//! StatusBar, PropertyGrid, RichText, TabControl, Grid (kind_tags 36-42) — via three NEW `ArgKind`
+//! members: `items_str` (an arena-copied `[]const []const u8`), `items_struct` (an arena-copied,
+//! per-field-converted array into a real Zig struct, via a generated `Prism<desc_name>` mirror),
+//! `items_track` (Grid's own escape hatch for its `Track` tagged union). 43 controls total in this table.
+//! Class B (TextInput/TextArea/Console/Repl), class D (RadioButton/Tag.initClosable/RemotePane/
+//! ScrollViewer), and 6 remaining class-C controls (Accordion/TreeView/List/TableView/Breadcrumb/
+//! ContextMenu — each needs a MUTABLE retained arena copy, an allocator, or a fn-pointer+cap descriptor
+//! the table's vocabulary doesn't express) are NOT in this table — see 01M1SZMYSK for the per-control
+//! reason each is out, plus the smaller omissions within the 7 landed controls (CompletionPopup.on_accept,
+//! StatusBar.initWidths, PropertyGrid.selected/on_commit).
 
 const std = @import("std");
 const prism = @import("prism");
@@ -27,7 +37,36 @@ const prism = @import("prism");
 /// match the header's `prism_orientation`/etc. tags — `checkedEnum` validates the tag, `enum_name` says
 /// which enum, by source text, to validate/cast into). `child`/`child_opt`/`children`: `PrismControl*` handle(s), parented via
 /// `cabi.parentOneChild`/`parentChildren`.
-pub const ArgKind = enum { u8, u16, u32, u32_as_usize, f32, str, child, child_opt, children, u8_enum };
+///
+/// `items_str` (01M1ST0DX, c-abi.md §12 class-C): a `(const uint8_t* const* ptrs, const size_t* lens,
+/// size_t n)` triple, arena-copied via `cabi.copyStrArray` into a tree-owned `[]const []const u8` —
+/// covers a control whose real ctor takes a borrowed string array directly (`ComboBox`/`CompletionPopup`/
+/// `StatusBar`'s `items`/`candidates`/`panes`). `items_struct`: a `(const Prism<CtorArg.desc_name>*
+/// items, size_t n)` pair, arena-copied element-by-element per `CtorArg.desc_fields` into a real
+/// `CtorArg.target_ty` array (`PropertyGrid`'s `{name,value}` rows, `RichText`'s `{text,fg,bg}` runs,
+/// `TabControl`'s `{title,*Control}` pages — a `.child` field parents its handle exactly like a scalar
+/// `.child` ctor arg). `items_track`: Grid's OWN escape hatch — `Track = union(enum){fixed:u16, auto,
+/// star:u16}` is not a plain field-list struct (a `.items_struct` targets a Zig **struct**; converting
+/// into a **union** needs a hand `switch`, not a per-field copy), so it gets a small purpose-built kind
+/// instead of stretching `items_struct`'s vocabulary to cover a union — the wire mirror is always
+/// `PrismGridTrack{ uint8_t kind; uint16_t v; }` (kind: 0=fixed,1=auto,2=star), converted via
+/// `cabi.trackFromDesc`.
+pub const ArgKind = enum { u8, u16, u32, u32_as_usize, f32, str, child, child_opt, children, u8_enum, items_str, items_struct, items_track };
+
+/// One field of an `items_struct` descriptor mirror — see `ArgKind`'s doc. `name` is both the mirror
+/// struct's field-name stem (header/Zig/C#) AND the real target struct's field name (every current
+/// control's real field name already matches the natural stem: `PropertyRow{name,value}`,
+/// `RichTextRun{text,fg,bg}`, `TabPage{title,content}` — a table entry whose real field name ever
+/// differed would need a second "target field name" column; not needed yet). `str` widens to a
+/// `(const uint8_t* <name>_ptr, size_t <name>_len)` pair in the mirror, arena-copied on conversion.
+/// `child` widens to a `PrismControl* <name>` handle, parented via `cabi.parentOneChild` on conversion
+/// (exactly like a scalar `.child` ctor arg). `u8_enum` needs `enum_name` (see `CtorArg.enum_name`'s doc).
+pub const DescFieldKind = enum { str, u8, u16, u32, f32, u8_enum, child };
+pub const DescField = struct {
+    name: []const u8,
+    kind: DescFieldKind,
+    enum_name: ?[]const u8 = null,
+};
 
 pub const CtorArg = struct {
     /// Both the conceptual Zig-side name (documentation only — Zig's `@typeInfo` cannot recover a
@@ -43,6 +82,16 @@ pub const CtorArg = struct {
     /// string-building. `ControlSpec.Type` already pays that cost once, at the outermost `specs` loop;
     /// paying it again per ctor-arg buys only a redundant "is this really an enum" comptime check).
     enum_name: ?[]const u8 = null,
+    /// Required when `kind == .items_struct` or `.items_track` — the mirror type's name SUFFIX; the
+    /// emitted C/Zig/C# type is `Prism<desc_name>` (e.g. `desc_name = "PropertyRow"` ⇒ `PrismPropertyRow`).
+    /// `.items_track` always uses `"GridTrack"` (hardcoded in the generator — see `ArgKind`'s doc).
+    desc_name: ?[]const u8 = null,
+    /// Required (and ONLY meaningful) when `kind == .items_struct` — the real Zig type each descriptor
+    /// element converts into, as source text (e.g. `"prism.PropertyRow"`).
+    target_ty: ?[]const u8 = null,
+    /// Required (and ONLY meaningful) when `kind == .items_struct` — the per-field conversion list, in
+    /// mirror-struct field order.
+    desc_fields: []const DescField = &.{},
 };
 
 pub const BindKind = enum { str, u8, u32, f32 };
@@ -327,6 +376,78 @@ pub const specs = [_]ControlSpec{
         .{ .name = "selected", .kind = .u8_enum, .enum_name = "prism.Color" },
     }, .callbacks = &.{
         .{ .suffix = "change", .field = "on_change", .kind = .u8_enum, .enum_name = "prism.Color" },
+    } },
+
+    // ── class-C: descriptor arrays (01M1ST0DX) — confirmed against source; see c-abi.md §12's
+    // coverage paragraph for the per-control notes (init signature, mutability, what's omitted+filed).
+    .{ .name = "combobox", .Type = prism.ComboBox, .kind_tag = 36, .ctor_fn = "initNamed", .ctor = &.{
+        .{ .name = "name", .kind = .str },
+        .{ .name = "items", .kind = .items_str },
+    }, .setters = &.{
+        .{ .suffix = "index", .method = "setIndex", .kind = .u32_as_usize, .guard_bind_field = "index_sig" },
+    }, .binds = &.{
+        .{ .suffix = "index", .field = "index_sig", .kind = .u32, .level = .visual },
+    }, .callbacks = &.{
+        .{ .suffix = "change", .field = "on_change", .kind = .u32 },
+    } },
+    // CompletionPopup: ctor only — `on_accept: ?*const fn(?*anyopaque, []const u8) void` doesn't fit any
+    // CbKind (no `*Control` first arg, and a `[]const u8` payload needs a `prism_str_fn`-shaped typedef,
+    // the sibling lane's region per the task's OUT section); left out rather than colliding with that
+    // addition. Filed (01M1SZMYSK).
+    .{ .name = "completionpopup", .Type = prism.CompletionPopup, .kind_tag = 37, .ctor = &.{
+        .{ .name = "candidates", .kind = .items_str },
+    } },
+    // StatusBar: `.init(panes)` only — `initWidths(panes, widths)` is a distinct ctor_fn the table's
+    // one-ctor-per-spec shape can't express alongside plain `init` (same reasoning as Image's omitted
+    // `initSized`); filed (01M1SZMYSK).
+    .{ .name = "statusbar", .Type = prism.StatusBar, .kind_tag = 38, .ctor = &.{
+        .{ .name = "panes", .kind = .items_str },
+    } },
+    // PropertyGrid: ctor only — `selected` has no setter method (`?usize` field, no `setSelected`) and
+    // `on_commit`'s `(row: usize, new_value: []const u8)` payload doesn't fit any CbKind; filed (01M1SZMYSK).
+    .{ .name = "propertygrid", .Type = prism.PropertyGrid, .kind_tag = 39, .ctor = &.{
+        .{ .name = "rows", .kind = .items_struct, .desc_name = "PropertyRow", .target_ty = "prism.PropertyRow", .desc_fields = &.{
+            .{ .name = "name", .kind = .str },
+            .{ .name = "value", .kind = .str },
+        } },
+    } },
+    .{ .name = "richtext", .Type = prism.RichText, .kind_tag = 40, .ctor = &.{
+        .{ .name = "runs", .kind = .items_struct, .desc_name = "RichTextRun", .target_ty = "prism.RichTextRun", .desc_fields = &.{
+            .{ .name = "text", .kind = .str },
+            .{ .name = "fg", .kind = .u8_enum, .enum_name = "prism.Color" },
+            .{ .name = "bg", .kind = .u8_enum, .enum_name = "prism.Color" },
+        } },
+    } },
+    // TabControl: modeled as ONE `items_struct` (`PrismTabPage{title,content}`, `content` a `.child`
+    // field parented per-item) rather than the task hypothesis's parallel titles/children arrays —
+    // `TabControl.init` takes a single `[]const Page`, exactly what `items_struct` already produces
+    // generically; parallel arrays would need a bespoke zip-into-`[]Page` ctor step no other control
+    // needs. `selectTab(usize)` is the public setter (the real `setSelected` is private); no `on_change`
+    // field exists on `TabControl` (confirmed from source) so no callback entry.
+    .{ .name = "tabcontrol", .Type = prism.TabControl, .kind_tag = 41, .ctor = &.{
+        .{ .name = "pages", .kind = .items_struct, .desc_name = "TabPage", .target_ty = "prism.TabPage", .desc_fields = &.{
+            .{ .name = "title", .kind = .str },
+            .{ .name = "content", .kind = .child },
+        } },
+    }, .setters = &.{
+        .{ .suffix = "selected", .method = "selectTab", .kind = .u32_as_usize, .guard_bind_field = "selected_sig" },
+    }, .binds = &.{
+        .{ .suffix = "selected", .field = "selected_sig", .kind = .u32, .level = .measure },
+    } },
+    // Grid — the highest-value class-C item (c-abi.md §12): `Track` (a tagged union) needs `items_track`
+    // (see `ArgKind`'s doc); `placement` (`GridPos{row,col}`, a plain struct — no real "conversion",
+    // just a field-for-field copy) fits `items_struct` directly; `children` reuses the EXISTING
+    // `.children` kind (parented via `cabi.parentChildren`, exactly like StackPanel/Canvas/DockPanel).
+    // No setters/binds/callbacks: `Grid.init`'s own fields (`col_px`/`row_px`/spacing/theme) are all
+    // resolved internally by measure, not caller-settable.
+    .{ .name = "grid", .Type = prism.Grid, .kind_tag = 42, .ctor = &.{
+        .{ .name = "cols", .kind = .items_track },
+        .{ .name = "rows", .kind = .items_track },
+        .{ .name = "children", .kind = .children },
+        .{ .name = "placement", .kind = .items_struct, .desc_name = "GridPos", .target_ty = "prism.GridPos", .desc_fields = &.{
+            .{ .name = "row", .kind = .u16 },
+            .{ .name = "col", .kind = .u16 },
+        } },
     } },
 };
 

@@ -202,12 +202,48 @@ the remaining 17 — Badge, Tooltip, NumericUpDown, Pagination, DatePicker, Card
 DockPanel, UniformGrid, WrapPanel, Rebar, ToolBar, TileBox, Image, TimePicker, ColorPicker — the SAME
 shapes with different field names, plus TimePicker/ColorPicker's two-value/enum-valued `on_change`,
 which needed two new `CbKind` members: `u8_u8` (two `uint8_t`s, `prism_u8u8_fn`) and `u8_enum` (one
-checked-tag `uint8_t`, `prism_u8enum_fn`) — PRISM_ABI_MINOR 1→2. 83→116 exports. Class B
-(TextInput/TextArea/Console/Repl) needs a hand adapter (a fixed-capacity inline buffer + key-handling,
-not a settable field); class C (ComboBox/CompletionPopup/StatusBar/PropertyGrid/RichText/TabControl/
-Grid/Breadcrumb/TableView/ContextMenu/Accordion/TreeView/List) needs descriptor-array/mutable-slice
-support the table doesn't express; class D (RadioButton/Tag.initClosable/RemotePane/ScrollViewer) needs
-hand adapters. See `docs/TODO.md` (arc 01M1SKR9W) for the filed follow-ons.
+checked-tag `uint8_t`, `prism_u8enum_fn`) — PRISM_ABI_MINOR 1→2. 83→116 exports.
+
+**01M1ST0DX landed 7 class-C descriptor-array controls** — ComboBox, CompletionPopup, StatusBar,
+PropertyGrid, RichText, TabControl, Grid (kind_tags 36-42) — PRISM_ABI_MINOR 2→3, 116→130 exports.
+Three new `ArgKind` members cover the shape class C needed and the mechanical table didn't express:
+`items_str` — a `(const uint8_t* const* ptrs, const size_t* lens, size_t n)` triple, arena-copied via
+`cabi.copyStrArray` into a tree-owned `[]const []const u8` (ComboBox's `items`, CompletionPopup's
+`candidates`, StatusBar's `panes` — every current consumer's real ctor borrows a string array directly,
+so no mutable-retained variant was needed yet). `items_struct` — a `(const Prism<desc_name>* items,
+size_t n)` pair; the generator emits a `Prism<desc_name>` mirror struct (Zig `extern struct` in
+`generated.zig`, a C `typedef struct` in the header, a `[StructLayout(Sequential)]` struct in
+`NativeMethods.Generated.cs`) from a per-control `desc_fields` list, then converts each element
+field-by-field into a real `CtorArg.target_ty` (`str` arena-copies, `u8_enum` checked-converts, `child`
+parents via `cabi.parentOneChild` exactly like a scalar `.child` ctor arg, `u8`/`u16`/`u32`/`f32` pass
+through) — covers PropertyGrid's `{name,value}` rows (`PropertyRow`), RichText's `{text,fg,bg}` runs
+(`RichTextRun`), Grid's `{row,col}` placement (`GridPos`, a trivial field-for-field copy), and
+TabControl's `{title,*Control}` pages (`TabPage`) — TabControl is modeled as ONE `items_struct` array
+rather than parallel titles/children arrays (the reviewer's original hypothesis): `TabControl.init` takes
+a single `[]const Page`, exactly what `items_struct` already produces generically, and a parallel-array
+shape would need a bespoke zip step no other control needs. `items_track` — Grid's own escape hatch for
+`Track = union(enum){fixed:u16, auto, star:u16}`: a tagged union isn't a plain field-list struct (an
+`items_struct` target is always a **struct**), so it gets a small purpose-built kind with a hand
+`cabi.trackFromDesc` conversion instead of stretching `items_struct`'s vocabulary — the wire mirror is
+`PrismGridTrack{ uint8_t kind; uint16_t v; }` (kind: 0=fixed, 1=auto, 2=star).
+
+A real defect surfaced by the mechanical bind-then-set test (not this wave's own code, but code this
+wave's tests newly exercised): `ComboBox.selectedIndex()` read a bound `Signal(usize)`'s value with no
+clamp, so a foreign caller (including across this very ABI) setting the signal out of `items.len`'s
+range crashed `selectedText`'s `items[...]` read. Fixed to clamp exactly like `setIndex`'s own
+direct-write path already did (`combo_box.zig`).
+
+Class B (TextInput/TextArea/Console/Repl) needs a hand adapter (a fixed-capacity inline buffer +
+key-handling, not a settable field); class D (RadioButton/Tag.initClosable/RemotePane/ScrollViewer)
+needs hand adapters; 6 remaining class-C controls — Accordion/TreeView (a MUTABLE, retained arena copy:
+their own init WRITES BACK into the slice), List/TableView (need an allocator at init), Breadcrumb/
+TableView columns/ContextMenu (descriptors carrying fn pointers + caps, needing a per-item
+index-carrying callback) — need hand adapters beyond `items_str`/`items_struct`/`items_track`. Also
+omitted within the 7 landed controls: CompletionPopup's `on_accept` (a `(ctx, []const u8)` shape needing
+a `prism_str_fn`-style callback), StatusBar's `initWidths` (a parallel panes+widths ctor, a distinct
+`ctor_fn` from the landed `init(panes)`), PropertyGrid's `selected` setter (no `setSelected` method
+exists — a plain `?usize` field) and `on_commit` (a `(row, new_value)` payload no `CbKind` fits). See
+`docs/TODO.md` (arc 01M1SKR9W) and 01M1SZMYSK for the filed follow-ons.
 
 Two BUGs found by a review of the landed slice (01M1SQ5S3P) became TEMPLATE rules, not one-off patches:
 every bind/unbind shim invalidates at its declared level immediately (a bind after layout must repaint,
