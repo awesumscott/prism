@@ -43,6 +43,7 @@ comptime {
         }
         for (s.callbacks) |cb| {
             if (!@hasField(s.Type, cb.field)) @compileError(s.name ++ ": Type has no `" ++ cb.field ++ "` field (callback)");
+            if (cb.kind == .u8_enum and cb.enum_name == null) @compileError(s.name ++ ": a u8_enum callback needs enum_name");
         }
     }
 }
@@ -92,6 +93,8 @@ fn cbTypedef(k: spec.CbKind) []const u8 {
         .bool_u8 => "cabi.PrismBoolFn",
         .u32 => "cabi.PrismU32Fn",
         .f32 => "cabi.PrismF32Fn",
+        .u8_u8 => "cabi.PrismU8U8Fn",
+        .u8_enum => "cabi.PrismU8EnumFn",
     };
 }
 fn cCbTypedef(k: spec.CbKind) []const u8 {
@@ -99,6 +102,8 @@ fn cCbTypedef(k: spec.CbKind) []const u8 {
         .bool_u8 => "prism_bool_fn",
         .u32 => "prism_u32_fn",
         .f32 => "prism_f32_fn",
+        .u8_u8 => "prism_u8u8_fn",
+        .u8_enum => "prism_u8enum_fn",
     };
 }
 fn trampolineFor(k: spec.CbKind) []const u8 {
@@ -106,6 +111,8 @@ fn trampolineFor(k: spec.CbKind) []const u8 {
         .bool_u8 => "cabi.onChangeTrampoline",
         .u32 => "cabi.onU32ChangeTrampoline",
         .f32 => "cabi.onF32ChangeTrampoline",
+        .u8_u8 => "cabi.onU8U8ChangeTrampoline",
+        .u8_enum => "cabi.onU8EnumChangeTrampoline",
     };
 }
 fn cbField(k: spec.CbKind) []const u8 {
@@ -113,6 +120,8 @@ fn cbField(k: spec.CbKind) []const u8 {
         .bool_u8 => "bool_cb",
         .u32 => "u32_cb",
         .f32 => "f32_cb",
+        .u8_u8 => "u8u8_cb",
+        .u8_enum => "u8enum_cb",
     };
 }
 fn invalidationTag(l: spec.InvalidationLevel) []const u8 {
@@ -253,8 +262,17 @@ fn emitZigBind(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spec
         \\    if (node.kind != .{s}) return cabi.PRISM_ERR_KIND;
         \\
     , .{s.name});
+    // A control with MORE THAN ONE bind (Calendar's day; TimePicker's hour+minute) has no single generic
+    // `unbind()` — each bind gets its own suffix-named unbind method. Every other (single-bind) control's
+    // own `unbind()` is generic, matching the default branch below.
     if (std.mem.eql(u8, s.name, "calendar")) {
         try raw(alloc, buf, "    node.body.calendar.unbindDay();\n");
+    } else if (std.mem.eql(u8, s.name, "timepicker")) {
+        if (std.mem.eql(u8, b.suffix, "hour")) {
+            try raw(alloc, buf, "    node.body.timepicker.unbindHour();\n");
+        } else {
+            try raw(alloc, buf, "    node.body.timepicker.unbindMinute();\n");
+        }
     } else {
         try w(alloc, buf, "    node.body.{s}.unbind();\n", .{s.name});
     }
@@ -304,6 +322,8 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    bool_cb: ?cabi.PrismBoolFn = null,
         \\    u32_cb: ?cabi.PrismU32Fn = null,
         \\    f32_cb: ?cabi.PrismF32Fn = null,
+        \\    u8u8_cb: ?cabi.PrismU8U8Fn = null,
+        \\    u8enum_cb: ?cabi.PrismU8EnumFn = null,
         \\    str_buf: std.ArrayListUnmanaged(u8) = .empty,
         \\    name_buf: std.ArrayListUnmanaged(u8) = .empty,
         \\    id_buf: std.ArrayListUnmanaged(u8) = .empty,
@@ -506,12 +526,15 @@ fn emitNativeMethodsDecl(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpe
         try w(alloc, buf, "    [LibraryImport(LibraryName)]\n    public static partial int prism_{s}_unbind_{s}(nint c);\n\n", .{ s.name, b.suffix });
     }
     for (s.callbacks) |cb| {
-        const delegate_ty = switch (cb.kind) {
-            .bool_u8 => "byte",
+        // The delegate's VALUE parameter list (everything between the leading `nint` control handle and
+        // the trailing `nint` user pointer) — one type for every kind except `u8_u8`, which carries two.
+        const delegate_params = switch (cb.kind) {
+            .bool_u8, .u8_enum => "byte",
             .u32 => "uint",
             .f32 => "float",
+            .u8_u8 => "byte, byte",
         };
-        try w(alloc, buf, "    [LibraryImport(LibraryName)]\n    public static partial int prism_{s}_on_{s}(nint c, delegate* unmanaged[Cdecl]<nint, {s}, nint, void> fn);\n\n", .{ s.name, cb.suffix, delegate_ty });
+        try w(alloc, buf, "    [LibraryImport(LibraryName)]\n    public static partial int prism_{s}_on_{s}(nint c, delegate* unmanaged[Cdecl]<nint, {s}, nint, void> fn);\n\n", .{ s.name, cb.suffix, delegate_params });
     }
 }
 

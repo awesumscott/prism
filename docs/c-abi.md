@@ -189,20 +189,19 @@ classes (`Controls/{TextBlock,Button,Checkbox,StackPanel,Border}.cs`) moved unch
 from the table alone, and a spec naming a field or method the control doesn't have is a **compile error
 in the generator itself** (`@hasField`/`@hasDecl` against `Type`), not a runtime surprise.
 
-**Coverage** (red-team 01M1SKSW1W's A=36/B=4/C=13/D=4 census, verified against source): 19 controls are
-in the table today — the 5 frozen slice-1 controls plus 14 new class-A mechanical ones (Avatar,
-Spinner, ProgressBar, Slider, ScrollBar, Stepper, Calendar, GroupBox, Mount, Canvas, SplitView,
-WindowLeaf, Tag, Separator) chosen to cover every ctor/bind/callback SHAPE the table's vocabulary
-expresses (plain-value ctors, child/child_opt/children ctors, an enum ctor via a `ctor_fn` override,
-str/u8/u32/f32 binds at both `.measure`/`.visual` invalidation, and bool/u32/f32 callbacks). The
-remaining ~17 class-A controls are the SAME shapes with different field names (a data-entry follow-on,
-not a new mechanism); class B (TextInput/TextArea/Console/Repl) needs a hand adapter (a fixed-capacity
-inline buffer + key-handling, not a settable field); class C (ComboBox/CompletionPopup/StatusBar/
-PropertyGrid/RichText/TabControl/Grid/Breadcrumb/TableView/ContextMenu/Accordion/TreeView/List) needs
-descriptor-array/mutable-slice support the table doesn't express; class D (RadioButton/Tag.initClosable/
-RemotePane/ScrollViewer) needs hand adapters; TimePicker/ColorPicker's two-value/enum-valued `on_change`
-don't fit the single-value callback vocabulary. See `docs/TODO.md` (arc 01M1SKR9W) for the filed
-follow-ons.
+**Coverage** (red-team 01M1SKSW1W's A=36/B=4/C=13/D=4 census, verified against source): all 36 class-A
+controls are in the table (01M1SKSW98 landed 19 — the 5 frozen slice-1 controls plus 14 new class-A
+mechanical ones chosen to cover every ctor/bind/callback SHAPE the vocabulary expresses; 01M1ST0DE landed
+the remaining 17 — Badge, Tooltip, NumericUpDown, Pagination, DatePicker, Card, Expander, Popup,
+DockPanel, UniformGrid, WrapPanel, Rebar, ToolBar, TileBox, Image, TimePicker, ColorPicker — the SAME
+shapes with different field names, plus TimePicker/ColorPicker's two-value/enum-valued `on_change`,
+which needed two new `CbKind` members: `u8_u8` (two `uint8_t`s, `prism_u8u8_fn`) and `u8_enum` (one
+checked-tag `uint8_t`, `prism_u8enum_fn`) — PRISM_ABI_MINOR 1→2. 83→116 exports. Class B
+(TextInput/TextArea/Console/Repl) needs a hand adapter (a fixed-capacity inline buffer + key-handling,
+not a settable field); class C (ComboBox/CompletionPopup/StatusBar/PropertyGrid/RichText/TabControl/
+Grid/Breadcrumb/TableView/ContextMenu/Accordion/TreeView/List) needs descriptor-array/mutable-slice
+support the table doesn't express; class D (RadioButton/Tag.initClosable/RemotePane/ScrollViewer) needs
+hand adapters. See `docs/TODO.md` (arc 01M1SKR9W) for the filed follow-ons.
 
 Two BUGs found by a review of the landed slice (01M1SQ5S3P) became TEMPLATE rules, not one-off patches:
 every bind/unbind shim invalidates at its declared level immediately (a bind after layout must repaint,

@@ -156,6 +156,54 @@ internal static unsafe class Trampolines
 
     public static delegate* unmanaged[Cdecl]<nint, uint, nint, void> UInt32Fn => &UInt32Changed;
 
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void UInt8PairChanged(nint control, byte a, byte b, nint user)
+    {
+        Control? ctrl = null;
+        try
+        {
+            var target = GCHandle.FromIntPtr(user).Target;
+            ctrl = target as Control;
+            (target as IUInt8PairChanged)?.RaiseChanged(a, b);
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                ctrl?.Tree.Park(ex); // R2: Park can itself throw — see DispatchAction's comment
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    public static delegate* unmanaged[Cdecl]<nint, byte, byte, nint, void> UInt8PairFn => &UInt8PairChanged;
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void ColorChanged(nint control, byte value, nint user)
+    {
+        Control? ctrl = null;
+        try
+        {
+            var target = GCHandle.FromIntPtr(user).Target;
+            ctrl = target as Control;
+            (target as IColorChanged)?.RaiseChanged((Color)value);
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                ctrl?.Tree.Park(ex); // R2: Park can itself throw — see DispatchAction's comment
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    public static delegate* unmanaged[Cdecl]<nint, byte, nint, void> ColorFn => &ColorChanged;
+
     public static delegate* unmanaged[Cdecl]<nint, void> TickFn => &Tick;
 }
 
@@ -172,4 +220,19 @@ internal interface IFloatChanged
 internal interface IUInt32Changed
 {
     void RaiseChanged(uint value);
+}
+
+/// <summary>Implemented by a wrapper control whose native `on_change` carries two `uint8_t` values
+/// (TimePicker's hour+minute) — `Trampolines.UInt8PairChanged` dispatches to this.</summary>
+internal interface IUInt8PairChanged
+{
+    void RaiseChanged(byte a, byte b);
+}
+
+/// <summary>Implemented by a wrapper control whose native `on_change` carries an enum-valued `uint8_t`
+/// tag (ColorPicker's `Color`) — `Trampolines.ColorChanged` dispatches to this after casting the tag
+/// back to <see cref="Prism.Color"/>.</summary>
+internal interface IColorChanged
+{
+    void RaiseChanged(Color value);
 }

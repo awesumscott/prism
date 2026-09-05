@@ -116,6 +116,11 @@ typedef void (*prism_bool_fn)(PrismControl* control, uint8_t value, void* user);
 typedef void (*prism_u32_fn)(PrismControl* control, uint32_t value, void* user);
 /* ABI minor 1: the on_change shape for an f32-valued control (Slider, ScrollBar, …). */
 typedef void (*prism_f32_fn)(PrismControl* control, float value, void* user);
+/* ABI minor 2 (01M1ST0DE): the on_change shape for a two-uint8_t-valued control (TimePicker's hour +
+ * minute — doesn't fit any single-value callback shape above). */
+typedef void (*prism_u8u8_fn)(PrismControl* control, uint8_t a, uint8_t b, void* user);
+/* ABI minor 2: the on_change shape for an enum-valued control (ColorPicker's enum prism_color). */
+typedef void (*prism_u8enum_fn)(PrismControl* control, uint8_t value, void* user);
 typedef void (*prism_tick_fn)(void* user);
 
 /* ── library ───────────────────────────────────────────────────────────────────────────────────── */
@@ -123,7 +128,7 @@ typedef void (*prism_tick_fn)(void* user);
  * The C# side refuses a different major and probes optional symbols for a newer minor. */
 uint32_t prism_abi_version(void);
 #define PRISM_ABI_MAJOR 1u
-#define PRISM_ABI_MINOR 1u
+#define PRISM_ABI_MINOR 2u
 
 /* ── tree lifecycle ─────────────────────────────────────────────────────────────────────────────── */
 PrismTree* prism_tree_new(void);

@@ -152,4 +152,103 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial nint prism_separator_new(nint t, byte orientation);
 
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_badge_new(nint t, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_tooltip_new(nint t, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_numericupdown_new(nint t, float min, float max, float step, float value);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_numericupdown_set_value(nint c, float v);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_numericupdown_bind_value(nint c, nint sig);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_numericupdown_unbind_value(nint c);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_numericupdown_on_change(nint c, delegate* unmanaged[Cdecl]<nint, float, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_pagination_new(nint t, uint page_count, uint current);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_pagination_set_page(nint c, uint v);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_pagination_bind_page(nint c, nint sig);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_pagination_unbind_page(nint c);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_pagination_on_change(nint c, delegate* unmanaged[Cdecl]<nint, uint, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_datepicker_new(nint t, ushort year, byte month, byte day);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_card_new(nint t, byte* ptr, nuint len, nint child);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_expander_new(nint t, byte* ptr, nuint len, nint content);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_popup_new(nint t, nint child);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_dockpanel_new(nint t, nint* children, nuint n);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_uniformgrid_new(nint t, nint* children, nuint n);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_wrappanel_new(nint t, nint* children, nuint n);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_rebar_new(nint t, nint* children, nuint n);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_toolbar_new(nint t, nint* children, nuint n);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_tilebox_new(nint t, byte orientation);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_image_new(nint t, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_timepicker_new(nint t, byte hour, byte minute);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_timepicker_set_hour(nint c, byte v);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_timepicker_set_minute(nint c, byte v);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_timepicker_bind_hour(nint c, nint sig);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_timepicker_unbind_hour(nint c);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_timepicker_bind_minute(nint c, nint sig);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_timepicker_unbind_minute(nint c);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_timepicker_on_change(nint c, delegate* unmanaged[Cdecl]<nint, byte, byte, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_colorpicker_new(nint t, byte selected);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_colorpicker_on_change(nint c, delegate* unmanaged[Cdecl]<nint, byte, nint, void> fn);
+
 }

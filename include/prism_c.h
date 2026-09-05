@@ -116,6 +116,11 @@ typedef void (*prism_bool_fn)(PrismControl* control, uint8_t value, void* user);
 typedef void (*prism_u32_fn)(PrismControl* control, uint32_t value, void* user);
 /* ABI minor 1: the on_change shape for an f32-valued control (Slider, ScrollBar, …). */
 typedef void (*prism_f32_fn)(PrismControl* control, float value, void* user);
+/* ABI minor 2 (01M1ST0DE): the on_change shape for a two-uint8_t-valued control (TimePicker's hour +
+ * minute — doesn't fit any single-value callback shape above). */
+typedef void (*prism_u8u8_fn)(PrismControl* control, uint8_t a, uint8_t b, void* user);
+/* ABI minor 2: the on_change shape for an enum-valued control (ColorPicker's enum prism_color). */
+typedef void (*prism_u8enum_fn)(PrismControl* control, uint8_t value, void* user);
 typedef void (*prism_tick_fn)(void* user);
 
 /* ── library ───────────────────────────────────────────────────────────────────────────────────── */
@@ -123,7 +128,7 @@ typedef void (*prism_tick_fn)(void* user);
  * The C# side refuses a different major and probes optional symbols for a newer minor. */
 uint32_t prism_abi_version(void);
 #define PRISM_ABI_MAJOR 1u
-#define PRISM_ABI_MINOR 1u
+#define PRISM_ABI_MINOR 2u
 
 /* ── tree lifecycle ─────────────────────────────────────────────────────────────────────────────── */
 PrismTree* prism_tree_new(void);
@@ -234,6 +239,56 @@ PrismControl* prism_windowleaf_new(PrismTree* t, uint32_t handle, uint32_t incar
 PrismControl* prism_tag_new(PrismTree* t, const uint8_t* ptr, size_t len);
 
 PrismControl* prism_separator_new(PrismTree* t, uint8_t orientation);
+
+PrismControl* prism_badge_new(PrismTree* t, const uint8_t* ptr, size_t len);
+
+PrismControl* prism_tooltip_new(PrismTree* t, const uint8_t* ptr, size_t len);
+
+PrismControl* prism_numericupdown_new(PrismTree* t, float min, float max, float step, float value);
+int32_t prism_numericupdown_set_value(PrismControl* c, float v);
+int32_t prism_numericupdown_bind_value(PrismControl* c, PrismSignal* sig);
+int32_t prism_numericupdown_unbind_value(PrismControl* c);
+int32_t prism_numericupdown_on_change(PrismControl* c, prism_f32_fn fn);
+
+PrismControl* prism_pagination_new(PrismTree* t, uint32_t page_count, uint32_t current);
+int32_t prism_pagination_set_page(PrismControl* c, uint32_t v);
+int32_t prism_pagination_bind_page(PrismControl* c, PrismSignal* sig);
+int32_t prism_pagination_unbind_page(PrismControl* c);
+int32_t prism_pagination_on_change(PrismControl* c, prism_u32_fn fn);
+
+PrismControl* prism_datepicker_new(PrismTree* t, uint16_t year, uint8_t month, uint8_t day);
+
+PrismControl* prism_card_new(PrismTree* t, const uint8_t* ptr, size_t len, PrismControl* child);
+
+PrismControl* prism_expander_new(PrismTree* t, const uint8_t* ptr, size_t len, PrismControl* content);
+
+PrismControl* prism_popup_new(PrismTree* t, PrismControl* child);
+
+PrismControl* prism_dockpanel_new(PrismTree* t, PrismControl* const* children, size_t n);
+
+PrismControl* prism_uniformgrid_new(PrismTree* t, PrismControl* const* children, size_t n);
+
+PrismControl* prism_wrappanel_new(PrismTree* t, PrismControl* const* children, size_t n);
+
+PrismControl* prism_rebar_new(PrismTree* t, PrismControl* const* children, size_t n);
+
+PrismControl* prism_toolbar_new(PrismTree* t, PrismControl* const* children, size_t n);
+
+PrismControl* prism_tilebox_new(PrismTree* t, uint8_t orientation);
+
+PrismControl* prism_image_new(PrismTree* t, const uint8_t* ptr, size_t len);
+
+PrismControl* prism_timepicker_new(PrismTree* t, uint8_t hour, uint8_t minute);
+int32_t prism_timepicker_set_hour(PrismControl* c, uint8_t v);
+int32_t prism_timepicker_set_minute(PrismControl* c, uint8_t v);
+int32_t prism_timepicker_bind_hour(PrismControl* c, PrismSignal* sig);
+int32_t prism_timepicker_unbind_hour(PrismControl* c);
+int32_t prism_timepicker_bind_minute(PrismControl* c, PrismSignal* sig);
+int32_t prism_timepicker_unbind_minute(PrismControl* c);
+int32_t prism_timepicker_on_change(PrismControl* c, prism_u8u8_fn fn);
+
+PrismControl* prism_colorpicker_new(PrismTree* t, uint8_t selected);
+int32_t prism_colorpicker_on_change(PrismControl* c, prism_u8enum_fn fn);
 
 /* ── signals — the four kinds the control set binds (census 2026-09-05: str ×4 controls, u32/usize ×5,
  *    f32 ×4, u8 ×3; no control binds bool or i32). u32 carries prism's usize indices. ─────────────── */

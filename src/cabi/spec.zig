@@ -2,16 +2,20 @@
 //! `include/prism_c.h`, and `bindings/csharp/Prism/Generated/*.cs`. This file is DATA only — no
 //! generation logic lives here (that's the generator's job) so the table stays readable as a census.
 //!
-//! Coverage (red-team 01M1SKSW1W's census, corrected against the source — see the generator task's
-//! final report for the full classification table): the five slice-1 controls are FROZEN (`frozen =
+//! Coverage (red-team 01M1SKSW1W's census, corrected against the source — see the generator tasks'
+//! final reports for the full classification table): the five slice-1 controls are FROZEN (`frozen =
 //! true`) — their Zig export bodies and header/C# declarations are the generator's own verbatim
 //! templates (`tools/gen-cabi.zig`'s `frozen_bodies`), never derived from `ctor`/`setters`/`binds`/
 //! `callbacks` here; those fields exist on a frozen entry only far enough to satisfy `@typeInfo`
-//! validation and to register the `Kind` tag + `Node.body` union arm. Fourteen new class-A controls are
-//! fully mechanical (`frozen = false`) and drive REAL generation. The remaining class-A controls, all of
-//! class B/C/D, and TimePicker/ColorPicker (whose `on_change` shapes don't fit the generic single-value
-//! callback vocabulary below) are NOT in this table — see the generator task's report for the omission
-//! list + follow-on tracker ids.
+//! validation and to register the `Kind` tag + `Node.body` union arm. The other 31 entries are fully
+//! mechanical (`frozen = false`) and drive REAL generation: 14 landed first (01M1SKSW98) to prove every
+//! ctor/bind/callback SHAPE the vocabulary expresses; 17 more landed in 01M1ST0DE (Badge, Tooltip,
+//! NumericUpDown, Pagination, DatePicker, Card, Expander, Popup, DockPanel, UniformGrid, WrapPanel,
+//! Rebar, ToolBar, TileBox, Image, TimePicker, ColorPicker) — the same shapes with different field
+//! names, PLUS `CbKind.u8_u8`/`u8_enum` (new in this wave) for TimePicker's two-value and ColorPicker's
+//! enum-valued `on_change`. 36 controls total (the full class-A census). Class B/C/D are NOT in this
+//! table — see the generator tasks' reports for the per-control omission list + follow-on tracker ids
+//! (01M1ST0DP/DX/E4).
 
 const std = @import("std");
 const prism = @import("prism");
@@ -59,15 +63,34 @@ pub const Bind = struct {
     level: InvalidationLevel,
 };
 
-pub const CbKind = enum { bool_u8, u32, f32 };
+/// `u8_u8`: two `uint8_t` values (e.g. `TimePicker.on_change(hour, minute)`) — wire typedef
+/// `prism_u8u8_fn`. `u8_enum`: one `uint8_t` tag carrying an enum's wire ordinal (e.g.
+/// `ColorPicker.on_change(Color)`) — wire typedef `prism_u8enum_fn`. Unlike a ctor's `u8_enum` (which
+/// checked-converts an INCOMING tag, since it could be garbage), the outgoing direction here needs no
+/// checked conversion — the value is a real Zig enum already, `@intFromEnum`'d at the trampoline.
+pub const CbKind = enum { bool_u8, u32, f32, u8_u8, u8_enum };
 pub const Callback = struct {
     /// `prism_<ctrl>_on_<suffix>`.
     suffix: []const u8,
     /// The control's own callback FIELD (e.g. `"on_change"`).
     field: []const u8,
     kind: CbKind,
+    /// Required (and ONLY meaningful) when `kind == .u8_enum` — the source text naming the control's
+    /// own enum type (see `CtorArg.enum_name`'s doc; same convention). Not consumed by the generator
+    /// itself (the `u8_enum` trampoline is hardcoded to `prism.Color`, its only current consumer,
+    /// exactly like every other `CbKind`'s trampoline is hardcoded to one Zig type) — recorded here
+    /// purely so a future second `u8_enum` consumer with a DIFFERENT enum is caught at review, not
+    /// silently miscompiled.
+    enum_name: ?[]const u8 = null,
 };
 
+/// Kinds usable on a `Setter`. `color` is misleadingly named (a slice-1 holdover for a raw `uint8_t`
+/// setter) — the census that landed it found no consumer, so it went unused until this wave: it fits
+/// any setter method taking a plain `u8` (checked/count/index-shaped, not enum-shaped), which is
+/// exactly `TimePicker.setHour`/`setMinute`'s shape. It is NOT a checked-enum setter — a control whose
+/// setter takes an actual enum (e.g. `ColorPicker.setSelected(Color)`) does not fit any kind here and
+/// is left out (no `SetterKind.u8_enum` exists; adding one is a vocabulary widening out of scope for
+/// this table's generator task).
 pub const SetterKind = enum { f32, u32_as_usize, color, child_opt };
 pub const Setter = struct {
     /// `prism_<ctrl>_set_<suffix>`.
@@ -202,6 +225,102 @@ pub const specs = [_]ControlSpec{
         // `Separator.Orientation` is a module-level alias of `prism.Orientation` (separator.zig),
         // not a member nested in the `Separator` struct itself.
         .{ .name = "orientation", .kind = .u8_enum, .enum_name = "prism.Orientation" },
+    } },
+
+    // ── remaining class-A (mechanical, same shapes as the 14 above — 01M1ST0DE) ───────────────────────
+    .{ .name = "badge", .Type = prism.Badge, .kind_tag = 19, .ctor = &.{
+        .{ .name = "text", .kind = .str },
+    } },
+    .{ .name = "tooltip", .Type = prism.Tooltip, .kind_tag = 20, .ctor = &.{
+        .{ .name = "text", .kind = .str },
+    } },
+    .{ .name = "numericupdown", .Type = prism.NumericUpDown, .kind_tag = 21, .ctor = &.{
+        .{ .name = "min", .kind = .f32 },
+        .{ .name = "max", .kind = .f32 },
+        .{ .name = "step", .kind = .f32 },
+        .{ .name = "value", .kind = .f32 },
+    }, .setters = &.{
+        .{ .suffix = "value", .method = "setValue", .kind = .f32, .guard_bind_field = "value_sig" },
+    }, .binds = &.{
+        .{ .suffix = "value", .field = "value_sig", .kind = .f32, .level = .visual },
+    }, .callbacks = &.{
+        .{ .suffix = "change", .field = "on_change", .kind = .f32 },
+    } },
+    .{ .name = "pagination", .Type = prism.Pagination, .kind_tag = 22, .ctor = &.{
+        .{ .name = "page_count", .kind = .u32_as_usize },
+        .{ .name = "current", .kind = .u32_as_usize },
+    }, .setters = &.{
+        .{ .suffix = "page", .method = "setPage", .kind = .u32_as_usize, .guard_bind_field = "page_sig" },
+    }, .binds = &.{
+        .{ .suffix = "page", .field = "page_sig", .kind = .u32, .level = .visual },
+    }, .callbacks = &.{
+        .{ .suffix = "change", .field = "on_change", .kind = .u32 },
+    } },
+    // DatePicker: ctor only — like Calendar/WindowLeaf. Its `day` is bindable on the EMBEDDED
+    // `Calendar` (`dp.calendar.day_sig`), not a field of `DatePicker` itself, so the generator (which
+    // only sees `Type`'s OWN fields/decls via `@hasField`/`@hasDecl`) cannot bind or set it without a
+    // hand adapter reaching through the composite — out of scope for the mechanical table.
+    .{ .name = "datepicker", .Type = prism.DatePicker, .kind_tag = 23, .ctor = &.{
+        .{ .name = "year", .kind = .u16 },
+        .{ .name = "month", .kind = .u8 },
+        .{ .name = "day", .kind = .u8 },
+    } },
+    .{ .name = "card", .Type = prism.Card, .kind_tag = 24, .ctor = &.{
+        .{ .name = "title", .kind = .str },
+        .{ .name = "child", .kind = .child },
+    } },
+    .{ .name = "expander", .Type = prism.Expander, .kind_tag = 25, .ctor = &.{
+        .{ .name = "title", .kind = .str },
+        .{ .name = "content", .kind = .child },
+    } },
+    .{ .name = "popup", .Type = prism.Popup, .kind_tag = 26, .ctor = &.{
+        .{ .name = "child", .kind = .child },
+    } },
+    .{ .name = "dockpanel", .Type = prism.DockPanel, .kind_tag = 27, .ctor = &.{
+        .{ .name = "children", .kind = .children },
+    } },
+    .{ .name = "uniformgrid", .Type = prism.UniformGrid, .kind_tag = 28, .ctor = &.{
+        .{ .name = "children", .kind = .children },
+    } },
+    .{ .name = "wrappanel", .Type = prism.WrapPanel, .kind_tag = 29, .ctor = &.{
+        .{ .name = "children", .kind = .children },
+    } },
+    .{ .name = "rebar", .Type = prism.Rebar, .kind_tag = 30, .ctor = &.{
+        .{ .name = "children", .kind = .children },
+    } },
+    .{ .name = "toolbar", .Type = prism.ToolBar, .kind_tag = 31, .ctor = &.{
+        .{ .name = "children", .kind = .children },
+    } },
+    // TileBox: ctor only (per the task body) — its mutable insert()/removeAt()/move()/setWeight()
+    // grammar takes indices+weights, not a single settable value, so none of it fits Setter's shape.
+    .{ .name = "tilebox", .Type = prism.TileBox, .kind_tag = 32, .ctor = &.{
+        .{ .name = "orientation", .kind = .u8_enum, .enum_name = "prism.TileOrientation" },
+    } },
+    // Image: str ctor only (per the task body) — the `initSized` (w,h) variant is a distinct ctor_fn
+    // the table's one-ctor-per-spec shape can't express alongside the plain `init`; omitted.
+    .{ .name = "image", .Type = prism.Image, .kind_tag = 33, .ctor = &.{
+        .{ .name = "alt", .kind = .str },
+    } },
+
+    // ── TimePicker / ColorPicker — the two on_change shapes needing the new CbKind members ───────────
+    .{ .name = "timepicker", .Type = prism.TimePicker, .kind_tag = 34, .ctor = &.{
+        .{ .name = "hour", .kind = .u8 },
+        .{ .name = "minute", .kind = .u8 },
+    }, .setters = &.{
+        .{ .suffix = "hour", .method = "setHour", .kind = .color, .guard_bind_field = "hour_sig" },
+        .{ .suffix = "minute", .method = "setMinute", .kind = .color, .guard_bind_field = "minute_sig" },
+    }, .binds = &.{
+        .{ .suffix = "hour", .field = "hour_sig", .kind = .u8, .level = .visual },
+        .{ .suffix = "minute", .field = "minute_sig", .kind = .u8, .level = .visual },
+    }, .callbacks = &.{
+        .{ .suffix = "change", .field = "on_change", .kind = .u8_u8 },
+    } },
+    // ColorPicker: no setter — `setSelected(Color)` takes a checked-enum value, which no `SetterKind`
+    // expresses (see `SetterKind`'s doc comment); left out rather than widening the vocabulary.
+    .{ .name = "colorpicker", .Type = prism.ColorPicker, .kind_tag = 35, .ctor = &.{
+        .{ .name = "selected", .kind = .u8_enum, .enum_name = "prism.Color" },
+    }, .callbacks = &.{
+        .{ .suffix = "change", .field = "on_change", .kind = .u8_enum, .enum_name = "prism.Color" },
     } },
 };
 
