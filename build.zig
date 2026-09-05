@@ -75,6 +75,19 @@ pub fn build(b: *std.Build) void {
         prism_app.linkSystemLibrary("gdi32", .{});
     }
 
+    // `examples/app_tree.zig` as a NAMED module (not a relative `@import` from `src/cabi/` — Zig refuses
+    // a relative import that walks outside the importing file's module-root directory, same reason
+    // `spec_mod` below is named rather than relatively imported from `tools/`). Only `cabi_test.zig`'s
+    // Grid row-equality test (01M1ST0DX, c-abi.md §12) references it — a test-only import that costs the
+    // shipped `libprism_c.so` nothing (Zig's lazy analysis never compiles an unreferenced import), so it
+    // is fine to carry on the same `prism_c` module the library itself builds from.
+    const app_tree_mod = b.createModule(.{
+        .root_source_file = b.path("examples/app_tree.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = prism }},
+    });
+
     // The C ABI (docs/c-abi.md; the contract is include/prism_c.h) — a peer of `backends/`, imported by
     // nothing else. Same import set as `prism_app` (+ prism_app itself), gated on Windows the identical
     // way, since it drives `prism_app.runRoot` for `prism_tree_run`.
@@ -83,10 +96,12 @@ pub fn build(b: *std.Build) void {
         .{ .name = "prism_terminal", .module = prism_terminal },
         .{ .name = "prism_app", .module = prism_app },
         .{ .name = "prism_win32", .module = prism_win32 },
+        .{ .name = "app_tree", .module = app_tree_mod },
     } else &.{
         .{ .name = "prism", .module = prism },
         .{ .name = "prism_terminal", .module = prism_terminal },
         .{ .name = "prism_app", .module = prism_app },
+        .{ .name = "app_tree", .module = app_tree_mod },
     };
     const prism_c = b.addModule("prism_c", .{
         .root_source_file = b.path("src/cabi/cabi.zig"),

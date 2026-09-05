@@ -72,9 +72,15 @@ pub const ComboBox = struct {
         };
     }
 
-    /// Currently selected index (reads through the bound signal if one is set).
+    /// Currently selected index (reads through the bound signal if one is set). Clamped to valid range —
+    /// `setIndex`'s own direct-write path already clamps (below); a BOUND signal is externally writable
+    /// (including across the C ABI, where nothing at the boundary range-checks a signal set against
+    /// whichever control happens to be bound to it — c-abi.md §6) and an unclamped out-of-range read here
+    /// crashed `selectedText`'s `self.items[...]` (found via the C ABI's generated bind-then-set
+    /// mechanical test, 01M1ST0DX).
     pub fn selectedIndex(self: *const ComboBox) usize {
-        return if (self.index_sig) |s| s.get() else self.index;
+        const raw = if (self.index_sig) |s| s.get() else self.index;
+        return if (self.items.len == 0) 0 else @min(raw, self.items.len - 1);
     }
 
     /// Text of the currently selected item ("" if items is empty).

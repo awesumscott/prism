@@ -49,7 +49,7 @@ pub const PRISM_ERR_TOO_SMALL: i32 = -10;
 pub const PRISM_ERR_IO: i32 = -11;
 
 pub const PRISM_ABI_MAJOR: u32 = 1;
-pub const PRISM_ABI_MINOR: u32 = 2; // §12: 17 more controls + CbKind.u8_u8/u8_enum are additive (01M1ST0DE, c-abi.md §10a)
+pub const PRISM_ABI_MINOR: u32 = 3; // §12: 7 class-C descriptor-array controls + ArgKind.items_str/items_struct/items_track are additive (01M1ST0DX, c-abi.md §10a)
 pub const PRISM_MAX_ACTIONS: usize = 4;
 pub const PRISM_CAP_PUBLIC: u16 = 0;
 pub const PRISM_SEM_FLAG_TRUNCATED: u8 = 0x01;
@@ -177,6 +177,40 @@ pub fn replaceBuf(comptime T: type, alloc: std.mem.Allocator, buf: *std.ArrayLis
 pub fn capSetOf(caps: ?[*]const u16, n: usize) prism.CapSet {
     if (n == 0) return .{};
     return .{ .held = caps.?[0..n] };
+}
+
+/// Arena-copy a `(const uint8_t* const* ptrs, const size_t* lens, size_t n)` triple into a tree-owned
+/// `[]const []const u8` (`ArgKind.items_str`, 01M1ST0DX — c-abi.md §12) — every string AND the outer
+/// slice live in the arena, so the result is stable for the tree's lifetime like every other
+/// construction-time copy (`copyToArena`'s doc). Caller has already NULL-guarded `ptrs`/`lens` when
+/// `n > 0`; a NULL individual `ptrs[i]` with a nonzero `lens[i]` is treated as an empty string rather
+/// than a fault, matching `sliceOf`'s own `len == 0` shortcut convention (a caller passing a genuinely
+/// dangling non-null pointer with `lens[i] == 0` is the one shape this can't distinguish from NULL —
+/// same tradeoff `sliceOf` already makes for a single string).
+pub fn copyStrArray(tree: *Tree, ptrs: ?[*]const ?[*]const u8, lens: ?[*]const usize, n: usize) ![]const []const u8 {
+    if (n == 0) return &.{};
+    const out = try tree.arena.allocator().alloc([]const u8, n);
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        const l = lens.?[i];
+        const bytes: []const u8 = if (l == 0) &.{} else ptrs.?[i].?[0..l];
+        out[i] = try copyToArena(tree, bytes);
+    }
+    return out;
+}
+
+/// Convert one Grid track descriptor (the `PrismGridTrack{kind,v}` wire pair) into a real `prism.Track`
+/// — `null` on an unrecognized `kind` tag (a garbage byte off the boundary, never `@enumFromInt`;
+/// c-abi.md §5). `kind`: 0 = `.fixed`, 1 = `.auto`, 2 = `.star`. `Track` is a tagged union, not a plain
+/// field-list struct, so it gets this hand conversion instead of `items_struct`'s generic per-field copy
+/// (`ArgKind.items_track`'s doc, spec.zig).
+pub fn trackFromDesc(kind: u8, v: u16) ?prism.Track {
+    return switch (kind) {
+        0 => .{ .fixed = v },
+        1 => .auto,
+        2 => .{ .star = v },
+        else => null,
+    };
 }
 
 /// Validate every child in `children` FIRST (belongs to `tree`, not already parented) before mutating

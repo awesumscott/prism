@@ -847,3 +847,260 @@ test "generated: prism_colorpicker_on_change registers cleanly" {
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_control_set_user(ctrl, &hits));
     _ = &hits; // no matching-kind setter on this control to trigger a real change -- registration-only check
 }
+
+test "generated: prism_combobox_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const items_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var items_ptrs: [items_strs.len]?[*]const u8 = undefined;
+    var items_lens: [items_strs.len]usize = undefined;
+    for (items_strs, 0..) |_it, _idx| {
+        items_ptrs[_idx] = _it.ptr;
+        items_lens[_idx] = _it.len;
+    }
+    const ctrl = generated.prism_combobox_new(t, "x", 1, &items_ptrs, &items_lens, items_strs.len).?;
+    _ = ctrl;
+}
+
+test "generated: combobox's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_combobox_set_index(other, 0));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_combobox_bind_index(other, null));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_combobox_on_change(other, null));
+}
+
+test "generated: prism_combobox_set_index round trip (rendered output changes)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const items_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var items_ptrs: [items_strs.len]?[*]const u8 = undefined;
+    var items_lens: [items_strs.len]usize = undefined;
+    for (items_strs, 0..) |_it, _idx| {
+        items_ptrs[_idx] = _it.ptr;
+        items_lens[_idx] = _it.len;
+    }
+    const ctrl = generated.prism_combobox_new(t, "x", 1, &items_ptrs, &items_lens, items_strs.len).?;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_combobox_set_index(ctrl, 3));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen]));
+}
+
+test "generated: prism_combobox_bind_index then a signal set repaints" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const items_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var items_ptrs: [items_strs.len]?[*]const u8 = undefined;
+    var items_lens: [items_strs.len]usize = undefined;
+    for (items_strs, 0..) |_it, _idx| {
+        items_ptrs[_idx] = _it.ptr;
+        items_lens[_idx] = _it.len;
+    }
+    const ctrl = generated.prism_combobox_new(t, "x", 1, &items_ptrs, &items_lens, items_strs.len).?;
+    const sig = cabi.prism_signal_u32_new(t, 1).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_combobox_bind_index(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_u32_set(sig, 3));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered
+}
+
+test "generated: prism_combobox_on_change registers cleanly" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const items_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var items_ptrs: [items_strs.len]?[*]const u8 = undefined;
+    var items_lens: [items_strs.len]usize = undefined;
+    for (items_strs, 0..) |_it, _idx| {
+        items_ptrs[_idx] = _it.ptr;
+        items_lens[_idx] = _it.len;
+    }
+    const ctrl = generated.prism_combobox_new(t, "x", 1, &items_ptrs, &items_lens, items_strs.len).?;
+    var hits: u32 = 0;
+    const Impl = struct {
+        fn cb(_: ?*cabi.PrismControl, _: u32, ctx: ?*anyopaque) callconv(.c) void {
+            const p: *u32 = @ptrCast(@alignCast(ctx.?));
+            p.* += 1;
+        }
+    };
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_combobox_on_change(ctrl, Impl.cb));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_control_set_user(ctrl, &hits));
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_combobox_set_index(ctrl, 3));
+    try testing.expectEqual(@as(u32, 1), hits);
+}
+
+test "generated: prism_completionpopup_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const candidates_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var candidates_ptrs: [candidates_strs.len]?[*]const u8 = undefined;
+    var candidates_lens: [candidates_strs.len]usize = undefined;
+    for (candidates_strs, 0..) |_it, _idx| {
+        candidates_ptrs[_idx] = _it.ptr;
+        candidates_lens[_idx] = _it.len;
+    }
+    const ctrl = generated.prism_completionpopup_new(t, &candidates_ptrs, &candidates_lens, candidates_strs.len).?;
+    _ = ctrl;
+}
+
+test "generated: prism_statusbar_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const panes_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var panes_ptrs: [panes_strs.len]?[*]const u8 = undefined;
+    var panes_lens: [panes_strs.len]usize = undefined;
+    for (panes_strs, 0..) |_it, _idx| {
+        panes_ptrs[_idx] = _it.ptr;
+        panes_lens[_idx] = _it.len;
+    }
+    const ctrl = generated.prism_statusbar_new(t, &panes_ptrs, &panes_lens, panes_strs.len).?;
+    _ = ctrl;
+}
+
+test "generated: prism_propertygrid_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const rows_items = [_]generated.PrismPropertyRow{
+        .{ .name_ptr = "n0", .name_len = 2, .value_ptr = "v0", .value_len = 2 },
+        .{ .name_ptr = "n1", .name_len = 2, .value_ptr = "v1", .value_len = 2 },
+    };
+    const ctrl = generated.prism_propertygrid_new(t, &rows_items, rows_items.len).?;
+    _ = ctrl;
+}
+
+test "generated: prism_richtext_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const runs_items = [_]generated.PrismRichTextRun{
+        .{ .text_ptr = "hi", .text_len = 2, .fg = 0, .bg = 0 },
+        .{ .text_ptr = "yo", .text_len = 2, .fg = 1, .bg = 0 },
+    };
+    const ctrl = generated.prism_richtext_new(t, &runs_items, runs_items.len).?;
+    _ = ctrl;
+}
+
+test "generated: prism_tabcontrol_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const pages_c0 = generated.prism_textblock_new(t, "T0", 2).?;
+    const pages_c1 = generated.prism_textblock_new(t, "T1", 2).?;
+    const pages_c2 = generated.prism_textblock_new(t, "T2", 2).?;
+    const pages_c3 = generated.prism_textblock_new(t, "T3", 2).?;
+    const pages_items = [_]generated.PrismTabPage{
+        .{ .title_ptr = "One", .title_len = 3, .content = pages_c0 },
+        .{ .title_ptr = "Two", .title_len = 3, .content = pages_c1 },
+        .{ .title_ptr = "Three", .title_len = 5, .content = pages_c2 },
+        .{ .title_ptr = "Four", .title_len = 4, .content = pages_c3 },
+    };
+    const ctrl = generated.prism_tabcontrol_new(t, &pages_items, pages_items.len).?;
+    _ = ctrl;
+}
+
+test "generated: tabcontrol's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_tabcontrol_set_selected(other, 0));
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_tabcontrol_bind_selected(other, null));
+}
+
+test "generated: prism_tabcontrol_set_selected round trip (rendered output changes)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const pages_c0 = generated.prism_textblock_new(t, "T0", 2).?;
+    const pages_c1 = generated.prism_textblock_new(t, "T1", 2).?;
+    const pages_c2 = generated.prism_textblock_new(t, "T2", 2).?;
+    const pages_c3 = generated.prism_textblock_new(t, "T3", 2).?;
+    const pages_items = [_]generated.PrismTabPage{
+        .{ .title_ptr = "One", .title_len = 3, .content = pages_c0 },
+        .{ .title_ptr = "Two", .title_len = 3, .content = pages_c1 },
+        .{ .title_ptr = "Three", .title_len = 5, .content = pages_c2 },
+        .{ .title_ptr = "Four", .title_len = 4, .content = pages_c3 },
+    };
+    const ctrl = generated.prism_tabcontrol_new(t, &pages_items, pages_items.len).?;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_tabcontrol_set_selected(ctrl, 3));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen]));
+}
+
+test "generated: prism_tabcontrol_bind_selected then a signal set repaints" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const pages_c0 = generated.prism_textblock_new(t, "T0", 2).?;
+    const pages_c1 = generated.prism_textblock_new(t, "T1", 2).?;
+    const pages_c2 = generated.prism_textblock_new(t, "T2", 2).?;
+    const pages_c3 = generated.prism_textblock_new(t, "T3", 2).?;
+    const pages_items = [_]generated.PrismTabPage{
+        .{ .title_ptr = "One", .title_len = 3, .content = pages_c0 },
+        .{ .title_ptr = "Two", .title_len = 3, .content = pages_c1 },
+        .{ .title_ptr = "Three", .title_len = 5, .content = pages_c2 },
+        .{ .title_ptr = "Four", .title_len = 4, .content = pages_c3 },
+    };
+    const ctrl = generated.prism_tabcontrol_new(t, &pages_items, pages_items.len).?;
+    const sig = cabi.prism_signal_u32_new(t, 1).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_tabcontrol_bind_selected(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_u32_set(sig, 3));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered
+}
+
+test "generated: prism_grid_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const cols_items = [_]generated.PrismGridTrack{
+        .{ .kind = 0, .v = 9 },
+        .{ .kind = 2, .v = 1 },
+    };
+    const rows_items = [_]generated.PrismGridTrack{
+        .{ .kind = 0, .v = 9 },
+        .{ .kind = 2, .v = 1 },
+    };
+    const placement_items = [_]generated.PrismGridPos{
+        .{ .row = 0, .col = 0 },
+        .{ .row = 0, .col = 1 },
+    };
+    const ctrl = generated.prism_grid_new(t, &cols_items, cols_items.len, &rows_items, rows_items.len, null, 0, &placement_items, placement_items.len).?;
+    _ = ctrl;
+}
