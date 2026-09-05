@@ -100,9 +100,9 @@ pub fn build(b: *std.Build) void {
         .linkage = .dynamic,
     });
     if (is_windows) {
-        prism_c_lib.linkSystemLibrary("user32", .{});
-        prism_c_lib.linkSystemLibrary("gdi32", .{});
-        prism_c_lib.linkSystemLibrary("comctl32", .{});
+        prism_c.linkSystemLibrary("user32", .{});
+        prism_c.linkSystemLibrary("gdi32", .{});
+        prism_c.linkSystemLibrary("comctl32", .{});
         prism_c.addWin32ResourceFile(.{ .file = b.path("examples/win32.rc") });
     }
     b.installArtifact(prism_c_lib); // installed by default (libprism_c.so / prism_c.dll)
