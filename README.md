@@ -6,7 +6,8 @@ capability-gated *semantic* projection (role / state / `{verb, cap}` actions). T
 GUI, shell TUI programs, accessibility, and agent control — without scraping. A WPF/MVVM × SpectreConsole
 mash-up, but the semantic face is first-class and the actions are capabilities.
 
-Design + rationale: `../../docs/design/subsystems/semantic-ui.md` + `docs/` (the projection + Views notes); backlog
+Design + rationale: `../../docs/design/subsystems/semantic-ui.md` + `docs/` (the projection + Views notes;
+`c-abi.md` — the C ABI + C# bindings, contract in `include/prism_c.h`); backlog
 in `docs/TODO.md`. Lives in `annex/` (Enix's home for standalone in-between projects); built standalone
 first, to be adopted into Enix as the GUI + automation-tree foundation (display-server DM4).
 

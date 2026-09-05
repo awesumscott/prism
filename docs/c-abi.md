@@ -1,0 +1,179 @@
+# prism C ABI + C# bindings — authoring prism programs from another language
+
+`[candidate]` — promotion trigger: the slice-1 C# sample (Button + TextBlock bound to a string signal,
+StackPanel, Border, Checkbox) runs headless under xunit on Linux AND opens a native window on Windows
+from the same managed code. Companion to `rendering-projections.md` (the projections the ABI drives) and
+`../../../docs/design/subsystems/semantic-ui.md` (the semantic face the ABI must carry across). The
+contract itself is `../include/prism_c.h`; this doc is the *why* of its shape.
+
+## Problem
+
+prism is a Zig library. Its authoring model — a retained `Control` tree, explicit-deps `Signal`s,
+cap-gated verb actions, one tree → four projections — is the product; Zig is the implementation
+language. A programmer in C# (or any language that can call C) cannot write a prism program today
+because nothing in the library is reachable from outside Zig: there is no `export fn` anywhere in
+`annex/prism`. The ask is a **C# library for writing prism applications**, over a **shared library
+built from the Zig tree**. The same C surface serves any other binding later; C# is the first consumer,
+so the shape is built for it (`known-shape-first.md`).
+
+## Forces
+
+- **prism's core is allocator-free, freestanding-safe, and borrows every slice.** A `TextBlock.init`
+  keeps the caller's `[]const u8`; a `StackPanel.init` keeps the caller's children slice; a `Button`
+  keeps its `[]const Action`. Stable node addresses are a *requirement* of the model (controls point
+  at each other). A foreign caller has none of those guarantees: its strings are GC-managed, its arrays
+  are movable, its objects die when it forgets them.
+- **The callback shape is already C-shaped.** `Action.handler` is `*const fn (*Control, ?*anyopaque)
+  void` with a per-control opaque `ctx`; `Checkbox.on_change` and `on_tick` follow the same pattern.
+  Nothing here needs closures or a trampoline library.
+- **Generics.** `Signal(T)` monomorphizes per `T`, and every control's `bindX` names its `T`. A C ABI
+  cannot be generic; it exposes a fixed instantiation set.
+- **Concrete-type access is `@fieldParentPtr` from the embedded `Control`.** A wrong-typed pointer is
+  silent UB. Across a language boundary, wrong-typed handles are a *when*, not an *if*.
+- **The run loops live in the backend layer** and the projections are comptime-gated by target
+  (`run_app.zig`). A hosted shared library has every hosted projection available: terminal on every
+  OS, native USER32 on Windows, the headless pixel/cell renders everywhere.
+- **The test seam must run without a TTY or a desktop.** The annex gate is `zig build test` + the
+  `x86_64-windows-gnu` cross-build; a C# test suite must be equally headless.
+
+## The chosen shape
+
+### 1. A backend-layer module, never a core change
+
+`src/cabi/` is a peer of `backends/` — it imports `prism`, `prism_terminal`, `prism_app` (and
+`prism_win32` on Windows) and is imported by nothing. The core keeps its freestanding guarantee
+exactly as `run_app.zig`'s doc comment argues for `runApp`. Built two ways from one source: a shared
+library artifact (`libprism_c.so` / `prism_c.dll`, the `cabi` install step) and the ordinary
+`zig build test` host-unit tests, which call the `export fn`s directly as Zig functions. The Windows
+build links `user32`/`gdi32`/`comctl32`, the same set the win32 examples link.
+
+**One refactor in the backend layer earns its place:** `runApp(buildTree, opts)` becomes
+`buildTree` + a new `pub fn runRoot(alloc, root, opts)`, and the C layer calls `runRoot` with an
+already-built root. The alternative — smuggling a prebuilt root through `buildTree`'s
+`fn(Allocator) !*Control` shape via a global — is exactly the hidden-state the capability-passed
+`main` was adopted to remove.
+
+### 2. Handles are C-layer node records, not raw `*Control`
+
+Every control the C layer creates lives in a **`Node`** record: `{ kind: Kind, user: ?*anyopaque,
+actions: [MAX_ACTIONS]Action, cbs: [MAX_ACTIONS]?ActionFn, body: union(Kind) { … } }`. The public
+`PrismControl*` is a pointer to the `Node`. Every typed export (`prism_textblock_set_text`) checks
+`node.kind` and returns `PRISM_ERR_KIND` on a mismatch; the untyped tree exports reach the embedded
+`Control` through the union. This turns the worst foreign-caller failure — a wrong-typed handle —
+from silent UB into a status code, at the cost of one tag compare per call. Raw `*Control` never
+crosses the boundary.
+
+Handles are **owned by their tree and freed only by `prism_tree_destroy`**. There is no per-control
+free: the retained model has no use for one (a rebuilt subtree is a `Mount` swap, a later slice), and a
+free-while-referenced API is the second-worst foreign-caller failure. The tree holds an
+`ArenaAllocator` for nodes and copied arrays (stable addresses, never individually freed) and a
+general allocator for mutable string buffers (below).
+
+### 3. Strings cross as `(ptr, len)` UTF-8 and are copied in
+
+Never NUL-terminated: C# hands over exact-length UTF-8, a `strlen` is a bug waiting on an embedded
+NUL, and prism's own text is `[]const u8`. **In:** the C layer copies into storage it owns.
+Construction-time text (a label) goes into the arena. **Mutable text** (`set_text`, a string signal's
+value) lives in a per-owner growable buffer on the tree's general allocator, replaced in place on set
+— the arena would leak a copy per set. **Out** (`get_text`): a borrowed `(ptr, len)` valid until the
+next mutation of that owner; the C# wrapper copies to a managed string immediately.
+
+### 4. One `user` pointer per control; callbacks are plain C function pointers
+
+`prism_control_set_user(c, void*)` stores the caller's pointer on the `Node`; every callback
+registered on that control receives `(PrismControl*, user)`. Multiple actions on one control share the
+one `user` (the C# wrapper is the `user` — a `GCHandle` to the managed control object — and dispatches
+per verb inside). prism's `Control.ctx` points at the `Node`, so the Zig-side trampoline installed as
+`Action.handler` finds the `Node`, then the C callback and `user`. Callback types are exactly the ones
+prism already has: `action_fn(control, user)`, `bool_fn(control, uint8_t, user)`, `tick_fn(user)`.
+`MAX_ACTIONS` per control is a fixed small number (4); a control needing more is a design smell prism
+does not have.
+
+**Managed exceptions never cross.** The C# `[UnmanagedCallersOnly]` trampolines catch everything,
+park the exception on the owning tree, and the managed `Run`/`SendKey`/`Invoke` call that re-entered
+native code rethrows it on return. An exception escaping an unmanaged callback aborts the process.
+
+### 5. Booleans are `uint8_t`, enums are their wire tags
+
+`bool` has no fixed ABI width across marshallers; `uint8_t` does. Verbs cross as `verbId` (the
+`wire_sink.zig` stable tag — the C ABI adopts the wire's numbering rather than inventing a third),
+caps as `uint16_t` (`Cap`), roles likewise. Every enum read off the boundary goes through a checked
+conversion; a garbage tag is a status code, never an `@enumFromInt`.
+
+### 6. Signals: a fixed instantiation set
+
+`str`, `bool`, `i32`, `f32` — one `new/set/get` triple each, plus the per-control `bind` exports
+(`prism_textblock_bind_text(tb, str_sig)`). Four kinds cover every `bindX` in the control set. A
+signal is a tree-owned node like a control (destroyed with the tree).
+
+### 7. Status codes, never panics
+
+Every export returns `int32_t` (`PRISM_OK = 0`, negative errors) or a nullable handle. Every Zig
+error is caught at the boundary and mapped. A precondition the C layer *can* check (null, kind, a
+child already parented, an over-`ID_MAX` id) is checked; one it cannot (a pointer that was never a
+handle) is documented UB, as in any C API.
+
+### 8. Threading: one thread, the one that entered `run`
+
+No locks. The tree records nothing about threads; the contract is documented and the C# wrapper
+enforces it (it captures the constructing thread and throws on cross-thread use — that check is
+cheap in managed code and free in the native layer).
+
+### 9. The headless seam is a first-class export, not a test hack
+
+`prism_tree_layout(tree, root, w, h)` measures + arranges the root into a tree-owned cell `Surface`
+of that size and renders it; `prism_tree_row_text(tree, y, buf, cap, &len)` reads a row back as
+UTF-8 (continuation cells skipped, as `Surface.dumpPlain` does); `prism_tree_key(tree, key)` routes
+a key through a `FocusRing` over `prism_tree_set_focus(tree, controls, n)`;
+`prism_control_invoke(control, verb, caps, n)` drives a verb the way an agent would. Together they let
+a C# test build a tree, assert the rendered text, click a button, and assert the bound text changed —
+on Linux, with no TTY, in milliseconds. The same exports are what an embedding host uses to render
+prism content into its own window, so they are not test-only.
+
+### 10. The semantic face crosses too
+
+`prism_tree_semantic(tree, root, caps, n, buf, cap, &len)` serializes the cap-gated projection
+through `SemanticWire`. A C# program written against prism gets the agent/AT tree for free; leaving
+it out of the ABI would make the binding a worse prism than prism.
+
+### 11. The C# package is the object model, not a P/Invoke dump
+
+`annex/prism/bindings/csharp/`: `Prism` (the library: `PrismTree : IDisposable`, `Control` +
+per-type wrappers, typed signals, `RunOptions`, `NativeLibrary` resolution via `PRISM_C_LIB` then
+beside the assembly then default probing), `Prism.Tests` (xunit, headless through §9),
+`Prism.Sample` (one program, terminal on Linux / native on Windows — the `runapp_demo` thesis in
+C#). Interop is `LibraryImport` (source-generated; no runtime marshalling stubs), `net10.0`.
+
+### 12. The generator comes second, from one table
+
+Slice 1's exports and header are hand-written for the five controls, to prove the per-control shape.
+The remaining ~55 controls are not hand-written twice: a Zig program walks the controls barrel with
+`@typeInfo` and emits the export shims, `prism_c.h`, and the C# per-type wrappers from one table. The
+header is therefore a **committed, regenerated artifact** — `-femit-h` is not used, because it cannot
+emit the C# half and the two must never drift.
+
+## Rejected
+
+- **Expose raw `*Control` as the handle.** Cheaper by one tag compare; makes every wrong-typed call
+  silent UB. Rejected on the foreign-caller premise (§2).
+- **NUL-terminated strings.** Conventional C, wrong for UTF-8 with embedded NUL and wrong for a
+  library whose native text type carries a length (§3).
+- **Per-action `user` pointers.** More flexible, and unused: the wrapper object is the natural single
+  owner and dispatches per verb itself (§4).
+- **Route `run` through `runApp`'s `buildTree` callback with a global.** Hidden state to satisfy a
+  signature; refactor the signature instead (§1).
+- **A wire protocol instead of a DLL** (C# as a remote VM sending a tree description to a Zig host).
+  A different product — cross-process, latency-bearing, tied to a display server — and prism's
+  existing wire (`SemanticWire`, `RemotePane`) is a *consumer* of projections, not an authoring
+  protocol. Not a shortcut to this work; possibly a later one.
+- **Per-control free.** A freed-but-referenced control is the classic binding crash; the retained
+  model does not need it (§2).
+
+## Invariants
+
+- The core (`src/core`, `src/controls`, …) never imports `cabi`; `cabi` compiles only for hosted targets.
+- No `*Control`, `[]const u8`, Zig error, or Zig panic crosses the boundary.
+- Every typed export checks `kind`; every enum off the boundary is check-converted.
+- The header and the C# bindings are generated from one table once the generator lands; until then the
+  hand-written header in `include/` IS the contract and both lanes conform to it.
+- A managed exception is parked and rethrown on the managed side; it never unwinds native frames.
