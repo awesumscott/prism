@@ -75,8 +75,11 @@ Never NUL-terminated: C# hands over exact-length UTF-8, a `strlen` is a bug wait
 NUL, and prism's own text is `[]const u8`. **In:** the C layer copies into storage it owns.
 Construction-time text (a label) goes into the arena. **Mutable text** (`set_text`, a string signal's
 value) lives in a per-owner growable buffer on the tree's general allocator, replaced in place on set
-— the arena would leak a copy per set. **Out** (`get_text`): a borrowed `(ptr, len)` valid until the
-next mutation of that owner; the C# wrapper copies to a managed string immediately.
+— the arena would leak a copy per set. **Out** (`get_text`): a borrowed `(ptr, len)` valid only until the
+next non-`get` call on the same tree — not "the same owner": a bound `TextBlock` reads *through* its
+signal, so a `Signal.set` anywhere may move the bytes a `get_text` just returned. Input and output
+buffers may alias (`set_text(c, get_text(c))`): the library stages the copy before touching the owner's
+buffer. The C# wrapper copies to a managed string immediately.
 
 ### 4. One `user` pointer per control; callbacks are plain C function pointers
 
@@ -100,22 +103,31 @@ native code rethrows it on return. An exception escaping an unmanaged callback a
 caps as `uint16_t` (`Cap`), roles likewise. Every enum read off the boundary goes through a checked
 conversion; a garbage tag is a status code, never an `@enumFromInt`.
 
-### 6. Signals: a fixed instantiation set
+### 6. Signals: a fixed instantiation set, from a census
 
-`str`, `bool`, `i32`, `f32` — one `new/set/get` triple each, plus the per-control `bind` exports
-(`prism_textblock_bind_text(tb, str_sig)`). Four kinds cover every `bindX` in the control set. A
-signal is a tree-owned node like a control (destroyed with the tree).
+`str`, `u8`, `u32`, `f32` — one `new/set/get` triple each, plus the per-control `bind` exports
+(`prism_textblock_bind_text(tb, str_sig)`). The set is the measured one (red-team census, 2026-09-05):
+every `bindX` in `src/controls` binds `[]const u8` (4 controls), `usize` (5, plus `RadioButton` which
+takes its group signal at *construction*), `f32` (4), or `u8` (3); no control binds `bool` or `i32`, so
+neither is exposed — a kind with no binder is dead surface. `u32` carries prism's `usize` indices. A
+signal is a tree-owned node like a control (destroyed with the tree), and a signal's bind slots are
+finite (`MAX_SUBS = 16`): the 17th bind is `PRISM_ERR_FULL`, never the library's internal assert.
 
 ### 7. Status codes, never panics
 
-Every export returns `int32_t` (`PRISM_OK = 0`, negative errors) or a nullable handle. Every Zig
-error is caught at the boundary and mapped. A precondition the C layer *can* check (null, kind, a
+Every export returns `int32_t` (`PRISM_OK = 0`, negative errors) or a nullable handle, and a NULL
+handle's reason is readable through `prism_tree_last_error` (one function, generator-friendly, sound
+under §8's single thread — an out-status on every constructor would double the generated surface).
+`prism_tree_destroy` returns a status too, so it can *refuse* while `run` or a callback is on the stack
+instead of freeing the tree under the loop. Every Zig error is caught at the boundary and mapped. A precondition the C layer *can* check (null, kind, a
 child already parented, an over-`ID_MAX` id) is checked; one it cannot (a pointer that was never a
 handle) is documented UB, as in any C API.
 
 ### 8. Threading: one thread, the one that entered `run`
 
-No locks. The tree records nothing about threads; the contract is documented and the C# wrapper
+No locks. Verified against the backends: the terminal loop polls `readByte` synchronously, and the win32
+`on_tick` fires from `WM_TIMER` inside the window procedure on the pumping thread — prism never fires a
+callback from another thread. The tree records nothing about threads; the contract is documented and the C# wrapper
 enforces it (it captures the constructing thread and throws on cross-thread use — that check is
 cheap in managed code and free in the native layer).
 
@@ -135,6 +147,14 @@ prism content into its own window, so they are not test-only.
 `prism_tree_semantic(tree, root, caps, n, buf, cap, &len)` serializes the cap-gated projection
 through `SemanticWire`. A C# program written against prism gets the agent/AT tree for free; leaving
 it out of the ABI would make the binding a worse prism than prism.
+
+### 10a. Options structs are versioned; the loop can be ended programmatically
+
+`PrismRunOptions` opens with `struct_size`, so a field can be added without an ABI break (the library
+rejects an unknown size). `prism_abi_version` packs major/minor so an additive release is expressible
+and the C# side gates on major, probing optional symbols for a newer minor. `prism_tree_request_quit`
+lets a program's own "Exit" end `run` — the terminal loop checks a flag each pass, native closes the
+window — because a loop that only a keystroke can end is not a loop an application controls.
 
 ### 11. The C# package is the object model, not a P/Invoke dump
 
@@ -168,6 +188,9 @@ emit the C# half and the two must never drift.
   protocol. Not a shortcut to this work; possibly a later one.
 - **Per-control free.** A freed-but-referenced control is the classic binding crash; the retained
   model does not need it (§2).
+- **`bool` and `i32` signal kinds.** Proposed in the first draft; the census found no binder for either.
+  Kept out until a control binds one.
+- **Header emitted by `-femit-h`.** Emits only the C half; the C# half would drift (§12).
 
 ## Invariants
 
