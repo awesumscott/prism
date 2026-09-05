@@ -1,8 +1,9 @@
 # prism C ABI + C# bindings — authoring prism programs from another language
 
-`[candidate]` — promotion trigger: the slice-1 C# sample (Button + TextBlock bound to a string signal,
-StackPanel, Border, Checkbox) runs headless under xunit on Linux AND opens a native window on Windows
-from the same managed code. Companion to `rendering-projections.md` (the projections the ABI drives) and
+`[active]` — promotion trigger met 2026-09-05: the same slice-1 C# sample runs headless under xunit on
+Linux, over a real Linux pty, and in native USER32 mode on Windows (`prism_c.dll` via WSL interop);
+evidence in `CHANGELOG.md`. Windows *console* mode is unexercised (no console over bare WSL interop;
+tracked). Companion to `rendering-projections.md` (the projections the ABI drives) and
 `../../../docs/design/subsystems/semantic-ui.md` (the semantic face the ABI must carry across). The
 contract itself is `../include/prism_c.h`; this doc is the *why* of its shape.
 
