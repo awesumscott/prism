@@ -5,11 +5,15 @@ namespace Prism;
 public enum PrismStatus
 {
     Null = -1,          // PRISM_ERR_NULL: a required pointer argument was NULL
-    Kind = -2,          // PRISM_ERR_KIND: the handle is not the control kind this function expects
+    Kind = -2,          // PRISM_ERR_KIND: the handle is not the control/signal kind this function expects
     Oom = -3,           // PRISM_ERR_OOM: allocation failed
-    Arg = -4,           // PRISM_ERR_ARG: an argument was out of range
-    Full = -5,          // PRISM_ERR_FULL: a fixed-capacity slot set is full (MAX_ACTIONS reached)
-    State = -6,         // PRISM_ERR_STATE: call out of order (row_text before layout, run re-entered)
+    Arg = -4,           // PRISM_ERR_ARG: an argument was out of range (bad enum tag, over-cap id, w/h 0,
+                        // key > 0x1FFFFF, y >= h, a child from another tree or already parented,
+                        // re-registering a built-in verb)
+    Full = -5,          // PRISM_ERR_FULL: a fixed-capacity slot set is full (PRISM_MAX_ACTIONS actions;
+                        // PRISM_MAX_SUBS binds on one signal)
+    State = -6,         // PRISM_ERR_STATE: call out of order (row_text before layout, run re-entered,
+                        // destroy/run from a callback)
     Unsupported = -7,   // PRISM_ERR_UNSUPPORTED: the run mode is not available on this target
     Denied = -8,        // PRISM_ERR_DENIED: invoke — the caps presented do not satisfy the action's cap
     NotFound = -9,      // PRISM_ERR_NOT_FOUND: invoke — the control offers no action with that verb
@@ -49,17 +53,21 @@ public sealed class PrismException : Exception
     }
 }
 
-/// <summary>Thrown when the loaded native library's prism_abi_version() does not match the header
-/// version this binding was written against (PRISM_ABI_VERSION in prism_c.h).</summary>
+/// <summary>Thrown when the loaded native library's prism_abi_version() major component does not match
+/// PRISM_ABI_MAJOR in prism_c.h. A minor-version difference is NOT an error (c-abi.md §10a: "the C#
+/// side gates on major, probing optional symbols for a newer minor") — this binding does not yet probe
+/// any optional newer-minor symbol, so it only ever throws on a major mismatch.</summary>
 public sealed class PrismAbiException : Exception
 {
-    public uint ActualVersion { get; }
-    public uint ExpectedVersion { get; }
+    public uint ActualMajor { get; }
+    public uint ActualMinor { get; }
+    public uint ExpectedMajor { get; }
 
-    public PrismAbiException(uint actualVersion, uint expectedVersion)
-        : base($"prism_c ABI version mismatch: native library reports {actualVersion}, this binding expects {expectedVersion}")
+    public PrismAbiException(uint actualMajor, uint actualMinor, uint expectedMajor)
+        : base($"prism_c ABI major-version mismatch: native library reports {actualMajor}.{actualMinor}, this binding expects major {expectedMajor}")
     {
-        ActualVersion = actualVersion;
-        ExpectedVersion = expectedVersion;
+        ActualMajor = actualMajor;
+        ActualMinor = actualMinor;
+        ExpectedMajor = expectedMajor;
     }
 }

@@ -42,11 +42,13 @@ public enum RunMode : byte
     Semantic = 3,
 }
 
-/// <summary>Key codes for PrismTree.SendKey: a Unicode scalar, or one of prism's routing sentinels
-/// (prism_c.h's PRISM_KEY_* + the ASCII control codes it documents inline).</summary>
+/// <summary>Key codes for PrismTree.SendKey: a Unicode scalar (&lt;= 0x1FFFFF, else PRISM_ERR_ARG), or
+/// one of prism's routing sentinels (prism_c.h's PRISM_KEY_*). Tab/BackTab/Enter/Esc are now formally
+/// named PRISM_KEY_* defines in the header; Space remains a plain ASCII value (no PRISM_KEY_ name).</summary>
 public static class Key
 {
     public const uint Tab = 0x09;
+    public const uint BackTab = 0x19; // Shift-Tab
     public const uint Enter = 0x0D;
     public const uint Space = 0x20;
     public const uint Escape = 0x1B;
@@ -57,6 +59,10 @@ public static class Key
     public const uint Right = 0xF005;
     public const uint PageUp = 0xF00C;
     public const uint PageDown = 0xF00D;
+
+    /// <summary>The largest key value the native side accepts; above this prism_tree_key returns
+    /// PRISM_ERR_ARG.</summary>
+    public const uint MaxScalar = 0x1FFFFF;
 }
 
 /// <summary>A control's arranged rect after the last layout (cells) — prism_control_rect's four out
@@ -67,4 +73,53 @@ public readonly record struct Rect(ushort X, ushort Y, ushort Width, ushort Heig
 public static class Cap
 {
     public const ushort Public = 0;
+}
+
+/// <summary>Mirrors prism_c.h's `enum prism_color` (core/cell.zig Color) — TextBlock.Foreground and
+/// Border.Foreground.</summary>
+public enum Color : byte
+{
+    Default = 0,
+    Black = 1,
+    Red = 2,
+    Green = 3,
+    Yellow = 4,
+    Blue = 5,
+    Magenta = 6,
+    Cyan = 7,
+    White = 8,
+}
+
+/// <summary>Mirrors prism_c.h's PRISM_STATE_* bits (core/control.zig TreeState) — Control.State.</summary>
+[Flags]
+public enum ControlState : byte
+{
+    None = 0,
+    Disabled = 0x01,
+    Checked = 0x02,
+    Selected = 0x04,
+    Hovered = 0x08,
+}
+
+/// <summary>Mirrors prism_c.h's PRISM_SEM_FLAG_* bits — byte 0 of a serialized semantic stream.</summary>
+[Flags]
+public enum SemanticFlags : byte
+{
+    None = 0,
+    Truncated = 0x01, // more than PRISM_SEMANTIC_MAX_EVENTS events; the stream was cut short
+    BadId = 0x02,     // an action-bearing node had no/over-long automation id; its verbs were withheld
+}
+
+/// <summary>PrismTree.Semantic's result: the parsed flags byte plus the full serialized stream
+/// (including that flags byte, so a caller wanting to hand-parse events still can).</summary>
+public readonly record struct SemanticResult(SemanticFlags Flags, byte[] Bytes);
+
+/// <summary>Fixed-capacity limits from prism_c.h, mirrored for callers who want to reason about them
+/// (e.g. PRISM_ERR_FULL from AddAction beyond MaxActions, or a signal beyond MaxSubs binds).</summary>
+public static class Limits
+{
+    public const int MaxActions = 4;        // PRISM_MAX_ACTIONS — per-control action slots, built-ins included
+    public const int MaxSubs = 16;           // PRISM_MAX_SUBS — binds per signal
+    public const int IdMax = 16;             // PRISM_ID_MAX — automation id bytes
+    public const int SemanticMaxEvents = 64; // PRISM_SEMANTIC_MAX_EVENTS
 }

@@ -13,6 +13,14 @@ public sealed class RunOptions
     /// <summary>Native mode window title. Ignored in Terminal mode.</summary>
     public string Title { get; init; } = string.Empty;
 
+    /// <summary>Terminal: 1 = arrows go to the focused control's on_key instead of moving focus.</summary>
+    public bool RawArrows { get; init; }
+
+    /// <summary>Terminal: raw bytes that quit the loop. Null (the default) ⇒ the native default, { 0x03 }
+    /// (Ctrl-C). A non-null array — even empty — overrides that default entirely (empty means no
+    /// byte-driven quit key at all; a lone unclaimed Escape still quits in every mode).</summary>
+    public byte[]? QuitKeys { get; init; }
+
     /// <summary>Per-iteration hook (prism_tick_fn). May be null.</summary>
     public Action? OnTick { get; init; }
 }

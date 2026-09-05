@@ -3,7 +3,8 @@ using Prism.Native;
 namespace Prism.Controls;
 
 /// <summary>Children are copied into the tree's arena at construction (a retained tree; no add/remove —
-/// c-abi.md §2/§9 comment on prism_stackpanel_new). Every child must belong to the same tree.</summary>
+/// c-abi.md §2/§9 comment on prism_stackpanel_new). Every child must belong to the same tree — else
+/// NULL + PRISM_ERR_ARG (surfaced with the real reason via prism_tree_last_error).</summary>
 public sealed class StackPanel : Control
 {
     public unsafe StackPanel(PrismTree tree, Orientation orientation, params Control[] children)
@@ -20,7 +21,7 @@ public sealed class StackPanel : Control
         }
         fixed (nint* p = handles)
         {
-            return NativeMethods.prism_stackpanel_new(tree.Handle, (byte)orientation, p, (nuint)handles.Length);
+            return PrismTree.CheckHandle(tree, NativeMethods.prism_stackpanel_new(tree.Handle, (byte)orientation, p, (nuint)handles.Length), nameof(NativeMethods.prism_stackpanel_new));
         }
     }
 }

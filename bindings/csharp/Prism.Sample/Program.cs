@@ -27,13 +27,16 @@ internal static class Program
         statusValue.Bind(status);
         statusValue.Role = Role.Label;
 
-        var save = new Button(tree, "Save");
+        // Every action-bearing control gets an automation id: without one the semantic wire withholds
+        // its verbs entirely (PRISM_SEM_FLAG_BAD_ID) — a gap app_tree.zig itself has (it predates the
+        // id requirement) and this sample deliberately does not reproduce.
+        var save = new Button(tree, "Save") { Id = "save" };
         save.Clicked += _ => status.Value = "status: saved (verb invoke)";
 
-        var delete = new Button(tree, "Delete");
+        var delete = new Button(tree, "Delete") { Id = "delete" };
         delete.AddAction(Verb.Invoke, AdminCap, _ => status.Value = "status: deleted (admin)");
 
-        var wrap = new Checkbox(tree, "wrap text", false);
+        var wrap = new Checkbox(tree, "wrap text", false) { Id = "wrap" };
         wrap.Changed += (_, value) => status.Value = value ? "status: wrap on" : "status: wrap off";
 
         var stack = new StackPanel(tree, Orientation.Vertical, title, statusValue, save, delete, wrap);

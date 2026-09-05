@@ -64,6 +64,27 @@ public abstract class Control
         PrismException.ThrowIfError(NativeMethods.prism_control_set_observe_cap(Handle, cap, (byte)(tombstone ? 1 : 0)));
     }
 
+    /// <summary>PRISM_STATE_* bits (ControlState). Repaints.</summary>
+    public ControlState State
+    {
+        set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_control_set_state(Handle, (byte)value)); }
+    }
+
+    /// <summary>The cap-set THIS control presents when the user activates it (Enter/Space/click) — a
+    /// Button/Checkbox's own `invoke_caps`. Empty by default, so a cap-gated action can only fire from
+    /// the keyboard/mouse if the control itself presents that cap. Copied by the native side.</summary>
+    public unsafe ushort[] InvokeCaps
+    {
+        set
+        {
+            Tree.CheckThread();
+            fixed (ushort* p = value)
+            {
+                PrismException.ThrowIfError(NativeMethods.prism_control_set_invoke_caps(Handle, p, (nuint)value.Length));
+            }
+        }
+    }
+
     public unsafe Rect Rect
     {
         get
@@ -104,6 +125,17 @@ public abstract class Control
         Tree.CheckThread();
         int slot = RegisterActionSlot(callback);
         PrismException.ThrowIfError(NativeMethods.prism_control_add_action(Handle, (byte)verb, cap, Trampolines.ActionFnFor(slot)));
+    }
+
+    /// <summary>Registers a cap-gated action with NO handler — prism_c.h's `fn` MAY be NULL: a
+    /// discoverable action (the semantic wire advertises it) that simply has nothing wired up on the
+    /// managed side (the app_tree.zig "Delete" shape: gated but unhandled until a later slice). Does not
+    /// consume a local action slot (there is no callback to dispatch). Re-registering a control's
+    /// built-in verb (e.g. Checkbox.Toggle) is PRISM_ERR_ARG regardless of whether a handler is given.</summary>
+    public unsafe void AddAction(Verb verb, ushort cap)
+    {
+        Tree.CheckThread();
+        PrismException.ThrowIfError(NativeMethods.prism_control_add_action(Handle, (byte)verb, cap, null));
     }
 
     /// <summary>Drives a verb the way an agent would: prism_control_invoke, cap-checked

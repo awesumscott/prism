@@ -6,7 +6,7 @@ namespace Prism.Controls;
 
 /// <summary>A label. Text is either set directly or bound to a StringSignal (Bind); binding to any other
 /// signal kind is a compile-time impossibility — Bind's parameter type IS StringSignal, there is no
-/// overload for Bool/Int/FloatSignal (c-abi.md §6: a control's bindX names its T).</summary>
+/// overload for Byte/UInt/FloatSignal (c-abi.md §6: a control's bindX names its T).</summary>
 public sealed class TextBlock : Control
 {
     private StringSignal? _bound;
@@ -23,8 +23,14 @@ public sealed class TextBlock : Control
         var bytes = Encoding.UTF8.GetBytes(text);
         fixed (byte* p = bytes)
         {
-            return NativeMethods.prism_textblock_new(tree.Handle, p, (nuint)bytes.Length);
+            return PrismTree.CheckHandle(tree, NativeMethods.prism_textblock_new(tree.Handle, p, (nuint)bytes.Length), nameof(NativeMethods.prism_textblock_new));
         }
+    }
+
+    /// <summary>prism_textblock_set_fg.</summary>
+    public Color Foreground
+    {
+        set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_textblock_set_fg(Handle, (byte)value)); }
     }
 
     /// <summary>Getter copies the borrowed native (ptr, len) to a managed string immediately (c-abi.md
@@ -61,7 +67,7 @@ public sealed class TextBlock : Control
     public void Unbind()
     {
         Tree.CheckThread();
-        PrismException.ThrowIfError(NativeMethods.prism_textblock_unbind(Handle));
+        PrismException.ThrowIfError(NativeMethods.prism_textblock_unbind_text(Handle));
         _bound = null;
     }
 }

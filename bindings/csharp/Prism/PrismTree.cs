@@ -84,6 +84,16 @@ public sealed class PrismTree : IDisposable
 
     internal void RaiseTick() => OnTick?.Invoke();
 
+    /// <summary>Validates a constructor's return handle, throwing a PrismException with the REAL reason
+    /// (via prism_tree_last_error) rather than a blind OOM guess. Every Control/Signal constructor in
+    /// this assembly routes its native handle through this before handing it to its wrapper.</summary>
+    internal static nint CheckHandle(PrismTree tree, nint handle, string what)
+    {
+        if (handle != 0) return handle;
+        int err = NativeMethods.prism_tree_last_error(tree.Handle);
+        throw new PrismException(err != 0 ? err : (int)PrismStatus.Oom, $"{what} returned NULL");
+    }
+
     public void Layout(ushort w, ushort h)
     {
         CheckThread();
@@ -93,12 +103,16 @@ public sealed class PrismTree : IDisposable
         _lastHeight = h;
     }
 
-    public void Frame()
+    /// <summary>One frame over the last laid-out root. Returns whether anything actually repainted
+    /// (nothing does if the tree was clean).</summary>
+    public unsafe bool Frame()
     {
         CheckThread();
         ThrowIfDisposed();
-        PrismException.ThrowIfError(NativeMethods.prism_tree_frame(Handle));
+        byte painted;
+        PrismException.ThrowIfError(NativeMethods.prism_tree_frame(Handle, &painted));
         RethrowIfParked();
+        return painted != 0;
     }
 
     /// <summary>Two-call TOO_SMALL pattern: ask with a scratch buffer, grow exactly to the size the
@@ -162,8 +176,10 @@ public sealed class PrismTree : IDisposable
     }
 
     /// <summary>The cap-gated semantic projection of Root for a viewer holding <paramref
-    /// name="caps"/>, via the same two-call TOO_SMALL pattern as RowText.</summary>
-    public unsafe byte[] Semantic(params ushort[] caps)
+    /// name="caps"/>, via the same two-call TOO_SMALL pattern as RowText. Byte 0 of the stream is a
+    /// PRISM_SEM_FLAG_* bitset, parsed into <see cref="SemanticResult.Flags"/> for convenience; <see
+    /// cref="SemanticResult.Bytes"/> is the full stream (flags byte included) for hand-parsing events.</summary>
+    public unsafe SemanticResult Semantic(params ushort[] caps)
     {
         CheckThread();
         ThrowIfDisposed();
@@ -189,12 +205,14 @@ public sealed class PrismTree : IDisposable
         }
 
         PrismException.ThrowIfError(status);
-        if ((int)neededLen == buf.Length) return buf;
-        return buf[..(int)neededLen];
+        var bytes = (int)neededLen == buf.Length ? buf : buf[..(int)neededLen];
+        var flags = bytes.Length > 0 ? (SemanticFlags)bytes[0] : SemanticFlags.None;
+        return new SemanticResult(flags, bytes);
     }
 
-    /// <summary>Blocks until the program quits (terminal: quit key; native: window closed). Rethrows any
-    /// exception parked by a callback (Button.Clicked, Checkbox.Changed, OnTick) fired during the run.</summary>
+    /// <summary>Blocks until the program quits (terminal: a quit key / unclaimed Esc /
+    /// RequestQuit; native: window closed / RequestQuit). Rethrows any exception parked by a callback
+    /// (Button.Clicked, Checkbox.Changed, OnTick) fired during the run.</summary>
     public unsafe void Run(RunOptions options)
     {
         CheckThread();
@@ -204,23 +222,27 @@ public sealed class PrismTree : IDisposable
 
         OnTick = options.OnTick;
         var titleBytes = Encoding.UTF8.GetBytes(options.Title ?? string.Empty);
+        var quitKeys = options.QuitKeys; // null => native default (Ctrl-C); non-null (even empty) overrides it
 
         int status;
         Running = true;
         try
         {
             fixed (byte* titlePtr = titleBytes)
+            fixed (byte* quitKeysPtr = quitKeys)
             {
-                var opts = new PrismRunOptions
-                {
-                    Mode = (byte)options.Mode,
-                    Width = options.Width,
-                    Height = options.Height,
-                    TitlePtr = titlePtr,
-                    TitleLen = (nuint)titleBytes.Length,
-                    OnTick = options.OnTick is null ? null : Trampolines.TickFn,
-                    TickUser = GCHandle.ToIntPtr(_selfHandle),
-                };
+                var opts = default(PrismRunOptions);
+                opts.StructSize = (uint)sizeof(PrismRunOptions);
+                opts.Mode = (byte)options.Mode;
+                opts.Width = options.Width;
+                opts.Height = options.Height;
+                opts.RawArrows = (byte)(options.RawArrows ? 1 : 0);
+                opts.QuitKeysPtr = quitKeysPtr;
+                opts.QuitKeysLen = (nuint)(quitKeys?.Length ?? 0);
+                opts.TitlePtr = titlePtr;
+                opts.TitleLen = (nuint)titleBytes.Length;
+                opts.OnTick = options.OnTick is null ? null : Trampolines.TickFn;
+                opts.TickUser = GCHandle.ToIntPtr(_selfHandle);
                 status = NativeMethods.prism_tree_run(Handle, Root.Handle, &opts);
             }
         }
@@ -233,17 +255,39 @@ public sealed class PrismTree : IDisposable
         PrismException.ThrowIfError(status);
     }
 
+    /// <summary>Asks a running loop to end after the current iteration. Callable from a callback
+    /// (Button.Clicked, Checkbox.Changed, OnTick) fired during Run. Throws PrismStatus.State if the
+    /// tree is not currently running.</summary>
+    public void RequestQuit()
+    {
+        CheckThread();
+        ThrowIfDisposed();
+        PrismException.ThrowIfError(NativeMethods.prism_tree_request_quit(Handle));
+    }
+
+    /// <summary>Frees every control, signal, and buffer this tree owns. If prism_tree_run is on the
+    /// stack or a callback is in flight, the native side REFUSES (PRISM_ERR_STATE) and frees nothing —
+    /// this is surfaced as an InvalidOperationException rather than silently leaking or (worse) freeing
+    /// the tree out from under its own running loop. In that case the tree is still fully alive and
+    /// usable; Dispose may be called again later (e.g. after Run returns).</summary>
     public void Dispose()
     {
         if (_disposed) return;
-        _disposed = true;
 
         if (Handle != 0)
         {
-            NativeMethods.prism_tree_destroy(Handle);
+            int status = NativeMethods.prism_tree_destroy(Handle);
+            if (status == (int)PrismStatus.State)
+            {
+                throw new InvalidOperationException(
+                    "PrismTree.Dispose was called while prism_tree_run is on the stack or a callback is in flight; " +
+                    "dispose after Run returns (nothing was freed).");
+            }
+            PrismException.ThrowIfError(status);
             Handle = 0;
         }
 
+        _disposed = true;
         foreach (var handle in _ownedHandles)
         {
             if (handle.IsAllocated) handle.Free();

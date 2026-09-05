@@ -17,7 +17,7 @@ public sealed class Button : Control
         var bytes = Encoding.UTF8.GetBytes(text);
         fixed (byte* p = bytes)
         {
-            return NativeMethods.prism_button_new(tree.Handle, p, (nuint)bytes.Length);
+            return PrismTree.CheckHandle(tree, NativeMethods.prism_button_new(tree.Handle, p, (nuint)bytes.Length), nameof(NativeMethods.prism_button_new));
         }
     }
 

@@ -11,8 +11,7 @@ public sealed class FloatSignal
     public FloatSignal(PrismTree tree, float initial)
     {
         Tree = tree ?? throw new ArgumentNullException(nameof(tree));
-        Handle = NativeMethods.prism_signal_f32_new(tree.Handle, initial);
-        if (Handle == 0) throw new PrismException(PrismStatus.Oom, "prism_signal_f32_new returned NULL");
+        Handle = PrismTree.CheckHandle(tree, NativeMethods.prism_signal_f32_new(tree.Handle, initial), nameof(NativeMethods.prism_signal_f32_new));
     }
 
     public unsafe float Value

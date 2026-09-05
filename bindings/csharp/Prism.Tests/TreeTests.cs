@@ -1,5 +1,6 @@
 using Prism;
 using Prism.Controls;
+using Prism.Native;
 using Prism.Signals;
 
 namespace Prism.Tests;
@@ -17,9 +18,11 @@ public class TreeTests
         var title = new TextBlock(tree, "prism csharp sample");
         var statusBlock = new TextBlock(tree, "");
         statusBlock.Bind(status);
-        var save = new Button(tree, "Save");
-        var delete = new Button(tree, "Delete");
-        var wrap = new Checkbox(tree, "wrap text", false);
+        // Action-bearing controls need an automation id or the semantic wire withholds their verbs
+        // (PRISM_SEM_FLAG_BAD_ID) — set on every one, per c-abi.md's id requirement.
+        var save = new Button(tree, "Save") { Id = "save" };
+        var delete = new Button(tree, "Delete") { Id = "delete" };
+        var wrap = new Checkbox(tree, "wrap text", false) { Id = "wrap" };
         var stack = new StackPanel(tree, Orientation.Vertical, title, statusBlock, save, delete, wrap);
         var border = new Border(tree, stack);
         tree.Root = border;
@@ -113,7 +116,7 @@ public class TreeTests
     }
 
     [Fact]
-    public void Semantic_with_cap_returns_at_least_as_many_bytes_as_without()
+    public void Semantic_with_cap_returns_more_bytes_and_ids_avoid_bad_id_flag()
     {
         using var built = BuildBasicTreeDisposable();
         built.Tree.Layout(40, 6);
@@ -124,9 +127,64 @@ public class TreeTests
         var withoutCap = built.Tree.Semantic();
         var withCap = built.Tree.Semantic(secretCap);
 
-        Assert.NotEmpty(withCap);
-        Assert.True(withCap.Length > withoutCap.Length,
-            $"expected the viewer without the cap to see strictly fewer bytes ({withoutCap.Length} vs {withCap.Length})");
+        Assert.NotEmpty(withCap.Bytes);
+        Assert.True(withCap.Bytes.Length > withoutCap.Bytes.Length,
+            $"expected the viewer without the cap to see strictly fewer bytes ({withoutCap.Bytes.Length} vs {withCap.Bytes.Length})");
+
+        // Save/Delete/Wrap all carry an automation id (BuildBasicTree), so neither viewer should see
+        // PRISM_SEM_FLAG_BAD_ID (item 13: app_tree.zig itself omits ids — this fixture deliberately does not).
+        Assert.False(withoutCap.Flags.HasFlag(SemanticFlags.BadId));
+        Assert.False(withCap.Flags.HasFlag(SemanticFlags.BadId));
+    }
+
+    [Fact]
+    public void PrismRunOptions_is_64_bytes_on_64_bit()
+    {
+        if (nint.Size != 8) return; // the header's documented layout is stated for x86-64
+        unsafe
+        {
+            Assert.Equal(64, sizeof(PrismRunOptions));
+        }
+    }
+
+    [Fact]
+    public void AddAction_with_no_handler_is_a_discoverable_cap_gated_action()
+    {
+        using var built = BuildBasicTreeDisposable();
+        const ushort auditCap = 99;
+        built.Delete.AddAction(Verb.SetValue, auditCap); // no handler: prism_c.h's fn MAY be NULL
+
+        var denied = Assert.Throws<PrismException>(() => built.Delete.Invoke(Verb.SetValue));
+        Assert.Equal(PrismStatus.Denied, denied.Status);
+
+        // presenting the cap succeeds even though nothing is wired up to handle it
+        built.Delete.Invoke(Verb.SetValue, auditCap);
+    }
+
+    [Fact]
+    public void Reregistering_a_checkboxs_builtin_toggle_verb_is_rejected()
+    {
+        using var built = BuildBasicTreeDisposable();
+        var ex = Assert.Throws<PrismException>(() => built.Wrap.AddAction(Verb.Toggle, Cap.Public, _ => { }));
+        Assert.Equal(PrismStatus.Arg, ex.Status);
+    }
+
+    [Fact]
+    public void Frame_reports_whether_anything_painted()
+    {
+        using var built = BuildBasicTreeDisposable();
+        built.Tree.Layout(40, 6);
+        built.Status.Value = "changed";
+        var painted = built.Tree.Frame();
+        Assert.True(painted);
+    }
+
+    [Fact]
+    public void RequestQuit_throws_State_when_not_running()
+    {
+        using var built = BuildBasicTreeDisposable();
+        var ex = Assert.Throws<PrismException>(() => built.Tree.RequestQuit());
+        Assert.Equal(PrismStatus.State, ex.Status);
     }
 
     [Fact]

@@ -16,9 +16,8 @@ public sealed class StringSignal
         var bytes = Encoding.UTF8.GetBytes(initial);
         fixed (byte* p = bytes)
         {
-            Handle = NativeMethods.prism_signal_str_new(tree.Handle, p, (nuint)bytes.Length);
+            Handle = PrismTree.CheckHandle(tree, NativeMethods.prism_signal_str_new(tree.Handle, p, (nuint)bytes.Length), nameof(NativeMethods.prism_signal_str_new));
         }
-        if (Handle == 0) throw new PrismException(PrismStatus.Oom, "prism_signal_str_new returned NULL");
     }
 
     public unsafe string Value
