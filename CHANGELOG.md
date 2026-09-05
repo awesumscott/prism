@@ -8,6 +8,32 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## 2026-09-05
+
+- **The C ABI + C# bindings, slice 1** (arc 01M1SKR9W; 01M1SKSVKB5 Zig, 01M1SKSVT8 C#, 01M1SKSW1W
+  red-team; `docs/c-abi.md`, contract `include/prism_c.h`). prism programs can now be authored from C#
+  over a shared library built from this tree: `src/cabi/cabi.zig` (the `prism_c` module →
+  `libprism_c.so` / `prism_c.dll`, the `cabi` build step) exports 50 functions — TextBlock, Button,
+  Checkbox, StackPanel, Border; str/u8/u32/f32 signals (the set every `bindX` in `controls/` actually
+  uses, per the red-team census); the headless seam (`layout` / `frame` / `row_text` / `set_focus` /
+  `key` / `control_invoke` / `semantic`) that lets a foreign test suite drive a tree with no TTY; and
+  `prism_tree_run` over the new `run_app.runRoot` (terminal + native), with `prism_tree_request_quit`.
+  Handles are kind-tagged C-layer node records (a wrong-typed handle is `PRISM_ERR_KIND`, not UB),
+  tree-owned with no per-control free; strings cross as `(ptr,len)` UTF-8, staged on set so
+  `set_text(c, get_text(c))` aliasing is safe; every export returns a status, nothing panics across the
+  boundary. `bindings/csharp/` is the C# object model over it (`LibraryImport` interop, `PrismTree`,
+  per-control wrappers, typed signals, exception parking in the `UnmanagedCallersOnly` trampolines, a
+  creating-thread check) + xunit + a sample; `test.sh` builds the .so and runs the suite against it.
+  Backend-layer changes the ABI needed: `runApp` split into `buildTree` + `pub fn runRoot`;
+  `terminal.RunOptions` / `run_app.Options` gained `quit_requested`; `SubscriberList.trySubscribe`
+  (the 17th bind returns `PRISM_ERR_FULL` instead of tripping the internal assert). The contract was
+  red-teamed once before either side hardened (11 BUGs, all folded in at bd749044 — frame must
+  re-measure, the borrow rule for bound text, invoke_caps, built-in action seeding, destroy-during-run,
+  versioned options struct). Gate: `zig build test` 1380/1380 (20 new cabi tests + 2 subscriber-list),
+  `-Dtarget=x86_64-windows-gnu` clean, `dotnet test` 14/14 against the .so. The Windows native-mode run
+  (the doc's promotion trigger) and the one-table generator for the remaining control set are the
+  in-flight follow-ons (01M1SKSWG8, 01M1SKSW98).
+
 ## 2026-08-25
 
 - **`TabControl`: one page-rect source for arrange + paint** (01M0XH5MX; `controls/tab_control.zig`).
