@@ -133,7 +133,7 @@ typedef void (*prism_tick_fn)(void* user);
  * The C# side refuses a different major and probes optional symbols for a newer minor. */
 uint32_t prism_abi_version(void);
 #define PRISM_ABI_MAJOR 1u
-#define PRISM_ABI_MINOR 3u
+#define PRISM_ABI_MINOR 4u
 
 /* ── tree lifecycle ─────────────────────────────────────────────────────────────────────────────── */
 PrismTree* prism_tree_new(void);
@@ -174,6 +174,38 @@ PrismControl* prism_tag_new_closable(PrismTree* t, const uint8_t* ptr, size_t le
 int32_t prism_control_invoke(PrismControl* c, uint8_t verb, const uint16_t* caps, size_t n);
 /* Arranged rect after the last layout (cells). */
 int32_t prism_control_rect(PrismControl* c, uint16_t* x, uint16_t* y, uint16_t* w, uint16_t* h);
+
+/* ── descriptor mirrors (items_struct / items_track, ABI minor 3) ───────────────────────────────── */
+typedef struct PrismPropertyRow {
+    const uint8_t* name_ptr;
+    size_t name_len;
+    const uint8_t* value_ptr;
+    size_t value_len;
+} PrismPropertyRow;
+
+typedef struct PrismRichTextRun {
+    const uint8_t* text_ptr;
+    size_t text_len;
+    uint8_t fg;
+    uint8_t bg;
+} PrismRichTextRun;
+
+typedef struct PrismTabPage {
+    const uint8_t* title_ptr;
+    size_t title_len;
+    PrismControl* content;
+} PrismTabPage;
+
+/* Grid's own track-descriptor mirror (ArgKind.items_track, spec.zig): kind 0=fixed 1=auto 2=star. */
+typedef struct PrismGridTrack {
+    uint8_t kind;
+    uint16_t v;
+} PrismGridTrack;
+
+typedef struct PrismGridPos {
+    uint16_t row;
+    uint16_t col;
+} PrismGridPos;
 
 /* ── controls — slice 1 (FROZEN; regenerated symbol-for-symbol) — constructors return NULL on failure;
  *    see prism_tree_last_error ───────────────────────────────────────────────────────────────────── */
@@ -299,6 +331,27 @@ int32_t prism_timepicker_on_change(PrismControl* c, prism_u8u8_fn fn);
 
 PrismControl* prism_colorpicker_new(PrismTree* t, uint8_t selected);
 int32_t prism_colorpicker_on_change(PrismControl* c, prism_u8enum_fn fn);
+
+PrismControl* prism_combobox_new(PrismTree* t, const uint8_t* ptr, size_t len, const uint8_t* const* items_ptrs, const size_t* items_lens, size_t items_n);
+int32_t prism_combobox_set_index(PrismControl* c, uint32_t v);
+int32_t prism_combobox_bind_index(PrismControl* c, PrismSignal* sig);
+int32_t prism_combobox_unbind_index(PrismControl* c);
+int32_t prism_combobox_on_change(PrismControl* c, prism_u32_fn fn);
+
+PrismControl* prism_completionpopup_new(PrismTree* t, const uint8_t* const* candidates_ptrs, const size_t* candidates_lens, size_t candidates_n);
+
+PrismControl* prism_statusbar_new(PrismTree* t, const uint8_t* const* panes_ptrs, const size_t* panes_lens, size_t panes_n);
+
+PrismControl* prism_propertygrid_new(PrismTree* t, const PrismPropertyRow* rows, size_t rows_n);
+
+PrismControl* prism_richtext_new(PrismTree* t, const PrismRichTextRun* runs, size_t runs_n);
+
+PrismControl* prism_tabcontrol_new(PrismTree* t, const PrismTabPage* pages, size_t pages_n);
+int32_t prism_tabcontrol_set_selected(PrismControl* c, uint32_t v);
+int32_t prism_tabcontrol_bind_selected(PrismControl* c, PrismSignal* sig);
+int32_t prism_tabcontrol_unbind_selected(PrismControl* c);
+
+PrismControl* prism_grid_new(PrismTree* t, const PrismGridTrack* cols, size_t cols_n, const PrismGridTrack* rows, size_t rows_n, PrismControl* const* children, size_t n, const PrismGridPos* placement, size_t placement_n);
 
 /* ── TextInput (class B hand adapter, 01M1ST0DP) — TextInputTyped(256) ────────────────────────────── */
 PrismControl* prism_textinput_new(PrismTree* t);

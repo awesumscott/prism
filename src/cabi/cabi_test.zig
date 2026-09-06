@@ -1281,3 +1281,181 @@ test "cabi: scrollviewer set_show_scrollbar/ensure_visible don't crash; wrong-ki
     try testing.expectEqual(PRISM_ERR_KIND, generated.prism_scrollviewer_ensure_visible(other, 0, 0));
     try testing.expectEqual(PRISM_ERR_KIND, generated.prism_scrollviewer_set_show_scrollbar(other, 1));
 }
+
+// ── class-C: descriptor arrays (01M1ST0DX, c-abi.md §12) — hand-written tests ──────────────────────
+// The mechanical `generated_test.zig` already covers every new control's ctor-non-NULL, wrong-kind,
+// setter-round-trip, and bind-then-set-repaints shapes generically. These four hand-written tests cover
+// what the mechanical emitter cannot: a SEMANTIC assertion (the exact page content shown, not just "some
+// row differs"), a real cross-module row-equality proof against `examples/app_tree.zig`, and the n=0
+// edge case for a string-array ctor arg.
+
+test "cabi: prism_combobox_new with n=0 items constructs and renders with no selected item" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const cb = generated.prism_combobox_new(t, "Empty", 5, null, null, 0).?;
+    // `prism_tree_layout` already forces a full measure/arrange/render (its own doc comment) — no
+    // separate `prism_tree_frame` needed (a second call here would correctly report painted=0: nothing
+    // dirty). The real assertion is that layout/render didn't crash reading `items[selectedIndex()]`
+    // with a NULL/zero-length items array.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, cb, 20, 3));
+    var row: [64]u8 = undefined;
+    var row_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_row_text(t, 0, &row, row.len, &row_len));
+    // No items ⇒ selectedText() == "" ⇒ the row is blank space plus only the " ▼"/" v" dropdown marker —
+    // never a crash reading `items[selectedIndex()]` (n=0 must never dereference `ptrs`/`lens`, which
+    // are NULL here). row_text pads every arranged column (the control fills the full 20-wide layout
+    // rect regardless of its own measured width), so the meaningful bound is on NON-space bytes, not the
+    // raw row length.
+    var non_space: usize = 0;
+    for (row[0..row_len]) |b| {
+        if (b != ' ') non_space += 1;
+    }
+    try testing.expect(non_space <= 3); // the dropdown marker glyph alone (<=3 UTF-8 bytes), nothing else
+}
+
+test "cabi: TabControl page switch via set_selected shows the NEWLY selected page's own content" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const p0 = generated.prism_textblock_new(t, "PageZeroContent", "PageZeroContent".len).?;
+    const p1 = generated.prism_textblock_new(t, "PageOneContent", "PageOneContent".len).?;
+    const pages = [_]generated.PrismTabPage{
+        .{ .title_ptr = "Tab0", .title_len = 4, .content = p0 },
+        .{ .title_ptr = "Tab1", .title_len = 4, .content = p1 },
+    };
+    const tc = generated.prism_tabcontrol_new(t, &pages, pages.len).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tc, 40, 4));
+    try testing.expect(rowsContain(t, 4, "PageZeroContent"));
+    try testing.expect(!rowsContain(t, 4, "PageOneContent"));
+
+    try testing.expectEqual(PRISM_OK, generated.prism_tabcontrol_set_selected(tc, 1));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    try testing.expect(rowsContain(t, 4, "PageOneContent"));
+    try testing.expect(!rowsContain(t, 4, "PageZeroContent"));
+
+    // The bind path (prism_tabcontrol_bind_selected) is exercised by the mechanical
+    // `generated_test.zig`'s "bind_selected then a signal set repaints" test; this test adds the
+    // stronger EXACT-content assertion the generic row-diff check can't make.
+}
+
+// ── Grid: a C ABI-built app_tree replica renders the SAME rows as examples/app_tree.zig's OWN Grid,
+// through the plain Zig API (01M1ST0DX — the highest-value class-C item). Built independently: the
+// cabi-side tree uses ONLY generated ctor calls (textblock/button/checkbox/grid), the Zig-side tree is
+// `app_tree.zig`'s real `buildTree()` — the two are compared by rendering EACH tree's `Grid` control
+// (not the whole Border▸StackPanel▸Grid tree — the grid's own row content is what items_track/
+// items_struct's Track/GridPos descriptors are under test, and comparing the grid subtree directly
+// avoids needing to replicate title/border chrome that's plain-render-invariant anyway) at the SAME
+// (w, h) and diffing the plain-glyph row dump byte for byte. `row_text`/`Surface.dumpPlain` both emit
+// ONLY glyph bytes (no color) — so per-instance `fg` overrides (app_tree.zig's `title.fg = .green`, its
+// `v_key`/`v_status` semantic-only fields) need no replica; only TEXT CONTENT and control TYPES matter
+// for this comparison, and both are reproduced exactly below.
+const app_tree = @import("app_tree");
+
+/// Read `s`'s rendered rows `[0, h)` into `buf`, mirroring `prism_tree_row_text`'s own glyph-dump rule
+/// (skip continuation cells, '?' for a control byte) — this is the Zig-SIDE half of the row-equality
+/// proof below (the cabi-SIDE half already has `prism_tree_row_text` for free).
+fn dumpSurfaceRows(s: *const prism.Surface, h: u16, buf: []u8) usize {
+    var total: usize = 0;
+    var y: u16 = 0;
+    while (y < h) : (y += 1) {
+        var x: u16 = 0;
+        while (x < s.w) : (x += 1) {
+            const c = s.at(x, y);
+            if (c.cont) continue;
+            const g = c.glyph();
+            if (g.len == 1 and (g[0] < 0x20 or g[0] == 0x7f)) {
+                if (total < buf.len) buf[total] = '?';
+                total += 1;
+            } else if (total + g.len <= buf.len) {
+                @memcpy(buf[total..][0..g.len], g);
+                total += g.len;
+            }
+        }
+    }
+    return total;
+}
+
+test "cabi: a Grid built via the C ABI renders the SAME rows as examples/app_tree.zig's own Grid" {
+    const GRID_W: u16 = 60;
+    const GRID_H: u16 = 6; // app_tree.zig's grid_rows: 6 `.auto` rows, 2 cols (fixed 9 / star 1)
+
+    // ── ground truth: the REAL app_tree.zig tree, Zig API only ────────────────────────────────────
+    const root = try app_tree.buildTree(testing.allocator);
+    defer testing.allocator.destroy(app_tree.app(root)); // buildTree's own single heap allocation
+    const grid_ctrl = &app_tree.app(root).grid.control;
+
+    var zig_surf = try prism.Surface.init(testing.allocator, GRID_W, GRID_H);
+    defer zig_surf.deinit(testing.allocator);
+    var zig_sched = prism.Scheduler.init(grid_ctrl);
+    _ = zig_sched.frame(&zig_surf, .{ .x = 0, .y = 0, .w = GRID_W, .h = GRID_H });
+    var zig_buf: [4096]u8 = undefined;
+    const zig_len = dumpSurfaceRows(&zig_surf, GRID_H, &zig_buf);
+
+    // ── the C ABI replica: the SAME control types + text, built through generated ctors only ───────
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const l_status = generated.prism_textblock_new(t, "status", "status".len).?;
+    const v_status = generated.prism_textblock_new(t, "status: idle", "status: idle".len).?; // status signal's initial value
+    const l_uni = generated.prism_textblock_new(t, "unicode", "unicode".len).?;
+    const v_uni_text = "日本 café ☕ 😀 🇺🇸"; // byte-for-byte the same literal as app_tree.zig's v_uni
+    const v_uni = generated.prism_textblock_new(t, v_uni_text, v_uni_text.len).?;
+    const l_save = generated.prism_textblock_new(t, "save", "save".len).?;
+    const btn_save = generated.prism_button_new(t, "Save", "Save".len).?;
+    const l_del = generated.prism_textblock_new(t, "delete", "delete".len).?;
+    const btn_del = generated.prism_button_new(t, "Delete", "Delete".len).?;
+    const l_key = generated.prism_textblock_new(t, "api key", "api key".len).?;
+    const v_key_text = "sk-•••"; // byte-for-byte the same literal as app_tree.zig's v_key (cell-render
+    // shows it regardless of the real tree's tombstone/observe_cap — those gate the SEMANTIC wire only)
+    const v_key = generated.prism_textblock_new(t, v_key_text, v_key_text.len).?;
+    const l_opt = generated.prism_textblock_new(t, "options", "options".len).?;
+    const cb_wrap = generated.prism_checkbox_new(t, "wrap text", "wrap text".len, 0).?;
+
+    const children = [_]?*cabi.PrismControl{
+        l_status, v_status, l_uni, v_uni,
+        l_save,   btn_save, l_del, btn_del,
+        l_key,    v_key,    l_opt, cb_wrap,
+    };
+    const cols = [_]generated.PrismGridTrack{
+        .{ .kind = 0, .v = 9 }, // .fixed(9)
+        .{ .kind = 2, .v = 1 }, // .star(1)
+    };
+    const rows = [_]generated.PrismGridTrack{.{ .kind = 1, .v = 0 }} ** 6; // 6× .auto
+    const placement = [_]generated.PrismGridPos{
+        .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 1 },
+        .{ .row = 1, .col = 0 }, .{ .row = 1, .col = 1 },
+        .{ .row = 2, .col = 0 }, .{ .row = 2, .col = 1 },
+        .{ .row = 3, .col = 0 }, .{ .row = 3, .col = 1 },
+        .{ .row = 4, .col = 0 }, .{ .row = 4, .col = 1 },
+        .{ .row = 5, .col = 0 }, .{ .row = 5, .col = 1 },
+    };
+    const grid_handle = generated.prism_grid_new(
+        t,
+        &cols,
+        cols.len,
+        &rows,
+        rows.len,
+        &children,
+        children.len,
+        &placement,
+        placement.len,
+    ).?;
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, grid_handle, GRID_W, GRID_H));
+    var cabi_buf: [4096]u8 = undefined;
+    var cabi_len: usize = 0;
+    var y: u16 = 0;
+    while (y < GRID_H) : (y += 1) {
+        var row: [256]u8 = undefined;
+        var row_len: usize = 0;
+        try testing.expectEqual(PRISM_OK, cabi.prism_tree_row_text(t, y, &row, row.len, &row_len));
+        @memcpy(cabi_buf[cabi_len..][0..row_len], row[0..row_len]);
+        cabi_len += row_len;
+    }
+
+    try testing.expectEqualStrings(zig_buf[0..zig_len], cabi_buf[0..cabi_len]);
+}

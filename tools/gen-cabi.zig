@@ -34,6 +34,14 @@ comptime {
         if (!@hasDecl(s.Type, s.ctor_fn)) @compileError(s.name ++ ": Type has no `" ++ s.ctor_fn ++ "` decl (ctor_fn)");
         for (s.ctor) |a| {
             if (a.kind == .u8_enum and a.enum_name == null) @compileError(s.name ++ ": a u8_enum ctor arg needs enum_name");
+            if (a.kind == .items_struct) {
+                if (a.desc_name == null) @compileError(s.name ++ ": an items_struct ctor arg needs desc_name");
+                if (a.target_ty == null) @compileError(s.name ++ ": an items_struct ctor arg needs target_ty");
+                if (a.desc_fields.len == 0) @compileError(s.name ++ ": an items_struct ctor arg needs desc_fields");
+                for (a.desc_fields) |f| {
+                    if (f.kind == .u8_enum and f.enum_name == null) @compileError(s.name ++ ": an items_struct u8_enum field needs enum_name");
+                }
+            }
         }
         for (s.setters) |st| {
             if (!@hasDecl(s.Type, st.method)) @compileError(s.name ++ ": Type has no `" ++ st.method ++ "` decl (setter)");
@@ -132,6 +140,145 @@ fn invalidationTag(l: spec.InvalidationLevel) []const u8 {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
+// ── descriptor mirrors (items_struct / items_track, 01M1ST0DX — c-abi.md §12 class-C) ────────────────
+// A descriptor's scalar/enum/child fields share ONE type mapping across C/Zig/C#; a `str` field widens
+// to a `(ptr, len)` pair in every emitted form (never a single field) — see spec.zig's `DescFieldKind`.
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+fn descCFieldType(k: spec.DescFieldKind) []const u8 {
+    return switch (k) {
+        .u8, .u8_enum => "uint8_t",
+        .u16 => "uint16_t",
+        .u32 => "uint32_t",
+        .f32 => "float",
+        .child => "PrismControl*",
+        .str => unreachable, // widens to two fields — handled by the caller before reaching this
+    };
+}
+fn descZigFieldType(k: spec.DescFieldKind) []const u8 {
+    return switch (k) {
+        .u8, .u8_enum => "u8",
+        .u16 => "u16",
+        .u32 => "u32",
+        .f32 => "f32",
+        .child => "?*cabi.PrismControl",
+        .str => unreachable,
+    };
+}
+fn descCsFieldType(k: spec.DescFieldKind) []const u8 {
+    return switch (k) {
+        .u8, .u8_enum => "byte",
+        .u16 => "ushort",
+        .u32 => "uint",
+        .f32 => "float",
+        .child => "nint",
+        .str => unreachable,
+    };
+}
+
+/// One descriptor mirror this table needs, deduplicated by name (`items_track`'s is always the single
+/// hardcoded `GridTrack` regardless of which spec/ctor-arg reaches it — `CtorArg.desc_name` is unused for
+/// that kind, per its doc comment).
+const DescRef = struct { name: []const u8, fields: []const spec.DescField, is_track: bool };
+const MAX_DESCS = 16;
+
+fn collectDescs(out: *[MAX_DESCS]DescRef) usize {
+    var n: usize = 0;
+    inline for (specs) |s| {
+        for (s.ctor) |a| {
+            const ref: DescRef = switch (a.kind) {
+                .items_struct => .{ .name = a.desc_name.?, .fields = a.desc_fields, .is_track = false },
+                .items_track => .{ .name = "GridTrack", .fields = &.{}, .is_track = true },
+                else => continue,
+            };
+            var dup = false;
+            for (out[0..n]) |d| {
+                if (std.mem.eql(u8, d.name, ref.name)) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                out[n] = ref;
+                n += 1;
+            }
+        }
+    }
+    return n;
+}
+
+fn emitHeaderDescStruct(alloc: std.mem.Allocator, buf: *Buf, d: DescRef) !void {
+    if (d.is_track) {
+        try raw(alloc, buf,
+            \\/* Grid's own track-descriptor mirror (ArgKind.items_track, spec.zig): kind 0=fixed 1=auto 2=star. */
+            \\typedef struct PrismGridTrack {
+            \\    uint8_t kind;
+            \\    uint16_t v;
+            \\} PrismGridTrack;
+            \\
+            \\
+        );
+        return;
+    }
+    try w(alloc, buf, "typedef struct Prism{s} {{\n", .{d.name});
+    for (d.fields) |f| {
+        if (f.kind == .str) {
+            try w(alloc, buf, "    const uint8_t* {s}_ptr;\n    size_t {s}_len;\n", .{ f.name, f.name });
+        } else {
+            try w(alloc, buf, "    {s} {s};\n", .{ descCFieldType(f.kind), f.name });
+        }
+    }
+    try w(alloc, buf, "}} Prism{s};\n\n", .{d.name});
+}
+
+fn emitZigDescStruct(alloc: std.mem.Allocator, buf: *Buf, d: DescRef) !void {
+    if (d.is_track) {
+        try raw(alloc, buf,
+            \\pub const PrismGridTrack = extern struct {
+            \\    kind: u8,
+            \\    v: u16,
+            \\};
+            \\
+            \\
+        );
+        return;
+    }
+    try w(alloc, buf, "pub const Prism{s} = extern struct {{\n", .{d.name});
+    for (d.fields) |f| {
+        if (f.kind == .str) {
+            try w(alloc, buf, "    {s}_ptr: ?[*]const u8,\n    {s}_len: usize,\n", .{ f.name, f.name });
+        } else {
+            try w(alloc, buf, "    {s}: {s},\n", .{ f.name, descZigFieldType(f.kind) });
+        }
+    }
+    try raw(alloc, buf, "};\n\n");
+}
+
+fn emitCsDescStruct(alloc: std.mem.Allocator, buf: *Buf, d: DescRef) !void {
+    if (d.is_track) {
+        try raw(alloc, buf,
+            \\    [StructLayout(LayoutKind.Sequential)]
+            \\    public struct PrismGridTrack
+            \\    {
+            \\        public byte kind;
+            \\        public ushort v;
+            \\    }
+            \\
+            \\
+        );
+        return;
+    }
+    try w(alloc, buf, "    [StructLayout(LayoutKind.Sequential)]\n    public unsafe struct Prism{s}\n    {{\n", .{d.name});
+    for (d.fields) |f| {
+        if (f.kind == .str) {
+            try w(alloc, buf, "        public byte* {s}_ptr;\n        public nuint {s}_len;\n", .{ f.name, f.name });
+        } else {
+            try w(alloc, buf, "        public {s} {s};\n", .{ descCsFieldType(f.kind), f.name });
+        }
+    }
+    try raw(alloc, buf, "    }\n\n");
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
 // ── generated.zig ──────────────────────────────────────────────────────────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
 
@@ -143,6 +290,9 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
             .str => try raw(alloc, buf, ", ptr: ?[*]const u8, len: usize"),
             .child, .child_opt => try w(alloc, buf, ", {s}_h: ?*cabi.PrismControl", .{a.name}),
             .children => try w(alloc, buf, ", {s}: ?[*]const ?*cabi.PrismControl, n: usize", .{a.name}),
+            .items_str => try w(alloc, buf, ", {s}_ptrs: ?[*]const ?[*]const u8, {s}_lens: ?[*]const usize, {s}_n: usize", .{ a.name, a.name, a.name }),
+            .items_struct => try w(alloc, buf, ", {s}_ptr: ?[*]const Prism{s}, {s}_n: usize", .{ a.name, a.desc_name.?, a.name }),
+            .items_track => try w(alloc, buf, ", {s}_ptr: ?[*]const PrismGridTrack, {s}_n: usize", .{ a.name, a.name }),
             else => try w(alloc, buf, ", {s}: {s}", .{ a.name, zigArgType(a.kind) }),
         }
     }
@@ -188,6 +338,44 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
                     \\
                 , .{ a.name, a.name });
                 try w(alloc, &ctor_call, "{s}_kids", .{a.name});
+            },
+            .items_str => {
+                try w(alloc, buf,
+                    \\    if ({s}_n > 0 and ({s}_ptrs == null or {s}_lens == null)) {{ tree.last_error = cabi.PRISM_ERR_NULL; return null; }}
+                    \\    const {s} = cabi.copyStrArray(tree, {s}_ptrs, {s}_lens, {s}_n) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};
+                    \\
+                , .{ a.name, a.name, a.name, a.name, a.name, a.name, a.name });
+                try w(alloc, &ctor_call, "{s}", .{a.name});
+            },
+            .items_struct => {
+                try w(alloc, buf, "    if ({s}_n > 0 and {s}_ptr == null) {{ tree.last_error = cabi.PRISM_ERR_NULL; return null; }}\n", .{ a.name, a.name });
+                try w(alloc, buf, "    const {s} = tree.arena.allocator().alloc({s}, {s}_n) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, a.target_ty.?, a.name });
+                try w(alloc, buf, "    {{\n        var _i: usize = 0;\n        while (_i < {s}_n) : (_i += 1) {{\n            const _d = {s}_ptr.?[_i];\n            {s}[_i] = .{{\n", .{ a.name, a.name, a.name });
+                for (a.desc_fields) |f| {
+                    switch (f.kind) {
+                        .str => try w(alloc, buf, "                .{s} = cabi.copyToArena(tree, cabi.sliceOf(_d.{s}_ptr, _d.{s}_len)) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }},\n", .{ f.name, f.name, f.name }),
+                        .u8_enum => try w(alloc, buf, "                .{s} = cabi.checkedEnum({s}, _d.{s}) orelse {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }},\n", .{ f.name, f.enum_name.?, f.name }),
+                        .child => try w(alloc, buf, "                .{s} = cabi.parentOneChild(tree, _d.{s}) catch |err| {{ tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; }},\n", .{ f.name, f.name }),
+                        .u8, .u16, .u32, .f32 => try w(alloc, buf, "                .{s} = _d.{s},\n", .{ f.name, f.name }),
+                    }
+                }
+                try raw(alloc, buf, "            };\n        }\n    }\n");
+                try w(alloc, &ctor_call, "{s}", .{a.name});
+            },
+            .items_track => {
+                try w(alloc, buf, "    if ({s}_n > 0 and {s}_ptr == null) {{ tree.last_error = cabi.PRISM_ERR_NULL; return null; }}\n", .{ a.name, a.name });
+                try w(alloc, buf, "    const {s} = tree.arena.allocator().alloc(prism.Track, {s}_n) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, a.name });
+                try w(alloc, buf,
+                    \\    {{
+                    \\        var _i: usize = 0;
+                    \\        while (_i < {s}_n) : (_i += 1) {{
+                    \\            const _d = {s}_ptr.?[_i];
+                    \\            {s}[_i] = cabi.trackFromDesc(_d.kind, _d.v) orelse {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }};
+                    \\        }}
+                    \\    }}
+                    \\
+                , .{ a.name, a.name, a.name });
+                try w(alloc, &ctor_call, "{s}", .{a.name});
             },
             else => try w(alloc, &ctor_call, "{s}", .{a.name}),
         }
@@ -263,8 +451,9 @@ fn emitZigBind(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spec
         \\
     , .{s.name});
     // A control with MORE THAN ONE bind (Calendar's day; TimePicker's hour+minute) has no single generic
-    // `unbind()` — each bind gets its own suffix-named unbind method. Every other (single-bind) control's
-    // own `unbind()` is generic, matching the default branch below.
+    // `unbind()` — each bind gets its own suffix-named unbind method. TabControl has exactly one bind but
+    // ALSO no generic `unbind()` (confirmed from source: only `bindSelected`/`unbindSelected` exist —
+    // 01M1ST0DX). Every other (single-bind, generic-`unbind`) control matches the default branch below.
     if (std.mem.eql(u8, s.name, "calendar")) {
         try raw(alloc, buf, "    node.body.calendar.unbindDay();\n");
     } else if (std.mem.eql(u8, s.name, "timepicker")) {
@@ -273,6 +462,8 @@ fn emitZigBind(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spec
         } else {
             try raw(alloc, buf, "    node.body.timepicker.unbindMinute();\n");
         }
+    } else if (std.mem.eql(u8, s.name, "tabcontrol")) {
+        try raw(alloc, buf, "    node.body.tabcontrol.unbindSelected();\n");
     } else {
         try w(alloc, buf, "    node.body.{s}.unbind();\n", .{s.name});
     }
@@ -303,6 +494,17 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\const prism = @import("prism");
         \\const cabi = @import("cabi.zig");
         \\
+        \\
+    );
+    {
+        var descs: [MAX_DESCS]DescRef = undefined;
+        const n = collectDescs(&descs);
+        if (n > 0) {
+            try raw(alloc, &buf, "// ── descriptor mirrors (items_struct / items_track, c-abi.md §12) ──\n");
+            for (descs[0..n]) |d| try emitZigDescStruct(alloc, &buf, d);
+        }
+    }
+    try raw(alloc, &buf,
         \\const Kind = enum {
         \\
     );
@@ -424,6 +626,9 @@ fn emitHeaderProto(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !vo
             .str => try raw(alloc, buf, ", const uint8_t* ptr, size_t len"),
             .child, .child_opt => try w(alloc, buf, ", PrismControl* {s}", .{a.name}),
             .children => try w(alloc, buf, ", PrismControl* const* {s}, size_t n", .{a.name}),
+            .items_str => try w(alloc, buf, ", const uint8_t* const* {s}_ptrs, const size_t* {s}_lens, size_t {s}_n", .{ a.name, a.name, a.name }),
+            .items_struct => try w(alloc, buf, ", const Prism{s}* {s}, size_t {s}_n", .{ a.desc_name.?, a.name, a.name }),
+            .items_track => try w(alloc, buf, ", const PrismGridTrack* {s}, size_t {s}_n", .{ a.name, a.name }),
             else => try w(alloc, buf, ", {s} {s}", .{ cKindOf(a.kind), a.name }),
         }
     }
@@ -466,6 +671,14 @@ pub fn writeHeader(alloc: std.mem.Allocator) ![]u8 {
     var buf = Buf.empty;
     defer buf.deinit(alloc);
     try raw(alloc, &buf, @embedFile("frozen/header_preamble.h.txt"));
+    {
+        var descs: [MAX_DESCS]DescRef = undefined;
+        const n = collectDescs(&descs);
+        if (n > 0) {
+            try raw(alloc, &buf, "/* ── descriptor mirrors (items_struct / items_track, ABI minor 3) ───────────────────────────────── */\n");
+            for (descs[0..n]) |d| try emitHeaderDescStruct(alloc, &buf, d);
+        }
+    }
     var wrote_new_banner = false;
     inline for (specs) |s| {
         if (!s.frozen and !wrote_new_banner) {
@@ -534,6 +747,9 @@ fn emitNativeMethodsDecl(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpe
             .str => try raw(alloc, buf, ", byte* ptr, nuint len"),
             .child, .child_opt => try w(alloc, buf, ", nint {s}", .{csIdent(a.name)}),
             .children => try w(alloc, buf, ", nint* {s}, nuint n", .{csIdent(a.name)}),
+            .items_str => try w(alloc, buf, ", byte** {s}Ptrs, nuint* {s}Lens, nuint {s}N", .{ csIdent(a.name), csIdent(a.name), csIdent(a.name) }),
+            .items_struct => try w(alloc, buf, ", Prism{s}* {s}, nuint {s}N", .{ a.desc_name.?, csIdent(a.name), csIdent(a.name) }),
+            .items_track => try w(alloc, buf, ", PrismGridTrack* {s}, nuint {s}N", .{ csIdent(a.name), csIdent(a.name) }),
             else => try w(alloc, buf, ", {s} {s}", .{ cSharpArgType(a.kind), csIdent(a.name) }),
         }
     }
@@ -581,7 +797,22 @@ pub fn writeNativeMethodsGenerated(alloc: std.mem.Allocator) ![]u8 {
         \\
     );
     inline for (specs) |s| try emitNativeMethodsDecl(alloc, &buf, s);
-    try raw(alloc, &buf, "}\n");
+    try raw(alloc, &buf, "}\n\n");
+    {
+        var descs: [MAX_DESCS]DescRef = undefined;
+        const n = collectDescs(&descs);
+        if (n > 0) {
+            try raw(alloc, &buf,
+                \\/// <summary>GENERATED (c-abi.md §12) descriptor mirrors for `items_struct`/`items_track` ctor
+                \\/// args — one `[StructLayout(Sequential)]` struct per unique `desc_name`, blittable field for
+                \\/// field with the header's `Prism<name>` typedef. Top-level (not nested in `NativeMethods`)
+                \\/// so a wrapper class's own `Prism.Controls` namespace can reference `Prism.Native.Prism<name>`
+                \\/// directly, same as every other native-layer type.</summary>
+                \\
+            );
+            for (descs[0..n]) |d| try emitCsDescStruct(alloc, &buf, d);
+        }
+    }
     return buf.toOwnedSlice(alloc);
 }
 
@@ -696,6 +927,86 @@ fn emitCtorSetupAndCall(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec
             },
             .child_opt => try raw(alloc, &args_buf, "null"),
             .children => try raw(alloc, &args_buf, "null, 0"),
+            .items_str => {
+                // FOUR items, not two: a control with a u32-bind on an items-bounded index (ComboBox's
+                // `index_sig`) clamps the generic bind test's fixed literal pair ("1","3") to valid
+                // range — with only 2 items both clamp to the SAME index and the round-trip row-diff
+                // assertion below can never distinguish before/after (01M1ST0DX; the same reasoning as
+                // the `TabPage` items_struct literal above).
+                try w(alloc, buf,
+                    \\    const {s}_strs = [_][]const u8{{ "aa", "bb", "cc", "dd" }};
+                    \\    var {s}_ptrs: [{s}_strs.len]?[*]const u8 = undefined;
+                    \\    var {s}_lens: [{s}_strs.len]usize = undefined;
+                    \\    for ({s}_strs, 0..) |_it, _idx| {{
+                    \\        {s}_ptrs[_idx] = _it.ptr;
+                    \\        {s}_lens[_idx] = _it.len;
+                    \\    }}
+                    \\
+                , .{ a.name, a.name, a.name, a.name, a.name, a.name, a.name, a.name });
+                try w(alloc, &args_buf, "&{s}_ptrs, &{s}_lens, {s}_strs.len", .{ a.name, a.name, a.name });
+            },
+            .items_struct => {
+                // Ctor argument values are picked by (ArgKind, desc_name) — see this function's module
+                // doc comment. Every current `items_struct` desc has its own fixed 2-element literal set
+                // below; a future desc this emitter doesn't recognize fails loud at generate time rather
+                // than emitting broken Zig.
+                const desc = a.desc_name.?;
+                if (std.mem.eql(u8, desc, "TabPage")) {
+                    // FOUR pages, not two: the generic u32-bind test's fixed literal pair ("1","3") must
+                    // land on two DISTINCT, IN-RANGE indices for the round-trip row-diff to be meaningful
+                    // (a 2-page control clamps both to the same page — no visible change; 01M1ST0DX).
+                    try w(alloc, buf, "    const {s}_c0 = generated.prism_textblock_new(t, \"T0\", 2).?;\n", .{a.name});
+                    try w(alloc, buf, "    const {s}_c1 = generated.prism_textblock_new(t, \"T1\", 2).?;\n", .{a.name});
+                    try w(alloc, buf, "    const {s}_c2 = generated.prism_textblock_new(t, \"T2\", 2).?;\n", .{a.name});
+                    try w(alloc, buf, "    const {s}_c3 = generated.prism_textblock_new(t, \"T3\", 2).?;\n", .{a.name});
+                    try w(alloc, buf,
+                        \\    const {s}_items = [_]generated.PrismTabPage{{
+                        \\        .{{ .title_ptr = "One", .title_len = 3, .content = {s}_c0 }},
+                        \\        .{{ .title_ptr = "Two", .title_len = 3, .content = {s}_c1 }},
+                        \\        .{{ .title_ptr = "Three", .title_len = 5, .content = {s}_c2 }},
+                        \\        .{{ .title_ptr = "Four", .title_len = 4, .content = {s}_c3 }},
+                        \\    }};
+                        \\
+                    , .{ a.name, a.name, a.name, a.name, a.name });
+                } else if (std.mem.eql(u8, desc, "PropertyRow")) {
+                    try w(alloc, buf,
+                        \\    const {s}_items = [_]generated.PrismPropertyRow{{
+                        \\        .{{ .name_ptr = "n0", .name_len = 2, .value_ptr = "v0", .value_len = 2 }},
+                        \\        .{{ .name_ptr = "n1", .name_len = 2, .value_ptr = "v1", .value_len = 2 }},
+                        \\    }};
+                        \\
+                    , .{a.name});
+                } else if (std.mem.eql(u8, desc, "RichTextRun")) {
+                    try w(alloc, buf,
+                        \\    const {s}_items = [_]generated.PrismRichTextRun{{
+                        \\        .{{ .text_ptr = "hi", .text_len = 2, .fg = 0, .bg = 0 }},
+                        \\        .{{ .text_ptr = "yo", .text_len = 2, .fg = 1, .bg = 0 }},
+                        \\    }};
+                        \\
+                    , .{a.name});
+                } else if (std.mem.eql(u8, desc, "GridPos")) {
+                    try w(alloc, buf,
+                        \\    const {s}_items = [_]generated.PrismGridPos{{
+                        \\        .{{ .row = 0, .col = 0 }},
+                        \\        .{{ .row = 0, .col = 1 }},
+                        \\    }};
+                        \\
+                    , .{a.name});
+                } else {
+                    std.debug.panic("emitCtorSetupAndCall: no test literal for items_struct desc '{s}' -- add one", .{desc});
+                }
+                try w(alloc, &args_buf, "&{s}_items, {s}_items.len", .{ a.name, a.name });
+            },
+            .items_track => {
+                try w(alloc, buf,
+                    \\    const {s}_items = [_]generated.PrismGridTrack{{
+                    \\        .{{ .kind = 0, .v = 9 }},
+                    \\        .{{ .kind = 2, .v = 1 }},
+                    \\    }};
+                    \\
+                , .{a.name});
+                try w(alloc, &args_buf, "&{s}_items, {s}_items.len", .{ a.name, a.name });
+            },
         }
     }
     try w(alloc, buf, "    const {s} = generated.prism_{s}_new(t{s}{s}).?;\n", .{
