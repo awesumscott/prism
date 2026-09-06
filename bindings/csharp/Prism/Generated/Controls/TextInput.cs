@@ -67,16 +67,19 @@ public sealed class TextInput : Control, IStrChanged, IStrSubmit
         set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_textinput_set_fg(Handle, (byte)value)); }
     }
 
-    /// <summary>OUTBOUND: the control WRITES this signal on every edit.</summary>
-    public void Bind(StringSignal signal)
+    /// <summary>OUTBOUND: the control WRITES this signal on every edit. Named `BindOutput`, not bare
+    /// `Bind` (N5, 01M1TAHM6C), matching the mechanical generator's uniform `Bind&lt;Suffix&gt;` rule.</summary>
+    public void BindOutput(StringSignal signal)
     {
         Tree.CheckThread();
         ArgumentNullException.ThrowIfNull(signal);
+        // BUG-1 (01M1TAHM6C): managed twin of the native cross-tree check.
+        if (!ReferenceEquals(signal.Tree, Tree)) throw new ArgumentException("signal belongs to a different PrismTree", nameof(signal));
         PrismException.ThrowIfError(NativeMethods.prism_textinput_bind_output(Handle, signal.Handle));
         _bound = signal;
     }
 
-    public void Unbind()
+    public void UnbindOutput()
     {
         Tree.CheckThread();
         PrismException.ThrowIfError(NativeMethods.prism_textinput_unbind_output(Handle));

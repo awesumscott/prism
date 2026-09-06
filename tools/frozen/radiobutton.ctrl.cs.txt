@@ -20,6 +20,10 @@ public sealed class RadioButton : Control, IUInt32Changed
     {
         tree.CheckThread();
         ArgumentNullException.ThrowIfNull(group);
+        // BUG-1 (01M1TAHM6C): managed twin of the native cross-tree check -- `group` is bound at
+        // CONSTRUCTION here (RadioButton's own ctor-time signal, unlike every other bind's separate
+        // BindX call), so the check belongs in Create rather than a later BindX method.
+        if (!ReferenceEquals(group.Tree, tree)) throw new ArgumentException("group belongs to a different PrismTree", nameof(group));
         var bytes = Encoding.UTF8.GetBytes(label);
         fixed (byte* p = bytes)
         {

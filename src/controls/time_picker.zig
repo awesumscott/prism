@@ -81,12 +81,27 @@ pub const TimePicker = struct {
         self.minute = @min(sig.get(), 59);
     }
 
+    /// BUG-4 (01M1TAHM6C): `unbindOptional` unsubscribes `&self.control` unconditionally — sound for a
+    /// control with ONE bind field, but TimePicker has two (`hour_sig`/`minute_sig`) that can point at
+    /// the SAME `Signal(u8)` (bound explicitly, or coincidentally). `subscribe` keys its subscriber list
+    /// by `*Control`, not by field, so binding one signal to both fields leaves exactly ONE subscriber-
+    /// list entry for `&self.control` — calling the shared `unbindOptional` on either field then drops
+    /// that ONE entry outright, silently killing the OTHER still-bound field's invalidation even though
+    /// its `_sig` pointer is still set. Fix: only unsubscribe when the SIBLING field isn't ALSO pointing
+    /// at this exact signal; otherwise just null this field's own pointer and leave the shared
+    /// subscription alone for the sibling.
     pub fn unbindHour(self: *TimePicker) void {
-        unbindOptional(u8, &self.hour_sig, &self.control);
+        if (self.hour_sig) |s| {
+            if (self.minute_sig == null or self.minute_sig.? != s) s.unsubscribe(&self.control);
+            self.hour_sig = null;
+        }
     }
 
     pub fn unbindMinute(self: *TimePicker) void {
-        unbindOptional(u8, &self.minute_sig, &self.control);
+        if (self.minute_sig) |s| {
+            if (self.hour_sig == null or self.hour_sig.? != s) s.unsubscribe(&self.control);
+            self.minute_sig = null;
+        }
     }
 
     pub fn currentHour(self: *const TimePicker) u8 {
@@ -399,6 +414,24 @@ test "TimePicker: signal binding — hour sig drives control + invalidates; unbi
     tp.control.needs_render = false;
     sig.set(22);
     try testing.expect(!tp.control.needs_render);
+}
+
+test "TimePicker: BUG-4 — unbinding one field of a shared signal leaves the OTHER field live" {
+    // hour and minute both bound to the SAME signal; unbinding hour must not silently kill minute's
+    // invalidation too (unbindOptional's shared unsubscribe used to drop the ONE subscriber-list entry
+    // both fields relied on). Revert-check: without the sibling guard in unbindHour/unbindMinute, the
+    // second `sig.set` below leaves `needs_render` false.
+    var sig = Signal(u8).init(10);
+    var tp = TimePicker.init(0, 0);
+    tp.bindHour(&sig);
+    tp.bindMinute(&sig);
+    tp.unbindHour();
+    try testing.expect(tp.hour_sig == null);
+    try testing.expect(tp.minute_sig != null);
+    tp.control.needs_render = false;
+    sig.set(30); // change the shared signal
+    try testing.expect(tp.control.needs_render); // minute is STILL subscribed
+    try testing.expectEqual(@as(u8, 30), tp.currentMinute());
 }
 
 test "TimePicker: renders HH:MM ^v in ascii7" {

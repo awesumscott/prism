@@ -57,8 +57,14 @@ public sealed class TreeView : Control
     {
         foreach (var n in nodes)
         {
+            // N6 (01M1TAHM6C): `TreeNode` is a `record` (a REFERENCE type), so `nodes` can hold a null
+            // element (e.g. `new TreeNode[3]` left un-populated) -- `n.Children` below would NRE with no
+            // indication of which element was the culprit.
+            ArgumentNullException.ThrowIfNull(n);
             into.Add((n, depth));
-            if (n.Children is { Length: > 0 } kids) Flatten(kids, (byte)(depth + 1), into);
+            // N6: `checked` -- a tree deeper than 255 levels would otherwise silently WRAP the depth byte
+            // to 0, making a deeply nested node look like a new ROOT to the native depth-stack parse.
+            if (n.Children is { Length: > 0 } kids) Flatten(kids, checked((byte)(depth + 1)), into);
         }
     }
 

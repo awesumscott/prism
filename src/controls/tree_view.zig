@@ -16,9 +16,12 @@
 //!
 //! DATA OWNERSHIP — the `[]TreeNode` tree is CALLER-SUPPLIED and caller-owned (slice- or arena-backed),
 //! and must outlive the control. `expanded` is mutated IN PLACE on the caller's nodes (so the caller can
-//! seed an initial expansion + read it back). The control allocates its flat visible-row index + the
-//! per-row `.listitem` child controls from a caller-supplied allocator (like `List`) and does NOT free —
-//! its lifetime is the allocator's; `rebuild()` re-flattens after the caller mutates the tree shape.
+//! seed an initial expansion + read it back). The control's OWN flat visible-row index + per-row
+//! `.listitem` child controls live on an internal `scratch` arena (seeded from the caller-supplied
+//! `alloc`, R2 01M1TAHM6C) that `flatten()` resets on every call — an expand/collapse toggle re-flattens
+//! on every keypress, and a caller-owned arena has no way to reclaim the PRIOR generation, so `scratch`
+//! bounds retained memory to one generation instead of accumulating one per keystroke forever. Call
+//! `deinit()` when the control itself goes away (mirrors `ScrollViewer.deinit`).
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -55,6 +58,14 @@ pub const TreeView = struct {
     control: Control,
     roots: []TreeNode, // the caller-supplied forest (mutable: `expanded` toggles in place)
     alloc: std.mem.Allocator,
+    /// R2 (01M1TAHM6C): `flatten()` used to allocate rows/items/kids/node_descs straight from `alloc`
+    /// on EVERY call (every keyboard expand/collapse, via `setExpanded`) with no way to free the PRIOR
+    /// generation — an unbounded per-keystroke leak when `alloc` is an arena (the cabi binding's only
+    /// option, since there is no per-control free in that ABI). `scratch` is reset (not merely grown)
+    /// at the top of every `flatten()`, so at most ONE generation's worth of rows is ever retained —
+    /// `.retain_capacity` keeps the backing pages across resets so steady-state expand/collapse churn
+    /// doesn't repeatedly malloc/free either. Freed for real by `deinit()`.
+    scratch: std.heap.ArenaAllocator,
     rows: []Row, // flattened visible rows (depth-first; collapsed subtrees pruned)
     items: []TreeItem, // one `.listitem` child Control per visible row (parallel to `rows`)
     kids: []*Control, // pointers into `items`, for the tree walk / semantic projection
@@ -90,13 +101,15 @@ pub const TreeView = struct {
     }
 
     /// Build a TreeView over `roots`. Allocates the visible-row index + the per-row listitem controls
-    /// from `alloc` (caller-owned; reset the arena on `rebuild`). `roots` and every node's `children`
-    /// slice must outlive the control. Fallible (it allocates), like `List.init`.
+    /// on an internal `scratch` arena seeded from `alloc` (see the module doc's DATA OWNERSHIP note,
+    /// R2). `roots` and every node's `children` slice must outlive the control. Fallible (it allocates),
+    /// like `List.init`.
     pub fn init(alloc: std.mem.Allocator, roots: []TreeNode) !TreeView {
         var self = TreeView{
             .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey },
             .roots = roots,
             .alloc = alloc,
+            .scratch = std.heap.ArenaAllocator.init(alloc),
             .rows = &.{},
             .items = &.{},
             .kids = &.{},
@@ -106,9 +119,18 @@ pub const TreeView = struct {
         return self;
     }
 
+    /// Frees `scratch`'s retained backing (R2, 01M1TAHM6C) — the caller (or, in the cabi binding,
+    /// `Tree.deinit`'s per-node sweep, mirroring `ScrollViewer.deinit`'s existing arm) calls this once
+    /// when the TreeView itself goes away. A no-op on `rows`/`items`/etc. themselves: they're all
+    /// `scratch`-backed, so this one call reclaims everything `flatten()` ever allocated.
+    pub fn deinit(self: *TreeView) void {
+        self.scratch.deinit();
+    }
+
     /// Re-flatten the visible rows after the caller mutated the tree's shape (added/removed nodes, or
-    /// changed expansion outside the control). Allocates a fresh row set from `alloc` (old one leaks into
-    /// the arena — reset it on the caller's side if churn matters). The cursor is re-clamped.
+    /// changed expansion outside the control). Allocates a fresh row set on `scratch`, which `flatten()`
+    /// resets first (R2) — no accumulation across repeated `rebuild`/`setExpanded` calls. The cursor is
+    /// re-clamped.
     pub fn rebuild(self: *TreeView) !void {
         try self.flatten();
         self.clampCursor();
@@ -131,11 +153,31 @@ pub const TreeView = struct {
     }
 
     fn flatten(self: *TreeView) !void {
+        // R2: reset BEFORE allocating the new generation -- `rows`/`items`/`kids`/`node_descs` below are
+        // about to be repointed anyway, so the old generation has no reader left once this returns. The
+        // reset makes a PARTIAL failure below dangerous in a way the old unbounded-`alloc` code never
+        // was: `self.rows` etc. still point at memory this very call just freed, so any failure path
+        // MUST clear them to empty (never leave a stale pointer) rather than returning with the fields
+        // untouched the way the pre-fix "keep the stale rows" contract did.
+        _ = self.scratch.reset(.retain_capacity);
+        const a = self.scratch.allocator();
         const n = countVisible(self.roots);
-        const rows = try self.alloc.alloc(Row, n);
-        const items = try self.alloc.alloc(TreeItem, n);
-        const kids = try self.alloc.alloc(*Control, n);
-        const descs = try self.alloc.alloc(core.TreeNodeDesc, n);
+        const rows = a.alloc(Row, n) catch |err| {
+            self.clearFlattened();
+            return err;
+        };
+        const items = a.alloc(TreeItem, n) catch |err| {
+            self.clearFlattened();
+            return err;
+        };
+        const kids = a.alloc(*Control, n) catch |err| {
+            self.clearFlattened();
+            return err;
+        };
+        const descs = a.alloc(core.TreeNodeDesc, n) catch |err| {
+            self.clearFlattened();
+            return err;
+        };
         var i: usize = 0;
         appendVisible(self.roots, 0, rows, &i);
         for (rows, 0..) |row, k| {
@@ -149,6 +191,17 @@ pub const TreeView = struct {
         self.kids = kids;
         self.node_descs = descs;
         self.refreshItemState();
+    }
+
+    /// Reset every flattened-row field to empty (R2) — the safe recovery on a `flatten()` failure now
+    /// that `scratch` has already been reset: `self.rows` etc. would otherwise still point at memory
+    /// this very call just freed. `clampCursor` (called by every `flatten` caller) already treats an
+    /// empty `rows` as valid.
+    fn clearFlattened(self: *TreeView) void {
+        self.rows = &.{};
+        self.items = &.{};
+        self.kids = &.{};
+        self.node_descs = &.{};
     }
 
     /// Count the visible (= reachable without crossing a collapsed node) nodes in the forest.
@@ -202,7 +255,7 @@ pub const TreeView = struct {
     fn setExpanded(self: *TreeView, node: *TreeNode, want: bool) void {
         if (!node.isBranch() or node.expanded == want) return;
         node.expanded = want;
-        self.flatten() catch {}; // re-flatten; on OOM keep the stale rows (no crash)
+        self.flatten() catch {}; // re-flatten; on OOM the rows go empty, never dangling (no crash, R2)
         self.clampCursor();
         self.scrollToCursor();
         self.control.invalidate(.measure); // collapse/expand changes the visible row count ⇒ re-layout

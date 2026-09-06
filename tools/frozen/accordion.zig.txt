@@ -30,11 +30,21 @@ pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const Prism
         tree.last_error = cabi.PRISM_ERR_ARG;
         return null;
     }
-    // PASS 0 (BUG-E, 01M1T2JKAH): validate every section's `content` handle before any of them parents.
+    // PASS 0 (BUG-E, 01M1T2JKAH; seen-set BUG-2, 01M1TAHM6C): validate every section's `content` handle
+    // before any of them parents, AND reject the SAME handle appearing in two sections -- `checkChild`
+    // alone doesn't catch that (neither occurrence is parented yet at PASS-0 time), so the commit loop
+    // below used to strand the FIRST section's content parented forever when a SECOND section repeated
+    // it (the same failure shape TabControl's mechanical items_struct pages had).
+    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    defer _seen0.deinit(tree.galloc);
     var i: usize = 0;
     while (i < sections_n) : (i += 1) {
-        cabi.checkChild(tree, sections.?[i].content) catch |err| {
-            tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        cabi.checkChildSeen(tree, &_seen0, sections.?[i].content) catch |err| {
+            tree.last_error = switch (err) {
+                error.Null => cabi.PRISM_ERR_NULL,
+                error.OutOfMemory => cabi.PRISM_ERR_OOM,
+                else => cabi.PRISM_ERR_ARG,
+            };
             return null;
         };
     }

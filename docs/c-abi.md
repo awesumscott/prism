@@ -197,7 +197,10 @@ landed AFTER a review found the first four artifacts existed but this one didn't
 paragraph and the header preamble already claiming it did — the whole per-control class directory was
 still 100% hand-written). The header is therefore a **committed, regenerated artifact** — `-femit-h` is
 not used, because it cannot emit the C# half and the two must never drift. `zig build cabi-check` (wired
-into `zig build test`) regenerates into a cold tmp dir under the worktree and diffs byte-for-byte against
+into `zig build test`) regenerates into a tmp dir under the worktree — which PERSISTS across runs; each
+artifact is truncated, not deleted, before every write (N1, 01M1TAHM6C: "cold" described build.zig's
+OLD shape, fixed since — a stale file from a prior run can no longer leak into the diff) — and diffs
+byte-for-byte against
 the five committed artifacts (the 5th, a whole DIRECTORY, is diffed file-by-file — a missing OR an extra
 file is drift too), failing the build on any drift; `zig build cabi-gen` regenerates in place after a
 `spec.zig` edit. The FROZEN controls' hand-ported tests (the 20 that pre-dated the generator split, plus
@@ -361,3 +364,13 @@ rejects the SAME handle appearing twice in one children array (would otherwise d
   `tools/gen-cabi.zig`, §12); `zig build cabi-check` enforces that the committed artifacts never drift
   from a fresh generation.
 - A managed exception is parked and rethrown on the managed side; it never unwinds native frames.
+- A signal belongs to exactly one tree, like a control (BUG-1, 01M1TAHM6C): every `bind`/ctor-time-signal
+  export checks the signal's tree against the control's and is `PRISM_ERR_ARG` on a mismatch — a
+  cross-tree bind is checked and rejected, never silent UB (the managed C# side checks it too, as an
+  `ArgumentException`, before the native call).
+- `prism_control_set_invoke_caps` is `PRISM_ERR_KIND` on any control kind without a settable,
+  control-level `invoke_caps` field (Button/Checkbox/RadioButton/Tag carry one; Tag added 01M1TAHM6C,
+  BUG-3); TableView carries `invoke_caps` too, but PER CELL, so it stays `PRISM_ERR_KIND` there. An
+  out-of-range item index is `PRISM_ERR_ARG` uniformly across every export that takes one (N3,
+  01M1TAHM6C) — never a silent clamp or no-op, even where the underlying native-Zig control itself
+  clamps for a same-process caller.

@@ -23,7 +23,14 @@ public class ClassCRemainderTests
         tree.Root = root;
         tree.Layout(200, 400);
         tree.Frame();
-        Assert.NotNull(tree.Text());
+        // N7 (01M1TAHM6C): `Assert.NotNull(tree.Text())` alone only proves the call didn't throw --
+        // `Text()` never returns null. Assert real, distinctive content from each control instead.
+        var text = tree.Text();
+        Assert.Contains("Alpha", text); // the accordion section header
+        Assert.Contains("root", text); // the treeview's root label
+        Assert.Contains("b", text); // the list's second item ("a" would trivially match "Alpha" too)
+        Assert.Contains("Home", text); // the breadcrumb's first segment
+        Assert.Contains("Open", text); // the context menu's first item
     }
 
     [Fact]
@@ -63,14 +70,29 @@ public class ClassCRemainderTests
     [Fact]
     public void TableView_row_cursor_header_click_and_key_nav_do_not_throw()
     {
+        // N7 (01M1TAHM6C): this had ZERO assertions -- every call could have silently done nothing (or
+        // thrown and been swallowed by a change elsewhere) and the test would still pass. Assert real,
+        // revert-checkable outcomes: ClickHeader sorts (observable in the rendered row order, since there
+        // is no C# getter for the sort/cursor state), and SendKey reports whether it consumed the key.
+        // "z"/"q" (not "a"/"b") -- the column headers "Name"/"Val" already contain 'a', which would
+        // contaminate an IndexOf-based ordering check on the whole rendered text.
         using var tree = new PrismTree();
         var table = new TableView(tree, new[] { new Column("Name", 8), new Column("Val", 4) },
-            new[] { new[] { "b", "2" }, new[] { "a", "1" } });
+            new[] { new[] { "z", "2" }, new[] { "q", "1" } });
         tree.Root = table;
         tree.Layout(30, 10);
+        tree.Frame();
+        var before = tree.Text();
+        Assert.True(before.IndexOf('z') < before.IndexOf('q')); // unsorted: "z" row first
+
         table.SetRowCursor(1);
-        table.ClickHeader(0);
-        table.SendKey(0xF003); // Down
+        table.ClickHeader(0); // sort ascending on "Name" -> "q" now precedes "z"
+        tree.Layout(30, 10); // force a full re-render regardless of which invalidation level sort uses
+        tree.Frame();
+        var after = tree.Text();
+        Assert.True(after.IndexOf('q') < after.IndexOf('z'));
+
+        Assert.True(table.SendKey(0xF003)); // Down -- consumed
     }
 
     [Fact]
@@ -132,7 +154,10 @@ public class ClassCRemainderTests
         var bar = new StatusBar(tree, new[] { "A", "B" }, new ushort[] { 5 });
         tree.Root = bar;
         tree.Layout(20, 1);
-        Assert.NotNull(tree.Text());
+        // N7 (01M1TAHM6C): `Assert.NotNull(tree.Text())` alone only proves the call didn't throw.
+        var text = tree.Text();
+        Assert.Contains("A", text);
+        Assert.Contains("B", text);
     }
 
     [Fact]

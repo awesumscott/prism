@@ -85,6 +85,7 @@ pub export fn prism_textarea_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.Pri
     if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
     node.body.textarea.bindOutput(&sn.body.str);
     return cabi.PRISM_OK;
 }

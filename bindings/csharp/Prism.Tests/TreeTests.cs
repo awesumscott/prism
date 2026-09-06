@@ -17,7 +17,7 @@ public class TreeTests
         var status = new StringSignal(tree, "idle");
         var title = new TextBlock(tree, "prism csharp sample");
         var statusBlock = new TextBlock(tree, "");
-        statusBlock.Bind(status);
+        statusBlock.BindText(status);
         // Action-bearing controls need an automation id or the semantic wire withholds their verbs
         // (PRISM_SEM_FLAG_BAD_ID) — set on every one, per c-abi.md's id requirement.
         var save = new Button(tree, "Save") { Id = "save" };
@@ -77,12 +77,23 @@ public class TreeTests
     [Fact]
     public void Bind_only_accepts_a_StringSignal()
     {
-        // A compile-time guarantee, not a runtime one: TextBlock.Bind's only overload takes a
-        // StringSignal, so `textBlock.Bind(new BoolSignal(tree, false))` does not compile. Verified
-        // here by reflection: exactly one Bind overload exists, and its parameter type is StringSignal.
-        var bindMethods = typeof(TextBlock).GetMethods().Where(m => m.Name == nameof(TextBlock.Bind)).ToList();
+        // A compile-time guarantee, not a runtime one: TextBlock.BindText's only overload takes a
+        // StringSignal, so `textBlock.BindText(new BoolSignal(tree, false))` does not compile. Verified
+        // here by reflection: exactly one BindText overload exists, and its parameter type is StringSignal.
+        var bindMethods = typeof(TextBlock).GetMethods().Where(m => m.Name == nameof(TextBlock.BindText)).ToList();
         var bind = Assert.Single(bindMethods);
         Assert.Equal(typeof(StringSignal), bind.GetParameters()[0].ParameterType);
+    }
+
+    [Fact]
+    public void BindText_rejects_a_signal_from_a_different_tree()
+    {
+        // BUG-1 (01M1TAHM6C): the managed twin of the native cross-tree check.
+        using var otherTree = new PrismTree();
+        var otherSig = new StringSignal(otherTree, "x");
+        using var tree = new PrismTree();
+        var block = new TextBlock(tree, "");
+        Assert.Throws<ArgumentException>(() => block.BindText(otherSig));
     }
 
     [Fact]
@@ -243,6 +254,21 @@ public class TreeTests
         built.Tree.Dispose(); // must not throw
 
         Assert.Throws<ObjectDisposedException>(() => built.Tree.Layout(10, 2));
+    }
+
+    [Fact]
+    public void A_control_member_after_Dispose_throws_ObjectDisposedException_not_a_dangling_native_call()
+    {
+        // R1 (01M1TAHM6C): a Control's own members used to call ONLY Tree.CheckThread(), never
+        // Tree.ThrowIfDisposed() -- so a Control member invoked after Dispose() sailed past the (still
+        // same-thread) CheckThread straight into a native call carrying a dangling tree handle. Fixed by
+        // folding the disposed-check into CheckThread itself, so every Control member (not just
+        // PrismTree's own methods) is covered.
+        var built = BuildBasicTreeDisposable();
+        built.Tree.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => built.Save.Name = "x");
+        Assert.Throws<ObjectDisposedException>(() => built.StatusBlock.Text = "y");
     }
 
     private static BasicTree BuildBasicTreeDisposable()

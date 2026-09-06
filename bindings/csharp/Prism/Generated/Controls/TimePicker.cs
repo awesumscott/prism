@@ -46,6 +46,10 @@ public sealed class TimePicker : Control, IUInt8PairChanged
     {
         Tree.CheckThread();
         ArgumentNullException.ThrowIfNull(signal);
+        // BUG-1 (01M1TAHM6C): the managed twin of the native tree-ownership check -- catch a
+        // cross-tree signal here, with a clear message, rather than letting it reach the
+        // native PRISM_ERR_ARG as an opaque PrismException.
+        if (!ReferenceEquals(signal.Tree, Tree)) throw new ArgumentException("signal belongs to a different PrismTree", nameof(signal));
         PrismException.ThrowIfError(NativeMethods.prism_timepicker_bind_hour(Handle, signal.Handle));
         _boundHour = signal;
     }
@@ -61,6 +65,10 @@ public sealed class TimePicker : Control, IUInt8PairChanged
     {
         Tree.CheckThread();
         ArgumentNullException.ThrowIfNull(signal);
+        // BUG-1 (01M1TAHM6C): the managed twin of the native tree-ownership check -- catch a
+        // cross-tree signal here, with a clear message, rather than letting it reach the
+        // native PRISM_ERR_ARG as an opaque PrismException.
+        if (!ReferenceEquals(signal.Tree, Tree)) throw new ArgumentException("signal belongs to a different PrismTree", nameof(signal));
         PrismException.ThrowIfError(NativeMethods.prism_timepicker_bind_minute(Handle, signal.Handle));
         _boundMinute = signal;
     }

@@ -427,7 +427,11 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
                 }
                 if (pos != old_len) changed = true;
                 self.sig_len = pos;
-                if (changed) {
+                // BUG-5 (01M1TAHM6C): `changed` only proves the serialized content differs from what
+                // THIS control last wrote into `sig_buf` -- it says nothing about the signal's CURRENT
+                // value, which an external writer (prism_signal_str_set) may have re-pointed elsewhere
+                // entirely since. OR the real signal compare back in, mirroring TextInput's fix.
+                if (changed or !std.mem.eql(u8, sig.get(), self.sig_buf[0..pos])) {
                     sig.value = self.sig_buf[0..pos];
                     sig.list.notify();
                 }
@@ -948,6 +952,34 @@ test "TextArea: out_sig carries multi-line content joined by newline" {
     try testing.expectEqualStrings("X\n", sig.get());
     _ = ta.control.on_key.?(&ta.control, 'Y'); // line 1 = "Y" → signal = "X\nY"
     try testing.expectEqualStrings("X\nY", sig.get());
+}
+
+test "TextArea: BUG-5 -- an external signal write is reconciled even when the shadow reads unchanged" {
+    // Mirrors TextInput's BUG-5 fix: the length/chunk-vs-sig_buf compare only proves the serialized
+    // content differs from what THIS control last PUSHED -- it says nothing about the signal's CURRENT
+    // value, which an external writer (prism_signal_str_set) may have moved elsewhere entirely (sig_len/
+    // sig_buf are never touched by anything outside TextArea itself). notifyChange is private, so this
+    // reaches it directly (same file) to engineer the exact "same length, same bytes as last push"
+    // collision without depending on which onKey path produces it.
+    // Revert-check: with only the length/chunk compare, the second push below is skipped and
+    // `sig.get()` stays "zzz" forever.
+    var sig = Signal([]const u8).init("");
+    var ta = TextArea.init();
+    ta.bindOutput(&sig);
+    ta.lines[0][0] = 'A';
+    ta.lines[0][1] = 'B';
+    ta.line_len[0] = 2;
+    ta.notifyChange();
+    try testing.expectEqualStrings("AB", sig.get());
+
+    sig.value = "zzz"; // external writer moves the signal without going through TextArea at all
+
+    // Same total length (2) as `old_len`, same bytes as `sig_buf` already holds from the first push.
+    ta.lines[0][0] = 'A';
+    ta.lines[0][1] = 'B';
+    ta.line_len[0] = 2;
+    ta.notifyChange();
+    try testing.expectEqualStrings("AB", sig.get()); // must catch up, not stay "zzz"
 }
 
 test "TextArea: out_sig not set → no crash on edit" {

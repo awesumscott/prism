@@ -47,22 +47,28 @@ public sealed class List : Control, IIndexInvoked
     }
 
     /// <summary>Set (or clear, passing null) the selected index. `confirm` also fires <see
-    /// cref="Confirmed"/>. PRISM_ERR_STATE while <see cref="Bind"/> is bound (R5).</summary>
+    /// cref="Confirmed"/>. PRISM_ERR_STATE while <see cref="BindSelected"/> is bound (R5). An
+    /// out-of-range index is PRISM_ERR_ARG (N3, 01M1TAHM6C) -- the ABI boundary's uniform convention,
+    /// even though the underlying native `List.setSelected` itself clamps.</summary>
     public void SetSelected(uint? index, bool confirm = false)
     {
         Tree.CheckThread();
         PrismException.ThrowIfError(NativeMethods.prism_list_set_selected(Handle, (byte)(index.HasValue ? 1 : 0), index ?? 0, (byte)(confirm ? 1 : 0)));
     }
 
-    public void Bind(UIntSignal signal)
+    /// <summary>Named `BindSelected`, not bare `Bind` (N5, 01M1TAHM6C), matching the mechanical
+    /// generator's uniform `Bind&lt;Suffix&gt;` rule.</summary>
+    public void BindSelected(UIntSignal signal)
     {
         Tree.CheckThread();
         ArgumentNullException.ThrowIfNull(signal);
+        // BUG-1 (01M1TAHM6C): managed twin of the native cross-tree check.
+        if (!ReferenceEquals(signal.Tree, Tree)) throw new ArgumentException("signal belongs to a different PrismTree", nameof(signal));
         PrismException.ThrowIfError(NativeMethods.prism_list_bind_selected(Handle, signal.Handle));
         _bound = signal;
     }
 
-    public void Unbind()
+    public void UnbindSelected()
     {
         Tree.CheckThread();
         PrismException.ThrowIfError(NativeMethods.prism_list_unbind_selected(Handle));

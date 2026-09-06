@@ -13,6 +13,12 @@ pub export fn prism_radiobutton_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len:
         tree.last_error = cabi.PRISM_ERR_KIND;
         return null;
     }
+    // BUG-1 (01M1TAHM6C): the group signal is bound at CONSTRUCTION here, unlike every other control's
+    // separate bind_<field> export -- the cross-tree check belongs in the ctor itself.
+    if (sn.tree != tree) {
+        tree.last_error = cabi.PRISM_ERR_ARG;
+        return null;
+    }
     const label = cabi.copyToArena(tree, cabi.sliceOf(ptr, len)) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;

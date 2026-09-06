@@ -37,13 +37,23 @@
  *     (PRISM_ERR_STATE).
  *   - A control belongs to one tree; passing it to another tree's function is PRISM_ERR_ARG where the
  *     function takes a tree, and undefined where it does not (prism_control_*).
+ *   - A SIGNAL belongs to one tree too: every prism_<ctrl>_bind_<field> is PRISM_ERR_ARG when the signal
+ *     was created on a DIFFERENT tree than the control (BUG-1, 01M1TAHM6C) — a cross-tree bind would let
+ *     either tree's destroy dangle the other's pointer (a freed *Control still in a signal's subscriber
+ *     list, or a freed signal a control still points at).
  *   - A control whose FIELD is currently bound to a signal (any prism_<ctrl>_bind_<field>) refuses a
  *     raw prism_<ctrl>_set_<field> with PRISM_ERR_STATE — the bound signal, not the local value, is
  *     what's displayed/read, so a raw write would be silently shadowed rather than taking effect
  *     (cabi review 01M1SQ5S3P, R5). Unbind first, or write through the signal.
  *   - prism_control_set_invoke_caps is PRISM_ERR_KIND on every control kind except Button/Checkbox/
- *     RadioButton — the only three carrying an `invoke_caps` field today (cabi review 01M1SQ5S3P, NIT;
- *     RadioButton added 01M1ST0E4).
+ *     RadioButton/Tag — the only four carrying a settable, control-level `invoke_caps` field today
+ *     (cabi review 01M1SQ5S3P, NIT; RadioButton added 01M1ST0E4; Tag added 01M1TAHM6C, BUG-3). TableView
+ *     also carries `invoke_caps`, but PER CELL (CellButton, one embedded Button per data row) — there is
+ *     no single control-level field this export could write, so it stays PRISM_ERR_KIND there.
+ *   - An out-of-range index argument (a row/segment/item index beyond the control's current count) is
+ *     PRISM_ERR_ARG uniformly (accordion/breadcrumb/list/propertygrid's set_selected — N3, 01M1TAHM6C) —
+ *     never a silent clamp or a silent no-op across this boundary, even where the underlying native-Zig
+ *     control's own method (e.g. List.setSelected) clamps for a same-process caller.
  *   - An empty (len == 0) OUT string's ptr is NULL — the rule every OUT string in this ABI follows
  *     (prism_console_get_line/prism_repl_get_hist, every ABI-minor-5 export, and — 01M1T5HZV item 5 —
  *     prism_textinput_get_text/prism_textarea_get_text) except ONE (below): it matches every IN
@@ -68,7 +78,8 @@ extern "C" {
 #define PRISM_ERR_KIND          -2   /* the handle is not the control/signal kind this function expects */
 #define PRISM_ERR_OOM           -3   /* allocation failed */
 #define PRISM_ERR_ARG           -4   /* an argument was out of range (bad enum tag, over-cap id, w/h 0, key > 0x1FFFFF,
-                                        y >= h, a child from another tree or already parented, re-registering a built-in verb) */
+                                        y >= h, a child OR a signal from another tree, a child already parented,
+                                        re-registering a built-in verb, an item index at/beyond the control's count) */
 #define PRISM_ERR_FULL          -5   /* a fixed-capacity slot set is full (PRISM_MAX_ACTIONS actions; PRISM_MAX_SUBS binds on one signal) */
 #define PRISM_ERR_STATE         -6   /* call out of order (row_text before layout, run re-entered, destroy/run from a callback,
                                         set_focus while running, set_<field> while that field is bound — see the conventions above) */

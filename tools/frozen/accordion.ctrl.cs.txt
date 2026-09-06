@@ -27,6 +27,11 @@ public sealed class Accordion : Control
             var descs = new NativeMethods.PrismSectionDesc[sections.Length];
             for (int i = 0; i < sections.Length; i++)
             {
+                // N6 (01M1TAHM6C): `Section` is a `record struct` -- `sections` can't hold a null
+                // ELEMENT, but a default-constructed element (`new Section[3]` left un-populated) has
+                // `Content == null` (a reference-typed field), which `.Handle` below would NRE on with no
+                // indication of which section was the culprit.
+                ArgumentNullException.ThrowIfNull(sections[i].Content, $"sections[{i}].Content");
                 DescMarshal.PinUtf8(sections[i].Title, handles, out var titlePtr, out var titleLen);
                 descs[i] = new NativeMethods.PrismSectionDesc
                 {

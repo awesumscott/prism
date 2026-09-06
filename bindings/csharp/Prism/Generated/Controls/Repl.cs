@@ -91,16 +91,19 @@ public sealed class Repl : Control, IEval
         return len == 0 ? string.Empty : Encoding.UTF8.GetString(ptr, (int)len);
     }
 
-    /// <summary>OUTBOUND: set to the last submitted command.</summary>
-    public void Bind(StringSignal signal)
+    /// <summary>OUTBOUND: set to the last submitted command. Named `BindOutput`, not bare `Bind`
+    /// (N5, 01M1TAHM6C), matching the mechanical generator's uniform `Bind&lt;Suffix&gt;` rule.</summary>
+    public void BindOutput(StringSignal signal)
     {
         Tree.CheckThread();
         ArgumentNullException.ThrowIfNull(signal);
+        // BUG-1 (01M1TAHM6C): managed twin of the native cross-tree check.
+        if (!ReferenceEquals(signal.Tree, Tree)) throw new ArgumentException("signal belongs to a different PrismTree", nameof(signal));
         PrismException.ThrowIfError(NativeMethods.prism_repl_bind_output(Handle, signal.Handle));
         _bound = signal;
     }
 
-    public void Unbind()
+    public void UnbindOutput()
     {
         Tree.CheckThread();
         PrismException.ThrowIfError(NativeMethods.prism_repl_unbind_output(Handle));
