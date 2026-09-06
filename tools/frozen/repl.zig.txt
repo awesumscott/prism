@@ -12,6 +12,12 @@ pub export fn prism_repl_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismContr
         return null;
     };
     node.* = .{ .kind = .repl, .tree = tree, .body = .{ .repl = prism.Repl.init() } };
+    // N4 (01M1TAHM6C): `eval_out_buf` moved from an unconditional per-Node field to a per-repl-instance
+    // arena allocation -- only THIS kind ever uses it (onEvalTrampoline, cabi.zig).
+    node.eval_out_buf = tree.arena.allocator().alloc(u8, cabi.PRISM_EVAL_OUT_CAP) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
     cabi.seedBuiltins(node);
     node.control().ctx = node;
     tree.node_list.append(tree.galloc, node) catch {
@@ -74,6 +80,7 @@ pub export fn prism_repl_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.PrismSi
     if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
     node.body.repl.bindOutput(&sn.body.str);
     return cabi.PRISM_OK;
 }

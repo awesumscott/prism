@@ -58,6 +58,10 @@ public sealed class ComboBox : Control, IUInt32Changed
     {
         Tree.CheckThread();
         ArgumentNullException.ThrowIfNull(signal);
+        // BUG-1 (01M1TAHM6C): the managed twin of the native tree-ownership check -- catch a
+        // cross-tree signal here, with a clear message, rather than letting it reach the
+        // native PRISM_ERR_ARG as an opaque PrismException.
+        if (!ReferenceEquals(signal.Tree, Tree)) throw new ArgumentException("signal belongs to a different PrismTree", nameof(signal));
         PrismException.ThrowIfError(NativeMethods.prism_combobox_bind_index(Handle, signal.Handle));
         _bound = signal;
     }

@@ -122,6 +122,11 @@ public class GeneratedControlsTests
         var sig = new ByteSignal(tree, 15);
         calendar.BindDay(sig);
         Assert.Same(sig, calendar.BoundSignal);
+        // N7 (01M1TAHM6C): BindDay's OWN invalidate (BUG-3, cabi review 01M1SQ5S3P) already dirties the
+        // tree -- without consuming that here, the LATER Frame() below would read true regardless of
+        // whether the signal set itself did anything, making this whole test vacuous against a dead
+        // binding. Consume it first so the assertion below can only pass because the SIGNAL set repainted.
+        tree.Frame();
 
         // Calendar's selected-day highlight is COLOR-only (the Zig-side generator's isColorOnlyRender
         // twin) -- no glyph changes, so `Frame()`'s own painted=true is the observable evidence a bound
@@ -150,6 +155,7 @@ public class GeneratedControlsTests
         calendar.BindDay(sig);
         calendar.BindDay(sig); // same signal, twice
         Assert.Same(sig, calendar.BoundSignal);
+        tree.Frame(); // N7 (01M1TAHM6C): consume BindDay's own invalidate -- see the sibling test's comment
 
         sig.Value = 12;
         Assert.True(tree.Frame()); // still subscribed -- a dead binding would never repaint here
@@ -298,7 +304,7 @@ public class GeneratedControlsTests
         string? changed = null;
         ti.Changed += (_, v) => changed = v;
         var sig = new StringSignal(tree, "");
-        ti.Bind(sig);
+        ti.BindOutput(sig);
 
         tree.SendKey('a');
         tree.SendKey('b');
@@ -372,7 +378,7 @@ public class GeneratedControlsTests
         repl.Prompt = "> ";
 
         var sig = new StringSignal(tree, "");
-        repl.Bind(sig);
+        repl.BindOutput(sig);
         tree.SetFocus(repl);
         tree.SendKey('h');
         tree.SendKey('i');

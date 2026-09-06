@@ -75,6 +75,11 @@ comptime {
             if (!@hasField(s.Type, cb.field)) @compileError(s.name ++ ": Type has no `" ++ cb.field ++ "` field (callback)");
             if (cb.kind == .u8_enum and cb.enum_name == null) @compileError(s.name ++ ": a u8_enum callback needs enum_name");
         }
+        // R4 (01M1TAHM6C): `writeCsControlFile` types its `_changed` event field and `EnsureRegistered`
+        // straight from `s.callbacks[0]` -- a spec entry with a SECOND callback would silently emit
+        // duplicate C# members (two `_changed`/`_registered` fields, two `EnsureRegistered` methods) that
+        // only `dotnet build` catches, far from this table. Caught here instead, at generate time.
+        if (s.callbacks.len > 1) @compileError(s.name ++ ": more than one callback is not supported (writeCsControlFile types from callbacks[0])");
     }
 }
 
@@ -356,18 +361,36 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     try raw(alloc, buf, ") callconv(.c) ?*cabi.PrismControl {\n");
     try raw(alloc, buf, "    const tree = cabi.treeOf(t) orelse return null;\n");
 
-    // PASS 0 (BUG-E, 01M1T2JKAH): validate EVERY child-bearing ctor arg (recover the handle, confirm it
-    // belongs to `tree` and isn't already parented) before ANY of them mutates `parented` below — a ctor
-    // with more than one child-bearing arg (SplitView's first+second, an items_struct array whose
-    // elements each carry a `.child` field) used to validate-and-mutate each arg IN TURN, so a LATER
-    // arg's failure left an EARLIER arg's children stuck `parented = true` forever (there is no
-    // per-control free to undo it). This pass mutates nothing; see `cabi.checkChild`'s doc for the
-    // residual (much rarer) OOM-mid-commit gap it does not close.
+    // PASS 0 (BUG-E, 01M1T2JKAH; seen-set BUG-2, 01M1TAHM6C): validate EVERY child-bearing ctor arg
+    // (recover the handle, confirm it belongs to `tree`, isn't already parented, and isn't a DUPLICATE
+    // of one already seen anywhere earlier in this ctor -- across args, not just within one array)
+    // before ANY of them mutates `parented` below. A ctor with more than one child-bearing arg
+    // (SplitView's first+second) or an `items_struct` array whose elements each carry a `.child` field
+    // (TabControl pages) used to validate each handle independently and commit via `parentOneChild` in a
+    // separate per-element loop -- a duplicate handle passed BUG-E's individual checks (neither occurrence
+    // is parented yet at PASS-0 time) but then stranded the FIRST occurrence `parented = true` forever
+    // when the SECOND's commit-time `parentOneChild` rejected it. `checkChildSeen` closes this with one
+    // running "seen" list threaded through every child-bearing arg in declared order.
+    var has_child_arg = false;
     for (s.ctor) |a| {
         switch (a.kind) {
-            .child => try w(alloc, buf, "    cabi.checkChild(tree, {s}_h) catch |err| {{ tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; }};\n", .{a.name}),
-            .child_opt => try w(alloc, buf, "    if ({s}_h) |_ch| {{ cabi.checkChild(tree, _ch) catch |err| {{ tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; }}; }}\n", .{a.name}),
-            .children => try w(alloc, buf, "    cabi.checkChildrenAll(tree, cabi.sliceOfControls({s}, n)) catch |err| {{ tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; }};\n", .{a.name}),
+            .child, .child_opt, .children => has_child_arg = true,
+            .items_struct => {
+                for (a.desc_fields) |f| {
+                    if (f.kind == .child) has_child_arg = true;
+                }
+            },
+            else => {},
+        }
+    }
+    if (has_child_arg) {
+        try raw(alloc, buf, "    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;\n    defer _seen0.deinit(tree.galloc);\n");
+    }
+    for (s.ctor) |a| {
+        switch (a.kind) {
+            .child => try w(alloc, buf, "    cabi.checkChildSeen(tree, &_seen0, {s}_h) catch |err| {{ tree.last_error = switch (err) {{ error.Null => cabi.PRISM_ERR_NULL, error.OutOfMemory => cabi.PRISM_ERR_OOM, else => cabi.PRISM_ERR_ARG }}; return null; }};\n", .{a.name}),
+            .child_opt => try w(alloc, buf, "    if ({s}_h) |_ch| {{ cabi.checkChildSeen(tree, &_seen0, _ch) catch |err| {{ tree.last_error = switch (err) {{ error.Null => cabi.PRISM_ERR_NULL, error.OutOfMemory => cabi.PRISM_ERR_OOM, else => cabi.PRISM_ERR_ARG }}; return null; }}; }}\n", .{a.name}),
+            .children => try w(alloc, buf, "    {{\n        const _cs0 = cabi.sliceOfControls({s}, n);\n        var _ci0: usize = 0;\n        while (_ci0 < _cs0.len) : (_ci0 += 1) {{\n            cabi.checkChildSeen(tree, &_seen0, _cs0[_ci0]) catch |err| {{ tree.last_error = switch (err) {{ error.Null => cabi.PRISM_ERR_NULL, error.OutOfMemory => cabi.PRISM_ERR_OOM, else => cabi.PRISM_ERR_ARG }}; return null; }};\n        }}\n    }}\n", .{a.name}),
             .items_struct => {
                 var has_child = false;
                 for (a.desc_fields) |f| {
@@ -377,7 +400,7 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
                     try w(alloc, buf, "    if ({s}_n > 0 and {s}_ptr != null) {{\n        var _i0: usize = 0;\n        while (_i0 < {s}_n) : (_i0 += 1) {{\n            const _d0 = {s}_ptr.?[_i0];\n", .{ a.name, a.name, a.name, a.name });
                     for (a.desc_fields) |f| {
                         if (f.kind == .child) {
-                            try w(alloc, buf, "            cabi.checkChild(tree, _d0.{s}) catch |err| {{ tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; }};\n", .{f.name});
+                            try w(alloc, buf, "            cabi.checkChildSeen(tree, &_seen0, _d0.{s}) catch |err| {{ tree.last_error = switch (err) {{ error.Null => cabi.PRISM_ERR_NULL, error.OutOfMemory => cabi.PRISM_ERR_OOM, else => cabi.PRISM_ERR_ARG }}; return null; }};\n", .{f.name});
                         }
                     }
                     try raw(alloc, buf, "        }\n    }\n");
@@ -543,6 +566,11 @@ fn emitZigBind(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spec
         \\    if (node.kind != .{s}) return cabi.PRISM_ERR_KIND;
         \\    const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
         \\    if (sn.kind != .{s}) return cabi.PRISM_ERR_KIND;
+        \\    // BUG-1 (01M1TAHM6C): a signal belongs to the tree it was created on, exactly like a
+        \\    // control; nothing checked this before, so a signal from tree A bound to a control in tree
+        \\    // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
+        \\    // in the signal's subscriber list, or a freed signal a control still points at).
+        \\    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
         \\    var ctrl_holder = &node.body.{s};
         \\    const ctrl = &ctrl_holder.control;
         \\    if (!sn.body.{s}.trySubscribe(ctrl, .{s})) return cabi.PRISM_ERR_FULL;
@@ -647,7 +675,13 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    idx_cb: ?cabi.PrismIndexFn = null,
         \\    idx_str_cb: ?cabi.PrismIndexStrFn = null,
         \\    eval_cb: ?cabi.PrismEvalFn = null,
-        \\    eval_out_buf: [cabi.PRISM_EVAL_OUT_CAP]u8 = undefined,
+        \\    // N4 (01M1TAHM6C): a plain [PRISM_EVAL_OUT_CAP]u8 (4096 bytes) here sat on EVERY Node
+        \\    // regardless of kind -- only `.repl` ever uses it. An optional arena-allocated slice costs
+        \\    // the other 55 kinds one pointer + one length (16 bytes) instead of 4096; the repl ctor
+        \\    // (tools/frozen/repl.zig.txt) allocates it once, and `onEvalTrampoline` (cabi.zig) force-
+        \\    // unwraps it -- sound because `eval_cb` (and therefore this trampoline) is only ever
+        \\    // non-null on a `.repl` node.
+        \\    eval_out_buf: ?[]u8 = null,
         \\    str_buf: std.ArrayListUnmanaged(u8) = .empty,
         \\    name_buf: std.ArrayListUnmanaged(u8) = .empty,
         \\    id_buf: std.ArrayListUnmanaged(u8) = .empty,
@@ -671,7 +705,18 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\
         \\pub export fn prism_control_set_invoke_caps(c: ?*cabi.PrismControl, caps: ?[*]const u16, n: usize) callconv(.c) i32 {
         \\    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-        \\    if (node.kind != .button and node.kind != .checkbox and node.kind != .radiobutton) return cabi.PRISM_ERR_KIND;
+        \\    // BUG-3 (01M1TAHM6C): Tag.onKey gates its close action on `self.invoke_caps.has(cap)` exactly
+        \\    // like Button/Checkbox/RadioButton do, but this export used to reject `.tag` with
+        \\    // PRISM_ERR_KIND -- a closable Tag with a non-PUBLIC cap could be invoked from the agent path
+        \\    // (prism_control_invoke, which presents its own caps directly) but never from Enter/Space,
+        \\    // because there was no way to grant its keyboard path the cap it needed. TableView also
+        \\    // carries an `invoke_caps` field (table_view.zig CellButton) but it is PER-CELL -- one
+        \\    // embedded Button per data row, each seeded from its own CellButton.invoke_caps at
+        \\    // construction -- so there is no single control-level field for this export to write; a
+        \\    // per-cell setter is a materially different (larger) surface with no consumer yet, so
+        \\    // `.tableview` stays PRISM_ERR_KIND here rather than silently doing nothing or picking one
+        \\    // cell arbitrarily.
+        \\    if (node.kind != .button and node.kind != .checkbox and node.kind != .radiobutton and node.kind != .tag) return cabi.PRISM_ERR_KIND;
         \\    if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
         \\    cabi.replaceBuf(u16, node.tree.galloc, &node.invoke_caps_buf, cabi.sliceOfU16(caps, n)) catch return cabi.PRISM_ERR_OOM;
         \\    const held = node.invoke_caps_buf.items;
@@ -679,6 +724,7 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\        .button => node.body.button.invoke_caps = .{ .held = held },
         \\        .checkbox => node.body.checkbox.invoke_caps = .{ .held = held },
         \\        .radiobutton => node.body.radiobutton.invoke_caps = .{ .held = held },
+        \\        .tag => node.body.tag.invoke_caps = .{ .held = held },
         \\        else => unreachable,
         \\    }
         \\    return cabi.PRISM_OK;
@@ -987,6 +1033,20 @@ fn isHybridControl(name: []const u8) bool {
         if (std.mem.eql(u8, n, name)) return true;
     }
     return false;
+}
+comptime {
+    // R6 (01M1TAHM6C): this list was four bare string literals with nothing tying it back to
+    // `spec.zig` -- a typo or a stale name after a rename would silently make `isHybridControl` return
+    // false for a control that DOES carry a hand export (or true for one that doesn't), and nothing
+    // would catch it until a `.Extra.cs` file failed to compile or didn't exist. Assert every name is a
+    // real spec entry.
+    for (HYBRID_CONTROLS) |n| {
+        var found = false;
+        for (specs) |s| {
+            if (std.mem.eql(u8, s.name, n)) found = true;
+        }
+        if (!found) @compileError("HYBRID_CONTROLS names a control not in spec.zig's specs: " ++ n);
+    }
 }
 
 fn csClassName(comptime T: type) []const u8 {
@@ -1381,6 +1441,10 @@ fn emitCsBind(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spec.
         \\    {{
         \\        Tree.CheckThread();
         \\        ArgumentNullException.ThrowIfNull(signal);
+        \\        // BUG-1 (01M1TAHM6C): the managed twin of the native tree-ownership check -- catch a
+        \\        // cross-tree signal here, with a clear message, rather than letting it reach the
+        \\        // native PRISM_ERR_ARG as an opaque PrismException.
+        \\        if (!ReferenceEquals(signal.Tree, Tree)) throw new ArgumentException("signal belongs to a different PrismTree", nameof(signal));
         \\        PrismException.ThrowIfError(NativeMethods.prism_{s}_bind_{s}(Handle, signal.Handle));
         \\        {s} = signal;
         \\    }}
@@ -1920,6 +1984,16 @@ fn emitBindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spe
     } else {
         try w(alloc, buf, "    var after: [512]u8 = undefined;\n    const alen = snapshotRows(t, {d}, &after);\n    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered\n", .{TEST_LAYOUT_H});
     }
+    try raw(alloc, buf, "}\n\n");
+
+    // BUG-1 (01M1TAHM6C): a signal created on a DIFFERENT tree must be rejected, not silently bound
+    // cross-tree (a dangling pointer waiting for either tree to be destroyed first).
+    try w(alloc, buf, "test \"generated: prism_{s}_bind_{s} rejects a cross-tree signal\" {{\n", .{ s.name, b.suffix });
+    try raw(alloc, buf, "    var tree = newTree();\n    defer tree.deinit();\n    const t = treePtr(&tree);\n");
+    try emitCtorSetupAndCall(alloc, buf, s, "ctrl");
+    try raw(alloc, buf, "    var other_tree = newTree();\n    defer other_tree.deinit();\n    const other_t = treePtr(&other_tree);\n");
+    try w(alloc, buf, "    const sig = cabi.prism_signal_{s}_new(other_t, {s}).?;\n", .{ tag, init_lit });
+    try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_{s}_bind_{s}(ctrl, sig));\n", .{ s.name, b.suffix });
     try raw(alloc, buf, "}\n\n");
 }
 

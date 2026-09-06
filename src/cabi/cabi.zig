@@ -257,12 +257,31 @@ pub fn checkChild(tree: *Tree, child_h: ?*PrismControl) !void {
     const child = nodeOf(child_h) orelse return error.Null;
     if (child.tree != tree or child.parented) return error.Arg;
 }
-/// `checkChild`, applied to every handle in `children` (a `.children`-kind ctor arg's own pre-pass) —
-/// also catches the SAME handle appearing twice in one array (a second `checkChild` on an already-
-/// parented-by-THIS-pass child would need a running "seen" set; `parentChildren` below still does the
-/// authoritative duplicate check at commit time, since this pass never mutates `parented`).
+/// `checkChild`, applied to every handle in `children`. Does NOT catch a duplicate handle within
+/// `children` itself (BUG-2, 01M1TAHM6C corrected this doc's former claim that it did — see
+/// `checkChildSeen` below, which is what actually threads a cross-call "seen" set through PASS 0 now).
+/// `parentChildren` below still does its OWN authoritative duplicate check at commit time (defense in
+/// depth for any direct caller that doesn't route through PASS 0's `checkChildSeen`).
 pub fn checkChildrenAll(tree: *Tree, children: []const ?*PrismControl) !void {
     for (children) |ch| try checkChild(tree, ch);
+}
+/// BUG-2 (01M1TAHM6C): `emitZigCtor`'s PASS 0 (BUG-E's own validate-before-any-commit pass) used to
+/// validate each child-bearing ctor arg's handles INDEPENDENTLY — sound for a NULL/wrong-tree/already-
+/// parented handle, but blind to the SAME handle appearing twice, whether within one `items_struct`
+/// array (TabControl pages, Accordion sections — each element's `checkChild` passes individually since
+/// none is parented yet at PASS-0 time) or ACROSS two separate args (SplitView's `first`/`second`). The
+/// commit phase then parents the FIRST occurrence before the SECOND's `parentOneChild` rejects it
+/// (already parented by the first) — stranding the first `parented = true` forever, with no per-control
+/// free to undo it. `checkChildSeen` closes this by threading ONE running "seen" list through every
+/// child-bearing ctor arg in declared order — individual `.child`/`.child_opt` args, EVERY element of a
+/// `.children` array, and EVERY `.child` desc field of an `items_struct` array — so a duplicate anywhere
+/// in the whole ctor is caught here, before ANY of them commits `parented = true`.
+pub fn checkChildSeen(tree: *Tree, seen: *std.ArrayListUnmanaged(?*PrismControl), child_h: ?*PrismControl) !void {
+    try checkChild(tree, child_h);
+    for (seen.items) |s| {
+        if (s == child_h) return error.Arg;
+    }
+    try seen.append(tree.galloc, child_h);
 }
 /// Validate every child in `children` FIRST (belongs to `tree`, not already parented, and not a
 /// DUPLICATE of an earlier entry in this same array — the same handle twice would otherwise double-
@@ -518,13 +537,17 @@ pub fn onAcceptTrampoline(ctx: ?*anyopaque, text: []const u8) void {
 pub fn onEvalTrampoline(_: *prism.Control, cmd: []const u8, ctx: ?*anyopaque) ?[]const u8 {
     const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
     const cb = node.eval_cb orelse return null;
+    // N4: `eval_out_buf` is only ever allocated for a `.repl` node (the repl ctor's job) -- and `eval_cb`
+    // is only ever set via `prism_repl_on_eval`, so a non-null `cb` here means this IS a repl node and
+    // the buffer was allocated at construction. `.?` is sound, not a defensive guess.
+    const buf = node.eval_out_buf.?;
     node.tree.in_callback += 1;
     defer node.tree.in_callback -= 1;
     var out_len: usize = 0;
-    const wrote = cb(@ptrCast(node), if (cmd.len > 0) cmd.ptr else null, cmd.len, &node.eval_out_buf, node.eval_out_buf.len, &out_len, node.user);
+    const wrote = cb(@ptrCast(node), if (cmd.len > 0) cmd.ptr else null, cmd.len, buf.ptr, buf.len, &out_len, node.user);
     if (wrote == 0) return null;
-    const n = @min(out_len, node.eval_out_buf.len);
-    return node.eval_out_buf[0..n];
+    const n = @min(out_len, buf.len);
+    return buf[0..n];
 }
 
 /// Per-iteration `on_tick` trampoline for `prism_tree_run` — `prism_app.Options.on_tick` is a plain-Zig
@@ -640,6 +663,12 @@ pub const Tree = struct {
             // its scratch buffer leaks past this Tree's lifetime (a real leak `std.testing.allocator`
             // catches, since there is no per-control free in this ABI to call it from elsewhere).
             if (n.kind == .scrollviewer) n.body.scrollviewer.deinit();
+            // TreeView's `scratch` arena (R2, 01M1TAHM6C: a resettable per-generation arena that replaced
+            // the old unbounded per-keystroke leak into `tree.arena`) is backed by `tree.arena.allocator()`
+            // (set at construction, treeview.zig.txt) -- freeing it here is belt-and-suspenders (the whole
+            // tree arena goes away right after this loop anyway) but costs nothing and matches every other
+            // per-node `deinit()` arm in this sweep rather than being the one silent exception.
+            if (n.kind == .treeview) n.body.treeview.deinit();
         }
         self.node_list.deinit(self.galloc);
         for (self.signal_list.items) |s| s.str_buf.deinit(self.galloc);
@@ -810,7 +839,11 @@ pub export fn prism_signal_str_get(s: ?*PrismSignal, out_ptr: ?*?[*]const u8, ou
     const op = out_ptr orelse return PRISM_ERR_NULL;
     const ol = out_len orelse return PRISM_ERR_NULL;
     const v = node.body.str.get();
-    op.* = v.ptr;
+    // N2 (01M1TAHM6C): this used to pass `v.ptr` through as-is, a SECOND undocumented exception to the
+    // "an empty OUT string's ptr is NULL" rule the header preamble documents (an empty-but-allocated
+    // `str_buf` has a real, non-NULL, zero-length backing pointer) -- apply the rule instead of adding a
+    // second named exception beside `prism_textblock_get_text`'s deliberate one.
+    op.* = if (v.len > 0) v.ptr else null;
     ol.* = v.len;
     return PRISM_OK;
 }
@@ -1007,6 +1040,12 @@ pub export fn prism_statusbar_new_widths(
 pub export fn prism_propertygrid_set_selected(c: ?*PrismControl, has_value: u8, idx: u32) callconv(.c) i32 {
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     if (node.kind != .propertygrid) return PRISM_ERR_KIND;
+    // N3 (01M1TAHM6C): an out-of-range index used to be silently accepted (a plain field write; nothing
+    // downstream range-checks `selected` before reading `rows[selected]`, harmless only because nothing
+    // currently reads OOB, not because it's a designed no-op) -- uniform convention with accordion/
+    // breadcrumb's PRISM_ERR_ARG rather than a THIRD undocumented "index" behavior beside their ERR_ARG
+    // and List's clamp.
+    if (has_value != 0 and idx >= node.body.propertygrid.rows.len) return PRISM_ERR_ARG;
     node.body.propertygrid.selected = if (has_value != 0) @as(usize, idx) else null;
     node.control().invalidate(.visual);
     return PRISM_OK;

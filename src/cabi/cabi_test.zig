@@ -222,6 +222,43 @@ test "cabi: a wrong-kind handle returns PRISM_ERR_KIND" {
     try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textblock_bind_text(tb, usig));
 }
 
+test "cabi: BUG-1 -- every frozen bind rejects a signal from a DIFFERENT tree, and vice versa" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    var other = newTestTree();
+    defer other.deinit();
+    const ot = asTreePtr(&other);
+
+    // A signal from `other` bound to a control on `t`.
+    const tb = generated.prism_textblock_new(t, "", 0).?;
+    const other_str_sig = cabi.prism_signal_str_new(ot, "", 0).?;
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textblock_bind_text(tb, other_str_sig));
+
+    const ti = generated.prism_textinput_new(t).?;
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textinput_bind_output(ti, other_str_sig));
+
+    const ta = generated.prism_textarea_new(t).?;
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textarea_bind_output(ta, other_str_sig));
+
+    const rp = generated.prism_repl_new(t).?;
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_repl_bind_output(rp, other_str_sig));
+
+    const lst = generated.prism_list_new(t, null, null, 0).?;
+    const other_u32_sig = cabi.prism_signal_u32_new(ot, 0).?;
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_list_bind_selected(lst, other_u32_sig));
+
+    // The REVERSE direction: a signal from `t` bound to a control on `other`.
+    const tb2 = generated.prism_textblock_new(ot, "", 0).?;
+    const t_str_sig = cabi.prism_signal_str_new(t, "", 0).?;
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textblock_bind_text(tb2, t_str_sig));
+
+    // RadioButton binds its group signal at CONSTRUCTION, not a separate bind_ call.
+    const t_u32_sig = cabi.prism_signal_u32_new(t, 0).?;
+    try testing.expect(generated.prism_radiobutton_new(ot, "R", 1, 0, t_u32_sig) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(ot));
+}
+
 test "cabi: row_text TOO_SMALL contract; PRISM_ERR_STATE before the first layout" {
     var tree = newTestTree();
     defer tree.deinit();
@@ -729,6 +766,15 @@ test "cabi: prism_signal_str_new's signal_list.append OOM frees str_buf and repo
     const sig = cabi.prism_signal_str_new(t, "hi", 2);
     try testing.expect(sig == null);
     try testing.expectEqual(cabi.PRISM_ERR_OOM, cabi.prism_tree_last_error(t));
+    // R7 (01M1TAHM6C): pin the failure to EXACTLY the intended allocation (`fail_index = 1` means "one
+    // successful alloc, then the next fails") so the test can't silently keep "passing" if a future
+    // change adds or removes a `galloc` call earlier in this path and the induced OOM ends up hitting a
+    // DIFFERENT allocation than the one this test's own comment claims. NOTE: the task body's suggested
+    // field name (`failing.index`) does not exist on this Zig version's `std.testing.FailingAllocator`
+    // (0.16.0) -- the real field is `alloc_index`, incremented only on a SUCCESSFUL alloc, so its value
+    // after the induced failure is the count of allocations that succeeded before it (1, matching
+    // fail_index's own doc: "the number of successful allocations you can expect").
+    try testing.expectEqual(@as(usize, 1), failing.alloc_index);
 }
 
 test "cabi: prism_signal_u8_new/set/get round trip" {
@@ -924,6 +970,36 @@ test "cabi: textinput bind_output writes the outbound signal on every edit; unbi
     try testing.expectEqualStrings("q", out_ptr.?[0..out_len]); // unchanged after unbind
 }
 
+test "BUG-5: cabi textinput -- an external prism_signal_str_set write is reconciled even after a silent set_text" {
+    // The exact reviewer sequence at the ABI layer: bind, type "ab", an EXTERNAL prism_signal_str_set
+    // re-points the signal to "zzz" (out_prev never sees it), prism_textinput_set_text("abc") (a silent
+    // load -- never touches out_prev, per its own contract), Backspace -> "ab". The shadow says
+    // "unchanged from ab" -- but the signal's REAL value ("zzz") still differs, so the write-through
+    // must still happen.
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const ti = generated.prism_textinput_new(t).?;
+    const sig = cabi.prism_signal_str_new(t, "", 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_bind_output(ti, sig));
+    var items = [_]?*PrismControl{ti};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 'a', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 'b', &consumed));
+    var out_ptr: ?[*]const u8 = null;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_get(sig, &out_ptr, &out_len));
+    try testing.expectEqualStrings("ab", out_ptr.?[0..out_len]);
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_set(sig, "zzz", 3)); // external writer
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_text(ti, "abc", 3)); // silent load
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\x08', &consumed)); // Backspace: "abc" -> "ab"
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_get(sig, &out_ptr, &out_len));
+    try testing.expectEqualStrings("ab", out_ptr.?[0..out_len]); // must catch up, not stay "zzz"
+}
+
 test "cabi: textinput set_mask/set_fg accept valid input; set_fg rejects a garbage tag" {
     var tree = newTestTree();
     defer tree.deinit();
@@ -953,6 +1029,31 @@ test "cabi: textarea set_text/get_text round trip across lines; an over-long lin
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textarea_set_text(ta, &too_long, 200));
     try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
     try testing.expectEqualStrings("one\ntwo\nthree", out_ptr.?[0..out_len]);
+}
+
+test "BUG-5: cabi textarea -- an external prism_signal_str_set write is reconciled even when set_text reloads identical content" {
+    // TextArea's own set_text (unlike TextInput's) already fires the real change plumbing on every
+    // reset+appendLine, so the reviewer's exact "silent load" shape doesn't reproduce verbatim -- the
+    // actual silent-skip collision for TextArea needs the RELOADED content to match, byte-for-byte, what
+    // TextArea itself last pushed (both total length AND per-chunk bytes), so even the length-mismatch
+    // catch-all reads "unchanged" -- exactly what reloading the SAME text via set_text produces here.
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const ta = generated.prism_textarea_new(t).?;
+    const sig = cabi.prism_signal_str_new(t, "", 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_bind_output(ta, sig));
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_set_text(ta, "ab", 2));
+    var out_ptr: ?[*]const u8 = null;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_get(sig, &out_ptr, &out_len));
+    try testing.expectEqualStrings("ab", out_ptr.?[0..out_len]);
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_set(sig, "zzz", 3)); // external writer
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_set_text(ta, "ab", 2)); // reloads IDENTICAL content
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_get(sig, &out_ptr, &out_len));
+    try testing.expectEqualStrings("ab", out_ptr.?[0..out_len]); // must catch up, not stay "zzz"
 }
 
 test "cabi: textarea set_text with too many lines is PRISM_ERR_ARG" {
@@ -1271,6 +1372,78 @@ test "cabi: prism_tag_new_closable cap-gates the agent-invoke path (DENIED witho
     const caps = [_]u16{7};
     try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(tag, @intFromEnum(prism.Verb.invoke), &caps, 1));
     try testing.expectEqual(@as(u32, 1), g_tag_close_hits);
+}
+
+test "BUG-3: prism_control_set_invoke_caps now accepts .tag -- WITHOUT the grant, keyboard Enter on a cap-gated closable Tag is DENIED" {
+    // Tag.onKey gates the close action on `self.invoke_caps.has(act.cap)` (tag.zig) -- with cap=7 at
+    // construction and invoke_caps left at its EMPTY default, Enter must NOT fire the close callback,
+    // even though the AGENT path (prism_control_invoke, which presents its own caps directly) CAN fire
+    // it by presenting cap 7 explicitly (the existing "cap-gates the agent-invoke path" test above).
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tag = cabi.prism_tag_new_closable(t, "zig", 3, 7, onTagClose).?; // cap=7 required
+    g_tag_close_hits = 0;
+    var items = [_]?*PrismControl{tag};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed); // Tag.onKey still consumes Enter regardless of outcome
+    try testing.expectEqual(@as(u32, 0), g_tag_close_hits); // DENIED -- no invoke_caps granted
+}
+
+test "BUG-3: granting the cap via prism_control_set_invoke_caps makes keyboard Enter close a cap-gated Tag" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tag = cabi.prism_tag_new_closable(t, "zig", 3, 7, onTagClose).?; // cap=7 required
+    const caps = [_]u16{7};
+    try testing.expectEqual(PRISM_OK, generated.prism_control_set_invoke_caps(tag, &caps, 1));
+    g_tag_close_hits = 0;
+    var items = [_]?*PrismControl{tag};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(@as(u32, 1), g_tag_close_hits); // now GRANTED -- Enter closes
+}
+
+test "BUG-3: prism_control_set_invoke_caps stays PRISM_ERR_KIND on a control kind with no invoke_caps field at all" {
+    // TableView carries an invoke_caps field too (table_view.zig CellButton), but PER CELL -- there is
+    // no single control-level field this export could write, so it stays PRISM_ERR_KIND there exactly
+    // like every OTHER kind that has no invoke_caps field of its own (Avatar, chosen here as a plain,
+    // already-covered stand-in for "any non-{button,checkbox,radiobutton,tag} kind").
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    const caps = [_]u16{0};
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_control_set_invoke_caps(other, &caps, 1));
+}
+
+test "BUG-4: TimePicker -- unbinding ONE field of a signal shared by both fields leaves the OTHER field's binding alive" {
+    // hour_sig and minute_sig subscribe the SAME *Control (subscribe is keyed by control pointer, not
+    // by field) -- binding one signal to BOTH fields leaves exactly ONE subscriber-list entry.
+    // unbindOptional's shared, unconditional unsubscribe used to drop that ONE entry on either field's
+    // unbind, silently killing the OTHER still-bound field's invalidation too.
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tp = generated.prism_timepicker_new(t, 1, 1).?;
+    const sig = cabi.prism_signal_u8_new(t, 5).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_timepicker_bind_hour(tp, sig));
+    try testing.expectEqual(PRISM_OK, generated.prism_timepicker_bind_minute(tp, sig));
+    try testing.expectEqual(PRISM_OK, generated.prism_timepicker_unbind_hour(tp));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tp, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = readRow(t, 0, &before);
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_u8_set(sig, 20));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted); // minute is STILL subscribed -- must still repaint
+    var after: [512]u8 = undefined;
+    const alen = readRow(t, 0, &after);
+    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the rendered minute changed
 }
 
 test "cabi: re-registering a stricter cap on a closable Tag denies BOTH the keyboard path and the invoke path, consistently (01M1T5HZV item 3b)" {
@@ -1637,6 +1810,77 @@ test "parentChildren rejects the SAME handle appearing twice in one children arr
     const h = generated.prism_stackpanel_new(t, 0, &kids, kids.len);
     try testing.expect(h == null);
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+// ── BUG-2 (01M1TAHM6C): a duplicate child WITHIN one items_struct array, or ACROSS two separate
+// child-bearing ctor args, used to strand the EARLIER occurrence `parented = true` forever (its
+// PASS-0 check ran before either occurrence committed, so both passed individually) ────────────────
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+
+test "BUG-2: TabControl rejects the SAME content handle repeated across two pages (within-array duplicate), and the child is still usable afterward" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const shared = generated.prism_textblock_new(t, "body", 4).?;
+    const pages = [_]generated.PrismTabPage{
+        .{ .title_ptr = "A", .title_len = 1, .content = shared },
+        .{ .title_ptr = "B", .title_len = 1, .content = shared }, // same handle as page 0
+    };
+    const h = generated.prism_tabcontrol_new(t, &pages, pages.len);
+    try testing.expect(h == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    // Without the seen-set, page 0 would have committed `shared.parented = true` before page 1's
+    // duplicate check ever ran, stranding it forever. Prove it's still unparented: reuse it as a
+    // fresh Border's child (parentOneChild would reject an already-parented handle).
+    const b = generated.prism_border_new(t, shared);
+    try testing.expect(b != null);
+}
+
+test "BUG-2: TabControl accepts distinct pages sharing NO content (control case for the dedup above)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const c0 = generated.prism_textblock_new(t, "zero", 4).?;
+    const c1 = generated.prism_textblock_new(t, "one", 3).?;
+    const pages = [_]generated.PrismTabPage{
+        .{ .title_ptr = "A", .title_len = 1, .content = c0 },
+        .{ .title_ptr = "B", .title_len = 1, .content = c1 },
+    };
+    const h = generated.prism_tabcontrol_new(t, &pages, pages.len);
+    try testing.expect(h != null);
+}
+
+test "BUG-2: SplitView rejects the SAME handle for first AND second (cross-arg duplicate), and the child is still usable afterward" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const shared = generated.prism_textblock_new(t, "x", 1).?;
+    const h = generated.prism_splitview_new(t, shared, shared);
+    try testing.expect(h == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    // `first`'s PASS-0 check alone can't see this (neither occurrence is parented until commit) --
+    // without the cross-arg seen-set, `first`'s commit would succeed before `second`'s commit-time
+    // `parentOneChild` rejected the already-parented duplicate, stranding `first` forever.
+    const other = generated.prism_textblock_new(t, "y", 1).?;
+    const h2 = generated.prism_splitview_new(t, shared, other);
+    try testing.expect(h2 != null);
+}
+
+test "BUG-2: Accordion rejects the SAME content handle repeated across two sections, and the child is still usable afterward" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const shared = generated.prism_textblock_new(t, "body", 4).?;
+    const secs = [_]generated.PrismSectionDesc{
+        .{ .title_ptr = "A", .title_len = 1, .content = shared },
+        .{ .title_ptr = "B", .title_len = 1, .content = shared },
+    };
+    const h = generated.prism_accordion_new(t, &secs, secs.len, 0);
+    try testing.expect(h == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    const b = generated.prism_border_new(t, shared);
+    try testing.expect(b != null);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════

@@ -321,7 +321,7 @@ internal static unsafe class Trampolines
         {
             var target = GCHandle.FromIntPtr(user).Target;
             ctrl = target as Control;
-            var cmd = inLen == 0 ? string.Empty : Encoding.UTF8.GetString(inPtr, (int)inLen);
+            var cmd = inLen == 0 ? string.Empty : Encoding.UTF8.GetString(inPtr, checked((int)inLen));
             var result = (target as IEval)?.RaiseEval(cmd);
             if (result is null) return 0;
             var bytes = Encoding.UTF8.GetBytes(result);

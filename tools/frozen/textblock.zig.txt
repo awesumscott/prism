@@ -54,6 +54,7 @@ pub export fn prism_textblock_bind_text(c: ?*cabi.PrismControl, str_sig: ?*cabi.
     if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(str_sig) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
     var tb = &node.body.textblock;
     const ctrl = &tb.control;
     // Try the NEW signal FIRST — if it's already at PRISM_MAX_SUBS, nothing about the old binding is

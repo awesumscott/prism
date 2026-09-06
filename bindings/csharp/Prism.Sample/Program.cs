@@ -36,7 +36,7 @@ internal static class Program
         title.Role = Role.Label;
 
         var statusValue = new TextBlock(tree, "");
-        statusValue.Bind(status);
+        statusValue.BindText(status);
         statusValue.Role = Role.Label;
 
         // Every action-bearing control gets an automation id: without one the semantic wire withholds

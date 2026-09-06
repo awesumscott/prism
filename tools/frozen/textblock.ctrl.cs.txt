@@ -59,15 +59,19 @@ public sealed class TextBlock : Control
         }
     }
 
-    public void Bind(StringSignal signal)
+    /// <summary>N5 (01M1TAHM6C): named `BindText`, not bare `Bind`, matching the mechanical generator's
+    /// uniform `Bind&lt;Suffix&gt;` rule (emitCsBind's own doc comment).</summary>
+    public void BindText(StringSignal signal)
     {
         Tree.CheckThread();
         ArgumentNullException.ThrowIfNull(signal);
+        // BUG-1 (01M1TAHM6C): managed twin of the native cross-tree check.
+        if (!ReferenceEquals(signal.Tree, Tree)) throw new ArgumentException("signal belongs to a different PrismTree", nameof(signal));
         PrismException.ThrowIfError(NativeMethods.prism_textblock_bind_text(Handle, signal.Handle));
         _bound = signal;
     }
 
-    public void Unbind()
+    public void UnbindText()
     {
         Tree.CheckThread();
         PrismException.ThrowIfError(NativeMethods.prism_textblock_unbind_text(Handle));

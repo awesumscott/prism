@@ -101,6 +101,18 @@ test "generated: prism_progressbar_bind_value then a signal set repaints" {
     try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered
 }
 
+test "generated: prism_progressbar_bind_value rejects a cross-tree signal" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_progressbar_new(t, "x", 1).?;
+    var other_tree = newTree();
+    defer other_tree.deinit();
+    const other_t = treePtr(&other_tree);
+    const sig = cabi.prism_signal_f32_new(other_t, 0.1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_progressbar_bind_value(ctrl, sig));
+}
+
 test "generated: prism_slider_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
@@ -153,6 +165,18 @@ test "generated: prism_slider_bind_value then a signal set repaints" {
     var after: [512]u8 = undefined;
     const alen = snapshotRows(t, 12, &after);
     try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered
+}
+
+test "generated: prism_slider_bind_value rejects a cross-tree signal" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_slider_new(t, 0, 1, 0.1, 0.5).?;
+    var other_tree = newTree();
+    defer other_tree.deinit();
+    const other_t = treePtr(&other_tree);
+    const sig = cabi.prism_signal_f32_new(other_t, 0.1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_slider_bind_value(ctrl, sig));
 }
 
 test "generated: prism_slider_on_change registers cleanly" {
@@ -227,6 +251,18 @@ test "generated: prism_scrollbar_bind_value then a signal set repaints" {
     try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered
 }
 
+test "generated: prism_scrollbar_bind_value rejects a cross-tree signal" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_scrollbar_new(t, 0).?;
+    var other_tree = newTree();
+    defer other_tree.deinit();
+    const other_t = treePtr(&other_tree);
+    const sig = cabi.prism_signal_f32_new(other_t, 0.1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_scrollbar_bind_value(ctrl, sig));
+}
+
 test "generated: prism_scrollbar_on_change registers cleanly" {
     var tree = newTree();
     defer tree.deinit();
@@ -295,6 +331,18 @@ test "generated: prism_stepper_bind_step then a signal set repaints" {
     _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; painted=1 above is the assertion
 }
 
+test "generated: prism_stepper_bind_step rejects a cross-tree signal" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_stepper_new(t, 5, 1).?;
+    var other_tree = newTree();
+    defer other_tree.deinit();
+    const other_t = treePtr(&other_tree);
+    const sig = cabi.prism_signal_u32_new(other_t, 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_stepper_bind_step(ctrl, sig));
+}
+
 test "generated: prism_stepper_on_change registers cleanly" {
     var tree = newTree();
     defer tree.deinit();
@@ -344,6 +392,18 @@ test "generated: prism_calendar_bind_day then a signal set repaints" {
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
     _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; painted=1 above is the assertion
+}
+
+test "generated: prism_calendar_bind_day rejects a cross-tree signal" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_calendar_new(t, 2024, 1).?;
+    var other_tree = newTree();
+    defer other_tree.deinit();
+    const other_t = treePtr(&other_tree);
+    const sig = cabi.prism_signal_u8_new(other_t, 5).?;
+    try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_calendar_bind_day(ctrl, sig));
 }
 
 test "generated: prism_groupbox_new returns non-NULL" {
@@ -528,6 +588,18 @@ test "generated: prism_numericupdown_bind_value then a signal set repaints" {
     try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered
 }
 
+test "generated: prism_numericupdown_bind_value rejects a cross-tree signal" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_numericupdown_new(t, 0, 1, 0.1, 0.5).?;
+    var other_tree = newTree();
+    defer other_tree.deinit();
+    const other_t = treePtr(&other_tree);
+    const sig = cabi.prism_signal_f32_new(other_t, 0.1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_numericupdown_bind_value(ctrl, sig));
+}
+
 test "generated: prism_numericupdown_on_change registers cleanly" {
     var tree = newTree();
     defer tree.deinit();
@@ -598,6 +670,18 @@ test "generated: prism_pagination_bind_page then a signal set repaints" {
     var after: [512]u8 = undefined;
     const alen = snapshotRows(t, 12, &after);
     try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered
+}
+
+test "generated: prism_pagination_bind_page rejects a cross-tree signal" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_pagination_new(t, 5, 1).?;
+    var other_tree = newTree();
+    defer other_tree.deinit();
+    const other_t = treePtr(&other_tree);
+    const sig = cabi.prism_signal_u32_new(other_t, 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_pagination_bind_page(ctrl, sig));
 }
 
 test "generated: prism_pagination_on_change registers cleanly" {
@@ -778,6 +862,18 @@ test "generated: prism_timepicker_bind_hour then a signal set repaints" {
     try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered
 }
 
+test "generated: prism_timepicker_bind_hour rejects a cross-tree signal" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_timepicker_new(t, 1, 1).?;
+    var other_tree = newTree();
+    defer other_tree.deinit();
+    const other_t = treePtr(&other_tree);
+    const sig = cabi.prism_signal_u8_new(other_t, 5).?;
+    try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_timepicker_bind_hour(ctrl, sig));
+}
+
 test "generated: prism_timepicker_bind_minute then a signal set repaints" {
     var tree = newTree();
     defer tree.deinit();
@@ -795,6 +891,18 @@ test "generated: prism_timepicker_bind_minute then a signal set repaints" {
     var after: [512]u8 = undefined;
     const alen = snapshotRows(t, 12, &after);
     try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered
+}
+
+test "generated: prism_timepicker_bind_minute rejects a cross-tree signal" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_timepicker_new(t, 1, 1).?;
+    var other_tree = newTree();
+    defer other_tree.deinit();
+    const other_t = treePtr(&other_tree);
+    const sig = cabi.prism_signal_u8_new(other_t, 5).?;
+    try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_timepicker_bind_minute(ctrl, sig));
 }
 
 test "generated: prism_timepicker_on_change registers cleanly" {
@@ -921,6 +1029,25 @@ test "generated: prism_combobox_bind_index then a signal set repaints" {
     var after: [512]u8 = undefined;
     const alen = snapshotRows(t, 12, &after);
     try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered
+}
+
+test "generated: prism_combobox_bind_index rejects a cross-tree signal" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const items_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var items_ptrs: [items_strs.len]?[*]const u8 = undefined;
+    var items_lens: [items_strs.len]usize = undefined;
+    for (items_strs, 0..) |_it, _idx| {
+        items_ptrs[_idx] = _it.ptr;
+        items_lens[_idx] = _it.len;
+    }
+    const ctrl = generated.prism_combobox_new(t, "x", 1, &items_ptrs, &items_lens, items_strs.len).?;
+    var other_tree = newTree();
+    defer other_tree.deinit();
+    const other_t = treePtr(&other_tree);
+    const sig = cabi.prism_signal_u32_new(other_t, 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_combobox_bind_index(ctrl, sig));
 }
 
 test "generated: prism_combobox_on_change registers cleanly" {
@@ -1083,6 +1210,28 @@ test "generated: prism_tabcontrol_bind_selected then a signal set repaints" {
     var after: [512]u8 = undefined;
     const alen = snapshotRows(t, 12, &after);
     try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered
+}
+
+test "generated: prism_tabcontrol_bind_selected rejects a cross-tree signal" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const pages_c0 = generated.prism_textblock_new(t, "T0", 2).?;
+    const pages_c1 = generated.prism_textblock_new(t, "T1", 2).?;
+    const pages_c2 = generated.prism_textblock_new(t, "T2", 2).?;
+    const pages_c3 = generated.prism_textblock_new(t, "T3", 2).?;
+    const pages_items = [_]generated.PrismTabPage{
+        .{ .title_ptr = "One", .title_len = 3, .content = pages_c0 },
+        .{ .title_ptr = "Two", .title_len = 3, .content = pages_c1 },
+        .{ .title_ptr = "Three", .title_len = 5, .content = pages_c2 },
+        .{ .title_ptr = "Four", .title_len = 4, .content = pages_c3 },
+    };
+    const ctrl = generated.prism_tabcontrol_new(t, &pages_items, pages_items.len).?;
+    var other_tree = newTree();
+    defer other_tree.deinit();
+    const other_t = treePtr(&other_tree);
+    const sig = cabi.prism_signal_u32_new(other_t, 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_tabcontrol_bind_selected(ctrl, sig));
 }
 
 test "generated: prism_grid_new returns non-NULL" {

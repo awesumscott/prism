@@ -115,7 +115,13 @@ pub const Node = struct {
     idx_cb: ?cabi.PrismIndexFn = null,
     idx_str_cb: ?cabi.PrismIndexStrFn = null,
     eval_cb: ?cabi.PrismEvalFn = null,
-    eval_out_buf: [cabi.PRISM_EVAL_OUT_CAP]u8 = undefined,
+    // N4 (01M1TAHM6C): a plain [PRISM_EVAL_OUT_CAP]u8 (4096 bytes) here sat on EVERY Node
+    // regardless of kind -- only `.repl` ever uses it. An optional arena-allocated slice costs
+    // the other 55 kinds one pointer + one length (16 bytes) instead of 4096; the repl ctor
+    // (tools/frozen/repl.zig.txt) allocates it once, and `onEvalTrampoline` (cabi.zig) force-
+    // unwraps it -- sound because `eval_cb` (and therefore this trampoline) is only ever
+    // non-null on a `.repl` node.
+    eval_out_buf: ?[]u8 = null,
     str_buf: std.ArrayListUnmanaged(u8) = .empty,
     name_buf: std.ArrayListUnmanaged(u8) = .empty,
     id_buf: std.ArrayListUnmanaged(u8) = .empty,
@@ -243,7 +249,18 @@ pub const Node = struct {
 
 pub export fn prism_control_set_invoke_caps(c: ?*cabi.PrismControl, caps: ?[*]const u16, n: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .button and node.kind != .checkbox and node.kind != .radiobutton) return cabi.PRISM_ERR_KIND;
+    // BUG-3 (01M1TAHM6C): Tag.onKey gates its close action on `self.invoke_caps.has(cap)` exactly
+    // like Button/Checkbox/RadioButton do, but this export used to reject `.tag` with
+    // PRISM_ERR_KIND -- a closable Tag with a non-PUBLIC cap could be invoked from the agent path
+    // (prism_control_invoke, which presents its own caps directly) but never from Enter/Space,
+    // because there was no way to grant its keyboard path the cap it needed. TableView also
+    // carries an `invoke_caps` field (table_view.zig CellButton) but it is PER-CELL -- one
+    // embedded Button per data row, each seeded from its own CellButton.invoke_caps at
+    // construction -- so there is no single control-level field for this export to write; a
+    // per-cell setter is a materially different (larger) surface with no consumer yet, so
+    // `.tableview` stays PRISM_ERR_KIND here rather than silently doing nothing or picking one
+    // cell arbitrarily.
+    if (node.kind != .button and node.kind != .checkbox and node.kind != .radiobutton and node.kind != .tag) return cabi.PRISM_ERR_KIND;
     if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
     cabi.replaceBuf(u16, node.tree.galloc, &node.invoke_caps_buf, cabi.sliceOfU16(caps, n)) catch return cabi.PRISM_ERR_OOM;
     const held = node.invoke_caps_buf.items;
@@ -251,6 +268,7 @@ pub export fn prism_control_set_invoke_caps(c: ?*cabi.PrismControl, caps: ?[*]co
         .button => node.body.button.invoke_caps = .{ .held = held },
         .checkbox => node.body.checkbox.invoke_caps = .{ .held = held },
         .radiobutton => node.body.radiobutton.invoke_caps = .{ .held = held },
+        .tag => node.body.tag.invoke_caps = .{ .held = held },
         else => unreachable,
     }
     return cabi.PRISM_OK;
@@ -312,6 +330,7 @@ pub export fn prism_textblock_bind_text(c: ?*cabi.PrismControl, str_sig: ?*cabi.
     if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(str_sig) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
     var tb = &node.body.textblock;
     const ctrl = &tb.control;
     // Try the NEW signal FIRST — if it's already at PRISM_MAX_SUBS, nothing about the old binding is
@@ -571,6 +590,11 @@ pub export fn prism_progressbar_bind_value(c: ?*cabi.PrismControl, sig_h: ?*cabi
     if (node.kind != .progressbar) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .f32) return cabi.PRISM_ERR_KIND;
+    // BUG-1 (01M1TAHM6C): a signal belongs to the tree it was created on, exactly like a
+    // control; nothing checked this before, so a signal from tree A bound to a control in tree
+    // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
+    // in the signal's subscriber list, or a freed signal a control still points at).
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
     var ctrl_holder = &node.body.progressbar;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.f32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
@@ -621,6 +645,11 @@ pub export fn prism_slider_bind_value(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pris
     if (node.kind != .slider) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .f32) return cabi.PRISM_ERR_KIND;
+    // BUG-1 (01M1TAHM6C): a signal belongs to the tree it was created on, exactly like a
+    // control; nothing checked this before, so a signal from tree A bound to a control in tree
+    // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
+    // in the signal's subscriber list, or a freed signal a control still points at).
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
     var ctrl_holder = &node.body.slider;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.f32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
@@ -682,6 +711,11 @@ pub export fn prism_scrollbar_bind_value(c: ?*cabi.PrismControl, sig_h: ?*cabi.P
     if (node.kind != .scrollbar) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .f32) return cabi.PRISM_ERR_KIND;
+    // BUG-1 (01M1TAHM6C): a signal belongs to the tree it was created on, exactly like a
+    // control; nothing checked this before, so a signal from tree A bound to a control in tree
+    // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
+    // in the signal's subscriber list, or a freed signal a control still points at).
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
     var ctrl_holder = &node.body.scrollbar;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.f32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
@@ -739,6 +773,11 @@ pub export fn prism_stepper_bind_step(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pris
     if (node.kind != .stepper) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .u32) return cabi.PRISM_ERR_KIND;
+    // BUG-1 (01M1TAHM6C): a signal belongs to the tree it was created on, exactly like a
+    // control; nothing checked this before, so a signal from tree A bound to a control in tree
+    // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
+    // in the signal's subscriber list, or a freed signal a control still points at).
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
     var ctrl_holder = &node.body.stepper;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.u32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
@@ -789,6 +828,11 @@ pub export fn prism_calendar_bind_day(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pris
     if (node.kind != .calendar) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .u8) return cabi.PRISM_ERR_KIND;
+    // BUG-1 (01M1TAHM6C): a signal belongs to the tree it was created on, exactly like a
+    // control; nothing checked this before, so a signal from tree A bound to a control in tree
+    // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
+    // in the signal's subscriber list, or a freed signal a control still points at).
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
     var ctrl_holder = &node.body.calendar;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.u8.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
@@ -813,8 +857,14 @@ pub export fn prism_calendar_unbind_day(c: ?*cabi.PrismControl) callconv(.c) i32
 // ── groupbox ──
 pub export fn prism_groupbox_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    cabi.checkChild(tree, child_h) catch |err| {
-        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    defer _seen0.deinit(tree.galloc);
+    cabi.checkChildSeen(tree, &_seen0, child_h) catch |err| {
+        tree.last_error = switch (err) {
+            error.Null => cabi.PRISM_ERR_NULL,
+            error.OutOfMemory => cabi.PRISM_ERR_OOM,
+            else => cabi.PRISM_ERR_ARG,
+        };
         return null;
     };
     if (len > 0 and ptr == null) {
@@ -847,9 +897,15 @@ pub export fn prism_groupbox_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: us
 // ── mount ──
 pub export fn prism_mount_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
+    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    defer _seen0.deinit(tree.galloc);
     if (child_h) |_ch| {
-        cabi.checkChild(tree, _ch) catch |err| {
-            tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        cabi.checkChildSeen(tree, &_seen0, _ch) catch |err| {
+            tree.last_error = switch (err) {
+                error.Null => cabi.PRISM_ERR_NULL,
+                error.OutOfMemory => cabi.PRISM_ERR_OOM,
+                else => cabi.PRISM_ERR_ARG,
+            };
             return null;
         };
     }
@@ -895,10 +951,22 @@ pub export fn prism_mount_set_child(c: ?*cabi.PrismControl, v: ?*cabi.PrismContr
 // ── canvas ──
 pub export fn prism_canvas_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    cabi.checkChildrenAll(tree, cabi.sliceOfControls(children, n)) catch |err| {
-        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
-        return null;
-    };
+    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    defer _seen0.deinit(tree.galloc);
+    {
+        const _cs0 = cabi.sliceOfControls(children, n);
+        var _ci0: usize = 0;
+        while (_ci0 < _cs0.len) : (_ci0 += 1) {
+            cabi.checkChildSeen(tree, &_seen0, _cs0[_ci0]) catch |err| {
+                tree.last_error = switch (err) {
+                    error.Null => cabi.PRISM_ERR_NULL,
+                    error.OutOfMemory => cabi.PRISM_ERR_OOM,
+                    else => cabi.PRISM_ERR_ARG,
+                };
+                return null;
+            };
+        }
+    }
     const children_kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| {
         tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
         return null;
@@ -924,12 +992,22 @@ pub export fn prism_canvas_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.P
 // ── splitview ──
 pub export fn prism_splitview_new(t: ?*cabi.PrismTree, first_h: ?*cabi.PrismControl, second_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    cabi.checkChild(tree, first_h) catch |err| {
-        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    defer _seen0.deinit(tree.galloc);
+    cabi.checkChildSeen(tree, &_seen0, first_h) catch |err| {
+        tree.last_error = switch (err) {
+            error.Null => cabi.PRISM_ERR_NULL,
+            error.OutOfMemory => cabi.PRISM_ERR_OOM,
+            else => cabi.PRISM_ERR_ARG,
+        };
         return null;
     };
-    cabi.checkChild(tree, second_h) catch |err| {
-        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+    cabi.checkChildSeen(tree, &_seen0, second_h) catch |err| {
+        tree.last_error = switch (err) {
+            error.Null => cabi.PRISM_ERR_NULL,
+            error.OutOfMemory => cabi.PRISM_ERR_OOM,
+            else => cabi.PRISM_ERR_ARG,
+        };
         return null;
     };
     const first_c = cabi.parentOneChild(tree, first_h) catch |err| {
@@ -1108,6 +1186,11 @@ pub export fn prism_numericupdown_bind_value(c: ?*cabi.PrismControl, sig_h: ?*ca
     if (node.kind != .numericupdown) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .f32) return cabi.PRISM_ERR_KIND;
+    // BUG-1 (01M1TAHM6C): a signal belongs to the tree it was created on, exactly like a
+    // control; nothing checked this before, so a signal from tree A bound to a control in tree
+    // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
+    // in the signal's subscriber list, or a freed signal a control still points at).
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
     var ctrl_holder = &node.body.numericupdown;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.f32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
@@ -1165,6 +1248,11 @@ pub export fn prism_pagination_bind_page(c: ?*cabi.PrismControl, sig_h: ?*cabi.P
     if (node.kind != .pagination) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .u32) return cabi.PRISM_ERR_KIND;
+    // BUG-1 (01M1TAHM6C): a signal belongs to the tree it was created on, exactly like a
+    // control; nothing checked this before, so a signal from tree A bound to a control in tree
+    // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
+    // in the signal's subscriber list, or a freed signal a control still points at).
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
     var ctrl_holder = &node.body.pagination;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.u32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
@@ -1214,8 +1302,14 @@ pub export fn prism_datepicker_new(t: ?*cabi.PrismTree, year: u16, month: u8, da
 // ── card ──
 pub export fn prism_card_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    cabi.checkChild(tree, child_h) catch |err| {
-        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    defer _seen0.deinit(tree.galloc);
+    cabi.checkChildSeen(tree, &_seen0, child_h) catch |err| {
+        tree.last_error = switch (err) {
+            error.Null => cabi.PRISM_ERR_NULL,
+            error.OutOfMemory => cabi.PRISM_ERR_OOM,
+            else => cabi.PRISM_ERR_ARG,
+        };
         return null;
     };
     if (len > 0 and ptr == null) {
@@ -1248,8 +1342,14 @@ pub export fn prism_card_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize,
 // ── expander ──
 pub export fn prism_expander_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize, content_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    cabi.checkChild(tree, content_h) catch |err| {
-        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    defer _seen0.deinit(tree.galloc);
+    cabi.checkChildSeen(tree, &_seen0, content_h) catch |err| {
+        tree.last_error = switch (err) {
+            error.Null => cabi.PRISM_ERR_NULL,
+            error.OutOfMemory => cabi.PRISM_ERR_OOM,
+            else => cabi.PRISM_ERR_ARG,
+        };
         return null;
     };
     if (len > 0 and ptr == null) {
@@ -1282,8 +1382,14 @@ pub export fn prism_expander_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: us
 // ── popup ──
 pub export fn prism_popup_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    cabi.checkChild(tree, child_h) catch |err| {
-        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    defer _seen0.deinit(tree.galloc);
+    cabi.checkChildSeen(tree, &_seen0, child_h) catch |err| {
+        tree.last_error = switch (err) {
+            error.Null => cabi.PRISM_ERR_NULL,
+            error.OutOfMemory => cabi.PRISM_ERR_OOM,
+            else => cabi.PRISM_ERR_ARG,
+        };
         return null;
     };
     const child_c = cabi.parentOneChild(tree, child_h) catch |err| {
@@ -1308,10 +1414,22 @@ pub export fn prism_popup_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl)
 // ── dockpanel ──
 pub export fn prism_dockpanel_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    cabi.checkChildrenAll(tree, cabi.sliceOfControls(children, n)) catch |err| {
-        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
-        return null;
-    };
+    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    defer _seen0.deinit(tree.galloc);
+    {
+        const _cs0 = cabi.sliceOfControls(children, n);
+        var _ci0: usize = 0;
+        while (_ci0 < _cs0.len) : (_ci0 += 1) {
+            cabi.checkChildSeen(tree, &_seen0, _cs0[_ci0]) catch |err| {
+                tree.last_error = switch (err) {
+                    error.Null => cabi.PRISM_ERR_NULL,
+                    error.OutOfMemory => cabi.PRISM_ERR_OOM,
+                    else => cabi.PRISM_ERR_ARG,
+                };
+                return null;
+            };
+        }
+    }
     const children_kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| {
         tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
         return null;
@@ -1337,10 +1455,22 @@ pub export fn prism_dockpanel_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cab
 // ── uniformgrid ──
 pub export fn prism_uniformgrid_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    cabi.checkChildrenAll(tree, cabi.sliceOfControls(children, n)) catch |err| {
-        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
-        return null;
-    };
+    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    defer _seen0.deinit(tree.galloc);
+    {
+        const _cs0 = cabi.sliceOfControls(children, n);
+        var _ci0: usize = 0;
+        while (_ci0 < _cs0.len) : (_ci0 += 1) {
+            cabi.checkChildSeen(tree, &_seen0, _cs0[_ci0]) catch |err| {
+                tree.last_error = switch (err) {
+                    error.Null => cabi.PRISM_ERR_NULL,
+                    error.OutOfMemory => cabi.PRISM_ERR_OOM,
+                    else => cabi.PRISM_ERR_ARG,
+                };
+                return null;
+            };
+        }
+    }
     const children_kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| {
         tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
         return null;
@@ -1366,10 +1496,22 @@ pub export fn prism_uniformgrid_new(t: ?*cabi.PrismTree, children: ?[*]const ?*c
 // ── wrappanel ──
 pub export fn prism_wrappanel_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    cabi.checkChildrenAll(tree, cabi.sliceOfControls(children, n)) catch |err| {
-        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
-        return null;
-    };
+    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    defer _seen0.deinit(tree.galloc);
+    {
+        const _cs0 = cabi.sliceOfControls(children, n);
+        var _ci0: usize = 0;
+        while (_ci0 < _cs0.len) : (_ci0 += 1) {
+            cabi.checkChildSeen(tree, &_seen0, _cs0[_ci0]) catch |err| {
+                tree.last_error = switch (err) {
+                    error.Null => cabi.PRISM_ERR_NULL,
+                    error.OutOfMemory => cabi.PRISM_ERR_OOM,
+                    else => cabi.PRISM_ERR_ARG,
+                };
+                return null;
+            };
+        }
+    }
     const children_kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| {
         tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
         return null;
@@ -1395,10 +1537,22 @@ pub export fn prism_wrappanel_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cab
 // ── rebar ──
 pub export fn prism_rebar_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    cabi.checkChildrenAll(tree, cabi.sliceOfControls(children, n)) catch |err| {
-        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
-        return null;
-    };
+    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    defer _seen0.deinit(tree.galloc);
+    {
+        const _cs0 = cabi.sliceOfControls(children, n);
+        var _ci0: usize = 0;
+        while (_ci0 < _cs0.len) : (_ci0 += 1) {
+            cabi.checkChildSeen(tree, &_seen0, _cs0[_ci0]) catch |err| {
+                tree.last_error = switch (err) {
+                    error.Null => cabi.PRISM_ERR_NULL,
+                    error.OutOfMemory => cabi.PRISM_ERR_OOM,
+                    else => cabi.PRISM_ERR_ARG,
+                };
+                return null;
+            };
+        }
+    }
     const children_kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| {
         tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
         return null;
@@ -1424,10 +1578,22 @@ pub export fn prism_rebar_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.Pr
 // ── toolbar ──
 pub export fn prism_toolbar_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    cabi.checkChildrenAll(tree, cabi.sliceOfControls(children, n)) catch |err| {
-        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
-        return null;
-    };
+    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    defer _seen0.deinit(tree.galloc);
+    {
+        const _cs0 = cabi.sliceOfControls(children, n);
+        var _ci0: usize = 0;
+        while (_ci0 < _cs0.len) : (_ci0 += 1) {
+            cabi.checkChildSeen(tree, &_seen0, _cs0[_ci0]) catch |err| {
+                tree.last_error = switch (err) {
+                    error.Null => cabi.PRISM_ERR_NULL,
+                    error.OutOfMemory => cabi.PRISM_ERR_OOM,
+                    else => cabi.PRISM_ERR_ARG,
+                };
+                return null;
+            };
+        }
+    }
     const children_kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| {
         tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
         return null;
@@ -1534,6 +1700,11 @@ pub export fn prism_timepicker_bind_hour(c: ?*cabi.PrismControl, sig_h: ?*cabi.P
     if (node.kind != .timepicker) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .u8) return cabi.PRISM_ERR_KIND;
+    // BUG-1 (01M1TAHM6C): a signal belongs to the tree it was created on, exactly like a
+    // control; nothing checked this before, so a signal from tree A bound to a control in tree
+    // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
+    // in the signal's subscriber list, or a freed signal a control still points at).
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
     var ctrl_holder = &node.body.timepicker;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.u8.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
@@ -1559,6 +1730,11 @@ pub export fn prism_timepicker_bind_minute(c: ?*cabi.PrismControl, sig_h: ?*cabi
     if (node.kind != .timepicker) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .u8) return cabi.PRISM_ERR_KIND;
+    // BUG-1 (01M1TAHM6C): a signal belongs to the tree it was created on, exactly like a
+    // control; nothing checked this before, so a signal from tree A bound to a control in tree
+    // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
+    // in the signal's subscriber list, or a freed signal a control still points at).
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
     var ctrl_holder = &node.body.timepicker;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.u8.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
@@ -1661,6 +1837,11 @@ pub export fn prism_combobox_bind_index(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pr
     if (node.kind != .combobox) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .u32) return cabi.PRISM_ERR_KIND;
+    // BUG-1 (01M1TAHM6C): a signal belongs to the tree it was created on, exactly like a
+    // control; nothing checked this before, so a signal from tree A bound to a control in tree
+    // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
+    // in the signal's subscriber list, or a freed signal a control still points at).
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
     var ctrl_holder = &node.body.combobox;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.u32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
@@ -1832,12 +2013,18 @@ pub export fn prism_richtext_new(t: ?*cabi.PrismTree, runs_ptr: ?[*]const PrismR
 // ── tabcontrol ──
 pub export fn prism_tabcontrol_new(t: ?*cabi.PrismTree, pages_ptr: ?[*]const PrismTabPage, pages_n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
+    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    defer _seen0.deinit(tree.galloc);
     if (pages_n > 0 and pages_ptr != null) {
         var _i0: usize = 0;
         while (_i0 < pages_n) : (_i0 += 1) {
             const _d0 = pages_ptr.?[_i0];
-            cabi.checkChild(tree, _d0.content) catch |err| {
-                tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+            cabi.checkChildSeen(tree, &_seen0, _d0.content) catch |err| {
+                tree.last_error = switch (err) {
+                    error.Null => cabi.PRISM_ERR_NULL,
+                    error.OutOfMemory => cabi.PRISM_ERR_OOM,
+                    else => cabi.PRISM_ERR_ARG,
+                };
                 return null;
             };
         }
@@ -1892,6 +2079,11 @@ pub export fn prism_tabcontrol_bind_selected(c: ?*cabi.PrismControl, sig_h: ?*ca
     if (node.kind != .tabcontrol) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .u32) return cabi.PRISM_ERR_KIND;
+    // BUG-1 (01M1TAHM6C): a signal belongs to the tree it was created on, exactly like a
+    // control; nothing checked this before, so a signal from tree A bound to a control in tree
+    // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
+    // in the signal's subscriber list, or a freed signal a control still points at).
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
     var ctrl_holder = &node.body.tabcontrol;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.u32.trySubscribe(ctrl, .measure)) return cabi.PRISM_ERR_FULL;
@@ -1916,10 +2108,22 @@ pub export fn prism_tabcontrol_unbind_selected(c: ?*cabi.PrismControl) callconv(
 // ── grid ──
 pub export fn prism_grid_new(t: ?*cabi.PrismTree, cols_ptr: ?[*]const PrismGridTrack, cols_n: usize, rows_ptr: ?[*]const PrismGridTrack, rows_n: usize, children: ?[*]const ?*cabi.PrismControl, n: usize, placement_ptr: ?[*]const PrismGridPos, placement_n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    cabi.checkChildrenAll(tree, cabi.sliceOfControls(children, n)) catch |err| {
-        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
-        return null;
-    };
+    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    defer _seen0.deinit(tree.galloc);
+    {
+        const _cs0 = cabi.sliceOfControls(children, n);
+        var _ci0: usize = 0;
+        while (_ci0 < _cs0.len) : (_ci0 += 1) {
+            cabi.checkChildSeen(tree, &_seen0, _cs0[_ci0]) catch |err| {
+                tree.last_error = switch (err) {
+                    error.Null => cabi.PRISM_ERR_NULL,
+                    error.OutOfMemory => cabi.PRISM_ERR_OOM,
+                    else => cabi.PRISM_ERR_ARG,
+                };
+                return null;
+            };
+        }
+    }
     if (placement_n != n) {
         tree.last_error = cabi.PRISM_ERR_ARG;
         return null;
@@ -2052,6 +2256,7 @@ pub export fn prism_textinput_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.Pr
     if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
     // OUTBOUND only: TextInput WRITES this signal on every edit (bindOutput is a plain pointer
     // assignment on the prism side) -- unlike an INBOUND bind there is no subscribe/PRISM_MAX_SUBS
     // involved, so no PRISM_ERR_FULL path exists here.
@@ -2187,6 +2392,7 @@ pub export fn prism_textarea_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.Pri
     if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
     node.body.textarea.bindOutput(&sn.body.str);
     return cabi.PRISM_OK;
 }
@@ -2326,6 +2532,12 @@ pub export fn prism_repl_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismContr
         return null;
     };
     node.* = .{ .kind = .repl, .tree = tree, .body = .{ .repl = prism.Repl.init() } };
+    // N4 (01M1TAHM6C): `eval_out_buf` moved from an unconditional per-Node field to a per-repl-instance
+    // arena allocation -- only THIS kind ever uses it (onEvalTrampoline, cabi.zig).
+    node.eval_out_buf = tree.arena.allocator().alloc(u8, cabi.PRISM_EVAL_OUT_CAP) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
     cabi.seedBuiltins(node);
     node.control().ctx = node;
     tree.node_list.append(tree.galloc, node) catch {
@@ -2388,6 +2600,7 @@ pub export fn prism_repl_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.PrismSi
     if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
     node.body.repl.bindOutput(&sn.body.str);
     return cabi.PRISM_OK;
 }
@@ -2417,6 +2630,12 @@ pub export fn prism_radiobutton_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len:
     };
     if (sn.kind != .u32) {
         tree.last_error = cabi.PRISM_ERR_KIND;
+        return null;
+    }
+    // BUG-1 (01M1TAHM6C): the group signal is bound at CONSTRUCTION here, unlike every other control's
+    // separate bind_<field> export -- the cross-tree check belongs in the ctor itself.
+    if (sn.tree != tree) {
+        tree.last_error = cabi.PRISM_ERR_ARG;
         return null;
     }
     const label = cabi.copyToArena(tree, cabi.sliceOf(ptr, len)) catch {
@@ -2586,11 +2805,21 @@ pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const Prism
         tree.last_error = cabi.PRISM_ERR_ARG;
         return null;
     }
-    // PASS 0 (BUG-E, 01M1T2JKAH): validate every section's `content` handle before any of them parents.
+    // PASS 0 (BUG-E, 01M1T2JKAH; seen-set BUG-2, 01M1TAHM6C): validate every section's `content` handle
+    // before any of them parents, AND reject the SAME handle appearing in two sections -- `checkChild`
+    // alone doesn't catch that (neither occurrence is parented yet at PASS-0 time), so the commit loop
+    // below used to strand the FIRST section's content parented forever when a SECOND section repeated
+    // it (the same failure shape TabControl's mechanical items_struct pages had).
+    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    defer _seen0.deinit(tree.galloc);
     var i: usize = 0;
     while (i < sections_n) : (i += 1) {
-        cabi.checkChild(tree, sections.?[i].content) catch |err| {
-            tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        cabi.checkChildSeen(tree, &_seen0, sections.?[i].content) catch |err| {
+            tree.last_error = switch (err) {
+                error.Null => cabi.PRISM_ERR_NULL,
+                error.OutOfMemory => cabi.PRISM_ERR_OOM,
+                else => cabi.PRISM_ERR_ARG,
+            };
             return null;
         };
     }
@@ -2698,6 +2927,14 @@ pub export fn prism_treeview_new(t: ?*cabi.PrismTree, nodes: ?[*]const PrismTree
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
+    // R3 (01M1TAHM6C): a malformed depth sequence (e.g. [0,2,1] -- a jump that skips a level) makes
+    // `buildForest`'s recursion stop consuming rows it can't fit anywhere, silently DROPPING the rest of
+    // `descs` rather than erroring -- `start` short of `descs.len` here is exactly that signature, for
+    // ANY malformed sequence, not just this one example.
+    if (start != descs.len) {
+        tree.last_error = cabi.PRISM_ERR_ARG;
+        return null;
+    }
     const node = tree.arena.allocator().create(Node) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
@@ -2793,6 +3030,10 @@ pub export fn prism_list_set_selected(c: ?*cabi.PrismControl, has_value: u8, idx
         node.control().invalidate(.visual);
         return cabi.PRISM_OK;
     }
+    // N3 (01M1TAHM6C): `List.setSelected` CLAMPS an out-of-range index (its own documented native-Zig
+    // contract, unchanged for that caller) -- the C ABI boundary picks the uniform ERR_ARG convention
+    // instead (matching accordion/breadcrumb) rather than silently clamping across a language boundary.
+    if (idx >= node.body.list.items.len) return cabi.PRISM_ERR_ARG;
     node.body.list.setSelected(@intCast(idx), confirm != 0);
     return cabi.PRISM_OK;
 }
@@ -2802,6 +3043,7 @@ pub export fn prism_list_bind_selected(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pri
     if (node.kind != .list) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .u32) return cabi.PRISM_ERR_KIND;
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
     var lst = &node.body.list;
     const ctrl = &lst.control;
     if (!sn.body.u32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;

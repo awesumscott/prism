@@ -438,7 +438,12 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 // `contentEql` -- `s.value` may alias `self.buf`, which is already mutated by the time
                 // we get here, so that compare would be comparing the new content against itself.
                 const same = self.out_prev_len == txt.len and std.mem.eql(u8, self.out_prev[0..self.out_prev_len], txt);
-                if (!same) {
+                // BUG-5 (01M1TAHM6C): `same` only proves the text is unchanged from what THIS control
+                // last PUSHED -- it says nothing about the signal's CURRENT value, which an external
+                // writer (prism_signal_str_set) or a silent `setText` (never touches out_prev/sig_len by
+                // design) may have moved out from under the shadow. OR the real signal compare back in:
+                // even a "same as last push" edit must still push if the signal has since diverged.
+                if (!same or !std.mem.eql(u8, s.get(), txt)) {
                     @memcpy(self.out_prev[0..txt.len], txt);
                     self.out_prev_len = txt.len;
                     s.value = txt; // bypass Signal.set's now-unsound self-compare (mirrors BUG-1's fix)
@@ -997,6 +1002,26 @@ test "TextInput: out_sig notifies on a SAME-LENGTH edit that changes content (01
     _ = ti.control.on_key.?(&ti.control, 'c'); // replaces selection with 'c' -- "ab" -> "ac"
     try testing.expectEqualStrings("ac", ti.slice());
     try testing.expectEqualStrings("ac", sig.get());
+}
+
+test "TextInput: BUG-5 -- an external signal write behind setText's back is still reconciled on the next edit" {
+    // The exact reviewer sequence: bind, type "ab" (out_prev="ab"), an EXTERNAL write re-points the
+    // signal to "zzz" (setText/out_prev never see it), setText("abc") (silent load -- never touches
+    // out_prev, per its own doc), Backspace -> "ab". The shadow (`out_prev`) says "unchanged from ab" --
+    // but the signal's REAL value ("zzz") still differs, so the write-through must still happen.
+    // Revert-check: with only the `same`-against-`out_prev` compare, this Backspace is a silent no-op
+    // and `sig.get()` stays "zzz" forever.
+    var sig = Signal([]const u8).init("");
+    var ti = TextInput.init();
+    ti.bindOutput(&sig);
+    _ = ti.control.on_key.?(&ti.control, 'a');
+    _ = ti.control.on_key.?(&ti.control, 'b');
+    try testing.expectEqualStrings("ab", sig.get());
+    sig.value = "zzz"; // external writer moves the signal without going through TextInput at all
+    ti.setText("abc"); // silent load -- does not touch out_prev/notify
+    _ = ti.control.on_key.?(&ti.control, '\x08'); // Backspace: "abc" -> "ab"
+    try testing.expectEqualStrings("ab", ti.slice());
+    try testing.expectEqualStrings("ab", sig.get()); // the signal MUST catch up, not stay "zzz"
 }
 
 test "TextInput: renders text, caret visible when focused" {

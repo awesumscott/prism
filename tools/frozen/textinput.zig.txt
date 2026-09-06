@@ -43,6 +43,7 @@ pub export fn prism_textinput_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.Pr
     if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
+    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
     // OUTBOUND only: TextInput WRITES this signal on every edit (bindOutput is a plain pointer
     // assignment on the prism side) -- unlike an INBOUND bind there is no subscribe/PRISM_MAX_SUBS
     // involved, so no PRISM_ERR_FULL path exists here.

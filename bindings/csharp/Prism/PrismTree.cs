@@ -51,6 +51,14 @@ public sealed class PrismTree : IDisposable
         _ownedHandles.Add(_selfHandle);
     }
 
+    /// <summary>R1 (01M1TAHM6C): every Control/Signal member routes through `Tree.CheckThread()` (the
+    /// generator's + every frozen template's uniform first line) but NONE of them also called
+    /// `ThrowIfDisposed` -- only PrismTree's OWN methods did, explicitly, one call site at a time. So a
+    /// Control member invoked after `tree.Dispose()` sailed straight through CheckThread (still the same
+    /// thread) into a native call carrying a DANGLING native tree handle. Folding the disposed-check into
+    /// CheckThread itself closes every one of those call sites at once, including every future control —
+    /// nothing else needs to change, and there is no site to forget. `ThrowIfDisposed` stays `internal`
+    /// (not folded away) so it still self-documents as its own check.</summary>
     internal void CheckThread()
     {
         if (Environment.CurrentManagedThreadId != _creatingThreadId)
@@ -58,9 +66,10 @@ public sealed class PrismTree : IDisposable
             throw new InvalidOperationException(
                 "PrismTree was accessed from a thread other than the one that created it (c-abi.md §8).");
         }
+        ThrowIfDisposed();
     }
 
-    private void ThrowIfDisposed()
+    internal void ThrowIfDisposed()
     {
         if (_disposed) throw new ObjectDisposedException(nameof(PrismTree));
     }
@@ -98,8 +107,7 @@ public sealed class PrismTree : IDisposable
 
     public void Layout(ushort w, ushort h)
     {
-        CheckThread();
-        ThrowIfDisposed();
+        CheckThread(); // R1: disposal is checked INSIDE CheckThread now (01M1TAHM6C) -- no separate call needed
         if (Root is null) throw new InvalidOperationException("PrismTree.Root must be set before Layout.");
         PrismException.ThrowIfError(NativeMethods.prism_tree_layout(Handle, Root.Handle, w, h));
         _lastHeight = h;
@@ -109,8 +117,7 @@ public sealed class PrismTree : IDisposable
     /// (nothing does if the tree was clean).</summary>
     public unsafe bool Frame()
     {
-        CheckThread();
-        ThrowIfDisposed();
+        CheckThread(); // R1: disposal is checked INSIDE CheckThread now (01M1TAHM6C) -- no separate call needed
         byte painted;
         int status = NativeMethods.prism_tree_frame(Handle, &painted);
         // R3 (cabi review 01M1SQ5S3P): rethrow a PARKED exception before checking the native STATUS —
@@ -126,8 +133,7 @@ public sealed class PrismTree : IDisposable
     /// native side reports, ask again.</summary>
     public unsafe string RowText(ushort y)
     {
-        CheckThread();
-        ThrowIfDisposed();
+        CheckThread(); // R1: disposal is checked INSIDE CheckThread now (01M1TAHM6C) -- no separate call needed
 
         nuint neededLen;
         int status;
@@ -162,8 +168,7 @@ public sealed class PrismTree : IDisposable
 
     public unsafe void SetFocus(params Control[] controls)
     {
-        CheckThread();
-        ThrowIfDisposed();
+        CheckThread(); // R1: disposal is checked INSIDE CheckThread now (01M1TAHM6C) -- no separate call needed
         var handles = new nint[controls.Length];
         for (int i = 0; i < controls.Length; i++) handles[i] = controls[i].Handle;
         fixed (nint* p = handles)
@@ -174,8 +179,7 @@ public sealed class PrismTree : IDisposable
 
     public unsafe bool SendKey(uint key)
     {
-        CheckThread();
-        ThrowIfDisposed();
+        CheckThread(); // R1: disposal is checked INSIDE CheckThread now (01M1TAHM6C) -- no separate call needed
         byte consumed;
         int status = NativeMethods.prism_tree_key(Handle, key, &consumed);
         RethrowIfParked(); // R3: before ThrowIfError — see Frame's comment
@@ -189,8 +193,7 @@ public sealed class PrismTree : IDisposable
     /// cref="SemanticResult.Bytes"/> is the full stream (flags byte included) for hand-parsing events.</summary>
     public unsafe SemanticResult Semantic(params ushort[] caps)
     {
-        CheckThread();
-        ThrowIfDisposed();
+        CheckThread(); // R1: disposal is checked INSIDE CheckThread now (01M1TAHM6C) -- no separate call needed
         if (Root is null) throw new InvalidOperationException("PrismTree.Root must be set before Semantic.");
 
         var buf = new byte[256];
@@ -223,8 +226,7 @@ public sealed class PrismTree : IDisposable
     /// (Button.Clicked, Checkbox.Changed, OnTick) fired during the run.</summary>
     public unsafe void Run(RunOptions options)
     {
-        CheckThread();
-        ThrowIfDisposed();
+        CheckThread(); // R1: disposal is checked INSIDE CheckThread now (01M1TAHM6C) -- no separate call needed
         if (Root is null) throw new InvalidOperationException("PrismTree.Root must be set before Run.");
         ArgumentNullException.ThrowIfNull(options);
 
@@ -268,8 +270,7 @@ public sealed class PrismTree : IDisposable
     /// tree is not currently running.</summary>
     public void RequestQuit()
     {
-        CheckThread();
-        ThrowIfDisposed();
+        CheckThread(); // R1: disposal is checked INSIDE CheckThread now (01M1TAHM6C) -- no separate call needed
         PrismException.ThrowIfError(NativeMethods.prism_tree_request_quit(Handle));
     }
 

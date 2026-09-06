@@ -47,6 +47,14 @@ pub export fn prism_treeview_new(t: ?*cabi.PrismTree, nodes: ?[*]const PrismTree
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
+    // R3 (01M1TAHM6C): a malformed depth sequence (e.g. [0,2,1] -- a jump that skips a level) makes
+    // `buildForest`'s recursion stop consuming rows it can't fit anywhere, silently DROPPING the rest of
+    // `descs` rather than erroring -- `start` short of `descs.len` here is exactly that signature, for
+    // ANY malformed sequence, not just this one example.
+    if (start != descs.len) {
+        tree.last_error = cabi.PRISM_ERR_ARG;
+        return null;
+    }
     const node = tree.arena.allocator().create(Node) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
