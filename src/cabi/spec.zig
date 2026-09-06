@@ -13,9 +13,16 @@
 //! NumericUpDown, Pagination, DatePicker, Card, Expander, Popup, DockPanel, UniformGrid, WrapPanel,
 //! Rebar, ToolBar, TileBox, Image, TimePicker, ColorPicker) — the same shapes with different field
 //! names, PLUS `CbKind.u8_u8`/`u8_enum` (new in this wave) for TimePicker's two-value and ColorPicker's
-//! enum-valued `on_change`. 36 controls total (the full class-A census). Class B/C/D are NOT in this
-//! table — see the generator tasks' reports for the per-control omission list + follow-on tracker ids
-//! (01M1ST0DP/DX/E4).
+//! enum-valued `on_change`. 36 controls total (the full class-A census). Class B (01M1ST0DP:
+//! TextInput/TextArea/Console/Repl) and class D (01M1ST0E4: RadioButton/RemotePane/ScrollViewer) are ALSO
+//! FROZEN entries here (kind_tag 36-42) — their `ctor`/setters/binds/callbacks are empty (their real
+//! ctor-arg shapes — a `*Signal(usize)`, a `CapSet`, an `Allocator` — have no `ArgKind` rendering) and
+//! their real export bodies live in `tools/frozen/<name>.zig.txt`, spliced in exactly like the five
+//! slice-1 controls. `Tag.initClosable` (a second ctor variant on the already-tabled mechanical `tag`
+//! entry) is a hand export in `cabi.zig` directly — it needs no new Kind, so it never touches this table.
+//! Class C (ComboBox/CompletionPopup/StatusBar/PropertyGrid/RichText/TabControl/Grid/Breadcrumb/
+//! TableView/ContextMenu/Accordion/TreeView/List) is NOT in this table — see the generator tasks'
+//! reports for its per-control omission list + follow-on tracker ids.
 
 const std = @import("std");
 const prism = @import("prism");
@@ -328,6 +335,27 @@ pub const specs = [_]ControlSpec{
     }, .callbacks = &.{
         .{ .suffix = "change", .field = "on_change", .kind = .u8_enum, .enum_name = "prism.Color" },
     } },
+
+    // ── class B (hand adapters, 01M1ST0DP) — TextInput/TextArea/Console/Repl at their barrel-default
+    // instantiations. Each is a fixed-capacity inline buffer + real key-handling, not table-mechanical
+    // (a settable FIELD is what the mechanical Setter/Bind/Callback vocabulary expresses; these controls
+    // need multi-step editing behavior no single setter call can replicate). `ctor = &.{}` here is
+    // ACCURATE, not a placeholder: all four real ctors (`.init()`) are genuinely zero-arg — the frozen
+    // template supplies the real body; this entry exists only to register the Kind + Node.body arm and
+    // pass the generator's `@hasDecl(Type, "init")` comptime check.
+    .{ .name = "textinput", .Type = prism.TextInput, .kind_tag = 36, .frozen = true, .ctor = &.{} },
+    .{ .name = "textarea", .Type = prism.TextArea, .kind_tag = 37, .frozen = true, .ctor = &.{} },
+    .{ .name = "console", .Type = prism.Console, .kind_tag = 38, .frozen = true, .ctor = &.{} },
+    .{ .name = "repl", .Type = prism.Repl, .kind_tag = 39, .frozen = true, .ctor = &.{} },
+
+    // ── class D (hand adapters, 01M1ST0E4) — a ctor-arg shape the table's ArgKind vocabulary cannot
+    // express: a *Signal(usize) at construction (RadioButton), a CapSet (RemotePane), an Allocator + a
+    // child control (ScrollViewer). `ctor = &.{}` here does NOT claim these are zero-arg (they are not);
+    // it means the real signature has no accurate ArgKind rendering, so it is left for the frozen
+    // template alone to implement — same convention as class B above.
+    .{ .name = "radiobutton", .Type = prism.RadioButton, .kind_tag = 40, .frozen = true, .ctor = &.{} },
+    .{ .name = "remotepane", .Type = prism.RemotePane, .kind_tag = 41, .frozen = true, .ctor = &.{} },
+    .{ .name = "scrollviewer", .Type = prism.ScrollViewer, .kind_tag = 42, .frozen = true, .ctor = &.{} },
 };
 
 comptime {

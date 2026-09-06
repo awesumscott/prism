@@ -89,7 +89,11 @@ registered on that control receives `(PrismControl*, user)`. Multiple actions on
 one `user` (the C# wrapper is the `user` — a `GCHandle` to the managed control object — and dispatches
 per verb inside). prism's `Control.ctx` points at the `Node`, so the Zig-side trampoline installed as
 `Action.handler` finds the `Node`, then the C callback and `user`. Callback types are exactly the ones
-prism already has: `action_fn(control, user)`, `bool_fn(control, uint8_t, user)`, `tick_fn(user)`.
+prism already has: `action_fn(control, user)`, `bool_fn(control, uint8_t, user)`, `tick_fn(user)`, plus
+`u32_fn`/`f32_fn`/`u8u8_fn`/`u8enum_fn` for the class-A on_change shapes and `str_fn(control, const
+uint8_t* ptr, size_t len, user)` (01M1ST0DP) for a str-VALUED hook (TextInput's on_change/on_submit,
+Console's on_submit) — the same never-NUL-terminated `(ptr, len)` convention every string crosses the
+boundary with (§3); `ptr` is NULL when `len == 0`.
 `MAX_ACTIONS` per control is a fixed small number (4); a control needing more is a design smell prism
 does not have.
 
@@ -203,11 +207,20 @@ DockPanel, UniformGrid, WrapPanel, Rebar, ToolBar, TileBox, Image, TimePicker, C
 shapes with different field names, plus TimePicker/ColorPicker's two-value/enum-valued `on_change`,
 which needed two new `CbKind` members: `u8_u8` (two `uint8_t`s, `prism_u8u8_fn`) and `u8_enum` (one
 checked-tag `uint8_t`, `prism_u8enum_fn`) — PRISM_ABI_MINOR 1→2. 83→116 exports. Class B
-(TextInput/TextArea/Console/Repl) needs a hand adapter (a fixed-capacity inline buffer + key-handling,
-not a settable field); class C (ComboBox/CompletionPopup/StatusBar/PropertyGrid/RichText/TabControl/
-Grid/Breadcrumb/TableView/ContextMenu/Accordion/TreeView/List) needs descriptor-array/mutable-slice
-support the table doesn't express; class D (RadioButton/Tag.initClosable/RemotePane/ScrollViewer) needs
-hand adapters. See `docs/TODO.md` (arc 01M1SKR9W) for the filed follow-ons.
+(TextInput/TextArea/Console/Repl, 01M1ST0DP) and class D (RadioButton/RemotePane/ScrollViewer, 01M1ST0E4)
+are now IN the table too — as `frozen = true` entries whose `ctor`/setters/binds/callbacks are empty
+(their real ctor-arg shapes, or their real editing behavior, have no accurate rendering in the mechanical
+vocabulary) and whose real export bodies are hand-written `tools/frozen/<name>.zig.txt` templates,
+exactly like the five slice-1 controls. `Tag.initClosable` (a second ctor variant on the already-tabled
+`tag` entry) needed no new Kind — it is a hand export placed directly in `cabi.zig` instead. This wave
+landed a new callback typedef (`prism_str_fn`, a str-valued on_change/on_submit: TextInput's on_change/
+on_submit, Console's on_submit) and two generic Node scratch fields (`str_submit_cb`, `void_cb`) shared
+across the hand-adapted kinds — PRISM_ABI_MINOR 2→3, 116→164 exports. Class C (ComboBox/CompletionPopup/
+StatusBar/PropertyGrid/RichText/TabControl/Grid/Breadcrumb/TableView/ContextMenu/Accordion/TreeView/List)
+needs descriptor-array/mutable-slice support the table doesn't express — the only class left. See
+`docs/TODO.md` (arc 01M1SKR9W) for the filed follow-ons (Repl's `on_eval` — returns data, no `CbKind`
+shape expresses that — and the popup-completion seam are hand-adapter omissions, not Class C's, per
+`tools/frozen/repl.zig.txt`'s header comment).
 
 Two BUGs found by a review of the landed slice (01M1SQ5S3P) became TEMPLATE rules, not one-off patches:
 every bind/unbind shim invalidates at its declared level immediately (a bind after layout must repaint,

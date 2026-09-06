@@ -37,10 +37,12 @@ backends/     terminal — the `prism_terminal` runtime (Terminal dispatcher + t
               win32 — the `prism_win32` native-widget backend (USER32): window/title bar + `present`
                 maps leaf controls → STATIC/BUTTON child HWNDs (layout controls just position them)
 cabi/         the C ABI (`prism_c` module → libprism_c.so / prism_c.dll, the `cabi` build step): every
-                function in `include/prism_c.h` — 36 controls (TextBlock/Button/Checkbox/StackPanel/
-                Border frozen from slice 1, + 31 more generated), the four signal kinds, the headless
-                layout/frame/row_text/key/semantic seam, and `prism_tree_run` over `run_app.zig`'s
-                `runRoot`. `cabi_test.zig` (hand-ported + per-fix host-unit tests) and `generated_test.zig`
+                function in `include/prism_c.h` — 36 class-A controls (TextBlock/Button/Checkbox/
+                StackPanel/Border frozen from slice 1, + 31 more generated), 7 hand-adapted controls
+                (TextInput/TextArea/Console/Repl — class B; RadioButton/RemotePane/ScrollViewer — class D
+                — 01M1ST0DP/E4) plus Tag's second `initClosable` ctor variant, the four signal kinds, the
+                headless layout/frame/row_text/key/semantic seam, and `prism_tree_run` over `run_app.zig`'s
+                `runRoot`. `cabi_test.zig` (hand-ported + per-fix + hand-adapter host-unit tests) and `generated_test.zig`
                 (mechanical per-control tests) are pulled into `cabi.zig`'s `test {}` block.
                 `generated.zig` + the header + the C# `NativeMethods.Generated.cs`/wrapper classes +
                 `generated_test.zig` are produced from `spec.zig` by `tools/gen-cabi.zig` (`zig build

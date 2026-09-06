@@ -1,0 +1,5 @@
+/* ── RemotePane (class D hand adapter, 01M1ST0E4) — caps is a tree-owned COPY made at construction ─── */
+PrismControl* prism_remotepane_new(PrismTree* t, uint32_t handle, const uint16_t* caps, size_t n);
+int32_t       prism_remotepane_set_projection(PrismControl* c, const uint8_t* ptr, size_t len); /* bytes need not outlive the call */
+int32_t       prism_remotepane_is_truncated(PrismControl* c, uint8_t* out_truncated);
+

@@ -1,0 +1,12 @@
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_scrollviewer_new(nint t, nint child);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_scrollviewer_set_scroll(nint c, ushort x, ushort y);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_scrollviewer_ensure_visible(nint c, ushort y, ushort h);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_scrollviewer_set_show_scrollbar(nint c, byte show);
+

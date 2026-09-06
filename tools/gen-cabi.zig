@@ -324,6 +324,9 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    f32_cb: ?cabi.PrismF32Fn = null,
         \\    u8u8_cb: ?cabi.PrismU8U8Fn = null,
         \\    u8enum_cb: ?cabi.PrismU8EnumFn = null,
+        \\    str_cb: ?cabi.PrismStrFn = null,
+        \\    str_submit_cb: ?cabi.PrismStrFn = null,
+        \\    void_cb: ?cabi.PrismActionFn = null,
         \\    str_buf: std.ArrayListUnmanaged(u8) = .empty,
         \\    name_buf: std.ArrayListUnmanaged(u8) = .empty,
         \\    id_buf: std.ArrayListUnmanaged(u8) = .empty,
@@ -347,13 +350,14 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\
         \\pub export fn prism_control_set_invoke_caps(c: ?*cabi.PrismControl, caps: ?[*]const u16, n: usize) callconv(.c) i32 {
         \\    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-        \\    if (node.kind != .button and node.kind != .checkbox) return cabi.PRISM_ERR_KIND;
+        \\    if (node.kind != .button and node.kind != .checkbox and node.kind != .radiobutton) return cabi.PRISM_ERR_KIND;
         \\    if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
         \\    cabi.replaceBuf(u16, node.tree.galloc, &node.invoke_caps_buf, cabi.sliceOfU16(caps, n)) catch return cabi.PRISM_ERR_OOM;
         \\    const held = node.invoke_caps_buf.items;
         \\    switch (node.kind) {
         \\        .button => node.body.button.invoke_caps = .{ .held = held },
         \\        .checkbox => node.body.checkbox.invoke_caps = .{ .held = held },
+        \\        .radiobutton => node.body.radiobutton.invoke_caps = .{ .held = held },
         \\        else => unreachable,
         \\    }
         \\    return cabi.PRISM_OK;
@@ -395,6 +399,14 @@ fn frozenZigBody(name: []const u8) []const u8 {
     if (std.mem.eql(u8, name, "checkbox")) return @embedFile("frozen/checkbox.zig.txt");
     if (std.mem.eql(u8, name, "stackpanel")) return @embedFile("frozen/stackpanel.zig.txt");
     if (std.mem.eql(u8, name, "border")) return @embedFile("frozen/border.zig.txt");
+    // class B (01M1ST0DP) + class D (01M1ST0E4) hand adapters.
+    if (std.mem.eql(u8, name, "textinput")) return @embedFile("frozen/textinput.zig.txt");
+    if (std.mem.eql(u8, name, "textarea")) return @embedFile("frozen/textarea.zig.txt");
+    if (std.mem.eql(u8, name, "console")) return @embedFile("frozen/console.zig.txt");
+    if (std.mem.eql(u8, name, "repl")) return @embedFile("frozen/repl.zig.txt");
+    if (std.mem.eql(u8, name, "radiobutton")) return @embedFile("frozen/radiobutton.zig.txt");
+    if (std.mem.eql(u8, name, "remotepane")) return @embedFile("frozen/remotepane.zig.txt");
+    if (std.mem.eql(u8, name, "scrollviewer")) return @embedFile("frozen/scrollviewer.zig.txt");
     unreachable;
 }
 
@@ -440,6 +452,13 @@ fn frozenHeaderBlock(name: []const u8) []const u8 {
     if (std.mem.eql(u8, name, "checkbox")) return @embedFile("frozen/checkbox.h.txt");
     if (std.mem.eql(u8, name, "stackpanel")) return @embedFile("frozen/stackpanel.h.txt");
     if (std.mem.eql(u8, name, "border")) return @embedFile("frozen/border.h.txt");
+    if (std.mem.eql(u8, name, "textinput")) return @embedFile("frozen/textinput.h.txt");
+    if (std.mem.eql(u8, name, "textarea")) return @embedFile("frozen/textarea.h.txt");
+    if (std.mem.eql(u8, name, "console")) return @embedFile("frozen/console.h.txt");
+    if (std.mem.eql(u8, name, "repl")) return @embedFile("frozen/repl.h.txt");
+    if (std.mem.eql(u8, name, "radiobutton")) return @embedFile("frozen/radiobutton.h.txt");
+    if (std.mem.eql(u8, name, "remotepane")) return @embedFile("frozen/remotepane.h.txt");
+    if (std.mem.eql(u8, name, "scrollviewer")) return @embedFile("frozen/scrollviewer.h.txt");
     unreachable;
 }
 
@@ -494,6 +513,13 @@ fn frozenNativeMethodsBlock(name: []const u8) []const u8 {
     if (std.mem.eql(u8, name, "checkbox")) return @embedFile("frozen/checkbox.cs.txt");
     if (std.mem.eql(u8, name, "stackpanel")) return @embedFile("frozen/stackpanel.cs.txt");
     if (std.mem.eql(u8, name, "border")) return @embedFile("frozen/border.cs.txt");
+    if (std.mem.eql(u8, name, "textinput")) return @embedFile("frozen/textinput.cs.txt");
+    if (std.mem.eql(u8, name, "textarea")) return @embedFile("frozen/textarea.cs.txt");
+    if (std.mem.eql(u8, name, "console")) return @embedFile("frozen/console.cs.txt");
+    if (std.mem.eql(u8, name, "repl")) return @embedFile("frozen/repl.cs.txt");
+    if (std.mem.eql(u8, name, "radiobutton")) return @embedFile("frozen/radiobutton.cs.txt");
+    if (std.mem.eql(u8, name, "remotepane")) return @embedFile("frozen/remotepane.cs.txt");
+    if (std.mem.eql(u8, name, "scrollviewer")) return @embedFile("frozen/scrollviewer.cs.txt");
     unreachable;
 }
 

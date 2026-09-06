@@ -240,4 +240,184 @@ public class GeneratedControlsTests
 
         Assert.Equal(Color.Red, last); // Black (idx 0) → Red (idx 1)
     }
+
+    // ── class B hand adapters (01M1ST0DP): TextInput / TextArea / Console / Repl ─────────────────────
+
+    [Fact]
+    public void TextInput_types_through_SendKey_binds_output_and_fires_Changed_and_Submitted()
+    {
+        using var tree = new PrismTree();
+        var ti = new TextInput(tree);
+        tree.Root = ti;
+        tree.Layout(20, 1);
+        tree.SetFocus(ti);
+
+        string? changed = null;
+        ti.Changed += (_, v) => changed = v;
+        var sig = new StringSignal(tree, "");
+        ti.Bind(sig);
+
+        tree.SendKey('a');
+        tree.SendKey('b');
+        Assert.Equal("ab", ti.Text);
+        Assert.Equal("ab", changed);
+        Assert.Equal("ab", sig.Value);
+
+        string? submitted = null;
+        ti.Submitted += (_, v) => submitted = v;
+        tree.SendKey('\r');
+        Assert.Equal("ab", submitted);
+
+        ti.Mask = true;
+        ti.Foreground = Color.Red;
+    }
+
+    [Fact]
+    public void TextArea_set_text_get_text_round_trip_across_lines_and_on_change_fires()
+    {
+        using var tree = new PrismTree();
+        var ta = new TextArea(tree);
+        tree.Root = ta;
+        tree.Layout(20, 4);
+
+        ta.Text = "one\ntwo";
+        Assert.Equal("one\ntwo", ta.Text);
+
+        int hits = 0;
+        ta.Changed += _ => hits++;
+        tree.SetFocus(ta);
+        tree.SendKey('!');
+        Assert.Equal(1, hits);
+        Assert.Equal("one\ntwo!", ta.Text);
+
+        var ex = Assert.Throws<PrismException>(() => ta.Text = new string('x', 200));
+        Assert.Equal(PrismStatus.Arg, ex.Status);
+    }
+
+    [Fact]
+    public void Console_appends_lines_sets_prompt_and_fires_Submitted_from_the_input_line()
+    {
+        using var tree = new PrismTree();
+        var con = new Prism.Controls.Console(tree); // disambiguate vs System.Console (implicit global using)
+        tree.Root = con;
+        tree.Layout(20, 4);
+
+        con.AppendLine("welcome");
+        Assert.Equal(1, con.LineCount);
+        Assert.Equal("welcome", con.GetLine(0));
+        con.Prompt = "$ ";
+
+        string? submitted = null;
+        con.Submitted += (_, v) => submitted = v;
+        tree.SetFocus(con);
+        tree.SendKey('h');
+        tree.SendKey('i');
+        tree.SendKey('\r');
+        Assert.Equal("hi", submitted);
+    }
+
+    [Fact]
+    public void Repl_appends_binds_output_and_records_history_from_a_submit()
+    {
+        using var tree = new PrismTree();
+        var repl = new Repl(tree);
+        tree.Root = repl;
+        tree.Layout(20, 4);
+
+        repl.AppendLine("boot ok");
+        Assert.Equal(1, repl.LineCount);
+        repl.Prompt = "> ";
+
+        var sig = new StringSignal(tree, "");
+        repl.Bind(sig);
+        tree.SetFocus(repl);
+        tree.SendKey('h');
+        tree.SendKey('i');
+        tree.SendKey('\r');
+
+        Assert.Equal("hi", sig.Value);
+        Assert.Equal(1, repl.HistoryCount);
+        Assert.Equal("hi", repl.GetHistory(0));
+    }
+
+    // ── class D hand adapters (01M1ST0E4): RadioButton / Tag.initClosable / RemotePane / ScrollViewer ──
+
+    [Fact]
+    public void RadioButton_group_selection_swaps_through_a_shared_UIntSignal_and_fires_Changed()
+    {
+        using var tree = new PrismTree();
+        var group = new UIntSignal(tree, 0);
+        var alpha = new RadioButton(tree, "Alpha", 0, group);
+        var beta = new RadioButton(tree, "Beta", 1, group);
+        uint? last = null;
+        beta.Changed += (_, v) => last = v;
+
+        tree.Root = new StackPanel(tree, Orientation.Vertical, alpha, beta);
+        tree.Layout(30, 2);
+        Assert.Contains("•", tree.RowText(0)); // Alpha selected
+        Assert.DoesNotContain("•", tree.RowText(1));
+
+        group.Value = 1; // select Beta directly through the shared signal (repaint only, no on_change)
+        tree.Frame();
+        Assert.DoesNotContain("•", tree.RowText(0));
+        Assert.Contains("•", tree.RowText(1));
+        Assert.Null(last); // a raw signal set never fires an instance's on_change (only its own select() does)
+
+        tree.SetFocus(beta);
+        tree.SendKey(' '); // beta is already selected -- select() is idempotent, on_change does not re-fire
+        Assert.Null(last);
+
+        tree.SetFocus(alpha);
+        tree.SendKey(' '); // alpha becomes selected via ITS OWN select() -- fires alpha's on_change, not beta's
+        Assert.Null(last);
+    }
+
+    [Fact]
+    public void Tag_closable_fires_its_close_callback_from_both_the_keyboard_and_Invoke()
+    {
+        using var tree = new PrismTree();
+        int hits = 0;
+        var tag = new Tag(tree, "chip", 0, _ => hits++);
+        tree.Root = tag;
+        tree.Layout(20, 1);
+        tree.SetFocus(tag);
+        tree.SendKey('\r');
+        Assert.Equal(1, hits);
+
+        tag.Invoke(Verb.Invoke);
+        Assert.Equal(2, hits);
+    }
+
+    [Fact]
+    public void RemotePane_reconstructs_a_projection_captured_via_Semantic_from_another_control()
+    {
+        using var tree = new PrismTree();
+        var btn = new Button(tree, "OK");
+        btn.Id = "b1";
+        tree.Root = btn;
+        tree.Layout(20, 1);
+        var wire = tree.Semantic();
+
+        var pane = new RemotePane(tree, 99, new ushort[] { 1 });
+        pane.SetProjection(wire.Bytes);
+        Assert.False(pane.IsTruncated);
+    }
+
+    [Fact]
+    public void ScrollViewer_clips_its_child_and_set_scroll_reveals_content_below_the_fold()
+    {
+        using var tree = new PrismTree();
+        var panel = new StackPanel(tree, Orientation.Vertical,
+            new TextBlock(tree, "L0"), new TextBlock(tree, "L1"), new TextBlock(tree, "L2"));
+        var sv = new ScrollViewer(tree, panel);
+        tree.Root = sv;
+        tree.Layout(10, 2); // viewport only 2 rows tall
+
+        Assert.Contains("L0", tree.Text());
+        Assert.DoesNotContain("L2", tree.Text());
+
+        sv.SetScroll(0, 1);
+        tree.Frame();
+        Assert.Contains("L2", tree.Text());
+    }
 }

@@ -1,0 +1,30 @@
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_console_new(nint t);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_console_append(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_console_appendline(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_console_line_count(nint c, uint* out_count);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_console_get_line(nint c, uint index, byte** out_ptr, nuint* out_len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_console_flush(nint c);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_console_scroll_up(nint c, uint n);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_console_scroll_down(nint c, uint n);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_console_set_prompt(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_console_on_submit(nint c, delegate* unmanaged[Cdecl]<nint, byte*, nuint, nint, void> fn);
+

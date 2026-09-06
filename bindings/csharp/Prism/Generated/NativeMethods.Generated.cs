@@ -251,4 +251,145 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_colorpicker_on_change(nint c, delegate* unmanaged[Cdecl]<nint, byte, nint, void> fn);
 
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_textinput_new(nint t);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textinput_set_text(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textinput_get_text(nint c, byte** out_ptr, nuint* out_len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textinput_bind_output(nint c, nint str_sig);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textinput_unbind_output(nint c);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textinput_on_change(nint c, delegate* unmanaged[Cdecl]<nint, byte*, nuint, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textinput_on_submit(nint c, delegate* unmanaged[Cdecl]<nint, byte*, nuint, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textinput_set_mask(nint c, byte mask);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textinput_set_multiline(nint c, byte multiline);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textinput_set_fg(nint c, byte color);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_textarea_new(nint t);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textarea_set_text(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textarea_get_text(nint c, byte** out_ptr, nuint* out_len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textarea_bind_output(nint c, nint str_sig);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textarea_unbind_output(nint c);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textarea_on_change(nint c, delegate* unmanaged[Cdecl]<nint, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textarea_set_follow_tail(nint c, byte follow_tail);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textarea_set_read_only(nint c, byte read_only);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_console_new(nint t);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_console_append(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_console_appendline(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_console_line_count(nint c, uint* out_count);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_console_get_line(nint c, uint index, byte** out_ptr, nuint* out_len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_console_flush(nint c);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_console_scroll_up(nint c, uint n);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_console_scroll_down(nint c, uint n);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_console_set_prompt(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_console_on_submit(nint c, delegate* unmanaged[Cdecl]<nint, byte*, nuint, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_repl_new(nint t);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_append(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_appendline(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_line_count(nint c, uint* out_count);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_set_prompt(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_hist_count(nint c, uint* out_count);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_get_hist(nint c, uint index, byte** out_ptr, nuint* out_len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_bind_output(nint c, nint str_sig);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_unbind_output(nint c);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_radiobutton_new(nint t, byte* ptr, nuint len, uint index, nint group);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_radiobutton_on_change(nint c, delegate* unmanaged[Cdecl]<nint, uint, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_radiobutton_set_fg(nint c, byte color);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_remotepane_new(nint t, uint handle, ushort* caps, nuint n);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_remotepane_set_projection(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_remotepane_is_truncated(nint c, byte* out_truncated);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_scrollviewer_new(nint t, nint child);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_scrollviewer_set_scroll(nint c, ushort x, ushort y);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_scrollviewer_ensure_visible(nint c, ushort y, ushort h);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_scrollviewer_set_show_scrollbar(nint c, byte show);
+
 }

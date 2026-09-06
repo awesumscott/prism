@@ -1,0 +1,9 @@
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_radiobutton_new(nint t, byte* ptr, nuint len, uint index, nint group);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_radiobutton_on_change(nint c, delegate* unmanaged[Cdecl]<nint, uint, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_radiobutton_set_fg(nint c, byte color);
+

@@ -1,0 +1,30 @@
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_textinput_new(nint t);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textinput_set_text(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textinput_get_text(nint c, byte** out_ptr, nuint* out_len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textinput_bind_output(nint c, nint str_sig);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textinput_unbind_output(nint c);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textinput_on_change(nint c, delegate* unmanaged[Cdecl]<nint, byte*, nuint, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textinput_on_submit(nint c, delegate* unmanaged[Cdecl]<nint, byte*, nuint, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textinput_set_mask(nint c, byte mask);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textinput_set_multiline(nint c, byte multiline);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textinput_set_fg(nint c, byte color);
+

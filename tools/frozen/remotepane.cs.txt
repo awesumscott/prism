@@ -1,0 +1,9 @@
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_remotepane_new(nint t, uint handle, ushort* caps, nuint n);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_remotepane_set_projection(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_remotepane_is_truncated(nint c, byte* out_truncated);
+
