@@ -10,6 +10,34 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 
 ## 2026-09-05
 
+- **Classes C, B, and D over the C ABI — descriptor arrays, the fixed-buffer text controls, and the four
+  hand adapters** (01M1ST0DX, 01M1ST0DP, 01M1ST0E4; c-abi.md §12). Two lanes in parallel, disjoint by
+  region, merged and regenerated at integration. *Class C* adds three `ArgKind`s to the table:
+  `items_str` (`(ptrs, lens, n)` → an arena-copied `[]const []const u8`), `items_struct` (a generated POD
+  mirror per descriptor — Zig `extern struct`, C `typedef struct`, C# `[StructLayout(Sequential)]` — converted
+  field-by-field into the control's real descriptor type), and `items_track` (Grid's tagged-union `Track` as
+  `{kind, v}`). Landed: ComboBox, CompletionPopup, StatusBar, PropertyGrid, RichText, TabControl (pages as
+  ONE `{title, child}` array), and **Grid** — a hand test builds `examples/app_tree.zig`'s grid through the
+  generated C ctors and asserts row-for-row equality with the Zig-built one, and the C# suite replays it
+  against that dump. Found + fixed a real library defect on the way: `ComboBox.selectedIndex` never clamped
+  a bound index signal, so an out-of-range signal value indexed past `items` (the generated bind test hit
+  it first run). *Class B* (TextInput, TextArea, Console, Repl at their barrel-default instantiations) and
+  *class D* (RadioButton with its group `u32` signal taken at construction, `Tag.initClosable` as
+  `prism_tag_new_closable`, RemotePane with a tree-owned cap-set, ScrollViewer) land as hand adapters
+  through the frozen-template path slice 1 established, plus a new `prism_str_fn(control, ptr, len, user)`
+  callback for str-valued hooks. Boundary rulings the source forced: `TextInput.setText` clamps silently but
+  the ABI returns `PRISM_ERR_ARG` over the 256-byte cap; RadioButton's own `bindGroup` calls the assert-based
+  `subscribe` (a panic across the FFI on a full signal), so the ctor uses `trySubscribe`; Tag's close action
+  bypasses the generic action table, so the callback is wired into both paths; and `Tree.deinit` never
+  freed a ScrollViewer's scratch Surface — a genuine leak, fixed. Task-body hypotheses corrected against
+  source: Console has no output signal, TextArea's `on_change` carries no value, ScrollViewer's init is
+  infallible. Coverage: **51 controls / 178 exports** (from 36 / 116), ABI minor → 4. Remainder filed as
+  01M1SZMYSK: Accordion + TreeView (mutable retained copies, recursive flatten), List + TableView (allocator
+  at init), Breadcrumb / TableView columns / ContextMenu (per-item actions), `CompletionPopup.on_accept`
+  (a `(ctx, []const u8)` hook with no `*Control` — needs its own shape), `StatusBar.initWidths`,
+  `PropertyGrid.on_commit`, `Repl.on_eval` (returns data). Gate: `zig build test` 1514/1514 + cabi-check,
+  `zig fmt --check` clean, `x86_64-windows-gnu` clean, `test.sh` 39/39, `nm` 178 == header 178.
+
 - **The one-table generator + the full class-A control set over the C ABI** (01M1SKSW98, 01M1ST0DE,
   01M1ST89S, review fallout 01M1SQ5S3; c-abi.md §12). `src/cabi/spec.zig` is the ONE table — a
   `ControlSpec` per control (Type, ctor args, setters, binds, callbacks) — and `tools/gen-cabi.zig`
