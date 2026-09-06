@@ -34,8 +34,9 @@
  *     raw prism_<ctrl>_set_<field> with PRISM_ERR_STATE — the bound signal, not the local value, is
  *     what's displayed/read, so a raw write would be silently shadowed rather than taking effect
  *     (cabi review 01M1SQ5S3P, R5). Unbind first, or write through the signal.
- *   - prism_control_set_invoke_caps is PRISM_ERR_KIND on every control kind except Button/Checkbox —
- *     the only two carrying an `invoke_caps` field today (cabi review 01M1SQ5S3P, NIT).
+ *   - prism_control_set_invoke_caps is PRISM_ERR_KIND on every control kind except Button/Checkbox/
+ *     RadioButton — the only three carrying an `invoke_caps` field today (cabi review 01M1SQ5S3P, NIT;
+ *     RadioButton added 01M1ST0E4).
  */
 #ifndef PRISM_C_H
 #define PRISM_C_H
@@ -121,6 +122,10 @@ typedef void (*prism_f32_fn)(PrismControl* control, float value, void* user);
 typedef void (*prism_u8u8_fn)(PrismControl* control, uint8_t a, uint8_t b, void* user);
 /* ABI minor 2: the on_change shape for an enum-valued control (ColorPicker's enum prism_color). */
 typedef void (*prism_u8enum_fn)(PrismControl* control, uint8_t value, void* user);
+/* ABI minor 3 (01M1ST0DP): the on_change/on_submit shape for a str-VALUED hook (TextInput's on_change/
+ * on_submit, Console's on_submit) — the same never-NUL-terminated (ptr, len) UTF-8 convention every
+ * string crosses the boundary with (item 2 above). ptr is NULL when len == 0. */
+typedef void (*prism_str_fn)(PrismControl* control, const uint8_t* ptr, size_t len, void* user);
 typedef void (*prism_tick_fn)(void* user);
 
 /* ── library ───────────────────────────────────────────────────────────────────────────────────── */
@@ -128,7 +133,7 @@ typedef void (*prism_tick_fn)(void* user);
  * The C# side refuses a different major and probes optional symbols for a newer minor. */
 uint32_t prism_abi_version(void);
 #define PRISM_ABI_MAJOR 1u
-#define PRISM_ABI_MINOR 2u
+#define PRISM_ABI_MINOR 4u
 
 /* ── tree lifecycle ─────────────────────────────────────────────────────────────────────────────── */
 PrismTree* prism_tree_new(void);
@@ -159,6 +164,11 @@ int32_t prism_control_add_action(PrismControl* c, uint8_t verb, uint16_t cap, pr
  * Checkbox/RadioButton `invoke_caps`. Empty by default, so a cap-gated action can only fire from the
  * keyboard if the control presents that cap. Copied. PRISM_ERR_KIND on any other control kind. */
 int32_t prism_control_set_invoke_caps(PrismControl* c, const uint16_t* caps, size_t n);
+/* Tag's SECOND constructor variant (class D, 01M1ST0E4) — a closable tag chip whose × close affordance
+ * invokes `fn` (cap-checked against `cap`) on Enter/Space (keyboard) AND on prism_control_invoke(tag,
+ * PRISM_VERB_INVOKE, ...) (agent path) — both routed through the SAME registration. A hand export beside
+ * the mechanical `prism_tag_new` (below, in the per-control section); needs no new Kind. */
+PrismControl* prism_tag_new_closable(PrismTree* t, const uint8_t* ptr, size_t len, uint16_t cap, prism_action_fn fn);
 /* Drive a verb the way an agent would: cap-checked through invokeAction (PRISM_ERR_DENIED /
  * PRISM_ERR_NOT_FOUND). `caps` is the presented cap-set, borrowed for the call only (NULL, 0 = PUBLIC). */
 int32_t prism_control_invoke(PrismControl* c, uint8_t verb, const uint16_t* caps, size_t n);
@@ -342,6 +352,70 @@ int32_t prism_tabcontrol_bind_selected(PrismControl* c, PrismSignal* sig);
 int32_t prism_tabcontrol_unbind_selected(PrismControl* c);
 
 PrismControl* prism_grid_new(PrismTree* t, const PrismGridTrack* cols, size_t cols_n, const PrismGridTrack* rows, size_t rows_n, PrismControl* const* children, size_t n, const PrismGridPos* placement, size_t placement_n);
+
+/* ── TextInput (class B hand adapter, 01M1ST0DP) — TextInputTyped(256) ────────────────────────────── */
+PrismControl* prism_textinput_new(PrismTree* t);
+int32_t       prism_textinput_set_text(PrismControl* c, const uint8_t* ptr, size_t len); /* PRISM_ERR_ARG if len > 256 (the inline buffer's capacity) */
+int32_t       prism_textinput_get_text(PrismControl* c, const uint8_t** out_ptr, size_t* out_len);
+int32_t       prism_textinput_bind_output(PrismControl* c, PrismSignal* str_sig);   /* OUTBOUND: the control WRITES this signal on every edit */
+int32_t       prism_textinput_unbind_output(PrismControl* c);
+int32_t       prism_textinput_on_change(PrismControl* c, prism_str_fn fn);   /* fires on every edit, carrying the current text */
+int32_t       prism_textinput_on_submit(PrismControl* c, prism_str_fn fn);  /* single-line mode: Enter fires this and is consumed; unset, Enter passes through */
+int32_t       prism_textinput_set_mask(PrismControl* c, uint8_t mask);      /* 1 = passphrase mode (every face shows one '*' per grapheme cluster) */
+int32_t       prism_textinput_set_multiline(PrismControl* c, uint8_t multiline);
+int32_t       prism_textinput_set_fg(PrismControl* c, uint8_t color);
+
+/* ── TextArea (class B hand adapter, 01M1ST0DP) — TextAreaTyped(16, 128) ──────────────────────────── */
+PrismControl* prism_textarea_new(PrismTree* t);
+int32_t       prism_textarea_set_text(PrismControl* c, const uint8_t* ptr, size_t len); /* PRISM_ERR_ARG if it doesn't fit (a line > 128 bytes, or > 16 lines) */
+int32_t       prism_textarea_get_text(PrismControl* c, const uint8_t** out_ptr, size_t* out_len); /* '\n'-joined; rebuilt on EVERY call -- valid only until the NEXT get_text too, not just a mutation */
+int32_t       prism_textarea_bind_output(PrismControl* c, PrismSignal* str_sig);   /* OUTBOUND: '\n'-joined content, written on every edit */
+int32_t       prism_textarea_unbind_output(PrismControl* c);
+int32_t       prism_textarea_on_change(PrismControl* c, prism_action_fn fn);   /* carries no value (unlike TextInput's) -- read it back via get_text */
+int32_t       prism_textarea_set_follow_tail(PrismControl* c, uint8_t follow_tail);  /* log stance: window the render to the tail, scroll-to-end on push */
+int32_t       prism_textarea_set_read_only(PrismControl* c, uint8_t read_only);
+
+/* ── Console (class B hand adapter, 01M1ST0DP) — ConsoleTyped(64, 256, 256) ───────────────────────── */
+PrismControl* prism_console_new(PrismTree* t);
+int32_t       prism_console_append(PrismControl* c, const uint8_t* ptr, size_t len);      /* appends to the current partial line */
+int32_t       prism_console_appendline(PrismControl* c, const uint8_t* ptr, size_t len);  /* writes a complete standalone line */
+int32_t       prism_console_line_count(PrismControl* c, uint32_t* out_count);
+int32_t       prism_console_get_line(PrismControl* c, uint32_t index, const uint8_t** out_ptr, size_t* out_len); /* oldest=0..line_count-1; borrowed until the ring evicts this slot */
+int32_t       prism_console_flush(PrismControl* c);  /* commits the partial head line WITHOUT writing more text */
+int32_t       prism_console_scroll_up(PrismControl* c, uint32_t n);
+int32_t       prism_console_scroll_down(PrismControl* c, uint32_t n);
+int32_t       prism_console_set_prompt(PrismControl* c, const uint8_t* ptr, size_t len);
+int32_t       prism_console_on_submit(PrismControl* c, prism_str_fn fn);  /* Enter on the input line: fires with the submitted text, then the input clears */
+
+/* ── Repl (class B hand adapter, 01M1ST0DP) — ReplTyped(64, 256, 256, 50, 256) ────────────────────────
+ * OMITTED: on_eval (returns data -- no CbKind shape expresses it) and the popup-completion seam
+ * (Class C's CompletionPopup). See tools/frozen/repl.zig.txt's header comment. ─────────────────────── */
+PrismControl* prism_repl_new(PrismTree* t);
+int32_t       prism_repl_append(PrismControl* c, const uint8_t* ptr, size_t len);
+int32_t       prism_repl_appendline(PrismControl* c, const uint8_t* ptr, size_t len);
+int32_t       prism_repl_line_count(PrismControl* c, uint32_t* out_count);
+int32_t       prism_repl_set_prompt(PrismControl* c, const uint8_t* ptr, size_t len);
+int32_t       prism_repl_hist_count(PrismControl* c, uint32_t* out_count);
+int32_t       prism_repl_get_hist(PrismControl* c, uint32_t index, const uint8_t** out_ptr, size_t* out_len); /* oldest=0..hist_count-1 */
+int32_t       prism_repl_bind_output(PrismControl* c, PrismSignal* str_sig);  /* OUTBOUND: set to the last submitted command */
+int32_t       prism_repl_unbind_output(PrismControl* c);
+
+/* ── RadioButton (class D hand adapter, 01M1ST0E4) — group is a u32/usize PrismSignal, shared by every
+ *    radio in the group; PRISM_ERR_KIND if `group` is not a u32 signal ─────────────────────────────── */
+PrismControl* prism_radiobutton_new(PrismTree* t, const uint8_t* ptr, size_t len, uint32_t index, PrismSignal* group);
+int32_t       prism_radiobutton_on_change(PrismControl* c, prism_u32_fn fn);  /* fires when THIS radio becomes selected */
+int32_t       prism_radiobutton_set_fg(PrismControl* c, uint8_t color);
+
+/* ── RemotePane (class D hand adapter, 01M1ST0E4) — caps is a tree-owned COPY made at construction ─── */
+PrismControl* prism_remotepane_new(PrismTree* t, uint32_t handle, const uint16_t* caps, size_t n);
+int32_t       prism_remotepane_set_projection(PrismControl* c, const uint8_t* ptr, size_t len); /* bytes need not outlive the call */
+int32_t       prism_remotepane_is_truncated(PrismControl* c, uint8_t* out_truncated);
+
+/* ── ScrollViewer (class D hand adapter, 01M1ST0E4) — child is parented like Border/GroupBox/Card ──── */
+PrismControl* prism_scrollviewer_new(PrismTree* t, PrismControl* child);
+int32_t       prism_scrollviewer_set_scroll(PrismControl* c, uint16_t x, uint16_t y);
+int32_t       prism_scrollviewer_ensure_visible(PrismControl* c, uint16_t y, uint16_t h);
+int32_t       prism_scrollviewer_set_show_scrollbar(PrismControl* c, uint8_t show);
 
 /* ── signals — the four kinds the control set binds (census 2026-09-05: str ×4 controls, u32/usize ×5,
  *    f32 ×4, u8 ×3; no control binds bool or i32). u32 carries prism's usize indices. ─────────────── */

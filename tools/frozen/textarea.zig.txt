@@ -1,0 +1,116 @@
+// ── TextArea (class B, 01M1ST0DP) — TextAreaTyped(16, 128), the barrel default ─────────────────────────
+pub export fn prism_textarea_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .textarea, .tree = tree, .body = .{ .textarea = prism.TextArea.init() } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+pub export fn prism_textarea_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
+    if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
+    const text = cabi.sliceOf(ptr, len);
+    var ta = &node.body.textarea;
+    const line_cap = ta.lines[0].len;
+    const max_lines = ta.lines.len;
+    // Validate the WHOLE split fits before mutating anything -- a rejected set must leave the control
+    // untouched, not partially replaced (TextArea has no atomic "replace all" of its own: `appendLine`,
+    // the only PUBLIC entry point that can rebuild the document, mutates as it goes).
+    {
+        var n: usize = 0;
+        var it = std.mem.splitScalar(u8, text, '\n');
+        while (it.next()) |line| {
+            if (line.len > line_cap) return cabi.PRISM_ERR_ARG;
+            n += 1;
+        }
+        if (n > max_lines) return cabi.PRISM_ERR_ARG;
+    }
+    // Reset to the fresh-construction state, then replay through the PUBLIC `appendLine` -- `notifyChange`/
+    // `splitLine`/etc. are file-private `fn`s in text_area.zig, invisible here; `appendLine` already does
+    // exactly the right thing (fill the first empty line, then grow) and fires the SAME change plumbing
+    // (invalidate + on_change + out_sig) a real edit would. Struct fields carry no cross-file visibility
+    // in Zig (only `fn`/`pub fn` do), so writing them directly here is not a boundary violation.
+    ta.num_lines = 1;
+    ta.line_len[0] = 0;
+    ta.caret_row = 0;
+    ta.caret_col = 0;
+    ta.next_seq = 0;
+    ta.anchor_seq = null;
+    var it2 = std.mem.splitScalar(u8, text, '\n');
+    while (it2.next()) |line| ta.appendLine(line);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textarea_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
+    const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
+    const ol = out_len orelse return cabi.PRISM_ERR_NULL;
+    var ta = &node.body.textarea;
+    // Serialize into the control's OWN `sig_buf` (`\n`-joined -- the SAME format `notifyChange` already
+    // computes there when an out_sig is bound; zero extra allocation, no Node-level scratch needed).
+    // NARROWER borrow contract than TextBlock's get_text: this rebuilds `sig_buf` on EVERY call, so the
+    // returned pointer is valid only until the NEXT `prism_textarea_get_text` call too, not just until
+    // the next mutating one.
+    var pos: usize = 0;
+    for (0..ta.num_lines) |ri| {
+        const line = ta.lineSlice(ri);
+        const room = ta.sig_buf.len -| pos;
+        const n = @min(line.len, room);
+        @memcpy(ta.sig_buf[pos..][0..n], line[0..n]);
+        pos += n;
+        if (ri + 1 < ta.num_lines and pos < ta.sig_buf.len) {
+            ta.sig_buf[pos] = '\n';
+            pos += 1;
+        }
+    }
+    ta.sig_len = pos;
+    op.* = ta.sig_buf[0..].ptr;
+    ol.* = pos;
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textarea_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.PrismSignal) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
+    const sn = cabi.signalOf(sig) orelse return cabi.PRISM_ERR_NULL;
+    if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
+    node.body.textarea.bindOutput(&sn.body.str);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textarea_unbind_output(c: ?*cabi.PrismControl) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
+    node.body.textarea.out_sig = null;
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textarea_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismActionFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
+    // TextArea.on_change carries NO value (unlike TextInput's) -- it reuses the existing prism_action_fn
+    // shape (control, user) via a dedicated generic void_cb slot, not the new prism_str_fn.
+    node.void_cb = fn_;
+    node.body.textarea.on_change = if (fn_ != null) cabi.onVoidChangeTrampoline else null;
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textarea_set_follow_tail(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
+    node.body.textarea.follow_tail = v != 0;
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textarea_set_read_only(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
+    node.body.textarea.read_only = v != 0;
+    return cabi.PRISM_OK;
+}

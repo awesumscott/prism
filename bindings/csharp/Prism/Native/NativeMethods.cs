@@ -136,6 +136,13 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_control_rect(nint c, ushort* x, ushort* y, ushort* w, ushort* h);
 
+    /// <summary>Tag's second ctor variant (class D, 01M1ST0E4): a closable chip whose close callback is
+    /// baked into `close_action` at CONSTRUCTION (Tag.onKey reads it directly, bypassing the generic
+    /// action-slot table) — `fn` cannot be registered later the way Checkbox.Changed's lazy
+    /// EnsureRegistered can. Hand export beside the mechanical `prism_tag_new`; needs no new Kind.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_tag_new_closable(nint t, byte* ptr, nuint len, ushort cap, delegate* unmanaged[Cdecl]<nint, nint, void> fn);
+
     // ── controls (slice 1 + new) — GENERATED, see Generated/NativeMethods.Generated.cs ────────────
 
     // ── signals (fixed instantiation set: str / u8 / u32 / f32 — no bool or i32, census 2026-09-05) ─

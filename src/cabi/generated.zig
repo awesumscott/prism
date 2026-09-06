@@ -80,6 +80,13 @@ const Kind = enum {
     richtext,
     tabcontrol,
     grid,
+    textinput,
+    textarea,
+    console,
+    repl,
+    radiobutton,
+    remotepane,
+    scrollviewer,
 };
 
 pub const Node = struct {
@@ -96,6 +103,9 @@ pub const Node = struct {
     f32_cb: ?cabi.PrismF32Fn = null,
     u8u8_cb: ?cabi.PrismU8U8Fn = null,
     u8enum_cb: ?cabi.PrismU8EnumFn = null,
+    str_cb: ?cabi.PrismStrFn = null,
+    str_submit_cb: ?cabi.PrismStrFn = null,
+    void_cb: ?cabi.PrismActionFn = null,
     str_buf: std.ArrayListUnmanaged(u8) = .empty,
     name_buf: std.ArrayListUnmanaged(u8) = .empty,
     id_buf: std.ArrayListUnmanaged(u8) = .empty,
@@ -144,6 +154,13 @@ pub const Node = struct {
         richtext: prism.RichText,
         tabcontrol: prism.TabControl,
         grid: prism.Grid,
+        textinput: prism.TextInputTyped(256),
+        textarea: prism.TextAreaTyped(16, 128),
+        console: prism.ConsoleTyped(64, 256, 256),
+        repl: prism.ReplTyped(64, 256, 256, 50, 256),
+        radiobutton: prism.RadioButton,
+        remotepane: prism.RemotePane,
+        scrollviewer: prism.ScrollViewer,
     },
 
     pub fn control(self: *Node) *prism.Control {
@@ -191,19 +208,27 @@ pub const Node = struct {
             .richtext => &self.body.richtext.control,
             .tabcontrol => &self.body.tabcontrol.control,
             .grid => &self.body.grid.control,
+            .textinput => &self.body.textinput.control,
+            .textarea => &self.body.textarea.control,
+            .console => &self.body.console.control,
+            .repl => &self.body.repl.control,
+            .radiobutton => &self.body.radiobutton.control,
+            .remotepane => &self.body.remotepane.control,
+            .scrollviewer => &self.body.scrollviewer.control,
         };
     }
 };
 
 pub export fn prism_control_set_invoke_caps(c: ?*cabi.PrismControl, caps: ?[*]const u16, n: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .button and node.kind != .checkbox) return cabi.PRISM_ERR_KIND;
+    if (node.kind != .button and node.kind != .checkbox and node.kind != .radiobutton) return cabi.PRISM_ERR_KIND;
     if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
     cabi.replaceBuf(u16, node.tree.galloc, &node.invoke_caps_buf, cabi.sliceOfU16(caps, n)) catch return cabi.PRISM_ERR_OOM;
     const held = node.invoke_caps_buf.items;
     switch (node.kind) {
         .button => node.body.button.invoke_caps = .{ .held = held },
         .checkbox => node.body.checkbox.invoke_caps = .{ .held = held },
+        .radiobutton => node.body.radiobutton.invoke_caps = .{ .held = held },
         else => unreachable,
     }
     return cabi.PRISM_OK;
@@ -1818,4 +1843,542 @@ pub export fn prism_grid_new(t: ?*cabi.PrismTree, cols_ptr: ?[*]const PrismGridT
     };
     tree.last_error = cabi.PRISM_OK;
     return @ptrCast(node);
+}
+// ── TextInput (class B, 01M1ST0DP) — TextInputTyped(256), the barrel default ──────────────────────────
+pub export fn prism_textinput_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .textinput, .tree = tree, .body = .{ .textinput = prism.TextInput.init() } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+pub export fn prism_textinput_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
+    if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
+    // TextInput.setText silently CLAMPS an over-capacity write (an inline [256]u8 buffer) -- the c-abi
+    // boundary prefers an explicit status over a silent truncation (c-abi.md §7), so the cap is checked
+    // HERE, before the real setText ever runs.
+    if (len > node.body.textinput.buf.len) return cabi.PRISM_ERR_ARG;
+    node.body.textinput.setText(cabi.sliceOf(ptr, len));
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textinput_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
+    const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
+    const ol = out_len orelse return cabi.PRISM_ERR_NULL;
+    const txt = node.body.textinput.slice();
+    op.* = txt.ptr;
+    ol.* = txt.len;
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textinput_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.PrismSignal) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
+    const sn = cabi.signalOf(sig) orelse return cabi.PRISM_ERR_NULL;
+    if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
+    // OUTBOUND only: TextInput WRITES this signal on every edit (bindOutput is a plain pointer
+    // assignment on the prism side) -- unlike an INBOUND bind there is no subscribe/PRISM_MAX_SUBS
+    // involved, so no PRISM_ERR_FULL path exists here.
+    node.body.textinput.bindOutput(&sn.body.str);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textinput_unbind_output(c: ?*cabi.PrismControl) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
+    node.body.textinput.out_sig = null;
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textinput_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismStrFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
+    node.str_cb = fn_;
+    node.body.textinput.on_change = if (fn_ != null) cabi.onStrChangeTrampoline else null;
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textinput_on_submit(c: ?*cabi.PrismControl, fn_: ?cabi.PrismStrFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
+    node.str_submit_cb = fn_;
+    node.body.textinput.on_submit = if (fn_ != null) cabi.onStrSubmitTrampoline else null;
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textinput_set_mask(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
+    node.body.textinput.mask = v != 0;
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textinput_set_multiline(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
+    node.body.textinput.multiline = v != 0;
+    node.control().invalidate(.measure);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textinput_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
+    const col = cabi.checkedEnum(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
+    node.body.textinput.fg = col;
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+// ── TextArea (class B, 01M1ST0DP) — TextAreaTyped(16, 128), the barrel default ─────────────────────────
+pub export fn prism_textarea_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .textarea, .tree = tree, .body = .{ .textarea = prism.TextArea.init() } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+pub export fn prism_textarea_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
+    if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
+    const text = cabi.sliceOf(ptr, len);
+    var ta = &node.body.textarea;
+    const line_cap = ta.lines[0].len;
+    const max_lines = ta.lines.len;
+    // Validate the WHOLE split fits before mutating anything -- a rejected set must leave the control
+    // untouched, not partially replaced (TextArea has no atomic "replace all" of its own: `appendLine`,
+    // the only PUBLIC entry point that can rebuild the document, mutates as it goes).
+    {
+        var n: usize = 0;
+        var it = std.mem.splitScalar(u8, text, '\n');
+        while (it.next()) |line| {
+            if (line.len > line_cap) return cabi.PRISM_ERR_ARG;
+            n += 1;
+        }
+        if (n > max_lines) return cabi.PRISM_ERR_ARG;
+    }
+    // Reset to the fresh-construction state, then replay through the PUBLIC `appendLine` -- `notifyChange`/
+    // `splitLine`/etc. are file-private `fn`s in text_area.zig, invisible here; `appendLine` already does
+    // exactly the right thing (fill the first empty line, then grow) and fires the SAME change plumbing
+    // (invalidate + on_change + out_sig) a real edit would. Struct fields carry no cross-file visibility
+    // in Zig (only `fn`/`pub fn` do), so writing them directly here is not a boundary violation.
+    ta.num_lines = 1;
+    ta.line_len[0] = 0;
+    ta.caret_row = 0;
+    ta.caret_col = 0;
+    ta.next_seq = 0;
+    ta.anchor_seq = null;
+    var it2 = std.mem.splitScalar(u8, text, '\n');
+    while (it2.next()) |line| ta.appendLine(line);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textarea_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
+    const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
+    const ol = out_len orelse return cabi.PRISM_ERR_NULL;
+    var ta = &node.body.textarea;
+    // Serialize into the control's OWN `sig_buf` (`\n`-joined -- the SAME format `notifyChange` already
+    // computes there when an out_sig is bound; zero extra allocation, no Node-level scratch needed).
+    // NARROWER borrow contract than TextBlock's get_text: this rebuilds `sig_buf` on EVERY call, so the
+    // returned pointer is valid only until the NEXT `prism_textarea_get_text` call too, not just until
+    // the next mutating one.
+    var pos: usize = 0;
+    for (0..ta.num_lines) |ri| {
+        const line = ta.lineSlice(ri);
+        const room = ta.sig_buf.len -| pos;
+        const n = @min(line.len, room);
+        @memcpy(ta.sig_buf[pos..][0..n], line[0..n]);
+        pos += n;
+        if (ri + 1 < ta.num_lines and pos < ta.sig_buf.len) {
+            ta.sig_buf[pos] = '\n';
+            pos += 1;
+        }
+    }
+    ta.sig_len = pos;
+    op.* = ta.sig_buf[0..].ptr;
+    ol.* = pos;
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textarea_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.PrismSignal) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
+    const sn = cabi.signalOf(sig) orelse return cabi.PRISM_ERR_NULL;
+    if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
+    node.body.textarea.bindOutput(&sn.body.str);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textarea_unbind_output(c: ?*cabi.PrismControl) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
+    node.body.textarea.out_sig = null;
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textarea_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismActionFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
+    // TextArea.on_change carries NO value (unlike TextInput's) -- it reuses the existing prism_action_fn
+    // shape (control, user) via a dedicated generic void_cb slot, not the new prism_str_fn.
+    node.void_cb = fn_;
+    node.body.textarea.on_change = if (fn_ != null) cabi.onVoidChangeTrampoline else null;
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textarea_set_follow_tail(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
+    node.body.textarea.follow_tail = v != 0;
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_textarea_set_read_only(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
+    node.body.textarea.read_only = v != 0;
+    return cabi.PRISM_OK;
+}
+// ── Console (class B, 01M1ST0DP) — ConsoleTyped(64, 256, 256), the barrel default ─────────────────────
+pub export fn prism_console_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .console, .tree = tree, .body = .{ .console = prism.Console.init() } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+pub export fn prism_console_append(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .console) return cabi.PRISM_ERR_KIND;
+    if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
+    node.body.console.append(cabi.sliceOf(ptr, len));
+    return cabi.PRISM_OK;
+}
+pub export fn prism_console_appendline(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .console) return cabi.PRISM_ERR_KIND;
+    if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
+    node.body.console.appendLine(cabi.sliceOf(ptr, len));
+    return cabi.PRISM_OK;
+}
+pub export fn prism_console_line_count(c: ?*cabi.PrismControl, out_v: ?*u32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .console) return cabi.PRISM_ERR_KIND;
+    const out = out_v orelse return cabi.PRISM_ERR_NULL;
+    out.* = @intCast(node.body.console.lineCount());
+    return cabi.PRISM_OK;
+}
+pub export fn prism_console_get_line(c: ?*cabi.PrismControl, index: u32, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .console) return cabi.PRISM_ERR_KIND;
+    const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
+    const ol = out_len orelse return cabi.PRISM_ERR_NULL;
+    if (index >= node.body.console.lineCount()) return cabi.PRISM_ERR_ARG;
+    // Returns a slice DIRECTLY into the ring's own storage (no scratch copy, mirroring TextBlock's
+    // get_text) -- valid until the ring evicts this slot (max_lines further appendLine/appendLine-via-
+    // append-then-flush calls), a narrower but explicit staleness window than the tree-wide "next
+    // non-get call" rule, inherent to a fixed-capacity ring.
+    const line = node.body.console.lineSlice(@intCast(index));
+    op.* = if (line.len > 0) line.ptr else null;
+    ol.* = line.len;
+    return cabi.PRISM_OK;
+}
+pub export fn prism_console_flush(c: ?*cabi.PrismControl) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .console) return cabi.PRISM_ERR_KIND;
+    // Commits whatever `append` has accumulated in the partial head line as a complete entry, WITHOUT
+    // writing more text -- the only way to close a partial line from the C side (`appendline` itself
+    // always flushes an EXISTING partial as its OWN line first, per Console.appendLine's own doc comment,
+    // so it cannot be used to CONTINUE one).
+    node.body.console.flushLine();
+    return cabi.PRISM_OK;
+}
+pub export fn prism_console_scroll_up(c: ?*cabi.PrismControl, n: u32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .console) return cabi.PRISM_ERR_KIND;
+    node.body.console.scrollUp(@intCast(n));
+    return cabi.PRISM_OK;
+}
+pub export fn prism_console_scroll_down(c: ?*cabi.PrismControl, n: u32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .console) return cabi.PRISM_ERR_KIND;
+    node.body.console.scrollDown(@intCast(n));
+    return cabi.PRISM_OK;
+}
+pub export fn prism_console_set_prompt(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .console) return cabi.PRISM_ERR_KIND;
+    if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
+    // The prompt is a `[]const u8` prism itself keeps around (read every render) -- copy into the tree's
+    // general per-node buffer (str_buf; Console has no OTHER use for it) so it outlives the caller's
+    // buffer, same convention as TextBlock.set_text.
+    cabi.replaceBuf(u8, node.tree.galloc, &node.str_buf, cabi.sliceOf(ptr, len)) catch return cabi.PRISM_ERR_OOM;
+    node.body.console.prompt = node.str_buf.items;
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_console_on_submit(c: ?*cabi.PrismControl, fn_: ?cabi.PrismStrFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .console) return cabi.PRISM_ERR_KIND;
+    node.str_submit_cb = fn_;
+    node.body.console.on_submit = if (fn_ != null) cabi.onStrSubmitTrampoline else null;
+    return cabi.PRISM_OK;
+}
+// ── Repl (class B, 01M1ST0DP) — ReplTyped(64, 256, 256, 50, 256), the barrel default ──────────────────
+// OMITTED (report, not silently dropped): `on_eval` (`?*const fn(*Control, cmd: []const u8, ctx) ?[]const
+// u8`) returns DATA, a callback shape nothing in prism_c.h's vocabulary expresses (every existing CbKind
+// is a fire-and-forget void callback with a single value + user) -- exposing it needs a NEW convention
+// (e.g. the C callback writes into a caller-provided out buffer and returns a length) that is a real
+// design decision, not a mechanical extension; the popup-completion seam (`on_complete`/`on_candidates`/
+// `popup`/`popup_layer`) is Class C territory (CompletionPopup is on that roster, owned by a sibling
+// lane) -- neither is built here. Both are filed, not invented unreviewed (CLAUDE.md "defers are Scott's
+// call").
+pub export fn prism_repl_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .repl, .tree = tree, .body = .{ .repl = prism.Repl.init() } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+pub export fn prism_repl_append(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
+    node.body.repl.append(cabi.sliceOf(ptr, len));
+    return cabi.PRISM_OK;
+}
+pub export fn prism_repl_appendline(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
+    node.body.repl.appendLine(cabi.sliceOf(ptr, len));
+    return cabi.PRISM_OK;
+}
+pub export fn prism_repl_line_count(c: ?*cabi.PrismControl, out_v: ?*u32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    const out = out_v orelse return cabi.PRISM_ERR_NULL;
+    out.* = @intCast(node.body.repl.lineCount());
+    return cabi.PRISM_OK;
+}
+pub export fn prism_repl_set_prompt(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
+    cabi.replaceBuf(u8, node.tree.galloc, &node.str_buf, cabi.sliceOf(ptr, len)) catch return cabi.PRISM_ERR_OOM;
+    node.body.repl.setPrompt(node.str_buf.items);
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_repl_hist_count(c: ?*cabi.PrismControl, out_v: ?*u32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    const out = out_v orelse return cabi.PRISM_ERR_NULL;
+    out.* = @intCast(node.body.repl.histCount());
+    return cabi.PRISM_OK;
+}
+pub export fn prism_repl_get_hist(c: ?*cabi.PrismControl, index: u32, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
+    const ol = out_len orelse return cabi.PRISM_ERR_NULL;
+    if (index >= node.body.repl.histCount()) return cabi.PRISM_ERR_ARG;
+    const entry = node.body.repl.histSlice(@intCast(index));
+    op.* = if (entry.len > 0) entry.ptr else null;
+    ol.* = entry.len;
+    return cabi.PRISM_OK;
+}
+pub export fn prism_repl_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.PrismSignal) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    const sn = cabi.signalOf(sig) orelse return cabi.PRISM_ERR_NULL;
+    if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
+    node.body.repl.bindOutput(&sn.body.str);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_repl_unbind_output(c: ?*cabi.PrismControl) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    node.body.repl.out_sig = null;
+    return cabi.PRISM_OK;
+}
+// ── RadioButton (class D, 01M1ST0E4) ────────────────────────────────────────────────────────────────
+pub export fn prism_radiobutton_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize, index: u32, group: ?*cabi.PrismSignal) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (len > 0 and ptr == null) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    const sn = cabi.signalOf(group) orelse {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    };
+    if (sn.kind != .u32) {
+        tree.last_error = cabi.PRISM_ERR_KIND;
+        return null;
+    }
+    const label = cabi.copyToArena(tree, cabi.sliceOf(ptr, len)) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .radiobutton, .tree = tree, .body = .{ .radiobutton = prism.RadioButton.init(label, @as(usize, index), &sn.body.u32) } };
+    // Manual subscribe, NOT `RadioButton.bindGroup()` -- bindGroup calls the ASSERT-based
+    // `Signal.subscribe` (spec.zig's Bind doc / c-abi.md §6: the C ABI must use the bool-returning
+    // `trySubscribe`, never the assert-based path a real `bindX` calls, so a full signal is a status
+    // code here, never a panic).
+    if (!sn.body.u32.trySubscribe(&node.body.radiobutton.control, .visual)) {
+        tree.last_error = cabi.PRISM_ERR_FULL;
+        return null;
+    }
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        sn.body.u32.unsubscribe(&node.body.radiobutton.control);
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+pub export fn prism_radiobutton_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismU32Fn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .radiobutton) return cabi.PRISM_ERR_KIND;
+    // Reuses the existing usize-valued trampoline (Stepper/Pagination's shape) verbatim -- RadioButton's
+    // own on_change is ALSO `fn(*Control, selected: usize, ctx) void`.
+    node.u32_cb = fn_;
+    node.body.radiobutton.on_change = if (fn_ != null) cabi.onU32ChangeTrampoline else null;
+    return cabi.PRISM_OK;
+}
+pub export fn prism_radiobutton_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .radiobutton) return cabi.PRISM_ERR_KIND;
+    const col = cabi.checkedEnum(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
+    node.body.radiobutton.fg = col;
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+// ── RemotePane (class D, 01M1ST0E4) ─────────────────────────────────────────────────────────────────
+pub export fn prism_remotepane_new(t: ?*cabi.PrismTree, handle: u32, caps: ?[*]const u16, n: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (n > 0 and caps == null) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    // `RemotePane.init` takes `core.CapSet` (a `[]const u16` VALUE, held for the control's lifetime) --
+    // copy into the tree's arena FIRST (construction-time, set-once, never mutated after -- the same
+    // convention as a construction-time string/children array, not the mutable general-buffer path
+    // `prism_control_set_invoke_caps` uses for a REPEATEDLY-settable cap set).
+    const caps_copy = tree.arena.allocator().dupe(u16, cabi.sliceOfU16(caps, n)) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .remotepane, .tree = tree, .body = .{ .remotepane = prism.RemotePane.init(handle, .{ .held = caps_copy }) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+pub export fn prism_remotepane_set_projection(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .remotepane) return cabi.PRISM_ERR_KIND;
+    if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
+    // `setProjection` reconstructs synchronously into the pane's OWN fixed `[MAX_NODES]ReconNode` buffer
+    // (each ReconNode copies its own name/id/value into inline storage) -- `bytes` need not outlive the
+    // call, so no tree-owned copy is needed here (unlike the ctor's caps, which the control keeps).
+    node.body.remotepane.setProjection(cabi.sliceOf(ptr, len));
+    return cabi.PRISM_OK;
+}
+pub export fn prism_remotepane_is_truncated(c: ?*cabi.PrismControl, out_v: ?*u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .remotepane) return cabi.PRISM_ERR_KIND;
+    const out = out_v orelse return cabi.PRISM_ERR_NULL;
+    out.* = @intFromBool(node.body.remotepane.isTruncated());
+    return cabi.PRISM_OK;
+}
+// ── ScrollViewer (class D, 01M1ST0E4) ───────────────────────────────────────────────────────────────
+pub export fn prism_scrollviewer_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const child = cabi.parentOneChild(tree, child_h) catch |err| {
+        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        return null;
+    };
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    // ScrollViewer.init is INFALLIBLE (`fn init(alloc, child) ScrollViewer`, no `!`) -- the task
+    // hypothesis of a `PRISM_ERR_OOM` ctor path was wrong; there is none. The allocator is the tree's
+    // GENERAL allocator (`tree.galloc`), NOT the arena: `scratch` (the off-screen child-render Surface)
+    // is grown/replaced across frames exactly like every other MUTABLE tree-owned buffer (c-abi.md §3),
+    // and an arena bump-allocator would never reclaim a stale scratch on resize, ballooning per frame.
+    node.* = .{ .kind = .scrollviewer, .tree = tree, .body = .{ .scrollviewer = prism.ScrollViewer.init(tree.galloc, child) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+pub export fn prism_scrollviewer_set_scroll(c: ?*cabi.PrismControl, x: u16, y: u16) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .scrollviewer) return cabi.PRISM_ERR_KIND;
+    node.body.scrollviewer.setScroll(x, y);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_scrollviewer_ensure_visible(c: ?*cabi.PrismControl, y: u16, h: u16) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .scrollviewer) return cabi.PRISM_ERR_KIND;
+    node.body.scrollviewer.ensureVisible(y, h);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_scrollviewer_set_show_scrollbar(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .scrollviewer) return cabi.PRISM_ERR_KIND;
+    node.body.scrollviewer.show_scrollbar = v != 0;
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
 }

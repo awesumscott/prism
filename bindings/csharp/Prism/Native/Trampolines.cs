@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using Prism.Controls;
 
 namespace Prism.Native;
@@ -205,6 +206,57 @@ internal static unsafe class Trampolines
     public static delegate* unmanaged[Cdecl]<nint, byte, nint, void> ColorFn => &ColorChanged;
 
     public static delegate* unmanaged[Cdecl]<nint, void> TickFn => &Tick;
+
+    // ── class B str-valued hooks (01M1ST0DP, ABI minor 3: prism_str_fn) ───────────────────────────────
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void StrChanged(nint control, byte* ptr, nuint len, nint user)
+    {
+        Control? ctrl = null;
+        try
+        {
+            var target = GCHandle.FromIntPtr(user).Target;
+            ctrl = target as Control;
+            var value = len == 0 ? string.Empty : Encoding.UTF8.GetString(ptr, (int)len);
+            (target as IStrChanged)?.RaiseStrChanged(value);
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                ctrl?.Tree.Park(ex); // R2: Park can itself throw — see DispatchAction's comment
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    public static delegate* unmanaged[Cdecl]<nint, byte*, nuint, nint, void> StrChangedFn => &StrChanged;
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void StrSubmit(nint control, byte* ptr, nuint len, nint user)
+    {
+        Control? ctrl = null;
+        try
+        {
+            var target = GCHandle.FromIntPtr(user).Target;
+            ctrl = target as Control;
+            var value = len == 0 ? string.Empty : Encoding.UTF8.GetString(ptr, (int)len);
+            (target as IStrSubmit)?.RaiseStrSubmit(value);
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                ctrl?.Tree.Park(ex);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    public static delegate* unmanaged[Cdecl]<nint, byte*, nuint, nint, void> StrSubmitFn => &StrSubmit;
 }
 
 /// <summary>Implemented by a wrapper control whose native `on_change` carries an f32 value (Slider,
@@ -235,4 +287,20 @@ internal interface IUInt8PairChanged
 internal interface IColorChanged
 {
     void RaiseChanged(Color value);
+}
+
+/// <summary>Implemented by a wrapper control whose native on_change carries a str value (TextInput) —
+/// `Trampolines.StrChanged` dispatches to this after decoding the (ptr, len) to a managed string
+/// (01M1ST0DP, ABI minor 3).</summary>
+internal interface IStrChanged
+{
+    void RaiseStrChanged(string value);
+}
+
+/// <summary>Implemented by a wrapper control whose native on_submit carries a str value (TextInput,
+/// Console) — a SEPARATE interface from <see cref="IStrChanged"/> (not the same method name) because
+/// TextInput needs BOTH hooks active on the SAME managed object simultaneously.</summary>
+internal interface IStrSubmit
+{
+    void RaiseStrSubmit(string value);
 }

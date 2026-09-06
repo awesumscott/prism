@@ -49,7 +49,7 @@ pub const PRISM_ERR_TOO_SMALL: i32 = -10;
 pub const PRISM_ERR_IO: i32 = -11;
 
 pub const PRISM_ABI_MAJOR: u32 = 1;
-pub const PRISM_ABI_MINOR: u32 = 3; // §12: 7 class-C descriptor-array controls + ArgKind.items_str/items_struct/items_track are additive (01M1ST0DX, c-abi.md §10a)
+pub const PRISM_ABI_MINOR: u32 = 4; // §12: 7 class-C descriptor-array controls + ArgKind.items_str/items_struct/items_track (01M1ST0DX); class B+D hand adapters + prism_str_fn + prism_tag_new_closable (01M1ST0DP/E4) are additive
 pub const PRISM_MAX_ACTIONS: usize = 4;
 pub const PRISM_CAP_PUBLIC: u16 = 0;
 pub const PRISM_SEM_FLAG_TRUNCATED: u8 = 0x01;
@@ -81,6 +81,11 @@ pub const PrismU8U8Fn = *const fn (?*PrismControl, u8, u8, ?*anyopaque) callconv
 /// this direction needs no `checkedEnum` check: the value is a real Zig enum already (produced
 /// internally by the control), so the trampoline just `@intFromEnum`s it.
 pub const PrismU8EnumFn = *const fn (?*PrismControl, u8, ?*anyopaque) callconv(.c) void;
+/// New in ABI minor 3 (01M1ST0DP): the on_change/on_submit shape for a str-VALUED hook (TextInput's
+/// on_change/on_submit, Console's on_submit) — `(control, ptr, len, user)`, the same never-NUL-terminated
+/// `(ptr, len)` UTF-8 convention every string crosses the boundary with (c-abi.md §3). `ptr` is NULL when
+/// `len == 0` (an empty string), matching `sliceOf`'s own convention on the way IN.
+pub const PrismStrFn = *const fn (?*PrismControl, ?[*]const u8, usize, ?*anyopaque) callconv(.c) void;
 pub const PrismTickFn = *const fn (?*anyopaque) callconv(.c) void;
 
 /// `PrismRunOptions` (prism_c.h): opens with `struct_size` so a field can be added later without an ABI
@@ -353,6 +358,38 @@ pub fn onU8EnumChangeTrampoline(_: *prism.Control, value: prism.Color, ctx: ?*an
     cb(@ptrCast(node), @intFromEnum(value), node.user);
 }
 
+/// The str-valued trampoline for a control's PRIMARY str hook (TextInput's on_change, the only current
+/// `str_cb` consumer) — new in ABI minor 3. Recovers the Node from `ctx`, forwards `(control, ptr, len,
+/// user)`; `ptr` is null for an empty string, matching every other string export's convention.
+pub fn onStrChangeTrampoline(_: *prism.Control, text: []const u8, ctx: ?*anyopaque) void {
+    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const cb = node.str_cb orelse return;
+    node.tree.in_callback += 1;
+    defer node.tree.in_callback -= 1;
+    cb(@ptrCast(node), if (text.len > 0) text.ptr else null, text.len, node.user);
+}
+/// The str-valued trampoline for a control's SECONDARY str hook (TextInput's on_submit, Console's
+/// on_submit) — a SEPARATE Node field (`str_submit_cb`) from `onStrChangeTrampoline`'s `str_cb` because
+/// TextInput needs BOTH hooks active on the SAME node simultaneously; new in ABI minor 3.
+pub fn onStrSubmitTrampoline(_: *prism.Control, text: []const u8, ctx: ?*anyopaque) void {
+    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const cb = node.str_submit_cb orelse return;
+    node.tree.in_callback += 1;
+    defer node.tree.in_callback -= 1;
+    cb(@ptrCast(node), if (text.len > 0) text.ptr else null, text.len, node.user);
+}
+/// The value-less trampoline (TextArea's on_change, which carries no data unlike TextInput's) — reuses
+/// the existing `prism_action_fn` shape via a dedicated generic slot (`void_cb`) rather than adding a new
+/// C typedef for a callback prism_c.h already has a shape for; new in ABI minor 3.
+pub fn onVoidChangeTrampoline(c: *prism.Control, ctx: ?*anyopaque) void {
+    _ = c;
+    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const cb = node.void_cb orelse return;
+    node.tree.in_callback += 1;
+    defer node.tree.in_callback -= 1;
+    cb(@ptrCast(node), node.user);
+}
+
 /// Per-iteration `on_tick` trampoline for `prism_tree_run` — `prism_app.Options.on_tick` is a plain-Zig
 /// fn pointer, so a `prism_tick_fn` (callconv(.c)) cannot be stored there directly; this wraps it.
 fn tickTrampoline(ctx: ?*anyopaque) void {
@@ -460,6 +497,12 @@ pub const Tree = struct {
             n.name_buf.deinit(self.galloc);
             n.id_buf.deinit(self.galloc);
             n.invoke_caps_buf.deinit(self.galloc);
+            // ScrollViewer's `scratch` Surface lives on `galloc` (c-abi.md §3), not the arena this loop's
+            // siblings free wholesale below -- 01M1ST0E4: ScrollViewer.deinit() (no-arg; it frees via its
+            // OWN stored `self.alloc`, which the ctor set to `tree.galloc`) must be called per-node or
+            // its scratch buffer leaks past this Tree's lifetime (a real leak `std.testing.allocator`
+            // catches, since there is no per-control free in this ABI to call it from elsewhere).
+            if (n.kind == .scrollviewer) n.body.scrollviewer.deinit();
         }
         self.node_list.deinit(self.galloc);
         for (self.signal_list.items) |s| s.str_buf.deinit(self.galloc);
@@ -717,6 +760,39 @@ pub export fn prism_signal_f32_get(s: ?*PrismSignal, out_v: ?*f32) callconv(.c) 
     const out = out_v orelse return PRISM_ERR_NULL;
     out.* = node.body.f32.get();
     return PRISM_OK;
+}
+
+// ── Tag's second ctor variant (class D, 01M1ST0E4) ─────────────────────────────────────────────────
+// `Tag.initClosable` is a SECOND constructor on the already-tabled MECHANICAL `tag` entry (kind_tag
+// already registered by spec.zig's plain `Tag.init` row) -- no new Kind/Node.body arm is needed, so this
+// is a hand export placed directly beside the mechanical table (`generated.zig`) rather than a new
+// `frozen` spec entry. `Tag.onKey` invokes `close_action.handler` DIRECTLY (bypassing the generic
+// `control.actions` walk `invokeAction`/`prism_control_invoke` use), so `addAction` below ALSO points
+// `control.actions[0]` at the SAME trampoline + C callback -- the keyboard path and the agent-invoke
+// path converge on one callback instead of silently diverging.
+pub export fn prism_tag_new_closable(t: ?*PrismTree, ptr: ?[*]const u8, len: usize, cap: u16, fn_: ?PrismActionFn) callconv(.c) ?*PrismControl {
+    const tree = treeOf(t) orelse return null;
+    if (len > 0 and ptr == null) {
+        tree.last_error = PRISM_ERR_NULL;
+        return null;
+    }
+    const label = copyToArena(tree, sliceOf(ptr, len)) catch {
+        tree.last_error = PRISM_ERR_OOM;
+        return null;
+    };
+    const node = tree.arena.allocator().create(generated.Node) catch {
+        tree.last_error = PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .tag, .tree = tree, .body = .{ .tag = prism.Tag.initClosable(label, .{ .verb = .invoke, .cap = cap, .handler = if (fn_ != null) trampolines[0] else null }) } };
+    node.control().ctx = node;
+    _ = addAction(node, @intFromEnum(prism.Verb.invoke), cap, fn_);
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = PRISM_OK;
+    return @ptrCast(node);
 }
 
 // ── the headless seam (c-abi.md §9) ────────────────────────────────────────────────────────────────

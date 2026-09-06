@@ -37,13 +37,15 @@ backends/     terminal — the `prism_terminal` runtime (Terminal dispatcher + t
               win32 — the `prism_win32` native-widget backend (USER32): window/title bar + `present`
                 maps leaf controls → STATIC/BUTTON child HWNDs (layout controls just position them)
 cabi/         the C ABI (`prism_c` module → libprism_c.so / prism_c.dll, the `cabi` build step): every
-                function in `include/prism_c.h` — 43 controls in `spec.zig`'s table (TextBlock/Button/
-                Checkbox/StackPanel/Border frozen from slice 1, 31 more class-A generated, + 7 class-C
+                function in `include/prism_c.h` — 50 controls in `spec.zig`'s table (TextBlock/Button/
+                Checkbox/StackPanel/Border frozen from slice 1, 31 more class-A generated, 7 class-C
                 descriptor-array controls — ComboBox/CompletionPopup/StatusBar/PropertyGrid/RichText/
-                TabControl/Grid — via the `items_str`/`items_struct`/`items_track` ArgKinds), the four
-                signal kinds, the headless
-                layout/frame/row_text/key/semantic seam, and `prism_tree_run` over `run_app.zig`'s
-                `runRoot`. `cabi_test.zig` (hand-ported + per-fix host-unit tests) and `generated_test.zig`
+                TabControl/Grid — via the `items_str`/`items_struct`/`items_track` ArgKinds, + 7 more
+                hand-adapted controls — TextInput/TextArea/Console/Repl class B, RadioButton/RemotePane/
+                ScrollViewer class D, 01M1ST0DP/E4 — plus Tag's second `initClosable` ctor variant), the
+                four signal kinds, the headless layout/frame/row_text/key/semantic seam, and
+                `prism_tree_run` over `run_app.zig`'s `runRoot`. `cabi_test.zig` (hand-ported + per-fix +
+                class-C + hand-adapter host-unit tests) and `generated_test.zig`
                 (mechanical per-control tests) are pulled into `cabi.zig`'s `test {}` block.
                 `generated.zig` + the header + the C# `NativeMethods.Generated.cs`/wrapper classes +
                 `generated_test.zig` are produced from `spec.zig` by `tools/gen-cabi.zig` (`zig build

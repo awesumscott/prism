@@ -89,7 +89,11 @@ registered on that control receives `(PrismControl*, user)`. Multiple actions on
 one `user` (the C# wrapper is the `user` — a `GCHandle` to the managed control object — and dispatches
 per verb inside). prism's `Control.ctx` points at the `Node`, so the Zig-side trampoline installed as
 `Action.handler` finds the `Node`, then the C callback and `user`. Callback types are exactly the ones
-prism already has: `action_fn(control, user)`, `bool_fn(control, uint8_t, user)`, `tick_fn(user)`.
+prism already has: `action_fn(control, user)`, `bool_fn(control, uint8_t, user)`, `tick_fn(user)`, plus
+`u32_fn`/`f32_fn`/`u8u8_fn`/`u8enum_fn` for the class-A on_change shapes and `str_fn(control, const
+uint8_t* ptr, size_t len, user)` (01M1ST0DP) for a str-VALUED hook (TextInput's on_change/on_submit,
+Console's on_submit) — the same never-NUL-terminated `(ptr, len)` convention every string crosses the
+boundary with (§3); `ptr` is NULL when `len == 0`.
 `MAX_ACTIONS` per control is a fixed small number (4); a control needing more is a design smell prism
 does not have.
 
@@ -233,17 +237,32 @@ clamp, so a foreign caller (including across this very ABI) setting the signal o
 range crashed `selectedText`'s `items[...]` read. Fixed to clamp exactly like `setIndex`'s own
 direct-write path already did (`combo_box.zig`).
 
-Class B (TextInput/TextArea/Console/Repl) needs a hand adapter (a fixed-capacity inline buffer +
-key-handling, not a settable field); class D (RadioButton/Tag.initClosable/RemotePane/ScrollViewer)
-needs hand adapters; 6 remaining class-C controls — Accordion/TreeView (a MUTABLE, retained arena copy:
-their own init WRITES BACK into the slice), List/TableView (need an allocator at init), Breadcrumb/
-TableView columns/ContextMenu (descriptors carrying fn pointers + caps, needing a per-item
-index-carrying callback) — need hand adapters beyond `items_str`/`items_struct`/`items_track`. Also
-omitted within the 7 landed controls: CompletionPopup's `on_accept` (a `(ctx, []const u8)` shape needing
-a `prism_str_fn`-style callback), StatusBar's `initWidths` (a parallel panes+widths ctor, a distinct
-`ctor_fn` from the landed `init(panes)`), PropertyGrid's `selected` setter (no `setSelected` method
-exists — a plain `?usize` field) and `on_commit` (a `(row, new_value)` payload no `CbKind` fits). See
-`docs/TODO.md` (arc 01M1SKR9W) and 01M1SZMYSK for the filed follow-ons.
+**01M1ST0DP/01M1ST0E4 (this wave) landed class B and class D** — TextInput/TextArea/Console/Repl (class
+B) and RadioButton/RemotePane/ScrollViewer (class D), kind_tags 43-49 — as `frozen = true` entries whose
+`ctor`/setters/binds/callbacks are empty (their real ctor-arg shapes, or their real editing behavior,
+have no accurate rendering in the mechanical vocabulary) and whose real export bodies are hand-written
+`tools/frozen/<name>.zig.txt` templates, exactly like the five slice-1 controls. `Tag.initClosable` (a
+second ctor variant on the already-tabled `tag` entry) needed no new Kind — it is a hand export placed
+directly in `cabi.zig` instead. This wave also landed a new callback typedef (`prism_str_fn`, a str-valued
+on_change/on_submit: TextInput's on_change/on_submit, Console's on_submit) and two generic Node scratch
+fields (`str_submit_cb`, `void_cb`) shared across the hand-adapted kinds — PRISM_ABI_MINOR 3→4, 130→178
+exports.
+
+Considered but NOT wired: CompletionPopup's `on_accept` (`?*const fn(?*anyopaque, []const u8) void` —
+NO `*Control` first parameter, unlike every `CbKind` shape AND unlike `prism_str_fn`'s own signature; it
+would need its own bespoke callback convention, not a drop-in reuse, and CompletionPopup's spec entry is
+class C's region) — left to 01M1SZMYSK rather than invented unreviewed. Repl's `on_eval` (returns data —
+no `CbKind` shape expresses that) and the popup-completion seam (Class C's CompletionPopup) are likewise
+hand-adapter omissions, not built here — see `tools/frozen/repl.zig.txt`'s header comment.
+
+50 controls total in `spec.zig`'s table. 6 remaining class-C controls — Accordion/TreeView (a MUTABLE,
+retained arena copy: their own init WRITES BACK into the slice), List/TableView (need an allocator at
+init), Breadcrumb/TableView columns/ContextMenu (descriptors carrying fn pointers + caps, needing a
+per-item index-carrying callback) — need hand adapters beyond `items_str`/`items_struct`/`items_track`.
+Also omitted within the 7 landed class-C controls: StatusBar's `initWidths` (a parallel panes+widths
+ctor, a distinct `ctor_fn` from the landed `init(panes)`), PropertyGrid's `selected` setter (no
+`setSelected` method exists — a plain `?usize` field) and `on_commit` (a `(row, new_value)` payload no
+`CbKind` fits). See `docs/TODO.md` (arc 01M1SKR9W) and 01M1SZMYSK for the filed follow-ons.
 
 Two BUGs found by a review of the landed slice (01M1SQ5S3P) became TEMPLATE rules, not one-off patches:
 every bind/unbind shim invalidates at its declared level immediately (a bind after layout must repaint,

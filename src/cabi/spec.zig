@@ -15,17 +15,26 @@
 //! names, PLUS `CbKind.u8_u8`/`u8_enum` (new in this wave) for TimePicker's two-value and ColorPicker's
 //! enum-valued `on_change`. 36 controls total (the full class-A census).
 //!
-//! 01M1ST0DX (this wave) added 7 class-C **descriptor-array** controls — ComboBox, CompletionPopup,
-//! StatusBar, PropertyGrid, RichText, TabControl, Grid (kind_tags 36-42) — via three NEW `ArgKind`
-//! members: `items_str` (an arena-copied `[]const []const u8`), `items_struct` (an arena-copied,
-//! per-field-converted array into a real Zig struct, via a generated `Prism<desc_name>` mirror),
-//! `items_track` (Grid's own escape hatch for its `Track` tagged union). 43 controls total in this table.
-//! Class B (TextInput/TextArea/Console/Repl), class D (RadioButton/Tag.initClosable/RemotePane/
-//! ScrollViewer), and 6 remaining class-C controls (Accordion/TreeView/List/TableView/Breadcrumb/
-//! ContextMenu — each needs a MUTABLE retained arena copy, an allocator, or a fn-pointer+cap descriptor
-//! the table's vocabulary doesn't express) are NOT in this table — see 01M1SZMYSK for the per-control
-//! reason each is out, plus the smaller omissions within the 7 landed controls (CompletionPopup.on_accept,
-//! StatusBar.initWidths, PropertyGrid.selected/on_commit).
+//! 01M1ST0DX added 7 class-C **descriptor-array** controls — ComboBox, CompletionPopup, StatusBar,
+//! PropertyGrid, RichText, TabControl, Grid (kind_tags 36-42) — via three NEW `ArgKind` members:
+//! `items_str` (an arena-copied `[]const []const u8`), `items_struct` (an arena-copied, per-field-
+//! converted array into a real Zig struct, via a generated `Prism<desc_name>` mirror), `items_track`
+//! (Grid's own escape hatch for its `Track` tagged union).
+//!
+//! 01M1ST0DP/01M1ST0E4 (this wave) added class B (TextInput/TextArea/Console/Repl) and class D
+//! (RadioButton/RemotePane/ScrollViewer) as FROZEN entries (kind_tags 43-49) — their `ctor`/setters/
+//! binds/callbacks are empty (their real ctor-arg shapes — a `*Signal(usize)`, a `CapSet`, an
+//! `Allocator` — have no `ArgKind` rendering) and their real export bodies live in
+//! `tools/frozen/<name>.zig.txt`, spliced in exactly like the five slice-1 controls. `Tag.initClosable`
+//! (a second ctor variant on the already-tabled mechanical `tag` entry) is a hand export in `cabi.zig`
+//! directly — it needs no new Kind, so it never touches this table.
+//!
+//! 50 controls total in this table. 6 remaining class-C controls (Accordion/TreeView/List/TableView/
+//! Breadcrumb/ContextMenu — each needs a MUTABLE retained arena copy, an allocator, or a fn-pointer+cap
+//! descriptor the table's vocabulary doesn't express) are NOT in this table — see 01M1SZMYSK for the
+//! per-control reason each is out, plus the smaller omissions within the 7 landed class-C controls
+//! (CompletionPopup.on_accept, StatusBar.initWidths, PropertyGrid.selected/on_commit) and within the
+//! class B/D hand adapters (Repl.on_eval, the popup-completion seam — see `tools/frozen/repl.zig.txt`).
 
 const std = @import("std");
 const prism = @import("prism");
@@ -449,6 +458,27 @@ pub const specs = [_]ControlSpec{
             .{ .name = "col", .kind = .u16 },
         } },
     } },
+
+    // ── class B (hand adapters, 01M1ST0DP) — TextInput/TextArea/Console/Repl at their barrel-default
+    // instantiations. Each is a fixed-capacity inline buffer + real key-handling, not table-mechanical
+    // (a settable FIELD is what the mechanical Setter/Bind/Callback vocabulary expresses; these controls
+    // need multi-step editing behavior no single setter call can replicate). `ctor = &.{}` here is
+    // ACCURATE, not a placeholder: all four real ctors (`.init()`) are genuinely zero-arg — the frozen
+    // template supplies the real body; this entry exists only to register the Kind + Node.body arm and
+    // pass the generator's `@hasDecl(Type, "init")` comptime check.
+    .{ .name = "textinput", .Type = prism.TextInput, .kind_tag = 43, .frozen = true, .ctor = &.{} },
+    .{ .name = "textarea", .Type = prism.TextArea, .kind_tag = 44, .frozen = true, .ctor = &.{} },
+    .{ .name = "console", .Type = prism.Console, .kind_tag = 45, .frozen = true, .ctor = &.{} },
+    .{ .name = "repl", .Type = prism.Repl, .kind_tag = 46, .frozen = true, .ctor = &.{} },
+
+    // ── class D (hand adapters, 01M1ST0E4) — a ctor-arg shape the table's ArgKind vocabulary cannot
+    // express: a *Signal(usize) at construction (RadioButton), a CapSet (RemotePane), an Allocator + a
+    // child control (ScrollViewer). `ctor = &.{}` here does NOT claim these are zero-arg (they are not);
+    // it means the real signature has no accurate ArgKind rendering, so it is left for the frozen
+    // template alone to implement — same convention as class B above.
+    .{ .name = "radiobutton", .Type = prism.RadioButton, .kind_tag = 47, .frozen = true, .ctor = &.{} },
+    .{ .name = "remotepane", .Type = prism.RemotePane, .kind_tag = 48, .frozen = true, .ctor = &.{} },
+    .{ .name = "scrollviewer", .Type = prism.ScrollViewer, .kind_tag = 49, .frozen = true, .ctor = &.{} },
 };
 
 comptime {

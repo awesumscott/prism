@@ -1,0 +1,87 @@
+// ── Repl (class B, 01M1ST0DP) — ReplTyped(64, 256, 256, 50, 256), the barrel default ──────────────────
+// OMITTED (report, not silently dropped): `on_eval` (`?*const fn(*Control, cmd: []const u8, ctx) ?[]const
+// u8`) returns DATA, a callback shape nothing in prism_c.h's vocabulary expresses (every existing CbKind
+// is a fire-and-forget void callback with a single value + user) -- exposing it needs a NEW convention
+// (e.g. the C callback writes into a caller-provided out buffer and returns a length) that is a real
+// design decision, not a mechanical extension; the popup-completion seam (`on_complete`/`on_candidates`/
+// `popup`/`popup_layer`) is Class C territory (CompletionPopup is on that roster, owned by a sibling
+// lane) -- neither is built here. Both are filed, not invented unreviewed (CLAUDE.md "defers are Scott's
+// call").
+pub export fn prism_repl_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .repl, .tree = tree, .body = .{ .repl = prism.Repl.init() } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+pub export fn prism_repl_append(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
+    node.body.repl.append(cabi.sliceOf(ptr, len));
+    return cabi.PRISM_OK;
+}
+pub export fn prism_repl_appendline(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
+    node.body.repl.appendLine(cabi.sliceOf(ptr, len));
+    return cabi.PRISM_OK;
+}
+pub export fn prism_repl_line_count(c: ?*cabi.PrismControl, out_v: ?*u32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    const out = out_v orelse return cabi.PRISM_ERR_NULL;
+    out.* = @intCast(node.body.repl.lineCount());
+    return cabi.PRISM_OK;
+}
+pub export fn prism_repl_set_prompt(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
+    cabi.replaceBuf(u8, node.tree.galloc, &node.str_buf, cabi.sliceOf(ptr, len)) catch return cabi.PRISM_ERR_OOM;
+    node.body.repl.setPrompt(node.str_buf.items);
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_repl_hist_count(c: ?*cabi.PrismControl, out_v: ?*u32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    const out = out_v orelse return cabi.PRISM_ERR_NULL;
+    out.* = @intCast(node.body.repl.histCount());
+    return cabi.PRISM_OK;
+}
+pub export fn prism_repl_get_hist(c: ?*cabi.PrismControl, index: u32, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
+    const ol = out_len orelse return cabi.PRISM_ERR_NULL;
+    if (index >= node.body.repl.histCount()) return cabi.PRISM_ERR_ARG;
+    const entry = node.body.repl.histSlice(@intCast(index));
+    op.* = if (entry.len > 0) entry.ptr else null;
+    ol.* = entry.len;
+    return cabi.PRISM_OK;
+}
+pub export fn prism_repl_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.PrismSignal) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    const sn = cabi.signalOf(sig) orelse return cabi.PRISM_ERR_NULL;
+    if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
+    node.body.repl.bindOutput(&sn.body.str);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_repl_unbind_output(c: ?*cabi.PrismControl) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    node.body.repl.out_sig = null;
+    return cabi.PRISM_OK;
+}

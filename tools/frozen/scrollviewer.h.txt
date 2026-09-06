@@ -1,0 +1,6 @@
+/* ── ScrollViewer (class D hand adapter, 01M1ST0E4) — child is parented like Border/GroupBox/Card ──── */
+PrismControl* prism_scrollviewer_new(PrismTree* t, PrismControl* child);
+int32_t       prism_scrollviewer_set_scroll(PrismControl* c, uint16_t x, uint16_t y);
+int32_t       prism_scrollviewer_ensure_visible(PrismControl* c, uint16_t y, uint16_t h);
+int32_t       prism_scrollviewer_set_show_scrollbar(PrismControl* c, uint8_t show);
+

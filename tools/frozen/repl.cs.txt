@@ -1,0 +1,27 @@
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_repl_new(nint t);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_append(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_appendline(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_line_count(nint c, uint* out_count);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_set_prompt(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_hist_count(nint c, uint* out_count);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_get_hist(nint c, uint index, byte** out_ptr, nuint* out_len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_bind_output(nint c, nint str_sig);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_unbind_output(nint c);
+

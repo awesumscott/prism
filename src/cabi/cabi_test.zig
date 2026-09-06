@@ -761,6 +761,527 @@ test "cabi: prism_tree_request_quit refuses PRISM_ERR_STATE when the tree isn't 
     try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_tree_request_quit(t));
 }
 
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+// ── class B hand adapters (01M1ST0DP): TextInput / TextArea / Console / Repl ─────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+
+test "cabi: textinput get_text/set_text round trip; over-capacity write is PRISM_ERR_ARG" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const ti = generated.prism_textinput_new(t).?;
+    var out_ptr: ?[*]const u8 = null;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_get_text(ti, &out_ptr, &out_len));
+    try testing.expectEqual(@as(usize, 0), out_len);
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_text(ti, "hello", 5));
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_get_text(ti, &out_ptr, &out_len));
+    try testing.expectEqualStrings("hello", out_ptr.?[0..out_len]);
+    const big: [300]u8 = [_]u8{'x'} ** 300;
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textinput_set_text(ti, &big, 300));
+}
+
+test "cabi: textinput wrong-kind handle returns PRISM_ERR_KIND on every typed export" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textinput_set_text(other, "a", 1));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textinput_get_text(other, null, null));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textinput_bind_output(other, null));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textinput_unbind_output(other));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textinput_on_change(other, null));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textinput_on_submit(other, null));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textinput_set_mask(other, 1));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textinput_set_multiline(other, 1));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textinput_set_fg(other, 0));
+}
+
+var g_ti_submit_hits: u32 = 0;
+var g_ti_submit_buf: [64]u8 = undefined;
+var g_ti_submit_len: usize = 0;
+fn onTiSubmit(_: ?*PrismControl, ptr: ?[*]const u8, len: usize, _: ?*anyopaque) callconv(.c) void {
+    g_ti_submit_hits += 1;
+    g_ti_submit_len = len;
+    if (len > 0) @memcpy(g_ti_submit_buf[0..len], ptr.?[0..len]);
+}
+
+test "cabi: typing through prism_tree_key inserts at caret; Enter fires the submit callback with the typed bytes" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const ti = generated.prism_textinput_new(t).?;
+    var items = [_]?*PrismControl{ti};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 'a', &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 'b', &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    var out_ptr: ?[*]const u8 = null;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_get_text(ti, &out_ptr, &out_len));
+    try testing.expectEqualStrings("ab", out_ptr.?[0..out_len]);
+
+    g_ti_submit_hits = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_on_submit(ti, onTiSubmit));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(@as(u32, 1), g_ti_submit_hits);
+    try testing.expectEqualStrings("ab", g_ti_submit_buf[0..g_ti_submit_len]);
+}
+
+var g_ti_change_hits: u32 = 0;
+fn onTiChange(_: ?*PrismControl, _: ?[*]const u8, _: usize, _: ?*anyopaque) callconv(.c) void {
+    g_ti_change_hits += 1;
+}
+
+test "cabi: textinput on_change fires on every edit" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const ti = generated.prism_textinput_new(t).?;
+    g_ti_change_hits = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_on_change(ti, onTiChange));
+    var items = [_]?*PrismControl{ti};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 'z', &consumed));
+    try testing.expectEqual(@as(u32, 1), g_ti_change_hits);
+}
+
+test "cabi: textinput bind_output writes the outbound signal on every edit; unbind stops it" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const ti = generated.prism_textinput_new(t).?;
+    const sig = cabi.prism_signal_str_new(t, "", 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_bind_output(ti, sig));
+    var items = [_]?*PrismControl{ti};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 'q', &consumed));
+    var out_ptr: ?[*]const u8 = null;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_get(sig, &out_ptr, &out_len));
+    try testing.expectEqualStrings("q", out_ptr.?[0..out_len]);
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_unbind_output(ti));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 'r', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_get(sig, &out_ptr, &out_len));
+    try testing.expectEqualStrings("q", out_ptr.?[0..out_len]); // unchanged after unbind
+}
+
+test "cabi: textinput set_mask/set_fg accept valid input; set_fg rejects a garbage tag" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const ti = generated.prism_textinput_new(t).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_text(ti, "hi", 2));
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_mask(ti, 1));
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_fg(ti, @intFromEnum(prism.Color.red)));
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textinput_set_fg(ti, 250));
+}
+
+test "cabi: textarea set_text/get_text round trip across lines; an over-long line is PRISM_ERR_ARG and leaves prior content untouched" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const ta = generated.prism_textarea_new(t).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_set_text(ta, "one\ntwo\nthree", 13));
+    var out_ptr: ?[*]const u8 = null;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
+    try testing.expectEqualStrings("one\ntwo\nthree", out_ptr.?[0..out_len]);
+
+    const too_long: [200]u8 = [_]u8{'y'} ** 200;
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textarea_set_text(ta, &too_long, 200));
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
+    try testing.expectEqualStrings("one\ntwo\nthree", out_ptr.?[0..out_len]);
+}
+
+test "cabi: textarea set_text with too many lines is PRISM_ERR_ARG" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const ta = generated.prism_textarea_new(t).?;
+    const text = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17"; // 17 lines > max_lines (16)
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textarea_set_text(ta, text, text.len));
+}
+
+var g_ta_change_hits: u32 = 0;
+fn onTaChange(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
+    g_ta_change_hits += 1;
+}
+
+test "cabi: textarea on_change fires (no value -- read the edit back via get_text); bind_output writes on edit" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const ta = generated.prism_textarea_new(t).?;
+    const sig = cabi.prism_signal_str_new(t, "", 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_bind_output(ta, sig));
+    g_ta_change_hits = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_on_change(ta, onTaChange));
+    var items = [_]?*PrismControl{ta};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 'z', &consumed));
+    try testing.expectEqual(@as(u32, 1), g_ta_change_hits);
+    var out_ptr: ?[*]const u8 = null;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
+    try testing.expectEqualStrings("z", out_ptr.?[0..out_len]);
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_get(sig, &out_ptr, &out_len));
+    try testing.expectEqualStrings("z", out_ptr.?[0..out_len]);
+}
+
+test "cabi: textarea set_follow_tail/set_read_only accept a bool; wrong-kind is PRISM_ERR_KIND" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const ta = generated.prism_textarea_new(t).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_set_follow_tail(ta, 1));
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_set_read_only(ta, 1));
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textarea_set_follow_tail(other, 1));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textarea_set_read_only(other, 1));
+}
+
+test "cabi: console append/appendline + line_count/get_line; get_line past the end is PRISM_ERR_ARG" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const con = generated.prism_console_new(t).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_console_appendline(con, "first", 5));
+    try testing.expectEqual(PRISM_OK, generated.prism_console_appendline(con, "second", 6));
+    var count: u32 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_console_line_count(con, &count));
+    try testing.expectEqual(@as(u32, 2), count);
+    var out_ptr: ?[*]const u8 = null;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_console_get_line(con, 0, &out_ptr, &out_len));
+    try testing.expectEqualStrings("first", out_ptr.?[0..out_len]);
+    try testing.expectEqual(PRISM_OK, generated.prism_console_get_line(con, 1, &out_ptr, &out_len));
+    try testing.expectEqualStrings("second", out_ptr.?[0..out_len]);
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_console_get_line(con, 2, &out_ptr, &out_len));
+}
+
+test "cabi: console append accumulates a partial line; flush commits it WITHOUT writing more text" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const con = generated.prism_console_new(t).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_console_append(con, "sec", 3));
+    try testing.expectEqual(PRISM_OK, generated.prism_console_append(con, "ond", 3));
+    var count: u32 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_console_line_count(con, &count));
+    try testing.expectEqual(@as(u32, 0), count); // still partial -- not yet committed
+    try testing.expectEqual(PRISM_OK, generated.prism_console_flush(con));
+    try testing.expectEqual(PRISM_OK, generated.prism_console_line_count(con, &count));
+    try testing.expectEqual(@as(u32, 1), count);
+    var out_ptr: ?[*]const u8 = null;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_console_get_line(con, 0, &out_ptr, &out_len));
+    try testing.expectEqualStrings("second", out_ptr.?[0..out_len]);
+}
+
+var g_console_submit_hits: u32 = 0;
+var g_console_submit_buf: [64]u8 = undefined;
+var g_console_submit_len: usize = 0;
+fn onConsoleSubmit(_: ?*PrismControl, ptr: ?[*]const u8, len: usize, _: ?*anyopaque) callconv(.c) void {
+    g_console_submit_hits += 1;
+    g_console_submit_len = len;
+    if (len > 0) @memcpy(g_console_submit_buf[0..len], ptr.?[0..len]);
+}
+
+test "cabi: console set_prompt + on_submit fires with the typed input line, then the input clears" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const con = generated.prism_console_new(t).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_console_set_prompt(con, "$ ", 2));
+    g_console_submit_hits = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_console_on_submit(con, onConsoleSubmit));
+    var items = [_]?*PrismControl{con};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 'h', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 'i', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(@as(u32, 1), g_console_submit_hits);
+    try testing.expectEqualStrings("hi", g_console_submit_buf[0..g_console_submit_len]);
+}
+
+test "cabi: console scroll_up/scroll_down return PRISM_OK and don't crash" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const con = generated.prism_console_new(t).?;
+    for (0..5) |i| {
+        var buf: [8]u8 = undefined;
+        const s = std.fmt.bufPrint(&buf, "L{d}", .{i}) catch unreachable;
+        try testing.expectEqual(PRISM_OK, generated.prism_console_appendline(con, s.ptr, s.len));
+    }
+    try testing.expectEqual(PRISM_OK, generated.prism_console_scroll_up(con, 2));
+    try testing.expectEqual(PRISM_OK, generated.prism_console_scroll_down(con, 1));
+}
+
+test "cabi: console wrong-kind handle returns PRISM_ERR_KIND on every typed export" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_console_append(other, "a", 1));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_console_appendline(other, "a", 1));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_console_line_count(other, null));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_console_get_line(other, 0, null, null));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_console_flush(other));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_console_scroll_up(other, 1));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_console_scroll_down(other, 1));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_console_set_prompt(other, "a", 1));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_console_on_submit(other, null));
+}
+
+test "cabi: repl append/appendline + line_count/set_prompt; bind_output/hist_count/get_hist after a submit" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const rp = generated.prism_repl_new(t).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_appendline(rp, "welcome", 7));
+    var count: u32 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_line_count(rp, &count));
+    try testing.expectEqual(@as(u32, 1), count);
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_set_prompt(rp, "> ", 2));
+
+    const sig = cabi.prism_signal_str_new(t, "", 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_bind_output(rp, sig));
+    var items = [_]?*PrismControl{rp};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 'h', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, 'i', &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+
+    var out_ptr: ?[*]const u8 = null;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_get(sig, &out_ptr, &out_len));
+    try testing.expectEqualStrings("hi", out_ptr.?[0..out_len]);
+
+    var hist_count: u32 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_hist_count(rp, &hist_count));
+    try testing.expectEqual(@as(u32, 1), hist_count);
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_get_hist(rp, 0, &out_ptr, &out_len));
+    try testing.expectEqualStrings("hi", out_ptr.?[0..out_len]);
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_repl_get_hist(rp, 1, &out_ptr, &out_len));
+
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_unbind_output(rp));
+}
+
+test "cabi: repl wrong-kind handle returns PRISM_ERR_KIND on every typed export" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_repl_append(other, "a", 1));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_repl_appendline(other, "a", 1));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_repl_line_count(other, null));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_repl_set_prompt(other, "a", 1));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_repl_hist_count(other, null));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_repl_get_hist(other, 0, null, null));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_repl_bind_output(other, null));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_repl_unbind_output(other));
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+// ── class D hand adapters (01M1ST0E4): RadioButton / Tag.initClosable / RemotePane / ScrollViewer ────
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+
+test "cabi: radiobutton ctor rejects a non-u32 group signal (PRISM_ERR_KIND, last_error set, nothing leaked)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const bad_sig = cabi.prism_signal_f32_new(t, 0).?;
+    try testing.expect(generated.prism_radiobutton_new(t, "X", 1, 0, bad_sig) == null);
+    try testing.expectEqual(PRISM_ERR_KIND, cabi.prism_tree_last_error(t));
+}
+
+test "cabi: radiobutton group selection swaps the rendered mark through a shared u32 signal (two radios)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const group = cabi.prism_signal_u32_new(t, 0).?;
+    const ra = generated.prism_radiobutton_new(t, "Alpha", 5, 0, group).?;
+    const rb = generated.prism_radiobutton_new(t, "Beta", 4, 1, group).?;
+    const kids = [_]?*PrismControl{ ra, rb };
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 2).?; // vertical: one radio per row
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, panel, 30, 2));
+    var row0: [64]u8 = undefined;
+    var row0_len: usize = 0;
+    var row1: [64]u8 = undefined;
+    var row1_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_row_text(t, 0, &row0, row0.len, &row0_len));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_row_text(t, 1, &row1, row1.len, &row1_len));
+    try testing.expect(std.mem.indexOf(u8, row0[0..row0_len], "\xE2\x80\xA2") != null); // Alpha (index 0) selected
+    try testing.expect(std.mem.indexOf(u8, row1[0..row1_len], "\xE2\x80\xA2") == null);
+
+    // Select Beta (index 1) through the SHARED signal -- both radios must swap (bindGroup subscribed both).
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_u32_set(group, 1));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_row_text(t, 0, &row0, row0.len, &row0_len));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_row_text(t, 1, &row1, row1.len, &row1_len));
+    try testing.expect(std.mem.indexOf(u8, row0[0..row0_len], "\xE2\x80\xA2") == null);
+    try testing.expect(std.mem.indexOf(u8, row1[0..row1_len], "\xE2\x80\xA2") != null); // Beta now selected
+}
+
+var g_radio_hits: u32 = 0;
+var g_radio_last: u32 = 0;
+fn onRadioChange(_: ?*PrismControl, value: u32, _: ?*anyopaque) callconv(.c) void {
+    g_radio_hits += 1;
+    g_radio_last = value;
+}
+
+test "cabi: radiobutton on_change fires with the selected index when THIS radio becomes selected (Space)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const group = cabi.prism_signal_u32_new(t, 0).?;
+    _ = generated.prism_radiobutton_new(t, "A", 1, 0, group).?;
+    const rb = generated.prism_radiobutton_new(t, "B", 1, 1, group).?;
+    g_radio_hits = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_radiobutton_on_change(rb, onRadioChange));
+    var items = [_]?*PrismControl{rb};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, ' ', &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(@as(u32, 1), g_radio_hits);
+    try testing.expectEqual(@as(u32, 1), g_radio_last);
+}
+
+test "cabi: radiobutton wrong-kind handle is PRISM_ERR_KIND; prism_control_set_invoke_caps now accepts one" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_radiobutton_on_change(other, null));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_radiobutton_set_fg(other, 0));
+
+    const group = cabi.prism_signal_u32_new(t, 0).?;
+    const ra = generated.prism_radiobutton_new(t, "A", 1, 0, group).?;
+    const caps = [_]u16{7};
+    try testing.expectEqual(PRISM_OK, generated.prism_control_set_invoke_caps(ra, &caps, 1));
+}
+
+var g_tag_close_hits: u32 = 0;
+fn onTagClose(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
+    g_tag_close_hits += 1;
+}
+
+test "cabi: prism_tag_new_closable -- Enter (keyboard) fires the close callback" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tag = cabi.prism_tag_new_closable(t, "zig", 3, 0, onTagClose).?;
+    g_tag_close_hits = 0;
+    var items = [_]?*PrismControl{tag};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(@as(u32, 1), g_tag_close_hits);
+}
+
+test "cabi: prism_tag_new_closable -- prism_control_invoke (agent path) fires the SAME registration" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tag = cabi.prism_tag_new_closable(t, "zig", 3, 0, onTagClose).?;
+    g_tag_close_hits = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(tag, @intFromEnum(prism.Verb.invoke), null, 0));
+    try testing.expectEqual(@as(u32, 1), g_tag_close_hits);
+}
+
+test "cabi: prism_tag_new_closable cap-gates the agent-invoke path (DENIED without the cap, OK with it)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tag = cabi.prism_tag_new_closable(t, "zig", 3, 7, onTagClose).?; // cap=7 required
+    g_tag_close_hits = 0;
+    try testing.expectEqual(PRISM_ERR_DENIED, cabi.prism_control_invoke(tag, @intFromEnum(prism.Verb.invoke), null, 0));
+    try testing.expectEqual(@as(u32, 0), g_tag_close_hits);
+    const caps = [_]u16{7};
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(tag, @intFromEnum(prism.Verb.invoke), &caps, 1));
+    try testing.expectEqual(@as(u32, 1), g_tag_close_hits);
+}
+
+test "cabi: remotepane reconstructs a projection captured via prism_tree_semantic from another control" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const btn = generated.prism_button_new(t, "OK", 2).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_id(btn, "b1", 2));
+    var wire: [512]u8 = undefined;
+    var wire_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_semantic(t, btn, null, 0, &wire, wire.len, &wire_len));
+
+    const caps = [_]u16{1};
+    const pane = generated.prism_remotepane_new(t, 99, &caps, 1).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_remotepane_set_projection(pane, &wire, wire_len));
+    var out_trunc: u8 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_remotepane_is_truncated(pane, &out_trunc));
+    try testing.expectEqual(@as(u8, 0), out_trunc);
+}
+
+test "cabi: remotepane wrong-kind handle returns PRISM_ERR_KIND" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_remotepane_set_projection(other, null, 0));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_remotepane_is_truncated(other, null));
+}
+
+test "cabi: scrollviewer clips its child to the viewport; set_scroll reveals content below the fold" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const t0 = generated.prism_textblock_new(t, "L0", 2).?;
+    const t1 = generated.prism_textblock_new(t, "L1", 2).?;
+    const t2 = generated.prism_textblock_new(t, "L2", 2).?;
+    const t3 = generated.prism_textblock_new(t, "L3", 2).?;
+    const kids = [_]?*PrismControl{ t0, t1, t2, t3 };
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 4).?; // vertical
+    const sv = generated.prism_scrollviewer_new(t, panel).?;
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, sv, 10, 2)); // viewport only 2 rows tall
+    try testing.expect(rowsContain(t, 2, "L0"));
+    try testing.expect(!rowsContain(t, 2, "L2")); // clipped below the fold
+
+    try testing.expectEqual(PRISM_OK, generated.prism_scrollviewer_set_scroll(sv, 0, 2));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    try testing.expect(rowsContain(t, 2, "L2"));
+    try testing.expect(!rowsContain(t, 2, "L0")); // scrolled past
+}
+
+test "cabi: scrollviewer set_show_scrollbar/ensure_visible don't crash; wrong-kind is PRISM_ERR_KIND" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const child = generated.prism_textblock_new(t, "x", 1).?;
+    const sv = generated.prism_scrollviewer_new(t, child).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_scrollviewer_set_show_scrollbar(sv, 1));
+    try testing.expectEqual(PRISM_OK, generated.prism_scrollviewer_ensure_visible(sv, 3, 1));
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_scrollviewer_set_scroll(other, 0, 0));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_scrollviewer_ensure_visible(other, 0, 0));
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_scrollviewer_set_show_scrollbar(other, 1));
+}
+
 // ── class-C: descriptor arrays (01M1ST0DX, c-abi.md §12) — hand-written tests ──────────────────────
 // The mechanical `generated_test.zig` already covers every new control's ctor-non-NULL, wrong-kind,
 // setter-round-trip, and bind-then-set-repaints shapes generically. These four hand-written tests cover

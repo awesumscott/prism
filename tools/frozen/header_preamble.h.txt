@@ -34,8 +34,9 @@
  *     raw prism_<ctrl>_set_<field> with PRISM_ERR_STATE — the bound signal, not the local value, is
  *     what's displayed/read, so a raw write would be silently shadowed rather than taking effect
  *     (cabi review 01M1SQ5S3P, R5). Unbind first, or write through the signal.
- *   - prism_control_set_invoke_caps is PRISM_ERR_KIND on every control kind except Button/Checkbox —
- *     the only two carrying an `invoke_caps` field today (cabi review 01M1SQ5S3P, NIT).
+ *   - prism_control_set_invoke_caps is PRISM_ERR_KIND on every control kind except Button/Checkbox/
+ *     RadioButton — the only three carrying an `invoke_caps` field today (cabi review 01M1SQ5S3P, NIT;
+ *     RadioButton added 01M1ST0E4).
  */
 #ifndef PRISM_C_H
 #define PRISM_C_H
@@ -121,6 +122,10 @@ typedef void (*prism_f32_fn)(PrismControl* control, float value, void* user);
 typedef void (*prism_u8u8_fn)(PrismControl* control, uint8_t a, uint8_t b, void* user);
 /* ABI minor 2: the on_change shape for an enum-valued control (ColorPicker's enum prism_color). */
 typedef void (*prism_u8enum_fn)(PrismControl* control, uint8_t value, void* user);
+/* ABI minor 3 (01M1ST0DP): the on_change/on_submit shape for a str-VALUED hook (TextInput's on_change/
+ * on_submit, Console's on_submit) — the same never-NUL-terminated (ptr, len) UTF-8 convention every
+ * string crosses the boundary with (item 2 above). ptr is NULL when len == 0. */
+typedef void (*prism_str_fn)(PrismControl* control, const uint8_t* ptr, size_t len, void* user);
 typedef void (*prism_tick_fn)(void* user);
 
 /* ── library ───────────────────────────────────────────────────────────────────────────────────── */
@@ -128,7 +133,7 @@ typedef void (*prism_tick_fn)(void* user);
  * The C# side refuses a different major and probes optional symbols for a newer minor. */
 uint32_t prism_abi_version(void);
 #define PRISM_ABI_MAJOR 1u
-#define PRISM_ABI_MINOR 2u
+#define PRISM_ABI_MINOR 4u
 
 /* ── tree lifecycle ─────────────────────────────────────────────────────────────────────────────── */
 PrismTree* prism_tree_new(void);
@@ -159,6 +164,11 @@ int32_t prism_control_add_action(PrismControl* c, uint8_t verb, uint16_t cap, pr
  * Checkbox/RadioButton `invoke_caps`. Empty by default, so a cap-gated action can only fire from the
  * keyboard if the control presents that cap. Copied. PRISM_ERR_KIND on any other control kind. */
 int32_t prism_control_set_invoke_caps(PrismControl* c, const uint16_t* caps, size_t n);
+/* Tag's SECOND constructor variant (class D, 01M1ST0E4) — a closable tag chip whose × close affordance
+ * invokes `fn` (cap-checked against `cap`) on Enter/Space (keyboard) AND on prism_control_invoke(tag,
+ * PRISM_VERB_INVOKE, ...) (agent path) — both routed through the SAME registration. A hand export beside
+ * the mechanical `prism_tag_new` (below, in the per-control section); needs no new Kind. */
+PrismControl* prism_tag_new_closable(PrismTree* t, const uint8_t* ptr, size_t len, uint16_t cap, prism_action_fn fn);
 /* Drive a verb the way an agent would: cap-checked through invokeAction (PRISM_ERR_DENIED /
  * PRISM_ERR_NOT_FOUND). `caps` is the presented cap-set, borrowed for the call only (NULL, 0 = PUBLIC). */
 int32_t prism_control_invoke(PrismControl* c, uint8_t verb, const uint16_t* caps, size_t n);

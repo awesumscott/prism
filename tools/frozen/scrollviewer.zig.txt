@@ -1,0 +1,45 @@
+// ── ScrollViewer (class D, 01M1ST0E4) ───────────────────────────────────────────────────────────────
+pub export fn prism_scrollviewer_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    const child = cabi.parentOneChild(tree, child_h) catch |err| {
+        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        return null;
+    };
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    // ScrollViewer.init is INFALLIBLE (`fn init(alloc, child) ScrollViewer`, no `!`) -- the task
+    // hypothesis of a `PRISM_ERR_OOM` ctor path was wrong; there is none. The allocator is the tree's
+    // GENERAL allocator (`tree.galloc`), NOT the arena: `scratch` (the off-screen child-render Surface)
+    // is grown/replaced across frames exactly like every other MUTABLE tree-owned buffer (c-abi.md §3),
+    // and an arena bump-allocator would never reclaim a stale scratch on resize, ballooning per frame.
+    node.* = .{ .kind = .scrollviewer, .tree = tree, .body = .{ .scrollviewer = prism.ScrollViewer.init(tree.galloc, child) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+pub export fn prism_scrollviewer_set_scroll(c: ?*cabi.PrismControl, x: u16, y: u16) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .scrollviewer) return cabi.PRISM_ERR_KIND;
+    node.body.scrollviewer.setScroll(x, y);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_scrollviewer_ensure_visible(c: ?*cabi.PrismControl, y: u16, h: u16) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .scrollviewer) return cabi.PRISM_ERR_KIND;
+    node.body.scrollviewer.ensureVisible(y, h);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_scrollviewer_set_show_scrollbar(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .scrollviewer) return cabi.PRISM_ERR_KIND;
+    node.body.scrollviewer.show_scrollbar = v != 0;
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}

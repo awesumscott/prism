@@ -1,0 +1,10 @@
+/* ── TextArea (class B hand adapter, 01M1ST0DP) — TextAreaTyped(16, 128) ──────────────────────────── */
+PrismControl* prism_textarea_new(PrismTree* t);
+int32_t       prism_textarea_set_text(PrismControl* c, const uint8_t* ptr, size_t len); /* PRISM_ERR_ARG if it doesn't fit (a line > 128 bytes, or > 16 lines) */
+int32_t       prism_textarea_get_text(PrismControl* c, const uint8_t** out_ptr, size_t* out_len); /* '\n'-joined; rebuilt on EVERY call -- valid only until the NEXT get_text too, not just a mutation */
+int32_t       prism_textarea_bind_output(PrismControl* c, PrismSignal* str_sig);   /* OUTBOUND: '\n'-joined content, written on every edit */
+int32_t       prism_textarea_unbind_output(PrismControl* c);
+int32_t       prism_textarea_on_change(PrismControl* c, prism_action_fn fn);   /* carries no value (unlike TextInput's) -- read it back via get_text */
+int32_t       prism_textarea_set_follow_tail(PrismControl* c, uint8_t follow_tail);  /* log stance: window the render to the tail, scroll-to-end on push */
+int32_t       prism_textarea_set_read_only(PrismControl* c, uint8_t read_only);
+

@@ -1,0 +1,24 @@
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_textarea_new(nint t);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textarea_set_text(nint c, byte* ptr, nuint len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textarea_get_text(nint c, byte** out_ptr, nuint* out_len);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textarea_bind_output(nint c, nint str_sig);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textarea_unbind_output(nint c);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textarea_on_change(nint c, delegate* unmanaged[Cdecl]<nint, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textarea_set_follow_tail(nint c, byte follow_tail);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textarea_set_read_only(nint c, byte read_only);
+
