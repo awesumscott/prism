@@ -3,7 +3,7 @@ using Prism.Native;
 namespace Prism.Controls;
 
 // GENERATED (c-abi.md §12) from src/cabi/spec.zig's FROZEN border entry — regenerated
-// symbol-for-symbol; edit tools/gen-cabi.zig's verbatim template, not this file.
+// symbol-for-symbol; edit tools/frozen/border.ctrl.cs.txt, not this file.
 public sealed class Border : Control
 {
     public Border(PrismTree tree, Control child)
@@ -13,6 +13,7 @@ public sealed class Border : Control
 
     private static nint Create(PrismTree tree, Control child)
     {
+        tree.CheckThread();
         ArgumentNullException.ThrowIfNull(child);
         return PrismTree.CheckHandle(tree, NativeMethods.prism_border_new(tree.Handle, child.Handle), nameof(NativeMethods.prism_border_new));
     }

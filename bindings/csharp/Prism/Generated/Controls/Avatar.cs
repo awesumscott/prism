@@ -12,10 +12,12 @@ public sealed class Avatar : Control
 
     private static unsafe nint Create(PrismTree tree, string initials)
     {
-        var bytes = Encoding.UTF8.GetBytes(initials);
-        fixed (byte* p = bytes)
+        tree.CheckThread();
+        var initialsBytes = Encoding.UTF8.GetBytes(initials);
+        fixed (byte* initialsPtr = initialsBytes)
         {
-            return PrismTree.CheckHandle(tree, NativeMethods.prism_avatar_new(tree.Handle, p, (nuint)bytes.Length), nameof(NativeMethods.prism_avatar_new));
+            return PrismTree.CheckHandle(tree, NativeMethods.prism_avatar_new(tree.Handle, initialsPtr, (nuint)initialsBytes.Length), nameof(NativeMethods.prism_avatar_new));
         }
     }
+
 }

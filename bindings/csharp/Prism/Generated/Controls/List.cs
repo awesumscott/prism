@@ -20,6 +20,8 @@ public sealed class List : Control, IIndexInvoked
 
     private static unsafe nint Create(PrismTree tree, string[] items)
     {
+        tree.CheckThread();
+        ArgumentNullException.ThrowIfNull(items);
         var handles = new global::System.Collections.Generic.List<GCHandle>(); // this class IS named List; qualify to disambiguate
         try
         {

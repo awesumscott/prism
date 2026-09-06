@@ -17,6 +17,7 @@ public sealed class Console : Control, IStrSubmit
 
     private static nint Create(PrismTree tree)
     {
+        tree.CheckThread();
         return PrismTree.CheckHandle(tree, NativeMethods.prism_console_new(tree.Handle), nameof(NativeMethods.prism_console_new));
     }
 

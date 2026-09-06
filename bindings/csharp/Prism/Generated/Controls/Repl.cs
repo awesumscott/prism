@@ -22,6 +22,7 @@ public sealed class Repl : Control, IEval
 
     private static nint Create(PrismTree tree)
     {
+        tree.CheckThread();
         return PrismTree.CheckHandle(tree, NativeMethods.prism_repl_new(tree.Handle), nameof(NativeMethods.prism_repl_new));
     }
 

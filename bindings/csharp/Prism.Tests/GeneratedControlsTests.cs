@@ -88,10 +88,10 @@ public class GeneratedControlsTests
         Assert.Equal(7, last);
 
         var sig = new FloatSignal(tree, 2);
-        slider.Bind(sig);
+        slider.BindValue(sig);
         var ex = Assert.Throws<PrismException>(() => slider.Value = 9);
         Assert.Equal(PrismStatus.State, ex.Status);
-        slider.Unbind();
+        slider.UnbindValue();
         slider.Value = 9; // fine once unbound
     }
 
@@ -108,7 +108,7 @@ public class GeneratedControlsTests
         var sig = new UIntSignal(tree, 1);
         stepper.BindStep(sig);
         Assert.Throws<PrismException>(() => stepper.Current = 3);
-        stepper.Unbind();
+        stepper.UnbindStep();
     }
 
     [Fact]
@@ -116,19 +116,62 @@ public class GeneratedControlsTests
     {
         using var tree = new PrismTree();
         var calendar = new Calendar(tree, 2026, 9);
+        tree.Root = calendar;
+        tree.Layout(24, 8);
+
         var sig = new ByteSignal(tree, 15);
         calendar.BindDay(sig);
+        Assert.Same(sig, calendar.BoundSignal);
+
+        // Calendar's selected-day highlight is COLOR-only (the Zig-side generator's isColorOnlyRender
+        // twin) -- no glyph changes, so `Frame()`'s own painted=true is the observable evidence a bound
+        // set actually repainted (rather than a dead binding silently doing nothing).
+        sig.Value = 20;
+        Assert.True(tree.Frame());
+        Assert.Equal((byte)20, sig.Value);
+
         calendar.UnbindDay();
+        Assert.Null(calendar.BoundSignal);
+    }
+
+    [Fact]
+    public void Calendar_rebinding_the_same_signal_stays_alive_BUG_C()
+    {
+        // BUG-C (01M1T2JKAH, fixed in cabi's emitZigBind): trySubscribe is idempotent -- re-binding the
+        // SAME signal must not unsubscribe it. Proven here from the C# side: bind sig twice, then a
+        // value change must still repaint (a regression would silently leave the second Bind's
+        // unconditional unsubscribe having killed the live subscription).
+        using var tree = new PrismTree();
+        var calendar = new Calendar(tree, 2026, 9);
+        tree.Root = calendar;
+        tree.Layout(24, 8);
+        var sig = new ByteSignal(tree, 1);
+
+        calendar.BindDay(sig);
+        calendar.BindDay(sig); // same signal, twice
+        Assert.Same(sig, calendar.BoundSignal);
+
+        sig.Value = 12;
+        Assert.True(tree.Frame()); // still subscribed -- a dead binding would never repaint here
     }
 
     [Fact]
     public void Mount_swaps_its_child_and_releases_the_outgoing_one_for_reuse()
     {
         using var tree = new PrismTree();
-        var a = new TextBlock(tree, "A");
-        var b = new TextBlock(tree, "B");
+        var a = new TextBlock(tree, "AAA");
+        var b = new TextBlock(tree, "BBB");
         var mount = new Mount(tree, a);
+        tree.Root = mount;
+        tree.Layout(10, 1);
+        Assert.Contains("AAA", tree.Text());
+        Assert.DoesNotContain("BBB", tree.Text());
+
         mount.SetChild(b);
+        tree.Frame();
+        Assert.Contains("BBB", tree.Text());
+        Assert.DoesNotContain("AAA", tree.Text());
+
         // `a` was released by the swap — it must be re-parentable elsewhere now.
         var canvas = new Canvas(tree, a);
         Assert.NotNull(canvas);
@@ -148,11 +191,11 @@ public class GeneratedControlsTests
     public void ScrollBar_rejects_an_out_of_range_orientation_tag_via_the_ctor()
     {
         using var tree = new PrismTree();
-        // Only Vertical/Horizontal are declared, so this asserts the WRAPPER can't misuse the native
-        // enum — a genuinely invalid tag can only be exercised from the native layer directly (see the
-        // Zig-side "cabi: ScrollBar ctor rejects a bad tag" test).
-        var sb = new ScrollBar(tree, Orientation.Horizontal);
-        Assert.NotNull(sb);
+        // `Orientation` only DECLARES Vertical/Horizontal, but it is a plain byte-backed C# enum, so a
+        // cast can still smuggle an out-of-range tag past the compiler — exactly the shape
+        // `cabi.checkedEnum` exists to reject at the native ctor, not merely at the C# type system.
+        var ex = Assert.Throws<PrismException>(() => new ScrollBar(tree, (Orientation)99));
+        Assert.Equal(PrismStatus.Arg, ex.Status);
     }
 
     // ── 01M1ST0DE: setter/bind/callback round-trips for the new controls that have one ──────────────
@@ -169,10 +212,10 @@ public class GeneratedControlsTests
         Assert.Equal(7, last);
 
         var sig = new FloatSignal(tree, 2);
-        nud.Bind(sig);
+        nud.BindValue(sig);
         var ex = Assert.Throws<PrismException>(() => nud.Value = 9);
         Assert.Equal(PrismStatus.State, ex.Status);
-        nud.Unbind();
+        nud.UnbindValue();
         nud.Value = 9; // fine once unbound
     }
 
@@ -190,7 +233,7 @@ public class GeneratedControlsTests
         var sig = new UIntSignal(tree, 1);
         pagination.BindPage(sig);
         Assert.Throws<PrismException>(() => pagination.Page = 4);
-        pagination.Unbind();
+        pagination.UnbindPage();
         pagination.Page = 4; // fine once unbound
     }
 

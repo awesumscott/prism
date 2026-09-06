@@ -3,7 +3,7 @@ using Prism.Native;
 namespace Prism.Controls;
 
 // GENERATED (c-abi.md §12) from src/cabi/spec.zig's FROZEN stackpanel entry — regenerated
-// symbol-for-symbol; edit tools/gen-cabi.zig's verbatim template, not this file.
+// symbol-for-symbol; edit tools/frozen/stackpanel.ctrl.cs.txt, not this file.
 /// <summary>Children are copied into the tree's arena at construction (a retained tree; no add/remove —
 /// c-abi.md §2/§9 comment on prism_stackpanel_new). Every child must belong to the same tree — else
 /// NULL + PRISM_ERR_ARG (surfaced with the real reason via prism_tree_last_error).</summary>
@@ -16,6 +16,8 @@ public sealed class StackPanel : Control
 
     private static unsafe nint Create(PrismTree tree, Orientation orientation, Control[] children)
     {
+        tree.CheckThread();
+        ArgumentNullException.ThrowIfNull(children);
         var handles = new nint[children.Length];
         for (int i = 0; i < children.Length; i++)
         {

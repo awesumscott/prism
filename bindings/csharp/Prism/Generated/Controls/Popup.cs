@@ -11,7 +11,9 @@ public sealed class Popup : Control
 
     private static nint Create(PrismTree tree, Control child)
     {
+        tree.CheckThread();
         ArgumentNullException.ThrowIfNull(child);
         return PrismTree.CheckHandle(tree, NativeMethods.prism_popup_new(tree.Handle, child.Handle), nameof(NativeMethods.prism_popup_new));
     }
+
 }

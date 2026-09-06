@@ -185,31 +185,43 @@ C#). Interop is `LibraryImport` (source-generated; no runtime marshalling stubs)
 
 **Landed** (01M1SKSW98, 2026-09-05). `src/cabi/spec.zig` is the one table: one `ControlSpec` per
 control the generator covers (`Type`, `kind_tag`, ctor args, setters, signal binds, callbacks).
-`tools/gen-cabi.zig` walks it and emits four artifacts: `src/cabi/generated.zig` (`Kind`, `Node` — the
+`tools/gen-cabi.zig` walks it and emits FIVE artifacts: `src/cabi/generated.zig` (`Kind`, `Node` — the
 `body` union grows one arm per control — and every per-control export), `include/prism_c.h` (the WHOLE
-header), `bindings/csharp/Prism/Generated/*.cs` (`NativeMethods.Generated.cs` + one wrapper class
-per control), and `src/cabi/generated_test.zig` (a mechanical host-unit test per non-frozen control:
-ctor non-NULL, a wrong-kind-handle check on every typed setter/bind/callback, each setter's round trip
-observed via layout + `row_text`, each bind's bind-then-signal-set-repaints contract, each callback's
-clean registration + real-change firing — 01M1ST89S). The header is therefore a **committed, regenerated
-artifact** — `-femit-h` is not used, because it cannot emit the C# half and the two must never drift.
-`zig build cabi-check` (wired into `zig build test`) regenerates into a cold tmp dir under the worktree
-and diffs byte-for-byte against the four committed artifacts, failing the build on any drift; `zig build
-cabi-gen` regenerates in place after a `spec.zig` edit. The five FROZEN controls' hand-ported tests
-(the 20 that pre-dated the generator split, plus a test per review fix) live in `src/cabi/cabi_test.zig`
-instead — a mechanical emitter has nothing to walk for a stored-template control — both files are
-pulled into `cabi.zig`'s `test {}` block.
+header), `bindings/csharp/Prism/Generated/NativeMethods.Generated.cs` (every P/Invoke declaration +
+descriptor-mirror struct), `src/cabi/generated_test.zig` (a mechanical host-unit test per non-frozen
+control: ctor non-NULL, a wrong-kind-handle check on every typed setter/bind/callback, each setter's
+round trip observed via layout + `row_text`, each bind's bind-then-signal-set-repaints contract, each
+callback's clean registration + real-change firing — 01M1ST89S), and
+`bindings/csharp/Prism/Generated/Controls/*.cs` — one C# wrapper class per control (BUG-F, 01M1T2JKAH;
+landed AFTER a review found the first four artifacts existed but this one didn't, despite this very
+paragraph and the header preamble already claiming it did — the whole per-control class directory was
+still 100% hand-written). The header is therefore a **committed, regenerated artifact** — `-femit-h` is
+not used, because it cannot emit the C# half and the two must never drift. `zig build cabi-check` (wired
+into `zig build test`) regenerates into a cold tmp dir under the worktree and diffs byte-for-byte against
+the five committed artifacts (the 5th, a whole DIRECTORY, is diffed file-by-file — a missing OR an extra
+file is drift too), failing the build on any drift; `zig build cabi-gen` regenerates in place after a
+`spec.zig` edit. The FROZEN controls' hand-ported tests (the 20 that pre-dated the generator split, plus
+a test per review fix) live in `src/cabi/cabi_test.zig` instead — a mechanical emitter has nothing to
+walk for a stored-template control — both files are pulled into `cabi.zig`'s `test {}` block.
 
-The five slice-1 controls stay **FROZEN**: `spec.zig` marks them `frozen = true`, and the generator
-emits their Zig body / header block / C# P/Invoke declarations from a **stored verbatim template**
-(`tools/frozen/*.txt`, `@embedFile`d) rather than deriving them mechanically — their hand-tuned logic
-(Checkbox's built-in `.toggle` seeding, TextBlock's signal-aware `get_text`, the child-parenting
-validation) isn't expressible as a generic setter/bind/callback row. Their hand-written C# wrapper
-classes (`Controls/{TextBlock,Button,Checkbox,StackPanel,Border}.cs`) moved unchanged into
-`Generated/Controls/` — one source of truth, no hand-written duplicate. Every other spec entry
-(`frozen = false`) is genuinely mechanical: the generator derives its ctor/setter/bind/callback exports
-from the table alone, and a spec naming a field or method the control doesn't have is a **compile error
-in the generator itself** (`@hasField`/`@hasDecl` against `Type`), not a runtime surprise.
+The 18 FROZEN controls (the five slice-1 controls, class B/D's 7 hand adapters, and the last 6 class-C
+controls — see below): `spec.zig` marks each `frozen = true`, and the generator emits its Zig body /
+header block / C# P/Invoke declarations / C# wrapper CLASS from a **stored verbatim template**
+(`tools/frozen/<name>.{zig,h,cs,ctrl.cs}.txt`, `@embedFile`d) rather than deriving them mechanically —
+their hand-tuned logic (Checkbox's built-in `.toggle` seeding, TextBlock's signal-aware `get_text`, the
+child-parenting validation, TreeView's recursive flatten/rebuild, …) isn't expressible as a generic
+setter/bind/callback row. `<name>.cs.txt` is ONLY the control's NativeMethods P/Invoke block;
+`<name>.ctrl.cs.txt` is its whole wrapper CLASS (BUG-F) — two separate templates, since the former
+splices into `NativeMethods.Generated.cs` and the latter becomes its own file under `Generated/Controls/`.
+Every other spec entry (`frozen = false`) is genuinely mechanical: the generator derives its
+ctor/setter/bind/callback exports (Zig, header, AND the C# wrapper class) from the table alone, and a
+spec naming a field or method the control doesn't have is a **compile error in the generator itself**
+(`@hasField`/`@hasDecl` against `Type`), not a runtime surprise. Four mechanical entries
+(Tag/PropertyGrid/CompletionPopup/StatusBar) ALSO carry a hand export beside their table row (see
+01M1SZMYSK's paragraph below); for these the generated C# class is `partial` and a hand-written
+`bindings/csharp/Prism/Controls/<Name>.Extra.cs` (outside `Generated/`, so cabi-check never diffs it)
+supplies that hand half — symmetric with `cabi.zig`'s own "hand export beside the mechanical entry"
+convention on the Zig side.
 
 **Coverage** (red-team 01M1SKSW1W's A=36/B=4/C=13/D=4 census, verified against source): all 36 class-A
 controls are in the table (01M1SKSW98 landed 19 — the 5 frozen slice-1 controls plus 14 new class-A

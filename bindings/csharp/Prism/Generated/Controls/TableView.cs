@@ -18,6 +18,9 @@ public sealed class TableView : Control
 
     private static unsafe nint Create(PrismTree tree, Column[] columns, string[][] rows)
     {
+        tree.CheckThread();
+        ArgumentNullException.ThrowIfNull(columns);
+        ArgumentNullException.ThrowIfNull(rows);
         var handles = new global::System.Collections.Generic.List<GCHandle>(); // qualified: Prism.Controls.List collides with the bare name
         try
         {

@@ -10,6 +10,22 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 
 ## 2026-09-05
 
+- **Review-fallout #2, the Zig side** (01M1T5HZV; c-abi.md §3, §4). Two core defects of the BUG-1 shape
+  (a signal set from a buffer its own value already aliases, so `Signal.set`'s equality compare sees the
+  new bytes on both sides and a same-length edit never notifies): `TextArea.notifyChange` now compares
+  each chunk against the OLD bytes (which live in `lines[]`, separate from `sig_buf`) and notifies
+  directly; `TextInput.bindOutput`, which has no separate old copy, keeps a shadow `out_prev` buffer.
+  `TextInput.setText` invalidates `.measure` (width always, and multiline height, derive from content —
+  `.visual` alone left a 3-line set at its 1-line size). `prism_tag_new_closable` now runs `seedBuiltins`
+  like every other ctor, and a `syncTagCloseAction` keeps `Tag.close_action.{cap,handler}` in lockstep with
+  the Node's slot 0 when `add_action` replaces it — the keyboard path and the agent-invoke path used to
+  cap-check against DIFFERENT caps. The `prism_signal_str_new` OOM `errdefer` gained the failing-reachable
+  test it lacked (a two-tier allocator: real arena, `FailingAllocator` on the general allocator). Ruled and
+  applied: an empty `get_*` result is `(NULL, 0)` (TextInput/TextArea now match Console/Repl; the header
+  conventions block says so). `gen-cabi` emits `<name>_ptr/<name>_len` for a ctor with two `str` args
+  (no current control has one — byte-identical artifacts). Gate: `zig build test` 1539/1539 + cabi-check,
+  fmt clean, `x86_64-windows-gnu` clean, `test.sh` 50/50, `nm` 207 == header 207.
+
 - **The last class-C controls + review-fallout #2 over the C ABI** (01M1SZMYSK, 01M1T2JKAH BUG-A..E;
   c-abi.md §12). Accordion, TreeView (a flattened pre-order + depth descriptor rebuilt into the real
   recursive tree in the arena), List and TableView (allocator at init, `!` mapped to a status), Breadcrumb

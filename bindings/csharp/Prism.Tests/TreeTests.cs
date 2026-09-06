@@ -211,6 +211,31 @@ public class TreeTests
     }
 
     [Fact]
+    public void Constructing_a_control_from_a_second_thread_throws_InvalidOperationException()
+    {
+        // RISK (01M1T5HZV): every Control ctor's Create() factory checks the thread itself (and
+        // Control's own base ctor checks again, defense in depth) -- fixed in Control.cs's constructor.
+        using var tree = new PrismTree();
+
+        Exception? caught = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                _ = new Prism.Controls.TextBlock(tree, "off-thread");
+            }
+            catch (Exception ex)
+            {
+                caught = ex;
+            }
+        });
+        thread.Start();
+        thread.Join();
+
+        Assert.IsType<InvalidOperationException>(caught);
+    }
+
+    [Fact]
     public void Dispose_twice_is_safe_and_use_after_dispose_throws()
     {
         var built = BuildBasicTreeDisposable();

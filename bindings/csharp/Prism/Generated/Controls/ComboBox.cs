@@ -5,8 +5,7 @@ using Prism.Signals;
 
 namespace Prism.Controls;
 
-// GENERATED (c-abi.md §12) from src/cabi/spec.zig's combobox entry (01M1ST0DX — class-C descriptor
-// arrays). `items` is arena-copied at construction (a retained tree; no add/remove of items later).
+// GENERATED (c-abi.md §12) from src/cabi/spec.zig's combobox entry.
 public sealed class ComboBox : Control, IUInt32Changed
 {
     private UIntSignal? _bound;
@@ -21,25 +20,24 @@ public sealed class ComboBox : Control, IUInt32Changed
 
     private static unsafe nint Create(PrismTree tree, string name, string[] items)
     {
+        tree.CheckThread();
         var nameBytes = Encoding.UTF8.GetBytes(name);
         var handles = new global::System.Collections.Generic.List<GCHandle>(); // qualified: Prism.Controls.List (01M1SZMYSK) collides with the bare name
         try
         {
-            var ptrs = new byte*[items.Length];
-            var lens = new nuint[items.Length];
-            for (int i = 0; i < items.Length; i++)
-            {
-                DescMarshal.PinUtf8(items[i], handles, out ptrs[i], out lens[i]);
-            }
-            fixed (byte* namePtr = nameBytes)
-            fixed (byte** ptrsPtr = ptrs)
-            fixed (nuint* lensPtr = lens)
-            {
-                return PrismTree.CheckHandle(
-                    tree,
-                    NativeMethods.prism_combobox_new(tree.Handle, namePtr, (nuint)nameBytes.Length, ptrsPtr, lensPtr, (nuint)items.Length),
-                    nameof(NativeMethods.prism_combobox_new));
-            }
+        ArgumentNullException.ThrowIfNull(items);
+        var itemsPtrs = new byte*[items.Length];
+        var itemsLens = new nuint[items.Length];
+        for (int i = 0; i < items.Length; i++)
+        {
+            DescMarshal.PinUtf8(items[i], handles, out itemsPtrs[i], out itemsLens[i]);
+        }
+        fixed (byte* namePtr = nameBytes)
+        fixed (byte** itemsPtrsPtr = itemsPtrs)
+        fixed (nuint* itemsLensPtr = itemsLens)
+        {
+            return PrismTree.CheckHandle(tree, NativeMethods.prism_combobox_new(tree.Handle, namePtr, (nuint)nameBytes.Length, itemsPtrsPtr, itemsLensPtr, (nuint)items.Length), nameof(NativeMethods.prism_combobox_new));
+        }
         }
         finally
         {
@@ -47,7 +45,6 @@ public sealed class ComboBox : Control, IUInt32Changed
         }
     }
 
-    /// <summary>Set the selected index directly. PRISM_ERR_STATE while <see cref="Bind"/> is bound (R5).</summary>
     public uint Index
     {
         set
@@ -57,7 +54,7 @@ public sealed class ComboBox : Control, IUInt32Changed
         }
     }
 
-    public void Bind(UIntSignal signal)
+    public void BindIndex(UIntSignal signal)
     {
         Tree.CheckThread();
         ArgumentNullException.ThrowIfNull(signal);
@@ -65,7 +62,7 @@ public sealed class ComboBox : Control, IUInt32Changed
         _bound = signal;
     }
 
-    public void Unbind()
+    public void UnbindIndex()
     {
         Tree.CheckThread();
         PrismException.ThrowIfError(NativeMethods.prism_combobox_unbind_index(Handle));

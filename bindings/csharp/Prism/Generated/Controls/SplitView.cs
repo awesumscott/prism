@@ -11,6 +11,7 @@ public sealed class SplitView : Control
 
     private static nint Create(PrismTree tree, Control first, Control second)
     {
+        tree.CheckThread();
         ArgumentNullException.ThrowIfNull(first);
         ArgumentNullException.ThrowIfNull(second);
         return PrismTree.CheckHandle(tree, NativeMethods.prism_splitview_new(tree.Handle, first.Handle, second.Handle), nameof(NativeMethods.prism_splitview_new));
@@ -24,4 +25,5 @@ public sealed class SplitView : Control
             PrismException.ThrowIfError(NativeMethods.prism_splitview_set_ratio(Handle, value));
         }
     }
+
 }

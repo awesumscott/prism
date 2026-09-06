@@ -3,12 +3,17 @@
  * GENERATED (c-abi.md §12) from src/cabi/spec.zig by tools/gen-cabi.zig — `zig build cabi-check` fails
  * the build if this file drifts from a fresh run of the generator. Edit spec.zig (or, for the 18
  * FROZEN controls — hand adapters whose real ctor/setter/bind/callback shapes have no accurate
- * mechanical ArgKind/CbKind rendering — the verbatim template in tools/frozen/<name>.{zig,h,cs}.txt,
- * `@embedFile`d by tools/gen-cabi.zig) and regenerate; never hand-edit this file. The Zig implementation
+ * mechanical ArgKind/CbKind rendering — the verbatim template in
+ * tools/frozen/<name>.{zig,h,cs,ctrl.cs}.txt (the last is the FROZEN control's C# WRAPPER CLASS;
+ * `<name>.cs.txt` is only its NativeMethods P/Invoke declarations block), `@embedFile`d by
+ * tools/gen-cabi.zig) and regenerate; never hand-edit this file. The Zig implementation
  * is src/cabi/cabi.zig (shared machinery) +
  * src/cabi/generated.zig (per-control, including slice 1 — regenerated symbol-for-symbol); the C#
- * bindings are bindings/csharp/Prism/ (hand-written shared machinery) +
- * bindings/csharp/Prism/Generated/ (per-control, generated).
+ * bindings are bindings/csharp/Prism/ (hand-written shared machinery, including each hybrid control's
+ * <Name>.Extra.cs — a mechanical entry that ALSO carries a hand export beside it, e.g. Tag/
+ * PropertyGrid/CompletionPopup/StatusBar) + bindings/csharp/Prism/Generated/ (NativeMethods.Generated.cs
+ * + one wrapper class per control under Generated/Controls/, all mechanically emitted — BUG-F,
+ * 01M1T2JKAH; cabi-check diffs that whole directory as its 5th artifact).
  *
  * Naming law (generator-shaped from day one): prism_<control>_new, prism_<control>_set_<field> /
  * _get_<field>, prism_<control>_bind_<field> / _unbind_<field>, prism_<control>_on_<event>. <control> is

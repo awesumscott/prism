@@ -21,6 +21,8 @@ public sealed class Breadcrumb : Control, IIndexInvoked
 
     private static unsafe nint Create(PrismTree tree, Segment[] segments)
     {
+        tree.CheckThread();
+        ArgumentNullException.ThrowIfNull(segments);
         var handles = new global::System.Collections.Generic.List<GCHandle>(); // qualified: Prism.Controls.List collides with the bare name
         try
         {

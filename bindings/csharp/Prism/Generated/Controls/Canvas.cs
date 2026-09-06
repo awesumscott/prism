@@ -9,16 +9,19 @@ public sealed class Canvas : Control
     {
     }
 
-    private static unsafe nint Create(PrismTree tree, Control[] children)
+    private static unsafe nint Create(PrismTree tree, params Control[] children)
     {
-        var handles = new nint[children.Length];
+        tree.CheckThread();
+        ArgumentNullException.ThrowIfNull(children);
+        var childrenHandles = new nint[children.Length];
         for (int i = 0; i < children.Length; i++)
         {
-            handles[i] = children[i].Handle;
+            childrenHandles[i] = children[i].Handle;
         }
-        fixed (nint* p = handles)
+        fixed (nint* childrenPtr = childrenHandles)
         {
-            return PrismTree.CheckHandle(tree, NativeMethods.prism_canvas_new(tree.Handle, p, (nuint)handles.Length), nameof(NativeMethods.prism_canvas_new));
+            return PrismTree.CheckHandle(tree, NativeMethods.prism_canvas_new(tree.Handle, childrenPtr, (nuint)childrenHandles.Length), nameof(NativeMethods.prism_canvas_new));
         }
     }
+
 }

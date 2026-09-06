@@ -18,6 +18,7 @@ public sealed class RadioButton : Control, IUInt32Changed
 
     private static unsafe nint Create(PrismTree tree, string label, uint index, UIntSignal group)
     {
+        tree.CheckThread();
         ArgumentNullException.ThrowIfNull(group);
         var bytes = Encoding.UTF8.GetBytes(label);
         fixed (byte* p = bytes)

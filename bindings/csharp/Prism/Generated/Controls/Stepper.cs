@@ -18,6 +18,7 @@ public sealed class Stepper : Control, IUInt32Changed
 
     private static nint Create(PrismTree tree, uint stepCount, uint current)
     {
+        tree.CheckThread();
         return PrismTree.CheckHandle(tree, NativeMethods.prism_stepper_new(tree.Handle, stepCount, current), nameof(NativeMethods.prism_stepper_new));
     }
 
@@ -38,7 +39,7 @@ public sealed class Stepper : Control, IUInt32Changed
         _bound = signal;
     }
 
-    public void Unbind()
+    public void UnbindStep()
     {
         Tree.CheckThread();
         PrismException.ThrowIfError(NativeMethods.prism_stepper_unbind_step(Handle));

@@ -12,11 +12,13 @@ public sealed class GroupBox : Control
 
     private static unsafe nint Create(PrismTree tree, string title, Control child)
     {
+        tree.CheckThread();
+        var titleBytes = Encoding.UTF8.GetBytes(title);
         ArgumentNullException.ThrowIfNull(child);
-        var bytes = Encoding.UTF8.GetBytes(title);
-        fixed (byte* p = bytes)
+        fixed (byte* titlePtr = titleBytes)
         {
-            return PrismTree.CheckHandle(tree, NativeMethods.prism_groupbox_new(tree.Handle, p, (nuint)bytes.Length, child.Handle), nameof(NativeMethods.prism_groupbox_new));
+            return PrismTree.CheckHandle(tree, NativeMethods.prism_groupbox_new(tree.Handle, titlePtr, (nuint)titleBytes.Length, child.Handle), nameof(NativeMethods.prism_groupbox_new));
         }
     }
+
 }

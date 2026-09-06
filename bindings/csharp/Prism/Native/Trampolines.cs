@@ -216,7 +216,7 @@ internal static unsafe class Trampolines
         {
             var target = GCHandle.FromIntPtr(user).Target;
             ctrl = target as Control;
-            var value = len == 0 ? string.Empty : Encoding.UTF8.GetString(ptr, (int)len);
+            var value = len == 0 ? string.Empty : Encoding.UTF8.GetString(ptr, checked((int)len));
             (target as IStrChanged)?.RaiseStrChanged(value);
         }
         catch (Exception ex)
@@ -241,7 +241,7 @@ internal static unsafe class Trampolines
         {
             var target = GCHandle.FromIntPtr(user).Target;
             ctrl = target as Control;
-            var value = len == 0 ? string.Empty : Encoding.UTF8.GetString(ptr, (int)len);
+            var value = len == 0 ? string.Empty : Encoding.UTF8.GetString(ptr, checked((int)len));
             (target as IStrSubmit)?.RaiseStrSubmit(value);
         }
         catch (Exception ex)
@@ -292,7 +292,7 @@ internal static unsafe class Trampolines
         {
             var target = GCHandle.FromIntPtr(user).Target;
             ctrl = target as Control;
-            var value = len == 0 ? string.Empty : Encoding.UTF8.GetString(ptr, (int)len);
+            var value = len == 0 ? string.Empty : Encoding.UTF8.GetString(ptr, checked((int)len));
             (target as IIndexStrChanged)?.RaiseIndexStrChanged(index, value);
         }
         catch (Exception ex)
@@ -325,7 +325,7 @@ internal static unsafe class Trampolines
             var result = (target as IEval)?.RaiseEval(cmd);
             if (result is null) return 0;
             var bytes = Encoding.UTF8.GetBytes(result);
-            var n = (nuint)Math.Min(bytes.Length, (int)outCap);
+            var n = (nuint)Math.Min(bytes.Length, checked((int)outCap));
             for (var i = 0; i < (int)n; i++) out_[i] = bytes[i];
             *outLen = n;
             return 1;

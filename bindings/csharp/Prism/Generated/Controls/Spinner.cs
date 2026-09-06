@@ -11,6 +11,8 @@ public sealed class Spinner : Control
 
     private static nint Create(PrismTree tree)
     {
+        tree.CheckThread();
         return PrismTree.CheckHandle(tree, NativeMethods.prism_spinner_new(tree.Handle), nameof(NativeMethods.prism_spinner_new));
     }
+
 }

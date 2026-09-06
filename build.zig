@@ -151,6 +151,7 @@ pub fn build(b: *std.Build) void {
     const header_path = "include/prism_c.h";
     const native_methods_path = "bindings/csharp/Prism/Generated/NativeMethods.Generated.cs";
     const gen_test_zig_path = "src/cabi/generated_test.zig";
+    const cs_controls_dir_path = "bindings/csharp/Prism/Generated/Controls";
 
     const cabi_gen_run = b.addRunArtifact(gen_cabi_exe);
     cabi_gen_run.addArg("write");
@@ -158,12 +159,14 @@ pub fn build(b: *std.Build) void {
     cabi_gen_run.addArg(b.path(header_path).getPath(b));
     cabi_gen_run.addArg(b.path(native_methods_path).getPath(b));
     cabi_gen_run.addArg(b.path(gen_test_zig_path).getPath(b));
-    b.step("cabi-gen", "Regenerate generated.zig / prism_c.h / NativeMethods.Generated.cs / generated_test.zig from spec.zig — run after editing spec.zig, then `zig build test` + bindings/csharp/test.sh, then commit").dependOn(&cabi_gen_run.step);
+    cabi_gen_run.addArg(b.path(cs_controls_dir_path).getPath(b));
+    b.step("cabi-gen", "Regenerate generated.zig / prism_c.h / NativeMethods.Generated.cs / generated_test.zig / Generated/Controls/*.cs from spec.zig — run after editing spec.zig, then `zig build test` + bindings/csharp/test.sh, then commit").dependOn(&cabi_gen_run.step);
 
     // `check` regenerates into a tmp dir under the worktree (never /tmp — CLAUDE.md) that PERSISTS
     // across runs — each artifact is TRUNCATED, not deleted, before every write (gen-cabi.zig's
     // `.flags = .{ .truncate = true }`), so a stale file from a prior run can never leak into the diff
-    // — and diffs byte-for-byte against the four committed artifacts above; fails the build on any
+    // — and diffs byte-for-byte against the five committed artifacts above (the 5th, Generated/Controls,
+    // is a whole DIRECTORY diffed file-by-file, catching a missing OR an extra file too); fails the build on any
     // drift (same shape as scenarios/generated.mk / gen-udiag-budget.py --selftest in the Enix repo).
     const cabi_check_run = b.addRunArtifact(gen_cabi_exe);
     cabi_check_run.addArg("check");
@@ -172,7 +175,8 @@ pub fn build(b: *std.Build) void {
     cabi_check_run.addArg(b.path(header_path).getPath(b));
     cabi_check_run.addArg(b.path(native_methods_path).getPath(b));
     cabi_check_run.addArg(b.path(gen_test_zig_path).getPath(b));
-    const cabi_check_step = b.step("cabi-check", "Fail if generated.zig / prism_c.h / NativeMethods.Generated.cs / generated_test.zig differ from a fresh `gen-cabi` run");
+    cabi_check_run.addArg(b.path(cs_controls_dir_path).getPath(b));
+    const cabi_check_step = b.step("cabi-check", "Fail if generated.zig / prism_c.h / NativeMethods.Generated.cs / generated_test.zig / Generated/Controls/*.cs differ from a fresh `gen-cabi` run");
     cabi_check_step.dependOn(&cabi_check_run.step);
 
     inline for (examples) |ex| {
