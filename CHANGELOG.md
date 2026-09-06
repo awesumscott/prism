@@ -10,6 +10,26 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 
 ## 2026-09-05
 
+- **The C# per-control wrappers are now GENERATED — BUG-F closed, plus the C# half of review-fallout #2**
+  (01M1T2JKAH, 01M1T5HZV; c-abi.md §11, §12). The 56 files under `bindings/csharp/Prism/Generated/Controls/`
+  had been hand-written under a "GENERATED" banner while three docs said the generator emitted them, so a
+  `spec.zig` edit could leave every wrapper stale under a green `cabi-check`. Ruled as the doc reads:
+  `gen-cabi` now derives one `.cs` per table entry (a ctor per ArgKind mirroring `emitZigCtor`'s own switch,
+  a property/method per setter, `Bind<Suffix>`/`Unbind<Suffix>` per bind, an event per callback through the
+  existing trampolines); the 18 frozen controls splice `tools/frozen/<name>.ctrl.cs.txt` templates (relocated
+  byte-for-byte from the old hand files); four hybrids (Tag, PropertyGrid, CompletionPopup, StatusBar) get a
+  generated `partial` class plus a hand-written `Controls/<Name>.Extra.cs` for their bespoke exports. The
+  directory is the FIFTH `cabi-gen`/`cabi-check` artifact, diffed file-by-file — a hand edit, a missing file,
+  or an extra file all fail the lint (demonstrated). Public C# renames for uniformity: `Bind`/`Unbind` →
+  `Bind<Suffix>`/`Unbind<Suffix>` (Slider, ScrollBar, ProgressBar, NumericUpDown, ComboBox, TabControl,
+  Stepper, Pagination); descriptor records `Run` → `RichTextRun`, `Page` → `TabPage` (= `spec.zig`'s
+  `desc_name`). Also: `Control`'s base ctor runs `CheckThread`; the trampolines' `nuint → int` casts are
+  `checked`; every generated ctor throws `ArgumentNullException` on a null array; Grid gets a managed
+  `ArgumentException` twin of the native length check; and the five weak C# facts the review named now
+  assert something (`Calendar_binds…` had zero assertions; `ScrollBar_rejects…` tested no rejection) plus a
+  same-signal-rebind test, a Grid length-mismatch test (managed + native), and a second-thread ctor test.
+  Gate: `test.sh` 54/54, `dotnet build -warnaserror` clean, cabi-check PASS on all five artifacts.
+
 - **Review-fallout #2, the Zig side** (01M1T5HZV; c-abi.md §3, §4). Two core defects of the BUG-1 shape
   (a signal set from a buffer its own value already aliases, so `Signal.set`'s equality compare sees the
   new bytes on both sides and a same-length edit never notifies): `TextArea.notifyChange` now compares
