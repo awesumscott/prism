@@ -10,6 +10,32 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 
 ## 2026-09-05
 
+- **The last class-C controls + review-fallout #2 over the C ABI** (01M1SZMYSK, 01M1T2JKAH BUG-A..E;
+  c-abi.md §12). Accordion, TreeView (a flattened pre-order + depth descriptor rebuilt into the real
+  recursive tree in the arena), List and TableView (allocator at init, `!` mapped to a status), Breadcrumb
+  and ContextMenu (top level; per-item actions through a `{node, index}` ctx record) land; so do the small
+  omissions — `CompletionPopup.on_accept`, `StatusBar.initWidths`, `PropertyGrid.selected`/`on_commit`,
+  `Repl.on_eval`. Three new callback shapes: `prism_index_fn` (item index), `prism_index_str_fn` (index +
+  text), and `prism_eval_fn` — the ONE callback that returns data, through a tree-owned scratch buffer.
+  Coverage: **56 controls / 207 exports**, ABI minor → 5. Two pre-existing core defects of the same class
+  surfaced when two controls shared one tree: `Accordion.init`'s `_accordion` back-pointer and
+  `ContextMenu.buildSemNodes`'s semantic-stub backing were both built against `init()`'s LOCAL address (a
+  dangling self-pointer once the value is moved) — the ContextMenu one was a reproducible segfault; both
+  fixed. Review-fallout #2 (Opus, over the generator + the four control waves) folded in: a Grid whose
+  `placement` length differs from `children`, or with more than `MAX_GRID_TRACKS` tracks, used to PANIC at
+  the next layout — now `PRISM_ERR_ARG` at the ctor via a new `CtorArg.parallel_to` length check and an
+  exported `PRISM_MAX_GRID_TRACKS`; re-binding the SAME signal killed the binding in every `bind_*`
+  (`trySubscribe` is idempotent, so the following unsubscribe removed the only entry) — fixed in the
+  template + the frozen TextBlock, with a re-bind test; `copyStrArray` panicked on a NULL element it
+  documented as "empty string"; a multi-child ctor that failed part-way left earlier children parented
+  forever — `emitZigCtor` now validates every child of every arg before mutating anything;
+  `parentChildren` rejects the same handle twice; `emitZigBind`'s unbind-dispatch list is asserted at
+  generate time. Filed, not built: TableView cell buttons, ContextMenu submenus, Repl's completion popup
+  (all need an `OverlayLayer` C surface); the remaining RISK/NIT items (01M1T5HZV); BUG-F, the C# per-control
+  emitter (the wrappers are hand-written under a "generated" banner and outside the drift lint — ruled to
+  be emitted). Gate: `zig build test` 1534/1534 + cabi-check, `zig fmt --check` clean, `x86_64-windows-gnu`
+  clean, `test.sh` 50/50, `nm` 207 == header 207.
+
 - **Classes C, B, and D over the C ABI — descriptor arrays, the fixed-buffer text controls, and the four
   hand adapters** (01M1ST0DX, 01M1ST0DP, 01M1ST0E4; c-abi.md §12). Two lanes in parallel, disjoint by
   region, merged and regenerated at integration. *Class C* adds three `ArgKind`s to the table:
