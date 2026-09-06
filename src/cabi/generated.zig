@@ -2041,7 +2041,9 @@ pub export fn prism_textinput_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]co
     const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
     const ol = out_len orelse return cabi.PRISM_ERR_NULL;
     const txt = node.body.textinput.slice();
-    op.* = txt.ptr;
+    // An empty result's ptr is NULL (header_preamble.h.txt's conventions block, 01M1T5HZV item 5 —
+    // this used to return the buffer's base address even at len 0, the inconsistency that NIT fixed).
+    op.* = if (txt.len > 0) txt.ptr else null;
     ol.* = txt.len;
     return cabi.PRISM_OK;
 }
@@ -2174,7 +2176,9 @@ pub export fn prism_textarea_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]con
         }
     }
     ta.sig_len = pos;
-    op.* = ta.sig_buf[0..].ptr;
+    // An empty result's ptr is NULL (header_preamble.h.txt's conventions block, 01M1T5HZV item 5 —
+    // this used to return sig_buf's base address even at pos 0, the inconsistency that NIT fixed).
+    op.* = if (pos > 0) ta.sig_buf[0..].ptr else null;
     ol.* = pos;
     return cabi.PRISM_OK;
 }

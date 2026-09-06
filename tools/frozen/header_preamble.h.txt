@@ -39,12 +39,13 @@
  *   - prism_control_set_invoke_caps is PRISM_ERR_KIND on every control kind except Button/Checkbox/
  *     RadioButton — the only three carrying an `invoke_caps` field today (cabi review 01M1SQ5S3P, NIT;
  *     RadioButton added 01M1ST0E4).
- *   - An empty (len == 0) OUT string's ptr is NULL going forward (prism_console_get_line/
- *     prism_repl_get_hist and every ABI-minor-5 export) — the convention this header settles on
- *     (01M1T2JKAH NIT): it matches every IN string's own `ptr == NULL` shortcut for len == 0
- *     (sliceOf). prism_textblock_get_text is a historical exception (slice-1; a bound signal's
- *     backing buffer's `.ptr` is passed through as-is, never forced non-NULL OR NULL) — not changed
- *     here to avoid touching frozen slice-1 behavior a caller may already depend on.
+ *   - An empty (len == 0) OUT string's ptr is NULL — the rule every OUT string in this ABI follows
+ *     (prism_console_get_line/prism_repl_get_hist, every ABI-minor-5 export, and — 01M1T5HZV item 5 —
+ *     prism_textinput_get_text/prism_textarea_get_text) except ONE (below): it matches every IN
+ *     string's own `ptr == NULL` shortcut for len == 0 (sliceOf). prism_textblock_get_text is the
+ *     SOLE historical exception (slice-1; a bound signal's backing buffer's `.ptr` is passed through
+ *     as-is, never forced non-NULL OR NULL) — not changed, to avoid touching frozen slice-1 behavior
+ *     a caller may already depend on.
  */
 #ifndef PRISM_C_H
 #define PRISM_C_H
