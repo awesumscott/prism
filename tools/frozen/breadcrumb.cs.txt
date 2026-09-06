@@ -1,0 +1,17 @@
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct PrismSegmentDesc
+    {
+        public byte* label_ptr;
+        public nuint label_len;
+        public ushort cap;
+    }
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_breadcrumb_new(nint t, PrismSegmentDesc* segments, nuint segmentsN);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_breadcrumb_on_invoke(nint c, delegate* unmanaged[Cdecl]<nint, uint, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_breadcrumb_activate(nint c, uint index, ushort* caps, nuint n);
+

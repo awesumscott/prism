@@ -1,0 +1,15 @@
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_list_new(nint t, byte** itemsPtrs, nuint* itemsLens, nuint itemsN);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_list_set_selected(nint c, byte hasValue, uint idx, byte confirm);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_list_bind_selected(nint c, nint sig);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_list_unbind_selected(nint c);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_list_on_confirm(nint c, delegate* unmanaged[Cdecl]<nint, uint, nint, void> fn);
+

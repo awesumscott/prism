@@ -257,6 +257,93 @@ internal static unsafe class Trampolines
     }
 
     public static delegate* unmanaged[Cdecl]<nint, byte*, nuint, nint, void> StrSubmitFn => &StrSubmit;
+
+    // ── per-item hooks (01M1SZMYSK, ABI minor 5: prism_index_fn/prism_index_str_fn/prism_eval_fn) ──────
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void IndexInvoked(nint control, uint index, nint user)
+    {
+        Control? ctrl = null;
+        try
+        {
+            var target = GCHandle.FromIntPtr(user).Target;
+            ctrl = target as Control;
+            (target as IIndexInvoked)?.RaiseIndexInvoked(index);
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                ctrl?.Tree.Park(ex);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    public static delegate* unmanaged[Cdecl]<nint, uint, nint, void> IndexFn => &IndexInvoked;
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void IndexStrChanged(nint control, uint index, byte* ptr, nuint len, nint user)
+    {
+        Control? ctrl = null;
+        try
+        {
+            var target = GCHandle.FromIntPtr(user).Target;
+            ctrl = target as Control;
+            var value = len == 0 ? string.Empty : Encoding.UTF8.GetString(ptr, (int)len);
+            (target as IIndexStrChanged)?.RaiseIndexStrChanged(index, value);
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                ctrl?.Tree.Park(ex);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    public static delegate* unmanaged[Cdecl]<nint, uint, byte*, nuint, nint, void> IndexStrFn => &IndexStrChanged;
+
+    /// <summary>Repl's `on_eval` (prism_eval_fn) — the ONE callback in this ABI that RETURNS data. Writes
+    /// the managed handler's result (if any) into the native-owned `out`/`outCap` scratch buffer (the
+    /// SAME out-buffer convention `PrismEvalFn`'s Zig doc describes) and reports whether it produced
+    /// output.</summary>
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static byte Eval(nint control, byte* inPtr, nuint inLen, byte* out_, nuint outCap, nuint* outLen, nint user)
+    {
+        Control? ctrl = null;
+        try
+        {
+            var target = GCHandle.FromIntPtr(user).Target;
+            ctrl = target as Control;
+            var cmd = inLen == 0 ? string.Empty : Encoding.UTF8.GetString(inPtr, (int)inLen);
+            var result = (target as IEval)?.RaiseEval(cmd);
+            if (result is null) return 0;
+            var bytes = Encoding.UTF8.GetBytes(result);
+            var n = (nuint)Math.Min(bytes.Length, (int)outCap);
+            for (var i = 0; i < (int)n; i++) out_[i] = bytes[i];
+            *outLen = n;
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                ctrl?.Tree.Park(ex);
+            }
+            catch
+            {
+            }
+            return 0;
+        }
+    }
+
+    public static delegate* unmanaged[Cdecl]<nint, byte*, nuint, byte*, nuint, nuint*, nint, byte> EvalFn => &Eval;
 }
 
 /// <summary>Implemented by a wrapper control whose native `on_change` carries an f32 value (Slider,
@@ -303,4 +390,26 @@ internal interface IStrChanged
 internal interface IStrSubmit
 {
     void RaiseStrSubmit(string value);
+}
+
+/// <summary>Implemented by a wrapper control whose interactive unit is a single ITEM, not the whole
+/// control (Breadcrumb segments, ContextMenu entries) — `Trampolines.IndexInvoked` dispatches to this
+/// with the fired item's index (01M1SZMYSK, ABI minor 5).</summary>
+internal interface IIndexInvoked
+{
+    void RaiseIndexInvoked(uint index);
+}
+
+/// <summary>Implemented by a wrapper control whose per-item hook ALSO carries a str payload keyed by
+/// index (PropertyGrid's `on_commit(row, new_value)`) — `Trampolines.IndexStrChanged` dispatches to this.</summary>
+internal interface IIndexStrChanged
+{
+    void RaiseIndexStrChanged(uint index, string value);
+}
+
+/// <summary>Implemented by Repl — the one control whose native hook RETURNS data
+/// (`Trampolines.Eval`/`prism_eval_fn`). Returning `null` reports "no output".</summary>
+internal interface IEval
+{
+    string? RaiseEval(string command);
 }

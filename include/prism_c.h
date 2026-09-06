@@ -1,9 +1,11 @@
 /* prism_c.h — the C ABI of the prism UI toolkit (annex/prism/src/cabi/). Design: docs/c-abi.md.
  *
  * GENERATED (c-abi.md §12) from src/cabi/spec.zig by tools/gen-cabi.zig — `zig build cabi-check` fails
- * the build if this file drifts from a fresh run of the generator. Edit spec.zig (or, for the five
- * FROZEN slice-1 controls below, the verbatim template in tools/gen-cabi.zig) and regenerate; never
- * hand-edit this file. The Zig implementation is src/cabi/cabi.zig (shared machinery) +
+ * the build if this file drifts from a fresh run of the generator. Edit spec.zig (or, for the 18
+ * FROZEN controls — hand adapters whose real ctor/setter/bind/callback shapes have no accurate
+ * mechanical ArgKind/CbKind rendering — the verbatim template in tools/frozen/<name>.{zig,h,cs}.txt,
+ * `@embedFile`d by tools/gen-cabi.zig) and regenerate; never hand-edit this file. The Zig implementation
+ * is src/cabi/cabi.zig (shared machinery) +
  * src/cabi/generated.zig (per-control, including slice 1 — regenerated symbol-for-symbol); the C#
  * bindings are bindings/csharp/Prism/ (hand-written shared machinery) +
  * bindings/csharp/Prism/Generated/ (per-control, generated).
@@ -37,6 +39,12 @@
  *   - prism_control_set_invoke_caps is PRISM_ERR_KIND on every control kind except Button/Checkbox/
  *     RadioButton — the only three carrying an `invoke_caps` field today (cabi review 01M1SQ5S3P, NIT;
  *     RadioButton added 01M1ST0E4).
+ *   - An empty (len == 0) OUT string's ptr is NULL going forward (prism_console_get_line/
+ *     prism_repl_get_hist and every ABI-minor-5 export) — the convention this header settles on
+ *     (01M1T2JKAH NIT): it matches every IN string's own `ptr == NULL` shortcut for len == 0
+ *     (sliceOf). prism_textblock_get_text is a historical exception (slice-1; a bound signal's
+ *     backing buffer's `.ptr` is passed through as-is, never forced non-NULL OR NULL) — not changed
+ *     here to avoid touching frozen slice-1 behavior a caller may already depend on.
  */
 #ifndef PRISM_C_H
 #define PRISM_C_H
@@ -127,13 +135,29 @@ typedef void (*prism_u8enum_fn)(PrismControl* control, uint8_t value, void* user
  * string crosses the boundary with (item 2 above). ptr is NULL when len == 0. */
 typedef void (*prism_str_fn)(PrismControl* control, const uint8_t* ptr, size_t len, void* user);
 typedef void (*prism_tick_fn)(void* user);
+/* ABI minor 5 (01M1SZMYSK): the per-ITEM invoke shape for a control whose interactive unit is a single
+ * item rather than the whole control (a Breadcrumb segment, a ContextMenu entry) -- one callback
+ * registered per CONTROL; the index tells the caller which item fired. */
+typedef void (*prism_index_fn)(PrismControl* control, uint32_t index, void* user);
+/* ABI minor 5: the per-item shape for a hook that ALSO carries a str payload keyed by an index
+ * (PropertyGrid's on_commit(row, new_value)). */
+typedef void (*prism_index_str_fn)(PrismControl* control, uint32_t index, const uint8_t* ptr, size_t len, void* user);
+/* ABI minor 5: Repl's on_eval -- the ONE callback in this ABI that RETURNS data. `in`/`in_len` carry the
+ * submitted command; the callback writes its result (if any) into the caller-provided `out`/`out_cap`
+ * (a tree-owned scratch buffer, PRISM_EVAL_OUT_CAP bytes) and sets `*out_len` to the bytes written
+ * (clamped to out_cap by the trampoline, mirroring prism_tree_row_text's "needed vs fit" split),
+ * returning 1 if it produced output or 0 for none. */
+typedef uint8_t (*prism_eval_fn)(PrismControl* control, const uint8_t* in, size_t in_len,
+                                 uint8_t* out, size_t out_cap, size_t* out_len, void* user);
 
 /* ── library ───────────────────────────────────────────────────────────────────────────────────── */
 /* (major << 16) | minor. Major bumps on an incompatible change to this header; minor on an additive one.
  * The C# side refuses a different major and probes optional symbols for a newer minor. */
 uint32_t prism_abi_version(void);
 #define PRISM_ABI_MAJOR 1u
-#define PRISM_ABI_MINOR 4u
+#define PRISM_ABI_MINOR 5u
+#define PRISM_EVAL_OUT_CAP 4096u     /* prism_eval_fn's out/out_cap scratch buffer size (Repl.on_eval) */
+#define PRISM_MAX_GRID_TRACKS 16u    /* Grid's cols/rows cap (prism.MAX_GRID_TRACKS) -- prism_grid_new rejects more */
 
 /* ── tree lifecycle ─────────────────────────────────────────────────────────────────────────────── */
 PrismTree* prism_tree_new(void);
@@ -174,6 +198,22 @@ PrismControl* prism_tag_new_closable(PrismTree* t, const uint8_t* ptr, size_t le
 int32_t prism_control_invoke(PrismControl* c, uint8_t verb, const uint16_t* caps, size_t n);
 /* Arranged rect after the last layout (cells). */
 int32_t prism_control_rect(PrismControl* c, uint16_t* x, uint16_t* y, uint16_t* w, uint16_t* h);
+
+/* ── smaller class-C omissions (01M1SZMYSK) — hand exports beside an already-mechanical spec.zig entry
+ * (completionpopup/statusbar/propertygrid), exactly like prism_tag_new_closable above; none need a new
+ * Kind. */
+/* CompletionPopup's on_accept — its real signature is ctx-only (no PrismControl*), unlike prism_str_fn's
+ * own shape; wired via a dedicated trampoline instead of widening prism_str_fn. */
+int32_t       prism_completionpopup_on_accept(PrismControl* c, prism_str_fn fn);
+/* StatusBar's SECOND ctor variant — initWidths(panes, widths) — a distinct ctor_fn the table's
+ * one-ctor-per-spec shape can't express alongside the plain init(panes) already tabled. `widths` may be
+ * shorter than `panes` (equal-share for the unspecified tail) or empty (equal-share throughout). */
+PrismControl* prism_statusbar_new_widths(PrismTree* t, const uint8_t* const* panes_ptrs, const size_t* panes_lens,
+                                          size_t panes_n, const uint16_t* widths, size_t widths_n);
+/* PropertyGrid's `selected` is a plain ?usize FIELD (no setSelected method) — set directly; has_value = 0
+ * clears the selection. on_commit(row, new_value) needed the new prism_index_str_fn. */
+int32_t       prism_propertygrid_set_selected(PrismControl* c, uint8_t has_value, uint32_t idx);
+int32_t       prism_propertygrid_on_commit(PrismControl* c, prism_index_str_fn fn);
 
 /* ── descriptor mirrors (items_struct / items_track, ABI minor 3) ───────────────────────────────── */
 typedef struct PrismPropertyRow {
@@ -388,8 +428,8 @@ int32_t       prism_console_set_prompt(PrismControl* c, const uint8_t* ptr, size
 int32_t       prism_console_on_submit(PrismControl* c, prism_str_fn fn);  /* Enter on the input line: fires with the submitted text, then the input clears */
 
 /* ── Repl (class B hand adapter, 01M1ST0DP) — ReplTyped(64, 256, 256, 50, 256) ────────────────────────
- * OMITTED: on_eval (returns data -- no CbKind shape expresses it) and the popup-completion seam
- * (Class C's CompletionPopup). See tools/frozen/repl.zig.txt's header comment. ─────────────────────── */
+ * on_eval landed 01M1SZMYSK (prism_eval_fn). STILL OMITTED: the popup-completion seam (needs an
+ * OverlayLayer C ABI surface that doesn't exist). See tools/frozen/repl.zig.txt's header comment. ───── */
 PrismControl* prism_repl_new(PrismTree* t);
 int32_t       prism_repl_append(PrismControl* c, const uint8_t* ptr, size_t len);
 int32_t       prism_repl_appendline(PrismControl* c, const uint8_t* ptr, size_t len);
@@ -399,6 +439,7 @@ int32_t       prism_repl_hist_count(PrismControl* c, uint32_t* out_count);
 int32_t       prism_repl_get_hist(PrismControl* c, uint32_t index, const uint8_t** out_ptr, size_t* out_len); /* oldest=0..hist_count-1 */
 int32_t       prism_repl_bind_output(PrismControl* c, PrismSignal* str_sig);  /* OUTBOUND: set to the last submitted command */
 int32_t       prism_repl_unbind_output(PrismControl* c);
+int32_t       prism_repl_on_eval(PrismControl* c, prism_eval_fn fn);
 
 /* ── RadioButton (class D hand adapter, 01M1ST0E4) — group is a u32/usize PrismSignal, shared by every
  *    radio in the group; PRISM_ERR_KIND if `group` is not a u32 signal ─────────────────────────────── */
@@ -416,6 +457,89 @@ PrismControl* prism_scrollviewer_new(PrismTree* t, PrismControl* child);
 int32_t       prism_scrollviewer_set_scroll(PrismControl* c, uint16_t x, uint16_t y);
 int32_t       prism_scrollviewer_ensure_visible(PrismControl* c, uint16_t y, uint16_t h);
 int32_t       prism_scrollviewer_set_show_scrollbar(PrismControl* c, uint8_t show);
+
+/* ── Accordion (class C hand adapter, 01M1SZMYSK) — a []Section retained MUTABLE arena copy; see
+ *    tools/frozen/accordion.zig.txt's header comment for the back-pointer fixup this ctor performs ──── */
+typedef struct PrismSectionDesc {
+    const uint8_t* title_ptr;
+    size_t title_len;
+    PrismControl* content;   /* parented; must not already belong to another parent/tree */
+} PrismSectionDesc;
+
+PrismControl* prism_accordion_new(PrismTree* t, const PrismSectionDesc* sections, size_t sections_n, uint8_t single_expand);
+int32_t       prism_accordion_toggle(PrismControl* c, uint32_t index);      /* expand<->collapse; single_expand collapses the others */
+int32_t       prism_accordion_expanded(PrismControl* c, uint32_t index, uint8_t* out_expanded);
+
+/* ── TreeView (class C hand adapter, 01M1SZMYSK) — a FLATTENED pre-order, depth-tagged forest (the same
+ *    shape the native `.tree` widget projection already uses) rebuilt into the real recursive TreeNode
+ *    tree; `has_children` is never sent (implicit: a node is a branch iff the next row is deeper) ────── */
+typedef struct PrismTreeNodeDesc {
+    const uint8_t* label_ptr;
+    size_t label_len;
+    uint8_t depth;      /* 0 = a root */
+    uint8_t expanded;   /* seed the initial expansion state */
+} PrismTreeNodeDesc;
+
+PrismControl* prism_treeview_new(PrismTree* t, const PrismTreeNodeDesc* nodes, size_t nodes_n);
+int32_t       prism_treeview_set_cursor(PrismControl* c, uint32_t row_index);     /* visible-row index; no-op if out of range */
+int32_t       prism_treeview_row_count(PrismControl* c, uint32_t* out_count);     /* currently-visible rows (collapsed subtrees pruned) */
+/* Route one key through the control's own on_key: Up/Down move the cursor, Left/Right collapse/expand
+ * (or step to parent/first child), Enter/Space toggle the branch under the cursor. */
+int32_t       prism_treeview_key(PrismControl* c, uint32_t key, uint8_t* out_consumed);
+
+/* ── List (class C hand adapter, 01M1SZMYSK) — init needs an allocator (like TreeView/TableView) ───── */
+PrismControl* prism_list_new(PrismTree* t, const uint8_t* const* items_ptrs, const size_t* items_lens, size_t items_n);
+/* has_value = 0 clears the selection; confirm != 0 also fires on_confirm. PRISM_ERR_STATE while selected
+ * is bound (bind_selected) -- unbind first, or write through the signal. */
+int32_t       prism_list_set_selected(PrismControl* c, uint8_t has_value, uint32_t idx, uint8_t confirm);
+int32_t       prism_list_bind_selected(PrismControl* c, PrismSignal* sig);   /* PrismSignal must be a u32 signal */
+int32_t       prism_list_unbind_selected(PrismControl* c);
+int32_t       prism_list_on_confirm(PrismControl* c, prism_index_fn fn);    /* Enter, or a click, on a row */
+
+/* ── TableView (class C hand adapter, 01M1SZMYSK) — init needs an allocator; cells cross as a FLAT
+ *    (ptrs, lens, n = rows_n * cols_n) triple, sliced into cols_n-wide rows on the native side. Control
+ *    columns (per-row embedded Button cells) are NOT wired -- filed, see tools/frozen/tableview.zig.txt ── */
+typedef struct PrismTableColumnDesc {
+    const uint8_t* title_ptr;
+    size_t title_len;
+    uint16_t width;
+} PrismTableColumnDesc;
+
+PrismControl* prism_tableview_new(PrismTree* t, const PrismTableColumnDesc* cols, size_t cols_n,
+                                   const uint8_t* const* cell_ptrs, const size_t* cell_lens, size_t cells_n,
+                                   size_t rows_n);
+int32_t       prism_tableview_set_row_cursor(PrismControl* c, uint32_t row_index);   /* no-op if out of range */
+int32_t       prism_tableview_click_header(PrismControl* c, uint32_t col_index);     /* toggle/activate sort on that column */
+/* Route one key through the control's own on_key: Up/Down move the row cursor, Left/Right the column
+ * cursor, Enter activates a control-column cell, 's' sorts on the cursor column. */
+int32_t       prism_tableview_key(PrismControl* c, uint32_t key, uint8_t* out_consumed);
+
+/* ── Breadcrumb (class C hand adapter, 01M1SZMYSK) — no on_key/on_pointer of its own; the host drives
+ *    activation directly via prism_breadcrumb_activate (cap-checked), which fires on_invoke ─────────── */
+typedef struct PrismSegmentDesc {
+    const uint8_t* label_ptr;
+    size_t label_len;
+    uint16_t cap;
+} PrismSegmentDesc;
+
+PrismControl* prism_breadcrumb_new(PrismTree* t, const PrismSegmentDesc* segments, size_t segments_n);
+int32_t       prism_breadcrumb_on_invoke(PrismControl* c, prism_index_fn fn);
+int32_t       prism_breadcrumb_activate(PrismControl* c, uint32_t index, const uint16_t* caps, size_t n);
+
+/* ── ContextMenu (class C hand adapter, 01M1SZMYSK) — TOP LEVEL ONLY; submenu cascade is filed (no C ABI
+ *    surface for OverlayLayer exists to push a child menu into) -- see tools/frozen/contextmenu.zig.txt ── */
+typedef struct PrismMenuItemDesc {
+    const uint8_t* label_ptr;
+    size_t label_len;
+    uint16_t cap;
+    uint8_t is_separator;
+} PrismMenuItemDesc;
+
+PrismControl* prism_contextmenu_new(PrismTree* t, const PrismMenuItemDesc* items, size_t items_n);
+int32_t       prism_contextmenu_on_invoke(PrismControl* c, prism_index_fn fn);
+int32_t       prism_contextmenu_move(PrismControl* c, int32_t delta);        /* +1 down, -1 up; wraps, skips separators */
+int32_t       prism_contextmenu_activate(PrismControl* c, const uint16_t* caps, size_t n, uint8_t* out_fired);
+int32_t       prism_contextmenu_highlight(PrismControl* c, uint32_t* out_index);
 
 /* ── signals — the four kinds the control set binds (census 2026-09-05: str ×4 controls, u32/usize ×5,
  *    f32 ×4, u8 ×3; no control binds bool or i32). u32 carries prism's usize indices. ─────────────── */

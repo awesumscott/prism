@@ -1,0 +1,18 @@
+/* ── TableView (class C hand adapter, 01M1SZMYSK) — init needs an allocator; cells cross as a FLAT
+ *    (ptrs, lens, n = rows_n * cols_n) triple, sliced into cols_n-wide rows on the native side. Control
+ *    columns (per-row embedded Button cells) are NOT wired -- filed, see tools/frozen/tableview.zig.txt ── */
+typedef struct PrismTableColumnDesc {
+    const uint8_t* title_ptr;
+    size_t title_len;
+    uint16_t width;
+} PrismTableColumnDesc;
+
+PrismControl* prism_tableview_new(PrismTree* t, const PrismTableColumnDesc* cols, size_t cols_n,
+                                   const uint8_t* const* cell_ptrs, const size_t* cell_lens, size_t cells_n,
+                                   size_t rows_n);
+int32_t       prism_tableview_set_row_cursor(PrismControl* c, uint32_t row_index);   /* no-op if out of range */
+int32_t       prism_tableview_click_header(PrismControl* c, uint32_t col_index);     /* toggle/activate sort on that column */
+/* Route one key through the control's own on_key: Up/Down move the row cursor, Left/Right the column
+ * cursor, Enter activates a control-column cell, 's' sorts on the cursor column. */
+int32_t       prism_tableview_key(PrismControl* c, uint32_t key, uint8_t* out_consumed);
+

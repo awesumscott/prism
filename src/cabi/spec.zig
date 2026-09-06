@@ -29,12 +29,24 @@
 //! (a second ctor variant on the already-tabled mechanical `tag` entry) is a hand export in `cabi.zig`
 //! directly — it needs no new Kind, so it never touches this table.
 //!
-//! 50 controls total in this table. 6 remaining class-C controls (Accordion/TreeView/List/TableView/
-//! Breadcrumb/ContextMenu — each needs a MUTABLE retained arena copy, an allocator, or a fn-pointer+cap
-//! descriptor the table's vocabulary doesn't express) are NOT in this table — see 01M1SZMYSK for the
-//! per-control reason each is out, plus the smaller omissions within the 7 landed class-C controls
-//! (CompletionPopup.on_accept, StatusBar.initWidths, PropertyGrid.selected/on_commit) and within the
-//! class B/D hand adapters (Repl.on_eval, the popup-completion seam — see `tools/frozen/repl.zig.txt`).
+//! 01M1SZMYSK landed the LAST 6 class-C controls — Accordion, TreeView, List, TableView, Breadcrumb,
+//! ContextMenu (kind_tags 50-55) — all as FROZEN hand adapters rather than widening the mechanical
+//! vocabulary for shapes only 1-2 controls each would ever use: Accordion needs a MUTABLE, retained
+//! arena copy (`items_struct` already allocates mutable memory via `.alloc()`, so the real gap was
+//! Accordion's own `_accordion` back-pointer dangling on a by-value return — worked around with a
+//! fixup, same pattern as TreeView below) plus a real `bool` ctor arg (no ArgKind converts a wire `u8`
+//! into one); TreeView/List/TableView all need an ALLOCATOR at construction; Breadcrumb/ContextMenu need
+//! a per-item fn-pointer+cap descriptor (the new `prism_index_fn`, c-abi.md §4). ContextMenu's own
+//! `buildSemNodes` had a SEPARATE dangling-self-pointer bug (its semantic-stub backing is entirely
+//! self-referential, exactly the `Accordion._accordion` class of bug) — fixed in `context_menu.zig`
+//! itself (made `pub`, re-run once the value settles at its final tree-owned address) and confirmed via
+//! a real crash surfaced by combining ContextMenu with TableView in one tree. Submenus (ContextMenu),
+//! control-column cell buttons (TableView), and the popup-completion seam (Repl/CompletionPopup) are
+//! FILED, not built — see each control's `tools/frozen/<name>.zig.txt` header comment for why. Also
+//! landed: the smaller omissions within the 7 earlier class-C controls (CompletionPopup.on_accept,
+//! StatusBar.initWidths, PropertyGrid.selected/on_commit, via new hand exports beside their mechanical
+//! entries) and Repl.on_eval (the new `prism_eval_fn` out-buffer convention — the one callback in this
+//! ABI that returns data). 56 controls total in this table.
 
 const std = @import("std");
 const prism = @import("prism");
@@ -101,6 +113,11 @@ pub const CtorArg = struct {
     /// Required (and ONLY meaningful) when `kind == .items_struct` — the per-field conversion list, in
     /// mirror-struct field order.
     desc_fields: []const DescField = &.{},
+    /// Optional: another ctor arg's `name` this arg's element count must match exactly (Grid's
+    /// `placement` vs `children` — BUG-A, 01M1T2JKAH: a mismatched pair panics at the next layout, a
+    /// multi-object `for` over unequal slices). The generator checks it BEFORE any child-parenting
+    /// mutation, using each arg's own count expression (`countParamName` in gen-cabi.zig).
+    parallel_to: ?[]const u8 = null,
 };
 
 pub const BindKind = enum { str, u8, u32, f32 };
@@ -453,7 +470,7 @@ pub const specs = [_]ControlSpec{
         .{ .name = "cols", .kind = .items_track },
         .{ .name = "rows", .kind = .items_track },
         .{ .name = "children", .kind = .children },
-        .{ .name = "placement", .kind = .items_struct, .desc_name = "GridPos", .target_ty = "prism.GridPos", .desc_fields = &.{
+        .{ .name = "placement", .kind = .items_struct, .parallel_to = "children", .desc_name = "GridPos", .target_ty = "prism.GridPos", .desc_fields = &.{
             .{ .name = "row", .kind = .u16 },
             .{ .name = "col", .kind = .u16 },
         } },
@@ -479,6 +496,17 @@ pub const specs = [_]ControlSpec{
     .{ .name = "radiobutton", .Type = prism.RadioButton, .kind_tag = 47, .frozen = true, .ctor = &.{} },
     .{ .name = "remotepane", .Type = prism.RemotePane, .kind_tag = 48, .frozen = true, .ctor = &.{} },
     .{ .name = "scrollviewer", .Type = prism.ScrollViewer, .kind_tag = 49, .frozen = true, .ctor = &.{} },
+
+    // ── the last 6 class-C controls (hand adapters, 01M1SZMYSK) — kind_tags 50-55, PRISM_ABI_MINOR 5.
+    // Each needed a MUTABLE retained arena copy, an allocator, or a per-item fn-pointer+cap descriptor the
+    // table's ArgKind vocabulary doesn't express (per-control reasons in each frozen template's header
+    // comment); `ctor = &.{}` here does not claim zero-arg — see class B/D's convention above.
+    .{ .name = "accordion", .Type = prism.Accordion, .kind_tag = 50, .frozen = true, .ctor = &.{} },
+    .{ .name = "treeview", .Type = prism.TreeView, .kind_tag = 51, .frozen = true, .ctor = &.{} },
+    .{ .name = "list", .Type = prism.List, .kind_tag = 52, .frozen = true, .ctor = &.{} },
+    .{ .name = "tableview", .Type = prism.TableView, .kind_tag = 53, .frozen = true, .ctor = &.{} },
+    .{ .name = "breadcrumb", .Type = prism.Breadcrumb, .kind_tag = 54, .frozen = true, .ctor = &.{} },
+    .{ .name = "contextmenu", .Type = prism.ContextMenu, .kind_tag = 55, .frozen = true, .ctor = &.{} },
 };
 
 comptime {

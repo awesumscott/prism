@@ -42,12 +42,34 @@ comptime {
                     if (f.kind == .u8_enum and f.enum_name == null) @compileError(s.name ++ ": an items_struct u8_enum field needs enum_name");
                 }
             }
+            // BUG-A (01M1T2JKAH): a `parallel_to` name must be a REAL sibling ctor arg, or `countParamName`
+            // (the emitter) hits its `unreachable` at generate time instead of a compile error here.
+            if (a.parallel_to) |other| {
+                var found = false;
+                for (s.ctor) |a2| {
+                    if (std.mem.eql(u8, a2.name, other)) found = true;
+                }
+                if (!found) @compileError(s.name ++ ": parallel_to names a ctor arg that doesn't exist: " ++ other);
+            }
         }
         for (s.setters) |st| {
             if (!@hasDecl(s.Type, st.method)) @compileError(s.name ++ ": Type has no `" ++ st.method ++ "` decl (setter)");
         }
         for (s.binds) |b| {
             if (!@hasField(s.Type, b.field)) @compileError(s.name ++ ": Type has no `" ++ b.field ++ "` field (bind)");
+        }
+        // A control with >1 bind, OR exactly 1 bind but no GENERIC `unbind()` decl, needs its OWN entry
+        // in `emitZigBind`'s hardcoded unbind-dispatch name list (calendar/timepicker/tabcontrol) — this
+        // assert can't check the list's CONTENTS (it's a runtime `std.mem.eql` chain in the emitter, not
+        // data this file can see), only that a control matching either shape is one of the three known
+        // names, so a FUTURE multi-bind (or no-generic-unbind) control that forgets to update that list
+        // fails HERE, at generate time, instead of emitting a call to a method that doesn't exist.
+        const known_multi_unbind = std.mem.eql(u8, s.name, "calendar") or std.mem.eql(u8, s.name, "timepicker") or std.mem.eql(u8, s.name, "tabcontrol");
+        if (s.binds.len > 1 and !known_multi_unbind) {
+            @compileError(s.name ++ ": >1 bind but not in emitZigBind's hardcoded unbind-dispatch list (01M1T2JKAH)");
+        }
+        if (s.binds.len == 1 and !@hasDecl(s.Type, "unbind") and !known_multi_unbind) {
+            @compileError(s.name ++ ": 1 bind but Type has no generic `unbind()` decl, and isn't in emitZigBind's hardcoded dispatch list (01M1T2JKAH)");
         }
         for (s.callbacks) |cb| {
             if (!@hasField(s.Type, cb.field)) @compileError(s.name ++ ": Type has no `" ++ cb.field ++ "` field (callback)");
@@ -282,6 +304,22 @@ fn emitCsDescStruct(alloc: std.mem.Allocator, buf: *Buf, d: DescRef) !void {
 // ── generated.zig ──────────────────────────────────────────────────────────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
 
+/// The emitted parameter that carries arg `name`'s element count (BUG-A, 01M1T2JKAH's `parallel_to`):
+/// a `.children`-kind arg's count parameter is always the bare `n` (see `emitZigCtor`'s signature
+/// loop); every other counted kind (`items_str`/`items_struct`/`items_track`) uses `<name>_n`. Caller
+/// frees the returned slice.
+fn countParamName(alloc: std.mem.Allocator, ctor: []const spec.CtorArg, name: []const u8) ![]const u8 {
+    for (ctor) |a| {
+        if (std.mem.eql(u8, a.name, name)) {
+            return switch (a.kind) {
+                .children => try alloc.dupe(u8, "n"),
+                else => try std.fmt.allocPrint(alloc, "{s}_n", .{a.name}),
+            };
+        }
+    }
+    unreachable; // validateSpecs' comptime check catches a bad parallel_to name before this ever runs
+}
+
 fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     // Signature.
     try w(alloc, buf, "pub export fn prism_{s}_new(t: ?*cabi.PrismTree", .{s.name});
@@ -298,6 +336,51 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     }
     try raw(alloc, buf, ") callconv(.c) ?*cabi.PrismControl {\n");
     try raw(alloc, buf, "    const tree = cabi.treeOf(t) orelse return null;\n");
+
+    // PASS 0 (BUG-E, 01M1T2JKAH): validate EVERY child-bearing ctor arg (recover the handle, confirm it
+    // belongs to `tree` and isn't already parented) before ANY of them mutates `parented` below — a ctor
+    // with more than one child-bearing arg (SplitView's first+second, an items_struct array whose
+    // elements each carry a `.child` field) used to validate-and-mutate each arg IN TURN, so a LATER
+    // arg's failure left an EARLIER arg's children stuck `parented = true` forever (there is no
+    // per-control free to undo it). This pass mutates nothing; see `cabi.checkChild`'s doc for the
+    // residual (much rarer) OOM-mid-commit gap it does not close.
+    for (s.ctor) |a| {
+        switch (a.kind) {
+            .child => try w(alloc, buf, "    cabi.checkChild(tree, {s}_h) catch |err| {{ tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; }};\n", .{a.name}),
+            .child_opt => try w(alloc, buf, "    if ({s}_h) |_ch| {{ cabi.checkChild(tree, _ch) catch |err| {{ tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; }}; }}\n", .{a.name}),
+            .children => try w(alloc, buf, "    cabi.checkChildrenAll(tree, cabi.sliceOfControls({s}, n)) catch |err| {{ tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; }};\n", .{a.name}),
+            .items_struct => {
+                var has_child = false;
+                for (a.desc_fields) |f| {
+                    if (f.kind == .child) has_child = true;
+                }
+                if (has_child) {
+                    try w(alloc, buf, "    if ({s}_n > 0 and {s}_ptr != null) {{\n        var _i0: usize = 0;\n        while (_i0 < {s}_n) : (_i0 += 1) {{\n            const _d0 = {s}_ptr.?[_i0];\n", .{ a.name, a.name, a.name, a.name });
+                    for (a.desc_fields) |f| {
+                        if (f.kind == .child) {
+                            try w(alloc, buf, "            cabi.checkChild(tree, _d0.{s}) catch |err| {{ tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; }};\n", .{f.name});
+                        }
+                    }
+                    try raw(alloc, buf, "        }\n    }\n");
+                }
+            },
+            else => {},
+        }
+    }
+    // BUG-A (01M1T2JKAH): a `parallel_to` ctor arg must have exactly as many elements as the arg it
+    // names (Grid's `placement` vs `children` — a `for (children, placement, 0..)` over unequal slices
+    // is a safety panic at the next layout, not a caught error). Checked here, still before any
+    // mutation, using each arg's own count expression (`.children`'s is always the literal `n`; every
+    // other counted kind's is `<name>_n`).
+    for (s.ctor) |a| {
+        if (a.parallel_to) |other_name| {
+            const this_n = try countParamName(alloc, s.ctor, a.name);
+            defer alloc.free(this_n);
+            const other_n = try countParamName(alloc, s.ctor, other_name);
+            defer alloc.free(other_n);
+            try w(alloc, buf, "    if ({s} != {s}) {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }}\n", .{ this_n, other_n });
+        }
+    }
 
     // Ctor-arg validation/prep, in declared order.
     var ctor_call = std.ArrayListUnmanaged(u8).empty;
@@ -364,6 +447,9 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
             },
             .items_track => {
                 try w(alloc, buf, "    if ({s}_n > 0 and {s}_ptr == null) {{ tree.last_error = cabi.PRISM_ERR_NULL; return null; }}\n", .{ a.name, a.name });
+                // BUG-B (01M1T2JKAH): MAX_GRID_TRACKS(16) sizes Grid's col_px/row_px fixed arrays; more
+                // tracks than that writes OOB in measureFn. Reject before the allocation, not after.
+                try w(alloc, buf, "    if ({s}_n > prism.MAX_GRID_TRACKS) {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }}\n", .{a.name});
                 try w(alloc, buf, "    const {s} = tree.arena.allocator().alloc(prism.Track, {s}_n) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, a.name });
                 try w(alloc, buf,
                     \\    {{
@@ -436,13 +522,18 @@ fn emitZigBind(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spec
         \\    var ctrl_holder = &node.body.{s};
         \\    const ctrl = &ctrl_holder.control;
         \\    if (!sn.body.{s}.trySubscribe(ctrl, .{s})) return cabi.PRISM_ERR_FULL;
-        \\    if (ctrl_holder.{s}) |old| old.unsubscribe(ctrl);
+        \\    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
+        \\    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
+        \\    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
+        \\    if (ctrl_holder.{s}) |old| {{
+        \\        if (old != &sn.body.{s}) old.unsubscribe(ctrl);
+        \\    }}
         \\    ctrl_holder.{s} = &sn.body.{s};
         \\    ctrl.invalidate(.{s});
         \\    return cabi.PRISM_OK;
         \\}}
         \\
-    , .{ s.name, bindKindTag(b.kind), s.name, bindKindTag(b.kind), invalidationTag(b.level), b.field, b.field, bindKindTag(b.kind), invalidationTag(b.level) });
+    , .{ s.name, bindKindTag(b.kind), s.name, bindKindTag(b.kind), invalidationTag(b.level), b.field, bindKindTag(b.kind), b.field, bindKindTag(b.kind), invalidationTag(b.level) });
 
     try w(alloc, buf, "pub export fn prism_{s}_unbind_{s}(c: ?*cabi.PrismControl) callconv(.c) i32 {{\n", .{ s.name, b.suffix });
     try w(alloc, buf,
@@ -529,6 +620,10 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    str_cb: ?cabi.PrismStrFn = null,
         \\    str_submit_cb: ?cabi.PrismStrFn = null,
         \\    void_cb: ?cabi.PrismActionFn = null,
+        \\    idx_cb: ?cabi.PrismIndexFn = null,
+        \\    idx_str_cb: ?cabi.PrismIndexStrFn = null,
+        \\    eval_cb: ?cabi.PrismEvalFn = null,
+        \\    eval_out_buf: [cabi.PRISM_EVAL_OUT_CAP]u8 = undefined,
         \\    str_buf: std.ArrayListUnmanaged(u8) = .empty,
         \\    name_buf: std.ArrayListUnmanaged(u8) = .empty,
         \\    id_buf: std.ArrayListUnmanaged(u8) = .empty,
@@ -609,6 +704,13 @@ fn frozenZigBody(name: []const u8) []const u8 {
     if (std.mem.eql(u8, name, "radiobutton")) return @embedFile("frozen/radiobutton.zig.txt");
     if (std.mem.eql(u8, name, "remotepane")) return @embedFile("frozen/remotepane.zig.txt");
     if (std.mem.eql(u8, name, "scrollviewer")) return @embedFile("frozen/scrollviewer.zig.txt");
+    // the last 6 class-C controls (01M1SZMYSK).
+    if (std.mem.eql(u8, name, "accordion")) return @embedFile("frozen/accordion.zig.txt");
+    if (std.mem.eql(u8, name, "treeview")) return @embedFile("frozen/treeview.zig.txt");
+    if (std.mem.eql(u8, name, "list")) return @embedFile("frozen/list.zig.txt");
+    if (std.mem.eql(u8, name, "tableview")) return @embedFile("frozen/tableview.zig.txt");
+    if (std.mem.eql(u8, name, "breadcrumb")) return @embedFile("frozen/breadcrumb.zig.txt");
+    if (std.mem.eql(u8, name, "contextmenu")) return @embedFile("frozen/contextmenu.zig.txt");
     unreachable;
 }
 
@@ -664,6 +766,12 @@ fn frozenHeaderBlock(name: []const u8) []const u8 {
     if (std.mem.eql(u8, name, "radiobutton")) return @embedFile("frozen/radiobutton.h.txt");
     if (std.mem.eql(u8, name, "remotepane")) return @embedFile("frozen/remotepane.h.txt");
     if (std.mem.eql(u8, name, "scrollviewer")) return @embedFile("frozen/scrollviewer.h.txt");
+    if (std.mem.eql(u8, name, "accordion")) return @embedFile("frozen/accordion.h.txt");
+    if (std.mem.eql(u8, name, "treeview")) return @embedFile("frozen/treeview.h.txt");
+    if (std.mem.eql(u8, name, "list")) return @embedFile("frozen/list.h.txt");
+    if (std.mem.eql(u8, name, "tableview")) return @embedFile("frozen/tableview.h.txt");
+    if (std.mem.eql(u8, name, "breadcrumb")) return @embedFile("frozen/breadcrumb.h.txt");
+    if (std.mem.eql(u8, name, "contextmenu")) return @embedFile("frozen/contextmenu.h.txt");
     unreachable;
 }
 
@@ -733,6 +841,12 @@ fn frozenNativeMethodsBlock(name: []const u8) []const u8 {
     if (std.mem.eql(u8, name, "radiobutton")) return @embedFile("frozen/radiobutton.cs.txt");
     if (std.mem.eql(u8, name, "remotepane")) return @embedFile("frozen/remotepane.cs.txt");
     if (std.mem.eql(u8, name, "scrollviewer")) return @embedFile("frozen/scrollviewer.cs.txt");
+    if (std.mem.eql(u8, name, "accordion")) return @embedFile("frozen/accordion.cs.txt");
+    if (std.mem.eql(u8, name, "treeview")) return @embedFile("frozen/treeview.cs.txt");
+    if (std.mem.eql(u8, name, "list")) return @embedFile("frozen/list.cs.txt");
+    if (std.mem.eql(u8, name, "tableview")) return @embedFile("frozen/tableview.cs.txt");
+    if (std.mem.eql(u8, name, "breadcrumb")) return @embedFile("frozen/breadcrumb.cs.txt");
+    if (std.mem.eql(u8, name, "contextmenu")) return @embedFile("frozen/contextmenu.cs.txt");
     unreachable;
 }
 
@@ -862,7 +976,11 @@ fn setterChangedLiteral(s: spec.ControlSpec, k: spec.SetterKind) []const u8 {
     return switch (k) {
         .f32 => f32ChangedLiteral(s),
         .u32_as_usize => "3",
-        .color => "0", // no current spec uses .color; no glyph-observable round trip for a color write
+        .color => "0", // TimePicker's setHour/setMinute use .color (01M1T2JKAH NIT: this comment was
+        // stale) — a raw uint8_t write with no glyph-observable round trip; its own round-trip test
+        // (emitSetterRoundTrip) degrades to the painted-only assertion via isColorOnlyRender-style logic
+        // below, and its callback test still fires for real (emitCallbackTest's `compatible` switch maps
+        // `.u8_u8` callbacks to a `.color` setter)
         .child_opt => unreachable, // child_opt supplies its OWN handle variable — see emitSetterRoundTrip
     };
 }
@@ -926,7 +1044,20 @@ fn emitCtorSetupAndCall(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec
                 try w(alloc, &args_buf, "{s}_h", .{a.name});
             },
             .child_opt => try raw(alloc, &args_buf, "null"),
-            .children => try raw(alloc, &args_buf, "null, 0"),
+            .children => {
+                // Grid's `placement` is `parallel_to = "children"` (BUG-A, 01M1T2JKAH): the two GridPos
+                // literals below (see the `items_struct` "GridPos" branch) need exactly 2 REAL child
+                // handles, not the generic empty "null, 0" -- 0 children with 2 placements now correctly
+                // fails `prism_grid_new`'s parity check instead of silently under-covering it.
+                if (std.mem.eql(u8, s.name, "grid")) {
+                    try w(alloc, buf, "    const {s}_c0 = generated.prism_textblock_new(t, \"G0\", 2).?;\n", .{a.name});
+                    try w(alloc, buf, "    const {s}_c1 = generated.prism_textblock_new(t, \"G1\", 2).?;\n", .{a.name});
+                    try w(alloc, buf, "    const {s}_arr = [_]?*cabi.PrismControl{{ {s}_c0, {s}_c1 }};\n", .{ a.name, a.name, a.name });
+                    try w(alloc, &args_buf, "&{s}_arr, {s}_arr.len", .{ a.name, a.name });
+                } else {
+                    try raw(alloc, &args_buf, "null, 0");
+                }
+            },
             .items_str => {
                 // FOUR items, not two: a control with a u32-bind on an items-bounded index (ComboBox's
                 // `index_sig`) clamps the generic bind test's fixed literal pair ("1","3") to valid

@@ -16,7 +16,7 @@ public sealed class RichText : Control
 
     private static unsafe nint Create(PrismTree tree, Run[] runs)
     {
-        var handles = new List<GCHandle>();
+        var handles = new global::System.Collections.Generic.List<GCHandle>(); // qualified: Prism.Controls.List (01M1SZMYSK) collides with the bare name
         try
         {
             var descs = new PrismRichTextRun[runs.Length];

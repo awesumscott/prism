@@ -1,0 +1,106 @@
+// ── ContextMenu (class C hand adapter, 01M1SZMYSK) — TOP LEVEL ONLY: `menu.MenuItem.action` is a
+// ctx-only `fn(ctx: ?*anyopaque) void` (no `*Control`, unlike every other action/callback shape in this
+// ABI), so a per-item fire needs its OWN small arena-allocated `{node, index}` ctx record (`cabi.IdxCtx`)
+// and a dedicated ctx-only trampoline (`cabi.contextMenuActionTrampoline`) rather than the generic action
+// slots (`ContextMenu.activate` calls `action(ctx)` directly, bypassing `Control.actions`/
+// `prism_control_invoke` entirely). Submenu CASCADE (`openSubmenu`/`closeSubmenu`, per-child cap
+// attenuation) is FILED, not built: it needs caller-owned `child`/`child_items_buf` storage plus an
+// `OverlayLayer` handle, and no C ABI surface exists for `OverlayLayer` at all today (CompletionPopup/
+// Popup's own overlay use is entirely host/Zig-side) -- exposing one submenu level is not a small
+// addition on top of this ctor, it is a second surface. `move`/`activate` (the highlight cursor + a
+// cap-checked fire on the highlighted item) are the real, tested behavior exposed here.
+pub const PrismMenuItemDesc = extern struct {
+    label_ptr: ?[*]const u8,
+    label_len: usize,
+    cap: u16,
+    is_separator: u8,
+};
+
+pub export fn prism_contextmenu_new(t: ?*cabi.PrismTree, items: ?[*]const PrismMenuItemDesc, items_n: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (items_n > 0 and items == null) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    // `node` is allocated FIRST (before the menu items, which need a stable *Node to close over) --
+    // an arena allocation never moves, so this address is final even though `node.*` isn't written
+    // until every item is built.
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const menu_items = tree.arena.allocator().alloc(prism.ContextMenuItem, items_n) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const ctxs = tree.arena.allocator().alloc(cabi.IdxCtx, items_n) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    var i: usize = 0;
+    while (i < items_n) : (i += 1) {
+        const d = items.?[i];
+        ctxs[i] = .{ .node = node, .index = @intCast(i) };
+        if (d.is_separator != 0) {
+            menu_items[i] = .{ .menu_item = .{ .label = "", .separator = true } };
+        } else {
+            const label = cabi.copyToArena(tree, cabi.sliceOf(d.label_ptr, d.label_len)) catch {
+                tree.last_error = cabi.PRISM_ERR_OOM;
+                return null;
+            };
+            menu_items[i] = .{
+                .menu_item = .{ .label = label, .action = cabi.contextMenuActionTrampoline, .ctx = &ctxs[i] },
+                .cap = d.cap,
+            };
+        }
+    }
+    node.* = .{ .kind = .contextmenu, .tree = tree, .body = .{ .contextmenu = prism.ContextMenu.init(menu_items) } };
+    // Fixup (mirrors accordion.zig.txt's back-pointer fixup): ContextMenu.init's OWN `sem_nodes`/
+    // `sem_kids`/`sem_actions`/`sem_names` are all self-referential (built at the LOCAL `self` init()
+    // returned by value), so re-run it now that the value has settled at the REAL, stable
+    // node.body.contextmenu -- confirmed via a real crash (01M1SZMYSK): ContextMenu alone often "got
+    // lucky" (the stale addresses stayed readable), but adding a second control sharing the arena
+    // reliably clobbered them into a segfault. See context_menu.zig's buildSemNodes doc comment.
+    node.body.contextmenu.buildSemNodes();
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+pub export fn prism_contextmenu_on_invoke(c: ?*cabi.PrismControl, fn_: ?cabi.PrismIndexFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .contextmenu) return cabi.PRISM_ERR_KIND;
+    node.idx_cb = fn_;
+    return cabi.PRISM_OK;
+}
+
+/// Move the highlight by `delta` (+1 down, -1 up; wraps, skips separators).
+pub export fn prism_contextmenu_move(c: ?*cabi.PrismControl, delta: i32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .contextmenu) return cabi.PRISM_ERR_KIND;
+    node.body.contextmenu.move(@intCast(delta));
+    return cabi.PRISM_OK;
+}
+/// Activate the highlighted row under `caps` (empty/NULL = PUBLIC only) — fires `on_invoke` with its
+/// index iff a cap-satisfying, selectable leaf's action ran. `out_fired` (may be NULL) reports whether it did.
+pub export fn prism_contextmenu_activate(c: ?*cabi.PrismControl, caps: ?[*]const u16, n: usize, out_fired: ?*u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .contextmenu) return cabi.PRISM_ERR_KIND;
+    if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
+    const fired = node.body.contextmenu.activate(cabi.capSetOf(caps, n));
+    if (out_fired) |o| o.* = @intFromBool(fired);
+    return cabi.PRISM_OK;
+}
+/// The current highlight row index.
+pub export fn prism_contextmenu_highlight(c: ?*cabi.PrismControl, out_v: ?*u32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .contextmenu) return cabi.PRISM_ERR_KIND;
+    const out = out_v orelse return cabi.PRISM_ERR_NULL;
+    out.* = @intCast(node.body.contextmenu.highlight);
+    return cabi.PRISM_OK;
+}

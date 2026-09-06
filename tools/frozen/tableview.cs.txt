@@ -1,0 +1,21 @@
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct PrismTableColumnDesc
+    {
+        public byte* title_ptr;
+        public nuint title_len;
+        public ushort width;
+    }
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_tableview_new(nint t, PrismTableColumnDesc* cols, nuint colsN,
+        byte** cellPtrs, nuint* cellLens, nuint cellsN, nuint rowsN);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tableview_set_row_cursor(nint c, uint rowIndex);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tableview_click_header(nint c, uint colIndex);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tableview_key(nint c, uint key, byte* outConsumed);
+

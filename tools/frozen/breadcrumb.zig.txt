@@ -1,0 +1,72 @@
+// ── Breadcrumb (class C hand adapter, 01M1SZMYSK) — `Segment{label, action: core.Action}` needs a
+// per-item CAP + no ArgKind converts a wire cap into an Action's field; `Breadcrumb` also has NO
+// on_key/on_pointer/widget of its own (confirmed from source: navigation is host-driven), so there is no
+// path in the control itself that ever fires a segment's `action.handler` -- it is a genuinely unused
+// field today. Rather than install a handler nothing would call through, `prism_breadcrumb_activate`
+// below IS the host-driven activation seam: it cap-checks the segment DIRECTLY and fires the control's
+// single registered `on_invoke` callback with the fired index -- the same "drive it the way an agent
+// would" shape `prism_control_invoke` gives every other control, scoped to this control's per-item shape.
+pub const PrismSegmentDesc = extern struct {
+    label_ptr: ?[*]const u8,
+    label_len: usize,
+    cap: u16,
+};
+
+pub export fn prism_breadcrumb_new(t: ?*cabi.PrismTree, segments: ?[*]const PrismSegmentDesc, segments_n: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (segments_n > 0 and segments == null) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    const segs = tree.arena.allocator().alloc(prism.BreadcrumbSegment, segments_n) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    var i: usize = 0;
+    while (i < segments_n) : (i += 1) {
+        const d = segments.?[i];
+        const label = cabi.copyToArena(tree, cabi.sliceOf(d.label_ptr, d.label_len)) catch {
+            tree.last_error = cabi.PRISM_ERR_OOM;
+            return null;
+        };
+        segs[i] = .{ .label = label, .action = .{ .verb = .invoke, .cap = d.cap } };
+    }
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .breadcrumb, .tree = tree, .body = .{ .breadcrumb = prism.Breadcrumb.init(segs) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+pub export fn prism_breadcrumb_on_invoke(c: ?*cabi.PrismControl, fn_: ?cabi.PrismIndexFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .breadcrumb) return cabi.PRISM_ERR_KIND;
+    node.idx_cb = fn_;
+    return cabi.PRISM_OK;
+}
+
+/// Navigate to segment `index`, cap-checked against `caps` (empty/NULL = PUBLIC only). Fires the
+/// registered `on_invoke` callback with `index` on success.
+pub export fn prism_breadcrumb_activate(c: ?*cabi.PrismControl, index: u32, caps: ?[*]const u16, n: usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .breadcrumb) return cabi.PRISM_ERR_KIND;
+    const bc = &node.body.breadcrumb;
+    if (index >= bc.segments.len) return cabi.PRISM_ERR_ARG;
+    if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
+    const capset = cabi.capSetOf(caps, n);
+    if (!capset.has(bc.segments[index].action.cap)) return cabi.PRISM_ERR_DENIED;
+    if (node.idx_cb) |cb| {
+        node.tree.in_callback += 1;
+        defer node.tree.in_callback -= 1;
+        cb(@ptrCast(node), index, node.user);
+    }
+    return cabi.PRISM_OK;
+}

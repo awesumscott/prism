@@ -1,0 +1,86 @@
+// ── List (class C hand adapter, 01M1SZMYSK) — `init(alloc, items) !List` needs an ALLOCATOR (like
+// TreeView/TableView), which no ArgKind expresses; `items` itself is a plain `items_str` shape (reused
+// by hand here). `bindSelected`/`unbindSelected`/`setSelected` mirror the mechanical Bind/Setter
+// vocabulary's OWN conventions (trySubscribe, the R5 bound-field guard, BUG-C's idempotent-rebind fix)
+// closely enough to write by hand rather than widen ArgKind/SetterKind for a single allocator-needing
+// consumer. `on_confirm`'s shape (`*Control, index: usize, ctx`) is exactly the new `PrismIndexFn`.
+pub export fn prism_list_new(t: ?*cabi.PrismTree, items_ptrs: ?[*]const ?[*]const u8, items_lens: ?[*]const usize, items_n: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (items_n > 0 and (items_ptrs == null or items_lens == null)) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    const items = cabi.copyStrArray(tree, items_ptrs, items_lens, items_n) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .list, .tree = tree, .body = .{ .list = prism.List.init(tree.arena.allocator(), items) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    } } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+/// Set (or clear, `has_value = 0`) the selected index; `confirm != 0` also fires `on_confirm`. R5 (cabi
+/// review 01M1SQ5S3P): refuses while `selected_sig` is bound, matching every mechanical guarded setter.
+pub export fn prism_list_set_selected(c: ?*cabi.PrismControl, has_value: u8, idx: u32, confirm: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .list) return cabi.PRISM_ERR_KIND;
+    if (node.body.list.selected_sig != null) return cabi.PRISM_ERR_STATE;
+    if (has_value == 0) {
+        node.body.list.selected = null;
+        node.control().invalidate(.visual);
+        return cabi.PRISM_OK;
+    }
+    node.body.list.setSelected(@intCast(idx), confirm != 0);
+    return cabi.PRISM_OK;
+}
+
+pub export fn prism_list_bind_selected(c: ?*cabi.PrismControl, sig_h: ?*cabi.PrismSignal) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .list) return cabi.PRISM_ERR_KIND;
+    const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
+    if (sn.kind != .u32) return cabi.PRISM_ERR_KIND;
+    var lst = &node.body.list;
+    const ctrl = &lst.control;
+    if (!sn.body.u32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
+    // BUG-C (01M1T2JKAH): trySubscribe is idempotent -- re-binding the SAME signal must not unsubscribe it.
+    if (lst.selected_sig) |old| {
+        if (old != &sn.body.u32) old.unsubscribe(ctrl);
+    }
+    lst.selected_sig = &sn.body.u32;
+    // Sync local state from the signal's current value (mirrors `List.bindSelected`'s own logic, via
+    // `trySubscribe` rather than the assert-based `bindOptional`/`subscribe` c-abi.md §6 forbids here).
+    if (lst.items.len > 0) {
+        const v = sn.body.u32.get();
+        lst.selected = if (v < lst.items.len) v else null;
+    }
+    ctrl.invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_list_unbind_selected(c: ?*cabi.PrismControl) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .list) return cabi.PRISM_ERR_KIND;
+    node.body.list.unbindSelected();
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+
+pub export fn prism_list_on_confirm(c: ?*cabi.PrismControl, fn_: ?cabi.PrismIndexFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .list) return cabi.PRISM_ERR_KIND;
+    node.idx_cb = fn_;
+    node.body.list.on_confirm = if (fn_ != null) cabi.onListConfirmTrampoline else null;
+    return cabi.PRISM_OK;
+}

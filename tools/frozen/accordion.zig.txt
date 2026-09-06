@@ -1,0 +1,95 @@
+// ── Accordion (class C hand adapter, 01M1SZMYSK) — `[]Section` needs a MUTABLE, RETAINED arena copy:
+// `Accordion.init` writes `header_ctrl`/`_accordion`/`_index` INTO the slice in place, which no existing
+// ArgKind produces (`items_struct` already allocates via `.alloc()`, which IS mutable — the real gap was
+// never immutability, it was Accordion's OWN back-pointer bug below). `sections`/`single_expand` (a real
+// `bool`, not a wire `u8` any ArgKind converts) have no accurate mechanical rendering, so this is a hand
+// adapter exactly like class B/D, reusing `items_struct`'s per-field conversion BY HAND (title: str,
+// content: child) since Section's shape matches PropertyRow/TabPage's exactly.
+//
+// KNOWN BUG WORKED AROUND, NOT FIXED (session-rag findings 20260626080253/080458): `Accordion.init` sets
+// `sec._accordion = &acc` where `acc` is the function's OWN by-value-return local -- the returned
+// Accordion settles at a DIFFERENT address once copied into `node.body.accordion`, so every section's
+// `_accordion` back-pointer dangles unless fixed up. We re-point it at the real, stable storage right
+// after construction -- the exact `TreeItem.fixup()` self-referential-pointer pattern this file's sibling
+// `treeview.zig.txt` already uses for the same reason.
+pub const PrismSectionDesc = extern struct {
+    title_ptr: ?[*]const u8,
+    title_len: usize,
+    content: ?*cabi.PrismControl,
+};
+
+pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const PrismSectionDesc, sections_n: usize, single_expand: u8) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (sections_n > 0 and sections == null) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    // Accordion's own `_children_buf`/`_children_len` are fixed at `prism.AccordionMaxSections * 2`
+    // (accordion.zig) -- more sections than that would write out of bounds in `childrenFn`.
+    if (sections_n > prism.AccordionMaxSections) {
+        tree.last_error = cabi.PRISM_ERR_ARG;
+        return null;
+    }
+    // PASS 0 (BUG-E, 01M1T2JKAH): validate every section's `content` handle before any of them parents.
+    var i: usize = 0;
+    while (i < sections_n) : (i += 1) {
+        cabi.checkChild(tree, sections.?[i].content) catch |err| {
+            tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+            return null;
+        };
+    }
+    const secs = tree.arena.allocator().alloc(prism.AccordionSection, sections_n) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    i = 0;
+    while (i < sections_n) : (i += 1) {
+        const d = sections.?[i];
+        const title = cabi.copyToArena(tree, cabi.sliceOf(d.title_ptr, d.title_len)) catch {
+            tree.last_error = cabi.PRISM_ERR_OOM;
+            return null;
+        };
+        const content = cabi.parentOneChild(tree, d.content) catch |err| {
+            tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+            return null;
+        };
+        secs[i] = .{ .title = title, .content = content };
+    }
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .accordion, .tree = tree, .body = .{ .accordion = prism.Accordion.init(secs, single_expand != 0) } };
+    // The fixup (see this file's header comment): re-point every section's `_accordion` at the REAL,
+    // stable `node.body.accordion` now that the value has settled at its final address.
+    for (node.body.accordion.sections) |*sec| sec._accordion = &node.body.accordion;
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+/// Toggle section `index` (expand<->collapse; `single_expand` collapses the others). Mirrors what
+/// `headerOnKey`/Enter-Space already does on the section's own header sub-control, addressed by index
+/// instead (the section headers carry no `PrismControl` handle of their own to invoke through).
+pub export fn prism_accordion_toggle(c: ?*cabi.PrismControl, index: u32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .accordion) return cabi.PRISM_ERR_KIND;
+    if (index >= node.body.accordion.sections.len) return cabi.PRISM_ERR_ARG;
+    node.body.accordion.toggle(@intCast(index));
+    return cabi.PRISM_OK;
+}
+
+/// Read section `index`'s current `expanded` state.
+pub export fn prism_accordion_expanded(c: ?*cabi.PrismControl, index: u32, out_v: ?*u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .accordion) return cabi.PRISM_ERR_KIND;
+    const out = out_v orelse return cabi.PRISM_ERR_NULL;
+    if (index >= node.body.accordion.sections.len) return cabi.PRISM_ERR_ARG;
+    out.* = @intFromBool(node.body.accordion.sections[index].expanded);
+    return cabi.PRISM_OK;
+}

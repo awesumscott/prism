@@ -1,6 +1,6 @@
 /* ── Repl (class B hand adapter, 01M1ST0DP) — ReplTyped(64, 256, 256, 50, 256) ────────────────────────
- * OMITTED: on_eval (returns data -- no CbKind shape expresses it) and the popup-completion seam
- * (Class C's CompletionPopup). See tools/frozen/repl.zig.txt's header comment. ─────────────────────── */
+ * on_eval landed 01M1SZMYSK (prism_eval_fn). STILL OMITTED: the popup-completion seam (needs an
+ * OverlayLayer C ABI surface that doesn't exist). See tools/frozen/repl.zig.txt's header comment. ───── */
 PrismControl* prism_repl_new(PrismTree* t);
 int32_t       prism_repl_append(PrismControl* c, const uint8_t* ptr, size_t len);
 int32_t       prism_repl_appendline(PrismControl* c, const uint8_t* ptr, size_t len);
@@ -10,4 +10,5 @@ int32_t       prism_repl_hist_count(PrismControl* c, uint32_t* out_count);
 int32_t       prism_repl_get_hist(PrismControl* c, uint32_t index, const uint8_t** out_ptr, size_t* out_len); /* oldest=0..hist_count-1 */
 int32_t       prism_repl_bind_output(PrismControl* c, PrismSignal* str_sig);  /* OUTBOUND: set to the last submitted command */
 int32_t       prism_repl_unbind_output(PrismControl* c);
+int32_t       prism_repl_on_eval(PrismControl* c, prism_eval_fn fn);
 
