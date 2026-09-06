@@ -160,9 +160,11 @@ pub fn build(b: *std.Build) void {
     cabi_gen_run.addArg(b.path(gen_test_zig_path).getPath(b));
     b.step("cabi-gen", "Regenerate generated.zig / prism_c.h / NativeMethods.Generated.cs / generated_test.zig from spec.zig — run after editing spec.zig, then `zig build test` + bindings/csharp/test.sh, then commit").dependOn(&cabi_gen_run.step);
 
-    // `check` regenerates into a COLD tmp dir under the worktree (never /tmp — CLAUDE.md) and diffs
-    // byte-for-byte against the four committed artifacts above; fails the build on any drift (same
-    // shape as scenarios/generated.mk / gen-udiag-budget.py --selftest in the Enix repo).
+    // `check` regenerates into a tmp dir under the worktree (never /tmp — CLAUDE.md) that PERSISTS
+    // across runs — each artifact is TRUNCATED, not deleted, before every write (gen-cabi.zig's
+    // `.flags = .{ .truncate = true }`), so a stale file from a prior run can never leak into the diff
+    // — and diffs byte-for-byte against the four committed artifacts above; fails the build on any
+    // drift (same shape as scenarios/generated.mk / gen-udiag-budget.py --selftest in the Enix repo).
     const cabi_check_run = b.addRunArtifact(gen_cabi_exe);
     cabi_check_run.addArg("check");
     cabi_check_run.addArg(b.path(".zig-cache/cabi-check-tmp").getPath(b));

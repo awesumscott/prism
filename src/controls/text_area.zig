@@ -397,21 +397,40 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             self.control.invalidate(.visual);
             if (self.on_change) |h| h(&self.control, self.control.ctx);
             if (self.out_sig) |sig| {
-                // Serialise all active lines into sig_buf, separated by '\n'.
+                // Serialise all active lines into sig_buf, separated by '\n'. BUG mirroring cabi.zig's
+                // BUG-1 (01M1T5HZV item 1, `prism_signal_str_set`): from the SECOND call on, `sig.value`
+                // ALIASES `sig_buf` (the previous call pointed it there, and sig_buf's address never
+                // moves), so `Signal.set`'s own `contentEql` would compare `sig_buf` against itself --
+                // we've already overwritten it with the NEW content by the time `set` looks, so a
+                // same-length edit that changes CONTENT always reads as "unchanged" and never notifies
+                // (confirmed: `TextAreaTyped(3,8)` at capacity, appendLine dropping the oldest line
+                // shifts every line but keeps the same total serialized length). Fix: detect a real
+                // change by comparing each chunk against its OLD bytes -- still resident just ahead of
+                // the write, since the source lines live in `self.lines[]`, never in `sig_buf` itself --
+                // BEFORE overwriting them, then bypass Signal.set's now-unsound self-compare and notify
+                // directly, exactly like BUG-1's fix.
+                const old_len = self.sig_len;
                 var pos: usize = 0;
+                var changed = false;
                 for (0..self.num_lines) |ri| {
                     const line = self.lineSlice(ri);
                     const room = self.sig_buf.len - pos;
                     const n = @min(line.len, room);
+                    if (!changed and pos + n <= old_len and !std.mem.eql(u8, self.sig_buf[pos..][0..n], line[0..n])) changed = true;
                     @memcpy(self.sig_buf[pos..][0..n], line[0..n]);
                     pos += n;
                     if (ri + 1 < self.num_lines and pos < self.sig_buf.len) {
+                        if (!changed and pos < old_len and self.sig_buf[pos] != '\n') changed = true;
                         self.sig_buf[pos] = '\n';
                         pos += 1;
                     }
                 }
+                if (pos != old_len) changed = true;
                 self.sig_len = pos;
-                sig.set(self.sig_buf[0..pos]);
+                if (changed) {
+                    sig.value = self.sig_buf[0..pos];
+                    sig.list.notify();
+                }
             }
         }
 
@@ -935,6 +954,22 @@ test "TextArea: out_sig not set → no crash on edit" {
     var ta = TextArea.init(); // out_sig = null
     _ = ta.control.on_key.?(&ta.control, 'Z'); // must not panic
     try testing.expectEqualStrings("Z", ta.lineSlice(0));
+}
+
+test "TextArea: out_sig notifies on a SAME-LENGTH edit that changes content (01M1T5HZV item 1, BUG mirroring cabi's BUG-1)" {
+    // appendLine's drop-oldest-at-capacity shifts every line but keeps the SAME total serialized
+    // length when every line is the same width -- exactly the "same length, different content" shape
+    // that a `sig.value`/`sig_buf` aliasing bug would silently swallow. Revert-proof: without the fix,
+    // `sig.get()` still reads the STALE "aa\nbb\ncc" after the second appendLine call.
+    var sig = Signal([]const u8).init("");
+    var ta = TextAreaTyped(3, 8).init();
+    ta.bindOutput(&sig);
+    ta.appendLine("aa");
+    ta.appendLine("bb");
+    ta.appendLine("cc");
+    try testing.expectEqualStrings("aa\nbb\ncc", sig.get());
+    ta.appendLine("dd"); // drops "aa": same total length (8), different content
+    try testing.expectEqualStrings("bb\ncc\ndd", sig.get());
 }
 
 // ── S5: native pixel paint — TextArea (the multi-line USER32 EDIT: sunken frame + lines) ───────────

@@ -333,6 +333,7 @@ pub fn addAction(node: *generated.Node, verb: u8, cap: u16, fn_: ?PrismActionFn)
             node.cbs[i] = fn_;
             node.actions[i] = .{ .verb = v, .cap = cap, .handler = if (fn_ != null) trampolines[i] else null };
             node.control().actions = node.actions[0..node.n_actions];
+            syncTagCloseAction(node, i);
             return PRISM_OK;
         }
     }
@@ -342,7 +343,26 @@ pub fn addAction(node: *generated.Node, verb: u8, cap: u16, fn_: ?PrismActionFn)
     node.cbs[slot] = fn_;
     node.actions[slot] = .{ .verb = v, .cap = cap, .handler = if (fn_ != null) trampolines[slot] else null };
     node.control().actions = node.actions[0..node.n_actions];
+    syncTagCloseAction(node, slot);
     return PRISM_OK;
+}
+
+/// Keep `Tag.initClosable`'s bespoke `close_action` field -- read DIRECTLY by `Tag.onKey`, bypassing
+/// the generic `control.actions` walk `invokeAction`/`prism_control_invoke` use (see
+/// `prism_tag_new_closable`'s doc comment) -- in lockstep with `node.actions[slot]` whenever `addAction`
+/// mutates that slot on a closable Tag node. Without this, `prism_control_add_action(tag, .invoke,
+/// stricter_cap, fn2)` updates the agent-invoke path's authority check (`control.actions[0].cap`) but
+/// leaves the KEYBOARD path (`Tag.onKey` → `self.close_action.cap`) checking the ORIGINAL, looser cap
+/// forever -- an authority-gate divergence where the keyboard path can fire a callback the agent path
+/// would deny (01M1T5HZV item 3b). A no-op for every other control kind (cheap kind check).
+fn syncTagCloseAction(node: *generated.Node, slot: usize) void {
+    if (node.kind != .tag) return;
+    if (node.body.tag.close_action) |*ca| {
+        if (ca.verb == node.actions[slot].verb) {
+            ca.cap = node.actions[slot].cap;
+            ca.handler = node.actions[slot].handler;
+        }
+    }
 }
 
 /// One per action slot (`PRISM_MAX_ACTIONS` of these): installed as `Action.handler`, recovers the
@@ -886,7 +906,10 @@ pub export fn prism_signal_f32_get(s: ?*PrismSignal, out_v: ?*f32) callconv(.c) 
 // `frozen` spec entry. `Tag.onKey` invokes `close_action.handler` DIRECTLY (bypassing the generic
 // `control.actions` walk `invokeAction`/`prism_control_invoke` use), so `addAction` below ALSO points
 // `control.actions[0]` at the SAME trampoline + C callback -- the keyboard path and the agent-invoke
-// path converge on one callback instead of silently diverging.
+// path converge on one callback instead of silently diverging. That convergence has to be MAINTAINED,
+// not just established here: a later `prism_control_add_action(tag, .invoke, ...)` re-registering the
+// verb with a different cap/callback goes through `addAction` too, which now re-syncs `close_action`
+// via `syncTagCloseAction` so the two paths can never drift apart again (01M1T5HZV item 3b).
 pub export fn prism_tag_new_closable(t: ?*PrismTree, ptr: ?[*]const u8, len: usize, cap: u16, fn_: ?PrismActionFn) callconv(.c) ?*PrismControl {
     const tree = treeOf(t) orelse return null;
     if (len > 0 and ptr == null) {
@@ -903,6 +926,12 @@ pub export fn prism_tag_new_closable(t: ?*PrismTree, ptr: ?[*]const u8, len: usi
     };
     node.* = .{ .kind = .tag, .tree = tree, .body = .{ .tag = prism.Tag.initClosable(label, .{ .verb = .invoke, .cap = cap, .handler = if (fn_ != null) trampolines[0] else null }) } };
     node.control().ctx = node;
+    // `Tag.initClosable` seeds no built-in ACTIONS of its own (`.actions = &.{}`, tag.zig) -- unlike
+    // Checkbox's `.toggle` -- so this is a harmless no-op here (builtin_count/n_actions stay 0) rather
+    // than the "only ctor that skips it" special case it used to be (01M1T5HZV item 3a): every ctor
+    // now runs the same seeding step, and the addAction call right below still lands the close action
+    // in slot 0 exactly as before.
+    seedBuiltins(node);
     _ = addAction(node, @intFromEnum(prism.Verb.invoke), cap, fn_);
     tree.node_list.append(tree.galloc, node) catch {
         tree.last_error = PRISM_ERR_OOM;

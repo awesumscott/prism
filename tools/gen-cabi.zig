@@ -92,6 +92,22 @@ fn raw(alloc: std.mem.Allocator, buf: *Buf, s: []const u8) !void {
     try buf.appendSlice(alloc, s);
 }
 
+/// True when a control's ctor has MORE than one `.str` arg (01M1T5HZV NIT). Every `.str` arg's C
+/// params are named plainly `ptr`/`len` when there's only one -- byte-stable with every existing
+/// signature, including every frozen template -- but two `.str` ctor args used to BOTH emit the
+/// literal `ptr`/`len` pair, an invalid/ambiguous duplicate-name C declaration. Callers suffix with the
+/// arg's own `name` (`<name>_ptr`/`<name>_len`) ONLY when this returns true, so a ctor with zero or one
+/// `.str` arg is completely unaffected. Shared by every emitter that names a `.str` ctor arg's params:
+/// the Zig ctor's signature AND body (`emitZigCtor`), the header (`emitHeaderProto`), and the C#
+/// P/Invoke decl (`emitNativeMethodsDecl`).
+fn hasMultipleStrArgs(ctor: []const spec.CtorArg) bool {
+    var n: usize = 0;
+    for (ctor) |a| {
+        if (a.kind == .str) n += 1;
+    }
+    return n > 1;
+}
+
 fn cKindOf(k: spec.ArgKind) []const u8 {
     return switch (k) {
         .u8, .u8_enum => "uint8_t",
@@ -325,7 +341,10 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     try w(alloc, buf, "pub export fn prism_{s}_new(t: ?*cabi.PrismTree", .{s.name});
     for (s.ctor) |a| {
         switch (a.kind) {
-            .str => try raw(alloc, buf, ", ptr: ?[*]const u8, len: usize"),
+            .str => if (hasMultipleStrArgs(s.ctor))
+                try w(alloc, buf, ", {s}_ptr: ?[*]const u8, {s}_len: usize", .{ a.name, a.name })
+            else
+                try raw(alloc, buf, ", ptr: ?[*]const u8, len: usize"),
             .child, .child_opt => try w(alloc, buf, ", {s}_h: ?*cabi.PrismControl", .{a.name}),
             .children => try w(alloc, buf, ", {s}: ?[*]const ?*cabi.PrismControl, n: usize", .{a.name}),
             .items_str => try w(alloc, buf, ", {s}_ptrs: ?[*]const ?[*]const u8, {s}_lens: ?[*]const usize, {s}_n: usize", .{ a.name, a.name, a.name }),
@@ -391,8 +410,13 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
         first = false;
         switch (a.kind) {
             .str => {
-                try raw(alloc, buf, "    if (len > 0 and ptr == null) { tree.last_error = cabi.PRISM_ERR_NULL; return null; }\n");
-                try w(alloc, buf, "    const {s} = cabi.copyToArena(tree, cabi.sliceOf(ptr, len)) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{a.name});
+                if (hasMultipleStrArgs(s.ctor)) {
+                    try w(alloc, buf, "    if ({s}_len > 0 and {s}_ptr == null) {{ tree.last_error = cabi.PRISM_ERR_NULL; return null; }}\n", .{ a.name, a.name });
+                    try w(alloc, buf, "    const {s} = cabi.copyToArena(tree, cabi.sliceOf({s}_ptr, {s}_len)) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, a.name, a.name });
+                } else {
+                    try raw(alloc, buf, "    if (len > 0 and ptr == null) { tree.last_error = cabi.PRISM_ERR_NULL; return null; }\n");
+                    try w(alloc, buf, "    const {s} = cabi.copyToArena(tree, cabi.sliceOf(ptr, len)) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{a.name});
+                }
                 try w(alloc, &ctor_call, "{s}", .{a.name});
             },
             .u8_enum => {
@@ -725,7 +749,10 @@ fn emitHeaderProto(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !vo
     try w(alloc, buf, "PrismControl* prism_{s}_new(PrismTree* t", .{s.name});
     for (s.ctor) |a| {
         switch (a.kind) {
-            .str => try raw(alloc, buf, ", const uint8_t* ptr, size_t len"),
+            .str => if (hasMultipleStrArgs(s.ctor))
+                try w(alloc, buf, ", const uint8_t* {s}_ptr, size_t {s}_len", .{ a.name, a.name })
+            else
+                try raw(alloc, buf, ", const uint8_t* ptr, size_t len"),
             .child, .child_opt => try w(alloc, buf, ", PrismControl* {s}", .{a.name}),
             .children => try w(alloc, buf, ", PrismControl* const* {s}, size_t n", .{a.name}),
             .items_str => try w(alloc, buf, ", const uint8_t* const* {s}_ptrs, const size_t* {s}_lens, size_t {s}_n", .{ a.name, a.name, a.name }),
@@ -858,7 +885,10 @@ fn emitNativeMethodsDecl(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpe
     try w(alloc, buf, "    [LibraryImport(LibraryName)]\n    public static partial nint prism_{s}_new(nint t", .{s.name});
     for (s.ctor) |a| {
         switch (a.kind) {
-            .str => try raw(alloc, buf, ", byte* ptr, nuint len"),
+            .str => if (hasMultipleStrArgs(s.ctor))
+                try w(alloc, buf, ", byte* {s}Ptr, nuint {s}Len", .{ csIdent(a.name), csIdent(a.name) })
+            else
+                try raw(alloc, buf, ", byte* ptr, nuint len"),
             .child, .child_opt => try w(alloc, buf, ", nint {s}", .{csIdent(a.name)}),
             .children => try w(alloc, buf, ", nint* {s}, nuint n", .{csIdent(a.name)}),
             .items_str => try w(alloc, buf, ", byte** {s}Ptrs, nuint* {s}Lens, nuint {s}N", .{ csIdent(a.name), csIdent(a.name), csIdent(a.name) }),

@@ -715,6 +715,22 @@ test "cabi: prism_signal_str_get reads back the current value" {
     try testing.expect(std.mem.eql(u8, ptr.?[0..len], "hello"));
 }
 
+test "cabi: prism_signal_str_new's signal_list.append OOM frees str_buf and reports NULL/PRISM_ERR_OOM, no leak (R6, cabi review 01M1SQ5S3P)" {
+    // fail_index=1: the FIRST galloc allocation (str_buf.appendSlice's grow, on the empty ArrayList)
+    // succeeds; the SECOND (tree.signal_list.append's grow) fails -- exactly the path R6's fix (already
+    // landed in prism_signal_str_new, cabi.zig) guards: without it, this SignalNode would never reach
+    // `signal_list`, so `Tree.deinit` would never iterate it to free `str_buf`, and `testing.allocator`
+    // catches the leak. The arena uses a REAL (non-failing) backing allocator so the Node itself always
+    // allocates -- only `galloc`-routed calls are made to fail.
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 1 });
+    var tree = cabi.Tree{ .galloc = failing.allocator(), .arena = std.heap.ArenaAllocator.init(testing.allocator) };
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const sig = cabi.prism_signal_str_new(t, "hi", 2);
+    try testing.expect(sig == null);
+    try testing.expectEqual(cabi.PRISM_ERR_OOM, cabi.prism_tree_last_error(t));
+}
+
 test "cabi: prism_signal_u8_new/set/get round trip" {
     var tree = newTestTree();
     defer tree.deinit();
@@ -774,11 +790,48 @@ test "cabi: textinput get_text/set_text round trip; over-capacity write is PRISM
     var out_len: usize = 0;
     try testing.expectEqual(PRISM_OK, generated.prism_textinput_get_text(ti, &out_ptr, &out_len));
     try testing.expectEqual(@as(usize, 0), out_len);
+    try testing.expect(out_ptr == null); // empty result's ptr is NULL (01M1T5HZV item 5)
     try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_text(ti, "hello", 5));
     try testing.expectEqual(PRISM_OK, generated.prism_textinput_get_text(ti, &out_ptr, &out_len));
     try testing.expectEqualStrings("hello", out_ptr.?[0..out_len]);
     const big: [300]u8 = [_]u8{'x'} ** 300;
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textinput_set_text(ti, &big, 300));
+}
+
+test "cabi: multiline textinput set_text with MORE lines re-measures (rect height grows, all rows render) -- 01M1T5HZV item 2" {
+    // `TextInput.setText` used to invalidate `.visual` only, but multiline `measureFn` derives height
+    // from the LINE COUNT -- so a set_text with more lines after layout left the control at its OLD
+    // (smaller) measured rect until some unrelated invalidation happened to touch `.measure`.
+    // `prism_tree_frame` (unlike `prism_tree_layout`) only re-measures IFF measure-dirty, so it's the
+    // one call that can actually observe the bug: revert the `.measure` invalidate back to `.visual`
+    // and `h` below stays 1, not 3. Wrapped in a vertical StackPanel (generous avail height, 10) so the
+    // ARRANGED rect actually tracks the child's MEASURED extent (`child.desired.h`) -- as the ROOT, a
+    // control is simply arranged to fill the whole requested area regardless of its measured size, so
+    // that shape can't observe this bug at all.
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const ti = generated.prism_textinput_new(t).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_multiline(ti, 1));
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_text(ti, "one", 3));
+    const kids = [_]?*PrismControl{ti};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?; // 0 = vertical
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, panel, 20, 10)); // avail h=10, plenty of room
+    var x: u16 = 0;
+    var y: u16 = 0;
+    var w: u16 = 0;
+    var h: u16 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_rect(ti, &x, &y, &w, &h));
+    try testing.expectEqual(@as(u16, 1), h); // one line ⇒ height 1
+
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_text(ti, "one\ntwo\nthree", 13));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted)); // NOT prism_tree_layout — must re-measure on its own
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_rect(ti, &x, &y, &w, &h));
+    try testing.expectEqual(@as(u16, 3), h); // rect grew to 3 lines
+    try testing.expect(rowsContain(t, 10, "one"));
+    try testing.expect(rowsContain(t, 10, "two"));
+    try testing.expect(rowsContain(t, 10, "three"));
 }
 
 test "cabi: textinput wrong-kind handle returns PRISM_ERR_KIND on every typed export" {
@@ -887,9 +940,12 @@ test "cabi: textarea set_text/get_text round trip across lines; an over-long lin
     defer tree.deinit();
     const t = asTreePtr(&tree);
     const ta = generated.prism_textarea_new(t).?;
-    try testing.expectEqual(PRISM_OK, generated.prism_textarea_set_text(ta, "one\ntwo\nthree", 13));
     var out_ptr: ?[*]const u8 = null;
     var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
+    try testing.expectEqual(@as(usize, 0), out_len);
+    try testing.expect(out_ptr == null); // empty result's ptr is NULL (01M1T5HZV item 5)
+    try testing.expectEqual(PRISM_OK, generated.prism_textarea_set_text(ta, "one\ntwo\nthree", 13));
     try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
     try testing.expectEqualStrings("one\ntwo\nthree", out_ptr.?[0..out_len]);
 
@@ -1215,6 +1271,33 @@ test "cabi: prism_tag_new_closable cap-gates the agent-invoke path (DENIED witho
     const caps = [_]u16{7};
     try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(tag, @intFromEnum(prism.Verb.invoke), &caps, 1));
     try testing.expectEqual(@as(u32, 1), g_tag_close_hits);
+}
+
+test "cabi: re-registering a stricter cap on a closable Tag denies BOTH the keyboard path and the invoke path, consistently (01M1T5HZV item 3b)" {
+    // Construct PUBLIC (cap=0), so Enter fires with no invoke_caps set (matching the existing
+    // "Enter fires the close callback" test above) -- then register a STRICTER cap through
+    // prism_control_add_action, mirroring the agent's own re-registration path. Before the
+    // syncTagCloseAction fix, `Tag.onKey` kept checking the TAG'S OWN close_action.cap, frozen at
+    // the ORIGINAL (PUBLIC) value -- so the keyboard path would still ALLOW even though the agent
+    // path (which reads node.actions[0].cap, correctly updated by addAction) now DENIES: an
+    // authority-gate divergence. Revert-proof: without the fix, the keyboard assertion below fails
+    // (g_tag_close_hits becomes 1, not 0).
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tag = cabi.prism_tag_new_closable(t, "zig", 3, 0, onTagClose).?; // cap=0 (PUBLIC) at construction
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(tag, @intFromEnum(prism.Verb.invoke), 7, onTagClose)); // re-register: cap=7 required now
+
+    g_tag_close_hits = 0;
+    var items = [_]?*PrismControl{tag};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed)); // keyboard path, no caps presented
+    try testing.expectEqual(@as(u8, 1), consumed); // Tag.onKey consumes Enter regardless of the cap outcome
+    try testing.expectEqual(@as(u32, 0), g_tag_close_hits); // DENIED — the stricter cap is not held
+
+    try testing.expectEqual(PRISM_ERR_DENIED, cabi.prism_control_invoke(tag, @intFromEnum(prism.Verb.invoke), null, 0)); // invoke path, no caps
+    try testing.expectEqual(@as(u32, 0), g_tag_close_hits); // DENIED too — consistent with the keyboard path
 }
 
 test "cabi: remotepane reconstructs a projection captured via prism_tree_semantic from another control" {

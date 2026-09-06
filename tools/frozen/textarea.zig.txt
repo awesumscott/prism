@@ -74,7 +74,9 @@ pub export fn prism_textarea_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]con
         }
     }
     ta.sig_len = pos;
-    op.* = ta.sig_buf[0..].ptr;
+    // An empty result's ptr is NULL (header_preamble.h.txt's conventions block, 01M1T5HZV item 5 —
+    // this used to return sig_buf's base address even at pos 0, the inconsistency that NIT fixed).
+    op.* = if (pos > 0) ta.sig_buf[0..].ptr else null;
     ol.* = pos;
     return cabi.PRISM_OK;
 }

@@ -86,6 +86,20 @@ pub fn TextInputTyped(comptime cap: usize) type {
         on_submit: ?*const fn (*Control, text: []const u8, ctx: ?*anyopaque) void = null,
         /// Optional outbound signal. Every edit calls `out_sig.set(current_text)`.
         out_sig: ?*Signal([]const u8) = null,
+        /// The content last delivered to `out_sig` (01M1T5HZV item 1, BUG mirroring cabi.zig's BUG-1):
+        /// `self.buf` is mutated IN PLACE by the editing primitives (insertAt/deleteLeft/…) BEFORE
+        /// `notifyChange` ever runs, so by the time `notifyChange` calls `out_sig.set(self.slice())`,
+        /// `sig.value` (once it aliases `self.buf`, which it does from the first successful set on)
+        /// would have `Signal.set`'s own `contentEql` compare `self.buf` against itself -- a
+        /// same-length edit that changes CONTENT (e.g. replacing a one-char selection with a
+        /// different char) always reads as "unchanged" and never notifies. Unlike TextArea's `sig_buf`
+        /// (built from a SEPARATE source, `self.lines[]`, so the old bytes are still readable just
+        /// ahead of the overwrite), TextInput's edit primitives destroy the old content before
+        /// `notifyChange` gets a look -- so instead this is a dedicated shadow copy, populated ONLY by
+        /// this write-through path, that the edit primitives never touch; the comparison against it is
+        /// sound regardless of what `out_sig.value` aliases.
+        out_prev: [cap]u8 = undefined,
+        out_prev_len: usize = 0,
         /// Multi-line mode. When false (default), Enter passes through; the control is a single visual
         /// row. When true, Enter inserts `\n`; Up/Down (0xF002/0xF003) navigate across lines; the
         /// render lays out one cell row per text line; selection naturally spans lines (same byte model).
@@ -165,12 +179,23 @@ pub fn TextInputTyped(comptime cap: usize) type {
             @memcpy(self.buf[0..self.len], txt[0..self.len]);
             self.caret = self.len;
             self.sel_anchor = null;
-            self.control.invalidate(.visual);
+            // .measure, not just .visual (01M1T5HZV item 2): measureFn derives its Size from the
+            // CONTENT -- width from content width in either mode, height from LINE COUNT in multiline
+            // mode -- so a set_text that changes width (either mode) or line count (multiline) left the
+            // control at its stale measured size until some unrelated invalidation happened to touch
+            // .measure. `.measure` cascades to `.arrange`/`.visual` too (Control.invalidate), so this
+            // is strictly more correct than the `.visual`-only call it replaces, not just an addition.
+            self.control.invalidate(.measure);
         }
 
-        /// Wire an outbound signal: future edits call `sig.set(current_text)`.
+        /// Wire an outbound signal: future edits call `sig.set(current_text)`. Seeds `out_prev` from
+        /// the signal's CURRENT value so the very first post-bind edit compares against the true prior
+        /// content (see `out_prev`'s doc comment) rather than an empty shadow.
         pub fn bindOutput(self: *Self, sig: *Signal([]const u8)) void {
             self.out_sig = sig;
+            const cur = sig.get();
+            self.out_prev_len = @min(cur.len, cap);
+            @memcpy(self.out_prev[0..self.out_prev_len], cur[0..self.out_prev_len]);
         }
 
         // ── selection helpers ───────────────────────────────────────────────────────────────────────
@@ -408,7 +433,18 @@ pub fn TextInputTyped(comptime cap: usize) type {
             self.control.invalidate(.visual);
             const txt = self.slice();
             if (self.on_change) |h| h(&self.control, txt, self.control.ctx);
-            if (self.out_sig) |s| s.set(txt);
+            if (self.out_sig) |s| {
+                // Compare against the shadow `out_prev` (see its doc comment), NOT `s.set(txt)`'s own
+                // `contentEql` -- `s.value` may alias `self.buf`, which is already mutated by the time
+                // we get here, so that compare would be comparing the new content against itself.
+                const same = self.out_prev_len == txt.len and std.mem.eql(u8, self.out_prev[0..self.out_prev_len], txt);
+                if (!same) {
+                    @memcpy(self.out_prev[0..txt.len], txt);
+                    self.out_prev_len = txt.len;
+                    s.value = txt; // bypass Signal.set's now-unsound self-compare (mirrors BUG-1's fix)
+                    s.list.notify();
+                }
+            }
         }
 
         // ── vtable implementations ──────────────────────────────────────────────────────────────────
@@ -944,6 +980,23 @@ test "TextInput: out_sig write-through fires on edit" {
     try testing.expectEqualStrings("Z", sig.get());
     _ = ti.control.on_key.?(&ti.control, '\x08');
     try testing.expectEqualStrings("", sig.get());
+}
+
+test "TextInput: out_sig notifies on a SAME-LENGTH edit that changes content (01M1T5HZV item 1, BUG mirroring cabi's BUG-1)" {
+    // Replacing a selection with different text of the SAME width is exactly "same length, different
+    // content": the buffer is mutated in place before notifyChange runs, so a naive `sig.set` (once
+    // `sig.value` aliases `self.buf`) would compare the new bytes against themselves and never notify.
+    // Revert-proof: without the fix, `sig.get()` still reads the STALE "ab" after the replace.
+    var sig = Signal([]const u8).init("");
+    var ti = TextInput.init();
+    ti.bindOutput(&sig);
+    _ = ti.control.on_key.?(&ti.control, 'a');
+    _ = ti.control.on_key.?(&ti.control, 'b');
+    try testing.expectEqualStrings("ab", sig.get());
+    _ = ti.control.on_key.?(&ti.control, 0xF008); // Shift-Left: select "b"
+    _ = ti.control.on_key.?(&ti.control, 'c'); // replaces selection with 'c' -- "ab" -> "ac"
+    try testing.expectEqualStrings("ac", ti.slice());
+    try testing.expectEqualStrings("ac", sig.get());
 }
 
 test "TextInput: renders text, caret visible when focused" {
