@@ -8,6 +8,33 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## 2026-09-06
+
+- **Review-fallout #3 — the tail review's five bugs, over the C ABI** (01M1TAHM6C; c-abi.md §2, §4, §6).
+  A signal could be bound across trees (`SignalNode.tree` was written and never read): destroying either
+  tree left the other reading, or writing through, a freed pointer — now `PRISM_ERR_ARG` in every
+  `bind_*` (template + frozen + RadioButton's ctor group) with a managed `ArgumentException` twin, and the
+  preamble states the rule for signals as it did for controls. The duplicate-child fix from fallout #2 had
+  covered `.children` arrays only; a duplicate inside a descriptor array (TabControl pages, Accordion
+  sections) still committed element 0 and then failed — a seen-set now runs through PASS 0 across every
+  child-bearing argument, so no `parented` bit is written before every handle is validated. A closable Tag
+  with a non-PUBLIC cap could never be closed from the keyboard because `set_invoke_caps` rejected `.tag`
+  — accepted now (TableView's `invoke_caps` is per-cell, documented as still `ERR_KIND`), with the positive
+  test the landed negative lacked. Two fields bound to ONE signal then one unbound killed the other
+  (`unbindOptional` dropped the single shared entry) — the unbind now checks its sibling field. And the
+  fallout-#2 write-through fix had introduced its own bug: TextInput/TextArea compared against a shadow
+  of what they last pushed instead of the signal's live value, so an external `prism_signal_str_set`
+  followed by a `set_text` diverged forever — the real compare is OR'd back in. Also: `CheckThread` now
+  folds in the disposed check (a Control member after `Dispose` throws instead of calling native with a
+  dangling handle); TreeView's expand/collapse re-flatten no longer grows the tree arena per keypress
+  (its own resettable scratch); `buildForest` rejects a depth sequence that leaves nodes unconsumed;
+  comptime asserts pin `callbacks.len <= 1` and the hybrid-control list; the last unchecked narrowing
+  cast; `prism_signal_str_get` follows the `(NULL, 0)` rule; out-of-range indices are uniformly
+  `ERR_ARG`; the 4 KB eval buffer moved off every Node (`@sizeOf(Node)` 35768 → 31688); frozen C#
+  templates use `Bind<Suffix>`; the vacuous BUG-C C# facts and three no-throw class-C facts assert
+  something. Gate: `zig build test` 1564/1564 + cabi-check, fmt clean, `x86_64-windows-gnu` clean,
+  `test.sh` 56/56, `nm` 207 == header 207, `make unit` green.
+
 ## 2026-09-05
 
 - **The C# per-control wrappers are now GENERATED — BUG-F closed, plus the C# half of review-fallout #2**
