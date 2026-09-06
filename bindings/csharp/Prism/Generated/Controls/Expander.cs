@@ -12,11 +12,13 @@ public sealed class Expander : Control
 
     private static unsafe nint Create(PrismTree tree, string title, Control content)
     {
+        tree.CheckThread();
+        var titleBytes = Encoding.UTF8.GetBytes(title);
         ArgumentNullException.ThrowIfNull(content);
-        var bytes = Encoding.UTF8.GetBytes(title);
-        fixed (byte* p = bytes)
+        fixed (byte* titlePtr = titleBytes)
         {
-            return PrismTree.CheckHandle(tree, NativeMethods.prism_expander_new(tree.Handle, p, (nuint)bytes.Length, content.Handle), nameof(NativeMethods.prism_expander_new));
+            return PrismTree.CheckHandle(tree, NativeMethods.prism_expander_new(tree.Handle, titlePtr, (nuint)titleBytes.Length, content.Handle), nameof(NativeMethods.prism_expander_new));
         }
     }
+
 }

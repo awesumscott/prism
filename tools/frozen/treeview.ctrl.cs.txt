@@ -1,0 +1,92 @@
+using System.Runtime.InteropServices;
+using Prism.Native;
+
+namespace Prism.Controls;
+
+/// <summary>A `TreeView` node — recursive, mirroring `prism.TreeNode`. Flattened to the wire's
+/// pre-order, depth-tagged `PrismTreeNodeDesc` array by <see cref="TreeView"/>'s constructor.</summary>
+public sealed record TreeNode(string Label, TreeNode[]? Children = null, bool Expanded = false);
+
+// HAND ADAPTER (class C, 01M1SZMYSK) from src/cabi/spec.zig's FROZEN treeview entry — `[]TreeNode` is
+// recursive and `init` needs an allocator, neither of which any ArgKind expresses. See
+// tools/frozen/treeview.zig.txt's header comment for the flatten/rebuild shape.
+public sealed class TreeView : Control
+{
+    public unsafe TreeView(PrismTree tree, TreeNode[] roots) : base(tree, Create(tree, roots))
+    {
+    }
+
+    private static unsafe nint Create(PrismTree tree, TreeNode[] roots)
+    {
+        tree.CheckThread();
+        ArgumentNullException.ThrowIfNull(roots);
+        // Qualified throughout this file: Prism.Controls.List (this same batch, 01M1SZMYSK) collides
+        // with the bare `List<T>` name.
+        var flat = new global::System.Collections.Generic.List<(TreeNode Node, byte Depth)>();
+        Flatten(roots, 0, flat);
+        var handles = new global::System.Collections.Generic.List<GCHandle>();
+        try
+        {
+            var descs = new NativeMethods.PrismTreeNodeDesc[flat.Count];
+            for (int i = 0; i < flat.Count; i++)
+            {
+                DescMarshal.PinUtf8(flat[i].Node.Label, handles, out var labelPtr, out var labelLen);
+                descs[i] = new NativeMethods.PrismTreeNodeDesc
+                {
+                    label_ptr = labelPtr,
+                    label_len = labelLen,
+                    depth = flat[i].Depth,
+                    expanded = (byte)(flat[i].Node.Expanded ? 1 : 0),
+                };
+            }
+            fixed (NativeMethods.PrismTreeNodeDesc* descsPtr = descs)
+            {
+                return PrismTree.CheckHandle(
+                    tree,
+                    NativeMethods.prism_treeview_new(tree.Handle, descsPtr, (nuint)flat.Count),
+                    nameof(NativeMethods.prism_treeview_new));
+            }
+        }
+        finally
+        {
+            DescMarshal.FreeAll(handles);
+        }
+    }
+
+    private static void Flatten(TreeNode[] nodes, byte depth, global::System.Collections.Generic.List<(TreeNode, byte)> into)
+    {
+        foreach (var n in nodes)
+        {
+            into.Add((n, depth));
+            if (n.Children is { Length: > 0 } kids) Flatten(kids, (byte)(depth + 1), into);
+        }
+    }
+
+    /// <summary>Set the selection cursor to a visible-row index. No-op if out of range.</summary>
+    public void SetCursor(uint rowIndex)
+    {
+        Tree.CheckThread();
+        PrismException.ThrowIfError(NativeMethods.prism_treeview_set_cursor(Handle, rowIndex));
+    }
+
+    public unsafe int RowCount
+    {
+        get
+        {
+            Tree.CheckThread();
+            uint count;
+            PrismException.ThrowIfError(NativeMethods.prism_treeview_row_count(Handle, &count));
+            return (int)count;
+        }
+    }
+
+    /// <summary>Route one key through the control's own on_key (Up/Down/Left/Right/Enter/Space). Returns
+    /// whether it was consumed.</summary>
+    public unsafe bool SendKey(uint key)
+    {
+        Tree.CheckThread();
+        byte consumed;
+        PrismException.ThrowIfError(NativeMethods.prism_treeview_key(Handle, key, &consumed));
+        return consumed != 0;
+    }
+}

@@ -11,6 +11,8 @@ public sealed class WindowLeaf : Control
 
     private static nint Create(PrismTree tree, uint handle, uint incarnation)
     {
+        tree.CheckThread();
         return PrismTree.CheckHandle(tree, NativeMethods.prism_windowleaf_new(tree.Handle, handle, incarnation), nameof(NativeMethods.prism_windowleaf_new));
     }
+
 }

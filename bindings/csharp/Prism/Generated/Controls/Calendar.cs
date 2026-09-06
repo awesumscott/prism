@@ -7,6 +7,7 @@ namespace Prism.Controls;
 public sealed class Calendar : Control
 {
     private ByteSignal? _bound;
+
     public ByteSignal? BoundSignal => _bound;
 
     public Calendar(PrismTree tree, ushort year, byte month) : base(tree, Create(tree, year, month))
@@ -15,6 +16,7 @@ public sealed class Calendar : Control
 
     private static nint Create(PrismTree tree, ushort year, byte month)
     {
+        tree.CheckThread();
         return PrismTree.CheckHandle(tree, NativeMethods.prism_calendar_new(tree.Handle, year, month), nameof(NativeMethods.prism_calendar_new));
     }
 
@@ -32,4 +34,5 @@ public sealed class Calendar : Control
         PrismException.ThrowIfError(NativeMethods.prism_calendar_unbind_day(Handle));
         _bound = null;
     }
+
 }

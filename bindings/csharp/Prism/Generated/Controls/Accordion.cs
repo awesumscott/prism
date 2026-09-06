@@ -19,6 +19,8 @@ public sealed class Accordion : Control
 
     private static unsafe nint Create(PrismTree tree, Section[] sections, bool singleExpand)
     {
+        tree.CheckThread();
+        ArgumentNullException.ThrowIfNull(sections);
         var handles = new global::System.Collections.Generic.List<GCHandle>(); // qualified: Prism.Controls.List (this same batch) collides with the bare name
         try
         {

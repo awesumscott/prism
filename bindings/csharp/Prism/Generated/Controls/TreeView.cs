@@ -18,6 +18,8 @@ public sealed class TreeView : Control
 
     private static unsafe nint Create(PrismTree tree, TreeNode[] roots)
     {
+        tree.CheckThread();
+        ArgumentNullException.ThrowIfNull(roots);
         // Qualified throughout this file: Prism.Controls.List (this same batch, 01M1SZMYSK) collides
         // with the bare `List<T>` name.
         var flat = new global::System.Collections.Generic.List<(TreeNode Node, byte Depth)>();

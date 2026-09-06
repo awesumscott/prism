@@ -13,6 +13,7 @@ public sealed class ScrollViewer : Control
 
     private static nint Create(PrismTree tree, Control child)
     {
+        tree.CheckThread();
         ArgumentNullException.ThrowIfNull(child);
         return PrismTree.CheckHandle(tree, NativeMethods.prism_scrollviewer_new(tree.Handle, child.Handle), nameof(NativeMethods.prism_scrollviewer_new));
     }

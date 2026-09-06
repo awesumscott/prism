@@ -14,6 +14,7 @@ public sealed class RemotePane : Control
 
     private static unsafe nint Create(PrismTree tree, uint handle, ushort[] caps)
     {
+        tree.CheckThread();
         ArgumentNullException.ThrowIfNull(caps);
         fixed (ushort* p = caps)
         {

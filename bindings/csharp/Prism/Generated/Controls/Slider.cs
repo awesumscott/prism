@@ -12,13 +12,13 @@ public sealed class Slider : Control, IFloatChanged
 
     public FloatSignal? BoundSignal => _bound;
 
-    public Slider(PrismTree tree, float min, float max, float step, float value)
-        : base(tree, Create(tree, min, max, step, value))
+    public Slider(PrismTree tree, float min, float max, float step, float value) : base(tree, Create(tree, min, max, step, value))
     {
     }
 
     private static nint Create(PrismTree tree, float min, float max, float step, float value)
     {
+        tree.CheckThread();
         return PrismTree.CheckHandle(tree, NativeMethods.prism_slider_new(tree.Handle, min, max, step, value), nameof(NativeMethods.prism_slider_new));
     }
 
@@ -31,7 +31,7 @@ public sealed class Slider : Control, IFloatChanged
         }
     }
 
-    public void Bind(FloatSignal signal)
+    public void BindValue(FloatSignal signal)
     {
         Tree.CheckThread();
         ArgumentNullException.ThrowIfNull(signal);
@@ -39,7 +39,7 @@ public sealed class Slider : Control, IFloatChanged
         _bound = signal;
     }
 
-    public void Unbind()
+    public void UnbindValue()
     {
         Tree.CheckThread();
         PrismException.ThrowIfError(NativeMethods.prism_slider_unbind_value(Handle));

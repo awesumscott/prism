@@ -20,6 +20,7 @@ public sealed class TextArea : Control
 
     private static nint Create(PrismTree tree)
     {
+        tree.CheckThread();
         return PrismTree.CheckHandle(tree, NativeMethods.prism_textarea_new(tree.Handle), nameof(NativeMethods.prism_textarea_new));
     }
 

@@ -18,6 +18,7 @@ public sealed class Pagination : Control, IUInt32Changed
 
     private static nint Create(PrismTree tree, uint pageCount, uint current)
     {
+        tree.CheckThread();
         return PrismTree.CheckHandle(tree, NativeMethods.prism_pagination_new(tree.Handle, pageCount, current), nameof(NativeMethods.prism_pagination_new));
     }
 
@@ -38,7 +39,7 @@ public sealed class Pagination : Control, IUInt32Changed
         _bound = signal;
     }
 
-    public void Unbind()
+    public void UnbindPage()
     {
         Tree.CheckThread();
         PrismException.ThrowIfError(NativeMethods.prism_pagination_unbind_page(Handle));

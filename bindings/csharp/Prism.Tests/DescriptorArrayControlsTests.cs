@@ -1,5 +1,6 @@
 using Prism;
 using Prism.Controls;
+using Prism.Native;
 using Prism.Signals;
 
 namespace Prism.Tests;
@@ -16,8 +17,8 @@ public class DescriptorArrayControlsTests
         var popup = new CompletionPopup(tree, new[] { "one", "two" });
         var status = new StatusBar(tree, new[] { "left", "right" });
         var grid = new PropertyGrid(tree, new[] { new PropertyRow("name", "value") });
-        var rich = new RichText(tree, new[] { new Run("hi", Color.Red), new Run(" there") });
-        var tabs = new TabControl(tree, new[] { new Page("T0", new TextBlock(tree, "P0")), new Page("T1", new TextBlock(tree, "P1")) });
+        var rich = new RichText(tree, new[] { new RichTextRun("hi", Color.Red), new RichTextRun(" there") });
+        var tabs = new TabControl(tree, new[] { new TabPage("T0", new TextBlock(tree, "P0")), new TabPage("T1", new TextBlock(tree, "P1")) });
         var grid2 = new Grid(
             tree,
             new[] { Track.Fixed(4), Track.Star(1) },
@@ -29,7 +30,14 @@ public class DescriptorArrayControlsTests
         tree.Root = root;
         tree.Layout(200, 400);
         tree.Frame();
-        Assert.NotNull(tree.Text());
+        var text = tree.Text();
+        // This construct-and-lay-out pass is the ONLY coverage PropertyGrid/RichText/StatusBar/
+        // CompletionPopup get outside their own dedicated tests — a real per-control assertion each,
+        // not just "nothing threw" (docs/debugging.md §Diagnostic integrity).
+        Assert.Contains("name", text); // PropertyGrid's one row ({name,value})
+        Assert.Contains("hi", text); // RichText's first run's literal text
+        Assert.Contains("left", text); // StatusBar's first pane label
+        Assert.Contains("one", text); // CompletionPopup's first candidate
     }
 
     [Fact]
@@ -44,10 +52,10 @@ public class DescriptorArrayControlsTests
         Assert.Equal((uint)2, last);
 
         var sig = new UIntSignal(tree, 0);
-        combo.Bind(sig);
+        combo.BindIndex(sig);
         var ex = Assert.Throws<PrismException>(() => combo.Index = 1);
         Assert.Equal(PrismStatus.State, ex.Status);
-        combo.Unbind();
+        combo.UnbindIndex();
         combo.Index = 1; // fine once unbound
     }
 
@@ -67,7 +75,7 @@ public class DescriptorArrayControlsTests
         using var tree = new PrismTree();
         var p0 = new TextBlock(tree, "PageZeroContent");
         var p1 = new TextBlock(tree, "PageOneContent");
-        var tabs = new TabControl(tree, new[] { new Page("Tab0", p0), new Page("Tab1", p1) });
+        var tabs = new TabControl(tree, new[] { new TabPage("Tab0", p0), new TabPage("Tab1", p1) });
         tree.Root = tabs;
         tree.Layout(40, 4);
         Assert.Contains("PageZeroContent", tree.Text());
@@ -79,10 +87,10 @@ public class DescriptorArrayControlsTests
         Assert.DoesNotContain("PageZeroContent", tree.Text());
 
         var sig = new UIntSignal(tree, 0);
-        tabs.Bind(sig);
+        tabs.BindSelected(sig);
         var ex = Assert.Throws<PrismException>(() => tabs.Selected = 0);
         Assert.Equal(PrismStatus.State, ex.Status);
-        tabs.Unbind();
+        tabs.UnbindSelected();
         tabs.Selected = 0; // fine once unbound
     }
 
@@ -146,5 +154,44 @@ public class DescriptorArrayControlsTests
         });
 
         Assert.Equal(expected, tree.Text());
+    }
+
+    [Fact]
+    public unsafe void Grid_rejects_a_children_placement_length_mismatch()
+    {
+        using var tree = new PrismTree();
+
+        // Managed side: Grid's own generated ctor validates children.Length == placement.Length (BUG-A's
+        // C# twin, 01M1T2JKAH) -- a real ArgumentException, not just a round-trip PrismException.
+        var ex = Assert.Throws<ArgumentException>(() => new Grid(
+            tree,
+            Array.Empty<Track>(),
+            Array.Empty<Track>(),
+            Array.Empty<Control>(),
+            new[] { new GridPos(0, 0) }));
+        Assert.Contains("children", ex.Message);
+
+        // Native side: the SAME mismatch, called directly through NativeMethods (bypassing the wrapper
+        // entirely), must still be rejected by prism_grid_new itself (BUG-A) -- PRISM_ERR_ARG.
+        var placementArr = new[] { new PrismGridPos { row = 0, col = 0 } };
+        fixed (PrismGridPos* p = placementArr)
+        {
+            var handle = NativeMethods.prism_grid_new(tree.Handle, null, 0, null, 0, null, 0, p, 1);
+            Assert.Equal(0, handle);
+        }
+        Assert.Equal((int)PrismStatus.Arg, NativeMethods.prism_tree_last_error(tree.Handle));
+    }
+
+    [Fact]
+    public void Generated_ctors_throw_ArgumentNullException_on_a_null_array_not_NullReferenceException()
+    {
+        // The review NIT (01M1T2JKAH/01M1T5HZV): a null array ctor arg must fail with a real
+        // ArgumentNullException naming the parameter, not an NRE deeper inside Create(). Exercised across
+        // every array ArgKind shape: .children (ComboBox has none; use StackPanel instead), .items_str,
+        // and .items_struct.
+        using var tree = new PrismTree();
+        Assert.Throws<ArgumentNullException>(() => new ComboBox(tree, "x", null!));
+        Assert.Throws<ArgumentNullException>(() => new RichText(tree, null!));
+        Assert.Throws<ArgumentNullException>(() => new StackPanel(tree, Orientation.Vertical, null!));
     }
 }

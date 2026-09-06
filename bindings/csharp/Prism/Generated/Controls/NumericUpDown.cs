@@ -4,8 +4,6 @@ using Prism.Signals;
 namespace Prism.Controls;
 
 // GENERATED (c-abi.md §12) from src/cabi/spec.zig's numericupdown entry.
-/// <summary>Value is either set directly or bound to a FloatSignal (Bind); a raw Value set while bound
-/// is PRISM_ERR_STATE (the header's set_<field>-while-bound rule, R5).</summary>
 public sealed class NumericUpDown : Control, IFloatChanged
 {
     private FloatSignal? _bound;
@@ -14,13 +12,13 @@ public sealed class NumericUpDown : Control, IFloatChanged
 
     public FloatSignal? BoundSignal => _bound;
 
-    public NumericUpDown(PrismTree tree, float min, float max, float step, float value)
-        : base(tree, Create(tree, min, max, step, value))
+    public NumericUpDown(PrismTree tree, float min, float max, float step, float value) : base(tree, Create(tree, min, max, step, value))
     {
     }
 
     private static nint Create(PrismTree tree, float min, float max, float step, float value)
     {
+        tree.CheckThread();
         return PrismTree.CheckHandle(tree, NativeMethods.prism_numericupdown_new(tree.Handle, min, max, step, value), nameof(NativeMethods.prism_numericupdown_new));
     }
 
@@ -33,7 +31,7 @@ public sealed class NumericUpDown : Control, IFloatChanged
         }
     }
 
-    public void Bind(FloatSignal signal)
+    public void BindValue(FloatSignal signal)
     {
         Tree.CheckThread();
         ArgumentNullException.ThrowIfNull(signal);
@@ -41,7 +39,7 @@ public sealed class NumericUpDown : Control, IFloatChanged
         _bound = signal;
     }
 
-    public void Unbind()
+    public void UnbindValue()
     {
         Tree.CheckThread();
         PrismException.ThrowIfError(NativeMethods.prism_numericupdown_unbind_value(Handle));

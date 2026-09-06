@@ -931,6 +931,659 @@ pub fn writeNativeMethodsGenerated(alloc: std.mem.Allocator) ![]u8 {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
+// ── per-control C# wrapper classes (BUG-F, 01M1T2JKAH) ────────────────────────────────────────────────
+// `bindings/csharp/Prism/Generated/Controls/<Name>.cs` — one file per spec entry, the 5th cabi-check
+// artifact (a whole DIRECTORY, diffed file-by-file in `main`'s check mode below). A mechanical entry is
+// derived here from ctor/setters/binds/callbacks exactly like generated.zig/prism_c.h; a FROZEN entry
+// splices a stored verbatim template (tools/frozen/<name>.ctrl.cs.txt) exactly like its Zig/header
+// halves. Four controls (Tag/PropertyGrid/CompletionPopup/StatusBar) are mechanical in spec.zig but ALSO
+// carry a hand export beside their mechanical entry (Tag.initClosable; PropertyGrid.selected/on_commit;
+// CompletionPopup.on_accept; StatusBar.initWidths — spec.zig's module doc comment): for these the
+// generated file is `partial` and a hand-written `bindings/csharp/Prism/Controls/<Name>.Extra.cs`
+// (OUTSIDE Generated/, so cabi-check never sees it) supplies the hand half — symmetric with cabi.zig's
+// own "hand export beside the mechanical entry" pattern.
+//
+// Local-variable names inside an emitted Create() are ALWAYS `<argName><Suffix>` — a fully mechanical,
+// collision-free rule traded deliberately for exact byte-parity with the old hand-written files (an
+// internal, never-externally-visible naming choice; the PUBLIC surface — ctor/property/method/event
+// names — instead follows the deterministic rules documented per-emitter below, matching the old
+// hand-written names wherever they were already consistent and renaming only where they were not
+// — see BUG-F's closing report for the exact rename list).
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+
+const HYBRID_CONTROLS = [_][]const u8{ "tag", "propertygrid", "completionpopup", "statusbar" };
+fn isHybridControl(name: []const u8) bool {
+    for (HYBRID_CONTROLS) |n| {
+        if (std.mem.eql(u8, n, name)) return true;
+    }
+    return false;
+}
+
+fn csClassName(comptime T: type) []const u8 {
+    const tn = @typeName(T);
+    return tn[std.mem.lastIndexOf(u8, tn, ".").? + 1 ..];
+}
+
+fn csPascalFromSnake(alloc: std.mem.Allocator, s: []const u8) ![]u8 {
+    var out = std.ArrayListUnmanaged(u8).empty;
+    var cap_next = true;
+    for (s) |c| {
+        if (c == '_') {
+            cap_next = true;
+            continue;
+        }
+        if (cap_next) {
+            try out.append(alloc, std.ascii.toUpper(c));
+            cap_next = false;
+        } else {
+            try out.append(alloc, c);
+        }
+    }
+    return out.toOwnedSlice(alloc);
+}
+fn csCamelFromSnake(alloc: std.mem.Allocator, s: []const u8) ![]u8 {
+    const p = try csPascalFromSnake(alloc, s);
+    if (p.len > 0) p[0] = std.ascii.toLower(p[0]);
+    return p;
+}
+
+/// `CtorArg.enum_name`/`Callback.enum_name` ("prism.X") -> the C# enum TYPE that already exists in
+/// Enums.cs. Almost always a bare suffix strip; ScrollBar's own `prism.ScrollBarOrientation` is the one
+/// exception — its tag set (Horizontal/Vertical) is identical to `prism.Orientation`'s, so Enums.cs never
+/// grew a second C# type for it (no ScrollBarOrientation type exists there) — the wrapper reuses the
+/// shared `Orientation`.
+fn csEnumType(enum_name: []const u8) []const u8 {
+    const prefix = "prism.";
+    const bare = if (std.mem.startsWith(u8, enum_name, prefix)) enum_name[prefix.len..] else enum_name;
+    if (std.mem.eql(u8, bare, "ScrollBarOrientation")) return "Orientation";
+    return bare;
+}
+fn csSignalType(k: spec.BindKind) []const u8 {
+    return switch (k) {
+        .str => "StringSignal",
+        .u8 => "ByteSignal",
+        .u32 => "UIntSignal",
+        .f32 => "FloatSignal",
+    };
+}
+
+fn ctorNeedsUnsafe(ctor: []const spec.CtorArg) bool {
+    for (ctor) |a| {
+        switch (a.kind) {
+            .str, .children, .items_str, .items_struct, .items_track => return true,
+            else => {},
+        }
+    }
+    return false;
+}
+fn descHasStrField(a: spec.CtorArg) bool {
+    for (a.desc_fields) |f| {
+        if (f.kind == .str) return true;
+    }
+    return false;
+}
+fn ctorNeedsGcHandles(ctor: []const spec.CtorArg) bool {
+    for (ctor) |a| {
+        switch (a.kind) {
+            .items_str => return true,
+            .items_struct => if (descHasStrField(a)) return true,
+            else => {},
+        }
+    }
+    return false;
+}
+fn ctorNeedsSystemText(ctor: []const spec.CtorArg) bool {
+    for (ctor) |a| {
+        if (a.kind == .str) return true;
+    }
+    return false;
+}
+
+/// A descriptor field's PUBLIC (wrapper-facing) C# type — distinct from `descCsFieldType` (the blittable
+/// native-mirror type in NativeMethods.Generated.cs): a `str` field is a real `string`, a `child` field is
+/// a real `Control`, a `u8_enum` field is the real enum type — never a raw byte/pointer.
+fn wrapperDescFieldCsType(f: spec.DescField) []const u8 {
+    return switch (f.kind) {
+        .str => "string",
+        .u8 => "byte",
+        .u16 => "ushort",
+        .u32 => "uint",
+        .f32 => "float",
+        .u8_enum => csEnumType(f.enum_name.?),
+        .child => "Control",
+    };
+}
+
+/// The public descriptor record type for an `items_struct` ctor arg — `public readonly record struct
+/// <desc_name>(<Field, ...>)`, one field per `desc_fields` entry in table order. A `u8_enum` field gets a
+/// `= <Enum>.Default` default (RichTextRun's Fg/Bg — the ONLY current consumer; a future u8_enum desc
+/// field inherits the same default for free, matching this file's one existing hand precedent exactly).
+fn emitCsDescRecord(alloc: std.mem.Allocator, buf: *Buf, a: spec.CtorArg) !void {
+    try w(alloc, buf, "public readonly record struct {s}(", .{a.desc_name.?});
+    for (a.desc_fields, 0..) |f, i| {
+        if (i != 0) try raw(alloc, buf, ", ");
+        const pascal = try csPascalFromSnake(alloc, f.name);
+        const ty = wrapperDescFieldCsType(f);
+        if (f.kind == .u8_enum) {
+            try w(alloc, buf, "{s} {s} = {s}.Default", .{ ty, pascal, ty });
+        } else {
+            try w(alloc, buf, "{s} {s}", .{ ty, pascal });
+        }
+    }
+    try raw(alloc, buf, ");\n\n");
+}
+
+/// Grid's OWN `items_track` public surface (spec.zig: `.items_track` always hardcodes `GridTrack` — no
+/// table-driven desc_fields exist for it, so this is a fixed block, not a per-arg derivation, mirroring
+/// `emitCsDescStruct`'s own `is_track` special case).
+const TRACK_RECORD =
+    \\/// <summary>A `Grid` track's size — mirrors `prism.Track`'s `union(enum){ fixed: u16, auto,
+    \\/// star: u16 }`. A tagged union, not a plain field-list struct, so it converts to the wire's
+    \\/// `PrismGridTrack{kind,v}` pair by hand (c-abi.md §12's `ArgKind.items_track`) rather than through
+    \\/// the generic per-field `items_struct` copy every other descriptor here uses.</summary>
+    \\public abstract record Track
+    \\{
+    \\    public sealed record FixedTrack(ushort Value) : Track;
+    \\    public sealed record AutoTrack : Track;
+    \\    public sealed record StarTrack(ushort Value) : Track;
+    \\
+    \\    public static Track Fixed(ushort value) => new FixedTrack(value);
+    \\    public static readonly Track Auto = new AutoTrack();
+    \\    public static Track Star(ushort weight) => new StarTrack(weight);
+    \\
+    \\    internal PrismGridTrack ToNative() => this switch
+    \\    {
+    \\        FixedTrack f => new PrismGridTrack { kind = 0, v = f.Value },
+    \\        AutoTrack => new PrismGridTrack { kind = 1, v = 0 },
+    \\        StarTrack s => new PrismGridTrack { kind = 2, v = s.Value },
+    \\        _ => throw new ArgumentOutOfRangeException(nameof(Track), this, "unreachable Track variant"),
+    \\    };
+    \\}
+    \\
+    \\
+;
+
+fn csCtorArgType(alloc: std.mem.Allocator, a: spec.CtorArg, is_last: bool) ![]const u8 {
+    return switch (a.kind) {
+        .u8 => "byte",
+        .u16 => "ushort",
+        .u32, .u32_as_usize => "uint",
+        .f32 => "float",
+        .u8_enum => csEnumType(a.enum_name.?),
+        .str => "string",
+        .child => "Control",
+        .child_opt => "Control?",
+        .children => if (is_last) @as([]const u8, "params Control[]") else @as([]const u8, "Control[]"),
+        .items_str => "string[]",
+        .items_struct => try std.fmt.allocPrint(alloc, "{s}[]", .{a.desc_name.?}),
+        .items_track => "Track[]",
+    };
+}
+
+/// Emits BOTH the public ctor (a thin `: base(tree, Create(tree, ...))` forwarder) and the private static
+/// `Create` factory that does the real marshalling — mirroring `emitZigCtor`'s own three-pass shape
+/// (validate arrays non-null, build native args, make the call), but in C# marshalling idiom: a plain
+/// `.str` arg widens to Encoding.GetBytes + a `fixed` pointer; `.children`/`.items_str`/`.items_struct`/
+/// `.items_track` each build a native-shaped array then `fixed` it; any arg needing per-element UTF-8
+/// pinning (`.items_str`, or an `.items_struct` with a `.str` field) additionally wraps the whole body in
+/// a `List<GCHandle>` + `try/finally DescMarshal.FreeAll` (DescMarshal.cs's own documented contract).
+fn emitCsCtorAndCreate(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, class_name: []const u8) !void {
+    const needs_unsafe = ctorNeedsUnsafe(s.ctor);
+    const needs_gc = ctorNeedsGcHandles(s.ctor);
+    const unsafe_kw: []const u8 = if (needs_unsafe) "unsafe " else "";
+    const lead: []const u8 = if (s.ctor.len > 0) ", " else "";
+
+    var params = Buf.empty;
+    defer params.deinit(alloc);
+    var arg_names = std.ArrayListUnmanaged([]const u8).empty;
+    defer arg_names.deinit(alloc);
+    for (s.ctor, 0..) |a, i| {
+        const camel = try csCamelFromSnake(alloc, a.name);
+        try arg_names.append(alloc, camel);
+        if (i != 0) try raw(alloc, &params, ", ");
+        const ty = try csCtorArgType(alloc, a, i == s.ctor.len - 1);
+        try w(alloc, &params, "{s} {s}", .{ ty, camel });
+    }
+    var arg_list = Buf.empty;
+    defer arg_list.deinit(alloc);
+    for (arg_names.items, 0..) |n, i| {
+        if (i != 0) try raw(alloc, &arg_list, ", ");
+        try raw(alloc, &arg_list, n);
+    }
+
+    try w(alloc, buf, "    public {s}{s}(PrismTree tree{s}{s}) : base(tree, Create(tree{s}{s}))\n    {{\n    }}\n\n", .{
+        unsafe_kw, class_name, lead, params.items, lead, arg_list.items,
+    });
+
+    try w(alloc, buf, "    private static {s}nint Create(PrismTree tree{s}{s})\n    {{\n", .{ unsafe_kw, lead, params.items });
+    try raw(alloc, buf, "        tree.CheckThread();\n");
+
+    var pre = Buf.empty; // .str preps -- always BEFORE any try/handles block
+    defer pre.deinit(alloc);
+    var body = Buf.empty; // every other kind's prep, in ctor order
+    defer body.deinit(alloc);
+    var fixed_clauses = std.ArrayListUnmanaged([]const u8).empty;
+    defer fixed_clauses.deinit(alloc);
+    var call_args = Buf.empty;
+    defer call_args.deinit(alloc);
+
+    for (s.ctor, 0..) |a, i| {
+        const camel = arg_names.items[i];
+        if (i != 0) try raw(alloc, &call_args, ", ");
+        switch (a.kind) {
+            .u8, .u16, .u32, .u32_as_usize, .f32 => try w(alloc, &call_args, "{s}", .{camel}),
+            .u8_enum => try w(alloc, &call_args, "(byte){s}", .{camel}),
+            .str => {
+                try w(alloc, &pre, "        var {s}Bytes = Encoding.UTF8.GetBytes({s});\n", .{ camel, camel });
+                try fixed_clauses.append(alloc, try std.fmt.allocPrint(alloc, "        fixed (byte* {s}Ptr = {s}Bytes)\n", .{ camel, camel }));
+                try w(alloc, &call_args, "{s}Ptr, (nuint){s}Bytes.Length", .{ camel, camel });
+            },
+            .child => {
+                try w(alloc, &pre, "        ArgumentNullException.ThrowIfNull({s});\n", .{camel});
+                try w(alloc, &call_args, "{s}.Handle", .{camel});
+            },
+            .child_opt => try w(alloc, &call_args, "{s}?.Handle ?? 0", .{camel}),
+            .children => {
+                try w(alloc, &body, "        ArgumentNullException.ThrowIfNull({s});\n", .{camel});
+                try w(
+                    alloc,
+                    &body,
+                    "        var {s}Handles = new nint[{s}.Length];\n        for (int i = 0; i < {s}.Length; i++)\n        {{\n            {s}Handles[i] = {s}[i].Handle;\n        }}\n",
+                    .{ camel, camel, camel, camel, camel },
+                );
+                try fixed_clauses.append(alloc, try std.fmt.allocPrint(alloc, "        fixed (nint* {s}Ptr = {s}Handles)\n", .{ camel, camel }));
+                try w(alloc, &call_args, "{s}Ptr, (nuint){s}Handles.Length", .{ camel, camel });
+            },
+            .items_str => {
+                try w(alloc, &body, "        ArgumentNullException.ThrowIfNull({s});\n", .{camel});
+                try w(
+                    alloc,
+                    &body,
+                    "        var {s}Ptrs = new byte*[{s}.Length];\n        var {s}Lens = new nuint[{s}.Length];\n        for (int i = 0; i < {s}.Length; i++)\n        {{\n            DescMarshal.PinUtf8({s}[i], handles, out {s}Ptrs[i], out {s}Lens[i]);\n        }}\n",
+                    .{ camel, camel, camel, camel, camel, camel, camel, camel },
+                );
+                try fixed_clauses.append(alloc, try std.fmt.allocPrint(alloc, "        fixed (byte** {s}PtrsPtr = {s}Ptrs)\n", .{ camel, camel }));
+                try fixed_clauses.append(alloc, try std.fmt.allocPrint(alloc, "        fixed (nuint* {s}LensPtr = {s}Lens)\n", .{ camel, camel }));
+                try w(alloc, &call_args, "{s}PtrsPtr, {s}LensPtr, (nuint){s}.Length", .{ camel, camel, camel });
+            },
+            .items_struct => {
+                try w(alloc, &body, "        ArgumentNullException.ThrowIfNull({s});\n", .{camel});
+                try w(alloc, &body, "        var {s}Descs = new Prism{s}[{s}.Length];\n        for (int i = 0; i < {s}.Length; i++)\n        {{\n", .{ camel, a.desc_name.?, camel, camel });
+                for (a.desc_fields) |f| {
+                    if (f.kind == .str) {
+                        const fpascal = try csPascalFromSnake(alloc, f.name);
+                        const fcamel = try csCamelFromSnake(alloc, f.name);
+                        try w(alloc, &body, "            DescMarshal.PinUtf8({s}[i].{s}, handles, out var {s}Ptr, out var {s}Len);\n", .{ camel, fpascal, fcamel, fcamel });
+                    }
+                }
+                try w(alloc, &body, "            {s}Descs[i] = new Prism{s}\n            {{\n", .{ camel, a.desc_name.? });
+                for (a.desc_fields) |f| {
+                    const fpascal = try csPascalFromSnake(alloc, f.name);
+                    switch (f.kind) {
+                        .str => {
+                            const fcamel = try csCamelFromSnake(alloc, f.name);
+                            try w(alloc, &body, "                {s}_ptr = {s}Ptr,\n                {s}_len = {s}Len,\n", .{ f.name, fcamel, f.name, fcamel });
+                        },
+                        .child => try w(alloc, &body, "                {s} = {s}[i].{s}.Handle,\n", .{ f.name, camel, fpascal }),
+                        .u8_enum => try w(alloc, &body, "                {s} = (byte){s}[i].{s},\n", .{ f.name, camel, fpascal }),
+                        .u8, .u16, .u32, .f32 => try w(alloc, &body, "                {s} = {s}[i].{s},\n", .{ f.name, camel, fpascal }),
+                    }
+                }
+                try raw(alloc, &body, "            };\n        }\n");
+                try fixed_clauses.append(alloc, try std.fmt.allocPrint(alloc, "        fixed (Prism{s}* {s}DescsPtr = {s}Descs)\n", .{ a.desc_name.?, camel, camel }));
+                try w(alloc, &call_args, "{s}DescsPtr, (nuint){s}.Length", .{ camel, camel });
+            },
+            .items_track => {
+                try w(alloc, &body, "        ArgumentNullException.ThrowIfNull({s});\n", .{camel});
+                try w(
+                    alloc,
+                    &body,
+                    "        var {s}Descs = new PrismGridTrack[{s}.Length];\n        for (int i = 0; i < {s}.Length; i++)\n        {{\n            {s}Descs[i] = {s}[i].ToNative();\n        }}\n",
+                    .{ camel, camel, camel, camel, camel },
+                );
+                try fixed_clauses.append(alloc, try std.fmt.allocPrint(alloc, "        fixed (PrismGridTrack* {s}DescsPtr = {s}Descs)\n", .{ camel, camel }));
+                try w(alloc, &call_args, "{s}DescsPtr, (nuint){s}.Length", .{ camel, camel });
+            },
+        }
+    }
+
+    // BUG-A (01M1T2JKAH)'s own managed-side twin: a `parallel_to` ctor arg (Grid's `placement` vs
+    // `children`) gets a MANAGED length check too, so a mismatch fails fast with a real `ArgumentException`
+    // (naming the real bad argument) instead of only surfacing as a native round-trip's `PrismException`.
+    // Appended to `body` (not `pre`), so it runs AFTER every array's own ArgumentNullException.ThrowIfNull
+    // above (both referenced arrays are guaranteed non-null by the time `.Length` is read here) and still
+    // before the native call.
+    for (s.ctor, 0..) |a, i| {
+        if (a.parallel_to) |other_name| {
+            const this_camel = arg_names.items[i];
+            var other_camel: []const u8 = this_camel;
+            for (s.ctor, 0..) |a2, j| {
+                if (std.mem.eql(u8, a2.name, other_name)) {
+                    other_camel = arg_names.items[j];
+                    break;
+                }
+            }
+            try w(alloc, &body, "        if ({s}.Length != {s}.Length) throw new ArgumentException(\"{s} and {s} must have the same length\", nameof({s}));\n", .{
+                this_camel, other_camel, this_camel, other_camel, this_camel,
+            });
+        }
+    }
+
+    try raw(alloc, buf, pre.items);
+    if (needs_gc) {
+        try raw(alloc, buf,
+            \\        var handles = new global::System.Collections.Generic.List<GCHandle>(); // qualified: Prism.Controls.List (01M1SZMYSK) collides with the bare name
+            \\        try
+            \\        {
+            \\
+        );
+    }
+    try raw(alloc, buf, body.items);
+    for (fixed_clauses.items) |fc| try raw(alloc, buf, fc);
+    if (fixed_clauses.items.len > 0) try raw(alloc, buf, "        {\n    ");
+    try w(alloc, buf, "        return PrismTree.CheckHandle(tree, NativeMethods.prism_{s}_new(tree.Handle{s}{s}), nameof(NativeMethods.prism_{s}_new));\n", .{
+        s.name, lead, call_args.items, s.name,
+    });
+    if (fixed_clauses.items.len > 0) try raw(alloc, buf, "        }\n");
+    if (needs_gc) {
+        try raw(alloc, buf,
+            \\        }
+            \\        finally
+            \\        {
+            \\            DescMarshal.FreeAll(handles);
+            \\        }
+            \\
+        );
+    }
+    try raw(alloc, buf, "    }\n\n");
+}
+
+fn emitCsSetter(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, st: spec.Setter) !void {
+    const pascal = try csPascalFromSnake(alloc, st.suffix);
+    switch (st.kind) {
+        .child_opt => {
+            const camel = try csCamelFromSnake(alloc, st.suffix);
+            try w(alloc, buf,
+                \\    public void Set{s}(Control? {s})
+                \\    {{
+                \\        Tree.CheckThread();
+                \\        PrismException.ThrowIfError(NativeMethods.prism_{s}_set_{s}(Handle, {s}?.Handle ?? 0));
+                \\    }}
+                \\
+                \\
+            , .{ pascal, camel, s.name, st.suffix, camel });
+        },
+        .f32, .u32_as_usize, .color => {
+            const ty: []const u8 = switch (st.kind) {
+                .f32 => "float",
+                .u32_as_usize => "uint",
+                .color => "byte",
+                .child_opt => unreachable,
+            };
+            try w(alloc, buf,
+                \\    public {s} {s}
+                \\    {{
+                \\        set
+                \\        {{
+                \\            Tree.CheckThread();
+                \\            PrismException.ThrowIfError(NativeMethods.prism_{s}_set_{s}(Handle, value));
+                \\        }}
+                \\    }}
+                \\
+                \\
+            , .{ ty, pascal, s.name, st.suffix });
+        },
+    }
+}
+
+/// Bind/Unbind are ALWAYS named `Bind<PascalSuffix>`/`Unbind<PascalSuffix>` — a uniform rule chosen over
+/// the old hand files' inconsistent mix (some matched a same-named setter and dropped the suffix, e.g.
+/// plain `Bind`/`Unbind`; others kept it; Pagination/Stepper even used the suffix on Bind but not Unbind).
+/// A uniform suffix is the only rule that also survives a MULTI-bind control unambiguously (TimePicker's
+/// hour/minute both bind a ByteSignal — two same-typed `Bind(ByteSignal)` overloads would collide).
+fn emitCsBind(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spec.Bind) !void {
+    const pascal = try csPascalFromSnake(alloc, b.suffix);
+    const sig_ty = csSignalType(b.kind);
+    const multi = s.binds.len > 1;
+    const field: []const u8 = if (multi) try std.fmt.allocPrint(alloc, "_bound{s}", .{pascal}) else "_bound";
+    try w(alloc, buf,
+        \\    public void Bind{s}({s} signal)
+        \\    {{
+        \\        Tree.CheckThread();
+        \\        ArgumentNullException.ThrowIfNull(signal);
+        \\        PrismException.ThrowIfError(NativeMethods.prism_{s}_bind_{s}(Handle, signal.Handle));
+        \\        {s} = signal;
+        \\    }}
+        \\
+        \\    public void Unbind{s}()
+        \\    {{
+        \\        Tree.CheckThread();
+        \\        PrismException.ThrowIfError(NativeMethods.prism_{s}_unbind_{s}(Handle));
+        \\        {s} = null;
+        \\    }}
+        \\
+        \\
+    , .{ pascal, sig_ty, s.name, b.suffix, field, pascal, s.name, b.suffix, field });
+}
+
+fn cbEventName(alloc: std.mem.Allocator, suffix: []const u8) ![]const u8 {
+    if (std.mem.eql(u8, suffix, "change")) return "Changed";
+    return csPascalFromSnake(alloc, suffix);
+}
+fn cbIface(k: spec.CbKind) []const u8 {
+    return switch (k) {
+        .f32 => "IFloatChanged",
+        .u32 => "IUInt32Changed",
+        .u8_u8 => "IUInt8PairChanged",
+        .u8_enum => "IColorChanged",
+        .bool_u8 => std.debug.panic("cbIface: bool_u8 has no mechanical C# interface -- frozen-only shape (Button/Checkbox use RegisterActionSlot/BoolFn directly)", .{}),
+    };
+}
+fn cbActionTypeParams(k: spec.CbKind) []const u8 {
+    return switch (k) {
+        .f32 => "float",
+        .u32 => "uint",
+        .u8_u8 => "byte, byte",
+        .u8_enum => "Color",
+        .bool_u8 => unreachable,
+    };
+}
+fn cbRaiseParams(k: spec.CbKind) []const u8 {
+    return switch (k) {
+        .f32 => "float value",
+        .u32 => "uint value",
+        .u8_u8 => "byte a, byte b",
+        .u8_enum => "Color value",
+        .bool_u8 => unreachable,
+    };
+}
+fn cbInvokeArgs(k: spec.CbKind) []const u8 {
+    return switch (k) {
+        .u8_u8 => "a, b",
+        else => "value",
+    };
+}
+fn cbTrampolineExpr(k: spec.CbKind) []const u8 {
+    return switch (k) {
+        .f32 => "Trampolines.Float32Fn",
+        .u32 => "Trampolines.UInt32Fn",
+        .u8_u8 => "Trampolines.UInt8PairFn",
+        .u8_enum => "Trampolines.ColorFn",
+        .bool_u8 => unreachable,
+    };
+}
+
+fn emitCsCallback(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, cb: spec.Callback, class_name: []const u8) !void {
+    const event_name = try cbEventName(alloc, cb.suffix);
+    const params = cbActionTypeParams(cb.kind);
+    try w(alloc, buf,
+        \\    public event Action<{s}, {s}>? {s}
+        \\    {{
+        \\        add
+        \\        {{
+        \\            EnsureRegistered();
+        \\            _changed += value;
+        \\        }}
+        \\        remove => _changed -= value;
+        \\    }}
+        \\
+        \\    private unsafe void EnsureRegistered()
+        \\    {{
+        \\        if (_registered) return;
+        \\        Tree.CheckThread();
+        \\        PrismException.ThrowIfError(NativeMethods.prism_{s}_on_{s}(Handle, {s}));
+        \\        _registered = true;
+        \\    }}
+        \\
+        \\    void {s}.RaiseChanged({s}) => _changed?.Invoke(this, {s});
+        \\
+    , .{ class_name, params, event_name, s.name, cb.suffix, cbTrampolineExpr(cb.kind), cbIface(cb.kind), cbRaiseParams(cb.kind), cbInvokeArgs(cb.kind) });
+}
+
+fn frozenCtrlBody(name: []const u8) []const u8 {
+    if (std.mem.eql(u8, name, "textblock")) return @embedFile("frozen/textblock.ctrl.cs.txt");
+    if (std.mem.eql(u8, name, "button")) return @embedFile("frozen/button.ctrl.cs.txt");
+    if (std.mem.eql(u8, name, "checkbox")) return @embedFile("frozen/checkbox.ctrl.cs.txt");
+    if (std.mem.eql(u8, name, "stackpanel")) return @embedFile("frozen/stackpanel.ctrl.cs.txt");
+    if (std.mem.eql(u8, name, "border")) return @embedFile("frozen/border.ctrl.cs.txt");
+    if (std.mem.eql(u8, name, "textinput")) return @embedFile("frozen/textinput.ctrl.cs.txt");
+    if (std.mem.eql(u8, name, "textarea")) return @embedFile("frozen/textarea.ctrl.cs.txt");
+    if (std.mem.eql(u8, name, "console")) return @embedFile("frozen/console.ctrl.cs.txt");
+    if (std.mem.eql(u8, name, "repl")) return @embedFile("frozen/repl.ctrl.cs.txt");
+    if (std.mem.eql(u8, name, "radiobutton")) return @embedFile("frozen/radiobutton.ctrl.cs.txt");
+    if (std.mem.eql(u8, name, "remotepane")) return @embedFile("frozen/remotepane.ctrl.cs.txt");
+    if (std.mem.eql(u8, name, "scrollviewer")) return @embedFile("frozen/scrollviewer.ctrl.cs.txt");
+    if (std.mem.eql(u8, name, "accordion")) return @embedFile("frozen/accordion.ctrl.cs.txt");
+    if (std.mem.eql(u8, name, "treeview")) return @embedFile("frozen/treeview.ctrl.cs.txt");
+    if (std.mem.eql(u8, name, "list")) return @embedFile("frozen/list.ctrl.cs.txt");
+    if (std.mem.eql(u8, name, "tableview")) return @embedFile("frozen/tableview.ctrl.cs.txt");
+    if (std.mem.eql(u8, name, "breadcrumb")) return @embedFile("frozen/breadcrumb.ctrl.cs.txt");
+    if (std.mem.eql(u8, name, "contextmenu")) return @embedFile("frozen/contextmenu.ctrl.cs.txt");
+    unreachable;
+}
+
+fn writeCsControlFile(alloc: std.mem.Allocator, s: spec.ControlSpec) ![]u8 {
+    var buf = Buf.empty;
+    defer buf.deinit(alloc);
+
+    if (s.frozen) {
+        try raw(alloc, &buf, frozenCtrlBody(s.name));
+        return buf.toOwnedSlice(alloc);
+    }
+
+    const class_name = csClassName(s.Type);
+    const hybrid = isHybridControl(s.name);
+    const needs_gc = ctorNeedsGcHandles(s.ctor);
+    const needs_text = ctorNeedsSystemText(s.ctor);
+    const needs_signals = s.binds.len > 0;
+
+    if (needs_gc) try raw(alloc, &buf, "using System.Runtime.InteropServices;\n");
+    if (needs_text) try raw(alloc, &buf, "using System.Text;\n");
+    try raw(alloc, &buf, "using Prism.Native;\n");
+    if (needs_signals) try raw(alloc, &buf, "using Prism.Signals;\n");
+    try raw(alloc, &buf, "\nnamespace Prism.Controls;\n\n");
+
+    // Descriptor mirror record types (items_struct/items_track), inline before the class -- matches the
+    // existing hand convention (Page/PropertyRow/Run/GridPos each lived beside their one consuming
+    // control). Renamed to the table's own `desc_name` throughout (Page -> TabPage, Run -> RichTextRun)
+    // rather than the old files' shortened hand picks -- a documented mechanical rename (BUG-F).
+    var emitted_track_record = false;
+    for (s.ctor) |a| {
+        if (a.kind == .items_struct) try emitCsDescRecord(alloc, &buf, a);
+        if (a.kind == .items_track and !emitted_track_record) {
+            try raw(alloc, &buf, TRACK_RECORD);
+            emitted_track_record = true;
+        }
+    }
+
+    try w(alloc, &buf, "// GENERATED (c-abi.md §12) from src/cabi/spec.zig's {s} entry.\n", .{s.name});
+    if (hybrid) {
+        try w(
+            alloc,
+            &buf,
+            "// {s} also carries a HAND export beside this mechanical entry (spec.zig's module doc\n// comment) -- see bindings/csharp/Prism/Controls/{s}.Extra.cs for that half.\n",
+            .{ class_name, class_name },
+        );
+    }
+
+    var ifaces = Buf.empty;
+    defer ifaces.deinit(alloc);
+    if (s.callbacks.len > 0) try w(alloc, &ifaces, ", {s}", .{cbIface(s.callbacks[0].kind)});
+
+    try w(alloc, &buf, "public sealed {s}class {s} : Control{s}\n{{\n", .{
+        if (hybrid) @as([]const u8, "partial ") else @as([]const u8, ""), class_name, ifaces.items,
+    });
+
+    for (s.binds) |b| {
+        const pascal = try csPascalFromSnake(alloc, b.suffix);
+        const multi = s.binds.len > 1;
+        const field: []const u8 = if (multi) try std.fmt.allocPrint(alloc, "_bound{s}", .{pascal}) else "_bound";
+        try w(alloc, &buf, "    private {s}? {s};\n", .{ csSignalType(b.kind), field });
+    }
+    if (s.callbacks.len > 0) {
+        try w(alloc, &buf, "    private Action<{s}, {s}>? _changed;\n    private bool _registered;\n", .{ class_name, cbActionTypeParams(s.callbacks[0].kind) });
+    }
+    if (s.binds.len > 0 or s.callbacks.len > 0) try raw(alloc, &buf, "\n");
+
+    for (s.binds) |b| {
+        const pascal = try csPascalFromSnake(alloc, b.suffix);
+        const multi = s.binds.len > 1;
+        const field: []const u8 = if (multi) try std.fmt.allocPrint(alloc, "_bound{s}", .{pascal}) else "_bound";
+        const prop: []const u8 = if (multi) try std.fmt.allocPrint(alloc, "Bound{s}Signal", .{pascal}) else "BoundSignal";
+        try w(alloc, &buf, "    public {s}? {s} => {s};\n", .{ csSignalType(b.kind), prop, field });
+    }
+    if (s.binds.len > 0) try raw(alloc, &buf, "\n");
+
+    try emitCsCtorAndCreate(alloc, &buf, s, class_name);
+    for (s.setters) |st| try emitCsSetter(alloc, &buf, s, st);
+    for (s.binds) |b| try emitCsBind(alloc, &buf, s, b);
+    for (s.callbacks) |cb| try emitCsCallback(alloc, &buf, s, cb, class_name);
+
+    try raw(alloc, &buf, "}\n");
+    return buf.toOwnedSlice(alloc);
+}
+
+const ControlFile = struct { name: []const u8, content: []const u8 };
+
+/// FROZEN entries can't trust `csClassName(s.Type)` (`@typeName`) for a FILE name the way mechanical
+/// entries can: four of them (`textinput`/`textarea`/`console`/`repl`) are typed at their barrel-default
+/// instantiation (`s.Type` is really e.g. `ConsoleTyped(64, 256, 256)`, a generic-function-instantiated
+/// alias), so `@typeName` reveals the instantiation, not the friendly alias name the class inside the
+/// template actually uses. This mirrors `frozenCtrlBody`'s own per-name dispatch.
+fn frozenClassName(name: []const u8) []const u8 {
+    if (std.mem.eql(u8, name, "textblock")) return "TextBlock";
+    if (std.mem.eql(u8, name, "button")) return "Button";
+    if (std.mem.eql(u8, name, "checkbox")) return "Checkbox";
+    if (std.mem.eql(u8, name, "stackpanel")) return "StackPanel";
+    if (std.mem.eql(u8, name, "border")) return "Border";
+    if (std.mem.eql(u8, name, "textinput")) return "TextInput";
+    if (std.mem.eql(u8, name, "textarea")) return "TextArea";
+    if (std.mem.eql(u8, name, "console")) return "Console";
+    if (std.mem.eql(u8, name, "repl")) return "Repl";
+    if (std.mem.eql(u8, name, "radiobutton")) return "RadioButton";
+    if (std.mem.eql(u8, name, "remotepane")) return "RemotePane";
+    if (std.mem.eql(u8, name, "scrollviewer")) return "ScrollViewer";
+    if (std.mem.eql(u8, name, "accordion")) return "Accordion";
+    if (std.mem.eql(u8, name, "treeview")) return "TreeView";
+    if (std.mem.eql(u8, name, "list")) return "List";
+    if (std.mem.eql(u8, name, "tableview")) return "TableView";
+    if (std.mem.eql(u8, name, "breadcrumb")) return "Breadcrumb";
+    if (std.mem.eql(u8, name, "contextmenu")) return "ContextMenu";
+    unreachable;
+}
+
+fn writeCsControlFiles(alloc: std.mem.Allocator) ![]ControlFile {
+    var out = std.ArrayListUnmanaged(ControlFile).empty;
+    inline for (specs) |s| {
+        const content = try writeCsControlFile(alloc, s);
+        const class_name = if (s.frozen) frozenClassName(s.name) else csClassName(s.Type);
+        const name = try std.fmt.allocPrint(alloc, "{s}.cs", .{class_name});
+        try out.append(alloc, .{ .name = name, .content = content });
+    }
+    return out.toOwnedSlice(alloc);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
 // ── generated_test.zig — mechanical per-control tests (01M1ST89S) ────────────────────────────────────
 // Every non-frozen spec'd control gets: ctor non-NULL; a combined wrong-kind check over every typed
 // export it has (setter/bind/callback — every one of those checks `node.kind` BEFORE touching its other
@@ -1390,16 +2043,28 @@ pub fn main(init: std.process.Init) !void {
     defer alloc.free(gen_test_zig_raw);
     const gen_test_zig = try formatZig(alloc, gen_test_zig_raw);
     defer alloc.free(gen_test_zig);
+    const cs_control_files = try writeCsControlFiles(alloc);
 
     if (std.mem.eql(u8, mode, "write")) {
         const gen_zig_path = args.next() orelse return error.MissingArg;
         const header_path = args.next() orelse return error.MissingArg;
         const native_methods_path = args.next() orelse return error.MissingArg;
         const gen_test_zig_path = args.next() orelse return error.MissingArg;
+        const cs_controls_dir = args.next() orelse return error.MissingArg;
         try writeFile(io, gen_zig_path, gen_zig);
         try writeFile(io, header_path, header);
         try writeFile(io, native_methods_path, native_methods);
         try writeFile(io, gen_test_zig_path, gen_test_zig);
+        // The directory is entirely mechanical output (BUG-F, 01M1T2JKAH) -- wipe it and recreate so a
+        // control removed from spec.zig can never leave a stale file cabi-check would otherwise miss.
+        std.Io.Dir.cwd().deleteTree(io, cs_controls_dir) catch |err| {
+            if (err != error.FileNotFound) return err;
+        };
+        try std.Io.Dir.cwd().createDirPath(io, cs_controls_dir);
+        for (cs_control_files) |f| {
+            const p = try std.fs.path.join(alloc, &.{ cs_controls_dir, f.name });
+            try writeFile(io, p, f.content);
+        }
         return;
     } else if (std.mem.eql(u8, mode, "check")) {
         const tmp_dir = args.next() orelse return error.MissingArg;
@@ -1407,6 +2072,7 @@ pub fn main(init: std.process.Init) !void {
         const header_real = args.next() orelse return error.MissingArg;
         const native_methods_real = args.next() orelse return error.MissingArg;
         const gen_test_zig_real = args.next() orelse return error.MissingArg;
+        const cs_controls_dir_real = args.next() orelse return error.MissingArg;
 
         try std.Io.Dir.cwd().createDirPath(io, tmp_dir);
         const tmp_gen_zig = try std.fs.path.join(alloc, &.{ tmp_dir, "generated.zig" });
@@ -1417,10 +2083,17 @@ pub fn main(init: std.process.Init) !void {
         defer alloc.free(tmp_native_methods);
         const tmp_gen_test_zig = try std.fs.path.join(alloc, &.{ tmp_dir, "generated_test.zig" });
         defer alloc.free(tmp_gen_test_zig);
+        const tmp_controls_dir = try std.fs.path.join(alloc, &.{ tmp_dir, "Controls" });
+        defer alloc.free(tmp_controls_dir);
         try writeFile(io, tmp_gen_zig, gen_zig);
         try writeFile(io, tmp_header, header);
         try writeFile(io, tmp_native_methods, native_methods);
         try writeFile(io, tmp_gen_test_zig, gen_test_zig);
+        try std.Io.Dir.cwd().createDirPath(io, tmp_controls_dir);
+        for (cs_control_files) |f| {
+            const p = try std.fs.path.join(alloc, &.{ tmp_controls_dir, f.name });
+            try writeFile(io, p, f.content);
+        }
 
         var any_diff = false;
         if (try filesDiffer(io, tmp_gen_zig, gen_zig_real, alloc)) {
@@ -1438,6 +2111,43 @@ pub fn main(init: std.process.Init) !void {
         if (try filesDiffer(io, tmp_gen_test_zig, gen_test_zig_real, alloc)) {
             std.debug.print("cabi-check: DRIFT in {s}\n", .{gen_test_zig_real});
             any_diff = true;
+        }
+        // The 5th artifact is a whole DIRECTORY: every expected file must match content, byte for byte
+        // (missing counts as differ, via filesDiffer's own FileNotFound->true), AND the real directory
+        // must carry no EXTRA file the fresh generation didn't produce (a control removed from spec.zig
+        // whose stale wrapper nobody deleted).
+        for (cs_control_files) |f| {
+            const real_p = try std.fs.path.join(alloc, &.{ cs_controls_dir_real, f.name });
+            const tmp_p = try std.fs.path.join(alloc, &.{ tmp_controls_dir, f.name });
+            if (try filesDiffer(io, tmp_p, real_p, alloc)) {
+                std.debug.print("cabi-check: DRIFT in {s}\n", .{real_p});
+                any_diff = true;
+            }
+        }
+        {
+            var real_dir = std.Io.Dir.cwd().openDir(io, cs_controls_dir_real, .{ .iterate = true }) catch |err| {
+                if (err == error.FileNotFound) {
+                    std.debug.print("cabi-check: DRIFT — {s} does not exist\n", .{cs_controls_dir_real});
+                    return error.CabiDrift;
+                }
+                return err;
+            };
+            defer real_dir.close(io);
+            var it = real_dir.iterate();
+            while (try it.next(io)) |entry| {
+                if (entry.kind != .file) continue;
+                var found = false;
+                for (cs_control_files) |f| {
+                    if (std.mem.eql(u8, f.name, entry.name)) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    std.debug.print("cabi-check: DRIFT — extra file {s}/{s} not produced by a fresh generation\n", .{ cs_controls_dir_real, entry.name });
+                    any_diff = true;
+                }
+            }
         }
         if (any_diff) {
             std.debug.print("cabi-check: FAIL — committed artifacts differ from a fresh generation. Run `zig build cabi-gen` and commit the result.\n", .{});

@@ -22,6 +22,8 @@ public sealed class ContextMenu : Control, IIndexInvoked
 
     private static unsafe nint Create(PrismTree tree, MenuItem[] items)
     {
+        tree.CheckThread();
+        ArgumentNullException.ThrowIfNull(items);
         var handles = new global::System.Collections.Generic.List<GCHandle>(); // qualified: Prism.Controls.List collides with the bare name
         try
         {

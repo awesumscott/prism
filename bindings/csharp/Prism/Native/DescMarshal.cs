@@ -3,15 +3,16 @@ using System.Text;
 
 namespace Prism.Native;
 
-/// <summary>Shared pinning helpers for the hand-written wrapper constructors that marshal a
-/// descriptor array (ArgKind.items_str/items_struct/items_track, c-abi.md §12 class-C, 01M1ST0DX) —
-/// `tools/gen-cabi.zig` emits NativeMethods.Generated.cs's P/Invoke declarations + the `Prism&lt;desc&gt;`
-/// mirror structs from spec.zig, but a per-control wrapper class (like every other control's) is
-/// hand-written (Generated/Controls/*.cs is not itself emitted — see the Stepper/ProgressBar wrappers'
-/// own "GENERATED (c-abi.md §12) from src/cabi/spec.zig's &lt;ctrl&gt; entry" comment convention, which
-/// documents provenance rather than claiming mechanical output). Every UTF-8 string inside a descriptor
-/// needs its OWN pin (a managed string's bytes are never contiguous with a sibling's), released only
-/// after the native ctor call returns — a single `fixed` cannot span N independently-sized buffers.</summary>
+/// <summary>Shared pinning helpers for the wrapper constructors that marshal a descriptor array
+/// (ArgKind.items_str/items_struct/items_track, c-abi.md §12 class-C, 01M1ST0DX) — `tools/gen-cabi.zig`
+/// emits NativeMethods.Generated.cs's P/Invoke declarations + the `Prism&lt;desc&gt;` mirror structs from
+/// spec.zig, AND (BUG-F, 01M1T2JKAH) the per-control wrapper class itself, one file per spec entry under
+/// Generated/Controls/ (a FROZEN entry's wrapper is spliced from tools/frozen/&lt;name&gt;.ctrl.cs.txt
+/// instead, same as its Zig/header halves). `DescMarshal` stays hand-written shared machinery either
+/// way — the generated/frozen callers still route every UTF-8 pin through it. Every UTF-8 string inside a
+/// descriptor needs its OWN pin (a managed string's bytes are never contiguous with a sibling's),
+/// released only after the native ctor call returns — a single `fixed` cannot span N
+/// independently-sized buffers.</summary>
 internal static unsafe class DescMarshal
 {
     /// <summary>Pin `s`'s UTF-8 bytes, appending the new handle to `handles` (the caller frees every

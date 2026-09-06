@@ -3,9 +3,7 @@ using Prism.Signals;
 
 namespace Prism.Controls;
 
-// GENERATED (c-abi.md §12) from src/cabi/spec.zig's timepicker entry. Two independent u8 signal binds
-// (hour/minute) — each with its own bind/unbind pair, since the native side has no single generic
-// unbind() for a two-bind control (bindHour/bindMinute on the Zig side stay separate).
+// GENERATED (c-abi.md §12) from src/cabi/spec.zig's timepicker entry.
 public sealed class TimePicker : Control, IUInt8PairChanged
 {
     private ByteSignal? _boundHour;
@@ -22,6 +20,7 @@ public sealed class TimePicker : Control, IUInt8PairChanged
 
     private static nint Create(PrismTree tree, byte hour, byte minute)
     {
+        tree.CheckThread();
         return PrismTree.CheckHandle(tree, NativeMethods.prism_timepicker_new(tree.Handle, hour, minute), nameof(NativeMethods.prism_timepicker_new));
     }
 
@@ -73,7 +72,6 @@ public sealed class TimePicker : Control, IUInt8PairChanged
         _boundMinute = null;
     }
 
-    /// <summary>Fires with the new (hour, minute) pair whenever either field changes.</summary>
     public event Action<TimePicker, byte, byte>? Changed
     {
         add

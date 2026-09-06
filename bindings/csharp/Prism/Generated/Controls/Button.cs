@@ -4,7 +4,7 @@ using Prism.Native;
 namespace Prism.Controls;
 
 // GENERATED (c-abi.md §12) from src/cabi/spec.zig's FROZEN button entry — regenerated
-// symbol-for-symbol; edit tools/gen-cabi.zig's verbatim template, not this file.
+// symbol-for-symbol; edit tools/frozen/button.ctrl.cs.txt, not this file.
 public sealed class Button : Control
 {
     private Action<Button>? _clicked;
@@ -16,6 +16,7 @@ public sealed class Button : Control
 
     private static unsafe nint Create(PrismTree tree, string text)
     {
+        tree.CheckThread();
         var bytes = Encoding.UTF8.GetBytes(text);
         fixed (byte* p = bytes)
         {

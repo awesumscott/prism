@@ -12,10 +12,12 @@ public sealed class Tooltip : Control
 
     private static unsafe nint Create(PrismTree tree, string text)
     {
-        var bytes = Encoding.UTF8.GetBytes(text);
-        fixed (byte* p = bytes)
+        tree.CheckThread();
+        var textBytes = Encoding.UTF8.GetBytes(text);
+        fixed (byte* textPtr = textBytes)
         {
-            return PrismTree.CheckHandle(tree, NativeMethods.prism_tooltip_new(tree.Handle, p, (nuint)bytes.Length), nameof(NativeMethods.prism_tooltip_new));
+            return PrismTree.CheckHandle(tree, NativeMethods.prism_tooltip_new(tree.Handle, textPtr, (nuint)textBytes.Length), nameof(NativeMethods.prism_tooltip_new));
         }
     }
+
 }

@@ -23,6 +23,7 @@ public sealed class TextInput : Control, IStrChanged, IStrSubmit
 
     private static nint Create(PrismTree tree)
     {
+        tree.CheckThread();
         return PrismTree.CheckHandle(tree, NativeMethods.prism_textinput_new(tree.Handle), nameof(NativeMethods.prism_textinput_new));
     }
 

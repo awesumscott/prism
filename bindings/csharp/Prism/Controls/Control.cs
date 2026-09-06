@@ -19,6 +19,10 @@ public abstract class Control
     private protected unsafe Control(PrismTree tree, nint handle)
     {
         Tree = tree ?? throw new ArgumentNullException(nameof(tree));
+        // RISK (01M1T5HZV): every Create() factory already checks the thread itself before touching the
+        // native tree, but this catches any construction path that doesn't (a hand-written wrapper that
+        // forgot to, or a future one) -- checked again here, once, at the base ctor everyone runs through.
+        Tree.CheckThread();
         if (handle == 0) throw new PrismException(PrismStatus.Oom, "control constructor returned NULL");
         Handle = handle;
 

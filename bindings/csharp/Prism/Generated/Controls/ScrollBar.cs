@@ -18,6 +18,7 @@ public sealed class ScrollBar : Control, IFloatChanged
 
     private static nint Create(PrismTree tree, Orientation orientation)
     {
+        tree.CheckThread();
         return PrismTree.CheckHandle(tree, NativeMethods.prism_scrollbar_new(tree.Handle, (byte)orientation), nameof(NativeMethods.prism_scrollbar_new));
     }
 
@@ -30,7 +31,7 @@ public sealed class ScrollBar : Control, IFloatChanged
         }
     }
 
-    public void Bind(FloatSignal signal)
+    public void BindValue(FloatSignal signal)
     {
         Tree.CheckThread();
         ArgumentNullException.ThrowIfNull(signal);
@@ -38,7 +39,7 @@ public sealed class ScrollBar : Control, IFloatChanged
         _bound = signal;
     }
 
-    public void Unbind()
+    public void UnbindValue()
     {
         Tree.CheckThread();
         PrismException.ThrowIfError(NativeMethods.prism_scrollbar_unbind_value(Handle));
