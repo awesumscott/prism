@@ -25,3 +25,6 @@
     [LibraryImport(LibraryName)]
     public static partial int prism_repl_unbind_output(nint c);
 
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_on_eval(nint c, delegate* unmanaged[Cdecl]<nint, byte*, nuint, byte*, nuint, nuint*, nint, byte> fn);
+

@@ -87,6 +87,12 @@ const Kind = enum {
     radiobutton,
     remotepane,
     scrollviewer,
+    accordion,
+    treeview,
+    list,
+    tableview,
+    breadcrumb,
+    contextmenu,
 };
 
 pub const Node = struct {
@@ -106,6 +112,10 @@ pub const Node = struct {
     str_cb: ?cabi.PrismStrFn = null,
     str_submit_cb: ?cabi.PrismStrFn = null,
     void_cb: ?cabi.PrismActionFn = null,
+    idx_cb: ?cabi.PrismIndexFn = null,
+    idx_str_cb: ?cabi.PrismIndexStrFn = null,
+    eval_cb: ?cabi.PrismEvalFn = null,
+    eval_out_buf: [cabi.PRISM_EVAL_OUT_CAP]u8 = undefined,
     str_buf: std.ArrayListUnmanaged(u8) = .empty,
     name_buf: std.ArrayListUnmanaged(u8) = .empty,
     id_buf: std.ArrayListUnmanaged(u8) = .empty,
@@ -161,6 +171,12 @@ pub const Node = struct {
         radiobutton: prism.RadioButton,
         remotepane: prism.RemotePane,
         scrollviewer: prism.ScrollViewer,
+        accordion: prism.Accordion,
+        treeview: prism.TreeView,
+        list: prism.List,
+        tableview: prism.TableView,
+        breadcrumb: prism.Breadcrumb,
+        contextmenu: prism.ContextMenu,
     },
 
     pub fn control(self: *Node) *prism.Control {
@@ -215,6 +231,12 @@ pub const Node = struct {
             .radiobutton => &self.body.radiobutton.control,
             .remotepane => &self.body.remotepane.control,
             .scrollviewer => &self.body.scrollviewer.control,
+            .accordion => &self.body.accordion.control,
+            .treeview => &self.body.treeview.control,
+            .list => &self.body.list.control,
+            .tableview => &self.body.tableview.control,
+            .breadcrumb => &self.body.breadcrumb.control,
+            .contextmenu => &self.body.contextmenu.control,
         };
     }
 };
@@ -295,7 +317,13 @@ pub export fn prism_textblock_bind_text(c: ?*cabi.PrismControl, str_sig: ?*cabi.
     // Try the NEW signal FIRST — if it's already at PRISM_MAX_SUBS, nothing about the old binding is
     // touched (c-abi.md §6: PRISM_ERR_FULL at PRISM_MAX_SUBS).
     if (!sn.body.str.trySubscribe(ctrl, .measure)) return cabi.PRISM_ERR_FULL;
-    if (tb.text_sig) |old| old.unsubscribe(ctrl);
+    // BUG-C (01M1T2JKAH): `trySubscribe` is IDEMPOTENT (returns true WITHOUT adding a second entry when
+    // already subscribed) — re-binding the SAME signal a control is already bound to must NOT unsubscribe
+    // it (old == new here), or the control is left PRISM_OK but with a dead binding (subscribed to
+    // nothing).
+    if (tb.text_sig) |old| {
+        if (old != &sn.body.str) old.unsubscribe(ctrl);
+    }
     tb.text_sig = &sn.body.str;
     // BUG-3 (cabi review 01M1SQ5S3P): the C ABI's bind bypasses the control's own `bindX` (which would
     // call `bindOptional` → `subscribe`, an ASSERT-based path this layer can't use — c-abi.md §6), so it
@@ -546,7 +574,12 @@ pub export fn prism_progressbar_bind_value(c: ?*cabi.PrismControl, sig_h: ?*cabi
     var ctrl_holder = &node.body.progressbar;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.f32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    if (ctrl_holder.value_sig) |old| old.unsubscribe(ctrl);
+    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
+    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
+    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
+    if (ctrl_holder.value_sig) |old| {
+        if (old != &sn.body.f32) old.unsubscribe(ctrl);
+    }
     ctrl_holder.value_sig = &sn.body.f32;
     ctrl.invalidate(.visual);
     return cabi.PRISM_OK;
@@ -591,7 +624,12 @@ pub export fn prism_slider_bind_value(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pris
     var ctrl_holder = &node.body.slider;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.f32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    if (ctrl_holder.value_sig) |old| old.unsubscribe(ctrl);
+    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
+    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
+    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
+    if (ctrl_holder.value_sig) |old| {
+        if (old != &sn.body.f32) old.unsubscribe(ctrl);
+    }
     ctrl_holder.value_sig = &sn.body.f32;
     ctrl.invalidate(.visual);
     return cabi.PRISM_OK;
@@ -647,7 +685,12 @@ pub export fn prism_scrollbar_bind_value(c: ?*cabi.PrismControl, sig_h: ?*cabi.P
     var ctrl_holder = &node.body.scrollbar;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.f32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    if (ctrl_holder.value_sig) |old| old.unsubscribe(ctrl);
+    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
+    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
+    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
+    if (ctrl_holder.value_sig) |old| {
+        if (old != &sn.body.f32) old.unsubscribe(ctrl);
+    }
     ctrl_holder.value_sig = &sn.body.f32;
     ctrl.invalidate(.visual);
     return cabi.PRISM_OK;
@@ -699,7 +742,12 @@ pub export fn prism_stepper_bind_step(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pris
     var ctrl_holder = &node.body.stepper;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.u32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    if (ctrl_holder.step_sig) |old| old.unsubscribe(ctrl);
+    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
+    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
+    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
+    if (ctrl_holder.step_sig) |old| {
+        if (old != &sn.body.u32) old.unsubscribe(ctrl);
+    }
     ctrl_holder.step_sig = &sn.body.u32;
     ctrl.invalidate(.visual);
     return cabi.PRISM_OK;
@@ -744,7 +792,12 @@ pub export fn prism_calendar_bind_day(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pris
     var ctrl_holder = &node.body.calendar;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.u8.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    if (ctrl_holder.day_sig) |old| old.unsubscribe(ctrl);
+    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
+    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
+    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
+    if (ctrl_holder.day_sig) |old| {
+        if (old != &sn.body.u8) old.unsubscribe(ctrl);
+    }
     ctrl_holder.day_sig = &sn.body.u8;
     ctrl.invalidate(.visual);
     return cabi.PRISM_OK;
@@ -760,6 +813,10 @@ pub export fn prism_calendar_unbind_day(c: ?*cabi.PrismControl) callconv(.c) i32
 // ── groupbox ──
 pub export fn prism_groupbox_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
+    cabi.checkChild(tree, child_h) catch |err| {
+        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        return null;
+    };
     if (len > 0 and ptr == null) {
         tree.last_error = cabi.PRISM_ERR_NULL;
         return null;
@@ -790,6 +847,12 @@ pub export fn prism_groupbox_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: us
 // ── mount ──
 pub export fn prism_mount_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
+    if (child_h) |_ch| {
+        cabi.checkChild(tree, _ch) catch |err| {
+            tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+            return null;
+        };
+    }
     var child_c: ?*prism.Control = null;
     if (child_h) |ch| {
         child_c = cabi.parentOneChild(tree, ch) catch |err| {
@@ -832,6 +895,10 @@ pub export fn prism_mount_set_child(c: ?*cabi.PrismControl, v: ?*cabi.PrismContr
 // ── canvas ──
 pub export fn prism_canvas_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
+    cabi.checkChildrenAll(tree, cabi.sliceOfControls(children, n)) catch |err| {
+        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        return null;
+    };
     const children_kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| {
         tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
         return null;
@@ -857,6 +924,14 @@ pub export fn prism_canvas_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.P
 // ── splitview ──
 pub export fn prism_splitview_new(t: ?*cabi.PrismTree, first_h: ?*cabi.PrismControl, second_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
+    cabi.checkChild(tree, first_h) catch |err| {
+        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        return null;
+    };
+    cabi.checkChild(tree, second_h) catch |err| {
+        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        return null;
+    };
     const first_c = cabi.parentOneChild(tree, first_h) catch |err| {
         tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
         return null;
@@ -1036,7 +1111,12 @@ pub export fn prism_numericupdown_bind_value(c: ?*cabi.PrismControl, sig_h: ?*ca
     var ctrl_holder = &node.body.numericupdown;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.f32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    if (ctrl_holder.value_sig) |old| old.unsubscribe(ctrl);
+    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
+    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
+    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
+    if (ctrl_holder.value_sig) |old| {
+        if (old != &sn.body.f32) old.unsubscribe(ctrl);
+    }
     ctrl_holder.value_sig = &sn.body.f32;
     ctrl.invalidate(.visual);
     return cabi.PRISM_OK;
@@ -1088,7 +1168,12 @@ pub export fn prism_pagination_bind_page(c: ?*cabi.PrismControl, sig_h: ?*cabi.P
     var ctrl_holder = &node.body.pagination;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.u32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    if (ctrl_holder.page_sig) |old| old.unsubscribe(ctrl);
+    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
+    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
+    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
+    if (ctrl_holder.page_sig) |old| {
+        if (old != &sn.body.u32) old.unsubscribe(ctrl);
+    }
     ctrl_holder.page_sig = &sn.body.u32;
     ctrl.invalidate(.visual);
     return cabi.PRISM_OK;
@@ -1129,6 +1214,10 @@ pub export fn prism_datepicker_new(t: ?*cabi.PrismTree, year: u16, month: u8, da
 // ── card ──
 pub export fn prism_card_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
+    cabi.checkChild(tree, child_h) catch |err| {
+        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        return null;
+    };
     if (len > 0 and ptr == null) {
         tree.last_error = cabi.PRISM_ERR_NULL;
         return null;
@@ -1159,6 +1248,10 @@ pub export fn prism_card_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize,
 // ── expander ──
 pub export fn prism_expander_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize, content_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
+    cabi.checkChild(tree, content_h) catch |err| {
+        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        return null;
+    };
     if (len > 0 and ptr == null) {
         tree.last_error = cabi.PRISM_ERR_NULL;
         return null;
@@ -1189,6 +1282,10 @@ pub export fn prism_expander_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: us
 // ── popup ──
 pub export fn prism_popup_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
+    cabi.checkChild(tree, child_h) catch |err| {
+        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        return null;
+    };
     const child_c = cabi.parentOneChild(tree, child_h) catch |err| {
         tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
         return null;
@@ -1211,6 +1308,10 @@ pub export fn prism_popup_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl)
 // ── dockpanel ──
 pub export fn prism_dockpanel_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
+    cabi.checkChildrenAll(tree, cabi.sliceOfControls(children, n)) catch |err| {
+        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        return null;
+    };
     const children_kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| {
         tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
         return null;
@@ -1236,6 +1337,10 @@ pub export fn prism_dockpanel_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cab
 // ── uniformgrid ──
 pub export fn prism_uniformgrid_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
+    cabi.checkChildrenAll(tree, cabi.sliceOfControls(children, n)) catch |err| {
+        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        return null;
+    };
     const children_kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| {
         tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
         return null;
@@ -1261,6 +1366,10 @@ pub export fn prism_uniformgrid_new(t: ?*cabi.PrismTree, children: ?[*]const ?*c
 // ── wrappanel ──
 pub export fn prism_wrappanel_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
+    cabi.checkChildrenAll(tree, cabi.sliceOfControls(children, n)) catch |err| {
+        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        return null;
+    };
     const children_kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| {
         tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
         return null;
@@ -1286,6 +1395,10 @@ pub export fn prism_wrappanel_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cab
 // ── rebar ──
 pub export fn prism_rebar_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
+    cabi.checkChildrenAll(tree, cabi.sliceOfControls(children, n)) catch |err| {
+        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        return null;
+    };
     const children_kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| {
         tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
         return null;
@@ -1311,6 +1424,10 @@ pub export fn prism_rebar_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.Pr
 // ── toolbar ──
 pub export fn prism_toolbar_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
+    cabi.checkChildrenAll(tree, cabi.sliceOfControls(children, n)) catch |err| {
+        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        return null;
+    };
     const children_kids = cabi.parentChildren(tree, cabi.sliceOfControls(children, n)) catch |err| {
         tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
         return null;
@@ -1420,7 +1537,12 @@ pub export fn prism_timepicker_bind_hour(c: ?*cabi.PrismControl, sig_h: ?*cabi.P
     var ctrl_holder = &node.body.timepicker;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.u8.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    if (ctrl_holder.hour_sig) |old| old.unsubscribe(ctrl);
+    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
+    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
+    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
+    if (ctrl_holder.hour_sig) |old| {
+        if (old != &sn.body.u8) old.unsubscribe(ctrl);
+    }
     ctrl_holder.hour_sig = &sn.body.u8;
     ctrl.invalidate(.visual);
     return cabi.PRISM_OK;
@@ -1440,7 +1562,12 @@ pub export fn prism_timepicker_bind_minute(c: ?*cabi.PrismControl, sig_h: ?*cabi
     var ctrl_holder = &node.body.timepicker;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.u8.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    if (ctrl_holder.minute_sig) |old| old.unsubscribe(ctrl);
+    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
+    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
+    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
+    if (ctrl_holder.minute_sig) |old| {
+        if (old != &sn.body.u8) old.unsubscribe(ctrl);
+    }
     ctrl_holder.minute_sig = &sn.body.u8;
     ctrl.invalidate(.visual);
     return cabi.PRISM_OK;
@@ -1537,7 +1664,12 @@ pub export fn prism_combobox_bind_index(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pr
     var ctrl_holder = &node.body.combobox;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.u32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
-    if (ctrl_holder.index_sig) |old| old.unsubscribe(ctrl);
+    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
+    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
+    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
+    if (ctrl_holder.index_sig) |old| {
+        if (old != &sn.body.u32) old.unsubscribe(ctrl);
+    }
     ctrl_holder.index_sig = &sn.body.u32;
     ctrl.invalidate(.visual);
     return cabi.PRISM_OK;
@@ -1700,6 +1832,16 @@ pub export fn prism_richtext_new(t: ?*cabi.PrismTree, runs_ptr: ?[*]const PrismR
 // ── tabcontrol ──
 pub export fn prism_tabcontrol_new(t: ?*cabi.PrismTree, pages_ptr: ?[*]const PrismTabPage, pages_n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
+    if (pages_n > 0 and pages_ptr != null) {
+        var _i0: usize = 0;
+        while (_i0 < pages_n) : (_i0 += 1) {
+            const _d0 = pages_ptr.?[_i0];
+            cabi.checkChild(tree, _d0.content) catch |err| {
+                tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+                return null;
+            };
+        }
+    }
     if (pages_n > 0 and pages_ptr == null) {
         tree.last_error = cabi.PRISM_ERR_NULL;
         return null;
@@ -1753,7 +1895,12 @@ pub export fn prism_tabcontrol_bind_selected(c: ?*cabi.PrismControl, sig_h: ?*ca
     var ctrl_holder = &node.body.tabcontrol;
     const ctrl = &ctrl_holder.control;
     if (!sn.body.u32.trySubscribe(ctrl, .measure)) return cabi.PRISM_ERR_FULL;
-    if (ctrl_holder.selected_sig) |old| old.unsubscribe(ctrl);
+    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
+    // subscribed) -- re-binding the SAME signal must not unsubscribe it (old == new here), or
+    // the control ends up PRISM_OK with a dead binding (subscribed to nothing).
+    if (ctrl_holder.selected_sig) |old| {
+        if (old != &sn.body.u32) old.unsubscribe(ctrl);
+    }
     ctrl_holder.selected_sig = &sn.body.u32;
     ctrl.invalidate(.measure);
     return cabi.PRISM_OK;
@@ -1769,8 +1916,20 @@ pub export fn prism_tabcontrol_unbind_selected(c: ?*cabi.PrismControl) callconv(
 // ── grid ──
 pub export fn prism_grid_new(t: ?*cabi.PrismTree, cols_ptr: ?[*]const PrismGridTrack, cols_n: usize, rows_ptr: ?[*]const PrismGridTrack, rows_n: usize, children: ?[*]const ?*cabi.PrismControl, n: usize, placement_ptr: ?[*]const PrismGridPos, placement_n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
+    cabi.checkChildrenAll(tree, cabi.sliceOfControls(children, n)) catch |err| {
+        tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+        return null;
+    };
+    if (placement_n != n) {
+        tree.last_error = cabi.PRISM_ERR_ARG;
+        return null;
+    }
     if (cols_n > 0 and cols_ptr == null) {
         tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    if (cols_n > prism.MAX_GRID_TRACKS) {
+        tree.last_error = cabi.PRISM_ERR_ARG;
         return null;
     }
     const cols = tree.arena.allocator().alloc(prism.Track, cols_n) catch {
@@ -1789,6 +1948,10 @@ pub export fn prism_grid_new(t: ?*cabi.PrismTree, cols_ptr: ?[*]const PrismGridT
     }
     if (rows_n > 0 and rows_ptr == null) {
         tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    if (rows_n > prism.MAX_GRID_TRACKS) {
+        tree.last_error = cabi.PRISM_ERR_ARG;
         return null;
     }
     const rows = tree.arena.allocator().alloc(prism.Track, rows_n) catch {
@@ -2146,14 +2309,12 @@ pub export fn prism_console_on_submit(c: ?*cabi.PrismControl, fn_: ?cabi.PrismSt
     return cabi.PRISM_OK;
 }
 // ── Repl (class B, 01M1ST0DP) — ReplTyped(64, 256, 256, 50, 256), the barrel default ──────────────────
-// OMITTED (report, not silently dropped): `on_eval` (`?*const fn(*Control, cmd: []const u8, ctx) ?[]const
-// u8`) returns DATA, a callback shape nothing in prism_c.h's vocabulary expresses (every existing CbKind
-// is a fire-and-forget void callback with a single value + user) -- exposing it needs a NEW convention
-// (e.g. the C callback writes into a caller-provided out buffer and returns a length) that is a real
-// design decision, not a mechanical extension; the popup-completion seam (`on_complete`/`on_candidates`/
-// `popup`/`popup_layer`) is Class C territory (CompletionPopup is on that roster, owned by a sibling
-// lane) -- neither is built here. Both are filed, not invented unreviewed (CLAUDE.md "defers are Scott's
-// call").
+// `on_eval` (`?*const fn(*Control, cmd: []const u8, ctx) ?[]const u8`) landed 01M1SZMYSK via the new
+// `prism_eval_fn` out-buffer convention (cabi.zig's `PrismEvalFn`/`onEvalTrampoline` doc). The
+// popup-completion seam (`on_complete`/`on_candidates`/`popup`/`popup_layer`) is STILL not built — it
+// needs a caller-owned `CompletionPopup` + `OverlayLayer` pair, and no C ABI surface for `OverlayLayer`
+// exists at all (the same gap ContextMenu's submenu cascade hits) — filed, not invented unreviewed
+// (CLAUDE.md "defers are Scott's call").
 pub export fn prism_repl_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     const node = tree.arena.allocator().create(Node) catch {
@@ -2230,6 +2391,13 @@ pub export fn prism_repl_unbind_output(c: ?*cabi.PrismControl) callconv(.c) i32 
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
     node.body.repl.out_sig = null;
+    return cabi.PRISM_OK;
+}
+pub export fn prism_repl_on_eval(c: ?*cabi.PrismControl, fn_: ?cabi.PrismEvalFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    node.eval_cb = fn_;
+    node.body.repl.on_eval = if (fn_ != null) cabi.onEvalTrampoline else null;
     return cabi.PRISM_OK;
 }
 // ── RadioButton (class D, 01M1ST0E4) ────────────────────────────────────────────────────────────────
@@ -2380,5 +2548,564 @@ pub export fn prism_scrollviewer_set_show_scrollbar(c: ?*cabi.PrismControl, v: u
     if (node.kind != .scrollviewer) return cabi.PRISM_ERR_KIND;
     node.body.scrollviewer.show_scrollbar = v != 0;
     node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+// ── Accordion (class C hand adapter, 01M1SZMYSK) — `[]Section` needs a MUTABLE, RETAINED arena copy:
+// `Accordion.init` writes `header_ctrl`/`_accordion`/`_index` INTO the slice in place, which no existing
+// ArgKind produces (`items_struct` already allocates via `.alloc()`, which IS mutable — the real gap was
+// never immutability, it was Accordion's OWN back-pointer bug below). `sections`/`single_expand` (a real
+// `bool`, not a wire `u8` any ArgKind converts) have no accurate mechanical rendering, so this is a hand
+// adapter exactly like class B/D, reusing `items_struct`'s per-field conversion BY HAND (title: str,
+// content: child) since Section's shape matches PropertyRow/TabPage's exactly.
+//
+// KNOWN BUG WORKED AROUND, NOT FIXED (session-rag findings 20260626080253/080458): `Accordion.init` sets
+// `sec._accordion = &acc` where `acc` is the function's OWN by-value-return local -- the returned
+// Accordion settles at a DIFFERENT address once copied into `node.body.accordion`, so every section's
+// `_accordion` back-pointer dangles unless fixed up. We re-point it at the real, stable storage right
+// after construction -- the exact `TreeItem.fixup()` self-referential-pointer pattern this file's sibling
+// `treeview.zig.txt` already uses for the same reason.
+pub const PrismSectionDesc = extern struct {
+    title_ptr: ?[*]const u8,
+    title_len: usize,
+    content: ?*cabi.PrismControl,
+};
+
+pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const PrismSectionDesc, sections_n: usize, single_expand: u8) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (sections_n > 0 and sections == null) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    // Accordion's own `_children_buf`/`_children_len` are fixed at `prism.AccordionMaxSections * 2`
+    // (accordion.zig) -- more sections than that would write out of bounds in `childrenFn`.
+    if (sections_n > prism.AccordionMaxSections) {
+        tree.last_error = cabi.PRISM_ERR_ARG;
+        return null;
+    }
+    // PASS 0 (BUG-E, 01M1T2JKAH): validate every section's `content` handle before any of them parents.
+    var i: usize = 0;
+    while (i < sections_n) : (i += 1) {
+        cabi.checkChild(tree, sections.?[i].content) catch |err| {
+            tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+            return null;
+        };
+    }
+    const secs = tree.arena.allocator().alloc(prism.AccordionSection, sections_n) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    i = 0;
+    while (i < sections_n) : (i += 1) {
+        const d = sections.?[i];
+        const title = cabi.copyToArena(tree, cabi.sliceOf(d.title_ptr, d.title_len)) catch {
+            tree.last_error = cabi.PRISM_ERR_OOM;
+            return null;
+        };
+        const content = cabi.parentOneChild(tree, d.content) catch |err| {
+            tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG;
+            return null;
+        };
+        secs[i] = .{ .title = title, .content = content };
+    }
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .accordion, .tree = tree, .body = .{ .accordion = prism.Accordion.init(secs, single_expand != 0) } };
+    // The fixup (see this file's header comment): re-point every section's `_accordion` at the REAL,
+    // stable `node.body.accordion` now that the value has settled at its final address.
+    for (node.body.accordion.sections) |*sec| sec._accordion = &node.body.accordion;
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+/// Toggle section `index` (expand<->collapse; `single_expand` collapses the others). Mirrors what
+/// `headerOnKey`/Enter-Space already does on the section's own header sub-control, addressed by index
+/// instead (the section headers carry no `PrismControl` handle of their own to invoke through).
+pub export fn prism_accordion_toggle(c: ?*cabi.PrismControl, index: u32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .accordion) return cabi.PRISM_ERR_KIND;
+    if (index >= node.body.accordion.sections.len) return cabi.PRISM_ERR_ARG;
+    node.body.accordion.toggle(@intCast(index));
+    return cabi.PRISM_OK;
+}
+
+/// Read section `index`'s current `expanded` state.
+pub export fn prism_accordion_expanded(c: ?*cabi.PrismControl, index: u32, out_v: ?*u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .accordion) return cabi.PRISM_ERR_KIND;
+    const out = out_v orelse return cabi.PRISM_ERR_NULL;
+    if (index >= node.body.accordion.sections.len) return cabi.PRISM_ERR_ARG;
+    out.* = @intFromBool(node.body.accordion.sections[index].expanded);
+    return cabi.PRISM_OK;
+}
+// ── TreeView (class C hand adapter, 01M1SZMYSK) — `[]TreeNode` is RECURSIVE (a node's `children` is
+// itself a `[]TreeNode`) and `init` takes an ALLOCATOR (`!TreeView`, like `List`/`TableView`); neither
+// shape has an ArgKind rendering. The wire descriptor is the FLATTENED pre-order, depth-tagged forest
+// (`PrismTreeNodeDesc`) -- the same shape the native `.tree` projection already uses (core.TreeNodeDesc)
+// -- rebuilt here into the real recursive tree via `buildForest`'s standard depth-stack parse. A node's
+// `has_children` is never sent: it is IMPLICIT in the depth sequence (a node is a branch iff the row
+// after it is strictly deeper), matching `TreeNode.isBranch()`'s own `children.len != 0` contract exactly.
+pub const PrismTreeNodeDesc = extern struct {
+    label_ptr: ?[*]const u8,
+    label_len: usize,
+    depth: u8,
+    expanded: u8,
+};
+
+/// Parse `descs[start.*..]` into a real `[]TreeNode` forest at `depth`, consuming every row equal to
+/// `depth` as a SIBLING and recursing on a run of deeper rows as that sibling's children (the child
+/// group's own level is whatever depth its FIRST row actually carries -- gracefully absorbs any depth
+/// jump instead of validating a strict +1 step, so a malformed input still parses to a deterministic,
+/// crash-free tree rather than failing the whole construction). Every label + the returned slice itself
+/// is arena-copied, so the produced forest outlives the call exactly like every other construction-time
+/// copy (`cabi.copyToArena`'s doc).
+fn buildForest(tree: *cabi.Tree, descs: []const PrismTreeNodeDesc, start: *usize, depth: u8) std.mem.Allocator.Error![]prism.TreeNode {
+    const a = tree.arena.allocator();
+    var list: std.ArrayListUnmanaged(prism.TreeNode) = .empty;
+    while (start.* < descs.len and descs[start.*].depth == depth) {
+        const d = descs[start.*];
+        start.* += 1;
+        const label = try cabi.copyToArena(tree, cabi.sliceOf(d.label_ptr, d.label_len));
+        var children: []prism.TreeNode = &.{};
+        if (start.* < descs.len and descs[start.*].depth > depth) {
+            children = try buildForest(tree, descs, start, descs[start.*].depth);
+        }
+        try list.append(a, .{ .label = label, .children = children, .expanded = d.expanded != 0 });
+    }
+    return try list.toOwnedSlice(a);
+}
+
+pub export fn prism_treeview_new(t: ?*cabi.PrismTree, nodes: ?[*]const PrismTreeNodeDesc, nodes_n: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (nodes_n > 0 and nodes == null) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    const descs = if (nodes) |p| p[0..nodes_n] else &[_]PrismTreeNodeDesc{};
+    var start: usize = 0;
+    const roots = buildForest(tree, descs, &start, if (descs.len > 0) descs[0].depth else 0) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .treeview, .tree = tree, .body = .{ .treeview = prism.TreeView.init(tree.arena.allocator(), roots) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    } } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+/// Set the selection cursor to `row_index` (a visible-row index) — `TreeView.setCursor`'s own public
+/// contract: a no-op on an out-of-range index (the native tree is the authority).
+pub export fn prism_treeview_set_cursor(c: ?*cabi.PrismControl, row_index: u32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .treeview) return cabi.PRISM_ERR_KIND;
+    node.body.treeview.setCursor(@intCast(row_index));
+    return cabi.PRISM_OK;
+}
+
+/// The number of currently-VISIBLE rows (collapsed subtrees pruned) — `tv.rows.len`.
+pub export fn prism_treeview_row_count(c: ?*cabi.PrismControl, out_v: ?*u32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .treeview) return cabi.PRISM_ERR_KIND;
+    const out = out_v orelse return cabi.PRISM_ERR_NULL;
+    out.* = @intCast(node.body.treeview.rows.len);
+    return cabi.PRISM_OK;
+}
+
+/// Route one key through the control's OWN `on_key` directly (Up/Down move the cursor; Left/Right
+/// collapse/expand or step to parent/first-child; Enter/Space toggle a branch) -- the same real
+/// behavior `prism_tree_key`'s FocusRing would reach once focused, exposed per-control so a caller can
+/// drive expand/collapse without first wiring `prism_tree_set_focus` (TreeView offers no INDEX-addressed
+/// `setExpanded`, only a cursor-relative one, so this is the faithful mapping of what the control
+/// actually offers).
+pub export fn prism_treeview_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .treeview) return cabi.PRISM_ERR_KIND;
+    const k = std.math.cast(u21, key) orelse return cabi.PRISM_ERR_ARG;
+    const consumed = node.control().on_key.?(node.control(), k);
+    if (out_consumed) |o| o.* = @intFromBool(consumed);
+    return cabi.PRISM_OK;
+}
+// ── List (class C hand adapter, 01M1SZMYSK) — `init(alloc, items) !List` needs an ALLOCATOR (like
+// TreeView/TableView), which no ArgKind expresses; `items` itself is a plain `items_str` shape (reused
+// by hand here). `bindSelected`/`unbindSelected`/`setSelected` mirror the mechanical Bind/Setter
+// vocabulary's OWN conventions (trySubscribe, the R5 bound-field guard, BUG-C's idempotent-rebind fix)
+// closely enough to write by hand rather than widen ArgKind/SetterKind for a single allocator-needing
+// consumer. `on_confirm`'s shape (`*Control, index: usize, ctx`) is exactly the new `PrismIndexFn`.
+pub export fn prism_list_new(t: ?*cabi.PrismTree, items_ptrs: ?[*]const ?[*]const u8, items_lens: ?[*]const usize, items_n: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (items_n > 0 and (items_ptrs == null or items_lens == null)) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    const items = cabi.copyStrArray(tree, items_ptrs, items_lens, items_n) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .list, .tree = tree, .body = .{ .list = prism.List.init(tree.arena.allocator(), items) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    } } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+/// Set (or clear, `has_value = 0`) the selected index; `confirm != 0` also fires `on_confirm`. R5 (cabi
+/// review 01M1SQ5S3P): refuses while `selected_sig` is bound, matching every mechanical guarded setter.
+pub export fn prism_list_set_selected(c: ?*cabi.PrismControl, has_value: u8, idx: u32, confirm: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .list) return cabi.PRISM_ERR_KIND;
+    if (node.body.list.selected_sig != null) return cabi.PRISM_ERR_STATE;
+    if (has_value == 0) {
+        node.body.list.selected = null;
+        node.control().invalidate(.visual);
+        return cabi.PRISM_OK;
+    }
+    node.body.list.setSelected(@intCast(idx), confirm != 0);
+    return cabi.PRISM_OK;
+}
+
+pub export fn prism_list_bind_selected(c: ?*cabi.PrismControl, sig_h: ?*cabi.PrismSignal) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .list) return cabi.PRISM_ERR_KIND;
+    const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
+    if (sn.kind != .u32) return cabi.PRISM_ERR_KIND;
+    var lst = &node.body.list;
+    const ctrl = &lst.control;
+    if (!sn.body.u32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
+    // BUG-C (01M1T2JKAH): trySubscribe is idempotent -- re-binding the SAME signal must not unsubscribe it.
+    if (lst.selected_sig) |old| {
+        if (old != &sn.body.u32) old.unsubscribe(ctrl);
+    }
+    lst.selected_sig = &sn.body.u32;
+    // Sync local state from the signal's current value (mirrors `List.bindSelected`'s own logic, via
+    // `trySubscribe` rather than the assert-based `bindOptional`/`subscribe` c-abi.md §6 forbids here).
+    if (lst.items.len > 0) {
+        const v = sn.body.u32.get();
+        lst.selected = if (v < lst.items.len) v else null;
+    }
+    ctrl.invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+pub export fn prism_list_unbind_selected(c: ?*cabi.PrismControl) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .list) return cabi.PRISM_ERR_KIND;
+    node.body.list.unbindSelected();
+    node.control().invalidate(.visual);
+    return cabi.PRISM_OK;
+}
+
+pub export fn prism_list_on_confirm(c: ?*cabi.PrismControl, fn_: ?cabi.PrismIndexFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .list) return cabi.PRISM_ERR_KIND;
+    node.idx_cb = fn_;
+    node.body.list.on_confirm = if (fn_ != null) cabi.onListConfirmTrampoline else null;
+    return cabi.PRISM_OK;
+}
+// ── TableView (class C hand adapter, 01M1SZMYSK) — `init(alloc, columns, rows) !TableView` needs an
+// ALLOCATOR (like List/TreeView). `rows` is `[]const []const []const u8` (row x cell); the wire shape is
+// a FLAT `items_str`-style `(ptrs, lens, n)` triple with `n = rows_n * cols_n`, sliced into `cols_n`-wide
+// row spans here (a `Column`'s own `title`/`width` fit `items_struct`'s vocabulary exactly, so
+// `PrismTableColumnDesc` mirrors it by hand rather than pulling in the mechanical machinery for a single
+// consumer). `Column.buttons` (a per-row embedded interactive Button, `CellButton{label,handler,cap,ctx,
+// invoke_caps}`) is NOT wired here -- filed (01M1SZMYSK's remainder) as a distinct follow-on: it needs a
+// per-CELL (row, AND column) ctx-carrying callback, a materially larger surface than every other control
+// in this wave, and no consumer of a control-column exists yet to prove the shape against. Ctor,
+// row/col cursor, sort-by-header, and key routing (Up/Down/Left/Right/Enter/'s') all work today.
+pub const PrismTableColumnDesc = extern struct {
+    title_ptr: ?[*]const u8,
+    title_len: usize,
+    width: u16,
+};
+
+pub export fn prism_tableview_new(
+    t: ?*cabi.PrismTree,
+    cols: ?[*]const PrismTableColumnDesc,
+    cols_n: usize,
+    cell_ptrs: ?[*]const ?[*]const u8,
+    cell_lens: ?[*]const usize,
+    cells_n: usize,
+    rows_n: usize,
+) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (cols_n > 0 and cols == null) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    if (cells_n != rows_n * cols_n) {
+        tree.last_error = cabi.PRISM_ERR_ARG;
+        return null;
+    }
+    const columns = tree.arena.allocator().alloc(prism.Column, cols_n) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    var i: usize = 0;
+    while (i < cols_n) : (i += 1) {
+        const cd = cols.?[i];
+        const title = cabi.copyToArena(tree, cabi.sliceOf(cd.title_ptr, cd.title_len)) catch {
+            tree.last_error = cabi.PRISM_ERR_OOM;
+            return null;
+        };
+        columns[i] = .{ .title = title, .width = cd.width };
+    }
+    if (cells_n > 0 and (cell_ptrs == null or cell_lens == null)) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    const flat = cabi.copyStrArray(tree, cell_ptrs, cell_lens, cells_n) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const rows = tree.arena.allocator().alloc([]const []const u8, rows_n) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    i = 0;
+    while (i < rows_n) : (i += 1) rows[i] = flat[i * cols_n .. (i + 1) * cols_n];
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .tableview, .tree = tree, .body = .{ .tableview = prism.TableView.init(tree.arena.allocator(), columns, rows) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    } } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+pub export fn prism_tableview_set_row_cursor(c: ?*cabi.PrismControl, row_index: u32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .tableview) return cabi.PRISM_ERR_KIND;
+    node.body.tableview.setRowCursor(@intCast(row_index));
+    return cabi.PRISM_OK;
+}
+pub export fn prism_tableview_click_header(c: ?*cabi.PrismControl, col_index: u32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .tableview) return cabi.PRISM_ERR_KIND;
+    node.body.tableview.clickHeader(@intCast(col_index));
+    return cabi.PRISM_OK;
+}
+/// Route one key through the control's own `on_key` (Up/Down move the row cursor, Left/Right move the
+/// column cursor, Enter activates a control-column cell / 's' sorts on the cursor column).
+pub export fn prism_tableview_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .tableview) return cabi.PRISM_ERR_KIND;
+    const k = std.math.cast(u21, key) orelse return cabi.PRISM_ERR_ARG;
+    const consumed = node.control().on_key.?(node.control(), k);
+    if (out_consumed) |o| o.* = @intFromBool(consumed);
+    return cabi.PRISM_OK;
+}
+// ── Breadcrumb (class C hand adapter, 01M1SZMYSK) — `Segment{label, action: core.Action}` needs a
+// per-item CAP + no ArgKind converts a wire cap into an Action's field; `Breadcrumb` also has NO
+// on_key/on_pointer/widget of its own (confirmed from source: navigation is host-driven), so there is no
+// path in the control itself that ever fires a segment's `action.handler` -- it is a genuinely unused
+// field today. Rather than install a handler nothing would call through, `prism_breadcrumb_activate`
+// below IS the host-driven activation seam: it cap-checks the segment DIRECTLY and fires the control's
+// single registered `on_invoke` callback with the fired index -- the same "drive it the way an agent
+// would" shape `prism_control_invoke` gives every other control, scoped to this control's per-item shape.
+pub const PrismSegmentDesc = extern struct {
+    label_ptr: ?[*]const u8,
+    label_len: usize,
+    cap: u16,
+};
+
+pub export fn prism_breadcrumb_new(t: ?*cabi.PrismTree, segments: ?[*]const PrismSegmentDesc, segments_n: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (segments_n > 0 and segments == null) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    const segs = tree.arena.allocator().alloc(prism.BreadcrumbSegment, segments_n) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    var i: usize = 0;
+    while (i < segments_n) : (i += 1) {
+        const d = segments.?[i];
+        const label = cabi.copyToArena(tree, cabi.sliceOf(d.label_ptr, d.label_len)) catch {
+            tree.last_error = cabi.PRISM_ERR_OOM;
+            return null;
+        };
+        segs[i] = .{ .label = label, .action = .{ .verb = .invoke, .cap = d.cap } };
+    }
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .breadcrumb, .tree = tree, .body = .{ .breadcrumb = prism.Breadcrumb.init(segs) } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+pub export fn prism_breadcrumb_on_invoke(c: ?*cabi.PrismControl, fn_: ?cabi.PrismIndexFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .breadcrumb) return cabi.PRISM_ERR_KIND;
+    node.idx_cb = fn_;
+    return cabi.PRISM_OK;
+}
+
+/// Navigate to segment `index`, cap-checked against `caps` (empty/NULL = PUBLIC only). Fires the
+/// registered `on_invoke` callback with `index` on success.
+pub export fn prism_breadcrumb_activate(c: ?*cabi.PrismControl, index: u32, caps: ?[*]const u16, n: usize) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .breadcrumb) return cabi.PRISM_ERR_KIND;
+    const bc = &node.body.breadcrumb;
+    if (index >= bc.segments.len) return cabi.PRISM_ERR_ARG;
+    if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
+    const capset = cabi.capSetOf(caps, n);
+    if (!capset.has(bc.segments[index].action.cap)) return cabi.PRISM_ERR_DENIED;
+    if (node.idx_cb) |cb| {
+        node.tree.in_callback += 1;
+        defer node.tree.in_callback -= 1;
+        cb(@ptrCast(node), index, node.user);
+    }
+    return cabi.PRISM_OK;
+}
+// ── ContextMenu (class C hand adapter, 01M1SZMYSK) — TOP LEVEL ONLY: `menu.MenuItem.action` is a
+// ctx-only `fn(ctx: ?*anyopaque) void` (no `*Control`, unlike every other action/callback shape in this
+// ABI), so a per-item fire needs its OWN small arena-allocated `{node, index}` ctx record (`cabi.IdxCtx`)
+// and a dedicated ctx-only trampoline (`cabi.contextMenuActionTrampoline`) rather than the generic action
+// slots (`ContextMenu.activate` calls `action(ctx)` directly, bypassing `Control.actions`/
+// `prism_control_invoke` entirely). Submenu CASCADE (`openSubmenu`/`closeSubmenu`, per-child cap
+// attenuation) is FILED, not built: it needs caller-owned `child`/`child_items_buf` storage plus an
+// `OverlayLayer` handle, and no C ABI surface exists for `OverlayLayer` at all today (CompletionPopup/
+// Popup's own overlay use is entirely host/Zig-side) -- exposing one submenu level is not a small
+// addition on top of this ctor, it is a second surface. `move`/`activate` (the highlight cursor + a
+// cap-checked fire on the highlighted item) are the real, tested behavior exposed here.
+pub const PrismMenuItemDesc = extern struct {
+    label_ptr: ?[*]const u8,
+    label_len: usize,
+    cap: u16,
+    is_separator: u8,
+};
+
+pub export fn prism_contextmenu_new(t: ?*cabi.PrismTree, items: ?[*]const PrismMenuItemDesc, items_n: usize) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (items_n > 0 and items == null) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    // `node` is allocated FIRST (before the menu items, which need a stable *Node to close over) --
+    // an arena allocation never moves, so this address is final even though `node.*` isn't written
+    // until every item is built.
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const menu_items = tree.arena.allocator().alloc(prism.ContextMenuItem, items_n) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const ctxs = tree.arena.allocator().alloc(cabi.IdxCtx, items_n) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    var i: usize = 0;
+    while (i < items_n) : (i += 1) {
+        const d = items.?[i];
+        ctxs[i] = .{ .node = node, .index = @intCast(i) };
+        if (d.is_separator != 0) {
+            menu_items[i] = .{ .menu_item = .{ .label = "", .separator = true } };
+        } else {
+            const label = cabi.copyToArena(tree, cabi.sliceOf(d.label_ptr, d.label_len)) catch {
+                tree.last_error = cabi.PRISM_ERR_OOM;
+                return null;
+            };
+            menu_items[i] = .{
+                .menu_item = .{ .label = label, .action = cabi.contextMenuActionTrampoline, .ctx = &ctxs[i] },
+                .cap = d.cap,
+            };
+        }
+    }
+    node.* = .{ .kind = .contextmenu, .tree = tree, .body = .{ .contextmenu = prism.ContextMenu.init(menu_items) } };
+    // Fixup (mirrors accordion.zig.txt's back-pointer fixup): ContextMenu.init's OWN `sem_nodes`/
+    // `sem_kids`/`sem_actions`/`sem_names` are all self-referential (built at the LOCAL `self` init()
+    // returned by value), so re-run it now that the value has settled at the REAL, stable
+    // node.body.contextmenu -- confirmed via a real crash (01M1SZMYSK): ContextMenu alone often "got
+    // lucky" (the stale addresses stayed readable), but adding a second control sharing the arena
+    // reliably clobbered them into a segfault. See context_menu.zig's buildSemNodes doc comment.
+    node.body.contextmenu.buildSemNodes();
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+pub export fn prism_contextmenu_on_invoke(c: ?*cabi.PrismControl, fn_: ?cabi.PrismIndexFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .contextmenu) return cabi.PRISM_ERR_KIND;
+    node.idx_cb = fn_;
+    return cabi.PRISM_OK;
+}
+
+/// Move the highlight by `delta` (+1 down, -1 up; wraps, skips separators).
+pub export fn prism_contextmenu_move(c: ?*cabi.PrismControl, delta: i32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .contextmenu) return cabi.PRISM_ERR_KIND;
+    node.body.contextmenu.move(@intCast(delta));
+    return cabi.PRISM_OK;
+}
+/// Activate the highlighted row under `caps` (empty/NULL = PUBLIC only) — fires `on_invoke` with its
+/// index iff a cap-satisfying, selectable leaf's action ran. `out_fired` (may be NULL) reports whether it did.
+pub export fn prism_contextmenu_activate(c: ?*cabi.PrismControl, caps: ?[*]const u16, n: usize, out_fired: ?*u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .contextmenu) return cabi.PRISM_ERR_KIND;
+    if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
+    const fired = node.body.contextmenu.activate(cabi.capSetOf(caps, n));
+    if (out_fired) |o| o.* = @intFromBool(fired);
+    return cabi.PRISM_OK;
+}
+/// The current highlight row index.
+pub export fn prism_contextmenu_highlight(c: ?*cabi.PrismControl, out_v: ?*u32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .contextmenu) return cabi.PRISM_ERR_KIND;
+    const out = out_v orelse return cabi.PRISM_ERR_NULL;
+    out.* = @intCast(node.body.contextmenu.highlight);
     return cabi.PRISM_OK;
 }

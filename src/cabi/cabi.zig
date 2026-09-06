@@ -49,7 +49,14 @@ pub const PRISM_ERR_TOO_SMALL: i32 = -10;
 pub const PRISM_ERR_IO: i32 = -11;
 
 pub const PRISM_ABI_MAJOR: u32 = 1;
-pub const PRISM_ABI_MINOR: u32 = 4; // §12: 7 class-C descriptor-array controls + ArgKind.items_str/items_struct/items_track (01M1ST0DX); class B+D hand adapters + prism_str_fn + prism_tag_new_closable (01M1ST0DP/E4) are additive
+pub const PRISM_ABI_MINOR: u32 = 5; // §12: 7 class-C descriptor-array controls + ArgKind.items_str/items_struct/items_track (01M1ST0DX); class B+D hand adapters + prism_str_fn + prism_tag_new_closable (01M1ST0DP/E4); the last 6 class-C controls (Accordion/TreeView/List/TableView/Breadcrumb/ContextMenu) as hand adapters + prism_index_fn/prism_index_str_fn/prism_eval_fn + the CompletionPopup/StatusBar/PropertyGrid/Repl hand exports (01M1SZMYSK) — all additive
+/// Capacity of a Repl node's `eval_out_buf` scratch buffer (01M1SZMYSK) — the ONLY callback shape in
+/// this ABI that returns data (`Repl.on_eval: ?[]const u8`) needs an out-buffer convention: the C
+/// callback writes its result into a TREE-owned buffer of this size and reports how many bytes, rather
+/// than returning an owned pointer across the boundary (c-abi.md §2's "no allocation crosses the
+/// boundary" invariant). 4096 comfortably covers a REPL's single-line eval result; a longer one is
+/// truncated (the callback's own `out_cap` tells it the limit, same convention as `prism_tree_row_text`).
+pub const PRISM_EVAL_OUT_CAP: usize = 4096;
 pub const PRISM_MAX_ACTIONS: usize = 4;
 pub const PRISM_CAP_PUBLIC: u16 = 0;
 pub const PRISM_SEM_FLAG_TRUNCATED: u8 = 0x01;
@@ -87,6 +94,20 @@ pub const PrismU8EnumFn = *const fn (?*PrismControl, u8, ?*anyopaque) callconv(.
 /// `len == 0` (an empty string), matching `sliceOf`'s own convention on the way IN.
 pub const PrismStrFn = *const fn (?*PrismControl, ?[*]const u8, usize, ?*anyopaque) callconv(.c) void;
 pub const PrismTickFn = *const fn (?*anyopaque) callconv(.c) void;
+/// New in ABI minor 5 (01M1SZMYSK): the per-ITEM invoke shape for a control whose interactive unit is a
+/// single item rather than the whole control (a Breadcrumb segment, a ContextMenu entry) — `(control,
+/// item_index, user)`. One callback registered per CONTROL; the index tells the caller which item fired.
+pub const PrismIndexFn = *const fn (?*PrismControl, u32, ?*anyopaque) callconv(.c) void;
+/// New in ABI minor 5: the per-item shape for a hook that ALSO carries a str payload keyed by an index
+/// (PropertyGrid's `on_commit(row, new_value)`) — `(control, index, ptr, len, user)`, the same
+/// never-NUL-terminated `(ptr, len)` convention every string crosses the boundary with.
+pub const PrismIndexStrFn = *const fn (?*PrismControl, u32, ?[*]const u8, usize, ?*anyopaque) callconv(.c) void;
+/// New in ABI minor 5: Repl's `on_eval` — the one callback in this ABI that RETURNS data. `in`/`in_len`
+/// carry the submitted command; the callback writes its result (if any) into the caller-provided
+/// `out`/`out_cap` (a tree-owned scratch buffer, `PRISM_EVAL_OUT_CAP` bytes — see its doc) and sets
+/// `*out_len` to the bytes written (clamped to `out_cap` by the trampoline, mirroring
+/// `prism_tree_row_text`'s "needed vs fit" split), returning 1 if it produced output or 0 for none.
+pub const PrismEvalFn = *const fn (?*PrismControl, ?[*]const u8, usize, ?[*]u8, usize, ?*usize, ?*anyopaque) callconv(.c) u8;
 
 /// `PrismRunOptions` (prism_c.h): opens with `struct_size` so a field can be added later without an ABI
 /// break (`prism_tree_run` rejects an unrecognized size). Field order/types reproduce the header's
@@ -198,7 +219,11 @@ pub fn copyStrArray(tree: *Tree, ptrs: ?[*]const ?[*]const u8, lens: ?[*]const u
     var i: usize = 0;
     while (i < n) : (i += 1) {
         const l = lens.?[i];
-        const bytes: []const u8 = if (l == 0) &.{} else ptrs.?[i].?[0..l];
+        // BUG-D (01M1T2JKAH): a NULL ptrs[i] with lens[i] > 0 used to `.?`-panic here, contradicting this
+        // doc's own "treated as an empty string" claim (the doc was right; the code was wrong) — check
+        // the per-element pointer too, matching `sliceOf`'s own `len == 0` shortcut convention.
+        const p = ptrs.?[i];
+        const bytes: []const u8 = if (l == 0 or p == null) &.{} else p.?[0..l];
         out[i] = try copyToArena(tree, bytes);
     }
     return out;
@@ -218,15 +243,42 @@ pub fn trackFromDesc(kind: u8, v: u16) ?prism.Track {
     };
 }
 
-/// Validate every child in `children` FIRST (belongs to `tree`, not already parented) before mutating
-/// anything, then mark each `parented = true` and return the recovered `*prism.Control` slice copied
-/// into `tree`'s arena. Shared by every children-taking control's constructor (`generated.zig`) — the
-/// same validate-then-commit shape `prism_stackpanel_new` used by hand in slice 1.
+/// Validate ONLY — no mutation — that `child_h` recovers to a control belonging to `tree` and not
+/// already parented. The first of two passes `emitZigCtor` now makes over every child-bearing ctor arg
+/// (BUG-E, 01M1T2JKAH): a ctor with more than one such arg (SplitView's first+second, an `items_struct`
+/// array whose elements each carry a `.child` field) used to validate-and-mutate each arg IN TURN, so a
+/// LATER arg's failure left an EARLIER arg's children stuck `parented = true` forever — there is no
+/// per-control free to undo it. Calling this for every child-bearing arg BEFORE any of them commits
+/// closes the common case (a bad handle); a same-ctor OOM during a LATER arg's own array allocation
+/// (inside `parentChildren`/the `items_struct` element loop) after an EARLIER arg already committed is a
+/// residual, much rarer gap this validate-first pass does not fully close (no rollback list) — accepted
+/// given effort/likelihood, and no worse than every landed control's pre-existing single-arg behavior.
+pub fn checkChild(tree: *Tree, child_h: ?*PrismControl) !void {
+    const child = nodeOf(child_h) orelse return error.Null;
+    if (child.tree != tree or child.parented) return error.Arg;
+}
+/// `checkChild`, applied to every handle in `children` (a `.children`-kind ctor arg's own pre-pass) —
+/// also catches the SAME handle appearing twice in one array (a second `checkChild` on an already-
+/// parented-by-THIS-pass child would need a running "seen" set; `parentChildren` below still does the
+/// authoritative duplicate check at commit time, since this pass never mutates `parented`).
+pub fn checkChildrenAll(tree: *Tree, children: []const ?*PrismControl) !void {
+    for (children) |ch| try checkChild(tree, ch);
+}
+/// Validate every child in `children` FIRST (belongs to `tree`, not already parented, and not a
+/// DUPLICATE of an earlier entry in this same array — the same handle twice would otherwise double-
+/// arrange, a risk noted alongside BUG-E) before mutating anything, then mark each `parented = true` and
+/// return the recovered `*prism.Control` slice copied into `tree`'s arena. Shared by every
+/// children-taking control's constructor (`generated.zig`) — the same validate-then-commit shape
+/// `prism_stackpanel_new` used by hand in slice 1.
 pub fn parentChildren(tree: *Tree, children: []const ?*PrismControl) !?[]*prism.Control {
     var i: usize = 0;
     while (i < children.len) : (i += 1) {
         const child = nodeOf(children[i]) orelse return error.Null;
         if (child.tree != tree or child.parented) return error.Arg;
+        var j: usize = 0;
+        while (j < i) : (j += 1) {
+            if (children[j] == children[i]) return error.Arg; // duplicate handle in one array
+        }
     }
     const kids = try tree.arena.allocator().alloc(*prism.Control, children.len);
     i = 0;
@@ -240,8 +292,8 @@ pub fn parentChildren(tree: *Tree, children: []const ?*PrismControl) !?[]*prism.
 /// Single-child version of `parentChildren` (Border/GroupBox/Card/…): validate then mark parented,
 /// returning the recovered `*prism.Control`.
 pub fn parentOneChild(tree: *Tree, child_h: ?*PrismControl) !*prism.Control {
-    const child = nodeOf(child_h) orelse return error.Null;
-    if (child.tree != tree or child.parented) return error.Arg;
+    try checkChild(tree, child_h);
+    const child = nodeOf(child_h).?;
     child.parented = true;
     return child.control();
 }
@@ -388,6 +440,71 @@ pub fn onVoidChangeTrampoline(c: *prism.Control, ctx: ?*anyopaque) void {
     node.tree.in_callback += 1;
     defer node.tree.in_callback -= 1;
     cb(@ptrCast(node), node.user);
+}
+
+/// Per-item ctx record for a control whose interactive unit is addressed by INDEX rather than by its
+/// own `*Control` (ContextMenu entries — 01M1SZMYSK) — one arena-allocated record per item at
+/// construction, recovered by that item's own action trampoline below. `node` is stable (arena-owned)
+/// by the time the item's action ever fires.
+pub const IdxCtx = struct { node: *generated.Node, index: u32 };
+
+/// ContextMenu's per-item `menu.MenuItem.action` (ctx-only: `fn(ctx: ?*anyopaque) void`, no `*Control` —
+/// unlike every other trampoline here) — installed on EVERY non-separator item at construction,
+/// `ctx = &item's own IdxCtx`; forwards to the control's single registered `idx_cb` with that item's
+/// index. New in ABI minor 5.
+pub fn contextMenuActionTrampoline(ctx: ?*anyopaque) void {
+    const ic: *IdxCtx = @ptrCast(@alignCast(ctx.?));
+    const cb = ic.node.idx_cb orelse return;
+    ic.node.tree.in_callback += 1;
+    defer ic.node.tree.in_callback -= 1;
+    cb(@ptrCast(ic.node), ic.index, ic.node.user);
+}
+
+/// `List.on_confirm`'s shape (`fn(*Control, index: usize, ctx) void`) — new in ABI minor 5.
+pub fn onListConfirmTrampoline(_: *prism.Control, index: usize, ctx: ?*anyopaque) void {
+    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const cb = node.idx_cb orelse return;
+    node.tree.in_callback += 1;
+    defer node.tree.in_callback -= 1;
+    cb(@ptrCast(node), @intCast(index), node.user);
+}
+
+/// `PropertyGrid.on_commit`'s shape (`fn(*Control, row: usize, new_value: []const u8, ctx) void`) — new
+/// in ABI minor 5.
+pub fn onPropertyGridCommitTrampoline(_: *prism.Control, row: usize, new_value: []const u8, ctx: ?*anyopaque) void {
+    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const cb = node.idx_str_cb orelse return;
+    node.tree.in_callback += 1;
+    defer node.tree.in_callback -= 1;
+    cb(@ptrCast(node), @intCast(row), if (new_value.len > 0) new_value.ptr else null, new_value.len, node.user);
+}
+
+/// `CompletionPopup.on_accept`'s shape (`fn(ctx: ?*anyopaque, chosen: []const u8) void` — ctx FIRST, no
+/// `*Control` at all, unlike `prism_str_fn`'s own signature) — reuses the generic `str_cb` scratch slot
+/// (unused by CompletionPopup otherwise; c-abi.md §12's "considered but not wired" note). New in ABI
+/// minor 5.
+pub fn onAcceptTrampoline(ctx: ?*anyopaque, text: []const u8) void {
+    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const cb = node.str_cb orelse return;
+    node.tree.in_callback += 1;
+    defer node.tree.in_callback -= 1;
+    cb(@ptrCast(node), if (text.len > 0) text.ptr else null, text.len, node.user);
+}
+
+/// `Repl.on_eval`'s shape (`fn(*Control, cmd: []const u8, ctx) ?[]const u8`) — the out-buffer convention
+/// (`PrismEvalFn`'s doc): stages the C callback's result in `node.eval_out_buf` and returns a slice into
+/// it (valid until the next call on this node, same borrowed-output convention as `get_text`). New in
+/// ABI minor 5.
+pub fn onEvalTrampoline(_: *prism.Control, cmd: []const u8, ctx: ?*anyopaque) ?[]const u8 {
+    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const cb = node.eval_cb orelse return null;
+    node.tree.in_callback += 1;
+    defer node.tree.in_callback -= 1;
+    var out_len: usize = 0;
+    const wrote = cb(@ptrCast(node), if (cmd.len > 0) cmd.ptr else null, cmd.len, &node.eval_out_buf, node.eval_out_buf.len, &out_len, node.user);
+    if (wrote == 0) return null;
+    const n = @min(out_len, node.eval_out_buf.len);
+    return node.eval_out_buf[0..n];
 }
 
 /// Per-iteration `on_tick` trampoline for `prism_tree_run` — `prism_app.Options.on_tick` is a plain-Zig
@@ -793,6 +910,86 @@ pub export fn prism_tag_new_closable(t: ?*PrismTree, ptr: ?[*]const u8, len: usi
     };
     tree.last_error = PRISM_OK;
     return @ptrCast(node);
+}
+
+// ── smaller class-C omissions (01M1SZMYSK) — hand exports beside the mechanical entries, exactly like
+// Tag.initClosable above; each attaches to an ALREADY-mechanical spec.zig entry (completionpopup/
+// statusbar/propertygrid) and needs no new Kind ────────────────────────────────────────────────────
+/// CompletionPopup's `on_accept` — omitted from 01M1ST0DX's landing because its signature (ctx-only, no
+/// `*Control`) collided with `prism_str_fn`'s own shape; wired here via `onAcceptTrampoline` instead of
+/// inventing a new typedef (c-abi.md §12's "considered but not wired" note).
+pub export fn prism_completionpopup_on_accept(c: ?*PrismControl, fn_: ?PrismStrFn) callconv(.c) i32 {
+    const node = nodeOf(c) orelse return PRISM_ERR_NULL;
+    if (node.kind != .completionpopup) return PRISM_ERR_KIND;
+    node.str_cb = fn_;
+    node.body.completionpopup.ctx = node;
+    node.body.completionpopup.on_accept = if (fn_ != null) onAcceptTrampoline else null;
+    return PRISM_OK;
+}
+
+/// StatusBar's second ctor variant — `initWidths(panes, widths)` — a distinct `ctor_fn` the table's
+/// one-ctor-per-spec shape can't express alongside the plain `init(panes)` already tabled (same
+/// constraint as Image's omitted `initSized`). `widths` may be shorter than `panes` (StatusBar.paneEdges
+/// falls back to equal-share for the unspecified tail) or empty (equal-share throughout).
+pub export fn prism_statusbar_new_widths(
+    t: ?*PrismTree,
+    panes_ptrs: ?[*]const ?[*]const u8,
+    panes_lens: ?[*]const usize,
+    panes_n: usize,
+    widths: ?[*]const u16,
+    widths_n: usize,
+) callconv(.c) ?*PrismControl {
+    const tree = treeOf(t) orelse return null;
+    if (panes_n > 0 and (panes_ptrs == null or panes_lens == null)) {
+        tree.last_error = PRISM_ERR_NULL;
+        return null;
+    }
+    if (widths_n > 0 and widths == null) {
+        tree.last_error = PRISM_ERR_NULL;
+        return null;
+    }
+    const panes = copyStrArray(tree, panes_ptrs, panes_lens, panes_n) catch {
+        tree.last_error = PRISM_ERR_OOM;
+        return null;
+    };
+    const w = tree.arena.allocator().alloc(u16, widths_n) catch {
+        tree.last_error = PRISM_ERR_OOM;
+        return null;
+    };
+    if (widths_n > 0) @memcpy(w, widths.?[0..widths_n]);
+    const node = tree.arena.allocator().create(generated.Node) catch {
+        tree.last_error = PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .statusbar, .tree = tree, .body = .{ .statusbar = prism.StatusBar.initWidths(panes, w) } };
+    seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = PRISM_OK;
+    return @ptrCast(node);
+}
+
+/// PropertyGrid's `selected` — a plain `?usize` FIELD (no `setSelected` method exists), so this writes
+/// it directly rather than routing through the mechanical `Setter` vocabulary (no `SetterKind` fits an
+/// optional-clearing set anyway). `has_value = 0` clears the selection (`selected = null`).
+pub export fn prism_propertygrid_set_selected(c: ?*PrismControl, has_value: u8, idx: u32) callconv(.c) i32 {
+    const node = nodeOf(c) orelse return PRISM_ERR_NULL;
+    if (node.kind != .propertygrid) return PRISM_ERR_KIND;
+    node.body.propertygrid.selected = if (has_value != 0) @as(usize, idx) else null;
+    node.control().invalidate(.visual);
+    return PRISM_OK;
+}
+/// PropertyGrid's `on_commit(row, new_value)` — the payload doesn't fit any existing `CbKind`; wired via
+/// the new `PrismIndexStrFn`.
+pub export fn prism_propertygrid_on_commit(c: ?*PrismControl, fn_: ?PrismIndexStrFn) callconv(.c) i32 {
+    const node = nodeOf(c) orelse return PRISM_ERR_NULL;
+    if (node.kind != .propertygrid) return PRISM_ERR_KIND;
+    node.idx_str_cb = fn_;
+    node.body.propertygrid.on_commit = if (fn_ != null) onPropertyGridCommitTrampoline else null;
+    return PRISM_OK;
 }
 
 // ── the headless seam (c-abi.md §9) ────────────────────────────────────────────────────────────────

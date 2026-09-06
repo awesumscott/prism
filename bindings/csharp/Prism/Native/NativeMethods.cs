@@ -143,6 +143,21 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial nint prism_tag_new_closable(nint t, byte* ptr, nuint len, ushort cap, delegate* unmanaged[Cdecl]<nint, nint, void> fn);
 
+    /// <summary>Smaller class-C omissions (01M1SZMYSK) — hand exports beside an already-mechanical
+    /// spec.zig entry (completionpopup/statusbar/propertygrid), exactly like prism_tag_new_closable
+    /// above.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_completionpopup_on_accept(nint c, delegate* unmanaged[Cdecl]<nint, byte*, nuint, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_statusbar_new_widths(nint t, byte** panesPtrs, nuint* panesLens, nuint panesN, ushort* widths, nuint widthsN);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_propertygrid_set_selected(nint c, byte hasValue, uint idx);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_propertygrid_on_commit(nint c, delegate* unmanaged[Cdecl]<nint, uint, byte*, nuint, nint, void> fn);
+
     // ── controls (slice 1 + new) — GENERATED, see Generated/NativeMethods.Generated.cs ────────────
 
     // ── signals (fixed instantiation set: str / u8 / u32 / f32 — no bool or i32, census 2026-09-05) ─

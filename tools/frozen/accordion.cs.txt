@@ -1,0 +1,17 @@
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct PrismSectionDesc
+    {
+        public byte* title_ptr;
+        public nuint title_len;
+        public nint content;
+    }
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_accordion_new(nint t, PrismSectionDesc* sections, nuint sectionsN, byte singleExpand);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_accordion_toggle(nint c, uint index);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_accordion_expanded(nint c, uint index, byte* out_expanded);
+

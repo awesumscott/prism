@@ -22,7 +22,7 @@ public sealed class ComboBox : Control, IUInt32Changed
     private static unsafe nint Create(PrismTree tree, string name, string[] items)
     {
         var nameBytes = Encoding.UTF8.GetBytes(name);
-        var handles = new List<GCHandle>();
+        var handles = new global::System.Collections.Generic.List<GCHandle>(); // qualified: Prism.Controls.List (01M1SZMYSK) collides with the bare name
         try
         {
             var ptrs = new byte*[items.Length];

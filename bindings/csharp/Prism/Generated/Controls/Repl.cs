@@ -5,12 +5,14 @@ using Prism.Signals;
 namespace Prism.Controls;
 
 // HAND ADAPTER (class B, 01M1ST0DP) from src/cabi/spec.zig's FROZEN repl entry — ReplTyped(64, 256, 256,
-// 50, 256), the barrel default. Wraps a Console ring + submitted-command history. OMITTED (see the
-// generator task's report, and tools/frozen/repl.zig.txt's header comment): on_eval (returns data -- no
-// callback shape in prism_c.h expresses that) and the popup-completion seam (Class C's CompletionPopup).
-public sealed class Repl : Control
+// 50, 256), the barrel default. Wraps a Console ring + submitted-command history. `on_eval` landed
+// 01M1SZMYSK (the out-buffer prism_eval_fn convention). STILL OMITTED: the popup-completion seam (needs
+// an OverlayLayer C ABI surface that doesn't exist) — see tools/frozen/repl.zig.txt's header comment.
+public sealed class Repl : Control, IEval
 {
     private StringSignal? _bound;
+    private Func<string, string?>? _eval;
+    private bool _evalRegistered;
 
     public StringSignal? BoundSignal => _bound;
 
@@ -103,4 +105,26 @@ public sealed class Repl : Control
         PrismException.ThrowIfError(NativeMethods.prism_repl_unbind_output(Handle));
         _bound = null;
     }
+
+    /// <summary>Fires on each submitted command; the returned string (if any) is appended to the
+    /// scrollback as a separate line. Set to `null` to disable.</summary>
+    public Func<string, string?>? OnEval
+    {
+        get => _eval;
+        set
+        {
+            EnsureEvalRegistered();
+            _eval = value;
+        }
+    }
+
+    private unsafe void EnsureEvalRegistered()
+    {
+        if (_evalRegistered) return;
+        Tree.CheckThread();
+        PrismException.ThrowIfError(NativeMethods.prism_repl_on_eval(Handle, Trampolines.EvalFn));
+        _evalRegistered = true;
+    }
+
+    string? IEval.RaiseEval(string command) => _eval?.Invoke(command);
 }

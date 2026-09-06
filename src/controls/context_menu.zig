@@ -187,7 +187,18 @@ pub const ContextMenu = struct {
     ///   actions[0] = { .verb = .invoke, .cap = item.cap } for leaf items (have an action)
     ///              = { .verb = .scroll, .cap = item.cap } for branch items (have children, open submenu)
     ///              No action entry for items with neither (action=null, children=0).
-    fn buildSemNodes(self: *ContextMenu) void {
+    ///
+    /// PUBLIC (01M1SZMYSK) so a caller that copies a freshly-`init`ed ContextMenu to its FINAL address
+    /// (e.g. the C ABI, which builds it locally then stores it into a tree-owned Node) can call this
+    /// AGAIN at that final address: every `sem_nodes[i]`/`sem_kids[i]`/`sem_actions[i]`/`sem_names` slice
+    /// this function writes is SELF-REFERENTIAL (`sem_kids[i] = &self.sem_nodes[i]`, etc.) and therefore
+    /// bakes in `self`'s address at call time — exactly the `Accordion._accordion`-dangling-back-pointer
+    /// class of bug (session-rag 20260626080253/080458), just not previously caught here because nothing
+    /// exercised ContextMenu's semantic children after a by-value move until this wave's C ABI adapter
+    /// did (a TableView sharing the same tree/arena was enough to overwrite the stale addresses' backing
+    /// memory, turning a a dangling-but-still-readable pointer into a real segfault). `init` itself is
+    /// unaffected for a caller that never moves the returned value after construction.
+    pub fn buildSemNodes(self: *ContextMenu) void {
         self.sem_n = 0;
         self.sem_names.len = 0;
         for (self.items) |it| {

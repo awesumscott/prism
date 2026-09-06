@@ -24,7 +24,7 @@ public sealed class TabControl : Control
 
     private static unsafe nint Create(PrismTree tree, Page[] pages)
     {
-        var handles = new List<GCHandle>();
+        var handles = new global::System.Collections.Generic.List<GCHandle>(); // qualified: Prism.Controls.List (01M1SZMYSK) collides with the bare name
         try
         {
             var descs = new PrismTabPage[pages.Length];

@@ -1,12 +1,10 @@
 // ── Repl (class B, 01M1ST0DP) — ReplTyped(64, 256, 256, 50, 256), the barrel default ──────────────────
-// OMITTED (report, not silently dropped): `on_eval` (`?*const fn(*Control, cmd: []const u8, ctx) ?[]const
-// u8`) returns DATA, a callback shape nothing in prism_c.h's vocabulary expresses (every existing CbKind
-// is a fire-and-forget void callback with a single value + user) -- exposing it needs a NEW convention
-// (e.g. the C callback writes into a caller-provided out buffer and returns a length) that is a real
-// design decision, not a mechanical extension; the popup-completion seam (`on_complete`/`on_candidates`/
-// `popup`/`popup_layer`) is Class C territory (CompletionPopup is on that roster, owned by a sibling
-// lane) -- neither is built here. Both are filed, not invented unreviewed (CLAUDE.md "defers are Scott's
-// call").
+// `on_eval` (`?*const fn(*Control, cmd: []const u8, ctx) ?[]const u8`) landed 01M1SZMYSK via the new
+// `prism_eval_fn` out-buffer convention (cabi.zig's `PrismEvalFn`/`onEvalTrampoline` doc). The
+// popup-completion seam (`on_complete`/`on_candidates`/`popup`/`popup_layer`) is STILL not built — it
+// needs a caller-owned `CompletionPopup` + `OverlayLayer` pair, and no C ABI surface for `OverlayLayer`
+// exists at all (the same gap ContextMenu's submenu cascade hits) — filed, not invented unreviewed
+// (CLAUDE.md "defers are Scott's call").
 pub export fn prism_repl_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     const node = tree.arena.allocator().create(Node) catch {
@@ -83,5 +81,12 @@ pub export fn prism_repl_unbind_output(c: ?*cabi.PrismControl) callconv(.c) i32 
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
     node.body.repl.out_sig = null;
+    return cabi.PRISM_OK;
+}
+pub export fn prism_repl_on_eval(c: ?*cabi.PrismControl, fn_: ?cabi.PrismEvalFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    node.eval_cb = fn_;
+    node.body.repl.on_eval = if (fn_ != null) cabi.onEvalTrampoline else null;
     return cabi.PRISM_OK;
 }

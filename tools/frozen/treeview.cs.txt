@@ -1,0 +1,21 @@
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct PrismTreeNodeDesc
+    {
+        public byte* label_ptr;
+        public nuint label_len;
+        public byte depth;
+        public byte expanded;
+    }
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_treeview_new(nint t, PrismTreeNodeDesc* nodes, nuint nodesN);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_treeview_set_cursor(nint c, uint rowIndex);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_treeview_row_count(nint c, uint* outCount);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_treeview_key(nint c, uint key, byte* outConsumed);
+

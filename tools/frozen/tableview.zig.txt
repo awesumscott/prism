@@ -1,0 +1,101 @@
+// ── TableView (class C hand adapter, 01M1SZMYSK) — `init(alloc, columns, rows) !TableView` needs an
+// ALLOCATOR (like List/TreeView). `rows` is `[]const []const []const u8` (row x cell); the wire shape is
+// a FLAT `items_str`-style `(ptrs, lens, n)` triple with `n = rows_n * cols_n`, sliced into `cols_n`-wide
+// row spans here (a `Column`'s own `title`/`width` fit `items_struct`'s vocabulary exactly, so
+// `PrismTableColumnDesc` mirrors it by hand rather than pulling in the mechanical machinery for a single
+// consumer). `Column.buttons` (a per-row embedded interactive Button, `CellButton{label,handler,cap,ctx,
+// invoke_caps}`) is NOT wired here -- filed (01M1SZMYSK's remainder) as a distinct follow-on: it needs a
+// per-CELL (row, AND column) ctx-carrying callback, a materially larger surface than every other control
+// in this wave, and no consumer of a control-column exists yet to prove the shape against. Ctor,
+// row/col cursor, sort-by-header, and key routing (Up/Down/Left/Right/Enter/'s') all work today.
+pub const PrismTableColumnDesc = extern struct {
+    title_ptr: ?[*]const u8,
+    title_len: usize,
+    width: u16,
+};
+
+pub export fn prism_tableview_new(
+    t: ?*cabi.PrismTree,
+    cols: ?[*]const PrismTableColumnDesc,
+    cols_n: usize,
+    cell_ptrs: ?[*]const ?[*]const u8,
+    cell_lens: ?[*]const usize,
+    cells_n: usize,
+    rows_n: usize,
+) callconv(.c) ?*cabi.PrismControl {
+    const tree = cabi.treeOf(t) orelse return null;
+    if (cols_n > 0 and cols == null) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    if (cells_n != rows_n * cols_n) {
+        tree.last_error = cabi.PRISM_ERR_ARG;
+        return null;
+    }
+    const columns = tree.arena.allocator().alloc(prism.Column, cols_n) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    var i: usize = 0;
+    while (i < cols_n) : (i += 1) {
+        const cd = cols.?[i];
+        const title = cabi.copyToArena(tree, cabi.sliceOf(cd.title_ptr, cd.title_len)) catch {
+            tree.last_error = cabi.PRISM_ERR_OOM;
+            return null;
+        };
+        columns[i] = .{ .title = title, .width = cd.width };
+    }
+    if (cells_n > 0 and (cell_ptrs == null or cell_lens == null)) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    const flat = cabi.copyStrArray(tree, cell_ptrs, cell_lens, cells_n) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    const rows = tree.arena.allocator().alloc([]const []const u8, rows_n) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    i = 0;
+    while (i < rows_n) : (i += 1) rows[i] = flat[i * cols_n .. (i + 1) * cols_n];
+    const node = tree.arena.allocator().create(Node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    node.* = .{ .kind = .tableview, .tree = tree, .body = .{ .tableview = prism.TableView.init(tree.arena.allocator(), columns, rows) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    } } };
+    cabi.seedBuiltins(node);
+    node.control().ctx = node;
+    tree.node_list.append(tree.galloc, node) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(node);
+}
+
+pub export fn prism_tableview_set_row_cursor(c: ?*cabi.PrismControl, row_index: u32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .tableview) return cabi.PRISM_ERR_KIND;
+    node.body.tableview.setRowCursor(@intCast(row_index));
+    return cabi.PRISM_OK;
+}
+pub export fn prism_tableview_click_header(c: ?*cabi.PrismControl, col_index: u32) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .tableview) return cabi.PRISM_ERR_KIND;
+    node.body.tableview.clickHeader(@intCast(col_index));
+    return cabi.PRISM_OK;
+}
+/// Route one key through the control's own `on_key` (Up/Down move the row cursor, Left/Right move the
+/// column cursor, Enter activates a control-column cell / 's' sorts on the cursor column).
+pub export fn prism_tableview_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .tableview) return cabi.PRISM_ERR_KIND;
+    const k = std.math.cast(u21, key) orelse return cabi.PRISM_ERR_ARG;
+    const consumed = node.control().on_key.?(node.control(), k);
+    if (out_consumed) |o| o.* = @intFromBool(consumed);
+    return cabi.PRISM_OK;
+}

@@ -13,7 +13,9 @@ namespace Prism;
 /// is parked here and rethrown by whichever public method re-entered native code.</summary>
 public sealed class PrismTree : IDisposable
 {
-    private readonly List<GCHandle> _ownedHandles = new();
+    // Qualified: Prism.Controls.List (01M1SZMYSK) is ambiguous with System.Collections.Generic.List here
+    // (this file `using`s Prism.Controls too).
+    private readonly global::System.Collections.Generic.List<GCHandle> _ownedHandles = new();
     private readonly GCHandle _selfHandle;
     private readonly int _creatingThreadId;
     private ExceptionDispatchInfo? _parked;

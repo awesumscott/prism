@@ -97,6 +97,18 @@ boundary with (§3); `ptr` is NULL when `len == 0`.
 `MAX_ACTIONS` per control is a fixed small number (4); a control needing more is a design smell prism
 does not have.
 
+Three more shapes landed in 01M1SZMYSK (ABI minor 5), for controls whose interactive unit is an ITEM
+rather than the whole control, or whose hook returns data — neither fits the shapes above:
+`index_fn(control, uint32_t index, user)` — a Breadcrumb segment or ContextMenu entry firing, one
+callback registered per CONTROL, the index says which item; `index_str_fn(control, uint32_t index, const
+uint8_t* ptr, size_t len, user)` — the same, plus a str payload keyed by that index (PropertyGrid's
+`on_commit(row, new_value)`); `eval_fn(control, const uint8_t* in, size_t in_len, uint8_t* out, size_t
+out_cap, size_t* out_len, user) -> uint8_t` — Repl's `on_eval`, the ONE callback in this ABI that RETURNS
+data: the caller writes its result into the tree-owned `out`/`out_cap` scratch buffer the trampoline
+supplies (never allocating across the boundary, per §2), reports the bytes written, and returns 1 if it
+produced output or 0 for none — the same "needed vs fit" split `prism_tree_row_text` already uses, not a
+new convention.
+
 **Managed exceptions never cross.** The C# `[UnmanagedCallersOnly]` trampolines catch everything,
 park the exception on the owning tree, and the managed `Run`/`SendKey`/`Invoke` call that re-entered
 native code rethrows it on return. An exception escaping an unmanaged callback aborts the process.
@@ -248,26 +260,65 @@ on_change/on_submit: TextInput's on_change/on_submit, Console's on_submit) and t
 fields (`str_submit_cb`, `void_cb`) shared across the hand-adapted kinds — PRISM_ABI_MINOR 3→4, 130→178
 exports.
 
-Considered but NOT wired: CompletionPopup's `on_accept` (`?*const fn(?*anyopaque, []const u8) void` —
-NO `*Control` first parameter, unlike every `CbKind` shape AND unlike `prism_str_fn`'s own signature; it
-would need its own bespoke callback convention, not a drop-in reuse, and CompletionPopup's spec entry is
-class C's region) — left to 01M1SZMYSK rather than invented unreviewed. Repl's `on_eval` (returns data —
-no `CbKind` shape expresses that) and the popup-completion seam (Class C's CompletionPopup) are likewise
-hand-adapter omissions, not built here — see `tools/frozen/repl.zig.txt`'s header comment.
-
-50 controls total in `spec.zig`'s table. 6 remaining class-C controls — Accordion/TreeView (a MUTABLE,
-retained arena copy: their own init WRITES BACK into the slice), List/TableView (need an allocator at
-init), Breadcrumb/TableView columns/ContextMenu (descriptors carrying fn pointers + caps, needing a
-per-item index-carrying callback) — need hand adapters beyond `items_str`/`items_struct`/`items_track`.
-Also omitted within the 7 landed class-C controls: StatusBar's `initWidths` (a parallel panes+widths
-ctor, a distinct `ctor_fn` from the landed `init(panes)`), PropertyGrid's `selected` setter (no
-`setSelected` method exists — a plain `?usize` field) and `on_commit` (a `(row, new_value)` payload no
-`CbKind` fits). See `docs/TODO.md` (arc 01M1SKR9W) and 01M1SZMYSK for the filed follow-ons.
+**01M1SZMYSK landed the LAST 6 class-C controls** — Accordion, TreeView, List, TableView, Breadcrumb,
+ContextMenu (kind_tags 50-55) — as `frozen = true` hand adapters, the same convention as class B/D,
+rather than widening the mechanical vocabulary for shapes only 1-2 controls each would ever use.
+Accordion's `[]Section` needs a MUTABLE, retained arena copy (`items_struct`'s own `.alloc()` already
+produces mutable memory, so the real gap was `Accordion.init` storing `sec._accordion = &acc` against
+its OWN by-value-return local — a confirmed dangling back-pointer, session-rag 20260626080253/080458 —
+worked around with a fixup that re-points every section at `node.body.accordion`'s real, stable address
+once construction settles, mirroring `TreeItem.fixup()`'s established self-referential-pointer pattern)
+plus a real `bool` ctor arg (no `ArgKind` converts a wire `uint8_t` into one). TreeView/List/TableView all
+need an ALLOCATOR at construction (`tree.arena.allocator()`); TreeView's wire shape is the flattened
+pre-order, depth-tagged `PrismTreeNodeDesc` array (the same shape the native `.tree` projection already
+uses), rebuilt into the real recursive tree by a depth-stack parse — `has_children` is never sent, it's
+implicit in the depth sequence. Breadcrumb/ContextMenu need a per-item fn-pointer+cap descriptor, landed
+as the new `prism_index_fn` (c-abi.md §4) — Breadcrumb has no on_key/on_pointer/widget of its own, so the
+host drives activation directly (`prism_breadcrumb_activate`, cap-checked, fires `on_invoke`); ContextMenu
+needs a real per-item ctx-only action (`menu.MenuItem.action` has no `*Control` param at all), so each
+item gets its own small arena-allocated `{node, index}` record (`cabi.IdxCtx`) and a dedicated trampoline.
+TableView's columns/rows land (a flat row-major cell array, `items_n = rows_n * cols_n`); its
+control-column cell buttons do NOT (a materially larger per-CELL, not just per-item, surface with no
+consumer yet to prove the shape against) — filed. ContextMenu ships TOP LEVEL ONLY: submenu cascade needs
+an `OverlayLayer` C ABI surface that doesn't exist. Repl's `on_eval` landed via a NEW convention,
+`prism_eval_fn` — the ONE callback in this ABI that RETURNS data: the C callback writes its result into a
+tree-owned scratch buffer (`PRISM_EVAL_OUT_CAP` = 4096 bytes) the trampoline supplies, reporting bytes
+written (mirrors `prism_tree_row_text`'s "needed vs fit" split rather than allocating across the
+boundary). CompletionPopup's `on_accept` (ctx-first, no `*Control` — unlike every other shape here)
+reuses `prism_str_fn`'s wire type via a dedicated ctx-first trampoline rather than inventing a new
+typedef for one consumer. StatusBar's `initWidths` and PropertyGrid's `selected`/`on_commit` (the latter
+via the new `prism_index_str_fn`) landed as hand exports beside their already-mechanical entries, exactly
+like `Tag.initClosable`. **A second, SEPARATE dangling-self-pointer bug surfaced building ContextMenu**:
+its own `buildSemNodes` populates `sem_nodes`/`sem_kids`/`sem_actions`/`sem_names` entirely
+self-referentially (`sem_kids[i] = &self.sem_nodes[i]`) against whatever address `self` held at `init`
+time — the SAME class of bug as Accordion's, just not previously caught because nothing had walked
+ContextMenu's semantic children after a by-value move until this wave. Confirmed via a REAL crash (a
+segfault reading 0xaa-poisoned memory) that appeared ONLY when a second control shared the tree/arena
+(reliably: ContextMenu + TableView) — fixed by making `buildSemNodes` `pub` and re-invoking it once the
+value settles at its final, tree-owned address (`context_menu.zig`). PRISM_ABI_MINOR 4→5, 178→207
+exports. 56 controls total in `spec.zig`'s table.
 
 Two BUGs found by a review of the landed slice (01M1SQ5S3P) became TEMPLATE rules, not one-off patches:
 every bind/unbind shim invalidates at its declared level immediately (a bind after layout must repaint,
 not wait for an unrelated change — BUG-3), and every setter with a `guard_bind_field` refuses
 (`PRISM_ERR_STATE`) while that field is bound rather than being silently shadowed by the signal (R5).
+
+**A second batch review (01M1T2JKAH) found 5 more, all fixed at the generator/shared-machinery level so
+every current AND future control inherits the fix:** every generated `bind_<field>` (+ frozen
+`textblock.zig.txt`) unconditionally unsubscribed the OLD signal even when it was the SAME signal being
+re-bound — `trySubscribe` is idempotent (no new entry when already subscribed), so a same-signal rebind
+left the control PRISM_OK but subscribed to nothing (BUG-C; fixed: only unsubscribe when the old signal
+differs from the new one). A ctor with more than one child-bearing arg validated-and-mutated each arg IN
+TURN, so a later arg's bad handle left an earlier arg's children stuck `parented = true` forever, with no
+per-control free to undo it (BUG-E; fixed: `emitZigCtor` now runs a validate-only PASS 0 over every
+child-bearing arg — `cabi.checkChild`/`checkChildrenAll` — before any of them commits). Grid's
+`prism_grid_new` never checked `placement_n == children_n` (a `for` over unequal multi-object slices
+panics at the next layout — BUG-A; fixed via a general `CtorArg.parallel_to` field any future parallel-
+array pair can use) nor rejected more than `MAX_GRID_TRACKS` (16) columns/rows (OOB writes into Grid's
+fixed `col_px`/`row_px` — BUG-B; fixed, `PRISM_MAX_GRID_TRACKS` now in the header). `cabi.copyStrArray`
+`.?`-panicked on a NULL individual `ptrs[i]` with `lens[i] > 0`, contradicting its own doc's "treated as
+an empty string" — fixed to match the doc (BUG-D). Also fixed alongside these: `parentChildren` now
+rejects the SAME handle appearing twice in one children array (would otherwise double-arrange).
 
 ## Rejected
 

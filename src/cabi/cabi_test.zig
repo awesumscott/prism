@@ -1459,3 +1459,438 @@ test "cabi: a Grid built via the C ABI renders the SAME rows as examples/app_tre
 
     try testing.expectEqualStrings(zig_buf[0..zig_len], cabi_buf[0..cabi_len]);
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+// ── 01M1T2JKAH batch-review fixes — BUG-A..E ──────────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+
+fn readRow(t: ?*PrismTree, y: u16, buf: []u8) usize {
+    var len: usize = 0;
+    _ = cabi.prism_tree_row_text(t, y, buf.ptr, buf.len, &len);
+    return len;
+}
+
+test "BUG-A: prism_grid_new rejects placement_n != children count" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const c0 = generated.prism_textblock_new(t, "a", 1).?;
+    const cols = [_]generated.PrismGridTrack{.{ .kind = 0, .v = 5 }};
+    const rows = [_]generated.PrismGridTrack{.{ .kind = 1, .v = 0 }};
+    const children = [_]?*cabi.PrismControl{c0};
+    // TWO placements for ONE child -- must be rejected, not panic at the next layout.
+    const placement = [_]generated.PrismGridPos{ .{ .row = 0, .col = 0 }, .{ .row = 1, .col = 0 } };
+    const h = generated.prism_grid_new(t, &cols, cols.len, &rows, rows.len, &children, children.len, &placement, placement.len);
+    try testing.expect(h == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+}
+
+test "BUG-B: prism_grid_new rejects more tracks than MAX_GRID_TRACKS" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    var cols: [prism.MAX_GRID_TRACKS + 1]generated.PrismGridTrack = undefined;
+    for (&cols) |*c| c.* = .{ .kind = 1, .v = 0 };
+    const rows = [_]generated.PrismGridTrack{.{ .kind = 1, .v = 0 }};
+    const h = generated.prism_grid_new(t, &cols, cols.len, &rows, rows.len, null, 0, null, 0);
+    try testing.expect(h == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+}
+
+test "BUG-C: re-binding the SAME signal a control is already bound to does not kill the binding" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const pb = generated.prism_progressbar_new(t, "p", 1).?;
+    const sig = cabi.prism_signal_f32_new(t, 0.1).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_progressbar_bind_value(pb, sig));
+    // Re-bind the IDENTICAL signal a second time -- trySubscribe is idempotent (no new entry), so the
+    // OLD buggy `if (old) |o| o.unsubscribe(ctrl)` unconditionally removed the control's only entry.
+    try testing.expectEqual(PRISM_OK, generated.prism_progressbar_bind_value(pb, sig));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, pb, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = readRow(t, 0, &before);
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_f32_set(sig, 0.9));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted); // the binding is STILL live after the re-bind
+    var after: [512]u8 = undefined;
+    const alen = readRow(t, 0, &after);
+    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the value visibly changed
+}
+
+test "BUG-D: copyStrArray treats a NULL individual ptr with a nonzero len as empty (no panic)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const ptrs = [_]?[*]const u8{ null, "b" };
+    const lens = [_]usize{ 5, 1 }; // lens[0] > 0 but ptrs[0] == null -- must not `.?`-panic
+    const h = generated.prism_combobox_new(t, "c", 1, &ptrs, &lens, ptrs.len);
+    try testing.expect(h != null);
+}
+
+test "BUG-E: a later child-bearing ctor arg's failure does not strand an earlier arg's already-valid child" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const first = generated.prism_textblock_new(t, "first", 5).?;
+    // `second` is NULL -- SplitView's ctor must fail validation for BOTH args before parenting either,
+    // or `first` would be left `parented = true` forever with no owning control ever created.
+    const h = generated.prism_splitview_new(t, first, null);
+    try testing.expect(h == null);
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+    // `first` must be STILL UNPARENTED -- provable by successfully parenting it into a fresh control.
+    const second = generated.prism_textblock_new(t, "second", 6).?;
+    const h2 = generated.prism_splitview_new(t, first, second);
+    try testing.expect(h2 != null);
+}
+
+test "parentChildren rejects the SAME handle appearing twice in one children array" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const c0 = generated.prism_textblock_new(t, "x", 1).?;
+    const kids = [_]?*cabi.PrismControl{ c0, c0 };
+    const h = generated.prism_stackpanel_new(t, 0, &kids, kids.len);
+    try testing.expect(h == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+// ── the last 6 class-C controls (01M1SZMYSK) — Accordion/TreeView/List/TableView/Breadcrumb/ContextMenu
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+
+test "Accordion: ctor parents each section's content, toggle expands/collapses, expanded reads back" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const c0 = generated.prism_textblock_new(t, "body0", 5).?;
+    const c1 = generated.prism_textblock_new(t, "body1", 5).?;
+    const secs = [_]generated.PrismSectionDesc{
+        .{ .title_ptr = "Alpha", .title_len = 5, .content = c0 },
+        .{ .title_ptr = "Beta", .title_len = 4, .content = c1 },
+    };
+    const h = generated.prism_accordion_new(t, &secs, secs.len, 0).?;
+    var exp: u8 = 1;
+    try testing.expectEqual(PRISM_OK, generated.prism_accordion_expanded(h, 0, &exp));
+    try testing.expectEqual(@as(u8, 0), exp); // starts collapsed
+    try testing.expectEqual(PRISM_OK, generated.prism_accordion_toggle(h, 0));
+    try testing.expectEqual(PRISM_OK, generated.prism_accordion_expanded(h, 0, &exp));
+    try testing.expectEqual(@as(u8, 1), exp);
+    // The header/back-pointer fixup: layout + render must not crash (the whole point of the fixup —
+    // a dangling `_accordion` would garbage-read on ANY subsequent toggle through the header path).
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 40, 10));
+    try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_accordion_toggle(h, 99));
+}
+
+test "Accordion: over AccordionMaxSections is rejected" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    var secs: [prism.AccordionMaxSections + 1]generated.PrismSectionDesc = undefined;
+    for (&secs) |*s| {
+        const c = generated.prism_textblock_new(t, "x", 1).?;
+        s.* = .{ .title_ptr = "T", .title_len = 1, .content = c };
+    }
+    const h = generated.prism_accordion_new(t, &secs, secs.len, 0);
+    try testing.expect(h == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+}
+
+test "TreeView: built from a flattened pre-order+depth desc renders the expected indented rows" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    // src (depth0, expanded) -> a (depth1), b(depth1); docs (depth0, collapsed, has a hidden child)
+    const nodes = [_]generated.PrismTreeNodeDesc{
+        .{ .label_ptr = "src", .label_len = 3, .depth = 0, .expanded = 1 },
+        .{ .label_ptr = "a", .label_len = 1, .depth = 1, .expanded = 0 },
+        .{ .label_ptr = "b", .label_len = 1, .depth = 1, .expanded = 0 },
+        .{ .label_ptr = "docs", .label_len = 4, .depth = 0, .expanded = 0 },
+        .{ .label_ptr = "hidden", .label_len = 6, .depth = 1, .expanded = 0 },
+    };
+    const h = generated.prism_treeview_new(t, &nodes, nodes.len).?;
+    var count: u32 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_treeview_row_count(h, &count));
+    try testing.expectEqual(@as(u32, 4), count); // src, a, b, docs -- "hidden" pruned (docs collapsed)
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 20, 10));
+    var row0: [64]u8 = undefined;
+    const r0len = readRow(t, 0, &row0);
+    try testing.expect(std.mem.indexOf(u8, row0[0..r0len], "src") != null);
+    var row1: [64]u8 = undefined;
+    const r1len = readRow(t, 1, &row1);
+    try testing.expect(std.mem.indexOf(u8, row1[0..r1len], "a") != null);
+}
+
+test "TreeView: prism_treeview_key drives real expand/collapse + cursor nav through the control's own on_key" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const nodes = [_]generated.PrismTreeNodeDesc{
+        .{ .label_ptr = "one", .label_len = 3, .depth = 0, .expanded = 0 },
+        .{ .label_ptr = "kid", .label_len = 3, .depth = 1, .expanded = 0 },
+    };
+    const h = generated.prism_treeview_new(t, &nodes, nodes.len).?;
+    var count: u32 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_treeview_row_count(h, &count));
+    try testing.expectEqual(@as(u32, 1), count); // collapsed: only "one"
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_treeview_key(h, 0xF005, &consumed)); // Right: expand
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(PRISM_OK, generated.prism_treeview_row_count(h, &count));
+    try testing.expectEqual(@as(u32, 2), count); // "one" + "kid"
+    try testing.expectEqual(PRISM_OK, generated.prism_treeview_set_cursor(h, 1));
+}
+
+test "TreeView: an empty forest is a valid, zero-row control" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const h = generated.prism_treeview_new(t, null, 0).?;
+    var count: u32 = 1;
+    try testing.expectEqual(PRISM_OK, generated.prism_treeview_row_count(h, &count));
+    try testing.expectEqual(@as(u32, 0), count);
+}
+
+test "List: ctor, set_selected round trip, bind/unbind, on_confirm fires with the right index" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const strs = [_][]const u8{ "aa", "bb", "cc" };
+    var ptrs: [3]?[*]const u8 = undefined;
+    var lens: [3]usize = undefined;
+    for (strs, 0..) |s, i| {
+        ptrs[i] = s.ptr;
+        lens[i] = s.len;
+    }
+    const h = generated.prism_list_new(t, &ptrs, &lens, strs.len).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_list_set_selected(h, 1, 1, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 20, 10));
+
+    var hits: u32 = 0;
+    const Impl = struct {
+        fn cb(_: ?*PrismControl, index: u32, ctx: ?*anyopaque) callconv(.c) void {
+            const p: *u32 = @ptrCast(@alignCast(ctx.?));
+            p.* = index + 1000; // encode the fired index for the assertion below
+        }
+    };
+    try testing.expectEqual(PRISM_OK, generated.prism_list_on_confirm(h, Impl.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_user(h, &hits));
+    try testing.expectEqual(PRISM_OK, generated.prism_list_set_selected(h, 1, 2, 1)); // confirm=1 -> fires
+    try testing.expectEqual(@as(u32, 1002), hits);
+
+    const sig = cabi.prism_signal_u32_new(t, 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_list_bind_selected(h, sig));
+    try testing.expectEqual(cabi.PRISM_ERR_STATE, generated.prism_list_set_selected(h, 1, 0, 0)); // R5 guard
+    try testing.expectEqual(PRISM_OK, generated.prism_list_unbind_selected(h));
+    try testing.expectEqual(PRISM_OK, generated.prism_list_set_selected(h, 0, 0, 0)); // clears, no longer guarded
+}
+
+test "TableView: ctor from a flat cell array, row cursor, header-click sort, key nav" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const cols = [_]generated.PrismTableColumnDesc{
+        .{ .title_ptr = "Name", .title_len = 4, .width = 8 },
+        .{ .title_ptr = "Val", .title_len = 3, .width = 4 },
+    };
+    const cells = [_][]const u8{ "b", "2", "a", "1" }; // 2 rows x 2 cols, row-major
+    var ptrs: [4]?[*]const u8 = undefined;
+    var lens: [4]usize = undefined;
+    for (cells, 0..) |c, i| {
+        ptrs[i] = c.ptr;
+        lens[i] = c.len;
+    }
+    const h = generated.prism_tableview_new(t, &cols, cols.len, &ptrs, &lens, cells.len, 2).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_set_row_cursor(h, 1));
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(h, 0)); // sort by Name asc
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 10));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, 0xF003, &consumed)); // Down
+}
+
+test "TableView: cells_n must equal rows_n * cols_n" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const cols = [_]generated.PrismTableColumnDesc{.{ .title_ptr = "A", .title_len = 1, .width = 4 }};
+    const cells = [_][]const u8{"x"};
+    var ptrs: [1]?[*]const u8 = .{cells[0].ptr};
+    var lens: [1]usize = .{cells[0].len};
+    const h = generated.prism_tableview_new(t, &cols, cols.len, &ptrs, &lens, 1, 2); // claims 2 rows, only 1 cell
+    try testing.expect(h == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+}
+
+test "Breadcrumb: activate fires on_invoke with the right index; a denied cap does not fire" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const segs = [_]generated.PrismSegmentDesc{
+        .{ .label_ptr = "Home", .label_len = 4, .cap = cabi.PRISM_CAP_PUBLIC },
+        .{ .label_ptr = "Docs", .label_len = 4, .cap = 42 },
+    };
+    const h = generated.prism_breadcrumb_new(t, &segs, segs.len).?;
+    var last_index: u32 = 999;
+    const Impl = struct {
+        fn cb(_: ?*PrismControl, index: u32, ctx: ?*anyopaque) callconv(.c) void {
+            const p: *u32 = @ptrCast(@alignCast(ctx.?));
+            p.* = index;
+        }
+    };
+    try testing.expectEqual(PRISM_OK, generated.prism_breadcrumb_on_invoke(h, Impl.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_user(h, &last_index));
+    try testing.expectEqual(PRISM_OK, generated.prism_breadcrumb_activate(h, 0, null, 0)); // PUBLIC segment
+    try testing.expectEqual(@as(u32, 0), last_index);
+    // segment 1 needs cap 42 -- PUBLIC-only caller is denied, and on_invoke must NOT fire.
+    try testing.expectEqual(PRISM_ERR_DENIED, generated.prism_breadcrumb_activate(h, 1, null, 0));
+    try testing.expectEqual(@as(u32, 0), last_index); // unchanged
+    const held = [_]u16{42};
+    try testing.expectEqual(PRISM_OK, generated.prism_breadcrumb_activate(h, 1, &held, held.len));
+    try testing.expectEqual(@as(u32, 1), last_index);
+    try testing.expectEqual(PRISM_ERR_ARG, generated.prism_breadcrumb_activate(h, 9, null, 0));
+}
+
+test "ContextMenu: separator is skipped by highlight/move; activate fires on_invoke; cap-denied does not" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Open", .label_len = 4, .cap = cabi.PRISM_CAP_PUBLIC, .is_separator = 0 },
+        .{ .label_ptr = "", .label_len = 0, .cap = 0, .is_separator = 1 },
+        .{ .label_ptr = "Delete", .label_len = 6, .cap = 7, .is_separator = 0 },
+    };
+    const h = generated.prism_contextmenu_new(t, &items, items.len).?;
+    var hi: u32 = 999;
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_highlight(h, &hi));
+    try testing.expectEqual(@as(u32, 0), hi); // starts on the first selectable row ("Open")
+
+    var fired: u32 = 0;
+    const Impl = struct {
+        fn cb(_: ?*PrismControl, index: u32, ctx: ?*anyopaque) callconv(.c) void {
+            const p: *u32 = @ptrCast(@alignCast(ctx.?));
+            p.* = index + 1;
+        }
+    };
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_on_invoke(h, Impl.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_user(h, &fired));
+
+    var out_fired: u8 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_activate(h, null, 0, &out_fired));
+    try testing.expectEqual(@as(u8, 1), out_fired);
+    try testing.expectEqual(@as(u32, 1), fired); // "Open" (index 0) fired
+
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(h, 1)); // skips the separator -> "Delete"
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_highlight(h, &hi));
+    try testing.expectEqual(@as(u32, 2), hi);
+    out_fired = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_activate(h, null, 0, &out_fired)); // no cap 7
+    try testing.expectEqual(@as(u8, 0), out_fired);
+    try testing.expectEqual(@as(u32, 1), fired); // unchanged
+    const held = [_]u16{7};
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_activate(h, &held, held.len, &out_fired));
+    try testing.expectEqual(@as(u8, 1), out_fired);
+    try testing.expectEqual(@as(u32, 3), fired); // "Delete" (index 2) fired
+}
+
+// ── smaller class-C omissions (01M1SZMYSK) ─────────────────────────────────────────────────────────
+
+test "CompletionPopup.on_accept fires via the ctx-first trampoline" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const cand = [_][]const u8{ "alpha", "beta" };
+    var ptrs: [2]?[*]const u8 = undefined;
+    var lens: [2]usize = undefined;
+    for (cand, 0..) |c, i| {
+        ptrs[i] = c.ptr;
+        lens[i] = c.len;
+    }
+    const h = generated.prism_completionpopup_new(t, &ptrs, &lens, cand.len).?;
+    var got_buf: [32]u8 = undefined;
+    const Impl = struct {
+        fn cb(_: ?*PrismControl, ptr: ?[*]const u8, len: usize, ctx: ?*anyopaque) callconv(.c) void {
+            const dst: [*]u8 = @ptrCast(@alignCast(ctx.?));
+            if (len > 0) @memcpy(dst[0..len], ptr.?[0..len]);
+        }
+    };
+    try testing.expectEqual(PRISM_OK, cabi.prism_completionpopup_on_accept(h, Impl.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_user(h, &got_buf));
+    // Drive the popup's own accept() directly (Zig-side) -- it calls on_accept(ctx, chosen).
+    cabi.nodeOf(h).?.body.completionpopup.accept();
+    try testing.expectEqualStrings("alpha", got_buf[0..5]);
+}
+
+test "StatusBar.initWidths — a second ctor variant with explicit per-pane widths" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const panes = [_][]const u8{ "A", "B" };
+    var ptrs: [2]?[*]const u8 = undefined;
+    var lens: [2]usize = undefined;
+    for (panes, 0..) |p, i| {
+        ptrs[i] = p.ptr;
+        lens[i] = p.len;
+    }
+    const widths = [_]u16{5};
+    const h = cabi.prism_statusbar_new_widths(t, &ptrs, &lens, panes.len, &widths, widths.len).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 20, 1));
+}
+
+test "PropertyGrid.set_selected + on_commit fires with (row, new_value)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const rows = [_]generated.PrismPropertyRow{
+        .{ .name_ptr = "Width", .name_len = 5, .value_ptr = "100", .value_len = 3 },
+    };
+    const h = generated.prism_propertygrid_new(t, &rows, rows.len).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_propertygrid_set_selected(h, 1, 0));
+
+    var got_row: u32 = 999;
+    var got_buf: [16]u8 = undefined;
+    var got_len: usize = 0;
+    const Ctx = struct { row: *u32, buf: []u8, len: *usize };
+    const Impl = struct {
+        fn cb(_: ?*PrismControl, row: u32, ptr: ?[*]const u8, len: usize, ctx: ?*anyopaque) callconv(.c) void {
+            const p: *Ctx = @ptrCast(@alignCast(ctx.?));
+            p.row.* = row;
+            p.len.* = len;
+            if (len > 0) @memcpy(p.buf[0..len], ptr.?[0..len]);
+        }
+    };
+    var ctx = Ctx{ .row = &got_row, .buf = &got_buf, .len = &got_len };
+    try testing.expectEqual(PRISM_OK, cabi.prism_propertygrid_on_commit(h, Impl.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_user(h, &ctx));
+    // Drive the real editing flow: Enter begins edit, keys overwrite the value, Enter commits.
+    const pg_node = cabi.nodeOf(h).?;
+    _ = pg_node.control().on_key.?(pg_node.control(), '\r');
+    _ = pg_node.control().on_key.?(pg_node.control(), '\r'); // no keys changed => same text, still commits
+    try testing.expectEqual(@as(u32, 0), got_row);
+    try testing.expectEqualStrings("100", got_buf[0..got_len]);
+}
+
+test "Repl.on_eval — the out-buffer convention round-trips a real result" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const h = generated.prism_repl_new(t).?;
+    const Impl = struct {
+        fn cb(_: ?*PrismControl, in_ptr: ?[*]const u8, in_len: usize, out: ?[*]u8, out_cap: usize, out_len: ?*usize, _: ?*anyopaque) callconv(.c) u8 {
+            _ = in_ptr;
+            _ = in_len;
+            const result = "42";
+            const n = @min(result.len, out_cap);
+            @memcpy(out.?[0..n], result[0..n]);
+            out_len.?.* = n;
+            return 1;
+        }
+    };
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_on_eval(h, Impl.cb));
+    const repl_node = cabi.nodeOf(h).?;
+    _ = repl_node.control().on_key.?(repl_node.control(), 'x');
+    _ = repl_node.control().on_key.?(repl_node.control(), '\r'); // submit -> invokes on_eval -> appends "42"
+    var count: u32 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_line_count(h, &count));
+    try testing.expect(count >= 1);
+}

@@ -1,0 +1,24 @@
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct PrismMenuItemDesc
+    {
+        public byte* label_ptr;
+        public nuint label_len;
+        public ushort cap;
+        public byte is_separator;
+    }
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_contextmenu_new(nint t, PrismMenuItemDesc* items, nuint itemsN);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_contextmenu_on_invoke(nint c, delegate* unmanaged[Cdecl]<nint, uint, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_contextmenu_move(nint c, int delta);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_contextmenu_activate(nint c, ushort* caps, nuint n, byte* outFired);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_contextmenu_highlight(nint c, uint* outIndex);
+

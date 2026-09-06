@@ -1097,10 +1097,13 @@ test "generated: prism_grid_new returns non-NULL" {
         .{ .kind = 0, .v = 9 },
         .{ .kind = 2, .v = 1 },
     };
+    const children_c0 = generated.prism_textblock_new(t, "G0", 2).?;
+    const children_c1 = generated.prism_textblock_new(t, "G1", 2).?;
+    const children_arr = [_]?*cabi.PrismControl{ children_c0, children_c1 };
     const placement_items = [_]generated.PrismGridPos{
         .{ .row = 0, .col = 0 },
         .{ .row = 0, .col = 1 },
     };
-    const ctrl = generated.prism_grid_new(t, &cols_items, cols_items.len, &rows_items, rows_items.len, null, 0, &placement_items, placement_items.len).?;
+    const ctrl = generated.prism_grid_new(t, &cols_items, cols_items.len, &rows_items, rows_items.len, &children_arr, children_arr.len, &placement_items, placement_items.len).?;
     _ = ctrl;
 }
