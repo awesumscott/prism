@@ -14,7 +14,7 @@
 //!       the committed one at the given real path, byte for byte. Exits 1 and prints every path that
 //!       differs; exits 0 if all three match. This is `zig build cabi-check` (wired into `zig build
 //!       test`) — the same "committed output + regenerate command + a selftest that fails on drift"
-//!       shape as `scenarios/generated.mk` / `scripts/gen-udiag-budget.py --selftest` in the Enix repo.
+//!       shape as `scenarios/generated.mk`'s own selftest in the Enix repo.
 //!
 //! Comptime validation (before any text is emitted): every spec's `ctor`/`setters`/`binds`/`callbacks`
 //! entry is checked against its `Type` via `@typeInfo`/`@hasField`/`@hasDecl` — a spec naming a field or

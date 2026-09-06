@@ -167,7 +167,7 @@ pub fn build(b: *std.Build) void {
     // `.flags = .{ .truncate = true }`), so a stale file from a prior run can never leak into the diff
     // — and diffs byte-for-byte against the five committed artifacts above (the 5th, Generated/Controls,
     // is a whole DIRECTORY diffed file-by-file, catching a missing OR an extra file too); fails the build on any
-    // drift (same shape as scenarios/generated.mk / gen-udiag-budget.py --selftest in the Enix repo).
+    // drift (same shape as scenarios/generated.mk's own selftest in the Enix repo).
     const cabi_check_run = b.addRunArtifact(gen_cabi_exe);
     cabi_check_run.addArg("check");
     cabi_check_run.addArg(b.path(".zig-cache/cabi-check-tmp").getPath(b));
