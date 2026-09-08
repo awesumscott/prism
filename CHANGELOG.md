@@ -182,7 +182,7 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
   Backend-layer changes the ABI needed: `runApp` split into `buildTree` + `pub fn runRoot`;
   `terminal.RunOptions` / `run_app.Options` gained `quit_requested`; `SubscriberList.trySubscribe`
   (the 17th bind returns `PRISM_ERR_FULL` instead of tripping the internal assert). The contract was
-  red-teamed once before either side hardened (11 BUGs, all folded in at bd749044 — frame must
+  red-teamed once before either side hardened (11 BUGs, all folded in at 9846dd75 — frame must
   re-measure, the borrow rule for bound text, invoke_caps, built-in action seeding, destroy-during-run,
   versioned options struct). Gate: `zig build test` 1380/1380 (20 new cabi tests + 2 subscriber-list),
   `-Dtarget=x86_64-windows-gnu` clean, `dotnet test` 14/14 against the .so. The Windows native-mode run
@@ -719,7 +719,7 @@ crossbar + inter-stem gap), `o` (center hole — non-zero-winding cancellation, 
 fixture — a synthetic single-contour square — structurally could not exercise; a winding bug
 filling counters solid would have passed the whole suite). Provenance note: the TTF engine itself
 (runtime parser, baked kern, size-keyed atlas cache, `PixelSurface.atlas` present-path wiring with
-the 8×16 fallback) shipped 2026-07-03 (`7142ec33`); tracker 01KXK310X was filed 07-15 off
+the 8×16 fallback) shipped 2026-07-03 (`7f95221c`); tracker 01KXK310X was filed 07-15 off
 `render-mode.md`'s stale open question — the doc is now reconciled and the task closed with this
 test-hardening delta.
 
@@ -1272,7 +1272,7 @@ gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
   through the pointer path, `owner_draw=true` on 18 composites, `WM_NOTIFY` TVN/LVN cursor routing +
   `TreeView`/`TableView` `fromControl`+`setCursor` (01KW1820R; incremental `sync()` content diff + a fuller
   owner-draw font deferred as follow-ons).
-- **MessageBox ↔ ModalState** (01KW18128) — verified already wired into the OverlayLayer host loop (24bb539):
+- **MessageBox ↔ ModalState** (01KW18128) — verified already wired into the OverlayLayer host loop (200a1ff):
   the modal renders last as a surface painter (wins every cell it covers) and keys route to `modal.step` while
   open. No new code; the integration + tests + export confirmed against HEAD.
 
@@ -1322,27 +1322,27 @@ compiles into the ring-3 ELFs) recompiles clean.
   embed `?ContextMenu` by value — infinite size; the host keeps a stable `var child_cm`, mirroring the
   overlay's caller-owned-`*Control` pattern — zero interior alloc). Cap discipline: the branch's own cap
   gates the open; children inherit PUBLIC (the neutral `MenuItem.children` model is cap-agnostic — per-child
-  attenuation is a noted follow-on, a breaking change to the model). 10 host tests. (`3191766`)
+  attenuation is a noted follow-on, a breaking change to the model). 10 host tests. (`b21c02d`)
 - **RichText styled-run control** (`controls/rich_text.zig`, new) — inline text as a sequence of
   `{text, fg, bg}` runs, each drawn in its own cell attributes (renders via `putCluster` so the run `bg`
   threads through, which `drawText` can't carry); wide-glyph clip at run + rect boundaries; semantic
   role=label. Native label hint returns the first non-empty run's text (full concatenation needs an
-  allocator `widgetFn` lacks — noted). 15 host tests. (`9a07285`)
+  allocator `widgetFn` lacks — noted). 15 host tests. (`43c9985`)
 - **Repl `out_sig` + Console Unicode caret-width** (`controls/repl.zig`, `controls/console.zig`) — `Repl`
   gains the TextArea/TextInput reactive-output idiom (`out_sig: ?*Signal([]const u8)` + `bindOutput`, set to
   the last submitted command, empty-skip mirroring `pushHistory`); the Console input caret advances by
   `unicode.displayWidth` instead of unit count, so double-width CJK/emoji land the caret correctly. 7 host
-  tests. (`e88422d`)
+  tests. (`ecde917`)
 - **CompletionPopup scroll window** (`controls/completion_popup.zig`) — `scroll_offset` + `scrollToCursor`
   (mirrors `TableView`) keep the selection visible as the cursor moves past `max_visible`; render iterates
-  the scrolled slice with absolute-index accent. 8 host tests. (`c574b9c`)
+  the scrolled slice with absolute-index accent. 8 host tests. (`fede881`)
 - **TTF→`GlyphAtlas` generation + binary-search lookup** (`render/glyph_atlas.zig`) — `fromTtf(alloc, font,
   px, codepoints)` rasterizes a single-row coverage atlas (default set ASCII + Latin-1 Supplement + Latin
   Extended-A = 319 cps) through the existing `render/ttf.zig` rasterizer, as an alternate constructor that
   leaves every consumer call-site unchanged; `entries` are now emitted sorted and `lookup` is a binary
   search (replacing the linear scan). Single-row chosen (multi-row would need a consumer-visible per-entry
   `v_start`); tested against an in-memory synthetic sfnt (full rasterization path, no checked-in `.ttf`).
-  5 host tests (820 total pass). (`2e0a3ab`)
+  5 host tests (820 total pass). (`47dff53`)
 
 ## prism — ASCII/cell bevels collapse to one uniform color (the invisible-`]` / black-edge fix) (2026-06-21, `main`)
 - **`core/theme.zig` `bevelCell()`** + the five bevel-drawing controls (`Button`, `Checkbox`, `Card`,

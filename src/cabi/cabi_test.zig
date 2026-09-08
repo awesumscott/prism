@@ -1,5 +1,5 @@
 //! The 20 host-unit tests that pre-dated the generator split (01M1ST89S — dropped by the
-//! `cabi.zig`/`generated.zig` split, tracker evidence: `git show d12f47ae:annex/prism/src/cabi/cabi.zig
+//! `cabi.zig`/`generated.zig` split, tracker evidence: `git show 5d4c09f9:annex/prism/src/cabi/cabi.zig
 //! | grep -c 'test "'` = 20 vs 0 on the tree the split landed). Ported verbatim from that commit's
 //! `cabi.zig` (its tests lived at the bottom of the monolithic file, calling every export fn directly as
 //! a Zig function in the SAME file) into this file, now a THIRD file alongside the split: every export
@@ -325,7 +325,7 @@ test "cabi: set_focus called again unlights the previous ring (exactly one contr
 }
 
 test "cabi: semantic projection round-trips through SemWireReader and redacts by cap" {
-    // BUG-6 (cabi review 01M1SQ5S3P): the ORIGINAL (d12f47ae) version of this test never set
+    // BUG-6 (cabi review 01M1SQ5S3P): the ORIGINAL (5d4c09f9) version of this test never set
     // `secret_tb`'s NAME — only its display text — so `e.name` could never equal "secret" and
     // `!saw_secret` passed VACUOUSLY (true whether or not redaction worked). Fixed per the review's own
     // note: `set_name` the fixture (TextBlock.init sets `.text`, not `.control.name` — unlike Button,
