@@ -383,6 +383,55 @@ pub fn streamIdsUnique(buf: []const u8) bool {
     return true;
 }
 
+/// Is `buf` a stream `SemanticWire.serialize` could have produced? The consumer-side STRUCTURAL
+/// validity check a trust boundary runs before interpreting foreign bytes (the Enix compositor's
+/// `compositor_sem_store.decodes` IS this function). Byte-level decoding alone is not enough: a
+/// positional layout read with the wrong field set can land on valid enum tags and in-bound lengths and
+/// consume the buffer exactly — a stream from a producer one wire-shape behind is then silently MISPARSED
+/// into different events rather than refused (01M28SJNJ: a pre-value-field `Run` button + close decoded
+/// as ONE open with three verbs). So this checks every property the encoder guarantees:
+///   - every byte decodes through `Reader` and the walk consumes the WHOLE buffer (no trailing garbage);
+///   - `open`/`close` NEST: each `close` ends the innermost open node and carries ITS role (a close with
+///     no open, or with another node's role, is unrepresentable — `semanticView` closes every node it
+///     opens, with the same role);
+///   - a `tomb`/`close` carries no payload (no name/id/value/verbs/typed value, state 0) — `tomb()`/
+///     `close()` record only a role;
+///   - every opened node is closed — UNLESS the header carries `FLAG_TRUNCATED`. The event-count clamp
+///     (`open`/`tomb`/`close` past `MAX_EVENTS`) drops a SUFFIX, so an honest truncated stream is a
+///     well-nested PREFIX that may end inside open nodes; the flag is exactly how the producer says so.
+///     Without the flag no honest producer ends inside a node (the byte-budget clamp in `serialize` does
+///     not set it, so an `out.len`-clamped stream is refused here whether the cut lands mid-record or on
+///     a record boundary — semantic-ui.md's "the byte-budget clamp pages EMPTY").
+/// Nesting deeper than `MAX_EVENTS` is refused (no honest producer's sink holds that many events). An
+/// empty buffer is valid (nothing was projected). Pair with `streamIdsUnique` for the id contract.
+pub fn streamWellFormed(buf: []const u8) bool {
+    if (buf.len == 0) return true;
+    var open_roles: [MAX_EVENTS]Role = undefined;
+    var depth: usize = 0;
+    var rd = Reader.init(buf);
+    while (rd.next()) |e| {
+        switch (e.kind) {
+            .open => {
+                if (depth >= open_roles.len) return false;
+                open_roles[depth] = e.role;
+                depth += 1;
+            },
+            .tomb, .close => {
+                const empty = e.name.len == 0 and e.id.len == 0 and e.value.len == 0 and e.verbs.len == 0 and
+                    std.meta.activeTag(e.typed) == .none and stateByte(e.state) == 0;
+                if (!empty) return false;
+                if (e.kind == .close) {
+                    if (depth == 0) return false; // a close with nothing open
+                    depth -= 1;
+                    if (open_roles[depth] != e.role) return false; // closes some OTHER node
+                }
+            },
+        }
+    }
+    if (rd.pos != buf.len) return false; // a record failed to decode — the walk stopped short
+    return depth == 0 or rd.truncated;
+}
+
 /// A reader that walks a serialized event stream back into typed `Event`s — the consuming twin of
 /// `SemanticWire.serialize`, for the agent/test side. Names point INTO the source buffer (no copy).
 pub const Reader = struct {
@@ -941,4 +990,151 @@ test "SemanticWire: a control with no semanticValue vtable fn is UNAFFECTED — 
     const e = rd.next() orelse return error.EventMissing;
     try testing.expectEqual(SemanticValue.none, e.typed);
     try testing.expectEqualStrings("hello", e.name);
+}
+
+// ── streamWellFormed (01M28SJNJ): the consumer-side structural check ────────────────────────────────
+
+// A lone actable button, serialized for real: [flags] open{button,"Run","run",[invoke]} close{button}.
+// The base every hostile variant below is derived from, so each rejection rests on the ONE mutation.
+fn leafButtonStream(buf: []u8) usize {
+    var btn = TextBlock.init("Run");
+    btn.control.role = .button;
+    btn.control.name = "Run";
+    btn.control.id = "run";
+    btn.control.actions = &.{.{ .verb = .invoke }};
+    var sink = SemanticWire{};
+    semanticView(&btn.control, .{ .host_focused = true }, &sink);
+    return sink.serialize(buf);
+}
+const LEAF_OPEN_LEN = 15; // kind,role,state,name_len,"Run",id_len,"run",value_len,verb_count,invoke,value_tag
+const LEAF_CLOSE_LEN = 8; // kind,role,state,name_len,id_len,value_len,verb_count,value_tag
+
+test "streamWellFormed: every stream an honest producer emits is accepted" {
+    const SECRET: Cap = 7;
+    var save: TextBlock = undefined;
+    var secret: TextBlock = undefined;
+    var kids: [2]*Control = undefined;
+    var form: StackPanel = undefined;
+    buildFixture(&save, &secret, &kids, &form, SECRET);
+    var buf: [512]u8 = undefined;
+    // Both classes of a nested tree (the redacted one omits a subtree — still balanced).
+    var full = SemanticWire{};
+    semanticView(&form.control, .{ .caps = .{ .held = &.{SECRET} }, .host_focused = true }, &full);
+    try testing.expect(streamWellFormed(buf[0..full.serialize(&buf)]));
+    var public = SemanticWire{};
+    semanticView(&form.control, .{ .host_focused = true }, &public);
+    try testing.expect(streamWellFormed(buf[0..public.serialize(&buf)]));
+    // A tombstone (no close of its own), a typed value, and an EMPTY projection (header byte only).
+    var pw = TextBlock.init("k");
+    pw.control.role = .field;
+    pw.control.observe_cap = SECRET;
+    pw.control.tombstone = true;
+    var tomb_sink = SemanticWire{};
+    semanticView(&pw.control, .{ .host_focused = true }, &tomb_sink);
+    try testing.expect(streamWellFormed(buf[0..tomb_sink.serialize(&buf)]));
+    var cal = Calendar.init(2026, 9);
+    cal.setDay(11);
+    var cal_sink = SemanticWire{};
+    semanticView(&cal.control, .{ .host_focused = true }, &cal_sink);
+    try testing.expect(streamWellFormed(buf[0..cal_sink.serialize(&buf)]));
+    pw.control.tombstone = false; // unobservable + untombstoned ⇒ the projection is silence
+    var none_sink = SemanticWire{};
+    semanticView(&pw.control, .{ .host_focused = true }, &none_sink);
+    const nn = none_sink.serialize(&buf);
+    try testing.expectEqual(@as(usize, 1), nn);
+    try testing.expect(streamWellFormed(buf[0..nn]));
+    try testing.expect(streamWellFormed(""));
+}
+
+test "streamWellFormed: an event-count-clamped tree is a FLAGGED prefix — accepted only because of FLAG_TRUNCATED" {
+    // 40 children ⇒ 1 + 40×2 + 1 = 82 events > MAX_EVENTS: the sink drops the SUFFIX (incl. the root's
+    // close), so the honest stream ends inside the root. The header flag is the only thing that admits it.
+    var leaves: [40]TextBlock = undefined;
+    var kids: [40]*Control = undefined;
+    for (&leaves, &kids) |*l, *k| {
+        l.* = TextBlock.init("x");
+        l.control.role = .label;
+        l.control.name = "x";
+        k.* = &l.control;
+    }
+    var panel = StackPanel.init(&kids);
+    var sink = SemanticWire{};
+    semanticView(&panel.control, .{ .host_focused = true }, &sink);
+    try testing.expect(sink.overflowed);
+    var buf: [2048]u8 = undefined;
+    const n = sink.serialize(&buf);
+    try testing.expect((buf[0] & SemanticWire.FLAG_TRUNCATED) != 0);
+    try testing.expect(streamWellFormed(buf[0..n]));
+    // PAIRED NEGATIVE: the identical bytes with the flag cleared — an unflagged stream ending inside a
+    // node is something no honest producer emits.
+    buf[0] &= ~SemanticWire.FLAG_TRUNCATED;
+    try testing.expect(!streamWellFormed(buf[0..n]));
+}
+
+test "streamWellFormed: an unclosed open, a stray close, a role-mismatched close, a payload-bearing close, trailing bytes — each refused" {
+    var base: [64]u8 = undefined;
+    const n = leafButtonStream(&base);
+    try testing.expectEqual(@as(usize, 1 + LEAF_OPEN_LEN + LEAF_CLOSE_LEN), n);
+    try testing.expect(streamWellFormed(base[0..n])); // the unmutated base is accepted
+
+    // (1) the close dropped: decodes cleanly to the end, but the button is never closed.
+    const unclosed = base[0 .. 1 + LEAF_OPEN_LEN];
+    var rd = Reader.init(unclosed);
+    while (rd.next()) |_| {}
+    try testing.expectEqual(unclosed.len, rd.pos); // byte-level decoding alone ACCEPTS it
+    try testing.expect(!streamWellFormed(unclosed));
+    var flagged: [64]u8 = undefined; // …and the same bytes WITH the truncation flag are an honest prefix
+    @memcpy(flagged[0..unclosed.len], unclosed);
+    flagged[0] = SemanticWire.FLAG_TRUNCATED;
+    try testing.expect(streamWellFormed(flagged[0..unclosed.len]));
+
+    // (2) a close with nothing open: [flags][close].
+    var stray: [1 + LEAF_CLOSE_LEN]u8 = undefined;
+    stray[0] = 0;
+    @memcpy(stray[1..], base[1 + LEAF_OPEN_LEN .. n]);
+    try testing.expect(!streamWellFormed(&stray));
+
+    // (3) the close names ANOTHER node's role.
+    var mism: [64]u8 = undefined;
+    @memcpy(mism[0..n], base[0..n]);
+    mism[1 + LEAF_OPEN_LEN + 1] = @intFromEnum(Role.field);
+    try testing.expect(!streamWellFormed(mism[0..n]));
+
+    // (4) a close carrying a name (tomb/close record only a role).
+    var named: [64]u8 = undefined;
+    @memcpy(named[0 .. 1 + LEAF_OPEN_LEN], base[0 .. 1 + LEAF_OPEN_LEN]);
+    const close_named = [_]u8{ @intFromEnum(EventKind.close), @intFromEnum(Role.button), 0, 1, 'x', 0, 0, 0, 0 };
+    @memcpy(named[1 + LEAF_OPEN_LEN ..][0..close_named.len], &close_named);
+    const nn = 1 + LEAF_OPEN_LEN + close_named.len;
+    try testing.expect(!streamWellFormed(named[0..nn]));
+
+    // (5) one trailing byte past a complete stream.
+    var trail: [64]u8 = undefined;
+    @memcpy(trail[0..n], base[0..n]);
+    trail[n] = @intFromEnum(EventKind.open);
+    try testing.expect(!streamWellFormed(trail[0 .. n + 1]));
+}
+
+test "streamWellFormed: a stream one wire-shape BEHIND is refused, not misparsed (01M28SJNJ)" {
+    // The SAME lone "Run" button in the pre-value-field layout ([id…][verb_count][verb…], no value, no
+    // value_tag). Under the current layout the old verb_count byte reads as value_len, the close record's
+    // bytes as three verbs and its last 0 as value_tag=none — ONE open that consumes the buffer exactly.
+    const pre_value = [_]u8{ 0, 1, 3, 0, 3, 'R', 'u', 'n', 3, 'r', 'u', 'n', 1, 0, 3, 3, 0, 0, 0 };
+    var rd = Reader.init(&pre_value);
+    var count: usize = 0;
+    while (rd.next()) |e| {
+        count += 1;
+        try testing.expectEqual(@as(usize, 3), e.verbs.len); // the misparse, pinned so the premise can't rot
+    }
+    try testing.expectEqual(@as(usize, 1), count);
+    try testing.expectEqual(pre_value.len, rd.pos); // decoding alone accepts it…
+    try testing.expect(!streamWellFormed(&pre_value)); // …the structural check refuses it
+    // The value-field-but-no-value_tag layout (one shape behind the typed-value field).
+    const pre_typed = [_]u8{ 0, 1, 3, 0, 3, 'R', 'u', 'n', 3, 'r', 'u', 'n', 0, 1, 0, 3, 3, 0, 0, 0, 0, 0 };
+    try testing.expect(!streamWellFormed(&pre_typed));
+    // PAIRED POSITIVE: the same button in the CURRENT layout is exactly what serialize emits, and accepted.
+    const current = [_]u8{ 0, 1, 3, 0, 3, 'R', 'u', 'n', 3, 'r', 'u', 'n', 0, 1, 0, 0, 3, 3, 0, 0, 0, 0, 0, 0 };
+    var real: [64]u8 = undefined;
+    try testing.expectEqualSlices(u8, &current, real[0..leafButtonStream(&real)]);
+    try testing.expect(streamWellFormed(&current));
 }
