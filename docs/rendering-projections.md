@@ -3,7 +3,8 @@
 `[built]` — how prism's one retained tree reaches a screen: cell/terminal, cell-on-framebuffer, and the
 native-widget dual-mode arc (Projection 2) are shipped; native OS-hosted widgets (Projection 3) are built
 for win32 (`src/backends/win32.zig` — USER32/comctl32; AppKit/GTK unexplored), with the remaining
-control-mapping gaps tracked under Enix arc 01KW18. Companion to the toolkit thesis in
+control-mapping gaps tracked under Enix arc 01KW18; the native projection's overlay contract (§3a) is
+`[candidate]`. Companion to the toolkit thesis in
 `../../../docs/design/subsystems/semantic-ui.md`. Red-teamed 2026-06-19 (record at the end); the body below is the
 post-red-team version.
 
@@ -125,6 +126,135 @@ What it **discards** (why it's a third framework, not cheap reuse):
 - **No z-order / clipping / scrolling / hit-testing / DPI** in prism today; native brings all of them
   with its own rules. Coverage gaps: `Border`-as-frame, panels (pure layout), custom widgets → owner-draw
   or container HWNDs. Per-toolkit (USER32/AppKit/GTK share little). **Irrelevant to Enix.**
+
+### 3a. The overlay layer under the native projection
+
+`[candidate]` — promotes to the doc's `[built]` when the reconcile lands (01M28MT3F) and runs on a real
+Windows session.
+
+**Problem.** `OverlayLayer` (`render/overlay.zig`) is the tree's model of what floats above it. The cell
+projections composite it (the headless seam and both terminal loops — `c-abi.md` §9a/§9b). The native
+projection cannot: its floating surfaces are OS objects (a menu, an owned popup window), not pixels in the
+main surface. So what a pushed entry means there — and how its keys, dismissal, focus and semantic face
+behave — needs its own answer. Without one, a pushed entry is invisible under a native run, and a Repl
+with the popup seam wired routes every key to a completion popup nobody can see.
+
+**Forces.**
+- One tree, many projections: every projection shows the same open-state. Pushing into the overlay
+  (directly, via `prism_contextmenu_open`, or a Repl's Tab) is the only way a C ABI program opens anything.
+- The native premise (§3): the OS paints, and owns behavior where it has a primitive. A menu is
+  `TrackPopupMenuEx` — the OS's modal loop, keyboard navigation and accessibility. A floating transient
+  surface is an owned top-level `WS_POPUP`, z-ordered above its owner and free to extend past its client
+  area. `MessageBox` → `MessageBoxW` is the standing precedent.
+- The OS closes a native surface on its own (a click elsewhere, a menu cancel). In the cell projections only
+  a model call closes an entry, so the native projection is the first where the VIEW originates a close.
+- Open-state recorded beside the layer (a bool on the control) drifts from it on any close its owner did
+  not initiate; `c-abi.md` §9b rules, for ContextMenu, that open-state is read from the overlay so a
+  generic pop cannot desync it.
+- Native mode has more than one coordinate space: the main tree arranges in window pixels (`layoutPx`), but
+  an owner-draw composite re-arranges its subtree in island-local cells at (0,0) on every paint
+  (`paintOwnerDraw`). A control inside a composite that anchors an entry to its own rect — the Repl — yields
+  a rect in island cells.
+- Native has no host-testable gate beyond the cross-build, so logic that can live in model code should.
+
+**Chosen shape: the native host reconciles the overlay into owned native surfaces, one per entry, each
+realized by the richest native primitive for its kind — and the overlay stays the one source of open-state
+in both directions.**
+
+1. **The layer drives; the view follows.** `runNative` takes `Options.overlay` as the terminal arms do. The
+   window reconciles its surfaces against the layer where it already folds model → view (`sync`, after a
+   routed key and on the tick), gated on the read-and-clear `OverlayLayer.dirty` bit the cell projections
+   consume. Push opens a surface; `pop`/`remove`/`clear` closes it. There is no second opening API: the
+   `show*`/`hide*` methods become the reconcile's private realization steps, and a Zig native host opens a
+   popup the way every projection does — by pushing it.
+2. **Realization by kind** (the entry's `widget` tag), the main tree's own rule — a mapped control gets its
+   OS primitive, anything else its cell render in an owner-draw surface:
+   - `.context_menu` → `TrackPopupMenuEx`, the whole `sub_items` cascade as one OS object (the existing
+     eager-attenuation build). Highlight and submenu expansion become OS-owned view state, as a native
+     EDIT's caret already is. A cascade child the model opens above a natively projected root
+     (`open_submenu` from a tick, an agent's verb) is subsumed into the root's OS object, never a second
+     surface; the projection recognizes it by lineage recorded at open, never by stack position.
+   - `.completion_list` → the shell hosting a native LISTBOX, **non-activating**; it mirrors `selected` on
+     sync, and a pointer choice runs the control's own accept.
+   - `.tooltip` → the shared tracking tooltip, non-activating.
+   - `.flyout_popup` and every other control → the shell, the entry realized into it by the main tree's
+     realize rule (native HWNDs for mapped leaves, an owner-draw DIB for composites).
+3. **Keys: activation follows the model's key authority.** Every projection's rule: the topmost entry with a
+   wired `on_key` owns the keyboard; an entry without one is key-transparent, and keys reach the main
+   tree's `FocusRing`, whose owner may drive the popup through its own API (Repl → CompletionPopup). The
+   native projection realizes that rule rather than replacing it: the top-level key path (`routeKey`)
+   offers the topmost entry's `on_key` first, as `prism_tree_key` and `terminal.zig` do; a key-transparent
+   entry's surface never takes activation; a surface holding native focus targets (a realized EDIT, a
+   button) activates, the OS's focus being the key authority inside it (§3's partition), and routes its own
+   WM_CHAR for owner-draw content to the entry's `on_key`; an OS menu owns the keyboard for its modal
+   lifetime, topmost by construction.
+4. **Dismissal runs through the model, both ways.** A model close ends the surface (`EndMenu` for an open OS
+   menu; the shell hides, kept for reuse). A view-originated close — a menu cancel or choice, a shell losing
+   activation, Escape in an activating shell — is a `layer.remove(entry)`; the view never hides a surface
+   whose entry stays in the layer. A menu choice first runs the chosen row's action through the existing
+   fail-closed recheck of its attenuated cap. A backend never re-implements a control's model step: a
+   backend-side accept that fires `on_accept` itself, or a dismiss that hides the control without leaving
+   the layer, is exactly how model and view drift. A bare `remove` is a whole close only because open-state
+   is overlay membership for every consumer (Invariants; 01M28TBWV).
+5. **Modal entry is posted, never nested.** `TrackPopupMenuEx` runs its own message loop. The reconcile marks
+   the entry projected and posts itself a message, so the menu opens from the top of the loop — never inside
+   the handler or C callback whose mutation asked for it — and a timer `sync` re-entered during the menu's
+   loop finds the entry already projected.
+6. **Placement.** An entry's rect is in the native layout's unit (client pixels), mapped to screen; a native
+   surface may extend past the owner's client area, a top-level popup's affordance the cell projections
+   lack. An entry anchored inside an owner-draw composite is in that island's cell space, so an `Entry` names
+   the control whose layout space its rect is in (null = the root's), and the native projection alone
+   composes island → owner-draw HWND → screen from the island's HWND — never from the composite's
+   `control.rect`, which the island's paint rewrites (01M28TC8H). The cell projections have one space and
+   ignore the reference. The OS menu places itself from the anchor point. The menu grays rows against the
+   same human-input `CapSet` every other native input path uses, so no row is enabled that a button holding
+   the same cap would refuse.
+7. **The semantic face is model-derived, so projection-invariant.** The semantic walk reads the model, never a
+   render: an open entry projects the same under every projection, and the native one adds or removes
+   nothing. OS accessibility of the native surfaces — the menu and the LISTBOX are readable by the platform's
+   AT; an owner-draw surface is opaque, as owner-draw composites already are — is the platform's parallel
+   face, not a substitute. That entries are absent from the semantic walk in every projection, and that the
+   `focused` conjunction ignores a key-owning entry, is a model-level gap (01M28TCAF).
+
+**Rejected.**
+- **Composite the stack into one layered window over the client area** (`WS_EX_LAYERED`, the overlay's
+  cell/pixel render blitted in). Steelman: one mechanism for every entry, pixels identical to the cell
+  projections, the overlay's z-order/hit/key rulings carried over untranslated, keys never leaving the main
+  window, and the logic in host-tested code — for a projection never run on real Windows. It loses on the
+  projection's premise: an entry holding a Button renders as a cell imitation beside real buttons; the
+  ContextMenu either gives up its OS menu (native look, OS keyboard behavior, the one popup the platform's
+  AT can read) or keeps it and the design is not uniform; and a surface that must extend past the owner is
+  an owned popup anyway. Its real merit — composite what has no native primitive — survives per entry:
+  an unmapped entry is its owner-draw render in a shell.
+- **Child (`WS_CHILD`) windows in the main client area.** No activation to manage, clipped like the cell
+  area; but floating siblings over native children need clip-sibling discipline everywhere, cannot host an
+  OS menu, and cannot leave the client area. The owned popup is Win32's own idiom for a transient surface.
+- **Keep native popups host-imperative (`Window.show*`) and ignore the layer under `.native`.** The shape
+  the win32 host was first built with, and the way Win32 programs are written — the host has the pointer
+  events that open a menu. But a C ABI caller has no `Window`, an agent opening a menu by verb shows the
+  human nothing, the Repl swallows keys for an unseen popup, and open-state lives in two places a
+  view-side dismiss lets drift.
+- **Refuse overlay pushes under `.native`** (`PRISM_ERR_UNSUPPORTED`). Honest, but the program then branches
+  on its projection — the opposite of one tree, many projections.
+- **An owner-drawn cell ContextMenu in a shell.** Every submenu an overlay entry and the highlight
+  model-owned — parity bought with the native look, OS keyboard behavior and OS accessibility, for state the
+  semantic face already reads from the model.
+- **An activating CompletionPopup shell** (the shell as first built). It makes the LISTBOX a second key
+  authority beside `Repl.onKey`, so Escape and Enter bypass the model — the message-pump Escape/Enter
+  intercepts it needed are patches for exactly that.
+
+**Invariants.**
+- The overlay is the native projection's only source of open-state: each surface is exactly one entry (a
+  subsumed cascade child its root's), and no surface outlives its entry.
+- Every close, model- or view-originated, is a `remove`/`pop`/`clear`; open-state is overlay membership for
+  every consumer, never a bool beside it.
+- A native-originated action runs the control's own model step (accept, activate, the attenuated-cap
+  recheck), never a backend copy of it.
+- Key routing is one rule in every projection — the topmost entry's `on_key`, else the `FocusRing`; native
+  activation realizes it, never replaces it.
+- A modal native primitive is entered from the top of the message loop, never nested in the mutation that
+  requested it.
+- Each entry's rect is in one named layout space; only the native projection composes island transforms.
 
 ## The pivot: a layout-context (the backend-parameterized Measure), done right
 

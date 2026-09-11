@@ -390,10 +390,17 @@ the headless seam's own `dirty` → `Scheduler.invalidateAll` fold: `OverlayLaye
 bit (set by `push`/`pop`/`remove`/`clear`), consulted once per frame to force a full base repaint
 whenever the stack itself changed, with the composite (`OverlayLayer.render`) running right after. Key
 routing mirrors `prism_tree_key`'s "topmost overlay's `on_key` first" rule in both loops too. `.native`
-mode is UNRESOLVED on purpose: ContextMenu/CompletionPopup already map to a native
-`TrackPopupMenuEx`/`WS_POPUP` shell there (win32.zig's `showContextMenu`) rather than compositing this
-layer — a separate mechanism, needing its own design pass before an overlay entry pushed there means
-anything (still filed, narrowed from `01M28K3PP` to just the native half).
+mode does not composite the layer; it reconciles each entry into an owned native surface (an OS menu, a
+popup shell), with the layer as the one source of open-state in both directions — the contract is
+`rendering-projections.md` §3a, unbuilt (01M28MT3F). Its ABI consequence: under a native run every
+placement export speaks the native layout's unit — `prism_tree_overlay_push`'s rect and
+`prism_control_rect` are client pixels, and `prism_contextmenu_open`/`_open_submenu` size against the
+running window's client area, so the tree's render area is the live projection's, not only the last
+headless layout's.
+
+The Repl popup does not yet meet the open-state rule above: `CompletionPopup.open` is a bool beside the
+layer, so a generic `prism_tree_overlay_pop` leaves `Repl.onKey` routing every key to a popup no longer in
+it (01M28TBWV).
 
 ### 10. The semantic face crosses too
 
