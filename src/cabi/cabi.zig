@@ -49,19 +49,21 @@ pub const PRISM_ERR_TOO_SMALL: i32 = -10;
 pub const PRISM_ERR_IO: i32 = -11;
 
 pub const PRISM_ABI_MAJOR: u32 = 2; // c-abi.md §9b, §3a: ContextMenu's PrismMenuItemDesc gains a `depth`
-// field (an incompatible layout change to a shipped descriptor) and TreeView's depth parse tightens to
-// the strict §3a rule (a behavior change a caller could observe) -- both ride the SAME major bump so the
-// ABI breaks once (01M28J4MT, 01M28K41M). Minor resets to 0 per the header's own rule ("major bumps on
-// an incompatible change; minor on an additive one" -- prism_c.h) -- an incompatible change starts a new
-// compatibility line, so counting additive changes against the OLD line's minor would misstate how far
-// major 2 itself has moved.
-pub const PRISM_ABI_MINOR: u32 = 1; // major 2, minor 1: (01M28M28Q) `prism_tree_semantic`'s per-event
-// stream gained a trailing typed-value field (`core.SemanticValue`/`ValueTag` — wire_sink.zig) after the
-// existing kind/role/state/name/id/value/verbs fields. The exported FUNCTION signature is unchanged
-// (same params, same buffer contract, c-abi.md §10), but ANY caller that walks multiple events by hand —
-// the ONLY documented way to consume this stream (`PrismTree.Semantic`'s "for hand-parsing events") —
-// must know about the new trailing field or it misreads the next event's `kind` byte; per the header's
-// own rule ("minor on an additive one"), that's a minor bump, not silent.
+// field -- in the struct's former tail padding, so no size or offset moves; the break is SEMANTIC (an old
+// caller never writes that byte, so whatever it held reads as a depth, c-abi.md §9b) -- and TreeView's
+// depth parse tightens to the strict §3a rule (a behavior change a caller could observe) -- both ride the
+// SAME major bump so the ABI breaks once (01M28J4MT, 01M28K41M). Minor resets to 0 per the header's own
+// rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
+// `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
+// (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
+pub const PRISM_ABI_MINOR: u32 = 2; // major 2, minor 2 (01M28T85G): the semantic stream carries its own
+// format version in-band (byte 1 — `SemanticWire.WIRE_VERSION`, c-abi.md §10), so from here on a stream
+// layout change is signaled IN the stream and every reader since fails closed on a version it doesn't
+// know, rather than riding this number; a ContextMenu owns the keyboard as the topmost overlay entry
+// (`prism_control_set_invoke_caps` grants its keyboard caps); a focused Repl is offered Tab before the
+// focus ring cycles.
+// major 2, minor 1: (01M28M28Q) `prism_tree_semantic`'s per-event stream gained a trailing typed-value
+// field (`core.SemanticValue`/`ValueTag` — wire_sink.zig).
 // major 2, minor 0: PrismMenuItemDesc.depth + the submenu cascade
 // (prism_contextmenu_open/_open_submenu/_close_submenu, one child Node per branch row, reused); the §3a
 // depth-sequence rule shared by TreeView + ContextMenu (cabi.checkDepthSeq); the §4a PrismStrSink
@@ -79,6 +81,10 @@ pub const PRISM_ABI_MINOR: u32 = 1; // major 2, minor 1: (01M28M28Q) `prism_tree
 pub const PRISM_EVAL_OUT_CAP: usize = 4096;
 pub const PRISM_MAX_ACTIONS: usize = 4;
 pub const PRISM_CAP_PUBLIC: u16 = 0;
+/// `prism_tree_semantic`'s in-band stream format version (byte 1 = `0x80 | this`; c-abi.md §10) — the
+/// library's own `SemanticWire.WIRE_VERSION`, stated in the header as `PRISM_SEM_WIRE_VERSION` and held
+/// equal to it by cabi_test.zig.
+pub const PRISM_SEM_WIRE_VERSION: u32 = prism.SemanticWire.WIRE_VERSION;
 pub const PRISM_SEM_FLAG_TRUNCATED: u8 = 0x01;
 pub const PRISM_SEM_FLAG_BAD_ID: u8 = 0x02;
 const PRISM_STATE_DISABLED: u8 = 0x01;
@@ -769,6 +775,9 @@ pub const Tree = struct {
     /// over `surface` at the end of `prism_tree_layout`/`prism_tree_frame`; `prism_tree_key` consults its
     /// top entry before the `FocusRing`.
     overlay: prism.OverlayLayer = .{},
+    /// The headless seam's own view of `overlay`'s generation (`OverlayLayer.changedSince`) — a running
+    /// loop keeps its own, so neither can consume a change the other still has to draw (01M28T85G RISK 10).
+    overlay_seen: u32 = 0,
     /// Re-entry guard for `prism_tree_run` (`PRISM_ERR_STATE` on re-entry OR from a callback).
     running: bool = false,
     /// Depth counter incremented around every C callback invocation (the trampolines above);
@@ -1265,13 +1274,16 @@ pub export fn prism_tree_layout(t: ?*PrismTree, root: ?*PrismControl, w: u16, h:
     // otherwise leave a freshly (re)allocated Surface blank (prism_c.h `prism_tree_layout`).
     tree.scheduler.?.invalidateAll();
     tree.area = .{ .x = 0, .y = 0, .w = w, .h = h };
+    // The overlay's bounds are the LIVE projection's: while `prism_tree_run` runs, its loop publishes the
+    // terminal's size every frame and a headless layout must not overwrite it (01M28T85G RISK 10).
+    if (!tree.running) tree.overlay.bounds = .{ .w = w, .h = h };
     _ = tree.scheduler.?.frame(&tree.surface.?, tree.area); // clears the surface, then renders
     // 01M1TT62Z: composite the overlay stack (if any) over the freshly-rendered base tree — the SAME
     // "main tree, then overlays on top" order `OverlayLayer.render`'s own doc comment mandates. Always
-    // unconditional here (this whole export already forces a full repaint), so `overlay.dirty` needs no
-    // consultation — only `prism_tree_frame`'s incremental path does.
+    // unconditional here (this whole export already forces a full repaint); the seam just records that it
+    // has now seen the layer's current generation.
+    _ = tree.overlay.changedSince(&tree.overlay_seen);
     tree.overlay.render(&tree.surface.?, tree.scheduler.?.ctx);
-    tree.overlay.dirty = false;
     return PRISM_OK;
 }
 pub export fn prism_tree_frame(t: ?*PrismTree, out_painted: ?*u8) callconv(.c) i32 {
@@ -1289,17 +1301,15 @@ pub export fn prism_tree_frame(t: ?*PrismTree, out_painted: ?*u8) callconv(.c) i
     // subscriber's own callback unsubscribes) becomes live at that point — see `docs/c-abi.md`.
     //
     // 01M1TT62Z: `Scheduler.frame` only re-`@memset`s + re-renders `surface` when the ROOT is
-    // visual-dirty (the incremental contract above) — a popup opened/closed via `prism_tree_overlay_
-    // push`/`_pop` since the last frame does NOT dirty the root, so left alone it would leave STALE
-    // overlay pixels baked into `surface` with nothing to redraw over them (open: never painted; close:
-    // never erased). Forcing `invalidateAll` here folds that into the SAME incremental contract instead
-    // of adding a second repaint path: the next `frame()` call below now sees the root as dirty, runs
-    // its normal full clear+render, and `painted` comes back true — so the overlay composite below
-    // always fires exactly when it needs to, with no separate "or overlay.dirty" check required.
-    if (tree.overlay.dirty) {
-        tree.scheduler.?.invalidateAll();
-        tree.overlay.dirty = false;
-    }
+    // visual-dirty (the incremental contract above) — a popup opened/closed since the last frame, or an
+    // entry's own repaint (a moved menu highlight), does NOT dirty the root, so left alone it would leave
+    // STALE overlay pixels baked into `surface` (open: never painted; close: never erased; highlight:
+    // never moved). Forcing `invalidateAll` folds that into the SAME incremental contract instead of a
+    // second repaint path: the `frame()` below sees the root dirty, runs its normal full clear+render,
+    // and `painted` comes back true — so the composite always fires exactly when it needs to. The seam
+    // asks with its OWN generation (`overlay_seen`), so a frame polled while `prism_tree_run` is up can't
+    // consume a change the running loop still has to draw (01M28T85G RISK 10/11).
+    if (tree.overlay.changedSince(&tree.overlay_seen)) tree.scheduler.?.invalidateAll();
     const painted = tree.scheduler.?.frame(&tree.surface.?, tree.area);
     if (painted) tree.overlay.render(&tree.surface.?, tree.scheduler.?.ctx);
     if (out_painted) |op| op.* = @intFromBool(painted);
@@ -1369,28 +1379,17 @@ pub export fn prism_tree_key(t: ?*PrismTree, key: u32, out_consumed: ?*u8) callc
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const out = out_consumed orelse return PRISM_ERR_NULL;
     const k = std.math.cast(u21, key) orelse return PRISM_ERR_ARG;
-    // 01M1TT62Z: the overlay's topmost entry gets first crack at the key — the same "hit-tested first"
-    // rule `OverlayLayer.hitTest` applies to a pointer, lifted onto the only input channel this headless
-    // ABI actually has (there is no pointer/mouse surface here at all: every other control's click
-    // equivalent is `prism_control_invoke`, called directly against a known handle). Only engages when
-    // the top entry has wired a GENERIC `Control.on_key` — Popup/ContextMenu/CompletionPopup don't (each
-    // drives its own bespoke key API from its own dedicated C export instead, since a popup's key
-    // handling needs overlay/layer access `on_key`'s `(*Control, u21) bool` shape can't carry), so this
-    // is additive/inert for everything shipping today and only ever activates for a future overlay
-    // consumer that wires one. Deliberately does NOT fall through to the FocusRing when the top entry
-    // consumes nothing (an open overlay should not leak keys to the background tree behind it — the
-    // same reasoning `Popup`'s doc comment gives for a modal swallowing outside clicks).
-    // c-abi.md §9b: any control's on_key reachable from here MAY push/pop the overlay through the core
-    // Zig OverlayLayer API directly (never through prism_tree_overlay_push/_pop) -- no bookkeeping needed
-    // here either way: `OverlayLayer.push`/`pop`/`remove`/`clear` set `tree.overlay.dirty` themselves
-    // (01M28PCSY finding 5), so ANY mutation this on_key handler makes is already reflected the instant
-    // it happens, with no before/after compare and no dependency on a future overlay consumer remembering
-    // to raise a separate flag.
-    if (tree.overlay.top()) |top| {
-        if (top.on_key) |h| {
-            out.* = @intFromBool(h(top, k));
-            return PRISM_OK;
-        }
+    // The overlay's topmost entry with a wired `on_key` owns the keyboard, exclusively (`OverlayLayer.
+    // routeKey` — the SAME rule both terminal loops apply via `prism.routeLoopKey`, so a headless host
+    // and a real run agree key for key; rendering-projections.md §3a): an open ContextMenu takes every
+    // key (Up/Down/Enter/Right/Left/Escape — its generic `on_key`), consumed or not, and nothing leaks to
+    // the background tree. A key-transparent top (a Repl's CompletionPopup, which the Repl drives) or an
+    // empty layer falls to the FocusRing. c-abi.md §9b: an `on_key` reached from here may push/pop the
+    // overlay through the core Zig OverlayLayer API directly — every mutation bumps the layer's own
+    // generation, so no bookkeeping is needed here.
+    if (tree.overlay.routeKey(k)) |consumed| {
+        out.* = @intFromBool(consumed);
+        return PRISM_OK;
     }
     out.* = @intFromBool(tree.ring.handleKey(k));
     return PRISM_OK;
@@ -1411,7 +1410,7 @@ pub export fn prism_tree_overlay_push(t: ?*PrismTree, c: ?*PrismControl, x: u16,
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     if (node.tree != tree) return PRISM_ERR_ARG;
-    // `OverlayLayer.push` sets `tree.overlay.dirty` itself (01M28PCSY finding 5) -- no separate flag to raise.
+    // `OverlayLayer.push` bumps the layer's own generation (01M28PCSY finding 5) -- nothing separate to raise.
     _ = tree.overlay.push(node.control(), .{ .x = x, .y = y, .w = w, .h = h }) catch return PRISM_ERR_FULL;
     return PRISM_OK;
 }
@@ -1420,7 +1419,7 @@ pub export fn prism_tree_overlay_push(t: ?*PrismTree, c: ?*PrismControl, x: u16,
 /// the same code rather than inventing a new one for "the stack happened to be empty".
 pub export fn prism_tree_overlay_pop(t: ?*PrismTree) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
-    // `OverlayLayer.pop` sets `tree.overlay.dirty` itself (01M28PCSY finding 5) -- no separate flag to raise.
+    // `OverlayLayer.pop` bumps the layer's own generation (01M28PCSY finding 5) -- nothing separate to raise.
     _ = tree.overlay.pop() orelse return PRISM_ERR_STATE;
     return PRISM_OK;
 }

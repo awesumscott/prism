@@ -252,8 +252,9 @@ public sealed class PrismTree : IDisposable
 
     /// <summary>The cap-gated semantic projection of Root for a viewer holding <paramref
     /// name="caps"/>, via the same two-call TOO_SMALL pattern as RowText. Byte 0 of the stream is a
-    /// PRISM_SEM_FLAG_* bitset, parsed into <see cref="SemanticResult.Flags"/> for convenience; <see
-    /// cref="SemanticResult.Bytes"/> is the full stream (flags byte included) for hand-parsing events.</summary>
+    /// PRISM_SEM_FLAG_* bitset, parsed into <see cref="SemanticResult.Flags"/> for convenience; byte 1 is
+    /// the stream's format version (<see cref="SemanticResult.WireVersion"/> — check it before
+    /// hand-parsing); <see cref="SemanticResult.Bytes"/> is the full stream for hand-parsing events.</summary>
     public unsafe SemanticResult Semantic(params ushort[] caps)
     {
         CheckThread(); // R1: disposal is checked INSIDE CheckThread now (01M1TAHM6C) -- no separate call needed

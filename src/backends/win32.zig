@@ -1586,14 +1586,13 @@ fn popupShellDataFrom(hwnd: HWND) ?*PopupShellData {
     return @ptrFromInt(@as(usize, @bitCast(p)));
 }
 
-/// Hide `shell_hwnd` and notify the owning control (`Popup.hide()`/`CompletionPopup.hide()`) — the shared
-/// dismiss action for BOTH `WM_ACTIVATE(WA_INACTIVE)` (focus-loss) and an Escape keypress anywhere under
-/// the shell (see `Window.pumpUntilClosed`). Does NOT destroy the shell — it's reused on the next show.
+/// Hide `shell_hwnd` — the shared dismiss action for BOTH `WM_ACTIVATE(WA_INACTIVE)` (focus-loss) and an
+/// Escape keypress anywhere under the shell (see `Window.pumpUntilClosed`). Does NOT destroy the shell —
+/// it's reused on the next show. The controls keep no open flag to notify (open-state is overlay
+/// membership, 01M28TBWV); making this view-originated close a `layer.remove` is the overlay reconcile's
+/// job (01M28MT3F, rendering-projections.md §3a).
 fn dismissPopupShell(shell_hwnd: HWND, data: *PopupShellData) void {
-    switch (data.kind) {
-        .popup => if (data.popup) |p| p.hide(),
-        .completion => if (data.completion) |c| c.hide(),
-    }
+    _ = data;
     _ = ShowWindow(shell_hwnd, SW_HIDE);
 }
 
@@ -1611,7 +1610,6 @@ fn acceptCompletionAndDismiss(shell_hwnd: HWND, data: *PopupShellData) void {
             cp.accepted = true;
         }
     }
-    cp.hide();
     _ = ShowWindow(shell_hwnd, SW_HIDE);
 }
 
@@ -4042,7 +4040,6 @@ pub const Window = struct {
     /// HWND (reusing the same "swap `self.hwnd` to a different parent for the duration" trick the rebar's
     /// band children already use). A later show of the SAME instance just repositions + re-shows.
     pub fn showPopup(self: *Window, popup: *prism.Popup, rect: prism.Rect) !void {
-        popup.show();
         if (self.popupShellEntryIdx(&popup.control)) |idx| {
             self.repositionPopupShell(self.popup_shells[idx].hwnd, rect);
             return;
@@ -4075,7 +4072,6 @@ pub const Window = struct {
 
     /// Hide `popup`'s shell (if shown). Does not destroy it — a later `showPopup` reuses the same HWND.
     pub fn hidePopup(self: *Window, popup: *prism.Popup) void {
-        popup.hide();
         if (self.popupShellEntryIdx(&popup.control)) |idx| _ = ShowWindow(self.popup_shells[idx].hwnd, SW_HIDE);
     }
 
@@ -4136,7 +4132,6 @@ pub const Window = struct {
 
     /// Hide `cp`'s shell (if shown). Does not destroy it — a later `showCompletionPopup` reuses the HWND.
     pub fn hideCompletionPopup(self: *Window, cp: *prism.CompletionPopup) void {
-        cp.hide();
         if (self.popupShellEntryIdx(&cp.control)) |idx| _ = ShowWindow(self.popup_shells[idx].hwnd, SW_HIDE);
     }
 

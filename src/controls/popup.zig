@@ -9,13 +9,13 @@
 //! A Popup is a pure control: it renders + lays out its child and exposes its semantic face. It does NOT
 //! own the pointer or the keyboard, so it cannot itself decide "a click landed outside me ⇒ close". That
 //! is the HOST loop's job (the thing driving the `OverlayLayer`), and the contract is:
-//!   * ESCAPE → the host pops the topmost overlay (close this popup). `Popup.onEscape` is the hook the
-//!     host calls; it returns true (consumed) so the key doesn't fall to the main tree.
+//!   * ESCAPE → the host pops the topmost overlay (close this popup) and treats the key as consumed so
+//!     it doesn't fall to the main tree. Popping IS the close: open-state is overlay membership.
 //!   * OUTSIDE-CLICK → the host hit-tests the click against the overlay (`OverlayLayer.hitTest`); a NULL
 //!     result means the point missed every overlay ⇒ the host closes the popup (and may or may not also
 //!     route the click to the main tree — a "light-dismiss" flyout does both, a modal popup swallows it).
 //!   * INSIDE-CLICK → routed normally (the child's controls invoke under their caps).
-//! The Popup documents this contract and provides the helpers (`onEscape`, `wantsClose`) so every host
+//! The Popup documents this contract and provides the helper (`wantsClose`) so every host
 //! implements it identically, but the policy mechanism (which pointer events exist, when to pop) lives in
 //! the host because only the host owns the input devices. `ContextMenu` follows the same contract.
 //!
@@ -48,10 +48,11 @@ const box = box_chrome.box;
 pub const Popup = struct {
     control: Control,
     /// The single child shown inside the popup's bordered interior. Caller-owned, must outlive the popup.
+    /// There is deliberately NO open flag: a popup is open iff it is an entry in its `OverlayLayer`
+    /// (`layer.contains(&popup.control)`) — open IS the push, close IS any `pop`/`remove`/`clear` — so a
+    /// close its owner did not initiate can never leave a stale "open" beside the layer (01M28TBWV;
+    /// rendering-projections.md §3a's invariant).
     child: *Control,
-    /// Whether the popup is currently shown. The host consults this; `show`/`hide` flip it. (The overlay
-    /// stack is the source of truth for *painting*; this mirror lets a host query without the layer.)
-    open: bool = false,
     /// Cached single-child slice for `children()`.
     _children: [1]*Control = undefined,
 
@@ -71,16 +72,6 @@ pub const Popup = struct {
         };
     }
 
-    /// Mark shown (the host then pushes it into the overlay at a rect). Returns the rect the host should
-    /// use for a given anchor + child desired size — call `rectFor` for that.
-    pub fn show(self: *Popup) void {
-        self.open = true;
-    }
-    /// Mark hidden (the host then pops/removes it from the overlay).
-    pub fn hide(self: *Popup) void {
-        self.open = false;
-    }
-
     /// The overlay rect a popup wants for `child_size` anchored at `(ax, ay)` (typically a control's
     /// bottom-left, in absolute coords), clamped within `bounds`. Adds a 1-cell border on every side. If
     /// the box would overflow the right/bottom it shifts back onto the screen. Pure (host sizes the child
@@ -93,15 +84,6 @@ pub const Popup = struct {
         if (x +| w > bounds.w) x = bounds.w -| w;
         if (y +| h > bounds.h) y = bounds.h -| h;
         return .{ .x = x, .y = y, .w = w, .h = h };
-    }
-
-    /// The Escape hook: the host calls this when Escape is pressed while this popup is the topmost overlay.
-    /// Hides the popup and returns true (the key was consumed — don't fall it to the main tree). The host
-    /// still pops the overlay entry itself (the popup doesn't own the layer).
-    pub fn onEscape(self: *Popup) bool {
-        if (!self.open) return false;
-        self.hide();
-        return true;
     }
 
     /// Should an outside-click close this popup? The host hit-tests a click against the overlay; a null
@@ -142,7 +124,8 @@ pub const Popup = struct {
 
     fn childrenFn(c: *const Control) []const *Control {
         const self: *const Popup = @fieldParentPtr("control", c);
-        if (!self.open) return &.{}; // when hidden, the child is not in the hit-test/semantic tree
+        // Always the child: a popup is walked (laid out, hit-tested, rendered) only while it floats in its
+        // layer, so "closed" needs no gating here — it simply isn't in the overlay to be walked.
         const self_mut: *Popup = @constCast(self);
         self_mut._children[0] = self.child;
         return self_mut._children[0..1];
@@ -197,17 +180,18 @@ test "Popup: rectFor wraps the child with a 1-cell border and clamps on-screen" 
     try testing.expect(clamped.y + clamped.h <= 20);
 }
 
-test "Popup: show/hide gate the child's presence in the tree (children())" {
+test "Popup: open-state is overlay membership; children() is always the child" {
     var body = TextBlock.init("body");
     var pop = Popup.init(&body.control);
-    try testing.expect(!pop.open);
-    try testing.expectEqual(@as(usize, 0), pop.control.vtable.children(&pop.control).len); // hidden: empty
-    pop.show();
     const ch = pop.control.vtable.children(&pop.control);
     try testing.expectEqual(@as(usize, 1), ch.len);
     try testing.expectEqual(&body.control, ch[0]);
-    pop.hide();
-    try testing.expectEqual(@as(usize, 0), pop.control.vtable.children(&pop.control).len);
+    var layer = OverlayLayer{};
+    try testing.expect(!layer.contains(&pop.control));
+    _ = try layer.push(&pop.control, Popup.rectFor(.{ .w = 4, .h = 1 }, 0, 0, .{ .w = 20, .h = 8 }));
+    try testing.expect(layer.contains(&pop.control)); // open = pushed
+    layer.clear(); // any close — here a clear — is a whole close
+    try testing.expect(!layer.contains(&pop.control));
 }
 
 test "Popup: renders a bordered box with the child inside (ascii7)" {
@@ -217,7 +201,6 @@ test "Popup: renders a bordered box with the child inside (ascii7)" {
 
     var body = TextBlock.init("hi");
     var pop = Popup.init(&body.control);
-    pop.show();
     var layer = OverlayLayer{};
     const r = Popup.rectFor(.{ .w = 2, .h = 1 }, 1, 1, .{ .w = 20, .h = 8 });
     _ = try layer.push(&pop.control, r);
@@ -232,14 +215,8 @@ test "Popup: renders a bordered box with the child inside (ascii7)" {
     try testing.expectEqualStrings("i", s.at(r.x + 2, r.y + 1).glyph());
 }
 
-test "Popup: onEscape hides + consumes; wantsClose on an outside (null) hit" {
+test "Popup: wantsClose on an outside (null) hit" {
     var body = TextBlock.init("x");
-    var pop = Popup.init(&body.control);
-    pop.show();
-    try testing.expect(pop.onEscape()); // consumed
-    try testing.expect(!pop.open); // hidden
-    try testing.expect(!pop.onEscape()); // already hidden ⇒ not consumed
-
     // The light-dismiss rule: a click that missed every overlay (null hit) ⇒ close.
     try testing.expect(Popup.wantsClose(null));
     try testing.expect(!Popup.wantsClose(&body.control)); // a hit inside ⇒ keep open
@@ -328,7 +305,6 @@ test "Popup native paint: the CELL render is UNCHANGED by the paint slot (dual-m
 
     var body = TextBlock.init("hi");
     var pop = Popup.init(&body.control); // native_paint = false (default)
-    pop.show();
     var layer = OverlayLayer{};
     const r = Popup.rectFor(.{ .w = 2, .h = 1 }, 1, 1, .{ .w = 20, .h = 8 });
     _ = try layer.push(&pop.control, r);

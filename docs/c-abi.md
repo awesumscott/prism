@@ -102,8 +102,8 @@ projection's `core.TreeNodeDesc` is a pre-order depth list too.
   detect; a parent index instead of a depth would need its own "parent precedes child" and sibling-order
   checks to say what the +1 rule says in one comparison.
 
-TreeView's parse is laxer than the rule in two directions — a nonzero first-row depth, a child group
-jumping levels — while rejecting other malformed shapes (`01M28K41M`).
+TreeView and ContextMenu run the one check, `cabi.checkDepthSeq`, so neither can drift laxer than the
+rule (TreeView's own earlier parse accepted a nonzero first-row depth and a level jump, `01M28K41M`).
 
 ### 4. One `user` pointer per control; callbacks are plain C function pointers
 
@@ -256,14 +256,15 @@ other control's click equivalent is `prism_control_invoke`, called directly agai
 
 Two integration points, not a bolt-on: the headless seam (§9) composites the overlay stack over
 `surface` after every `prism_tree_layout`/`prism_tree_frame` repaint — `prism_tree_frame`'s incremental
-contract only re-renders when the root is visual-dirty, so an overlay push/pop that doesn't otherwise
-dirty the root forces a `Scheduler.invalidateAll` (`tree.overlay.dirty`) rather than adding a second,
-separate repaint path. `prism_tree_key` (§9) routes to the topmost overlay's `on_key` FIRST when one is
-wired, mirroring `OverlayLayer.hitTest`'s "hit-tested first" rule lifted onto the only input channel
-this headless ABI has — additive/inert for every control shipping today (none of `Popup`/`ContextMenu`/
-`CompletionPopup` wire a generic `Control.on_key`; each drives its own bespoke key API from its own
-dedicated export instead, since a popup's key handling needs overlay/layer access `on_key`'s
-`(*Control, u21) bool` shape can't carry).
+contract only re-renders when the root is visual-dirty, so an overlay change that doesn't otherwise
+dirty the root forces a `Scheduler.invalidateAll` rather than adding a second, separate repaint path
+(§9b, "The overlay's changes"). `prism_tree_key` (§9) applies the ONE key rule every projection shares
+(`rendering-projections.md` §3a): the topmost entry with a wired `on_key` owns the keyboard,
+exclusively — consumed or not, no key reaches the tree behind it — and a key-transparent entry (no
+`on_key`) or an empty layer leaves the key to the FocusRing. `OverlayLayer.routeKey` is that rule, and
+both terminal loops apply it through `prism.routeLoopKey`, so a headless host and a real run agree key
+for key. A ContextMenu is a key owner (its generic `on_key`, §9b); the Repl's CompletionPopup is
+key-transparent, driven through the focused Repl (`rendering-projections.md` §3a, point 3).
 
 `PrismControl*` handles returned by `_top`/`_hit_test` are recovered from the raw `*prism.Control` the
 Zig layer hands back via a linear scan of `Tree.node_list` (`Node.control()` is NOT the node's own
@@ -295,6 +296,9 @@ each open exactly as for a Zig caller, and the win32 projection, which walks `su
   require.
 - A branch has at most `PRISM_MAX_SUB_ITEMS` (`MAX_SUB_ITEMS`, 64) direct children, else `PRISM_ERR_ARG`:
   the Zig `openSubmenu` drops the rest silently, and this boundary never clamps silently (Invariants).
+  The same holds for every level's semantic face, the root included: more than 64 non-separator rows,
+  or labels past the face's name arena, is `PRISM_ERR_ARG` (`ContextMenu.semFaceFits`) rather than a
+  face that silently omits rows.
 - `on_invoke` is registered on the ROOT and reports the fired row's §3a index at any depth;
   `prism_contextmenu_on_invoke` on a cascade child is `PRISM_ERR_STATE`. The C# wrapper keeps the list it
   flattened, so its `Invoked` hands back the `MenuItem` itself.
@@ -318,21 +322,36 @@ The exports, all against `tree.overlay`:
 - `prism_contextmenu_open(c, ax, ay)` — push a ROOT menu at `ContextMenu.rectFor(items, ax, ay, area)`.
   The library sizes it because only it can: the width is the widest mnemonic-stripped label in display
   cells plus the branch-glyph column, which a binding would otherwise re-derive from `parseMnemonic` and
-  `displayWidth`. `area` is the tree's current render area. `PRISM_ERR_STATE` before there is one, on a
-  cascade child, or on a root already in the overlay (a new anchor is never silently ignored). A caller
-  placing the menu by hand still has `prism_tree_overlay_push`.
+  `displayWidth`. `area` is the live projection's surface — `OverlayLayer.bounds`, which the running
+  loop publishes every frame while `prism_tree_run` is up and the last `prism_tree_layout` sets otherwise,
+  so a menu opened from `on_tick` clamps to the screen the user sees. `PRISM_ERR_STATE` before any
+  projection has composited, on a cascade child, or on a root already in the overlay (a new anchor is
+  never silently ignored). A caller placing the menu by hand still has `prism_tree_overlay_push`.
 - `prism_contextmenu_open_submenu(c, caps, n) -> PrismControl*` — open the highlighted branch's child
   beside `c`'s own overlay entry (`subRectFor`) and return the child's handle, or NULL with
   `prism_tree_last_error`: `PRISM_ERR_STATE` (`c` not in the overlay, highlight not a branch, no render
   area), `PRISM_ERR_DENIED` (the branch cap not held), `PRISM_ERR_FULL` (`PRISM_MAX_OVERLAYS`). It is
   highlight-relative, like `activate`.
+
+**The keyboard.** While a menu is the topmost entry it owns the keyboard (§9a's rule) in
+`prism_tree_key` and `prism_tree_run` alike, through the core ContextMenu's own `on_key`: Up/Down move the
+highlight; Enter/Space fire a leaf (then the whole cascade closes) or enter a branch; Right enters a
+branch; Left closes a cascade child; Escape closes the menu level it is pressed in. Entering a branch runs
+the same open as `prism_contextmenu_open_submenu`. The caps the keyboard presents — for a leaf and for a
+branch's gate — are `prism_control_set_invoke_caps` on the root (PUBLIC until granted, as for a Button);
+a cascade child copies its parent's into its own storage at every open, so a later re-grant never leaves
+a child reading freed memory. The run loop has no other key path to a menu — `prism_tree_run` offers the
+host no key hook — so without the menu's own `on_key` it is display-only there, and an Escape meant for it
+falls through to the loop's quit path.
 - `prism_contextmenu_close_submenu(c)` — close the cascade opened FROM `c`: its open child and everything
   that child opened; `PRISM_OK` when nothing is open. Closing the key-owning (topmost) menu is plain
   `prism_tree_overlay_pop`.
 
 **Who owns a child.** One child Node per branch row, allocated from the arena on that branch's first open
-and re-initialized in place on every re-open (`openSubmenu` re-inits it, and `buildSemNodes` must then run
-at its final address — `01M28K3BR`). Never a Node per open: the arena frees nothing, so per-open allocation
+and REUSED on every re-open, which only resets it for the open (highlight back to the first row): the Node
+owns fields on the child's control — the `ctx` its trampolines find it by, a name, an id, the caller's
+action slots — and a re-initialization would wipe them (a reopened child's `prism_control_invoke` once
+dereferenced a null `ctx`). Never a Node per open: the arena frees nothing, so per-open allocation
 grows without bound across open/close cycles — the per-keystroke arena leak TreeView already paid for (R2,
 01M1TAHM6C). The child is tree-owned like every handle (§2); typed `.contextmenu`, so `move`/`activate`/
 `highlight` drive it unchanged; born `parented`, so no layout constructor can adopt it into the main tree;
@@ -353,6 +372,8 @@ the trampoline has no way to find its node — and pushes a Zig caller into glob
   Repl-owned CompletionPopup Node (allocated once, on the first registration; born `parented`) and
   `popup_layer` is `&tree.overlay`; NULL unwires it, closing an open popup. There is no
   `set_popup_layer`: the ABI has one layer per tree (§9a), so such an export would have nothing to choose.
+  From inside this Repl's own `on_candidates` callback it is `PRISM_ERR_STATE`: the Tab in flight is about
+  to show its result through the seam, so the seam can't be torn down or re-pointed under it.
 - `prism_repl_popup(repl) -> PrismControl*` — the popup's handle (NULL with `PRISM_ERR_STATE` while
   unwired), so a binding adopts it before `prism_tree_overlay_top` can return it.
   `prism_completionpopup_on_accept` on that handle is `PRISM_ERR_STATE`: the seam owns the popup's accept
@@ -360,36 +381,40 @@ the trampoline has no way to find its node — and pushes a Zig caller into glob
 - The candidates the popup borrows (`CompletionPopup.candidates` is caller-owned, never copied) are the
   Repl's §4a sink storage. `on_candidates` fires only on Tab with the popup CLOSED — while it is open
   `Repl.onKey` routes every key to the popup (Escape closes it) — so the storage is never rewritten while
-  borrowed.
+  borrowed. "Open" is the popup's membership in `tree.overlay` and nothing else (the rule the cascade
+  follows below), so every close — the Repl's own, an unwire, a host's generic `prism_tree_overlay_pop`
+  — is a whole close, and the Repl never routes keys to a popup that is no longer there.
+- A FOCUSED Repl is offered Tab before the FocusRing cycles focus (`Control.wants_tab`), so both
+  completion seams work through `prism_tree_key` and in `prism_tree_run`; it declines Tab (and focus moves
+  on) when neither seam has anything to do. The popup opens below the input row when it fits the layer's
+  `bounds`, else above it, so a bottom-row Repl's popup stays on the surface.
 - The suffix seam's `on_complete` returns one string bounded by a cap the callee sees: `prism_eval_fn`'s
   contract, reused (`01M28K4A8`).
 - C#: `Repl.OnCandidates` (`Func<string, IEnumerable<string>?>`), adopting `prism_repl_popup`'s handle on
   first set.
 
-**The overlay's dirtiness is read straight off the layer, not hand-tracked per export** (01M28PCSY
-finding 5 — reworked from an earlier, enumerated-list shape). `OverlayLayer.push`/`pop`/`remove`/`clear`
-each set the layer's OWN `dirty` bit as part of the mutation itself (`render/overlay.zig`); `cabi.zig`'s
-`Tree` holds no separate `overlay_dirty` field at all — `prism_tree_layout`/`_frame` read and clear
-`tree.overlay.dirty` DIRECTLY. This is what makes it a real derivation rather than the list it replaced:
-every C export that can touch the overlay (`prism_tree_overlay_push`/`_pop`,
+**The overlay's changes are read straight off the layer, per consumer** (01M28PCSY finding 5 retired a
+hand-maintained per-export list; 01M28T85G made the signal per consumer). The layer carries a change
+GENERATION: `OverlayLayer.push`/`pop`/`remove`/`clear` bump it as part of the mutation itself, and an
+entry's own repaint request — a menu highlight moving, anything that invalidates inside an entry — is
+folded into it on the next look (an entry is a root, so its invalidation has no main-tree parent to reach).
+Each consumer that composites the layer keeps its OWN last-seen generation and asks
+`OverlayLayer.changedSince`: the headless seam's is `Tree.overlay_seen`, each run loop keeps a local one.
+So every C export that can touch the overlay (`prism_tree_overlay_push`/`_pop`,
 `prism_contextmenu_open`/`_open_submenu`/`_close_submenu`, `prism_repl_on_candidates`) and every control
-that pushes/pops through the Zig `OverlayLayer` API directly (`openSubmenu`/`closeSubmenu`, the Repl's Tab
-handler, both reached via `prism_tree_key`/`prism_repl_key`) mutate the SAME `tree.overlay` value, so the
-dirty bit is already correct the instant any of them returns — no export computes or compares an overlay
-count, and no NEW overlay consumer (a future export, a future control) has anything to remember to raise:
-it inherits the correct signal for free just by calling `push`/`pop`/`remove`/`clear`. (The earlier shape
-had every such export separately snapshot `tree.overlay.count` before its own call and compare after —
-correct as long as every call site remembered to, which is exactly the class of bug a hand-maintained
-list invites.)
+that pushes/pops through the Zig `OverlayLayer` API directly (the ContextMenu keyboard, the Repl's Tab
+handler) produce the signal just by mutating the one `tree.overlay` value, and no consumer can consume a
+change another still has to draw. A single read-and-cleared bit could: a host that opened a menu from
+`on_tick` and polled `prism_tree_frame` cleared it before the running loop saw it, so the menu was never
+drawn (or a close never erased).
 
 Both consumers render wherever `tree.overlay` is composited — the headless seam (§9a) AND, since
 `01M28K3PP`, `prism_tree_run`'s `.terminal` mode: `prism_tree_run` forwards `&tree.overlay` through
 `run_app.Options.overlay` to whichever `.terminal` arm handles the run (hosted `terminal.zig`'s
-`runOpts`, or freestanding `run_app.zig`'s `runEnixTerminal` — both share `Options`), and each mirrors
-the headless seam's own `dirty` → `Scheduler.invalidateAll` fold: `OverlayLayer` carries its own `dirty`
-bit (set by `push`/`pop`/`remove`/`clear`), consulted once per frame to force a full base repaint
-whenever the stack itself changed, with the composite (`OverlayLayer.render`) running right after. Key
-routing mirrors `prism_tree_key`'s "topmost overlay's `on_key` first" rule in both loops too. `.native`
+`runOpts`, or freestanding `run_app.zig`'s `runEnixTerminal` — both share `Options`), and each folds a
+change it has not seen into the SAME `Scheduler.invalidateAll` the headless seam uses, with the composite
+(`OverlayLayer.render`) running right after, and publishes its own surface size as `OverlayLayer.bounds`.
+Key routing is §9a's one rule in both loops (`prism.routeLoopKey`). `.native`
 mode does not composite the layer; it reconciles each entry into an owned native surface (an OS menu, a
 popup shell), with the layer as the one source of open-state in both directions — the contract is
 `rendering-projections.md` §3a, unbuilt (01M28MT3F). Its ABI consequence: under a native run every
@@ -397,10 +422,6 @@ placement export speaks the native layout's unit — `prism_tree_overlay_push`'s
 `prism_control_rect` are client pixels, and `prism_contextmenu_open`/`_open_submenu` size against the
 running window's client area, so the tree's render area is the live projection's, not only the last
 headless layout's.
-
-The Repl popup does not yet meet the open-state rule above: `CompletionPopup.open` is a bool beside the
-layer, so a generic `prism_tree_overlay_pop` leaves `Repl.onKey` routing every key to a popup no longer in
-it (01M28TBWV).
 
 ### 10. The semantic face crosses too
 
@@ -414,10 +435,22 @@ control's DECLARED value (a Calendar's selected date, a Stepper's current step) 
 `.edit`-restricted `Event.value` above (`semantic-embed.md`'s "The shape"). No new export: the ABI
 already surfaces this generically as raw wire bytes (`SemWireReader` decodes `.typed` like any other
 field), so a C# caller that hand-parses the stream (`PrismTree.Semantic`'s doc comment) reads it the
-same way it reads `.name`/`.value`/`.verbs`. `PRISM_ABI_MINOR` 0→1: the exported function signature is
-unchanged, but the per-event byte layout gained a trailing field a multi-event hand-walker must know
-about (an old walker that stops reading a known field set and assumes the next byte is the following
-event's `kind` would misparse) — additive per the header's own rule, so minor, not major.
+same way it reads `.name`/`.value`/`.verbs`.
+
+**The stream carries its own format version** (01M28T85G). The per-event layout is positional, so a
+field added to it is not additive to a reader that walks events by hand: an old walker reads the new
+bytes as the next event's `kind` and misparses everything after (the `typed` field shipped as a
+`PRISM_ABI_MINOR` bump and did exactly that to any such walker). So the stream names its layout in-band:
+byte 0 is the flags bitset, byte 1 is `0x80 | PRISM_SEM_WIRE_VERSION` (`SemanticWire.WIRE_VERSION`), then
+the events. A layout change bumps `PRISM_SEM_WIRE_VERSION`, and every reader FAILS CLOSED on a version it
+does not know — it rejects the whole stream, never decodes it best-effort: `SemWireReader` sets
+`bad_version` and yields no events (so a full-decode check such as the Enix compositor's `pos ==
+len` rejects it too), and the C# `SemanticResult.WireVersion` is what a hand-parser checks before it
+walks. A reader written before the version byte existed fails closed as well: it reads byte 1 as the
+first event's `kind`, and the high bit is one no `EventKind` has ever had. Stream-layout changes are
+therefore signaled in the stream, not by `PRISM_ABI_*`, which covers the exported symbols, signatures and
+descriptor structs; the header states `PRISM_SEM_WIRE_VERSION` beside `PRISM_ABI_MAJOR`/`_MINOR`, and the
+prism test build fails if any of the three disagree with the library (`cabi_test.zig`).
 
 ### 10a. Options structs are versioned; the loop can be ended programmatically
 
@@ -569,8 +602,9 @@ self-referentially (`sem_kids[i] = &self.sem_nodes[i]`) against whatever address
 time — the SAME class of bug as Accordion's, just not previously caught because nothing had walked
 ContextMenu's semantic children after a by-value move until this wave. Confirmed via a REAL crash (a
 segfault reading 0xaa-poisoned memory) that appeared ONLY when a second control shared the tree/arena
-(reliably: ContextMenu + TableView) — fixed by making `buildSemNodes` `pub` and re-invoking it once the
-value settles at its final, tree-owned address (`context_menu.zig`). PRISM_ABI_MINOR 4→5, 178→207
+(reliably: ContextMenu + TableView) — first patched by re-invoking the build once the value settled at its
+final, tree-owned address, then closed at the source: the menu derives that wiring at whatever address it
+is walked at, so no caller has a fix-up to remember (`context_menu.zig`, 01M28T85G). PRISM_ABI_MINOR 4→5, 178→207
 exports. 56 controls total in `spec.zig`'s table.
 
 Two BUGs found by a review of the landed slice (01M1SQ5S3P) became TEMPLATE rules, not one-off patches:
@@ -691,8 +725,9 @@ changed value. Landing counts/dates: `CHANGELOG.md`.
   cross-tree bind is checked and rejected, never silent UB (the managed C# side checks it too, as an
   `ArgumentException`, before the native call).
 - `prism_control_set_invoke_caps` is `PRISM_ERR_KIND` on any control kind without a settable,
-  control-level `invoke_caps` field (Button/Checkbox/RadioButton/Tag carry one; Tag added 01M1TAHM6C,
-  BUG-3); TableView carries `invoke_caps` too, but PER CELL, so it stays `PRISM_ERR_KIND` there. An
+  control-level `invoke_caps` field (Button/Checkbox/RadioButton/Tag/ContextMenu carry one; Tag added
+  01M1TAHM6C, BUG-3; ContextMenu's keyboard 01M28T85G); TableView carries `invoke_caps` too, but PER CELL,
+  so it stays `PRISM_ERR_KIND` there. An
   out-of-range item index is `PRISM_ERR_ARG` uniformly across every export that takes one (N3,
   01M1TAHM6C) — never a silent clamp or no-op, even where the underlying native-Zig control itself
   clamps for a same-process caller.
@@ -701,7 +736,11 @@ changed value. Landing counts/dates: `CHANGELOG.md`.
 - A `PrismStrSink` is writable only inside the callback that received it; an uncommitted or failed sink is
   discarded whole; a consumer never rewrites sink storage a control still borrows.
 - Every handle the library creates on a caller's behalf (a cascade child, the Repl's popup) is tree-owned,
-  born `parented`, stable for the tree's life, and returned through an export before
-  `prism_tree_overlay_top`/`_hit_test` can surface it.
-- A cascade's open-state and `tree.overlay.dirty` are derived from (in the latter case, literally ARE a
-  field of) `tree.overlay`, never cached beside it.
+  born `parented`, stable for the tree's life, keeps every field a caller set on it across every re-open,
+  and is returned through an export before `prism_tree_overlay_top`/`_hit_test` can surface it.
+- Every overlay entry's open-state is its membership in `tree.overlay` — the cascade's and the Repl
+  popup's alike — never a flag cached beside the layer; each consumer of the layer reads its changes
+  through its own generation, never a bit another consumer can clear.
+- One key rule in every projection: the topmost overlay entry with an `on_key` takes every key; else the
+  FocusRing.
+- `prism_tree_semantic`'s stream names its own layout (byte 1); a reader rejects a layout it doesn't know.

@@ -164,6 +164,9 @@ pub fn ReplTyped(
                     .vtable = &vtable,
                     .role = .region,
                     .on_key = onKey,
+                    // Tab is completion's key: offered to the Repl before the ring cycles focus, and
+                    // declined (focus moves on) when neither seam has anything to do (01M28T85G RISK 14).
+                    .wants_tab = true,
                 },
             };
             // Wire the console's on_submit back to us so we can echo + eval.
@@ -225,22 +228,37 @@ pub fn ReplTyped(
             self.control.invalidate(.visual);
         }
 
-        /// Is the completion popup currently open? True iff `popup` is set and `popup.open`.
+        /// Is the completion popup currently open? Open-state IS overlay membership — the popup is open
+        /// iff it is an entry in `popup_layer` — never a flag kept beside the layer, so any close
+        /// (`closePopup`, an accept, a host's generic pop, an unwire, `OverlayLayer.clear`) is a whole
+        /// close and the Repl can never keep routing keys to a popup no longer on screen (01M28TBWV,
+        /// rendering-projections.md §3a's invariant; 01M28T85G BUG 5 was one such close).
         pub fn isPopupOpen(self: *const Self) bool {
-            if (self.popup) |p| return p.open;
-            return false;
+            const p = self.popup orelse return false;
+            const layer = self.popup_layer orelse return false;
+            return layer.contains(&p.control);
         }
 
-        /// Dismiss the popup (if open) and remove it from the overlay layer.  Safe to call when
-        /// no popup is wired or when it is already closed.
+        /// Dismiss the popup (if open): remove it from the overlay layer. Safe to call when no popup is
+        /// wired or when it is already closed.
         pub fn closePopup(self: *Self) void {
-            if (self.popup) |p| {
-                if (p.open) {
-                    p.hide();
-                    if (self.popup_layer) |l| _ = l.remove(&p.control);
-                    self.control.invalidate(.visual);
-                }
-            }
+            const p = self.popup orelse return;
+            const layer = self.popup_layer orelse return;
+            if (layer.remove(&p.control)) self.control.invalidate(.visual);
+        }
+
+        /// Where the completion popup floats: directly below the input row (the Repl's last row) when it
+        /// fits inside `bounds` — the area the layer is composited onto (`OverlayLayer.bounds`, published
+        /// by whichever projection composites it) — else directly above the input row, so a bottom-row
+        /// Repl (the usual shell layout) shows it over the scrollback instead of off the surface or over
+        /// the line being completed (01M28T85G RISK 14). Neither fits whole ⇒ `rectFor`'s clamp.
+        fn popupRect(pr: Rect, candidates: []const []const u8, max_visible: u16, bounds_opt: ?core.Size) Rect {
+            const bounds = bounds_opt orelse core.Size{ .w = 0xFFFF, .h = 0xFFFF };
+            const input_y = pr.y +| pr.h -| 1;
+            const below = CompletionPopup.rectFor(candidates, max_visible, pr.x, input_y +| 1, bounds);
+            if (@as(u32, input_y) + 1 + below.h <= bounds.h) return below;
+            if (input_y >= below.h) return CompletionPopup.rectFor(candidates, max_visible, pr.x, input_y - below.h, bounds);
+            return below;
         }
 
         // ── history internals ────────────────────────────────────────────────────────────────────────
@@ -337,10 +355,7 @@ pub fn ReplTyped(
         fn popupOnAccept(ctx: ?*anyopaque, chosen: []const u8) void {
             const self: *Self = @ptrCast(@alignCast(ctx.?));
             self.applyCompletion(chosen);
-            // popup.hide() was already called by CompletionPopup.accept(); remove from the overlay.
-            if (self.popup_layer) |l| {
-                if (self.popup) |p| _ = l.remove(&p.control);
-            }
+            self.closePopup(); // an accept closes the popup: it leaves the layer
         }
 
         // ── vtable ───────────────────────────────────────────────────────────────────────────────────
@@ -349,21 +364,20 @@ pub fn ReplTyped(
             const self: *Self = @fieldParentPtr("control", c);
 
             // ── popup seam: route keys to the popup while it is open ─────────────────────────────
-            if (self.popup) |p| {
-                if (p.open) {
-                    switch (key) {
-                        0x1B => { // Esc: dismiss without accepting
-                            self.closePopup();
-                            return true; // consumed
-                        },
-                        else => {
-                            // Route to the popup; if it accepts (returns true), the on_accept
-                            // callback already applied the completion and removed the popup.
-                            _ = p.onKey(key);
-                            self.control.invalidate(.visual);
-                            return true; // all keys consumed while popup is open
-                        },
-                    }
+            if (self.isPopupOpen()) {
+                const p = self.popup.?;
+                switch (key) {
+                    0x1B => { // Esc: dismiss without accepting
+                        self.closePopup();
+                        return true; // consumed
+                    },
+                    else => {
+                        // Route to the popup; if it accepts, the on_accept callback already applied the
+                        // completion and closed the popup.
+                        _ = p.onKey(key);
+                        self.control.invalidate(.visual);
+                        return true; // all keys consumed while popup is open
+                    },
                 }
             }
 
@@ -379,35 +393,28 @@ pub fn ReplTyped(
                 },
                 '\t' => { // Tab — completion (popup seam takes priority over suffix seam)
                     // ── popup seam ────────────────────────────────────────────────────────────────
-                    if (self.on_candidates != null and self.popup != null and self.popup_layer != null) {
-                        const candidates_opt = self.on_candidates.?(&self.control, self.console.inputSlice(), self.control.ctx);
-                        if (candidates_opt) |candidates| {
-                            if (candidates.len > 0) {
-                                const p = self.popup.?;
-                                // Update the candidates slice and show the popup.
-                                p.candidates = candidates;
-                                p.ctx = self;
-                                p.on_accept = popupOnAccept;
-                                p.show(); // resets selected + accepted
-                                // Anchor the popup below the input row (the Repl's bottom edge).
-                                // Use the Repl's own rect for anchoring; pass a large bounds so
-                                // the popup is not clipped (the host can adjust if it knows the
-                                // exact screen dimensions, but 0xFFFF is safe for the unit test).
-                                const pr = self.control.rect;
-                                const bounds = core.Size{ .w = 0xFFFF, .h = 0xFFFF };
-                                const popup_rect = CompletionPopup.rectFor(
-                                    candidates,
-                                    p.max_visible,
-                                    pr.x,
-                                    pr.y +| pr.h, // below the Repl
-                                    bounds,
-                                );
-                                _ = self.popup_layer.?.push(&p.control, popup_rect) catch {};
-                                self.control.invalidate(.visual);
-                                return true; // consumed
+                    if (self.on_candidates) |candidates_fn| {
+                        if (self.popup != null and self.popup_layer != null) {
+                            const candidates_opt = candidates_fn(&self.control, self.console.inputSlice(), self.control.ctx);
+                            // The hook is caller code and may have re-entered and unwired the seam (c-abi.md
+                            // §4a lets a callback re-enter its own tree): re-read the seam AFTER it, never
+                            // trust the check made before the call (01M28T85G BUG 4).
+                            const p = self.popup orelse return true;
+                            const layer = self.popup_layer orelse return true;
+                            if (candidates_opt) |candidates| {
+                                if (candidates.len > 0) {
+                                    // Update the candidates slice and show the popup.
+                                    p.candidates = candidates;
+                                    p.ctx = self;
+                                    p.on_accept = popupOnAccept;
+                                    p.show(); // resets selected + accepted
+                                    _ = layer.push(&p.control, popupRect(self.control.rect, candidates, p.max_visible, layer.bounds)) catch {};
+                                    self.control.invalidate(.visual);
+                                    return true; // consumed
+                                }
                             }
+                            return true; // Tab consumed by the popup seam even with no candidates
                         }
-                        return true; // Tab consumed by the popup seam even with no candidates
                     }
                     // ── suffix seam ───────────────────────────────────────────────────────────────
                     if (self.on_complete) |complete| {
@@ -769,7 +776,7 @@ test "Repl popup seam: Tab opens popup when all seam fields are wired" {
     // Tab should open the popup and push it into the layer.
     const consumed = r.control.on_key.?(&r.control, '\t');
     try testing.expect(consumed); // Tab consumed by popup seam
-    try testing.expect(popup.open); // popup is now open
+    try testing.expect(r.isPopupOpen()); // popup is now open
     try testing.expectEqual(@as(usize, 1), layer.count); // pushed onto the layer
 }
 
@@ -784,7 +791,7 @@ test "Repl popup seam: Tab with no candidates does not open popup" {
 
     _ = r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
     _ = r.control.on_key.?(&r.control, '\t'); // Tab: candidates = null → no show
-    try testing.expect(!popup.open);
+    try testing.expect(!r.isPopupOpen());
     try testing.expectEqual(@as(usize, 0), layer.count);
 }
 
@@ -804,7 +811,7 @@ test "Repl popup seam: keys routed to popup while open; Enter accepts + replaces
 
     // Open the popup via Tab.
     _ = r.control.on_key.?(&r.control, '\t');
-    try testing.expect(popup.open);
+    try testing.expect(r.isPopupOpen());
     try testing.expectEqual(@as(usize, 0), popup.selected); // "alpha" is first
 
     // Down-arrow: move to "beta" (index 1).
@@ -813,7 +820,7 @@ test "Repl popup seam: keys routed to popup while open; Enter accepts + replaces
 
     // Enter: accept "beta" — input becomes "beta", popup closes, removed from layer.
     _ = r.control.on_key.?(&r.control, '\r');
-    try testing.expect(!popup.open);
+    try testing.expect(!r.isPopupOpen());
     try testing.expectEqual(@as(usize, 0), layer.count); // removed from overlay
     try testing.expectEqualStrings("beta", r.console.inputSlice());
 }
@@ -832,10 +839,10 @@ test "Repl popup seam: Esc closes popup without changing input" {
     r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
 
     _ = r.control.on_key.?(&r.control, '\t'); // open
-    try testing.expect(popup.open);
+    try testing.expect(r.isPopupOpen());
 
     _ = r.control.on_key.?(&r.control, 0x1B); // Esc: dismiss without accepting
-    try testing.expect(!popup.open);
+    try testing.expect(!r.isPopupOpen());
     try testing.expectEqual(@as(usize, 0), layer.count);
     try testing.expectEqualStrings("ga", r.console.inputSlice()); // input unchanged
 }
@@ -867,10 +874,10 @@ test "Repl popup seam: closePopup dismisses an open popup" {
     r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
 
     _ = r.control.on_key.?(&r.control, '\t'); // open
-    try testing.expect(popup.open);
+    try testing.expect(r.isPopupOpen());
 
     r.closePopup(); // explicit close (e.g. outside-click handler)
-    try testing.expect(!popup.open);
+    try testing.expect(!r.isPopupOpen());
     try testing.expectEqual(@as(usize, 0), layer.count);
 }
 
@@ -899,9 +906,33 @@ test "Repl popup seam: popup seam takes priority over suffix seam on Tab" {
 
     _ = r.control.on_key.?(&r.control, '\t');
     // Popup opened (popup seam won).
-    try testing.expect(popup.open);
+    try testing.expect(r.isPopupOpen());
     // The input was NOT changed by the suffix seam.
     try testing.expectEqualStrings("", r.console.inputSlice());
+}
+
+// 01M28T85G BUG 4: the popup-seam fields were checked BEFORE `on_candidates` ran and force-unwrapped
+// AFTER — but the hook is caller code and may unwire the seam re-entrantly (c-abi.md §4a lets a callback
+// re-enter its own tree). The Tab must re-read the seam after the hook, never trust the pre-call check.
+fn unwiringCandidatesFn(c: *Control, _: []const u8, _: ?*anyopaque) ?[]const []const u8 {
+    const self: *TestRepl = @fieldParentPtr("control", c);
+    self.popup = null; // what `prism_repl_on_candidates(repl, NULL)` does from inside the callback
+    self.popup_layer = null;
+    return &popup_test_candidates;
+}
+
+test "Repl popup seam: an on_candidates hook that unwires the seam re-entrantly does not crash the Tab (01M28T85G BUG 4) [crash-red]" {
+    var r = TestRepl.init();
+    var popup = CompletionPopup.init(&popup_test_candidates);
+    var layer = OverlayLayer{};
+    r.popup = &popup;
+    r.popup_layer = &layer;
+    r.on_candidates = unwiringCandidatesFn;
+    _ = r.control.measure(.{ .w = 40, .h = 8 }, core.layout.cell);
+    r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
+    try testing.expect(r.control.on_key.?(&r.control, '\t')); // consumed; the unwired seam shows nothing
+    try testing.expectEqual(@as(usize, 0), layer.count);
+    try testing.expect(!r.isPopupOpen());
 }
 
 // ── out_sig tests ─────────────────────────────────────────────────────────────────────────────────

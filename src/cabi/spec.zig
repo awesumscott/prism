@@ -206,6 +206,8 @@ pub const Setter = struct {
 pub const Observe = enum {
     /// The change alters glyphs `prism_tree_row_text` reads — a before/after row diff.
     glyphs,
+    // Both recolor-only variants below first prove the RENDER — the surface's accent-inked cells moved
+    // (`accentMask`) — because each one's model read-back passes without any paint (01M28T85G RISK 13).
     /// The change only recolors (row_text cannot see it), but each row is a semantic CHILD of the
     /// control and the value is which child carries `state.selected` — the test asserts exactly one
     /// direct child is selected and it is the changed index (List, TreeView, TableView).

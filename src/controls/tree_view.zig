@@ -182,7 +182,6 @@ pub const TreeView = struct {
         appendVisible(self.roots, 0, rows, &i);
         for (rows, 0..) |row, k| {
             items[k] = TreeItem.init(row.node);
-            items[k].fixup(); // re-point field_kid after copy-in-place
             kids[k] = &items[k].control;
             descs[k] = .{ .label = row.node.label, .depth = row.depth, .has_children = row.node.isBranch() };
         }
@@ -572,34 +571,26 @@ pub const TreeView = struct {
 /// SEMANTIC FACE (`.field` projection): exposes one inline `LabelField` child with `role = .field` and
 /// `name = "label"`, whose `widget().text` is the node's label. An a11y/agent consumer reading the tree
 /// sees each visible row as a `.listitem` whose child is a labelled `.field` — so a consumer knows what
-/// the cell *is* (a `label` field) not just the row blob. After array copy-in-place, call `fixup()` to
-/// re-seat the `field_kid` pointer (self-referential struct pattern).
+/// the cell *is* (a `label` field) not just the row blob. `field_kid` points into the item itself, so it
+/// is derived at the walked address on every `children()` call — an item is an ordinary movable value,
+/// never a construct-then-fix-up pair (01M28T85G BUG 6 audit; ContextMenu/TabControl derive the same way).
 pub const TreeItem = struct {
     control: Control,
     node: *TreeNode,
     /// Inline `.field` control projecting this node's label. Stored inline (no allocation).
     label_field: LabelField,
-    /// Single-element slice backing the `childrenFn` return. Points into `label_field`.
-    field_kid: [1]*Control,
+    /// Single-element slice backing the `childrenFn` return — points into `label_field`, re-derived
+    /// by every `childrenFn` call.
+    field_kid: [1]*Control = undefined,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = core.noopArrange, .render = renderFn, .children = childrenFn };
 
     fn init(node: *TreeNode) TreeItem {
-        var item = TreeItem{
+        return .{
             .control = .{ .vtable = &vtable, .role = .listitem, .name = node.label },
             .node = node,
             .label_field = LabelField.init(node.label),
-            .field_kid = undefined,
         };
-        // field_kid will be fixed up by `fixup()` after copy-in-place into the arena slice
-        item.field_kid[0] = &item.label_field.control;
-        return item;
-    }
-
-    /// Re-point `field_kid[0]` after a copy into an array slot (self-referential pointer fix).
-    /// Must be called after `items[k] = TreeItem.init(node)` in `flatten`.
-    pub fn fixup(self: *TreeItem) void {
-        self.field_kid[0] = &self.label_field.control;
     }
 
     fn measureFn(_: *Control, _: Size, _: core.LayoutContext) Size {
@@ -607,7 +598,8 @@ pub const TreeItem = struct {
     }
     fn renderFn(_: *const Control, _: *Surface) void {} // the TreeView paints the row; the item is state-only
     fn childrenFn(c: *const Control) []const *Control {
-        const self: *const TreeItem = @fieldParentPtr("control", c);
+        const self: *TreeItem = @constCast(@as(*const TreeItem, @fieldParentPtr("control", c)));
+        self.field_kid[0] = &self.label_field.control;
         return &self.field_kid;
     }
 };
@@ -1085,7 +1077,7 @@ test "TreeView: each visible listitem exposes one .field child with name='label'
 
 test "TreeView: .field children survive expand/collapse (re-flatten re-seats pointers)" {
     // Expand a branch: the re-flatten regenerates TreeItems; verify the new field children
-    // still carry the correct label text (the fixup() call in flatten must have run).
+    // still carry the correct label text (each item derives its field child at its own arena address).
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

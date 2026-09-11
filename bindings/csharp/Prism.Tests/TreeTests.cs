@@ -146,6 +146,10 @@ public class TreeTests
         // PRISM_SEM_FLAG_BAD_ID (item 13: app_tree.zig itself omits ids — this fixture deliberately does not).
         Assert.False(withoutCap.Flags.HasFlag(SemanticFlags.BadId));
         Assert.False(withCap.Flags.HasFlag(SemanticFlags.BadId));
+
+        // The stream names its own layout in-band (byte 1); this binding's constant must match the library.
+        Assert.Equal(Limits.SemanticWireVersion, withCap.WireVersion);
+        Assert.Equal((byte)(0x80 | Limits.SemanticWireVersion), withCap.Bytes[1]);
     }
 
     [Fact]

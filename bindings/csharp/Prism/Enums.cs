@@ -120,8 +120,15 @@ public enum SemanticFlags : byte
 }
 
 /// <summary>PrismTree.Semantic's result: the parsed flags byte plus the full serialized stream
-/// (including that flags byte, so a caller wanting to hand-parse events still can).</summary>
-public readonly record struct SemanticResult(SemanticFlags Flags, byte[] Bytes);
+/// (including the flags and version bytes, so a caller wanting to hand-parse events still can).</summary>
+public readonly record struct SemanticResult(SemanticFlags Flags, byte[] Bytes)
+{
+    /// <summary>The stream's in-band format version (byte 1 = 0x80 | version; c-abi.md §10), or 0 for a
+    /// stream with no version byte. A hand-parser must check it equals <see
+    /// cref="Limits.SemanticWireVersion"/> and refuse the stream otherwise — the per-event layout is
+    /// positional, so a version it doesn't know is a layout it would misparse.</summary>
+    public byte WireVersion => Bytes.Length > 1 && (Bytes[1] & 0x80) != 0 ? (byte)(Bytes[1] & 0x7F) : (byte)0;
+}
 
 /// <summary>Fixed-capacity limits from prism_c.h, mirrored for callers who want to reason about them
 /// (e.g. PRISM_ERR_FULL from AddAction beyond MaxActions, or a signal beyond MaxSubs binds).</summary>
@@ -131,4 +138,5 @@ public static class Limits
     public const int MaxSubs = 16;           // PRISM_MAX_SUBS — binds per signal
     public const int IdMax = 16;             // PRISM_ID_MAX — automation id bytes
     public const int SemanticMaxEvents = 64; // PRISM_SEMANTIC_MAX_EVENTS
+    public const byte SemanticWireVersion = 1; // PRISM_SEM_WIRE_VERSION — the stream layout this binding's docs describe
 }

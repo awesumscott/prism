@@ -163,9 +163,11 @@ in both directions.**
 
 1. **The layer drives; the view follows.** `runNative` takes `Options.overlay` as the terminal arms do. The
    window reconciles its surfaces against the layer where it already folds model → view (`sync`, after a
-   routed key and on the tick), gated on the read-and-clear `OverlayLayer.dirty` bit the cell projections
-   consume. Push opens a surface; `pop`/`remove`/`clear` closes it. There is no second opening API: the
-   `show*`/`hide*` methods become the reconcile's private realization steps, and a Zig native host opens a
+   routed key and on the tick), gated on the layer's change generation read through its own last-seen
+   value (`OverlayLayer.changedSince`), as each cell projection reads it. Push opens a surface;
+   `pop`/`remove`/`clear` closes it. There is no second opening API: the controls keep no open flag
+   (open-state is membership, the Invariants), the window's `show*`/`hide*` become the reconcile's private
+   realization steps, and a Zig native host opens a
    popup the way every projection does — by pushing it.
 2. **Realization by kind** (the entry's `widget` tag), the main tree's own rule — a mapped control gets its
    OS primitive, anything else its cell render in an owner-draw surface:

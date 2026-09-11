@@ -830,7 +830,10 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    // per-cell setter is a materially different (larger) surface with no consumer yet, so
         \\    // `.tableview` stays PRISM_ERR_KIND here rather than silently doing nothing or picking one
         \\    // cell arbitrarily.
-        \\    if (node.kind != .button and node.kind != .checkbox and node.kind != .radiobutton and node.kind != .tag) return cabi.PRISM_ERR_KIND;
+        \\    // A ContextMenu's are the caps its keyboard path presents (Enter on a row, Right into a branch)
+        \\    // while it owns the keyboard as the topmost overlay entry; its cascade children copy them at
+        \\    // every open (contextmenu.zig.txt, 01M28T85G).
+        \\    if (node.kind != .button and node.kind != .checkbox and node.kind != .radiobutton and node.kind != .tag and node.kind != .contextmenu) return cabi.PRISM_ERR_KIND;
         \\    if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
         \\    cabi.replaceBuf(u16, node.tree.galloc, &node.invoke_caps_buf, cabi.sliceOfU16(caps, n)) catch return cabi.PRISM_ERR_OOM;
         \\    const held = node.invoke_caps_buf.items;
@@ -839,6 +842,7 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\        .checkbox => node.body.checkbox.invoke_caps = .{ .held = held },
         \\        .radiobutton => node.body.radiobutton.invoke_caps = .{ .held = held },
         \\        .tag => node.body.tag.invoke_caps = .{ .held = held },
+        \\        .contextmenu => node.body.contextmenu.invoke_caps = .{ .held = held },
         \\        else => unreachable,
         \\    }
         \\    return cabi.PRISM_OK;
@@ -1803,8 +1807,9 @@ fn writeCsControlFiles(alloc: std.mem.Allocator) ![]ControlFile {
 // OBSERVED via layout + row_text before/after, the same seam the bind test below already uses — proves
 // the value actually took effect, not just that the call returned PRISM_OK); each bind's
 // bind-then-signal-set-repaints contract (painted=1, and the rendered row differs — or, for a control
-// whose value only recolors, the semantic read-back `emitRenderedValueCheck` emits per spec.zig's
-// `Observe`, closing the "invalidated but not actually re-rendered" gap painted=1 alone leaves); each
+// whose value only recolors, the accent readback plus semantic read-back `emitRenderedValueCheck` emits
+// per spec.zig's `Observe` — the accent readback is what closes the "invalidated but not actually
+// re-rendered" gap painted=1 leaves, since the semantic model reads are current without a paint); each
 // callback registers cleanly and, when the SAME control also has a matching-kind setter, fires exactly
 // once on a REAL value change (docs/debugging.md §Diagnostic integrity: able to fail, not just able to
 // return PRISM_OK). A callback with no matching setter (RadioButton's `on_change`, which fires from
@@ -2122,8 +2127,9 @@ fn emitKindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void 
 /// can pass for these: `Calendar.selected_day` recolors the same digit; `Stepper.current` recolors the
 /// same circled-digit/connector glyphs; `List`/`TreeView`/`TableView` ink the selected row in
 /// `theme.color(.accent)` and nothing else. `painted == 1` (asserted unconditionally by the caller)
-/// proves subscribe+invalidate but not that the NEW value rendered, so each gets a failable check read
-/// back through `prism_tree_semantic` instead:
+/// proves subscribe+invalidate but not that the NEW value rendered, so each gets two failable checks:
+/// the surface's accent cells moved (`accentMask` — the render proof; the model reads below would pass
+/// on a stale render, 01M28T85G RISK 13), then the model read back through `prism_tree_semantic`:
 /// - `.selected_row` — exactly one direct semantic child carries `state.selected`, and it is the
 ///   changed index (`selectedRow` in the emitted preamble). Catches a stale selection left marked
 ///   (01M28KC9J: `list.zig` gained a render-time `sem_state.selected` sync to make this real).
@@ -2134,6 +2140,16 @@ fn emitKindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void 
 ///   generation panics until it does rather than emit a vacuous test.
 /// `expected` is the changed value as source text.
 fn emitRenderedValueCheck(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, expected: []const u8) !void {
+    // FIRST the render itself (the caller captured `amask_before` ahead of the change): the accent must
+    // be on the surface and must have MOVED. The semantic checks below read the model, which is current
+    // without any paint (List syncs `sem_state.selected` at invalidate time; a typed value is read live)
+    // -- so on their own they pass on a stale render; this is what fails one (01M28T85G RISK 13).
+    try raw(alloc, buf,
+        \\    const amask_after = accentMask(t);
+        \\    try testing.expect(amask_after.count > 0); // the new value is inked in the accent...
+        \\    try testing.expect(amask_after.hash != amask_before.hash); // ...and the paint MOVED -- a stale render fails here
+        \\
+    );
     switch (s.observe) {
         .glyphs => unreachable, // the caller's row-diff path
         .selected_row => try w(alloc, buf, "    try testing.expectEqual(@as(?usize, {s}), try selectedRow(t, ctrl)); // the NEW row is the one marked selected, and no other\n", .{expected}),
@@ -2186,6 +2202,7 @@ fn emitSetterRoundTrip(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
     try emitCtorSetupAndCall(alloc, buf, s, "ctrl");
     try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, {d}, {d}));\n", .{ TEST_LAYOUT_W, TEST_LAYOUT_H });
     try w(alloc, buf, "    var before: [512]u8 = undefined;\n    const blen = snapshotRows(t, {d}, &before);\n", .{TEST_LAYOUT_H});
+    if (s.observe != .glyphs) try raw(alloc, buf, "    const amask_before = accentMask(t);\n");
     if (st.kind == .child_opt) {
         try raw(alloc, buf, "    const rt_h = generated.prism_textblock_new(t, \"ZZ\", 2).?;\n");
         try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_set_{s}(ctrl, rt_h));\n", .{ s.name, st.suffix });
@@ -2220,6 +2237,7 @@ fn emitBindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spe
     try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_bind_{s}(ctrl, sig));\n", .{ s.name, b.suffix });
     try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, {d}, {d}));\n", .{ TEST_LAYOUT_W, TEST_LAYOUT_H });
     try w(alloc, buf, "    var before: [512]u8 = undefined;\n    const blen = snapshotRows(t, {d}, &before);\n", .{TEST_LAYOUT_H});
+    if (s.observe != .glyphs) try raw(alloc, buf, "    const amask_before = accentMask(t);\n");
     try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_{s}_set(sig, {s}));\n", .{ tag, changed_lit });
     try raw(alloc, buf, "    var painted: u8 = 0;\n    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));\n    try testing.expectEqual(@as(u8, 1), painted);\n");
     if (s.observe != .glyphs) {
@@ -2357,6 +2375,29 @@ pub fn writeGeneratedTestZig(alloc: std.mem.Allocator) ![]u8 {
         \\    }
         \\    try testing.expect(row > 0); // the control really exposed rows -- an empty projection proves nothing
         \\    return found;
+        \\}
+        \\/// Which cells the last paint inked in the theme's accent (fg or bg), folded to a count + an
+        \\/// order-sensitive hash of their positions: the RENDER-side proof for a control whose value only
+        \\/// recolors. The semantic read-backs above can pass on a stale render (List's `sem_state.selected`
+        \\/// syncs at invalidate time, Calendar/Stepper's typed value is read live -- neither needs a paint),
+        \\/// so a check that the accent actually MOVED on the surface is what proves the new value was
+        \\/// drawn (01M28T85G RISK 13).
+        \\const AccentMask = struct { count: usize, hash: u64 };
+        \\fn accentMask(t: ?*cabi.PrismTree) AccentMask {
+        \\    const s = &cabi.treeOf(t).?.surface.?;
+        \\    const accent = s.theme.color(.accent);
+        \\    var m = AccentMask{ .count = 0, .hash = 0xcbf29ce484222325 };
+        \\    var y: u16 = 0;
+        \\    while (y < s.h) : (y += 1) {
+        \\        var x: u16 = 0;
+        \\        while (x < s.w) : (x += 1) {
+        \\            const c = s.at(x, y);
+        \\            if (c.fg != accent and c.bg != accent) continue;
+        \\            m.count += 1;
+        \\            m.hash = (m.hash ^ (@as(u64, y) << 16 | x)) *% 0x100000001b3;
+        \\        }
+        \\    }
+        \\    return m;
         \\}
         \\
         \\

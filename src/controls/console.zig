@@ -37,6 +37,20 @@ const Theme = core.Theme;
 /// A scrollback console pane with a fixed inline ring buffer.
 /// `max_lines` = scrollback ring capacity; `line_cap` = max bytes per output line;
 /// `input_cap`  = max bytes in the input field.
+/// How many trailing bytes of `s` form an INCOMPLETE UTF-8 sequence (a lead byte still waiting for
+/// continuation bytes): 0 when `s` ends on a code-point boundary. Only the last ≤3 bytes can be one.
+fn incompleteUtf8Tail(s: []const u8) usize {
+    var back: usize = 0;
+    while (back < 3 and back < s.len) : (back += 1) {
+        const b = s[s.len - 1 - back];
+        if ((b & 0xC0) == 0x80) continue; // a continuation byte: keep looking for its lead
+        const need: usize = if (b & 0xE0 == 0xC0) 2 else if (b & 0xF0 == 0xE0) 3 else if (b & 0xF8 == 0xF0) 4 else 1;
+        const have = back + 1;
+        return if (have < need) have else 0;
+    }
+    return 0; // only continuation bytes in reach (not our partial sequence to carry) or empty
+}
+
 pub fn ConsoleTyped(
     comptime max_lines: usize,
     comptime line_cap: usize,
@@ -126,7 +140,7 @@ pub fn ConsoleTyped(
                 }
                 const avail = line_cap -| self.line_len[slot];
                 if (avail == 0) {
-                    self.flushLine();
+                    self.wrapCarryingTail(slot);
                     continue;
                 }
                 const raw_chunk = @min(remaining.len, avail);
@@ -153,7 +167,7 @@ pub fn ConsoleTyped(
                     } else {
                         // A PARTIALLY-filled slot: flush what's committed and retry into a fresh slot
                         // (a full `line_cap` of room), rather than write nothing forever.
-                        self.flushLine();
+                        self.wrapCarryingTail(slot);
                         continue;
                     }
                 }
@@ -164,6 +178,30 @@ pub fn ConsoleTyped(
             }
             self.autoFollow();
             self.control.invalidate(.visual);
+        }
+
+        /// Wrap the partial line in `slot` onto a fresh line, carrying any INCOMPLETE UTF-8 sequence at
+        /// its tail along with it. The back-off above keeps one call's `text` from splitting a code point,
+        /// but a caller streaming output in pieces (`prism_console_append`/`prism_repl_append` from a
+        /// socket read) can end one call mid-code-point and start the next on its continuation bytes —
+        /// the lead bytes must follow them to the new line, or the code point is split across two lines
+        /// (01M28T85G nit). A tail that is the WHOLE line (a degenerate `line_cap`) stays put.
+        fn wrapCarryingTail(self: *Self, slot: usize) void {
+            const line = self.lines[slot][0..self.line_len[slot]];
+            const carry = incompleteUtf8Tail(line);
+            if (carry == 0 or carry == line.len) {
+                self.flushLine();
+                return;
+            }
+            var held: [3]u8 = undefined;
+            @memcpy(held[0..carry], line[line.len - carry ..]);
+            self.line_len[slot] -= carry;
+            self.flushLine();
+            const next = self.headSlot();
+            self.lines[next] = [_]u8{0} ** line_cap;
+            @memcpy(self.lines[next][0..carry], held[0..carry]);
+            self.line_len[next] = carry;
+            self.partial = true;
         }
 
         /// Write `text` as a complete, standalone line.
@@ -509,6 +547,25 @@ test "Console: append never splits a UTF-8 code point across two scrollback line
     try testing.expectEqual(@as(usize, 2), c.lineCount());
     try testing.expectEqualStrings("abcdef", c.lineSlice(0)); // wrap landed on a clean boundary
     try testing.expectEqualStrings("\u{20AC}", c.lineSlice(1)); // the euro sign arrived WHOLE
+}
+
+test "Console: a code point split ACROSS two append calls still lands whole on one line (01M28T85G nit)" {
+    // A streaming caller (prism_console_append from a socket read) ends one call mid-"€" (E2 82 | AC).
+    // The first call's two lead bytes fit the line exactly; the continuation byte in the next call
+    // wraps — and the lead bytes must move with it.
+    var c = ConsoleTyped(4, 8, 8).init();
+    c.append("abcdef\xE2\x82");
+    c.append("\xAC!");
+    c.flushLine();
+    try testing.expectEqual(@as(usize, 2), c.lineCount());
+    try testing.expectEqualStrings("abcdef", c.lineSlice(0));
+    try testing.expectEqualStrings("\u{20AC}!", c.lineSlice(1));
+    // With room, a split across calls simply joins on the same line.
+    var d = ConsoleTyped(4, 16, 8).init();
+    d.append("ab\xE2");
+    d.append("\x82\xAC");
+    d.flushLine();
+    try testing.expectEqualStrings("ab\u{20AC}", d.lineSlice(0));
 }
 
 test "Console: append terminates (no hang) when line_cap can't hold even one code point" {

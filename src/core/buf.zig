@@ -25,7 +25,41 @@ pub fn FixedBuf(comptime cap: usize) type {
     };
 }
 
+/// Room for any `u64` in decimal (maxInt is 20 digits).
+pub const DEC_MAX = 20;
+
+/// `v` in decimal, left-padded with '0' to at least `min_width` digits (a width past `DEC_MAX` is
+/// clamped to it). Infallible by construction — the buffer holds every `u64` — so a diagnostic path
+/// formatting a number through it has no format error to swallow (docs/debugging.md §Diagnostic
+/// integrity: no fixed buffer + swallowed error on a diagnostic path).
+pub fn decimalPadded(out: *[DEC_MAX]u8, v: u64, min_width: usize) []const u8 {
+    var i: usize = DEC_MAX;
+    var x = v;
+    while (true) {
+        i -= 1;
+        out[i] = '0' + @as(u8, @intCast(x % 10));
+        x /= 10;
+        if (x == 0) break;
+    }
+    const want = @min(min_width, DEC_MAX);
+    while (DEC_MAX - i < want) {
+        i -= 1;
+        out[i] = '0';
+    }
+    return out[i..];
+}
+
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
+test "decimalPadded: pads, never truncates, and holds maxInt(u64)" {
+    const testing = std.testing;
+    var b: [DEC_MAX]u8 = undefined;
+    try testing.expectEqualStrings("0007", decimalPadded(&b, 7, 4));
+    try testing.expectEqualStrings("2026", decimalPadded(&b, 2026, 4));
+    try testing.expectEqualStrings("12345", decimalPadded(&b, 12345, 2)); // wider than the pad: whole
+    try testing.expectEqualStrings("0", decimalPadded(&b, 0, 0));
+    try testing.expectEqualStrings("18446744073709551615", decimalPadded(&b, std.math.maxInt(u64), 0));
+}
+
 test "FixedBuf: appends bytes + numbers, then clamps at capacity" {
     const testing = std.testing;
     var b = FixedBuf(8){};

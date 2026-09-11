@@ -6,12 +6,11 @@
 // adapter exactly like class B/D, reusing `items_struct`'s per-field conversion BY HAND (title: str,
 // content: child) since Section's shape matches PropertyRow/TabPage's exactly.
 //
-// KNOWN BUG WORKED AROUND, NOT FIXED (session-rag findings 20260626080253/080458): `Accordion.init` sets
-// `sec._accordion = &acc` where `acc` is the function's OWN by-value-return local -- the returned
-// Accordion settles at a DIFFERENT address once copied into `node.body.accordion`, so every section's
-// `_accordion` back-pointer dangles unless fixed up. We re-point it at the real, stable storage right
-// after construction -- the exact `TreeItem.fixup()` self-referential-pointer pattern this file's sibling
-// `treeview.zig.txt` already uses for the same reason.
+// THE BACK-POINTER (session-rag findings 20260626080253/080458): `Accordion.init` returns by value, so the
+// `sec._accordion` it stores points into its own dead frame once the value settles in `node.body.accordion`.
+// The core re-seats it on every `children()` walk (01M28T85G), which covers everything after the first
+// layout; the one re-point below covers a caller that drives a header verb (`prism_control_invoke`) or key
+// before any layout has walked the tree.
 //
 // `PrismSectionDesc` is generated from spec.zig's `accordion` ctor row, never declared here (01M28HAJA).
 pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const PrismSectionDesc, sections_n: usize, single_expand: u8) callconv(.c) ?*cabi.PrismControl {
@@ -66,8 +65,8 @@ pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const Prism
         return null;
     };
     node.* = .{ .kind = .accordion, .tree = tree, .body = .{ .accordion = prism.Accordion.init(secs, single_expand != 0) } };
-    // The fixup (see this file's header comment): re-point every section's `_accordion` at the REAL,
-    // stable `node.body.accordion` now that the value has settled at its final address.
+    // See this file's header comment: seat every section's `_accordion` at the REAL, stable
+    // `node.body.accordion` before any verb can reach a header.
     for (node.body.accordion.sections) |*sec| sec._accordion = &node.body.accordion;
     cabi.seedBuiltins(node);
     node.control().ctx = node;

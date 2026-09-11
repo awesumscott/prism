@@ -345,6 +345,10 @@ pub const TabControl = struct {
         const n = @min(self.pages.len, MAX_TAB_TITLES);
         // Rebuild the tab-title stubs (role=.button, name=title, state.selected, actions=[{scroll}]).
         // This mirrors widgetFn's title_cache repacking — const-cast, single-threaded semantic-walk safe.
+        // Rebuilding at the walked address is also what keeps `sem_all`'s self-pointers valid across a
+        // move of the TabControl (01M28T85G BUG 6 audit). The stubs are born CLEAN: they draw nothing
+        // (the strip is this control's own render), and a stub re-derived dirty on every `children()` call
+        // made any tree holding a TabControl read as permanently dirty to the frame scheduler.
         for (self.pages[0..n], 0..) |p, i| {
             self.sem_tabs[i] = Control{
                 .vtable = &tab_stub_vtable,
@@ -352,6 +356,9 @@ pub const TabControl = struct {
                 .name = p.title,
                 .sem_state = .{ .selected = (i == sel) },
                 .actions = &tab_scroll_action,
+                .needs_measure = false,
+                .needs_arrange = false,
+                .needs_render = false,
             };
         }
         // Build sem_all: tab stubs first, then the selected page's content.
@@ -533,6 +540,23 @@ test "TabControl: children() returns tab stubs + the selected page" {
     const kids1 = tc.control.vtable.children(&tc.control);
     try testing.expectEqual(@as(usize, 3), kids1.len);
     try testing.expectEqual(&b.control, kids1[2]); // now page B at the last slot
+}
+
+test "TabControl: after the first paint an untouched tree is IDLE -- re-derived tab stubs are born clean (01M28T85G BUG 6 audit)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var tc = TabControl.init(&.{
+        .{ .title = "A", .content = &a.control },
+        .{ .title = "B", .content = &b.control },
+    });
+    var s = try Surface.init(testing.allocator, 20, 4);
+    defer s.deinit(testing.allocator);
+    var sched = @import("../scheduling/scheduler.zig").Scheduler.init(&tc.control);
+    const area = Rect{ .x = 0, .y = 0, .w = 20, .h = 4 };
+    try testing.expect(sched.frame(&s, area)); // first frame paints
+    try testing.expect(!sched.frame(&s, area)); // nothing changed ⇒ idle (was: every frame repainted)
+    tc.setSelected(1);
+    try testing.expect(sched.frame(&s, area)); // a real change still paints
 }
 
 test "TabControl: Left/Right switch the selected tab (clamped, no wrap)" {

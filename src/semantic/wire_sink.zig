@@ -241,21 +241,32 @@ pub const SemanticWire = struct {
     /// can tell "this tree is honestly verb-less" from "this tree's author forgot an id".
     pub const FLAG_BAD_ID: u8 = 1 << 1;
 
+    /// The stream's format version, carried IN the stream (byte 1 = `VERSION_BYTE`). Bump it with ANY
+    /// change to the per-event layout below.
+    pub const WIRE_VERSION: u8 = 1;
+    /// Byte 1 of every stream: the version with the high bit set. The high bit is what makes a reader
+    /// FAIL CLOSED across a layout change in both directions: a current reader rejects any version byte
+    /// but its own (`Reader.bad_version`), and a reader written before the stream carried a version reads
+    /// byte 1 as the first event's `kind`, where no `EventKind` has ever had — or will have — the high
+    /// bit, so its first decode fails instead of misparsing the stream (01M28T85G RISK 12).
+    pub const VERSION_BYTE: u8 = 0x80 | WIRE_VERSION;
+
     /// Serialize the buffered events into `out` as a compact byte stream the transport pages. Layout:
-    ///   [flags:u8] then, per event:
+    ///   [flags:u8][version:u8 = VERSION_BYTE] then, per event:
     ///   [kind:u8][role:u8][state:u8][name_len:u8][name…][id_len:u8][id…][value_len:u8][value…]
     ///   [verb_count:u8][verb:u8…][value_tag:u8][value_payload…]
     /// (tomb/close carry name_len=0, id_len=0, value_len=0, verb_count=0, value_tag=0/none). The
     /// `value_tag` byte (`ValueTag`) selects the typed-value payload shape: `none` = no payload;
     /// `date` = `[year_lo][year_hi][month][day]` (4 bytes, year little-endian u16); `index` =
-    /// `[index:u32 LE][count:u32 LE][label_len:u8][label…]`; `text` = `[len:u8][bytes…]`. This is a
-    /// POSITIONAL per-event layout, versioned with its producer/consumer — not independently forward-
-    /// compatible field-by-field (only the leading `flags` byte is designed as an extensible bitset any
-    /// reader can consult without knowing every bit). Every consumer in this tree is updated in the same
-    /// commit that adds a field here; there is no standing cross-version wire contract to preserve
-    /// beyond it. The leading `flags` byte surfaces truncation
-    /// (`FLAG_TRUNCATED` ⇒ the projection overflowed a bound and the tail was clamped) and the id
-    /// authoring gate (`FLAG_BAD_ID`) so the reader learns of a silent drop. Returns the byte count
+    /// `[index:u32 LE][count:u32 LE][label_len:u8][label…]`; `text` = `[len:u8][bytes…]`.
+    /// VERSIONING (the contract c-abi.md §10 states for the C ABI's `prism_tree_semantic`): the per-event
+    /// layout is POSITIONAL, so it is not forward-compatible field by field — instead the stream names its
+    /// own layout in the version byte, and a layout change bumps `WIRE_VERSION`. A reader that meets a
+    /// version it doesn't know rejects the whole stream (fail-closed), never "best effort"; an older
+    /// reader that predates the version byte fails closed too (see `VERSION_BYTE`). Only the leading
+    /// `flags` byte is an extensible bitset a reader may consult without knowing every bit. It surfaces
+    /// truncation (`FLAG_TRUNCATED` ⇒ the projection overflowed a bound and the tail was clamped) and the
+    /// id authoring gate (`FLAG_BAD_ID`) so the reader learns of a silent drop. Returns the byte count
     /// written, clamped to `out.len` — a stream longer than one chunk is the wire's to page (it serializes
     /// once, then ships windows of the result). The crucial property: this only ever writes events the
     /// projection RECORDED, so a redacted subtree's bytes are absent because they were never `open`ed
@@ -276,6 +287,7 @@ pub const SemanticWire = struct {
             }
         }.b;
         put(out, &w, 0); // flags byte placeholder — finalized at out[0] once `trunc` is known
+        put(out, &w, VERSION_BYTE);
         for (self.events[0..self.n]) |e| {
             put(out, &w, @intFromEnum(e.kind));
             put(out, &w, @intFromEnum(e.role));
@@ -339,7 +351,7 @@ pub const SemanticWire = struct {
     /// The serialized length WITHOUT a clamp — what the transport needs to size its paging. Same layout
     /// as `serialize` (incl. the leading flags byte), computed not written.
     pub fn serializedLen(self: *const SemanticWire) usize {
-        var w: usize = 1; // the leading flags byte
+        var w: usize = 2; // the leading flags + version bytes
         for (self.events[0..self.n]) |e| {
             w += 4; // kind, role, state, name_len
             w += @min(e.name.len, 255);
@@ -396,25 +408,33 @@ pub const Reader = struct {
     /// True iff the producer refused an id authoring defect (`FLAG_BAD_ID`): an actable node's verbs
     /// were withheld for want of a usable id, or an oversize id was dropped.
     bad_id: bool = false,
+    /// True iff the stream's version byte is missing or isn't `SemanticWire.VERSION_BYTE` — a layout this
+    /// reader doesn't know. The whole stream is rejected: `next` yields nothing and `pos` stays short of
+    /// the end, so a full-decode check (`pos == buf.len`) fails too (01M28T85G RISK 12).
+    bad_version: bool = false,
 
     pub fn init(buf: []const u8) Reader {
-        // Consume the leading flags byte (see SemanticWire.serialize). An empty stream has no header — then
-        // there were no events and nothing was truncated, so the flags stay false and `pos` stays 0.
+        // Consume the leading flags + version bytes (see SemanticWire.serialize). An empty stream has no
+        // header — then there were no events and nothing was truncated, so the flags stay false and `pos`
+        // stays 0 (== len: trivially fully decoded).
         if (buf.len == 0) return .{ .buf = buf };
+        const flags = buf[0];
+        if (buf.len < 2 or buf[1] != SemanticWire.VERSION_BYTE) return .{ .buf = buf, .bad_version = true };
         return .{
             .buf = buf,
-            .pos = 1,
-            .truncated = (buf[0] & SemanticWire.FLAG_TRUNCATED) != 0,
-            .bad_id = (buf[0] & SemanticWire.FLAG_BAD_ID) != 0,
+            .pos = 2,
+            .truncated = (flags & SemanticWire.FLAG_TRUNCATED) != 0,
+            .bad_id = (flags & SemanticWire.FLAG_BAD_ID) != 0,
         };
     }
 
-    /// Decode the next event, or null at end / on a truncated record. An `id_len` over `ID_MAX` is a
-    /// malformed record (no honest producer emits one — see the open() gate), so it fails the decode
-    /// exactly like a garbage enum tag: fail-closed, never "best effort". The returned `Event.verbs`
-    /// points into this reader's own `verb_scratch`, so consume it before the next `next()`; `name`/`id`
-    /// point into the source buffer.
+    /// Decode the next event, or null at end / on a truncated record / on an unknown stream version. An
+    /// `id_len` over `ID_MAX` is a malformed record (no honest producer emits one — see the open() gate),
+    /// so it fails the decode exactly like a garbage enum tag: fail-closed, never "best effort". The
+    /// returned `Event.verbs` points into this reader's own `verb_scratch`, so consume it before the next
+    /// `next()`; `name`/`id` point into the source buffer.
     pub fn next(self: *Reader) ?Event {
+        if (self.bad_version) return null;
         if (self.pos + 4 > self.buf.len) return null;
         const kind = checkedEnum(EventKind, self.buf[self.pos]) orelse return null;
         const role = checkedEnum(Role, self.buf[self.pos + 1]) orelse return null;
@@ -799,13 +819,53 @@ test "SemanticWire id gate: an oversize id is dropped whole (never truncated) an
     // header + one event whose id_len says ID_MAX+1.
     var crafted = [_]u8{0} ** 16;
     crafted[0] = 0; // flags
-    crafted[1] = @intFromEnum(EventKind.open);
-    crafted[2] = @intFromEnum(Role.button);
-    crafted[3] = 0; // state
-    crafted[4] = 0; // name_len
-    crafted[5] = ID_MAX + 1; // id_len over the bound ⇒ malformed
+    crafted[1] = SemanticWire.VERSION_BYTE; // a CURRENT stream — so the id bound, not the version, is what fails
+    crafted[2] = @intFromEnum(EventKind.open);
+    crafted[3] = @intFromEnum(Role.button);
+    crafted[4] = 0; // state
+    crafted[5] = 0; // name_len
+    crafted[6] = ID_MAX + 1; // id_len over the bound ⇒ malformed
     var rd = Reader.init(&crafted);
+    try testing.expect(!rd.bad_version);
     try testing.expect(rd.next() == null);
+    // Positive twin: the same record with a legal id_len (0) decodes, proving the None above was the id.
+    crafted[6] = 0;
+    var ok_rd = Reader.init(&crafted);
+    try testing.expect(ok_rd.next() != null);
+}
+
+test "SemanticWire version byte: a reader FAILS CLOSED on any layout it doesn't know -- older, newer, or no version at all (01M28T85G RISK 12)" {
+    var b = TextBlock.init("Run");
+    b.control.role = .button;
+    b.control.name = "Run";
+    var sink = SemanticWire{};
+    semanticView(&b.control, .{ .host_focused = true }, &sink);
+    var buf: [64]u8 = undefined;
+    const n = sink.serialize(&buf);
+    try testing.expectEqual(SemanticWire.VERSION_BYTE, buf[1]);
+    var good = Reader.init(buf[0..n]);
+    while (good.next()) |_| {}
+    try testing.expectEqual(n, good.pos); // the current layout decodes whole
+
+    // A NEWER producer (next version byte) — rejected wholesale, and a full-decode check fails.
+    buf[1] = 0x80 | (SemanticWire.WIRE_VERSION + 1);
+    var newer = Reader.init(buf[0..n]);
+    try testing.expect(newer.bad_version);
+    try testing.expect(newer.next() == null);
+    try testing.expect(newer.pos != n);
+
+    // A stream in the layout BEFORE the version byte existed ([flags][events…]) — rejected, not misparsed.
+    var old_shape: [64]u8 = undefined;
+    old_shape[0] = buf[0];
+    @memcpy(old_shape[1 .. n - 1], buf[2..n]);
+    var older = Reader.init(old_shape[0 .. n - 1]);
+    try testing.expect(older.bad_version);
+    try testing.expect(older.next() == null);
+
+    // …and a reader that PREDATES the version byte reads byte 1 as an event kind: no EventKind has the
+    // high bit, so its very first decode fails closed on a current stream.
+    inline for (@typeInfo(EventKind).@"enum".fields) |f| comptime std.debug.assert(f.value & 0x80 == 0);
+    try testing.expect(checkedEnum(EventKind, SemanticWire.VERSION_BYTE) == null);
 }
 
 test "streamIdsUnique: duplicate open-event ids reject the stream; distinct ids pass" {

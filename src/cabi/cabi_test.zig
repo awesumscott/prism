@@ -2344,6 +2344,335 @@ test "ContextMenu cascade: per-child cap attenuation is baked in at construction
     try testing.expectEqual(@as(u8, 0), out_fired);
 }
 
+// ── review-3 fixes (01M28T85G) ────────────────────────────────────────────────────────────────────
+
+test "ContextMenu cascade: a REOPENED child keeps its Node-owned control fields -- ctx, name, actions (01M28T85G BUG 3)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Edit", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Undo", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 1 },
+        .{ .label_ptr = "Redo", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 1 },
+    };
+    const root = generated.prism_contextmenu_new(t, &items, items.len).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 0, 0));
+    const child = generated.prism_contextmenu_open_submenu(root, null, 0).?;
+    // A binding adopts the child once (c-abi.md §9b): a name, a user pointer, a caller action.
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_name(child, "Sub", 3));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(child, @intFromEnum(prism.Verb.invoke), 0, countingCb));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(child, 1)); // highlight "Redo"
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_close_submenu(root));
+
+    const again = generated.prism_contextmenu_open_submenu(root, null, 0).?;
+    try testing.expectEqual(child, again);
+    const node = cabi.nodeOf(again).?;
+    // Every Node-owned field survives the reopen -- a re-init used to null `ctx` (the trampoline's only
+    // way back to the Node) and drop the name and the action slot the caller registered.
+    try testing.expectEqual(@as(?*anyopaque, node), node.control().ctx);
+    try testing.expectEqualStrings("Sub", node.control().name);
+    try testing.expectEqual(@as(usize, 1), node.control().actions.len);
+    g_invoke_hits = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(again, @intFromEnum(prism.Verb.invoke), null, 0));
+    try testing.expectEqual(@as(u32, 1), g_invoke_hits);
+    // What a reopen DOES reset: the highlight is back on the first row, as for a fresh open.
+    var hi: u32 = 99;
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_highlight(again, &hi));
+    try testing.expectEqual(@as(u32, 0), hi);
+}
+
+test "ContextMenu cascade child and the Repl-owned popup are born parented -- no layout ctor can adopt them (01M28T85G BUG 7)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Edit", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Undo", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 1 },
+    };
+    const root = generated.prism_contextmenu_new(t, &items, items.len).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 0, 0));
+    const child = generated.prism_contextmenu_open_submenu(root, null, 0).?;
+    const kids = [_]?*PrismControl{child};
+    try testing.expect(generated.prism_stackpanel_new(t, 0, &kids, kids.len) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+
+    const repl = generated.prism_repl_new(t).?;
+    const Impl = struct {
+        fn cb(_: ?*PrismControl, _: ?[*]const u8, _: usize, sink: ?*cabi.PrismStrSink, _: ?*anyopaque) callconv(.c) u8 {
+            _ = cabi.prism_strsink_push(sink, "one", 3);
+            return 1;
+        }
+    };
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_on_candidates(repl, Impl.cb));
+    const popup = generated.prism_repl_popup(repl).?;
+    const pkids = [_]?*PrismControl{popup};
+    try testing.expect(generated.prism_stackpanel_new(t, 0, &pkids, pkids.len) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+}
+
+/// The fg of the menu row at surface row `y` (its first interior cell) — the highlight is inked in the
+/// theme accent, so this reads which row the LAST PAINT highlighted.
+fn menuRowFg(t: ?*PrismTree, x: u16, y: u16) prism.Color {
+    return cabi.treeOf(t).?.surface.?.at(x, y).fg;
+}
+
+test "ContextMenu: a highlight move alone repaints -- the entry's own invalidation reaches the frame (01M28T85G RISK 11)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const base = generated.prism_textblock_new(t, "base", 4).?;
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Cut", .label_len = 3, .cap = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Copy", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
+    };
+    const menu = generated.prism_contextmenu_new(t, &items, items.len).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, base, 20, 6));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(menu, 2, 1));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    const accent = cabi.treeOf(t).?.surface.?.theme.color(.accent);
+    try testing.expectEqual(accent, menuRowFg(t, 3, 2)); // row 0 ("Cut") highlighted
+    try testing.expect(menuRowFg(t, 3, 3) != accent);
+
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(menu, 1));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted); // the move alone dirties the frame (was: 0, stale highlight)
+    try testing.expectEqual(accent, menuRowFg(t, 3, 3)); // the highlight MOVED on the surface
+    try testing.expect(menuRowFg(t, 3, 2) != accent);
+}
+
+test "OverlayLayer: a headless frame polled during a run can't steal the loop's change, and the running loop's bounds win (01M28T85G RISK 10)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const base = generated.prism_textblock_new(t, "base", 4).?;
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Cut", .label_len = 3, .cap = 0, .is_separator = 0, .depth = 0 },
+    };
+    const menu = generated.prism_contextmenu_new(t, &items, items.len).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, base, 10, 4));
+    // Simulate `prism_tree_run` being up: its loop has published an 80x30 terminal and seen the layer.
+    tree.running = true;
+    defer tree.running = false;
+    tree.overlay.bounds = .{ .w = 80, .h = 30 };
+    var loop_seen: u32 = 0;
+    _ = tree.overlay.changedSince(&loop_seen);
+    // A host's on_tick opens a menu far to the right, then polls the headless seam.
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(menu, 60, 20));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, base, 10, 4)); // a headless poll mid-run
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    // The loop still sees the open (it had its own generation, not a shared bit the frame just cleared)…
+    try testing.expect(tree.overlay.changedSince(&loop_seen));
+    // …and the menu clamped against the LIVE 80x30 surface, not the 10x4 headless one.
+    const r = tree.overlay.entries[0].rect;
+    try testing.expectEqual(@as(u16, 60), r.x);
+    try testing.expectEqual(@as(u16, 20), r.y);
+    try testing.expectEqual(prism.Size{ .w = 80, .h = 30 }, tree.overlay.bounds.?);
+}
+
+test "ContextMenu owns the keyboard as the top overlay entry: Down/Right/Enter/Escape through prism_tree_key, caps via set_invoke_caps (01M28T85G RISK 9)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const base_btn = generated.prism_button_new(t, "Base", 4).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(base_btn, @intFromEnum(prism.Verb.invoke), 0, countingCb));
+    var focus_items = [_]?*PrismControl{base_btn};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &focus_items, 1));
+    // 0 Open(leaf) 1 More(branch, cap 7) -> 2 Deep(leaf, cap 7)
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Open", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "More", .label_len = 4, .cap = 7, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Deep", .label_len = 4, .cap = 7, .is_separator = 0, .depth = 1 },
+    };
+    const root = generated.prism_contextmenu_new(t, &items, items.len).?;
+    var fired: u32 = 999;
+    const Impl = struct {
+        fn cb(_: ?*PrismControl, index: u32, ctx: ?*anyopaque) callconv(.c) void {
+            const p: *u32 = @ptrCast(@alignCast(ctx.?));
+            p.* = index;
+        }
+    };
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_on_invoke(root, Impl.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_user(root, &fired));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, base_btn, 40, 20));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 2, 2));
+    var consumed: u8 = 0;
+    const key = struct {
+        fn press(tt: ?*PrismTree, k: u32) !u8 {
+            var c: u8 = 0;
+            try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(tt, k, &c));
+            return c;
+        }
+    }.press;
+    // Down moves the MENU's highlight; the base button behind it sees nothing.
+    try testing.expectEqual(@as(u8, 1), try key(t, 0xF003));
+    var hi: u32 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_highlight(root, &hi));
+    try testing.expectEqual(@as(u32, 1), hi);
+    // Right on the cap-7 branch without the cap: nothing opens (still consumed — the menu owns the key).
+    try testing.expectEqual(@as(u8, 1), try key(t, 0xF005));
+    try testing.expectEqual(@as(usize, 1), tree.overlay.count);
+    // Grant the keyboard cap 7, then Right opens the branch's child and it becomes the key owner.
+    const held = [_]u16{7};
+    try testing.expectEqual(PRISM_OK, generated.prism_control_set_invoke_caps(root, &held, held.len));
+    try testing.expectEqual(@as(u8, 1), try key(t, 0xF005));
+    try testing.expectEqual(@as(usize, 2), tree.overlay.count);
+    // Escape closes ONLY the child (the root is the top again) — and does not reach the base button.
+    g_invoke_hits = 0;
+    try testing.expectEqual(@as(u8, 1), try key(t, 0x1B));
+    try testing.expectEqual(@as(usize, 1), tree.overlay.count);
+    // Re-enter and fire the deep leaf with Enter: on_invoke reports its flat index and the WHOLE cascade closes.
+    try testing.expectEqual(@as(u8, 1), try key(t, 0xF005));
+    try testing.expectEqual(@as(u8, 1), try key(t, '\r'));
+    try testing.expectEqual(@as(u32, 2), fired);
+    try testing.expectEqual(@as(usize, 0), tree.overlay.count);
+    try testing.expectEqual(@as(u32, 0), g_invoke_hits); // nothing leaked to the base button
+    // With the menu gone, Enter reaches the focused base button again.
+    consumed = try key(t, '\r');
+    try testing.expectEqual(@as(u32, 1), g_invoke_hits);
+}
+
+test "ContextMenu: a level whose semantic face would silently drop rows or labels is PRISM_ERR_ARG, the root included (01M28T85G RISK 16)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    // 65 root rows (the semantic face holds 64): was accepted, with row 65 silently missing from the face.
+    var rows65: [65]generated.PrismMenuItemDesc = undefined;
+    for (&rows65) |*d| d.* = .{ .label_ptr = "k", .label_len = 1, .cap = 0, .is_separator = 0, .depth = 0 };
+    try testing.expect(generated.prism_contextmenu_new(t, &rows65, rows65.len) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    try testing.expect(generated.prism_contextmenu_new(t, &rows65, 64) != null); // exactly the cap: fine
+    // Labels past the name arena (64 rows x 65 bytes > 4096) on one level.
+    const long = "x" ** 65;
+    var fat: [64]generated.PrismMenuItemDesc = undefined;
+    for (&fat) |*d| d.* = .{ .label_ptr = long, .label_len = long.len, .cap = 0, .is_separator = 0, .depth = 0 };
+    try testing.expect(generated.prism_contextmenu_new(t, &fat, fat.len) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    // A separator row costs nothing in the face: 64 rows + separators still fit.
+    var with_sep: [66]generated.PrismMenuItemDesc = undefined;
+    for (&with_sep, 0..) |*d, i| d.* = .{ .label_ptr = "k", .label_len = 1, .cap = 0, .is_separator = @intFromBool(i % 33 == 32), .depth = 0 };
+    try testing.expect(generated.prism_contextmenu_new(t, &with_sep, with_sep.len) != null);
+}
+
+test "Repl: a FOCUSED Repl gets Tab through prism_tree_key, and a bottom-row Repl's popup opens ABOVE its input row, on the surface (01M28T85G RISK 14)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const h = generated.prism_repl_new(t).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_on_candidates(h, oneCandidateCb));
+    var focus_items = [_]?*PrismControl{h};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &focus_items, 1));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 8)); // the Repl fills the surface
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\t', &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    const repl_node = cabi.nodeOf(h).?;
+    try testing.expect(repl_node.body.repl.isPopupOpen()); // Tab reached the Repl (was: eaten by the ring)
+    const r = tree.overlay.entries[0].rect;
+    try testing.expect(r.y + r.h <= 7); // wholly above the input row (row 7)…
+    try testing.expect(r.y + r.h <= 8); // …and on the 8-row surface, not below it
+}
+
+/// Candidates for the Repl popup-lifecycle tests below: one fixed row, so a Tab always opens the popup.
+fn oneCandidateCb(_: ?*PrismControl, _: ?[*]const u8, _: usize, sink: ?*cabi.PrismStrSink, _: ?*anyopaque) callconv(.c) u8 {
+    _ = cabi.prism_strsink_push(sink, "alpha", 5);
+    return 1;
+}
+
+test "Repl popup: unwiring the seam while the popup is open is a COMPLETE close -- after a re-wire the next key reaches the Console (01M28T85G BUG 5)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const h = generated.prism_repl_new(t).?;
+    const repl_node = cabi.nodeOf(h).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_on_candidates(h, oneCandidateCb));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, '\t', &consumed));
+    try testing.expect(repl_node.body.repl.isPopupOpen());
+
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_on_candidates(h, null)); // unwire while open
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_on_candidates(h, oneCandidateCb)); // re-wire
+    try testing.expect(!repl_node.body.repl.isPopupOpen());
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, 'a', &consumed));
+    try testing.expectEqualStrings("a", repl_node.body.repl.console.inputSlice()); // not swallowed by an invisible popup
+}
+
+test "Repl popup: a generic prism_tree_overlay_pop is a complete close -- the next key reaches the Console; Tab-then-Escape still closes via the Repl (01M28TBWV)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const h = generated.prism_repl_new(t).?;
+    const repl_node = cabi.nodeOf(h).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_on_candidates(h, oneCandidateCb));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, '\t', &consumed));
+    try testing.expect(repl_node.body.repl.isPopupOpen());
+
+    // The negative: a host's generic pop (its own Escape policy) closes the popup completely.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_pop(t));
+    try testing.expect(!repl_node.body.repl.isPopupOpen());
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, 'a', &consumed));
+    try testing.expectEqualStrings("a", repl_node.body.repl.console.inputSlice());
+
+    // The positive: the Repl's own Escape path still closes it, and leaves the input untouched.
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, '\t', &consumed));
+    try testing.expect(repl_node.body.repl.isPopupOpen());
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, 0x1B, &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    var empty: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_is_empty(t, &empty));
+    try testing.expectEqual(@as(u8, 1), empty);
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, 'b', &consumed));
+    try testing.expectEqualStrings("ab", repl_node.body.repl.console.inputSlice());
+}
+
+/// Parse `#define <name> <digits>u` out of the committed header text.
+fn headerDefine(header: []const u8, comptime name: []const u8) !u32 {
+    const key = "#define " ++ name ++ " ";
+    const at = std.mem.indexOf(u8, header, key) orelse return error.MissingDefine;
+    var p = at + key.len;
+    while (p < header.len and header[p] == ' ') p += 1;
+    const start = p;
+    while (p < header.len and std.ascii.isDigit(header[p])) p += 1;
+    return std.fmt.parseInt(u32, header[start..p], 10);
+}
+
+test "cabi: include/prism_c.h's PRISM_ABI_MAJOR/MINOR agree with prism_abi_version (01M28T85G BUG 8)" {
+    // The header is what a C/C# caller compiles against; the library is what it links. Nothing tied the
+    // two -- the header said minor 0 while the library reported 1. This reads the COMMITTED header (the
+    // cabi-check keeps it byte-equal to the generator's output) and fails the build on any disagreement.
+    const header = @embedFile("prism_c_h");
+    try testing.expectEqual(cabi.PRISM_ABI_MAJOR, try headerDefine(header, "PRISM_ABI_MAJOR"));
+    try testing.expectEqual(cabi.PRISM_ABI_MINOR, try headerDefine(header, "PRISM_ABI_MINOR"));
+    try testing.expectEqual(cabi.PRISM_SEM_WIRE_VERSION, try headerDefine(header, "PRISM_SEM_WIRE_VERSION"));
+}
+
+test "Repl.on_candidates: unwiring the seam from INSIDE its own callback is PRISM_ERR_STATE and the Tab survives (01M28T85G BUG 4) [crash-red]" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const h = generated.prism_repl_new(t).?;
+    const State = struct {
+        var unwire_status: i32 = PRISM_OK;
+    };
+    const Impl = struct {
+        fn cb(control: ?*PrismControl, _: ?[*]const u8, _: usize, sink: ?*cabi.PrismStrSink, _: ?*anyopaque) callconv(.c) u8 {
+            State.unwire_status = generated.prism_repl_on_candidates(control, null);
+            _ = cabi.prism_strsink_push(sink, "one", 3);
+            return 1;
+        }
+    };
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_on_candidates(h, Impl.cb));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, '\t', &consumed));
+    try testing.expectEqual(PRISM_ERR_STATE, State.unwire_status); // the seam cannot be torn down mid-call
+    try testing.expect(cabi.nodeOf(h).?.body.repl.isPopupOpen()); // …so this Tab's result still shows
+}
+
 // ── PrismStrSink (01M28J4W2, c-abi.md §4a) ──────────────────────────────────────────────────────────
 
 test "PrismStrSink: push outside its callback window is PRISM_ERR_STATE, including after the window closes" {

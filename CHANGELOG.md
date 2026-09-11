@@ -274,6 +274,62 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
     `scripts/cache-dir.sh`. Gate: `zig build test` (incl. `cabi-check`) 1631/1631, `x86_64-windows-gnu`
     cross-build clean, `dotnet test bindings/csharp/Prism.Tests` 63/63.
 
+- **Review 3 of the overlay/typed-value batch: 7 bugs, 8 risks, the nits, and DatePicker's typed date**
+  (01M28T85G, with 01M28TBWV; c-abi.md §3a/§9a/§9b/§10, rendering-projections.md §3a). `PRISM_ABI_MINOR`
+  1→2. Every bug got a test that failed on the unfixed tree first (two of them crashed it).
+  - **Open-state is overlay membership, for every popup** (01M28TBWV, subsuming BUG 5). `CompletionPopup`
+    and `Popup` lose their `open` flags (and `hide`/`onEscape`); `OverlayLayer.contains` is the answer,
+    `Repl.isPopupOpen` reads it. A host's generic `prism_tree_overlay_pop`, an unwire, a clear — every
+    close is whole, so a Repl no longer routes keys to a popup that is no longer on screen.
+  - **The run loops route keys the way `prism_tree_key` does, and a ContextMenu owns the keyboard**
+    (RISK 9). One rule, `OverlayLayer.routeKey`/`prism.routeLoopKey`, in `prism_tree_key` and both
+    terminal loops: the top entry with an `on_key` takes every key exclusively. ContextMenu gains a real
+    generic `on_key` (Up/Down, Enter/Space fire-or-enter, Right enters, Left/Escape close a level, a
+    fired leaf closes the cascade) with its keyboard context (`layer`, `parent_menu`, `invoke_caps`,
+    `bounds`, a `Submenu` storage hook; `ContextMenu.Cascade(n)` for a Zig host). The C ABI arms every
+    menu Node, and `prism_control_set_invoke_caps` now takes a ContextMenu. Escape with a menu open used
+    to reach the ring and quit the app. Also fixed: `onKeyInOverlay` matched Right as 0xF004 (the
+    decoder's LEFT) and Left as 0xF001 (no key).
+  - **The overlay's changes are per consumer** (RISK 10/11). `OverlayLayer.dirty` became a generation
+    each consumer reads with its own `seen` (`changedSince`), folding an entry's own invalidation in, so a
+    headless `prism_tree_frame` can't steal a running loop's open/close and a menu highlight move repaints.
+    The running loop publishes its surface as `OverlayLayer.bounds`, which `prism_contextmenu_open`/
+    `_open_submenu` and the Repl popup size against.
+  - **C ABI cascade** (BUG 3, BUG 7, RISK 16, contextmenu.zig.txt). A reopen resets the child
+    (`ContextMenu.resetForOpen`) instead of re-initializing it — it had nulled `ctx`, so a reopened
+    child's `prism_control_invoke` panicked. Cascade children and the Repl's popup are born `parented`. A
+    level whose semantic face would drop rows or labels (`ContextMenu.semFaceFits`) is `PRISM_ERR_ARG`,
+    the root included. The export and the keyboard share one open path (`openSubmenuOf`).
+  - **ContextMenu is a movable value** (BUG 6). Its semantic stubs are derived at the walked address on
+    every `children()` call, so `init` by value (the gallery, the C ABI) no longer leaves self-pointers
+    into a dead frame; the C ABI's fix-up is gone. Audit of the same class: TabControl and DatePicker
+    already derived per call (TabControl's re-derived stubs were born dirty, so a tree holding one never
+    went idle — now born clean); TreeItem's construct-then-`fixup` became derive-per-call; Accordion
+    re-seats its sections' back-pointer on every walk.
+  - **Repl** (BUG 4, RISK 14). The Tab re-reads the seam after `on_candidates` (a re-entrant unwire used
+    to panic), and `prism_repl_on_candidates` is `PRISM_ERR_STATE` from inside the callback. A focused
+    Repl gets Tab before the ring cycles focus (`Control.wants_tab`), so completion works in
+    `prism_tree_run`; the popup opens above the input row when it wouldn't fit below.
+  - **Semantic** (BUG 2, RISK 12, RISK 15, the DatePicker ruling). Both human sinks narrate a typed date
+    and index in full (the date went through a buffer one byte short and always read `<date>`), with no
+    fixed buffer whose format error could be swallowed (`core.decimalPadded`), no `index + 1` overflow,
+    and the A11yReader owns its copy of a typed label/text. The stream carries its own format version
+    (byte 1 = `0x80 | WIRE_VERSION`; `Reader.bad_version`): any reader fails closed on a layout it
+    doesn't know, including readers older than the version byte. DatePicker's own node carries its date.
+  - **ABI version honesty** (BUG 8). The header said minor 0 while the library said 1; a test now
+    reads the committed header (embedded via build.zig) and fails on any disagreement, including the new
+    `PRISM_SEM_WIRE_VERSION`. The major-2 note no longer calls `depth` a layout change.
+  - **Proving the render** (RISK 13). A recolor-only control's generated setter/bind test first asserts
+    the surface's accent cells moved (`accentMask`), since its semantic read-back is current with no paint.
+  - Nits: Console carries a code point split across two `append` calls onto one line; the duplicated
+    `openSubmenu` comment; c-abi.md's stale "TreeView's parse is lax".
+  - Sabotage proofs (rule 5), each re-run then reverted: List painting a stuck selection fails the
+    generated bind test at the accent-moved check; disabling the entry-dirt fold fails both RISK 11 tests;
+    TabControl stubs born dirty fail its idle test; a ContextMenu without `on_key` plus fall-through
+    routing fails all three RISK 9 tests. Gate: `zig build test` (incl. `cabi-check`) 1660/1660,
+    `x86_64-windows-gnu` cross-build clean, `dotnet test bindings/csharp/Prism.Tests` 63/63, Enix `make`
+    clean, `make unit-fast` host units 7473/7477 (4 skipped).
+
 ## 2026-09-06
 
 - **Review-fallout #3 — the tail review's five bugs, over the C ABI** (01M1TAHM6C; c-abi.md §2, §4, §6).

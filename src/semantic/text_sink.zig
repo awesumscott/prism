@@ -39,21 +39,32 @@ pub const SemanticText = struct {
         }
         // The control's own DECLARED typed value (SemanticValue) — a Calendar/Stepper's current
         // selection, independent of the `.edit`-widget `value` above (Calendar/Stepper have no widget
-        // face at all). Formatted for the human-facing outline, not machine-parsed here.
+        // face at all). Formatted for the human-facing outline, not machine-parsed here. Written piece
+        // by piece straight into the outline (numbers through the infallible `decimalPadded`, the label
+        // as-is), never through an intermediate fixed buffer whose format error could be swallowed —
+        // the shape that once narrated every date as a placeholder (01M28T85G BUG 2 / RISK 15).
         switch (typed) {
             .none => {},
             .date => |d| {
-                var b: [16]u8 = undefined;
-                const s = std.fmt.bufPrint(&b, " @{d:0>4}-{d:0>2}-{d:0>2}", .{ d.year, d.month, d.day }) catch " @<date>";
-                self.buf.put(s);
+                var n: [core.DEC_MAX]u8 = undefined;
+                self.buf.put(" @");
+                self.buf.put(core.decimalPadded(&n, d.year, 4));
+                self.buf.put("-");
+                self.buf.put(core.decimalPadded(&n, d.month, 2));
+                self.buf.put("-");
+                self.buf.put(core.decimalPadded(&n, d.day, 2));
             },
             .index => |ix| {
-                var b: [32]u8 = undefined;
-                const s = if (ix.label.len > 0)
-                    std.fmt.bufPrint(&b, " @{d}/{d} \"{s}\"", .{ ix.index + 1, ix.count, ix.label }) catch " @<index>"
-                else
-                    std.fmt.bufPrint(&b, " @{d}/{d}", .{ ix.index + 1, ix.count }) catch " @<index>";
-                self.buf.put(s);
+                var n: [core.DEC_MAX]u8 = undefined;
+                self.buf.put(" @");
+                self.buf.put(core.decimalPadded(&n, @as(u64, ix.index) + 1, 0)); // 1-based; u64 so maxInt(u32) can't overflow
+                self.buf.put("/");
+                self.buf.put(core.decimalPadded(&n, ix.count, 0));
+                if (ix.label.len > 0) {
+                    self.buf.put(" \"");
+                    self.buf.put(ix.label);
+                    self.buf.put("\"");
+                }
             },
             .text => |t| {
                 if (t.len > 0) {

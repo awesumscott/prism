@@ -422,12 +422,11 @@ pub const GalleryScene = struct {
         // ── Page 7: Overlays & Misc ────────────────────────────────────────────────────────────────
         self.p7_hdr = prism.TextBlock.init("[ Overlay & misc controls ]");
 
+        // Showcased in place in the page (not floated in an overlay): both render their content directly.
         self.p7_completion = prism.CompletionPopup.init(&cands);
-        self.p7_completion.show(); // sets open=true so it renders its candidate list
 
         self.p7_popup_lbl = prism.TextBlock.init("Popup child content");
         self.p7_popup = prism.Popup.init(&self.p7_popup_lbl.control);
-        self.p7_popup.open = true;
 
         self.p7_tip = prism.Tooltip.init("hover text here");
 

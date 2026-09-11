@@ -57,6 +57,8 @@ pub const TreeNodeDesc = control.TreeNodeDesc;
 pub const ColumnDesc = control.ColumnDesc;
 
 pub const FixedBuf = @import("buf.zig").FixedBuf;
+pub const decimalPadded = @import("buf.zig").decimalPadded;
+pub const DEC_MAX = @import("buf.zig").DEC_MAX;
 
 /// Library-wide glyph policy (Unicode vs ASCII fallback); see `glyphs.zig`.
 pub const glyphs = @import("glyphs.zig");

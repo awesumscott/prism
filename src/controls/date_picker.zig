@@ -49,9 +49,20 @@ pub const DatePicker = struct {
         .render = renderFn,
         .children = childrenFn,
         .paint = paintFn,
+        .semanticValue = semanticValueFn,
         // widget = null — composite cell control
         .owner_draw = true,
     };
+
+    /// The picker's current value as a typed property on ITS OWN node (Scott's 01M28M28Q ruling: a
+    /// control exposes its current value on its own node; sub-controls are implementation detail). A
+    /// consumer reads the date off the DatePicker itself, never by knowing it embeds a Calendar. It is
+    /// the embedded Calendar's date, read live through the Calendar's own accessor so the two can never
+    /// disagree (`.none` while no day is selected, as for a Calendar).
+    fn semanticValueFn(c: *const Control) core.SemanticValue {
+        const self: *const DatePicker = @fieldParentPtr("control", c);
+        return self.calendar.control.vtable.semanticValue.?(&self.calendar.control);
+    }
 
     pub fn init(year: u16, month: u8, day: u8) DatePicker {
         var dp = DatePicker{
@@ -339,6 +350,24 @@ test "DatePicker: children() returns the embedded calendar control" {
     const ch = dp.control.vtable.children(&dp.control);
     try testing.expectEqual(@as(usize, 1), ch.len);
     try testing.expectEqual(&dp.calendar.control, ch[0]);
+}
+
+test "DatePicker: its OWN node carries the typed date, live, over the wire (01M28M28Q ruling via 01M28T85G)" {
+    const semantic = @import("../semantic/semantic.zig");
+    var dp = DatePicker.init(2026, 9, 11);
+    var wire = semantic.SemanticWire{};
+    semantic.semanticView(&dp.control, .{ .host_focused = true }, &wire);
+    var buf: [256]u8 = undefined;
+    const n = wire.serialize(&buf);
+    var rd = semantic.SemWireReader.init(buf[0..n]);
+    const first = rd.next().?; // the pre-order stream opens with the picker itself, before its Calendar
+    try testing.expectEqual(core.Role.field, first.role);
+    try testing.expectEqual(core.SemanticValue{ .date = .{ .year = 2026, .month = 9, .day = 11 } }, first.typed);
+    // Live: a month step moves the picker's own property with no render pass in between.
+    dp.advanceMonth(1);
+    var wire2 = semantic.SemanticWire{};
+    semantic.semanticView(&dp.control, .{ .host_focused = true }, &wire2);
+    try testing.expectEqual(core.SemanticValue{ .date = .{ .year = 2026, .month = 10, .day = 11 } }, wire2.events[0].typed);
 }
 
 // ── native pixel paint — the sunken date field + drop affordance (rendering Projection 2) ───────────

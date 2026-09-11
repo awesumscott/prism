@@ -306,6 +306,7 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
     var sched = prism.Scheduler.init(root);
     const area = prism.Rect{ .x = 0, .y = 0, .w = et_opts.back.w, .h = et_opts.back.h };
     var idle_reads: u32 = 0;
+    var overlay_seen: u32 = 0;
 
     while (true) {
         if (opts.on_tick) |tick| tick(opts.tick_ctx);
@@ -320,16 +321,15 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
         // before `presentDiff` reads it. On the already-dirty path this is a no-op-ish extra dirty-flag
         // walk (the tree's already flagged); the cost lands only on the force_full-while-idle case this
         // fix targets.
-        // 01M28K3PP: an overlay push/pop/remove/clear since the last frame does NOT dirty `root` (the
-        // entry isn't one of its children), so left alone it would leave STALE overlay pixels in `back`
-        // — fold it into the SAME force_full-style "make sched.frame actually repaint" contract above,
-        // mirroring the C ABI headless seam's `overlay_dirty` → `Scheduler.invalidateAll` fold
-        // (`cabi.zig`'s `prism_tree_frame`).
+        // 01M28K3PP: an overlay change since the last frame does NOT dirty `root` (an entry isn't one of
+        // its children), so left alone it would leave STALE overlay pixels in `back` — fold it into the
+        // SAME force_full-style "make sched.frame actually repaint" contract above, as the C ABI
+        // headless seam does (`cabi.zig`'s `prism_tree_frame`). This loop reads the layer's generation
+        // with its OWN `overlay_seen` (never a bit another consumer can clear first — 01M28T85G RISK 10)
+        // and publishes its surface size as the layer's bounds.
         if (opts.overlay) |layer| {
-            if (layer.dirty) {
-                sched.invalidateAll();
-                layer.dirty = false;
-            }
+            layer.bounds = .{ .w = area.w, .h = area.h };
+            if (layer.changedSince(&overlay_seen)) sched.invalidateAll();
         }
         if (et_opts.force_full.*) sched.invalidateAll();
         const dirty = sched.frame(et_opts.back, area);
@@ -386,19 +386,10 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
     }
 }
 
-/// Topmost-overlay-first key routing (mirrors `cabi.zig`'s `prism_tree_key`): if `overlay` is set, has
-/// an open entry, and that entry wired a generic `Control.on_key`, offer it the key first. Returns true
-/// iff consumed. A no-op (`false`) otherwise. Shared by `enixRouteKey` below; `terminal.zig` carries the
-/// identical helper for the hosted `.terminal` arm (small enough not to warrant a cross-module dep).
-fn overlayFirst(overlay: ?*prism.OverlayLayer, key: u21) bool {
-    const layer = overlay orelse return false;
-    const top = layer.top() orelse return false;
-    const h = top.on_key orelse return false;
-    return h(top, key);
-}
-
-/// Route one decoded key exactly like `prismtui.zig`'s old `routeKey`: arrows move focus, everything
-/// else (printables, Tab, Enter/Space) goes to the `FocusRing`. Returns `false` on Escape, telling
+/// Route one decoded key through `prism.routeLoopKey` — the ONE rule the hosted `terminal.zig` loop,
+/// this loop and `prism_tree_key` share, so the arms cannot drift: an open overlay's key owner first
+/// and exclusively, then (no app hook on this arm) arrows move focus and everything else (printables,
+/// Tab, Enter/Space) goes to the `FocusRing`. Returns `false` on an Escape nobody claimed, telling
 /// `runEnixTerminal` to return (the caller quits) — Escape-only (see the module doc comment above
 /// `runEnixTerminal`): 'q' now routes to the focused control like any other printable.
 ///
@@ -415,33 +406,11 @@ fn overlayFirst(overlay: ?*prism.OverlayLayer, key: u21) bool {
 /// unchanged for every app that doesn't wire a popup — only a control that actively claims Escape now
 /// gets to.
 ///
-/// `overlay` (01M28K3PP): when set and non-empty, the topmost entry's `Control.on_key` (if wired) gets
-/// first crack at EVERY key — mirrors `cabi.zig`'s `prism_tree_key` "overlay top first" rule, ahead of
-/// even the Escape/arrow special-casing below. `null`/empty/no-`on_key` is a no-op (additive/inert for
-/// every existing caller — ContextMenu/Popup/CompletionPopup don't wire a generic `on_key`, they're
-/// driven by the host's own key handling instead, same as the C ABI comment notes).
+/// `overlay` (01M28K3PP, 01M28T85G RISK 9): when set and its topmost entry wires `on_key` (a ContextMenu
+/// does), that entry takes EVERY key exclusively — consumed or not, nothing behind it sees the key, so an
+/// open menu's Escape closes the menu instead of reaching the quit path.
 fn enixRouteKey(ring: *prism.FocusRing, k: u21, raw_arrows: bool, overlay: ?*prism.OverlayLayer) bool {
-    if (overlayFirst(overlay, k)) return true;
-    const et = prism.enix_term;
-    switch (k) {
-        et.Key.esc => {
-            if (ring.handleKey(k)) return true; // consumed (e.g. a popup dismiss) — keep going
-            return false; // nothing claimed it — quit
-        },
-        et.Key.up, et.Key.down, et.Key.left, et.Key.right => {
-            if (raw_arrows) {
-                _ = ring.handleKey(k);
-            } else if (k == et.Key.up or k == et.Key.left) {
-                ring.move(-1);
-            } else {
-                ring.move(1);
-            }
-        },
-        else => if (k < 0x100) {
-            _ = ring.handleKey(@intCast(k));
-        },
-    }
-    return true;
+    return prism.routeLoopKey(overlay, null, ring, k, raw_arrows) == .handled;
 }
 
 /// Parse `--mode <x>` / `--mode=<x>` from the process args, ignoring everything else. Returns null when no
@@ -1367,6 +1336,73 @@ test "runEnixTerminal: the topmost overlay's on_key gets first crack at every ke
     // (unfocused, empty) FocusRing, is never consumed, and the loop quits WITHOUT the overlay's on_key
     // ever firing.
     try testing.expectEqual(@as(u32, 1), hit_count);
+}
+
+test "routeLoopKey's key codes are the decoder's (the core mirror of enix_term.Key cannot drift)" {
+    const et = prism.enix_term;
+    const ov = prism.LoopKeys;
+    try testing.expectEqual(et.Key.esc, ov.esc);
+    try testing.expectEqual(et.Key.up, ov.up);
+    try testing.expectEqual(et.Key.down, ov.down);
+    try testing.expectEqual(et.Key.left, ov.left);
+    try testing.expectEqual(et.Key.right, ov.right);
+}
+
+test "runEnixTerminal: Escape with a ContextMenu open CLOSES THE MENU and the app keeps running (01M28T85G RISK 9)" {
+    // The review's hazard: the menu wired no key handling and the loop let a key the top entry didn't
+    // consume fall through to the ring, so an open menu was display-only and Escape QUIT THE APP. Now the
+    // menu owns the keyboard while it floats (its generic on_key), and the loop routes exclusively to it.
+    const et = prism.enix_term;
+    var typed = prism.TextBlock.init("base");
+    const Typed = struct {
+        var got: u21 = 0;
+        fn onKey(_: *prism.Control, k: u21) bool {
+            got = k;
+            return true;
+        }
+    };
+    typed.control.on_key = Typed.onKey;
+    const focus = [_]*prism.Control{&typed.control};
+
+    const items = [_]prism.ContextMenuItem{
+        .{ .menu_item = .{ .label = "Cut" } },
+        .{ .menu_item = .{ .label = "Copy" } },
+    };
+    var cm = prism.ContextMenu.init(&items);
+    const w: u16 = 20;
+    const h: u16 = 6;
+    var layer = prism.OverlayLayer{};
+    try cm.open(&layer, 1, 1, .{ .w = w, .h = h });
+
+    var front = try prism.Surface.init(testing.allocator, w, h);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, w, h);
+    defer back.deinit(testing.allocator);
+    var force_full: bool = true;
+    Typed.got = 0;
+    var io_state = ScriptedIo{
+        .plan = &.{
+            .{ .byte = et.Key.esc },
+            .idle, // Decoder.flush resolves the lone Escape → routed while the menu is open
+            .{ .byte = 'z' }, // the loop is still alive: this reaches the base tree's focused control
+            .quit,
+        },
+    };
+    try runEnixTerminal(&typed.control, .{
+        .width = w,
+        .height = h,
+        .focus_items = &focus,
+        .overlay = &layer,
+        .enix_terminal = .{
+            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    });
+    try testing.expect(!layer.contains(&cm.control)); // Escape closed the menu…
+    try testing.expectEqual(@as(u21, 'z'), Typed.got); // …and did not quit: the next key was read and routed
+    try testing.expectEqual(@as(usize, 4), io_state.idx); // the whole plan ran — no early return on Escape
 }
 
 test "enixRouteKey: Escape is offered to the focused control FIRST — a control that consumes it (e.g. a popup dismiss) is NOT a quit (RISK-2)" {

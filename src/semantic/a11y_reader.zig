@@ -78,7 +78,7 @@ pub const Entry = struct {
     sealed: bool,
     /// The control's own declared typed value (`SemanticValue`) — a Calendar/Stepper's current
     /// selection, independent of any `.edit`-widget text. `.none` for a control with no declared
-    /// value or a sealed entry.
+    /// value or a sealed entry. Any text/label it carries lives in the reader's own name arena.
     typed: SemanticValue = .none,
 };
 
@@ -116,13 +116,20 @@ pub const A11yReader = struct {
             vbuf[vn] = a.verb;
             vn += 1;
         }
+        // The typed value's text/label is a slice of the projected tree's memory, transient like `name`:
+        // copy it into the same arena so the transcript never borrows control memory (01M28T85G RISK 15).
+        const stored_typed: SemanticValue = switch (typed) {
+            .none, .date => typed,
+            .index => |ix| .{ .index = .{ .index = ix.index, .count = ix.count, .label = self.names.push(ix.label) } },
+            .text => |t| .{ .text = self.names.push(t) },
+        };
         self.entries[self.n] = .{
             .role = role,
             .name = stored_name,
             .state = state,
             .verbs = vbuf[0..vn],
             .sealed = false,
-            .typed = typed,
+            .typed = stored_typed,
         };
         self.n += 1;
     }
@@ -185,17 +192,31 @@ pub const A11yReader = struct {
             if (e.state.focused) put(buf, &pos, " focused");
             if (e.state.checked) put(buf, &pos, " checked");
             if (e.state.disabled) put(buf, &pos, " disabled");
+            // Piece by piece, numbers through the infallible `decimalPadded` — never an intermediate
+            // fixed buffer whose format error is swallowed (that narrated every date as a placeholder,
+            // 01M28T85G BUG 2). The index is widened before the +1 so maxInt(u32) cannot overflow.
             switch (e.typed) {
                 .none => {},
                 .date => |d| {
-                    var b: [16]u8 = undefined;
-                    const s = std.fmt.bufPrint(&b, " value {d:0>4}-{d:0>2}-{d:0>2}", .{ d.year, d.month, d.day }) catch " value <date>";
-                    put(buf, &pos, s);
+                    var n: [core.DEC_MAX]u8 = undefined;
+                    put(buf, &pos, " value ");
+                    put(buf, &pos, core.decimalPadded(&n, d.year, 4));
+                    put(buf, &pos, "-");
+                    put(buf, &pos, core.decimalPadded(&n, d.month, 2));
+                    put(buf, &pos, "-");
+                    put(buf, &pos, core.decimalPadded(&n, d.day, 2));
                 },
                 .index => |ix| {
-                    var b: [32]u8 = undefined;
-                    const s = std.fmt.bufPrint(&b, " value {d} of {d}", .{ ix.index + 1, ix.count }) catch " value <index>";
-                    put(buf, &pos, s);
+                    var n: [core.DEC_MAX]u8 = undefined;
+                    put(buf, &pos, " value ");
+                    put(buf, &pos, core.decimalPadded(&n, @as(u64, ix.index) + 1, 0));
+                    put(buf, &pos, " of ");
+                    put(buf, &pos, core.decimalPadded(&n, ix.count, 0));
+                    if (ix.label.len > 0) {
+                        put(buf, &pos, " \"");
+                        put(buf, &pos, ix.label);
+                        put(buf, &pos, "\"");
+                    }
                 },
                 .text => |t| {
                     if (t.len > 0) {
@@ -429,6 +450,70 @@ test "A11yReader: narrate() produces human-readable AT output, sealed nodes show
     try testing.expect(std.mem.indexOf(u8, narration, "[invoke]") != null);
     try testing.expect(std.mem.indexOf(u8, narration, "sealed field") != null);
     try testing.expect(std.mem.indexOf(u8, narration, "Password") == null); // name hidden
+}
+
+// ── typed-value narration (01M28T85G BUG 2 / RISK 15) ────────────────────────────────────────────
+// Every typed value must reach BOTH human-facing sinks in full. The date used to be formatted into a
+// buffer one byte too small, so the swallowed format error made every date narrate as " value <date>"
+// and no test asserted either sink's typed output at all.
+const Calendar = controls.Calendar;
+const Stepper = controls.Stepper;
+const SemanticText = @import("text_sink.zig").SemanticText;
+
+test "typed narration: a Calendar's date and a Stepper's step reach BOTH sinks in full (01M28T85G BUG 2)" {
+    var cal = Calendar.init(2026, 9);
+    cal.setDay(11);
+    var step = Stepper.init(5, 3);
+    var panel = StackPanel.init(&.{ &cal.control, &step.control });
+
+    var reader = A11yReader{};
+    semanticView(&panel.control, .{ .host_focused = true }, &reader);
+    var buf: [1024]u8 = undefined;
+    const narration = reader.narrate(&buf);
+    try testing.expect(std.mem.indexOf(u8, narration, " value 2026-09-11") != null);
+    try testing.expect(std.mem.indexOf(u8, narration, " value 4 of 5") != null); // 0-based index 3 ⇒ "4 of 5"
+    try testing.expect(std.mem.indexOf(u8, narration, "<date>") == null);
+
+    var outline = SemanticText{};
+    semanticView(&panel.control, .{ .host_focused = true }, &outline);
+    try testing.expect(std.mem.indexOf(u8, outline.slice(), " @2026-09-11") != null);
+    try testing.expect(std.mem.indexOf(u8, outline.slice(), " @4/5") != null);
+}
+
+/// A leaf whose declared typed value is whatever `typed_fixture` holds — the shapes no shipping
+/// control produces yet (a labelled index, an index at the u32 edge, free text) but every sink must.
+var typed_fixture: SemanticValue = .none;
+fn fixtureSemanticValue(_: *const Control) SemanticValue {
+    return typed_fixture;
+}
+
+test "typed narration: a long index label, an index at maxInt(u32) and free text narrate whole in both sinks, and the reader owns its copy (01M28T85G RISK 15)" {
+    var label_src: [48]u8 = undefined;
+    @memcpy(&label_src, "the forty-eight byte step label nobody clamps!!!");
+    var tb = TextBlock.init("x");
+    var vt = tb.control.vtable.*;
+    vt.semanticValue = fixtureSemanticValue;
+    tb.control.vtable = &vt;
+
+    typed_fixture = .{ .index = .{ .index = std.math.maxInt(u32), .count = std.math.maxInt(u32), .label = &label_src } };
+    var reader = A11yReader{};
+    semanticView(&tb.control, .{ .host_focused = true }, &reader);
+    var outline = SemanticText{};
+    semanticView(&tb.control, .{ .host_focused = true }, &outline);
+    // The reader keeps the label in its OWN arena — clobbering the control's memory after the walk must
+    // not change what it narrates (it used to store the borrowed slice as-is).
+    @memset(&label_src, 'Z');
+    var buf: [1024]u8 = undefined;
+    const narration = reader.narrate(&buf);
+    try testing.expect(std.mem.indexOf(u8, narration, " value 4294967296 of 4294967295") != null);
+    try testing.expect(std.mem.indexOf(u8, narration, "the forty-eight byte step label nobody clamps!!!") != null);
+    try testing.expect(std.mem.indexOf(u8, outline.slice(), " @4294967296/4294967295 \"the forty-eight byte step label nobody clamps!!!\"") != null);
+
+    typed_fixture = .{ .text = "free text" };
+    var r2 = A11yReader{};
+    semanticView(&tb.control, .{ .host_focused = true }, &r2);
+    try testing.expect(std.mem.indexOf(u8, r2.narrate(&buf), " value \"free text\"") != null);
+    typed_fixture = .none;
 }
 
 test "A11yReader A4: MAX_ENTRY_VERBS covers the full Verb cardinality (no verb under-reported)" {

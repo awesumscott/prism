@@ -336,6 +336,11 @@ pub const Control = struct {
     // Routed input: a focusable control sets `on_key`; the FocusRing dispatches a keypress to the
     // focused control's handler (returns true if it consumed the key). null ⇒ not interactive.
     on_key: ?*const fn (*Control, key: u21) bool = null,
+    /// Offer Tab to this control's `on_key` BEFORE the FocusRing cycles focus on it (Win32's
+    /// DLGC_WANTTAB): a control with its own use for Tab — a Repl completing the input line — gets it
+    /// whenever it is focused, and returns false to let focus move on when it has nothing to do with it.
+    /// Default false: Tab is the ring's for every other control.
+    wants_tab: bool = false,
     /// Optional model-text injection hook (the native-backend readback seam, 01KZYVNDZ): a backend
     /// that lets the OS own live text (win32's real EDIT — a one-way model→HWND push otherwise)
     /// writes the authoritative native text back into the model through this before synthesizing

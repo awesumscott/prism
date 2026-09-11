@@ -6,12 +6,15 @@
 //! and the render draws a single highlighted row in the theme `accent` exactly as `ContextMenu` does).
 //!
 //! ── interaction contract ─────────────────────────────────────────────────────────────────────────────
-//!   * The host calls `show` to display (push into an `OverlayLayer` at the chosen anchor) and `hide` /
-//!     the overlay's `pop`/`remove` to close.
+//!   * Open-state IS overlay membership: the host calls `show` (resets the cursor) then pushes the popup
+//!     into an `OverlayLayer` at the chosen anchor; any `pop`/`remove`/`clear` closes it, whoever does it.
+//!     There is no flag beside the layer to drift from it (01M28TBWV).
 //!   * Arrow keys: Up/Down move the selection cursor (wrapping). Enter (or Space) fires `on_accept` with
-//!     the selected candidate string and sets `accepted = true` — the host then hides the popup.
+//!     the selected candidate string and sets `accepted = true` — the host then removes the popup.
 //!   * Escape: the host pops on its own Escape handling; `accepted` stays false.
-//!   * Outside-click: the host's light-dismiss logic (null `OverlayLayer.hitTest`) hides the popup.
+//!   * Outside-click: the host's light-dismiss logic (null `OverlayLayer.hitTest`) removes the popup.
+//!   * Key-transparent: no generic `on_key` — the control that opened it (the Repl) drives it through
+//!     its own API while it floats (rendering-projections.md §3a).
 //!
 //! ── on_accept callback ──────────────────────────────────────────────────────────────────────────────
 //! `on_accept: ?*const fn(?*anyopaque, []const u8) void` — called with the owner context + the chosen
@@ -66,9 +69,10 @@ pub const CompletionPopup = struct {
     /// First visible candidate index (scroll window top). Kept in sync with `selected` by
     /// `scrollToCursor` so the selection is always within the visible `max_visible` rows.
     scroll_offset: usize = 0,
-    /// Whether the popup is currently shown (the host consults this for its dismiss loop).
-    open: bool = false,
-    /// Set true when `accept` fires — the host hides the popup and resets this for the next show.
+    /// Set true when `accept` fires — the host closes the popup (removes it from its overlay) and `show`
+    /// resets this for the next open. There is deliberately NO open flag: a popup is open iff it is an
+    /// entry in its `OverlayLayer` (`layer.contains(&popup.control)`), so no close path — the host's own,
+    /// a generic pop, a clear — can leave a stale "open" behind (01M28TBWV; rendering-projections.md §3a).
     accepted: bool = false,
     /// Maximum visible rows (default `DEFAULT_MAX_VISIBLE`).
     max_visible: u16 = DEFAULT_MAX_VISIBLE,
@@ -93,17 +97,12 @@ pub const CompletionPopup = struct {
         };
     }
 
-    /// Mark shown (the host then pushes into the overlay at `rectFor`'s rect). Resets `accepted`.
+    /// Ready the popup for an open (the host then pushes it into the overlay at `rectFor`'s rect): the
+    /// cursor, scroll window and `accepted` latch reset. Opening IS the push; closing IS the removal.
     pub fn show(self: *CompletionPopup) void {
-        self.open = true;
         self.accepted = false;
         self.selected = 0; // reset cursor on each show
         self.scroll_offset = 0; // reset scroll on each show
-    }
-
-    /// Mark hidden (the host then removes from the overlay).
-    pub fn hide(self: *CompletionPopup) void {
-        self.open = false;
     }
 
     /// The overlay rect for this popup anchored at `(ax, ay)` (e.g. the cursor position in the text
@@ -143,19 +142,19 @@ pub const CompletionPopup = struct {
         self.control.invalidate(.visual);
     }
 
-    /// Accept the currently-selected candidate: fire `on_accept(ctx, candidate)`, set `accepted = true`,
-    /// and hide the popup. No-op if no candidates.
+    /// Accept the currently-selected candidate: fire `on_accept(ctx, candidate)` and set `accepted =
+    /// true` — the host (e.g. the Repl's accept hook) then closes the popup by removing it from its layer.
+    /// No-op if no candidates.
     pub fn accept(self: *CompletionPopup) void {
         if (self.candidates.len == 0) return;
         const chosen = self.candidates[@min(self.selected, self.candidates.len - 1)];
         if (self.on_accept) |cb| cb(self.ctx, chosen);
         self.accepted = true;
-        self.hide();
     }
 
     /// Classify + apply a keypress:
     ///   Up/Down   — move the selection cursor (wrapping).
-    ///   Enter/Spc — accept the selected candidate (fires callback, hides).
+    ///   Enter/Spc — accept the selected candidate (fires callback; the host closes).
     ///   Escape    — returns false; the host pops on its own Escape handling.
     /// Returns true if a key was consumed and resulted in an accept (host should remove from overlay).
     /// Returns false for navigation (cursor moved, no dismiss) or unrecognised keys.
@@ -294,7 +293,6 @@ test "CompletionPopup: init — default state" {
     const cp = CompletionPopup.init(&sample_candidates);
     try testing.expectEqual(@as(usize, 0), cp.selected);
     try testing.expectEqual(@as(usize, 0), cp.scroll_offset);
-    try testing.expect(!cp.open);
     try testing.expect(!cp.accepted);
     try testing.expectEqual(core.Role.list, cp.control.role);
 }
@@ -313,18 +311,21 @@ test "CompletionPopup: maps to WidgetKind.completion_list, descriptor carries ca
     try testing.expectEqual(@as(usize, 1), wgt.selected);
 }
 
-test "CompletionPopup: show resets cursor and accepted, hide closes" {
+test "CompletionPopup: show resets cursor and accepted; open-state is overlay membership" {
     var cp = CompletionPopup.init(&sample_candidates);
     cp.selected = 2;
     cp.scroll_offset = 1;
     cp.accepted = true;
     cp.show();
-    try testing.expect(cp.open);
     try testing.expectEqual(@as(usize, 0), cp.selected); // reset on show
     try testing.expectEqual(@as(usize, 0), cp.scroll_offset); // reset on show
     try testing.expect(!cp.accepted); // reset on show
-    cp.hide();
-    try testing.expect(!cp.open);
+    var layer = OverlayLayer{};
+    try testing.expect(!layer.contains(&cp.control)); // shown-but-not-pushed is not open
+    _ = try layer.push(&cp.control, CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, 0, 0, .{ .w = 40, .h = 20 }));
+    try testing.expect(layer.contains(&cp.control)); // open = in the layer
+    _ = layer.pop(); // ANY close — here a generic pop — is a whole close
+    try testing.expect(!layer.contains(&cp.control));
 }
 
 test "CompletionPopup: move wraps within the candidate list" {
@@ -342,7 +343,7 @@ test "CompletionPopup: move wraps within the candidate list" {
     try testing.expectEqual(@as(usize, 3), cp.selected);
 }
 
-test "CompletionPopup: accept fires on_accept with the selected candidate and hides" {
+test "CompletionPopup: accept fires on_accept with the selected candidate and latches accepted" {
     var cp = CompletionPopup.init(&sample_candidates);
     cp.on_accept = cpOnAccept;
     cp.show();
@@ -351,7 +352,6 @@ test "CompletionPopup: accept fires on_accept with the selected candidate and hi
     cp_last_chosen = "";
     cp.accept();
     try testing.expect(cp.accepted);
-    try testing.expect(!cp.open); // hidden after accept
     try testing.expectEqual(@as(u32, 1), cp_accept_count);
     try testing.expectEqualStrings("beta", cp_last_chosen);
 }
@@ -377,16 +377,15 @@ test "CompletionPopup: Escape returns false (host-driven dismiss)" {
     var cp = CompletionPopup.init(&sample_candidates);
     cp.show();
     try testing.expect(!cp.onKey(27)); // Escape → false, popup stays until host pops
-    try testing.expect(cp.open); // still open
+    try testing.expect(!cp.accepted);
 }
 
-test "CompletionPopup: accept with no on_accept still sets accepted + hides" {
+test "CompletionPopup: accept with no on_accept still sets accepted" {
     var cp = CompletionPopup.init(&sample_candidates);
     cp.show();
     cp.move(2); // select "gamma"
     cp.accept();
     try testing.expect(cp.accepted);
-    try testing.expect(!cp.open);
     // No crash even with null on_accept
 }
 

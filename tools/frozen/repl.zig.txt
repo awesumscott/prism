@@ -110,13 +110,16 @@ pub export fn prism_repl_on_eval(c: ?*cabi.PrismControl, fn_: ?cabi.PrismEvalFn)
 /// Wire (non-NULL) or unwire (NULL) the popup-completion seam. Wiring allocates a Repl-owned
 /// `CompletionPopup` Node + a `cabi.StrSinkNode` on FIRST registration only (both arena-owned, reused
 /// forever after); unwiring closes an open popup (if any) and detaches the seam, leaving both allocated
-/// for a later re-wire. Closing it (if open) goes through `tree.overlay.remove`, which sets
-/// `tree.overlay.dirty` itself when it actually removes something (01M28PCSY finding 5) — no separate
-/// before/after compare needed here.
+/// for a later re-wire. The close is `Repl.closePopup` — a removal from `tree.overlay`, which is the
+/// whole close because the popup's open-state IS its overlay membership (01M28TBWV): a re-wired Repl never
+/// routes keys to a popup the unwire left behind (01M28T85G BUG 5). `PRISM_ERR_STATE` from inside this
+/// Repl's own `on_candidates` callback (its sink is open): the Tab in flight still owns the seam it is
+/// about to show its result in, so it can be neither torn down nor re-pointed under it (01M28T85G BUG 4).
 pub export fn prism_repl_on_candidates(c: ?*cabi.PrismControl, fn_: ?cabi.PrismStrListFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
     const tree = node.tree;
+    if (node.candidates_sink) |sink| if (sink.open) return cabi.PRISM_ERR_STATE;
     if (fn_ != null) {
         if (node.candidates_sink == null) {
             const sink = tree.arena.allocator().create(cabi.StrSinkNode) catch return cabi.PRISM_ERR_OOM;
@@ -125,7 +128,9 @@ pub export fn prism_repl_on_candidates(c: ?*cabi.PrismControl, fn_: ?cabi.PrismS
         }
         if (node.popup_node == null) {
             const popup = tree.arena.allocator().create(Node) catch return cabi.PRISM_ERR_OOM;
-            popup.* = .{ .kind = .completionpopup, .tree = tree, .body = .{ .completionpopup = prism.CompletionPopup.init(&.{}) }, .repl_owned_popup = true };
+            // Born `parented` (c-abi.md §9b): the popup lives only in the overlay, so no layout
+            // constructor may adopt it into the main tree (01M28T85G BUG 7).
+            popup.* = .{ .kind = .completionpopup, .tree = tree, .body = .{ .completionpopup = prism.CompletionPopup.init(&.{}) }, .repl_owned_popup = true, .parented = true };
             cabi.seedBuiltins(popup);
             popup.control().ctx = popup;
             tree.node_list.append(tree.galloc, popup) catch return cabi.PRISM_ERR_OOM;
@@ -136,7 +141,7 @@ pub export fn prism_repl_on_candidates(c: ?*cabi.PrismControl, fn_: ?cabi.PrismS
         node.body.repl.popup = &node.popup_node.?.body.completionpopup;
         node.body.repl.popup_layer = &tree.overlay;
     } else {
-        if (node.popup_node) |p| _ = tree.overlay.remove(p.control());
+        node.body.repl.closePopup(); // removal from the overlay = the whole close (see the doc above)
         node.strlist_cb = null;
         node.body.repl.on_candidates = null;
         node.body.repl.popup = null;
@@ -174,20 +179,17 @@ pub export fn prism_repl_on_complete(c: ?*cabi.PrismControl, fn_: ?cabi.PrismEva
     return cabi.PRISM_OK;
 }
 
-/// Route one key through the control's OWN `on_key` directly -- mirrors `prism_treeview_key` (same
-/// rationale: `prism_tree_key`'s generic FocusRing routing hard-codes Tab/Shift-Tab as focus-cycle keys
-/// (`FocusRing.handleKey`) and NEVER forwards them to the focused control at all, so Tab-driven
-/// completion (both seams) is unreachable through the generic seam without first wiring
-/// `prism_tree_set_focus` AND still losing every Tab to the ring). Exposed for the SAME reason the
-/// headless seam exists: a caller (a C# test, a non-terminal host) drives Repl's own key handling
-/// directly.
+/// Route one key through the control's OWN `on_key` directly -- mirrors `prism_treeview_key`: a caller
+/// (a C# test, a non-terminal host) drives Repl's key handling without building a focus ring. Through
+/// the generic seams a FOCUSED Repl gets Tab too -- it `wants_tab`, so `FocusRing.handleKey` offers it
+/// Tab before cycling focus (01M28T85G RISK 14), in `prism_tree_key` and `prism_tree_run` alike.
 pub export fn prism_repl_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
     const k = std.math.cast(u21, key) orelse return cabi.PRISM_ERR_ARG;
     // Tab (popup seam) pushes/removes the Repl-owned popup through the core Zig OverlayLayer API
-    // DIRECTLY (repl.zig's onKey) -- no before/after compare needed: `OverlayLayer.push`/`remove` set
-    // `tree.overlay.dirty` themselves (01M28PCSY finding 5), so this is picked up automatically.
+    // DIRECTLY (repl.zig's onKey) -- no before/after compare needed: `OverlayLayer.push`/`remove` bump
+    // the layer's own generation (01M28PCSY finding 5), so this is picked up automatically.
     const consumed = node.control().on_key.?(node.control(), k);
     if (out_consumed) |o| o.* = @intFromBool(consumed);
     return cabi.PRISM_OK;

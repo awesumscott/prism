@@ -25,6 +25,10 @@ const overlay = @import("overlay.zig");
 pub const OverlayLayer = overlay.OverlayLayer;
 pub const OverlayEntry = overlay.Entry;
 pub const MAX_OVERLAYS = overlay.MAX_OVERLAYS;
+pub const routeLoopKey = overlay.routeLoopKey;
+pub const LoopKey = overlay.LoopKey;
+pub const HostKeyHook = overlay.HostKeyHook;
+pub const LoopKeys = overlay.LoopKeys;
 
 // TrueType (.ttf) runtime rasterizer: parse a real font + rasterize glyphs to grayscale coverage; bridges
 // down to the fixed-cell `framebuffer.BitmapFont` for the existing pixel-present path (prism.ttf.*).

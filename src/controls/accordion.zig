@@ -35,7 +35,8 @@ pub const Section = struct {
     expanded: bool = false,
     /// The header sub-control — focus and key-routing hang off this.
     header_ctrl: Control = undefined,
-    /// Back-pointer to the owning Accordion (set by Accordion.init).
+    /// Back-pointer to the owning Accordion — re-seated by every `children()` walk (the Accordion is a
+    /// movable value; see `childrenFn`).
     _accordion: *Accordion = undefined,
     /// Index of this section within the Accordion (set by Accordion.init).
     _index: u8 = 0,
@@ -174,6 +175,11 @@ pub const Accordion = struct {
         const self_mut: *Accordion = @constCast(self);
         var n: usize = 0;
         for (self.sections) |*sec| {
+            // Re-seat the back-pointer at the Accordion's CURRENT address on every walk: `init` returns
+            // by value, so the `&acc` it stored points into its own dead frame the moment the value lands
+            // in its real home (01M28T85G BUG 6 audit — the ContextMenu/TreeItem class). Every layout,
+            // render and semantic walk passes through here before a header can take a key or a verb.
+            sec._accordion = self_mut;
             self_mut._children_buf[n] = &sec.header_ctrl;
             n += 1;
             if (sec.expanded) {
@@ -405,6 +411,24 @@ test "Accordion: Enter/Space on a header toggles its section" {
     try testing.expect(secs[0].header_ctrl.on_key.?(&secs[0].header_ctrl, ' '));
     try testing.expect(!secs[0].expanded);
     try testing.expect(!secs[0].header_ctrl.on_key.?(&secs[0].header_ctrl, 'x'));
+}
+
+fn buildAccordionInADeadFrame(secs: []Section) Accordion {
+    return Accordion.init(secs, false);
+}
+
+test "Accordion: a by-value init()'d accordion MOVED to its final home is the one a header key invalidates (01M28T85G BUG 6 audit)" {
+    var c1 = TextBlock.init("body");
+    var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
+    var acc = buildAccordionInADeadFrame(&secs);
+    // Any walk re-seats the back-pointer at `acc`'s real address (it pointed into init's dead frame).
+    _ = acc.control.measure(.{ .w = 20, .h = 4 }, core.layout.cell);
+    acc.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 4 });
+    try testing.expectEqual(&acc, secs[0]._accordion);
+    acc.control.needs_measure = false;
+    try testing.expect(secs[0].header_ctrl.on_key.?(&secs[0].header_ctrl, '\r'));
+    try testing.expect(secs[0].expanded);
+    try testing.expect(acc.control.needs_measure); // THIS accordion relayouts, not a dead copy of it
 }
 
 test "Accordion: measure collapses to header-only height when all collapsed" {

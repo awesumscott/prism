@@ -109,6 +109,10 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = cabi_imports,
     });
+    // The committed header, embedded for `cabi_test.zig`'s version-agreement check (01M28T85G BUG 8): the
+    // header is what a caller compiles against and the library what it links, so a test fails the build
+    // when their PRISM_ABI_MAJOR/MINOR disagree.
+    prism_c.addAnonymousImport("prism_c_h", .{ .root_source_file = b.path("include/prism_c.h") });
     const prism_c_lib = b.addLibrary(.{
         .name = "prism_c",
         .root_module = prism_c,

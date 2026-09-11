@@ -53,9 +53,14 @@ pub const FocusRing = struct {
         }
     }
     /// Route a keypress: Tab / Shift-Tab (encoded as the back-tab 0x19) cycle focus; anything else goes
-    /// to the focused control's handler. Returns true if the key was consumed.
+    /// to the focused control's handler. A focused control that `wants_tab` is offered Tab first and
+    /// keeps it iff its handler consumes it (a Repl's completion — otherwise unreachable in any run loop,
+    /// 01M28T85G RISK 14). Returns true if the key was consumed.
     pub fn handleKey(self: *FocusRing, key: u21) bool {
         if (key == '\t') {
+            if (self.focused()) |f| {
+                if (f.wants_tab) if (f.on_key) |h| if (h(f, key)) return true;
+            }
             if (self.items.len == 0) return false; // nothing to move focus TO ⇒ not consumed
             self.move(1);
             return true;
@@ -106,6 +111,29 @@ test "FocusRing: Tab/Shift-Tab on an EMPTY ring is NOT consumed (nothing to move
     try testing.expect(!ring.handleKey('\t'));
     try testing.expect(!ring.handleKey(0x19));
     try testing.expect(!ring.handleKey('x')); // no focused control either
+}
+
+var tab_takes: bool = false;
+fn tabHandler(_: *Control, key: u21) bool {
+    return key == '\t' and tab_takes;
+}
+
+test "FocusRing: a focused control that wants_tab gets Tab first; declining it lets focus move (01M28T85G RISK 14)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    a.control.on_key = tabHandler;
+    const items = [_]*Control{ &a.control, &b.control };
+    var ring = FocusRing.init(&items);
+    tab_takes = true;
+    try testing.expect(ring.handleKey('\t')); // not opted in: the ring cycles regardless
+    try testing.expect(b.control.focused);
+    ring.move(-1);
+    a.control.wants_tab = true;
+    try testing.expect(ring.handleKey('\t')); // opted in and consumed: focus stays
+    try testing.expect(a.control.focused);
+    tab_takes = false;
+    try testing.expect(ring.handleKey('\t')); // opted in but declined: focus moves on
+    try testing.expect(b.control.focused);
 }
 
 test "FocusRing: unlight clears the cue; relight re-asserts it after an external re-init" {

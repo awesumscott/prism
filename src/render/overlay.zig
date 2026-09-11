@@ -35,6 +35,7 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const hit_test = @import("../input/hit_test.zig");
+const FocusRing = @import("../input/focus.zig").FocusRing;
 const Control = core.Control;
 const Surface = core.Surface;
 const Rect = core.Rect;
@@ -58,21 +59,20 @@ pub const Entry = struct {
 pub const OverlayLayer = struct {
     entries: [MAX_OVERLAYS]Entry = undefined,
     count: usize = 0,
-    /// Set by every stack mutation (`push`/`pop`/`remove`/`clear`) — the ONE dirty signal for "the stack
-    /// itself changed"; a run loop compositing this layer over its base render (`terminal.zig`'s
-    /// `RunOptions.overlay`, or the C ABI headless seam — `cabi.zig`'s `prism_tree_frame` reads-and-clears
-    /// `tree.overlay.dirty` DIRECTLY, no separate `Tree`-level field, 01M28PCSY finding 5) reads-and-clears
-    /// it each frame to force a full base repaint whenever the stack itself changed — an open/close must
-    /// never leave stale (open: never painted; close: never erased) pixels behind just because the MAIN
-    /// tree wasn't independently dirty (01M28K3PP). Defaults `true` so a layer that already holds entries
-    /// before a loop's very first frame still composites on that first frame. Because every mutation
-    /// funnels through these four methods, a NEW consumer of this layer (a future overlay-pushing control,
-    /// a future C export) gets a correctly-derived dirty signal FOR FREE — there is no separate
-    /// enumerated list of call sites to keep in sync (the bug 01M28PCSY finding 5 fixed: the C ABI used to
-    /// hand-maintain its OWN copy at every export that could touch the overlay). NOT set by a push'd/
-    /// pop'd entry's OWN later content changes (e.g. `ContextMenu.move` invalidating its highlight) — an
-    /// entry's internal dirty state is a pre-existing, separate gap this field does not attempt to close.
-    dirty: bool = true,
+    /// The layer's change GENERATION — bumped by every stack mutation (`push`/`pop`/`remove`/`clear`) and
+    /// by any entry's own invalidation (folded in by `changedSince`). Each consumer that composites this
+    /// layer (the C ABI's headless seam, a terminal run loop) keeps its OWN last-seen value and asks
+    /// `changedSince`, so one consumer observing a change never hides it from another: a single
+    /// read-and-cleared dirty bit let the headless `prism_tree_frame` steal an open/close from a running
+    /// loop, which then never drew (or never erased) it (01M28T85G RISK 10). Every mutation funnels through
+    /// these methods, so a new consumer or a new overlay-pushing control gets a correct signal for free
+    /// (01M28PCSY finding 5). Starts at 1 so a consumer's zeroed `seen` composites on its first frame.
+    gen: u32 = 1,
+    /// The size of the surface this layer is composited onto, published by whichever projection
+    /// composites it (the live run loop while it runs, else the last headless layout) — what a control
+    /// that opens an entry sizes and clamps it against (`ContextMenu.rectFor`, the Repl's completion
+    /// popup). null ⇒ no projection has composited yet.
+    bounds: ?core.Size = null,
 
     /// Push `control` onto the top of the stack at absolute `rect` (it becomes the visually-topmost,
     /// first-hit-tested overlay). Returns its stack index. `error.Full` if `MAX_OVERLAYS` are already open.
@@ -80,7 +80,7 @@ pub const OverlayLayer = struct {
         if (self.count >= MAX_OVERLAYS) return error.Full;
         self.entries[self.count] = .{ .control = control, .rect = rect };
         self.count += 1;
-        self.dirty = true;
+        self.gen +%= 1;
         return self.count - 1;
     }
 
@@ -88,8 +88,47 @@ pub const OverlayLayer = struct {
     pub fn pop(self: *OverlayLayer) ?Entry {
         if (self.count == 0) return null;
         self.count -= 1;
-        self.dirty = true;
+        self.gen +%= 1;
         return self.entries[self.count];
+    }
+
+    /// Is `control` an entry of this layer — i.e. is it OPEN? Open-state is membership, never a flag kept
+    /// beside the layer, so every close (whoever performs it) is a whole close (01M28TBWV;
+    /// rendering-projections.md §3a).
+    pub fn contains(self: *const OverlayLayer, control: *const Control) bool {
+        for (self.entries[0..self.count]) |e| if (e.control == control) return true;
+        return false;
+    }
+
+    /// Has the layer changed since this consumer last looked (`seen.*`)? Updates `seen` to the current
+    /// generation. First folds in any entry's OWN content change: an entry is a root (nothing above it
+    /// in the main tree to propagate to), so a `ContextMenu.move` highlight or any re-render request
+    /// inside an entry lands only on its own `needs_render` — read and cleared here into the shared
+    /// generation, where every consumer sees it (01M28T85G RISK 11). A `true` means "repaint the base
+    /// and re-composite".
+    pub fn changedSince(self: *OverlayLayer, seen: *u32) bool {
+        for (self.entries[0..self.count]) |e| {
+            if (e.control.needs_render) {
+                e.control.needs_render = false;
+                self.gen +%= 1;
+            }
+        }
+        if (seen.* == self.gen) return false;
+        seen.* = self.gen;
+        return true;
+    }
+
+    /// THE key-routing rule every projection shares (`prism_tree_key`, both terminal loops; the native
+    /// reconcile realizes the same rule — rendering-projections.md §3a): the topmost entry with a wired
+    /// `on_key` owns the keyboard, exclusively — whether or not it consumes this key, nothing behind it
+    /// sees the key (an open popup never leaks keys to the tree beneath, and so never lets Escape reach
+    /// the loop's quit path: 01M28T85G RISK 9). Returns the entry's verdict, or null when the layer is
+    /// empty or the top entry is key-transparent (no `on_key` — e.g. a CompletionPopup its opener
+    /// drives), in which case the caller routes the key normally.
+    pub fn routeKey(self: *OverlayLayer, key: u21) ?bool {
+        const t = self.top() orelse return null;
+        const h = t.on_key orelse return null;
+        return h(t, key);
     }
 
     /// Remove a specific entry by its `control` pointer (close a particular popup regardless of stack
@@ -102,7 +141,7 @@ pub const OverlayLayer = struct {
                 var j = i;
                 while (j + 1 < self.count) : (j += 1) self.entries[j] = self.entries[j + 1];
                 self.count -= 1;
-                self.dirty = true;
+                self.gen +%= 1;
                 return true;
             }
         }
@@ -111,7 +150,7 @@ pub const OverlayLayer = struct {
 
     /// Close every overlay (dismiss the whole stack).
     pub fn clear(self: *OverlayLayer) void {
-        if (self.count != 0) self.dirty = true;
+        if (self.count != 0) self.gen +%= 1;
         self.count = 0;
     }
 
@@ -171,6 +210,59 @@ pub const OverlayLayer = struct {
         @import("../semantic/semantic.zig").invokeAction(hit, .invoke, caps) catch {};
         return hit;
     }
+};
+
+/// What a run loop does with one decoded key.
+pub const LoopKey = enum { handled, quit };
+
+/// An app's own key hook, offered a key after the overlay's key owner and before the focus ring (the
+/// terminal loop's `RunOptions.on_key`; the C ABI's `raw_arrows` rides it). True = consumed.
+pub const HostKeyHook = struct {
+    f: *const fn (ctx: ?*anyopaque, key: u21) bool,
+    ctx: ?*anyopaque = null,
+};
+
+/// Route one DECODED key the way every cell run loop does (the hosted `terminal.zig` loop and the
+/// freestanding `run_app.zig` loop call this, so they cannot drift from each other or from
+/// `prism_tree_key`):
+///   1. the overlay's key owner, exclusively (`OverlayLayer.routeKey`) — with a menu open, no key reaches
+///      the app or the ring behind it, and Escape can never reach the quit path (01M28T85G RISK 9);
+///   2. the app's hook (`host`);
+///   3. Escape → the focus ring; unconsumed ⇒ `.quit` (a control with its own use for Escape — a Repl
+///      closing its completion popup — keeps the loop alive, RISK-2/01M0VHVAX);
+///   4. an arrow → focus movement, or (`raw_arrows`) the focused control's `on_key`;
+///   5. any other key below 0x100 → the ring (Tab cycles focus, the rest reach the focused control);
+///      an unmodeled sentinel (PgUp/PgDn a hook didn't take) is dropped.
+pub fn routeLoopKey(overlay: ?*OverlayLayer, host: ?HostKeyHook, ring: *FocusRing, key: u21, raw_arrows: bool) LoopKey {
+    if (overlay) |layer| if (layer.routeKey(key) != null) return .handled;
+    if (host) |hk| if (hk.f(hk.ctx, key)) return .handled;
+    const K = LoopKeys;
+    switch (key) {
+        K.esc => return if (ring.handleKey(key)) .handled else .quit,
+        K.up, K.down, K.left, K.right => {
+            if (raw_arrows) {
+                _ = ring.handleKey(key);
+            } else if (key == K.up or key == K.left) {
+                ring.move(-1);
+            } else {
+                ring.move(1);
+            }
+        },
+        else => if (key < 0x100) {
+            _ = ring.handleKey(key);
+        },
+    }
+    return .handled;
+}
+
+/// The decoder's key codes (`enix_term.Key` lives in the backend layer; mirrored here so the core stays
+/// backend-free — run_app.zig's tests pin the two equal).
+pub const LoopKeys = struct {
+    pub const esc: u21 = 0x1B;
+    pub const up: u21 = 0xF002;
+    pub const down: u21 = 0xF003;
+    pub const left: u21 = 0xF004;
+    pub const right: u21 = 0xF005;
 };
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
@@ -310,6 +402,90 @@ test "OverlayLayer.pointerDown: routes a click through the cap-checked invoke" {
     try testing.expectEqual(@as(u32, 1), overlay_invoke_count);
     // A miss routes nothing.
     try testing.expectEqual(@as(?*Control, null), layer.pointerDown(11, 3, .{ .held = &.{ADMIN} }));
+}
+
+test "OverlayLayer: changedSince is PER CONSUMER -- one consumer seeing a change never hides it from another (01M28T85G RISK 10)" {
+    var a = TextBlock.init("a");
+    var layer = OverlayLayer{};
+    var headless_seen: u32 = 0;
+    var loop_seen: u32 = 0;
+    try testing.expect(layer.changedSince(&headless_seen)); // first look: composite
+    try testing.expect(layer.changedSince(&loop_seen));
+    try testing.expect(!layer.changedSince(&headless_seen)); // idle
+    _ = try layer.push(&a.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 });
+    try testing.expect(layer.changedSince(&headless_seen)); // the headless frame sees the open first…
+    try testing.expect(layer.changedSince(&loop_seen)); // …and the running loop STILL sees it
+    try testing.expect(!layer.changedSince(&loop_seen));
+    _ = layer.pop();
+    try testing.expect(layer.changedSince(&loop_seen)); // a close too
+}
+
+test "OverlayLayer: an entry's OWN invalidation is a layer change every consumer sees (01M28T85G RISK 11)" {
+    var a = TextBlock.init("a");
+    var layer = OverlayLayer{};
+    _ = try layer.push(&a.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 });
+    var s1: u32 = 0;
+    var s2: u32 = 0;
+    _ = layer.changedSince(&s1);
+    _ = layer.changedSince(&s2);
+    try testing.expect(!layer.changedSince(&s1));
+    a.control.invalidate(.visual); // e.g. a ContextMenu.move repainting its highlight
+    try testing.expect(layer.changedSince(&s1));
+    try testing.expect(layer.changedSince(&s2));
+    try testing.expect(!layer.changedSince(&s2));
+}
+
+var route_hits: u32 = 0;
+fn routeDecline(_: *Control, _: u21) bool {
+    route_hits += 1;
+    return false;
+}
+
+test "OverlayLayer.routeKey: the top entry with on_key owns the key EXCLUSIVELY; a key-transparent top or an empty layer routes normally (01M28T85G RISK 9)" {
+    var layer = OverlayLayer{};
+    try testing.expectEqual(@as(?bool, null), layer.routeKey(0x1B)); // empty ⇒ caller routes
+    var plain = TextBlock.init("p");
+    _ = try layer.push(&plain.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 });
+    try testing.expectEqual(@as(?bool, null), layer.routeKey(0x1B)); // key-transparent top ⇒ caller routes
+    var owner = TextBlock.init("o");
+    owner.control.on_key = routeDecline;
+    _ = try layer.push(&owner.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 });
+    route_hits = 0;
+    // The owner declines Escape — still the owner's verdict (false), NOT null: the caller must not fall
+    // through to its focus ring or its quit path.
+    try testing.expectEqual(@as(?bool, false), layer.routeKey(0x1B));
+    try testing.expectEqual(@as(u32, 1), route_hits);
+}
+
+test "routeLoopKey: a key the overlay's owner DECLINES is still handled -- never the app hook, the ring, or the quit path (01M28T85G RISK 9)" {
+    var base = TextBlock.init("base");
+    base.control.on_key = routeDecline; // would count a hit if a key leaked to the ring
+    const items = [_]*Control{&base.control};
+    var ring = FocusRing.init(&items);
+    var owner = TextBlock.init("menu");
+    owner.control.on_key = routeDecline;
+    var layer = OverlayLayer{};
+    _ = try layer.push(&owner.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 });
+    route_hits = 0;
+    try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, LoopKeys.esc, false)); // not .quit
+    try testing.expectEqual(@as(u32, 1), route_hits); // the owner saw it; the focused base control did not
+    // With the layer empty, the same unclaimed Escape IS the quit.
+    _ = layer.pop();
+    route_hits = 0;
+    try testing.expectEqual(LoopKey.quit, routeLoopKey(&layer, null, &ring, LoopKeys.esc, false));
+    try testing.expectEqual(@as(u32, 1), route_hits); // offered to the ring's focused control first
+}
+
+test "OverlayLayer.contains: membership is open-state" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var layer = OverlayLayer{};
+    try testing.expect(!layer.contains(&a.control));
+    _ = try layer.push(&a.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 });
+    try testing.expect(layer.contains(&a.control));
+    try testing.expect(!layer.contains(&b.control));
+    _ = layer.remove(&a.control);
+    try testing.expect(!layer.contains(&a.control));
 }
 
 test "OverlayLayer: zero-size entry renders nothing and contains nothing" {

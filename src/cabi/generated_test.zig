@@ -65,6 +65,29 @@ fn selectedRow(t: ?*cabi.PrismTree, ctrl: ?*cabi.PrismControl) !?usize {
     try testing.expect(row > 0); // the control really exposed rows -- an empty projection proves nothing
     return found;
 }
+/// Which cells the last paint inked in the theme's accent (fg or bg), folded to a count + an
+/// order-sensitive hash of their positions: the RENDER-side proof for a control whose value only
+/// recolors. The semantic read-backs above can pass on a stale render (List's `sem_state.selected`
+/// syncs at invalidate time, Calendar/Stepper's typed value is read live -- neither needs a paint),
+/// so a check that the accent actually MOVED on the surface is what proves the new value was
+/// drawn (01M28T85G RISK 13).
+const AccentMask = struct { count: usize, hash: u64 };
+fn accentMask(t: ?*cabi.PrismTree) AccentMask {
+    const s = &cabi.treeOf(t).?.surface.?;
+    const accent = s.theme.color(.accent);
+    var m = AccentMask{ .count = 0, .hash = 0xcbf29ce484222325 };
+    var y: u16 = 0;
+    while (y < s.h) : (y += 1) {
+        var x: u16 = 0;
+        while (x < s.w) : (x += 1) {
+            const c = s.at(x, y);
+            if (c.fg != accent and c.bg != accent) continue;
+            m.count += 1;
+            m.hash = (m.hash ^ (@as(u64, y) << 16 | x)) *% 0x100000001b3;
+        }
+    }
+    return m;
+}
 
 test "generated: prism_textblock_new returns non-NULL" {
     var tree = newTree();
@@ -421,11 +444,15 @@ test "generated: prism_stepper_set_current round trip (rendered output changes)"
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
     var before: [512]u8 = undefined;
     const blen = snapshotRows(t, 12, &before);
+    const amask_before = accentMask(t);
     try testing.expectEqual(cabi.PRISM_OK, generated.prism_stepper_set_current(ctrl, 3));
     var painted: u8 = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
     _ = blen; // color-only change -- row_text can't see it; the semantic read-back below is the rendered-value check
+    const amask_after = accentMask(t);
+    try testing.expect(amask_after.count > 0); // the new value is inked in the accent...
+    try testing.expect(amask_after.hash != amask_before.hash); // ...and the paint MOVED -- a stale render fails here
     var sembuf: [512]u8 = undefined;
     var semlen: usize = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
@@ -451,11 +478,15 @@ test "generated: prism_stepper_bind_step then a signal set repaints" {
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
     var before: [512]u8 = undefined;
     const blen = snapshotRows(t, 12, &before);
+    const amask_before = accentMask(t);
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_u32_set(sig, 3));
     var painted: u8 = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
     _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; the semantic read-back below is the rendered-value check
+    const amask_after = accentMask(t);
+    try testing.expect(amask_after.count > 0); // the new value is inked in the accent...
+    try testing.expect(amask_after.hash != amask_before.hash); // ...and the paint MOVED -- a stale render fails here
     var sembuf: [512]u8 = undefined;
     var semlen: usize = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
@@ -527,11 +558,15 @@ test "generated: prism_calendar_bind_day then a signal set repaints" {
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
     var before: [512]u8 = undefined;
     const blen = snapshotRows(t, 12, &before);
+    const amask_before = accentMask(t);
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_u8_set(sig, 20));
     var painted: u8 = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
     _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; the semantic read-back below is the rendered-value check
+    const amask_after = accentMask(t);
+    try testing.expect(amask_after.count > 0); // the new value is inked in the accent...
+    try testing.expect(amask_after.hash != amask_before.hash); // ...and the paint MOVED -- a stale render fails here
     var sembuf: [512]u8 = undefined;
     var semlen: usize = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
@@ -1545,11 +1580,15 @@ test "generated: prism_treeview_set_cursor round trip (rendered output changes)"
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
     var before: [512]u8 = undefined;
     const blen = snapshotRows(t, 12, &before);
+    const amask_before = accentMask(t);
     try testing.expectEqual(cabi.PRISM_OK, generated.prism_treeview_set_cursor(ctrl, 3));
     var painted: u8 = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
     _ = blen; // color-only change -- row_text can't see it; the semantic read-back below is the rendered-value check
+    const amask_after = accentMask(t);
+    try testing.expect(amask_after.count > 0); // the new value is inked in the accent...
+    try testing.expect(amask_after.hash != amask_before.hash); // ...and the paint MOVED -- a stale render fails here
     try testing.expectEqual(@as(?usize, 3), try selectedRow(t, ctrl)); // the NEW row is the one marked selected, and no other
 }
 
@@ -1593,11 +1632,15 @@ test "generated: prism_list_bind_selected then a signal set repaints" {
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
     var before: [512]u8 = undefined;
     const blen = snapshotRows(t, 12, &before);
+    const amask_before = accentMask(t);
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_u32_set(sig, 3));
     var painted: u8 = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
     _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; the semantic read-back below is the rendered-value check
+    const amask_after = accentMask(t);
+    try testing.expect(amask_after.count > 0); // the new value is inked in the accent...
+    try testing.expect(amask_after.hash != amask_before.hash); // ...and the paint MOVED -- a stale render fails here
     try testing.expectEqual(@as(?usize, 3), try selectedRow(t, ctrl)); // the NEW row is the one marked selected, and no other
 }
 
@@ -1664,11 +1707,15 @@ test "generated: prism_tableview_set_row_cursor round trip (rendered output chan
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
     var before: [512]u8 = undefined;
     const blen = snapshotRows(t, 12, &before);
+    const amask_before = accentMask(t);
     try testing.expectEqual(cabi.PRISM_OK, generated.prism_tableview_set_row_cursor(ctrl, 3));
     var painted: u8 = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
     _ = blen; // color-only change -- row_text can't see it; the semantic read-back below is the rendered-value check
+    const amask_after = accentMask(t);
+    try testing.expect(amask_after.count > 0); // the new value is inked in the accent...
+    try testing.expect(amask_after.hash != amask_before.hash); // ...and the paint MOVED -- a stale render fails here
     try testing.expectEqual(@as(?usize, 3), try selectedRow(t, ctrl)); // the NEW row is the one marked selected, and no other
 }
 

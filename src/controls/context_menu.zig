@@ -36,9 +36,18 @@
 //!   activatable via the submenu-open verb
 //! - `actions` = `{invoke}` for leaf items (have an action), `{scroll}` for branch items (have children
 //!   — `scroll` is the closest existing Verb to "expand submenu") — both gated by the item's cap.
-//! The name arena + stub Controls are fixed at `MAX_SEM_ITEMS` (64) and populated in `init`; items beyond
-//! that bound are silently dropped from the semantic face (the visual render is unaffected).
+//! The name arena + stub Controls are fixed at `MAX_SEM_ITEMS` (64) and re-derived at the menu's CURRENT
+//! address on every `children()` call, never baked in at construction — so a menu is an ordinary movable
+//! value (`init` by value, a copy into an arena slot, a struct field) with no fix-up step for a caller to
+//! forget (01M28T85G BUG 6; TabControl/DatePicker's children() already derive the same way). Items beyond
+//! `MAX_SEM_ITEMS`, or labels past the name arena, are dropped from the semantic face (the visual render
+//! is unaffected); `semFaceFits` is the check a boundary that never clamps silently runs first (the C ABI).
 //! Separators are excluded from the semantic tree (they are presentation-only, not interactive).
+//! **Keyboard authority**: a menu owns the keyboard while it is the topmost overlay entry — its generic
+//! `on_key` is what every run loop and `prism_tree_key` route to (one rule in every projection,
+//! rendering-projections.md §3a). Up/Down move, Enter/Space fire a leaf under `invoke_caps` (then the
+//! whole cascade closes) or open a branch, Right opens a branch, Left closes a cascade child, Escape
+//! closes this level. Closing is a `layer.remove` — open-state is overlay membership, never a flag here.
 //! **Dismiss contract** (host-owned): identical to `Popup` — Escape pops, an outside-click closes.
 //! **Glyph tiers + theme** throughout.
 //! **Native mapping**: `widget` returns `.context_menu` (a discoverability tag only — see
@@ -161,7 +170,34 @@ pub const ContextMenu = struct {
     /// Number of valid entries in sem_nodes / sem_kids (≤ MAX_SEM_ITEMS, separators excluded).
     sem_n: usize = 0,
     /// Name arena: display text (mnemonic-stripped) for all items, contiguous.
-    sem_names: core.FixedBuf(MAX_SEM_ITEMS * 64) = .{},
+    sem_names: core.FixedBuf(SEM_NAMES_CAP) = .{},
+
+    // ── Keyboard authority (the generic `on_key`; see the file doc) ────────────────────────────────
+    /// The overlay this menu is open in — recorded by `open`/`openSubmenu` (or set by a host that pushes
+    /// it itself). The keyboard closes a level by removing it from here; null ⇒ the keys still move and
+    /// fire, but nothing can close (there is no layer to leave).
+    layer: ?*OverlayLayer = null,
+    /// The menu this one cascades from; null ⇒ a root. Set by `openSubmenu`.
+    parent_menu: ?*ContextMenu = null,
+    /// Caps the keyboard presents on Enter/Space and on a keyboard submenu open (mirrors
+    /// `Button.invoke_caps`; PUBLIC by default). A cascade child inherits its parent's at every open.
+    invoke_caps: CapSet = .{},
+    /// Screen bounds a keyboard-opened submenu is clamped to (recorded by `open`/`openSubmenu`).
+    bounds: Size = .{ .w = 0xFFFF, .h = 0xFFFF },
+    /// How Right/Enter on a branch gets the child's storage — the host's call, since the host owns it
+    /// (`Cascade` for a Zig host; the C ABI supplies its per-row Node). null ⇒ a branch can't be entered
+    /// from the keyboard (the key is still consumed). A cascade child inherits its parent's.
+    submenu: ?Submenu = null,
+
+    /// The host's submenu-storage hook for the keyboard path: open `menu`'s highlighted branch (the same
+    /// contract as `openSubmenu`, storage supplied by the host). Returns true iff a child opened.
+    pub const Submenu = struct {
+        ctx: ?*anyopaque = null,
+        open: *const fn (ctx: ?*anyopaque, menu: *ContextMenu) bool,
+    };
+
+    /// Name-arena capacity (bytes of mnemonic-stripped label text across one menu level's items).
+    pub const SEM_NAMES_CAP: usize = MAX_SEM_ITEMS * 64;
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -172,53 +208,65 @@ pub const ContextMenu = struct {
         .widget = widgetFn,
     };
 
+    /// A menu over `items`, highlight on the first selectable row. An ordinary value: the semantic face is
+    /// derived at whatever address the menu lives at when it is walked (`childrenFn`), so returning it by
+    /// value, copying it into a field or an arena slot, all need nothing further.
     pub fn init(items: []const Item) ContextMenu {
-        var self: ContextMenu = undefined;
-        self.initInPlace(items);
-        return self;
-    }
-
-    /// Initialize `self` IN PLACE at its final address — no by-value return, no intermediate copy for a
-    /// caller to forget to re-fix. `init` above is a convenience for a caller that constructs on its own
-    /// stack and never moves the result (the overwhelming common case: the doc comment on `buildSemNodes`
-    /// explains why that's safe); ANY caller that is about to write the result into storage that already
-    /// has its own stable, final address (an overlay child slot, an arena-allocated tree node) should call
-    /// THIS instead, directly on that address, so the self-referential `sem_nodes`/`sem_kids`/
-    /// `sem_actions`/`sem_names` wiring `buildSemNodes` writes is correct from the start — never a stale
-    /// address baked in during construction that the caller must remember to re-fix (01M28K3BR: the bug
-    /// class this closes at the source — `openSubmenu` below is the first caller fixed this way; the C ABI
-    /// adapter's `node.body.contextmenu.buildSemNodes()` re-fixup, `cabi/generated.zig`'s
-    /// `prism_contextmenu_new`, is the same idea applied one level removed, since arena construction can't
-    /// avoid an initial by-value write into the union).
-    pub fn initInPlace(self: *ContextMenu, items: []const Item) void {
-        self.* = .{
-            .control = .{ .vtable = &vtable, .role = .list, .on_key = null },
+        return .{
+            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKeyFn },
             .items = items,
+            .highlight = firstSelectableOf(items),
         };
-        self.highlight = self.firstSelectable();
-        self.buildSemNodes();
     }
 
-    /// Populate `sem_nodes` / `sem_kids` from `items`. Called once in `init`. Separators are skipped;
-    /// the display name (mnemonic `&` stripped) is interned in `sem_names`; each stub gets:
-    ///   role = .menuitem
-    ///   name = display text slice into sem_names
-    ///   state.disabled = true iff the item has no action AND no children (neither leaf nor branch)
+    /// `init`, written straight into `self` — for storage that already exists (an overlay child slot)
+    /// where a by-value assignment would only be a copy. Resets EVERY field, the keyboard context
+    /// included; `openSubmenu` re-records what a cascade child inherits right after.
+    pub fn initInPlace(self: *ContextMenu, items: []const Item) void {
+        self.* = init(items);
+    }
+
+    /// Ready an already-built menu for another open: highlight back on the first selectable row, the
+    /// `activated` latch cleared. Touches nothing else — a host that owns fields on the control (the C
+    /// ABI's `ctx`, name, id, action slots) keeps them across every reopen (01M28T85G BUG 3: a reopen
+    /// used to re-init in place and null them).
+    pub fn resetForOpen(self: *ContextMenu) void {
+        self.highlight = self.firstSelectable();
+        self.activated = false;
+        self.control.invalidate(.visual);
+    }
+
+    /// Would `items`' semantic face fit without a drop — at most `MAX_SEM_ITEMS` non-separator rows and
+    /// their mnemonic-stripped labels within `SEM_NAMES_CAP`? The Zig face drops the surplus (the visual
+    /// render is unaffected); a boundary that never clamps silently (the C ABI, c-abi.md §9b) rejects a
+    /// level that fails this instead (01M28T85G RISK 16).
+    pub fn semFaceFits(items: []const Item) bool {
+        var rows: usize = 0;
+        var bytes: usize = 0;
+        for (items) |it| {
+            if (it.menu_item.isSeparator()) continue;
+            rows += 1;
+            var buf: [128]u8 = undefined;
+            const m = menu.parseMnemonic(&buf, it.menu_item.label) catch menu.Mnemonic{ .text = it.menu_item.label };
+            bytes += m.text.len;
+        }
+        return rows <= MAX_SEM_ITEMS and bytes <= SEM_NAMES_CAP;
+    }
+
+    /// Derive `sem_nodes` / `sem_kids` / `sem_actions` / `sem_names` from `items` AT `self`'s current
+    /// address — every one of them is self-referential (`sem_kids[i] = &self.sem_nodes[i]`, each stub's
+    /// `name`/`actions` slice into this struct), so it runs on every `childrenFn` call rather than once at
+    /// construction: a baked-in address goes stale the moment the value moves (`init` returning by value
+    /// did exactly that — 01M28T85G BUG 6; 01M28K3BR/01M1SZMYSK were earlier instances of the same class
+    /// fixed one caller at a time). Separators are skipped; each stub gets:
+    ///   role = .menuitem, name = the display text (mnemonic `&` stripped)
     ///   actions[0] = { .verb = .invoke, .cap = item.cap } for leaf items (have an action)
     ///              = { .verb = .scroll, .cap = item.cap } for branch items (have children, open submenu)
     ///              No action entry for items with neither (action=null, children=0).
-    ///
-    /// PUBLIC (01M1SZMYSK) so a caller that copies a freshly-`init`ed ContextMenu to its FINAL address
-    /// (e.g. the C ABI, which builds it locally then stores it into a tree-owned Node) can call this
-    /// AGAIN at that final address: every `sem_nodes[i]`/`sem_kids[i]`/`sem_actions[i]`/`sem_names` slice
-    /// this function writes is SELF-REFERENTIAL (`sem_kids[i] = &self.sem_nodes[i]`, etc.) and therefore
-    /// bakes in `self`'s address at call time — exactly the `Accordion._accordion`-dangling-back-pointer
-    /// class of bug (session-rag 20260626080253/080458), just not previously caught here because nothing
-    /// exercised ContextMenu's semantic children after a by-value move until this wave's C ABI adapter
-    /// did (a TableView sharing the same tree/arena was enough to overwrite the stale addresses' backing
-    /// memory, turning a a dangling-but-still-readable pointer into a real segfault). `init` itself is
-    /// unaffected for a caller that never moves the returned value after construction.
-    pub fn buildSemNodes(self: *ContextMenu) void {
+    /// Stubs are born CLEAN (no dirty flags): they draw nothing themselves (the menu's own render draws
+    /// every row), and a stub re-derived dirty on every walk would read as a permanently dirty tree to the
+    /// frame scheduler.
+    fn deriveSemFace(self: *ContextMenu) void {
         self.sem_n = 0;
         self.sem_names.len = 0;
         for (self.items) |it| {
@@ -246,10 +294,32 @@ pub const ContextMenu = struct {
                 .name = name_slice,
                 .sem_state = .{},
                 .actions = if (n_actions > 0) self.sem_actions[n][0..1] else &.{},
+                .needs_measure = false,
+                .needs_arrange = false,
+                .needs_render = false,
             };
             self.sem_kids[n] = &self.sem_nodes[n];
             self.sem_n += 1;
         }
+    }
+
+    /// Open this menu as a ROOT: push it into `layer` at `rectFor(items, ax, ay, bounds)` and record the
+    /// layer + bounds its keyboard path closes and cascades against. `error.Full` past `MAX_OVERLAYS`.
+    pub fn open(self: *ContextMenu, layer: *OverlayLayer, ax: u16, ay: u16, bounds: Size) error{Full}!void {
+        _ = try layer.push(&self.control, rectFor(self.items, ax, ay, bounds));
+        self.layer = layer;
+        self.bounds = bounds;
+    }
+
+    /// Close this menu level (remove it from its layer). A no-op when it isn't open.
+    pub fn close(self: *ContextMenu) void {
+        if (self.layer) |l| _ = l.remove(&self.control);
+    }
+
+    /// Close this level and every level it cascades from — what a fired leaf does to the whole menu.
+    pub fn closeCascade(self: *ContextMenu) void {
+        var m: ?*ContextMenu = self;
+        while (m) |cur| : (m = cur.parent_menu) cur.close();
     }
 
     /// The overlay rect this menu wants anchored at `(ax, ay)` (typically the right-click point, absolute),
@@ -345,21 +415,58 @@ pub const ContextMenu = struct {
             }
         }
         const child_slice = child_items_buf[0..n];
-        // initInPlace, NOT `child.* = ContextMenu.init(child_slice)`: `child` is already at its final,
-        // caller-owned address (the overlay holds a pointer to `child.control` for as long as the
-        // submenu is open), so building the self-referential sem_nodes/sem_kids/sem_actions/sem_names
-        // wiring directly against `child` is correct from the start — no by-value copy that could leave
-        // it pointing into a dead frame (01M28K3BR).
-        // initInPlace, NOT `child.* = ContextMenu.init(child_slice)`: `child` is already at its final,
-        // caller-owned address (the overlay holds a pointer to `child.control` for as long as the
-        // submenu is open), so building the self-referential sem_nodes/sem_kids/sem_actions/sem_names
-        // wiring directly against `child` is correct from the start — no by-value copy that could leave
-        // it pointing into a dead frame (01M28K3BR).
         child.initInPlace(child_slice);
+        // The cascade shares one keyboard context: the child closes into the same layer, clamps against
+        // the same bounds, presents the same caps and gets its own children the same way; Left/Escape in
+        // it hand the keyboard back to this menu (the new top).
+        child.layer = layer;
+        child.parent_menu = self;
+        child.invoke_caps = self.invoke_caps;
+        child.bounds = bounds;
+        child.submenu = self.submenu;
         // Push the child into the overlay.
         const child_rect = subRectFor(child_slice, parent_rect, self.highlight, bounds);
         _ = layer.push(&child.control, child_rect) catch return false; // overlay full
         return true;
+    }
+
+    /// Caller-owned storage for a keyboard-driven cascade `depth` levels deep below a root — the Zig
+    /// host's `Submenu` hook. Point a root's `submenu` at `hook()`; a Right/Enter on a branch at nesting
+    /// level `d` (the root is 0) opens into `children[d]`. Opening at a level first closes whatever is
+    /// open from that level (one open child per menu, as in the C ABI).
+    pub fn Cascade(comptime depth: usize) type {
+        return struct {
+            const Self = @This();
+            children: [depth]ContextMenu = undefined,
+            bufs: [depth][MAX_SUB_ITEMS]Item = undefined,
+            /// `children[d]` currently open (as a child of level d) — so a reopen can close the old one.
+            open_at: [depth]bool = [_]bool{false} ** depth,
+
+            pub fn hook(self: *Self) Submenu {
+                return .{ .ctx = self, .open = openFn };
+            }
+
+            fn openFn(ctx: ?*anyopaque, m: *ContextMenu) bool {
+                const self: *Self = @ptrCast(@alignCast(ctx.?));
+                var d: usize = 0;
+                var p = m.parent_menu;
+                while (p) |pm| : (p = pm.parent_menu) d += 1;
+                if (d >= depth) return false;
+                const layer = m.layer orelse return false;
+                // Close what is open from this level (and anything it opened) before reusing the slot.
+                var k = d;
+                while (k < depth) : (k += 1) {
+                    if (self.open_at[k]) self.children[k].close();
+                    self.open_at[k] = false;
+                }
+                const rect = for (layer.entries[0..layer.count]) |e| {
+                    if (e.control == &m.control) break e.rect;
+                } else return false;
+                if (!m.openSubmenu(&self.children[d], &self.bufs[d], layer, rect, m.bounds, m.invoke_caps)) return false;
+                self.open_at[d] = true;
+                return true;
+            }
+        };
     }
 
     /// Remove `child` from `layer` (if present). The host calls this on Escape-in-child or
@@ -369,7 +476,10 @@ pub const ContextMenu = struct {
     }
 
     fn firstSelectable(self: *const ContextMenu) usize {
-        for (self.items, 0..) |it, i| if (it.selectable()) return i;
+        return firstSelectableOf(self.items);
+    }
+    fn firstSelectableOf(items: []const Item) usize {
+        for (items, 0..) |it, i| if (it.selectable()) return i;
         return 0;
     }
 
@@ -412,8 +522,9 @@ pub const ContextMenu = struct {
     /// Classify + apply a keypress: Up/Down move the highlight, Enter/Space activate a leaf (returns true
     /// if it fired ⇒ host closes), Escape requests close (returns false, host pops on its own Escape
     /// handling). Enter on a branch returns false (no leaf fired) — the host should call `openSubmenu`.
-    /// Right-arrow (0xF004) opens a branch submenu when called via `onKeyInOverlay`; here it returns false
-    /// without a layer reference. Mirrors `message_box.classifyKey`'s virtual-key codes.
+    /// Right-arrow (0xF005) opens a branch submenu when called via `onKeyInOverlay`; here it returns false
+    /// without a layer reference. The arrow codes are `enix_term.Key`'s (up 0xF002, down 0xF003, left
+    /// 0xF004, right 0xF005) — what every run loop's decoder delivers.
     pub fn onKey(self: *ContextMenu, key: u21, caps: CapSet) bool {
         switch (key) {
             0xF002 => {
@@ -435,9 +546,11 @@ pub const ContextMenu = struct {
     /// cascades are desired. `child` and `child_items_buf` are the same caller-owned storage passed to
     /// `openSubmenu`; the host keeps them stable for the duration the submenu may be open.
     ///   Enter/Space on a branch → `openSubmenu` (returns false, submenu opened, no leaf fired).
-    ///   Right-arrow (0xF004) on a branch → `openSubmenu` (same as Enter for a branch).
-    ///   Left-arrow  (0xF001) → `closeSubmenu` on `child` (returns false, child dismissed).
+    ///   Right-arrow (0xF005) on a branch → `openSubmenu` (same as Enter for a branch).
+    ///   Left-arrow  (0xF004) → `closeSubmenu` on `child` (returns false, child dismissed).
     ///   All other keys → same as `onKey`.
+    /// (The arrows used to be matched as Right = 0xF004, Left = 0xF001 — 0xF004 is the decoder's LEFT and
+    /// 0xF001 no key at all, so in a real run Left opened a submenu and nothing closed one.)
     pub fn onKeyInOverlay(
         self: *ContextMenu,
         key: u21,
@@ -457,11 +570,11 @@ pub const ContextMenu = struct {
                 self.move(1);
                 return false;
             }, // Down
-            0xF004 => { // Right-arrow: open submenu on a branch
+            0xF005 => { // Right-arrow: open submenu on a branch
                 _ = self.openSubmenu(child, child_items_buf, layer, parent_rect, bounds, caps);
                 return false;
             },
-            0xF001 => { // Left-arrow: close child submenu (return focus to parent)
+            0xF004 => { // Left-arrow: close child submenu (return focus to parent)
                 closeSubmenu(child, layer);
                 return false;
             },
@@ -475,6 +588,43 @@ pub const ContextMenu = struct {
             },
             else => return false,
         }
+    }
+
+    /// The generic key handler (`Control.on_key`) — how a menu owns the keyboard as the topmost overlay
+    /// entry in every projection (`OverlayLayer.routeKey`; the file doc's "Keyboard authority"). Returns
+    /// true iff the key did something: a menu that is not in a layer (a gallery showcase in the main
+    /// tree) consumes nothing it cannot act on, so its Escape still reaches the loop.
+    fn onKeyFn(c: *Control, key: u21) bool {
+        const self: *ContextMenu = @fieldParentPtr("control", c);
+        switch (key) {
+            0xF002 => self.move(-1), // Up
+            0xF003 => self.move(1), // Down
+            0xF005 => { // Right: enter a branch
+                _ = self.openFromKeyboard();
+            },
+            0xF004 => { // Left: back out of a cascade child (a root has nowhere to go back to)
+                if (self.parent_menu == null or self.layer == null) return false;
+                self.close();
+            },
+            0x1B => { // Escape: close this level; the parent (if any) is the new top again
+                if (self.layer == null) return false;
+                self.close();
+            },
+            '\r', '\n', ' ' => {
+                if (self.highlight < self.items.len and self.items[self.highlight].isBranch()) {
+                    _ = self.openFromKeyboard();
+                } else if (self.activate(self.invoke_caps)) {
+                    self.closeCascade(); // a fired leaf closes the whole menu
+                }
+            },
+            else => return false,
+        }
+        return true;
+    }
+
+    fn openFromKeyboard(self: *ContextMenu) bool {
+        const sm = self.submenu orelse return false;
+        return sm.open(sm.ctx, self);
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
@@ -530,10 +680,12 @@ pub const ContextMenu = struct {
     }
 
     fn childrenFn(c: *const Control) []const *Control {
-        const self: *const ContextMenu = @fieldParentPtr("control", c);
-        // Return the semantic stubs (populated in init, separators excluded). These are the item-level
-        // nodes the a11y projection walks — role=.menuitem, name=display label, actions cap-gated.
-        // The visual render is unchanged (drawRect directly from items); the stubs are projection-only.
+        // The semantic stubs (separators excluded) — the item-level nodes the a11y projection walks:
+        // role=.menuitem, name=display label, actions cap-gated. Derived HERE, at the address being
+        // walked, on every call (`deriveSemFace`'s doc) — the TabControl/DatePicker children() shape,
+        // const-cast and single-threaded-walk safe. The visual render never reads them.
+        const self: *ContextMenu = @constCast(@as(*const ContextMenu, @fieldParentPtr("control", c)));
+        self.deriveSemFace();
         return self.sem_kids[0..self.sem_n];
     }
 
@@ -626,7 +778,7 @@ fn sampleItems() [4]Item {
 
 test "ContextMenu: init highlights the first selectable row" {
     const items = sampleItems();
-    const cm = ContextMenu.init(&items);
+    var cm = ContextMenu.init(&items);
     try testing.expectEqual(@as(usize, 0), cm.highlight);
     try testing.expectEqual(core.Role.list, cm.control.role);
     // Three non-separator items → three semantic child stubs.
@@ -637,7 +789,7 @@ test "ContextMenu: init highlights the first selectable row" {
 
 test "ContextMenu: maps to WidgetKind.context_menu (native TrackPopupMenu mapping)" {
     const items = sampleItems();
-    const cm = ContextMenu.init(&items);
+    var cm = ContextMenu.init(&items);
     try testing.expect(cm.control.vtable.widget != null);
     const wgt = cm.control.vtable.widget.?(&cm.control);
     try testing.expectEqual(core.WidgetKind.context_menu, wgt.kind);
@@ -743,7 +895,7 @@ const semantic = @import("../semantic/semantic.zig");
 test "ContextMenu a11y: sem children are role=menuitem, separators excluded" {
     // Arrange: Cut/Copy/---/Paste(cap-gated)
     const items = sampleItems();
-    const cm = ContextMenu.init(&items);
+    var cm = ContextMenu.init(&items);
     const kids = cm.control.vtable.children(&cm.control);
     // 4 items, 1 separator → 3 semantic children
     try testing.expectEqual(@as(usize, 3), kids.len);
@@ -753,7 +905,7 @@ test "ContextMenu a11y: sem children are role=menuitem, separators excluded" {
 
 test "ContextMenu a11y: reading order matches item order, names are mnemonic-stripped" {
     const items = sampleItems();
-    const cm = ContextMenu.init(&items);
+    var cm = ContextMenu.init(&items);
     const kids = cm.control.vtable.children(&cm.control);
     // kids[0] = "Cut" (from "&Cut"), kids[1] = "Copy" (from "C&opy"), kids[2] = "Paste" (from "&Paste")
     try testing.expectEqualStrings("Cut", kids[0].name);
@@ -763,7 +915,7 @@ test "ContextMenu a11y: reading order matches item order, names are mnemonic-str
 
 test "ContextMenu a11y: leaf items carry invoke verb gated by their cap" {
     const items = sampleItems();
-    const cm = ContextMenu.init(&items);
+    var cm = ContextMenu.init(&items);
     const kids = cm.control.vtable.children(&cm.control);
     // "Cut" (PUBLIC) → 1 action, verb=invoke, cap=PUBLIC
     try testing.expectEqual(@as(usize, 1), kids[0].actions.len);
@@ -782,7 +934,7 @@ test "ContextMenu a11y: branch item carries scroll verb (submenu-open), no-actio
         .{ .menu_item = .{ .label = "Edit", .children = &sub } }, // branch
         .{ .menu_item = .{ .label = "NoOp" } }, // no action, no children → 0 actions
     };
-    const cm = ContextMenu.init(&items2);
+    var cm = ContextMenu.init(&items2);
     const kids = cm.control.vtable.children(&cm.control);
     try testing.expectEqual(@as(usize, 2), kids.len);
     // Branch "Edit" → verb=.scroll (submenu-open), cap=PUBLIC
@@ -796,7 +948,7 @@ test "ContextMenu a11y: semantic projection emits one menuitem per non-separator
     // Revert-proof: confirm the projection actually walks the stubs, not a static &.{}.
     // If childrenFn returned &.{} the way it used to, this test would see zero children and fail.
     const items = sampleItems();
-    const cm = ContextMenu.init(&items);
+    var cm = ContextMenu.init(&items);
     var v = semantic.SemanticText{};
     semantic.semanticView(&cm.control, .{ .caps = .{ .held = &.{5} }, .host_focused = true }, &v);
     const out = v.slice();
@@ -816,7 +968,7 @@ test "ContextMenu a11y: revert-proof — without the stubs, no menuitem nodes ap
     // We prove the stubs ARE there by checking kids.len > 0; if someone removes buildSemNodes()
     // the count drops to 0 and this test fails — demonstrating the guard.
     const items = sampleItems();
-    const cm = ContextMenu.init(&items);
+    var cm = ContextMenu.init(&items);
     const kids = cm.control.vtable.children(&cm.control);
     try testing.expect(kids.len > 0); // was 0 before this change
     // Also prove the old code path (no kids) would have produced no menuitem in the text projection.
@@ -958,12 +1110,12 @@ test "ContextMenu submenu: onKeyInOverlay Right-arrow opens branch, Left-arrow c
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
 
     // Right-arrow: opens the submenu.
-    _ = cm.onKeyInOverlay(0xF004, .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
+    _ = cm.onKeyInOverlay(0xF005, .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
     try testing.expectEqual(@as(usize, 2), layer.count);
     try testing.expectEqual(&child_cm.control, layer.top().?);
 
     // Left-arrow: closes the child.
-    _ = cm.onKeyInOverlay(0xF001, .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
+    _ = cm.onKeyInOverlay(0xF004, .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
     try testing.expectEqual(@as(usize, 1), layer.count);
     try testing.expectEqual(&cm.control, layer.top().?);
 }
@@ -1063,6 +1215,39 @@ test "ContextMenu submenu: openSubmenu builds the child's semantic nodes at the 
     const name_ptr = @intFromPtr(kids[0].name.ptr);
     try testing.expect(name_ptr >= names_start and name_ptr < names_end);
     try testing.expectEqual(&child_cm.sem_nodes[0], kids[0]);
+}
+
+// 01M28T85G BUG 6: `init` returns by value, so whatever self-pointers it baked in pointed into its own
+// dead frame. `buildMenuInADeadFrame` is the gallery's shape (`self.p7_ctx = ContextMenu.init(...)`) with
+// the frame made provably dead; the MOVED copy must still project its own items from its own storage.
+fn buildMenuInADeadFrame(items: []const Item) ContextMenu {
+    return ContextMenu.init(items);
+}
+
+test "ContextMenu: a by-value init()'d menu MOVED to its final home projects its own items from its own storage (01M28T85G BUG 6)" {
+    const items = sampleItems();
+    var cm = buildMenuInADeadFrame(&items);
+    clobberStack();
+    const kids = cm.control.vtable.children(&cm.control);
+    try testing.expectEqual(@as(usize, 3), kids.len);
+    // Structural, independent of whatever a stale address happens to hold: every stub pointer and every
+    // name slice lies INSIDE this moved value, never in the frame `init` returned from.
+    const lo = @intFromPtr(&cm);
+    const hi = lo + @sizeOf(ContextMenu);
+    for (kids, 0..) |k, i| {
+        try testing.expectEqual(&cm.sem_nodes[i], k);
+        const np = @intFromPtr(k.name.ptr);
+        try testing.expect(np >= lo and np < hi);
+        const ap = @intFromPtr(k.actions.ptr);
+        try testing.expect(ap >= lo and ap < hi);
+    }
+    try testing.expectEqualStrings("Cut", kids[0].name);
+    try testing.expectEqualStrings("Paste", kids[2].name);
+    // …and a second move (a copy into another slot) re-derives against the NEW home too.
+    var moved = cm;
+    const kids2 = moved.control.vtable.children(&moved.control);
+    try testing.expectEqual(&moved.sem_nodes[0], kids2[0]);
+    try testing.expectEqualStrings("Copy", kids2[1].name);
 }
 
 test "ContextMenu submenu: subRectFor anchors child to the right of parent" {

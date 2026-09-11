@@ -184,16 +184,21 @@ int32_t prism_strsink_push(PrismStrSink* s, const uint8_t* ptr, size_t len);
 /* (major << 16) | minor. Major bumps on an incompatible change to this header; minor on an additive one.
  * The C# side refuses a different major and probes optional symbols for a newer minor. */
 uint32_t prism_abi_version(void);
-#define PRISM_ABI_MAJOR 2u  /* ContextMenu's PrismMenuItemDesc gains `depth` (an incompatible layout
-                                change) and TreeView's depth parse tightens to the strict §3a rule (a
-                                behavior change a caller could observe) -- one bump, both changes
-                                (01M28J4MT, 01M28K41M). */
-#define PRISM_ABI_MINOR 0u  /* major 2, minor 0: the §3a depth-sequence rule shared by TreeView +
-                                ContextMenu; ContextMenu's submenu cascade (prism_contextmenu_open/
-                                _open_submenu/_close_submenu); the §4a PrismStrSink convention +
-                                prism_strsink_push; Repl's popup-completion seam (prism_repl_on_candidates/
-                                _popup) and suffix seam (prism_repl_on_complete) -- all additive within
-                                major 2 (01M28J4W2, 01M28K4A8). */
+#define PRISM_ABI_MAJOR 2u  /* ContextMenu's PrismMenuItemDesc gains `depth` -- in the struct's former
+                                tail padding, so no size or offset moves; the break is SEMANTIC (an old
+                                caller never writes that byte, so whatever it held reads as a depth) -- and
+                                TreeView's depth parse tightens to the strict §3a rule (a behavior change a
+                                caller could observe): one bump, both changes (01M28J4MT, 01M28K41M). */
+#define PRISM_ABI_MINOR 2u  /* major 2: (0) the §3a depth rule, the ContextMenu cascade, the §4a
+                                PrismStrSink + Repl completion seams; (1) the semantic stream's per-event
+                                typed value (01M28M28Q); (2) the semantic stream carries its own format
+                                version (byte 1, PRISM_SEM_WIRE_VERSION -- a reader rejects a version it does
+                                not know), a ContextMenu owns the keyboard while it is the topmost overlay
+                                entry (prism_control_set_invoke_caps grants its keyboard caps), and a focused
+                                Repl gets Tab before the focus ring (01M28T85G). A library/header mismatch
+                                here fails the prism test build (cabi_test.zig). */
+#define PRISM_SEM_WIRE_VERSION 1u    /* prism_tree_semantic's in-band stream format version: byte 1 of every
+                                        stream is (0x80 | PRISM_SEM_WIRE_VERSION); see c-abi.md §10 */
 #define PRISM_EVAL_OUT_CAP 4096u     /* prism_eval_fn's out/out_cap scratch buffer size (Repl.on_eval/on_complete) */
 #define PRISM_MAX_GRID_TRACKS 16u    /* Grid's cols/rows cap (prism.MAX_GRID_TRACKS) -- prism_grid_new rejects more */
 #define PRISM_MAX_OVERLAYS 8u        /* the OverlayLayer's fixed stack depth cap (prism.MAX_OVERLAYS) -- prism_tree_overlay_push rejects more */

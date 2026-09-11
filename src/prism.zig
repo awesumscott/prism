@@ -95,6 +95,10 @@ pub const font = render.font; // embedded default proportional font (Lato, OFL 1
 pub const OverlayLayer = render.OverlayLayer;
 pub const OverlayEntry = render.OverlayEntry; // { control: *Control, rect: Rect } — one floating entry
 pub const MAX_OVERLAYS = render.MAX_OVERLAYS; // the fixed overlay-stack depth cap
+pub const routeLoopKey = render.routeLoopKey; // the one run-loop key-routing rule (overlay owner → app hook → focus ring)
+pub const LoopKey = render.LoopKey;
+pub const HostKeyHook = render.HostKeyHook;
+pub const LoopKeys = render.LoopKeys;
 
 // ── controls (leaves + panels/ + decorators/) ─────────────────────────────────────────────────────
 const controls = @import("controls/controls.zig");

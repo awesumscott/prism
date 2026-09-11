@@ -26,7 +26,7 @@ pub const RunOptions = struct {
     tick_ctx: ?*anyopaque = null,
     /// Raw bytes that quit the loop. The default keeps `run`'s historical `q`/Ctrl-C; an app whose
     /// input line must be able to TYPE `q` (a chat, an editor) narrows this to Ctrl-C alone. A lone
-    /// Escape quits UNLESS the host hook or the `FocusRing` claims it first (it's the decoder's
+    /// Escape quits UNLESS an open overlay's key owner, the host hook or the `FocusRing` claims it first (it's the decoder's
     /// no-continuation resolution, not a member of this set — RISK-4/01M0VHVAX: a control with its own
     /// reason to consume Escape, e.g. `prism.Repl.onKey` dismissing an open completion popup, gets to,
     /// the same parity `run_app.zig`'s freestanding `enixRouteKey` established first).
@@ -38,8 +38,9 @@ pub const RunOptions = struct {
     /// consult this field at all). A DIRECT `terminal.runOpts` caller (not through `runApp`) still gets
     /// this struct's own `q`/Ctrl-C default, unaffected.
     quit_keys: []const u8 = &.{ 'q', 3 },
-    /// Host-first key hook, tried for EVERY decoded key (ground bytes AND resolved VT sequences)
-    /// BEFORE the loop's default routing (ring.handleKey / the arrows→focus-move mapping). Return
+    /// App key hook, tried for every decoded key (ground bytes AND resolved VT sequences) BEFORE the
+    /// loop's default routing (ring.handleKey / the arrows→focus-move mapping) — and after an open
+    /// overlay's key owner, which gets keys exclusively while it floats (`prism.routeLoopKey`). Return
     /// true = consumed. This is how an app claims keys the defaults would mis-route for its shape —
     /// commlink (01KZZ6HWB): PgUp/PgDn page its read-only log (which is outside the focus ring, so
     /// no default path can ever reach it), and Left/Right go to the focused input's CARET instead
@@ -63,34 +64,20 @@ pub const RunOptions = struct {
     /// The overlay/z-layer (`render/overlay.zig`'s `OverlayLayer`) floating above the main tree — a
     /// ContextMenu cascade, a Popup, the Repl completion popup. `null` (default): no overlay support,
     /// unchanged historical behavior. When set:
-    ///   - composited over the base render every frame the base repaints (mirrors the C ABI headless
-    ///     seam's "main tree, then overlays on top" order, `cabi.zig`'s `prism_tree_layout`/`_frame`);
-    ///   - `OverlayLayer.dirty` (set by `push`/`pop`/`remove`/`clear`) forces a full base repaint even
-    ///     when the main tree is otherwise idle, so an open/close is never left with stale pixels — the
-    ///     exact `overlay_dirty` → `Scheduler.invalidateAll` fold `01M1TT62Z` established in `cabi.zig`,
-    ///     read-and-cleared here the same way;
-    ///   - the topmost entry's `Control.on_key` (when wired) gets first crack at every key BEFORE this
-    ///     loop's own default routing (`ring.handleKey` / the arrows→focus-move mapping) — mirrors
-    ///     `prism_tree_key`'s "overlay top first" rule, and sits AFTER `RunOptions.on_key` (the host's
-    ///     own highest-priority hook, unaffected by this field) — additive/inert for any overlay entry
-    ///     that doesn't wire a generic `on_key` (ContextMenu/Popup/CompletionPopup drive their own
-    ///     bespoke key API from the HOST's `on_key` hook instead, same as the C ABI's own comment notes).
-    /// (01M28K3PP: `prism_tree_run` never composited `tree.overlay` before this — an overlay pushed
-    /// through the C ABI rendered only in the headless seam, never in a real terminal run.)
+    ///   - composited over the base render every frame the base repaints (the C ABI headless seam's
+    ///     "main tree, then overlays on top" order, `cabi.zig`'s `prism_tree_layout`/`_frame`);
+    ///   - any layer change since THIS loop last looked (`OverlayLayer.changedSince` with the loop's own
+    ///     generation — a stack change or an entry's own repaint) forces a full base repaint, so an
+    ///     open/close/highlight move is never left stale, and a second consumer (the headless seam) can't
+    ///     consume the change out from under the loop (01M28T85G RISK 10/11);
+    ///   - the loop publishes its own surface size as `OverlayLayer.bounds` every frame, so a control
+    ///     opening an entry while the loop runs clamps against the live terminal, not a stale headless
+    ///     layout (RISK 10);
+    ///   - keys route by `prism.routeLoopKey`: the topmost entry with an `on_key` owns them exclusively —
+    ///     AHEAD of `on_key` above and the ring, so an open menu never leaks a key and Escape never
+    ///     reaches the quit path while it is up (RISK 9; the rule `prism_tree_key` applies).
     overlay: ?*prism.OverlayLayer = null,
 };
-
-/// Topmost-overlay-first key routing (mirrors `cabi.zig`'s `prism_tree_key`): if `overlay` is set, has
-/// an open entry, and that entry wired a generic `Control.on_key`, offer it the key first. Returns
-/// true iff consumed. A no-op (`false`) when `overlay` is null, empty, or the top entry doesn't wire
-/// `on_key` (ContextMenu et al. route through the host's own `RunOptions.on_key` instead — see that
-/// field's doc).
-fn overlayFirst(overlay: ?*prism.OverlayLayer, key: u21) bool {
-    const layer = overlay orelse return false;
-    const top = layer.top() orelse return false;
-    const h = top.on_key orelse return false;
-    return h(top, key);
-}
 
 /// Drive an interactive app to quit. Owns the terminal (raw mode + alt-screen), then loops:
 /// lay-out→render→minimal-diff→present→swap over `root` (only when something is dirty — an idle tick
@@ -124,6 +111,10 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
     // applied (the POSIX poll at the top, or a Windows resize record in readByte at the bottom).
     var last_w = term.w;
     var last_h = term.h;
+    // This loop's own view of the overlay's generation (`OverlayLayer.changedSince`) — never a flag it
+    // shares with another consumer of the same layer.
+    var overlay_seen: u32 = 0;
+    const host_hook: ?prism.HostKeyHook = if (opts.on_key) |f| .{ .f = f, .ctx = opts.key_ctx } else null;
 
     while (true) {
         // NIT (cabi review 01M1SQ5S3P): quit_requested is checked AFTER on_tick (native's arm already had
@@ -144,17 +135,14 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
             force_full = true;
         }
 
-        // 01M28K3PP: an overlay push/pop/remove/clear since the last frame does NOT dirty the main
-        // tree (the entry isn't one of `root`'s children), so left alone it would leave STALE overlay
-        // pixels in `back` (open: never painted; close: never erased) — fold it into the SAME
-        // dirty-frame contract instead of a second repaint path, exactly like `cabi.zig`'s
-        // `prism_tree_frame` does for the headless seam: force a full repaint, and the composite below
-        // then always fires exactly when it needs to.
+        // 01M28K3PP: an overlay change since the last frame does NOT dirty the main tree (an entry isn't
+        // one of `root`'s children), so left alone it would leave STALE overlay pixels in `back` (open:
+        // never painted; close: never erased; a moved highlight: never redrawn) — fold it into the SAME
+        // dirty-frame contract instead of a second repaint path, as `cabi.zig`'s `prism_tree_frame` does
+        // for the headless seam. The loop also publishes its live size as the layer's bounds (RISK 10).
         if (opts.overlay) |layer| {
-            if (layer.dirty) {
-                sched.invalidateAll();
-                layer.dirty = false;
-            }
+            layer.bounds = .{ .w = term.w, .h = term.h };
+            if (layer.changedSince(&overlay_seen)) sched.invalidateAll();
         }
 
         // The scheduler renders into `back` only if something's dirty; an idle tick paints nothing and
@@ -190,14 +178,10 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
             var dec: prism.enix_term.Decoder = .{};
             switch (dec.feed(k)) {
                 .key => |key| {
-                    // Ground-state pass-through (k != ESC). The host hook goes first (RunOptions.on_key);
-                    // unconsumed: Tab cycles focus; Enter/Space activate the focused control's
-                    // cap-checked action. A consumed key invalidated something ⇒ next frame paints.
-                    if (opts.on_key) |hk| {
-                        if (hk(opts.key_ctx, key)) continue;
-                    }
-                    if (overlayFirst(opts.overlay, key)) continue; // 01M28K3PP: overlay top before the ring
-                    _ = ring.handleKey(key);
+                    // Ground-state pass-through (k != ESC), routed by the one shared rule
+                    // (`prism.routeLoopKey`: overlay key owner, app hook, ring). A consumed key
+                    // invalidated something ⇒ next frame paints.
+                    _ = prism.routeLoopKey(opts.overlay, host_hook, ring, key, false);
                 },
                 .pending => {
                     // k == ESC, ambiguous: a lone press is Escape (quit), but arrow/function keys arrive
@@ -205,19 +189,14 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
                     // nothing ⇒ a real Escape; otherwise consume the whole sequence so its bytes never
                     // leak to the screen, and map the arrows to focus movement.
                     const k2 = term.readByte() orelse {
-                        // No continuation ⇒ a genuine lone Escape. RISK-4/01M0VHVAX (Escape PARITY with
-                        // the freestanding arm's `enixRouteKey`, run_app.zig): offer it to the host hook
-                        // then the FocusRing FIRST — a control with its own reason to consume Escape
-                        // (e.g. `prism.Repl.onKey` dismissing an open completion popup, repl.zig:353)
-                        // gets to, exactly like the freestanding arm already does. Only an UNCONSUMED
-                        // Escape quits; this is what makes the module doc's "Escape quits on BOTH arms
-                        // unless claimed" claim (run_app.zig `Options.quit_keys`) actually true again.
-                        if (opts.on_key) |hk| {
-                            if (hk(opts.key_ctx, prism.enix_term.Key.esc)) continue;
+                        // No continuation ⇒ a genuine lone Escape — the same shared rule as every key, so
+                        // an open menu takes it (closing itself) and a control with its own use for it (a
+                        // Repl closing its completion popup) keeps the loop alive; only an Escape nobody
+                        // claims quits (Escape parity with the freestanding arm, RISK-4/01M0VHVAX).
+                        switch (prism.routeLoopKey(opts.overlay, host_hook, ring, prism.enix_term.Key.esc, false)) {
+                            .handled => continue,
+                            .quit => break,
                         }
-                        if (overlayFirst(opts.overlay, prism.enix_term.Key.esc)) continue; // 01M28K3PP
-                        if (ring.handleKey(prism.enix_term.Key.esc)) continue;
-                        break; // nothing claimed it ⇒ quit
                     };
                     switch (dec.feed(k2)) {
                         .key => {}, // ESC + a non-CSI byte (e.g. an Alt-combo): consumed and ignored.
@@ -234,17 +213,10 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
                                         continue; // skip params (e.g. 1;5)
                                     },
                                     .key => |key| {
-                                        // The host hook first (RunOptions.on_key) — this is where a
-                                        // PgUp/PgDn (Key.pgup/pgdn) or a hook-claimed arrow lands.
-                                        if (opts.on_key) |hk| {
-                                            if (hk(opts.key_ctx, key)) break;
-                                        }
-                                        if (overlayFirst(opts.overlay, key)) break; // 01M28K3PP
-                                        if (key == prism.enix_term.Key.up or key == prism.enix_term.Key.left) {
-                                            ring.move(-1); // Up / Left ⇒ previous control
-                                        } else if (key == prism.enix_term.Key.down or key == prism.enix_term.Key.right) {
-                                            ring.move(1); // Down / Right ⇒ next control
-                                        }
+                                        // An arrow or a PgUp/PgDn: the shared rule again (an open menu's
+                                        // arrows move ITS highlight; else the app hook — where PgUp/PgDn
+                                        // land — then the arrows→focus-move default).
+                                        _ = prism.routeLoopKey(opts.overlay, host_hook, ring, key, false);
                                         break;
                                     },
                                 }
