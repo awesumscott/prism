@@ -1,14 +1,17 @@
 //! GENERATED — do not hand-edit. Produced by `tools/gen-cabi.zig` from `src/cabi/spec.zig`
-//! (c-abi.md §12, tracker 01M1ST89S) — mechanical per-control tests for every NON-FROZEN spec
-//! entry (the five frozen slice-1 controls keep their hand-ported tests in `cabi_test.zig`
-//! instead — their bodies are stored verbatim templates, not derived, so a mechanical emitter has
-//! nothing to walk for them). `zig build cabi-check` fails the build if this file drifts from a
-//! fresh run.
+//! (c-abi.md §12, tracker 01M1ST89S) — mechanical per-control tests for every non-frozen spec
+//! entry, PLUS the subset of frozen entries whose `ctor`/`binds` metadata is populated
+//! accurately enough to drive a generated test against their real hand-written export
+//! (01M1TT63E; e.g. `list`) — every other frozen control keeps its hand-ported tests in
+//! `cabi_test.zig` instead (their export bodies are stored verbatim templates, not derived, so
+//! a mechanical emitter has nothing to walk for them). `zig build cabi-check` fails the build
+//! if this file drifts from a fresh run.
 
 const std = @import("std");
 const testing = std.testing;
 const cabi = @import("cabi.zig");
 const generated = @import("generated.zig");
+const prism = @import("prism");
 
 fn newTree() cabi.Tree {
     return cabi.Tree.initWith(testing.allocator);
@@ -1423,6 +1426,19 @@ test "generated: prism_list_bind_selected then a signal set repaints" {
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
     _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; painted=1 above is the assertion
+    var sembuf: [512]u8 = undefined;
+    var semlen: usize = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
+    var semrd = prism.SemWireReader.init(sembuf[0..semlen]);
+    var new_sel_marked = false;
+    var old_sel_marked = false;
+    while (semrd.next()) |e| {
+        if (e.kind != .open) continue;
+        if (std.mem.eql(u8, e.name, "dd")) new_sel_marked = e.state.selected; // index 3, the changed value
+        if (std.mem.eql(u8, e.name, "bb")) old_sel_marked = e.state.selected; // index 1, the init value
+    }
+    try testing.expect(new_sel_marked); // the NEW selection actually rendered, not just invalidated
+    try testing.expect(!old_sel_marked); // the OLD selection didn't stay marked
 }
 
 test "generated: prism_list_bind_selected rejects a cross-tree signal" {

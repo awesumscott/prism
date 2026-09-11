@@ -851,10 +851,12 @@ pub export fn prism_signal_str_get(s: ?*PrismSignal, out_ptr: ?*?[*]const u8, ou
     const op = out_ptr orelse return PRISM_ERR_NULL;
     const ol = out_len orelse return PRISM_ERR_NULL;
     const v = node.body.str.get();
-    // N2 (01M1TAHM6C): this used to pass `v.ptr` through as-is, a SECOND undocumented exception to the
+    // N2 (01M1TAHM6C): this used to pass `v.ptr` through as-is, an undocumented exception to the
     // "an empty OUT string's ptr is NULL" rule the header preamble documents (an empty-but-allocated
     // `str_buf` has a real, non-NULL, zero-length backing pointer) -- apply the rule instead of adding a
-    // second named exception beside `prism_textblock_get_text`'s deliberate one.
+    // named exception. (`prism_textblock_get_text` carried the ONE other named exception at the time
+    // this comment was written; 01M1TT636 later applied the same rule there too, so the preamble now
+    // states it with no carved-out exceptions at all.)
     op.* = if (v.len > 0) v.ptr else null;
     ol.* = v.len;
     return PRISM_OK;

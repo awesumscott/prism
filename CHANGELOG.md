@@ -28,6 +28,55 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
   convention once checked against the landed primitive, not just mechanical wiring — filed separately
   (`01M28J4MT`/`01M28J4W2`/`01M28J533`) rather than built unreviewed; `01M1TT62Z` stays open pending
   them.
+- **The `(NULL, 0)` empty-OUT-string rule goes uniform; mechanical tests reach 11 of the 18 frozen
+  controls** (01M1TT636, 01M1TT63E; c-abi.md). `prism_textblock_get_text` was the sole named exception
+  the preamble carved out (its frozen slice-1 body predates the rule) — applied now
+  (`frozen/textblock.zig.txt` + the preamble's conventions block), `PRISM_ABI_MINOR` 5→6 (a behavior
+  change within 1.x, not an export-count change — still 207 exports; recorded because a caller could
+  observe the old non-NULL-for-empty pointer). The C# `TextBlock.Text` getter needed no change (already
+  branches on `len == 0` before touching `ptr`). Separately, `gen-cabi.zig`'s mechanical test emitter
+  gained `ControlSpec.ctor_accurate` (spec.zig) so it can tell a frozen entry's accurate `ctor`/`binds`
+  metadata from a placeholder — 11 of the 18 frozen controls now get a generated ctor-non-NULL test
+  (List's borrowed `items` array, ScrollViewer's plain `(t, child_h)` ctor, …), and List/TextBlock's
+  `bind_selected`/`bind_text` (mirroring the mechanical Bind contract exactly) also get the generated
+  bind-repaint + cross-tree-signal-rejection tests; the other 7 frozen controls stay `ctor_accurate =
+  false`, untested here, unchanged. Found along the way: List's selection highlight is fg-color-only
+  (`renderFn`, list.zig) — no glyph change — so it joined Calendar/Stepper in `isColorOnlyRender`'s
+  skip-the-row-diff list, not a library defect (see the 01M28KC9J entry below for the follow-up that
+  closed this specific gap for List via `sem_state.selected` instead). `generated_test.zig`: 93 → 110
+  tests (+17); library total 1564 → 1582 (+17 generator tests, +1 new NULL-rule host-unit test). Gate:
+  `zig build test` 1582/1582, `cabi-check` PASS, `x86_64-windows-gnu` cross-build clean, `dotnet test
+  Prism.Tests` 56/56.
+- **Tooling-batch review fixes: List's bind-repaint test proves the new selection RENDERS, not just that
+  it invalidated; the C# Eval trampoline stops splitting UTF-8** (01M28KC9J, 01M28K4R6; c-abi.md,
+  `CHANGELOG.md` itself). RISK 6: the generated `prism_list_bind_selected` test's `painted == 1` check
+  proved subscribe+invalidate but not that the new row actually painted — a stale render (still
+  highlighting the OLD row) passed silently. `list.zig`'s module doc comment had always promised
+  `sem_state.selected` on the selected row; it was never actually written. Fixed (`renderFn`, computed
+  fresh every render — the same pattern `radio_button.zig`/`checkbox.zig` use for their own `sem_state`
+  bits) and wired into the generated bind test via `prism_tree_semantic` (`gen-cabi.zig`'s
+  `emitBindTest`, list-specific). Calendar/Stepper can't get the same check — both render their whole
+  selection into a single leaf `Control` with no per-item child to hang it on — filed as a design
+  question rather than decided here (`01M28M28Q`, `scott-decision`). Plus 4 review NITs: `c-abi.md`'s
+  stale `1564 → 1581` count (the commit's own `1582` was right; the counts/dates for that landing moved
+  here, above, per doc discipline); `cabi.zig`'s stale "`prism_textblock_get_text`'s deliberate
+  exception" comment (01M1TT636 removed that exception); `gen-cabi.zig`'s generated-test header claim
+  ("every NON-FROZEN spec entry") and a paragraph that had been spliced into the middle of an unrelated
+  enumerated list; `cabi_test.zig`'s `ptr = null`/`len = 0` sentinels set BEFORE asserting `ptr ==
+  null`/`len == 0`, which pass vacuously against an export that never writes `op.*`/`ol.*` at all — now
+  a non-NULL/non-zero sentinel that proves the write happened.
+  Separately (01M28K4R6): `Trampolines.cs`'s `Eval` truncated a long `on_eval` result at a raw BYTE
+  count (`Math.Min(bytes.Length, outCap)`), so a result crossing `PRISM_EVAL_OUT_CAP` mid-code-point
+  handed the Repl a split UTF-8 sequence. Fixed by backing the cut off to the last code-point boundary
+  (walk back over `0b10xxxxxx` continuation bytes) whenever a truncation actually occurs. Verified
+  genuinely failable: a temporary revert of the backoff logic makes the new xunit case fail (`12` vs the
+  expected `10`) against the pre-fix body, confirming it isn't a vacuous check. Checked every other
+  trampoline for the same raw-byte-cap-copy pattern — `Eval` is the only one; every other `byte[]`→
+  native-buffer path in the C# bindings passes the FULL length, no fixed cap involved.
+  `generated_test.zig` gains no new test (an existing test's body was strengthened, not a new one); 2
+  new Zig host-unit tests (`list.zig`) + 1 new C# xunit test (`ClassCRemainderTests.cs`). Zig library
+  total 1586 → 1588 (+2); C# 58 → 59 (+1). Gate: `zig build test` 1588/1588, `cabi-check` PASS,
+  `x86_64-windows-gnu` cross-build clean, `dotnet test Prism.Tests` 59/59.
 
 ## 2026-09-06
 

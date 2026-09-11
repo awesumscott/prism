@@ -165,10 +165,13 @@ test "cabi: get_text's empty result has a NULL ptr, unbound AND through a bound 
     defer tree.deinit();
     const t = asTreePtr(&tree);
 
-    // Unbound: constructed with an empty label.
+    // Unbound: constructed with an empty label. `ptr`/`len` start at a NON-NULL/non-zero sentinel
+    // (01M28KC9J NIT) -- seeding them `null`/`0` before asserting `ptr == null`/`len == 0` would pass
+    // vacuously against an export that never writes `op.*`/`ol.*` at all; a sentinel proves the export
+    // actually WROTE the NULL/0, not merely that the test's own initial value survived untouched.
     const tb = generated.prism_textblock_new(t, "", 0).?;
-    var ptr: ?[*]const u8 = null;
-    var len: usize = 0;
+    var ptr: ?[*]const u8 = @ptrFromInt(0xdead);
+    var len: usize = 0xdead;
     try testing.expectEqual(PRISM_OK, generated.prism_textblock_get_text(tb, &ptr, &len));
     try testing.expectEqual(@as(usize, 0), len);
     try testing.expect(ptr == null);
@@ -177,8 +180,8 @@ test "cabi: get_text's empty result has a NULL ptr, unbound AND through a bound 
     // (c-abi.md §3), so the rule must hold for the signal's buffer too, not just the arena label.
     const sig = cabi.prism_signal_str_new(t, "", 0).?;
     try testing.expectEqual(PRISM_OK, generated.prism_textblock_bind_text(tb, sig));
-    ptr = null;
-    len = 0;
+    ptr = @ptrFromInt(0xdead);
+    len = 0xdead;
     try testing.expectEqual(PRISM_OK, generated.prism_textblock_get_text(tb, &ptr, &len));
     try testing.expectEqual(@as(usize, 0), len);
     try testing.expect(ptr == null);

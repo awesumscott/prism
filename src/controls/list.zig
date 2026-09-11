@@ -271,6 +271,13 @@ pub const List = struct {
         const self: *const List = @fieldParentPtr("control", c);
         const sel_idx = self.selectedIndex();
         for (self.kids, 0..) |child, i| {
+            // Sync sem_state.selected on the row's own control for the semantic projection --
+            // computed fresh every render from `selectedIndex()` (the source of truth), the same
+            // "cheapest point" pattern radio_button.zig/checkbox.zig use for their own sem_state bits.
+            // This file's module doc comment (above) has always promised this; it was never actually
+            // written, so a bind that subscribed + invalidated but rendered a stale selection passed
+            // silently (01M28KC9J).
+            @constCast(child).sem_state.selected = sel_idx != null and i == sel_idx.?;
             if (sel_idx != null and i == sel_idx.?) {
                 // Render the selected row highlighted: draw it with accent color over its rect.
                 child.render(s);
@@ -514,6 +521,50 @@ test "List: selected row is rendered with accent color; other rows use default f
     try testing.expectEqual(fg, s.at(0, 0).fg);
     // Row 2 ("CC" at y=2) must use default fg.
     try testing.expectEqual(fg, s.at(0, 2).fg);
+}
+
+test "List: render syncs sem_state.selected onto the selected row's control (01M28KC9J)" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "AA", "BB", "CC" };
+    var list = try List.init(fba.allocator(), &items);
+    _ = list.control.measure(.{ .w = 10, .h = 10 }, core.layout.cell);
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 10 });
+    var s = try Surface.init(testing.allocator, 10, 10);
+    defer s.deinit(testing.allocator);
+
+    list.setSelected(1, false); // select "BB" (row 1)
+    list.control.render(&s);
+    try testing.expect(!list.kids[0].sem_state.selected);
+    try testing.expect(list.kids[1].sem_state.selected);
+    try testing.expect(!list.kids[2].sem_state.selected);
+
+    // A stale render would leave row 1 marked selected — move the selection and re-render, so the
+    // failable check is a REAL new-value assertion, not a fixture that happens to match once.
+    list.setSelected(2, false); // select "CC" (row 2)
+    list.control.render(&s);
+    try testing.expect(!list.kids[0].sem_state.selected);
+    try testing.expect(!list.kids[1].sem_state.selected);
+    try testing.expect(list.kids[2].sem_state.selected);
+}
+
+test "List: signal-driven selection also syncs sem_state.selected on render" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "A", "B", "C" };
+    var list = try List.init(fba.allocator(), &items);
+    var sig = Signal(usize).init(0);
+    list.bindSelected(&sig);
+    _ = list.control.measure(.{ .w = 10, .h = 10 }, core.layout.cell);
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 10 });
+    var s = try Surface.init(testing.allocator, 10, 10);
+    defer s.deinit(testing.allocator);
+
+    sig.set(2); // external set, never touches List.setSelected
+    list.control.render(&s);
+    try testing.expect(!list.kids[0].sem_state.selected);
+    try testing.expect(!list.kids[1].sem_state.selected);
+    try testing.expect(list.kids[2].sem_state.selected);
 }
 
 test "List: signal binding — sig.set drives selection; local changes propagate back" {

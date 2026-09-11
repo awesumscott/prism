@@ -1,5 +1,8 @@
+using System.Runtime.InteropServices;
+using System.Text;
 using Prism;
 using Prism.Controls;
+using Prism.Native;
 
 namespace Prism.Tests;
 
@@ -190,5 +193,57 @@ public class ClassCRemainderTests
         tree.SendKey(Key.Enter); // submit -> invokes OnEval -> appends "42" to the scrollback
         tree.Frame();
         Assert.Contains("42", tree.Text());
+    }
+
+    /// <summary>Minimal `IEval` double for <see cref="Trampolines_Eval_truncates_a_long_result_at_a_UTF8_code_point_boundary"/>
+    /// — calls `Trampolines.Eval` directly (internal, visible via `InternalsVisibleTo`) rather than
+    /// through a real `Repl`, so the ONLY truncation boundary in play is `Eval`'s own `out`/`outCap`
+    /// (`PRISM_EVAL_OUT_CAP`) -- routing this through a real `Repl` would confound it with the
+    /// scrollback `Console`'s own, separate, smaller per-line byte cap (256, the frozen `ReplTyped`
+    /// default), which truncates independently and is not what 01M28K4R6 is about.</summary>
+    private sealed class EvalDouble : IEval
+    {
+        public string? Result;
+        public string? RaiseEval(string command) => Result;
+    }
+
+    [Fact]
+    public unsafe void Trampolines_Eval_truncates_a_long_result_at_a_UTF8_code_point_boundary()
+    {
+        // 10 ASCII bytes + a 4-byte emoji (U+1F600, F0 9F 98 80) = 14 bytes total. `outCap` = 12 lands
+        // INSIDE the emoji (after its first 2 bytes) -- the old raw-byte-count truncation
+        // (`Math.Min(bytes.Length, outCap)`) copied exactly those 12 bytes, handing the caller a split
+        // 4-byte sequence (2 of its 4 bytes). The fix must back `n` off to 10, excluding the whole
+        // emoji rather than a fragment of it.
+        const string asciiPrefix = "AAAAAAAAAA"; // 10 bytes
+        var result = asciiPrefix + "\U0001F600";
+        var resultBytes = Encoding.UTF8.GetBytes(result);
+        Assert.Equal(14, resultBytes.Length); // sanity: the fixture is what the comment above claims
+        const int outCap = 12;
+
+        var eval = new EvalDouble { Result = result };
+        var handle = GCHandle.Alloc(eval);
+        try
+        {
+            Span<byte> outBuf = stackalloc byte[outCap];
+            nuint outLen = 0xdead; // non-zero sentinel -- proves Eval actually WRITES *outLen
+            byte produced;
+            var evalFn = Trampolines.EvalFn; // [UnmanagedCallersOnly] forbids a direct call (CS8901) --
+            // must go through the function pointer, same as native code would.
+            fixed (byte* outPtr = outBuf)
+            {
+                produced = evalFn(0, null, 0, outPtr, (nuint)outCap, &outLen, GCHandle.ToIntPtr(handle));
+            }
+
+            Assert.Equal(1, produced);
+            Assert.Equal((nuint)asciiPrefix.Length, outLen); // NOT 12 -- the whole emoji was excluded
+            var decoded = Encoding.UTF8.GetString(outBuf[..(int)outLen]);
+            Assert.Equal(asciiPrefix, decoded);
+            Assert.DoesNotContain('�', decoded); // no replacement char -- never a split/invalid sequence
+        }
+        finally
+        {
+            handle.Free();
+        }
     }
 }

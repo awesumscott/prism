@@ -549,10 +549,10 @@ TextBlock and List additionally populated `binds` (their `bind_text`/`bind_selec
 mechanical Bind contract exactly — `trySubscribe`, the idempotent-rebind fix, hand invalidation at the
 declared level), so they also get the generated bind-repaint + cross-tree-signal-rejection tests; List's
 selection highlight turned out to be fg-color-only (`renderFn`, list.zig) with no glyph change, so it
-joins Calendar/Stepper in `isColorOnlyRender`'s skip-the-row-diff list rather than a real defect. Setter/
+joins Calendar/Stepper in `isColorOnlyRender`'s skip-the-row-diff list rather than a real defect (List
+later gained its own `sem_state.selected` check instead — see `CHANGELOG.md`'s 01M28KC9J entry). Setter/
 callback tests stay off for every frozen entry (only `ctor`/`binds` are populated) — template-only
-exports keep their hand coverage in `cabi_test.zig`. `generated_test.zig`: 93 → 110 tests (+17); library
-total 1564 → 1581 (+17, matching).
+exports keep their hand coverage in `cabi_test.zig`. Landing counts/dates: `CHANGELOG.md`.
 
 ## Rejected
 

@@ -325,9 +325,19 @@ internal static unsafe class Trampolines
             var result = (target as IEval)?.RaiseEval(cmd);
             if (result is null) return 0;
             var bytes = Encoding.UTF8.GetBytes(result);
-            var n = (nuint)Math.Min(bytes.Length, checked((int)outCap));
-            for (var i = 0; i < (int)n; i++) out_[i] = bytes[i];
-            *outLen = n;
+            var n = Math.Min(bytes.Length, checked((int)outCap));
+            // 01M28K4R6: a raw byte-count truncation can land mid-code-point -- every string crossing
+            // this ABI is UTF-8 by contract (c-abi.md §3), and a split sequence handed to the Repl
+            // scrollback is invalid UTF-8. Back `n` off to the last code-point boundary <= outCap by
+            // walking back over UTF-8 continuation bytes (0b10xxxxxx); `bytes` is always well-formed
+            // (produced by `Encoding.UTF8.GetBytes`), so at most 3 steps land on the lead byte / ASCII
+            // byte that starts the split sequence, excluding it entirely rather than emitting a partial.
+            if (n < bytes.Length)
+            {
+                while (n > 0 && (bytes[n] & 0xC0) == 0x80) n--;
+            }
+            for (var i = 0; i < n; i++) out_[i] = bytes[i];
+            *outLen = (nuint)n;
             return 1;
         }
         catch (Exception ex)

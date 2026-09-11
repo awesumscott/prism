@@ -1695,21 +1695,27 @@ fn writeCsControlFiles(alloc: std.mem.Allocator) ![]ControlFile {
 // Every non-frozen spec'd control gets: ctor non-NULL; a combined wrong-kind check over every typed
 // export it has (setter/bind/callback — every one of those checks `node.kind` BEFORE touching its other
 // args, so a placeholder 0/null value is safe for the kind check regardless of the arg's real type);
-// A FROZEN control's export body is always a stored template (never derived here), but a subset of the
-// 18 also carry accurate `ctor`/`binds` metadata (populated far enough for `validateSpecs`'s `@typeInfo`
-// check to cover them, same as every frozen entry always has) — those get the SAME ctor-non-NULL,
-// wrong-kind, bind-repaint, and cross-tree-bind-ERR_ARG tests below, calling straight into the real
-// hand-written export. `setters`/`callbacks` stay unpopulated on every frozen entry (this wave only
-// fills `ctor`/`binds`), so a frozen control never gets a generated setter-round-trip or callback test —
-// those template-only exports keep their hand coverage in `cabi_test.zig`.
 // each setter's round trip (no `get` export exists in the table's vocabulary, so the round trip is
 // OBSERVED via layout + row_text before/after, the same seam the bind test below already uses — proves
 // the value actually took effect, not just that the call returned PRISM_OK); each bind's
-// bind-then-signal-set-repaints contract (painted=1, and — except `calendar`, whose day highlight is
-// COLOR-only so no glyph changes — the rendered row differs); each callback registers cleanly and, when
+// bind-then-signal-set-repaints contract (painted=1, and — except `calendar`/`stepper`/`list`, whose
+// bound field recolors without changing any glyph so `row_text` can't see it — the rendered row
+// differs; `list`'s own bind test instead asserts via `prism_tree_semantic` that the correct row's
+// `sem_state.selected` flipped, closing the "invalidated but not actually re-rendered" gap the
+// painted-only/row-diff checks alone can't catch — `calendar`/`stepper` have no addressable per-item
+// semantic node to assert against instead, since both render their selection into a single leaf
+// control with no per-day/per-step children, 01M28KC9J); each callback registers cleanly and, when
 // the SAME control also has a matching-kind setter (every current callback control does), fires exactly
 // once on a REAL value change (docs/debugging.md §Diagnostic integrity: able to fail, not just able to
 // return PRISM_OK).
+//
+// A FROZEN control's export body is always a stored template (never derived here), but a subset of the
+// 18 also carry accurate `ctor`/`binds` metadata (populated far enough for `validateSpecs`'s `@typeInfo`
+// check to cover them, same as every frozen entry always has) — those get the SAME ctor-non-NULL,
+// wrong-kind, bind-repaint, and cross-tree-bind-ERR_ARG tests above, calling straight into the real
+// hand-written export. `setters`/`callbacks` stay unpopulated on every frozen entry (this wave only
+// fills `ctor`/`binds`), so a frozen control never gets a generated setter-round-trip or callback test —
+// those template-only exports keep their hand coverage in `cabi_test.zig`.
 //
 // Ctor argument values are picked PURELY from (ArgKind, occurrence-within-this-control's-ctor) — never
 // from the control's NAME — so a future spec entry (the sibling lane's ~17 more class-A controls, "the
@@ -1949,10 +1955,16 @@ fn emitKindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void 
 /// connector glyphs without adding the bracket its own doc comment describes (verified against
 /// `renderFn` — a real gap, filed separately, not this emitter's to fix). `List.selected` (01M1TT63E,
 /// frozen but bind-tested — see spec.zig's `list` entry) overpaints the selected row's cells with
-/// `theme.color(.accent)` and nothing else (`renderFn`, list.zig) — same class, confirmed a false
-/// failure of the mechanical bind-repaint test (not a library defect) rather than filed as one.
-/// `painted == 1` is still asserted unconditionally; only the stronger row-diff check is skipped for
-/// these three.
+/// `theme.color(.accent)` and nothing else (`renderFn`, list.zig) — same class.
+/// `painted == 1` is still asserted unconditionally for all three; the stronger row-diff check is
+/// skipped for all three too. `List` gets a THIRD check row_text can't provide instead: `emitBindTest`
+/// asserts via `prism_tree_semantic` that `sem_state.selected` actually moved to the new row (01M28KC9J
+/// — `painted==1` alone proved subscribe+invalidate but not that the new selection rendered; `list.zig`
+/// itself gained a render-time sync for `sem_state.selected` to make this a REAL failable check, not a
+/// vacuous one). `Calendar`/`Stepper` have no such check available: both render their whole selection
+/// into a SINGLE leaf control (`.children = core.noopChildren`) with no per-day/per-step child node for
+/// `sem_state` to address, so closing this gap for them needs a semantic-model change, not a test
+/// change — filed as a design question rather than decided here (01M28M28Q, `scott-decision`).
 fn isColorOnlyRender(name: []const u8) bool {
     return std.mem.eql(u8, name, "calendar") or std.mem.eql(u8, name, "stepper") or std.mem.eql(u8, name, "list");
 }
@@ -2005,6 +2017,32 @@ fn emitBindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spe
     try raw(alloc, buf, "    var painted: u8 = 0;\n    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));\n    try testing.expectEqual(@as(u8, 1), painted);\n");
     if (isColorOnlyRender(s.name)) {
         try raw(alloc, buf, "    _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; painted=1 above is the assertion\n");
+        // List's `selected` bind is color-only for row_text (accent recolor, no glyph change) but DOES
+        // have an addressable per-row semantic node (`sem_state.selected`, list.zig's own module doc
+        // comment) -- unlike Calendar/Stepper, which render their selection into a SINGLE leaf node with
+        // no per-item children, so there is no semantic address finer than the whole control to assert
+        // against (01M28KC9J: filed as a follow-up design question rather than silently left unassessed).
+        // This closes RISK 6 for List specifically: `painted == 1` alone proves subscribe+invalidate, not
+        // that the NEW selection actually rendered -- a stale render (still highlighting "bb") would pass
+        // every check above it and only fail HERE.
+        if (std.mem.eql(u8, s.name, "list") and std.mem.eql(u8, b.suffix, "selected")) {
+            try raw(alloc, buf,
+                \\    var sembuf: [512]u8 = undefined;
+                \\    var semlen: usize = 0;
+                \\    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
+                \\    var semrd = prism.SemWireReader.init(sembuf[0..semlen]);
+                \\    var new_sel_marked = false;
+                \\    var old_sel_marked = false;
+                \\    while (semrd.next()) |e| {
+                \\        if (e.kind != .open) continue;
+                \\        if (std.mem.eql(u8, e.name, "dd")) new_sel_marked = e.state.selected; // index 3, the changed value
+                \\        if (std.mem.eql(u8, e.name, "bb")) old_sel_marked = e.state.selected; // index 1, the init value
+                \\    }
+                \\    try testing.expect(new_sel_marked); // the NEW selection actually rendered, not just invalidated
+                \\    try testing.expect(!old_sel_marked); // the OLD selection didn't stay marked
+                \\
+            );
+        }
     } else {
         try w(alloc, buf, "    var after: [512]u8 = undefined;\n    const alen = snapshotRows(t, {d}, &after);\n    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered\n", .{TEST_LAYOUT_H});
     }
@@ -2066,16 +2104,19 @@ pub fn writeGeneratedTestZig(alloc: std.mem.Allocator) ![]u8 {
     defer buf.deinit(alloc);
     try raw(alloc, &buf,
         \\//! GENERATED — do not hand-edit. Produced by `tools/gen-cabi.zig` from `src/cabi/spec.zig`
-        \\//! (c-abi.md §12, tracker 01M1ST89S) — mechanical per-control tests for every NON-FROZEN spec
-        \\//! entry (the five frozen slice-1 controls keep their hand-ported tests in `cabi_test.zig`
-        \\//! instead — their bodies are stored verbatim templates, not derived, so a mechanical emitter has
-        \\//! nothing to walk for them). `zig build cabi-check` fails the build if this file drifts from a
-        \\//! fresh run.
+        \\//! (c-abi.md §12, tracker 01M1ST89S) — mechanical per-control tests for every non-frozen spec
+        \\//! entry, PLUS the subset of frozen entries whose `ctor`/`binds` metadata is populated
+        \\//! accurately enough to drive a generated test against their real hand-written export
+        \\//! (01M1TT63E; e.g. `list`) — every other frozen control keeps its hand-ported tests in
+        \\//! `cabi_test.zig` instead (their export bodies are stored verbatim templates, not derived, so
+        \\//! a mechanical emitter has nothing to walk for them). `zig build cabi-check` fails the build
+        \\//! if this file drifts from a fresh run.
         \\
         \\const std = @import("std");
         \\const testing = std.testing;
         \\const cabi = @import("cabi.zig");
         \\const generated = @import("generated.zig");
+        \\const prism = @import("prism");
         \\
         \\fn newTree() cabi.Tree {
         \\    return cabi.Tree.initWith(testing.allocator);
