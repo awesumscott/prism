@@ -251,7 +251,8 @@ public sealed class PrismTree : IDisposable
     }
 
     /// <summary>The cap-gated semantic projection of Root for a viewer holding <paramref
-    /// name="caps"/>, via the same two-call TOO_SMALL pattern as RowText. Byte 0 of the stream is a
+    /// name="caps"/>, via the same two-call TOO_SMALL pattern as RowText. Open overlay entries (a context
+    /// menu, the Repl's completion popup) follow Root's subtree, each behind a layer record. Byte 0 of the stream is a
     /// PRISM_SEM_FLAG_* bitset, parsed into <see cref="SemanticResult.Flags"/> for convenience; byte 1 is
     /// the stream's format version (<see cref="SemanticResult.WireVersion"/> — check it before
     /// hand-parsing); <see cref="SemanticResult.Bytes"/> is the full stream for hand-parsing events.</summary>

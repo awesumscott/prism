@@ -1,6 +1,6 @@
 //! `SemanticText` — a projection sink that renders the semantic tree as an indented text outline (the
 //! verifiable demo/test output). An action shows only if the viewer holds its cap. Other sinks (an
-//! automation/AT bridge, a structured-wire encoder) implement the same open/tomb/close shape.
+//! automation/AT bridge, a structured-wire encoder) implement the same open/tomb/close/layer shape.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -93,6 +93,15 @@ pub const SemanticText = struct {
     pub fn close(self: *SemanticText, role: Role) void {
         _ = role;
         self.depth -= 1;
+    }
+    /// A floating entry follows (semantic-ui.md "What floats above the tree"): a top-level `overlay`
+    /// heading (`*keys` on the one the keyboard is routed to), the entry's subtree indented under it.
+    pub fn layer(self: *SemanticText, keys: bool) void {
+        self.depth = 0; // a layer begins at the top level, after the base tree / the previous entry
+        self.buf.put("overlay");
+        if (keys) self.buf.put(" *keys");
+        self.buf.put("\n");
+        self.depth = 1;
     }
     pub fn slice(self: *const SemanticText) []const u8 {
         return self.buf.slice();

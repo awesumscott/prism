@@ -3610,7 +3610,7 @@ pub export fn prism_contextmenu_open(c: ?*cabi.PrismControl, ax: u16, ay: u16) c
     if (overlayRectOf(tree, node) != null) return cabi.PRISM_ERR_STATE; // already open
     const rect = prism.ContextMenu.rectFor(node.body.contextmenu.items, ax, ay, bounds);
     // `OverlayLayer.push` bumps the layer's own generation (01M28PCSY finding 5) -- nothing separate to raise.
-    _ = tree.overlay.push(node.control(), rect) catch return cabi.PRISM_ERR_FULL;
+    _ = tree.overlay.push(node.control(), rect, null) catch return cabi.PRISM_ERR_FULL;
     return cabi.PRISM_OK;
 }
 
@@ -3663,7 +3663,7 @@ fn openSubmenuOf(node: *Node, caps: prism.CapSet) OpenSubmenuError!*Node {
     const child_rect = prism.ContextMenu.subRectFor(ccm.items, parent_rect, cm.highlight, bounds);
     // `OverlayLayer.push`/`remove` (above, on a branch switch) bump the layer's own generation
     // (01M28PCSY finding 5) -- no separate before/after compare needed.
-    _ = tree.overlay.push(child_node.control(), child_rect) catch return error.Full;
+    _ = tree.overlay.push(child_node.control(), child_rect, node.control()) catch return error.Full;
     return child_node;
 }
 

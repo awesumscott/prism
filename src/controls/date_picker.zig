@@ -356,7 +356,7 @@ test "DatePicker: its OWN node carries the typed date, live, over the wire (01M2
     const semantic = @import("../semantic/semantic.zig");
     var dp = DatePicker.init(2026, 9, 11);
     var wire = semantic.SemanticWire{};
-    semantic.semanticView(&dp.control, .{ .host_focused = true }, &wire);
+    semantic.semanticView(&dp.control, .{ .host_focused = true, .overlay = null }, &wire);
     var buf: [256]u8 = undefined;
     const n = wire.serialize(&buf);
     var rd = semantic.SemWireReader.init(buf[0..n]);
@@ -366,7 +366,7 @@ test "DatePicker: its OWN node carries the typed date, live, over the wire (01M2
     // Live: a month step moves the picker's own property with no render pass in between.
     dp.advanceMonth(1);
     var wire2 = semantic.SemanticWire{};
-    semantic.semanticView(&dp.control, .{ .host_focused = true }, &wire2);
+    semantic.semanticView(&dp.control, .{ .host_focused = true, .overlay = null }, &wire2);
     try testing.expectEqual(core.SemanticValue{ .date = .{ .year = 2026, .month = 10, .day = 11 } }, wire2.events[0].typed);
 }
 

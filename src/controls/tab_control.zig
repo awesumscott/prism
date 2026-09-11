@@ -719,7 +719,7 @@ test "TabControl a11y: semantic projection emits tab titles + page content (reve
         .{ .title = "Settings", .content = &pb.control },
     });
     var v = semantic_tc.SemanticText{};
-    semantic_tc.semanticView(&tc.control, .{ .host_focused = true }, &v);
+    semantic_tc.semanticView(&tc.control, .{ .host_focused = true, .overlay = null }, &v);
     const out = v.slice();
     // Both tab title stubs appear in the projection
     try testing.expect(std.mem.indexOf(u8, out, "button \"Home\"") != null);

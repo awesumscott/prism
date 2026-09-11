@@ -189,15 +189,19 @@ uint32_t prism_abi_version(void);
                                 caller never writes that byte, so whatever it held reads as a depth) -- and
                                 TreeView's depth parse tightens to the strict §3a rule (a behavior change a
                                 caller could observe): one bump, both changes (01M28J4MT, 01M28K41M). */
-#define PRISM_ABI_MINOR 2u  /* major 2: (0) the §3a depth rule, the ContextMenu cascade, the §4a
+#define PRISM_ABI_MINOR 3u  /* major 2: (0) the §3a depth rule, the ContextMenu cascade, the §4a
                                 PrismStrSink + Repl completion seams; (1) the semantic stream's per-event
                                 typed value (01M28M28Q); (2) the semantic stream carries its own format
                                 version (byte 1, PRISM_SEM_WIRE_VERSION -- a reader rejects a version it does
                                 not know), a ContextMenu owns the keyboard while it is the topmost overlay
                                 entry (prism_control_set_invoke_caps grants its keyboard caps), and a focused
-                                Repl gets Tab before the focus ring (01M28T85G). A library/header mismatch
-                                here fails the prism test build (cabi_test.zig). */
-#define PRISM_SEM_WIRE_VERSION 1u    /* prism_tree_semantic's in-band stream format version: byte 1 of every
+                                Repl gets Tab before the focus ring (01M28T85G); (3) prism_tree_semantic
+                                projects the overlay entries floating above `root` (stream version 2's
+                                `layer` record), and prism_tree_key's key owner is the topmost entry WITH an
+                                on_key -- a key-transparent entry above it no longer returns the keys to the
+                                focus ring (01M28TCAF). A library/header mismatch here fails the prism test
+                                build (cabi_test.zig). */
+#define PRISM_SEM_WIRE_VERSION 2u    /* prism_tree_semantic's in-band stream format version: byte 1 of every
                                         stream is (0x80 | PRISM_SEM_WIRE_VERSION); see c-abi.md §10 */
 #define PRISM_EVAL_OUT_CAP 4096u     /* prism_eval_fn's out/out_cap scratch buffer size (Repl.on_eval/on_complete) */
 #define PRISM_MAX_GRID_TRACKS 16u    /* Grid's cols/rows cap (prism.MAX_GRID_TRACKS) -- prism_grid_new rejects more */
@@ -662,26 +666,28 @@ int32_t prism_tree_set_focus(PrismTree* t, PrismControl* const* controls, size_t
 int32_t prism_tree_key(PrismTree* t, uint32_t key, uint8_t* out_consumed);
 /* The cap-gated semantic projection of `root` for a viewer holding `caps`, serialized through
  * SemanticWire into buf (byte 0 = PRISM_SEM_FLAG_* bits; at most PRISM_SEMANTIC_MAX_EVENTS events).
- * Same buffer contract as prism_tree_row_text. */
+ * The tree's open overlay entries float after `root`, each behind a `layer` record in stack order, the
+ * key-owning one marked (c-abi.md §10). Same buffer contract as prism_tree_row_text. */
 int32_t prism_tree_semantic(PrismTree* t, PrismControl* root, const uint16_t* caps, size_t n,
                             uint8_t* buf, size_t cap, size_t* out_len);
 
 /* ── overlay layer (01M1TT62Z) -- float a control subtree ABOVE the main tree, hit-tested first ──── *
  * One layer per tree; a fixed PRISM_MAX_OVERLAYS-deep stack of BORROWED control handles (never freed by
  * the layer). Composited over `surface` after every prism_tree_layout/prism_tree_frame repaint;
- * prism_tree_key routes to the topmost entry first when it has wired a generic on_key. This headless ABI
+ * prism_tree_key routes to the topmost entry that has wired a generic on_key (entries above it are
+ * key-transparent). This headless ABI
  * has no pointer/mouse surface at all -- a host driving its OWN pointer source builds routing/dismiss
  * POLICY atop hit_test/top/is_empty itself (the layer is a pure mechanism, never the policy). */
 /* Push `c` (must belong to `t`) onto the top of the stack at absolute rect (x, y, w, h) -- it becomes
- * the visually-topmost, first-hit-tested, first-key-routed entry. PRISM_ERR_FULL beyond
- * PRISM_MAX_OVERLAYS concurrently-open entries. */
+ * the visually-topmost, first-hit-tested entry, and the key owner if it wires an on_key. It floats from
+ * the root it is projected with (gate it with prism_control_set_observe_cap -- c-abi.md §10).
+ * PRISM_ERR_FULL beyond PRISM_MAX_OVERLAYS concurrently-open entries. */
 int32_t       prism_tree_overlay_push(PrismTree* t, PrismControl* c, uint16_t x, uint16_t y, uint16_t w, uint16_t h);
 /* Pop the topmost entry (close the most-recently-opened popup). PRISM_ERR_STATE if the stack is empty. */
 int32_t       prism_tree_overlay_pop(PrismTree* t);
 /* Is the overlay stack empty? */
 int32_t       prism_tree_overlay_is_empty(PrismTree* t, uint8_t* out_v);
-/* The topmost entry's handle (the popup that owns the keyboard / dismisses first on Escape), or NULL if
- * the stack is empty. */
+/* The topmost entry's handle (the visually-topmost popup), or NULL if the stack is empty. */
 PrismControl* prism_tree_overlay_top(PrismTree* t);
 /* Hit-test the overlay stack top-down at (x, y): the topmost entry covering the point wins; NULL if the
  * point misses every overlay (the caller then hit-tests the main tree itself, or, for a modal popup,

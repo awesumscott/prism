@@ -60,6 +60,7 @@ fn selectedRow(t: ?*cabi.PrismTree, ctrl: ?*cabi.PrismControl) !?usize {
                 row += 1;
             },
             .close => depth -= 1,
+            .layer => break, // a floating overlay entry follows the control's own subtree -- never its rows
         }
     }
     try testing.expect(row > 0); // the control really exposed rows -- an empty projection proves nothing

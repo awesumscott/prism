@@ -36,6 +36,8 @@
 //!   activatable via the submenu-open verb
 //! - `actions` = `{invoke}` for leaf items (have an action), `{scroll}` for branch items (have children
 //!   — `scroll` is the closest existing Verb to "expand submenu") — both gated by the item's cap.
+//! - the highlighted row carries `selected` and the tree-local `focused` (`deriveSemFace`); an OPEN menu
+//!   is projected as a floating layer after the base tree (semantic-ui.md "What floats above the tree").
 //! The name arena + stub Controls are fixed at `MAX_SEM_ITEMS` (64) and re-derived at the menu's CURRENT
 //! address on every `children()` call, never baked in at construction — so a menu is an ordinary movable
 //! value (`init` by value, a copy into an arena slot, a struct field) with no fix-up step for a caller to
@@ -263,13 +265,18 @@ pub const ContextMenu = struct {
     ///   actions[0] = { .verb = .invoke, .cap = item.cap } for leaf items (have an action)
     ///              = { .verb = .scroll, .cap = item.cap } for branch items (have children, open submenu)
     ///              No action entry for items with neither (action=null, children=0).
+    ///   the HIGHLIGHTED row: `selected` (the menu's current row — true wherever the keyboard is, e.g. a
+    ///     cascade parent whose child is open) and the tree-local `focused` (the menu's own keyboard cursor,
+    ///     the `TableView` cell precedent; the walk emits it only while this menu owns the keys and the
+    ///     window has them — focus-model.md "The forest"). Re-derived here, from `highlight`, on every walk,
+    ///     so there is no second copy of the highlight to drift from it.
     /// Stubs are born CLEAN (no dirty flags): they draw nothing themselves (the menu's own render draws
     /// every row), and a stub re-derived dirty on every walk would read as a permanently dirty tree to the
     /// frame scheduler.
     fn deriveSemFace(self: *ContextMenu) void {
         self.sem_n = 0;
         self.sem_names.len = 0;
-        for (self.items) |it| {
+        for (self.items, 0..) |it, item_index| {
             if (it.menu_item.isSeparator()) continue;
             if (self.sem_n >= MAX_SEM_ITEMS) break;
             const n = self.sem_n;
@@ -288,11 +295,13 @@ pub const ContextMenu = struct {
             const verb: core.Verb = if (is_branch) .scroll else .invoke;
             self.sem_actions[n] = .{.{ .verb = verb, .cap = it.cap }};
 
+            const highlighted = item_index == self.highlight;
             self.sem_nodes[n] = Control{
                 .vtable = &stub_vtable,
                 .role = .menuitem,
                 .name = name_slice,
-                .sem_state = .{},
+                .sem_state = .{ .selected = highlighted },
+                .focused = highlighted,
                 .actions = if (n_actions > 0) self.sem_actions[n][0..1] else &.{},
                 .needs_measure = false,
                 .needs_arrange = false,
@@ -303,10 +312,13 @@ pub const ContextMenu = struct {
         }
     }
 
-    /// Open this menu as a ROOT: push it into `layer` at `rectFor(items, ax, ay, bounds)` and record the
-    /// layer + bounds its keyboard path closes and cascades against. `error.Full` past `MAX_OVERLAYS`.
-    pub fn open(self: *ContextMenu, layer: *OverlayLayer, ax: u16, ay: u16, bounds: Size) error{Full}!void {
-        _ = try layer.push(&self.control, rectFor(self.items, ax, ay, bounds));
+    /// Open this menu as a ROOT: push it into `layer` at `rectFor(items, ax, ay, bounds)`, floating from
+    /// `anchor` (the control it is a menu FOR — a right-clicked row; null = the tree's root; see
+    /// `OverlayLayer.Entry.anchor`: the menu is projected only where its anchor is, and `(ax, ay)` is in the
+    /// anchor's layout space), and record the layer + bounds its keyboard path closes and cascades against.
+    /// `error.Full` past `MAX_OVERLAYS`.
+    pub fn open(self: *ContextMenu, layer: *OverlayLayer, anchor: ?*const Control, ax: u16, ay: u16, bounds: Size) error{Full}!void {
+        _ = try layer.push(&self.control, rectFor(self.items, ax, ay, bounds), anchor);
         self.layer = layer;
         self.bounds = bounds;
     }
@@ -424,9 +436,10 @@ pub const ContextMenu = struct {
         child.invoke_caps = self.invoke_caps;
         child.bounds = bounds;
         child.submenu = self.submenu;
-        // Push the child into the overlay.
+        // Push the child into the overlay, floating from THIS menu: it is projected only while this menu is
+        // (a cascade child is never more visible than the level it opened from).
         const child_rect = subRectFor(child_slice, parent_rect, self.highlight, bounds);
-        _ = layer.push(&child.control, child_rect) catch return false; // overlay full
+        _ = layer.push(&child.control, child_rect, &self.control) catch return false; // overlay full
         return true;
     }
 
@@ -870,7 +883,7 @@ test "ContextMenu: renders a bordered list, the highlighted row in accent (ascii
     var cm = ContextMenu.init(&items);
     var layer = OverlayLayer{};
     const r = ContextMenu.rectFor(&items, 0, 0, .{ .w = 20, .h = 10 });
-    _ = try layer.push(&cm.control, r);
+    _ = try layer.push(&cm.control, r, null);
 
     var s = try Surface.init(testing.allocator, 20, 10);
     defer s.deinit(testing.allocator);
@@ -950,7 +963,7 @@ test "ContextMenu a11y: semantic projection emits one menuitem per non-separator
     const items = sampleItems();
     var cm = ContextMenu.init(&items);
     var v = semantic.SemanticText{};
-    semantic.semanticView(&cm.control, .{ .caps = .{ .held = &.{5} }, .host_focused = true }, &v);
+    semantic.semanticView(&cm.control, .{ .caps = .{ .held = &.{5} }, .host_focused = true, .overlay = null }, &v);
     const out = v.slice();
     // The list root appears first, then 3 menuitem children indented.
     try testing.expect(std.mem.indexOf(u8, out, "list") != null);
@@ -974,7 +987,7 @@ test "ContextMenu a11y: revert-proof — without the stubs, no menuitem nodes ap
     // Also prove the old code path (no kids) would have produced no menuitem in the text projection.
     // We can't un-init, so just confirm the item-level role appears in the actual output.
     var v = semantic.SemanticText{};
-    semantic.semanticView(&cm.control, .{ .host_focused = true }, &v);
+    semantic.semanticView(&cm.control, .{ .host_focused = true, .overlay = null }, &v);
     try testing.expect(std.mem.indexOf(u8, v.slice(), "menuitem") != null);
 }
 
@@ -1010,7 +1023,7 @@ test "ContextMenu submenu: openSubmenu on a branch pushes a child into the overl
 
     var layer = OverlayLayer{};
     const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
-    _ = try layer.push(&cm.control, parent_rect);
+    _ = try layer.push(&cm.control, parent_rect, null);
 
     // Caller-owned child storage.
     var child_cm: ContextMenu = undefined;
@@ -1031,7 +1044,7 @@ test "ContextMenu submenu: invoking a child leaf fires its action (cap-checked)"
 
     var layer = OverlayLayer{};
     const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
-    _ = try layer.push(&cm.control, parent_rect);
+    _ = try layer.push(&cm.control, parent_rect, null);
 
     var child_cm: ContextMenu = undefined;
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
@@ -1051,7 +1064,7 @@ test "ContextMenu submenu: cap-denied branch stays closed" {
 
     var layer = OverlayLayer{};
     const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
-    _ = try layer.push(&cm.control, parent_rect);
+    _ = try layer.push(&cm.control, parent_rect, null);
 
     var child_cm: ContextMenu = undefined;
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
@@ -1071,7 +1084,7 @@ test "ContextMenu submenu: closeSubmenu removes the child from the overlay" {
 
     var layer = OverlayLayer{};
     const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
-    _ = try layer.push(&cm.control, parent_rect);
+    _ = try layer.push(&cm.control, parent_rect, null);
 
     var child_cm: ContextMenu = undefined;
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
@@ -1090,7 +1103,7 @@ test "ContextMenu submenu: openSubmenu on a leaf (no children) returns false" {
 
     var layer = OverlayLayer{};
     const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
-    _ = try layer.push(&cm.control, parent_rect);
+    _ = try layer.push(&cm.control, parent_rect, null);
 
     var child_cm: ContextMenu = undefined;
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
@@ -1104,7 +1117,7 @@ test "ContextMenu submenu: onKeyInOverlay Right-arrow opens branch, Left-arrow c
 
     var layer = OverlayLayer{};
     const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
-    _ = try layer.push(&cm.control, parent_rect);
+    _ = try layer.push(&cm.control, parent_rect, null);
 
     var child_cm: ContextMenu = undefined;
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
@@ -1126,7 +1139,7 @@ test "ContextMenu submenu: onKeyInOverlay Enter on a branch opens submenu (no le
 
     var layer = OverlayLayer{};
     const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
-    _ = try layer.push(&cm.control, parent_rect);
+    _ = try layer.push(&cm.control, parent_rect, null);
 
     var child_cm: ContextMenu = undefined;
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
@@ -1145,7 +1158,7 @@ test "ContextMenu submenu: onKeyInOverlay Enter on a leaf fires action and retur
 
     var layer = OverlayLayer{};
     const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
-    _ = try layer.push(&cm.control, parent_rect);
+    _ = try layer.push(&cm.control, parent_rect, null);
 
     var child_cm: ContextMenu = undefined;
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
@@ -1187,7 +1200,7 @@ test "ContextMenu submenu: openSubmenu builds the child's semantic nodes at the 
 
     var layer = OverlayLayer{};
     const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
-    _ = try layer.push(&cm.control, parent_rect);
+    _ = try layer.push(&cm.control, parent_rect, null);
 
     // Caller-owned child storage, stable in THIS test frame (never moved after this call).
     var child_cm: ContextMenu = undefined;
@@ -1269,7 +1282,7 @@ test "ContextMenu submenu: branch indicator renders `>` in ascii7 mode" {
     const bounds = Size{ .w = 60, .h = 20 };
     var layer = OverlayLayer{};
     const r = ContextMenu.rectFor(&branch_items_global, 0, 0, bounds);
-    _ = try layer.push(&cm.control, r);
+    _ = try layer.push(&cm.control, r, null);
 
     var s = try Surface.init(testing.allocator, 60, 20);
     defer s.deinit(testing.allocator);
@@ -1363,7 +1376,7 @@ test "ContextMenu native paint: the CELL render is UNCHANGED by the paint slot (
     var cm = ContextMenu.init(&items);
     var layer = OverlayLayer{};
     const r = ContextMenu.rectFor(&items, 0, 0, .{ .w = 20, .h = 10 });
-    _ = try layer.push(&cm.control, r);
+    _ = try layer.push(&cm.control, r, null);
     var s = try Surface.init(testing.allocator, 20, 10);
     defer s.deinit(testing.allocator);
     layer.render(&s, core.layout.cell);
@@ -1410,7 +1423,7 @@ test "ContextMenu attenuation: sub_items child caps are attenuated against the b
     try testing.expect(att_branch_items[0].isBranch());
     var layer = OverlayLayer{};
     const parent_rect = ContextMenu.rectFor(&att_branch_items, 2, 2, bounds);
-    _ = try layer.push(&cm.control, parent_rect);
+    _ = try layer.push(&cm.control, parent_rect, null);
     var child_cm: ContextMenu = undefined;
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
 
@@ -1429,7 +1442,7 @@ test "ContextMenu attenuation: a forged (over-broad) child cannot be invoked eve
     var cm = ContextMenu.init(&att_branch_items);
     var layer = OverlayLayer{};
     const parent_rect = ContextMenu.rectFor(&att_branch_items, 2, 2, bounds);
-    _ = try layer.push(&cm.control, parent_rect);
+    _ = try layer.push(&cm.control, parent_rect, null);
     var child_cm: ContextMenu = undefined;
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
     try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{7} }));
@@ -1464,7 +1477,7 @@ test "ContextMenu attenuation: empty sub_items is NOT a branch (no submenu opens
     var cm = ContextMenu.init(&items);
     var layer = OverlayLayer{};
     const parent_rect = ContextMenu.rectFor(&items, 2, 2, bounds);
-    _ = try layer.push(&cm.control, parent_rect);
+    _ = try layer.push(&cm.control, parent_rect, null);
     var child_cm: ContextMenu = undefined;
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
     // Not a branch ⇒ openSubmenu refuses even with the cap held; nothing is pushed.
@@ -1477,7 +1490,7 @@ test "ContextMenu attenuation: openSubmenu writes attenuated COPIES into the cal
     var cm = ContextMenu.init(&att_branch_items);
     var layer = OverlayLayer{};
     const parent_rect = ContextMenu.rectFor(&att_branch_items, 2, 2, bounds);
-    _ = try layer.push(&cm.control, parent_rect);
+    _ = try layer.push(&cm.control, parent_rect, null);
     var child_cm: ContextMenu = undefined;
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
     try testing.expect(cm.openSubmenu(&child_cm, &child_buf, &layer, parent_rect, bounds, .{ .held = &.{7} }));
@@ -1515,7 +1528,7 @@ test "ContextMenu attenuation: deep nesting preserves authority when each level 
     var gp = ContextMenu.init(&gp_items_keep);
     var layer = OverlayLayer{};
     const gp_rect = ContextMenu.rectFor(&gp_items_keep, 1, 1, bounds);
-    _ = try layer.push(&gp.control, gp_rect);
+    _ = try layer.push(&gp.control, gp_rect, null);
 
     // Level 2: Mid declared cap=7 ⊆ GP(7) → honored as 7.
     var mid: ContextMenu = undefined;
@@ -1539,7 +1552,7 @@ test "ContextMenu attenuation: narrowing an intermediate restricts the whole sub
     var gp = ContextMenu.init(&gp_items_narrow);
     var layer = OverlayLayer{};
     const gp_rect = ContextMenu.rectFor(&gp_items_narrow, 1, 1, bounds);
-    _ = try layer.push(&gp.control, gp_rect);
+    _ = try layer.push(&gp.control, gp_rect, null);
 
     // Level 2: Mid declared PUBLIC ⊆ GP(7) → honored as PUBLIC (the intermediate narrowed itself).
     var mid: ContextMenu = undefined;

@@ -170,7 +170,7 @@ test "Tooltip: renders a bordered label into the overlay (ascii7 frame + text)" 
     var tip = Tooltip.init("Hi");
     var layer = OverlayLayer{};
     const r = Tooltip.rectFor("Hi", .{ .x = 0, .y = 0, .w = 1, .h = 1 }, .{ .w = 20, .h = 8 });
-    _ = try layer.push(&tip.control, r);
+    _ = try layer.push(&tip.control, r, null);
 
     var s = try Surface.init(testing.allocator, 20, 8);
     defer s.deinit(testing.allocator);
@@ -278,7 +278,7 @@ test "Tooltip native paint: the CELL render is UNCHANGED by the paint slot (dual
     var tip = Tooltip.init("Hi"); // native_paint = false (default)
     var layer = OverlayLayer{};
     const r = Tooltip.rectFor("Hi", .{ .x = 0, .y = 0, .w = 1, .h = 1 }, .{ .w = 20, .h = 8 });
-    _ = try layer.push(&tip.control, r);
+    _ = try layer.push(&tip.control, r, null);
     var s = try Surface.init(testing.allocator, 20, 8);
     defer s.deinit(testing.allocator);
     layer.render(&s, core.layout.cell);

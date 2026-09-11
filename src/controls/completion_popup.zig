@@ -322,7 +322,7 @@ test "CompletionPopup: show resets cursor and accepted; open-state is overlay me
     try testing.expect(!cp.accepted); // reset on show
     var layer = OverlayLayer{};
     try testing.expect(!layer.contains(&cp.control)); // shown-but-not-pushed is not open
-    _ = try layer.push(&cp.control, CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, 0, 0, .{ .w = 40, .h = 20 }));
+    _ = try layer.push(&cp.control, CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, 0, 0, .{ .w = 40, .h = 20 }), null);
     try testing.expect(layer.contains(&cp.control)); // open = in the layer
     _ = layer.pop(); // ANY close — here a generic pop — is a whole close
     try testing.expect(!layer.contains(&cp.control));
@@ -420,7 +420,7 @@ test "CompletionPopup: renders a bordered list with selected row in accent (asci
 
     var layer = OverlayLayer{};
     const r = CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, 0, 0, .{ .w = 20, .h = 12 });
-    _ = try layer.push(&cp.control, r);
+    _ = try layer.push(&cp.control, r, null);
 
     var s = try Surface.init(testing.allocator, 20, 12);
     defer s.deinit(testing.allocator);
@@ -459,7 +459,7 @@ test "CompletionPopup: in-overlay dismiss — onKey Enter returns true, host rem
 
     var layer = OverlayLayer{};
     const r = CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, 0, 0, .{ .w = 40, .h = 20 });
-    _ = try layer.push(&cp.control, r);
+    _ = try layer.push(&cp.control, r, null);
 
     var s = try Surface.init(testing.allocator, 40, 20);
     defer s.deinit(testing.allocator);
@@ -637,7 +637,7 @@ test "CompletionPopup: scroll — render shows the scrolled slice, selected in a
     // max_visible=4 → height = 4 + 2 = 6
     const r = CompletionPopup.rectFor(&scroll_candidates, 4, 0, 0, .{ .w = 20, .h = 10 });
     try testing.expectEqual(@as(u16, 6), r.h);
-    _ = try layer.push(&cp.control, r);
+    _ = try layer.push(&cp.control, r, null);
 
     var s = try Surface.init(testing.allocator, 20, 10);
     defer s.deinit(testing.allocator);
@@ -746,7 +746,7 @@ test "CompletionPopup native paint: the CELL render is UNCHANGED (dual-mode inva
 
     var layer = OverlayLayer{};
     const r = CompletionPopup.rectFor(&sample_candidates, DEFAULT_MAX_VISIBLE, 0, 0, .{ .w = 20, .h = 12 });
-    _ = try layer.push(&cp.control, r);
+    _ = try layer.push(&cp.control, r, null);
 
     var s = try Surface.init(testing.allocator, 20, 12);
     defer s.deinit(testing.allocator);

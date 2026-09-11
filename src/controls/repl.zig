@@ -408,7 +408,7 @@ pub fn ReplTyped(
                                     p.ctx = self;
                                     p.on_accept = popupOnAccept;
                                     p.show(); // resets selected + accepted
-                                    _ = layer.push(&p.control, popupRect(self.control.rect, candidates, p.max_visible, layer.bounds)) catch {};
+                                    _ = layer.push(&p.control, popupRect(self.control.rect, candidates, p.max_visible, layer.bounds), &self.control) catch {};
                                     self.control.invalidate(.visual);
                                     return true; // consumed
                                 }

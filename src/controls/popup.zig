@@ -188,7 +188,7 @@ test "Popup: open-state is overlay membership; children() is always the child" {
     try testing.expectEqual(&body.control, ch[0]);
     var layer = OverlayLayer{};
     try testing.expect(!layer.contains(&pop.control));
-    _ = try layer.push(&pop.control, Popup.rectFor(.{ .w = 4, .h = 1 }, 0, 0, .{ .w = 20, .h = 8 }));
+    _ = try layer.push(&pop.control, Popup.rectFor(.{ .w = 4, .h = 1 }, 0, 0, .{ .w = 20, .h = 8 }), null);
     try testing.expect(layer.contains(&pop.control)); // open = pushed
     layer.clear(); // any close — here a clear — is a whole close
     try testing.expect(!layer.contains(&pop.control));
@@ -203,7 +203,7 @@ test "Popup: renders a bordered box with the child inside (ascii7)" {
     var pop = Popup.init(&body.control);
     var layer = OverlayLayer{};
     const r = Popup.rectFor(.{ .w = 2, .h = 1 }, 1, 1, .{ .w = 20, .h = 8 });
-    _ = try layer.push(&pop.control, r);
+    _ = try layer.push(&pop.control, r, null);
 
     var s = try Surface.init(testing.allocator, 20, 8);
     defer s.deinit(testing.allocator);
@@ -307,7 +307,7 @@ test "Popup native paint: the CELL render is UNCHANGED by the paint slot (dual-m
     var pop = Popup.init(&body.control); // native_paint = false (default)
     var layer = OverlayLayer{};
     const r = Popup.rectFor(.{ .w = 2, .h = 1 }, 1, 1, .{ .w = 20, .h = 8 });
-    _ = try layer.push(&pop.control, r);
+    _ = try layer.push(&pop.control, r, null);
     var s = try Surface.init(testing.allocator, 20, 8);
     defer s.deinit(testing.allocator);
     layer.render(&s, core.layout.cell);

@@ -1495,13 +1495,13 @@ test "semanticView: the host_focused gate on a TableView cursor cell RECOMPUTED 
     // emitted `false` unconditionally, so it is paired with the positive leg below (substrate contract:
     // a negative-only assertion is forbidden).
     var neg = semantic.SemanticWire{};
-    semantic.semanticView(&tbl.control, .{ .host_focused = false }, &neg);
+    semantic.semanticView(&tbl.control, .{ .host_focused = false, .overlay = null }, &neg);
     for (neg.slice()) |e| try testing.expect(!e.state.focused);
 
     // PAIRED POSITIVE: host_focused = true — EXACTLY ONE emitted event carries state.focused (the
     // cursor cell's button; the sanity checks above pin which tree-local node that is).
     var pos = semantic.SemanticWire{};
-    semantic.semanticView(&tbl.control, .{ .host_focused = true }, &pos);
+    semantic.semanticView(&tbl.control, .{ .host_focused = true, .overlay = null }, &pos);
     var focused_count: usize = 0;
     for (pos.slice()) |e| {
         if (e.kind == .open and e.state.focused) focused_count += 1;
@@ -1627,7 +1627,7 @@ test "TableView control column: the cell projects as an actionable .button child
     try testing.expectEqual(core.Verb.invoke, cells[1].actions[0].verb);
     // And it surfaces in the semantic projection as an actionable button.
     var sink = semantic.SemanticText{};
-    semantic.semanticView(&tbl.control, .{ .host_focused = true }, &sink);
+    semantic.semanticView(&tbl.control, .{ .host_focused = true, .overlay = null }, &sink);
     try testing.expect(std.mem.indexOf(u8, sink.slice(), "button \"Run\" {invoke}") != null);
 }
 

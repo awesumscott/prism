@@ -2251,6 +2251,66 @@ test "ContextMenu cascade: a 3-level menu builds the right tree and on_invoke re
     try testing.expectEqual(PRISM_ERR_STATE, generated.prism_contextmenu_open(file_sub, 0, 0));
 }
 
+test "prism_tree_semantic projects tree.overlay: an open menu and its cascade float after the root as layers, the top one owning the keys; an owner-only menu stays out of a PUBLIC stream (01M28TCAF)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const btn = generated.prism_button_new(t, "OK", 2).?;
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "File", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Open", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 1 },
+        .{ .label_ptr = "Quit", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
+    };
+    const menu = generated.prism_contextmenu_new(t, &items, items.len).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, btn, 40, 20));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(menu, 1, 1));
+    _ = generated.prism_contextmenu_open_submenu(menu, null, 0).?; // "File" -> its child, above the root menu
+
+    const Scan = struct { layers: usize = 0, keys_at: usize = 0, names: [8][]const u8 = undefined, n: usize = 0 };
+    const scan = struct {
+        fn run(bytes: []const u8) !Scan {
+            try testing.expect(prism.streamWellFormed(bytes));
+            var s = Scan{};
+            var rd = prism.SemWireReader.init(bytes);
+            while (rd.next()) |e| switch (e.kind) {
+                .layer => {
+                    s.layers += 1;
+                    if (e.keys) s.keys_at = s.layers;
+                },
+                .open => if (e.name.len > 0 and s.n < s.names.len) {
+                    s.names[s.n] = e.name;
+                    s.n += 1;
+                },
+                else => {},
+            };
+            return s;
+        }
+    }.run;
+
+    var buf: [1024]u8 = undefined;
+    var len: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_semantic(t, btn, null, 0, &buf, buf.len, &len));
+    var s = try scan(buf[0..len]);
+    try testing.expectEqual(@as(usize, 2), s.layers); // the root menu, then its cascade child
+    try testing.expectEqual(@as(usize, 2), s.keys_at); // the child — the topmost — owns the keys
+    try testing.expectEqualStrings("OK", s.names[0]); // the root first…
+    try testing.expectEqualStrings("File", s.names[1]); // …then the menu…
+    try testing.expectEqualStrings("Quit", s.names[2]);
+    try testing.expectEqualStrings("Open", s.names[3]); // …then the child it cascades into
+
+    // Owner-only root menu: a PUBLIC stream carries neither it NOR the child floating from it; the
+    // holder of the cap sees both.
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_observe_cap(menu, 9, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_semantic(t, btn, null, 0, &buf, buf.len, &len));
+    s = try scan(buf[0..len]);
+    try testing.expectEqual(@as(usize, 0), s.layers);
+    try testing.expect(std.mem.indexOf(u8, buf[0..len], "Open") == null);
+    const held = [_]u16{9};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_semantic(t, btn, &held, held.len, &buf, buf.len, &len));
+    s = try scan(buf[0..len]);
+    try testing.expectEqual(@as(usize, 2), s.layers);
+}
+
 test "ContextMenu cascade: reopening the branch already open returns the SAME child handle unchanged" {
     var tree = newTestTree();
     defer tree.deinit();

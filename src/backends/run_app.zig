@@ -98,10 +98,11 @@ pub const Options = struct {
     /// The overlay/z-layer floating above the main tree (a ContextMenu cascade, a Popup, the Repl
     /// completion popup) — forwarded to `terminal.RunOptions.overlay` for `.terminal` mode (see that
     /// field's doc for the compositing + dirty-forcing + topmost-first-key-routing contract it gets).
-    /// `null` (default): no overlay support, unchanged historical behavior. Ignored by every other mode
-    /// (`.native`'s ContextMenu/CompletionPopup already map to a native popup — win32.zig's
-    /// `showContextMenu` — rather than compositing this layer; `.window`/`.semantic` don't render
-    /// interactively at all). (01M28K3PP: previously `prism_tree_run` had no field to forward an
+    /// `null` (default): nothing floats. `.semantic` projects it too — its entries float after the root
+    /// in the agent face (semantic-ui.md "What floats above the tree"). Ignored by `.native` until its
+    /// reconcile lands (01M28MT3F; `.native`'s ContextMenu/CompletionPopup still map to a native popup —
+    /// win32.zig's `showContextMenu` — rather than reading this layer) and by `.window`, which does not
+    /// render interactively at all. (01M28K3PP: previously `prism_tree_run` had no field to forward an
     /// overlay through at all, so a C ABI caller's `prism_tree_overlay_push` rendered only in the
     /// headless seam, never in a real terminal run.)
     overlay: ?*prism.OverlayLayer = null,
@@ -613,8 +614,9 @@ fn runNative(root: *prism.Control, opts: Options) !void {
 fn runSemantic(root: *prism.Control, opts: Options) !void {
     var sink = prism.SemanticText{};
     // A standalone headless run has no window manager — it IS the focus owner (focus-model.md
-    // "A tree with no window is host_focused = true").
-    prism.semanticView(root, .{ .caps = opts.caps, .host_focused = true }, &sink);
+    // "A tree with no window is host_focused = true"). The same layer the render modes composite floats
+    // above the root here too — the semantic face is projection-invariant (rendering-projections.md §3a).
+    prism.semanticView(root, .{ .caps = opts.caps, .host_focused = true, .overlay = opts.overlay }, &sink);
     std.debug.print("{s}", .{sink.slice()});
 }
 
@@ -698,7 +700,7 @@ test "semantic mode projects the tree under a cap-set (smoke)" {
     const root = try buildSmallTree(testing.allocator);
     defer destroySmallTree(testing.allocator, root);
     var sink = prism.SemanticText{};
-    prism.semanticView(root, .{ .host_focused = true }, &sink);
+    prism.semanticView(root, .{ .host_focused = true, .overlay = null }, &sink);
     try testing.expect(sink.slice().len > 0);
 }
 
@@ -1250,7 +1252,7 @@ test "runEnixTerminal composites a pushed overlay over the base render, not just
     defer back.deinit(testing.allocator);
 
     var layer = prism.OverlayLayer{};
-    _ = try layer.push(&ovr.control, .{ .x = 0, .y = 1, .w = 4, .h = 1 });
+    _ = try layer.push(&ovr.control, .{ .x = 0, .y = 1, .w = 4, .h = 1 }, null);
 
     // A lone Escape byte with nothing after it: the script is exhausted, so the inner loop's
     // continuation read reports `.quit` and the function returns right there — but not before the
@@ -1307,7 +1309,7 @@ test "runEnixTerminal: the topmost overlay's on_key gets first crack at every ke
     defer back.deinit(testing.allocator);
 
     var layer = prism.OverlayLayer{};
-    _ = try layer.push(&ovr.control, .{ .x = 0, .y = 1, .w = 4, .h = 1 });
+    _ = try layer.push(&ovr.control, .{ .x = 0, .y = 1, .w = 4, .h = 1 }, null);
 
     var force_full: bool = true;
     // A lone Escape byte, then a genuine `.idle` (resolves it via `Decoder.flush()`, NOT the `.quit`/EOF
@@ -1372,7 +1374,7 @@ test "runEnixTerminal: Escape with a ContextMenu open CLOSES THE MENU and the ap
     const w: u16 = 20;
     const h: u16 = 6;
     var layer = prism.OverlayLayer{};
-    try cm.open(&layer, 1, 1, .{ .w = w, .h = h });
+    try cm.open(&layer, null, 1, 1, .{ .w = w, .h = h });
 
     var front = try prism.Surface.init(testing.allocator, w, h);
     defer front.deinit(testing.allocator);

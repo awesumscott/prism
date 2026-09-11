@@ -10,6 +10,39 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 
 ## 2026-09-11
 
+- **What floats above the tree is on the semantic face: the projection is a forest** (01M28TCAF;
+  `semantic-ui.md` "What floats above the tree", `focus-model.md` "The forest", `c-abi.md` §10). An open
+  ContextMenu, Popup, CompletionPopup or Tooltip used to be invisible to every agent/AT reader, and the
+  base's focus target still projected `focused` while a menu owned the keys. `semanticView` now takes
+  the layer in `ViewCtx.overlay` (no default — every call site states it) and emits the base tree, then
+  each entry in stack order behind a new `layer` event whose `keys` bit marks the key owner;
+  `resolveProjected`/`resolveById` walk the same forest, so a menu row is addressed at the ordinal it was
+  read at and base ordinals do not move when a menu opens. `focused` becomes `n.focused and key_target
+  and host_focused` — only the sub-root the keys are routed to may claim it. `OverlayLayer.Entry` gains
+  an `anchor` (stated at every `push`): an entry projects only where its anchor was opened in the same
+  walk, so a Repl's popup or a cascade child inherits its opener's redaction. ContextMenu's face now
+  carries the highlight (`selected` + the tree-local `focused` on the cursor row). Wire: stream version
+  2 — the two-byte `layer` record `[4][flags]`, and `streamWellFormed` enforces the forest grammar (a
+  layer only at the top level, after an opened root, one subtree each, at most one `keys`). Sinks:
+  `SemanticText` prints an `overlay [*keys]` heading, `A11yReader` records each entry's layer and
+  narrates "popup", `remote_pane.reconstruct` records `ReconNode.layer` + `ReconResult.key_layer` and
+  RemotePane marks a floating root `^`. C ABI: `prism_tree_semantic` projects `tree.overlay`;
+  `PRISM_SEM_WIRE_VERSION` 2, `PRISM_ABI_MINOR` 3; C# `Limits.SemanticWireVersion` 2.
+  **Defect fixed on the way:** `OverlayLayer.routeKey` read only the TOP entry, so a key-transparent
+  entry (a tooltip) pushed over an open menu handed the keys back to the focus ring, Escape included;
+  the key owner is now `keyOwner()`, the topmost entry WITH an `on_key`, which routing and the
+  projection both read. Host tests (each red against the pre-change behavior — root-only walk, base
+  always the key target, no highlight on the face, top-only routing, no forest grammar — in a cold
+  cache): the menu floats after the base in the text and wire sinks; its highlight moves with Down;
+  focus is the menu's while open and the base's after Escape; a background window focuses nothing while
+  `keys` still names the owner; a cascade parent keeps `selected` without `focused`; a tooltip over the
+  menu changes neither routing nor focus; an owner-only menu is absent from PUBLIC (no marker, base
+  unfocused) and whole for OWNER, tombstoned as `<sealed: list>`; a PUBLIC popup anchored to an
+  owner-only control is redacted with it; ordinals/ids resolve over the forest; the validator's grammar
+  cases; the reconstruct/render of a layered stream; `prism_tree_semantic` over an open cascade, an
+  owner-only root taking its child out of PUBLIC. Enix consumers updated in the same change (the
+  compositor store's forest publish + act-gate test, the boot fixture's version byte and `pre_layer`
+  past shape, every publisher's `.overlay = null`, `prism_embed.execAct`/`pollAct` taking the layer).
 - **`streamWellFormed`: the consumer-side check is now "could `serialize` have produced this?", not
   "does every byte decode?"** (01M28SJNJ; `wire_sink.zig`, exported as `prism.streamWellFormed`). The
   typed-value field above exposed the gap: a stream one wire-shape behind (a pre-value-field `Run`

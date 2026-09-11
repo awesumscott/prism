@@ -60,12 +60,12 @@ pub fn main() !void {
     // ── projection 2: the capability-shaped semantic view — the SAME tree, two cap-sets ──────────────
     std.debug.print("\nsemantic view — untrusted agent (caps: none):\n", .{});
     var agent = prism.SemanticText{};
-    prism.semanticView(&a.grid.control, .{ .host_focused = true }, &agent);
+    prism.semanticView(&a.grid.control, .{ .host_focused = true, .overlay = null }, &agent);
     std.debug.print("{s}", .{agent.slice()});
 
     std.debug.print("\nsemantic view — the user (caps: admin + secret):\n", .{});
     var owner = prism.SemanticText{};
-    prism.semanticView(&a.grid.control, .{ .caps = .{ .held = &.{ app_tree.ADMIN, app_tree.SECRET } }, .host_focused = true }, &owner);
+    prism.semanticView(&a.grid.control, .{ .caps = .{ .held = &.{ app_tree.ADMIN, app_tree.SECRET } }, .host_focused = true, .overlay = null }, &owner);
     std.debug.print("{s}", .{owner.slice()});
 
     // ── projection 2b: an agent DRIVES the tree by verb, cap-checked ─────────────────────────────────

@@ -26,16 +26,21 @@ const FixedBuf = core.FixedBuf;
 const SemanticValue = core.SemanticValue;
 pub const ID_MAX = core.ID_MAX; // max automation-id bytes on the wire (re-exported for readers)
 
-/// The typed event tag. A projection is a pre-order stream of these, mirroring the open/tomb/close
-/// shape `semanticView` drives — but as a value an agent reads, not a rendered line.
-pub const EventKind = enum(u8) { open = 1, tomb = 2, close = 3 };
+/// The typed event tag. A projection is a pre-order stream of these, mirroring the open/tomb/close/layer
+/// shape `semanticView` drives — but as a value an agent reads, not a rendered line. `layer` introduces a
+/// floating overlay entry's subtree, after the base tree (semantic-ui.md "What floats above the tree").
+pub const EventKind = enum(u8) { open = 1, tomb = 2, close = 3, layer = 4 };
 
 /// One structured projection event. `name` is a SLICE into the sink's own name arena (valid for the
 /// sink's lifetime); the byte serializer length-prefixes it. `verbs` are the cap-ATTENUATED verbs the
 /// viewer may invoke — the viewer never sees a verb whose cap it doesn't hold (the projection IS the
-/// boundary). `tomb`/`close` carry only `role`; `open` carries the full descriptor.
+/// boundary). `tomb`/`close` carry only `role`; `open` carries the full descriptor; `layer` carries only
+/// `keys`.
 pub const Event = struct {
     kind: EventKind,
+    /// `layer` only: this floating entry is the KEY OWNER — the one entry every projection routes keys to
+    /// (`OverlayLayer.keyOwner`), whatever the window's focus. At most one layer in a stream carries it.
+    keys: bool = false,
     role: Role = .group,
     state: State = .{},
     name: []const u8 = "",
@@ -228,6 +233,18 @@ pub const SemanticWire = struct {
         self.n += 1;
     }
 
+    /// Project-sink: a floating overlay entry's subtree follows (`keys` = it owns the keyboard). The
+    /// projection emits one only with an entry root behind it, so a marker never stands alone except at a
+    /// `FLAG_TRUNCATED` clamp. Occupies an event slot like any event (the count clamp covers it).
+    pub fn layer(self: *SemanticWire, keys: bool) void {
+        if (self.n >= MAX_EVENTS) {
+            self.overflowed = true;
+            return;
+        }
+        self.events[self.n] = .{ .kind = .layer, .keys = keys };
+        self.n += 1;
+    }
+
     pub fn slice(self: *const SemanticWire) []const Event {
         return self.events[0..self.n];
     }
@@ -241,9 +258,13 @@ pub const SemanticWire = struct {
     /// can tell "this tree is honestly verb-less" from "this tree's author forgot an id".
     pub const FLAG_BAD_ID: u8 = 1 << 1;
 
+    /// Wire flag bits of a `layer` record's one payload byte. Any other bit set is a malformed record.
+    pub const LAYER_KEYS: u8 = 1 << 0;
+
     /// The stream's format version, carried IN the stream (byte 1 = `VERSION_BYTE`). Bump it with ANY
-    /// change to the per-event layout below.
-    pub const WIRE_VERSION: u8 = 1;
+    /// change to the per-event layout below. 2: the `layer` record (a floating overlay entry follows —
+    /// 01M28TCAF); 1: the first versioned layout.
+    pub const WIRE_VERSION: u8 = 2;
     /// Byte 1 of every stream: the version with the high bit set. The high bit is what makes a reader
     /// FAIL CLOSED across a layout change in both directions: a current reader rejects any version byte
     /// but its own (`Reader.bad_version`), and a reader written before the stream carried a version reads
@@ -255,7 +276,8 @@ pub const SemanticWire = struct {
     ///   [flags:u8][version:u8 = VERSION_BYTE] then, per event:
     ///   [kind:u8][role:u8][state:u8][name_len:u8][name…][id_len:u8][id…][value_len:u8][value…]
     ///   [verb_count:u8][verb:u8…][value_tag:u8][value_payload…]
-    /// (tomb/close carry name_len=0, id_len=0, value_len=0, verb_count=0, value_tag=0/none). The
+    /// (tomb/close carry name_len=0, id_len=0, value_len=0, verb_count=0, value_tag=0/none), EXCEPT a
+    /// `layer` record, which is exactly `[kind = 4][flags:u8]` (`LAYER_KEYS`; no role, no payload). The
     /// `value_tag` byte (`ValueTag`) selects the typed-value payload shape: `none` = no payload;
     /// `date` = `[year_lo][year_hi][month][day]` (4 bytes, year little-endian u16); `index` =
     /// `[index:u32 LE][count:u32 LE][label_len:u8][label…]`; `text` = `[len:u8][bytes…]`.
@@ -290,6 +312,10 @@ pub const SemanticWire = struct {
         put(out, &w, VERSION_BYTE);
         for (self.events[0..self.n]) |e| {
             put(out, &w, @intFromEnum(e.kind));
+            if (e.kind == .layer) {
+                put(out, &w, if (e.keys) LAYER_KEYS else 0);
+                continue;
+            }
             put(out, &w, @intFromEnum(e.role));
             put(out, &w, stateByte(e.state));
             const nl: u8 = @intCast(@min(e.name.len, 255));
@@ -353,6 +379,10 @@ pub const SemanticWire = struct {
     pub fn serializedLen(self: *const SemanticWire) usize {
         var w: usize = 2; // the leading flags + version bytes
         for (self.events[0..self.n]) |e| {
+            if (e.kind == .layer) {
+                w += 2; // kind, flags
+                continue;
+            }
             w += 4; // kind, role, state, name_len
             w += @min(e.name.len, 255);
             w += 1; // id_len
@@ -408,9 +438,16 @@ pub fn streamIdsUnique(buf: []const u8) bool {
 ///     opens, with the same role);
 ///   - a `tomb`/`close` carries no payload (no name/id/value/verbs/typed value, state 0) — `tomb()`/
 ///     `close()` record only a role;
-///   - every opened node is closed — UNLESS the header carries `FLAG_TRUNCATED`. The event-count clamp
-///     (`open`/`tomb`/`close` past `MAX_EVENTS`) drops a SUFFIX, so an honest truncated stream is a
-///     well-nested PREFIX that may end inside open nodes; the flag is exactly how the producer says so.
+///   - the FOREST shape `semanticView` emits (semantic-ui.md "What floats above the tree"): at most ONE
+///     un-marked top-level subtree (the base root, an `open` or a `tomb`), then any number of `layer`
+///     records, each at the top level, each followed by exactly one subtree (an entry root: `open…close`
+///     or a `tomb`). A `layer` never appears inside a node, never after a sealed (tombed) base — an entry
+///     projects only from an OPENED anchor, and no anchor is visible under a sealed root — never
+///     directly after another `layer`, and at most one carries `keys` (one key owner);
+///   - every opened node is closed, and no `layer` is left without its subtree — UNLESS the header
+///     carries `FLAG_TRUNCATED`. The event-count clamp (any event past `MAX_EVENTS`) drops a SUFFIX, so an
+///     honest truncated stream is a well-formed PREFIX that may end inside open nodes or right after a
+///     marker; the flag is exactly how the producer says so.
 ///     Without the flag no honest producer ends inside a node (the byte-budget clamp in `serialize` does
 ///     not set it, so an `out.len`-clamped stream is refused here whether the cut lands mid-record or on
 ///     a record boundary — semantic-ui.md's "the byte-budget clamp pages EMPTY").
@@ -420,9 +457,28 @@ pub fn streamWellFormed(buf: []const u8) bool {
     if (buf.len == 0) return true;
     var open_roles: [MAX_EVENTS]Role = undefined;
     var depth: usize = 0;
+    var roots: usize = 0; // top-level subtrees begun so far: the base, then one per layer
+    var base_opened = false; // the base root was an `open` (only then can a layer follow)
+    var pending_layer = false; // a `layer` was read and its subtree has not begun
+    var keys_seen = false;
     var rd = Reader.init(buf);
     while (rd.next()) |e| {
+        // A top-level subtree begins: the base (the first one, un-marked) or a marked entry.
+        if (depth == 0 and (e.kind == .open or e.kind == .tomb)) {
+            if (roots > 0 and !pending_layer) return false; // a second root with no layer before it
+            if (roots == 0) base_opened = e.kind == .open;
+            pending_layer = false;
+            roots += 1;
+        }
         switch (e.kind) {
+            .layer => {
+                if (depth != 0 or roots == 0 or !base_opened or pending_layer) return false;
+                if (e.keys) {
+                    if (keys_seen) return false; // two key owners
+                    keys_seen = true;
+                }
+                pending_layer = true;
+            },
             .open => {
                 if (depth >= open_roles.len) return false;
                 open_roles[depth] = e.role;
@@ -441,7 +497,7 @@ pub fn streamWellFormed(buf: []const u8) bool {
         }
     }
     if (rd.pos != buf.len) return false; // a record failed to decode — the walk stopped short
-    return depth == 0 or rd.truncated;
+    return (depth == 0 and !pending_layer) or rd.truncated;
 }
 
 /// A reader that walks a serialized event stream back into typed `Event`s — the consuming twin of
@@ -484,8 +540,17 @@ pub const Reader = struct {
     /// `next()`; `name`/`id` point into the source buffer.
     pub fn next(self: *Reader) ?Event {
         if (self.bad_version) return null;
-        if (self.pos + 4 > self.buf.len) return null;
+        if (self.pos >= self.buf.len) return null;
         const kind = checkedEnum(EventKind, self.buf[self.pos]) orelse return null;
+        if (kind == .layer) {
+            // `[kind][flags]`: a flag this layout does not define is a record no honest producer wrote.
+            if (self.pos + 2 > self.buf.len) return null;
+            const flags = self.buf[self.pos + 1];
+            if (flags & ~SemanticWire.LAYER_KEYS != 0) return null;
+            self.pos += 2;
+            return .{ .kind = .layer, .keys = flags & SemanticWire.LAYER_KEYS != 0 };
+        }
+        if (self.pos + 4 > self.buf.len) return null;
         const role = checkedEnum(Role, self.buf[self.pos + 1]) orelse return null;
         const state: State = stateFromByte(self.buf[self.pos + 2]);
         const nl: usize = self.buf[self.pos + 3];
@@ -593,7 +658,7 @@ test "SemanticWire: an owner/full-cap projection emits the button + its invoke v
     buildFixture(&save, &secret, &kids, &form, SECRET);
 
     var sink = SemanticWire{};
-    semanticView(&form.control, .{ .caps = .{ .held = &.{SECRET} }, .host_focused = true }, &sink); // full authority
+    semanticView(&form.control, .{ .caps = .{ .held = &.{SECRET} }, .host_focused = true, .overlay = null }, &sink); // full authority
 
     // Find the button open event + assert it carries the .invoke verb as a TYPED value (not a string).
     var saw_button = false;
@@ -619,7 +684,7 @@ test "SemanticWire: redaction BEFORE serialize — a PUBLIC-only viewer's bytes 
     buildFixture(&save, &secret, &kids, &form, SECRET);
 
     var sink = SemanticWire{};
-    semanticView(&form.control, .{ .host_focused = true }, &sink); // PUBLIC-only: holds no caps
+    semanticView(&form.control, .{ .host_focused = true, .overlay = null }, &sink); // PUBLIC-only: holds no caps
 
     // The structural claim: the secret node was never `open`ed, so no event carries its name…
     for (sink.slice()) |e| {
@@ -636,7 +701,7 @@ test "SemanticWire: redaction BEFORE serialize — a PUBLIC-only viewer's bytes 
     // REVERT-PROOF (the omit-before-serialize guard): projecting the SAME tree with the SECRET cap puts
     // "API key" into the stream — so a green redaction test isn't a vacuous "the name was never there."
     var full = SemanticWire{};
-    semanticView(&form.control, .{ .caps = .{ .held = &.{SECRET} }, .host_focused = true }, &full);
+    semanticView(&form.control, .{ .caps = .{ .held = &.{SECRET} }, .host_focused = true, .overlay = null }, &full);
     var fbuf: [512]u8 = undefined;
     const fn_ = full.serialize(&fbuf);
     try testing.expect(std.mem.indexOf(u8, fbuf[0..fn_], "API key") != null);
@@ -651,7 +716,7 @@ test "SemanticWire: an attenuated verb is omitted from the wire (a hidden action
     btn.control.actions = &.{.{ .verb = .invoke, .cap = ADMIN }}; // gated action
 
     var capless = SemanticWire{};
-    semanticView(&btn.control, .{ .host_focused = true }, &capless);
+    semanticView(&btn.control, .{ .host_focused = true, .overlay = null }, &capless);
     // The node is observable (PUBLIC) so it appears (open + close = 2 events for a leaf) — but the open
     // carries ZERO verbs (the invoke is attenuated away).
     try testing.expectEqual(@as(usize, 2), capless.n); // open, close
@@ -660,7 +725,7 @@ test "SemanticWire: an attenuated verb is omitted from the wire (a hidden action
     try testing.expectEqual(@as(usize, 0), capless.events[0].verbs.len);
 
     var holder = SemanticWire{};
-    semanticView(&btn.control, .{ .caps = .{ .held = &.{ADMIN} }, .host_focused = true }, &holder);
+    semanticView(&btn.control, .{ .caps = .{ .held = &.{ADMIN} }, .host_focused = true, .overlay = null }, &holder);
     try testing.expectEqual(@as(usize, 1), holder.events[0].verbs.len);
     try testing.expectEqual(Verb.invoke, holder.events[0].verbs[0]);
 }
@@ -674,7 +739,7 @@ test "SemanticWire: a tombstoned redacted node emits a sealed marker (role only,
     pw.control.tombstone = true; // opted into existence-disclosure
 
     var sink = SemanticWire{};
-    semanticView(&pw.control, .{ .host_focused = true }, &sink); // capless
+    semanticView(&pw.control, .{ .host_focused = true, .overlay = null }, &sink); // capless
     try testing.expectEqual(@as(usize, 1), sink.n);
     try testing.expectEqual(EventKind.tomb, sink.events[0].kind);
     try testing.expectEqual(Role.field, sink.events[0].role);
@@ -707,7 +772,7 @@ test "SemanticWire A4: MAX_VERBS covers the full Verb cardinality (no verb under
     btn.control.actions = &acts;
 
     var sink = SemanticWire{};
-    semanticView(&btn.control, .{ .caps = .{ .held = &.{ALLCAP} }, .host_focused = true }, &sink);
+    semanticView(&btn.control, .{ .caps = .{ .held = &.{ALLCAP} }, .host_focused = true, .overlay = null }, &sink);
     try testing.expect(!sink.overflowed); // every verb fit — no silent clamp
     try testing.expectEqual(@typeInfo(Verb).@"enum".fields.len, sink.events[0].verbs.len); // ALL verbs disclosed
 }
@@ -722,7 +787,7 @@ test "SemanticWire A4: truncation is SURFACED across the wire (FLAG_TRUNCATED �
     tb.control.role = .label;
     tb.control.name = &huge_name; // overflows the name arena ⇒ clamp ⇒ overflowed
     var sink = SemanticWire{};
-    semanticView(&tb.control, .{ .host_focused = true }, &sink);
+    semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &sink);
     try testing.expect(sink.overflowed); // the producer saw the clamp
 
     var buf: [NAME_CAP + 64]u8 = undefined;
@@ -736,7 +801,7 @@ test "SemanticWire A4: truncation is SURFACED across the wire (FLAG_TRUNCATED �
     small.control.role = .label;
     small.control.name = "ok";
     var fit = SemanticWire{};
-    semanticView(&small.control, .{ .host_focused = true }, &fit);
+    semanticView(&small.control, .{ .host_focused = true, .overlay = null }, &fit);
     try testing.expect(!fit.overflowed);
     var fbuf: [128]u8 = undefined;
     const fnn = fit.serialize(&fbuf);
@@ -757,7 +822,7 @@ test "SemanticWire A4: name in (255, NAME_CAP) range — serialize clamp surface
     tb.control.role = .label;
     tb.control.name = &medium_name; // 256 bytes: fits arena, exceeds u8 wire field
     var sink = SemanticWire{};
-    semanticView(&tb.control, .{ .host_focused = true }, &sink);
+    semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &sink);
     try testing.expect(!sink.overflowed); // the arena did NOT clamp — overflowed is false here
 
     var buf: [NAME_CAP + 64]u8 = undefined;
@@ -773,7 +838,7 @@ test "SemanticWire A4: name in (255, NAME_CAP) range — serialize clamp surface
     tb2.control.role = .label;
     tb2.control.name = &fit_name;
     var fit = SemanticWire{};
-    semanticView(&tb2.control, .{ .host_focused = true }, &fit);
+    semanticView(&tb2.control, .{ .host_focused = true, .overlay = null }, &fit);
     try testing.expect(!fit.overflowed);
     var fbuf: [NAME_CAP + 64]u8 = undefined;
     const fn2 = fit.serialize(&fbuf);
@@ -790,7 +855,7 @@ test "SemanticWire: serialize → Reader round-trips the typed event stream" {
     buildFixture(&save, &secret, &kids, &form, SECRET);
 
     var sink = SemanticWire{};
-    semanticView(&form.control, .{ .caps = .{ .held = &.{SECRET} }, .host_focused = true }, &sink);
+    semanticView(&form.control, .{ .caps = .{ .held = &.{SECRET} }, .host_focused = true, .overlay = null }, &sink);
     var buf: [512]u8 = undefined;
     const n = sink.serialize(&buf);
     try testing.expectEqual(sink.serializedLen(), n); // it fit; len matches
@@ -822,7 +887,7 @@ test "SemanticWire id gate: an actable node without an id is never advertised as
     btn.control.name = "Run";
     btn.control.actions = &.{.{ .verb = .invoke }}; // PUBLIC action — but NO id
     var sink = SemanticWire{};
-    semanticView(&btn.control, .{ .host_focused = true }, &sink);
+    semanticView(&btn.control, .{ .host_focused = true, .overlay = null }, &sink);
     try testing.expect(sink.bad_id);
     try testing.expectEqual(@as(usize, 0), sink.events[0].verbs.len); // verbs withheld
 
@@ -839,7 +904,7 @@ test "SemanticWire id gate: an actable node without an id is never advertised as
     ok_btn.control.id = "run";
     ok_btn.control.actions = &.{.{ .verb = .invoke }};
     var ok_sink = SemanticWire{};
-    semanticView(&ok_btn.control, .{ .host_focused = true }, &ok_sink);
+    semanticView(&ok_btn.control, .{ .host_focused = true, .overlay = null }, &ok_sink);
     try testing.expect(!ok_sink.bad_id);
     try testing.expectEqual(@as(usize, 1), ok_sink.events[0].verbs.len);
     var ok_buf: [128]u8 = undefined;
@@ -859,7 +924,7 @@ test "SemanticWire id gate: an oversize id is dropped whole (never truncated) an
     btn.control.id = &big_id;
     btn.control.actions = &.{.{ .verb = .invoke }};
     var sink = SemanticWire{};
-    semanticView(&btn.control, .{ .host_focused = true }, &sink);
+    semanticView(&btn.control, .{ .host_focused = true, .overlay = null }, &sink);
     try testing.expect(sink.bad_id);
     try testing.expectEqual(@as(usize, 0), sink.events[0].id.len); // dropped, not clipped
     try testing.expectEqual(@as(usize, 0), sink.events[0].verbs.len);
@@ -888,7 +953,7 @@ test "SemanticWire version byte: a reader FAILS CLOSED on any layout it doesn't 
     b.control.role = .button;
     b.control.name = "Run";
     var sink = SemanticWire{};
-    semanticView(&b.control, .{ .host_focused = true }, &sink);
+    semanticView(&b.control, .{ .host_focused = true, .overlay = null }, &sink);
     var buf: [64]u8 = undefined;
     const n = sink.serialize(&buf);
     try testing.expectEqual(SemanticWire.VERSION_BYTE, buf[1]);
@@ -930,7 +995,7 @@ test "streamIdsUnique: duplicate open-event ids reject the stream; distinct ids 
     b.control.actions = &.{.{ .verb = .invoke }};
     var panel = StackPanel.init(&.{ &a.control, &b.control });
     var sink = SemanticWire{};
-    semanticView(&panel.control, .{ .host_focused = true }, &sink);
+    semanticView(&panel.control, .{ .host_focused = true, .overlay = null }, &sink);
     var buf: [256]u8 = undefined;
     const n = sink.serialize(&buf);
     try testing.expect(!streamIdsUnique(buf[0..n])); // ambiguity ⇒ reject wholesale
@@ -938,7 +1003,7 @@ test "streamIdsUnique: duplicate open-event ids reject the stream; distinct ids 
     // REVERT-PROOF: distinct ids validate (and id-less non-actable nodes don't count as duplicates).
     b.control.id = "stop";
     var sink2 = SemanticWire{};
-    semanticView(&panel.control, .{ .host_focused = true }, &sink2);
+    semanticView(&panel.control, .{ .host_focused = true, .overlay = null }, &sink2);
     var buf2: [256]u8 = undefined;
     const n2 = sink2.serialize(&buf2);
     try testing.expect(streamIdsUnique(buf2[0..n2]));
@@ -950,7 +1015,7 @@ test "SemanticWire: Calendar's typed value (a date) round-trips through serializ
     var cal = Calendar.init(2026, 9);
     cal.setDay(11);
     var sink = SemanticWire{};
-    semanticView(&cal.control, .{ .host_focused = true }, &sink);
+    semanticView(&cal.control, .{ .host_focused = true, .overlay = null }, &sink);
     try testing.expectEqual(SemanticValue{ .date = .{ .year = 2026, .month = 9, .day = 11 } }, sink.events[0].typed);
 
     var buf: [128]u8 = undefined;
@@ -971,7 +1036,7 @@ test "SemanticWire: Calendar's typed value (a date) round-trips through serializ
     // to know Calendar's own "0 = no selection" sentinel.
     cal.setDay(0);
     var sink2 = SemanticWire{};
-    semanticView(&cal.control, .{ .host_focused = true }, &sink2);
+    semanticView(&cal.control, .{ .host_focused = true, .overlay = null }, &sink2);
     try testing.expectEqual(SemanticValue.none, sink2.events[0].typed);
 }
 
@@ -979,7 +1044,7 @@ test "SemanticWire: Stepper's typed value (an index) round-trips through seriali
     var st = Stepper.init(5, 0);
     st.setCurrent(3);
     var sink = SemanticWire{};
-    semanticView(&st.control, .{ .host_focused = true }, &sink);
+    semanticView(&st.control, .{ .host_focused = true, .overlay = null }, &sink);
     // expectEqualDeep, not expectEqual: `.index.label` is a slice, and `expectEqual`'s slice arm compares
     // POINTER IDENTITY (std/testing.zig), which would spuriously fail two independently-sourced empty
     // slices of equal content.
@@ -1010,7 +1075,7 @@ test "SemanticWire: the typed value is read LIVE — a signal set is visible wit
     cal.bindDay(&day_sig);
     day_sig.set(20); // change site: a signal write, not a render
     var csink = SemanticWire{};
-    semanticView(&cal.control, .{ .host_focused = true }, &csink);
+    semanticView(&cal.control, .{ .host_focused = true, .overlay = null }, &csink);
     switch (csink.events[0].typed) {
         .date => |d| try testing.expectEqual(@as(u8, 20), d.day),
         else => return error.WrongTypedVariant,
@@ -1021,7 +1086,7 @@ test "SemanticWire: the typed value is read LIVE — a signal set is visible wit
     st.bindStep(&step_sig);
     step_sig.set(4); // change site: a signal write, not a render
     var ssink = SemanticWire{};
-    semanticView(&st.control, .{ .host_focused = true }, &ssink);
+    semanticView(&st.control, .{ .host_focused = true, .overlay = null }, &ssink);
     switch (ssink.events[0].typed) {
         .index => |ix| try testing.expectEqual(@as(u32, 4), ix.index),
         else => return error.WrongTypedVariant,
@@ -1039,7 +1104,7 @@ test "SemanticWire: a control with no semanticValue vtable fn is UNAFFECTED — 
     tb.control.role = .label;
     tb.control.name = "hello";
     var sink = SemanticWire{};
-    semanticView(&tb.control, .{ .host_focused = true }, &sink);
+    semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &sink);
     try testing.expectEqual(SemanticValue.none, sink.events[0].typed);
     try testing.expectEqualStrings("hello", sink.events[0].name);
     try testing.expectEqualStrings("", sink.events[0].value); // unaffected: TextBlock has no .edit widget
@@ -1063,7 +1128,7 @@ fn leafButtonStream(buf: []u8) usize {
     btn.control.id = "run";
     btn.control.actions = &.{.{ .verb = .invoke }};
     var sink = SemanticWire{};
-    semanticView(&btn.control, .{ .host_focused = true }, &sink);
+    semanticView(&btn.control, .{ .host_focused = true, .overlay = null }, &sink);
     return sink.serialize(buf);
 }
 const HDR = 2; // [flags][version]
@@ -1080,10 +1145,10 @@ test "streamWellFormed: every stream an honest producer emits is accepted" {
     var buf: [512]u8 = undefined;
     // Both classes of a nested tree (the redacted one omits a subtree — still balanced).
     var full = SemanticWire{};
-    semanticView(&form.control, .{ .caps = .{ .held = &.{SECRET} }, .host_focused = true }, &full);
+    semanticView(&form.control, .{ .caps = .{ .held = &.{SECRET} }, .host_focused = true, .overlay = null }, &full);
     try testing.expect(streamWellFormed(buf[0..full.serialize(&buf)]));
     var public = SemanticWire{};
-    semanticView(&form.control, .{ .host_focused = true }, &public);
+    semanticView(&form.control, .{ .host_focused = true, .overlay = null }, &public);
     try testing.expect(streamWellFormed(buf[0..public.serialize(&buf)]));
     // A tombstone (no close of its own), a typed value, and an EMPTY projection (header bytes only).
     var pw = TextBlock.init("k");
@@ -1091,16 +1156,16 @@ test "streamWellFormed: every stream an honest producer emits is accepted" {
     pw.control.observe_cap = SECRET;
     pw.control.tombstone = true;
     var tomb_sink = SemanticWire{};
-    semanticView(&pw.control, .{ .host_focused = true }, &tomb_sink);
+    semanticView(&pw.control, .{ .host_focused = true, .overlay = null }, &tomb_sink);
     try testing.expect(streamWellFormed(buf[0..tomb_sink.serialize(&buf)]));
     var cal = Calendar.init(2026, 9);
     cal.setDay(11);
     var cal_sink = SemanticWire{};
-    semanticView(&cal.control, .{ .host_focused = true }, &cal_sink);
+    semanticView(&cal.control, .{ .host_focused = true, .overlay = null }, &cal_sink);
     try testing.expect(streamWellFormed(buf[0..cal_sink.serialize(&buf)]));
     pw.control.tombstone = false; // unobservable + untombstoned ⇒ the projection is silence
     var none_sink = SemanticWire{};
-    semanticView(&pw.control, .{ .host_focused = true }, &none_sink);
+    semanticView(&pw.control, .{ .host_focused = true, .overlay = null }, &none_sink);
     const nn = none_sink.serialize(&buf);
     try testing.expectEqual(@as(usize, HDR), nn); // header only: flags + version
     try testing.expect(streamWellFormed(buf[0..nn]));
@@ -1120,7 +1185,7 @@ test "streamWellFormed: an event-count-clamped tree is a FLAGGED prefix — acce
     }
     var panel = StackPanel.init(&kids);
     var sink = SemanticWire{};
-    semanticView(&panel.control, .{ .host_focused = true }, &sink);
+    semanticView(&panel.control, .{ .host_focused = true, .overlay = null }, &sink);
     try testing.expect(sink.overflowed);
     var buf: [2048]u8 = undefined;
     const n = sink.serialize(&buf);
@@ -1185,7 +1250,10 @@ test "streamWellFormed: a stream one wire-shape BEHIND is refused, not misparsed
     const pre_typed = [_]u8{ 0, 1, 3, 0, 3, 'R', 'u', 'n', 3, 'r', 'u', 'n', 0, 1, 0, 3, 3, 0, 0, 0, 0, 0 };
     // pre-version: today's per-event layout with no version byte in the header.
     const pre_version = [_]u8{ 0, 1, 3, 0, 3, 'R', 'u', 'n', 3, 'r', 'u', 'n', 0, 1, 0, 0, 3, 3, 0, 0, 0, 0, 0, 0 };
-    for ([_][]const u8{ &pre_value, &pre_typed, &pre_version }) |old| {
+    // v1: today's per-event layout under the version-1 byte — the shape before the `layer` record
+    // (01M28TCAF). A v1 reader must never meet a layer it would misread; a v2 reader refuses v1 bytes.
+    const v1 = [_]u8{ 0, 0x80 | 1 } ++ pre_version[1..].*;
+    for ([_][]const u8{ &pre_value, &pre_typed, &pre_version, &v1 }) |old| {
         var rd = Reader.init(old);
         try testing.expect(rd.bad_version);
         try testing.expect(rd.next() == null);
@@ -1209,4 +1277,77 @@ test "streamWellFormed: a stream one wire-shape BEHIND is refused, not misparsed
     var real: [64]u8 = undefined;
     try testing.expectEqualSlices(u8, &current, real[0..leafButtonStream(&real)]);
     try testing.expect(streamWellFormed(&current));
+}
+
+test "streamWellFormed: the forest grammar — a layer only at the top level, after an OPENED root, each with exactly one subtree, one key owner" {
+    var leaf: [64]u8 = undefined;
+    const ln = leafButtonStream(&leaf);
+    const hdr = leaf[0..HDR];
+    const ev = leaf[HDR..ln]; // one whole subtree: the Run button's open + close
+    const open_only = leaf[HDR .. HDR + LEAF_OPEN_LEN];
+    const close_only = leaf[HDR + LEAF_OPEN_LEN .. ln];
+    const LK = [_]u8{ @intFromEnum(EventKind.layer), SemanticWire.LAYER_KEYS };
+    const L = [_]u8{ @intFromEnum(EventKind.layer), 0 };
+    const tomb = [_]u8{ @intFromEnum(EventKind.tomb), @intFromEnum(Role.field), 0, 0, 0, 0, 0, 0 };
+    const Case = struct { parts: []const []const u8, ok: bool, why: []const u8 };
+    const cases = [_]Case{
+        .{ .parts = &.{ hdr, ev, &LK, ev }, .ok = true, .why = "base + one keys layer" },
+        .{ .parts = &.{ hdr, ev, &L, ev, &LK, ev }, .ok = true, .why = "two layers, the top one the key owner" },
+        .{ .parts = &.{ hdr, ev, &L, &tomb }, .ok = true, .why = "a sealed (tombstoned) entry" },
+        .{ .parts = &.{ hdr, open_only, &L, ev, close_only }, .ok = false, .why = "a layer inside a node" },
+        .{ .parts = &.{ hdr, ev, &L }, .ok = false, .why = "a marker with no subtree" },
+        .{ .parts = &.{ hdr, ev, &LK, ev, &LK, ev }, .ok = false, .why = "two key owners" },
+        .{ .parts = &.{ hdr, ev, ev }, .ok = false, .why = "a second root with no layer before it" },
+        .{ .parts = &.{ hdr, &tomb, &L, ev }, .ok = false, .why = "a layer after a sealed base" },
+        .{ .parts = &.{ hdr, &L, ev }, .ok = false, .why = "a layer before any root" },
+        .{ .parts = &.{ hdr, ev, &L, &L, ev }, .ok = false, .why = "a layer directly after a layer" },
+        .{ .parts = &.{ hdr, ev, &[_]u8{ @intFromEnum(EventKind.layer), 0x02 }, ev }, .ok = false, .why = "an undefined layer flag" },
+        .{ .parts = &.{ hdr, ev, &[_]u8{@intFromEnum(EventKind.layer)} }, .ok = false, .why = "a cut-off layer record" },
+    };
+    for (cases) |c| {
+        var buf: [256]u8 = undefined;
+        var n: usize = 0;
+        for (c.parts) |p| {
+            @memcpy(buf[n..][0..p.len], p);
+            n += p.len;
+        }
+        if (streamWellFormed(buf[0..n]) != c.ok) {
+            std.debug.print("streamWellFormed mis-judged: {s}\n", .{c.why});
+            return error.TestUnexpectedResult;
+        }
+    }
+    // An honest producer clamped at MAX_EVENTS can stop right after a marker: admitted only under the flag.
+    var cut: [64]u8 = undefined;
+    var cn: usize = 0;
+    for ([_][]const u8{ hdr, ev, &LK }) |p| {
+        @memcpy(cut[cn..][0..p.len], p);
+        cn += p.len;
+    }
+    cut[0] = SemanticWire.FLAG_TRUNCATED;
+    try testing.expect(streamWellFormed(cut[0..cn]));
+}
+
+test "SemanticWire: a layer record round-trips serialize → Reader and is sized by serializedLen" {
+    var w = SemanticWire{};
+    w.open(.list, "menu", "", .{}, &.{}, .{}, "", .none);
+    w.close(.list);
+    w.layer(true);
+    w.open(.menuitem, "Cut", "", .{ .selected = true, .focused = true }, &.{}, .{}, "", .none);
+    w.close(.menuitem);
+    var buf: [128]u8 = undefined;
+    const n = w.serialize(&buf);
+    try testing.expectEqual(w.serializedLen(), n);
+    try testing.expect(streamWellFormed(buf[0..n]));
+    var rd = Reader.init(buf[0..n]);
+    _ = rd.next(); // open list
+    _ = rd.next(); // close list
+    const l = rd.next().?;
+    try testing.expectEqual(EventKind.layer, l.kind);
+    try testing.expect(l.keys);
+    const cut = rd.next().?;
+    try testing.expectEqualStrings("Cut", cut.name);
+    try testing.expect(cut.state.selected and cut.state.focused);
+    _ = rd.next();
+    try testing.expect(rd.next() == null);
+    try testing.expectEqual(n, rd.pos);
 }

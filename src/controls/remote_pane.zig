@@ -58,6 +58,10 @@ pub const ReconNode = struct {
     value_len: u8 = 0,
     state: State = .{},
     depth: u8 = 0,
+    /// Which part of the producer's forest the node is in: 0 = the base tree, k = the k-th floating
+    /// overlay layer in z-order (bottom first; semantic-ui.md "What floats above the tree"). `depth` is
+    /// relative to the node's own layer root, so an open menu's root is depth 0 in its layer.
+    layer: u8 = 0,
     tomb: bool = false,
     verbs: [MAX_VERBS_WIRE]Verb = undefined,
     verb_n: u8 = 0,
@@ -133,6 +137,10 @@ pub const ReconResult = struct {
     n: usize,
     /// True iff the view is partial — one or both truncation sources fired.
     truncated: bool,
+    /// The floating layer the producer routes keys to (`ReconNode.layer`), or 0 when none does — the
+    /// base tree has the keyboard. A consumer that sees `key_layer > 0` knows keys go to that popup, not
+    /// the page, whether or not the producer's window currently has the keyboard (`state.focused`).
+    key_layer: u8 = 0,
 };
 
 /// Decode the serialized projection `bytes` (the `prism.SemanticWire.serialize` stream the compositor
@@ -149,9 +157,17 @@ pub fn reconstruct(bytes: []const u8, out: []ReconNode) ReconResult {
     var rd = SemWireReader.init(bytes);
     var n: usize = 0;
     var depth: u8 = 0;
+    var layer: u8 = 0; // 0 = the base tree; each `layer` event begins the next floating layer
+    var key_layer: u8 = 0;
     var clamped = false; // true when out.len runs out (the consumer-side truncation source)
     while (rd.next()) |e| {
         switch (e.kind) {
+            .layer => {
+                // A floating entry follows, at the top level (the producer's validator-checked shape).
+                layer +|= 1;
+                depth = 0;
+                if (e.keys) key_layer = layer;
+            },
             .close => {
                 if (depth > 0) depth -= 1; // a child group ended — pop a level
             },
@@ -160,7 +176,7 @@ pub fn reconstruct(bytes: []const u8, out: []ReconNode) ReconResult {
                     clamped = true;
                     break; // clamp (drop the surplus tail) — the FixedBuf discipline
                 }
-                var node = ReconNode{ .role = e.role, .state = e.state, .depth = depth, .tomb = e.kind == .tomb };
+                var node = ReconNode{ .role = e.role, .state = e.state, .depth = depth, .layer = layer, .tomb = e.kind == .tomb };
                 const nl: u8 = @intCast(@min(e.name.len, ReconNode.NAME_CAP));
                 @memcpy(node.name_buf[0..nl], e.name[0..nl]);
                 node.name_len = nl;
@@ -212,7 +228,7 @@ pub fn reconstruct(bytes: []const u8, out: []ReconNode) ReconResult {
     }
     // Both truncation sources are OR-ed: a wire clamp (FLAG_TRUNCATED, set at producer-sink time) and a
     // consumer-buffer clamp (out.len too small). Either alone is enough to make the view partial.
-    return .{ .n = n, .truncated = rd.truncated or clamped };
+    return .{ .n = n, .truncated = rd.truncated or clamped, .key_layer = key_layer };
 }
 
 /// The first reconstructed node with `role` whose name equals `want`, or null. The consumer's structural
@@ -304,8 +320,11 @@ pub fn renderInto(nodes: []const ReconNode, surface: *Surface, rect: Rect, trunc
         // "no field" gap): a focused row draws in the accent color + a leading marker so it reads as
         // distinct at a glance, never merely inferred from position.
         const fg: Color = if (node.state.focused) Color.yellow else Color.default;
-        const indent: u16 = @as(u16, node.depth) *| 2;
+        // A floating layer's nodes sit one indent in, and its root row carries `^` — the popup reads as
+        // floating over the page, never as more page. Still one row per node, so row i stays ordinal i.
+        const indent: u16 = (@as(u16, node.depth) +| @intFromBool(node.layer > 0)) *| 2;
         var x = rect.x +| indent;
+        if (node.layer > 0 and node.depth == 0) x = draw.drawText(surface, x -| 2, y, right, "^ ", fg);
         if (node.state.focused) x = draw.drawText(surface, x, y, right, ">", fg);
         x = draw.drawText(surface, x, y, right, roleName(node.role), fg);
         x = draw.drawText(surface, x +| 1, y, right, if (node.tomb) "<redacted>" else node.name(), fg);
@@ -512,8 +531,10 @@ pub const RemotePane = struct {
         for (self.tree()) |*node| {
             const py = r.y +| row *| ch;
             if (py >= r.y +| r.h) break; // clip to the rect height (the renderInto bottom-clip equivalent)
-            const indent: u32 = @as(u32, node.depth) *| 2;
+            // A floating layer's nodes one indent in, its root row marked `^` (renderInto's rule).
+            const indent: u32 = (@as(u32, node.depth) +| @intFromBool(node.layer > 0)) *| 2;
             var px = r.x +| indent *| cw;
+            if (node.layer > 0 and node.depth == 0) painter.drawText(px -| 2 *| cw, py, "^", fg, bg);
 
             // Role name (e.g. "button", "label") — draw then advance by its pixel width + 1-cell gap.
             const role_str = roleName(node.role);
@@ -578,7 +599,7 @@ fn serializeFixture(out: []u8, viewer: CapSet) usize {
     var kids = [_]*Control{ &run_tb.control, &sec.control };
     var panel = StackPanel.init(&kids);
     var sink = SemanticWire{};
-    semanticView(&panel.control, .{ .caps = viewer, .host_focused = true }, &sink);
+    semanticView(&panel.control, .{ .caps = viewer, .host_focused = true, .overlay = null }, &sink);
     return sink.serialize(out);
 }
 
@@ -642,7 +663,7 @@ fn serializeFocusFixture(out: []u8, focused: bool) usize {
     const acts = [_]core.Action{.{ .verb = .invoke }};
     run_tb.control.actions = &acts;
     var sink = SemanticWire{};
-    semanticView(&run_tb.control, .{ .host_focused = true }, &sink); // PUBLIC viewer (holds no caps)
+    semanticView(&run_tb.control, .{ .host_focused = true, .overlay = null }, &sink); // PUBLIC viewer (holds no caps)
     return sink.serialize(out);
 }
 
@@ -819,7 +840,7 @@ test "remote_pane core: a tomb (existence-disclosed redacted node) reconstructs 
     pw.control.observe_cap = SECRET;
     pw.control.tombstone = true;
     var sink = SemanticWire{};
-    semanticView(&pw.control, .{ .host_focused = true }, &sink); // capless viewer
+    semanticView(&pw.control, .{ .host_focused = true, .overlay = null }, &sink); // capless viewer
     var buf: [256]u8 = undefined;
     const n = sink.serialize(&buf);
 
@@ -844,7 +865,7 @@ test "remote_pane core: wire FLAG_TRUNCATED propagates into ReconResult.truncate
     tb.control.role = .label;
     tb.control.name = &huge_name;
     var sink = SemanticWire{};
-    semanticView(&tb.control, .{ .host_focused = true }, &sink);
+    semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &sink);
     try testing.expect(sink.overflowed); // the producer side saw the clamp
 
     var buf: [2048]u8 = undefined;
@@ -860,7 +881,7 @@ test "remote_pane core: wire FLAG_TRUNCATED propagates into ReconResult.truncate
     small_tb.control.role = .label;
     small_tb.control.name = "ok";
     var small_sink = SemanticWire{};
-    semanticView(&small_tb.control, .{ .host_focused = true }, &small_sink);
+    semanticView(&small_tb.control, .{ .host_focused = true, .overlay = null }, &small_sink);
     try testing.expect(!small_sink.overflowed);
     var small_buf: [128]u8 = undefined;
     const snb = small_sink.serialize(&small_buf);
@@ -881,7 +902,7 @@ test "remote_pane core: out.len overflow sets ReconResult.truncated (consumer-si
     var kids = [_]*Control{ &btn1.control, &btn2.control };
     var panel = StackPanel.init(&kids);
     var sink = SemanticWire{};
-    semanticView(&panel.control, .{ .host_focused = true }, &sink);
+    semanticView(&panel.control, .{ .host_focused = true, .overlay = null }, &sink);
     try testing.expect(!sink.overflowed); // producer fit fine — no wire truncation
 
     var buf: [512]u8 = undefined;
@@ -1097,7 +1118,7 @@ test "RemotePane: paintFn renders a tombstone as non-blank pixels in native mode
     pw.control.observe_cap = SECRET;
     pw.control.tombstone = true;
     var sink = SemanticWire{};
-    semanticView(&pw.control, .{ .host_focused = true }, &sink); // capless viewer — sees only the tombstone
+    semanticView(&pw.control, .{ .host_focused = true, .overlay = null }, &sink); // capless viewer — sees only the tombstone
     var buf: [256]u8 = undefined;
     const n = sink.serialize(&buf);
 
@@ -1197,7 +1218,7 @@ test "reconstruct: a producer's typed semantic VALUE (01M28M28Q) survives the cr
     var cal = Calendar.init(2026, 9);
     cal.setDay(11);
     var sink = SemanticWire{};
-    semanticView(&cal.control, .{ .host_focused = true }, &sink);
+    semanticView(&cal.control, .{ .host_focused = true, .overlay = null }, &sink);
     var buf: [256]u8 = undefined;
     const n = sink.serialize(&buf);
 
@@ -1218,11 +1239,62 @@ test "reconstruct: a producer's typed semantic VALUE (01M28M28Q) survives the cr
     // as `.none`, not a stale/leftover date from a differently-shaped ReconNode reused across calls.
     cal.setDay(0);
     var sink2 = SemanticWire{};
-    semanticView(&cal.control, .{ .host_focused = true }, &sink2);
+    semanticView(&cal.control, .{ .host_focused = true, .overlay = null }, &sink2);
     var buf2: [256]u8 = undefined;
     const n2 = sink2.serialize(&buf2);
     var out2: [MAX_NODES]ReconNode = undefined;
     const r2 = reconstruct(buf2[0..n2], &out2);
     try testing.expectEqual(@as(usize, 1), r2.n);
     try testing.expectEqual(core.SemanticValue.none, out2[0].typedValue());
+}
+
+test "reconstruct: an open menu reconstructs as a keys LAYER after the base — its own depth, the base's ordinals unmoved, rendered floating (01M28TCAF)" {
+    const ContextMenu = @import("context_menu.zig").ContextMenu;
+    const Item = @import("context_menu.zig").Item;
+    const OverlayLayer = render.OverlayLayer;
+    var run_tb = TextBlock.init("Run");
+    run_tb.control.role = .button;
+    run_tb.control.name = "Run";
+    run_tb.control.focused = true; // the base's ring target
+    var kids = [_]*Control{&run_tb.control};
+    var panel = StackPanel.init(&kids);
+    const items = [_]Item{
+        .{ .menu_item = .{ .label = "&Cut" } },
+        .{ .menu_item = .{ .label = "&Copy" } },
+    };
+    var menu = ContextMenu.init(&items);
+    var layer = OverlayLayer{};
+    try menu.open(&layer, &run_tb.control, 0, 2, .{ .w = 30, .h = 8 }); // a menu FOR the Run button
+
+    var sink = SemanticWire{};
+    semanticView(&panel.control, .{ .host_focused = true, .overlay = &layer }, &sink);
+    var buf: [512]u8 = undefined;
+    const n = sink.serialize(&buf);
+    try testing.expect(semantic.streamWellFormed(buf[0..n]));
+    var nodes: [MAX_NODES]ReconNode = undefined;
+    const r = reconstruct(buf[0..n], &nodes);
+    try testing.expectEqual(@as(usize, 5), r.n); // group, Run | list, Cut, Copy
+    try testing.expectEqual(@as(u8, 1), r.key_layer); // the menu is where keys go
+    // Base: layer 0, the ordinals a closed menu would give them.
+    try testing.expectEqual(@as(u8, 0), nodes[0].layer);
+    try testing.expectEqualStrings("Run", nodes[1].name());
+    try testing.expectEqual(@as(u8, 0), nodes[1].layer);
+    try testing.expect(!nodes[1].state.focused); // the base does not have the keys while the menu does
+    // The menu: layer 1, depth relative to its own root.
+    try testing.expectEqual(Role.list, nodes[2].role);
+    try testing.expectEqual(@as(u8, 1), nodes[2].layer);
+    try testing.expectEqual(@as(u8, 0), nodes[2].depth);
+    try testing.expectEqualStrings("Cut", nodes[3].name());
+    try testing.expectEqual(@as(u8, 1), nodes[3].depth);
+    try testing.expect(nodes[3].state.focused and nodes[3].state.selected);
+    // Every reconstruction index IS the producer's ordinal for the same node (READ = INVOKE addressing).
+    try testing.expectEqual(&menu.control, semantic.resolveProjected(&panel.control, &layer, .{}, 2).?);
+    try testing.expectEqualStrings("Copy", semantic.resolveProjected(&panel.control, &layer, .{}, 4).?.name);
+
+    // Rendered: one row per node (row i = ordinal i), the layer root marked floating.
+    var cells: [30 * 6]core.Cell = [_]core.Cell{.{}} ** (30 * 6);
+    var s = Surface{ .cells = &cells, .w = 30, .h = 6 };
+    try testing.expectEqual(@as(u16, 5), renderToSurface(nodes[0..r.n], &s, r.truncated));
+    try testing.expect(surfaceHas(&s, "^ list"));
+    try testing.expect(surfaceHas(&s, ">menuitem Cut"));
 }

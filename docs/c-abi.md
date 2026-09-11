@@ -260,8 +260,9 @@ contract only re-renders when the root is visual-dirty, so an overlay change tha
 dirty the root forces a `Scheduler.invalidateAll` rather than adding a second, separate repaint path
 (§9b, "The overlay's changes"). `prism_tree_key` (§9) applies the ONE key rule every projection shares
 (`rendering-projections.md` §3a): the topmost entry with a wired `on_key` owns the keyboard,
-exclusively — consumed or not, no key reaches the tree behind it — and a key-transparent entry (no
-`on_key`) or an empty layer leaves the key to the FocusRing. `OverlayLayer.routeKey` is that rule, and
+exclusively — consumed or not, no key reaches the tree behind it. A key-transparent entry (no `on_key`)
+passes keys through to the owner beneath it, so only a layer with no owner at all leaves the key to the
+FocusRing. `OverlayLayer.routeKey` is that rule (`keyOwner` names the owner), and
 both terminal loops apply it through `prism.routeLoopKey`, so a headless host and a real run agree key
 for key. A ContextMenu is a key owner (its generic `on_key`, §9b); the Repl's CompletionPopup is
 key-transparent, driven through the focused Repl (`rendering-projections.md` §3a, point 3).
@@ -429,6 +430,17 @@ headless layout's.
 through `SemanticWire`. A C# program written against prism gets the agent/AT tree for free; leaving
 it out of the ABI would make the binding a worse prism than prism.
 
+**It projects the forest.** The ABI has one layer per tree (§9a), so `prism_tree_semantic` always
+projects `root` with `tree.overlay` floating above it (`semantic-ui.md` "What floats above the tree"):
+each open entry follows the root's subtree behind a `layer` record, in stack order, the one
+`prism_tree_key` routes to marked `keys`. There is no anchor argument on `prism_tree_overlay_push` or
+`prism_contextmenu_open`: a C caller's rect is in the root's space (§9b), so its entry floats from the
+root it is projected with, and a caller gates it the way it gates any control —
+`prism_control_set_observe_cap` on the entry. Exposing an anchor would mean exposing the layout spaces
+an anchor's rect is expressed in, which this ABI deliberately keeps to one. The library's own entries
+name theirs: a cascade child floats from its parent menu, the Repl's popup from its Repl, so an
+owner-only menu takes its open submenu with it out of a PUBLIC stream.
+
 **A control's own current value is a typed wire property, general mechanism (01M28M28Q, Scott
 2026-09-11).** Each `SemanticWire` event now also carries `Event.typed` (`core.SemanticValue`) — a
 control's DECLARED value (a Calendar's selected date, a Stepper's current step) independent of the
@@ -450,7 +462,9 @@ walks. A reader written before the version byte existed fails closed as well: it
 first event's `kind`, and the high bit is one no `EventKind` has ever had. Stream-layout changes are
 therefore signaled in the stream, not by `PRISM_ABI_*`, which covers the exported symbols, signatures and
 descriptor structs; the header states `PRISM_SEM_WIRE_VERSION` beside `PRISM_ABI_MAJOR`/`_MINOR`, and the
-prism test build fails if any of the three disagree with the library (`cabi_test.zig`).
+prism test build fails if any of the three disagree with the library (`cabi_test.zig`). Version 2 is the
+`layer` record — exactly `[kind = 4][flags]`, bit 0 `keys`, any other bit malformed — and the forest
+grammar `streamWellFormed` enforces around it.
 
 ### 10a. Options structs are versioned; the loop can be ended programmatically
 

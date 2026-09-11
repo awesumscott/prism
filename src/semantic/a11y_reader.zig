@@ -80,6 +80,10 @@ pub const Entry = struct {
     /// selection, independent of any `.edit`-widget text. `.none` for a control with no declared
     /// value or a sealed entry. Any text/label it carries lives in the reader's own name arena.
     typed: SemanticValue = .none,
+    /// Which part of the forest the node is in: 0 = the base tree, k = the k-th floating layer in z-order
+    /// (bottom first — a higher layer floats over every lower one; semantic-ui.md "What floats above the
+    /// tree"). An AT announces a node with `layer > 0` as a popup, not as page content.
+    layer: u8 = 0,
 };
 
 /// The AT-style accessibility consumer. Implements the `open`/`tomb`/`close` sink protocol that
@@ -94,6 +98,17 @@ pub const A11yReader = struct {
     /// Per-entry verb storage. `Entry.verbs` slices into this (stable for the reader's lifetime).
     verb_buf: [MAX_ENTRIES][MAX_ENTRY_VERBS]Verb = undefined,
     overflowed: bool = false,
+    /// The layer the next entry belongs to (0 = the base tree; bumped by each `layer` event).
+    cur_layer: u8 = 0,
+    /// The layer the keyboard is routed to (0 = the base tree — no floating layer owns the keys).
+    key_layer: u8 = 0,
+
+    /// Sink: a floating entry follows. Entries recorded after it carry the new `layer`; `keys` marks the
+    /// layer every projection routes keys to.
+    pub fn layer(self: *A11yReader, keys: bool) void {
+        self.cur_layer +|= 1;
+        if (keys) self.key_layer = self.cur_layer;
+    }
 
     /// Sink: an observable node. Records a flat entry (role + name + state + attenuated verbs).
     /// Depth/nesting is intentionally discarded — the AT transcript is document-order, not a tree.
@@ -130,6 +145,7 @@ pub const A11yReader = struct {
             .verbs = vbuf[0..vn],
             .sealed = false,
             .typed = stored_typed,
+            .layer = self.cur_layer,
         };
         self.n += 1;
     }
@@ -147,6 +163,7 @@ pub const A11yReader = struct {
             .state = .{},
             .verbs = &.{},
             .sealed = true,
+            .layer = self.cur_layer,
         };
         self.n += 1;
     }
@@ -176,7 +193,12 @@ pub const A11yReader = struct {
                 at.* += cap;
             }
         }.s;
+        var at_layer: u8 = 0;
         for (self.entries[0..self.n]) |e| {
+            if (e.layer != at_layer) { // a floating layer begins: announce it before its first node
+                at_layer = e.layer;
+                put(buf, &pos, if (e.layer == self.key_layer) "popup, keyboard\n" else "popup\n");
+            }
             if (e.sealed) {
                 put(buf, &pos, "sealed ");
                 put(buf, &pos, @tagName(e.role));
@@ -265,7 +287,7 @@ test "A11yReader: reading-order transcript matches expected roles and names" {
     panel.control.name = "settings";
 
     var reader = A11yReader{};
-    semanticView(&panel.control, .{ .host_focused = true }, &reader);
+    semanticView(&panel.control, .{ .host_focused = true, .overlay = null }, &reader);
 
     const entries = reader.slice();
     // Expected reading order: group "settings", label "title", button "Save", toggle "wrap text"
@@ -291,7 +313,7 @@ test "A11yReader: cap-attenuation — an ADMIN-gated verb is absent without the 
 
     // Without ADMIN: button visible (PUBLIC observe_cap), but invoke is absent.
     var no_cap = A11yReader{};
-    semanticView(&btn.control, .{ .host_focused = true }, &no_cap);
+    semanticView(&btn.control, .{ .host_focused = true, .overlay = null }, &no_cap);
     const e_no = no_cap.slice();
     try testing.expectEqual(@as(usize, 1), e_no.len);
     try testing.expectEqual(Role.button, e_no[0].role);
@@ -299,7 +321,7 @@ test "A11yReader: cap-attenuation — an ADMIN-gated verb is absent without the 
 
     // With ADMIN: invoke appears.
     var with_cap = A11yReader{};
-    semanticView(&btn.control, .{ .caps = .{ .held = &.{ADMIN} }, .host_focused = true }, &with_cap);
+    semanticView(&btn.control, .{ .caps = .{ .held = &.{ADMIN} }, .host_focused = true, .overlay = null }, &with_cap);
     const e_with = with_cap.slice();
     try testing.expectEqual(@as(usize, 1), e_with.len);
     try testing.expectEqual(@as(usize, 1), e_with[0].verbs.len);
@@ -331,7 +353,7 @@ test "A11yReader LOAD-BEARING: redacted subtree name NEVER enters the transcript
 
     // ── capless viewer: "API key" must be ABSENT ──────────────────────────────────────────────────
     var capless = A11yReader{};
-    semanticView(&panel.control, .{ .host_focused = true }, &capless);
+    semanticView(&panel.control, .{ .host_focused = true, .overlay = null }, &capless);
 
     // 1. Check the Entry slice — no entry has "API key" as name.
     for (capless.slice()) |e| {
@@ -359,7 +381,7 @@ test "A11yReader LOAD-BEARING: redacted subtree name NEVER enters the transcript
 
     // ── REVERT-PROOF: the SAME tree with SECRET DOES put "API key" in the transcript ────────────
     var holder = A11yReader{};
-    semanticView(&panel.control, .{ .caps = .{ .held = &.{SECRET} }, .host_focused = true }, &holder);
+    semanticView(&panel.control, .{ .caps = .{ .held = &.{SECRET} }, .host_focused = true, .overlay = null }, &holder);
     var found_key = false;
     for (holder.slice()) |e| {
         if (std.mem.eql(u8, e.name, "API key")) found_key = true;
@@ -378,7 +400,7 @@ test "A11yReader: tombstoned (sealed) node appears as a sealed entry with empty 
     pw.control.tombstone = true; // existence-disclosed: a sealed marker is emitted
 
     var reader = A11yReader{};
-    semanticView(&pw.control, .{ .host_focused = true }, &reader);
+    semanticView(&pw.control, .{ .host_focused = true, .overlay = null }, &reader);
 
     const entries = reader.slice();
     try testing.expectEqual(@as(usize, 1), entries.len);
@@ -401,7 +423,7 @@ test "A11yReader: state fields (focused, checked, disabled) are preserved in the
     var panel = StackPanel.init(&.{ &btn.control, &cb.control });
 
     var reader = A11yReader{};
-    semanticView(&panel.control, .{ .host_focused = true }, &reader);
+    semanticView(&panel.control, .{ .host_focused = true, .overlay = null }, &reader);
 
     const entries = reader.slice();
     // Find the button entry and assert focused = true.
@@ -440,7 +462,7 @@ test "A11yReader: narrate() produces human-readable AT output, sealed nodes show
     var panel = StackPanel.init(&.{ &lbl.control, &btn.control, &hidden.control });
 
     var reader = A11yReader{};
-    semanticView(&panel.control, .{ .host_focused = true }, &reader);
+    semanticView(&panel.control, .{ .host_focused = true, .overlay = null }, &reader);
 
     var buf: [1024]u8 = undefined;
     const narration = reader.narrate(&buf);
@@ -467,7 +489,7 @@ test "typed narration: a Calendar's date and a Stepper's step reach BOTH sinks i
     var panel = StackPanel.init(&.{ &cal.control, &step.control });
 
     var reader = A11yReader{};
-    semanticView(&panel.control, .{ .host_focused = true }, &reader);
+    semanticView(&panel.control, .{ .host_focused = true, .overlay = null }, &reader);
     var buf: [1024]u8 = undefined;
     const narration = reader.narrate(&buf);
     try testing.expect(std.mem.indexOf(u8, narration, " value 2026-09-11") != null);
@@ -475,7 +497,7 @@ test "typed narration: a Calendar's date and a Stepper's step reach BOTH sinks i
     try testing.expect(std.mem.indexOf(u8, narration, "<date>") == null);
 
     var outline = SemanticText{};
-    semanticView(&panel.control, .{ .host_focused = true }, &outline);
+    semanticView(&panel.control, .{ .host_focused = true, .overlay = null }, &outline);
     try testing.expect(std.mem.indexOf(u8, outline.slice(), " @2026-09-11") != null);
     try testing.expect(std.mem.indexOf(u8, outline.slice(), " @4/5") != null);
 }
@@ -497,9 +519,9 @@ test "typed narration: a long index label, an index at maxInt(u32) and free text
 
     typed_fixture = .{ .index = .{ .index = std.math.maxInt(u32), .count = std.math.maxInt(u32), .label = &label_src } };
     var reader = A11yReader{};
-    semanticView(&tb.control, .{ .host_focused = true }, &reader);
+    semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &reader);
     var outline = SemanticText{};
-    semanticView(&tb.control, .{ .host_focused = true }, &outline);
+    semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &outline);
     // The reader keeps the label in its OWN arena — clobbering the control's memory after the walk must
     // not change what it narrates (it used to store the borrowed slice as-is).
     @memset(&label_src, 'Z');
@@ -511,7 +533,7 @@ test "typed narration: a long index label, an index at maxInt(u32) and free text
 
     typed_fixture = .{ .text = "free text" };
     var r2 = A11yReader{};
-    semanticView(&tb.control, .{ .host_focused = true }, &r2);
+    semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &r2);
     try testing.expect(std.mem.indexOf(u8, r2.narrate(&buf), " value \"free text\"") != null);
     typed_fixture = .none;
 }
@@ -535,7 +557,7 @@ test "A11yReader A4: MAX_ENTRY_VERBS covers the full Verb cardinality (no verb u
     btn.control.name = "All";
 
     var reader = A11yReader{};
-    semanticView(&btn.control, .{ .caps = .{ .held = &.{ALLCAP} }, .host_focused = true }, &reader);
+    semanticView(&btn.control, .{ .caps = .{ .held = &.{ALLCAP} }, .host_focused = true, .overlay = null }, &reader);
     try testing.expect(!reader.overflowed); // every verb fit — no silent clamp
     const entries = reader.slice();
     try testing.expectEqual(@as(usize, 1), entries.len);

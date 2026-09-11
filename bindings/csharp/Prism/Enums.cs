@@ -138,5 +138,7 @@ public static class Limits
     public const int MaxSubs = 16;           // PRISM_MAX_SUBS — binds per signal
     public const int IdMax = 16;             // PRISM_ID_MAX — automation id bytes
     public const int SemanticMaxEvents = 64; // PRISM_SEMANTIC_MAX_EVENTS
-    public const byte SemanticWireVersion = 1; // PRISM_SEM_WIRE_VERSION — the stream layout this binding's docs describe
+    public const byte SemanticWireVersion = 2; // PRISM_SEM_WIRE_VERSION — the stream layout this binding's docs describe
+    //                                            (2: open overlay entries follow the root, each behind a two-byte
+    //                                            `layer` record [4][flags] — c-abi.md §10)
 }

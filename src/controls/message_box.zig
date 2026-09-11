@@ -507,7 +507,7 @@ test "ModalState + OverlayLayer: modal renders OVER the main tree and overlay st
     // A non-modal overlay entry already in the layer (tooltip-like).
     var tip = TextBlock.init("tip");
     var layer = OverlayLayer{};
-    _ = try layer.push(&tip.control, .{ .x = 35, .y = 0, .w = 3, .h = 1 });
+    _ = try layer.push(&tip.control, .{ .x = 35, .y = 0, .w = 3, .h = 1 }, null);
 
     var s = try Surface.init(testing.allocator, 40, 12);
     defer s.deinit(testing.allocator);

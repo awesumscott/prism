@@ -48,6 +48,8 @@ pub const ViewCtx = struct {
     /// terminal or win32 program that IS the focus owner passes `true`; a windowed client passes
     /// its window manager's live answer. NO DEFAULT — every call site states it.
     host_focused: bool,
+    /// What floats above the root (null = nothing can) — "The forest" below. NO DEFAULT either.
+    overlay: ?*const OverlayLayer,
 };
 pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void
 ```
@@ -58,7 +60,7 @@ and the walk's adapter emits the conjunction:
 .focused = n.focused and view.host_focused
 ```
 
-That one line is the whole gate. It sits in `semantic/projection.zig`'s single `projectWalk` adapter —
+(extended over the forest by `key_target` — "The forest" below). That one line is the whole gate. It sits in `semantic/projection.zig`'s single `projectWalk` adapter —
 the one walk every sink rides (`SemanticWire`, `A11yReader`, `SemanticText`, and any sink not yet
 written). **A control cannot honour it and cannot forget it, because a control never participates in
 it.** A new focusable control written by an author who has never read this document is correct.
@@ -70,6 +72,34 @@ is optimised for — the alternative shapes below all fail on it.
 `caps` keeps its default because a defaulted `caps` fails CLOSED (an unstated cap set sees less);
 a defaulted `host_focused` would fail OPEN (an unstated window state over-claims focus). Defaults are
 allowed exactly where forgetting is safe.
+
+### The forest (what floats above the tree)
+
+The semantic face includes the tree's open overlay entries (`../../../docs/design/subsystems/semantic-ui.md`
+"What floats above the tree"), so a tree has several sub-roots — the base, then each entry — but one
+keyboard route: the key owner (`OverlayLayer.keyOwner`, the topmost entry with an `on_key`) when there is
+one, else the base's `FocusRing`. A control is its tree's focus target only inside the sub-root the keys
+are routed to, so the tree-local half is computed over the forest and the gate reads
+
+```zig
+.focused = n.focused and key_target and view.host_focused
+```
+
+`key_target` is true for every node of the key-routed sub-root and false elsewhere, derived by the walk
+from the layer at projection time and never stored — the `host_focused` discipline, applied to the
+tree's own second route. It is still a two-factor fact: the layer is the tree's model, owned inside
+prism; only the window's keyboard is outside it. Consequences:
+
+- While a menu owns the keys, the base's ring target projects unfocused, and it projects focused again the
+  moment the entry leaves the layer. Nothing was written into the tree, so there is no edge to miss.
+- An entry that does not own the keys projects no focus: a key-transparent tooltip or completion popup,
+  and a cascade parent under its open child.
+- Inside the key owner, `Control.focused` means what it means in the base — the entry's own cursor. A
+  ContextMenu's highlighted row is that cursor (the `TableView` cell precedent), and it also carries
+  `selected`: the row stays the menu's current row while the keyboard is elsewhere (a parent under its
+  child, a background window), a window-independent fact like any selection.
+- The key owner is read from the ONE function routing reads (`keyOwner`), so the projected focus cannot
+  disagree with where a key actually goes.
 
 ### The visual consumption point
 
@@ -168,8 +198,9 @@ all. It answers the question at the two points the question is asked.
 - **`Control.focused` is tree-local, always.** Storing a window-level fact in it is the defect this
   document exists to close; a mask written back into the tree re-creates it — and since 2026-08-13 it
   cannot even be attempted through `sem_state` (that type has no `focused` field to write).
-- **The emitted `State.focused` is the conjunction.** A consumer reading the wire may take it at face
-  value: a `true` means the keyboard is there.
+- **The emitted `State.focused` is the conjunction** — tree-local focus, in the sub-root the keys are
+  routed to, in a window that holds the keyboard. A consumer reading the wire may take it at face value:
+  a `true` means the keyboard is there.
 - **A tree with no window is `host_focused = true`.** A standalone terminal or native-widget program
   IS the focus owner; the library's own examples and tests say so explicitly rather than by default.
 - **The gate is a mask, never a filter.** A background window still publishes its whole tree — same
@@ -209,6 +240,13 @@ relocation moved them out of the write path):
 
 A second pair over a `FocusRing`-lit `Button` (`projection.zig`) proves the gate is control-agnostic
 rather than `TableView`-special.
+
+The forest's own obligation lives beside them in `projection.zig` ("forest: …"): the ring-lit base
+projects focused with nothing floating, unfocused while a ContextMenu owns the keys (its cursor row
+focused instead), and focused again after the menu's own Escape closes it; a background window focuses
+nothing while the `keys` layer still names the owner; a key-transparent entry pushed over the menu
+changes neither the focus nor the routing; a cascade parent keeps its row `selected` but not `focused`.
+Empirically red against the pre-change walk (root only, base always the key target).
 
 **LANDED** (tracker 01KZTV1BY, 2026-08-15): the visual half's OWN pair, `src/controls/button.zig` —
 one over the cell `Surface` (the same focused `Button` tree, rendered into two `Surface`s differing

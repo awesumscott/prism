@@ -56,7 +56,11 @@ pub const PRISM_ABI_MAJOR: u32 = 2; // c-abi.md §9b, §3a: ContextMenu's PrismM
 // rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
 // `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
-pub const PRISM_ABI_MINOR: u32 = 2; // major 2, minor 2 (01M28T85G): the semantic stream carries its own
+pub const PRISM_ABI_MINOR: u32 = 3; // major 2, minor 3 (01M28TCAF): `prism_tree_semantic` projects the
+// forest — `root` with `tree.overlay` floating above it, each entry behind a `layer` record (stream
+// version 2, c-abi.md §10) — and `prism_tree_key`'s key owner is the topmost entry WITH an `on_key`, so a
+// key-transparent entry pushed over an open menu no longer hands the keys back to the focus ring.
+// major 2, minor 2 (01M28T85G): the semantic stream carries its own
 // format version in-band (byte 1 — `SemanticWire.WIRE_VERSION`, c-abi.md §10), so from here on a stream
 // layout change is signaled IN the stream and every reader since fails closed on a version it doesn't
 // know, rather than riding this number; a ContextMenu owns the keyboard as the topmost overlay entry
@@ -1411,7 +1415,7 @@ pub export fn prism_tree_overlay_push(t: ?*PrismTree, c: ?*PrismControl, x: u16,
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     if (node.tree != tree) return PRISM_ERR_ARG;
     // `OverlayLayer.push` bumps the layer's own generation (01M28PCSY finding 5) -- nothing separate to raise.
-    _ = tree.overlay.push(node.control(), .{ .x = x, .y = y, .w = w, .h = h }) catch return PRISM_ERR_FULL;
+    _ = tree.overlay.push(node.control(), .{ .x = x, .y = y, .w = w, .h = h }, null) catch return PRISM_ERR_FULL;
     return PRISM_OK;
 }
 /// Pop the topmost overlay entry (close the most-recently-opened popup). `PRISM_ERR_STATE` if the
@@ -1431,8 +1435,8 @@ pub export fn prism_tree_overlay_is_empty(t: ?*PrismTree, out_v: ?*u8) callconv(
     out.* = @intFromBool(tree.overlay.isEmpty());
     return PRISM_OK;
 }
-/// The topmost overlay entry's handle (the popup that owns the keyboard / dismisses first on Escape —
-/// the host drives Escape to it), or NULL if the overlay is empty.
+/// The topmost overlay entry's handle (the visually-topmost popup; it owns the keyboard when it wires an
+/// `on_key` — `OverlayLayer.keyOwner`), or NULL if the overlay is empty.
 pub export fn prism_tree_overlay_top(t: ?*PrismTree) callconv(.c) ?*PrismControl {
     const tree = treeOf(t) orelse return null;
     const c = tree.overlay.top() orelse return null;
@@ -1461,6 +1465,10 @@ fn controlToHandle(tree: *Tree, c: *prism.Control) ?*PrismControl {
     }
     return null;
 }
+/// The cap-gated semantic face of `root` AND of `tree.overlay` floating above it (c-abi.md §10): the ABI
+/// has one layer per tree, so the forest it projects is always that layer — every open menu, the Repl's
+/// popup, a pushed entry. A C push (`prism_tree_overlay_push`, `prism_contextmenu_open`) floats from the
+/// projected root; a cascade child from its parent menu, the Repl's popup from its Repl.
 pub export fn prism_tree_semantic(
     t: ?*PrismTree,
     root: ?*PrismControl,
@@ -1477,7 +1485,7 @@ pub export fn prism_tree_semantic(
     if (n > 0 and caps == null) return PRISM_ERR_NULL;
     if (cap > 0 and buf == null) return PRISM_ERR_NULL;
     var wire = prism.SemanticWire{};
-    prism.semanticView(node.control(), .{ .caps = capSetOf(caps, n), .host_focused = true }, &wire);
+    prism.semanticView(node.control(), .{ .caps = capSetOf(caps, n), .host_focused = true, .overlay = &tree.overlay }, &wire);
     const needed = wire.serializedLen();
     const buf_slice: []u8 = if (buf) |b| b[0..cap] else &.{};
     _ = wire.serialize(buf_slice);

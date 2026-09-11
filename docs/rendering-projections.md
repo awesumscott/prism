@@ -183,10 +183,11 @@ in both directions.**
    - `.flyout_popup` and every other control → the shell, the entry realized into it by the main tree's
      realize rule (native HWNDs for mapped leaves, an owner-draw DIB for composites).
 3. **Keys: activation follows the model's key authority.** Every projection's rule: the topmost entry with a
-   wired `on_key` owns the keyboard; an entry without one is key-transparent, and keys reach the main
-   tree's `FocusRing`, whose owner may drive the popup through its own API (Repl → CompletionPopup). The
+   wired `on_key` owns the keyboard (`OverlayLayer.keyOwner`); an entry without one is key-transparent —
+   keys pass through it to that owner, or, when no entry owns them, reach the main tree's `FocusRing`,
+   whose owner may drive the popup through its own API (Repl → CompletionPopup). The
    native projection realizes that rule rather than replacing it: the top-level key path (`routeKey`)
-   offers the topmost entry's `on_key` first, as `prism_tree_key` and `terminal.zig` do; a key-transparent
+   offers the key owner's `on_key` first, as `prism_tree_key` and `terminal.zig` do; a key-transparent
    entry's surface never takes activation; a surface holding native focus targets (a realized EDIT, a
    button) activates, the OS's focus being the key authority inside it (§3's partition), and routes its own
    WM_CHAR for owner-draw content to the entry's `on_key`; an OS menu owns the keyboard for its modal
@@ -206,7 +207,9 @@ in both directions.**
 6. **Placement.** An entry's rect is in the native layout's unit (client pixels), mapped to screen; a native
    surface may extend past the owner's client area, a top-level popup's affordance the cell projections
    lack. An entry anchored inside an owner-draw composite is in that island's cell space, so an `Entry` names
-   the control whose layout space its rect is in (null = the root's), and the native projection alone
+   the control whose layout space its rect is in — its `anchor` (null = the root's), the same field the
+   semantic face gates on (`semantic-ui.md` "What floats above the tree"): every push derives its rect from
+   its anchor's rect, or from a root-space point with no anchor, so one field answers both — and the native projection alone
    composes island → owner-draw HWND → screen from the island's HWND, the one place that knows where the
    island sits on screen (the composite's rect is relative to whatever HWND hosts it: the window, a
    scroll host, a popup shell). The cell projections have one space and
@@ -214,11 +217,13 @@ in both directions.**
    same human-input `CapSet` every other native input path uses, so no row is enabled that a button holding
    the same cap would refuse.
 7. **The semantic face is model-derived, so projection-invariant.** The semantic walk reads the model, never a
-   render: an open entry projects the same under every projection, and the native one adds or removes
-   nothing. OS accessibility of the native surfaces — the menu and the LISTBOX are readable by the platform's
-   AT; an owner-draw surface is opaque, as owner-draw composites already are — is the platform's parallel
-   face, not a substitute. That entries are absent from the semantic walk in every projection, and that the
-   `focused` conjunction ignores a key-owning entry, is a model-level gap (01M28TCAF).
+   render: an open entry projects the same under every projection (`semantic-ui.md` "What floats above the
+   tree"), and the native one adds or removes nothing. OS accessibility of the native surfaces — the menu
+   and the LISTBOX are readable by the platform's AT; an owner-draw surface is opaque, as owner-draw
+   composites already are — is the platform's parallel face, not a substitute. The face reads a menu's
+   highlight and its open cascade from the model, so where the OS owns them (item 2) the reconcile folds
+   them back: the OS menu's highlighted row into the model's highlight, a submenu the OS opens into a model
+   child — or the face shows a stale cursor and misses a cascade the human sees.
 
 **Rejected.**
 - **Composite the stack into one layered window over the client area** (`WS_EX_LAYERED`, the overlay's
@@ -254,8 +259,8 @@ in both directions.**
   every consumer, never a bool beside it.
 - A native-originated action runs the control's own model step (accept, activate, the attenuated-cap
   recheck), never a backend copy of it.
-- Key routing is one rule in every projection — the topmost entry's `on_key`, else the `FocusRing`; native
-  activation realizes it, never replaces it.
+- Key routing is one rule in every projection — the topmost entry with an `on_key`, else the `FocusRing`;
+  native activation realizes it, never replaces it.
 - A modal native primitive is entered from the top of the message loop, never nested in the mutation that
   requested it.
 - Each entry's rect is in one named layout space; only the native projection composes island transforms.

@@ -51,6 +51,13 @@ pub const MAX_OVERLAYS = 8;
 pub const Entry = struct {
     control: *Control,
     rect: Rect,
+    /// The control this entry floats FROM — a Repl for its completion popup, the parent menu for a
+    /// cascade child, a Tooltip's target; null = the tree's root (a menu opened at a point, any C ABI
+    /// push). The semantic face projects an entry only where its anchor is itself projected, so an entry
+    /// is never more visible than what opened it (semantic-ui.md "What floats above the tree"); the rect
+    /// is expressed in the anchor's layout space (rendering-projections.md §3a item 6). Borrowed, like
+    /// `control`.
+    anchor: ?*const Control,
 };
 
 /// The overlay/z-layer host: a fixed-depth stack of floating entries painted above — and hit-tested
@@ -75,10 +82,13 @@ pub const OverlayLayer = struct {
     bounds: ?core.Size = null,
 
     /// Push `control` onto the top of the stack at absolute `rect` (it becomes the visually-topmost,
-    /// first-hit-tested overlay). Returns its stack index. `error.Full` if `MAX_OVERLAYS` are already open.
-    pub fn push(self: *OverlayLayer, control: *Control, rect: Rect) error{Full}!usize {
+    /// first-hit-tested overlay), floating from `anchor` (`Entry.anchor`; null = the root). `anchor` has
+    /// no default on purpose: a forgotten anchor would read as "floats from the root" and project a
+    /// library-built entry wherever the root is visible — fail-open — so every push states it. Returns
+    /// its stack index. `error.Full` if `MAX_OVERLAYS` are already open.
+    pub fn push(self: *OverlayLayer, control: *Control, rect: Rect, anchor: ?*const Control) error{Full}!usize {
         if (self.count >= MAX_OVERLAYS) return error.Full;
-        self.entries[self.count] = .{ .control = control, .rect = rect };
+        self.entries[self.count] = .{ .control = control, .rect = rect, .anchor = anchor };
         self.count += 1;
         self.gen +%= 1;
         return self.count - 1;
@@ -118,17 +128,31 @@ pub const OverlayLayer = struct {
         return true;
     }
 
+    /// The KEY OWNER: the stack index of the topmost entry with a wired `on_key`, or null when no entry
+    /// has one. Entries above it are key-transparent (no `on_key` — a Tooltip, a CompletionPopup its
+    /// opener drives): keys pass through them to it, never around it to the tree. THE one definition both
+    /// consumers of the fact read — `routeKey` (where keys go) and the semantic walk (where `focused` may
+    /// be claimed, focus-model.md "The forest") — so the projected focus can never disagree with routing.
+    pub fn keyOwner(self: *const OverlayLayer) ?usize {
+        var i: usize = self.count;
+        while (i > 0) {
+            i -= 1;
+            if (self.entries[i].control.on_key != null) return i;
+        }
+        return null;
+    }
+
     /// THE key-routing rule every projection shares (`prism_tree_key`, both terminal loops; the native
-    /// reconcile realizes the same rule — rendering-projections.md §3a): the topmost entry with a wired
-    /// `on_key` owns the keyboard, exclusively — whether or not it consumes this key, nothing behind it
-    /// sees the key (an open popup never leaks keys to the tree beneath, and so never lets Escape reach
-    /// the loop's quit path: 01M28T85G RISK 9). Returns the entry's verdict, or null when the layer is
-    /// empty or the top entry is key-transparent (no `on_key` — e.g. a CompletionPopup its opener
-    /// drives), in which case the caller routes the key normally.
+    /// reconcile realizes the same rule — rendering-projections.md §3a): the key owner (`keyOwner`, the
+    /// topmost entry with a wired `on_key`) owns the keyboard, exclusively — whether or not it consumes
+    /// this key, nothing behind it sees the key (an open popup never leaks keys to the tree beneath, and
+    /// so never lets Escape reach the loop's quit path: 01M28T85G RISK 9). A key-transparent entry pushed
+    /// ABOVE the owner (a tooltip over an open menu) does not hand the keys back to the tree. Returns the
+    /// owner's verdict, or null when no entry owns keys, in which case the caller routes the key normally.
     pub fn routeKey(self: *OverlayLayer, key: u21) ?bool {
-        const t = self.top() orelse return null;
-        const h = t.on_key orelse return null;
-        return h(t, key);
+        const i = self.keyOwner() orelse return null;
+        const c = self.entries[i].control;
+        return c.on_key.?(c, key);
     }
 
     /// Remove a specific entry by its `control` pointer (close a particular popup regardless of stack
@@ -159,8 +183,8 @@ pub const OverlayLayer = struct {
         return self.count == 0;
     }
 
-    /// The topmost entry's control, or null — the popup that currently owns the keyboard / dismisses first
-    /// on Escape (the host drives keys to it).
+    /// The topmost entry's control, or null — the visually-topmost popup. (Which entry owns the keyboard
+    /// is `keyOwner`: the top entry only when it wires `on_key`.)
     pub fn top(self: *const OverlayLayer) ?*Control {
         if (self.count == 0) return null;
         return self.entries[self.count - 1].control;
@@ -280,9 +304,9 @@ test "OverlayLayer: push/pop/remove/clear stack bookkeeping" {
     var layer = OverlayLayer{};
     try testing.expect(layer.isEmpty());
 
-    _ = try layer.push(&a.control, .{ .x = 0, .y = 0, .w = 3, .h = 1 });
-    _ = try layer.push(&b.control, .{ .x = 0, .y = 1, .w = 3, .h = 1 });
-    _ = try layer.push(&c.control, .{ .x = 0, .y = 2, .w = 3, .h = 1 });
+    _ = try layer.push(&a.control, .{ .x = 0, .y = 0, .w = 3, .h = 1 }, null);
+    _ = try layer.push(&b.control, .{ .x = 0, .y = 1, .w = 3, .h = 1 }, null);
+    _ = try layer.push(&c.control, .{ .x = 0, .y = 2, .w = 3, .h = 1 }, null);
     try testing.expectEqual(@as(usize, 3), layer.count);
     try testing.expectEqual(&c.control, layer.top().?); // last pushed is the top
 
@@ -303,8 +327,8 @@ test "OverlayLayer: push past MAX_OVERLAYS is a loud error.Full" {
     var tb = TextBlock.init("x");
     var layer = OverlayLayer{};
     var i: usize = 0;
-    while (i < MAX_OVERLAYS) : (i += 1) _ = try layer.push(&tb.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 });
-    try testing.expectError(error.Full, layer.push(&tb.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }));
+    while (i < MAX_OVERLAYS) : (i += 1) _ = try layer.push(&tb.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
+    try testing.expectError(error.Full, layer.push(&tb.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null));
 }
 
 test "OverlayLayer: renders entries OVER the main tree (last-painted-wins)" {
@@ -325,7 +349,7 @@ test "OverlayLayer: renders entries OVER the main tree (last-painted-wins)" {
     // An overlay label "POP" pushed over the same cells.
     var pop = TextBlock.init("POP");
     var layer = OverlayLayer{};
-    _ = try layer.push(&pop.control, .{ .x = 0, .y = 0, .w = 3, .h = 1 });
+    _ = try layer.push(&pop.control, .{ .x = 0, .y = 0, .w = 3, .h = 1 }, null);
     layer.render(&s, core.layout.cell);
     // The overlay overwrote the main label at (0,0)..(2,0).
     try testing.expectEqualStrings("P", s.at(0, 0).glyph());
@@ -339,8 +363,8 @@ test "OverlayLayer: stacked overlays — the later push paints over + hit-tests 
     var lower = TextBlock.init("lo");
     var upper = TextBlock.init("up");
     var layer = OverlayLayer{};
-    _ = try layer.push(&lower.control, .{ .x = 2, .y = 2, .w = 4, .h = 2 });
-    _ = try layer.push(&upper.control, .{ .x = 3, .y = 2, .w = 4, .h = 2 }); // overlaps lower at x=3..5
+    _ = try layer.push(&lower.control, .{ .x = 2, .y = 2, .w = 4, .h = 2 }, null);
+    _ = try layer.push(&upper.control, .{ .x = 3, .y = 2, .w = 4, .h = 2 }, null); // overlaps lower at x=3..5
 
     var s = try Surface.init(testing.allocator, 20, 6);
     defer s.deinit(testing.allocator);
@@ -364,7 +388,7 @@ test "OverlayLayer: hit-tests BEFORE the main tree (overlay over the same cell w
     // overlapped cell and a button-only cell.
     var over = TextBlock.init("over");
     var layer = OverlayLayer{};
-    _ = try layer.push(&over.control, .{ .x = 0, .y = 0, .w = 4, .h = 1 });
+    _ = try layer.push(&over.control, .{ .x = 0, .y = 0, .w = 4, .h = 1 }, null);
     var s = try Surface.init(testing.allocator, 10, 3);
     defer s.deinit(testing.allocator);
     layer.render(&s, core.layout.cell);
@@ -387,7 +411,7 @@ test "OverlayLayer.pointerDown: routes a click through the cap-checked invoke" {
     const ADMIN: Cap = 7;
     var btn = Button.init("Go", &.{.{ .verb = .invoke, .cap = ADMIN, .handler = overlayInvokeHandler }});
     var layer = OverlayLayer{};
-    _ = try layer.push(&btn.control, .{ .x = 1, .y = 1, .w = 8, .h = 1 });
+    _ = try layer.push(&btn.control, .{ .x = 1, .y = 1, .w = 8, .h = 1 }, null);
     var s = try Surface.init(testing.allocator, 12, 4);
     defer s.deinit(testing.allocator);
     layer.render(&s, core.layout.cell);
@@ -412,7 +436,7 @@ test "OverlayLayer: changedSince is PER CONSUMER -- one consumer seeing a change
     try testing.expect(layer.changedSince(&headless_seen)); // first look: composite
     try testing.expect(layer.changedSince(&loop_seen));
     try testing.expect(!layer.changedSince(&headless_seen)); // idle
-    _ = try layer.push(&a.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 });
+    _ = try layer.push(&a.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
     try testing.expect(layer.changedSince(&headless_seen)); // the headless frame sees the open first…
     try testing.expect(layer.changedSince(&loop_seen)); // …and the running loop STILL sees it
     try testing.expect(!layer.changedSince(&loop_seen));
@@ -423,7 +447,7 @@ test "OverlayLayer: changedSince is PER CONSUMER -- one consumer seeing a change
 test "OverlayLayer: an entry's OWN invalidation is a layer change every consumer sees (01M28T85G RISK 11)" {
     var a = TextBlock.init("a");
     var layer = OverlayLayer{};
-    _ = try layer.push(&a.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 });
+    _ = try layer.push(&a.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
     var s1: u32 = 0;
     var s2: u32 = 0;
     _ = layer.changedSince(&s1);
@@ -445,16 +469,33 @@ test "OverlayLayer.routeKey: the top entry with on_key owns the key EXCLUSIVELY;
     var layer = OverlayLayer{};
     try testing.expectEqual(@as(?bool, null), layer.routeKey(0x1B)); // empty ⇒ caller routes
     var plain = TextBlock.init("p");
-    _ = try layer.push(&plain.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 });
+    _ = try layer.push(&plain.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
     try testing.expectEqual(@as(?bool, null), layer.routeKey(0x1B)); // key-transparent top ⇒ caller routes
     var owner = TextBlock.init("o");
     owner.control.on_key = routeDecline;
-    _ = try layer.push(&owner.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 });
+    _ = try layer.push(&owner.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
     route_hits = 0;
     // The owner declines Escape — still the owner's verdict (false), NOT null: the caller must not fall
     // through to its focus ring or its quit path.
     try testing.expectEqual(@as(?bool, false), layer.routeKey(0x1B));
     try testing.expectEqual(@as(u32, 1), route_hits);
+}
+
+test "OverlayLayer.keyOwner: a key-transparent entry pushed OVER the owner does not hand the keys back to the tree" {
+    var owner = TextBlock.init("menu");
+    owner.control.on_key = routeDecline;
+    var tip = TextBlock.init("tip"); // no on_key: key-transparent
+    var layer = OverlayLayer{};
+    try testing.expectEqual(@as(?usize, null), layer.keyOwner());
+    _ = try layer.push(&owner.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
+    _ = try layer.push(&tip.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
+    try testing.expectEqual(@as(?usize, 0), layer.keyOwner()); // not the top — the topmost WITH on_key
+    route_hits = 0;
+    try testing.expectEqual(@as(?bool, false), layer.routeKey(0x1B)); // the owner's verdict, never null
+    try testing.expectEqual(@as(u32, 1), route_hits);
+    _ = layer.remove(&owner.control);
+    try testing.expectEqual(@as(?usize, null), layer.keyOwner()); // only a transparent entry left
+    try testing.expectEqual(@as(?bool, null), layer.routeKey(0x1B));
 }
 
 test "routeLoopKey: a key the overlay's owner DECLINES is still handled -- never the app hook, the ring, or the quit path (01M28T85G RISK 9)" {
@@ -465,7 +506,7 @@ test "routeLoopKey: a key the overlay's owner DECLINES is still handled -- never
     var owner = TextBlock.init("menu");
     owner.control.on_key = routeDecline;
     var layer = OverlayLayer{};
-    _ = try layer.push(&owner.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 });
+    _ = try layer.push(&owner.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
     route_hits = 0;
     try testing.expectEqual(LoopKey.handled, routeLoopKey(&layer, null, &ring, LoopKeys.esc, false)); // not .quit
     try testing.expectEqual(@as(u32, 1), route_hits); // the owner saw it; the focused base control did not
@@ -481,7 +522,7 @@ test "OverlayLayer.contains: membership is open-state" {
     var b = TextBlock.init("b");
     var layer = OverlayLayer{};
     try testing.expect(!layer.contains(&a.control));
-    _ = try layer.push(&a.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 });
+    _ = try layer.push(&a.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
     try testing.expect(layer.contains(&a.control));
     try testing.expect(!layer.contains(&b.control));
     _ = layer.remove(&a.control);
@@ -491,7 +532,7 @@ test "OverlayLayer.contains: membership is open-state" {
 test "OverlayLayer: zero-size entry renders nothing and contains nothing" {
     var tb = TextBlock.init("ghost");
     var layer = OverlayLayer{};
-    _ = try layer.push(&tb.control, .{ .x = 0, .y = 0, .w = 0, .h = 0 });
+    _ = try layer.push(&tb.control, .{ .x = 0, .y = 0, .w = 0, .h = 0 }, null);
     var s = try Surface.init(testing.allocator, 5, 2);
     defer s.deinit(testing.allocator);
     layer.render(&s, core.layout.cell); // no crash, paints nothing
