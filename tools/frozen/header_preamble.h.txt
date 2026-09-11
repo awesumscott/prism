@@ -170,9 +170,10 @@ typedef uint8_t (*prism_eval_fn)(PrismControl* control, const uint8_t* in, size_
  * The C# side refuses a different major and probes optional symbols for a newer minor. */
 uint32_t prism_abi_version(void);
 #define PRISM_ABI_MAJOR 1u
-#define PRISM_ABI_MINOR 6u
+#define PRISM_ABI_MINOR 7u
 #define PRISM_EVAL_OUT_CAP 4096u     /* prism_eval_fn's out/out_cap scratch buffer size (Repl.on_eval) */
 #define PRISM_MAX_GRID_TRACKS 16u    /* Grid's cols/rows cap (prism.MAX_GRID_TRACKS) -- prism_grid_new rejects more */
+#define PRISM_MAX_OVERLAYS 8u        /* the OverlayLayer's fixed stack depth cap (prism.MAX_OVERLAYS) -- prism_tree_overlay_push rejects more */
 
 /* ── tree lifecycle ─────────────────────────────────────────────────────────────────────────────── */
 PrismTree* prism_tree_new(void);

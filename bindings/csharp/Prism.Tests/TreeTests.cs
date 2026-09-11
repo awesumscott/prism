@@ -247,6 +247,49 @@ public class TreeTests
     }
 
     [Fact]
+    public void Overlay_push_composites_over_the_base_tree_and_pop_restores_it()
+    {
+        using var built = BuildBasicTreeDisposable();
+        built.Tree.Layout(40, 6);
+        Assert.Contains("prism csharp sample", built.Tree.Text());
+
+        var popup = new TextBlock(built.Tree, "POPUP-TEXT");
+        Assert.True(built.Tree.OverlayIsEmpty());
+        Assert.Null(built.Tree.OverlayTop());
+        built.Tree.PushOverlay(popup, 0, 0, 11, 1);
+        Assert.False(built.Tree.OverlayIsEmpty());
+
+        // The push alone (base tree otherwise clean) still forces a repaint, or the popup would never
+        // reach the surface — the same "overlay_dirty forces invalidateAll" mechanism the Zig-side test
+        // (cabi_test.zig) exercises directly.
+        Assert.True(built.Tree.Frame());
+        Assert.Contains("POPUP-TEXT", built.Tree.Text());
+        Assert.Same(popup, built.Tree.OverlayTop());
+        Assert.Same(popup, built.Tree.HitTestOverlay(0, 0));
+        Assert.Null(built.Tree.HitTestOverlay(39, 5)); // far outside the pushed rect
+
+        built.Tree.PopOverlay();
+        Assert.True(built.Tree.OverlayIsEmpty());
+        Assert.True(built.Tree.Frame()); // popping ALSO forces a repaint (erases the stale overlay pixels)
+        Assert.DoesNotContain("POPUP-TEXT", built.Tree.Text());
+    }
+
+    [Fact]
+    public void Overlay_pop_on_an_empty_stack_throws_State_and_a_push_beyond_MaxOverlays_throws_Full()
+    {
+        using var built = BuildBasicTreeDisposable();
+        var empty = Assert.Throws<PrismException>(() => built.Tree.PopOverlay());
+        Assert.Equal(PrismStatus.State, empty.Status);
+
+        for (var i = 0; i < NativeMethods.MaxOverlays; i++)
+        {
+            built.Tree.PushOverlay(new TextBlock(built.Tree, "x"), 0, 0, 1, 1);
+        }
+        var full = Assert.Throws<PrismException>(() => built.Tree.PushOverlay(new TextBlock(built.Tree, "y"), 0, 0, 1, 1));
+        Assert.Equal(PrismStatus.Full, full.Status);
+    }
+
+    [Fact]
     public void Dispose_twice_is_safe_and_use_after_dispose_throws()
     {
         var built = BuildBasicTreeDisposable();

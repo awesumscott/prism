@@ -8,6 +8,27 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## 2026-09-11
+
+- **The OverlayLayer C surface lands** (01M1TT62Z; c-abi.md §9a). `prism_tree_overlay_push/pop/
+  is_empty/top/hit_test` give a C caller the same "float a control subtree ABOVE the main tree,
+  hit-tested first" primitive `render/overlay.zig`'s `OverlayLayer` gives Zig — a fixed
+  `PRISM_MAX_OVERLAYS`-deep stack of borrowed handles per tree. The headless seam
+  (`prism_tree_layout`/`prism_tree_frame`) composites the stack over the base `Surface` after every
+  repaint, forcing a full `Scheduler.invalidateAll` when only the overlay (not the main tree) changed
+  since the last frame, so a popup's open/close is never left stale on the surface; `prism_tree_key`
+  routes to the topmost overlay's `on_key` before the `FocusRing` when one is wired (additive/inert
+  today — no floating control wires a generic `on_key` yet). `PRISM_ABI_MINOR` 6→7. 4 new Zig
+  host-unit tests (`cabi_test.zig`) + 2 new C# xunit tests (`TreeTests.cs`); C# `PrismTree.PushOverlay`/
+  `PopOverlay`/`OverlayIsEmpty`/`OverlayTop`/`HitTestOverlay` reuse the existing `user`-pointer handle
+  registry rather than adding a second one. Gate: `zig build test` (incl. `cabi-check`) green,
+  `x86_64-windows-gnu` cross-build clean, `dotnet test bindings/csharp/Prism.Tests` 58/58.
+  The three controls this primitive exists to serve (`TableView` cell buttons, `ContextMenu` submenu
+  cascades, `Repl`'s `CompletionPopup` seam) each turned out to need a NEW descriptor/callback
+  convention once checked against the landed primitive, not just mechanical wiring — filed separately
+  (`01M28J4MT`/`01M28J4W2`/`01M28J533`) rather than built unreviewed; `01M1TT62Z` stays open pending
+  them.
+
 ## 2026-09-06
 
 - **Review-fallout #3 — the tail review's five bugs, over the C ABI** (01M1TAHM6C; c-abi.md §2, §4, §6).

@@ -21,6 +21,10 @@ internal static unsafe partial class NativeMethods
     /// count against it too.</summary>
     public const int MaxActions = 4;
 
+    /// <summary>prism_c.h's PRISM_MAX_OVERLAYS — the OverlayLayer's fixed stack-depth cap.
+    /// prism_tree_overlay_push returns PRISM_ERR_FULL beyond this many concurrently-open entries.</summary>
+    public const int MaxOverlays = 8;
+
     /// <summary>prism_c.h's PRISM_ABI_MAJOR — the major version this binding was written against.
     /// prism_abi_version() packs (major &lt;&lt; 16) | minor; only major is gated (c-abi.md §10a).</summary>
     public const uint AbiMajor = 1u;
@@ -217,6 +221,22 @@ internal static unsafe partial class NativeMethods
     /// <summary>buf[0] = PRISM_SEM_FLAG_* bits; at most PRISM_SEMANTIC_MAX_EVENTS events.</summary>
     [LibraryImport(LibraryName)]
     public static partial int prism_tree_semantic(nint t, nint root, ushort* caps, nuint n, byte* buf, nuint cap, nuint* out_len);
+
+    // ── overlay layer (01M1TT62Z) — float a control subtree ABOVE the main tree, hit-tested first ─
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_overlay_push(nint t, nint c, ushort x, ushort y, ushort w, ushort h);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_overlay_pop(nint t);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_overlay_is_empty(nint t, byte* out_v);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_tree_overlay_top(nint t);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_tree_overlay_hit_test(nint t, ushort x, ushort y);
 
     // ── the run loop ────────────────────────────────────────────────────────────────────────────
     [LibraryImport(LibraryName)]

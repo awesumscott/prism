@@ -46,6 +46,28 @@ int32_t prism_tree_key(PrismTree* t, uint32_t key, uint8_t* out_consumed);
 int32_t prism_tree_semantic(PrismTree* t, PrismControl* root, const uint16_t* caps, size_t n,
                             uint8_t* buf, size_t cap, size_t* out_len);
 
+/* ── overlay layer (01M1TT62Z) -- float a control subtree ABOVE the main tree, hit-tested first ──── *
+ * One layer per tree; a fixed PRISM_MAX_OVERLAYS-deep stack of BORROWED control handles (never freed by
+ * the layer). Composited over `surface` after every prism_tree_layout/prism_tree_frame repaint;
+ * prism_tree_key routes to the topmost entry first when it has wired a generic on_key. This headless ABI
+ * has no pointer/mouse surface at all -- a host driving its OWN pointer source builds routing/dismiss
+ * POLICY atop hit_test/top/is_empty itself (the layer is a pure mechanism, never the policy). */
+/* Push `c` (must belong to `t`) onto the top of the stack at absolute rect (x, y, w, h) -- it becomes
+ * the visually-topmost, first-hit-tested, first-key-routed entry. PRISM_ERR_FULL beyond
+ * PRISM_MAX_OVERLAYS concurrently-open entries. */
+int32_t       prism_tree_overlay_push(PrismTree* t, PrismControl* c, uint16_t x, uint16_t y, uint16_t w, uint16_t h);
+/* Pop the topmost entry (close the most-recently-opened popup). PRISM_ERR_STATE if the stack is empty. */
+int32_t       prism_tree_overlay_pop(PrismTree* t);
+/* Is the overlay stack empty? */
+int32_t       prism_tree_overlay_is_empty(PrismTree* t, uint8_t* out_v);
+/* The topmost entry's handle (the popup that owns the keyboard / dismisses first on Escape), or NULL if
+ * the stack is empty. */
+PrismControl* prism_tree_overlay_top(PrismTree* t);
+/* Hit-test the overlay stack top-down at (x, y): the topmost entry covering the point wins; NULL if the
+ * point misses every overlay (the caller then hit-tests the main tree itself, or, for a modal popup,
+ * treats NULL as an outside-click). Requires a completed prism_tree_layout/prism_tree_frame. */
+PrismControl* prism_tree_overlay_hit_test(PrismTree* t, uint16_t x, uint16_t y);
+
 /* ── the run loop ──────────────────────────────────────────────────────────────────────────────── */
 /* Zero the struct, then set struct_size = sizeof(PrismRunOptions). The library rejects an unknown
  * struct_size with PRISM_ERR_ARG (this is how fields are added without an ABI break). Layout on x86-64

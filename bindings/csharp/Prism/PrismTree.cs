@@ -187,6 +187,69 @@ public sealed class PrismTree : IDisposable
         return consumed != 0;
     }
 
+    // ── overlay layer (01M1TT62Z) — float a control subtree ABOVE the main tree, hit-tested first ──
+
+    /// <summary>Push <paramref name="control"/> onto the top of the overlay stack at absolute rect
+    /// (x, y, w, h) — it becomes the visually-topmost, first-hit-tested, first-key-routed entry.
+    /// Throws <see cref="PrismStatus.Full"/> beyond <see cref="NativeMethods.MaxOverlays"/>
+    /// concurrently-open entries. This headless tree has no pointer/mouse surface — a host driving its
+    /// own pointer source builds routing/dismiss policy atop <see cref="HitTestOverlay"/>/<see
+    /// cref="OverlayTop"/>/<see cref="OverlayIsEmpty"/> itself (the layer is a pure mechanism).</summary>
+    public void PushOverlay(Control control, ushort x, ushort y, ushort w, ushort h)
+    {
+        CheckThread();
+        ArgumentNullException.ThrowIfNull(control);
+        PrismException.ThrowIfError(NativeMethods.prism_tree_overlay_push(Handle, control.Handle, x, y, w, h));
+    }
+
+    /// <summary>Pop the topmost overlay entry (close the most-recently-opened popup). Throws <see
+    /// cref="PrismStatus.State"/> if the overlay stack is empty.</summary>
+    public void PopOverlay()
+    {
+        CheckThread();
+        PrismException.ThrowIfError(NativeMethods.prism_tree_overlay_pop(Handle));
+    }
+
+    /// <summary>True iff no overlay entry is currently open.</summary>
+    public unsafe bool OverlayIsEmpty()
+    {
+        CheckThread();
+        byte v;
+        PrismException.ThrowIfError(NativeMethods.prism_tree_overlay_is_empty(Handle, &v));
+        return v != 0;
+    }
+
+    /// <summary>The topmost overlay entry's managed wrapper (the popup that owns the keyboard /
+    /// dismisses first on Escape), or null if the overlay stack is empty.</summary>
+    public Control? OverlayTop()
+    {
+        CheckThread();
+        return ControlFromHandle(NativeMethods.prism_tree_overlay_top(Handle));
+    }
+
+    /// <summary>Hit-test the overlay stack top-down at (x, y): the topmost entry covering the point
+    /// wins, or null if the point misses every overlay. Requires a completed Layout/Frame (entries are
+    /// arranged during render).</summary>
+    public Control? HitTestOverlay(ushort x, ushort y)
+    {
+        CheckThread();
+        return ControlFromHandle(NativeMethods.prism_tree_overlay_hit_test(Handle, x, y));
+    }
+
+    /// <summary>Recovers the managed wrapper for a native control handle via its stored `user` GCHandle
+    /// — every <see cref="Control"/> constructor pins itself there (Control.cs' `prism_control_set_user`
+    /// call), so this is the SAME registry, not a new one. Null for a NULL handle or one with no `user`
+    /// (shouldn't happen for a handle this assembly created, but defensive rather than an unchecked cast
+    /// crossing a native boundary).</summary>
+    private unsafe Control? ControlFromHandle(nint handle)
+    {
+        if (handle == 0) return null;
+        nint user;
+        PrismException.ThrowIfError(NativeMethods.prism_control_get_user(handle, &user));
+        if (user == 0) return null;
+        return GCHandle.FromIntPtr(user).Target as Control;
+    }
+
     /// <summary>The cap-gated semantic projection of Root for a viewer holding <paramref
     /// name="caps"/>, via the same two-call TOO_SMALL pattern as RowText. Byte 0 of the stream is a
     /// PRISM_SEM_FLAG_* bitset, parsed into <see cref="SemanticResult.Flags"/> for convenience; <see

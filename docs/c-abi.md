@@ -159,6 +159,45 @@ a C# test build a tree, assert the rendered text, click a button, and assert the
 on Linux, with no TTY, in milliseconds. The same exports are what an embedding host uses to render
 prism content into its own window, so they are not test-only.
 
+### 9a. The overlay layer crosses too (01M1TT62Z)
+
+`render/overlay.zig`'s `OverlayLayer` — float a control subtree ABOVE the main tree at an absolute
+rect, hit-tested first — gets its own C surface on `PrismTree` rather than staying host/Zig-side only:
+`prism_tree_overlay_push(t, c, x, y, w, h)`/`prism_tree_overlay_pop(t)` manage a fixed
+`PRISM_MAX_OVERLAYS`-deep stack of borrowed handles (`PRISM_ERR_FULL`/`PRISM_ERR_STATE` at the two
+edges); `prism_tree_overlay_is_empty`/`_top`/`_hit_test` are the read-only primitives a host builds its
+own dismiss/routing POLICY on top of — the layer stays a pure mechanism (`Popup`'s doc comment: outside-
+click/modality is the host's call), and this ABI genuinely has **no pointer/mouse surface at all** (every
+other control's click equivalent is `prism_control_invoke`, called directly against a known handle), so
+`hit_test` is the primitive a host with its OWN pointer source (a native message loop) routes atop.
+
+Two integration points, not a bolt-on: the headless seam (§9) composites the overlay stack over
+`surface` after every `prism_tree_layout`/`prism_tree_frame` repaint — `prism_tree_frame`'s incremental
+contract only re-renders when the root is visual-dirty, so an overlay push/pop that doesn't otherwise
+dirty the root forces a `Scheduler.invalidateAll` (`overlay_dirty`) rather than adding a second,
+separate repaint path. `prism_tree_key` (§9) routes to the topmost overlay's `on_key` FIRST when one is
+wired, mirroring `OverlayLayer.hitTest`'s "hit-tested first" rule lifted onto the only input channel
+this headless ABI has — additive/inert for every control shipping today (none of `Popup`/`ContextMenu`/
+`CompletionPopup` wire a generic `Control.on_key`; each drives its own bespoke key API from its own
+dedicated export instead, since a popup's key handling needs overlay/layer access `on_key`'s
+`(*Control, u21) bool` shape can't carry).
+
+`PrismControl*` handles returned by `_top`/`_hit_test` are recovered from the raw `*prism.Control` the
+Zig layer hands back via a linear scan of `Tree.node_list` (`Node.control()` is NOT the node's own
+address — `body` isn't the struct's first field, so there is no cheap `@fieldParentPtr` back to `*Node`
+for an arbitrary `*Control`); not hot, called only from an occasional host-driven hit-test/dismiss
+check. The C# side reuses the SAME `user`-pointer registry every `Control` already pins itself into
+(`prism_control_set_user`, §4) rather than adding a second one.
+
+The three controls this primitive exists to serve — `TableView` control-column cell buttons, `ContextMenu`
+submenu cascades, `Repl`'s `CompletionPopup` seam — each need MORE than the primitive alone once checked
+against it: `ContextMenu` needs a new recursive item descriptor (the current `PrismMenuItemDesc` is flat,
+so a C caller cannot construct a branch item at all today), `Repl`'s `on_candidates` needs a new
+multi-string out-array callback convention (every existing data-returning callback returns at most ONE
+string), and `TableView`'s `CellButton` was never an overlay consumer in the first place (it's an
+embedded `Button` painted in-cell, no floating involved — a pre-existing, separately-filed gap). Filed as
+`01M28J4MT`/`01M28J4W2`/`01M28J533` rather than built unreviewed; each names its own shape sketch.
+
 ### 10. The semantic face crosses too
 
 `prism_tree_semantic(tree, root, caps, n, buf, cap, &len)` serializes the cap-gated projection

@@ -49,7 +49,7 @@ pub const PRISM_ERR_TOO_SMALL: i32 = -10;
 pub const PRISM_ERR_IO: i32 = -11;
 
 pub const PRISM_ABI_MAJOR: u32 = 1;
-pub const PRISM_ABI_MINOR: u32 = 6; // §12: 7 class-C descriptor-array controls + ArgKind.items_str/items_struct/items_track (01M1ST0DX); class B+D hand adapters + prism_str_fn + prism_tag_new_closable (01M1ST0DP/E4); the last 6 class-C controls (Accordion/TreeView/List/TableView/Breadcrumb/ContextMenu) as hand adapters + prism_index_fn/prism_index_str_fn/prism_eval_fn + the CompletionPopup/StatusBar/PropertyGrid/Repl hand exports (01M1SZMYSK) — all additive; prism_textblock_get_text now follows the uniform (NULL, 0) empty-OUT-string rule instead of the frozen slice-1 exception (01M1TT636) — a behavior change within 1.x, not additive, but still minor-only (no export added or removed)
+pub const PRISM_ABI_MINOR: u32 = 7; // §12: 7 class-C descriptor-array controls + ArgKind.items_str/items_struct/items_track (01M1ST0DX); class B+D hand adapters + prism_str_fn + prism_tag_new_closable (01M1ST0DP/E4); the last 6 class-C controls (Accordion/TreeView/List/TableView/Breadcrumb/ContextMenu) as hand adapters + prism_index_fn/prism_index_str_fn/prism_eval_fn + the CompletionPopup/StatusBar/PropertyGrid/Repl hand exports (01M1SZMYSK) — all additive; prism_textblock_get_text now follows the uniform (NULL, 0) empty-OUT-string rule instead of the frozen slice-1 exception (01M1TT636) — a behavior change within 1.x, not additive, but still minor-only (no export added or removed); the OverlayLayer C surface (01M1TT62Z) — prism_tree_overlay_push/pop/is_empty/top/hit_test, the headless seam compositing overlays over the base Surface, and prism_tree_key routing keys to the topmost overlay first when it has wired a generic on_key — all additive
 /// Capacity of a Repl node's `eval_out_buf` scratch buffer (01M1SZMYSK) — the ONLY callback shape in
 /// this ABI that returns data (`Repl.on_eval: ?[]const u8`) needs an out-buffer convention: the C
 /// callback writes its result into a TREE-owned buffer of this size and reports how many bytes, rather
@@ -627,6 +627,18 @@ pub const Tree = struct {
     /// place on re-set) and the `FocusRing` `prism_tree_key` routes through.
     focus_items: []const *prism.Control = &.{},
     ring: prism.FocusRing = .{ .items = &.{} },
+    /// The overlay/z-layer (01M1TT62Z, `render/overlay.zig`) — floats caller-pushed control subtrees
+    /// above the main tree, hit-tested first. Fixed-depth stack of BORROWED pointers (like `focus_items`'
+    /// role, but the overlay owns no backing array to free — `OverlayLayer` is a plain value). Rendered
+    /// over `surface` at the end of `prism_tree_layout`/`prism_tree_frame`; `prism_tree_key` consults its
+    /// top entry before the `FocusRing`.
+    overlay: prism.OverlayLayer = .{},
+    /// Set by `prism_tree_overlay_push`/`_pop`; consumed by `prism_tree_frame`, which forces a full
+    /// `Scheduler.invalidateAll` + repaint so a popup's open/close is reflected even when the MAIN tree
+    /// is otherwise clean (the incremental `Scheduler.frame` would else leave stale overlay pixels baked
+    /// into `surface`, since only a visual-dirty root re-`@memset`s + re-renders it). `prism_tree_layout`
+    /// always repaints unconditionally already, so it clears this itself without consulting it.
+    overlay_dirty: bool = false,
     /// Re-entry guard for `prism_tree_run` (`PRISM_ERR_STATE` on re-entry OR from a callback).
     running: bool = false,
     /// Depth counter incremented around every C callback invocation (the trampolines above);
@@ -1077,6 +1089,12 @@ pub export fn prism_tree_layout(t: ?*PrismTree, root: ?*PrismControl, w: u16, h:
     tree.scheduler.?.invalidateAll();
     tree.area = .{ .x = 0, .y = 0, .w = w, .h = h };
     _ = tree.scheduler.?.frame(&tree.surface.?, tree.area); // clears the surface, then renders
+    // 01M1TT62Z: composite the overlay stack (if any) over the freshly-rendered base tree — the SAME
+    // "main tree, then overlays on top" order `OverlayLayer.render`'s own doc comment mandates. Always
+    // unconditional here (this whole export already forces a full repaint), so `overlay_dirty` needs no
+    // consultation — only `prism_tree_frame`'s incremental path does.
+    tree.overlay.render(&tree.surface.?, tree.scheduler.?.ctx);
+    tree.overlay_dirty = false;
     return PRISM_OK;
 }
 pub export fn prism_tree_frame(t: ?*PrismTree, out_painted: ?*u8) callconv(.c) i32 {
@@ -1092,7 +1110,21 @@ pub export fn prism_tree_frame(t: ?*PrismTree, out_painted: ?*u8) callconv(.c) i
     // a `render`/`notify` path, that path must gain the same `in_callback` bracketing the four
     // trampolines above use, and R16 (SubscriberList.notify's swap-remove-during-iterate hazard when a
     // subscriber's own callback unsubscribes) becomes live at that point — see `docs/c-abi.md`.
+    //
+    // 01M1TT62Z: `Scheduler.frame` only re-`@memset`s + re-renders `surface` when the ROOT is
+    // visual-dirty (the incremental contract above) — a popup opened/closed via `prism_tree_overlay_
+    // push`/`_pop` since the last frame does NOT dirty the root, so left alone it would leave STALE
+    // overlay pixels baked into `surface` with nothing to redraw over them (open: never painted; close:
+    // never erased). Forcing `invalidateAll` here folds that into the SAME incremental contract instead
+    // of adding a second repaint path: the next `frame()` call below now sees the root as dirty, runs
+    // its normal full clear+render, and `painted` comes back true — so the overlay composite below
+    // always fires exactly when it needs to, with no separate "or overlay_dirty" check required.
+    if (tree.overlay_dirty) {
+        tree.scheduler.?.invalidateAll();
+        tree.overlay_dirty = false;
+    }
     const painted = tree.scheduler.?.frame(&tree.surface.?, tree.area);
+    if (painted) tree.overlay.render(&tree.surface.?, tree.scheduler.?.ctx);
     if (out_painted) |op| op.* = @intFromBool(painted);
     return PRISM_OK;
 }
@@ -1160,8 +1192,92 @@ pub export fn prism_tree_key(t: ?*PrismTree, key: u32, out_consumed: ?*u8) callc
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const out = out_consumed orelse return PRISM_ERR_NULL;
     const k = std.math.cast(u21, key) orelse return PRISM_ERR_ARG;
+    // 01M1TT62Z: the overlay's topmost entry gets first crack at the key — the same "hit-tested first"
+    // rule `OverlayLayer.hitTest` applies to a pointer, lifted onto the only input channel this headless
+    // ABI actually has (there is no pointer/mouse surface here at all: every other control's click
+    // equivalent is `prism_control_invoke`, called directly against a known handle). Only engages when
+    // the top entry has wired a GENERIC `Control.on_key` — Popup/ContextMenu/CompletionPopup don't (each
+    // drives its own bespoke key API from its own dedicated C export instead, since a popup's key
+    // handling needs overlay/layer access `on_key`'s `(*Control, u21) bool` shape can't carry), so this
+    // is additive/inert for everything shipping today and only ever activates for a future overlay
+    // consumer that wires one. Deliberately does NOT fall through to the FocusRing when the top entry
+    // consumes nothing (an open overlay should not leak keys to the background tree behind it — the
+    // same reasoning `Popup`'s doc comment gives for a modal swallowing outside clicks).
+    if (tree.overlay.top()) |top| {
+        if (top.on_key) |h| {
+            out.* = @intFromBool(h(top, k));
+            return PRISM_OK;
+        }
+    }
     out.* = @intFromBool(tree.ring.handleKey(k));
     return PRISM_OK;
+}
+
+// ── overlay layer (01M1TT62Z, c-abi.md) — float a control subtree ABOVE the main tree, hit-tested
+// first (`render/overlay.zig`'s `OverlayLayer`). One layer per tree; a fixed `PRISM_MAX_OVERLAYS`-deep
+// stack of BORROWED control handles (the layer never frees; `push`/`pop` mirror the Zig API 1:1). The
+// headless seam composites the stack over `surface` after every repaint (`prism_tree_layout`/
+// `prism_tree_frame` above); `prism_tree_key` consults the top entry before the FocusRing. A caller
+// driving its OWN pointer source (a native host loop) uses `hit_test`/`top`/`is_empty` to implement the
+// dismiss/routing POLICY itself — exactly as `Popup`'s Zig doc comment specifies: the layer is a pure
+// mechanism, outside-click / modality policy is the host's call, never baked in here.
+/// Push `c` (must belong to `t`) onto the top of the overlay stack at absolute rect `(x, y, w, h)` — it
+/// becomes the visually-topmost, first-hit-tested, first-key-routed entry. `PRISM_ERR_FULL` beyond
+/// `PRISM_MAX_OVERLAYS` concurrently-open entries.
+pub export fn prism_tree_overlay_push(t: ?*PrismTree, c: ?*PrismControl, x: u16, y: u16, w: u16, h: u16) callconv(.c) i32 {
+    const tree = treeOf(t) orelse return PRISM_ERR_NULL;
+    const node = nodeOf(c) orelse return PRISM_ERR_NULL;
+    if (node.tree != tree) return PRISM_ERR_ARG;
+    _ = tree.overlay.push(node.control(), .{ .x = x, .y = y, .w = w, .h = h }) catch return PRISM_ERR_FULL;
+    tree.overlay_dirty = true;
+    return PRISM_OK;
+}
+/// Pop the topmost overlay entry (close the most-recently-opened popup). `PRISM_ERR_STATE` if the
+/// overlay is empty (nothing to pop) — mirrors `prism_tree_request_quit`'s "call out of order" use of
+/// the same code rather than inventing a new one for "the stack happened to be empty".
+pub export fn prism_tree_overlay_pop(t: ?*PrismTree) callconv(.c) i32 {
+    const tree = treeOf(t) orelse return PRISM_ERR_NULL;
+    _ = tree.overlay.pop() orelse return PRISM_ERR_STATE;
+    tree.overlay_dirty = true;
+    return PRISM_OK;
+}
+/// Is the overlay stack empty? The host's light-dismiss / modal policy consults this (and `hit_test`)
+/// the same way the Zig-level `Popup`/`ContextMenu` host-loop pattern does.
+pub export fn prism_tree_overlay_is_empty(t: ?*PrismTree, out_v: ?*u8) callconv(.c) i32 {
+    const tree = treeOf(t) orelse return PRISM_ERR_NULL;
+    const out = out_v orelse return PRISM_ERR_NULL;
+    out.* = @intFromBool(tree.overlay.isEmpty());
+    return PRISM_OK;
+}
+/// The topmost overlay entry's handle (the popup that owns the keyboard / dismisses first on Escape —
+/// the host drives Escape to it), or NULL if the overlay is empty.
+pub export fn prism_tree_overlay_top(t: ?*PrismTree) callconv(.c) ?*PrismControl {
+    const tree = treeOf(t) orelse return null;
+    const c = tree.overlay.top() orelse return null;
+    return controlToHandle(tree, c);
+}
+/// Hit-test the overlay stack top-down at `(x, y)`: the topmost entry whose subtree covers the point
+/// wins (returns null if the point misses every overlay — the caller then hit-tests the main tree
+/// itself, or, for a modal popup, treats null as an outside-click). Requires a completed
+/// `prism_tree_layout`/`prism_tree_frame` (entries are arranged during render). This is the primitive a
+/// host with its OWN pointer source (there is none in this headless ABI) builds pointer routing atop —
+/// see the section doc comment.
+pub export fn prism_tree_overlay_hit_test(t: ?*PrismTree, x: u16, y: u16) callconv(.c) ?*PrismControl {
+    const tree = treeOf(t) orelse return null;
+    const c = tree.overlay.hitTest(x, y) orelse return null;
+    return controlToHandle(tree, c);
+}
+/// Recover the `*PrismControl` handle for a `*prism.Control` the overlay returns (`top`/`hit_test`).
+/// `Node.control()` returns a pointer INTO the node's `body` union (not the node's own address, since
+/// `body` isn't the struct's first field), so there is no cheap `@fieldParentPtr`/`@ptrCast` back to
+/// `*Node` for an arbitrary `*Control` — this scans `tree.node_list` (every node this tree has ever
+/// created) for the one whose `control()` matches. Not hot: called only from an occasional host-driven
+/// hit-test/dismiss check, never per-frame.
+fn controlToHandle(tree: *Tree, c: *prism.Control) ?*PrismControl {
+    for (tree.node_list.items) |n| {
+        if (n.control() == c) return @ptrCast(n);
+    }
+    return null;
 }
 pub export fn prism_tree_semantic(
     t: ?*PrismTree,

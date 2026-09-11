@@ -2258,3 +2258,129 @@ test "Repl.on_eval — the out-buffer convention round-trips a real result" {
     try testing.expectEqual(PRISM_OK, generated.prism_repl_line_count(h, &count));
     try testing.expect(count >= 1);
 }
+
+// ── OverlayLayer C surface (01M1TT62Z) ─────────────────────────────────────────────────────────────
+
+test "OverlayLayer: push/pop mechanics — PRISM_ERR_FULL beyond MAX_OVERLAYS, PRISM_ERR_STATE popping empty, cross-tree PRISM_ERR_ARG" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    var other_tree = newTestTree();
+    defer other_tree.deinit();
+    const other_t = asTreePtr(&other_tree);
+
+    var v: u8 = 99;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_is_empty(t, &v));
+    try testing.expectEqual(@as(u8, 1), v);
+    try testing.expectEqual(@as(?*PrismControl, null), cabi.prism_tree_overlay_top(t));
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_tree_overlay_pop(t)); // nothing to pop
+
+    // A control belonging to a DIFFERENT tree may not be pushed.
+    const foreign = generated.prism_textblock_new(other_t, "x", 1).?;
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_overlay_push(t, foreign, 0, 0, 1, 1));
+
+    // Push exactly MAX_OVERLAYS entries, then one more is PRISM_ERR_FULL.
+    var i: usize = 0;
+    while (i < prism.MAX_OVERLAYS) : (i += 1) {
+        const tb = generated.prism_textblock_new(t, "x", 1).?;
+        try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_push(t, tb, 0, 0, 1, 1));
+    }
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_is_empty(t, &v));
+    try testing.expectEqual(@as(u8, 0), v);
+    const overflow_tb = generated.prism_textblock_new(t, "y", 1).?;
+    try testing.expectEqual(PRISM_ERR_FULL, cabi.prism_tree_overlay_push(t, overflow_tb, 0, 0, 1, 1));
+
+    // Pop all the way back to empty, then one more pop is PRISM_ERR_STATE again.
+    i = 0;
+    while (i < prism.MAX_OVERLAYS) : (i += 1) {
+        try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_pop(t));
+    }
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_tree_overlay_pop(t));
+}
+
+test "OverlayLayer: the headless seam composites a pushed overlay OVER the base tree, and popping restores it (last-painted-wins)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const base = generated.prism_textblock_new(t, "MAIN", 4).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, base, 10, 1));
+    try testing.expect(rowsContain(t, 1, "MAIN"));
+
+    // Pushing an overlay over the SAME cells, then re-framing, must composite it on top even though the
+    // base tree itself is clean (overlay_dirty forces the repaint — the bug this mechanism guards against).
+    const pop = generated.prism_textblock_new(t, "POP", 3).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_push(t, pop, 0, 0, 3, 1));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted); // an overlay push alone forces a repaint
+    try testing.expect(rowsContain(t, 1, "POP"));
+    try testing.expect(!rowsContain(t, 1, "MAIN")); // the overlay's 3 cells overwrote "MAI", breaking the substring
+
+    // Popping must ALSO force a repaint (or the overlay's stale pixels would never be erased) and restore
+    // the base tree's own render.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_pop(t));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    try testing.expect(rowsContain(t, 1, "MAIN"));
+    try testing.expect(!rowsContain(t, 1, "POP"));
+}
+
+test "OverlayLayer: hit_test/top return the pushed handle; hit_test misses outside the overlay's rect" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const base = generated.prism_textblock_new(t, "base", 4).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, base, 20, 5));
+
+    const pop = generated.prism_textblock_new(t, "pop", 3).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_push(t, pop, 2, 2, 4, 2));
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted)); // arranges the entry (needed for hit_test)
+
+    try testing.expectEqual(pop, cabi.prism_tree_overlay_top(t));
+    try testing.expectEqual(pop, cabi.prism_tree_overlay_hit_test(t, 2, 2)); // inside the pushed rect
+    try testing.expectEqual(@as(?*PrismControl, null), cabi.prism_tree_overlay_hit_test(t, 0, 0)); // outside it
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_pop(t));
+    try testing.expectEqual(@as(?*PrismControl, null), cabi.prism_tree_overlay_top(t));
+    try testing.expectEqual(@as(?*PrismControl, null), cabi.prism_tree_overlay_hit_test(t, 2, 2));
+}
+
+var g_overlay_hits: u32 = 0;
+fn overlayCountingCb(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
+    g_overlay_hits += 1;
+}
+
+test "OverlayLayer: prism_tree_key routes to the topmost overlay's on_key BEFORE the FocusRing; popping restores FocusRing routing" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    // Base: a focused Button wired to bump g_invoke_hits, living in the FocusRing.
+    const base_btn = generated.prism_button_new(t, "Base", 4).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(base_btn, @intFromEnum(prism.Verb.invoke), 5, countingCb));
+    var caps = [_]u16{5};
+    try testing.expectEqual(PRISM_OK, generated.prism_control_set_invoke_caps(base_btn, &caps, 1));
+    var focus_items = [_]?*PrismControl{base_btn};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &focus_items, 1));
+
+    // Overlay: a SECOND Button, pushed but never added to the focus ring, wired to bump g_overlay_hits.
+    const overlay_btn = generated.prism_button_new(t, "Pop", 3).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(overlay_btn, @intFromEnum(prism.Verb.invoke), 5, overlayCountingCb));
+    try testing.expectEqual(PRISM_OK, generated.prism_control_set_invoke_caps(overlay_btn, &caps, 1));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_push(t, overlay_btn, 0, 0, 3, 1));
+
+    g_invoke_hits = 0;
+    g_overlay_hits = 0;
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(@as(u32, 1), g_overlay_hits); // the OVERLAY button fired ...
+    try testing.expectEqual(@as(u32, 0), g_invoke_hits); // ... not the base one behind it
+
+    // Pop the overlay — Enter now reaches the base (FocusRing) button again.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_pop(t));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
+    try testing.expectEqual(@as(u32, 1), g_invoke_hits);
+    try testing.expectEqual(@as(u32, 1), g_overlay_hits); // unchanged
+}
