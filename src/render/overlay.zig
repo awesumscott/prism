@@ -58,16 +58,20 @@ pub const Entry = struct {
 pub const OverlayLayer = struct {
     entries: [MAX_OVERLAYS]Entry = undefined,
     count: usize = 0,
-    /// Set by every stack mutation (`push`/`pop`/`remove`/`clear`); a run loop compositing this layer
-    /// over its base render (`terminal.zig`'s `RunOptions.overlay`, mirroring the C ABI headless seam's
-    /// `Tree.overlay_dirty` — `cabi.zig`'s `prism_tree_frame`) reads-and-clears it each frame to force a
-    /// full base repaint whenever the stack itself changed — an open/close must never leave stale
-    /// (open: never painted; close: never erased) pixels behind just because the MAIN tree wasn't
-    /// independently dirty (01M28K3PP). Defaults `true` so a layer that already holds entries before a
-    /// loop's very first frame still composites on that first frame. NOT set by a push'd/pop'd entry's
-    /// OWN later content changes (e.g. `ContextMenu.move` invalidating its highlight) — same scope the
-    /// C ABI's `overlay_dirty` already has; an entry's internal dirty state is a pre-existing, separate
-    /// gap this field does not attempt to close.
+    /// Set by every stack mutation (`push`/`pop`/`remove`/`clear`) — the ONE dirty signal for "the stack
+    /// itself changed"; a run loop compositing this layer over its base render (`terminal.zig`'s
+    /// `RunOptions.overlay`, or the C ABI headless seam — `cabi.zig`'s `prism_tree_frame` reads-and-clears
+    /// `tree.overlay.dirty` DIRECTLY, no separate `Tree`-level field, 01M28PCSY finding 5) reads-and-clears
+    /// it each frame to force a full base repaint whenever the stack itself changed — an open/close must
+    /// never leave stale (open: never painted; close: never erased) pixels behind just because the MAIN
+    /// tree wasn't independently dirty (01M28K3PP). Defaults `true` so a layer that already holds entries
+    /// before a loop's very first frame still composites on that first frame. Because every mutation
+    /// funnels through these four methods, a NEW consumer of this layer (a future overlay-pushing control,
+    /// a future C export) gets a correctly-derived dirty signal FOR FREE — there is no separate
+    /// enumerated list of call sites to keep in sync (the bug 01M28PCSY finding 5 fixed: the C ABI used to
+    /// hand-maintain its OWN copy at every export that could touch the overlay). NOT set by a push'd/
+    /// pop'd entry's OWN later content changes (e.g. `ContextMenu.move` invalidating its highlight) — an
+    /// entry's internal dirty state is a pre-existing, separate gap this field does not attempt to close.
     dirty: bool = true,
 
     /// Push `control` onto the top of the stack at absolute `rect` (it becomes the visually-topmost,

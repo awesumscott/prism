@@ -81,7 +81,7 @@ pub const List = struct {
     pub fn init(alloc: std.mem.Allocator, items: []const []const u8) !List {
         const built = try makeRows(alloc, items);
         return .{
-            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey },
+            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey, .on_invalidate = onInvalidate },
             .rows = built.rows,
             .kids = built.kids,
             .items = items,
@@ -168,6 +168,10 @@ pub const List = struct {
             const v = sig.get();
             self.selected = if (v < self.items.len) v else null;
         }
+        // Invalidate so `onInvalidate` (below) syncs `sem_state.selected` on the rows RIGHT NOW — a
+        // semantic read immediately after bind, with no frame in between, must see the bound value
+        // (01M28PCSY finding 1), not wait for the next render.
+        self.control.invalidate(.visual);
     }
 
     /// Drop the signal binding.
@@ -255,6 +259,30 @@ pub const List = struct {
         followCursor(&self.scroll_top, sel, self.viewportRows());
     }
 
+    /// Write `sem_state.selected` on every row from `selectedIndex()` — the ONE place this happens,
+    /// called from `onInvalidate` (below) so it runs at every change site that reaches
+    /// `control.invalidate` (`setSelected`, `bindSelected`, `setItems`, AND an externally-bound
+    /// signal's `sig.set()`, which invalidates `self.control` through the `bindOptional` subscription
+    /// — the path a per-site call can't reach directly, since `Signal(T)` only fans out an
+    /// invalidation level, never a callback). `renderFn` still calls this too (belt + suspenders: the
+    /// definitive backstop for any invalidation path this doesn't yet cover) — 01M28PCSY finding 1: a
+    /// semantic read with NO frame in between a change and the read must see the new selection, not
+    /// wait for the next render.
+    fn syncSemSelected(self: *List) void {
+        const sel_idx = self.selectedIndex();
+        for (self.kids, 0..) |child, i| {
+            child.sem_state.selected = sel_idx != null and i == sel_idx.?;
+        }
+    }
+
+    /// `Control.on_invalidate` bridge (the same pattern `Computed`'s stub uses): fires synchronously
+    /// on every `self.control.invalidate(...)`, regardless of source — including a bound signal's
+    /// `notify()`, which invalidates `self.control` but has no other way to reach List's own code.
+    fn onInvalidate(c: *Control) void {
+        const self: *List = @fieldParentPtr("control", c);
+        self.syncSemSelected();
+    }
+
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *List = @fieldParentPtr("control", c);
         self.scrollToSelected(); // native: re-sync the scroll offset to the latest rect height
@@ -269,15 +297,13 @@ pub const List = struct {
     }
     fn renderFn(c: *const Control, s: *Surface) void {
         const self: *const List = @fieldParentPtr("control", c);
+        // Backstop: `onInvalidate` (above) is the primary sync point (every change site routes through
+        // `control.invalidate`), but re-sync here too so render is never the one path that can regress
+        // to stale (01M28KC9J: a bind that subscribed + invalidated but rendered a stale selection
+        // passed silently).
+        @constCast(self).syncSemSelected();
         const sel_idx = self.selectedIndex();
         for (self.kids, 0..) |child, i| {
-            // Sync sem_state.selected on the row's own control for the semantic projection --
-            // computed fresh every render from `selectedIndex()` (the source of truth), the same
-            // "cheapest point" pattern radio_button.zig/checkbox.zig use for their own sem_state bits.
-            // This file's module doc comment (above) has always promised this; it was never actually
-            // written, so a bind that subscribed + invalidated but rendered a stale selection passed
-            // silently (01M28KC9J).
-            @constCast(child).sem_state.selected = sel_idx != null and i == sel_idx.?;
             if (sel_idx != null and i == sel_idx.?) {
                 // Render the selected row highlighted: draw it with accent color over its rect.
                 child.render(s);
@@ -565,6 +591,61 @@ test "List: signal-driven selection also syncs sem_state.selected on render" {
     try testing.expect(!list.kids[0].sem_state.selected);
     try testing.expect(!list.kids[1].sem_state.selected);
     try testing.expect(list.kids[2].sem_state.selected);
+}
+
+// ── 01M28PCSY finding 1: sem_state.selected syncs at every change site, NOT only at render ─────────
+
+test "List: setSelected syncs sem_state.selected immediately, with NO frame in between" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "A", "B", "C" };
+    var list = try List.init(fba.allocator(), &items);
+    list.setSelected(1, false); // select "B" -- NO measure/arrange/render call before the check below
+    try testing.expect(!list.kids[0].sem_state.selected);
+    try testing.expect(list.kids[1].sem_state.selected); // stale (false) before the fix
+    try testing.expect(!list.kids[2].sem_state.selected);
+}
+
+test "List: bindSelected syncs sem_state.selected from the bound signal's CURRENT value immediately" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "A", "B", "C" };
+    var list = try List.init(fba.allocator(), &items);
+    var sig = Signal(usize).init(2); // pre-set BEFORE binding
+    list.bindSelected(&sig); // NO measure/arrange/render call before the check below
+    try testing.expect(!list.kids[0].sem_state.selected);
+    try testing.expect(!list.kids[1].sem_state.selected);
+    try testing.expect(list.kids[2].sem_state.selected); // stale (false) before the fix
+}
+
+test "List: an external sig.set() (never touching setSelected) syncs sem_state.selected immediately" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "A", "B", "C" };
+    var list = try List.init(fba.allocator(), &items);
+    var sig = Signal(usize).init(0);
+    list.bindSelected(&sig);
+    // Drives List.control.invalidate(.visual) through the bindOptional subscription alone -- the path a
+    // per-site call in List's own methods can't reach; onInvalidate is what picks it up. NO measure/
+    // arrange/render call before the check below (the exact bug: a bind that subscribed + invalidated
+    // but left the semantic read stale until the next frame).
+    sig.set(2);
+    try testing.expect(!list.kids[0].sem_state.selected);
+    try testing.expect(!list.kids[1].sem_state.selected);
+    try testing.expect(list.kids[2].sem_state.selected); // stale (false) before the fix
+}
+
+test "List: setItems (fresh rows, clamped selection) syncs sem_state.selected immediately" {
+    var arena_buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&arena_buf);
+    const items3 = [_][]const u8{ "a", "b", "c" };
+    var list = try List.init(fba.allocator(), &items3);
+    list.setSelected(2, false); // select "c" (last row)
+    fba.reset(); // the retained-View rebuild pattern (mirrors the setItems test below)
+    const items2 = [_][]const u8{ "x", "y" }; // fewer rows -- selection clamps to the new last row (1)
+    try list.setItems(&items2); // NO measure/arrange/render call before the check below
+    try testing.expect(!list.kids[0].sem_state.selected);
+    try testing.expect(list.kids[1].sem_state.selected); // a fresh row defaults to false -- must be synced
 }
 
 test "List: signal binding — sig.set drives selection; local changes propagate back" {

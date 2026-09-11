@@ -161,6 +161,21 @@ never across the callback's return — and returns 1 to commit what it pushed or
   `prism_tree_destroy` and `prism_tree_run` refuse from inside one), so a re-entrant invocation of the
   same consumer's hook while its sink is open yields no result without calling back, rather than
   interleaving two lists.
+  **The check is record-scoped, not call-scoped** (01M28PCSY finding 3): `open` says whether the record
+  is CURRENTLY inside *some* callback of this consumer, not whether the `PrismStrSink*` a caller is
+  holding was minted for *that specific* call — the pointer is the same address every time (one record,
+  reused, per "Borrowing is the consumer's contract" below). A caller that (already in violation of the
+  validity window above) keeps the pointer past its own callback's return and pushes into it once the
+  record has been REOPENED for a LATER call of the same consumer lands its push in that later call's
+  list, silently, with `PRISM_OK` — the check catches push-after-CLOSE, not reuse-of-a-stale-but-now-
+  reopened handle, so "checked, not UB" is a narrower guarantee than it reads: no memory is ever
+  corrupted, but a misbehaving caller can corrupt the WRONG call's *data*. Closing that gap needs the
+  value the callback is handed to change identity every call (an explicit per-call token, or a rotating
+  address) rather than one fixed record resolving to whatever is currently open — an ABI-surface change,
+  not a cheap addition to the current shape; deferred until a real caller needs it. A single-threaded
+  caller that respects the validity window (every consumer this library ships) never hits this. A push
+  from a SECOND thread is a separate, pre-existing contract violation (§8: no locks, one thread) — the
+  sink adds no protection there and none is claimed.
 - **All or nothing.** A failed push (`PRISM_ERR_NULL` for `ptr == NULL, len > 0`; `PRISM_ERR_OOM`) marks
   the sink failed, and a failed sink is discarded exactly like a 0 return: a consumer never shows a
   silently partial list. The 0 return is also the exception path — C#'s trampoline parks (§4) and returns
@@ -242,7 +257,7 @@ other control's click equivalent is `prism_control_invoke`, called directly agai
 Two integration points, not a bolt-on: the headless seam (§9) composites the overlay stack over
 `surface` after every `prism_tree_layout`/`prism_tree_frame` repaint — `prism_tree_frame`'s incremental
 contract only re-renders when the root is visual-dirty, so an overlay push/pop that doesn't otherwise
-dirty the root forces a `Scheduler.invalidateAll` (`overlay_dirty`) rather than adding a second,
+dirty the root forces a `Scheduler.invalidateAll` (`tree.overlay.dirty`) rather than adding a second,
 separate repaint path. `prism_tree_key` (§9) routes to the topmost overlay's `on_key` FIRST when one is
 wired, mirroring `OverlayLayer.hitTest`'s "hit-tested first" rule lifted onto the only input channel
 this headless ABI has — additive/inert for every control shipping today (none of `Popup`/`ContextMenu`/
@@ -289,6 +304,15 @@ header's own versioning rule — and still the right trade: a depth-0-only array
 is one constructor rather than a flat one beside a tree one (Rejected), and every consumer of this ABI is
 the in-tree C# binding, regenerated from the same table (§12). The TreeView parse alignment (`01M28K41M`)
 rides the same bump, so the ABI breaks once.
+**Not because the struct grows.** `depth` lands in what was `PrismMenuItemDesc`'s own TAIL PADDING —
+`sizeof(PrismMenuItemDesc)` is 24 on x86_64 / 12 on i686, unchanged before and after (measured:
+`@sizeOf`/`@offsetOf` on both targets), so the stride an array of these walks never moves and no LATER
+field shifts. The break is semantic, not a layout/size mismatch: an old C caller, compiled against the
+4-field struct, never writes that byte (it was padding it had no reason to touch), so whatever was
+already sitting in that stack/heap memory reads as `depth` under the new library — `PRISM_ERR_ARG` from
+`checkDepthSeq`'s validation when the garbage doesn't parse as a valid depth sequence, or a silently
+mis-shaped menu on the unlucky run where it does. The major bump exists to force a recompile against the
+new header (which zero-initializes or explicitly sets `depth`), not because any offset moved.
 
 The exports, all against `tree.overlay`:
 - `prism_contextmenu_open(c, ax, ay)` — push a ROOT menu at `ContextMenu.rectFor(items, ax, ay, area)`.
@@ -342,22 +366,31 @@ the trampoline has no way to find its node — and pushes a Zig caller into glob
 - C#: `Repl.OnCandidates` (`Func<string, IEnumerable<string>?>`), adopting `prism_repl_popup`'s handle on
   first set.
 
-**The overlay changes behind the exports, so its dirtiness is derived.** `openSubmenu`/`closeSubmenu` and
-the Repl's Tab push and remove through the Zig `OverlayLayer` API directly, bypassing the two exports that
-set `overlay_dirty` (§9a). Every export that can reach a control's own overlay calls —
-`prism_contextmenu_open`/`_open_submenu`/`_close_submenu`, `prism_repl_on_candidates`, `prism_tree_key` —
-compares the stack before and after and sets `overlay_dirty` when it changed; no control is trusted to
-raise it.
+**The overlay's dirtiness is read straight off the layer, not hand-tracked per export** (01M28PCSY
+finding 5 — reworked from an earlier, enumerated-list shape). `OverlayLayer.push`/`pop`/`remove`/`clear`
+each set the layer's OWN `dirty` bit as part of the mutation itself (`render/overlay.zig`); `cabi.zig`'s
+`Tree` holds no separate `overlay_dirty` field at all — `prism_tree_layout`/`_frame` read and clear
+`tree.overlay.dirty` DIRECTLY. This is what makes it a real derivation rather than the list it replaced:
+every C export that can touch the overlay (`prism_tree_overlay_push`/`_pop`,
+`prism_contextmenu_open`/`_open_submenu`/`_close_submenu`, `prism_repl_on_candidates`) and every control
+that pushes/pops through the Zig `OverlayLayer` API directly (`openSubmenu`/`closeSubmenu`, the Repl's Tab
+handler, both reached via `prism_tree_key`/`prism_repl_key`) mutate the SAME `tree.overlay` value, so the
+dirty bit is already correct the instant any of them returns — no export computes or compares an overlay
+count, and no NEW overlay consumer (a future export, a future control) has anything to remember to raise:
+it inherits the correct signal for free just by calling `push`/`pop`/`remove`/`clear`. (The earlier shape
+had every such export separately snapshot `tree.overlay.count` before its own call and compare after —
+correct as long as every call site remembered to, which is exactly the class of bug a hand-maintained
+list invites.)
 
 Both consumers render wherever `tree.overlay` is composited — the headless seam (§9a) AND, since
 `01M28K3PP`, `prism_tree_run`'s `.terminal` mode: `prism_tree_run` forwards `&tree.overlay` through
 `run_app.Options.overlay` to whichever `.terminal` arm handles the run (hosted `terminal.zig`'s
 `runOpts`, or freestanding `run_app.zig`'s `runEnixTerminal` — both share `Options`), and each mirrors
-the headless seam's own `overlay_dirty` → `Scheduler.invalidateAll` fold: `OverlayLayer` carries its
-own `dirty` bit (set by `push`/`pop`/`remove`/`clear`), consulted once per frame to force a full base
-repaint whenever the stack itself changed, with the composite (`OverlayLayer.render`) running right
-after. Key routing mirrors `prism_tree_key`'s "topmost overlay's `on_key` first" rule in both loops
-too. `.native` mode is UNRESOLVED on purpose: ContextMenu/CompletionPopup already map to a native
+the headless seam's own `dirty` → `Scheduler.invalidateAll` fold: `OverlayLayer` carries its own `dirty`
+bit (set by `push`/`pop`/`remove`/`clear`), consulted once per frame to force a full base repaint
+whenever the stack itself changed, with the composite (`OverlayLayer.render`) running right after. Key
+routing mirrors `prism_tree_key`'s "topmost overlay's `on_key` first" rule in both loops too. `.native`
+mode is UNRESOLVED on purpose: ContextMenu/CompletionPopup already map to a native
 `TrackPopupMenuEx`/`WS_POPUP` shell there (win32.zig's `showContextMenu`) rather than compositing this
 layer — a separate mechanism, needing its own design pass before an overlay entry pushed there means
 anything (still filed, narrowed from `01M28K3PP` to just the native half).
@@ -642,4 +675,5 @@ exports keep their hand coverage in `cabi_test.zig`. Landing counts/dates: `CHAN
 - Every handle the library creates on a caller's behalf (a cascade child, the Repl's popup) is tree-owned,
   born `parented`, stable for the tree's life, and returned through an export before
   `prism_tree_overlay_top`/`_hit_test` can surface it.
-- A cascade's open-state and `overlay_dirty` are derived from `tree.overlay`, never cached beside it.
+- A cascade's open-state and `tree.overlay.dirty` are derived from (in the latter case, literally ARE a
+  field of) `tree.overlay`, never cached beside it.

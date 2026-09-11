@@ -129,7 +129,34 @@ pub fn ConsoleTyped(
                     self.flushLine();
                     continue;
                 }
-                const chunk = @min(remaining.len, avail);
+                const raw_chunk = @min(remaining.len, avail);
+                var chunk = raw_chunk;
+                if (chunk < remaining.len) {
+                    // Wrapping (not writing all of `remaining` this pass): back `chunk` off to the
+                    // last complete UTF-8 code-point boundary <= avail, so a wrap never splits a code
+                    // point across two scrollback lines -- the Zig twin of the C# `Eval` guard
+                    // (Trampolines.cs, 01M28K4R6): walk back over continuation bytes (0b10xxxxxx).
+                    // `text` is UTF-8 by contract and `remaining` is always a suffix starting on a
+                    // boundary, so this can only land mid-sequence at the CUT, never earlier in the
+                    // slice (01M28PCSY finding 2).
+                    while (chunk > 0 and (remaining[chunk] & 0xC0) == 0x80) chunk -= 1;
+                }
+                if (chunk == 0) {
+                    if (self.line_len[slot] == 0) {
+                        // A FRESH, maximally-available slot still can't fit one whole code point
+                        // (`line_cap` narrower than a UTF-8 scalar -- a degenerate `ConsoleTyped`
+                        // config, never `Console`'s default 256). There is no boundary left to retreat
+                        // to without spinning forever between "back off to 0" and "flush and retry
+                        // into an equally-too-small fresh slot" -- accept the split (the pre-fix
+                        // behavior) so `append` always makes forward progress.
+                        chunk = raw_chunk;
+                    } else {
+                        // A PARTIALLY-filled slot: flush what's committed and retry into a fresh slot
+                        // (a full `line_cap` of room), rather than write nothing forever.
+                        self.flushLine();
+                        continue;
+                    }
+                }
                 @memcpy(self.lines[slot][self.line_len[slot]..][0..chunk], remaining[0..chunk]);
                 self.line_len[slot] += chunk;
                 self.partial = true;
@@ -471,6 +498,27 @@ test "Console: append accumulates in the partial head line" {
     try testing.expectEqual(@as(usize, 2), c.lineCount());
     try testing.expectEqualStrings("foobar", c.lineSlice(0));
     try testing.expectEqualStrings("baz", c.lineSlice(1));
+}
+
+test "Console: append never splits a UTF-8 code point across two scrollback lines (01M28PCSY finding 2)" {
+    // line_cap=8 is too small to hold "abcdef" (6 bytes) + a full "€" (U+20AC, 3-byte UTF-8:
+    // E2 82 AC) — the wrap must land BEFORE the euro sign's lead byte, not mid-sequence.
+    var c = ConsoleTyped(4, 8, 8).init();
+    c.append("abcdef\u{20AC}");
+    c.flushLine(); // commit the still-partial second slot so both lines are readable
+    try testing.expectEqual(@as(usize, 2), c.lineCount());
+    try testing.expectEqualStrings("abcdef", c.lineSlice(0)); // wrap landed on a clean boundary
+    try testing.expectEqualStrings("\u{20AC}", c.lineSlice(1)); // the euro sign arrived WHOLE
+}
+
+test "Console: append terminates (no hang) when line_cap can't hold even one code point" {
+    // A degenerate line_cap (2, narrower than any multibyte UTF-8 scalar): the code point can
+    // never be written whole, so `append` must fall back to a raw split rather than spin forever
+    // backing off to 0 and re-flushing into an equally-too-small fresh slot.
+    var c = ConsoleTyped(4, 2, 8).init();
+    c.append("\u{20AC}"); // 3-byte code point into a 2-byte line_cap
+    c.flushLine();
+    try testing.expect(c.lineCount() >= 1); // terminated with SOME forward progress, not a hang
 }
 
 test "Console: ring wraps — oldest entry overwritten" {

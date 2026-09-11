@@ -2655,13 +2655,13 @@ pub export fn prism_repl_on_eval(c: ?*cabi.PrismControl, fn_: ?cabi.PrismEvalFn)
 /// Wire (non-NULL) or unwire (NULL) the popup-completion seam. Wiring allocates a Repl-owned
 /// `CompletionPopup` Node + a `cabi.StrSinkNode` on FIRST registration only (both arena-owned, reused
 /// forever after); unwiring closes an open popup (if any) and detaches the seam, leaving both allocated
-/// for a later re-wire. `overlay_dirty` is set iff the popup was actually open at the moment of unwiring
-/// (the before/after overlay-count compare every cascade export uses, c-abi.md §9b).
+/// for a later re-wire. Closing it (if open) goes through `tree.overlay.remove`, which sets
+/// `tree.overlay.dirty` itself when it actually removes something (01M28PCSY finding 5) — no separate
+/// before/after compare needed here.
 pub export fn prism_repl_on_candidates(c: ?*cabi.PrismControl, fn_: ?cabi.PrismStrListFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
     const tree = node.tree;
-    const before = tree.overlay.count;
     if (fn_ != null) {
         if (node.candidates_sink == null) {
             const sink = tree.arena.allocator().create(cabi.StrSinkNode) catch return cabi.PRISM_ERR_OOM;
@@ -2687,7 +2687,6 @@ pub export fn prism_repl_on_candidates(c: ?*cabi.PrismControl, fn_: ?cabi.PrismS
         node.body.repl.popup = null;
         node.body.repl.popup_layer = null;
     }
-    if (tree.overlay.count != before) tree.overlay_dirty = true;
     return cabi.PRISM_OK;
 }
 
@@ -2732,12 +2731,9 @@ pub export fn prism_repl_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u
     if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
     const k = std.math.cast(u21, key) orelse return cabi.PRISM_ERR_ARG;
     // Tab (popup seam) pushes/removes the Repl-owned popup through the core Zig OverlayLayer API
-    // DIRECTLY (repl.zig's onKey), bypassing the exports that set overlay_dirty themselves (c-abi.md
-    // §9b: "every export that can reach a control's own overlay calls ... compares the stack before and
-    // after"). This is the one export that can actually trigger that path today.
-    const before = node.tree.overlay.count;
+    // DIRECTLY (repl.zig's onKey) -- no before/after compare needed: `OverlayLayer.push`/`remove` set
+    // `tree.overlay.dirty` themselves (01M28PCSY finding 5), so this is picked up automatically.
     const consumed = node.control().on_key.?(node.control(), k);
-    if (node.tree.overlay.count != before) node.tree.overlay_dirty = true;
     if (out_consumed) |o| o.* = @intFromBool(consumed);
     return cabi.PRISM_OK;
 }
@@ -3568,12 +3564,11 @@ pub export fn prism_contextmenu_open(c: ?*cabi.PrismControl, ax: u16, ay: u16) c
     const tree = node.tree;
     if (node.cm_is_cascade_child) return cabi.PRISM_ERR_STATE;
     if (tree.surface == null) return cabi.PRISM_ERR_STATE;
-    const before = tree.overlay.count;
     if (overlayRectOf(tree, node) != null) return cabi.PRISM_ERR_STATE; // already open
     const area: prism.Size = .{ .w = tree.area.w, .h = tree.area.h };
     const rect = prism.ContextMenu.rectFor(node.body.contextmenu.items, ax, ay, area);
+    // `OverlayLayer.push` sets `tree.overlay.dirty` itself (01M28PCSY finding 5) -- no separate flag to raise.
     _ = tree.overlay.push(node.control(), rect) catch return cabi.PRISM_ERR_FULL;
-    if (tree.overlay.count != before) tree.overlay_dirty = true;
     return cabi.PRISM_OK;
 }
 
@@ -3594,7 +3589,6 @@ pub export fn prism_contextmenu_open_submenu(c: ?*cabi.PrismControl, caps: ?[*]c
         tree.last_error = cabi.PRISM_ERR_NULL;
         return null;
     }
-    const before = tree.overlay.count;
     const parent_rect = overlayRectOf(tree, node) orelse {
         tree.last_error = cabi.PRISM_ERR_STATE;
         return null;
@@ -3649,11 +3643,12 @@ pub export fn prism_contextmenu_open_submenu(c: ?*cabi.PrismControl, caps: ?[*]c
         child_node = child;
     }
     const child_rect = prism.ContextMenu.subRectFor(child_node.body.contextmenu.items, parent_rect, cm.highlight, bounds);
+    // `OverlayLayer.push`/`remove` (above, on a branch switch) set `tree.overlay.dirty` themselves
+    // (01M28PCSY finding 5) -- no separate before/after compare needed.
     _ = tree.overlay.push(child_node.control(), child_rect) catch {
         tree.last_error = cabi.PRISM_ERR_FULL;
         return null;
     };
-    if (tree.overlay.count != before) tree.overlay_dirty = true;
     tree.last_error = cabi.PRISM_OK;
     return @ptrCast(child_node);
 }
@@ -3666,9 +3661,9 @@ pub export fn prism_contextmenu_close_submenu(c: ?*cabi.PrismControl) callconv(.
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .contextmenu) return cabi.PRISM_ERR_KIND;
     const tree = node.tree;
-    const before = tree.overlay.count;
+    // `closeCascadeFrom` -> `tree.overlay.remove` sets `tree.overlay.dirty` itself, iff it actually
+    // removes something (01M28PCSY finding 5) -- no separate before/after compare needed.
     closeCascadeFrom(tree, node);
-    if (tree.overlay.count != before) tree.overlay_dirty = true;
     return cabi.PRISM_OK;
 }
 

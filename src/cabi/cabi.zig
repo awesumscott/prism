@@ -762,12 +762,6 @@ pub const Tree = struct {
     /// over `surface` at the end of `prism_tree_layout`/`prism_tree_frame`; `prism_tree_key` consults its
     /// top entry before the `FocusRing`.
     overlay: prism.OverlayLayer = .{},
-    /// Set by `prism_tree_overlay_push`/`_pop`; consumed by `prism_tree_frame`, which forces a full
-    /// `Scheduler.invalidateAll` + repaint so a popup's open/close is reflected even when the MAIN tree
-    /// is otherwise clean (the incremental `Scheduler.frame` would else leave stale overlay pixels baked
-    /// into `surface`, since only a visual-dirty root re-`@memset`s + re-renders it). `prism_tree_layout`
-    /// always repaints unconditionally already, so it clears this itself without consulting it.
-    overlay_dirty: bool = false,
     /// Re-entry guard for `prism_tree_run` (`PRISM_ERR_STATE` on re-entry OR from a callback).
     running: bool = false,
     /// Depth counter incremented around every C callback invocation (the trampolines above);
@@ -935,9 +929,14 @@ pub export fn prism_control_rect(c: ?*PrismControl, out_x: ?*u16, out_y: ?*u16, 
 
 // ── the §4a variable-count string sink (new in ABI major 2) ───────────────────────────────────────
 /// Push one string into a §4a `PrismStrSink`, copied in at the push (never a borrowed pointer past this
-/// call — c-abi.md §3). `PRISM_ERR_STATE` outside the one callback the sink was opened for (after that
-/// callback returns, its record is REUSED by the next call, so a push then reaches a live-but-not-this-
-/// call record — checked, not UB, exactly like every other out-of-order call in this ABI). A failed push
+/// call — c-abi.md §3). `PRISM_ERR_STATE` while the record is CLOSED (before its first `beginCall` or
+/// after an `endCall`, outside any callback) — checked, not UB, exactly like every other out-of-order
+/// call in this ABI. This check is RECORD-scoped, not call-scoped (c-abi.md §4a, 01M28PCSY finding 3): a
+/// caller that keeps a `PrismStrSink*` past its own callback's return and pushes once the SAME record
+/// has been reopened for a LATER call of this consumer still passes (`open == true`) and lands its push
+/// in that later call's list — a documented residual of reusing one fixed record/address per consumer,
+/// not a gap this function can close without the ABI handing back a value that changes identity every
+/// call. A failed push
 /// (`PRISM_ERR_NULL` for `ptr == NULL, len > 0`; `PRISM_ERR_OOM`) marks the whole sink failed — a
 /// consumer never shows a silently partial list (§4a "all or nothing").
 pub export fn prism_strsink_push(s: ?*PrismStrSink, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
@@ -1262,10 +1261,10 @@ pub export fn prism_tree_layout(t: ?*PrismTree, root: ?*PrismControl, w: u16, h:
     _ = tree.scheduler.?.frame(&tree.surface.?, tree.area); // clears the surface, then renders
     // 01M1TT62Z: composite the overlay stack (if any) over the freshly-rendered base tree — the SAME
     // "main tree, then overlays on top" order `OverlayLayer.render`'s own doc comment mandates. Always
-    // unconditional here (this whole export already forces a full repaint), so `overlay_dirty` needs no
+    // unconditional here (this whole export already forces a full repaint), so `overlay.dirty` needs no
     // consultation — only `prism_tree_frame`'s incremental path does.
     tree.overlay.render(&tree.surface.?, tree.scheduler.?.ctx);
-    tree.overlay_dirty = false;
+    tree.overlay.dirty = false;
     return PRISM_OK;
 }
 pub export fn prism_tree_frame(t: ?*PrismTree, out_painted: ?*u8) callconv(.c) i32 {
@@ -1289,10 +1288,10 @@ pub export fn prism_tree_frame(t: ?*PrismTree, out_painted: ?*u8) callconv(.c) i
     // never erased). Forcing `invalidateAll` here folds that into the SAME incremental contract instead
     // of adding a second repaint path: the next `frame()` call below now sees the root as dirty, runs
     // its normal full clear+render, and `painted` comes back true — so the overlay composite below
-    // always fires exactly when it needs to, with no separate "or overlay_dirty" check required.
-    if (tree.overlay_dirty) {
+    // always fires exactly when it needs to, with no separate "or overlay.dirty" check required.
+    if (tree.overlay.dirty) {
         tree.scheduler.?.invalidateAll();
-        tree.overlay_dirty = false;
+        tree.overlay.dirty = false;
     }
     const painted = tree.scheduler.?.frame(&tree.surface.?, tree.area);
     if (painted) tree.overlay.render(&tree.surface.?, tree.scheduler.?.ctx);
@@ -1375,19 +1374,18 @@ pub export fn prism_tree_key(t: ?*PrismTree, key: u32, out_consumed: ?*u8) callc
     // consumes nothing (an open overlay should not leak keys to the background tree behind it — the
     // same reasoning `Popup`'s doc comment gives for a modal swallowing outside clicks).
     // c-abi.md §9b: any control's on_key reachable from here MAY push/pop the overlay through the core
-    // Zig OverlayLayer API directly (never through prism_tree_overlay_push/_pop, which self-track
-    // overlay_dirty) -- compare the stack before/after so this export never depends on a future overlay
-    // consumer remembering to raise it itself.
-    const before = tree.overlay.count;
+    // Zig OverlayLayer API directly (never through prism_tree_overlay_push/_pop) -- no bookkeeping needed
+    // here either way: `OverlayLayer.push`/`pop`/`remove`/`clear` set `tree.overlay.dirty` themselves
+    // (01M28PCSY finding 5), so ANY mutation this on_key handler makes is already reflected the instant
+    // it happens, with no before/after compare and no dependency on a future overlay consumer remembering
+    // to raise a separate flag.
     if (tree.overlay.top()) |top| {
         if (top.on_key) |h| {
             out.* = @intFromBool(h(top, k));
-            if (tree.overlay.count != before) tree.overlay_dirty = true;
             return PRISM_OK;
         }
     }
     out.* = @intFromBool(tree.ring.handleKey(k));
-    if (tree.overlay.count != before) tree.overlay_dirty = true;
     return PRISM_OK;
 }
 
@@ -1406,8 +1404,8 @@ pub export fn prism_tree_overlay_push(t: ?*PrismTree, c: ?*PrismControl, x: u16,
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     if (node.tree != tree) return PRISM_ERR_ARG;
+    // `OverlayLayer.push` sets `tree.overlay.dirty` itself (01M28PCSY finding 5) -- no separate flag to raise.
     _ = tree.overlay.push(node.control(), .{ .x = x, .y = y, .w = w, .h = h }) catch return PRISM_ERR_FULL;
-    tree.overlay_dirty = true;
     return PRISM_OK;
 }
 /// Pop the topmost overlay entry (close the most-recently-opened popup). `PRISM_ERR_STATE` if the
@@ -1415,8 +1413,8 @@ pub export fn prism_tree_overlay_push(t: ?*PrismTree, c: ?*PrismControl, x: u16,
 /// the same code rather than inventing a new one for "the stack happened to be empty".
 pub export fn prism_tree_overlay_pop(t: ?*PrismTree) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
+    // `OverlayLayer.pop` sets `tree.overlay.dirty` itself (01M28PCSY finding 5) -- no separate flag to raise.
     _ = tree.overlay.pop() orelse return PRISM_ERR_STATE;
-    tree.overlay_dirty = true;
     return PRISM_OK;
 }
 /// Is the overlay stack empty? The host's light-dismiss / modal policy consults this (and `hit_test`)
