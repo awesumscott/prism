@@ -25,6 +25,31 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
   role-mismatched close / payload-bearing close / trailing byte each refused off one mutation of a
   real serialized base; both past wire shapes refused, paired with the current shape proven equal to
   `serialize`'s output. Sabotage: restoring the byte-level-only check turns those three tests red.
+- **The native projection names its coordinate spaces in the types; two coordinate bugs in the win32
+  backend fixed** (01M28TC8H; rendering-projections.md §3a). Found by reading the code, never observed
+  on Windows. `src/backends/win32_coords.zig` (a pure host-test root, like `win32_theme.zig`) types every
+  point, size and rect by its space: `host_px` (the client pixels of the HWND a tree is laid out in),
+  `island_px` (an owner-draw child's client pixels), `island_cell` (its cell grid). No function converts
+  host pixels to cells, so the first bug's shape no longer compiles. Swapping the tag at the main
+  window's call site fails the Windows cross-build with `expected type 'Point(.host_px)', found
+  'Point(.island_cell)'`.
+  - **Main-window clicks.** `WM_LBUTTONDOWN` divided the click's pixels by the 8×8 owner-draw cell and
+    hit-tested the result against a tree `layoutTree` had arranged in pixels, so a click on bare parent
+    area at (x, y) invoked whatever control covered (x/8, y/8). `windowClick` hit-tests the pixels
+    as they are. It also refuses a point inside an owner-draw slot: that island's HWND takes its own
+    clicks, and its subtree is laid out in cells, which a pixel point must never be compared against.
+  - **Owner-draw paint.** `paintOwnerDraw` measured and arranged the composite root at (0, 0, cols,
+    rows) on every paint, leaving its `rect` and `desired` in island cells until the next `layoutTree`.
+    Any reader in between got cells for pixels: the parent's hit test, `prism_control_rect`, and a host
+    re-arrange that reads the composite's `desired`. The island layout is now a scope
+    (`renderIsland`/`islandTarget`/`settleIsland`) that puts the composite's slot and `desired` back
+    before returning. `layoutTree` and `realizeOwnerDraw` settle every island after a host pass, so a
+    descendant's rect is in island cells between passes. The island click lays the island out itself,
+    so it no longer depends on a paint having run since the last relayout (a queued click runs before
+    WM_PAINT, which Windows delivers only when the queue is empty).
+  - Six host tests, each shown red against HEAD's logic transcribed into the extracted functions (px/8;
+    no slot restore; no settle; the island hit against whatever the rects last held).
+
 - **ABI major 2: ContextMenu's submenu cascade, TreeView's strict §3a depth rule, and Repl's
   popup/suffix completion seams** (01M28J4MT/01M28K41M/01M28J4W2/01M28K4A8; c-abi.md §3a/§4a/§9b) —
   the three consumers `01M1TT62Z`'s OverlayLayer primitive was left open for. `PRISM_ABI_MAJOR` 1→2,
