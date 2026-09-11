@@ -217,15 +217,22 @@ pub const ControlSpec = struct {
 
 pub const specs = [_]ControlSpec{
     // ── slice 1 (frozen — c-abi.md §12) ────────────────────────────────────────────────────────────
-    .{ .name = "textblock", .Type = prism.TextBlock, .kind_tag = 0, .frozen = true, .ctor = &.{
-        .{ .name = "text", .kind = .str },
-    }, .binds = &.{
-        // 01M1TT63E: TextBlock's bind_text/unbind_text (frozen/textblock.zig.txt) already mirror the
-        // mechanical Bind contract exactly (trySubscribe, the idempotent-rebind fix, invalidate at the
-        // same level a real bindX would) — populated so the generic bind-repaint + cross-tree-signal
-        // tests exercise the real hand-written export, not just the ctor.
-        .{ .suffix = "text", .field = "text_sig", .kind = .str, .level = .measure },
-    } },
+    .{
+        .name = "textblock",
+        .Type = prism.TextBlock,
+        .kind_tag = 0,
+        .frozen = true,
+        .ctor = &.{
+            .{ .name = "text", .kind = .str },
+        },
+        .binds = &.{
+            // 01M1TT63E: TextBlock's bind_text/unbind_text (frozen/textblock.zig.txt) already mirror the
+            // mechanical Bind contract exactly (trySubscribe, the idempotent-rebind fix, invalidate at the
+            // same level a real bindX would) — populated so the generic bind-repaint + cross-tree-signal
+            // tests exercise the real hand-written export, not just the ctor.
+            .{ .suffix = "text", .field = "text_sig", .kind = .str, .level = .measure },
+        },
+    },
     .{ .name = "button", .Type = prism.Button, .kind_tag = 1, .frozen = true, .ctor = &.{
         .{ .name = "text", .kind = .str },
     } },
