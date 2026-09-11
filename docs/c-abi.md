@@ -349,8 +349,18 @@ set `overlay_dirty` (§9a). Every export that can reach a control's own overlay 
 compares the stack before and after and sets `overlay_dirty` when it changed; no control is trusted to
 raise it.
 
-Both consumers render wherever `tree.overlay` is composited — the headless seam (§9a); how
-`prism_tree_run`'s terminal and native loops project the overlay is `01M28K3PP`.
+Both consumers render wherever `tree.overlay` is composited — the headless seam (§9a) AND, since
+`01M28K3PP`, `prism_tree_run`'s `.terminal` mode: `prism_tree_run` forwards `&tree.overlay` through
+`run_app.Options.overlay` to whichever `.terminal` arm handles the run (hosted `terminal.zig`'s
+`runOpts`, or freestanding `run_app.zig`'s `runEnixTerminal` — both share `Options`), and each mirrors
+the headless seam's own `overlay_dirty` → `Scheduler.invalidateAll` fold: `OverlayLayer` carries its
+own `dirty` bit (set by `push`/`pop`/`remove`/`clear`), consulted once per frame to force a full base
+repaint whenever the stack itself changed, with the composite (`OverlayLayer.render`) running right
+after. Key routing mirrors `prism_tree_key`'s "topmost overlay's `on_key` first" rule in both loops
+too. `.native` mode is UNRESOLVED on purpose: ContextMenu/CompletionPopup already map to a native
+`TrackPopupMenuEx`/`WS_POPUP` shell there (win32.zig's `showContextMenu`) rather than compositing this
+layer — a separate mechanism, needing its own design pass before an overlay entry pushed there means
+anything (still filed, narrowed from `01M28K3PP` to just the native half).
 
 ### 10. The semantic face crosses too
 

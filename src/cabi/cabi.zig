@@ -1351,6 +1351,12 @@ pub export fn prism_tree_run(t: ?*PrismTree, root: ?*PrismControl, opts_ptr: ?*c
         // above, but the sharing is the real fix) would have freed the array the loop's OWN local ring
         // still pointed at.
         .ring = &tree.ring,
+        // 01M28K3PP: forward the SAME overlay the headless seam composites (`prism_tree_layout`/
+        // `_frame` above) so a `prism_tree_overlay_push`'d popup renders in a real terminal run too,
+        // not only through the headless `prism_tree_frame` polling seam. `.native` mode ignores this
+        // field (`run_app.Options.overlay`'s doc) — ContextMenu/CompletionPopup map to a native popup
+        // there instead (win32.zig's `showContextMenu`), a separate mechanism this doesn't touch.
+        .overlay = &tree.overlay,
         .on_tick = if (opts.on_tick != null) tickTrampoline else null,
         .tick_ctx = tree,
         .on_key = rawArrowsOnKey,

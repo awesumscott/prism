@@ -29,6 +29,65 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
   (`01M28J4MT`/`01M28J4W2`/`01M28J533`) rather than built unreviewed; `01M1TT62Z` stays open pending
   them.
 
+- **`ContextMenu.openSubmenu` no longer leaves a child's semantic face pointing into a dead stack
+  frame** (01M28K3BR). `openSubmenu` built the child at `context_menu.zig:328` via
+  `child.* = ContextMenu.init(child_slice)` — `init`'s self-referential `sem_nodes`/`sem_kids`/
+  `sem_actions`/`sem_names` wiring (`buildSemNodes`) was baked in against `init`'s OWN local `self`,
+  then copied by value into `child.*`, so the child's semantic stubs pointed into a frame dead the
+  instant `openSubmenu` returned — the SAME class of bug the C ABI's `prism_contextmenu_new` already
+  had to work around for the ROOT menu (a `buildSemNodes()` re-fixup after construction, 01M1SZMYSK).
+  Fixed at the source rather than mirrored: `ContextMenu.initInPlace(self: *ContextMenu, items)`
+  builds the wiring directly against `self`'s own (already-final, caller-owned) address — no
+  intermediate by-value copy for a caller to forget to re-fix — and `openSubmenu` now calls
+  `child.initInPlace(child_slice)` instead of the by-value `init`; `init` itself is now a thin
+  `initInPlace`-on-a-local-then-return wrapper (unchanged behavior for the common caller that never
+  moves the result). New regression test opens a submenu from a callee frame, clobbers the stack that
+  frame occupied, then asserts BOTH the child's semantic content (`Sub1`/`Sub2`, role, actions) AND —
+  the structural, luck-independent pin — that `sem_names`/`sem_nodes` pointers actually address the
+  child's OWN storage. Audited every other `buildSemNodes`-shaped control for the same footgun:
+  `Accordion._accordion` has the identical by-value-return back-pointer bug, but only at the C ABI
+  construction boundary, already fixed there the same way (`generated.zig`'s `prism_accordion_new`
+  fixup) — no Zig-internal caller re-inits an Accordion after construction, so it isn't live;
+  `TreeView.TreeItem.fixup()` already re-seats its own back-pointer internally after every
+  copy-in-place (the correct shape ContextMenu now also has); `Repl` avoids the pattern entirely (its
+  own doc comment: reads a child's fields directly, "never via a stored back-pointer"). `ContextMenu`
+  was the only LIVE, library-internal instance. Gate: `zig build test` (incl. `cabi-check`) green,
+  `x86_64-windows-gnu` cross-build clean, `dotnet test bindings/csharp/Prism.Tests` 58/58 — no C# ABI
+  surface touched. `zig fmt` clean.
+
+- **`prism_tree_run` composites the overlay stack in a real terminal run, not just the headless seam**
+  (01M28K3PP; c-abi.md §9a/§9b). `run_app.Options` had no `overlay` field at all, so a C# caller's
+  `prism_tree_overlay_push`'d popup (a ContextMenu cascade, a Popup, the Repl completion popup)
+  rendered only through the headless `prism_tree_frame`/`_layout` polling seam — never in an actual
+  `.terminal`-mode run, hosted OR freestanding. Fixed by mirroring the headless seam's own
+  `overlay_dirty` → `Scheduler.invalidateAll` fold (`cabi.zig`'s `prism_tree_frame`) in BOTH run
+  loops that drive `Options`: `render/overlay.zig`'s `OverlayLayer` gained its own `dirty: bool`
+  (set by `push`/`pop`/`remove`/`clear`), read-and-cleared once per frame to force a full base
+  repaint whenever the stack itself changed (open: would otherwise never paint; close: would
+  otherwise never erase); the composite itself (`OverlayLayer.render`, "main tree then overlays on
+  top") runs right after the base repaints. Wired into `terminal.zig`'s hosted `runOpts` (new
+  `RunOptions.overlay`) AND `run_app.zig`'s freestanding `runEnixTerminal` (both share `Options`).
+  Key routing: the topmost overlay's `Control.on_key` (when wired) now gets first crack at every key
+  in BOTH loops before their own default routing — mirrors `prism_tree_key`'s "overlay top first"
+  rule, additive/inert for every shipping control (none wires a generic `on_key` yet, same as the C
+  ABI note). `prism_tree_run` forwards `&tree.overlay` through; `.native` mode is unaffected on
+  purpose — its ContextMenu/CompletionPopup already map to a native `TrackPopupMenuEx`/`WS_POPUP`
+  shell (`win32.zig`'s `showContextMenu`) rather than compositing this layer, a separate mechanism
+  this doesn't touch (still needs its own design pass, per the tracker item — not resolved here).
+  New tests: `terminal.zig`'s hosted arm has no host-testable run-loop seam at all (a real TTY,
+  `cabi_test.zig`'s own "the run loop itself needs a real TTY" note), so the regression is pinned on
+  the shared, host-testable freestanding arm instead — two new `run_app.zig` host-unit tests via the
+  existing `FakeIo`/`ScriptedIo` seams: one pushes an overlay and asserts the composited `Surface`
+  shows BOTH the base render and the overlay's own content at its pushed rect; the other proves the
+  topmost overlay's `on_key` is offered every key before the default route. Both fail on the
+  pre-fix code (verified: reverting the compositing + `overlayFirst` calls makes both fail with the
+  overlay row blank / the handler never firing) and pass with it. Gate: `zig build test` (incl.
+  `cabi-check`) green, `x86_64-windows-gnu` cross-build clean, `dotnet test bindings/csharp/Prism.Tests`
+  58/58 — no C# ABI surface touched. `zig fmt` clean. Also touches Enix-imported code
+  (`run_app.zig`/`terminal.zig` compile into `prismdemo`/`prismtui`/`prismsh`) — `make build` at the
+  Enix repo root (production-shape, embeds the full `user_programs` set including prismtui/prismsh)
+  verified clean.
+
 ## 2026-09-06
 
 - **Review-fallout #3 — the tail review's five bugs, over the C ABI** (01M1TAHM6C; c-abi.md §2, §4, §6).

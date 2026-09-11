@@ -170,13 +170,30 @@ pub const ContextMenu = struct {
     };
 
     pub fn init(items: []const Item) ContextMenu {
-        var self = ContextMenu{
+        var self: ContextMenu = undefined;
+        self.initInPlace(items);
+        return self;
+    }
+
+    /// Initialize `self` IN PLACE at its final address — no by-value return, no intermediate copy for a
+    /// caller to forget to re-fix. `init` above is a convenience for a caller that constructs on its own
+    /// stack and never moves the result (the overwhelming common case: the doc comment on `buildSemNodes`
+    /// explains why that's safe); ANY caller that is about to write the result into storage that already
+    /// has its own stable, final address (an overlay child slot, an arena-allocated tree node) should call
+    /// THIS instead, directly on that address, so the self-referential `sem_nodes`/`sem_kids`/
+    /// `sem_actions`/`sem_names` wiring `buildSemNodes` writes is correct from the start — never a stale
+    /// address baked in during construction that the caller must remember to re-fix (01M28K3BR: the bug
+    /// class this closes at the source — `openSubmenu` below is the first caller fixed this way; the C ABI
+    /// adapter's `node.body.contextmenu.buildSemNodes()` re-fixup, `cabi/generated.zig`'s
+    /// `prism_contextmenu_new`, is the same idea applied one level removed, since arena construction can't
+    /// avoid an initial by-value write into the union).
+    pub fn initInPlace(self: *ContextMenu, items: []const Item) void {
+        self.* = .{
             .control = .{ .vtable = &vtable, .role = .list, .on_key = null },
             .items = items,
         };
         self.highlight = self.firstSelectable();
         self.buildSemNodes();
-        return self;
     }
 
     /// Populate `sem_nodes` / `sem_kids` from `items`. Called once in `init`. Separators are skipped;
@@ -325,7 +342,17 @@ pub const ContextMenu = struct {
             }
         }
         const child_slice = child_items_buf[0..n];
-        child.* = ContextMenu.init(child_slice);
+        // initInPlace, NOT `child.* = ContextMenu.init(child_slice)`: `child` is already at its final,
+        // caller-owned address (the overlay holds a pointer to `child.control` for as long as the
+        // submenu is open), so building the self-referential sem_nodes/sem_kids/sem_actions/sem_names
+        // wiring directly against `child` is correct from the start — no by-value copy that could leave
+        // it pointing into a dead frame (01M28K3BR).
+        // initInPlace, NOT `child.* = ContextMenu.init(child_slice)`: `child` is already at its final,
+        // caller-owned address (the overlay holds a pointer to `child.control` for as long as the
+        // submenu is open), so building the self-referential sem_nodes/sem_kids/sem_actions/sem_names
+        // wiring directly against `child` is correct from the start — no by-value copy that could leave
+        // it pointing into a dead frame (01M28K3BR).
+        child.initInPlace(child_slice);
         // Push the child into the overlay.
         const child_rect = subRectFor(child_slice, parent_rect, self.highlight, bounds);
         _ = layer.push(&child.control, child_rect) catch return false; // overlay full
@@ -973,6 +1000,66 @@ test "ContextMenu submenu: onKeyInOverlay Enter on a leaf fires action and retur
     try testing.expect(result); // true: leaf fired
     try testing.expectEqual(@as(u32, 1), cm_fired);
     try testing.expectEqual(@as(usize, 1), layer.count); // no child pushed
+}
+
+// Helper for the 01M28K3BR regression test below: calls `openSubmenu` from ITS OWN stack frame so that
+// frame (and `openSubmenu`'s, and the OLD `ContextMenu.init`'s local `self` inside it) is entirely dead
+// once this function returns to its caller — the shape the bug needed (`buildSemNodes` baking in an
+// address that belongs to a frame nobody holds any more).
+fn openSubmenuInADeadFrame(
+    cm: *ContextMenu,
+    child: *ContextMenu,
+    child_buf: []Item,
+    layer: *OverlayLayer,
+    parent_rect: Rect,
+    bounds: Size,
+) void {
+    _ = cm.openSubmenu(child, child_buf, layer, parent_rect, bounds, .{});
+}
+
+// Stomps a large stack region with recognizable non-zero bytes — turns a dangling-but-still-readable
+// pointer into visibly WRONG data instead of a pointer that happens to still read back correctly (the
+// class of false-negative the old bug's doc comment calls out: "ContextMenu alone often 'got lucky'").
+fn clobberStack() void {
+    var junk: [8192]u8 = undefined;
+    for (&junk, 0..) |*b, i| b.* = @truncate(i +% 0x5a);
+    std.mem.doNotOptimizeAway(&junk);
+}
+
+test "ContextMenu submenu: openSubmenu builds the child's semantic nodes at the child's OWN stable address, not a dead frame (01M28K3BR)" {
+    const bounds = Size{ .w = 60, .h = 20 };
+    var cm = ContextMenu.init(&branch_items_global); // highlight=0, "Edit" — a branch with Sub1/Sub2
+
+    var layer = OverlayLayer{};
+    const parent_rect = ContextMenu.rectFor(&branch_items_global, 2, 2, bounds);
+    _ = try layer.push(&cm.control, parent_rect);
+
+    // Caller-owned child storage, stable in THIS test frame (never moved after this call).
+    var child_cm: ContextMenu = undefined;
+    var child_buf: [MAX_SUB_ITEMS]Item = undefined;
+
+    // Open the submenu from a frame that is dead the instant this call returns...
+    openSubmenuInADeadFrame(&cm, &child_cm, &child_buf, &layer, parent_rect, bounds);
+    // ...then stomp the stack region that dead frame occupied.
+    clobberStack();
+
+    // If `buildSemNodes` had run against a stale (now-clobbered) address, these reads would see garbage
+    // (wrong role, corrupted/empty name slices, wrong lengths) rather than the real Sub1/Sub2 data.
+    const kids = child_cm.control.vtable.children(&child_cm.control);
+    try testing.expectEqual(@as(usize, 2), kids.len);
+    for (kids) |k| try testing.expectEqual(core.Role.menuitem, k.role);
+    try testing.expectEqualStrings("Sub1", kids[0].name);
+    try testing.expectEqualStrings("Sub2", kids[1].name);
+    try testing.expectEqual(@as(usize, 1), kids[0].actions.len);
+    try testing.expectEqual(core.Verb.invoke, kids[0].actions[0].verb);
+
+    // Structural check, independent of whatever garbage happens to be readable at a stale address: the
+    // sem_kids/name-slice pointers must point INTO child_cm's OWN storage, not some other frame's copy.
+    const names_start = @intFromPtr(&child_cm.sem_names);
+    const names_end = names_start + @sizeOf(@TypeOf(child_cm.sem_names));
+    const name_ptr = @intFromPtr(kids[0].name.ptr);
+    try testing.expect(name_ptr >= names_start and name_ptr < names_end);
+    try testing.expectEqual(&child_cm.sem_nodes[0], kids[0]);
 }
 
 test "ContextMenu submenu: subRectFor anchors child to the right of parent" {

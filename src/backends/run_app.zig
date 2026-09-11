@@ -95,6 +95,16 @@ pub const Options = struct {
     /// `terminal.RunOptions.ring`; `.native` uses it directly in place of its own local ring. `null`
     /// (default): unchanged historical behavior.
     ring: ?*prism.FocusRing = null,
+    /// The overlay/z-layer floating above the main tree (a ContextMenu cascade, a Popup, the Repl
+    /// completion popup) — forwarded to `terminal.RunOptions.overlay` for `.terminal` mode (see that
+    /// field's doc for the compositing + dirty-forcing + topmost-first-key-routing contract it gets).
+    /// `null` (default): no overlay support, unchanged historical behavior. Ignored by every other mode
+    /// (`.native`'s ContextMenu/CompletionPopup already map to a native popup — win32.zig's
+    /// `showContextMenu` — rather than compositing this layer; `.window`/`.semantic` don't render
+    /// interactively at all). (01M28K3PP: previously `prism_tree_run` had no field to forward an
+    /// overlay through at all, so a C ABI caller's `prism_tree_overlay_push` rendered only in the
+    /// headless seam, never in a real terminal run.)
+    overlay: ?*prism.OverlayLayer = null,
     /// Cap-set the `semantic` projection is rendered against (an agent's held caps).
     caps: prism.CapSet = .{},
     /// What `window` mode emits on the host (no compositor): a one-line summary or a PPM image to stdout.
@@ -251,6 +261,7 @@ pub fn runRoot(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !v
                     .key_ctx = opts.key_ctx,
                     .quit_requested = opts.quit_requested,
                     .ring = opts.ring, // BUG-2/BUG-5: share the caller's ring when given one
+                    .overlay = opts.overlay, // 01M28K3PP: composite + route keys through the overlay stack
                 });
             },
             .window => try runWindow(alloc, root, opts),
@@ -309,8 +320,24 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
         // before `presentDiff` reads it. On the already-dirty path this is a no-op-ish extra dirty-flag
         // walk (the tree's already flagged); the cost lands only on the force_full-while-idle case this
         // fix targets.
+        // 01M28K3PP: an overlay push/pop/remove/clear since the last frame does NOT dirty `root` (the
+        // entry isn't one of its children), so left alone it would leave STALE overlay pixels in `back`
+        // — fold it into the SAME force_full-style "make sched.frame actually repaint" contract above,
+        // mirroring the C ABI headless seam's `overlay_dirty` → `Scheduler.invalidateAll` fold
+        // (`cabi.zig`'s `prism_tree_frame`).
+        if (opts.overlay) |layer| {
+            if (layer.dirty) {
+                sched.invalidateAll();
+                layer.dirty = false;
+            }
+        }
         if (et_opts.force_full.*) sched.invalidateAll();
         const dirty = sched.frame(et_opts.back, area);
+        // Composite the overlay stack over the freshly-rendered base — the SAME "main tree, then
+        // overlays on top" order `OverlayLayer.render`'s doc comment mandates — only when `back` was
+        // actually just (re)rendered (`dirty`); an idle frame's `back` already carries last frame's
+        // composite, nothing to redo.
+        if (dirty) if (opts.overlay) |layer| layer.render(et_opts.back, sched.ctx);
         if (dirty or et_opts.force_full.*) et.presentDiff(et_opts.io, et_opts.front, et_opts.back, et_opts.force_full);
 
         switch (et_opts.io.readByte(et_opts.io.ctx)) {
@@ -328,7 +355,7 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
             .byte => |raw| {
                 idle_reads = 0;
                 switch (dec.feed(raw)) {
-                    .key => |k| if (!enixRouteKey(&ring, k, opts.enix_raw_arrows)) return,
+                    .key => |k| if (!enixRouteKey(&ring, k, opts.enix_raw_arrows, opts.overlay)) return,
                     .pending => {
                         // Mid-escape: pull the continuation bytes until the decoder yields a key (or
                         // resolves a lone Escape on idle) — same read-ahead shape `prismtui.runInPlace`
@@ -337,13 +364,13 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
                             switch (et_opts.io.readByte(et_opts.io.ctx)) {
                                 .quit => return, // hard stop mid-escape: unconditional, same as above
                                 .idle => {
-                                    if (dec.flush()) |k| if (!enixRouteKey(&ring, k, opts.enix_raw_arrows)) return;
+                                    if (dec.flush()) |k| if (!enixRouteKey(&ring, k, opts.enix_raw_arrows, opts.overlay)) return;
                                     break;
                                 },
                                 .byte => |b| {
                                     switch (dec.feed(b)) {
                                         .key => |k| {
-                                            const keep_going = enixRouteKey(&ring, k, opts.enix_raw_arrows);
+                                            const keep_going = enixRouteKey(&ring, k, opts.enix_raw_arrows, opts.overlay);
                                             if (!keep_going) return;
                                             break;
                                         },
@@ -357,6 +384,17 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
             },
         }
     }
+}
+
+/// Topmost-overlay-first key routing (mirrors `cabi.zig`'s `prism_tree_key`): if `overlay` is set, has
+/// an open entry, and that entry wired a generic `Control.on_key`, offer it the key first. Returns true
+/// iff consumed. A no-op (`false`) otherwise. Shared by `enixRouteKey` below; `terminal.zig` carries the
+/// identical helper for the hosted `.terminal` arm (small enough not to warrant a cross-module dep).
+fn overlayFirst(overlay: ?*prism.OverlayLayer, key: u21) bool {
+    const layer = overlay orelse return false;
+    const top = layer.top() orelse return false;
+    const h = top.on_key orelse return false;
+    return h(top, key);
 }
 
 /// Route one decoded key exactly like `prismtui.zig`'s old `routeKey`: arrows move focus, everything
@@ -376,7 +414,14 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
 /// "Escape not consumed (passes to FocusRing)" test pins this absent a popup), so the quit path is
 /// unchanged for every app that doesn't wire a popup — only a control that actively claims Escape now
 /// gets to.
-fn enixRouteKey(ring: *prism.FocusRing, k: u21, raw_arrows: bool) bool {
+///
+/// `overlay` (01M28K3PP): when set and non-empty, the topmost entry's `Control.on_key` (if wired) gets
+/// first crack at EVERY key — mirrors `cabi.zig`'s `prism_tree_key` "overlay top first" rule, ahead of
+/// even the Escape/arrow special-casing below. `null`/empty/no-`on_key` is a no-op (additive/inert for
+/// every existing caller — ContextMenu/Popup/CompletionPopup don't wire a generic `on_key`, they're
+/// driven by the host's own key handling instead, same as the C ABI comment notes).
+fn enixRouteKey(ring: *prism.FocusRing, k: u21, raw_arrows: bool, overlay: ?*prism.OverlayLayer) bool {
+    if (overlayFirst(overlay, k)) return true;
     const et = prism.enix_term;
     switch (k) {
         et.Key.esc => {
@@ -723,49 +768,49 @@ test "enixRouteKey: table — Escape-only quit ('q' is an ordinary printable now
     try testing.expect(a.control.focused);
 
     // Escape quits (returns false); raw_arrows is irrelevant to it.
-    try testing.expect(!enixRouteKey(&ring, et.Key.esc, false));
+    try testing.expect(!enixRouteKey(&ring, et.Key.esc, false, null));
     try testing.expect(a.control.focused);
 
     // 'q' is no longer special (01M0TMZ71: prismsh-TUI needs it typeable) — it's an ordinary printable
     // that reaches the focused control's on_key via FocusRing.handleKey, same as any other letter.
     route_key_hits = 0;
-    try testing.expect(enixRouteKey(&ring, 'q', false));
+    try testing.expect(enixRouteKey(&ring, 'q', false, null));
     try testing.expectEqual(@as(u32, 1), route_key_hits);
     try testing.expect(a.control.focused); // 'q' doesn't move focus
 
     // raw_arrows = false (default, prismtui's shape): up/left move focus by -1, down/right by +1;
     // on_key never fires for an arrow.
     route_key_hits = 0;
-    try testing.expect(enixRouteKey(&ring, et.Key.up, false));
+    try testing.expect(enixRouteKey(&ring, et.Key.up, false, null));
     try testing.expect(b.control.focused);
-    try testing.expect(enixRouteKey(&ring, et.Key.left, false));
+    try testing.expect(enixRouteKey(&ring, et.Key.left, false, null));
     try testing.expect(a.control.focused);
-    try testing.expect(enixRouteKey(&ring, et.Key.down, false));
+    try testing.expect(enixRouteKey(&ring, et.Key.down, false, null));
     try testing.expect(b.control.focused);
-    try testing.expect(enixRouteKey(&ring, et.Key.right, false));
+    try testing.expect(enixRouteKey(&ring, et.Key.right, false, null));
     try testing.expect(a.control.focused);
     try testing.expectEqual(@as(u32, 0), route_key_hits);
 
     // raw_arrows = true (prismsh-TUI's Repl history recall): arrows route to the focused control's
     // on_key instead of moving the ring — focus does NOT move.
     route_key_hits = 0;
-    try testing.expect(enixRouteKey(&ring, et.Key.up, true));
+    try testing.expect(enixRouteKey(&ring, et.Key.up, true, null));
     try testing.expect(a.control.focused); // unchanged — no focus move under raw_arrows
     try testing.expectEqual(@as(u32, 1), route_key_hits);
 
     // Tab still cycles focus explicitly regardless of raw_arrows (it's outside the arrow match arm).
-    try testing.expect(enixRouteKey(&ring, '\t', true));
+    try testing.expect(enixRouteKey(&ring, '\t', true, null));
     try testing.expect(b.control.focused);
 
     // A plain printable < 0x100 reaches the focused control's on_key via FocusRing.handleKey.
     route_key_hits = 0;
-    try testing.expect(enixRouteKey(&ring, 'x', false));
+    try testing.expect(enixRouteKey(&ring, 'x', false, null));
     try testing.expectEqual(@as(u32, 1), route_key_hits);
 
     // k >= 0x100 that isn't a modeled arrow/esc is a no-op: no focus move, no handler hit.
     route_key_hits = 0;
     const idx_before = ring.idx;
-    try testing.expect(enixRouteKey(&ring, 0xF100, false));
+    try testing.expect(enixRouteKey(&ring, 0xF100, false, null));
     try testing.expectEqual(idx_before, ring.idx);
     try testing.expectEqual(@as(u32, 0), route_key_hits);
 }
@@ -1217,6 +1262,113 @@ test "runEnixTerminal (01M0TM9H8's per-test guard): an Io that idles forever fai
     try testing.expectError(error.EnixTerminalIdleExhausted, result);
 }
 
+test "runEnixTerminal composites a pushed overlay over the base render, not just the headless seam (01M28K3PP)" {
+    // Before this fix, `run_app.Options` had no `overlay` field at all — a C ABI caller's
+    // `prism_tree_overlay_push`'d popup rendered only through the headless `prism_tree_frame` polling
+    // seam, never through `prism_tree_run`'s real terminal loop. This pins the FREESTANDING arm's
+    // half of that fix (the hosted `.terminal` arm's `terminal.zig` needs a real TTY and has no host
+    // test seam — see `cabi_test.zig`'s "the run loop itself needs a real TTY" note — so this is the
+    // host-testable proof the SHARED mechanism, `Options.overlay`, actually composites).
+    var base = prism.TextBlock.init("BASE");
+    const root = &base.control;
+    var ovr = prism.TextBlock.init("OVR");
+
+    const w: u16 = 10;
+    const h: u16 = 3;
+    var front = try prism.Surface.init(testing.allocator, w, h);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, w, h);
+    defer back.deinit(testing.allocator);
+
+    var layer = prism.OverlayLayer{};
+    _ = try layer.push(&ovr.control, .{ .x = 0, .y = 1, .w = 4, .h = 1 });
+
+    // A lone Escape byte with nothing after it: the script is exhausted, so the inner loop's
+    // continuation read reports `.quit` and the function returns right there — but not before the
+    // FIRST frame (render + composite + present) already ran, top of loop, ahead of the read at all.
+    var io_state = FakeIo{ .script = &.{0x1b} };
+    var force_full: bool = true;
+
+    try runEnixTerminal(root, .{
+        .width = w,
+        .height = h,
+        .overlay = &layer,
+        .enix_terminal = .{
+            .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    });
+
+    // The base tree rendered at row 0...
+    try testing.expectEqualStrings("B", front.at(0, 0).glyph());
+    try testing.expectEqualStrings("A", front.at(1, 0).glyph());
+    try testing.expectEqualStrings("S", front.at(2, 0).glyph());
+    try testing.expectEqualStrings("E", front.at(3, 0).glyph());
+    // ...and the overlay composited over it at row 1 (its pushed rect) — the actual regression: before
+    // the fix this row stayed BLANK because `runEnixTerminal` never called `layer.render` at all.
+    try testing.expectEqualStrings("O", front.at(0, 1).glyph());
+    try testing.expectEqualStrings("V", front.at(1, 1).glyph());
+    try testing.expectEqualStrings("R", front.at(2, 1).glyph());
+}
+
+test "runEnixTerminal: the topmost overlay's on_key gets first crack at every key (01M28K3PP, mirrors cabi.zig's prism_tree_key)" {
+    const et = prism.enix_term;
+    var base = prism.TextBlock.init("BASE");
+    const root = &base.control;
+
+    var hit_count: u32 = 0;
+    const Overlay = struct {
+        var hits: *u32 = undefined;
+        fn onKey(_: *prism.Control, k: u21) bool {
+            hits.* += 1;
+            return k == et.Key.esc; // consume Escape only — the popup-dismiss shape (repl.zig:353)
+        }
+    };
+    Overlay.hits = &hit_count;
+    var ovr = prism.TextBlock.init("OVR");
+    ovr.control.on_key = Overlay.onKey;
+
+    const w: u16 = 10;
+    const h: u16 = 3;
+    var front = try prism.Surface.init(testing.allocator, w, h);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, w, h);
+    defer back.deinit(testing.allocator);
+
+    var layer = prism.OverlayLayer{};
+    _ = try layer.push(&ovr.control, .{ .x = 0, .y = 1, .w = 4, .h = 1 });
+
+    var force_full: bool = true;
+    // A lone Escape byte, then a genuine `.idle` (resolves it via `Decoder.flush()`, NOT the `.quit`/EOF
+    // path a plain FakeIo would take) — this is what actually routes the key through `enixRouteKey`.
+    var io_state = ScriptedIo{
+        .plan = &.{
+            .{ .byte = et.Key.esc },
+            .idle,
+            .quit, // the outer loop's next top-of-loop read ends the test
+        },
+    };
+
+    try runEnixTerminal(root, .{
+        .width = w,
+        .height = h,
+        .overlay = &layer,
+        .enix_terminal = .{
+            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    });
+
+    // Without the fix, `enixRouteKey` never consults the overlay at all: Escape falls straight to the
+    // (unfocused, empty) FocusRing, is never consumed, and the loop quits WITHOUT the overlay's on_key
+    // ever firing.
+    try testing.expectEqual(@as(u32, 1), hit_count);
+}
+
 test "enixRouteKey: Escape is offered to the focused control FIRST — a control that consumes it (e.g. a popup dismiss) is NOT a quit (RISK-2)" {
     const et = prism.enix_term;
     var a = prism.TextBlock.init("a");
@@ -1230,7 +1382,7 @@ test "enixRouteKey: Escape is offered to the focused control FIRST — a control
             return k == et.Key.esc; // consume Escape only, same shape a popup-open Repl has
         }
     }.h;
-    try testing.expect(enixRouteKey(&ring, et.Key.esc, false)); // consumed ⇒ true ⇒ caller keeps looping
+    try testing.expect(enixRouteKey(&ring, et.Key.esc, false, null)); // consumed ⇒ true ⇒ caller keeps looping
 
     // The SAME control declining Escape (the popup-closed / no-popup shape, repl.zig's own "Escape not
     // consumed (passes to FocusRing)" test) falls through to the quit path unchanged.
@@ -1239,13 +1391,13 @@ test "enixRouteKey: Escape is offered to the focused control FIRST — a control
             return false;
         }
     }.h;
-    try testing.expect(!enixRouteKey(&ring, et.Key.esc, false)); // not consumed ⇒ false ⇒ caller quits
+    try testing.expect(!enixRouteKey(&ring, et.Key.esc, false, null)); // not consumed ⇒ false ⇒ caller quits
 
     // No `on_key` at all (the common case: most apps never wire one) — FocusRing.handleKey's own
     // `if (f.on_key) |h| return h(f, key); return false;` — still quits, matching every consumer
     // before this fix (prismtui, prismsh's Repl-without-a-popup).
     a.control.on_key = null;
-    try testing.expect(!enixRouteKey(&ring, et.Key.esc, false));
+    try testing.expect(!enixRouteKey(&ring, et.Key.esc, false, null));
 }
 
 test "Decoder: a lone Escape with NO flush() call stays PENDING forever — the decoder-level proof of why readByte's idle (null) signal is load-bearing (BUG-1)" {

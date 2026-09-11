@@ -60,7 +60,37 @@ pub const RunOptions = struct {
     /// `set_focus` mid-run freeing the array this loop's local ring still pointed at (use-after-free).
     /// `null` (default): unchanged historical behavior — build a local ring from `focus_items`.
     ring: ?*prism.FocusRing = null,
+    /// The overlay/z-layer (`render/overlay.zig`'s `OverlayLayer`) floating above the main tree — a
+    /// ContextMenu cascade, a Popup, the Repl completion popup. `null` (default): no overlay support,
+    /// unchanged historical behavior. When set:
+    ///   - composited over the base render every frame the base repaints (mirrors the C ABI headless
+    ///     seam's "main tree, then overlays on top" order, `cabi.zig`'s `prism_tree_layout`/`_frame`);
+    ///   - `OverlayLayer.dirty` (set by `push`/`pop`/`remove`/`clear`) forces a full base repaint even
+    ///     when the main tree is otherwise idle, so an open/close is never left with stale pixels — the
+    ///     exact `overlay_dirty` → `Scheduler.invalidateAll` fold `01M1TT62Z` established in `cabi.zig`,
+    ///     read-and-cleared here the same way;
+    ///   - the topmost entry's `Control.on_key` (when wired) gets first crack at every key BEFORE this
+    ///     loop's own default routing (`ring.handleKey` / the arrows→focus-move mapping) — mirrors
+    ///     `prism_tree_key`'s "overlay top first" rule, and sits AFTER `RunOptions.on_key` (the host's
+    ///     own highest-priority hook, unaffected by this field) — additive/inert for any overlay entry
+    ///     that doesn't wire a generic `on_key` (ContextMenu/Popup/CompletionPopup drive their own
+    ///     bespoke key API from the HOST's `on_key` hook instead, same as the C ABI's own comment notes).
+    /// (01M28K3PP: `prism_tree_run` never composited `tree.overlay` before this — an overlay pushed
+    /// through the C ABI rendered only in the headless seam, never in a real terminal run.)
+    overlay: ?*prism.OverlayLayer = null,
 };
+
+/// Topmost-overlay-first key routing (mirrors `cabi.zig`'s `prism_tree_key`): if `overlay` is set, has
+/// an open entry, and that entry wired a generic `Control.on_key`, offer it the key first. Returns
+/// true iff consumed. A no-op (`false`) when `overlay` is null, empty, or the top entry doesn't wire
+/// `on_key` (ContextMenu et al. route through the host's own `RunOptions.on_key` instead — see that
+/// field's doc).
+fn overlayFirst(overlay: ?*prism.OverlayLayer, key: u21) bool {
+    const layer = overlay orelse return false;
+    const top = layer.top() orelse return false;
+    const h = top.on_key orelse return false;
+    return h(top, key);
+}
 
 /// Drive an interactive app to quit. Owns the terminal (raw mode + alt-screen), then loops:
 /// lay-out→render→minimal-diff→present→swap over `root` (only when something is dirty — an idle tick
@@ -114,9 +144,28 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
             force_full = true;
         }
 
+        // 01M28K3PP: an overlay push/pop/remove/clear since the last frame does NOT dirty the main
+        // tree (the entry isn't one of `root`'s children), so left alone it would leave STALE overlay
+        // pixels in `back` (open: never painted; close: never erased) — fold it into the SAME
+        // dirty-frame contract instead of a second repaint path, exactly like `cabi.zig`'s
+        // `prism_tree_frame` does for the headless seam: force a full repaint, and the composite below
+        // then always fires exactly when it needs to.
+        if (opts.overlay) |layer| {
+            if (layer.dirty) {
+                sched.invalidateAll();
+                layer.dirty = false;
+            }
+        }
+
         // The scheduler renders into `back` only if something's dirty; an idle tick paints nothing and
         // we skip the diff + present entirely (no per-tick relayout when the UI is quiescent).
-        if (sched.frame(&back, .{ .x = 0, .y = 0, .w = term.w, .h = term.h }) or force_full) {
+        const painted = sched.frame(&back, .{ .x = 0, .y = 0, .w = term.w, .h = term.h });
+        // Composite the overlay stack (if any) over the freshly-rendered base — the SAME "main tree,
+        // then overlays on top" order `OverlayLayer.render`'s own doc comment mandates, and only when
+        // `back` was actually just (re)rendered (a `force_full`-without-`painted` present below reuses
+        // whatever `back` already held from the LAST successful frame, overlay pixels included).
+        if (painted) if (opts.overlay) |layer| layer.render(&back, sched.ctx);
+        if (painted or force_full) {
             if (force_full) {
                 term.present("\x1b[2J");
                 @memset(front.cells, .{}); // diff against a blank front ⇒ everything repaints
@@ -147,6 +196,7 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
                     if (opts.on_key) |hk| {
                         if (hk(opts.key_ctx, key)) continue;
                     }
+                    if (overlayFirst(opts.overlay, key)) continue; // 01M28K3PP: overlay top before the ring
                     _ = ring.handleKey(key);
                 },
                 .pending => {
@@ -165,6 +215,7 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
                         if (opts.on_key) |hk| {
                             if (hk(opts.key_ctx, prism.enix_term.Key.esc)) continue;
                         }
+                        if (overlayFirst(opts.overlay, prism.enix_term.Key.esc)) continue; // 01M28K3PP
                         if (ring.handleKey(prism.enix_term.Key.esc)) continue;
                         break; // nothing claimed it ⇒ quit
                     };
@@ -188,6 +239,7 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
                                         if (opts.on_key) |hk| {
                                             if (hk(opts.key_ctx, key)) break;
                                         }
+                                        if (overlayFirst(opts.overlay, key)) break; // 01M28K3PP
                                         if (key == prism.enix_term.Key.up or key == prism.enix_term.Key.left) {
                                             ring.move(-1); // Up / Left ⇒ previous control
                                         } else if (key == prism.enix_term.Key.down or key == prism.enix_term.Key.right) {
