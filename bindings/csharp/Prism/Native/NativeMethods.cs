@@ -27,7 +27,7 @@ internal static unsafe partial class NativeMethods
 
     /// <summary>prism_c.h's PRISM_ABI_MAJOR — the major version this binding was written against.
     /// prism_abi_version() packs (major &lt;&lt; 16) | minor; only major is gated (c-abi.md §10a).</summary>
-    public const uint AbiMajor = 1u;
+    public const uint AbiMajor = 2u;
 
     /// <summary>The native library's reported minor version, read once at first use. This binding does
     /// not currently probe any optional newer-minor symbol, so it is exposed for callers/diagnostics
@@ -161,6 +161,12 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     public static partial int prism_propertygrid_on_commit(nint c, delegate* unmanaged[Cdecl]<nint, uint, byte*, nuint, nint, void> fn);
+
+    /// <summary>ABI major 2 (c-abi.md §4a): push one string into a variable-count-result sink from inside
+    /// the one callback that received it. Copies `ptr[..len]` in immediately (never a borrowed pointer
+    /// past this call).</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_strsink_push(nint sink, byte* ptr, nuint len);
 
     // ── controls (slice 1 + new) — GENERATED, see Generated/NativeMethods.Generated.cs ────────────
 

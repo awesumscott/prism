@@ -42,15 +42,25 @@ pub export fn prism_treeview_new(t: ?*cabi.PrismTree, nodes: ?[*]const PrismTree
         return null;
     }
     const descs = if (nodes) |p| p[0..nodes_n] else &[_]PrismTreeNodeDesc{};
+    // 01M28K41M: align with the strict §3a rule every recursive descriptor shares (ContextMenu's cascade,
+    // c-abi.md §9b, is the other consumer) -- `rows[0].depth == 0` and each row at most one deeper than
+    // its predecessor -- checked in ONE pass up front rather than this parse's own former two-direction
+    // laxness (a nonzero first-row depth taken as the root level; a child group allowed to jump more than
+    // one level). A malformed sequence is now PRISM_ERR_ARG before `buildForest` ever runs, not just when
+    // it happens to strand rows the old `start != descs.len` check could catch.
+    if (!cabi.checkDepthSeq(PrismTreeNodeDesc, descs, "depth")) {
+        tree.last_error = cabi.PRISM_ERR_ARG;
+        return null;
+    }
     var start: usize = 0;
-    const roots = buildForest(tree, descs, &start, if (descs.len > 0) descs[0].depth else 0) catch {
+    const roots = buildForest(tree, descs, &start, 0) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    // R3 (01M1TAHM6C): a malformed depth sequence (e.g. [0,2,1] -- a jump that skips a level) makes
-    // `buildForest`'s recursion stop consuming rows it can't fit anywhere, silently DROPPING the rest of
-    // `descs` rather than erroring -- `start` short of `descs.len` here is exactly that signature, for
-    // ANY malformed sequence, not just this one example.
+    // R3 (01M1TAHM6C): belt-and-suspenders, now that checkDepthSeq's up-front pass already guarantees a
+    // valid sequence is a well-formed pre-order forest by construction (c-abi.md §3a) -- `buildForest`
+    // should always consume every row for such a sequence, so this should be unreachable, but it costs
+    // nothing to keep as the real guard against a hole in that proof rather than trusting it unchecked.
     if (start != descs.len) {
         tree.last_error = cabi.PRISM_ERR_ARG;
         return null;

@@ -5,6 +5,7 @@
         public nuint label_len;
         public ushort cap;
         public byte is_separator;
+        public byte depth;
     }
 
     [LibraryImport(LibraryName)]
@@ -21,4 +22,13 @@
 
     [LibraryImport(LibraryName)]
     public static partial int prism_contextmenu_highlight(nint c, uint* outIndex);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_contextmenu_open(nint c, ushort ax, ushort ay);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_contextmenu_open_submenu(nint c, ushort* caps, nuint n);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_contextmenu_close_submenu(nint c);
 

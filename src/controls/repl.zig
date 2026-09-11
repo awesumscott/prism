@@ -99,10 +99,11 @@ pub fn ReplTyped(
         /// `null` return (or returning an empty slice) means no output.
         on_eval: ?*const fn (*Control, cmd: []const u8, ctx: ?*anyopaque) ?[]const u8 = null,
 
-        /// Suffix-completion hook (seam 1): given the current input prefix, return a suffix to
-        /// append inline (or null / empty to do nothing).  Fires on Tab when the popup seam is not
-        /// wired.  If both seams are set, the popup seam takes priority.
-        on_complete: ?*const fn (prefix: []const u8) ?[]const u8 = null,
+        /// Suffix-completion hook (seam 1): given `(*Control, prefix, ctx)` — `on_eval`'s own shape, so a
+        /// C ABI trampoline can find its owning node (01M28K4A8) — return a suffix to append inline (or
+        /// null / empty to do nothing).  Fires on Tab when the popup seam is not wired.  If both seams
+        /// are set, the popup seam takes priority.
+        on_complete: ?*const fn (*Control, prefix: []const u8, ctx: ?*anyopaque) ?[]const u8 = null,
 
         // ── popup-completion seam (seam 2) ───────────────────────────────────────────────────────────
         //
@@ -122,9 +123,10 @@ pub fn ReplTyped(
         /// Caller-owned `OverlayLayer` the popup is pushed into.  Null = popup seam off.
         popup_layer: ?*OverlayLayer = null,
 
-        /// Returns the candidate strings for the current input prefix (popup seam).  The returned
-        /// slice must be stable for the lifetime of the popup (caller-owned, not copied).
-        on_candidates: ?*const fn (prefix: []const u8) ?[]const []const u8 = null,
+        /// Returns the candidate strings for the current input prefix (popup seam) — `(*Control, prefix,
+        /// ctx)`, `on_eval`'s own shape (01M28J4W2).  The returned slice must be stable for the lifetime
+        /// of the popup (caller-owned, not copied).
+        on_candidates: ?*const fn (*Control, prefix: []const u8, ctx: ?*anyopaque) ?[]const []const u8 = null,
 
         // ── out_sig (reactive output carrier) ────────────────────────────────────────────────────────
         //
@@ -378,7 +380,7 @@ pub fn ReplTyped(
                 '\t' => { // Tab — completion (popup seam takes priority over suffix seam)
                     // ── popup seam ────────────────────────────────────────────────────────────────
                     if (self.on_candidates != null and self.popup != null and self.popup_layer != null) {
-                        const candidates_opt = self.on_candidates.?(self.console.inputSlice());
+                        const candidates_opt = self.on_candidates.?(&self.control, self.console.inputSlice(), self.control.ctx);
                         if (candidates_opt) |candidates| {
                             if (candidates.len > 0) {
                                 const p = self.popup.?;
@@ -409,7 +411,7 @@ pub fn ReplTyped(
                     }
                     // ── suffix seam ───────────────────────────────────────────────────────────────
                     if (self.on_complete) |complete| {
-                        if (complete(self.console.inputSlice())) |suffix| {
+                        if (complete(&self.control, self.console.inputSlice(), self.control.ctx)) |suffix| {
                             if (suffix.len > 0) {
                                 // Append the suffix to the console's input.
                                 var remaining = suffix;
@@ -609,7 +611,7 @@ test "Repl: history ring wraps — oldest overwritten" {
 
 test "Repl: Tab completion appends suffix" {
     const completeFn = struct {
-        fn f(prefix: []const u8) ?[]const u8 {
+        fn f(_: *Control, prefix: []const u8, _: ?*anyopaque) ?[]const u8 {
             if (std.mem.startsWith(u8, "hello", prefix)) return "hello"[prefix.len..];
             return null;
         }
@@ -721,12 +723,12 @@ test "Repl: Backspace in input works through delegation" {
 // Fixed candidate list stable for the lifetime of the test (satisfies the caller-owned contract).
 const popup_test_candidates = [_][]const u8{ "alpha", "beta", "gamma" };
 
-fn candidatesFn(prefix: []const u8) ?[]const []const u8 {
+fn candidatesFn(_: *Control, prefix: []const u8, _: ?*anyopaque) ?[]const []const u8 {
     _ = prefix;
     return &popup_test_candidates;
 }
 
-fn noCandidatesFn(prefix: []const u8) ?[]const []const u8 {
+fn noCandidatesFn(_: *Control, prefix: []const u8, _: ?*anyopaque) ?[]const []const u8 {
     _ = prefix;
     return null; // no candidates for this prefix
 }
@@ -840,7 +842,7 @@ test "Repl popup seam: Esc closes popup without changing input" {
 
 test "Repl popup seam: suffix seam still works when popup fields are not wired" {
     const completeFn = struct {
-        fn f(prefix: []const u8) ?[]const u8 {
+        fn f(_: *Control, prefix: []const u8, _: ?*anyopaque) ?[]const u8 {
             if (std.mem.startsWith(u8, "world", prefix)) return "world"[prefix.len..];
             return null;
         }
@@ -879,7 +881,7 @@ test "Repl popup seam: closePopup is a no-op when no popup is wired" {
 
 test "Repl popup seam: popup seam takes priority over suffix seam on Tab" {
     const completeFn = struct {
-        fn f(prefix: []const u8) ?[]const u8 {
+        fn f(_: *Control, prefix: []const u8, _: ?*anyopaque) ?[]const u8 {
             _ = prefix;
             return "suffix_result"; // would fire if popup seam is off
         }

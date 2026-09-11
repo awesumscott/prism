@@ -1,6 +1,7 @@
 /* ── Repl (class B hand adapter, 01M1ST0DP) — ReplTyped(64, 256, 256, 50, 256) ────────────────────────
- * on_eval landed 01M1SZMYSK (prism_eval_fn). STILL OMITTED: the popup-completion seam (needs an
- * OverlayLayer C ABI surface that doesn't exist). See tools/frozen/repl.zig.txt's header comment. ───── */
+ * on_eval landed 01M1SZMYSK (prism_eval_fn). The popup-completion seam (01M28J4W2) is REPL-OWNED: the
+ * library allocates its own CompletionPopup on the first prism_repl_on_candidates registration and wires
+ * it directly into the tree's overlay. See tools/frozen/repl.zig.txt's header comment. ─────────────── */
 PrismControl* prism_repl_new(PrismTree* t);
 int32_t       prism_repl_append(PrismControl* c, const uint8_t* ptr, size_t len);
 int32_t       prism_repl_appendline(PrismControl* c, const uint8_t* ptr, size_t len);
@@ -11,4 +12,17 @@ int32_t       prism_repl_get_hist(PrismControl* c, uint32_t index, const uint8_t
 int32_t       prism_repl_bind_output(PrismControl* c, PrismSignal* str_sig);  /* OUTBOUND: set to the last submitted command */
 int32_t       prism_repl_unbind_output(PrismControl* c);
 int32_t       prism_repl_on_eval(PrismControl* c, prism_eval_fn fn);
+/* Wire (non-NULL) or unwire (NULL) the popup-completion seam: non-NULL allocates (once) + wires a
+ * Repl-owned CompletionPopup into the tree's overlay; NULL unwires (closing an open popup). */
+int32_t       prism_repl_on_candidates(PrismControl* c, prism_strlist_fn fn);
+/* The Repl-owned popup's handle (adopt it once). PRISM_ERR_STATE while the seam is unwired. */
+PrismControl* prism_repl_popup(PrismControl* c);
+/* Suffix completion: one string via prism_eval_fn's out-buffer convention. A SEPARATE slot from
+ * prism_repl_on_eval -- on_eval fires on submit, on_complete on Tab (when the popup seam is unwired). */
+int32_t       prism_repl_on_complete(PrismControl* c, prism_eval_fn fn);
+/* Route one key through the control's own on_key directly (mirrors prism_treeview_key) -- prism_tree_key's
+ * generic FocusRing routing hard-codes Tab/Shift-Tab as focus-cycle keys and never reaches a focused
+ * control at all, so Tab-driven completion (either seam) needs this to be drivable without a real
+ * terminal loop's raw-key routing. */
+int32_t       prism_repl_key(PrismControl* c, uint32_t key, uint8_t* out_consumed);
 

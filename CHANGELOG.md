@@ -10,6 +10,58 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 
 ## 2026-09-11
 
+- **ABI major 2: ContextMenu's submenu cascade, TreeView's strict §3a depth rule, and Repl's
+  popup/suffix completion seams** (01M28J4MT/01M28K41M/01M28J4W2/01M28K4A8; c-abi.md §3a/§4a/§9b) —
+  the three consumers `01M1TT62Z`'s OverlayLayer primitive was left open for. `PRISM_ABI_MAJOR` 1→2,
+  `PRISM_ABI_MINOR` reset to 0 (the header's own versioning rule: a major bump starts a new
+  compatibility line).
+  - **§3a, ONE depth-sequence rule, shared.** `cabi.checkDepthSeq` (`rows[0].depth == 0`, each row at
+    most one deeper than its predecessor) replaces TreeView's own former two-direction-lax inline
+    check (a nonzero first-row depth taken as the root level; a child group allowed to jump more than
+    one level) and is reused by ContextMenu's cascade — the same encoding, one implementation.
+  - **ContextMenu cascade.** `PrismMenuItemDesc` gains `depth`: one flat §3a array carries the WHOLE
+    menu tree at every nesting level, rebuilt into the cap-carrying `Item.sub_items` tree
+    (`buildMenuLevel`, mirroring `treeview.zig.txt`'s `buildForest`) with each row's cap
+    PRE-attenuated against its already-attenuated parent at construction (equivalent to the core
+    `attenuateChildCap`'s "re-applies at each open" contract for a tree that never mutates after
+    construction). `prism_contextmenu_open(c, ax, ay)` pushes a ROOT at `rectFor`'s anchored rect;
+    `prism_contextmenu_open_submenu(c, caps, n)` opens the highlighted branch's child — ONE Node per
+    branch row, lazily allocated and REUSED (re-`initInPlace`'d) on every re-open, same handle every
+    time; `prism_contextmenu_close_submenu(c)` closes the cascade opened from `c`, recursively.
+    `on_invoke` stays root-only (`PRISM_ERR_STATE` on a cascade child) and reports a fired leaf's §3a
+    flat index at any depth. `context_menu.zig`'s `Item.selectable` made `pub` (the cabi adapter needs
+    it; was module-private). C#: `MenuItem.Children`, flattened exactly like `TreeView.Flatten`;
+    `ContextMenu.Open`/`OpenSubmenu`/`CloseSubmenu`, the last caching child wrappers by native handle so
+    the SAME managed object comes back for the SAME branch.
+  - **Repl's popup seam is REPL-OWNED, not caller-supplied** (Rejected in c-abi.md: the Repl rewrites
+    a popup's `candidates`/`ctx`/`on_accept` every Tab, so a caller's own registration would silently
+    die). `prism_repl_on_candidates(c, prism_strlist_fn)` allocates a `CompletionPopup` Node once and
+    wires `repl.popup`/`repl.popup_layer` straight to `&tree.overlay`; `prism_repl_popup(c)` adopts its
+    handle. Candidates cross through the NEW §4a `PrismStrSink` convention — `prism_strsink_push`
+    copies each string in from inside the one callback that received the sink; a 0 return or any
+    failed push discards the whole list (`cabi.StrSinkNode`, tree-owned, reused across calls, freed
+    with the tree). `prism_completionpopup_on_accept` is `PRISM_ERR_STATE` on a Repl-owned popup (the
+    seam owns that hook). `prism_repl_on_complete(c, prism_eval_fn)` is the suffix seam, reusing
+    `on_eval`'s out-buffer convention on its OWN `complete_cb` slot (a separate hook that happens to
+    share a wire shape). Both seams needed the core `Repl.on_candidates`/`on_complete` hooks migrated
+    to `(*Control, prefix, ctx)` — `on_eval`'s own shape, so a C trampoline can find its node — fixing
+    every in-tree caller (`user/prismsh.zig`'s `completeWord`). `prism_repl_key(c, key, out_consumed)`
+    (new, mirrors `prism_treeview_key`): `prism_tree_key`'s generic `FocusRing` hard-codes Tab/Shift-Tab
+    as focus-cycle keys and NEVER reaches a focused control at all (`FocusRing.handleKey`), so
+    Tab-driven completion needed a per-control key export the same way TreeView already does;
+    `prism_tree_key` and `prism_repl_key` both now compare the overlay stack before/after their call
+    and set `overlay_dirty` themselves (repl.zig's Tab handler pushes/pops through the core
+    `OverlayLayer` API directly, bypassing the tracked `prism_tree_overlay_push`/`_pop` exports — c-abi.md
+    §9b's "no control is trusted to raise it" rule, now covering this path too). C#:
+    `Repl.OnCandidates`/`Popup`/`OnComplete`/`SendKey`; `CompletionPopup.AdoptReplOwned` wraps an
+    existing handle rather than constructing a new one.
+  - 22 new Zig host-unit tests (`cabi_test.zig`: 3 TreeView §3a rejections, 6 ContextMenu cascade +
+    attenuation + rejection cases, 2 `PrismStrSink` push/discard-window tests, 3 Repl
+    candidates/complete/key tests) + 4 new C# xunit tests (`ClassCRemainderTests.cs`: a 3-level
+    cascade + reopen-same-handle, `MenuItem.Children` flatten, `Repl.OnCandidates` wiring/adoption,
+    `Repl.OnComplete` end-to-end). Gate: `zig build test` 1605/1605 (was 1591) + `cabi-check` PASS,
+    `x86_64-windows-gnu` cross-build clean, `dotnet test bindings/csharp/Prism.Tests` 63/63 (was 59),
+    repo-root `make build` clean (Repl/prismsh are kernel-side consumers).
 - **The OverlayLayer C surface lands** (01M1TT62Z; c-abi.md §9a). `prism_tree_overlay_push/pop/
   is_empty/top/hit_test` give a C caller the same "float a control subtree ABOVE the main tree,
   hit-tested first" primitive `render/overlay.zig`'s `OverlayLayer` gives Zig — a fixed

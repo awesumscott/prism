@@ -122,6 +122,26 @@ pub const Node = struct {
     // unwraps it -- sound because `eval_cb` (and therefore this trampoline) is only ever
     // non-null on a `.repl` node.
     eval_out_buf: ?[]u8 = null,
+    // New in ABI major 2 (01M28J4W2/01M28K4A8): Repl's popup seam. `strlist_cb`/`candidates_sink`
+    // parallel `eval_cb`'s own pattern (a §4a PrismStrSink instead of an out-buffer);
+    // `complete_cb` is a SEPARATE prism_eval_fn slot from `eval_cb` (on_complete vs on_eval are two
+    // different hooks that happen to share one wire shape) so both can be wired simultaneously.
+    strlist_cb: ?cabi.PrismStrListFn = null,
+    candidates_sink: ?*cabi.StrSinkNode = null,
+    complete_cb: ?cabi.PrismEvalFn = null,
+    // A Repl-owned CompletionPopup Node (allocated once, on the first prism_repl_on_candidates
+    // registration) -- `popup_node` on the .repl node points AT it; `repl_owned_popup` on the
+    // .completionpopup node itself so prism_completionpopup_on_accept can refuse a caller trying
+    // to steal its accept hook (the seam owns it -- c-abi.md §9b).
+    popup_node: ?*Node = null,
+    repl_owned_popup: bool = false,
+    // New in ABI major 2 (01M28J4MT): ContextMenu's submenu cascade. One child Node per branch
+    // row in THIS level's own `items` (local index, lazily allocated on first open, reused on every
+    // re-open -- c-abi.md §9b); `cm_is_cascade_child` marks a Node this file allocated as a child
+    // (never returned from prism_contextmenu_new), so prism_contextmenu_open/on_invoke can refuse
+    // it (PRISM_ERR_STATE) the way the doc requires.
+    cm_children: []?*Node = &.{},
+    cm_is_cascade_child: bool = false,
     str_buf: std.ArrayListUnmanaged(u8) = .empty,
     name_buf: std.ArrayListUnmanaged(u8) = .empty,
     id_buf: std.ArrayListUnmanaged(u8) = .empty,
@@ -2524,12 +2544,21 @@ pub export fn prism_console_on_submit(c: ?*cabi.PrismControl, fn_: ?cabi.PrismSt
     return cabi.PRISM_OK;
 }
 // ── Repl (class B, 01M1ST0DP) — ReplTyped(64, 256, 256, 50, 256), the barrel default ──────────────────
-// `on_eval` (`?*const fn(*Control, cmd: []const u8, ctx) ?[]const u8`) landed 01M1SZMYSK via the new
-// `prism_eval_fn` out-buffer convention (cabi.zig's `PrismEvalFn`/`onEvalTrampoline` doc). The
-// popup-completion seam (`on_complete`/`on_candidates`/`popup`/`popup_layer`) is STILL not built — it
-// needs a caller-owned `CompletionPopup` + `OverlayLayer` pair, and no C ABI surface for `OverlayLayer`
-// exists at all (the same gap ContextMenu's submenu cascade hits) — filed, not invented unreviewed
-// (CLAUDE.md "defers are Scott's call").
+// `on_eval` (`?*const fn(*Control, cmd: []const u8, ctx) ?[]const u8`) landed 01M1SZMYSK via the
+// `prism_eval_fn` out-buffer convention (cabi.zig's `PrismEvalFn`/`onEvalTrampoline` doc).
+//
+// The popup-completion seam (01M28J4W2, c-abi.md §9b) is now REPL-OWNED, not caller-supplied (Rejected:
+// "a caller-supplied CompletionPopup" -- the Repl rewrites the popup's candidates/ctx/on_accept every Tab,
+// so a caller's own registration on it would silently die). `prism_repl_on_candidates` allocates the
+// `CompletionPopup` Node ONCE (on the first registration) and wires `repl.popup`/`repl.popup_layer` to it
+// + `&tree.overlay` directly (the OverlayLayer C surface, 01M1TT62Z, that this seam was blocked on). The
+// candidates themselves cross through the §4a `PrismStrSink` convention (`cabi.onCandidatesTrampoline`) --
+// `CompletionPopup.candidates` borrows the sink's committed storage, which the core Repl only re-fires
+// on Tab while the popup is CLOSED (repl.zig's onKey), so it is never rewritten while borrowed.
+//
+// The suffix seam (`on_complete`, 01M28K4A8) reuses `prism_eval_fn`'s shape verbatim (one string bounded
+// by a cap the callee sees) via its OWN Node scratch field (`complete_cb`), separate from `eval_cb` since
+// on_eval and on_complete are two different hooks that only happen to share one wire shape.
 pub export fn prism_repl_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     const node = tree.arena.allocator().create(Node) catch {
@@ -2620,6 +2649,96 @@ pub export fn prism_repl_on_eval(c: ?*cabi.PrismControl, fn_: ?cabi.PrismEvalFn)
     if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
     node.eval_cb = fn_;
     node.body.repl.on_eval = if (fn_ != null) cabi.onEvalTrampoline else null;
+    return cabi.PRISM_OK;
+}
+
+/// Wire (non-NULL) or unwire (NULL) the popup-completion seam. Wiring allocates a Repl-owned
+/// `CompletionPopup` Node + a `cabi.StrSinkNode` on FIRST registration only (both arena-owned, reused
+/// forever after); unwiring closes an open popup (if any) and detaches the seam, leaving both allocated
+/// for a later re-wire. `overlay_dirty` is set iff the popup was actually open at the moment of unwiring
+/// (the before/after overlay-count compare every cascade export uses, c-abi.md §9b).
+pub export fn prism_repl_on_candidates(c: ?*cabi.PrismControl, fn_: ?cabi.PrismStrListFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    const tree = node.tree;
+    const before = tree.overlay.count;
+    if (fn_ != null) {
+        if (node.candidates_sink == null) {
+            const sink = tree.arena.allocator().create(cabi.StrSinkNode) catch return cabi.PRISM_ERR_OOM;
+            sink.* = .{ .alloc = tree.galloc };
+            node.candidates_sink = sink;
+        }
+        if (node.popup_node == null) {
+            const popup = tree.arena.allocator().create(Node) catch return cabi.PRISM_ERR_OOM;
+            popup.* = .{ .kind = .completionpopup, .tree = tree, .body = .{ .completionpopup = prism.CompletionPopup.init(&.{}) }, .repl_owned_popup = true };
+            cabi.seedBuiltins(popup);
+            popup.control().ctx = popup;
+            tree.node_list.append(tree.galloc, popup) catch return cabi.PRISM_ERR_OOM;
+            node.popup_node = popup;
+        }
+        node.strlist_cb = fn_;
+        node.body.repl.on_candidates = cabi.onCandidatesTrampoline;
+        node.body.repl.popup = &node.popup_node.?.body.completionpopup;
+        node.body.repl.popup_layer = &tree.overlay;
+    } else {
+        if (node.popup_node) |p| _ = tree.overlay.remove(p.control());
+        node.strlist_cb = null;
+        node.body.repl.on_candidates = null;
+        node.body.repl.popup = null;
+        node.body.repl.popup_layer = null;
+    }
+    if (tree.overlay.count != before) tree.overlay_dirty = true;
+    return cabi.PRISM_OK;
+}
+
+/// The Repl-owned popup's handle — adopt it once, before any generic `prism_tree_overlay_top`/`_hit_test`
+/// can surface it (c-abi.md §9b). `PRISM_ERR_STATE` while `prism_repl_on_candidates` has never wired the
+/// seam.
+pub export fn prism_repl_popup(c: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
+    const node = cabi.nodeOf(c) orelse return null;
+    if (node.kind != .repl) {
+        node.tree.last_error = cabi.PRISM_ERR_KIND;
+        return null;
+    }
+    const popup = node.popup_node orelse {
+        node.tree.last_error = cabi.PRISM_ERR_STATE;
+        return null;
+    };
+    node.tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(popup);
+}
+
+/// The suffix-completion seam — reuses `prism_eval_fn`'s shape (c-abi.md §9b): one string bounded by a
+/// cap the callee sees. A SEPARATE Node slot from `prism_repl_on_eval`'s (`complete_cb`, not `eval_cb`):
+/// on_eval fires on submit, on_complete fires on Tab (when the popup seam is unwired) — two different
+/// hooks that only happen to share one wire shape.
+pub export fn prism_repl_on_complete(c: ?*cabi.PrismControl, fn_: ?cabi.PrismEvalFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    node.complete_cb = fn_;
+    node.body.repl.on_complete = if (fn_ != null) cabi.onCompleteTrampoline else null;
+    return cabi.PRISM_OK;
+}
+
+/// Route one key through the control's OWN `on_key` directly -- mirrors `prism_treeview_key` (same
+/// rationale: `prism_tree_key`'s generic FocusRing routing hard-codes Tab/Shift-Tab as focus-cycle keys
+/// (`FocusRing.handleKey`) and NEVER forwards them to the focused control at all, so Tab-driven
+/// completion (both seams) is unreachable through the generic seam without first wiring
+/// `prism_tree_set_focus` AND still losing every Tab to the ring). Exposed for the SAME reason the
+/// headless seam exists: a caller (a C# test, a non-terminal host) drives Repl's own key handling
+/// directly.
+pub export fn prism_repl_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    const k = std.math.cast(u21, key) orelse return cabi.PRISM_ERR_ARG;
+    // Tab (popup seam) pushes/removes the Repl-owned popup through the core Zig OverlayLayer API
+    // DIRECTLY (repl.zig's onKey), bypassing the exports that set overlay_dirty themselves (c-abi.md
+    // §9b: "every export that can reach a control's own overlay calls ... compares the stack before and
+    // after"). This is the one export that can actually trigger that path today.
+    const before = node.tree.overlay.count;
+    const consumed = node.control().on_key.?(node.control(), k);
+    if (node.tree.overlay.count != before) node.tree.overlay_dirty = true;
+    if (out_consumed) |o| o.* = @intFromBool(consumed);
     return cabi.PRISM_OK;
 }
 // ── RadioButton (class D, 01M1ST0E4) ────────────────────────────────────────────────────────────────
@@ -2927,15 +3046,25 @@ pub export fn prism_treeview_new(t: ?*cabi.PrismTree, nodes: ?[*]const PrismTree
         return null;
     }
     const descs = if (nodes) |p| p[0..nodes_n] else &[_]PrismTreeNodeDesc{};
+    // 01M28K41M: align with the strict §3a rule every recursive descriptor shares (ContextMenu's cascade,
+    // c-abi.md §9b, is the other consumer) -- `rows[0].depth == 0` and each row at most one deeper than
+    // its predecessor -- checked in ONE pass up front rather than this parse's own former two-direction
+    // laxness (a nonzero first-row depth taken as the root level; a child group allowed to jump more than
+    // one level). A malformed sequence is now PRISM_ERR_ARG before `buildForest` ever runs, not just when
+    // it happens to strand rows the old `start != descs.len` check could catch.
+    if (!cabi.checkDepthSeq(PrismTreeNodeDesc, descs, "depth")) {
+        tree.last_error = cabi.PRISM_ERR_ARG;
+        return null;
+    }
     var start: usize = 0;
-    const roots = buildForest(tree, descs, &start, if (descs.len > 0) descs[0].depth else 0) catch {
+    const roots = buildForest(tree, descs, &start, 0) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    // R3 (01M1TAHM6C): a malformed depth sequence (e.g. [0,2,1] -- a jump that skips a level) makes
-    // `buildForest`'s recursion stop consuming rows it can't fit anywhere, silently DROPPING the rest of
-    // `descs` rather than erroring -- `start` short of `descs.len` here is exactly that signature, for
-    // ANY malformed sequence, not just this one example.
+    // R3 (01M1TAHM6C): belt-and-suspenders, now that checkDepthSeq's up-front pass already guarantees a
+    // valid sequence is a well-formed pre-order forest by construction (c-abi.md §3a) -- `buildForest`
+    // should always consume every row for such a sequence, so this should be unreachable, but it costs
+    // nothing to keep as the real guard against a hole in that proof rather than trusting it unchecked.
     if (start != descs.len) {
         tree.last_error = cabi.PRISM_ERR_ARG;
         return null;
@@ -3254,28 +3383,99 @@ pub export fn prism_breadcrumb_activate(c: ?*cabi.PrismControl, index: u32, caps
     }
     return cabi.PRISM_OK;
 }
-// ── ContextMenu (class C hand adapter, 01M1SZMYSK) — TOP LEVEL ONLY: `menu.MenuItem.action` is a
-// ctx-only `fn(ctx: ?*anyopaque) void` (no `*Control`, unlike every other action/callback shape in this
-// ABI), so a per-item fire needs its OWN small arena-allocated `{node, index}` ctx record (`cabi.IdxCtx`)
-// and a dedicated ctx-only trampoline (`cabi.contextMenuActionTrampoline`) rather than the generic action
-// slots (`ContextMenu.activate` calls `action(ctx)` directly, bypassing `Control.actions`/
-// `prism_control_invoke` entirely). Submenu CASCADE (`openSubmenu`/`closeSubmenu`, per-child cap
-// attenuation) is FILED, not built: it needs caller-owned `child`/`child_items_buf` storage plus an
-// `OverlayLayer` handle, and no C ABI surface exists for `OverlayLayer` at all today (CompletionPopup/
-// Popup's own overlay use is entirely host/Zig-side) -- exposing one submenu level is not a small
-// addition on top of this ctor, it is a second surface. `move`/`activate` (the highlight cursor + a
-// cap-checked fire on the highlighted item) are the real, tested behavior exposed here.
+// ── ContextMenu (class C hand adapter, 01M1SZMYSK; submenu cascade 01M28J4MT, c-abi.md §9b) ───────────
+// `menu.MenuItem.action` is a ctx-only `fn(ctx: ?*anyopaque) void` (no `*Control`, unlike every other
+// action/callback shape in this ABI), so a per-item fire needs its OWN small arena-allocated
+// `{node, index}` ctx record (`cabi.IdxCtx`) and a dedicated ctx-only trampoline
+// (`cabi.contextMenuActionTrampoline`) rather than the generic action slots (`ContextMenu.activate` calls
+// `action(ctx)` directly, bypassing `Control.actions`/`prism_control_invoke` entirely).
+//
+// SUBMENU CASCADE: `PrismMenuItemDesc` gains a `depth` (§3a) -- the whole menu, at every nesting level,
+// crosses as ONE flat pre-order array, rebuilt HERE into the cap-carrying `Item.sub_items` tree
+// (`buildMenuLevel`, mirroring treeview.zig.txt's `buildForest`). Every row's cap is pre-ATTENUATED
+// against its own (already-attenuated) parent branch's cap AT BUILD TIME: the core `attenuateChildCap`
+// doc says it "re-applies at each open" because the Zig API recomputes it every call rather than caching,
+// but for a tree this file builds once and never mutates, the input to that computation (parent + child's
+// OWN declared cap) never changes across opens -- so pre-computing it once here is the SAME result on
+// every subsequent open, and it means `prism_contextmenu_open_submenu` below never touches caps at all;
+// it only pushes an already-correct, already-built child.
+//
+// ONE CHILD NODE PER BRANCH ROW: `node.cm_children[local_index]` (local to THAT level's own `items`,
+// lazily allocated on first open, REUSED -- re-`initInPlace`'d, never a fresh Node -- on every re-open,
+// c-abi.md §9b "who owns a child"). `cm_is_cascade_child` marks every Node this file allocates so
+// `prism_contextmenu_open`/`_on_invoke` can refuse one (PRISM_ERR_STATE): only a Node returned from
+// `prism_contextmenu_new` is a root.
 pub const PrismMenuItemDesc = extern struct {
     label_ptr: ?[*]const u8,
     label_len: usize,
     cap: u16,
     is_separator: u8,
+    depth: u8,
 };
+
+/// Recursively rebuild one level (`depth`) of the flat `descs` array into the `sub_items` tree
+/// `ContextMenu` expects, mirroring `treeview.zig.txt`'s `buildForest` — consume every row at `depth` as
+/// a sibling, recursing on an immediately-deeper run as that sibling's children. `ctxs` is ONE
+/// arena-allocated `[items_n]IdxCtx` shared by every LEAF across every level (indexed by each row's own
+/// flat pre-order position, its identity at the boundary per §3a/§9b); a branch needs no ctx (it has no
+/// action). `parent_cap` is the DIRECT parent branch's already-attenuated cap (PUBLIC at the root, where
+/// top-level items keep their declared cap unattenuated — matching the flat, single-level construction
+/// this replaces). Returns `error.Arg` for a separator followed by a deeper row (§9b: a separator can't
+/// be a branch) or a branch with more than `PRISM_MAX_SUB_ITEMS` direct children (never a silent drop).
+fn buildMenuLevel(
+    tree: *cabi.Tree,
+    root_node: *Node,
+    ctxs: []cabi.IdxCtx,
+    descs: []const PrismMenuItemDesc,
+    start: *usize,
+    depth: u8,
+    parent_cap: prism.Cap,
+    attenuate: bool,
+) (std.mem.Allocator.Error || error{Arg})![]prism.ContextMenuItem {
+    const a = tree.arena.allocator();
+    var list: std.ArrayListUnmanaged(prism.ContextMenuItem) = .empty;
+    while (start.* < descs.len and descs[start.*].depth == depth) {
+        const d = descs[start.*];
+        const row_flat_index = start.*;
+        start.* += 1;
+        // `> depth`, never `depth + 1` (a u8 arithmetic overflow trap at depth 255) -- the pre-validated
+        // §3a sequence (`cabi.checkDepthSeq`, run once before this recurses at all) already guarantees no
+        // row jumps by more than one level, so "deeper than depth" and "exactly depth+1" coincide; reading
+        // the NEXT row's own already-valid depth value (like treeview.zig.txt's buildForest does) instead
+        // of computing one avoids the overflow entirely.
+        const is_branch = start.* < descs.len and descs[start.*].depth > depth;
+        const own_cap: prism.Cap = if (attenuate) prism.ctxAttenuateChildCap(parent_cap, d.cap) else d.cap;
+        if (d.is_separator != 0) {
+            if (is_branch) return error.Arg; // a separator can't be a branch (§9b)
+            try list.append(a, .{ .menu_item = .{ .label = "", .separator = true } });
+            continue;
+        }
+        const label = try cabi.copyToArena(tree, cabi.sliceOf(d.label_ptr, d.label_len));
+        if (is_branch) {
+            const child_depth = descs[start.*].depth; // == depth+1 given the pre-validated sequence
+            const sub_items = try buildMenuLevel(tree, root_node, ctxs, descs, start, child_depth, own_cap, true);
+            if (sub_items.len > prism.CTX_MAX_SUB_ITEMS) return error.Arg;
+            try list.append(a, .{ .menu_item = .{ .label = label }, .cap = own_cap, .sub_items = sub_items });
+        } else {
+            ctxs[row_flat_index] = .{ .node = root_node, .index = @intCast(row_flat_index) };
+            try list.append(a, .{
+                .menu_item = .{ .label = label, .action = cabi.contextMenuActionTrampoline, .ctx = &ctxs[row_flat_index] },
+                .cap = own_cap,
+            });
+        }
+    }
+    return try list.toOwnedSlice(a);
+}
 
 pub export fn prism_contextmenu_new(t: ?*cabi.PrismTree, items: ?[*]const PrismMenuItemDesc, items_n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     if (items_n > 0 and items == null) {
         tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    const descs = if (items) |p| p[0..items_n] else &[_]PrismMenuItemDesc{};
+    if (!cabi.checkDepthSeq(PrismMenuItemDesc, descs, "depth")) {
+        tree.last_error = cabi.PRISM_ERR_ARG;
         return null;
     }
     // `node` is allocated FIRST (before the menu items, which need a stable *Node to close over) --
@@ -3285,32 +3485,31 @@ pub export fn prism_contextmenu_new(t: ?*cabi.PrismTree, items: ?[*]const PrismM
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    const menu_items = tree.arena.allocator().alloc(prism.ContextMenuItem, items_n) catch {
-        tree.last_error = cabi.PRISM_ERR_OOM;
-        return null;
-    };
     const ctxs = tree.arena.allocator().alloc(cabi.IdxCtx, items_n) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
-    var i: usize = 0;
-    while (i < items_n) : (i += 1) {
-        const d = items.?[i];
-        ctxs[i] = .{ .node = node, .index = @intCast(i) };
-        if (d.is_separator != 0) {
-            menu_items[i] = .{ .menu_item = .{ .label = "", .separator = true } };
-        } else {
-            const label = cabi.copyToArena(tree, cabi.sliceOf(d.label_ptr, d.label_len)) catch {
-                tree.last_error = cabi.PRISM_ERR_OOM;
-                return null;
-            };
-            menu_items[i] = .{
-                .menu_item = .{ .label = label, .action = cabi.contextMenuActionTrampoline, .ctx = &ctxs[i] },
-                .cap = d.cap,
-            };
-        }
+    var start: usize = 0;
+    const roots = buildMenuLevel(tree, node, ctxs, descs, &start, 0, prism.PUBLIC, false) catch |err| {
+        tree.last_error = switch (err) {
+            error.OutOfMemory => cabi.PRISM_ERR_OOM,
+            error.Arg => cabi.PRISM_ERR_ARG,
+        };
+        return null;
+    };
+    // Belt-and-suspenders, mirroring treeview.zig.txt's R3 note: `checkDepthSeq` + `buildMenuLevel`'s own
+    // recursion should always fully consume a valid sequence, so this should be unreachable -- kept as
+    // the real guard against a hole in that proof rather than trusting it unchecked.
+    if (start != descs.len) {
+        tree.last_error = cabi.PRISM_ERR_ARG;
+        return null;
     }
-    node.* = .{ .kind = .contextmenu, .tree = tree, .body = .{ .contextmenu = prism.ContextMenu.init(menu_items) } };
+    const cm_children = tree.arena.allocator().alloc(?*Node, roots.len) catch {
+        tree.last_error = cabi.PRISM_ERR_OOM;
+        return null;
+    };
+    @memset(cm_children, null);
+    node.* = .{ .kind = .contextmenu, .tree = tree, .body = .{ .contextmenu = prism.ContextMenu.init(roots) }, .cm_children = cm_children };
     // Fixup (mirrors accordion.zig.txt's back-pointer fixup): ContextMenu.init's OWN `sem_nodes`/
     // `sem_kids`/`sem_actions`/`sem_names` are all self-referential (built at the LOCAL `self` init()
     // returned by value), so re-run it now that the value has settled at the REAL, stable
@@ -3328,9 +3527,157 @@ pub export fn prism_contextmenu_new(t: ?*cabi.PrismTree, items: ?[*]const PrismM
     return @ptrCast(node);
 }
 
+/// Scan the overlay for `node`'s OWN entry, returning its rect if present (needed as `subRectFor`'s
+/// `parent_rect`). Cheap: `tree.overlay.count` is bounded by `PRISM_MAX_OVERLAYS` (8).
+fn overlayRectOf(tree: *cabi.Tree, node: *Node) ?prism.Rect {
+    const c = node.control();
+    for (tree.overlay.entries[0..tree.overlay.count]) |e| {
+        if (e.control == c) return e.rect;
+    }
+    return null;
+}
+/// Which (if any) of `node`'s own `cm_children` is currently pushed into the overlay — open-state is
+/// ALWAYS derived this way, never cached (c-abi.md §9b: a generic `prism_tree_overlay_pop`, e.g. Escape
+/// routed by a host, must never desync a cached index).
+fn findOpenChild(tree: *cabi.Tree, node: *Node) ?*Node {
+    for (tree.overlay.entries[0..tree.overlay.count]) |e| {
+        for (node.cm_children) |maybe_child| {
+            if (maybe_child) |child| {
+                if (child.control() == e.control) return child;
+            }
+        }
+    }
+    return null;
+}
+/// Close whatever cascade is open FROM `node` — its own open child, and (recursively, deepest-first)
+/// everything THAT child opened. A no-op if nothing of `node`'s is open.
+fn closeCascadeFrom(tree: *cabi.Tree, node: *Node) void {
+    if (findOpenChild(tree, node)) |child| {
+        closeCascadeFrom(tree, child);
+        _ = tree.overlay.remove(child.control());
+    }
+}
+
+/// Push the ROOT menu `c` at `ContextMenu.rectFor(items, ax, ay, area)` — the library sizes it (the
+/// widest mnemonic-stripped label + the branch-glyph column) because only it can (c-abi.md §9b). Requires
+/// a completed `prism_tree_layout`/`_frame` (the render area). `PRISM_ERR_STATE` on a cascade child, on a
+/// root already in the overlay (a new anchor is never silently ignored), or before there is a render area.
+pub export fn prism_contextmenu_open(c: ?*cabi.PrismControl, ax: u16, ay: u16) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .contextmenu) return cabi.PRISM_ERR_KIND;
+    const tree = node.tree;
+    if (node.cm_is_cascade_child) return cabi.PRISM_ERR_STATE;
+    if (tree.surface == null) return cabi.PRISM_ERR_STATE;
+    const before = tree.overlay.count;
+    if (overlayRectOf(tree, node) != null) return cabi.PRISM_ERR_STATE; // already open
+    const area: prism.Size = .{ .w = tree.area.w, .h = tree.area.h };
+    const rect = prism.ContextMenu.rectFor(node.body.contextmenu.items, ax, ay, area);
+    _ = tree.overlay.push(node.control(), rect) catch return cabi.PRISM_ERR_FULL;
+    if (tree.overlay.count != before) tree.overlay_dirty = true;
+    return cabi.PRISM_OK;
+}
+
+/// Open the highlighted branch's child beside `c`'s own overlay entry (`subRectFor`), returning the
+/// child's handle — the SAME handle on every open of that branch. `PRISM_ERR_STATE`: `c` not in the
+/// overlay, the highlight isn't a selectable branch, or `c` is a NULL/wrong-kind handle (via
+/// `prism_tree_last_error`); `PRISM_ERR_DENIED`: the branch's (already-attenuated) cap isn't held;
+/// `PRISM_ERR_FULL`: `PRISM_MAX_OVERLAYS`. Opening a DIFFERENT branch of `c` first closes the cascade
+/// already open from `c`; reopening the branch already open returns its handle unchanged (no re-init).
+pub export fn prism_contextmenu_open_submenu(c: ?*cabi.PrismControl, caps: ?[*]const u16, n: usize) callconv(.c) ?*cabi.PrismControl {
+    const node = cabi.nodeOf(c) orelse return null;
+    if (node.kind != .contextmenu) {
+        node.tree.last_error = cabi.PRISM_ERR_KIND;
+        return null;
+    }
+    const tree = node.tree;
+    if (n > 0 and caps == null) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
+        return null;
+    }
+    const before = tree.overlay.count;
+    const parent_rect = overlayRectOf(tree, node) orelse {
+        tree.last_error = cabi.PRISM_ERR_STATE;
+        return null;
+    };
+    const cm = &node.body.contextmenu;
+    if (cm.highlight >= cm.items.len) {
+        tree.last_error = cabi.PRISM_ERR_STATE;
+        return null;
+    }
+    const it = cm.items[cm.highlight];
+    if (!it.selectable() or !it.isBranch()) {
+        tree.last_error = cabi.PRISM_ERR_STATE;
+        return null;
+    }
+    if (!cabi.capSetOf(caps, n).has(it.cap)) {
+        tree.last_error = cabi.PRISM_ERR_DENIED;
+        return null;
+    }
+    const slot = &node.cm_children[cm.highlight];
+    if (findOpenChild(tree, node)) |open_child| {
+        if (slot.* != null and slot.*.? == open_child) {
+            tree.last_error = cabi.PRISM_OK;
+            return @ptrCast(open_child); // reopening the branch already open: unchanged
+        }
+        closeCascadeFrom(tree, open_child);
+        _ = tree.overlay.remove(open_child.control());
+    }
+    const bounds: prism.Size = .{ .w = tree.area.w, .h = tree.area.h };
+    var child_node: *Node = undefined;
+    if (slot.*) |existing| {
+        existing.body.contextmenu.initInPlace(it.sub_items); // re-init in place on every re-open (§9b)
+        child_node = existing;
+    } else {
+        const child = tree.arena.allocator().create(Node) catch {
+            tree.last_error = cabi.PRISM_ERR_OOM;
+            return null;
+        };
+        const cm_children = tree.arena.allocator().alloc(?*Node, it.sub_items.len) catch {
+            tree.last_error = cabi.PRISM_ERR_OOM;
+            return null;
+        };
+        @memset(cm_children, null);
+        child.* = .{ .kind = .contextmenu, .tree = tree, .body = .{ .contextmenu = undefined }, .cm_children = cm_children, .cm_is_cascade_child = true };
+        child.body.contextmenu.initInPlace(it.sub_items);
+        cabi.seedBuiltins(child);
+        child.control().ctx = child;
+        tree.node_list.append(tree.galloc, child) catch {
+            tree.last_error = cabi.PRISM_ERR_OOM;
+            return null;
+        };
+        slot.* = child;
+        child_node = child;
+    }
+    const child_rect = prism.ContextMenu.subRectFor(child_node.body.contextmenu.items, parent_rect, cm.highlight, bounds);
+    _ = tree.overlay.push(child_node.control(), child_rect) catch {
+        tree.last_error = cabi.PRISM_ERR_FULL;
+        return null;
+    };
+    if (tree.overlay.count != before) tree.overlay_dirty = true;
+    tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(child_node);
+}
+
+/// Close the cascade opened FROM `c`: its open child and everything that child opened. `PRISM_OK` when
+/// nothing is open (mirrors `prism_tree_overlay_pop`'s STATE-only-on-genuine-misuse convention — an
+/// already-closed cascade is not misuse). Closing the key-owning (topmost) menu itself is plain
+/// `prism_tree_overlay_pop`, not this export.
+pub export fn prism_contextmenu_close_submenu(c: ?*cabi.PrismControl) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .contextmenu) return cabi.PRISM_ERR_KIND;
+    const tree = node.tree;
+    const before = tree.overlay.count;
+    closeCascadeFrom(tree, node);
+    if (tree.overlay.count != before) tree.overlay_dirty = true;
+    return cabi.PRISM_OK;
+}
+
 pub export fn prism_contextmenu_on_invoke(c: ?*cabi.PrismControl, fn_: ?cabi.PrismIndexFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     if (node.kind != .contextmenu) return cabi.PRISM_ERR_KIND;
+    // §9b: registered on the ROOT; a cascade child reports through the SAME root's idx_cb regardless of
+    // how deep it fired (contextMenuActionTrampoline's ctx always names the root — buildMenuLevel's doc).
+    if (node.cm_is_cascade_child) return cabi.PRISM_ERR_STATE;
     node.idx_cb = fn_;
     return cabi.PRISM_OK;
 }

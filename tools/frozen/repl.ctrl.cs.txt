@@ -4,15 +4,20 @@ using Prism.Signals;
 
 namespace Prism.Controls;
 
-// HAND ADAPTER (class B, 01M1ST0DP) from src/cabi/spec.zig's FROZEN repl entry — ReplTyped(64, 256, 256,
-// 50, 256), the barrel default. Wraps a Console ring + submitted-command history. `on_eval` landed
-// 01M1SZMYSK (the out-buffer prism_eval_fn convention). STILL OMITTED: the popup-completion seam (needs
-// an OverlayLayer C ABI surface that doesn't exist) — see tools/frozen/repl.zig.txt's header comment.
-public sealed class Repl : Control, IEval
+// HAND ADAPTER (class B, 01M1ST0DP; popup-completion seam 01M28J4W2, suffix seam 01M28K4A8) from
+// src/cabi/spec.zig's FROZEN repl entry — ReplTyped(64, 256, 256, 50, 256), the barrel default. Wraps a
+// Console ring + submitted-command history. `on_eval` landed 01M1SZMYSK (the out-buffer prism_eval_fn
+// convention) — see tools/frozen/repl.zig.txt's header comment for the popup/suffix seams.
+public sealed class Repl : Control, IEval, ICandidates, IComplete
 {
     private StringSignal? _bound;
     private Func<string, string?>? _eval;
     private bool _evalRegistered;
+    private Func<string, IEnumerable<string>?>? _candidates;
+    private bool _candidatesRegistered;
+    private CompletionPopup? _popup;
+    private Func<string, string?>? _complete;
+    private bool _completeRegistered;
 
     public StringSignal? BoundSignal => _bound;
 
@@ -131,4 +136,70 @@ public sealed class Repl : Control, IEval
     }
 
     string? IEval.RaiseEval(string command) => _eval?.Invoke(command);
+
+    /// <summary>Fires on Tab with a prefix, returning candidate strings shown in a REPL-owned popup (or
+    /// `null`/empty for none). Set to `null` to disable.</summary>
+    public Func<string, IEnumerable<string>?>? OnCandidates
+    {
+        get => _candidates;
+        set
+        {
+            EnsureCandidatesRegistered();
+            _candidates = value;
+        }
+    }
+
+    /// <summary>The REPL-owned popup, adopted on the first <see cref="OnCandidates"/> registration; null
+    /// while unwired.</summary>
+    public CompletionPopup? Popup => _popup;
+
+    private unsafe void EnsureCandidatesRegistered()
+    {
+        if (_candidatesRegistered) return;
+        Tree.CheckThread();
+        PrismException.ThrowIfError(NativeMethods.prism_repl_on_candidates(Handle, Trampolines.CandidatesFn));
+        _candidatesRegistered = true;
+        // "adopts prism_repl_popup's handle on first set" (c-abi.md §9b) — before anything else can
+        // surface this native handle and get a SEPARATE managed wrapper for the same popup.
+        var popupHandle = PrismTree.CheckHandle(Tree, NativeMethods.prism_repl_popup(Handle), nameof(NativeMethods.prism_repl_popup));
+        _popup = CompletionPopup.AdoptReplOwned(Tree, popupHandle);
+    }
+
+    IEnumerable<string>? ICandidates.RaiseCandidates(string prefix) => _candidates?.Invoke(prefix);
+
+    /// <summary>Suffix completion (seam 1): fires on Tab with a prefix, returning a suffix to append
+    /// inline (or `null`/empty for none). Fires only while the popup seam (<see cref="OnCandidates"/>) is
+    /// unwired — the native side gives the popup seam priority when both are set. Set to `null` to
+    /// disable.</summary>
+    public Func<string, string?>? OnComplete
+    {
+        get => _complete;
+        set
+        {
+            EnsureCompleteRegistered();
+            _complete = value;
+        }
+    }
+
+    private unsafe void EnsureCompleteRegistered()
+    {
+        if (_completeRegistered) return;
+        Tree.CheckThread();
+        PrismException.ThrowIfError(NativeMethods.prism_repl_on_complete(Handle, Trampolines.CompleteFn));
+        _completeRegistered = true;
+    }
+
+    string? IComplete.RaiseComplete(string prefix) => _complete?.Invoke(prefix);
+
+    /// <summary>Route one key through the control's OWN on_key directly (mirrors <see
+    /// cref="TreeView.SendKey"/>) — PrismTree.SendKey's generic FocusRing routing hard-codes Tab/Shift-Tab
+    /// as focus-cycle keys and never reaches a focused control at all, so driving either completion seam
+    /// without a real terminal loop needs this. Returns whether the key was consumed.</summary>
+    public unsafe bool SendKey(uint key)
+    {
+        Tree.CheckThread();
+        byte consumed;
+        PrismException.ThrowIfError(NativeMethods.prism_repl_key(Handle, key, &consumed));
+        return consumed != 0;
+    }
 }

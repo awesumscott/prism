@@ -1,10 +1,19 @@
 // ── Repl (class B, 01M1ST0DP) — ReplTyped(64, 256, 256, 50, 256), the barrel default ──────────────────
-// `on_eval` (`?*const fn(*Control, cmd: []const u8, ctx) ?[]const u8`) landed 01M1SZMYSK via the new
-// `prism_eval_fn` out-buffer convention (cabi.zig's `PrismEvalFn`/`onEvalTrampoline` doc). The
-// popup-completion seam (`on_complete`/`on_candidates`/`popup`/`popup_layer`) is STILL not built — it
-// needs a caller-owned `CompletionPopup` + `OverlayLayer` pair, and no C ABI surface for `OverlayLayer`
-// exists at all (the same gap ContextMenu's submenu cascade hits) — filed, not invented unreviewed
-// (CLAUDE.md "defers are Scott's call").
+// `on_eval` (`?*const fn(*Control, cmd: []const u8, ctx) ?[]const u8`) landed 01M1SZMYSK via the
+// `prism_eval_fn` out-buffer convention (cabi.zig's `PrismEvalFn`/`onEvalTrampoline` doc).
+//
+// The popup-completion seam (01M28J4W2, c-abi.md §9b) is now REPL-OWNED, not caller-supplied (Rejected:
+// "a caller-supplied CompletionPopup" -- the Repl rewrites the popup's candidates/ctx/on_accept every Tab,
+// so a caller's own registration on it would silently die). `prism_repl_on_candidates` allocates the
+// `CompletionPopup` Node ONCE (on the first registration) and wires `repl.popup`/`repl.popup_layer` to it
+// + `&tree.overlay` directly (the OverlayLayer C surface, 01M1TT62Z, that this seam was blocked on). The
+// candidates themselves cross through the §4a `PrismStrSink` convention (`cabi.onCandidatesTrampoline`) --
+// `CompletionPopup.candidates` borrows the sink's committed storage, which the core Repl only re-fires
+// on Tab while the popup is CLOSED (repl.zig's onKey), so it is never rewritten while borrowed.
+//
+// The suffix seam (`on_complete`, 01M28K4A8) reuses `prism_eval_fn`'s shape verbatim (one string bounded
+// by a cap the callee sees) via its OWN Node scratch field (`complete_cb`), separate from `eval_cb` since
+// on_eval and on_complete are two different hooks that only happen to share one wire shape.
 pub export fn prism_repl_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     const node = tree.arena.allocator().create(Node) catch {
@@ -95,5 +104,95 @@ pub export fn prism_repl_on_eval(c: ?*cabi.PrismControl, fn_: ?cabi.PrismEvalFn)
     if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
     node.eval_cb = fn_;
     node.body.repl.on_eval = if (fn_ != null) cabi.onEvalTrampoline else null;
+    return cabi.PRISM_OK;
+}
+
+/// Wire (non-NULL) or unwire (NULL) the popup-completion seam. Wiring allocates a Repl-owned
+/// `CompletionPopup` Node + a `cabi.StrSinkNode` on FIRST registration only (both arena-owned, reused
+/// forever after); unwiring closes an open popup (if any) and detaches the seam, leaving both allocated
+/// for a later re-wire. `overlay_dirty` is set iff the popup was actually open at the moment of unwiring
+/// (the before/after overlay-count compare every cascade export uses, c-abi.md §9b).
+pub export fn prism_repl_on_candidates(c: ?*cabi.PrismControl, fn_: ?cabi.PrismStrListFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    const tree = node.tree;
+    const before = tree.overlay.count;
+    if (fn_ != null) {
+        if (node.candidates_sink == null) {
+            const sink = tree.arena.allocator().create(cabi.StrSinkNode) catch return cabi.PRISM_ERR_OOM;
+            sink.* = .{ .alloc = tree.galloc };
+            node.candidates_sink = sink;
+        }
+        if (node.popup_node == null) {
+            const popup = tree.arena.allocator().create(Node) catch return cabi.PRISM_ERR_OOM;
+            popup.* = .{ .kind = .completionpopup, .tree = tree, .body = .{ .completionpopup = prism.CompletionPopup.init(&.{}) }, .repl_owned_popup = true };
+            cabi.seedBuiltins(popup);
+            popup.control().ctx = popup;
+            tree.node_list.append(tree.galloc, popup) catch return cabi.PRISM_ERR_OOM;
+            node.popup_node = popup;
+        }
+        node.strlist_cb = fn_;
+        node.body.repl.on_candidates = cabi.onCandidatesTrampoline;
+        node.body.repl.popup = &node.popup_node.?.body.completionpopup;
+        node.body.repl.popup_layer = &tree.overlay;
+    } else {
+        if (node.popup_node) |p| _ = tree.overlay.remove(p.control());
+        node.strlist_cb = null;
+        node.body.repl.on_candidates = null;
+        node.body.repl.popup = null;
+        node.body.repl.popup_layer = null;
+    }
+    if (tree.overlay.count != before) tree.overlay_dirty = true;
+    return cabi.PRISM_OK;
+}
+
+/// The Repl-owned popup's handle — adopt it once, before any generic `prism_tree_overlay_top`/`_hit_test`
+/// can surface it (c-abi.md §9b). `PRISM_ERR_STATE` while `prism_repl_on_candidates` has never wired the
+/// seam.
+pub export fn prism_repl_popup(c: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
+    const node = cabi.nodeOf(c) orelse return null;
+    if (node.kind != .repl) {
+        node.tree.last_error = cabi.PRISM_ERR_KIND;
+        return null;
+    }
+    const popup = node.popup_node orelse {
+        node.tree.last_error = cabi.PRISM_ERR_STATE;
+        return null;
+    };
+    node.tree.last_error = cabi.PRISM_OK;
+    return @ptrCast(popup);
+}
+
+/// The suffix-completion seam — reuses `prism_eval_fn`'s shape (c-abi.md §9b): one string bounded by a
+/// cap the callee sees. A SEPARATE Node slot from `prism_repl_on_eval`'s (`complete_cb`, not `eval_cb`):
+/// on_eval fires on submit, on_complete fires on Tab (when the popup seam is unwired) — two different
+/// hooks that only happen to share one wire shape.
+pub export fn prism_repl_on_complete(c: ?*cabi.PrismControl, fn_: ?cabi.PrismEvalFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    node.complete_cb = fn_;
+    node.body.repl.on_complete = if (fn_ != null) cabi.onCompleteTrampoline else null;
+    return cabi.PRISM_OK;
+}
+
+/// Route one key through the control's OWN `on_key` directly -- mirrors `prism_treeview_key` (same
+/// rationale: `prism_tree_key`'s generic FocusRing routing hard-codes Tab/Shift-Tab as focus-cycle keys
+/// (`FocusRing.handleKey`) and NEVER forwards them to the focused control at all, so Tab-driven
+/// completion (both seams) is unreachable through the generic seam without first wiring
+/// `prism_tree_set_focus` AND still losing every Tab to the ring). Exposed for the SAME reason the
+/// headless seam exists: a caller (a C# test, a non-terminal host) drives Repl's own key handling
+/// directly.
+pub export fn prism_repl_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+    const k = std.math.cast(u21, key) orelse return cabi.PRISM_ERR_ARG;
+    // Tab (popup seam) pushes/removes the Repl-owned popup through the core Zig OverlayLayer API
+    // DIRECTLY (repl.zig's onKey), bypassing the exports that set overlay_dirty themselves (c-abi.md
+    // §9b: "every export that can reach a control's own overlay calls ... compares the stack before and
+    // after"). This is the one export that can actually trigger that path today.
+    const before = node.tree.overlay.count;
+    const consumed = node.control().on_key.?(node.control(), k);
+    if (node.tree.overlay.count != before) node.tree.overlay_dirty = true;
+    if (out_consumed) |o| o.* = @intFromBool(consumed);
     return cabi.PRISM_OK;
 }

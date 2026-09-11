@@ -3,20 +3,34 @@ using Prism.Native;
 
 namespace Prism.Controls;
 
-/// <summary>A `ContextMenu` entry — {label, cap, isSeparator}. TOP LEVEL ONLY: submenu cascade is not
-/// wired (see tools/frozen/contextmenu.zig.txt's header comment).</summary>
-public readonly record struct MenuItem(string Label, ushort Cap = 0, bool IsSeparator = false)
+/// <summary>A `ContextMenu` entry — {label, cap, isSeparator}, optionally a BRANCH carrying its own
+/// submenu (01M28J4MT). Flattened to the wire's pre-order, depth-tagged `PrismMenuItemDesc` array by
+/// <see cref="ContextMenu"/>'s constructor, exactly as `TreeView.Flatten` flattens `TreeNode`.</summary>
+public sealed record MenuItem(string Label, ushort Cap = 0, bool IsSeparator = false, MenuItem[]? Children = null)
 {
     public static MenuItem Separator() => new(string.Empty, 0, true);
 }
 
-// HAND ADAPTER (class C, 01M1SZMYSK) from src/cabi/spec.zig's FROZEN contextmenu entry.
+// HAND ADAPTER (class C, 01M1SZMYSK; submenu cascade 01M28J4MT) from src/cabi/spec.zig's FROZEN
+// contextmenu entry.
 public sealed class ContextMenu : Control, IIndexInvoked
 {
     private Action<ContextMenu, uint>? _invoked;
     private bool _registered;
+    // Keyed by native handle -- "the child's handle is the same on every open of that branch, so a
+    // binding adopts it once" (c-abi.md §9b): OpenSubmenu must return the SAME managed wrapper for the
+    // same branch, or a second adoption would re-register Control's GCHandle/user-pointer machinery for
+    // no reason and leak the first wrapper's registration.
+    private readonly Dictionary<nint, ContextMenu> _children = new();
 
     public unsafe ContextMenu(PrismTree tree, MenuItem[] items) : base(tree, Create(tree, items))
+    {
+    }
+
+    /// <summary>Adopts an EXISTING native handle (a cascade child returned by <see cref="OpenSubmenu"/>)
+    /// rather than calling prism_contextmenu_new — internal because a caller never has a bare handle of
+    /// its own to adopt.</summary>
+    private ContextMenu(PrismTree tree, nint handle) : base(tree, handle)
     {
     }
 
@@ -24,26 +38,30 @@ public sealed class ContextMenu : Control, IIndexInvoked
     {
         tree.CheckThread();
         ArgumentNullException.ThrowIfNull(items);
-        var handles = new global::System.Collections.Generic.List<GCHandle>(); // qualified: Prism.Controls.List collides with the bare name
+        // Qualified: Prism.Controls.List (01M1SZMYSK, same batch) collides with the bare `List<T>` name.
+        var flat = new global::System.Collections.Generic.List<(MenuItem Item, byte Depth)>();
+        Flatten(items, 0, flat);
+        var handles = new global::System.Collections.Generic.List<GCHandle>();
         try
         {
-            var descs = new NativeMethods.PrismMenuItemDesc[items.Length];
-            for (int i = 0; i < items.Length; i++)
+            var descs = new NativeMethods.PrismMenuItemDesc[flat.Count];
+            for (int i = 0; i < flat.Count; i++)
             {
-                DescMarshal.PinUtf8(items[i].Label, handles, out var labelPtr, out var labelLen);
+                DescMarshal.PinUtf8(flat[i].Item.Label, handles, out var labelPtr, out var labelLen);
                 descs[i] = new NativeMethods.PrismMenuItemDesc
                 {
                     label_ptr = labelPtr,
                     label_len = labelLen,
-                    cap = items[i].Cap,
-                    is_separator = (byte)(items[i].IsSeparator ? 1 : 0),
+                    cap = flat[i].Item.Cap,
+                    is_separator = (byte)(flat[i].Item.IsSeparator ? 1 : 0),
+                    depth = flat[i].Depth,
                 };
             }
             fixed (NativeMethods.PrismMenuItemDesc* descsPtr = descs)
             {
                 return PrismTree.CheckHandle(
                     tree,
-                    NativeMethods.prism_contextmenu_new(tree.Handle, descsPtr, (nuint)items.Length),
+                    NativeMethods.prism_contextmenu_new(tree.Handle, descsPtr, (nuint)flat.Count),
                     nameof(NativeMethods.prism_contextmenu_new));
             }
         }
@@ -51,6 +69,52 @@ public sealed class ContextMenu : Control, IIndexInvoked
         {
             DescMarshal.FreeAll(handles);
         }
+    }
+
+    private static void Flatten(MenuItem[] items, byte depth, global::System.Collections.Generic.List<(MenuItem, byte)> into)
+    {
+        foreach (var it in items)
+        {
+            ArgumentNullException.ThrowIfNull(it); // MenuItem is a `record` (reference type) — see TreeNode.Flatten's N6
+            into.Add((it, depth));
+            // `checked`: a menu nested deeper than 255 levels would otherwise silently WRAP the depth
+            // byte to 0, making a deeply nested branch look like a new root to the native §3a parse.
+            if (it.Children is { Length: > 0 } kids) Flatten(kids, checked((byte)(depth + 1)), into);
+        }
+    }
+
+    /// <summary>Push this ROOT menu at (ax, ay) — the library sizes it. Requires a completed
+    /// PrismTree.Layout/Frame.</summary>
+    public void Open(ushort ax, ushort ay)
+    {
+        Tree.CheckThread();
+        PrismException.ThrowIfError(NativeMethods.prism_contextmenu_open(Handle, ax, ay));
+    }
+
+    /// <summary>Open the highlighted branch's child, returning the SAME wrapper on every open of that
+    /// branch. Opening a different branch first closes whatever cascade this menu had open.</summary>
+    public unsafe ContextMenu OpenSubmenu(ushort[]? caps = null)
+    {
+        Tree.CheckThread();
+        caps ??= Array.Empty<ushort>();
+        nint handle;
+        fixed (ushort* p = caps)
+        {
+            handle = NativeMethods.prism_contextmenu_open_submenu(Handle, p, (nuint)caps.Length);
+        }
+        handle = PrismTree.CheckHandle(Tree, handle, nameof(NativeMethods.prism_contextmenu_open_submenu));
+        if (_children.TryGetValue(handle, out var cached)) return cached;
+        var child = new ContextMenu(Tree, handle);
+        _children[handle] = child;
+        return child;
+    }
+
+    /// <summary>Close the cascade opened from this menu (its open child and everything that child
+    /// opened). A no-op if nothing is open.</summary>
+    public void CloseSubmenu()
+    {
+        Tree.CheckThread();
+        PrismException.ThrowIfError(NativeMethods.prism_contextmenu_close_submenu(Handle));
     }
 
     /// <summary>Move the highlight by `delta` (+1 down, -1 up; wraps, skips separators).</summary>

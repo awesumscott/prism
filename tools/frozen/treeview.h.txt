@@ -4,7 +4,8 @@
 typedef struct PrismTreeNodeDesc {
     const uint8_t* label_ptr;
     size_t label_len;
-    uint8_t depth;      /* 0 = a root */
+    uint8_t depth;      /* §3a: rows[0].depth == 0, each row at most one deeper than its predecessor,
+                            else prism_treeview_new is PRISM_ERR_ARG (01M28K41M) */
     uint8_t expanded;   /* seed the initial expansion state */
 } PrismTreeNodeDesc;
 

@@ -1,15 +1,32 @@
-/* ── ContextMenu (class C hand adapter, 01M1SZMYSK) — TOP LEVEL ONLY; submenu cascade is filed (no C ABI
- *    surface for OverlayLayer exists to push a child menu into) -- see tools/frozen/contextmenu.zig.txt ── */
+/* ── ContextMenu (class C hand adapter, 01M1SZMYSK; submenu cascade 01M28J4MT, c-abi.md §9b) ──────────
+ * One §3a flat pre-order, depth-tagged array carries the WHOLE menu tree; the library rebuilds it into
+ * the cap-carrying submenu tree, attenuating each row's cap against its parent branch's. ────────────── */
 typedef struct PrismMenuItemDesc {
     const uint8_t* label_ptr;
     size_t label_len;
     uint16_t cap;
     uint8_t is_separator;
+    uint8_t depth;      /* §3a: rows[0].depth == 0, each row at most one deeper than its predecessor,
+                            else prism_contextmenu_new is PRISM_ERR_ARG; a separator can't be a branch */
 } PrismMenuItemDesc;
 
 PrismControl* prism_contextmenu_new(PrismTree* t, const PrismMenuItemDesc* items, size_t items_n);
+/* Registered on the ROOT; reports the fired row's §3a flat index at any depth. PRISM_ERR_STATE on a
+ * cascade child (prism_contextmenu_open_submenu's return). */
 int32_t       prism_contextmenu_on_invoke(PrismControl* c, prism_index_fn fn);
 int32_t       prism_contextmenu_move(PrismControl* c, int32_t delta);        /* +1 down, -1 up; wraps, skips separators */
 int32_t       prism_contextmenu_activate(PrismControl* c, const uint16_t* caps, size_t n, uint8_t* out_fired);
 int32_t       prism_contextmenu_highlight(PrismControl* c, uint32_t* out_index);
+/* Push the ROOT menu `c` at rectFor(items, ax, ay, area) (the library sizes it). PRISM_ERR_STATE on a
+ * cascade child, on a root already in the overlay, or before any prism_tree_layout/_frame. */
+int32_t       prism_contextmenu_open(PrismControl* c, uint16_t ax, uint16_t ay);
+/* Open the highlighted branch's child beside `c`'s own overlay entry, returning the child's handle -- the
+ * SAME handle on every open of that branch (one child Node per branch row, reused). PRISM_ERR_STATE: `c`
+ * not in the overlay, or highlight not a selectable branch. PRISM_ERR_DENIED: the branch cap not held.
+ * PRISM_ERR_FULL: PRISM_MAX_OVERLAYS. Opening a DIFFERENT branch of `c` first closes the cascade already
+ * open from `c`; reopening the branch already open returns its handle unchanged. */
+PrismControl* prism_contextmenu_open_submenu(PrismControl* c, const uint16_t* caps, size_t n);
+/* Close the cascade opened FROM `c`: its open child and everything that child opened. PRISM_OK when
+ * nothing is open. Closing the topmost (key-owning) menu itself is plain prism_tree_overlay_pop. */
+int32_t       prism_contextmenu_close_submenu(PrismControl* c);
 

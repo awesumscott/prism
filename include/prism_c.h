@@ -131,6 +131,9 @@ enum prism_run_mode { PRISM_MODE_TERMINAL = 0, PRISM_MODE_WINDOW = 1, PRISM_MODE
 typedef struct PrismTree PrismTree;        /* owns every node/signal below; the arena + the headless Surface */
 typedef struct PrismControl PrismControl;  /* a C-layer Node record (kind + user + actions + the control body) */
 typedef struct PrismSignal PrismSignal;    /* a tree-owned Signal of one of the four kinds */
+typedef struct PrismStrSink PrismStrSink;  /* ABI major 2, c-abi.md §4a: a variable-count string result's
+                                               tree-owned, reused sink; writable only inside the one
+                                               callback that received it -- see prism_strsink_push */
 
 /* ── callbacks ─────────────────────────────────────────────────────────────────────────────────── */
 typedef void (*prism_action_fn)(PrismControl* control, void* user);
@@ -164,16 +167,37 @@ typedef void (*prism_index_str_fn)(PrismControl* control, uint32_t index, const 
  * returning 1 if it produced output or 0 for none. */
 typedef uint8_t (*prism_eval_fn)(PrismControl* control, const uint8_t* in, size_t in_len,
                                  uint8_t* out, size_t out_cap, size_t* out_len, void* user);
+/* ABI major 2 (c-abi.md §4a): a callback returning a VARIABLE NUMBER of strings (Repl's on_candidates --
+ * the first, and so far only, consumer). prism_eval_fn's out-buffer caps both the count and the bytes and
+ * cannot be retried for a bigger buffer without re-running the caller's code, so this shape hands the
+ * callback the opaque, tree-owned PrismStrSink (below) it pushes each string into (prism_strsink_push)
+ * and returns 1 to commit what it pushed or 0 for "no result". */
+typedef uint8_t (*prism_strlist_fn)(PrismControl* control, const uint8_t* in, size_t in_len,
+                                    PrismStrSink* out, void* user);
+/* Push one string into `s`, copied in at the push (never a borrowed pointer past this call -- the strings
+ * conventions above). PRISM_ERR_STATE outside the one callback `s` was opened for. A failed push
+ * (PRISM_ERR_NULL for ptr == NULL with len > 0; PRISM_ERR_OOM) marks the WHOLE list for discard -- a
+ * consumer never shows a silently partial list (c-abi.md §4a "all or nothing"). */
+int32_t prism_strsink_push(PrismStrSink* s, const uint8_t* ptr, size_t len);
 
 /* ── library ───────────────────────────────────────────────────────────────────────────────────── */
 /* (major << 16) | minor. Major bumps on an incompatible change to this header; minor on an additive one.
  * The C# side refuses a different major and probes optional symbols for a newer minor. */
 uint32_t prism_abi_version(void);
-#define PRISM_ABI_MAJOR 1u
-#define PRISM_ABI_MINOR 7u
-#define PRISM_EVAL_OUT_CAP 4096u     /* prism_eval_fn's out/out_cap scratch buffer size (Repl.on_eval) */
+#define PRISM_ABI_MAJOR 2u  /* ContextMenu's PrismMenuItemDesc gains `depth` (an incompatible layout
+                                change) and TreeView's depth parse tightens to the strict §3a rule (a
+                                behavior change a caller could observe) -- one bump, both changes
+                                (01M28J4MT, 01M28K41M). */
+#define PRISM_ABI_MINOR 0u  /* major 2, minor 0: the §3a depth-sequence rule shared by TreeView +
+                                ContextMenu; ContextMenu's submenu cascade (prism_contextmenu_open/
+                                _open_submenu/_close_submenu); the §4a PrismStrSink convention +
+                                prism_strsink_push; Repl's popup-completion seam (prism_repl_on_candidates/
+                                _popup) and suffix seam (prism_repl_on_complete) -- all additive within
+                                major 2 (01M28J4W2, 01M28K4A8). */
+#define PRISM_EVAL_OUT_CAP 4096u     /* prism_eval_fn's out/out_cap scratch buffer size (Repl.on_eval/on_complete) */
 #define PRISM_MAX_GRID_TRACKS 16u    /* Grid's cols/rows cap (prism.MAX_GRID_TRACKS) -- prism_grid_new rejects more */
 #define PRISM_MAX_OVERLAYS 8u        /* the OverlayLayer's fixed stack depth cap (prism.MAX_OVERLAYS) -- prism_tree_overlay_push rejects more */
+#define PRISM_MAX_SUB_ITEMS 64u      /* a ContextMenu branch's direct-children cap (prism.CTX_MAX_SUB_ITEMS) -- prism_contextmenu_new rejects more */
 
 /* ── tree lifecycle ─────────────────────────────────────────────────────────────────────────────── */
 PrismTree* prism_tree_new(void);
@@ -219,7 +243,9 @@ int32_t prism_control_rect(PrismControl* c, uint16_t* x, uint16_t* y, uint16_t* 
  * (completionpopup/statusbar/propertygrid), exactly like prism_tag_new_closable above; none need a new
  * Kind. */
 /* CompletionPopup's on_accept — its real signature is ctx-only (no PrismControl*), unlike prism_str_fn's
- * own shape; wired via a dedicated trampoline instead of widening prism_str_fn. */
+ * own shape; wired via a dedicated trampoline instead of widening prism_str_fn. PRISM_ERR_STATE on a
+ * Repl-owned popup (prism_repl_popup's handle) -- the popup-completion seam owns that hook itself
+ * (c-abi.md §9b). */
 int32_t       prism_completionpopup_on_accept(PrismControl* c, prism_str_fn fn);
 /* StatusBar's SECOND ctor variant — initWidths(panes, widths) — a distinct ctor_fn the table's
  * one-ctor-per-spec shape can't express alongside the plain init(panes) already tabled. `widths` may be
@@ -444,8 +470,9 @@ int32_t       prism_console_set_prompt(PrismControl* c, const uint8_t* ptr, size
 int32_t       prism_console_on_submit(PrismControl* c, prism_str_fn fn);  /* Enter on the input line: fires with the submitted text, then the input clears */
 
 /* ── Repl (class B hand adapter, 01M1ST0DP) — ReplTyped(64, 256, 256, 50, 256) ────────────────────────
- * on_eval landed 01M1SZMYSK (prism_eval_fn). STILL OMITTED: the popup-completion seam (needs an
- * OverlayLayer C ABI surface that doesn't exist). See tools/frozen/repl.zig.txt's header comment. ───── */
+ * on_eval landed 01M1SZMYSK (prism_eval_fn). The popup-completion seam (01M28J4W2) is REPL-OWNED: the
+ * library allocates its own CompletionPopup on the first prism_repl_on_candidates registration and wires
+ * it directly into the tree's overlay. See tools/frozen/repl.zig.txt's header comment. ─────────────── */
 PrismControl* prism_repl_new(PrismTree* t);
 int32_t       prism_repl_append(PrismControl* c, const uint8_t* ptr, size_t len);
 int32_t       prism_repl_appendline(PrismControl* c, const uint8_t* ptr, size_t len);
@@ -456,6 +483,19 @@ int32_t       prism_repl_get_hist(PrismControl* c, uint32_t index, const uint8_t
 int32_t       prism_repl_bind_output(PrismControl* c, PrismSignal* str_sig);  /* OUTBOUND: set to the last submitted command */
 int32_t       prism_repl_unbind_output(PrismControl* c);
 int32_t       prism_repl_on_eval(PrismControl* c, prism_eval_fn fn);
+/* Wire (non-NULL) or unwire (NULL) the popup-completion seam: non-NULL allocates (once) + wires a
+ * Repl-owned CompletionPopup into the tree's overlay; NULL unwires (closing an open popup). */
+int32_t       prism_repl_on_candidates(PrismControl* c, prism_strlist_fn fn);
+/* The Repl-owned popup's handle (adopt it once). PRISM_ERR_STATE while the seam is unwired. */
+PrismControl* prism_repl_popup(PrismControl* c);
+/* Suffix completion: one string via prism_eval_fn's out-buffer convention. A SEPARATE slot from
+ * prism_repl_on_eval -- on_eval fires on submit, on_complete on Tab (when the popup seam is unwired). */
+int32_t       prism_repl_on_complete(PrismControl* c, prism_eval_fn fn);
+/* Route one key through the control's own on_key directly (mirrors prism_treeview_key) -- prism_tree_key's
+ * generic FocusRing routing hard-codes Tab/Shift-Tab as focus-cycle keys and never reaches a focused
+ * control at all, so Tab-driven completion (either seam) needs this to be drivable without a real
+ * terminal loop's raw-key routing. */
+int32_t       prism_repl_key(PrismControl* c, uint32_t key, uint8_t* out_consumed);
 
 /* ── RadioButton (class D hand adapter, 01M1ST0E4) — group is a u32/usize PrismSignal, shared by every
  *    radio in the group; PRISM_ERR_KIND if `group` is not a u32 signal ─────────────────────────────── */
@@ -492,7 +532,8 @@ int32_t       prism_accordion_expanded(PrismControl* c, uint32_t index, uint8_t*
 typedef struct PrismTreeNodeDesc {
     const uint8_t* label_ptr;
     size_t label_len;
-    uint8_t depth;      /* 0 = a root */
+    uint8_t depth;      /* §3a: rows[0].depth == 0, each row at most one deeper than its predecessor,
+                            else prism_treeview_new is PRISM_ERR_ARG (01M28K41M) */
     uint8_t expanded;   /* seed the initial expansion state */
 } PrismTreeNodeDesc;
 
@@ -542,20 +583,37 @@ PrismControl* prism_breadcrumb_new(PrismTree* t, const PrismSegmentDesc* segment
 int32_t       prism_breadcrumb_on_invoke(PrismControl* c, prism_index_fn fn);
 int32_t       prism_breadcrumb_activate(PrismControl* c, uint32_t index, const uint16_t* caps, size_t n);
 
-/* ── ContextMenu (class C hand adapter, 01M1SZMYSK) — TOP LEVEL ONLY; submenu cascade is filed (no C ABI
- *    surface for OverlayLayer exists to push a child menu into) -- see tools/frozen/contextmenu.zig.txt ── */
+/* ── ContextMenu (class C hand adapter, 01M1SZMYSK; submenu cascade 01M28J4MT, c-abi.md §9b) ──────────
+ * One §3a flat pre-order, depth-tagged array carries the WHOLE menu tree; the library rebuilds it into
+ * the cap-carrying submenu tree, attenuating each row's cap against its parent branch's. ────────────── */
 typedef struct PrismMenuItemDesc {
     const uint8_t* label_ptr;
     size_t label_len;
     uint16_t cap;
     uint8_t is_separator;
+    uint8_t depth;      /* §3a: rows[0].depth == 0, each row at most one deeper than its predecessor,
+                            else prism_contextmenu_new is PRISM_ERR_ARG; a separator can't be a branch */
 } PrismMenuItemDesc;
 
 PrismControl* prism_contextmenu_new(PrismTree* t, const PrismMenuItemDesc* items, size_t items_n);
+/* Registered on the ROOT; reports the fired row's §3a flat index at any depth. PRISM_ERR_STATE on a
+ * cascade child (prism_contextmenu_open_submenu's return). */
 int32_t       prism_contextmenu_on_invoke(PrismControl* c, prism_index_fn fn);
 int32_t       prism_contextmenu_move(PrismControl* c, int32_t delta);        /* +1 down, -1 up; wraps, skips separators */
 int32_t       prism_contextmenu_activate(PrismControl* c, const uint16_t* caps, size_t n, uint8_t* out_fired);
 int32_t       prism_contextmenu_highlight(PrismControl* c, uint32_t* out_index);
+/* Push the ROOT menu `c` at rectFor(items, ax, ay, area) (the library sizes it). PRISM_ERR_STATE on a
+ * cascade child, on a root already in the overlay, or before any prism_tree_layout/_frame. */
+int32_t       prism_contextmenu_open(PrismControl* c, uint16_t ax, uint16_t ay);
+/* Open the highlighted branch's child beside `c`'s own overlay entry, returning the child's handle -- the
+ * SAME handle on every open of that branch (one child Node per branch row, reused). PRISM_ERR_STATE: `c`
+ * not in the overlay, or highlight not a selectable branch. PRISM_ERR_DENIED: the branch cap not held.
+ * PRISM_ERR_FULL: PRISM_MAX_OVERLAYS. Opening a DIFFERENT branch of `c` first closes the cascade already
+ * open from `c`; reopening the branch already open returns its handle unchanged. */
+PrismControl* prism_contextmenu_open_submenu(PrismControl* c, const uint16_t* caps, size_t n);
+/* Close the cascade opened FROM `c`: its open child and everything that child opened. PRISM_OK when
+ * nothing is open. Closing the topmost (key-owning) menu itself is plain prism_tree_overlay_pop. */
+int32_t       prism_contextmenu_close_submenu(PrismControl* c);
 
 /* ── signals — the four kinds the control set binds (census 2026-09-05: str ×4 controls, u32/usize ×5,
  *    f32 ×4, u8 ×3; no control binds bool or i32). u32 carries prism's usize indices. ─────────────── */

@@ -106,7 +106,10 @@ pub const Item = struct {
     cap: Cap = core.PUBLIC,
     sub_items: []const Item = &.{},
 
-    fn selectable(self: Item) bool {
+    /// pub (01M28J4MT): a caller building the tree once and driving the cascade externally (the C ABI's
+    /// `prism_contextmenu_open_submenu`, which cannot reach into this module's private helpers) needs the
+    /// same "is this row a live, non-separator row" predicate `move`/`activate` use internally.
+    pub fn selectable(self: Item) bool {
         return !self.menu_item.isSeparator();
     }
 

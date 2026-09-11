@@ -408,6 +408,18 @@ internal static unsafe partial class NativeMethods
     public static partial int prism_repl_on_eval(nint c, delegate* unmanaged[Cdecl]<nint, byte*, nuint, byte*, nuint, nuint*, nint, byte> fn);
 
     [LibraryImport(LibraryName)]
+    public static partial int prism_repl_on_candidates(nint c, delegate* unmanaged[Cdecl]<nint, byte*, nuint, nint, nint, byte> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_repl_popup(nint c);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_on_complete(nint c, delegate* unmanaged[Cdecl]<nint, byte*, nuint, byte*, nuint, nuint*, nint, byte> fn);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_repl_key(nint c, uint key, byte* out_consumed);
+
+    [LibraryImport(LibraryName)]
     public static partial nint prism_radiobutton_new(nint t, byte* ptr, nuint len, uint index, nint group);
 
     [LibraryImport(LibraryName)]
@@ -535,6 +547,7 @@ internal static unsafe partial class NativeMethods
         public nuint label_len;
         public ushort cap;
         public byte is_separator;
+        public byte depth;
     }
 
     [LibraryImport(LibraryName)]
@@ -551,6 +564,15 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     public static partial int prism_contextmenu_highlight(nint c, uint* outIndex);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_contextmenu_open(nint c, ushort ax, ushort ay);
+
+    [LibraryImport(LibraryName)]
+    public static partial nint prism_contextmenu_open_submenu(nint c, ushort* caps, nuint n);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_contextmenu_close_submenu(nint c);
 
 }
 

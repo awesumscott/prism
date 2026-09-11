@@ -131,6 +131,9 @@ enum prism_run_mode { PRISM_MODE_TERMINAL = 0, PRISM_MODE_WINDOW = 1, PRISM_MODE
 typedef struct PrismTree PrismTree;        /* owns every node/signal below; the arena + the headless Surface */
 typedef struct PrismControl PrismControl;  /* a C-layer Node record (kind + user + actions + the control body) */
 typedef struct PrismSignal PrismSignal;    /* a tree-owned Signal of one of the four kinds */
+typedef struct PrismStrSink PrismStrSink;  /* ABI major 2, c-abi.md §4a: a variable-count string result's
+                                               tree-owned, reused sink; writable only inside the one
+                                               callback that received it -- see prism_strsink_push */
 
 /* ── callbacks ─────────────────────────────────────────────────────────────────────────────────── */
 typedef void (*prism_action_fn)(PrismControl* control, void* user);
@@ -164,16 +167,37 @@ typedef void (*prism_index_str_fn)(PrismControl* control, uint32_t index, const 
  * returning 1 if it produced output or 0 for none. */
 typedef uint8_t (*prism_eval_fn)(PrismControl* control, const uint8_t* in, size_t in_len,
                                  uint8_t* out, size_t out_cap, size_t* out_len, void* user);
+/* ABI major 2 (c-abi.md §4a): a callback returning a VARIABLE NUMBER of strings (Repl's on_candidates --
+ * the first, and so far only, consumer). prism_eval_fn's out-buffer caps both the count and the bytes and
+ * cannot be retried for a bigger buffer without re-running the caller's code, so this shape hands the
+ * callback the opaque, tree-owned PrismStrSink (below) it pushes each string into (prism_strsink_push)
+ * and returns 1 to commit what it pushed or 0 for "no result". */
+typedef uint8_t (*prism_strlist_fn)(PrismControl* control, const uint8_t* in, size_t in_len,
+                                    PrismStrSink* out, void* user);
+/* Push one string into `s`, copied in at the push (never a borrowed pointer past this call -- the strings
+ * conventions above). PRISM_ERR_STATE outside the one callback `s` was opened for. A failed push
+ * (PRISM_ERR_NULL for ptr == NULL with len > 0; PRISM_ERR_OOM) marks the WHOLE list for discard -- a
+ * consumer never shows a silently partial list (c-abi.md §4a "all or nothing"). */
+int32_t prism_strsink_push(PrismStrSink* s, const uint8_t* ptr, size_t len);
 
 /* ── library ───────────────────────────────────────────────────────────────────────────────────── */
 /* (major << 16) | minor. Major bumps on an incompatible change to this header; minor on an additive one.
  * The C# side refuses a different major and probes optional symbols for a newer minor. */
 uint32_t prism_abi_version(void);
-#define PRISM_ABI_MAJOR 1u
-#define PRISM_ABI_MINOR 7u
-#define PRISM_EVAL_OUT_CAP 4096u     /* prism_eval_fn's out/out_cap scratch buffer size (Repl.on_eval) */
+#define PRISM_ABI_MAJOR 2u  /* ContextMenu's PrismMenuItemDesc gains `depth` (an incompatible layout
+                                change) and TreeView's depth parse tightens to the strict §3a rule (a
+                                behavior change a caller could observe) -- one bump, both changes
+                                (01M28J4MT, 01M28K41M). */
+#define PRISM_ABI_MINOR 0u  /* major 2, minor 0: the §3a depth-sequence rule shared by TreeView +
+                                ContextMenu; ContextMenu's submenu cascade (prism_contextmenu_open/
+                                _open_submenu/_close_submenu); the §4a PrismStrSink convention +
+                                prism_strsink_push; Repl's popup-completion seam (prism_repl_on_candidates/
+                                _popup) and suffix seam (prism_repl_on_complete) -- all additive within
+                                major 2 (01M28J4W2, 01M28K4A8). */
+#define PRISM_EVAL_OUT_CAP 4096u     /* prism_eval_fn's out/out_cap scratch buffer size (Repl.on_eval/on_complete) */
 #define PRISM_MAX_GRID_TRACKS 16u    /* Grid's cols/rows cap (prism.MAX_GRID_TRACKS) -- prism_grid_new rejects more */
 #define PRISM_MAX_OVERLAYS 8u        /* the OverlayLayer's fixed stack depth cap (prism.MAX_OVERLAYS) -- prism_tree_overlay_push rejects more */
+#define PRISM_MAX_SUB_ITEMS 64u      /* a ContextMenu branch's direct-children cap (prism.CTX_MAX_SUB_ITEMS) -- prism_contextmenu_new rejects more */
 
 /* ── tree lifecycle ─────────────────────────────────────────────────────────────────────────────── */
 PrismTree* prism_tree_new(void);
@@ -219,7 +243,9 @@ int32_t prism_control_rect(PrismControl* c, uint16_t* x, uint16_t* y, uint16_t* 
  * (completionpopup/statusbar/propertygrid), exactly like prism_tag_new_closable above; none need a new
  * Kind. */
 /* CompletionPopup's on_accept — its real signature is ctx-only (no PrismControl*), unlike prism_str_fn's
- * own shape; wired via a dedicated trampoline instead of widening prism_str_fn. */
+ * own shape; wired via a dedicated trampoline instead of widening prism_str_fn. PRISM_ERR_STATE on a
+ * Repl-owned popup (prism_repl_popup's handle) -- the popup-completion seam owns that hook itself
+ * (c-abi.md §9b). */
 int32_t       prism_completionpopup_on_accept(PrismControl* c, prism_str_fn fn);
 /* StatusBar's SECOND ctor variant — initWidths(panes, widths) — a distinct ctor_fn the table's
  * one-ctor-per-spec shape can't express alongside the plain init(panes) already tabled. `widths` may be

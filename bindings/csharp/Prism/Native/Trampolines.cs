@@ -354,6 +354,90 @@ internal static unsafe class Trampolines
     }
 
     public static delegate* unmanaged[Cdecl]<nint, byte*, nuint, byte*, nuint, nuint*, nint, byte> EvalFn => &Eval;
+
+    // ── ABI major 2 (01M28J4W2): Repl's popup-completion seam ──────────────────────────────────────────
+
+    /// <summary>Repl's `on_candidates` (prism_strlist_fn) — pushes each managed candidate string into the
+    /// native-owned PrismStrSink via prism_strsink_push, matching the callback's "1 keep / 0 discard"
+    /// contract (c-abi.md §4a). A failed push (a negative status) discards the whole list, mirroring what
+    /// a 0 return does.</summary>
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static byte Candidates(nint control, byte* inPtr, nuint inLen, nint sink, nint user)
+    {
+        Control? ctrl = null;
+        try
+        {
+            var target = GCHandle.FromIntPtr(user).Target;
+            ctrl = target as Control;
+            var prefix = inLen == 0 ? string.Empty : Encoding.UTF8.GetString(inPtr, checked((int)inLen));
+            var result = (target as ICandidates)?.RaiseCandidates(prefix);
+            if (result is null) return 0;
+            foreach (var s in result)
+            {
+                var bytes = Encoding.UTF8.GetBytes(s ?? string.Empty);
+                fixed (byte* p = bytes)
+                {
+                    int status = NativeMethods.prism_strsink_push(sink, bytes.Length == 0 ? null : p, (nuint)bytes.Length);
+                    if (status < 0) return 0; // a failed push discards the whole list (§4a)
+                }
+            }
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                ctrl?.Tree.Park(ex); // R2: Park can itself throw — see DispatchAction's comment
+            }
+            catch
+            {
+            }
+            return 0;
+        }
+    }
+
+    public static delegate* unmanaged[Cdecl]<nint, byte*, nuint, nint, nint, byte> CandidatesFn => &Candidates;
+
+    /// <summary>Repl's `on_complete` (prism_eval_fn's shape, reused — c-abi.md §9b) — the suffix-completion
+    /// seam. A SEPARATE trampoline from <see cref="Eval"/> despite the identical wire shape: dispatching
+    /// through <see cref="IComplete"/> (not <see cref="IEval"/>) keeps the submit-eval and Tab-complete
+    /// hooks from conflating on a control that wires both.</summary>
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static byte Complete(nint control, byte* inPtr, nuint inLen, byte* out_, nuint outCap, nuint* outLen, nint user)
+    {
+        Control? ctrl = null;
+        try
+        {
+            var target = GCHandle.FromIntPtr(user).Target;
+            ctrl = target as Control;
+            var prefix = inLen == 0 ? string.Empty : Encoding.UTF8.GetString(inPtr, checked((int)inLen));
+            var result = (target as IComplete)?.RaiseComplete(prefix);
+            if (result is null) return 0;
+            var bytes = Encoding.UTF8.GetBytes(result);
+            var n = Math.Min(bytes.Length, checked((int)outCap));
+            // 01M28K4R6-shaped guard (Eval's own comment): never split a UTF-8 code point at the cap.
+            if (n < bytes.Length)
+            {
+                while (n > 0 && (bytes[n] & 0xC0) == 0x80) n--;
+            }
+            for (var i = 0; i < n; i++) out_[i] = bytes[i];
+            *outLen = (nuint)n;
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                ctrl?.Tree.Park(ex);
+            }
+            catch
+            {
+            }
+            return 0;
+        }
+    }
+
+    public static delegate* unmanaged[Cdecl]<nint, byte*, nuint, byte*, nuint, nuint*, nint, byte> CompleteFn => &Complete;
 }
 
 /// <summary>Implemented by a wrapper control whose native `on_change` carries an f32 value (Slider,
@@ -422,4 +506,20 @@ internal interface IIndexStrChanged
 internal interface IEval
 {
     string? RaiseEval(string command);
+}
+
+/// <summary>Implemented by Repl — the popup-completion seam's candidates hook
+/// (`Trampolines.Candidates`/`prism_strlist_fn`, ABI major 2). Returning `null` reports "no result";
+/// an empty sequence is a valid (if useless) commit.</summary>
+internal interface ICandidates
+{
+    IEnumerable<string>? RaiseCandidates(string prefix);
+}
+
+/// <summary>Implemented by Repl — the suffix-completion seam (`Trampolines.Complete`, ABI major 2,
+/// reusing `prism_eval_fn`'s shape). A SEPARATE interface from <see cref="IEval"/> so the two hooks never
+/// conflate on a control wiring both.</summary>
+internal interface IComplete
+{
+    string? RaiseComplete(string prefix);
 }

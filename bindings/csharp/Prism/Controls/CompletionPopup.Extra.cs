@@ -14,6 +14,19 @@ public sealed partial class CompletionPopup : IStrChanged
     private Action<CompletionPopup, string>? _accepted;
     private bool _acceptedRegistered;
 
+    /// <summary>Adopts an EXISTING native handle — a Repl-owned popup (prism_repl_popup, 01M28J4W2)
+    /// rather than a fresh prism_completionpopup_new. Private: the only caller is
+    /// <see cref="AdoptReplOwned"/>.</summary>
+    private CompletionPopup(PrismTree tree, nint handle) : base(tree, handle)
+    {
+    }
+
+    /// <summary>Wraps a Repl-owned popup handle (see <see cref="Repl.Popup"/>). The seam owns this
+    /// popup's `on_accept` (prism_completionpopup_on_accept is PRISM_ERR_STATE on it — c-abi.md §9b), so
+    /// this wrapper's own <see cref="Accepted"/> event must never be used on it; Repl exposes no way to
+    /// construct one any other way.</summary>
+    internal static CompletionPopup AdoptReplOwned(PrismTree tree, nint handle) => new(tree, handle);
+
     /// <summary>Fires with the chosen candidate string when the user accepts (Enter/Space on a
     /// selection).</summary>
     public event Action<CompletionPopup, string>? Accepted

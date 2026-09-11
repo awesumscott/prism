@@ -2019,6 +2019,44 @@ test "TreeView: an empty forest is a valid, zero-row control" {
     try testing.expectEqual(@as(u32, 0), count);
 }
 
+// ── 01M28K41M: the §3a strict depth-sequence rule (cabi.checkDepthSeq) ────────────────────────────────
+
+test "TreeView: §3a rejects a nonzero first-row depth (was silently accepted as a depth-1 root)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const nodes = [_]generated.PrismTreeNodeDesc{
+        .{ .label_ptr = "a", .label_len = 1, .depth = 1, .expanded = 0 },
+    };
+    try testing.expect(generated.prism_treeview_new(t, &nodes, nodes.len) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+}
+
+test "TreeView: §3a rejects a child-group jump of +2 (was silently accepted, skipping level 1)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const nodes = [_]generated.PrismTreeNodeDesc{
+        .{ .label_ptr = "a", .label_len = 1, .depth = 0, .expanded = 0 },
+        .{ .label_ptr = "b", .label_len = 1, .depth = 2, .expanded = 0 },
+    };
+    try testing.expect(generated.prism_treeview_new(t, &nodes, nodes.len) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+}
+
+test "TreeView: §3a still rejects a shape that strands rows ([0,2,1]-shaped, R3's own case)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const nodes = [_]generated.PrismTreeNodeDesc{
+        .{ .label_ptr = "a", .label_len = 1, .depth = 0, .expanded = 0 },
+        .{ .label_ptr = "b", .label_len = 1, .depth = 2, .expanded = 0 },
+        .{ .label_ptr = "c", .label_len = 1, .depth = 1, .expanded = 0 },
+    };
+    try testing.expect(generated.prism_treeview_new(t, &nodes, nodes.len) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+}
+
 test "List: ctor, set_selected round trip, bind/unbind, on_confirm fires with the right index" {
     var tree = newTestTree();
     defer tree.deinit();
@@ -2123,9 +2161,9 @@ test "ContextMenu: separator is skipped by highlight/move; activate fires on_inv
     defer tree.deinit();
     const t = asTreePtr(&tree);
     const items = [_]generated.PrismMenuItemDesc{
-        .{ .label_ptr = "Open", .label_len = 4, .cap = cabi.PRISM_CAP_PUBLIC, .is_separator = 0 },
-        .{ .label_ptr = "", .label_len = 0, .cap = 0, .is_separator = 1 },
-        .{ .label_ptr = "Delete", .label_len = 6, .cap = 7, .is_separator = 0 },
+        .{ .label_ptr = "Open", .label_len = 4, .cap = cabi.PRISM_CAP_PUBLIC, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "", .label_len = 0, .cap = 0, .is_separator = 1, .depth = 0 },
+        .{ .label_ptr = "Delete", .label_len = 6, .cap = 7, .is_separator = 0, .depth = 0 },
     };
     const h = generated.prism_contextmenu_new(t, &items, items.len).?;
     var hi: u32 = 999;
@@ -2158,6 +2196,309 @@ test "ContextMenu: separator is skipped by highlight/move; activate fires on_inv
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_activate(h, &held, held.len, &out_fired));
     try testing.expectEqual(@as(u8, 1), out_fired);
     try testing.expectEqual(@as(u32, 3), fired); // "Delete" (index 2) fired
+}
+
+// ── ContextMenu submenu cascade (01M28J4MT, c-abi.md §9b) ──────────────────────────────────────────────
+
+test "ContextMenu cascade: a 3-level menu builds the right tree and on_invoke reports the flat index at any depth" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    // 0 File(branch) -> 1 "Open Recent"(branch) -> 2 doc1.txt(leaf), 3 doc2.txt(leaf); 4 Edit(leaf, sibling of File)
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "File", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Open Recent", .label_len = 11, .cap = 0, .is_separator = 0, .depth = 1 },
+        .{ .label_ptr = "doc1.txt", .label_len = 8, .cap = 0, .is_separator = 0, .depth = 2 },
+        .{ .label_ptr = "doc2.txt", .label_len = 8, .cap = 0, .is_separator = 0, .depth = 2 },
+        .{ .label_ptr = "Edit", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
+    };
+    const root = generated.prism_contextmenu_new(t, &items, items.len).?;
+    var fired: u32 = 999;
+    const Impl = struct {
+        fn cb(_: ?*PrismControl, index: u32, ctx: ?*anyopaque) callconv(.c) void {
+            const p: *u32 = @ptrCast(@alignCast(ctx.?));
+            p.* = index;
+        }
+    };
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_on_invoke(root, Impl.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_user(root, &fired));
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 2, 2));
+
+    // root.highlight starts on "File" (first selectable) -- open its submenu.
+    const file_sub = generated.prism_contextmenu_open_submenu(root, null, 0).?;
+    // "Open Recent" is the only row at this level -- itself a branch -- open ITS submenu.
+    const openrecent_sub = generated.prism_contextmenu_open_submenu(file_sub, null, 0).?;
+    // "doc1.txt" is highlighted first; activating it fires on_invoke with its FLAT index (2), even
+    // though it's two levels deep.
+    var out_fired: u8 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_activate(openrecent_sub, null, 0, &out_fired));
+    try testing.expectEqual(@as(u8, 1), out_fired);
+    try testing.expectEqual(@as(u32, 2), fired);
+
+    // move to doc2.txt and activate -- flat index 3.
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(openrecent_sub, 1));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_activate(openrecent_sub, null, 0, &out_fired));
+    try testing.expectEqual(@as(u32, 3), fired);
+
+    // on_invoke is root-only: registering/reading it against a cascade child is PRISM_ERR_STATE.
+    try testing.expectEqual(PRISM_ERR_STATE, generated.prism_contextmenu_on_invoke(file_sub, Impl.cb));
+    // opening a root a second time (already open) is PRISM_ERR_STATE.
+    try testing.expectEqual(PRISM_ERR_STATE, generated.prism_contextmenu_open(root, 3, 3));
+    // opening the ROOT itself as if it were a cascade child target is meaningless; opening on the child
+    // handle directly (a cascade child) is refused too.
+    try testing.expectEqual(PRISM_ERR_STATE, generated.prism_contextmenu_open(file_sub, 0, 0));
+}
+
+test "ContextMenu cascade: reopening the branch already open returns the SAME child handle unchanged" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Edit", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Undo", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 1 },
+    };
+    const root = generated.prism_contextmenu_new(t, &items, items.len).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 0, 0));
+    const first = generated.prism_contextmenu_open_submenu(root, null, 0).?;
+    const second = generated.prism_contextmenu_open_submenu(root, null, 0).?;
+    try testing.expectEqual(first, second);
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_close_submenu(root));
+    // Re-opening after a close re-inits in place but REUSES the same Node -- same handle again.
+    const third = generated.prism_contextmenu_open_submenu(root, null, 0).?;
+    try testing.expectEqual(first, third);
+}
+
+test "ContextMenu cascade: §3a rejects a separator followed by a deeper row (a separator can't be a branch)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "", .label_len = 0, .cap = 0, .is_separator = 1, .depth = 0 },
+        .{ .label_ptr = "kid", .label_len = 3, .cap = 0, .is_separator = 0, .depth = 1 },
+    };
+    try testing.expect(generated.prism_contextmenu_new(t, &items, items.len) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+}
+
+test "ContextMenu cascade: §3a rejects a nonzero first-row depth and a +2 jump" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const bad_first = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "a", .label_len = 1, .cap = 0, .is_separator = 0, .depth = 1 },
+    };
+    try testing.expect(generated.prism_contextmenu_new(t, &bad_first, bad_first.len) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+
+    const bad_jump = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "a", .label_len = 1, .cap = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "b", .label_len = 1, .cap = 0, .is_separator = 0, .depth = 2 },
+    };
+    try testing.expect(generated.prism_contextmenu_new(t, &bad_jump, bad_jump.len) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+}
+
+test "ContextMenu cascade: a branch with 65 direct children is PRISM_ERR_ARG (PRISM_MAX_SUB_ITEMS = 64)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    var items: [66]generated.PrismMenuItemDesc = undefined;
+    items[0] = .{ .label_ptr = "root", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 };
+    var i: usize = 0;
+    while (i < 65) : (i += 1) {
+        items[i + 1] = .{ .label_ptr = "k", .label_len = 1, .cap = 0, .is_separator = 0, .depth = 1 };
+    }
+    try testing.expect(generated.prism_contextmenu_new(t, &items, items.len) == null);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+
+    // 64 direct children is exactly the cap -- accepted.
+    var items64: [65]generated.PrismMenuItemDesc = undefined;
+    items64[0] = .{ .label_ptr = "root", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 };
+    i = 0;
+    while (i < 64) : (i += 1) {
+        items64[i + 1] = .{ .label_ptr = "k", .label_len = 1, .cap = 0, .is_separator = 0, .depth = 1 };
+    }
+    try testing.expect(generated.prism_contextmenu_new(t, &items64, items64.len) != null);
+}
+
+test "ContextMenu cascade: per-child cap attenuation is baked in at construction (an over-broad child cap is UNREACHABLE)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    // branch cap=5; child declares cap=9 (not <=5, not PUBLIC) -> attenuated to UNREACHABLE -> never fires.
+    const items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Branch", .label_len = 6, .cap = 5, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Over", .label_len = 4, .cap = 9, .is_separator = 0, .depth = 1 },
+    };
+    const root = generated.prism_contextmenu_new(t, &items, items.len).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
+    const held5 = [_]u16{5};
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_open(root, 0, 0));
+    const child = generated.prism_contextmenu_open_submenu(root, &held5, held5.len).?;
+    var out_fired: u8 = 0;
+    // Holding cap 5 (the branch's own cap, NOT 9) still can't fire "Over" -- it was attenuated to UNREACHABLE.
+    try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_activate(child, &held5, held5.len, &out_fired));
+    try testing.expectEqual(@as(u8, 0), out_fired);
+}
+
+// ── PrismStrSink (01M28J4W2, c-abi.md §4a) ──────────────────────────────────────────────────────────
+
+test "PrismStrSink: push outside its callback window is PRISM_ERR_STATE, including after the window closes" {
+    var sink = cabi.StrSinkNode{ .alloc = testing.allocator };
+    defer {
+        sink.bytes.deinit(testing.allocator);
+        sink.spans.deinit(testing.allocator);
+        sink.items_buf.deinit(testing.allocator);
+    }
+    const s: *cabi.PrismStrSink = @ptrCast(&sink);
+
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_strsink_push(s, "x", 1));
+
+    sink.beginCall();
+    try testing.expectEqual(PRISM_OK, cabi.prism_strsink_push(s, "alpha", 5));
+    try testing.expectEqual(PRISM_OK, cabi.prism_strsink_push(s, "beta", 4));
+    const committed = sink.endCall(true).?;
+    try testing.expectEqual(@as(usize, 2), committed.len);
+    try testing.expectEqualStrings("alpha", committed[0]);
+    try testing.expectEqualStrings("beta", committed[1]);
+
+    // push-after-return: the window closed with endCall above.
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_strsink_push(s, "late", 4));
+}
+
+test "PrismStrSink: a failed push discards the whole list (all-or-nothing); a 0 return discards too" {
+    var sink = cabi.StrSinkNode{ .alloc = testing.allocator };
+    defer {
+        sink.bytes.deinit(testing.allocator);
+        sink.spans.deinit(testing.allocator);
+        sink.items_buf.deinit(testing.allocator);
+    }
+    const s: *cabi.PrismStrSink = @ptrCast(&sink);
+
+    sink.beginCall();
+    try testing.expectEqual(PRISM_OK, cabi.prism_strsink_push(s, "gamma", 5));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_strsink_push(s, null, 3)); // NULL ptr, len > 0
+    try testing.expectEqual(@as(?[]const []const u8, null), sink.endCall(true)); // committed=true, but sink.failed
+
+    sink.beginCall();
+    try testing.expectEqual(PRISM_OK, cabi.prism_strsink_push(s, "delta", 5));
+    try testing.expectEqual(@as(?[]const []const u8, null), sink.endCall(false)); // 0 return -> discard
+}
+
+// ── Repl popup-completion + suffix seams (01M28J4W2, 01M28K4A8) ───────────────────────────────────────
+
+test "Repl.on_candidates: candidates cross via the sink, a nested call while open yields NO result (no re-entrant call)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const h = generated.prism_repl_new(t).?;
+
+    const State = struct {
+        var reentry_got_result: bool = true;
+    };
+    const Impl = struct {
+        fn cb(control: ?*PrismControl, in_ptr: ?[*]const u8, in_len: usize, sink: ?*cabi.PrismStrSink, _: ?*anyopaque) callconv(.c) u8 {
+            _ = in_ptr;
+            _ = in_len;
+            // Re-enter the SAME consumer's hook while its own sink is still open: §4a says this yields
+            // NO result without calling back -- prove it by observing the trampoline's return.
+            const node = cabi.nodeOf(control).?;
+            const reentrant = node.body.repl.on_candidates.?(node.control(), "x", node.control().ctx);
+            State.reentry_got_result = reentrant != null;
+            _ = cabi.prism_strsink_push(sink, "one", 3);
+            _ = cabi.prism_strsink_push(sink, "two", 3);
+            return 1;
+        }
+    };
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_on_candidates(h, Impl.cb));
+
+    // Adopt the Repl-owned popup and confirm the seam is wired to IT (same handle every call).
+    const popup1 = generated.prism_repl_popup(h).?;
+    const popup2 = generated.prism_repl_popup(h).?;
+    try testing.expectEqual(popup1, popup2);
+    // The seam owns this popup's accept hook.
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_completionpopup_on_accept(popup1, null));
+
+    // Drive Tab through the real Repl input path (candidates seam fires, popup opens).
+    const repl_node = cabi.nodeOf(h).?;
+    _ = repl_node.control().on_key.?(repl_node.control(), '\t');
+    try testing.expect(repl_node.body.repl.isPopupOpen());
+    // The candidates the popup borrows ARE the sink's committed storage -- content round-trips correctly.
+    const popup = repl_node.body.repl.popup.?;
+    try testing.expectEqual(@as(usize, 2), popup.candidates.len);
+    try testing.expectEqualStrings("one", popup.candidates[0]);
+    try testing.expectEqualStrings("two", popup.candidates[1]);
+    // The nested re-entrant call (fired synchronously inside Impl.cb, before this Tab's own commit)
+    // observed no result.
+    try testing.expect(!State.reentry_got_result);
+}
+
+test "Repl.on_candidates: prism_repl_key drives Tab directly, bypassing prism_tree_key's FocusRing Tab-cycle" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const h = generated.prism_repl_new(t).?;
+    const Impl = struct {
+        fn cb(_: ?*PrismControl, _: ?[*]const u8, _: usize, sink: ?*cabi.PrismStrSink, _: ?*anyopaque) callconv(.c) u8 {
+            _ = cabi.prism_strsink_push(sink, "one", 3);
+            return 1;
+        }
+    };
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_on_candidates(h, Impl.cb));
+
+    // Through the GENERIC prism_tree_key seam, Tab is consumed by the (empty) FocusRing's own cycling
+    // rule and NEVER reaches Repl's on_key at all -- the popup never opens this way.
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\t', &consumed));
+    const repl_node = cabi.nodeOf(h).?;
+    try testing.expect(!repl_node.body.repl.isPopupOpen());
+
+    // prism_repl_key drives the control's own on_key directly -- the popup opens.
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_key(h, '\t', &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expect(repl_node.body.repl.isPopupOpen());
+}
+
+test "Repl.on_complete: the suffix seam reuses prism_eval_fn's out-buffer convention on a SEPARATE slot from on_eval" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const h = generated.prism_repl_new(t).?;
+
+    const EvalImpl = struct {
+        fn cb(_: ?*PrismControl, _: ?[*]const u8, _: usize, out: ?[*]u8, out_cap: usize, out_len: ?*usize, _: ?*anyopaque) callconv(.c) u8 {
+            const r = "EVAL";
+            const n = @min(r.len, out_cap);
+            @memcpy(out.?[0..n], r[0..n]);
+            out_len.?.* = n;
+            return 1;
+        }
+    };
+    const CompleteImpl = struct {
+        fn cb(_: ?*PrismControl, _: ?[*]const u8, _: usize, out: ?[*]u8, out_cap: usize, out_len: ?*usize, _: ?*anyopaque) callconv(.c) u8 {
+            const r = "llo";
+            const n = @min(r.len, out_cap);
+            @memcpy(out.?[0..n], r[0..n]);
+            out_len.?.* = n;
+            return 1;
+        }
+    };
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_on_eval(h, EvalImpl.cb));
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_on_complete(h, CompleteImpl.cb));
+
+    const repl_node = cabi.nodeOf(h).?;
+    _ = repl_node.control().on_key.?(repl_node.control(), 'h');
+    _ = repl_node.control().on_key.?(repl_node.control(), 'e');
+    _ = repl_node.control().on_key.?(repl_node.control(), '\t'); // no popup seam wired -> suffix seam fires
+    try testing.expectEqualStrings("hello", repl_node.body.repl.console.inputSlice());
+
+    _ = repl_node.control().on_key.?(repl_node.control(), '\r'); // submit -> on_eval (a SEPARATE hook)
+    var count: u32 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_repl_line_count(h, &count));
+    try testing.expect(count >= 1);
 }
 
 // ── smaller class-C omissions (01M1SZMYSK) ─────────────────────────────────────────────────────────

@@ -48,8 +48,21 @@ pub const PRISM_ERR_NOT_FOUND: i32 = -9;
 pub const PRISM_ERR_TOO_SMALL: i32 = -10;
 pub const PRISM_ERR_IO: i32 = -11;
 
-pub const PRISM_ABI_MAJOR: u32 = 1;
-pub const PRISM_ABI_MINOR: u32 = 7; // §12: 7 class-C descriptor-array controls + ArgKind.items_str/items_struct/items_track (01M1ST0DX); class B+D hand adapters + prism_str_fn + prism_tag_new_closable (01M1ST0DP/E4); the last 6 class-C controls (Accordion/TreeView/List/TableView/Breadcrumb/ContextMenu) as hand adapters + prism_index_fn/prism_index_str_fn/prism_eval_fn + the CompletionPopup/StatusBar/PropertyGrid/Repl hand exports (01M1SZMYSK) — all additive; prism_textblock_get_text now follows the uniform (NULL, 0) empty-OUT-string rule instead of the frozen slice-1 exception (01M1TT636) — a behavior change within 1.x, not additive, but still minor-only (no export added or removed); the OverlayLayer C surface (01M1TT62Z) — prism_tree_overlay_push/pop/is_empty/top/hit_test, the headless seam compositing overlays over the base Surface, and prism_tree_key routing keys to the topmost overlay first when it has wired a generic on_key — all additive
+pub const PRISM_ABI_MAJOR: u32 = 2; // c-abi.md §9b, §3a: ContextMenu's PrismMenuItemDesc gains a `depth`
+// field (an incompatible layout change to a shipped descriptor) and TreeView's depth parse tightens to
+// the strict §3a rule (a behavior change a caller could observe) -- both ride the SAME major bump so the
+// ABI breaks once (01M28J4MT, 01M28K41M). Minor resets to 0 per the header's own rule ("major bumps on
+// an incompatible change; minor on an additive one" -- prism_c.h) -- an incompatible change starts a new
+// compatibility line, so counting additive changes against the OLD line's minor would misstate how far
+// major 2 itself has moved.
+pub const PRISM_ABI_MINOR: u32 = 0; // major 2, minor 0: PrismMenuItemDesc.depth + the submenu cascade
+// (prism_contextmenu_open/_open_submenu/_close_submenu, one child Node per branch row, reused); the §3a
+// depth-sequence rule shared by TreeView + ContextMenu (cabi.checkDepthSeq); the §4a PrismStrSink
+// variable-count string convention (prism_strsink_push) + its first consumer, Repl's popup-completion
+// seam (prism_repl_on_candidates/_popup, a Repl-owned CompletionPopup Node) and suffix seam
+// (prism_repl_on_complete, reusing prism_eval_fn's shape) — the core Repl hooks on_candidates/on_complete
+// now carry (*Control, prefix, ctx) like on_eval, migrating every in-tree caller off a ctx-less prefix-only
+// callback (01M28J4MT/01M28K41M/01M28J4W2/01M28K4A8).
 /// Capacity of a Repl node's `eval_out_buf` scratch buffer (01M1SZMYSK) — the ONLY callback shape in
 /// this ABI that returns data (`Repl.on_eval: ?[]const u8`) needs an out-buffer convention: the C
 /// callback writes its result into a TREE-owned buffer of this size and reports how many bytes, rather
@@ -70,6 +83,9 @@ const PRISM_STATE_HOVERED: u8 = 0x08;
 pub const PrismTree = opaque {};
 pub const PrismControl = opaque {};
 pub const PrismSignal = opaque {};
+/// New in ABI major 2 (c-abi.md §4a) — a variable-count string result's tree-owned, reused sink; see
+/// `StrSinkNode`, `prism_strsink_push`.
+pub const PrismStrSink = opaque {};
 
 // ── callbacks (prism_c.h) ──────────────────────────────────────────────────────────────────────────
 pub const PrismActionFn = *const fn (?*PrismControl, ?*anyopaque) callconv(.c) void;
@@ -108,6 +124,12 @@ pub const PrismIndexStrFn = *const fn (?*PrismControl, u32, ?[*]const u8, usize,
 /// `*out_len` to the bytes written (clamped to `out_cap` by the trampoline, mirroring
 /// `prism_tree_row_text`'s "needed vs fit" split), returning 1 if it produced output or 0 for none.
 pub const PrismEvalFn = *const fn (?*PrismControl, ?[*]const u8, usize, ?[*]u8, usize, ?*usize, ?*anyopaque) callconv(.c) u8;
+/// New in ABI major 2 (c-abi.md §4a): a callback returning a VARIABLE NUMBER of strings (Repl's
+/// `on_candidates` — the first, and so far only, consumer). `prism_eval_fn`'s out-buffer caps both the
+/// count and the bytes and cannot be retried for a bigger buffer without re-running the caller's code, so
+/// this shape hands the callback an opaque, tree-owned `PrismStrSink` it pushes each string into
+/// (`prism_strsink_push`) and returns 1 to commit what it pushed or 0 for "no result" — see `StrSinkNode`.
+pub const PrismStrListFn = *const fn (?*PrismControl, ?[*]const u8, usize, ?*PrismStrSink, ?*anyopaque) callconv(.c) u8;
 
 /// `PrismRunOptions` (prism_c.h): opens with `struct_size` so a field can be added later without an ABI
 /// break (`prism_tree_run` rejects an unrecognized size). Field order/types reproduce the header's
@@ -167,6 +189,27 @@ pub inline fn nodeOf(p: ?*PrismControl) ?*generated.Node {
 pub inline fn signalOf(p: ?*PrismSignal) ?*SignalNode {
     const q = p orelse return null;
     return @ptrCast(@alignCast(q));
+}
+pub inline fn sinkOf(p: ?*PrismStrSink) ?*StrSinkNode {
+    const q = p orelse return null;
+    return @ptrCast(@alignCast(q));
+}
+/// §3a's ONE validation rule for a flat pre-order, depth-tagged descriptor array (`rows[0].depth == 0`
+/// and `rows[i].depth <= rows[i-1].depth + 1`, else the whole array is malformed): shared by every
+/// recursive-descriptor control (TreeView's `PrismTreeNodeDesc`, ContextMenu's `PrismMenuItemDesc`) so the
+/// one encoding has exactly one implementation of its own check, rather than each control re-deriving it
+/// (01M28K41M found TreeView's own inline version was laxer in two directions). `+|` (saturating add)
+/// guards a `depth == 255` row from wrapping the comparison rather than correctly rejecting anything
+/// deeper. `comptime depth_field` lets one function serve both descriptor structs without a shared
+/// interface — Zig has none to spare here (both are `extern struct`s owned by their own frozen template).
+pub fn checkDepthSeq(comptime T: type, descs: []const T, comptime depth_field: []const u8) bool {
+    if (descs.len == 0) return true;
+    if (@field(descs[0], depth_field) != 0) return false;
+    var i: usize = 1;
+    while (i < descs.len) : (i += 1) {
+        if (@field(descs[i], depth_field) > @field(descs[i - 1], depth_field) +| 1) return false;
+    }
+    return true;
 }
 pub inline fn sliceOf(ptr: ?[*]const u8, len: usize) []const u8 {
     if (len == 0) return &.{};
@@ -487,6 +530,55 @@ pub fn onVoidChangeTrampoline(c: *prism.Control, ctx: ?*anyopaque) void {
 /// by the time the item's action ever fires.
 pub const IdxCtx = struct { node: *generated.Node, index: u32 };
 
+/// A §4a `PrismStrSink`'s backing record — ONE per consumer (e.g. one per Repl wired for candidates),
+/// arena-allocated once and REUSED across every call (never a fresh sink per call): `bytes`/`spans`/
+/// `items_buf` are general-allocator buffers that grow to their high-water mark and are freed with the
+/// tree, exactly like every other per-owner growable buffer in this file (`str_buf`, `name_buf`, …).
+pub const StrSinkNode = struct {
+    /// The allocator every buffer below grows on (the tree's general allocator, set at creation).
+    alloc: std.mem.Allocator,
+    /// True only while the owning callback is on the stack — the sink's one "writable" window (§4a). A
+    /// push outside this window is `PRISM_ERR_STATE`; a re-entrant call into the SAME consumer while this
+    /// is true yields no result without calling back at all (checked by the consumer's own trampoline
+    /// BEFORE opening, not here).
+    open: bool = false,
+    /// Set by a failed push (`PRISM_ERR_NULL`/`PRISM_ERR_OOM`) — marks the whole list for discard, exactly
+    /// like a 0 return, per §4a "all or nothing".
+    failed: bool = false,
+    /// Every pushed string's bytes this generation, reused/grown across calls.
+    bytes: std.ArrayListUnmanaged(u8) = .empty,
+    /// (offset, len) into `bytes` for each pushed string, in push order.
+    spans: std.ArrayListUnmanaged([2]usize) = .empty,
+    /// The `[]const u8` slices formed AFTER a successful commit (§4a: "formed after the callback commits
+    /// — never while a push can still grow the byte buffer under earlier slices") — this is what a
+    /// consumer (CompletionPopup.candidates) borrows until the next call reopens this sink.
+    items_buf: std.ArrayListUnmanaged([]const u8) = .empty,
+
+    /// Reset for a fresh call (clears retained capacity — no reallocation on the common repeat-size case)
+    /// and mark the sink open. The caller (a consumer's trampoline) has already checked `!open` first —
+    /// see `cabi.onCandidatesTrampoline`'s doc.
+    pub fn beginCall(self: *StrSinkNode) void {
+        self.bytes.clearRetainingCapacity();
+        self.spans.clearRetainingCapacity();
+        self.failed = false;
+        self.open = true;
+    }
+
+    /// Close the writable window and, iff the callback committed (`wrote != 0`) and nothing failed, build
+    /// + return the borrowed `[]const []const u8` from `bytes`/`spans`. Null on discard (0 return, a
+    /// failed push, or OOM building the index itself — the last also counts as "no result" per §4a, there
+    /// being no narrower status to report through a plain slice return).
+    pub fn endCall(self: *StrSinkNode, wrote: bool) ?[]const []const u8 {
+        self.open = false;
+        if (!wrote or self.failed) return null;
+        self.items_buf.clearRetainingCapacity();
+        for (self.spans.items) |sp| {
+            self.items_buf.append(self.alloc, self.bytes.items[sp[0] .. sp[0] + sp[1]]) catch return null;
+        }
+        return self.items_buf.items;
+    }
+};
+
 /// ContextMenu's per-item `menu.MenuItem.action` (ctx-only: `fn(ctx: ?*anyopaque) void`, no `*Control` —
 /// unlike every other trampoline here) — installed on EVERY non-separator item at construction,
 /// `ctx = &item's own IdxCtx`; forwards to the control's single registered `idx_cb` with that item's
@@ -545,6 +637,43 @@ pub fn onEvalTrampoline(_: *prism.Control, cmd: []const u8, ctx: ?*anyopaque) ?[
     defer node.tree.in_callback -= 1;
     var out_len: usize = 0;
     const wrote = cb(@ptrCast(node), if (cmd.len > 0) cmd.ptr else null, cmd.len, buf.ptr, buf.len, &out_len, node.user);
+    if (wrote == 0) return null;
+    const n = @min(out_len, buf.len);
+    return buf[0..n];
+}
+
+/// `Repl.on_candidates`'s shape (`fn(*Control, prefix: []const u8, ctx) ?[]const []const u8`) — the §4a
+/// sink convention: opens `sink` (already checked `!open` below — a re-entrant call into this SAME
+/// consumer while its sink is open yields no result WITHOUT calling back, per §4a), calls the C callback
+/// with a fresh `PrismStrSink`, and returns the committed borrowed slice or null. New in ABI major 2.
+pub fn onCandidatesTrampoline(_: *prism.Control, prefix: []const u8, ctx: ?*anyopaque) ?[]const []const u8 {
+    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const cb = node.strlist_cb orelse return null;
+    // N4-shaped invariant (mirrors onEvalTrampoline's doc): `candidates_sink` is only ever allocated by
+    // `prism_repl_on_candidates`, which is also the only place `strlist_cb` is ever set non-null — so a
+    // non-null `cb` here means the sink exists. `.?` is sound, not a defensive guess.
+    const sink = node.candidates_sink.?;
+    if (sink.open) return null; // re-entrant into the same consumer — §4a: no result, no call
+    sink.beginCall();
+    node.tree.in_callback += 1;
+    const wrote = cb(@ptrCast(node), if (prefix.len > 0) prefix.ptr else null, prefix.len, @ptrCast(sink), node.user);
+    node.tree.in_callback -= 1;
+    return sink.endCall(wrote != 0);
+}
+
+/// `Repl.on_complete`'s shape (`fn(*Control, prefix: []const u8, ctx) ?[]const u8`) — reuses
+/// `prism_eval_fn`'s out-buffer convention verbatim (c-abi.md §9b: "the suffix seam's on_complete returns
+/// one string bounded by a cap the callee sees — prism_eval_fn's contract, reused"), via the SAME
+/// `eval_out_buf` scratch `onEvalTrampoline` uses (the two are never in flight at once — single-threaded,
+/// and Tab / submit are two different keys). New in ABI major 2.
+pub fn onCompleteTrampoline(_: *prism.Control, prefix: []const u8, ctx: ?*anyopaque) ?[]const u8 {
+    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const cb = node.complete_cb orelse return null;
+    const buf = node.eval_out_buf.?;
+    node.tree.in_callback += 1;
+    defer node.tree.in_callback -= 1;
+    var out_len: usize = 0;
+    const wrote = cb(@ptrCast(node), if (prefix.len > 0) prefix.ptr else null, prefix.len, buf.ptr, buf.len, &out_len, node.user);
     if (wrote == 0) return null;
     const n = @min(out_len, buf.len);
     return buf[0..n];
@@ -681,6 +810,15 @@ pub const Tree = struct {
             // tree arena goes away right after this loop anyway) but costs nothing and matches every other
             // per-node `deinit()` arm in this sweep rather than being the one silent exception.
             if (n.kind == .treeview) n.body.treeview.deinit();
+            // A `.repl` node's `candidates_sink` (§4a, ABI major 2) owns THREE general-allocator buffers
+            // of its own (`bytes`/`spans`/`items_buf`) -- the record itself lives in the arena (freed
+            // wholesale below), but those buffers do not, exactly like every other per-owner growable
+            // buffer this loop already frees.
+            if (n.candidates_sink) |sink| {
+                sink.bytes.deinit(self.galloc);
+                sink.spans.deinit(self.galloc);
+                sink.items_buf.deinit(self.galloc);
+            }
         }
         self.node_list.deinit(self.galloc);
         for (self.signal_list.items) |s| s.str_buf.deinit(self.galloc);
@@ -792,6 +930,33 @@ pub export fn prism_control_rect(c: ?*PrismControl, out_x: ?*u16, out_y: ?*u16, 
     out_y.?.* = r.y;
     out_w.?.* = r.w;
     out_h.?.* = r.h;
+    return PRISM_OK;
+}
+
+// ── the §4a variable-count string sink (new in ABI major 2) ───────────────────────────────────────
+/// Push one string into a §4a `PrismStrSink`, copied in at the push (never a borrowed pointer past this
+/// call — c-abi.md §3). `PRISM_ERR_STATE` outside the one callback the sink was opened for (after that
+/// callback returns, its record is REUSED by the next call, so a push then reaches a live-but-not-this-
+/// call record — checked, not UB, exactly like every other out-of-order call in this ABI). A failed push
+/// (`PRISM_ERR_NULL` for `ptr == NULL, len > 0`; `PRISM_ERR_OOM`) marks the whole sink failed — a
+/// consumer never shows a silently partial list (§4a "all or nothing").
+pub export fn prism_strsink_push(s: ?*PrismStrSink, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
+    const sink = sinkOf(s) orelse return PRISM_ERR_NULL;
+    if (!sink.open) return PRISM_ERR_STATE;
+    if (len > 0 and ptr == null) {
+        sink.failed = true;
+        return PRISM_ERR_NULL;
+    }
+    const bytes = sliceOf(ptr, len);
+    const offset = sink.bytes.items.len;
+    sink.bytes.appendSlice(sink.alloc, bytes) catch {
+        sink.failed = true;
+        return PRISM_ERR_OOM;
+    };
+    sink.spans.append(sink.alloc, .{ offset, bytes.len }) catch {
+        sink.failed = true;
+        return PRISM_ERR_OOM;
+    };
     return PRISM_OK;
 }
 
@@ -997,6 +1162,10 @@ pub export fn prism_tag_new_closable(t: ?*PrismTree, ptr: ?[*]const u8, len: usi
 pub export fn prism_completionpopup_on_accept(c: ?*PrismControl, fn_: ?PrismStrFn) callconv(.c) i32 {
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     if (node.kind != .completionpopup) return PRISM_ERR_KIND;
+    // c-abi.md §9b: a Repl-owned popup's accept hook is owned by the Repl seam itself (it applies the
+    // choice to the Repl's input, `repl.zig.txt`'s `popupOnAccept`) — a caller registering its own here
+    // would silently die the next time the seam re-wires `on_accept` on Tab. Checked, not silently allowed.
+    if (node.repl_owned_popup) return PRISM_ERR_STATE;
     node.str_cb = fn_;
     node.body.completionpopup.ctx = node;
     node.body.completionpopup.on_accept = if (fn_ != null) onAcceptTrampoline else null;
@@ -1205,13 +1374,20 @@ pub export fn prism_tree_key(t: ?*PrismTree, key: u32, out_consumed: ?*u8) callc
     // consumer that wires one. Deliberately does NOT fall through to the FocusRing when the top entry
     // consumes nothing (an open overlay should not leak keys to the background tree behind it — the
     // same reasoning `Popup`'s doc comment gives for a modal swallowing outside clicks).
+    // c-abi.md §9b: any control's on_key reachable from here MAY push/pop the overlay through the core
+    // Zig OverlayLayer API directly (never through prism_tree_overlay_push/_pop, which self-track
+    // overlay_dirty) -- compare the stack before/after so this export never depends on a future overlay
+    // consumer remembering to raise it itself.
+    const before = tree.overlay.count;
     if (tree.overlay.top()) |top| {
         if (top.on_key) |h| {
             out.* = @intFromBool(h(top, k));
+            if (tree.overlay.count != before) tree.overlay_dirty = true;
             return PRISM_OK;
         }
     }
     out.* = @intFromBool(tree.ring.handleKey(k));
+    if (tree.overlay.count != before) tree.overlay_dirty = true;
     return PRISM_OK;
 }
 

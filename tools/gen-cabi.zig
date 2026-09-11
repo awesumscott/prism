@@ -694,6 +694,26 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    // unwraps it -- sound because `eval_cb` (and therefore this trampoline) is only ever
         \\    // non-null on a `.repl` node.
         \\    eval_out_buf: ?[]u8 = null,
+        \\    // New in ABI major 2 (01M28J4W2/01M28K4A8): Repl's popup seam. `strlist_cb`/`candidates_sink`
+        \\    // parallel `eval_cb`'s own pattern (a §4a PrismStrSink instead of an out-buffer);
+        \\    // `complete_cb` is a SEPARATE prism_eval_fn slot from `eval_cb` (on_complete vs on_eval are two
+        \\    // different hooks that happen to share one wire shape) so both can be wired simultaneously.
+        \\    strlist_cb: ?cabi.PrismStrListFn = null,
+        \\    candidates_sink: ?*cabi.StrSinkNode = null,
+        \\    complete_cb: ?cabi.PrismEvalFn = null,
+        \\    // A Repl-owned CompletionPopup Node (allocated once, on the first prism_repl_on_candidates
+        \\    // registration) -- `popup_node` on the .repl node points AT it; `repl_owned_popup` on the
+        \\    // .completionpopup node itself so prism_completionpopup_on_accept can refuse a caller trying
+        \\    // to steal its accept hook (the seam owns it -- c-abi.md §9b).
+        \\    popup_node: ?*Node = null,
+        \\    repl_owned_popup: bool = false,
+        \\    // New in ABI major 2 (01M28J4MT): ContextMenu's submenu cascade. One child Node per branch
+        \\    // row in THIS level's own `items` (local index, lazily allocated on first open, reused on every
+        \\    // re-open -- c-abi.md §9b); `cm_is_cascade_child` marks a Node this file allocated as a child
+        \\    // (never returned from prism_contextmenu_new), so prism_contextmenu_open/on_invoke can refuse
+        \\    // it (PRISM_ERR_STATE) the way the doc requires.
+        \\    cm_children: []?*Node = &.{},
+        \\    cm_is_cascade_child: bool = false,
         \\    str_buf: std.ArrayListUnmanaged(u8) = .empty,
         \\    name_buf: std.ArrayListUnmanaged(u8) = .empty,
         \\    id_buf: std.ArrayListUnmanaged(u8) = .empty,

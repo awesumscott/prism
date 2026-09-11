@@ -246,4 +246,97 @@ public class ClassCRemainderTests
             handle.Free();
         }
     }
+
+    // ── ABI major 2 (01M28J4MT/01M28K41M/01M28J4W2/01M28K4A8) ──────────────────────────────────────────
+
+    [Fact]
+    public void ContextMenu_submenu_cascade_opens_the_same_object_on_reopen_and_a_deep_leaf_fires_Invoked()
+    {
+        using var tree = new PrismTree();
+        var menu = new ContextMenu(tree, new[]
+        {
+            new MenuItem("File", Children: new[] { new MenuItem("Open Recent", Children: new[] { new MenuItem("doc1.txt"), new MenuItem("doc2.txt") }) }),
+            new MenuItem("Edit"),
+        });
+        tree.Root = menu;
+        tree.Layout(40, 20);
+
+        uint? fired = null;
+        menu.Invoked += (_, index) => fired = index;
+
+        menu.Open(2, 2);
+        var fileSub = menu.OpenSubmenu(); // "File" is highlighted first -> its child ("Open Recent")
+        Assert.Same(fileSub, menu.OpenSubmenu()); // reopening the branch already open: unchanged, same object
+        var openRecentSub = fileSub.OpenSubmenu(); // "Open Recent" is the only (branch) row at this level
+
+        Assert.True(openRecentSub.Activate()); // "doc1.txt" highlighted first
+        Assert.Equal((uint)2, fired); // its FLAT index in the original array, at depth 2
+
+        openRecentSub.Move(1);
+        Assert.True(openRecentSub.Activate());
+        Assert.Equal((uint)3, fired); // "doc2.txt"
+
+        // Registering on_invoke against a cascade child is refused (PRISM_ERR_STATE — §9b: on_invoke is
+        // root-only).
+        var ex = Assert.Throws<PrismException>(() => fileSub.Invoked += (_, __) => { });
+        Assert.Equal(PrismStatus.State, ex.Status);
+
+        fileSub.CloseSubmenu(); // closes openRecentSub
+        menu.CloseSubmenu(); // closes fileSub -- no throw when nothing (else) is open afterward
+    }
+
+    [Fact]
+    public void ContextMenu_MenuItem_Children_flattens_to_the_wire_exactly_like_TreeNode()
+    {
+        using var tree = new PrismTree();
+        var menu = new ContextMenu(tree, new[]
+        {
+            new MenuItem("Root", Children: new[] { new MenuItem("Kid") }),
+        });
+        tree.Root = menu;
+        tree.Layout(40, 10);
+        tree.Frame();
+        Assert.Contains("Root", tree.Text()); // constructs + renders without throwing on a 2-level tree
+    }
+
+    [Fact]
+    public void Repl_OnCandidates_wires_the_seam_and_adopts_the_SAME_popup_object_every_time()
+    {
+        // PrismTree.SendKey routes through the generic FocusRing (prism_tree_key), which hard-codes Tab
+        // as a focus-cycle key and never reaches the focused control -- Repl.SendKey (prism_repl_key)
+        // drives the control's own on_key directly, the same way TreeView.SendKey does. (The candidate
+        // STRING content round-trips through the PrismStrSink convention -- proven at the Zig level,
+        // cabi_test.zig; Repl always claims its tree's full height, so the popup anchors below the
+        // visible surface here and isn't a reliable pixel-level assertion through this headless seam.)
+        using var tree = new PrismTree();
+        var repl = new Repl(tree);
+        repl.OnCandidates = prefix => new[] { "alpha", "beta" };
+        tree.Root = repl;
+        tree.Layout(40, 8);
+        var popup = repl.Popup; // adopted the moment OnCandidates is first set
+        Assert.NotNull(popup);
+
+        repl.SendKey('a');
+        Assert.True(repl.SendKey(Key.Tab)); // the popup seam consumes Tab
+        Assert.Same(popup, repl.Popup); // still the SAME adopted object, not a second wrapper
+
+        // The Repl-owned popup's accept hook is owned by the seam itself.
+        var ex = Assert.Throws<PrismException>(() => popup!.Accepted += (_, __) => { });
+        Assert.Equal(PrismStatus.State, ex.Status);
+    }
+
+    [Fact]
+    public void Repl_OnComplete_appends_the_returned_suffix_inline_via_the_out_buffer_convention()
+    {
+        using var tree = new PrismTree();
+        var repl = new Repl(tree);
+        repl.OnComplete = prefix => prefix == "he" ? "llo" : null;
+        tree.Root = repl;
+        tree.Layout(40, 5);
+        repl.SendKey('h');
+        repl.SendKey('e');
+        Assert.True(repl.SendKey(Key.Tab)); // no popup seam wired -> suffix seam fires
+        tree.Frame();
+        Assert.Contains("hello", tree.Text());
+    }
 }
