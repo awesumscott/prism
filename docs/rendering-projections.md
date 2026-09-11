@@ -152,9 +152,10 @@ with the popup seam wired routes every key to a completion popup nobody can see.
   not initiate; `c-abi.md` §9b rules, for ContextMenu, that open-state is read from the overlay so a
   generic pop cannot desync it.
 - Native mode has more than one coordinate space: the main tree arranges in window pixels (`layoutPx`), but
-  an owner-draw composite re-arranges its subtree in island-local cells at (0,0) on every paint
-  (`paintOwnerDraw`). A control inside a composite that anchors an entry to its own rect — the Repl — yields
-  a rect in island cells.
+  an owner-draw composite's subtree lays out in island-local cells at (0,0), while the composite's own rect
+  stays its slot in window pixels. `win32_coords.zig` names each space in the types, so a point in one
+  cannot reach a hit test in another. A control inside a composite that anchors an entry to its own rect —
+  the Repl — yields a rect in island cells.
 - Native has no host-testable gate beyond the cross-build, so logic that can live in model code should.
 
 **Chosen shape: the native host reconciles the overlay into owned native surfaces, one per entry, each
@@ -204,8 +205,9 @@ in both directions.**
    surface may extend past the owner's client area, a top-level popup's affordance the cell projections
    lack. An entry anchored inside an owner-draw composite is in that island's cell space, so an `Entry` names
    the control whose layout space its rect is in (null = the root's), and the native projection alone
-   composes island → owner-draw HWND → screen from the island's HWND — never from the composite's
-   `control.rect`, which the island's paint rewrites (01M28TC8H). The cell projections have one space and
+   composes island → owner-draw HWND → screen from the island's HWND, the one place that knows where the
+   island sits on screen (the composite's rect is relative to whatever HWND hosts it: the window, a
+   scroll host, a popup shell). The cell projections have one space and
    ignore the reference. The OS menu places itself from the anchor point. The menu grays rows against the
    same human-input `CapSet` every other native input path uses, so no row is enabled that a button holding
    the same cap would refuse.
