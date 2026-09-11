@@ -1,11 +1,5 @@
 /* ── Breadcrumb (class C hand adapter, 01M1SZMYSK) — no on_key/on_pointer of its own; the host drives
  *    activation directly via prism_breadcrumb_activate (cap-checked), which fires on_invoke ─────────── */
-typedef struct PrismSegmentDesc {
-    const uint8_t* label_ptr;
-    size_t label_len;
-    uint16_t cap;
-} PrismSegmentDesc;
-
 PrismControl* prism_breadcrumb_new(PrismTree* t, const PrismSegmentDesc* segments, size_t segments_n);
 int32_t       prism_breadcrumb_on_invoke(PrismControl* c, prism_index_fn fn);
 int32_t       prism_breadcrumb_activate(PrismControl* c, uint32_t index, const uint16_t* caps, size_t n);

@@ -5,9 +5,10 @@
 //! Coverage (red-team 01M1SKSW1W's census, corrected against the source — see the generator tasks'
 //! final reports for the full classification table): the five slice-1 controls are FROZEN (`frozen =
 //! true`) — their Zig export bodies and header/C# declarations are the generator's own verbatim
-//! templates (`tools/gen-cabi.zig`'s `frozen_bodies`), never derived from `ctor`/`setters`/`binds`/
-//! `callbacks` here; those fields exist on a frozen entry only far enough to satisfy `@typeInfo`
-//! validation and to register the `Kind` tag + `Node.body` union arm. The other 31 entries are fully
+//! templates (`tools/gen-cabi.zig`'s `frozenZigBody` and siblings), never derived from `ctor`/`setters`/
+//! `binds`/`callbacks` here; on a frozen entry those fields describe the template's real exports
+//! exactly and drive the generated tests plus its descriptor mirrors (see `ControlSpec.frozen`). The
+//! other 31 entries are fully
 //! mechanical (`frozen = false`) and drive REAL generation: 14 landed first (01M1SKSW98) to prove every
 //! ctor/bind/callback SHAPE the vocabulary expresses; 17 more landed in 01M1ST0DE (Badge, Tooltip,
 //! NumericUpDown, Pagination, DatePicker, Card, Expander, Popup, DockPanel, UniformGrid, WrapPanel,
@@ -22,10 +23,10 @@
 //! (Grid's own escape hatch for its `Track` tagged union).
 //!
 //! 01M1ST0DP/01M1ST0E4 (this wave) added class B (TextInput/TextArea/Console/Repl) and class D
-//! (RadioButton/RemotePane/ScrollViewer) as FROZEN entries (kind_tags 43-49) — their `ctor`/setters/
-//! binds/callbacks are empty (their real ctor-arg shapes — a `*Signal(usize)`, a `CapSet`, an
-//! `Allocator` — have no `ArgKind` rendering) and their real export bodies live in
-//! `tools/frozen/<name>.zig.txt`, spliced in exactly like the five slice-1 controls. `Tag.initClosable`
+//! (RadioButton/RemotePane/ScrollViewer) as FROZEN entries (kind_tags 43-49) — their real ctor-arg
+//! shapes (a `*Signal(usize)`, a `CapSet`, an `Allocator`) have no mechanical rendering, so their real
+//! export bodies live in `tools/frozen/<name>.zig.txt`, spliced in exactly like the five slice-1
+//! controls (their `ctor` rows use the frozen-only `ArgKind.signal`/`.caps` — 01M28HAJA). `Tag.initClosable`
 //! (a second ctor variant on the already-tabled mechanical `tag` entry) is a hand export in `cabi.zig`
 //! directly — it needs no new Kind, so it never touches this table.
 //!
@@ -72,7 +73,18 @@ const prism = @import("prism");
 /// instead of stretching `items_struct`'s vocabulary to cover a union — the wire mirror is always
 /// `PrismGridTrack{ uint8_t kind; uint16_t v; }` (kind: 0=fixed,1=auto,2=star), converted via
 /// `cabi.trackFromDesc`.
-pub const ArgKind = enum { u8, u16, u32, u32_as_usize, f32, str, child, child_opt, children, u8_enum, items_str, items_struct, items_track };
+///
+/// `usize` / `signal` / `caps` (01M28HAJA) describe the three C-visible ctor shapes a FROZEN template
+/// takes and nothing above renders: a bare `size_t` (TableView's `rows_n`), a `PrismSignal*` of kind
+/// `CtorArg.signal_kind` bound AT construction (RadioButton's `group`), and a `(const uint16_t* caps,
+/// size_t n)` cap set held for the control's life (RemotePane). They exist so a frozen entry's `ctor`
+/// can describe its real export exactly — the generated ctor test is the proof, since it calls that
+/// export with one argument per `ctor` entry and fails to COMPILE on any mismatch. The generator has no
+/// mechanical (non-frozen) rendering for them, and rejects one on a non-frozen entry at comptime rather
+/// than emit a half-derived export; 01M28T65K carries that rendering (`signal` also needs its
+/// subscription semantics decided — `RadioButton.init` stores the pointer but subscribes only in the
+/// template).
+pub const ArgKind = enum { u8, u16, u32, u32_as_usize, f32, str, child, child_opt, children, u8_enum, items_str, items_struct, items_track, usize, signal, caps };
 
 /// One field of an `items_struct` descriptor mirror — see `ArgKind`'s doc. `name` is both the mirror
 /// struct's field-name stem (header/Zig/C#) AND the real target struct's field name (every current
@@ -87,6 +99,10 @@ pub const DescField = struct {
     name: []const u8,
     kind: DescFieldKind,
     enum_name: ?[]const u8 = null,
+    /// A C caller's contract for this field, emitted as a trailing comment on the header's typedef
+    /// member (the header is the C caller's reference; the Zig/C# mirrors are consumed by generated
+    /// code). One line, no comment delimiters.
+    doc: ?[]const u8 = null,
 };
 
 pub const CtorArg = struct {
@@ -107,8 +123,10 @@ pub const CtorArg = struct {
     /// emitted C/Zig/C# type is `Prism<desc_name>` (e.g. `desc_name = "PropertyRow"` ⇒ `PrismPropertyRow`).
     /// `.items_track` always uses `"GridTrack"` (hardcoded in the generator — see `ArgKind`'s doc).
     desc_name: ?[]const u8 = null,
-    /// Required (and ONLY meaningful) when `kind == .items_struct` — the real Zig type each descriptor
-    /// element converts into, as source text (e.g. `"prism.PropertyRow"`).
+    /// Required when `kind == .items_struct` on a MECHANICAL entry — the real Zig type each descriptor
+    /// element converts into, as source text (e.g. `"prism.PropertyRow"`). A frozen entry leaves it null:
+    /// its template does its own conversion (TreeView's and ContextMenu's are recursive rebuilds, not a
+    /// field-for-field copy), so there is no single target type to name.
     target_ty: ?[]const u8 = null,
     /// Required (and ONLY meaningful) when `kind == .items_struct` — the per-field conversion list, in
     /// mirror-struct field order.
@@ -118,6 +136,9 @@ pub const CtorArg = struct {
     /// multi-object `for` over unequal slices). The generator checks it BEFORE any child-parenting
     /// mutation, using each arg's own count expression (`countParamName` in gen-cabi.zig).
     parallel_to: ?[]const u8 = null,
+    /// Required (and ONLY meaningful) when `kind == .signal` — which `prism_signal_<kind>_new` family the
+    /// handle must come from (RadioButton's group is a `u32` signal carrying its `usize` index).
+    signal_kind: ?BindKind = null,
 };
 
 pub const BindKind = enum { str, u8, u32, f32 };
@@ -179,6 +200,22 @@ pub const Setter = struct {
     guard_bind_field: ?[]const u8 = null,
 };
 
+/// How a generated setter/bind test observes that a value change actually RENDERED (not merely that
+/// the control was invalidated — `painted == 1` proves only subscribe+invalidate). A property of the
+/// control's render + semantic faces, recorded here because the test emitter cannot derive it.
+pub const Observe = enum {
+    /// The change alters glyphs `prism_tree_row_text` reads — a before/after row diff.
+    glyphs,
+    /// The change only recolors (row_text cannot see it), but each row is a semantic CHILD of the
+    /// control and the value is which child carries `state.selected` — the test asserts exactly one
+    /// direct child is selected and it is the changed index (List, TreeView, TableView).
+    selected_row,
+    /// The change only recolors and the control renders its whole value into one leaf with no child to
+    /// address — the value is a typed `core.SemanticValue` on the control's own node (01M28M28Q), read
+    /// back through `prism_tree_semantic` (Calendar, Stepper).
+    typed_value,
+};
+
 pub const ControlSpec = struct {
     /// The lowercase, unseparated C infix (`prism_<name>_*`) — ALSO the `Kind` enum tag, so it must be
     /// a valid Zig identifier. Matches `ascii_lowercase(@typeName(Type))` for every control in this
@@ -189,30 +226,23 @@ pub const ControlSpec = struct {
     /// Stable, APPEND-ONLY — asserted (by the generator) to equal the entry's index in `specs`. Slice
     /// 1's five keep 0-4 forever; a new entry always appends, never inserts.
     kind_tag: u8,
-    /// `true` for the five slice-1 controls: `tools/gen-cabi.zig` emits their STORED verbatim template
-    /// (Zig body / header block / C# wrapper) instead of deriving one from the fields below — see the
-    /// module doc comment. `ctor` is still populated (comptime-validated) so the generator's
-    /// `@typeInfo` check covers them too.
+    /// `true` for a hand-adapted control: `tools/gen-cabi.zig` emits its STORED verbatim template (Zig
+    /// body / header block / C# P/Invoke block / C# wrapper class) instead of deriving one from the
+    /// fields below — see the module doc comment. The fields below still describe the template's REAL
+    /// exports exactly (01M28HAJA), and drive two things: the generated tests (the ctor test calls the
+    /// template's `prism_<name>_new` with one argument per `ctor` entry, so a `ctor` that disagrees with
+    /// the real signature fails to compile), and every `items_struct` descriptor mirror, which the
+    /// generator alone defines for frozen and mechanical entries alike (a template consumes its
+    /// `Prism<desc_name>`, never declares it — one definition, from this table).
     frozen: bool = false,
-    /// Only meaningful when `frozen == true` (a mechanical entry's `ctor` is always accurate by
-    /// construction). `true` (the default) means `ctor` — even when empty — genuinely describes the
-    /// real frozen export's C-visible signature, so `tools/gen-cabi.zig`'s test emitter (01M1TT63E) can
-    /// safely build a real instance from it via `emitCtorSetupAndCall`. `false` marks a frozen entry
-    /// whose real export takes an arg shape `ArgKind` cannot express today (a `*Signal` handle at
-    /// construction — RadioButton; a `u16` cap array — RemotePane) or whose descriptor-array shape is
-    /// ALREADY hand-defined verbatim in its own frozen template (Accordion/TreeView/TableView/
-    /// Breadcrumb/ContextMenu) — reusing `.items_struct` there would emit a SECOND, colliding
-    /// `Prism<Name>Desc` definition via `collectDescs` (which walks every spec's `ctor` regardless of
-    /// `frozen`). For these, `ctor = &.{}` is a placeholder that satisfies `@typeInfo` validation only;
-    /// no ctor-non-NULL test is emitted for them (`emitCtorSetupAndCall`'s zero-arg call would not match
-    /// the real, longer signature).
-    ctor_accurate: bool = true,
     /// The Zig-side constructor to call — `Type.init(...)` unless overridden (`Separator.initOriented`).
     ctor_fn: []const u8 = "init",
     ctor: []const CtorArg,
     setters: []const Setter = &.{},
     binds: []const Bind = &.{},
     callbacks: []const Callback = &.{},
+    /// How the generated setter/bind tests observe a rendered change — see `Observe`.
+    observe: Observe = .glyphs,
 };
 
 pub const specs = [_]ControlSpec{
@@ -290,13 +320,13 @@ pub const specs = [_]ControlSpec{
         .{ .suffix = "step", .field = "step_sig", .kind = .u32, .level = .visual },
     }, .callbacks = &.{
         .{ .suffix = "change", .field = "on_change", .kind = .u32 },
-    } },
+    }, .observe = .typed_value },
     .{ .name = "calendar", .Type = prism.Calendar, .kind_tag = 11, .ctor = &.{
         .{ .name = "year", .kind = .u16 },
         .{ .name = "month", .kind = .u8 },
     }, .binds = &.{
         .{ .suffix = "day", .field = "day_sig", .kind = .u8, .level = .visual },
-    } },
+    }, .observe = .typed_value },
     .{ .name = "groupbox", .Type = prism.GroupBox, .kind_tag = 12, .ctor = &.{
         .{ .name = "title", .kind = .str },
         .{ .name = "child", .kind = .child },
@@ -514,14 +544,25 @@ pub const specs = [_]ControlSpec{
     .{ .name = "console", .Type = prism.Console, .kind_tag = 45, .frozen = true, .ctor = &.{} },
     .{ .name = "repl", .Type = prism.Repl, .kind_tag = 46, .frozen = true, .ctor = &.{} },
 
-    // ── class D (hand adapters, 01M1ST0E4) — a ctor-arg shape the table's ArgKind vocabulary cannot
-    // express: a *Signal(usize) at construction (RadioButton), a CapSet (RemotePane), an Allocator + a
-    // child control (ScrollViewer). `ctor = &.{}` here does NOT claim these are zero-arg (they are not);
-    // it means the real signature has no accurate ArgKind rendering, so it is left for the frozen
-    // template alone to implement — same convention as class B above.
-    .{ .name = "radiobutton", .Type = prism.RadioButton, .kind_tag = 47, .frozen = true, .ctor_accurate = false, .ctor = &.{} },
-    .{ .name = "remotepane", .Type = prism.RemotePane, .kind_tag = 48, .frozen = true, .ctor_accurate = false, .ctor = &.{} },
-    // ScrollViewer: unlike RadioButton/RemotePane, its C-visible ctor IS just `(t, child_h)` — the
+    // ── class D (hand adapters, 01M1ST0E4) — a ctor-arg shape with no mechanical rendering: a
+    // *Signal(usize) bound at construction (RadioButton — the template trySubscribes it), a CapSet held
+    // for the control's life (RemotePane), an Allocator + a child control (ScrollViewer). The frozen-only
+    // `ArgKind.signal`/`.caps` (01M28HAJA) describe the first two exactly. RadioButton's `set_fg` is not a
+    // `Setter` row (it writes the `fg` FIELD through a checked-enum convert — no `SetterKind` names either);
+    // RemotePane's `set_projection` takes a byte string and `is_truncated` is a getter — neither is a
+    // Setter/Bind/Callback shape. Their hand tests live in `cabi_test.zig`.
+    .{ .name = "radiobutton", .Type = prism.RadioButton, .kind_tag = 47, .frozen = true, .ctor = &.{
+        .{ .name = "label", .kind = .str },
+        .{ .name = "index", .kind = .u32_as_usize },
+        .{ .name = "group", .kind = .signal, .signal_kind = .u32 },
+    }, .callbacks = &.{
+        .{ .suffix = "change", .field = "on_change", .kind = .u32 },
+    } },
+    .{ .name = "remotepane", .Type = prism.RemotePane, .kind_tag = 48, .frozen = true, .ctor = &.{
+        .{ .name = "handle", .kind = .u32 },
+        .{ .name = "caps", .kind = .caps },
+    } },
+    // ScrollViewer: its C-visible ctor is just `(t, child_h)` — the
     // `Allocator` the real `ScrollViewer.init` needs never crosses the boundary (the frozen body supplies
     // `tree.arena.allocator()` internally), so `.child` renders it exactly, the same shape Border already
     // uses (01M1TT63E).
@@ -530,11 +571,29 @@ pub const specs = [_]ControlSpec{
     } },
 
     // ── the last 6 class-C controls (hand adapters, 01M1SZMYSK) — kind_tags 50-55, PRISM_ABI_MINOR 5.
-    // Each needed a MUTABLE retained arena copy, an allocator, or a per-item fn-pointer+cap descriptor the
-    // table's ArgKind vocabulary doesn't express (per-control reasons in each frozen template's header
-    // comment); `ctor = &.{}` here does not claim zero-arg — see class B/D's convention above.
-    .{ .name = "accordion", .Type = prism.Accordion, .kind_tag = 50, .frozen = true, .ctor_accurate = false, .ctor = &.{} },
-    .{ .name = "treeview", .Type = prism.TreeView, .kind_tag = 51, .frozen = true, .ctor_accurate = false, .ctor = &.{} },
+    // Each needed a MUTABLE retained arena copy, an allocator, a recursive rebuild, or a per-item cap the
+    // mechanical CONVERSION doesn't express (per-control reasons in each frozen template's header comment)
+    // — but every descriptor's WIRE shape is a plain `items_struct` field list, so each ctor below is
+    // exact and its `Prism<desc_name>` mirror is generated from it (01M28HAJA; the templates consume it).
+    // Breadcrumb/ContextMenu's `on_invoke` is not a `Callback` row: it registers the Node's `idx_cb`,
+    // fired by `prism_<name>_activate`, not a control FIELD a trampoline writes. Accordion's `toggle`,
+    // TableView's `click_header`, and the `key`/`move`/`open` exports are actions, not settable values.
+    .{ .name = "accordion", .Type = prism.Accordion, .kind_tag = 50, .frozen = true, .ctor = &.{
+        .{ .name = "sections", .kind = .items_struct, .desc_name = "SectionDesc", .desc_fields = &.{
+            .{ .name = "title", .kind = .str },
+            .{ .name = "content", .kind = .child, .doc = "parented; must not already belong to another parent/tree" },
+        } },
+        .{ .name = "single_expand", .kind = .u8 },
+    } },
+    .{ .name = "treeview", .Type = prism.TreeView, .kind_tag = 51, .frozen = true, .ctor = &.{
+        .{ .name = "nodes", .kind = .items_struct, .desc_name = "TreeNodeDesc", .desc_fields = &.{
+            .{ .name = "label", .kind = .str },
+            .{ .name = "depth", .kind = .u8, .doc = "§3a: rows[0].depth == 0, each row at most one deeper than its predecessor, else prism_treeview_new is PRISM_ERR_ARG (01M28K41M)" },
+            .{ .name = "expanded", .kind = .u8, .doc = "seed the initial expansion state" },
+        } },
+    }, .setters = &.{
+        .{ .suffix = "cursor", .method = "setCursor", .kind = .u32_as_usize },
+    }, .observe = .selected_row },
     // List: `init(alloc, items) !List` needs an allocator too, but (like ScrollViewer) the C-visible ctor
     // doesn't — `items` is a plain borrowed string array, exactly `.items_str`'s existing shape, no new
     // descriptor type (01M1TT63E). `bindSelected`/`unbindSelected` also mirror the mechanical Bind
@@ -543,10 +602,33 @@ pub const specs = [_]ControlSpec{
         .{ .name = "items", .kind = .items_str },
     }, .binds = &.{
         .{ .suffix = "selected", .field = "selected_sig", .kind = .u32, .level = .visual },
+    }, .observe = .selected_row },
+    // TableView: cells cross as ONE flat row-major `items_str` (`cells_n == rows_n * cols_n`, checked by
+    // the template), and `rows_n` is a bare `size_t` — the frozen-only `ArgKind.usize`.
+    .{ .name = "tableview", .Type = prism.TableView, .kind_tag = 53, .frozen = true, .ctor = &.{
+        .{ .name = "cols", .kind = .items_struct, .desc_name = "TableColumnDesc", .desc_fields = &.{
+            .{ .name = "title", .kind = .str },
+            .{ .name = "width", .kind = .u16 },
+        } },
+        .{ .name = "cells", .kind = .items_str },
+        .{ .name = "rows_n", .kind = .usize },
+    }, .setters = &.{
+        .{ .suffix = "row_cursor", .method = "setRowCursor", .kind = .u32_as_usize },
+    }, .observe = .selected_row },
+    .{ .name = "breadcrumb", .Type = prism.Breadcrumb, .kind_tag = 54, .frozen = true, .ctor = &.{
+        .{ .name = "segments", .kind = .items_struct, .desc_name = "SegmentDesc", .desc_fields = &.{
+            .{ .name = "label", .kind = .str },
+            .{ .name = "cap", .kind = .u16 },
+        } },
     } },
-    .{ .name = "tableview", .Type = prism.TableView, .kind_tag = 53, .frozen = true, .ctor_accurate = false, .ctor = &.{} },
-    .{ .name = "breadcrumb", .Type = prism.Breadcrumb, .kind_tag = 54, .frozen = true, .ctor_accurate = false, .ctor = &.{} },
-    .{ .name = "contextmenu", .Type = prism.ContextMenu, .kind_tag = 55, .frozen = true, .ctor_accurate = false, .ctor = &.{} },
+    .{ .name = "contextmenu", .Type = prism.ContextMenu, .kind_tag = 55, .frozen = true, .ctor = &.{
+        .{ .name = "items", .kind = .items_struct, .desc_name = "MenuItemDesc", .desc_fields = &.{
+            .{ .name = "label", .kind = .str },
+            .{ .name = "cap", .kind = .u16 },
+            .{ .name = "is_separator", .kind = .u8 },
+            .{ .name = "depth", .kind = .u8, .doc = "§3a: rows[0].depth == 0, each row at most one deeper than its predecessor, else prism_contextmenu_new is PRISM_ERR_ARG; a separator can't be a branch" },
+        } },
+    } },
 };
 
 comptime {

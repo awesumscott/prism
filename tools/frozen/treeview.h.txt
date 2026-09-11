@@ -1,14 +1,6 @@
 /* ── TreeView (class C hand adapter, 01M1SZMYSK) — a FLATTENED pre-order, depth-tagged forest (the same
  *    shape the native `.tree` widget projection already uses) rebuilt into the real recursive TreeNode
  *    tree; `has_children` is never sent (implicit: a node is a branch iff the next row is deeper) ────── */
-typedef struct PrismTreeNodeDesc {
-    const uint8_t* label_ptr;
-    size_t label_len;
-    uint8_t depth;      /* §3a: rows[0].depth == 0, each row at most one deeper than its predecessor,
-                            else prism_treeview_new is PRISM_ERR_ARG (01M28K41M) */
-    uint8_t expanded;   /* seed the initial expansion state */
-} PrismTreeNodeDesc;
-
 PrismControl* prism_treeview_new(PrismTree* t, const PrismTreeNodeDesc* nodes, size_t nodes_n);
 int32_t       prism_treeview_set_cursor(PrismControl* c, uint32_t row_index);     /* visible-row index; no-op if out of range */
 int32_t       prism_treeview_row_count(PrismControl* c, uint32_t* out_count);     /* currently-visible rows (collapsed subtrees pruned) */

@@ -34,9 +34,20 @@ comptime {
         if (!@hasDecl(s.Type, s.ctor_fn)) @compileError(s.name ++ ": Type has no `" ++ s.ctor_fn ++ "` decl (ctor_fn)");
         for (s.ctor) |a| {
             if (a.kind == .u8_enum and a.enum_name == null) @compileError(s.name ++ ": a u8_enum ctor arg needs enum_name");
+            // 01M28HAJA: these three describe a FROZEN template's real ctor; no emitter derives an export
+            // from them (01M28T65K), so a mechanical entry naming one would reach an `unreachable` in the
+            // per-kind type maps at generate time -- caught here instead.
+            switch (a.kind) {
+                .usize, .signal, .caps => if (!s.frozen) @compileError(s.name ++ ": ArgKind ." ++ @tagName(a.kind) ++ " has no mechanical rendering (01M28T65K) -- frozen entries only"),
+                else => {},
+            }
+            if (a.kind == .signal and a.signal_kind == null) @compileError(s.name ++ ": a signal ctor arg needs signal_kind");
             if (a.kind == .items_struct) {
                 if (a.desc_name == null) @compileError(s.name ++ ": an items_struct ctor arg needs desc_name");
-                if (a.target_ty == null) @compileError(s.name ++ ": an items_struct ctor arg needs target_ty");
+                if (std.mem.eql(u8, a.desc_name.?, "GridTrack")) @compileError(s.name ++ ": desc_name GridTrack is items_track's own mirror");
+                // A mechanical entry's conversion target; a frozen template converts by hand (see
+                // `CtorArg.target_ty`'s doc).
+                if (a.target_ty == null and !s.frozen) @compileError(s.name ++ ": an items_struct ctor arg on a mechanical entry needs target_ty");
                 if (a.desc_fields.len == 0) @compileError(s.name ++ ": an items_struct ctor arg needs desc_fields");
                 for (a.desc_fields) |f| {
                     if (f.kind == .u8_enum and f.enum_name == null) @compileError(s.name ++ ": an items_struct u8_enum field needs enum_name");
@@ -85,14 +96,36 @@ comptime {
         // duplicate C# members (two `_changed`/`_registered` fields, two `EnsureRegistered` methods) that
         // only `dotnet build` catches, far from this table. Caught here instead, at generate time.
         if (s.callbacks.len > 1) @compileError(s.name ++ ": more than one callback is not supported (writeCsControlFile types from callbacks[0])");
-        // 01M1TT63E: a spec whose ctor isn't accurate (a frozen entry's real export takes an arg shape
-        // ArgKind can't express) must not ALSO carry setters/binds/callbacks -- `emitCtorSetupAndCall`
-        // (generated_test.zig) needs a real, matching ctor call to construct the instance those tests run
-        // against, so a mismatched pair would emit a test file that doesn't compile, far from this table.
-        if (!s.ctor_accurate and (s.setters.len > 0 or s.binds.len > 0 or s.callbacks.len > 0)) {
-            @compileError(s.name ++ ": ctor_accurate = false but setters/binds/callbacks is non-empty -- emitCtorSetupAndCall needs an accurate ctor to build the instance these tests run against");
+    }
+}
+
+// ONE definition per descriptor mirror (01M28HAJA). `collectDescs` emits each `Prism<desc_name>` once,
+// keyed by NAME -- so two `items_struct` args sharing a name must also share a field list, or the second
+// one's fields would be silently dropped and its ctor would read a struct of a different layout. And no
+// template may declare its own copy: every mirror is generated from this table (a frozen template
+// consumes it), which is what used to collide when a frozen entry's descriptor was populated here.
+comptime {
+    @setEvalBranchQuota(200_000);
+    for (specs) |s1| {
+        for (s1.ctor) |a1| {
+            if (a1.kind != .items_struct) continue;
+            for (specs) |s2| {
+                for (s2.ctor) |a2| {
+                    if (a2.kind != .items_struct or !std.mem.eql(u8, a1.desc_name.?, a2.desc_name.?)) continue;
+                    if (!descFieldsEqual(a1.desc_fields, a2.desc_fields)) @compileError("desc_name " ++ a1.desc_name.? ++ " is declared by " ++ s1.name ++ " and " ++ s2.name ++ " with different desc_fields");
+                }
+            }
         }
     }
+}
+fn descFieldsEqual(a: []const spec.DescField, b: []const spec.DescField) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |fa, fb| {
+        if (!std.mem.eql(u8, fa.name, fb.name) or fa.kind != fb.kind) return false;
+        if ((fa.enum_name == null) != (fb.enum_name == null)) return false;
+        if (fa.enum_name) |ea| if (!std.mem.eql(u8, ea, fb.enum_name.?)) return false;
+    }
+    return true;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
@@ -232,7 +265,11 @@ fn descCsFieldType(k: spec.DescFieldKind) []const u8 {
 
 /// One descriptor mirror this table needs, deduplicated by name (`items_track`'s is always the single
 /// hardcoded `GridTrack` regardless of which spec/ctor-arg reaches it — `CtorArg.desc_name` is unused for
-/// that kind, per its doc comment).
+/// that kind, per its doc comment). Walks FROZEN entries too, deliberately: the generator is the one
+/// definer of every mirror, and a frozen template only consumes its `Prism<desc_name>` (01M28HAJA —
+/// the duplicate a populated frozen descriptor used to trip was a template declaring its own copy;
+/// `checkTemplatesDeclareNoDescs` now refuses that at generate time, and the comptime block above
+/// refuses one name carrying two field lists).
 const DescRef = struct { name: []const u8, fields: []const spec.DescField, is_track: bool };
 const MAX_DESCS = 16;
 
@@ -261,6 +298,49 @@ fn collectDescs(out: *[MAX_DESCS]DescRef) usize {
     return n;
 }
 
+/// Refuse a frozen template that declares a descriptor mirror the generator already emits (01M28HAJA).
+/// Zig and C would reject the resulting redeclaration when compiled, but only far from this table; C#
+/// would NOT — a template's copy nests inside `NativeMethods` while the generated one is top-level in
+/// `Prism.Native`, two distinct types of identical layout, so a drifted copy would marshal silently.
+fn checkTemplatesDeclareNoDescs(alloc: std.mem.Allocator) !void {
+    var descs: [MAX_DESCS]DescRef = undefined;
+    const n = collectDescs(&descs);
+    var bad = false;
+    inline for (specs) |s| {
+        if (s.frozen) {
+            const templates = [_]struct { file: []const u8, text: []const u8 }{
+                .{ .file = ".zig.txt", .text = frozenZigBody(s.name) },
+                .{ .file = ".h.txt", .text = frozenHeaderBlock(s.name) },
+                .{ .file = ".cs.txt", .text = frozenNativeMethodsBlock(s.name) },
+                .{ .file = ".ctrl.cs.txt", .text = frozenCtrlBody(s.name) },
+            };
+            for (descs[0..n]) |d| {
+                const zig_decl = try std.fmt.allocPrint(alloc, "Prism{s} = ", .{d.name});
+                defer alloc.free(zig_decl);
+                const struct_decl = try std.fmt.allocPrint(alloc, "struct Prism{s}", .{d.name});
+                defer alloc.free(struct_decl);
+                for (templates) |tpl| {
+                    if (std.mem.indexOf(u8, tpl.text, zig_decl) != null or declaresIdent(tpl.text, struct_decl)) {
+                        std.debug.print("gen-cabi: tools/frozen/{s}{s} declares Prism{s} -- descriptor mirrors are generated from spec.zig; delete the template's copy\n", .{ s.name, tpl.file, d.name });
+                        bad = true;
+                    }
+                }
+            }
+        }
+    }
+    if (bad) return error.TemplateDeclaresDescriptor;
+}
+/// `needle` occurs in `text` as a whole identifier (not as a prefix of a longer one).
+fn declaresIdent(text: []const u8, needle: []const u8) bool {
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, text, from, needle)) |at| {
+        const end = at + needle.len;
+        if (end >= text.len or !(std.ascii.isAlphanumeric(text[end]) or text[end] == '_')) return true;
+        from = end;
+    }
+    return false;
+}
+
 fn emitHeaderDescStruct(alloc: std.mem.Allocator, buf: *Buf, d: DescRef) !void {
     if (d.is_track) {
         try raw(alloc, buf,
@@ -277,10 +357,12 @@ fn emitHeaderDescStruct(alloc: std.mem.Allocator, buf: *Buf, d: DescRef) !void {
     try w(alloc, buf, "typedef struct Prism{s} {{\n", .{d.name});
     for (d.fields) |f| {
         if (f.kind == .str) {
-            try w(alloc, buf, "    const uint8_t* {s}_ptr;\n    size_t {s}_len;\n", .{ f.name, f.name });
+            try w(alloc, buf, "    const uint8_t* {s}_ptr;\n    size_t {s}_len;", .{ f.name, f.name });
         } else {
-            try w(alloc, buf, "    {s} {s};\n", .{ descCFieldType(f.kind), f.name });
+            try w(alloc, buf, "    {s} {s};", .{ descCFieldType(f.kind), f.name });
         }
+        if (f.doc) |doc| try w(alloc, buf, " /* {s} */", .{doc});
+        try raw(alloc, buf, "\n");
     }
     try w(alloc, buf, "}} Prism{s};\n\n", .{d.name});
 }
@@ -1239,6 +1321,7 @@ fn csCtorArgType(alloc: std.mem.Allocator, a: spec.CtorArg, is_last: bool) ![]co
         .items_str => "string[]",
         .items_struct => try std.fmt.allocPrint(alloc, "{s}[]", .{a.desc_name.?}),
         .items_track => "Track[]",
+        .usize, .signal, .caps => unreachable, // frozen-only (validation) -- a frozen entry's wrapper is its template
     };
 }
 
@@ -1293,6 +1376,7 @@ fn emitCsCtorAndCreate(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
         const camel = arg_names.items[i];
         if (i != 0) try raw(alloc, &call_args, ", ");
         switch (a.kind) {
+            .usize, .signal, .caps => unreachable, // frozen-only (validation) -- a frozen entry's wrapper is its template
             .u8, .u16, .u32, .u32_as_usize, .f32 => try w(alloc, &call_args, "{s}", .{camel}),
             .u8_enum => try w(alloc, &call_args, "(byte){s}", .{camel}),
             .str => {
@@ -1718,24 +1802,20 @@ fn writeCsControlFiles(alloc: std.mem.Allocator) ![]ControlFile {
 // each setter's round trip (no `get` export exists in the table's vocabulary, so the round trip is
 // OBSERVED via layout + row_text before/after, the same seam the bind test below already uses — proves
 // the value actually took effect, not just that the call returned PRISM_OK); each bind's
-// bind-then-signal-set-repaints contract (painted=1, and — except `calendar`/`stepper`/`list`, whose
-// bound field recolors without changing any glyph so `row_text` can't see it — the rendered row
-// differs; `list`'s own bind test instead asserts via `prism_tree_semantic` that the correct row's
-// `sem_state.selected` flipped, and `calendar`/`stepper`'s assert via the same ABI that their typed
-// `core.SemanticValue` property (01M28M28Q) moved to the changed value — closing the "invalidated but
-// not actually re-rendered" gap the painted-only/row-diff checks alone can't catch for all three); each
-// callback registers cleanly and, when
-// the SAME control also has a matching-kind setter (every current callback control does), fires exactly
+// bind-then-signal-set-repaints contract (painted=1, and the rendered row differs — or, for a control
+// whose value only recolors, the semantic read-back `emitRenderedValueCheck` emits per spec.zig's
+// `Observe`, closing the "invalidated but not actually re-rendered" gap painted=1 alone leaves); each
+// callback registers cleanly and, when the SAME control also has a matching-kind setter, fires exactly
 // once on a REAL value change (docs/debugging.md §Diagnostic integrity: able to fail, not just able to
-// return PRISM_OK).
+// return PRISM_OK). A callback with no matching setter (RadioButton's `on_change`, which fires from
+// `select()` on key/invoke) gets the registration check plus the wrong-kind check only.
 //
-// A FROZEN control's export body is always a stored template (never derived here), but a subset of the
-// 18 also carry accurate `ctor`/`binds` metadata (populated far enough for `validateSpecs`'s `@typeInfo`
-// check to cover them, same as every frozen entry always has) — those get the SAME ctor-non-NULL,
-// wrong-kind, bind-repaint, and cross-tree-bind-ERR_ARG tests above, calling straight into the real
-// hand-written export. `setters`/`callbacks` stay unpopulated on every frozen entry (this wave only
-// fills `ctor`/`binds`), so a frozen control never gets a generated setter-round-trip or callback test —
-// those template-only exports keep their hand coverage in `cabi_test.zig`.
+// A FROZEN control's export body is always a stored template (never derived here), but its `ctor`/
+// `setters`/`binds`/`callbacks` describe that template's real exports exactly (01M1TT63E, 01M28HAJA), so
+// it gets every test above, calling straight into the real hand-written export. The ctor test is also
+// the proof the description is exact: it calls `prism_<name>_new` with one argument per `ctor` entry, so
+// a row that disagrees with the template's signature fails to compile. Template-only exports no table
+// row describes keep their hand coverage in `cabi_test.zig`.
 //
 // Ctor argument values are picked PURELY from (ArgKind, occurrence-within-this-control's-ctor) — never
 // from the control's NAME — so a future spec entry (the sibling lane's ~17 more class-A controls, "the
@@ -1771,8 +1851,8 @@ fn setterChangedLiteral(s: spec.ControlSpec, k: spec.SetterKind) []const u8 {
         .u32_as_usize => "3",
         .color => "0", // TimePicker's setHour/setMinute use .color (01M1T2JKAH NIT: this comment was
         // stale) — a raw uint8_t write with no glyph-observable round trip; its own round-trip test
-        // (emitSetterRoundTrip) degrades to the painted-only assertion via isColorOnlyRender-style logic
-        // below, and its callback test still fires for real (emitCallbackTest's `compatible` switch maps
+        // (emitSetterRoundTrip) degrades to the painted-only assertion, and its callback test still
+        // fires for real (emitCallbackTest's `compatible` switch maps
         // `.u8_u8` callbacks to a `.color` setter)
         .child_opt => unreachable, // child_opt supplies its OWN handle variable — see emitSetterRoundTrip
     };
@@ -1916,6 +1996,55 @@ fn emitCtorSetupAndCall(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec
                         \\    }};
                         \\
                     , .{a.name});
+                } else if (std.mem.eql(u8, desc, "SectionDesc")) {
+                    try w(alloc, buf, "    const {s}_c0 = generated.prism_textblock_new(t, \"S0\", 2).?;\n", .{a.name});
+                    try w(alloc, buf, "    const {s}_c1 = generated.prism_textblock_new(t, \"S1\", 2).?;\n", .{a.name});
+                    try w(alloc, buf,
+                        \\    const {s}_items = [_]generated.PrismSectionDesc{{
+                        \\        .{{ .title_ptr = "One", .title_len = 3, .content = {s}_c0 }},
+                        \\        .{{ .title_ptr = "Two", .title_len = 3, .content = {s}_c1 }},
+                        \\    }};
+                        \\
+                    , .{ a.name, a.name, a.name });
+                } else if (std.mem.eql(u8, desc, "TreeNodeDesc")) {
+                    // FOUR depth-0 rows: a flat §3a forest the depth rule accepts, with enough visible rows
+                    // that the generic u32 setter literal ("3") names a real, distinct row (setCursor
+                    // no-ops out of range, which would leave nothing to observe).
+                    try w(alloc, buf,
+                        \\    const {s}_items = [_]generated.PrismTreeNodeDesc{{
+                        \\        .{{ .label_ptr = "aa", .label_len = 2, .depth = 0, .expanded = 0 }},
+                        \\        .{{ .label_ptr = "bb", .label_len = 2, .depth = 0, .expanded = 0 }},
+                        \\        .{{ .label_ptr = "cc", .label_len = 2, .depth = 0, .expanded = 0 }},
+                        \\        .{{ .label_ptr = "dd", .label_len = 2, .depth = 0, .expanded = 0 }},
+                        \\    }};
+                        \\
+                    , .{a.name});
+                } else if (std.mem.eql(u8, desc, "TableColumnDesc")) {
+                    // ONE column: with `items_str`'s four cells and `.usize`'s "4" below, that is 4 rows x 1
+                    // column -- `cells_n == rows_n * cols_n` holds, and the u32 setter literal ("3") names a
+                    // real, distinct row.
+                    try w(alloc, buf,
+                        \\    const {s}_items = [_]generated.PrismTableColumnDesc{{
+                        \\        .{{ .title_ptr = "Col", .title_len = 3, .width = 6 }},
+                        \\    }};
+                        \\
+                    , .{a.name});
+                } else if (std.mem.eql(u8, desc, "SegmentDesc")) {
+                    try w(alloc, buf,
+                        \\    const {s}_items = [_]generated.PrismSegmentDesc{{
+                        \\        .{{ .label_ptr = "home", .label_len = 4, .cap = 0 }},
+                        \\        .{{ .label_ptr = "docs", .label_len = 4, .cap = 0 }},
+                        \\    }};
+                        \\
+                    , .{a.name});
+                } else if (std.mem.eql(u8, desc, "MenuItemDesc")) {
+                    try w(alloc, buf,
+                        \\    const {s}_items = [_]generated.PrismMenuItemDesc{{
+                        \\        .{{ .label_ptr = "Open", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 }},
+                        \\        .{{ .label_ptr = "Save", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 }},
+                        \\    }};
+                        \\
+                    , .{a.name});
                 } else {
                     std.debug.panic("emitCtorSetupAndCall: no test literal for items_struct desc '{s}' -- add one", .{desc});
                 }
@@ -1930,6 +2059,25 @@ fn emitCtorSetupAndCall(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec
                     \\
                 , .{a.name});
                 try w(alloc, &args_buf, "&{s}_items, {s}_items.len", .{ a.name, a.name });
+            },
+            // "4": TableView's `rows_n`, the one `.usize` consumer -- paired with the TableColumnDesc
+            // literal's single column and `items_str`'s four cells (a broken pairing makes the ctor return
+            // NULL, and the `.?` below panics the test loudly rather than passing a degenerate control).
+            .usize => try raw(alloc, &args_buf, "4"),
+            .signal => {
+                const sk = a.signal_kind.?;
+                const init_lit: []const u8 = switch (sk) {
+                    .str => "\"a\", 1",
+                    .u8 => "5",
+                    .u32 => "1",
+                    .f32 => "0.1",
+                };
+                try w(alloc, buf, "    const {s}_sig = cabi.prism_signal_{s}_new(t, {s}).?;\n", .{ a.name, bindKindTag(sk), init_lit });
+                try w(alloc, &args_buf, "{s}_sig", .{a.name});
+            },
+            .caps => {
+                try w(alloc, buf, "    const {s}_caps = [_]u16{{ 1, 2 }};\n", .{a.name});
+                try w(alloc, &args_buf, "&{s}_caps, {s}_caps.len", .{ a.name, a.name });
             },
         }
     }
@@ -1969,27 +2117,59 @@ fn emitKindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void 
     try raw(alloc, buf, "}\n\n");
 }
 
-/// Controls whose bound/set field visibly changes ONLY by fg color (the glyphs stay identical) —
-/// `row_text` reads plain UTF-8 glyphs, never color, so no row-diff assertion can ever pass for these:
-/// `Calendar.selected_day` recolors the same digit; `Stepper.current` recolors the same circled-digit/
-/// connector glyphs without adding the bracket its own doc comment describes (verified against
-/// `renderFn` — a real gap, filed separately, not this emitter's to fix). `List.selected` (01M1TT63E,
-/// frozen but bind-tested — see spec.zig's `list` entry) overpaints the selected row's cells with
-/// `theme.color(.accent)` and nothing else (`renderFn`, list.zig) — same class.
-/// `painted == 1` is still asserted unconditionally for all three; the stronger row-diff check is
-/// skipped for all three too. All three get a REAL failable check instead, just not from row_text:
-/// `List`'s `emitBindTest` asserts via `prism_tree_semantic` that `sem_state.selected` actually moved to
-/// the new row (01M28KC9J — `painted==1` alone proved subscribe+invalidate but not that the new
-/// selection rendered; `list.zig` itself gained a render-time sync for `sem_state.selected` to make this
-/// a REAL failable check, not a vacuous one). `Calendar`/`Stepper` render their whole selection into a
-/// SINGLE leaf control (`.children = core.noopChildren`) with no per-day/per-step child node for
-/// `sem_state` to address — closed by 01M28M28Q (Scott, 2026-09-11): each control's current value is a
-/// TYPED PROPERTY on its OWN node (`core.SemanticValue` via `Control.vtable.semanticValue`), not a
-/// structural fact about hidden children, so `emitBindTest` reads that property back through
-/// `prism_tree_semantic` and asserts it moved to the changed bound value — the same class of check as
-/// List's, just against the new property instead of `sem_state.selected`.
-fn isColorOnlyRender(name: []const u8) bool {
-    return std.mem.eql(u8, name, "calendar") or std.mem.eql(u8, name, "stepper") or std.mem.eql(u8, name, "list");
+/// The rendered-change check for a control whose value visibly changes ONLY by fg color (`s.observe !=
+/// .glyphs` — spec.zig's `Observe`). `row_text` reads plain UTF-8 glyphs, never color, so no row-diff
+/// can pass for these: `Calendar.selected_day` recolors the same digit; `Stepper.current` recolors the
+/// same circled-digit/connector glyphs; `List`/`TreeView`/`TableView` ink the selected row in
+/// `theme.color(.accent)` and nothing else. `painted == 1` (asserted unconditionally by the caller)
+/// proves subscribe+invalidate but not that the NEW value rendered, so each gets a failable check read
+/// back through `prism_tree_semantic` instead:
+/// - `.selected_row` — exactly one direct semantic child carries `state.selected`, and it is the
+///   changed index (`selectedRow` in the emitted preamble). Catches a stale selection left marked
+///   (01M28KC9J: `list.zig` gained a render-time `sem_state.selected` sync to make this real).
+/// - `.typed_value` — the control's own typed `core.SemanticValue` (01M28M28Q, Scott 2026-09-11: the
+///   value of a single-leaf control is a TYPED PROPERTY on its node, not a structural fact about hidden
+///   children) moved to the changed value. WHICH variant carries it is per control (Calendar's day is
+///   a `.date`, Stepper's step an `.index`) — a new `.typed_value` control adds its arm here, and
+///   generation panics until it does rather than emit a vacuous test.
+/// `expected` is the changed value as source text.
+fn emitRenderedValueCheck(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, expected: []const u8) !void {
+    switch (s.observe) {
+        .glyphs => unreachable, // the caller's row-diff path
+        .selected_row => try w(alloc, buf, "    try testing.expectEqual(@as(?usize, {s}), try selectedRow(t, ctrl)); // the NEW row is the one marked selected, and no other\n", .{expected}),
+        .typed_value => {
+            try raw(alloc, buf,
+                \\    var sembuf: [512]u8 = undefined;
+                \\    var semlen: usize = 0;
+                \\    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
+                \\    var semrd = prism.SemWireReader.init(sembuf[0..semlen]);
+                \\
+            );
+            if (std.mem.eql(u8, s.name, "calendar")) {
+                try w(alloc, buf,
+                    \\    var found_day: ?u8 = null;
+                    \\    while (semrd.next()) |e| {{
+                    \\        if (e.kind != .open) continue;
+                    \\        found_day = switch (e.typed) {{ .date => |d| d.day, else => null }};
+                    \\    }}
+                    \\    try testing.expectEqual(@as(?u8, {s}), found_day); // the NEW day is the live typed property, not just repainted
+                    \\
+                , .{expected});
+            } else if (std.mem.eql(u8, s.name, "stepper")) {
+                try w(alloc, buf,
+                    \\    var found_index: ?u32 = null;
+                    \\    while (semrd.next()) |e| {{
+                    \\        if (e.kind != .open) continue;
+                    \\        found_index = switch (e.typed) {{ .index => |ix| ix.index, else => null }};
+                    \\    }}
+                    \\    try testing.expectEqual(@as(?u32, {s}), found_index); // the NEW step is the live typed property, not just repainted
+                    \\
+                , .{expected});
+            } else {
+                std.debug.panic("emitRenderedValueCheck: '{s}' is .typed_value but has no typed-variant arm -- add one", .{s.name});
+            }
+        },
+    }
 }
 
 // Layout size shared by every round-trip/bind mechanical test: tall enough (not just wide) that a
@@ -2013,8 +2193,12 @@ fn emitSetterRoundTrip(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
         try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_set_{s}(ctrl, {s}));\n", .{ s.name, st.suffix, setterChangedLiteral(s, st.kind) });
     }
     try raw(alloc, buf, "    var painted: u8 = 0;\n    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));\n    try testing.expectEqual(@as(u8, 1), painted);\n");
-    if (st.kind == .color or isColorOnlyRender(s.name)) {
-        try raw(alloc, buf, "    _ = blen; // color-only change (or no current .color spec) -- no glyph-observable round trip; painted=1 above is the assertion\n");
+    if (s.observe != .glyphs) {
+        try raw(alloc, buf, "    _ = blen; // color-only change -- row_text can't see it; the semantic read-back below is the rendered-value check\n");
+        if (st.kind != .u32_as_usize) std.debug.panic("emitSetterRoundTrip: '{s}' observes a non-glyph value through a non-u32 setter -- extend emitRenderedValueCheck", .{s.name});
+        try emitRenderedValueCheck(alloc, buf, s, setterChangedLiteral(s, st.kind));
+    } else if (st.kind == .color) {
+        try raw(alloc, buf, "    _ = blen; // raw-u8 .color setter -- no glyph-observable round trip; painted=1 above is the assertion\n");
     } else {
         try w(alloc, buf, "    var after: [512]u8 = undefined;\n    const alen = snapshotRows(t, {d}, &after);\n    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen]));\n", .{TEST_LAYOUT_H});
     }
@@ -2038,69 +2222,15 @@ fn emitBindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spe
     try w(alloc, buf, "    var before: [512]u8 = undefined;\n    const blen = snapshotRows(t, {d}, &before);\n", .{TEST_LAYOUT_H});
     try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_{s}_set(sig, {s}));\n", .{ tag, changed_lit });
     try raw(alloc, buf, "    var painted: u8 = 0;\n    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));\n    try testing.expectEqual(@as(u8, 1), painted);\n");
-    if (isColorOnlyRender(s.name)) {
-        try raw(alloc, buf, "    _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; painted=1 above is the assertion\n");
-        // List's `selected` bind is color-only for row_text (accent recolor, no glyph change) but DOES
-        // have an addressable per-row semantic node (`sem_state.selected`, list.zig's own module doc
-        // comment) -- so its check reads THAT. This closes RISK 6 for List: `painted == 1` alone proves
-        // subscribe+invalidate, not that the NEW selection actually rendered -- a stale render (still
-        // highlighting "bb") would pass every check above it and only fail HERE.
-        if (std.mem.eql(u8, s.name, "list") and std.mem.eql(u8, b.suffix, "selected")) {
-            try raw(alloc, buf,
-                \\    var sembuf: [512]u8 = undefined;
-                \\    var semlen: usize = 0;
-                \\    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
-                \\    var semrd = prism.SemWireReader.init(sembuf[0..semlen]);
-                \\    var new_sel_marked = false;
-                \\    var old_sel_marked = false;
-                \\    while (semrd.next()) |e| {
-                \\        if (e.kind != .open) continue;
-                \\        if (std.mem.eql(u8, e.name, "dd")) new_sel_marked = e.state.selected; // index 3, the changed value
-                \\        if (std.mem.eql(u8, e.name, "bb")) old_sel_marked = e.state.selected; // index 1, the init value
-                \\    }
-                \\    try testing.expect(new_sel_marked); // the NEW selection actually rendered, not just invalidated
-                \\    try testing.expect(!old_sel_marked); // the OLD selection didn't stay marked
-                \\
-            );
-        }
-        // Calendar/Stepper render their whole selection into a SINGLE leaf control with no per-day/
-        // per-step child node (`sem_state` has nothing finer to address) -- but 01M28M28Q (Scott,
-        // 2026-09-11) ruled the closing shape is a TYPED PROPERTY on the control's own node
-        // (`core.SemanticValue`, read via `Control.vtable.semanticValue`), not a per-cell child. That
-        // property IS addressable on the single node, so it gets the same class of check List's does:
-        // read the typed value back through `prism_tree_semantic` and assert it moved to the CHANGED
-        // bound value, not merely that a repaint happened (the exact "invalidated but not verified
-        // re-rendered" gap `painted == 1` alone leaves open).
-        if (std.mem.eql(u8, s.name, "calendar") and std.mem.eql(u8, b.suffix, "day")) {
-            try raw(alloc, buf,
-                \\    var sembuf: [512]u8 = undefined;
-                \\    var semlen: usize = 0;
-                \\    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
-                \\    var semrd = prism.SemWireReader.init(sembuf[0..semlen]);
-                \\    var found_day: ?u8 = null;
-                \\    while (semrd.next()) |e| {
-                \\        if (e.kind != .open) continue;
-                \\        found_day = switch (e.typed) { .date => |d| d.day, else => null };
-                \\    }
-                \\    try testing.expectEqual(@as(?u8, 20), found_day); // the NEW day is the live typed property, not just repainted
-                \\
-            );
-        }
-        if (std.mem.eql(u8, s.name, "stepper") and std.mem.eql(u8, b.suffix, "step")) {
-            try raw(alloc, buf,
-                \\    var sembuf: [512]u8 = undefined;
-                \\    var semlen: usize = 0;
-                \\    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
-                \\    var semrd = prism.SemWireReader.init(sembuf[0..semlen]);
-                \\    var found_index: ?u32 = null;
-                \\    while (semrd.next()) |e| {
-                \\        if (e.kind != .open) continue;
-                \\        found_index = switch (e.typed) { .index => |ix| ix.index, else => null };
-                \\    }
-                \\    try testing.expectEqual(@as(?u32, 3), found_index); // the NEW step is the live typed property, not just repainted
-                \\
-            );
-        }
+    if (s.observe != .glyphs) {
+        try raw(alloc, buf, "    _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; the semantic read-back below is the rendered-value check\n");
+        // The changed bind value as the expected rendered value: the u32 literal is the index itself;
+        // Calendar's u8 day literal is the day. A str/f32 bind has no index/typed reading defined.
+        const expected: []const u8 = switch (b.kind) {
+            .u32, .u8 => changed_lit,
+            .str, .f32 => std.debug.panic("emitBindTest: '{s}' observes a non-glyph value through a {s} bind -- extend emitRenderedValueCheck", .{ s.name, tag }),
+        };
+        try emitRenderedValueCheck(alloc, buf, s, expected);
     } else {
         try w(alloc, buf, "    var after: [512]u8 = undefined;\n    const alen = snapshotRows(t, {d}, &after);\n    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered\n", .{TEST_LAYOUT_H});
     }
@@ -2133,11 +2263,11 @@ fn emitCallbackTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, cb
     , .{cbValueParams(cb.kind)});
     try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_on_{s}(ctrl, Impl.cb));\n", .{ s.name, cb.suffix });
     try raw(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_control_set_user(ctrl, &hits));\n");
-    // A matching-kind setter on the SAME control (every current callback control has one) proves the
-    // callback actually FIRES, not just that registration returned PRISM_OK (docs/debugging.md
-    // §Diagnostic integrity — a check with no reachable failing path reads as coverage while proving
-    // nothing). A future callback-only control (none exist today) falls back to the registration-only
-    // check below instead of a compile error.
+    // A matching-kind setter on the SAME control proves the callback actually FIRES, not just that
+    // registration returned PRISM_OK (docs/debugging.md §Diagnostic integrity — a check with no
+    // reachable failing path reads as coverage while proving nothing). A callback-only control
+    // (RadioButton: `on_change` fires from `select()`, reached by key/invoke, not by a setter) falls
+    // back to the registration-only check below; its firing is hand-tested in `cabi_test.zig`.
     var fired = false;
     for (s.setters) |st| {
         const compatible = switch (cb.kind) {
@@ -2162,13 +2292,11 @@ pub fn writeGeneratedTestZig(alloc: std.mem.Allocator) ![]u8 {
     defer buf.deinit(alloc);
     try raw(alloc, &buf,
         \\//! GENERATED — do not hand-edit. Produced by `tools/gen-cabi.zig` from `src/cabi/spec.zig`
-        \\//! (c-abi.md §12, tracker 01M1ST89S) — mechanical per-control tests for every non-frozen spec
-        \\//! entry, PLUS the subset of frozen entries whose `ctor`/`binds` metadata is populated
-        \\//! accurately enough to drive a generated test against their real hand-written export
-        \\//! (01M1TT63E; e.g. `list`) — every other frozen control keeps its hand-ported tests in
-        \\//! `cabi_test.zig` instead (their export bodies are stored verbatim templates, not derived, so
-        \\//! a mechanical emitter has nothing to walk for them). `zig build cabi-check` fails the build
-        \\//! if this file drifts from a fresh run.
+        \\//! (c-abi.md §12, tracker 01M1ST89S) — mechanical per-control tests for EVERY spec entry,
+        \\//! frozen ones included: a frozen entry's `ctor`/`setters`/`binds`/`callbacks` describe its real
+        \\//! hand-written exports exactly (01M1TT63E, 01M28HAJA), so these run against the template's own
+        \\//! code; the template-only exports no table row describes keep their hand tests in
+        \\//! `cabi_test.zig`. `zig build cabi-check` fails the build if this file drifts from a fresh run.
         \\
         \\const std = @import("std");
         \\const testing = std.testing;
@@ -2197,20 +2325,49 @@ pub fn writeGeneratedTestZig(alloc: std.mem.Allocator) ![]u8 {
         \\    }
         \\    return total;
         \\}
+        \\/// The index, among `ctrl`'s DIRECT semantic children, of the one child whose `state.selected` is
+        \\/// set (null when none is) -- the rendered-value check for a control whose selection only
+        \\/// recolors (spec.zig's `Observe.selected_row`). More than one marked child is a stale selection
+        \\/// left behind, and fails.
+        \\fn selectedRow(t: ?*cabi.PrismTree, ctrl: ?*cabi.PrismControl) !?usize {
+        \\    var sembuf: [4096]u8 = undefined;
+        \\    var semlen: usize = 0;
+        \\    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
+        \\    var semrd = prism.SemWireReader.init(sembuf[0..semlen]);
+        \\    var depth: usize = 0; // the control itself opens at depth 1, its rows at depth 2
+        \\    var row: usize = 0;
+        \\    var found: ?usize = null;
+        \\    while (semrd.next()) |e| {
+        \\        switch (e.kind) {
+        \\            .open => {
+        \\                depth += 1;
+        \\                if (depth == 2) {
+        \\                    if (e.state.selected) {
+        \\                        try testing.expectEqual(@as(?usize, null), found);
+        \\                        found = row;
+        \\                    }
+        \\                    row += 1;
+        \\                }
+        \\            },
+        \\            .tomb => if (depth == 1) {
+        \\                row += 1;
+        \\            },
+        \\            .close => depth -= 1,
+        \\        }
+        \\    }
+        \\    try testing.expect(row > 0); // the control really exposed rows -- an empty projection proves nothing
+        \\    return found;
+        \\}
         \\
         \\
     );
     inline for (specs) |s| {
-        // 01M1TT63E: a FROZEN entry's export BODY is still a stored template (never derived here — see
-        // `writeGeneratedZig`), but a subset of the 18 now carry accurate `ctor`/`binds` metadata anyway
-        // (populated far enough for the `validateSpecs` `@typeInfo` check AND to drive this mechanical
-        // test subset — c-abi.md §12). Emitting unconditionally on the SAME fields a mechanical control
-        // uses is correct for both: a frozen entry with `ctor_accurate = false` or empty `setters`/
-        // `binds`/`callbacks` simply produces no test from that field, exactly like today. Setter/
-        // callback tests in particular stay off for every frozen entry in practice (this wave populates
-        // only `ctor`/`binds` on frozen specs) — template-only exports keep their hand coverage in
-        // `cabi_test.zig`.
-        if (s.ctor_accurate) try emitCtorTest(alloc, &buf, s);
+        // A FROZEN entry's export BODY is a stored template (never derived — see `writeGeneratedZig`),
+        // but its `ctor`/`setters`/`binds`/`callbacks` describe that template's real exports exactly
+        // (01M1TT63E, 01M28HAJA), so every test below runs against the hand-written code the same way it
+        // runs against a derived export. An empty field simply produces no test from it; template-only
+        // exports no table row describes keep their hand coverage in `cabi_test.zig`.
+        try emitCtorTest(alloc, &buf, s);
         try emitKindTest(alloc, &buf, s);
         for (s.setters) |st| try emitSetterRoundTrip(alloc, &buf, s, st);
         for (s.binds) |b| try emitBindTest(alloc, &buf, s, b);
@@ -2266,6 +2423,7 @@ pub fn main(init: std.process.Init) !void {
         return error.MissingArg;
     };
 
+    try checkTemplatesDeclareNoDescs(alloc);
     const gen_zig_raw = try writeGeneratedZig(alloc);
     defer alloc.free(gen_zig_raw);
     const gen_zig = try formatZig(alloc, gen_zig_raw);

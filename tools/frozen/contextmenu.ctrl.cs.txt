@@ -44,11 +44,11 @@ public sealed class ContextMenu : Control, IIndexInvoked
         var handles = new global::System.Collections.Generic.List<GCHandle>();
         try
         {
-            var descs = new NativeMethods.PrismMenuItemDesc[flat.Count];
+            var descs = new PrismMenuItemDesc[flat.Count];
             for (int i = 0; i < flat.Count; i++)
             {
                 DescMarshal.PinUtf8(flat[i].Item.Label, handles, out var labelPtr, out var labelLen);
-                descs[i] = new NativeMethods.PrismMenuItemDesc
+                descs[i] = new PrismMenuItemDesc
                 {
                     label_ptr = labelPtr,
                     label_len = labelLen,
@@ -57,7 +57,7 @@ public sealed class ContextMenu : Control, IIndexInvoked
                     depth = flat[i].Depth,
                 };
             }
-            fixed (NativeMethods.PrismMenuItemDesc* descsPtr = descs)
+            fixed (PrismMenuItemDesc* descsPtr = descs)
             {
                 return PrismTree.CheckHandle(
                     tree,

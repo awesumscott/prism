@@ -26,13 +26,13 @@ public sealed class Breadcrumb : Control, IIndexInvoked
         var handles = new global::System.Collections.Generic.List<GCHandle>(); // qualified: Prism.Controls.List collides with the bare name
         try
         {
-            var descs = new NativeMethods.PrismSegmentDesc[segments.Length];
+            var descs = new PrismSegmentDesc[segments.Length];
             for (int i = 0; i < segments.Length; i++)
             {
                 DescMarshal.PinUtf8(segments[i].Label, handles, out var labelPtr, out var labelLen);
-                descs[i] = new NativeMethods.PrismSegmentDesc { label_ptr = labelPtr, label_len = labelLen, cap = segments[i].Cap };
+                descs[i] = new PrismSegmentDesc { label_ptr = labelPtr, label_len = labelLen, cap = segments[i].Cap };
             }
-            fixed (NativeMethods.PrismSegmentDesc* descsPtr = descs)
+            fixed (PrismSegmentDesc* descsPtr = descs)
             {
                 return PrismTree.CheckHandle(
                     tree,

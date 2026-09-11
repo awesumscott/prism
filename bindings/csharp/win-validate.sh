@@ -12,8 +12,15 @@ PRISM_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 PUBLISH_DIR="${SCRIPT_DIR}/.publish-win"
 TICKS="${1:-20}"
 
+# One local cache PER TREE (test.sh's comment; 01M1BH1CE).
+CACHE_DIR_SH="${PRISM_DIR}/../../scripts/cache-dir.sh"
+if [ -f "${CACHE_DIR_SH}" ]; then
+  ZIG_LOCAL_CACHE_DIR="$(sh "${CACHE_DIR_SH}" "${PRISM_DIR}")"
+  export ZIG_LOCAL_CACHE_DIR
+fi
+
 echo "== cross-building prism_c.dll (x86_64-windows-gnu) from ${PRISM_DIR} =="
-(cd "${PRISM_DIR}" && ZIG_LOCAL_CACHE_DIR="${HOME}/.cache/enix/local" zig build cabi -Dtarget=x86_64-windows-gnu)
+(cd "${PRISM_DIR}" && zig build cabi -Dtarget=x86_64-windows-gnu)
 
 DLL="${PRISM_DIR}/zig-out/bin/prism_c.dll"
 echo "== dll: ${DLL} =="

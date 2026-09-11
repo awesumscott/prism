@@ -449,14 +449,6 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_scrollviewer_set_show_scrollbar(nint c, byte show);
 
-    [StructLayout(LayoutKind.Sequential)]
-    public unsafe struct PrismSectionDesc
-    {
-        public byte* title_ptr;
-        public nuint title_len;
-        public nint content;
-    }
-
     [LibraryImport(LibraryName)]
     public static partial nint prism_accordion_new(nint t, PrismSectionDesc* sections, nuint sectionsN, byte singleExpand);
 
@@ -465,15 +457,6 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     public static partial int prism_accordion_expanded(nint c, uint index, byte* out_expanded);
-
-    [StructLayout(LayoutKind.Sequential)]
-    public unsafe struct PrismTreeNodeDesc
-    {
-        public byte* label_ptr;
-        public nuint label_len;
-        public byte depth;
-        public byte expanded;
-    }
 
     [LibraryImport(LibraryName)]
     public static partial nint prism_treeview_new(nint t, PrismTreeNodeDesc* nodes, nuint nodesN);
@@ -502,14 +485,6 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_list_on_confirm(nint c, delegate* unmanaged[Cdecl]<nint, uint, nint, void> fn);
 
-    [StructLayout(LayoutKind.Sequential)]
-    public unsafe struct PrismTableColumnDesc
-    {
-        public byte* title_ptr;
-        public nuint title_len;
-        public ushort width;
-    }
-
     [LibraryImport(LibraryName)]
     public static partial nint prism_tableview_new(nint t, PrismTableColumnDesc* cols, nuint colsN,
         byte** cellPtrs, nuint* cellLens, nuint cellsN, nuint rowsN);
@@ -523,14 +498,6 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_tableview_key(nint c, uint key, byte* outConsumed);
 
-    [StructLayout(LayoutKind.Sequential)]
-    public unsafe struct PrismSegmentDesc
-    {
-        public byte* label_ptr;
-        public nuint label_len;
-        public ushort cap;
-    }
-
     [LibraryImport(LibraryName)]
     public static partial nint prism_breadcrumb_new(nint t, PrismSegmentDesc* segments, nuint segmentsN);
 
@@ -539,16 +506,6 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     public static partial int prism_breadcrumb_activate(nint c, uint index, ushort* caps, nuint n);
-
-    [StructLayout(LayoutKind.Sequential)]
-    public unsafe struct PrismMenuItemDesc
-    {
-        public byte* label_ptr;
-        public nuint label_len;
-        public ushort cap;
-        public byte is_separator;
-        public byte depth;
-    }
 
     [LibraryImport(LibraryName)]
     public static partial nint prism_contextmenu_new(nint t, PrismMenuItemDesc* items, nuint itemsN);
@@ -619,5 +576,48 @@ internal static unsafe partial class NativeMethods
     {
         public ushort row;
         public ushort col;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct PrismSectionDesc
+    {
+        public byte* title_ptr;
+        public nuint title_len;
+        public nint content;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct PrismTreeNodeDesc
+    {
+        public byte* label_ptr;
+        public nuint label_len;
+        public byte depth;
+        public byte expanded;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct PrismTableColumnDesc
+    {
+        public byte* title_ptr;
+        public nuint title_len;
+        public ushort width;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct PrismSegmentDesc
+    {
+        public byte* label_ptr;
+        public nuint label_len;
+        public ushort cap;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct PrismMenuItemDesc
+    {
+        public byte* label_ptr;
+        public nuint label_len;
+        public ushort cap;
+        public byte is_separator;
+        public byte depth;
     }
 

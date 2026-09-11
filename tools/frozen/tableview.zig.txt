@@ -2,18 +2,12 @@
 // ALLOCATOR (like List/TreeView). `rows` is `[]const []const []const u8` (row x cell); the wire shape is
 // a FLAT `items_str`-style `(ptrs, lens, n)` triple with `n = rows_n * cols_n`, sliced into `cols_n`-wide
 // row spans here (a `Column`'s own `title`/`width` fit `items_struct`'s vocabulary exactly, so
-// `PrismTableColumnDesc` mirrors it by hand rather than pulling in the mechanical machinery for a single
-// consumer). `Column.buttons` (a per-row embedded interactive Button, `CellButton{label,handler,cap,ctx,
+// `PrismTableColumnDesc` is generated from spec.zig's `tableview` ctor row, never declared here --
+// 01M28HAJA). `Column.buttons` (a per-row embedded interactive Button, `CellButton{label,handler,cap,ctx,
 // invoke_caps}`) is NOT wired here -- filed (01M1SZMYSK's remainder) as a distinct follow-on: it needs a
 // per-CELL (row, AND column) ctx-carrying callback, a materially larger surface than every other control
 // in this wave, and no consumer of a control-column exists yet to prove the shape against. Ctor,
 // row/col cursor, sort-by-header, and key routing (Up/Down/Left/Right/Enter/'s') all work today.
-pub const PrismTableColumnDesc = extern struct {
-    title_ptr: ?[*]const u8,
-    title_len: usize,
-    width: u16,
-};
-
 pub export fn prism_tableview_new(
     t: ?*cabi.PrismTree,
     cols: ?[*]const PrismTableColumnDesc,

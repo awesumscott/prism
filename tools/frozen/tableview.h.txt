@@ -1,12 +1,6 @@
 /* ── TableView (class C hand adapter, 01M1SZMYSK) — init needs an allocator; cells cross as a FLAT
  *    (ptrs, lens, n = rows_n * cols_n) triple, sliced into cols_n-wide rows on the native side. Control
  *    columns (per-row embedded Button cells) are NOT wired -- filed, see tools/frozen/tableview.zig.txt ── */
-typedef struct PrismTableColumnDesc {
-    const uint8_t* title_ptr;
-    size_t title_len;
-    uint16_t width;
-} PrismTableColumnDesc;
-
 PrismControl* prism_tableview_new(PrismTree* t, const PrismTableColumnDesc* cols, size_t cols_n,
                                    const uint8_t* const* cell_ptrs, const size_t* cell_lens, size_t cells_n,
                                    size_t rows_n);

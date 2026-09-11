@@ -24,7 +24,7 @@ public sealed class Accordion : Control
         var handles = new global::System.Collections.Generic.List<GCHandle>(); // qualified: Prism.Controls.List (this same batch) collides with the bare name
         try
         {
-            var descs = new NativeMethods.PrismSectionDesc[sections.Length];
+            var descs = new PrismSectionDesc[sections.Length];
             for (int i = 0; i < sections.Length; i++)
             {
                 // N6 (01M1TAHM6C): `Section` is a `record struct` -- `sections` can't hold a null
@@ -33,14 +33,14 @@ public sealed class Accordion : Control
                 // indication of which section was the culprit.
                 ArgumentNullException.ThrowIfNull(sections[i].Content, $"sections[{i}].Content");
                 DescMarshal.PinUtf8(sections[i].Title, handles, out var titlePtr, out var titleLen);
-                descs[i] = new NativeMethods.PrismSectionDesc
+                descs[i] = new PrismSectionDesc
                 {
                     title_ptr = titlePtr,
                     title_len = titleLen,
                     content = sections[i].Content.Handle,
                 };
             }
-            fixed (NativeMethods.PrismSectionDesc* descsPtr = descs)
+            fixed (PrismSectionDesc* descsPtr = descs)
             {
                 return PrismTree.CheckHandle(
                     tree,

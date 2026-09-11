@@ -4399,7 +4399,7 @@ test "DRAWITEMSTRUCT: x64 layout — five-UINT prefix + pointer-field offsets ma
 //
 // Invocation (cross-compiled; run the emitted exe directly — WSL executes a Windows PE transparently,
 // confirmed 2026-07-16 via `GetComputerNameA`/`systeminfo.exe` round-trip against the real host):
-//   cd annex/prism && ZIG_LOCAL_CACHE_DIR=$HOME/.cache/enix/local zig build build-win32-verify
+//   cd annex/prism && ZIG_LOCAL_CACHE_DIR=$(sh ../../scripts/cache-dir.sh) zig build build-win32-verify
 //   zig-out/win32-verify/test.exe
 //
 // A single shared window class + a generic capture proc (file-scoped globals below) — Zig's default

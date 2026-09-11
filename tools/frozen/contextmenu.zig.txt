@@ -20,13 +20,8 @@
 // c-abi.md §9b "who owns a child"). `cm_is_cascade_child` marks every Node this file allocates so
 // `prism_contextmenu_open`/`_on_invoke` can refuse one (PRISM_ERR_STATE): only a Node returned from
 // `prism_contextmenu_new` is a root.
-pub const PrismMenuItemDesc = extern struct {
-    label_ptr: ?[*]const u8,
-    label_len: usize,
-    cap: u16,
-    is_separator: u8,
-    depth: u8,
-};
+//
+// `PrismMenuItemDesc` is generated from spec.zig's `contextmenu` ctor row, never declared here (01M28HAJA).
 
 /// Recursively rebuild one level (`depth`) of the flat `descs` array into the `sub_items` tree
 /// `ContextMenu` expects, mirroring `treeview.zig.txt`'s `buildForest` — consume every row at `depth` as
