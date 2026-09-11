@@ -61,6 +61,22 @@ pub const ReconNode = struct {
     tomb: bool = false,
     verbs: [MAX_VERBS_WIRE]Verb = undefined,
     verb_n: u8 = 0,
+    // The producer's own declared typed value (core.SemanticValue) — e.g. a remote Calendar's selected
+    // date, a remote Stepper's current step. Stored FIELD-WISE (not as a `SemanticValue` holding a live
+    // slice) because `ReconNode` is copied by VALUE into `out[n]` during reconstruction — a slice
+    // captured before that copy would keep pointing at the pre-copy storage, the same "self-referential
+    // struct" trap `name_buf`/`id_buf`/`value_buf` sidestep by exposing an ACCESSOR over a fixed array
+    // instead of a stored slice. `typedValue()` below reconstructs the union fresh on every call.
+    typed_tag: TypedTag = .none,
+    typed_year: u16 = 0,
+    typed_month: u8 = 0,
+    typed_day: u8 = 0,
+    typed_index: u32 = 0,
+    typed_count: u32 = 0,
+    typed_label_buf: [VALUE_CAP]u8 = [_]u8{0} ** VALUE_CAP,
+    typed_label_len: u8 = 0,
+
+    pub const TypedTag = enum(u8) { none, date, index, text };
 
     /// Max reconstructed node-name bytes. The wire allows up to 255; a representative UI tree's names are
     /// short, so 48 is ample and keeps `ReconNode` small (the consumer holds a fixed `[MAX_NODES]` array).
@@ -85,6 +101,16 @@ pub const ReconNode = struct {
     /// The node's live display value ("" = none / no widget face) — see the field doc above.
     pub fn value(self: *const ReconNode) []const u8 {
         return self.value_buf[0..self.value_len];
+    }
+    /// The producer's declared typed value (core.SemanticValue), reconstructed fresh from the field-wise
+    /// storage above — `.none` if the node declared none.
+    pub fn typedValue(self: *const ReconNode) core.SemanticValue {
+        return switch (self.typed_tag) {
+            .none => .none,
+            .date => .{ .date = .{ .year = self.typed_year, .month = self.typed_month, .day = self.typed_day } },
+            .index => .{ .index = .{ .index = self.typed_index, .count = self.typed_count, .label = self.typed_label_buf[0..self.typed_label_len] } },
+            .text => .{ .text = self.typed_label_buf[0..self.typed_label_len] },
+        };
     }
     pub fn hasVerb(self: *const ReconNode, v: Verb) bool {
         for (self.verbs[0..self.verb_n]) |x| if (x == v) return true;
@@ -144,6 +170,31 @@ pub fn reconstruct(bytes: []const u8, out: []ReconNode) ReconResult {
                 const vl: u8 = @intCast(@min(e.value.len, ReconNode.VALUE_CAP));
                 @memcpy(node.value_buf[0..vl], e.value[0..vl]);
                 node.value_len = vl;
+                // The typed value: stored FIELD-WISE (see `ReconNode`'s doc) so nothing here captures a
+                // slice into local storage that a later `out[n] = node` value-copy would leave dangling.
+                switch (e.typed) {
+                    .none => {},
+                    .date => |d| {
+                        node.typed_tag = .date;
+                        node.typed_year = d.year;
+                        node.typed_month = d.month;
+                        node.typed_day = d.day;
+                    },
+                    .index => |ix| {
+                        node.typed_tag = .index;
+                        node.typed_index = ix.index;
+                        node.typed_count = ix.count;
+                        const ll: u8 = @intCast(@min(ix.label.len, ReconNode.VALUE_CAP));
+                        @memcpy(node.typed_label_buf[0..ll], ix.label[0..ll]);
+                        node.typed_label_len = ll;
+                    },
+                    .text => |t| {
+                        node.typed_tag = .text;
+                        const tl: u8 = @intCast(@min(t.len, ReconNode.VALUE_CAP));
+                        @memcpy(node.typed_label_buf[0..tl], t[0..tl]);
+                        node.typed_label_len = tl;
+                    },
+                }
                 var vn: u8 = 0;
                 for (e.verbs) |v| {
                     if (vn >= node.verbs.len) break;
@@ -506,6 +557,7 @@ const semanticView = semantic.semanticView;
 // Producer-side fixture controls (only used to MANUFACTURE wire bytes for the consumer to decode).
 const TextBlock = @import("text_block.zig").TextBlock;
 const StackPanel = @import("panels/panels.zig").StackPanel;
+const Calendar = @import("calendar.zig").Calendar;
 
 const SECRET: Cap = 1;
 
@@ -1136,4 +1188,41 @@ test "RemotePane: paintFn cap-gate — owner view has MORE pixel content than pu
 
     // The owner view drew MORE glyph pixels: the API key field adds an extra row the public view lacks.
     try testing.expect(count_own > count_pub);
+}
+
+test "reconstruct: a producer's typed semantic VALUE (01M28M28Q) survives the cross-process byte trip" {
+    // A real Calendar (not a synthetic fixture) is the producer here — the consumer never saw the
+    // source Control, only the cap-attenuated wire bytes, exactly the "tree-into-app" property this
+    // module's doc comment names.
+    var cal = Calendar.init(2026, 9);
+    cal.setDay(11);
+    var sink = SemanticWire{};
+    semanticView(&cal.control, .{ .host_focused = true }, &sink);
+    var buf: [256]u8 = undefined;
+    const n = sink.serialize(&buf);
+
+    var out: [MAX_NODES]ReconNode = undefined;
+    const r = reconstruct(buf[0..n], &out);
+    try testing.expect(!r.truncated);
+    try testing.expectEqual(@as(usize, 1), r.n);
+    switch (out[0].typedValue()) {
+        .date => |d| {
+            try testing.expectEqual(@as(u16, 2026), d.year);
+            try testing.expectEqual(@as(u8, 9), d.month);
+            try testing.expectEqual(@as(u8, 11), d.day);
+        },
+        else => return error.WrongTypedVariant,
+    }
+
+    // REVERT-PROOF: a control with no declared value (no selection ⇒ producer-side `.none`) reconstructs
+    // as `.none`, not a stale/leftover date from a differently-shaped ReconNode reused across calls.
+    cal.setDay(0);
+    var sink2 = SemanticWire{};
+    semanticView(&cal.control, .{ .host_focused = true }, &sink2);
+    var buf2: [256]u8 = undefined;
+    const n2 = sink2.serialize(&buf2);
+    var out2: [MAX_NODES]ReconNode = undefined;
+    const r2 = reconstruct(buf2[0..n2], &out2);
+    try testing.expectEqual(@as(usize, 1), r2.n);
+    try testing.expectEqual(core.SemanticValue.none, out2[0].typedValue());
 }

@@ -189,6 +189,53 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
   Enix repo root (production-shape, embeds the full `user_programs` set including prismtui/prismsh)
   verified clean.
 
+- **Calendar/Stepper publish their selection as a typed semantic PROPERTY, general mechanism, not a
+  per-control special case** (01M28M28Q, Scott 2026-09-11: "Calendar can expose a 'Selected' property
+  as a datetime or something, it doesn't need subcontrols exposed — those are just implementation
+  details"). Both controls render their whole selection into a single leaf `Control` (no per-day/
+  per-step child nodes), and the wire's existing per-node live-text field (`Event.value`, sourced from
+  `Control.vtable.widget(node).text`) is deliberately restricted to `.edit`-kind widgets — neither
+  control has a native-widget mapping at all, so that channel was closed to them. Rather than lift the
+  `.edit` restriction (reopening the cosmetic-glyph-as-value noise it exists to prevent) or encode a
+  typed value as tagged text (stringly-typed), the semantic model gained a NEW sibling field:
+  `Event.typed` (`core.SemanticValue` — a small closed union `none`/`date`/`index`/`text`), read via a
+  new optional `Control.vtable.semanticValue` accessor parallel to (but independent of) `.widget`.
+  Calendar returns `.date{year,month,day}` — the SAME fields the control already stores internally, not
+  a lossy days-since-epoch conversion; `day == 0` (Calendar's own "no selection" sentinel) returns
+  `.none` instead, so a consumer never has to know that convention. Stepper returns
+  `.index{index,count}` (`label` stays empty — the model carries no per-step labels today). Both read
+  the CURRENT value live off `currentDay()`/`currentStep()` (which read through a bound `Signal` when
+  one is bound) on every projection walk — never a cached copy — so a `setDay`/`setCurrent`/`sig.set`
+  reaches the very next `semanticView`/`prism_tree_semantic` call with NO render pass in between (the
+  same lesson List's `sem_state.selected` learned the hard way, applied here by construction instead of
+  by an explicit render-time sync — there is no copy to go stale). Every sink in the `open()` protocol
+  (`SemanticText`, `A11yReader`, `SemanticWire`) updated to carry the new value through; `SemanticWire`
+  encodes it as a trailing per-event `[value_tag:u8][payload…]` (`ValueTag`: none/date/index/text) after
+  the existing verbs field, decoded by `Reader.next()` with the same fail-closed bounds/tag validation
+  every other field gets. `RemotePane`'s `ReconNode`/`reconstruct` carry it through cross-process
+  reconstruction too (field-wise storage, not a stored slice, so the value survives the struct's
+  by-value copy into the consumer's node array). No new C export: `prism_tree_semantic` already
+  surfaces the raw wire bytes generically, so a caller that hand-parses the stream sees the new field
+  the same way it already sees `.name`/`.value`/`.verbs` — but `PRISM_ABI_MINOR` 0→1 (`cabi.zig`,
+  c-abi.md §10) because a multi-event hand-walker must know about the new trailing field or it misreads
+  the next event's `kind` byte (additive per the header's own "minor on an additive one" rule, not the
+  incompatible-change major bump). `gen-cabi.zig`'s `emitBindTest` gained the same class of FAILABLE
+  check List's own `sem_state.selected` bind test has: Calendar's/Stepper's generated bind-repaint test
+  now reads the typed property back through `prism_tree_semantic` and asserts it moved to the changed
+  bound value, not merely that `painted == 1` — closing the "invalidated but not verified re-rendered"
+  gap `isColorOnlyRender`'s row-diff skip alone left open for both (the row-diff skip itself is
+  unchanged and correct: recoloring a digit is genuinely invisible to `row_text`, an orthogonal fact).
+  New tests: wire round-trip (date/index, `wire_sink.zig`), no-render-pass immediacy (both controls'
+  own files + `wire_sink.zig`), cross-process reconstruction (`remote_pane.zig`), and an old-reader
+  compat proof (a control with no `semanticValue` round-trips `.typed = .none` with every other field
+  byte-for-byte unchanged, `wire_sink.zig`). Gate: `zig build test` (incl. `cabi-check`) 1612/1612
+  green, `x86_64-windows-gnu` cross-build clean, `dotnet test bindings/csharp/Prism.Tests` 63/63,
+  `zig fmt` clean. Also touches Enix-imported code (the semantic wire `user/compositor_sem_store.zig`,
+  `user/progman/core.zig`, and every `RemotePane`/`SemWireReader` consumer decode) — `make build` at
+  the Enix repo root AND a `-Dtest=true -Dcompositor=true` compile-only build (the actual wire-consumer
+  surface, not lazily skipped) both verified clean. Design: `../../docs/design/subsystems/semantic-embed.md`
+  "The shape".
+
 ## 2026-09-06
 
 - **Review-fallout #3 — the tail review's five bugs, over the C ABI** (01M1TAHM6C; c-abi.md §2, §4, §6).

@@ -80,6 +80,7 @@ pub const Calendar = struct {
         // backend rasterizes its month-grid cell render to pixels rather than leaving it blank (display-only
         // in native mode — keyboard day-navigation rides the focused control, not native clicks).
         .owner_draw = true,
+        .semanticValue = semanticValueFn,
     };
 
     pub fn init(year: u16, month: u8) Calendar {
@@ -242,6 +243,19 @@ pub const Calendar = struct {
         }
     }
 
+    /// The semantic model's typed-value property (01M28M28Q, Scott 2026-09-11: "Calendar can expose a
+    /// Selected property as a datetime... it doesn't need subcontrols exposed"). Reads `currentDay()`
+    /// LIVE — through the bound signal when one is bound — so a `setDay`/`sig.set` is visible to the
+    /// very next projection walk with no render pass in between (the same "no stored copy to go stale"
+    /// shape `state.focused`'s conjunction already uses). `day == 0` is Calendar's own "no selection"
+    /// sentinel; a wire consumer sees `.none` rather than having to know that convention.
+    fn semanticValueFn(c: *const Control) core.SemanticValue {
+        const self: *const Calendar = @fieldParentPtr("control", c);
+        const d = self.currentDay();
+        if (d == 0) return .none;
+        return .{ .date = .{ .year = self.year, .month = self.month, .day = d } };
+    }
+
     fn onKey(c: *Control, key: u21) bool {
         const self: *Calendar = @fieldParentPtr("control", c);
         const cur = self.currentDay();
@@ -374,6 +388,36 @@ test "Calendar: signal binding drives selectedDay + invalidates; unbind stops it
     cal.control.needs_render = false;
     sig.set(20);
     try testing.expect(!cal.control.needs_render); // unbound — no invalidate
+}
+
+test "Calendar: semanticValue publishes the current day, and setDay/signal-set is visible with NO render pass in between (01M28M28Q)" {
+    var cal = Calendar.init(2025, 6);
+    cal.setDay(3);
+    // Direct vtable call — no measure/arrange/render anywhere in this test — the change-notification
+    // requirement: the property reads through to the CURRENT value, not a copy synced at render.
+    try testing.expectEqual(
+        core.SemanticValue{ .date = .{ .year = 2025, .month = 6, .day = 3 } },
+        cal.control.vtable.semanticValue.?(&cal.control),
+    );
+    cal.setDay(17);
+    try testing.expectEqual(
+        core.SemanticValue{ .date = .{ .year = 2025, .month = 6, .day = 17 } },
+        cal.control.vtable.semanticValue.?(&cal.control),
+    );
+
+    // The same holds through a bound signal (the DatePicker/data-bound path, not just a direct setDay).
+    var sig = Signal(u8).init(1);
+    var bound = Calendar.init(2025, 6);
+    bound.bindDay(&sig);
+    sig.set(9);
+    try testing.expectEqual(
+        core.SemanticValue{ .date = .{ .year = 2025, .month = 6, .day = 9 } },
+        bound.control.vtable.semanticValue.?(&bound.control),
+    );
+
+    // No selection (day 0) ⇒ `.none`, Calendar's own sentinel translated so a reader never has to know it.
+    cal.setDay(0);
+    try testing.expectEqual(core.SemanticValue.none, cal.control.vtable.semanticValue.?(&cal.control));
 }
 
 test "Calendar: header row renders 'Su' at x=0 (ascii7 — glyphs don't affect ASCII text)" {

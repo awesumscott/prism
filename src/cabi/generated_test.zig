@@ -412,6 +412,19 @@ test "generated: prism_stepper_bind_step then a signal set repaints" {
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
     _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; painted=1 above is the assertion
+    var sembuf: [512]u8 = undefined;
+    var semlen: usize = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
+    var semrd = prism.SemWireReader.init(sembuf[0..semlen]);
+    var found_index: ?u32 = null;
+    while (semrd.next()) |e| {
+        if (e.kind != .open) continue;
+        found_index = switch (e.typed) {
+            .index => |ix| ix.index,
+            else => null,
+        };
+    }
+    try testing.expectEqual(@as(?u32, 3), found_index); // the NEW step is the live typed property, not just repainted
 }
 
 test "generated: prism_stepper_bind_step rejects a cross-tree signal" {
@@ -475,6 +488,19 @@ test "generated: prism_calendar_bind_day then a signal set repaints" {
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
     _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; painted=1 above is the assertion
+    var sembuf: [512]u8 = undefined;
+    var semlen: usize = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
+    var semrd = prism.SemWireReader.init(sembuf[0..semlen]);
+    var found_day: ?u8 = null;
+    while (semrd.next()) |e| {
+        if (e.kind != .open) continue;
+        found_day = switch (e.typed) {
+            .date => |d| d.day,
+            else => null,
+        };
+    }
+    try testing.expectEqual(@as(?u8, 20), found_day); // the NEW day is the live typed property, not just repainted
 }
 
 test "generated: prism_calendar_bind_day rejects a cross-tree signal" {

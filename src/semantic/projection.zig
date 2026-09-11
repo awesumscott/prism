@@ -49,8 +49,9 @@ pub const ViewCtx = struct {
 };
 
 /// Project `node` under `view` into `sink`:
-///   sink.open(role, name, id, state, actions, caps) — an observable node (actions still cap-attenuated;
-///                                                     `id` = the author-assigned automation id, "" = none)
+///   sink.open(role, name, id, state, actions, caps, value, typed) — an observable node (actions still
+///     cap-attenuated; `id` = the author-assigned automation id, "" = none; `value` = the `.edit`-widget
+///     live text, see below; `typed` = the control's own declared `SemanticValue`, see below)
 ///   sink.tomb(role)                                  — an unobservable-but-tombstoned node (a sealed marker)
 ///   sink.close(role)                                 — end of an opened node's children
 /// Observable iff the viewer holds `observe_cap` (PUBLIC = always). Unobservable + untombstoned ⇒
@@ -79,6 +80,11 @@ pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void {
                 const wgt = w(n);
                 break :blk if (wgt.kind == .edit) wgt.text else "";
             } else "";
+            // The control's own DECLARED value as a typed property (core/control.zig's `SemanticValue`
+            // doc) — read fresh on every walk, independent of `.edit`/`vtable.widget` entirely (Calendar/
+            // Stepper have no native-widget mapping at all). `null` ⇒ `.none`, so an unmigrated control
+            // is unaffected.
+            const typed: core.SemanticValue = if (n.vtable.semanticValue) |sv| sv(n) else .none;
             const state: core.State = .{
                 .focused = n.focused and self.view.host_focused, // the gate — computed here, never stored
                 .disabled = n.sem_state.disabled,
@@ -86,7 +92,7 @@ pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void {
                 .selected = n.sem_state.selected,
                 .hovered = n.sem_state.hovered,
             };
-            self.s.open(n.role, n.name, n.id, state, n.actions, self.view.caps, value);
+            self.s.open(n.role, n.name, n.id, state, n.actions, self.view.caps, value, typed);
             return false;
         }
         fn tomb(self: @This(), n: *const Control) bool {

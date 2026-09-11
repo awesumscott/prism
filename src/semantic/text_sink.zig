@@ -9,6 +9,7 @@ const State = core.State;
 const Action = core.Action;
 const CapSet = core.CapSet;
 const FixedBuf = core.FixedBuf;
+const SemanticValue = core.SemanticValue;
 
 pub const SemanticText = struct {
     buf: FixedBuf(8192) = .{},
@@ -20,7 +21,7 @@ pub const SemanticText = struct {
     }
     // The automation `id` is deliberately not rendered — this is the human-facing outline; the id is
     // the machine address (the wire sink carries it).
-    pub fn open(self: *SemanticText, role: Role, name: []const u8, _: []const u8, state: State, actions: []const Action, caps: CapSet, value: []const u8) void {
+    pub fn open(self: *SemanticText, role: Role, name: []const u8, _: []const u8, state: State, actions: []const Action, caps: CapSet, value: []const u8, typed: SemanticValue) void {
         self.indent();
         self.buf.put(@tagName(role));
         if (name.len > 0) {
@@ -35,6 +36,32 @@ pub const SemanticText = struct {
             self.buf.put(" = \"");
             self.buf.put(value);
             self.buf.put("\"");
+        }
+        // The control's own DECLARED typed value (SemanticValue) — a Calendar/Stepper's current
+        // selection, independent of the `.edit`-widget `value` above (Calendar/Stepper have no widget
+        // face at all). Formatted for the human-facing outline, not machine-parsed here.
+        switch (typed) {
+            .none => {},
+            .date => |d| {
+                var b: [16]u8 = undefined;
+                const s = std.fmt.bufPrint(&b, " @{d:0>4}-{d:0>2}-{d:0>2}", .{ d.year, d.month, d.day }) catch " @<date>";
+                self.buf.put(s);
+            },
+            .index => |ix| {
+                var b: [32]u8 = undefined;
+                const s = if (ix.label.len > 0)
+                    std.fmt.bufPrint(&b, " @{d}/{d} \"{s}\"", .{ ix.index + 1, ix.count, ix.label }) catch " @<index>"
+                else
+                    std.fmt.bufPrint(&b, " @{d}/{d}", .{ ix.index + 1, ix.count }) catch " @<index>";
+                self.buf.put(s);
+            },
+            .text => |t| {
+                if (t.len > 0) {
+                    self.buf.put(" @\"");
+                    self.buf.put(t);
+                    self.buf.put("\"");
+                }
+            },
         }
         if (state.focused) self.buf.put(" *focused");
         if (state.checked) self.buf.put(" *checked");

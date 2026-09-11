@@ -31,6 +31,7 @@ const Action = core.Action;
 const CapSet = core.CapSet;
 const Verb = core.Verb;
 const Cap = core.Cap;
+const SemanticValue = core.SemanticValue;
 
 /// Maximum entries in the flat transcript (nodes the viewer may observe + tombstones).
 pub const MAX_ENTRIES = 64;
@@ -75,6 +76,10 @@ pub const Entry = struct {
     /// does NOT hold its `observe_cap` — only its existence (role) is disclosed. A screen reader
     /// may announce "sealed field" without revealing any content.
     sealed: bool,
+    /// The control's own declared typed value (`SemanticValue`) — a Calendar/Stepper's current
+    /// selection, independent of any `.edit`-widget text. `.none` for a control with no declared
+    /// value or a sealed entry.
+    typed: SemanticValue = .none,
 };
 
 /// The AT-style accessibility consumer. Implements the `open`/`tomb`/`close` sink protocol that
@@ -93,7 +98,7 @@ pub const A11yReader = struct {
     /// Sink: an observable node. Records a flat entry (role + name + state + attenuated verbs).
     /// Depth/nesting is intentionally discarded — the AT transcript is document-order, not a tree.
     /// The automation `id` is discarded too: the transcript reads content, it doesn't address it.
-    pub fn open(self: *A11yReader, role: Role, name: []const u8, _: []const u8, state: State, actions: []const Action, caps: CapSet, _: []const u8) void {
+    pub fn open(self: *A11yReader, role: Role, name: []const u8, _: []const u8, state: State, actions: []const Action, caps: CapSet, _: []const u8, typed: SemanticValue) void {
         if (self.n >= MAX_ENTRIES) {
             self.overflowed = true;
             return;
@@ -117,6 +122,7 @@ pub const A11yReader = struct {
             .state = state,
             .verbs = vbuf[0..vn],
             .sealed = false,
+            .typed = typed,
         };
         self.n += 1;
     }
@@ -179,6 +185,26 @@ pub const A11yReader = struct {
             if (e.state.focused) put(buf, &pos, " focused");
             if (e.state.checked) put(buf, &pos, " checked");
             if (e.state.disabled) put(buf, &pos, " disabled");
+            switch (e.typed) {
+                .none => {},
+                .date => |d| {
+                    var b: [16]u8 = undefined;
+                    const s = std.fmt.bufPrint(&b, " value {d:0>4}-{d:0>2}-{d:0>2}", .{ d.year, d.month, d.day }) catch " value <date>";
+                    put(buf, &pos, s);
+                },
+                .index => |ix| {
+                    var b: [32]u8 = undefined;
+                    const s = std.fmt.bufPrint(&b, " value {d} of {d}", .{ ix.index + 1, ix.count }) catch " value <index>";
+                    put(buf, &pos, s);
+                },
+                .text => |t| {
+                    if (t.len > 0) {
+                        put(buf, &pos, " value \"");
+                        put(buf, &pos, t);
+                        put(buf, &pos, "\"");
+                    }
+                },
+            }
             for (e.verbs) |v| {
                 put(buf, &pos, " [");
                 put(buf, &pos, @tagName(v));

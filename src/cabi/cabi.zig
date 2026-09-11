@@ -55,7 +55,14 @@ pub const PRISM_ABI_MAJOR: u32 = 2; // c-abi.md §9b, §3a: ContextMenu's PrismM
 // an incompatible change; minor on an additive one" -- prism_c.h) -- an incompatible change starts a new
 // compatibility line, so counting additive changes against the OLD line's minor would misstate how far
 // major 2 itself has moved.
-pub const PRISM_ABI_MINOR: u32 = 0; // major 2, minor 0: PrismMenuItemDesc.depth + the submenu cascade
+pub const PRISM_ABI_MINOR: u32 = 1; // major 2, minor 1: (01M28M28Q) `prism_tree_semantic`'s per-event
+// stream gained a trailing typed-value field (`core.SemanticValue`/`ValueTag` — wire_sink.zig) after the
+// existing kind/role/state/name/id/value/verbs fields. The exported FUNCTION signature is unchanged
+// (same params, same buffer contract, c-abi.md §10), but ANY caller that walks multiple events by hand —
+// the ONLY documented way to consume this stream (`PrismTree.Semantic`'s "for hand-parsing events") —
+// must know about the new trailing field or it misreads the next event's `kind` byte; per the header's
+// own rule ("minor on an additive one"), that's a minor bump, not silent.
+// major 2, minor 0: PrismMenuItemDesc.depth + the submenu cascade
 // (prism_contextmenu_open/_open_submenu/_close_submenu, one child Node per branch row, reused); the §3a
 // depth-sequence rule shared by TreeView + ContextMenu (cabi.checkDepthSeq); the §4a PrismStrSink
 // variable-count string convention (prism_strsink_push) + its first consumer, Repl's popup-completion
