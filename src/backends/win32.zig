@@ -17,6 +17,9 @@ const win32_theme = @import("win32_theme.zig");
 // Platform-free Tooltip TTM_*/TOOLINFOW helpers (same extraction reason — see its module doc for the
 // TRACK-mode scope-fence rationale, tracker 01KXK2Q75).
 const win32_tooltip = @import("win32_tooltip.zig");
+// The native projection's coordinate spaces (host px / island px / island cells) and the click and
+// owner-draw island layout math, typed per space (same extraction reason).
+const coords = @import("win32_coords.zig");
 
 comptime {
     if (builtin.os.tag != .windows) @compileError("prism_win32 is Windows-only (build it for a -windows target)");
@@ -1868,25 +1871,14 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
         },
         WM_LBUTTONDOWN => {
             // Native-mode pointer routing (M1.5 native side): a click on the parent window's client area
-            // (i.e. NOT swallowed by a child HWND) is routed into the prism tree via `prism.pointerDown`.
-            // Owner-draw composite children route their OWN WM_LBUTTONDOWN in `ownerDrawProc` via a
-            // sub-cell hit-test; this handler covers any remaining parent-level click (e.g. clicks on
-            // empty areas between native controls, or on the parent window itself).
-            //
-            // Coordinate encoding: lParam LOWORD = client-relative x (px), HIWORD = y (px), both signed
-            // 16-bit (winuser.h). We map px → cells using the same 8×8 cell font as the owner-draw path
-            // (`od_font.cell_w / cell_h`). Caps set is empty — the native projection carries no prism cap
-            // membrane; `invokeAction` will enforce any per-action cap gate as usual (Denied = no-op).
+            // (i.e. NOT swallowed by a child HWND) is routed into the prism tree via `coords.windowClick`,
+            // in the main tree's own unit: `layoutTree` arranges it in client pixels, so the click's pixels
+            // hit-test it undivided. Owner-draw composite children route their OWN WM_LBUTTONDOWN in
+            // `ownerDrawProc`; this handler covers any remaining parent-level click (empty areas between
+            // native controls, the parent window itself). Caps set is empty — the native projection carries
+            // no prism cap membrane; `invokeAction` enforces any per-action cap gate (Denied = no-op).
             if (windowFromHwnd(hwnd)) |w| {
-                if (w.root) |root| {
-                    const x_px: i16 = @truncate(@as(isize, @bitCast(lparam & 0xFFFF)));
-                    const y_px: i16 = @truncate(@as(isize, @bitCast((lparam >> 16) & 0xFFFF)));
-                    const cw: u32 = @max(1, od_font.cell_w);
-                    const ch: u32 = @max(1, od_font.cell_h);
-                    const cx: u16 = @intCast(@min(@as(u32, @intCast(@max(0, @as(i32, x_px)))) / cw, std.math.maxInt(u16)));
-                    const cy: u16 = @intCast(@min(@as(u32, @intCast(@max(0, @as(i32, y_px)))) / ch, std.math.maxInt(u16)));
-                    _ = prism.pointerDown(root, cx, cy, .{});
-                }
+                if (w.root) |root| _ = coords.windowClick(root, coords.pointFromLParam(.host_px, lparam), .{});
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
@@ -1965,10 +1957,12 @@ fn setStatusParts(hwnd: HWND, sb: *const prism.StatusBar) void {
 
 // ── owner-draw: a pixel child window that paints a composite control's cell render ───────────────────
 // A composite control (`widget == null`, `vtable.owner_draw == true`) gets one of these children at its
-// arranged rect. Its USERDATA holds a heap `OwnerDrawData{ *Control }`. On WM_PAINT we measure/arrange the
-// control's OWN subtree into a cell Surface sized to (client_px / cell), render it, rasterize that to a
+// arranged rect. Its USERDATA holds a heap `OwnerDrawData{ *Control }`. On WM_PAINT we lay the control's
+// OWN subtree out in island cells (client_px / cell), render it into a cell Surface, rasterize that to a
 // 32bpp top-down DIB (the framebuffer's `0x00RRGGBB` == BI_RGB pixels), and SetDIBitsToDevice it into the
-// client DC — so the composite appears in native mode as its cell rendering rasterized to pixels.
+// client DC — so the composite appears in native mode as its cell rendering rasterized to pixels. The
+// island layout is scoped (`coords.renderIsland`/`islandTarget`/`settleIsland`): the composite's own
+// `rect` stays its slot in host pixels, and only its descendants live in island cells.
 const OwnerDrawData = struct { control: *prism.Control };
 
 /// Register the `PrismOwnerDraw` window class once (CS_HREDRAW|CS_VREDRAW so a resize triggers a full
@@ -1989,14 +1983,14 @@ fn ensureOwnerDrawClass(hinst: HINSTANCE) void {
     if (RegisterClassExW(&wc) != 0) ownerdraw_class_registered = true;
 }
 
-// WM_LBUTTONDOWN: left button down (winuser.h = 0x0201). Handled in the parent wndProc (native-mode
-// pointer routing via prism.pointerDown) AND in the owner-draw child proc (sub-cell hit-test via
-// prism.hitTest). Same message, same coordinate encoding (LOWORD/HIWORD of lParam = client px x/y).
+// WM_LBUTTONDOWN: left button down (winuser.h = 0x0201). Handled in the parent wndProc (host pixels,
+// `coords.windowClick`) AND in the owner-draw child proc (island cells, `coords.islandTarget`). Same
+// message and encoding (LOWORD/HIWORD of lParam = the RECEIVING window's client px x/y), two spaces.
 const WM_LBUTTONDOWN: UINT = 0x0201;
 
 /// The owner-draw child's WndProc: paint the bound control's cell render as a DIB on WM_PAINT; swallow
-/// WM_ERASEBKGND (we clear in the paint); on WM_LBUTTONDOWN map the pixel click to a cell coordinate
-/// and call `prism.hitTest` on the composite's subtree — the DEEPEST child whose cell rect covers the
+/// WM_ERASEBKGND (we clear in the paint); on WM_LBUTTONDOWN map the island pixel click to an island cell
+/// and hit-test the composite's subtree in island cells — the DEEPEST child whose cell rect covers the
 /// click gets `.invoke` (M1.5 native-side sub-cell hit-test; same cap-gated path as the Enix half).
 /// A miss (click outside any child) falls back to invoking the composite root (top-level composites).
 /// Everything else defaults.
@@ -2012,25 +2006,14 @@ fn ownerDrawProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv
             return 0;
         },
         WM_LBUTTONDOWN => {
-            // Sub-cell hit-test (M1.5 native side): map the click pixel → cell coordinate and walk the
-            // composite's subtree with `prism.hitTest` to find the deepest child whose cell rect covers
-            // the click. The composite's last `paintOwnerDraw` left each sub-control's `.rect` set in
-            // the cell coordinate system rooted at (0,0) — the same system used here (cell = px / 8).
-            //
-            // lParam encodes (x, y) as LOWORD / HIWORD in signed client-relative pixels (winuser.h).
-            // `od_font` is the 8×8 cell font; `cell_w = cell_h = 8` divides pixels → cells.
+            // Sub-cell hit-test (M1.5 native side): the click's island pixel → its island cell (`od_font`'s
+            // cell size), then the deepest child whose island rect covers it gets the invoke; a miss falls
+            // back to the composite root (top-level composites: ContextMenu item, toggle composite).
+            // `islandTarget` lays the island out itself, so a relayout since the last paint can't leave
+            // the subtree in host pixels under the click.
             if (ownerDrawDataFrom(hwnd)) |d| {
-                // Extract x/y from lParam (LOWORD = x, HIWORD = y; both signed 16-bit in client px).
-                const x_px: i16 = @truncate(@as(isize, @bitCast(lparam & 0xFFFF)));
-                const y_px: i16 = @truncate(@as(isize, @bitCast((lparam >> 16) & 0xFFFF)));
-                const cw: u32 = @max(1, od_font.cell_w);
-                const ch: u32 = @max(1, od_font.cell_h);
-                // Clamp negatives to 0 (click on the top/left border pixel → cell 0,0).
-                const cx: u16 = @intCast(@min(@as(u32, @intCast(@max(0, @as(i32, x_px)))) / cw, std.math.maxInt(u16)));
-                const cy: u16 = @intCast(@min(@as(u32, @intCast(@max(0, @as(i32, y_px)))) / ch, std.math.maxInt(u16)));
-                // Walk the subtree: the deepest child covering (cx, cy) gets the invoke; a miss falls
-                // back to the composite root (top-level composites: ContextMenu item, toggle composite).
-                const target = prism.hitTest(d.control, cx, cy) orelse d.control;
+                const cell = coords.islandCellFromPx(coords.pointFromLParam(.island_px, lparam), od_font);
+                const target = coords.islandTarget(d.control, coords.islandGrid(islandClientSize(hwnd), od_font), cell);
                 prism.invokeAction(target, .invoke, .{}) catch {};
             }
             return 0;
@@ -2043,6 +2026,13 @@ fn ownerDrawDataFrom(hwnd: HWND) ?*OwnerDrawData {
     const p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     if (p == 0) return null;
     return @ptrFromInt(@as(usize, @bitCast(p)));
+}
+
+/// An owner-draw island HWND's client size, in island pixels.
+fn islandClientSize(hwnd: HWND) coords.Size(.island_px) {
+    var rc: RECT = undefined;
+    _ = GetClientRect(hwnd, &rc);
+    return coords.sizeFromExtent(.island_px, rc.right - rc.left, rc.bottom - rc.top);
 }
 
 // ── ScrollViewer native mapping (`.scrollviewer`, win32 P3 01KXK2Q6) — a scroll-host child window ──────
@@ -2146,15 +2136,16 @@ fn scrollHostRangeInfo(content: u16, viewport: u16, pos: u16) SCROLLINFO {
     };
 }
 
-/// Paint `control`'s cell render into `hdc` (the child's client DC). Measures/arranges the control's subtree
-/// into a transient cell Surface sized to the client area in cells (px / cell), renders it, rasterizes to a
+/// Paint `control`'s cell render into `hdc` (the child's client DC). Lays the control's subtree out in island
+/// cells sized to the client area (px / cell), renders it into a transient cell Surface, rasterizes to a
 /// top-down 32bpp DIB, and blits. Transient buffers come from `page_allocator` (Windows-only path) and are
 /// freed before returning; on OOM (or a degenerate size) it clears to the window bg and returns (no crash).
 fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
     var rc: RECT = undefined;
     _ = GetClientRect(hwnd, &rc);
-    const w_px: u32 = @intCast(@max(0, rc.right - rc.left));
-    const h_px: u32 = @intCast(@max(0, rc.bottom - rc.top));
+    const px = coords.sizeFromExtent(.island_px, rc.right - rc.left, rc.bottom - rc.top);
+    const w_px: u32 = px.w;
+    const h_px: u32 = px.h;
     // Always clear first (so a smaller-than-rect surface leaves a clean bg, and OOM still looks intentional).
     if (CreateSolidBrush(GetSysColor(@intCast(COLOR_BTNFACE)))) |brush| {
         _ = FillRect(hdc, &rc, brush);
@@ -2162,17 +2153,15 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
     }
     if (w_px == 0 or h_px == 0 or @as(usize, w_px) * @as(usize, h_px) > OD_MAX_PX) return;
 
-    const grid = prism.framebuffer.cellGridFor(w_px, h_px, od_font);
-    if (grid.cols == 0 or grid.rows == 0) return;
+    const grid = coords.islandGrid(px, od_font);
+    if (grid.w == 0 or grid.h == 0) return;
 
     const alloc = std.heap.page_allocator;
-    var surface = prism.Surface.init(alloc, grid.cols, grid.rows) catch return;
+    var surface = prism.Surface.init(alloc, grid.w, grid.h) catch return;
     defer surface.deinit(alloc);
 
-    // Lay the control out against the cell grid + render it into the surface (the control's OWN cell render).
-    _ = control.measure(.{ .w = grid.cols, .h = grid.rows }, prism.layout.cell);
-    control.arrange(.{ .x = 0, .y = 0, .w = grid.cols, .h = grid.rows });
-    control.render(&surface);
+    // The control's OWN cell render, laid out in island cells; its host-pixel slot survives the paint.
+    coords.renderIsland(control, grid, &surface);
 
     const npix = @as(usize, w_px) * @as(usize, h_px);
     const pixels = alloc.alloc(u32, npix) catch return;
@@ -2813,6 +2802,11 @@ pub const Window = struct {
         h -= self.statusBarChromeH();
         _ = root.measure(.{ .w = w, .h = h }, layoutPx(&self.measure_ctx));
         root.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
+        // The pass above laid every realized island's subtree out in host pixels too; put each back in
+        // its island cells, so between passes a descendant's rect is always in its island's space.
+        for (self.widgets[0..self.n_widgets]) |e| {
+            if (e.owner_draw) coords.settleIsland(e.control, od_font);
+        }
         if (debug_layout) {
             std.debug.print("[layout] client {d}x{d} line_h={d} char_w={d}\n", .{ w, h, self.measure_ctx.line_h, self.measure_ctx.char_w });
             dumpRects(root, 0);
@@ -3266,7 +3260,7 @@ pub const Window = struct {
     /// reflows + repaints it). The child paints on WM_PAINT. On any failure it's skipped (no native window).
     fn realizeOwnerDraw(self: *Window, c: *prism.Control) !void {
         ensureOwnerDrawClass(self.hinst);
-        const r = c.rect;
+        const r = coords.hostSlot(c).raw;
         const child = CreateWindowExW(
             0,
             cls_ownerdraw,
@@ -3291,6 +3285,7 @@ pub const Window = struct {
         if (self.n_widgets < self.widgets.len) {
             self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .label, .owner_draw = true, .od_data = data, .tab_page = self.realize_tab_page };
             self.n_widgets += 1;
+            coords.settleIsland(c, od_font); // the host pass that sized this slot laid the subtree out in pixels
         } else {
             std.heap.page_allocator.destroy(data);
             _ = DestroyWindow(child);

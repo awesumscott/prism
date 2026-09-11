@@ -18,6 +18,7 @@ pub const SemEventKind = wire_sink.EventKind;
 pub const SemWireReader = wire_sink.Reader;
 pub const MAX_VERBS = wire_sink.MAX_VERBS; // max attenuated verbs per wire node (bounds the verb_buf)
 pub const streamIdsUnique = wire_sink.streamIdsUnique; // consumer-side duplicate-id reject (fail-closed)
+pub const streamWellFormed = wire_sink.streamWellFormed; // consumer-side structural validity (decodes whole + nests)
 
 const a11y = @import("a11y_reader.zig");
 pub const A11yReader = a11y.A11yReader;

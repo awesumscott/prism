@@ -259,6 +259,7 @@ pub const InvokeError = semantic.InvokeError;
 pub const resolveProjected = semantic.resolveProjected; // ordinal (projection-stable node id) → *Control
 pub const resolveById = semantic.resolveById; // automation id → *Control (the act-wire address)
 pub const streamIdsUnique = semantic.streamIdsUnique; // consumer-side duplicate-id stream reject (fail-closed)
+pub const streamWellFormed = semantic.streamWellFormed; // consumer-side structural validity: a stream serialize could have produced (fail-closed)
 pub const MAX_VERBS = semantic.MAX_VERBS; // max verbs per wire node (bounds the SemanticWire verb_buf)
 
 // Pull every subsystem's tests into `zig build test` (each subsystem's tests live beside its code).
