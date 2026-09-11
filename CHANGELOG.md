@@ -366,9 +366,13 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
   - Sabotage proofs (rule 5), each re-run then reverted: List painting a stuck selection fails the
     generated bind test at the accent-moved check; disabling the entry-dirt fold fails both RISK 11 tests;
     TabControl stubs born dirty fail its idle test; a ContextMenu without `on_key` plus fall-through
-    routing fails all three RISK 9 tests. Gate: `zig build test` (incl. `cabi-check`) 1660/1660,
-    `x86_64-windows-gnu` cross-build clean, `dotnet test bindings/csharp/Prism.Tests` 63/63, Enix `make`
-    clean, `make unit-fast` host units 7473/7477 (4 skipped).
+    routing fails all three RISK 9 tests. On 01M28SJNJ's merged sem-wire work: its `streamWellFormed`
+    tests now assume the two-byte header, and the Enix boot fixture (`src/test/sem_wire_fixture.zig`)
+    gained the `pre_version` layout with `current` carrying the version byte, as its own procedure says.
+    Gate (after merging main): `zig build test` (incl. `cabi-check`) 1670/1670, `x86_64-windows-gnu`
+    cross-build clean, `dotnet test bindings/csharp/Prism.Tests` 63/63, Enix `make` clean, `make
+    unit-fast` host units 7538/7542 (4 skipped) with `user/compositor_sem_store.zig`'s one-wire-shape-behind
+    test given the same `pre_version` row (its `current` literal gains the version byte).
 
 ## 2026-09-06
 

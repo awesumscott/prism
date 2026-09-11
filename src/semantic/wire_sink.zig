@@ -1054,7 +1054,7 @@ test "SemanticWire: a control with no semanticValue vtable fn is UNAFFECTED — 
 
 // ── streamWellFormed (01M28SJNJ): the consumer-side structural check ────────────────────────────────
 
-// A lone actable button, serialized for real: [flags] open{button,"Run","run",[invoke]} close{button}.
+// A lone actable button, serialized for real: [flags][version] open{button,"Run","run",[invoke]} close{button}.
 // The base every hostile variant below is derived from, so each rejection rests on the ONE mutation.
 fn leafButtonStream(buf: []u8) usize {
     var btn = TextBlock.init("Run");
@@ -1066,6 +1066,7 @@ fn leafButtonStream(buf: []u8) usize {
     semanticView(&btn.control, .{ .host_focused = true }, &sink);
     return sink.serialize(buf);
 }
+const HDR = 2; // [flags][version]
 const LEAF_OPEN_LEN = 15; // kind,role,state,name_len,"Run",id_len,"run",value_len,verb_count,invoke,value_tag
 const LEAF_CLOSE_LEN = 8; // kind,role,state,name_len,id_len,value_len,verb_count,value_tag
 
@@ -1084,7 +1085,7 @@ test "streamWellFormed: every stream an honest producer emits is accepted" {
     var public = SemanticWire{};
     semanticView(&form.control, .{ .host_focused = true }, &public);
     try testing.expect(streamWellFormed(buf[0..public.serialize(&buf)]));
-    // A tombstone (no close of its own), a typed value, and an EMPTY projection (header byte only).
+    // A tombstone (no close of its own), a typed value, and an EMPTY projection (header bytes only).
     var pw = TextBlock.init("k");
     pw.control.role = .field;
     pw.control.observe_cap = SECRET;
@@ -1101,7 +1102,7 @@ test "streamWellFormed: every stream an honest producer emits is accepted" {
     var none_sink = SemanticWire{};
     semanticView(&pw.control, .{ .host_focused = true }, &none_sink);
     const nn = none_sink.serialize(&buf);
-    try testing.expectEqual(@as(usize, 1), nn);
+    try testing.expectEqual(@as(usize, HDR), nn); // header only: flags + version
     try testing.expect(streamWellFormed(buf[0..nn]));
     try testing.expect(streamWellFormed(""));
 }
@@ -1134,11 +1135,11 @@ test "streamWellFormed: an event-count-clamped tree is a FLAGGED prefix — acce
 test "streamWellFormed: an unclosed open, a stray close, a role-mismatched close, a payload-bearing close, trailing bytes — each refused" {
     var base: [64]u8 = undefined;
     const n = leafButtonStream(&base);
-    try testing.expectEqual(@as(usize, 1 + LEAF_OPEN_LEN + LEAF_CLOSE_LEN), n);
+    try testing.expectEqual(@as(usize, HDR + LEAF_OPEN_LEN + LEAF_CLOSE_LEN), n);
     try testing.expect(streamWellFormed(base[0..n])); // the unmutated base is accepted
 
     // (1) the close dropped: decodes cleanly to the end, but the button is never closed.
-    const unclosed = base[0 .. 1 + LEAF_OPEN_LEN];
+    const unclosed = base[0 .. HDR + LEAF_OPEN_LEN];
     var rd = Reader.init(unclosed);
     while (rd.next()) |_| {}
     try testing.expectEqual(unclosed.len, rd.pos); // byte-level decoding alone ACCEPTS it
@@ -1148,24 +1149,24 @@ test "streamWellFormed: an unclosed open, a stray close, a role-mismatched close
     flagged[0] = SemanticWire.FLAG_TRUNCATED;
     try testing.expect(streamWellFormed(flagged[0..unclosed.len]));
 
-    // (2) a close with nothing open: [flags][close].
-    var stray: [1 + LEAF_CLOSE_LEN]u8 = undefined;
-    stray[0] = 0;
-    @memcpy(stray[1..], base[1 + LEAF_OPEN_LEN .. n]);
+    // (2) a close with nothing open: [flags][version][close].
+    var stray: [HDR + LEAF_CLOSE_LEN]u8 = undefined;
+    @memcpy(stray[0..HDR], base[0..HDR]);
+    @memcpy(stray[HDR..], base[HDR + LEAF_OPEN_LEN .. n]);
     try testing.expect(!streamWellFormed(&stray));
 
     // (3) the close names ANOTHER node's role.
     var mism: [64]u8 = undefined;
     @memcpy(mism[0..n], base[0..n]);
-    mism[1 + LEAF_OPEN_LEN + 1] = @intFromEnum(Role.field);
+    mism[HDR + LEAF_OPEN_LEN + 1] = @intFromEnum(Role.field);
     try testing.expect(!streamWellFormed(mism[0..n]));
 
     // (4) a close carrying a name (tomb/close record only a role).
     var named: [64]u8 = undefined;
-    @memcpy(named[0 .. 1 + LEAF_OPEN_LEN], base[0 .. 1 + LEAF_OPEN_LEN]);
+    @memcpy(named[0 .. HDR + LEAF_OPEN_LEN], base[0 .. HDR + LEAF_OPEN_LEN]);
     const close_named = [_]u8{ @intFromEnum(EventKind.close), @intFromEnum(Role.button), 0, 1, 'x', 0, 0, 0, 0 };
-    @memcpy(named[1 + LEAF_OPEN_LEN ..][0..close_named.len], &close_named);
-    const nn = 1 + LEAF_OPEN_LEN + close_named.len;
+    @memcpy(named[HDR + LEAF_OPEN_LEN ..][0..close_named.len], &close_named);
+    const nn = HDR + LEAF_OPEN_LEN + close_named.len;
     try testing.expect(!streamWellFormed(named[0..nn]));
 
     // (5) one trailing byte past a complete stream.
@@ -1175,25 +1176,36 @@ test "streamWellFormed: an unclosed open, a stray close, a role-mismatched close
     try testing.expect(!streamWellFormed(trail[0 .. n + 1]));
 }
 
-test "streamWellFormed: a stream one wire-shape BEHIND is refused, not misparsed (01M28SJNJ)" {
-    // The SAME lone "Run" button in the pre-value-field layout ([id…][verb_count][verb…], no value, no
-    // value_tag). Under the current layout the old verb_count byte reads as value_len, the close record's
-    // bytes as three verbs and its last 0 as value_tag=none — ONE open that consumes the buffer exactly.
+test "streamWellFormed: a stream one wire-shape BEHIND is refused, not misparsed (01M28SJNJ, 01M28T85G)" {
+    // The SAME lone "Run" button in every past layout. None carries the version byte, so each is refused
+    // at byte 1 (`bad_version`) before a single event decodes.
+    // pre-value: [id…][verb_count][verb…], no value, no value_tag.
     const pre_value = [_]u8{ 0, 1, 3, 0, 3, 'R', 'u', 'n', 3, 'r', 'u', 'n', 1, 0, 3, 3, 0, 0, 0 };
-    var rd = Reader.init(&pre_value);
+    // pre-typed: the value field but no value_tag.
+    const pre_typed = [_]u8{ 0, 1, 3, 0, 3, 'R', 'u', 'n', 3, 'r', 'u', 'n', 0, 1, 0, 3, 3, 0, 0, 0, 0, 0 };
+    // pre-version: today's per-event layout with no version byte in the header.
+    const pre_version = [_]u8{ 0, 1, 3, 0, 3, 'R', 'u', 'n', 3, 'r', 'u', 'n', 0, 1, 0, 0, 3, 3, 0, 0, 0, 0, 0, 0 };
+    for ([_][]const u8{ &pre_value, &pre_typed, &pre_version }) |old| {
+        var rd = Reader.init(old);
+        try testing.expect(rd.bad_version);
+        try testing.expect(rd.next() == null);
+        try testing.expect(!streamWellFormed(old));
+    }
+    // The structural check stays load-bearing BEHIND the version byte: pre-value events under a current
+    // version byte decode as ONE open with three verbs (the old verb_count read as value_len, the close
+    // record's bytes as verbs) that consumes the buffer exactly — only the nesting check refuses it.
+    const spoofed = [_]u8{ 0, SemanticWire.VERSION_BYTE } ++ pre_value[1..].*;
+    var rd = Reader.init(&spoofed);
     var count: usize = 0;
     while (rd.next()) |e| {
         count += 1;
         try testing.expectEqual(@as(usize, 3), e.verbs.len); // the misparse, pinned so the premise can't rot
     }
     try testing.expectEqual(@as(usize, 1), count);
-    try testing.expectEqual(pre_value.len, rd.pos); // decoding alone accepts it…
-    try testing.expect(!streamWellFormed(&pre_value)); // …the structural check refuses it
-    // The value-field-but-no-value_tag layout (one shape behind the typed-value field).
-    const pre_typed = [_]u8{ 0, 1, 3, 0, 3, 'R', 'u', 'n', 3, 'r', 'u', 'n', 0, 1, 0, 3, 3, 0, 0, 0, 0, 0 };
-    try testing.expect(!streamWellFormed(&pre_typed));
+    try testing.expectEqual(spoofed.len, rd.pos); // decoding alone accepts it…
+    try testing.expect(!streamWellFormed(&spoofed)); // …the structural check refuses it
     // PAIRED POSITIVE: the same button in the CURRENT layout is exactly what serialize emits, and accepted.
-    const current = [_]u8{ 0, 1, 3, 0, 3, 'R', 'u', 'n', 3, 'r', 'u', 'n', 0, 1, 0, 0, 3, 3, 0, 0, 0, 0, 0, 0 };
+    const current = [_]u8{ 0, SemanticWire.VERSION_BYTE } ++ pre_version[1..].*;
     var real: [64]u8 = undefined;
     try testing.expectEqualSlices(u8, &current, real[0..leafButtonStream(&real)]);
     try testing.expect(streamWellFormed(&current));
