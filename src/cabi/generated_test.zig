@@ -32,6 +32,86 @@ fn snapshotRows(t: ?*cabi.PrismTree, h: u16, buf: []u8) usize {
     return total;
 }
 
+test "generated: prism_textblock_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_textblock_new(t, "x", 1).?;
+    _ = ctrl;
+}
+
+test "generated: textblock's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_textblock_bind_text(other, null));
+}
+
+test "generated: prism_textblock_bind_text then a signal set repaints" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_textblock_new(t, "x", 1).?;
+    const sig = cabi.prism_signal_str_new(t, "a", 1).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_textblock_bind_text(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_str_set(sig, "bb", 2));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    var after: [512]u8 = undefined;
+    const alen = snapshotRows(t, 12, &after);
+    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the bound field visibly re-rendered
+}
+
+test "generated: prism_textblock_bind_text rejects a cross-tree signal" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_textblock_new(t, "x", 1).?;
+    var other_tree = newTree();
+    defer other_tree.deinit();
+    const other_t = treePtr(&other_tree);
+    const sig = cabi.prism_signal_str_new(other_t, "a", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_textblock_bind_text(ctrl, sig));
+}
+
+test "generated: prism_button_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_button_new(t, "x", 1).?;
+    _ = ctrl;
+}
+
+test "generated: prism_checkbox_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_checkbox_new(t, "x", 1, 1).?;
+    _ = ctrl;
+}
+
+test "generated: prism_stackpanel_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_stackpanel_new(t, 0, null, 0).?;
+    _ = ctrl;
+}
+
+test "generated: prism_border_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const child_h = generated.prism_textblock_new(t, "P", 1).?;
+    const ctrl = generated.prism_border_new(t, child_h).?;
+    _ = ctrl;
+}
+
 test "generated: prism_avatar_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
@@ -1255,4 +1335,111 @@ test "generated: prism_grid_new returns non-NULL" {
     };
     const ctrl = generated.prism_grid_new(t, &cols_items, cols_items.len, &rows_items, rows_items.len, &children_arr, children_arr.len, &placement_items, placement_items.len).?;
     _ = ctrl;
+}
+
+test "generated: prism_textinput_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_textinput_new(t).?;
+    _ = ctrl;
+}
+
+test "generated: prism_textarea_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_textarea_new(t).?;
+    _ = ctrl;
+}
+
+test "generated: prism_console_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_console_new(t).?;
+    _ = ctrl;
+}
+
+test "generated: prism_repl_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const ctrl = generated.prism_repl_new(t).?;
+    _ = ctrl;
+}
+
+test "generated: prism_scrollviewer_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const child_h = generated.prism_textblock_new(t, "P", 1).?;
+    const ctrl = generated.prism_scrollviewer_new(t, child_h).?;
+    _ = ctrl;
+}
+
+test "generated: prism_list_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const items_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var items_ptrs: [items_strs.len]?[*]const u8 = undefined;
+    var items_lens: [items_strs.len]usize = undefined;
+    for (items_strs, 0..) |_it, _idx| {
+        items_ptrs[_idx] = _it.ptr;
+        items_lens[_idx] = _it.len;
+    }
+    const ctrl = generated.prism_list_new(t, &items_ptrs, &items_lens, items_strs.len).?;
+    _ = ctrl;
+}
+
+test "generated: list's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_list_bind_selected(other, null));
+}
+
+test "generated: prism_list_bind_selected then a signal set repaints" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const items_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var items_ptrs: [items_strs.len]?[*]const u8 = undefined;
+    var items_lens: [items_strs.len]usize = undefined;
+    for (items_strs, 0..) |_it, _idx| {
+        items_ptrs[_idx] = _it.ptr;
+        items_lens[_idx] = _it.len;
+    }
+    const ctrl = generated.prism_list_new(t, &items_ptrs, &items_lens, items_strs.len).?;
+    const sig = cabi.prism_signal_u32_new(t, 1).?;
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_list_bind_selected(ctrl, sig));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_signal_u32_set(sig, 3));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; painted=1 above is the assertion
+}
+
+test "generated: prism_list_bind_selected rejects a cross-tree signal" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const items_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var items_ptrs: [items_strs.len]?[*]const u8 = undefined;
+    var items_lens: [items_strs.len]usize = undefined;
+    for (items_strs, 0..) |_it, _idx| {
+        items_ptrs[_idx] = _it.ptr;
+        items_lens[_idx] = _it.len;
+    }
+    const ctrl = generated.prism_list_new(t, &items_ptrs, &items_lens, items_strs.len).?;
+    var other_tree = newTree();
+    defer other_tree.deinit();
+    const other_t = treePtr(&other_tree);
+    const sig = cabi.prism_signal_u32_new(other_t, 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_list_bind_selected(ctrl, sig));
 }

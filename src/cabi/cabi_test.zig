@@ -154,6 +154,43 @@ test "cabi: set_text aliasing its own get_text output is safe (shrink)" {
     try testing.expect(std.mem.eql(u8, ptr.?[0..len], "hello"));
 }
 
+test "cabi: get_text's empty result has a NULL ptr, unbound AND through a bound signal (01M1TT636)" {
+    // RULED 2026-09-11 (01M1TT636): prism_textblock_get_text now follows the uniform (NULL, 0) rule
+    // every other OUT string in this ABI already follows (prism_textinput_get_text/
+    // prism_textarea_get_text, 01M1T5HZV item 5) instead of the frozen slice-1 exception the header
+    // preamble used to carve out by name. This test FAILS against the pre-fix body (`op.* = txt.ptr;`
+    // unconditionally), which returned a non-NULL pointer into the arena/signal buffer for a
+    // zero-length string on both paths below.
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    // Unbound: constructed with an empty label.
+    const tb = generated.prism_textblock_new(t, "", 0).?;
+    var ptr: ?[*]const u8 = null;
+    var len: usize = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_get_text(tb, &ptr, &len));
+    try testing.expectEqual(@as(usize, 0), len);
+    try testing.expect(ptr == null);
+
+    // Bound to a signal whose current value is ALSO empty -- get_text reads THROUGH the signal
+    // (c-abi.md §3), so the rule must hold for the signal's buffer too, not just the arena label.
+    const sig = cabi.prism_signal_str_new(t, "", 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_bind_text(tb, sig));
+    ptr = null;
+    len = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_get_text(tb, &ptr, &len));
+    try testing.expectEqual(@as(usize, 0), len);
+    try testing.expect(ptr == null);
+
+    // A non-empty bound value stays non-NULL -- the rule is about len == 0 only, never a blanket policy.
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_set(sig, "hi", 2));
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_get_text(tb, &ptr, &len));
+    try testing.expectEqual(@as(usize, 2), len);
+    try testing.expect(ptr != null);
+    try testing.expect(std.mem.eql(u8, ptr.?[0..len], "hi"));
+}
+
 var g_invoke_hits: u32 = 0;
 fn countingCb(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
     g_invoke_hits += 1;

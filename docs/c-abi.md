@@ -335,6 +335,32 @@ fixed `col_px`/`row_px` — BUG-B; fixed, `PRISM_MAX_GRID_TRACKS` now in the hea
 an empty string" — fixed to match the doc (BUG-D). Also fixed alongside these: `parentChildren` now
 rejects the SAME handle appearing twice in one children array (would otherwise double-arrange).
 
+**01M1TT636 (ruled 2026-09-11) closed the (NULL, 0) rule's one remaining gap**: `prism_textblock_get_text`
+was the sole exception the preamble carved out by name (its frozen slice-1 body predates the rule) —
+applied now, so the rule is uniform across every OUT string in the ABI with no per-binding special case.
+PRISM_ABI_MINOR 5→6 — a behavior change within 1.x, not an export count change (still 207 exports),
+recorded because a caller could observe the old non-NULL-for-empty pointer. `frozen/textblock.zig.txt`'s
+`get_text` and the preamble's own conventions block both changed; the C# wrapper needed no change (it
+already branches on `len == 0` before ever touching `ptr` — `TextBlock.cs`'s `Text` getter).
+
+**01M1TT63E extended `emitTests` (the mechanical generated-test emitter, above) to a subset of the 18
+FROZEN entries**: their export BODY stays a stored template (never derived), but `ControlSpec` gained a
+`ctor_accurate` field (spec.zig) — `true` (default) when a frozen entry's `ctor`, even empty, genuinely
+matches the real export's C-visible signature. 11 of the 18 already did or were made to cheaply (List's
+borrowed `items` array is a plain `.items_str`, no new descriptor type; ScrollViewer's C-visible ctor is
+just `(t, child_h)`, the Allocator its real `ScrollViewer.init` needs never crosses the boundary) and now
+get a generated ctor-non-NULL test; the other 7 (RadioButton/RemotePane and the 5 whose descriptor type
+is already hand-defined verbatim in their own frozen template — reusing `.items_struct` there would emit
+a colliding second definition) are marked `ctor_accurate = false` and stay untested here, unchanged.
+TextBlock and List additionally populated `binds` (their `bind_text`/`bind_selected` already mirror the
+mechanical Bind contract exactly — `trySubscribe`, the idempotent-rebind fix, hand invalidation at the
+declared level), so they also get the generated bind-repaint + cross-tree-signal-rejection tests; List's
+selection highlight turned out to be fg-color-only (`renderFn`, list.zig) with no glyph change, so it
+joins Calendar/Stepper in `isColorOnlyRender`'s skip-the-row-diff list rather than a real defect. Setter/
+callback tests stay off for every frozen entry (only `ctor`/`binds` are populated) — template-only
+exports keep their hand coverage in `cabi_test.zig`. `generated_test.zig`: 93 → 110 tests (+17); library
+total 1564 → 1581 (+17, matching).
+
 ## Rejected
 
 - **Expose raw `*Control` as the handle.** Cheaper by one tag compare; makes every wrong-typed call

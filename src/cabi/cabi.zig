@@ -49,7 +49,7 @@ pub const PRISM_ERR_TOO_SMALL: i32 = -10;
 pub const PRISM_ERR_IO: i32 = -11;
 
 pub const PRISM_ABI_MAJOR: u32 = 1;
-pub const PRISM_ABI_MINOR: u32 = 5; // §12: 7 class-C descriptor-array controls + ArgKind.items_str/items_struct/items_track (01M1ST0DX); class B+D hand adapters + prism_str_fn + prism_tag_new_closable (01M1ST0DP/E4); the last 6 class-C controls (Accordion/TreeView/List/TableView/Breadcrumb/ContextMenu) as hand adapters + prism_index_fn/prism_index_str_fn/prism_eval_fn + the CompletionPopup/StatusBar/PropertyGrid/Repl hand exports (01M1SZMYSK) — all additive
+pub const PRISM_ABI_MINOR: u32 = 6; // §12: 7 class-C descriptor-array controls + ArgKind.items_str/items_struct/items_track (01M1ST0DX); class B+D hand adapters + prism_str_fn + prism_tag_new_closable (01M1ST0DP/E4); the last 6 class-C controls (Accordion/TreeView/List/TableView/Breadcrumb/ContextMenu) as hand adapters + prism_index_fn/prism_index_str_fn/prism_eval_fn + the CompletionPopup/StatusBar/PropertyGrid/Repl hand exports (01M1SZMYSK) — all additive; prism_textblock_get_text now follows the uniform (NULL, 0) empty-OUT-string rule instead of the frozen slice-1 exception (01M1TT636) — a behavior change within 1.x, not additive, but still minor-only (no export added or removed)
 /// Capacity of a Repl node's `eval_out_buf` scratch buffer (01M1SZMYSK) — the ONLY callback shape in
 /// this ABI that returns data (`Repl.on_eval: ?[]const u8`) needs an out-buffer convention: the C
 /// callback writes its result into a TREE-owned buffer of this size and reports how many bytes, rather

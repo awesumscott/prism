@@ -54,13 +54,11 @@
  *     PRISM_ERR_ARG uniformly (accordion/breadcrumb/list/propertygrid's set_selected — N3, 01M1TAHM6C) —
  *     never a silent clamp or a silent no-op across this boundary, even where the underlying native-Zig
  *     control's own method (e.g. List.setSelected) clamps for a same-process caller.
- *   - An empty (len == 0) OUT string's ptr is NULL — the rule every OUT string in this ABI follows
- *     (prism_console_get_line/prism_repl_get_hist, every ABI-minor-5 export, and — 01M1T5HZV item 5 —
- *     prism_textinput_get_text/prism_textarea_get_text) except ONE (below): it matches every IN
- *     string's own `ptr == NULL` shortcut for len == 0 (sliceOf). prism_textblock_get_text is the
- *     SOLE historical exception (slice-1; a bound signal's backing buffer's `.ptr` is passed through
- *     as-is, never forced non-NULL OR NULL) — not changed, to avoid touching frozen slice-1 behavior
- *     a caller may already depend on.
+ *   - An empty (len == 0) OUT string's ptr is NULL — the rule every OUT string in this ABI follows,
+ *     uniformly (prism_console_get_line/prism_repl_get_hist, every ABI-minor-5 export, — 01M1T5HZV item
+ *     5 — prism_textinput_get_text/prism_textarea_get_text, and — 01M1TT636, ABI minor 6 — the formerly-
+ *     exempt prism_textblock_get_text): it matches every IN string's own `ptr == NULL` shortcut for
+ *     len == 0 (sliceOf).
  */
 #ifndef PRISM_C_H
 #define PRISM_C_H
@@ -172,7 +170,7 @@ typedef uint8_t (*prism_eval_fn)(PrismControl* control, const uint8_t* in, size_
  * The C# side refuses a different major and probes optional symbols for a newer minor. */
 uint32_t prism_abi_version(void);
 #define PRISM_ABI_MAJOR 1u
-#define PRISM_ABI_MINOR 5u
+#define PRISM_ABI_MINOR 6u
 #define PRISM_EVAL_OUT_CAP 4096u     /* prism_eval_fn's out/out_cap scratch buffer size (Repl.on_eval) */
 #define PRISM_MAX_GRID_TRACKS 16u    /* Grid's cols/rows cap (prism.MAX_GRID_TRACKS) -- prism_grid_new rejects more */
 

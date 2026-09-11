@@ -64,11 +64,16 @@ comptime {
         // data this file can see), only that a control matching either shape is one of the three known
         // names, so a FUTURE multi-bind (or no-generic-unbind) control that forgets to update that list
         // fails HERE, at generate time, instead of emitting a call to a method that doesn't exist.
+        // `s.frozen` is its OWN escape: `emitZigBind` is never invoked for a frozen entry at all (its
+        // body is the stored template, spliced in before the setters/binds/callbacks loops even run —
+        // see `writeGeneratedZig`), so a frozen control's `binds` metadata (01M1TT63E: populated only far
+        // enough to drive the mechanical ctor/bind TESTS) can name whatever real unbind method the
+        // control actually has without needing a dispatch-list entry nothing will ever reach.
         const known_multi_unbind = std.mem.eql(u8, s.name, "calendar") or std.mem.eql(u8, s.name, "timepicker") or std.mem.eql(u8, s.name, "tabcontrol");
-        if (s.binds.len > 1 and !known_multi_unbind) {
+        if (s.binds.len > 1 and !known_multi_unbind and !s.frozen) {
             @compileError(s.name ++ ": >1 bind but not in emitZigBind's hardcoded unbind-dispatch list (01M1T2JKAH)");
         }
-        if (s.binds.len == 1 and !@hasDecl(s.Type, "unbind") and !known_multi_unbind) {
+        if (s.binds.len == 1 and !@hasDecl(s.Type, "unbind") and !known_multi_unbind and !s.frozen) {
             @compileError(s.name ++ ": 1 bind but Type has no generic `unbind()` decl, and isn't in emitZigBind's hardcoded dispatch list (01M1T2JKAH)");
         }
         for (s.callbacks) |cb| {
@@ -80,6 +85,13 @@ comptime {
         // duplicate C# members (two `_changed`/`_registered` fields, two `EnsureRegistered` methods) that
         // only `dotnet build` catches, far from this table. Caught here instead, at generate time.
         if (s.callbacks.len > 1) @compileError(s.name ++ ": more than one callback is not supported (writeCsControlFile types from callbacks[0])");
+        // 01M1TT63E: a spec whose ctor isn't accurate (a frozen entry's real export takes an arg shape
+        // ArgKind can't express) must not ALSO carry setters/binds/callbacks -- `emitCtorSetupAndCall`
+        // (generated_test.zig) needs a real, matching ctor call to construct the instance those tests run
+        // against, so a mismatched pair would emit a test file that doesn't compile, far from this table.
+        if (!s.ctor_accurate and (s.setters.len > 0 or s.binds.len > 0 or s.callbacks.len > 0)) {
+            @compileError(s.name ++ ": ctor_accurate = false but setters/binds/callbacks is non-empty -- emitCtorSetupAndCall needs an accurate ctor to build the instance these tests run against");
+        }
     }
 }
 
@@ -1678,10 +1690,18 @@ fn writeCsControlFiles(alloc: std.mem.Allocator) ![]ControlFile {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
-// ── generated_test.zig — mechanical per-control tests (01M1ST89S) ────────────────────────────────────
+// ── generated_test.zig — mechanical per-control tests (01M1ST89S, extended to FROZEN entries by
+// 01M1TT63E) ───────────────────────────────────────────────────────────────────────────────────────
 // Every non-frozen spec'd control gets: ctor non-NULL; a combined wrong-kind check over every typed
 // export it has (setter/bind/callback — every one of those checks `node.kind` BEFORE touching its other
 // args, so a placeholder 0/null value is safe for the kind check regardless of the arg's real type);
+// A FROZEN control's export body is always a stored template (never derived here), but a subset of the
+// 18 also carry accurate `ctor`/`binds` metadata (populated far enough for `validateSpecs`'s `@typeInfo`
+// check to cover them, same as every frozen entry always has) — those get the SAME ctor-non-NULL,
+// wrong-kind, bind-repaint, and cross-tree-bind-ERR_ARG tests below, calling straight into the real
+// hand-written export. `setters`/`callbacks` stay unpopulated on every frozen entry (this wave only
+// fills `ctor`/`binds`), so a frozen control never gets a generated setter-round-trip or callback test —
+// those template-only exports keep their hand coverage in `cabi_test.zig`.
 // each setter's round trip (no `get` export exists in the table's vocabulary, so the round trip is
 // OBSERVED via layout + row_text before/after, the same seam the bind test below already uses — proves
 // the value actually took effect, not just that the call returned PRISM_OK); each bind's
@@ -1927,10 +1947,14 @@ fn emitKindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void 
 /// `row_text` reads plain UTF-8 glyphs, never color, so no row-diff assertion can ever pass for these:
 /// `Calendar.selected_day` recolors the same digit; `Stepper.current` recolors the same circled-digit/
 /// connector glyphs without adding the bracket its own doc comment describes (verified against
-/// `renderFn` — a real gap, filed separately, not this emitter's to fix). `painted == 1` is still
-/// asserted unconditionally; only the stronger row-diff check is skipped for these two.
+/// `renderFn` — a real gap, filed separately, not this emitter's to fix). `List.selected` (01M1TT63E,
+/// frozen but bind-tested — see spec.zig's `list` entry) overpaints the selected row's cells with
+/// `theme.color(.accent)` and nothing else (`renderFn`, list.zig) — same class, confirmed a false
+/// failure of the mechanical bind-repaint test (not a library defect) rather than filed as one.
+/// `painted == 1` is still asserted unconditionally; only the stronger row-diff check is skipped for
+/// these three.
 fn isColorOnlyRender(name: []const u8) bool {
-    return std.mem.eql(u8, name, "calendar") or std.mem.eql(u8, name, "stepper");
+    return std.mem.eql(u8, name, "calendar") or std.mem.eql(u8, name, "stepper") or std.mem.eql(u8, name, "list");
 }
 
 // Layout size shared by every round-trip/bind mechanical test: tall enough (not just wide) that a
@@ -2078,8 +2102,16 @@ pub fn writeGeneratedTestZig(alloc: std.mem.Allocator) ![]u8 {
         \\
     );
     inline for (specs) |s| {
-        if (s.frozen) continue;
-        try emitCtorTest(alloc, &buf, s);
+        // 01M1TT63E: a FROZEN entry's export BODY is still a stored template (never derived here — see
+        // `writeGeneratedZig`), but a subset of the 18 now carry accurate `ctor`/`binds` metadata anyway
+        // (populated far enough for the `validateSpecs` `@typeInfo` check AND to drive this mechanical
+        // test subset — c-abi.md §12). Emitting unconditionally on the SAME fields a mechanical control
+        // uses is correct for both: a frozen entry with `ctor_accurate = false` or empty `setters`/
+        // `binds`/`callbacks` simply produces no test from that field, exactly like today. Setter/
+        // callback tests in particular stay off for every frozen entry in practice (this wave populates
+        // only `ctor`/`binds` on frozen specs) — template-only exports keep their hand coverage in
+        // `cabi_test.zig`.
+        if (s.ctor_accurate) try emitCtorTest(alloc, &buf, s);
         try emitKindTest(alloc, &buf, s);
         for (s.setters) |st| try emitSetterRoundTrip(alloc, &buf, s, st);
         for (s.binds) |b| try emitBindTest(alloc, &buf, s, b);

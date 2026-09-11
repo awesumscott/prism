@@ -45,7 +45,12 @@ pub export fn prism_textblock_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]co
     const ol = out_len orelse return cabi.PRISM_ERR_NULL;
     const tb = &node.body.textblock;
     const txt: []const u8 = if (tb.text_sig) |sg| sg.get() else tb.text;
-    op.* = txt.ptr;
+    // 01M1TT636 (ABI minor 6): apply the uniform (NULL, 0) empty-OUT-string rule here too -- textblock
+    // was the sole historical exception (header_preamble.h.txt used to carve it out explicitly), left
+    // over from slice 1 predating the rule. An exception every binding must special-case is worse than a
+    // documented minor-version behavior change, and the C# wrapper already branches on `len == 0` before
+    // ever touching `ptr` (TextBlock.Text's getter), so this is safe within 1.x.
+    op.* = if (txt.len > 0) txt.ptr else null;
     ol.* = txt.len;
     return cabi.PRISM_OK;
 }

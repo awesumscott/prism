@@ -194,6 +194,19 @@ pub const ControlSpec = struct {
     /// module doc comment. `ctor` is still populated (comptime-validated) so the generator's
     /// `@typeInfo` check covers them too.
     frozen: bool = false,
+    /// Only meaningful when `frozen == true` (a mechanical entry's `ctor` is always accurate by
+    /// construction). `true` (the default) means `ctor` — even when empty — genuinely describes the
+    /// real frozen export's C-visible signature, so `tools/gen-cabi.zig`'s test emitter (01M1TT63E) can
+    /// safely build a real instance from it via `emitCtorSetupAndCall`. `false` marks a frozen entry
+    /// whose real export takes an arg shape `ArgKind` cannot express today (a `*Signal` handle at
+    /// construction — RadioButton; a `u16` cap array — RemotePane) or whose descriptor-array shape is
+    /// ALREADY hand-defined verbatim in its own frozen template (Accordion/TreeView/TableView/
+    /// Breadcrumb/ContextMenu) — reusing `.items_struct` there would emit a SECOND, colliding
+    /// `Prism<Name>Desc` definition via `collectDescs` (which walks every spec's `ctor` regardless of
+    /// `frozen`). For these, `ctor = &.{}` is a placeholder that satisfies `@typeInfo` validation only;
+    /// no ctor-non-NULL test is emitted for them (`emitCtorSetupAndCall`'s zero-arg call would not match
+    /// the real, longer signature).
+    ctor_accurate: bool = true,
     /// The Zig-side constructor to call — `Type.init(...)` unless overridden (`Separator.initOriented`).
     ctor_fn: []const u8 = "init",
     ctor: []const CtorArg,
@@ -206,6 +219,12 @@ pub const specs = [_]ControlSpec{
     // ── slice 1 (frozen — c-abi.md §12) ────────────────────────────────────────────────────────────
     .{ .name = "textblock", .Type = prism.TextBlock, .kind_tag = 0, .frozen = true, .ctor = &.{
         .{ .name = "text", .kind = .str },
+    }, .binds = &.{
+        // 01M1TT63E: TextBlock's bind_text/unbind_text (frozen/textblock.zig.txt) already mirror the
+        // mechanical Bind contract exactly (trySubscribe, the idempotent-rebind fix, invalidate at the
+        // same level a real bindX would) — populated so the generic bind-repaint + cross-tree-signal
+        // tests exercise the real hand-written export, not just the ctor.
+        .{ .suffix = "text", .field = "text_sig", .kind = .str, .level = .measure },
     } },
     .{ .name = "button", .Type = prism.Button, .kind_tag = 1, .frozen = true, .ctor = &.{
         .{ .name = "text", .kind = .str },
@@ -493,20 +512,34 @@ pub const specs = [_]ControlSpec{
     // child control (ScrollViewer). `ctor = &.{}` here does NOT claim these are zero-arg (they are not);
     // it means the real signature has no accurate ArgKind rendering, so it is left for the frozen
     // template alone to implement — same convention as class B above.
-    .{ .name = "radiobutton", .Type = prism.RadioButton, .kind_tag = 47, .frozen = true, .ctor = &.{} },
-    .{ .name = "remotepane", .Type = prism.RemotePane, .kind_tag = 48, .frozen = true, .ctor = &.{} },
-    .{ .name = "scrollviewer", .Type = prism.ScrollViewer, .kind_tag = 49, .frozen = true, .ctor = &.{} },
+    .{ .name = "radiobutton", .Type = prism.RadioButton, .kind_tag = 47, .frozen = true, .ctor_accurate = false, .ctor = &.{} },
+    .{ .name = "remotepane", .Type = prism.RemotePane, .kind_tag = 48, .frozen = true, .ctor_accurate = false, .ctor = &.{} },
+    // ScrollViewer: unlike RadioButton/RemotePane, its C-visible ctor IS just `(t, child_h)` — the
+    // `Allocator` the real `ScrollViewer.init` needs never crosses the boundary (the frozen body supplies
+    // `tree.arena.allocator()` internally), so `.child` renders it exactly, the same shape Border already
+    // uses (01M1TT63E).
+    .{ .name = "scrollviewer", .Type = prism.ScrollViewer, .kind_tag = 49, .frozen = true, .ctor = &.{
+        .{ .name = "child", .kind = .child },
+    } },
 
     // ── the last 6 class-C controls (hand adapters, 01M1SZMYSK) — kind_tags 50-55, PRISM_ABI_MINOR 5.
     // Each needed a MUTABLE retained arena copy, an allocator, or a per-item fn-pointer+cap descriptor the
     // table's ArgKind vocabulary doesn't express (per-control reasons in each frozen template's header
     // comment); `ctor = &.{}` here does not claim zero-arg — see class B/D's convention above.
-    .{ .name = "accordion", .Type = prism.Accordion, .kind_tag = 50, .frozen = true, .ctor = &.{} },
-    .{ .name = "treeview", .Type = prism.TreeView, .kind_tag = 51, .frozen = true, .ctor = &.{} },
-    .{ .name = "list", .Type = prism.List, .kind_tag = 52, .frozen = true, .ctor = &.{} },
-    .{ .name = "tableview", .Type = prism.TableView, .kind_tag = 53, .frozen = true, .ctor = &.{} },
-    .{ .name = "breadcrumb", .Type = prism.Breadcrumb, .kind_tag = 54, .frozen = true, .ctor = &.{} },
-    .{ .name = "contextmenu", .Type = prism.ContextMenu, .kind_tag = 55, .frozen = true, .ctor = &.{} },
+    .{ .name = "accordion", .Type = prism.Accordion, .kind_tag = 50, .frozen = true, .ctor_accurate = false, .ctor = &.{} },
+    .{ .name = "treeview", .Type = prism.TreeView, .kind_tag = 51, .frozen = true, .ctor_accurate = false, .ctor = &.{} },
+    // List: `init(alloc, items) !List` needs an allocator too, but (like ScrollViewer) the C-visible ctor
+    // doesn't — `items` is a plain borrowed string array, exactly `.items_str`'s existing shape, no new
+    // descriptor type (01M1TT63E). `bindSelected`/`unbindSelected` also mirror the mechanical Bind
+    // contract (trySubscribe, idempotent rebind, hand invalidate) closely enough to populate `binds`.
+    .{ .name = "list", .Type = prism.List, .kind_tag = 52, .frozen = true, .ctor = &.{
+        .{ .name = "items", .kind = .items_str },
+    }, .binds = &.{
+        .{ .suffix = "selected", .field = "selected_sig", .kind = .u32, .level = .visual },
+    } },
+    .{ .name = "tableview", .Type = prism.TableView, .kind_tag = 53, .frozen = true, .ctor_accurate = false, .ctor = &.{} },
+    .{ .name = "breadcrumb", .Type = prism.Breadcrumb, .kind_tag = 54, .frozen = true, .ctor_accurate = false, .ctor = &.{} },
+    .{ .name = "contextmenu", .Type = prism.ContextMenu, .kind_tag = 55, .frozen = true, .ctor_accurate = false, .ctor = &.{} },
 };
 
 comptime {
