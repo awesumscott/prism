@@ -10,6 +10,21 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 
 ## 2026-09-11
 
+- **`streamWellFormed`: the consumer-side check is now "could `serialize` have produced this?", not
+  "does every byte decode?"** (01M28SJNJ; `wire_sink.zig`, exported as `prism.streamWellFormed`). The
+  typed-value field above exposed the gap: a stream one wire-shape behind (a pre-value-field `Run`
+  button + close) decoded under the current layout as ONE open with three verbs, consuming the buffer
+  exactly — a silent misparse, which is what the Enix compositor store's byte-level decode gate then
+  accepted. The validator now also requires `open`/`close` to nest with matching roles, `tomb`/`close`
+  to carry no payload, and every open node to be closed unless the header carries `FLAG_TRUNCATED`
+  (the event-count clamp drops a suffix, so an honest truncated stream is a well-nested prefix; the
+  byte-budget clamp sets no flag and is refused either way). The Enix store's `decodes()` delegates to
+  it, so the validator lives beside the encoder it mirrors. Host tests: every honest shape accepted
+  (nested, redacted, tombstone, typed value, empty projection); the clamped prefix accepted only with
+  its flag (paired: same bytes, flag cleared ⇒ refused); an unclosed open / stray close /
+  role-mismatched close / payload-bearing close / trailing byte each refused off one mutation of a
+  real serialized base; both past wire shapes refused, paired with the current shape proven equal to
+  `serialize`'s output. Sabotage: restoring the byte-level-only check turns those three tests red.
 - **ABI major 2: ContextMenu's submenu cascade, TreeView's strict §3a depth rule, and Repl's
   popup/suffix completion seams** (01M28J4MT/01M28K41M/01M28J4W2/01M28K4A8; c-abi.md §3a/§4a/§9b) —
   the three consumers `01M1TT62Z`'s OverlayLayer primitive was left open for. `PRISM_ABI_MAJOR` 1→2,
