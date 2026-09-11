@@ -1721,10 +1721,10 @@ fn writeCsControlFiles(alloc: std.mem.Allocator) ![]ControlFile {
 // bind-then-signal-set-repaints contract (painted=1, and — except `calendar`/`stepper`/`list`, whose
 // bound field recolors without changing any glyph so `row_text` can't see it — the rendered row
 // differs; `list`'s own bind test instead asserts via `prism_tree_semantic` that the correct row's
-// `sem_state.selected` flipped, closing the "invalidated but not actually re-rendered" gap the
-// painted-only/row-diff checks alone can't catch — `calendar`/`stepper` have no addressable per-item
-// semantic node to assert against instead, since both render their selection into a single leaf
-// control with no per-day/per-step children, 01M28KC9J); each callback registers cleanly and, when
+// `sem_state.selected` flipped, and `calendar`/`stepper`'s assert via the same ABI that their typed
+// `core.SemanticValue` property (01M28M28Q) moved to the changed value — closing the "invalidated but
+// not actually re-rendered" gap the painted-only/row-diff checks alone can't catch for all three); each
+// callback registers cleanly and, when
 // the SAME control also has a matching-kind setter (every current callback control does), fires exactly
 // once on a REAL value change (docs/debugging.md §Diagnostic integrity: able to fail, not just able to
 // return PRISM_OK).
@@ -1977,14 +1977,17 @@ fn emitKindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void 
 /// frozen but bind-tested — see spec.zig's `list` entry) overpaints the selected row's cells with
 /// `theme.color(.accent)` and nothing else (`renderFn`, list.zig) — same class.
 /// `painted == 1` is still asserted unconditionally for all three; the stronger row-diff check is
-/// skipped for all three too. `List` gets a THIRD check row_text can't provide instead: `emitBindTest`
-/// asserts via `prism_tree_semantic` that `sem_state.selected` actually moved to the new row (01M28KC9J
-/// — `painted==1` alone proved subscribe+invalidate but not that the new selection rendered; `list.zig`
-/// itself gained a render-time sync for `sem_state.selected` to make this a REAL failable check, not a
-/// vacuous one). `Calendar`/`Stepper` have no such check available: both render their whole selection
-/// into a SINGLE leaf control (`.children = core.noopChildren`) with no per-day/per-step child node for
-/// `sem_state` to address, so closing this gap for them needs a semantic-model change, not a test
-/// change — filed as a design question rather than decided here (01M28M28Q, `scott-decision`).
+/// skipped for all three too. All three get a REAL failable check instead, just not from row_text:
+/// `List`'s `emitBindTest` asserts via `prism_tree_semantic` that `sem_state.selected` actually moved to
+/// the new row (01M28KC9J — `painted==1` alone proved subscribe+invalidate but not that the new
+/// selection rendered; `list.zig` itself gained a render-time sync for `sem_state.selected` to make this
+/// a REAL failable check, not a vacuous one). `Calendar`/`Stepper` render their whole selection into a
+/// SINGLE leaf control (`.children = core.noopChildren`) with no per-day/per-step child node for
+/// `sem_state` to address — closed by 01M28M28Q (Scott, 2026-09-11): each control's current value is a
+/// TYPED PROPERTY on its OWN node (`core.SemanticValue` via `Control.vtable.semanticValue`), not a
+/// structural fact about hidden children, so `emitBindTest` reads that property back through
+/// `prism_tree_semantic` and asserts it moved to the changed bound value — the same class of check as
+/// List's, just against the new property instead of `sem_state.selected`.
 fn isColorOnlyRender(name: []const u8) bool {
     return std.mem.eql(u8, name, "calendar") or std.mem.eql(u8, name, "stepper") or std.mem.eql(u8, name, "list");
 }
@@ -2039,12 +2042,9 @@ fn emitBindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spe
         try raw(alloc, buf, "    _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; painted=1 above is the assertion\n");
         // List's `selected` bind is color-only for row_text (accent recolor, no glyph change) but DOES
         // have an addressable per-row semantic node (`sem_state.selected`, list.zig's own module doc
-        // comment) -- unlike Calendar/Stepper, which render their selection into a SINGLE leaf node with
-        // no per-item children, so there is no semantic address finer than the whole control to assert
-        // against (01M28KC9J: filed as a follow-up design question rather than silently left unassessed).
-        // This closes RISK 6 for List specifically: `painted == 1` alone proves subscribe+invalidate, not
-        // that the NEW selection actually rendered -- a stale render (still highlighting "bb") would pass
-        // every check above it and only fail HERE.
+        // comment) -- so its check reads THAT. This closes RISK 6 for List: `painted == 1` alone proves
+        // subscribe+invalidate, not that the NEW selection actually rendered -- a stale render (still
+        // highlighting "bb") would pass every check above it and only fail HERE.
         if (std.mem.eql(u8, s.name, "list") and std.mem.eql(u8, b.suffix, "selected")) {
             try raw(alloc, buf,
                 \\    var sembuf: [512]u8 = undefined;
@@ -2060,6 +2060,44 @@ fn emitBindTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spe
                 \\    }
                 \\    try testing.expect(new_sel_marked); // the NEW selection actually rendered, not just invalidated
                 \\    try testing.expect(!old_sel_marked); // the OLD selection didn't stay marked
+                \\
+            );
+        }
+        // Calendar/Stepper render their whole selection into a SINGLE leaf control with no per-day/
+        // per-step child node (`sem_state` has nothing finer to address) -- but 01M28M28Q (Scott,
+        // 2026-09-11) ruled the closing shape is a TYPED PROPERTY on the control's own node
+        // (`core.SemanticValue`, read via `Control.vtable.semanticValue`), not a per-cell child. That
+        // property IS addressable on the single node, so it gets the same class of check List's does:
+        // read the typed value back through `prism_tree_semantic` and assert it moved to the CHANGED
+        // bound value, not merely that a repaint happened (the exact "invalidated but not verified
+        // re-rendered" gap `painted == 1` alone leaves open).
+        if (std.mem.eql(u8, s.name, "calendar") and std.mem.eql(u8, b.suffix, "day")) {
+            try raw(alloc, buf,
+                \\    var sembuf: [512]u8 = undefined;
+                \\    var semlen: usize = 0;
+                \\    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
+                \\    var semrd = prism.SemWireReader.init(sembuf[0..semlen]);
+                \\    var found_day: ?u8 = null;
+                \\    while (semrd.next()) |e| {
+                \\        if (e.kind != .open) continue;
+                \\        found_day = switch (e.typed) { .date => |d| d.day, else => null };
+                \\    }
+                \\    try testing.expectEqual(@as(?u8, 20), found_day); // the NEW day is the live typed property, not just repainted
+                \\
+            );
+        }
+        if (std.mem.eql(u8, s.name, "stepper") and std.mem.eql(u8, b.suffix, "step")) {
+            try raw(alloc, buf,
+                \\    var sembuf: [512]u8 = undefined;
+                \\    var semlen: usize = 0;
+                \\    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
+                \\    var semrd = prism.SemWireReader.init(sembuf[0..semlen]);
+                \\    var found_index: ?u32 = null;
+                \\    while (semrd.next()) |e| {
+                \\        if (e.kind != .open) continue;
+                \\        found_index = switch (e.typed) { .index => |ix| ix.index, else => null };
+                \\    }
+                \\    try testing.expectEqual(@as(?u32, 3), found_index); // the NEW step is the live typed property, not just repainted
                 \\
             );
         }

@@ -93,6 +93,7 @@ pub const Stepper = struct {
         .paint = paintFn,
         // widget = null — cell-composite only
         .owner_draw = true,
+        .semanticValue = semanticValueFn,
     };
 
     pub fn init(step_count: usize, current: usize) Stepper {
@@ -251,6 +252,15 @@ pub const Stepper = struct {
         }
     }
 
+    /// The semantic model's typed-value property (01M28M28Q). Reads `currentStep()` LIVE — through the
+    /// bound signal when one is bound — so `setCurrent`/`sig.set` is visible to the very next projection
+    /// walk with no render pass in between. `label` stays empty: the model carries no per-step labels
+    /// today (the ruling's "and its label if the model has one" — it doesn't).
+    fn semanticValueFn(c: *const Control) core.SemanticValue {
+        const self: *const Stepper = @fieldParentPtr("control", c);
+        return .{ .index = .{ .index = @intCast(self.currentStep()), .count = @intCast(self.step_count) } };
+    }
+
     fn onKey(c: *Control, key: u21) bool {
         const self: *Stepper = @fieldParentPtr("control", c);
         switch (key) {
@@ -336,6 +346,31 @@ test "Stepper: signal binding — sig.set drives step, invalidates control" {
     sig.set(2);
     try testing.expect(st.control.needs_render);
     try testing.expectEqual(@as(usize, 2), st.currentStep());
+}
+
+test "Stepper: semanticValue publishes the current step, and setCurrent/signal-set is visible with NO render pass in between (01M28M28Q)" {
+    var st = Stepper.init(4, 0);
+    st.setCurrent(1);
+    // Direct vtable call — no measure/arrange/render anywhere in this test.
+    try testing.expectEqualDeep(
+        core.SemanticValue{ .index = .{ .index = 1, .count = 4, .label = "" } },
+        st.control.vtable.semanticValue.?(&st.control),
+    );
+    st.setCurrent(3);
+    try testing.expectEqualDeep(
+        core.SemanticValue{ .index = .{ .index = 3, .count = 4, .label = "" } },
+        st.control.vtable.semanticValue.?(&st.control),
+    );
+
+    // The same holds through a bound signal.
+    var sig = Signal(usize).init(0);
+    var bound = Stepper.init(4, 0);
+    bound.bindStep(&sig);
+    sig.set(2);
+    try testing.expectEqualDeep(
+        core.SemanticValue{ .index = .{ .index = 2, .count = 4, .label = "" } },
+        bound.control.vtable.semanticValue.?(&bound.control),
+    );
 }
 
 test "Stepper: unbind stops signal invalidation" {

@@ -212,6 +212,35 @@ pub const NativeWidget = struct {
     scroll_y: u16 = 0,
 };
 
+/// A control's own current VALUE, published as a TYPED semantic property — general mechanism, not a
+/// Calendar/Stepper special case (Scott, 2026-09-11, tracker 01M28M28Q: "Calendar can expose a
+/// 'Selected' property as a datetime or something, it doesn't need subcontrols exposed — those are
+/// just implementation details"). Distinct from `NativeWidget.text`/the wire's live edit-buffer value
+/// (`Event.value`, `semantic/projection.zig`'s `.edit`-restricted read): that field is a widget's
+/// COSMETIC display text (a Button's glyph is routinely renamed away from its semantic `.name`, so it
+/// is deliberately narrow); this is the control's own DECLARED current value — a fact about the model,
+/// not the paint. Read via the optional `Control.VTable.semanticValue` accessor, independent of
+/// `.edit`/`vtable.widget` entirely (Calendar/Stepper have no native-widget mapping at all). A small
+/// closed union, not stringly-typed, so a consumer decodes a real value rather than re-parsing text.
+pub const SemanticValue = union(enum) {
+    /// No declared value (the default — most controls have none).
+    none,
+    /// A calendar-style date as y/m/d — the SAME fields `Calendar` already stores internally. NOT
+    /// encoded as days-since-epoch: the control's own representation IS y/m/d (`Calendar.year`/
+    /// `.month`/`.currentDay()`), so an epoch-days round trip would be a lossy conversion through a
+    /// format the control never uses, for no benefit (the wire consumer wants the same fields a human
+    /// date picker would render). `day == 0` is Calendar's own "no selection" sentinel — a control with
+    /// nothing selected returns `.none` instead, so a wire consumer never has to know that convention.
+    date: struct { year: u16, month: u8, day: u8 },
+    /// A 0-based index into an ordered sequence (Stepper's current step) plus the sequence length and
+    /// an optional per-item label IF the control's model carries one (empty = none — Stepper's model is
+    /// index-only today; a future control with labelled items populates it without a new variant).
+    index: struct { index: u32, count: u32 = 0, label: []const u8 = "" },
+    /// Free-form text value (reserved for a future control whose declared value is a string, e.g. a
+    /// ComboBox's selected label) — not populated by anything as of this wave.
+    text: []const u8,
+};
+
 /// A capability id. `0` = public (no cap required — structural nodes, labels). Real caps are opaque
 /// tokens a grantor hands an agent membrane; here they're small ids for the standalone lib.
 pub const Cap = u16;
@@ -346,6 +375,15 @@ pub const Control = struct {
         /// (a panel/decorator that only positions its children — no widget of its own). Default null, so
         /// existing layout controls need no change; leaf controls set it.
         widget: ?*const fn (*const Control) NativeWidget = null,
+        /// The control's own DECLARED current value as a typed semantic property (`SemanticValue`
+        /// above), read live at every projection walk — NEVER cached on `Control` (the same "no stored
+        /// copy to go stale" shape `sem_state.focused`'s conjunction uses): a control that reads through
+        /// a bound `Signal` (Calendar's `day_sig`, Stepper's `step_sig`) returns the CURRENT signal value
+        /// on every call, so a `sig.set(...)` is visible to the very next projection with no render pass
+        /// in between. `null` (default) ⇒ `.none` — existing controls are unaffected. Independent of
+        /// `widget`/`.edit`: Calendar and Stepper have NO native-widget mapping at all, so this is the
+        /// only channel their current value reaches the semantic wire through.
+        semanticValue: ?*const fn (*const Control) SemanticValue = null,
         /// Owner-draw opt-in for the native (USER32) backend. A COMPOSITE control draws its own cells but
         /// has NO native-widget mapping (`widget == null`): in native mode the backend would otherwise leave
         /// it BLANK. Setting `owner_draw = true` tells the backend to give it a pixel child window painted by

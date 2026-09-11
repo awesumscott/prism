@@ -401,6 +401,17 @@ anything (still filed, narrowed from `01M28K3PP` to just the native half).
 through `SemanticWire`. A C# program written against prism gets the agent/AT tree for free; leaving
 it out of the ABI would make the binding a worse prism than prism.
 
+**A control's own current value is a typed wire property, general mechanism (01M28M28Q, Scott
+2026-09-11).** Each `SemanticWire` event now also carries `Event.typed` (`core.SemanticValue`) — a
+control's DECLARED value (a Calendar's selected date, a Stepper's current step) independent of the
+`.edit`-restricted `Event.value` above (`semantic-embed.md`'s "The shape"). No new export: the ABI
+already surfaces this generically as raw wire bytes (`SemWireReader` decodes `.typed` like any other
+field), so a C# caller that hand-parses the stream (`PrismTree.Semantic`'s doc comment) reads it the
+same way it reads `.name`/`.value`/`.verbs`. `PRISM_ABI_MINOR` 0→1: the exported function signature is
+unchanged, but the per-event byte layout gained a trailing field a multi-event hand-walker must know
+about (an old walker that stops reading a known field set and assumes the next byte is the following
+event's `kind` would misparse) — additive per the header's own rule, so minor, not major.
+
 ### 10a. Options structs are versioned; the loop can be ended programmatically
 
 `PrismRunOptions` opens with `struct_size`, so a field can be added without an ABI break (the library
