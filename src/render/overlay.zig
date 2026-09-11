@@ -58,6 +58,17 @@ pub const Entry = struct {
 pub const OverlayLayer = struct {
     entries: [MAX_OVERLAYS]Entry = undefined,
     count: usize = 0,
+    /// Set by every stack mutation (`push`/`pop`/`remove`/`clear`); a run loop compositing this layer
+    /// over its base render (`terminal.zig`'s `RunOptions.overlay`, mirroring the C ABI headless seam's
+    /// `Tree.overlay_dirty` — `cabi.zig`'s `prism_tree_frame`) reads-and-clears it each frame to force a
+    /// full base repaint whenever the stack itself changed — an open/close must never leave stale
+    /// (open: never painted; close: never erased) pixels behind just because the MAIN tree wasn't
+    /// independently dirty (01M28K3PP). Defaults `true` so a layer that already holds entries before a
+    /// loop's very first frame still composites on that first frame. NOT set by a push'd/pop'd entry's
+    /// OWN later content changes (e.g. `ContextMenu.move` invalidating its highlight) — same scope the
+    /// C ABI's `overlay_dirty` already has; an entry's internal dirty state is a pre-existing, separate
+    /// gap this field does not attempt to close.
+    dirty: bool = true,
 
     /// Push `control` onto the top of the stack at absolute `rect` (it becomes the visually-topmost,
     /// first-hit-tested overlay). Returns its stack index. `error.Full` if `MAX_OVERLAYS` are already open.
@@ -65,6 +76,7 @@ pub const OverlayLayer = struct {
         if (self.count >= MAX_OVERLAYS) return error.Full;
         self.entries[self.count] = .{ .control = control, .rect = rect };
         self.count += 1;
+        self.dirty = true;
         return self.count - 1;
     }
 
@@ -72,6 +84,7 @@ pub const OverlayLayer = struct {
     pub fn pop(self: *OverlayLayer) ?Entry {
         if (self.count == 0) return null;
         self.count -= 1;
+        self.dirty = true;
         return self.entries[self.count];
     }
 
@@ -85,6 +98,7 @@ pub const OverlayLayer = struct {
                 var j = i;
                 while (j + 1 < self.count) : (j += 1) self.entries[j] = self.entries[j + 1];
                 self.count -= 1;
+                self.dirty = true;
                 return true;
             }
         }
@@ -93,6 +107,7 @@ pub const OverlayLayer = struct {
 
     /// Close every overlay (dismiss the whole stack).
     pub fn clear(self: *OverlayLayer) void {
+        if (self.count != 0) self.dirty = true;
         self.count = 0;
     }
 
