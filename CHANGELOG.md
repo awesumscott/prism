@@ -236,6 +236,44 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
   surface, not lazily skipped) both verified clean. Design: `../../docs/design/subsystems/semantic-embed.md`
   "The shape".
 
+- **Generated tests reach all 18 frozen controls; every descriptor mirror now comes from the table**
+  (01M28HAJA; c-abi.md §12). The 7 frozen controls 01M1TT63E left `ctor_accurate = false`
+  (RadioButton, RemotePane, Accordion, TreeView, TableView, Breadcrumb, ContextMenu) now have exact
+  `spec.zig` rows, and `ctor_accurate` is gone: the generated ctor test calls each template's
+  `prism_<name>_new` with one argument per `ctor` row, so an inaccurate row fails to compile.
+  - **The duplicate-emission defect, fixed at its root.** Five frozen templates declared their own
+    `Prism<X>Desc` (Zig + header + C#) while `collectDescs` emitted a mirror for every `items_struct` row,
+    frozen entries included, so populating one of those rows defined the struct twice. The generator is
+    now the one definer: the five hand copies are deleted from `tools/frozen/*.{zig,h,cs}.txt`, the
+    templates consume the generated mirror (the C# wrappers reference `Prism.Native.Prism<X>Desc`, no
+    longer nested in `NativeMethods`), and `DescField.doc` carries the header comments the hand copies had.
+    Two guards keep it that way: `checkTemplatesDeclareNoDescs` refuses a template that declares a mirror
+    (this matters most for C#, where a nested copy would compile as a second, distinct type), and a
+    comptime check refuses one `desc_name` carrying two field lists (`collectDescs` dedups by name, so
+    the second list used to be dropped without a word). Struct layouts are unchanged, so there is no ABI bump.
+  - **Vocabulary.** `ArgKind.usize` (TableView's `rows_n`), `.signal` + `CtorArg.signal_kind`
+    (RadioButton's construction-bound group), `.caps` (RemotePane's cap set) describe the three shapes
+    nothing rendered. They're frozen-only: using one on a mechanical entry is a comptime error, and
+    01M28T65K carries their mechanical rendering (`signal` also needs its subscription semantics decided).
+    `target_ty` is now required only on mechanical `items_struct` rows.
+  - **Observing a recolor-only value.** `isColorOnlyRender`'s name list became spec data,
+    `ControlSpec.observe` (`glyphs` / `selected_row` / `typed_value`). `selected_row` is a generic
+    emitted check (`selectedRow` asserts exactly one direct semantic child is selected and it is the
+    changed index). It replaces List's name-matched bind check and covers TreeView's `set_cursor` and
+    TableView's `set_row_cursor` round trips. Stepper's setter round trip gains the typed-value read-back
+    its bind test already had. The Calendar/Stepper bind-test assertions (01M28M28Q) are byte-identical.
+  - **New generated tests: 13 (110→123).** A ctor-non-NULL test for all 7; the wrong-kind test for
+    RadioButton/TreeView/TableView; the TreeView/TableView setter round trips; RadioButton's `on_change`
+    registration (it fires from `select()`, not a setter, so the firing stays in `cabi_test.zig`).
+    Sabotage proofs, cold throwaway cache: TreeView `set_cursor` landing one row short → `expected 3,
+    found 2`; Accordion's ctor rejecting >1 section → the generated ctor test aborts on NULL; dropping
+    `single_expand` from Accordion's row → `expected 4 argument(s), found 3` at compile; a C# template
+    re-declaring `PrismSegmentDesc` → generation refused by name.
+  - Also fixed: `bindings/csharp/test.sh`/`win-validate.sh` hardcoded the main checkout's Zig local cache,
+    which served a worktree run a sibling's binary (01M1BH1CE); they now derive it via the repo's
+    `scripts/cache-dir.sh`. Gate: `zig build test` (incl. `cabi-check`) 1631/1631, `x86_64-windows-gnu`
+    cross-build clean, `dotnet test bindings/csharp/Prism.Tests` 63/63.
+
 ## 2026-09-06
 
 - **Review-fallout #3 — the tail review's five bugs, over the C ABI** (01M1TAHM6C; c-abi.md §2, §4, §6).

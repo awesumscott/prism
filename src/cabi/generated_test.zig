@@ -1,11 +1,9 @@
 //! GENERATED — do not hand-edit. Produced by `tools/gen-cabi.zig` from `src/cabi/spec.zig`
-//! (c-abi.md §12, tracker 01M1ST89S) — mechanical per-control tests for every non-frozen spec
-//! entry, PLUS the subset of frozen entries whose `ctor`/`binds` metadata is populated
-//! accurately enough to drive a generated test against their real hand-written export
-//! (01M1TT63E; e.g. `list`) — every other frozen control keeps its hand-ported tests in
-//! `cabi_test.zig` instead (their export bodies are stored verbatim templates, not derived, so
-//! a mechanical emitter has nothing to walk for them). `zig build cabi-check` fails the build
-//! if this file drifts from a fresh run.
+//! (c-abi.md §12, tracker 01M1ST89S) — mechanical per-control tests for EVERY spec entry,
+//! frozen ones included: a frozen entry's `ctor`/`setters`/`binds`/`callbacks` describe its real
+//! hand-written exports exactly (01M1TT63E, 01M28HAJA), so these run against the template's own
+//! code; the template-only exports no table row describes keep their hand tests in
+//! `cabi_test.zig`. `zig build cabi-check` fails the build if this file drifts from a fresh run.
 
 const std = @import("std");
 const testing = std.testing;
@@ -33,6 +31,39 @@ fn snapshotRows(t: ?*cabi.PrismTree, h: u16, buf: []u8) usize {
         total += take;
     }
     return total;
+}
+/// The index, among `ctrl`'s DIRECT semantic children, of the one child whose `state.selected` is
+/// set (null when none is) -- the rendered-value check for a control whose selection only
+/// recolors (spec.zig's `Observe.selected_row`). More than one marked child is a stale selection
+/// left behind, and fails.
+fn selectedRow(t: ?*cabi.PrismTree, ctrl: ?*cabi.PrismControl) !?usize {
+    var sembuf: [4096]u8 = undefined;
+    var semlen: usize = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
+    var semrd = prism.SemWireReader.init(sembuf[0..semlen]);
+    var depth: usize = 0; // the control itself opens at depth 1, its rows at depth 2
+    var row: usize = 0;
+    var found: ?usize = null;
+    while (semrd.next()) |e| {
+        switch (e.kind) {
+            .open => {
+                depth += 1;
+                if (depth == 2) {
+                    if (e.state.selected) {
+                        try testing.expectEqual(@as(?usize, null), found);
+                        found = row;
+                    }
+                    row += 1;
+                }
+            },
+            .tomb => if (depth == 1) {
+                row += 1;
+            },
+            .close => depth -= 1,
+        }
+    }
+    try testing.expect(row > 0); // the control really exposed rows -- an empty projection proves nothing
+    return found;
 }
 
 test "generated: prism_textblock_new returns non-NULL" {
@@ -394,7 +425,20 @@ test "generated: prism_stepper_set_current round trip (rendered output changes)"
     var painted: u8 = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
-    _ = blen; // color-only change (or no current .color spec) -- no glyph-observable round trip; painted=1 above is the assertion
+    _ = blen; // color-only change -- row_text can't see it; the semantic read-back below is the rendered-value check
+    var sembuf: [512]u8 = undefined;
+    var semlen: usize = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
+    var semrd = prism.SemWireReader.init(sembuf[0..semlen]);
+    var found_index: ?u32 = null;
+    while (semrd.next()) |e| {
+        if (e.kind != .open) continue;
+        found_index = switch (e.typed) {
+            .index => |ix| ix.index,
+            else => null,
+        };
+    }
+    try testing.expectEqual(@as(?u32, 3), found_index); // the NEW step is the live typed property, not just repainted
 }
 
 test "generated: prism_stepper_bind_step then a signal set repaints" {
@@ -411,7 +455,7 @@ test "generated: prism_stepper_bind_step then a signal set repaints" {
     var painted: u8 = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
-    _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; painted=1 above is the assertion
+    _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; the semantic read-back below is the rendered-value check
     var sembuf: [512]u8 = undefined;
     var semlen: usize = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
@@ -487,7 +531,7 @@ test "generated: prism_calendar_bind_day then a signal set repaints" {
     var painted: u8 = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
-    _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; painted=1 above is the assertion
+    _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; the semantic read-back below is the rendered-value check
     var sembuf: [512]u8 = undefined;
     var semlen: usize = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
@@ -934,7 +978,7 @@ test "generated: prism_timepicker_set_hour round trip (rendered output changes)"
     var painted: u8 = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
-    _ = blen; // color-only change (or no current .color spec) -- no glyph-observable round trip; painted=1 above is the assertion
+    _ = blen; // raw-u8 .color setter -- no glyph-observable round trip; painted=1 above is the assertion
 }
 
 test "generated: prism_timepicker_set_minute round trip (rendered output changes)" {
@@ -949,7 +993,7 @@ test "generated: prism_timepicker_set_minute round trip (rendered output changes
     var painted: u8 = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
-    _ = blen; // color-only change (or no current .color spec) -- no glyph-observable round trip; painted=1 above is the assertion
+    _ = blen; // raw-u8 .color setter -- no glyph-observable round trip; painted=1 above is the assertion
 }
 
 test "generated: prism_timepicker_bind_hour then a signal set repaints" {
@@ -1398,6 +1442,50 @@ test "generated: prism_repl_new returns non-NULL" {
     _ = ctrl;
 }
 
+test "generated: prism_radiobutton_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const group_sig = cabi.prism_signal_u32_new(t, 1).?;
+    const ctrl = generated.prism_radiobutton_new(t, "x", 1, 5, group_sig).?;
+    _ = ctrl;
+}
+
+test "generated: radiobutton's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_radiobutton_on_change(other, null));
+}
+
+test "generated: prism_radiobutton_on_change registers cleanly" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const group_sig = cabi.prism_signal_u32_new(t, 1).?;
+    const ctrl = generated.prism_radiobutton_new(t, "x", 1, 5, group_sig).?;
+    var hits: u32 = 0;
+    const Impl = struct {
+        fn cb(_: ?*cabi.PrismControl, _: u32, ctx: ?*anyopaque) callconv(.c) void {
+            const p: *u32 = @ptrCast(@alignCast(ctx.?));
+            p.* += 1;
+        }
+    };
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_radiobutton_on_change(ctrl, Impl.cb));
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_control_set_user(ctrl, &hits));
+    _ = &hits; // no matching-kind setter on this control to trigger a real change -- registration-only check
+}
+
+test "generated: prism_remotepane_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const caps_caps = [_]u16{ 1, 2 };
+    const ctrl = generated.prism_remotepane_new(t, 1, &caps_caps, caps_caps.len).?;
+    _ = ctrl;
+}
+
 test "generated: prism_scrollviewer_new returns non-NULL" {
     var tree = newTree();
     defer tree.deinit();
@@ -1405,6 +1493,64 @@ test "generated: prism_scrollviewer_new returns non-NULL" {
     const child_h = generated.prism_textblock_new(t, "P", 1).?;
     const ctrl = generated.prism_scrollviewer_new(t, child_h).?;
     _ = ctrl;
+}
+
+test "generated: prism_accordion_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const sections_c0 = generated.prism_textblock_new(t, "S0", 2).?;
+    const sections_c1 = generated.prism_textblock_new(t, "S1", 2).?;
+    const sections_items = [_]generated.PrismSectionDesc{
+        .{ .title_ptr = "One", .title_len = 3, .content = sections_c0 },
+        .{ .title_ptr = "Two", .title_len = 3, .content = sections_c1 },
+    };
+    const ctrl = generated.prism_accordion_new(t, &sections_items, sections_items.len, 1).?;
+    _ = ctrl;
+}
+
+test "generated: prism_treeview_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const nodes_items = [_]generated.PrismTreeNodeDesc{
+        .{ .label_ptr = "aa", .label_len = 2, .depth = 0, .expanded = 0 },
+        .{ .label_ptr = "bb", .label_len = 2, .depth = 0, .expanded = 0 },
+        .{ .label_ptr = "cc", .label_len = 2, .depth = 0, .expanded = 0 },
+        .{ .label_ptr = "dd", .label_len = 2, .depth = 0, .expanded = 0 },
+    };
+    const ctrl = generated.prism_treeview_new(t, &nodes_items, nodes_items.len).?;
+    _ = ctrl;
+}
+
+test "generated: treeview's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_treeview_set_cursor(other, 0));
+}
+
+test "generated: prism_treeview_set_cursor round trip (rendered output changes)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const nodes_items = [_]generated.PrismTreeNodeDesc{
+        .{ .label_ptr = "aa", .label_len = 2, .depth = 0, .expanded = 0 },
+        .{ .label_ptr = "bb", .label_len = 2, .depth = 0, .expanded = 0 },
+        .{ .label_ptr = "cc", .label_len = 2, .depth = 0, .expanded = 0 },
+        .{ .label_ptr = "dd", .label_len = 2, .depth = 0, .expanded = 0 },
+    };
+    const ctrl = generated.prism_treeview_new(t, &nodes_items, nodes_items.len).?;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_treeview_set_cursor(ctrl, 3));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    _ = blen; // color-only change -- row_text can't see it; the semantic read-back below is the rendered-value check
+    try testing.expectEqual(@as(?usize, 3), try selectedRow(t, ctrl)); // the NEW row is the one marked selected, and no other
 }
 
 test "generated: prism_list_new returns non-NULL" {
@@ -1451,20 +1597,8 @@ test "generated: prism_list_bind_selected then a signal set repaints" {
     var painted: u8 = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
-    _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; painted=1 above is the assertion
-    var sembuf: [512]u8 = undefined;
-    var semlen: usize = 0;
-    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_semantic(t, ctrl, null, 0, &sembuf, sembuf.len, &semlen));
-    var semrd = prism.SemWireReader.init(sembuf[0..semlen]);
-    var new_sel_marked = false;
-    var old_sel_marked = false;
-    while (semrd.next()) |e| {
-        if (e.kind != .open) continue;
-        if (std.mem.eql(u8, e.name, "dd")) new_sel_marked = e.state.selected; // index 3, the changed value
-        if (std.mem.eql(u8, e.name, "bb")) old_sel_marked = e.state.selected; // index 1, the init value
-    }
-    try testing.expect(new_sel_marked); // the NEW selection actually rendered, not just invalidated
-    try testing.expect(!old_sel_marked); // the OLD selection didn't stay marked
+    _ = blen; // this control's bound field recolors without changing any glyph -- row_text can't see it; the semantic read-back below is the rendered-value check
+    try testing.expectEqual(@as(?usize, 3), try selectedRow(t, ctrl)); // the NEW row is the one marked selected, and no other
 }
 
 test "generated: prism_list_bind_selected rejects a cross-tree signal" {
@@ -1484,4 +1618,80 @@ test "generated: prism_list_bind_selected rejects a cross-tree signal" {
     const other_t = treePtr(&other_tree);
     const sig = cabi.prism_signal_u32_new(other_t, 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_ARG, generated.prism_list_bind_selected(ctrl, sig));
+}
+
+test "generated: prism_tableview_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const cols_items = [_]generated.PrismTableColumnDesc{
+        .{ .title_ptr = "Col", .title_len = 3, .width = 6 },
+    };
+    const cells_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var cells_ptrs: [cells_strs.len]?[*]const u8 = undefined;
+    var cells_lens: [cells_strs.len]usize = undefined;
+    for (cells_strs, 0..) |_it, _idx| {
+        cells_ptrs[_idx] = _it.ptr;
+        cells_lens[_idx] = _it.len;
+    }
+    const ctrl = generated.prism_tableview_new(t, &cols_items, cols_items.len, &cells_ptrs, &cells_lens, cells_strs.len, 4).?;
+    _ = ctrl;
+}
+
+test "generated: tableview's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_tableview_set_row_cursor(other, 0));
+}
+
+test "generated: prism_tableview_set_row_cursor round trip (rendered output changes)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const cols_items = [_]generated.PrismTableColumnDesc{
+        .{ .title_ptr = "Col", .title_len = 3, .width = 6 },
+    };
+    const cells_strs = [_][]const u8{ "aa", "bb", "cc", "dd" };
+    var cells_ptrs: [cells_strs.len]?[*]const u8 = undefined;
+    var cells_lens: [cells_strs.len]usize = undefined;
+    for (cells_strs, 0..) |_it, _idx| {
+        cells_ptrs[_idx] = _it.ptr;
+        cells_lens[_idx] = _it.len;
+    }
+    const ctrl = generated.prism_tableview_new(t, &cols_items, cols_items.len, &cells_ptrs, &cells_lens, cells_strs.len, 4).?;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_tableview_set_row_cursor(ctrl, 3));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    _ = blen; // color-only change -- row_text can't see it; the semantic read-back below is the rendered-value check
+    try testing.expectEqual(@as(?usize, 3), try selectedRow(t, ctrl)); // the NEW row is the one marked selected, and no other
+}
+
+test "generated: prism_breadcrumb_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const segments_items = [_]generated.PrismSegmentDesc{
+        .{ .label_ptr = "home", .label_len = 4, .cap = 0 },
+        .{ .label_ptr = "docs", .label_len = 4, .cap = 0 },
+    };
+    const ctrl = generated.prism_breadcrumb_new(t, &segments_items, segments_items.len).?;
+    _ = ctrl;
+}
+
+test "generated: prism_contextmenu_new returns non-NULL" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const items_items = [_]generated.PrismMenuItemDesc{
+        .{ .label_ptr = "Open", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Save", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
+    };
+    const ctrl = generated.prism_contextmenu_new(t, &items_items, items_items.len).?;
+    _ = ctrl;
 }

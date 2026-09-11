@@ -6,12 +6,7 @@
 // below IS the host-driven activation seam: it cap-checks the segment DIRECTLY and fires the control's
 // single registered `on_invoke` callback with the fired index -- the same "drive it the way an agent
 // would" shape `prism_control_invoke` gives every other control, scoped to this control's per-item shape.
-pub const PrismSegmentDesc = extern struct {
-    label_ptr: ?[*]const u8,
-    label_len: usize,
-    cap: u16,
-};
-
+// `PrismSegmentDesc` is generated from spec.zig's `breadcrumb` ctor row, never declared here (01M28HAJA).
 pub export fn prism_breadcrumb_new(t: ?*cabi.PrismTree, segments: ?[*]const PrismSegmentDesc, segments_n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     if (segments_n > 0 and segments == null) {

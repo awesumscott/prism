@@ -36,6 +36,39 @@ pub const PrismGridPos = extern struct {
     col: u16,
 };
 
+pub const PrismSectionDesc = extern struct {
+    title_ptr: ?[*]const u8,
+    title_len: usize,
+    content: ?*cabi.PrismControl,
+};
+
+pub const PrismTreeNodeDesc = extern struct {
+    label_ptr: ?[*]const u8,
+    label_len: usize,
+    depth: u8,
+    expanded: u8,
+};
+
+pub const PrismTableColumnDesc = extern struct {
+    title_ptr: ?[*]const u8,
+    title_len: usize,
+    width: u16,
+};
+
+pub const PrismSegmentDesc = extern struct {
+    label_ptr: ?[*]const u8,
+    label_len: usize,
+    cap: u16,
+};
+
+pub const PrismMenuItemDesc = extern struct {
+    label_ptr: ?[*]const u8,
+    label_len: usize,
+    cap: u16,
+    is_separator: u8,
+    depth: u8,
+};
+
 const Kind = enum {
     textblock,
     button,
@@ -2907,12 +2940,8 @@ pub export fn prism_scrollviewer_set_show_scrollbar(c: ?*cabi.PrismControl, v: u
 // `_accordion` back-pointer dangles unless fixed up. We re-point it at the real, stable storage right
 // after construction -- the exact `TreeItem.fixup()` self-referential-pointer pattern this file's sibling
 // `treeview.zig.txt` already uses for the same reason.
-pub const PrismSectionDesc = extern struct {
-    title_ptr: ?[*]const u8,
-    title_len: usize,
-    content: ?*cabi.PrismControl,
-};
-
+//
+// `PrismSectionDesc` is generated from spec.zig's `accordion` ctor row, never declared here (01M28HAJA).
 pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const PrismSectionDesc, sections_n: usize, single_expand: u8) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     if (sections_n > 0 and sections == null) {
@@ -3005,12 +3034,7 @@ pub export fn prism_accordion_expanded(c: ?*cabi.PrismControl, index: u32, out_v
 // -- rebuilt here into the real recursive tree via `buildForest`'s standard depth-stack parse. A node's
 // `has_children` is never sent: it is IMPLICIT in the depth sequence (a node is a branch iff the row
 // after it is strictly deeper), matching `TreeNode.isBranch()`'s own `children.len != 0` contract exactly.
-pub const PrismTreeNodeDesc = extern struct {
-    label_ptr: ?[*]const u8,
-    label_len: usize,
-    depth: u8,
-    expanded: u8,
-};
+// `PrismTreeNodeDesc` is generated from spec.zig's `treeview` ctor row, never declared here (01M28HAJA).
 
 /// Parse `descs[start.*..]` into a real `[]TreeNode` forest at `depth`, consuming every row equal to
 /// `depth` as a SIBLING and recursing on a run of deeper rows as that sibling's children (the child
@@ -3210,18 +3234,12 @@ pub export fn prism_list_on_confirm(c: ?*cabi.PrismControl, fn_: ?cabi.PrismInde
 // ALLOCATOR (like List/TreeView). `rows` is `[]const []const []const u8` (row x cell); the wire shape is
 // a FLAT `items_str`-style `(ptrs, lens, n)` triple with `n = rows_n * cols_n`, sliced into `cols_n`-wide
 // row spans here (a `Column`'s own `title`/`width` fit `items_struct`'s vocabulary exactly, so
-// `PrismTableColumnDesc` mirrors it by hand rather than pulling in the mechanical machinery for a single
-// consumer). `Column.buttons` (a per-row embedded interactive Button, `CellButton{label,handler,cap,ctx,
+// `PrismTableColumnDesc` is generated from spec.zig's `tableview` ctor row, never declared here --
+// 01M28HAJA). `Column.buttons` (a per-row embedded interactive Button, `CellButton{label,handler,cap,ctx,
 // invoke_caps}`) is NOT wired here -- filed (01M1SZMYSK's remainder) as a distinct follow-on: it needs a
 // per-CELL (row, AND column) ctx-carrying callback, a materially larger surface than every other control
 // in this wave, and no consumer of a control-column exists yet to prove the shape against. Ctor,
 // row/col cursor, sort-by-header, and key routing (Up/Down/Left/Right/Enter/'s') all work today.
-pub const PrismTableColumnDesc = extern struct {
-    title_ptr: ?[*]const u8,
-    title_len: usize,
-    width: u16,
-};
-
 pub export fn prism_tableview_new(
     t: ?*cabi.PrismTree,
     cols: ?[*]const PrismTableColumnDesc,
@@ -3315,12 +3333,7 @@ pub export fn prism_tableview_key(c: ?*cabi.PrismControl, key: u32, out_consumed
 // below IS the host-driven activation seam: it cap-checks the segment DIRECTLY and fires the control's
 // single registered `on_invoke` callback with the fired index -- the same "drive it the way an agent
 // would" shape `prism_control_invoke` gives every other control, scoped to this control's per-item shape.
-pub const PrismSegmentDesc = extern struct {
-    label_ptr: ?[*]const u8,
-    label_len: usize,
-    cap: u16,
-};
-
+// `PrismSegmentDesc` is generated from spec.zig's `breadcrumb` ctor row, never declared here (01M28HAJA).
 pub export fn prism_breadcrumb_new(t: ?*cabi.PrismTree, segments: ?[*]const PrismSegmentDesc, segments_n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     if (segments_n > 0 and segments == null) {
@@ -3401,13 +3414,8 @@ pub export fn prism_breadcrumb_activate(c: ?*cabi.PrismControl, index: u32, caps
 // c-abi.md §9b "who owns a child"). `cm_is_cascade_child` marks every Node this file allocates so
 // `prism_contextmenu_open`/`_on_invoke` can refuse one (PRISM_ERR_STATE): only a Node returned from
 // `prism_contextmenu_new` is a root.
-pub const PrismMenuItemDesc = extern struct {
-    label_ptr: ?[*]const u8,
-    label_len: usize,
-    cap: u16,
-    is_separator: u8,
-    depth: u8,
-};
+//
+// `PrismMenuItemDesc` is generated from spec.zig's `contextmenu` ctor row, never declared here (01M28HAJA).
 
 /// Recursively rebuild one level (`depth`) of the flat `descs` array into the `sub_items` tree
 /// `ContextMenu` expects, mirroring `treeview.zig.txt`'s `buildForest` — consume every row at `depth` as

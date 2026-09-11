@@ -27,11 +27,11 @@ public sealed class TreeView : Control
         var handles = new global::System.Collections.Generic.List<GCHandle>();
         try
         {
-            var descs = new NativeMethods.PrismTreeNodeDesc[flat.Count];
+            var descs = new PrismTreeNodeDesc[flat.Count];
             for (int i = 0; i < flat.Count; i++)
             {
                 DescMarshal.PinUtf8(flat[i].Node.Label, handles, out var labelPtr, out var labelLen);
-                descs[i] = new NativeMethods.PrismTreeNodeDesc
+                descs[i] = new PrismTreeNodeDesc
                 {
                     label_ptr = labelPtr,
                     label_len = labelLen,
@@ -39,7 +39,7 @@ public sealed class TreeView : Control
                     expanded = (byte)(flat[i].Node.Expanded ? 1 : 0),
                 };
             }
-            fixed (NativeMethods.PrismTreeNodeDesc* descsPtr = descs)
+            fixed (PrismTreeNodeDesc* descsPtr = descs)
             {
                 return PrismTree.CheckHandle(
                     tree,

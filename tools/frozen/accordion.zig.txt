@@ -12,12 +12,8 @@
 // `_accordion` back-pointer dangles unless fixed up. We re-point it at the real, stable storage right
 // after construction -- the exact `TreeItem.fixup()` self-referential-pointer pattern this file's sibling
 // `treeview.zig.txt` already uses for the same reason.
-pub const PrismSectionDesc = extern struct {
-    title_ptr: ?[*]const u8,
-    title_len: usize,
-    content: ?*cabi.PrismControl,
-};
-
+//
+// `PrismSectionDesc` is generated from spec.zig's `accordion` ctor row, never declared here (01M28HAJA).
 pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const PrismSectionDesc, sections_n: usize, single_expand: u8) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     if (sections_n > 0 and sections == null) {

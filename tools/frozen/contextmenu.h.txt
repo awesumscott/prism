@@ -1,15 +1,6 @@
 /* ── ContextMenu (class C hand adapter, 01M1SZMYSK; submenu cascade 01M28J4MT, c-abi.md §9b) ──────────
  * One §3a flat pre-order, depth-tagged array carries the WHOLE menu tree; the library rebuilds it into
  * the cap-carrying submenu tree, attenuating each row's cap against its parent branch's. ────────────── */
-typedef struct PrismMenuItemDesc {
-    const uint8_t* label_ptr;
-    size_t label_len;
-    uint16_t cap;
-    uint8_t is_separator;
-    uint8_t depth;      /* §3a: rows[0].depth == 0, each row at most one deeper than its predecessor,
-                            else prism_contextmenu_new is PRISM_ERR_ARG; a separator can't be a branch */
-} PrismMenuItemDesc;
-
 PrismControl* prism_contextmenu_new(PrismTree* t, const PrismMenuItemDesc* items, size_t items_n);
 /* Registered on the ROOT; reports the fired row's §3a flat index at any depth. PRISM_ERR_STATE on a
  * cascade child (prism_contextmenu_open_submenu's return). */

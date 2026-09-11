@@ -289,6 +289,39 @@ typedef struct PrismGridPos {
     uint16_t col;
 } PrismGridPos;
 
+typedef struct PrismSectionDesc {
+    const uint8_t* title_ptr;
+    size_t title_len;
+    PrismControl* content; /* parented; must not already belong to another parent/tree */
+} PrismSectionDesc;
+
+typedef struct PrismTreeNodeDesc {
+    const uint8_t* label_ptr;
+    size_t label_len;
+    uint8_t depth; /* §3a: rows[0].depth == 0, each row at most one deeper than its predecessor, else prism_treeview_new is PRISM_ERR_ARG (01M28K41M) */
+    uint8_t expanded; /* seed the initial expansion state */
+} PrismTreeNodeDesc;
+
+typedef struct PrismTableColumnDesc {
+    const uint8_t* title_ptr;
+    size_t title_len;
+    uint16_t width;
+} PrismTableColumnDesc;
+
+typedef struct PrismSegmentDesc {
+    const uint8_t* label_ptr;
+    size_t label_len;
+    uint16_t cap;
+} PrismSegmentDesc;
+
+typedef struct PrismMenuItemDesc {
+    const uint8_t* label_ptr;
+    size_t label_len;
+    uint16_t cap;
+    uint8_t is_separator;
+    uint8_t depth; /* §3a: rows[0].depth == 0, each row at most one deeper than its predecessor, else prism_contextmenu_new is PRISM_ERR_ARG; a separator can't be a branch */
+} PrismMenuItemDesc;
+
 /* ── controls — slice 1 (FROZEN; regenerated symbol-for-symbol) — constructors return NULL on failure;
  *    see prism_tree_last_error ───────────────────────────────────────────────────────────────────── */
 PrismControl* prism_textblock_new(PrismTree* t, const uint8_t* ptr, size_t len);
@@ -516,12 +549,6 @@ int32_t       prism_scrollviewer_set_show_scrollbar(PrismControl* c, uint8_t sho
 
 /* ── Accordion (class C hand adapter, 01M1SZMYSK) — a []Section retained MUTABLE arena copy; see
  *    tools/frozen/accordion.zig.txt's header comment for the back-pointer fixup this ctor performs ──── */
-typedef struct PrismSectionDesc {
-    const uint8_t* title_ptr;
-    size_t title_len;
-    PrismControl* content;   /* parented; must not already belong to another parent/tree */
-} PrismSectionDesc;
-
 PrismControl* prism_accordion_new(PrismTree* t, const PrismSectionDesc* sections, size_t sections_n, uint8_t single_expand);
 int32_t       prism_accordion_toggle(PrismControl* c, uint32_t index);      /* expand<->collapse; single_expand collapses the others */
 int32_t       prism_accordion_expanded(PrismControl* c, uint32_t index, uint8_t* out_expanded);
@@ -529,14 +556,6 @@ int32_t       prism_accordion_expanded(PrismControl* c, uint32_t index, uint8_t*
 /* ── TreeView (class C hand adapter, 01M1SZMYSK) — a FLATTENED pre-order, depth-tagged forest (the same
  *    shape the native `.tree` widget projection already uses) rebuilt into the real recursive TreeNode
  *    tree; `has_children` is never sent (implicit: a node is a branch iff the next row is deeper) ────── */
-typedef struct PrismTreeNodeDesc {
-    const uint8_t* label_ptr;
-    size_t label_len;
-    uint8_t depth;      /* §3a: rows[0].depth == 0, each row at most one deeper than its predecessor,
-                            else prism_treeview_new is PRISM_ERR_ARG (01M28K41M) */
-    uint8_t expanded;   /* seed the initial expansion state */
-} PrismTreeNodeDesc;
-
 PrismControl* prism_treeview_new(PrismTree* t, const PrismTreeNodeDesc* nodes, size_t nodes_n);
 int32_t       prism_treeview_set_cursor(PrismControl* c, uint32_t row_index);     /* visible-row index; no-op if out of range */
 int32_t       prism_treeview_row_count(PrismControl* c, uint32_t* out_count);     /* currently-visible rows (collapsed subtrees pruned) */
@@ -556,12 +575,6 @@ int32_t       prism_list_on_confirm(PrismControl* c, prism_index_fn fn);    /* E
 /* ── TableView (class C hand adapter, 01M1SZMYSK) — init needs an allocator; cells cross as a FLAT
  *    (ptrs, lens, n = rows_n * cols_n) triple, sliced into cols_n-wide rows on the native side. Control
  *    columns (per-row embedded Button cells) are NOT wired -- filed, see tools/frozen/tableview.zig.txt ── */
-typedef struct PrismTableColumnDesc {
-    const uint8_t* title_ptr;
-    size_t title_len;
-    uint16_t width;
-} PrismTableColumnDesc;
-
 PrismControl* prism_tableview_new(PrismTree* t, const PrismTableColumnDesc* cols, size_t cols_n,
                                    const uint8_t* const* cell_ptrs, const size_t* cell_lens, size_t cells_n,
                                    size_t rows_n);
@@ -573,12 +586,6 @@ int32_t       prism_tableview_key(PrismControl* c, uint32_t key, uint8_t* out_co
 
 /* ── Breadcrumb (class C hand adapter, 01M1SZMYSK) — no on_key/on_pointer of its own; the host drives
  *    activation directly via prism_breadcrumb_activate (cap-checked), which fires on_invoke ─────────── */
-typedef struct PrismSegmentDesc {
-    const uint8_t* label_ptr;
-    size_t label_len;
-    uint16_t cap;
-} PrismSegmentDesc;
-
 PrismControl* prism_breadcrumb_new(PrismTree* t, const PrismSegmentDesc* segments, size_t segments_n);
 int32_t       prism_breadcrumb_on_invoke(PrismControl* c, prism_index_fn fn);
 int32_t       prism_breadcrumb_activate(PrismControl* c, uint32_t index, const uint16_t* caps, size_t n);
@@ -586,15 +593,6 @@ int32_t       prism_breadcrumb_activate(PrismControl* c, uint32_t index, const u
 /* ── ContextMenu (class C hand adapter, 01M1SZMYSK; submenu cascade 01M28J4MT, c-abi.md §9b) ──────────
  * One §3a flat pre-order, depth-tagged array carries the WHOLE menu tree; the library rebuilds it into
  * the cap-carrying submenu tree, attenuating each row's cap against its parent branch's. ────────────── */
-typedef struct PrismMenuItemDesc {
-    const uint8_t* label_ptr;
-    size_t label_len;
-    uint16_t cap;
-    uint8_t is_separator;
-    uint8_t depth;      /* §3a: rows[0].depth == 0, each row at most one deeper than its predecessor,
-                            else prism_contextmenu_new is PRISM_ERR_ARG; a separator can't be a branch */
-} PrismMenuItemDesc;
-
 PrismControl* prism_contextmenu_new(PrismTree* t, const PrismMenuItemDesc* items, size_t items_n);
 /* Registered on the ROOT; reports the fired row's §3a flat index at any depth. PRISM_ERR_STATE on a
  * cascade child (prism_contextmenu_open_submenu's return). */

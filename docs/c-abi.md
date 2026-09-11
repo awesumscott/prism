@@ -451,8 +451,9 @@ byte-for-byte against
 the five committed artifacts (the 5th, a whole DIRECTORY, is diffed file-by-file — a missing OR an extra
 file is drift too), failing the build on any drift; `zig build cabi-gen` regenerates in place after a
 `spec.zig` edit. The FROZEN controls' hand-ported tests (the 20 that pre-dated the generator split, plus
-a test per review fix) live in `src/cabi/cabi_test.zig` instead — a mechanical emitter has nothing to
-walk for a stored-template control — both files are pulled into `cabi.zig`'s `test {}` block.
+a test per review fix) live in `src/cabi/cabi_test.zig` — covering the template-only exports no table row
+describes; the generated tests cover a frozen control's table-described exports too (below) — and both
+files are pulled into `cabi.zig`'s `test {}` block.
 
 The 18 FROZEN controls (the five slice-1 controls, class B/D's 7 hand adapters, and the last 6 class-C
 controls — see below): `spec.zig` marks each `frozen = true`, and the generator emits its Zig body /
@@ -463,6 +464,12 @@ child-parenting validation, TreeView's recursive flatten/rebuild, …) isn't exp
 setter/bind/callback row. `<name>.cs.txt` is ONLY the control's NativeMethods P/Invoke block;
 `<name>.ctrl.cs.txt` is its whole wrapper CLASS (BUG-F) — two separate templates, since the former
 splices into `NativeMethods.Generated.cs` and the latter becomes its own file under `Generated/Controls/`.
+A template never declares a descriptor mirror: every `Prism<desc_name>` — a frozen control's included — is
+emitted once, from its `items_struct` row in the table, and the template consumes it (the generator
+refuses a template that declares one, and one `desc_name` carrying two field lists). Two copies of one
+wire struct is exactly the drift this section exists to prevent, and the C# copy would not even collide:
+a template's struct nests inside `NativeMethods` while the generated one is top-level, so the two would
+marshal as distinct types of whatever layouts each happened to have.
 Every other spec entry (`frozen = false`) is genuinely mechanical: the generator derives its
 ctor/setter/bind/callback exports (Zig, header, AND the C# wrapper class) from the table alone, and a
 spec naming a field or method the control doesn't have is a **compile error in the generator itself**
@@ -512,10 +519,9 @@ range crashed `selectedText`'s `items[...]` read. Fixed to clamp exactly like `s
 direct-write path already did (`combo_box.zig`).
 
 **01M1ST0DP/01M1ST0E4 (this wave) landed class B and class D** — TextInput/TextArea/Console/Repl (class
-B) and RadioButton/RemotePane/ScrollViewer (class D), kind_tags 43-49 — as `frozen = true` entries whose
-`ctor`/setters/binds/callbacks are empty (their real ctor-arg shapes, or their real editing behavior,
-have no accurate rendering in the mechanical vocabulary) and whose real export bodies are hand-written
-`tools/frozen/<name>.zig.txt` templates, exactly like the five slice-1 controls. `Tag.initClosable` (a
+B) and RadioButton/RemotePane/ScrollViewer (class D), kind_tags 43-49 — as `frozen = true` entries (their
+real ctor-arg shapes, or their real editing behavior, have no mechanical rendering) whose real export
+bodies are hand-written `tools/frozen/<name>.zig.txt` templates, exactly like the five slice-1 controls. `Tag.initClosable` (a
 second ctor variant on the already-tabled `tag` entry) needed no new Kind — it is a hand export placed
 directly in `cabi.zig` instead. This wave also landed a new callback typedef (`prism_str_fn`, a str-valued
 on_change/on_submit: TextInput's on_change/on_submit, Console's on_submit) and two generic Node scratch
@@ -590,23 +596,27 @@ recorded because a caller could observe the old non-NULL-for-empty pointer. `fro
 `get_text` and the preamble's own conventions block both changed; the C# wrapper needed no change (it
 already branches on `len == 0` before ever touching `ptr` — `TextBlock.cs`'s `Text` getter).
 
-**01M1TT63E extended `emitTests` (the mechanical generated-test emitter, above) to a subset of the 18
-FROZEN entries**: their export BODY stays a stored template (never derived), but `ControlSpec` gained a
-`ctor_accurate` field (spec.zig) — `true` (default) when a frozen entry's `ctor`, even empty, genuinely
-matches the real export's C-visible signature. 11 of the 18 already did or were made to cheaply (List's
-borrowed `items` array is a plain `.items_str`, no new descriptor type; ScrollViewer's C-visible ctor is
-just `(t, child_h)`, the Allocator its real `ScrollViewer.init` needs never crosses the boundary) and now
-get a generated ctor-non-NULL test; the other 7 (RadioButton/RemotePane and the 5 whose descriptor type
-is already hand-defined verbatim in their own frozen template — reusing `.items_struct` there would emit
-a colliding second definition) are marked `ctor_accurate = false` and stay untested here, unchanged.
-TextBlock and List additionally populated `binds` (their `bind_text`/`bind_selected` already mirror the
-mechanical Bind contract exactly — `trySubscribe`, the idempotent-rebind fix, hand invalidation at the
-declared level), so they also get the generated bind-repaint + cross-tree-signal-rejection tests; List's
-selection highlight turned out to be fg-color-only (`renderFn`, list.zig) with no glyph change, so it
-joins Calendar/Stepper in `isColorOnlyRender`'s skip-the-row-diff list rather than a real defect (List
-later gained its own `sem_state.selected` check instead — see `CHANGELOG.md`'s 01M28KC9J entry). Setter/
-callback tests stay off for every frozen entry (only `ctor`/`binds` are populated) — template-only
-exports keep their hand coverage in `cabi_test.zig`. Landing counts/dates: `CHANGELOG.md`.
+**The generated tests cover all 18 FROZEN entries too** (01M1TT63E, 01M28HAJA). A frozen entry's export
+BODY stays a stored template (never derived), but its `ctor`/`setters`/`binds`/`callbacks` describe that
+template's real exports exactly, so `emitTests` runs the same ctor-non-NULL, wrong-kind, setter
+round-trip, bind-repaint, cross-tree-signal and callback tests against the hand-written code. The
+description cannot silently drift: the ctor test calls the template's `prism_<name>_new` with one
+argument per `ctor` row, so a row that disagrees with the real signature fails to compile. Three
+`ArgKind` members exist only for this — `usize` (TableView's `rows_n`), `signal` (RadioButton's group,
+bound at construction) and `caps` (RemotePane's cap set) — and the generator refuses them on a mechanical
+entry, which has no rendering for them yet (01M28T65K; `signal` also needs its ctor-time subscription
+semantics decided). A table row describes only what fits its shape: a `Callback` is a control FIELD a
+trampoline writes (Breadcrumb/ContextMenu's `on_invoke` registers the Node's own `idx_cb` instead); a
+`Setter` sets a value (Accordion's `toggle`, the `key`/`move`/`open` exports are actions). Those
+template-only exports keep their hand coverage in `cabi_test.zig`.
+
+**A value that only recolors is observed through the semantic face.** `row_text` reads glyphs, never
+color, so a setter/bind whose visible effect is an accent recolor (List/TreeView/TableView's selected
+row; Calendar's day; Stepper's step) cannot pass a before/after row diff, and `painted == 1` alone proves
+subscribe+invalidate, not that the NEW value rendered. `ControlSpec.observe` records which read-back
+proves it: `selected_row` — exactly one direct semantic child carries `state.selected` and it is the
+changed index; `typed_value` — the control's own typed `core.SemanticValue` (01M28M28Q) moved to the
+changed value. Landing counts/dates: `CHANGELOG.md`.
 
 ## Rejected
 

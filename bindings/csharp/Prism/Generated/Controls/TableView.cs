@@ -24,11 +24,11 @@ public sealed class TableView : Control
         var handles = new global::System.Collections.Generic.List<GCHandle>(); // qualified: Prism.Controls.List collides with the bare name
         try
         {
-            var colDescs = new NativeMethods.PrismTableColumnDesc[columns.Length];
+            var colDescs = new PrismTableColumnDesc[columns.Length];
             for (int i = 0; i < columns.Length; i++)
             {
                 DescMarshal.PinUtf8(columns[i].Title, handles, out var titlePtr, out var titleLen);
-                colDescs[i] = new NativeMethods.PrismTableColumnDesc { title_ptr = titlePtr, title_len = titleLen, width = columns[i].Width };
+                colDescs[i] = new PrismTableColumnDesc { title_ptr = titlePtr, title_len = titleLen, width = columns[i].Width };
             }
             var cellPtrs = new byte*[rows.Length * columns.Length];
             var cellLens = new nuint[rows.Length * columns.Length];
@@ -40,7 +40,7 @@ public sealed class TableView : Control
                     DescMarshal.PinUtf8(text, handles, out cellPtrs[r * columns.Length + c], out cellLens[r * columns.Length + c]);
                 }
             }
-            fixed (NativeMethods.PrismTableColumnDesc* colsPtr = colDescs)
+            fixed (PrismTableColumnDesc* colsPtr = colDescs)
             fixed (byte** cellPtrsPtr = cellPtrs)
             fixed (nuint* cellLensPtr = cellLens)
             {

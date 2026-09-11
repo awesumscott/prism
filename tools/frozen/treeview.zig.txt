@@ -5,12 +5,7 @@
 // -- rebuilt here into the real recursive tree via `buildForest`'s standard depth-stack parse. A node's
 // `has_children` is never sent: it is IMPLICIT in the depth sequence (a node is a branch iff the row
 // after it is strictly deeper), matching `TreeNode.isBranch()`'s own `children.len != 0` contract exactly.
-pub const PrismTreeNodeDesc = extern struct {
-    label_ptr: ?[*]const u8,
-    label_len: usize,
-    depth: u8,
-    expanded: u8,
-};
+// `PrismTreeNodeDesc` is generated from spec.zig's `treeview` ctor row, never declared here (01M28HAJA).
 
 /// Parse `descs[start.*..]` into a real `[]TreeNode` forest at `depth`, consuming every row equal to
 /// `depth` as a SIBLING and recursing on a run of deeper rows as that sibling's children (the child
