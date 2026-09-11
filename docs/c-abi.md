@@ -82,6 +82,29 @@ signal, so a `Signal.set` anywhere may move the bytes a `get_text` just returned
 buffers may alias (`set_text(c, get_text(c))`): the library stages the copy before touching the owner's
 buffer. The C# wrapper copies to a managed string immediately.
 
+### 3a. A tree crosses as one flat pre-order, depth-tagged array
+
+A recursive structure (TreeView's `[]TreeNode`, ContextMenu's `Item.sub_items`) crosses as ONE contiguous
+descriptor array in pre-order, each row carrying a `uint8_t depth`, and the library rebuilds the recursive
+shape in its arena. It is the only encoding a recursive descriptor uses here; the native `.tree` widget
+projection's `core.TreeNodeDesc` is a pre-order depth list too.
+
+- **One validation rule:** `rows[0].depth == 0` and `rows[i].depth <= rows[i-1].depth + 1`, else the
+  constructor is `PRISM_ERR_ARG`. Branch-ness is never sent — a row is a branch iff the next row is deeper
+  — and a row kind that cannot have children (a menu separator) followed by a deeper row is
+  `PRISM_ERR_ARG`. Under this rule every accepted array is a well-formed pre-order by construction.
+- **A row's pre-order position is its identity at the boundary** — the index every per-item callback
+  reports, at any depth. The caller flattened the array, so it maps an index back to its own model; the
+  library exposes no paths or parent pointers.
+- **Why one array:** C# pins it with one `fixed` (plus §12's per-string `DescMarshal` pins), and the C#
+  side flattens its own recursive record with a depth counter (`TreeView.Flatten`). A pointer per level would
+  need a pin handle per sub-array and admits cycles and shared sub-arrays the library would have to
+  detect; a parent index instead of a depth would need its own "parent precedes child" and sibling-order
+  checks to say what the +1 rule says in one comparison.
+
+TreeView's parse is laxer than the rule in two directions — a nonzero first-row depth, a child group
+jumping levels — while rejecting other malformed shapes (`01M28K41M`).
+
 ### 4. One `user` pointer per control; callbacks are plain C function pointers
 
 `prism_control_set_user(c, void*)` stores the caller's pointer on the `Node`; every callback
@@ -103,15 +126,60 @@ rather than the whole control, or whose hook returns data — neither fits the s
 callback registered per CONTROL, the index says which item; `index_str_fn(control, uint32_t index, const
 uint8_t* ptr, size_t len, user)` — the same, plus a str payload keyed by that index (PropertyGrid's
 `on_commit(row, new_value)`); `eval_fn(control, const uint8_t* in, size_t in_len, uint8_t* out, size_t
-out_cap, size_t* out_len, user) -> uint8_t` — Repl's `on_eval`, the ONE callback in this ABI that RETURNS
-data: the caller writes its result into the tree-owned `out`/`out_cap` scratch buffer the trampoline
-supplies (never allocating across the boundary, per §2), reports the bytes written, and returns 1 if it
-produced output or 0 for none — the same "needed vs fit" split `prism_tree_row_text` already uses, not a
-new convention.
+out_cap, size_t* out_len, user) -> uint8_t` — Repl's `on_eval`, the shape for a callback that returns ONE
+string (a variable NUMBER of strings is §4a's sink): the caller writes its result into the tree-owned
+`out`/`out_cap` scratch buffer the trampoline supplies (never allocating across the boundary, per §2),
+reports the bytes written, and returns 1 if it produced output or 0 for none — the same "needed vs fit"
+split `prism_tree_row_text` already uses, not a new convention.
 
 **Managed exceptions never cross.** The C# `[UnmanagedCallersOnly]` trampolines catch everything,
 park the exception on the owning tree, and the managed `Run`/`SendKey`/`Invoke` call that re-entered
 native code rethrows it on return. An exception escaping an unmanaged callback aborts the process.
+
+### 4a. A variable-count string result crosses through a sink
+
+A callback returning a variable NUMBER of strings (Repl's `on_candidates`) cannot use §4's out-buffer. A
+fixed out-array caps both the count and the bytes, and the "needed vs fit" retry that makes
+`prism_tree_row_text`'s cap safe is unavailable to a callback: asking again re-runs the caller's code. The
+ABI's one shape for it:
+
+```c
+typedef struct PrismStrSink PrismStrSink;   /* opaque, tree-owned */
+int32_t prism_strsink_push(PrismStrSink* s, const uint8_t* ptr, size_t len);
+typedef uint8_t (*prism_strlist_fn)(PrismControl* control, const uint8_t* in, size_t in_len,
+                                    PrismStrSink* out, void* user);
+```
+
+The library hands the callback a sink; the callback pushes each string, which is copied in at the push
+(§3) — the caller's bytes live only for that one call, so a GC-movable string is pinned for one `fixed`,
+never across the callback's return — and returns 1 to commit what it pushed or 0 for "no result".
+
+- **Validity window.** A sink is writable only during the callback that received it. Its record is
+  tree-owned and reused, so a push after the callback returned reaches a live record and is
+  `PRISM_ERR_STATE` — checked, not UB (after `prism_tree_destroy` it dangles like every handle, §7). A
+  sink is open for at most one callback at a time: a callback may re-enter its own tree (only
+  `prism_tree_destroy` and `prism_tree_run` refuse from inside one), so a re-entrant invocation of the
+  same consumer's hook while its sink is open yields no result without calling back, rather than
+  interleaving two lists.
+- **All or nothing.** A failed push (`PRISM_ERR_NULL` for `ptr == NULL, len > 0`; `PRISM_ERR_OOM`) marks
+  the sink failed, and a failed sink is discarded exactly like a 0 return: a consumer never shows a
+  silently partial list. The 0 return is also the exception path — C#'s trampoline parks (§4) and returns
+  0, dropping whatever was pushed before the throw, so the managed side may enumerate lazily.
+- **No count or byte cap.** The storage is the library's own growable buffer on the tree's general
+  allocator; the caller only ever passes `(ptr, len)` in, so no allocation crosses (§2). Memory is bounded
+  by the largest list the caller itself produced (buffers are reused at their high-water mark and freed
+  with the tree).
+- **Borrowing is the consumer's contract.** Each consumer owns one sink record (arena, stable address)
+  and its buffers. The `[]const []const u8` a Zig control borrows is formed after the callback commits —
+  never while a push can still grow the byte buffer under earlier slices — and a consumer invokes the
+  callback only when no control still borrows the previous result (§9b's Repl is the worked case).
+- **Least authority.** The callback holds write access to its result and nothing else — not the control
+  whose hook it is (the per-control push export in Rejected hands it the whole Repl).
+
+A future list-returning callback reuses `PrismStrSink` and `prism_strsink_push` unchanged; only its
+typedef (its inputs) is new. §4's out-buffer stays the shape for ONE string bounded by a cap the callee
+sees (`out_cap`). C# needs nothing beyond the existing trampoline pattern: decode `in`, run a
+`Func<string, IEnumerable<string>?>`, push each UTF-8 encoding inside a `fixed`, throw on a non-OK status.
 
 ### 5. Booleans are `uint8_t`, enums are their wire tags
 
@@ -189,14 +257,100 @@ for an arbitrary `*Control`); not hot, called only from an occasional host-drive
 check. The C# side reuses the SAME `user`-pointer registry every `Control` already pins itself into
 (`prism_control_set_user`, §4) rather than adding a second one.
 
-The three controls this primitive exists to serve — `TableView` control-column cell buttons, `ContextMenu`
-submenu cascades, `Repl`'s `CompletionPopup` seam — each need MORE than the primitive alone once checked
-against it: `ContextMenu` needs a new recursive item descriptor (the current `PrismMenuItemDesc` is flat,
-so a C caller cannot construct a branch item at all today), `Repl`'s `on_candidates` needs a new
-multi-string out-array callback convention (every existing data-returning callback returns at most ONE
-string), and `TableView`'s `CellButton` was never an overlay consumer in the first place (it's an
-embedded `Button` painted in-cell, no floating involved — a pre-existing, separately-filed gap). Filed as
-`01M28J4MT`/`01M28J4W2`/`01M28J533` rather than built unreviewed; each names its own shape sketch.
+The three controls this primitive was built for each needed MORE than the primitive once checked against
+it: `ContextMenu` a recursive item descriptor (a flat `PrismMenuItemDesc` cannot express a branch) and
+`Repl`'s `on_candidates` a variable-count string result (§4's out-buffer returns one string) — both ruled
+in §9b — while `TableView`'s `CellButton` was never an overlay consumer (an embedded `Button` painted
+in-cell; `01M28J533`).
+
+### 9b. The overlay's consumers: the ContextMenu cascade and the Repl completion popup
+
+Both float through §9a's `tree.overlay`; neither adds a second layer.
+
+**ContextMenu: one descriptor carries the whole menu tree.** `PrismMenuItemDesc` carries a `uint8_t
+depth`: a menu is one §3a array of `{label_ptr, label_len, cap, is_separator, depth}`. The constructor
+rebuilds it as the cap-carrying `Item.sub_items` tree — never the neutral `menu.MenuItem.children`, which opens
+children at PUBLIC and would drop every row's declared cap — so `attenuateChildCap`'s membrane applies at
+each open exactly as for a Zig caller, and the win32 projection, which walks `sub_items` eagerly into a
+`TrackPopupMenuEx` cascade (`appendContextMenuItems`, win32.zig), gets the complete tree at construction.
+
+- A branch row carries no action — `menu.MenuItem`'s own rule, and its semantic stub already projects
+  `.scroll`, not `.invoke` — so `prism_contextmenu_activate` on a highlighted branch fires nothing;
+  `open_submenu` is how a branch is entered. Its `cap` gates the open and bounds what its children may
+  require.
+- A branch has at most `PRISM_MAX_SUB_ITEMS` (`MAX_SUB_ITEMS`, 64) direct children, else `PRISM_ERR_ARG`:
+  the Zig `openSubmenu` drops the rest silently, and this boundary never clamps silently (Invariants).
+- `on_invoke` is registered on the ROOT and reports the fired row's §3a index at any depth;
+  `prism_contextmenu_on_invoke` on a cascade child is `PRISM_ERR_STATE`. The C# wrapper keeps the list it
+  flattened, so its `Invoked` hands back the `MenuItem` itself.
+
+Adding a field to a shipped descriptor is an incompatible header change — `PRISM_ABI_MAJOR` 2 by the
+header's own versioning rule — and still the right trade: a depth-0-only array IS the flat menu, so there
+is one constructor rather than a flat one beside a tree one (Rejected), and every consumer of this ABI is
+the in-tree C# binding, regenerated from the same table (§12). The TreeView parse alignment (`01M28K41M`)
+rides the same bump, so the ABI breaks once.
+
+The exports, all against `tree.overlay`:
+- `prism_contextmenu_open(c, ax, ay)` — push a ROOT menu at `ContextMenu.rectFor(items, ax, ay, area)`.
+  The library sizes it because only it can: the width is the widest mnemonic-stripped label in display
+  cells plus the branch-glyph column, which a binding would otherwise re-derive from `parseMnemonic` and
+  `displayWidth`. `area` is the tree's current render area. `PRISM_ERR_STATE` before there is one, on a
+  cascade child, or on a root already in the overlay (a new anchor is never silently ignored). A caller
+  placing the menu by hand still has `prism_tree_overlay_push`.
+- `prism_contextmenu_open_submenu(c, caps, n) -> PrismControl*` — open the highlighted branch's child
+  beside `c`'s own overlay entry (`subRectFor`) and return the child's handle, or NULL with
+  `prism_tree_last_error`: `PRISM_ERR_STATE` (`c` not in the overlay, highlight not a branch, no render
+  area), `PRISM_ERR_DENIED` (the branch cap not held), `PRISM_ERR_FULL` (`PRISM_MAX_OVERLAYS`). It is
+  highlight-relative, like `activate`.
+- `prism_contextmenu_close_submenu(c)` — close the cascade opened FROM `c`: its open child and everything
+  that child opened; `PRISM_OK` when nothing is open. Closing the key-owning (topmost) menu is plain
+  `prism_tree_overlay_pop`.
+
+**Who owns a child.** One child Node per branch row, allocated from the arena on that branch's first open
+and re-initialized in place on every re-open (`openSubmenu` re-inits it, and `buildSemNodes` must then run
+at its final address — `01M28K3BR`). Never a Node per open: the arena frees nothing, so per-open allocation
+grows without bound across open/close cycles — the per-keystroke arena leak TreeView already paid for (R2,
+01M1TAHM6C). The child is tree-owned like every handle (§2); typed `.contextmenu`, so `move`/`activate`/
+`highlight` drive it unchanged; born `parented`, so no layout constructor can adopt it into the main tree;
+and its handle is the same on every open of that branch, so a binding adopts it once
+(`prism_control_set_user`) and `prism_tree_overlay_top`/`_hit_test` resolve to that wrapper thereafter.
+- At most one open child per menu: opening a different branch of `c` first closes the cascade open from
+  `c`; reopening the branch already open returns its handle unchanged.
+- Open-state is READ from `tree.overlay`, never cached on the menu, so a host's generic
+  `prism_tree_overlay_pop` (Escape or Left-arrow in the topmost menu) cannot desynchronize it.
+- C#: `MenuItem` carries `Children` and is flattened exactly as `TreeView` flattens `TreeNode`;
+  `ContextMenu.OpenSubmenu(caps)` returns the child's wrapper — the same object for the same branch.
+
+**Repl: one registration wires the popup seam.** The Zig hooks carry `(*Control, prefix, ctx)` —
+`on_candidates` and `on_complete` alike, `on_eval`'s shape. A ctx-less hook cannot be trampolined —
+the trampoline has no way to find its node — and pushes a Zig caller into globals (prismsh.zig's
+`completeWord` reaches its state through `g_comp_*`).
+- `prism_repl_on_candidates(repl, prism_strlist_fn)` — non-NULL wires the whole seam: `popup` is a
+  Repl-owned CompletionPopup Node (allocated once, on the first registration; born `parented`) and
+  `popup_layer` is `&tree.overlay`; NULL unwires it, closing an open popup. There is no
+  `set_popup_layer`: the ABI has one layer per tree (§9a), so such an export would have nothing to choose.
+- `prism_repl_popup(repl) -> PrismControl*` — the popup's handle (NULL with `PRISM_ERR_STATE` while
+  unwired), so a binding adopts it before `prism_tree_overlay_top` can return it.
+  `prism_completionpopup_on_accept` on that handle is `PRISM_ERR_STATE`: the seam owns the popup's accept
+  hook, which applies the choice to the Repl's input.
+- The candidates the popup borrows (`CompletionPopup.candidates` is caller-owned, never copied) are the
+  Repl's §4a sink storage. `on_candidates` fires only on Tab with the popup CLOSED — while it is open
+  `Repl.onKey` routes every key to the popup (Escape closes it) — so the storage is never rewritten while
+  borrowed.
+- The suffix seam's `on_complete` returns one string bounded by a cap the callee sees: `prism_eval_fn`'s
+  contract, reused (`01M28K4A8`).
+- C#: `Repl.OnCandidates` (`Func<string, IEnumerable<string>?>`), adopting `prism_repl_popup`'s handle on
+  first set.
+
+**The overlay changes behind the exports, so its dirtiness is derived.** `openSubmenu`/`closeSubmenu` and
+the Repl's Tab push and remove through the Zig `OverlayLayer` API directly, bypassing the two exports that
+set `overlay_dirty` (§9a). Every export that can reach a control's own overlay calls —
+`prism_contextmenu_open`/`_open_submenu`/`_close_submenu`, `prism_repl_on_candidates`, `prism_tree_key` —
+compares the stack before and after and sets `overlay_dirty` when it changed; no control is trusted to
+raise it.
+
+Both consumers render wherever `tree.overlay` is composited — the headless seam (§9a); how
+`prism_tree_run`'s terminal and native loops project the overlay is `01M28K3PP`.
 
 ### 10. The semantic face crosses too
 
@@ -333,9 +487,9 @@ needs a real per-item ctx-only action (`menu.MenuItem.action` has no `*Control` 
 item gets its own small arena-allocated `{node, index}` record (`cabi.IdxCtx`) and a dedicated trampoline.
 TableView's columns/rows land (a flat row-major cell array, `items_n = rows_n * cols_n`); its
 control-column cell buttons do NOT (a materially larger per-CELL, not just per-item, surface with no
-consumer yet to prove the shape against) — filed. ContextMenu ships TOP LEVEL ONLY: submenu cascade needs
-an `OverlayLayer` C ABI surface that doesn't exist. Repl's `on_eval` landed via a NEW convention,
-`prism_eval_fn` — the ONE callback in this ABI that RETURNS data: the C callback writes its result into a
+consumer yet to prove the shape against) — filed. ContextMenu shipped top level only; its cascade is §9b.
+Repl's `on_eval` landed via a NEW convention, `prism_eval_fn` — the first callback in this ABI to RETURN
+data: the C callback writes its result into a
 tree-owned scratch buffer (`PRISM_EVAL_OUT_CAP` = 4096 bytes) the trampoline supplies, reporting bytes
 written (mirrors `prism_tree_row_text`'s "needed vs fit" split rather than allocating across the
 boundary). CompletionPopup's `on_accept` (ctx-first, no `*Control` — unlike every other shape here)
@@ -419,6 +573,38 @@ total 1564 → 1581 (+17, matching).
 - **`bool` and `i32` signal kinds.** Proposed in the first draft; the census found no binder for either.
   Kept out until a control binds one.
 - **Header emitted by `-femit-h`.** Emits only the C half; the C# half would drift (§12).
+- **A children pointer per menu descriptor** (`{…, const PrismMenuItemDesc* children, size_t n}`). Mirrors
+  `Item.sub_items` exactly and reads naturally in C; but C# must pin every sub-array separately, a pointer
+  graph admits cycles and shared sub-arrays the library must detect, and it is a second encoding of the
+  problem §3a already solves (§3a).
+- **A second, tree-shaped ContextMenu constructor beside the flat one.** Additive, so a minor bump and no
+  broken caller. There is no out-of-tree caller to protect, and it leaves two constructors for one control
+  forever in a generated header — the compatibility shim the house stance declines (§9b).
+- **Linking separately built menus** (`prism_contextmenu_set_submenu(menu, row, child)`). Additive too, and
+  every submenu is an ordinary caller-created handle. But the menu tree becomes mutable after construction
+  — link-after-open, double-link, and cycles each need a guard; each child needs its own `on_invoke` and
+  its own index space; and the win32 projection still needs a whole `sub_items` tree stitched from the
+  links (§9b).
+- **A fresh child Node per `open_submenu`.** The simplest ownership story, and an unbounded arena leak
+  across open/close cycles (§9b).
+- **Caller-filled out-arrays for a string list** (`(ptrs[], lens[], cap, out_n)`, 01M28J4W2's option a).
+  Pointers into caller memory break "a foreign caller's arrays are movable" — C# cannot keep a string
+  pinned past the callback's return; the variant writing into tree-owned byte and length arrays keeps
+  eval's simplicity but caps both count and bytes, and a callback cannot be retried for a bigger buffer
+  without re-running the caller's code (§4a).
+- **A pull iterator** (`count_fn(prefix)` then `get_fn(i, out, cap)`). No re-entrancy; but the caller must
+  hold its list across N+1 callbacks with nothing to key it by, the list can change between `count` and
+  `get`, and each `get` is a capped out-buffer again (§4a).
+- **A delimiter-joined list in eval's out-buffer.** Zero new ABI. An in-band delimiter is exactly what §3's
+  `(ptr, len)` exists to avoid — no byte of a UTF-8 string is reserved — and the whole list shares one cap.
+- **A per-control push export** (`prism_repl_add_candidate(repl, …)` during the callback). The same
+  mechanics as the sink, but the callback's write authority is the whole Repl, and every later list
+  callback needs its own export plus its own "collecting" state; the sink is that, defined once (§4a).
+- **A caller-supplied CompletionPopup** (`prism_repl_set_popup(repl, popup)` + `set_popup_layer`). Mirrors
+  the Zig caller-owned field and needs no accessor; but the Repl rewrites the popup's `candidates`, `ctx`
+  and `on_accept`, so the popup's own C registration silently dies, and parenting it into the layout,
+  sharing it between two Repls, or pushing it independently each need a guard. A Repl-owned popup makes
+  those states unrepresentable (§9b).
 
 ## Invariants
 
@@ -439,3 +625,11 @@ total 1564 → 1581 (+17, matching).
   out-of-range item index is `PRISM_ERR_ARG` uniformly across every export that takes one (N3,
   01M1TAHM6C) — never a silent clamp or no-op, even where the underlying native-Zig control itself
   clamps for a same-process caller.
+- A recursive descriptor is a §3a array, accepted or rejected whole by the one depth rule; a row's
+  pre-order index is its identity in every per-item callback.
+- A `PrismStrSink` is writable only inside the callback that received it; an uncommitted or failed sink is
+  discarded whole; a consumer never rewrites sink storage a control still borrows.
+- Every handle the library creates on a caller's behalf (a cascade child, the Repl's popup) is tree-owned,
+  born `parented`, stable for the tree's life, and returned through an export before
+  `prism_tree_overlay_top`/`_hit_test` can surface it.
+- A cascade's open-state and `overlay_dirty` are derived from `tree.overlay`, never cached beside it.
