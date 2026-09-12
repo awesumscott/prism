@@ -467,11 +467,13 @@ change it has not seen into the SAME `Scheduler.invalidateAll` the headless seam
 Key routing is §9a's one rule in both loops (`prism.routeLoopKey`). `.native`
 mode does not composite the layer; it reconciles each entry into an owned native surface (an OS menu, a
 popup shell), with the layer as the one source of open-state in both directions — the contract is
-`rendering-projections.md` §3a, unbuilt (01M28MT3F). Its ABI consequence: under a native run every
+`rendering-projections.md` §3a. Its ABI consequence: under a native run every
 placement export speaks the native layout's unit — `prism_tree_overlay_push`'s rect and
 `prism_control_rect` are client pixels, and `prism_contextmenu_open`/`_open_submenu` size against the
 running window's client area, so the tree's render area is the live projection's, not only the last
-headless layout's.
+headless layout's. The native window publishes that client area as `OverlayLayer.bounds` on every sync,
+exactly as each terminal loop publishes its surface size, which is what makes `prism_contextmenu_open`
+(whose `PRISM_ERR_STATE` means "no projection has composited yet") work under a native run at all.
 
 ### 10. The semantic face crosses too
 

@@ -59,12 +59,16 @@
 //! **Dismiss contract** (host-owned): identical to `Popup` — Escape pops, an outside-click closes.
 //! **Glyph tiers + theme** throughout.
 //! **Native mapping**: `widget` returns `.context_menu` (a discoverability tag only — see
-//! `core.WidgetKind.context_menu`'s doc comment). The win32 backend's `showContextMenu` reads `items`/
+//! `core.WidgetKind.context_menu`'s doc comment). The win32 backend's overlay reconcile reads `items`/
 //! `sub_items` DIRECTLY off this struct (not through the generic descriptor) and drives a real
-//! `TrackPopupMenuEx` cascade, cap-gating each entry (`MF_GRAYED`) against a caller-supplied `CapSet` and
-//! re-checking the fired item's cap before invoking its action (the same fail-closed enforcement
-//! `activate` performs for the cell/pixel projections). TrackPopupMenu owns its own popup HWND, dismiss,
-//! and focus — no shell-window plumbing needed (contrast `Popup`/`CompletionPopup`, which share one).
+//! `TrackPopupMenuEx` cascade — the WHOLE `sub_items` tree as ONE OS object, so a cascade child opened
+//! above a natively-projected root is subsumed into it rather than given a second surface — cap-gating
+//! each entry (`MF_GRAYED`) against this menu's own `invoke_caps`, the same set its keyboard path
+//! presents. A chosen row is fired by pointing `highlight` at it and running `activate`, so the native
+//! and keyboard paths are one model step; the OS-owned highlight and cascade are folded back into
+//! `highlight` / `openSubmenu` so the semantic face never shows a stale cursor
+//! (rendering-projections.md §3a items 2/4/7). TrackPopupMenu owns its own popup HWND, dismiss and
+//! focus — no shell-window plumbing needed (contrast `Popup`/`CompletionPopup`, which share one).
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -737,8 +741,8 @@ pub const ContextMenu = struct {
     /// Native-widget mapping (win32 `TrackPopupMenuEx`, see the file doc comment). Returns a bare
     /// `.context_menu`-kind descriptor with NO item payload — unlike a leaf's caption or a list's flat
     /// `items`, a cascading cap-carrying submenu tree isn't a scalar the generic `NativeWidget` descriptor
-    /// can carry without re-deriving `attenuateChildCap`'s membrane a second time; the win32 backend's
-    /// `showContextMenu` takes `*ContextMenu` directly and reads `items`/`sub_items` off it (the
+    /// can carry without re-deriving `attenuateChildCap`'s membrane a second time; the win32 reconcile
+    /// casts back to `*ContextMenu` and reads `items`/`sub_items` off it (the
     /// `.statusbar` kind's `@fieldParentPtr` cast-back is the existing precedent for this shape). Present
     /// only so `vtable.widget != null` is a discoverable, host-testable "has a native mapping" contract.
     fn widgetFn(c: *const Control) core.NativeWidget {

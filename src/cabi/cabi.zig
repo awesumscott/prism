@@ -1549,9 +1549,13 @@ pub export fn prism_tree_run(t: ?*PrismTree, root: ?*PrismControl, opts_ptr: ?*c
         .ring = &tree.ring,
         // 01M28K3PP: forward the SAME overlay the headless seam composites (`prism_tree_layout`/
         // `_frame` above) so a `prism_tree_overlay_push`'d popup renders in a real terminal run too,
-        // not only through the headless `prism_tree_frame` polling seam. `.native` mode ignores this
-        // field (`run_app.Options.overlay`'s doc) — ContextMenu/CompletionPopup map to a native popup
-        // there instead (win32.zig's `showContextMenu`), a separate mechanism this doesn't touch.
+        // not only through the headless `prism_tree_frame` polling seam. 01M28MT3F: `.native` takes it
+        // as well — it does not COMPOSITE the layer but RECONCILES it into owned native surfaces, one
+        // per entry (an OS menu, the non-activating completion shell, the tracking tooltip, an
+        // owner-draw shell), with the layer as the one source of open-state in both directions
+        // (rendering-projections.md §3a; c-abi.md §9b). Its ABI consequence: a native run publishes the
+        // window's CLIENT PIXELS as `OverlayLayer.bounds`, so `prism_contextmenu_open` sizes against the
+        // screen the user is actually looking at.
         .overlay = &tree.overlay,
         .on_tick = if (opts.on_tick != null) tickTrampoline else null,
         .tick_ctx = tree,

@@ -99,12 +99,15 @@ pub const Options = struct {
     /// completion popup) — forwarded to `terminal.RunOptions.overlay` for `.terminal` mode (see that
     /// field's doc for the compositing + dirty-forcing + topmost-first-key-routing contract it gets).
     /// `null` (default): nothing floats. `.semantic` projects it too — its entries float after the root
-    /// in the agent face (semantic-ui.md "What floats above the tree"). Ignored by `.native` until its
-    /// reconcile lands (01M28MT3F; `.native`'s ContextMenu/CompletionPopup still map to a native popup —
-    /// win32.zig's `showContextMenu` — rather than reading this layer) and by `.window`, which does not
-    /// render interactively at all. (01M28K3PP: previously `prism_tree_run` had no field to forward an
-    /// overlay through at all, so a C ABI caller's `prism_tree_overlay_push` rendered only in the
-    /// headless seam, never in a real terminal run.)
+    /// in the agent face (semantic-ui.md "What floats above the tree"). `.native` takes it as well
+    /// (01M28MT3F), but does not COMPOSITE it: its floating surfaces are OS objects, so it RECONCILES
+    /// the layer into owned native surfaces — one per entry, realized by kind (an OS menu, the
+    /// non-activating completion shell, the tracking tooltip, an owner-draw shell) — with the layer as
+    /// the one source of open-state in both directions, including every view-originated close
+    /// (rendering-projections.md §3a; `win32.Window.setOverlay`). Only `.window` ignores it, since it
+    /// does not render interactively at all. (01M28K3PP: previously `prism_tree_run` had no field to
+    /// forward an overlay through at all, so a C ABI caller's `prism_tree_overlay_push` rendered only in
+    /// the headless seam, never in a real terminal run.)
     overlay: ?*prism.OverlayLayer = null,
     /// Cap-set the `semantic` projection is rendered against (an agent's held caps).
     caps: prism.CapSet = .{},
@@ -568,6 +571,11 @@ fn runNative(root: *prism.Control, opts: Options) !void {
     }
     var w = try win32.Window.open(opts.title, @as(i32, opts.width) * 8, @as(i32, opts.height) * 16);
     try w.present(root);
+    // 01M28MT3F / rendering-projections.md §3a item 1: the layer drives, the view follows. `.native`
+    // takes `Options.overlay` exactly as the terminal arms do — the window reconciles its native surface
+    // set against it in `sync`, gated on the layer's change generation. A push opens a surface, a
+    // pop/remove/clear closes it; there is no second opening API.
+    if (opts.overlay) |layer| w.setOverlay(layer);
     const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
     // BUG-2/BUG-5: share the caller's ring (already correctly focused/positioned) instead of building a
     // second, independent one from `focus` when the caller supplied one.

@@ -254,7 +254,11 @@ PrismControl* prism_tag_new_closable(PrismTree* t, const uint8_t* ptr, size_t le
 /* Drive a verb the way an agent would: cap-checked through invokeAction (PRISM_ERR_DENIED /
  * PRISM_ERR_NOT_FOUND). `caps` is the presented cap-set, borrowed for the call only (NULL, 0 = PUBLIC). */
 int32_t prism_control_invoke(PrismControl* c, uint8_t verb, const uint16_t* caps, size_t n);
-/* Arranged rect after the last layout (cells). */
+/* Arranged rect after the last layout, in the ACTIVE PROJECTION'S layout unit: cells under the headless
+ * seam and a terminal run, client PIXELS under a native (prism_tree_run PRISM_MODE_NATIVE) run. The same
+ * holds for prism_tree_overlay_push's rect and for prism_contextmenu_open's (ax, ay) — one tree, many
+ * projections, so a placement export speaks whichever unit the running projection lays out in
+ * (docs/c-abi.md §9b). */
 int32_t prism_control_rect(PrismControl* c, uint16_t* x, uint16_t* y, uint16_t* w, uint16_t* h);
 
 /* ── smaller class-C omissions (01M1SZMYSK) — hand exports beside an already-mechanical spec.zig entry

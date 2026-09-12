@@ -20,6 +20,10 @@ const win32_tooltip = @import("win32_tooltip.zig");
 // The native projection's coordinate spaces (host px / island px / island cells) and the click and
 // owner-draw island layout math, typed per space (same extraction reason).
 const coords = @import("win32_coords.zig");
+// The overlay reconcile's DECISION half — realization by kind, cascade-child subsumption by lineage,
+// which surfaces activate (rendering-projections.md §3a). Platform-free, so its assertions run on any
+// host under `zig build test`; this file owns the USER32 calls it decides on.
+const overlay_plan = @import("win32_overlay.zig");
 
 comptime {
     if (builtin.os.tag != .windows) @compileError("prism_win32 is Windows-only (build it for a -windows target)");
@@ -145,12 +149,18 @@ extern "user32" fn DestroyWindow(HWND) callconv(.winapi) BOOL;
 // command id directly — no WM_COMMAND routing needed for a one-shot popup). `lptpm` (extra exclusion
 // rect) is unused here (null). GUESS-LIST item (unverified on real Windows).
 extern "user32" fn TrackPopupMenuEx(HMENU, UINT, i32, i32, HWND, ?*anyopaque) callconv(.winapi) BOOL;
+// EndMenu (winuser.h): ends the OS menu's own modal loop from OUTSIDE it — the native realization of a
+// MODEL-originated close while a `TrackPopupMenuEx` is up (rendering-projections.md §3a item 4: "A model
+// close ends the surface (`EndMenu` for an open OS menu)"). GUESS-LIST item (unverified on real Windows).
+extern "user32" fn EndMenu() callconv(.winapi) BOOL;
+// PostMessageW (winuser.h): QUEUES a message rather than calling the window procedure inline. §3a item 5
+// ("modal entry is posted, never nested") rides this: the reconcile marks an entry projected and posts
+// itself, so `TrackPopupMenuEx`'s own message loop is entered from the TOP of the pump — never inside the
+// handler, timer tick or C callback whose mutation asked for it.
+extern "user32" fn PostMessageW(HWND, UINT, WPARAM, LPARAM) callconv(.winapi) BOOL;
 // ClientToScreen (winuser.h): converts a client-coordinate POINT (in place) to screen coordinates —
 // used to anchor a TrackPopupMenu / an owned popup shell window at a control's already-arranged rect.
 extern "user32" fn ClientToScreen(HWND, *POINT) callconv(.winapi) BOOL;
-// IsChild (winuser.h): true iff `hwndChild` is a child (at any depth) of `hwndParent` — used by the
-// popup-shell message-loop filter to test "did this key land somewhere under an open popup shell".
-extern "user32" fn IsChild(HWND, HWND) callconv(.winapi) BOOL;
 // Accelerator table: build from an ACCEL[] (key + command-id pairs), TranslateAccelerator in the message
 // loop maps a matched Alt-key to a WM_COMMAND on the window, DestroyAcceleratorTable on teardown.
 extern "user32" fn CreateAcceleratorTableW([*]ACCEL, i32) callconv(.winapi) HACCEL;
@@ -215,6 +225,19 @@ const BM_SETCHECK: UINT = 0x00F1;
 const WM_PAINT: UINT = 0x000F; // (winuser.h WM_PAINT = 15) — paint the invalid region (owner-draw children)
 const WM_ERASEBKGND: UINT = 0x0014; // (winuser.h = 20) — erase the bg; we own-paint, so we swallow it
 const WM_INITMENUPOPUP: UINT = 0x0117; // (winuser.h = 279) — a popup menu is about to be displayed
+const WM_MENUSELECT: UINT = 0x011F; // (winuser.h = 287) — the menu cursor moved onto an item: LOWORD(wParam)
+// is the item's command id, or its POSITION when HIWORD(wParam) carries MF_POPUP; lParam is the containing
+// HMENU. The OS owns a tracked menu's highlight (§3a item 2), so this is where the reconcile folds it back
+// into `ContextMenu.highlight` — or the semantic face shows a stale cursor (§3a item 7).
+const SW_SHOWNA: i32 = 8; // ShowWindow: show WITHOUT activating — a non-activating overlay surface (§3a item 3)
+const WM_MOUSEACTIVATE: UINT = 0x0021; // asked before a click activates a window; MA_NOACTIVATE refuses
+const MA_NOACTIVATE: LRESULT = 3; // "don't activate, and do deliver the click"
+const WS_EX_NOACTIVATE: DWORD = 0x08000000; // the window never takes foreground activation (winuser.h)
+// Our own posted message (§3a item 5): "open the overlay entry marked projected". WM_APP is the base of
+// the range reserved for an application's PRIVATE messages, so this can never collide with a control's
+// WM_USER+n.
+const WM_APP: UINT = 0x8000;
+const WM_PRISM_OPEN_OS_MENU: UINT = WM_APP + 1;
 
 // ── Popup-family (ContextMenu / Popup / CompletionPopup) messages + flags (winuser.h) — transcribed
 // verbatim from wine's include/winuser.h + winuser.rh. ─────────────────────────────────────────────────
@@ -1438,31 +1461,87 @@ const class_name = std.unicode.utf8ToUtf16LeStringLiteral("PrismWindow");
 var class_registered = false;
 
 // ── Popup-family native mapping (ContextMenu / Popup / CompletionPopup) — shared plumbing ────────────
-// The three "popup" controls (a right-click menu, a generic flyout, an autocomplete dropdown) share one
+// The "popup" controls (a right-click menu, a generic flyout, an autocomplete dropdown) share one
 // problem: an OS-owned SURFACE placed relative to an anchor, dismissed when the user's attention leaves
-// it. ContextMenu gets this for free — USER32's own `TrackPopupMenuEx` already owns a popup HWND + dismiss
-// + focus, so its mapping (`Window.showContextMenu` below) needs no shell of its own; it just builds an
-// HMENU cascade straight off the control's own `items`/`sub_items` (mirroring `Window.appendItems`'s
-// menu-bar builder) and cap-gates each leaf. win32 has no such generic "float a control" primitive, so
-// `Popup` and `CompletionPopup` share ONE hand-rolled owned `WS_POPUP` SHELL: one small window class
-// (`cls_popup_shell`), created once per control instance (cached in `Window.popup_shells`, keyed by the
-// control's pointer) and repositioned/reused on subsequent shows, torn down in `Window.deinit`. The
-// shell's own WndProc's only job is `WM_ACTIVATE(WA_INACTIVE)` → hide (the native analogue of the neutral
-// "outside-click closes" contract both controls document) plus forwarding a completion listbox's
-// `LBN_DBLCLK`; everything about WHAT is inside the shell differs (`Popup` realizes an arbitrary child
-// subtree into it; `CompletionPopup` creates one native LISTBOX) and lives in each control's own
-// `Window.show*` method.
+// it. They are NOT opened by a host calling a `show*` method any more — an entry in the tree's
+// `OverlayLayer` is what opens one, and `Window.reconcileOverlay` realizes it (01M28MT3F,
+// rendering-projections.md §3a); what follows is the machinery that reconcile calls.
+//
+// ContextMenu gets its surface for free — USER32's own `TrackPopupMenuEx` owns a popup HWND, dismiss and
+// focus — so it needs no shell: `runPendingOsMenu` builds an HMENU cascade straight off the control's own
+// `items`/`sub_items` (mirroring `Window.appendItems`'s menu-bar builder) and cap-gates each leaf.
+// win32 has no generic "float a control" primitive, so every other kind shares ONE hand-rolled owned
+// `WS_POPUP` SHELL: one small window class (`cls_popup_shell`), created once per control instance (cached
+// in `Window.popup_shells`, keyed by the control's pointer) and repositioned/reused on subsequent opens,
+// torn down in `Window.deinit`. The shell's WndProc handles the VIEW-originated closes (`WA_INACTIVE`,
+// Escape in an activating shell) and a completion listbox's `LBN_DBLCLK` choice — each of which runs the
+// control's own model step and then removes the ENTRY, never hides a window behind a still-open model.
+// What is INSIDE the shell differs by kind (an arbitrary child subtree realized by the main tree's rule;
+// one native LISTBOX for a completion popup) and lives in the per-kind realization step.
 
 const MAX_CM_ITEMS = 128; // a ContextMenu cascade's flat native command-id space (ALL depths share it —
 // TrackPopupMenu returns one flat id regardless of submenu nesting, same as the menu bar's `menu_cmds`).
+const MAX_CM_POPUPS = 64; // cascade popup HMENUs in one tracked menu (one per branch row, all depths)
 
 /// `id_map` entry: the original `Item` (for its label/action) paired with its EFFECTIVE cap — the result
 /// of walking `attenuateChildCap` down every enclosing cap-carrying `sub_items` branch from the root to
-/// this item (see `appendContextMenuItems`). `Window.showContextMenu` re-checks THIS cap (not the item's
-/// raw declared `.cap`) before firing, so the fail-safe recheck enforces the same membrane the graying did.
+/// this item (see `appendContextMenuItems`) — and WHERE it sits: the level HMENU that holds it and its
+/// row index within that level's `items`. The reconcile maps a chosen command id back through those two
+/// to the MODEL menu for that level and runs `ContextMenu.activate` there (§3a item 4: "a backend never
+/// re-implements a control's model step"); the effective cap is the fail-closed recheck that survives
+/// even when no model level was folded back.
 const IdEntry = struct {
     item: *const prism.ContextMenuItem,
     cap: prism.Cap,
+    owner: HMENU,
+    row: usize,
+};
+
+/// One cascade popup HMENU and where it hangs: the level that holds its branch row, and that row's index.
+/// `WM_INITMENUPOPUP` hands us only the popup being opened, so this is how the reconcile knows WHICH
+/// branch of WHICH model level the OS just entered (§3a item 7's cascade fold-back).
+const PopupSite = struct { popup: HMENU, owner: HMENU, row: usize };
+
+/// A tracked level: the native HMENU and the MODEL `ContextMenu` it projects. The root pair is recorded
+/// when the menu opens; each cascade level is recorded when `WM_INITMENUPOPUP` runs the model's own
+/// `openSubmenu` and a child appears in the layer.
+const MenuLevel = struct { hmenu: HMENU, cm: *prism.ContextMenu };
+
+/// Everything one `TrackPopupMenuEx` call needs to stay tied to its model while the OS owns the
+/// interaction. It lives on the stack frame that runs the modal loop and is published on the `Window`
+/// for that frame's duration, because `WM_MENUSELECT`/`WM_INITMENUPOPUP` arrive on the OWNER window's
+/// procedure DURING the blocking call — the reconcile has no other way to reach them.
+const OsMenuSession = struct {
+    root: *prism.ContextMenu,
+    id_map: [MAX_CM_ITEMS]?IdEntry = [_]?IdEntry{null} ** MAX_CM_ITEMS,
+    next_id: u16 = 1,
+    n_popups: usize = 0,
+    popups: [MAX_CM_POPUPS]PopupSite = undefined,
+    n_levels: usize = 0,
+    levels: [MAX_CM_POPUPS + 1]MenuLevel = undefined,
+
+    fn recordPopup(self: *OsMenuSession, popup: HMENU, owner: HMENU, row: usize) void {
+        if (self.n_popups >= self.popups.len) return; // a deeper cascade than we track: no fold-back for it
+        self.popups[self.n_popups] = .{ .popup = popup, .owner = owner, .row = row };
+        self.n_popups += 1;
+    }
+    fn siteOf(self: *const OsMenuSession, popup: HMENU) ?PopupSite {
+        for (self.popups[0..self.n_popups]) |p| if (p.popup == popup) return p;
+        return null;
+    }
+    fn recordLevel(self: *OsMenuSession, hmenu: HMENU, cm: *prism.ContextMenu) void {
+        for (self.levels[0..self.n_levels]) |*l| if (l.hmenu == hmenu) {
+            l.cm = cm; // a re-opened branch reuses its HMENU; re-point it at the (reused) model child
+            return;
+        };
+        if (self.n_levels >= self.levels.len) return;
+        self.levels[self.n_levels] = .{ .hmenu = hmenu, .cm = cm };
+        self.n_levels += 1;
+    }
+    fn levelOf(self: *const OsMenuSession, hmenu: HMENU) ?*prism.ContextMenu {
+        for (self.levels[0..self.n_levels]) |l| if (l.hmenu == hmenu) return l.cm;
+        return null;
+    }
 };
 
 /// Append a ContextMenu's `items` into `hmenu` (preorder), mirroring `Window.appendItems`'s menu-bar
@@ -1487,9 +1566,18 @@ const IdEntry = struct {
 /// gate) — closes the one path where an unauthorized branch's children could otherwise be *reached* in the
 /// native tree even though each child's own cap was still individually enforced.
 ///
-/// `id_map[id-1]` records the leaf's `Item` pointer + its EFFECTIVE cap (`IdEntry`) so
-/// `Window.showContextMenu` can map the chosen command id back to it and re-check the SAME attenuated cap
-/// before firing (fail-closed, mirroring `activate`).
+/// `session.id_map[id-1]` records the leaf's `Item` pointer, its EFFECTIVE cap and its SITE (level HMENU
+/// + row index) so the reconcile can map the chosen command id back to the model level and run
+/// `ContextMenu.activate` there, re-checking the SAME attenuated cap (fail-closed, mirroring `activate`).
+/// `session.popups` records each branch's popup HMENU against the row it hangs from, which is what
+/// `WM_INITMENUPOPUP` needs to fold an OS-opened cascade back into the model (§3a item 7).
+///
+/// **Native position index == model item index, by construction.** Exactly one native entry is appended
+/// per `Item`, separators included, in order — so `WM_MENUSELECT`'s position (which is all it gives for a
+/// branch row) indexes `items` directly. A label that fails `toWide` is appended with an EMPTY label
+/// rather than SKIPPED, which is what keeps that true: a skipped row used to shift every later row's
+/// position and command id relative to the model, silently mis-firing the cascade fold-back and (before
+/// it existed) leaving a hole in the id map.
 ///
 /// **Residual deviation from the cell/pixel path** (a genuine Win32 API limitation, not an oversight):
 /// `TrackPopupMenuEx` needs the complete `HMENU` cascade built before it can run, so the ENTIRE tree
@@ -1500,20 +1588,22 @@ const IdEntry = struct {
 /// individually cap-gated (`MF_GRAYED`) and re-checked on fire against its attenuated cap, this is a
 /// structural label-presence difference, not an authority or invocation gap.
 fn appendContextMenuItems(
+    session: *OsMenuSession,
     hmenu: HMENU,
     items: []const prism.ContextMenuItem,
     attenuate_against: ?prism.Cap,
     caps: prism.CapSet,
-    id_map: []?IdEntry,
-    next_id: *u16,
 ) !void {
     var buf: [256]u16 = undefined;
-    for (items) |*it| {
+    const empty = std.unicode.utf8ToUtf16LeStringLiteral("");
+    for (items, 0..) |*it, row| {
         if (it.menu_item.isSeparator()) {
             _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, null);
             continue;
         }
-        const label = toWide(&buf, it.menu_item.label) catch continue; // a bad label ⇒ skip this item
+        // A bad label still occupies its position (see the doc comment above): an empty entry, never a
+        // skipped one, so native position == model index at every level.
+        const label = toWide(&buf, it.menu_item.label) catch empty;
         // The membrane: attenuate this item's declared cap against its enclosing branch's effective cap
         // (null at the top level ⇒ used as-is, matching `activate`/`openSubmenu`'s root-item behavior).
         const effective_cap = if (attenuate_against) |parent_cap|
@@ -1522,24 +1612,25 @@ fn appendContextMenuItems(
             it.cap;
         if (it.isBranch()) {
             const popup = CreatePopupMenu() orelse return error.CreateMenuFailed;
+            session.recordPopup(popup, hmenu, row);
             if (it.sub_items.len > 0) {
                 // Cap-carrying path: recurse with THIS branch's own effective cap as the next parent, so
                 // the attenuation composes down arbitrarily deep nesting (same as `openSubmenu`'s chain).
-                try appendContextMenuItems(popup, it.sub_items, effective_cap, caps, id_map, next_id);
+                try appendContextMenuItems(session, popup, it.sub_items, effective_cap, caps);
             } else {
                 // Legacy cap-agnostic children: wrap each as a PUBLIC Item, exactly as `openSubmenu` does.
                 var wrapped: [prism.CTX_MAX_SUB_ITEMS]prism.ContextMenuItem = undefined;
                 const n = @min(it.menu_item.children.len, wrapped.len);
                 for (it.menu_item.children[0..n], 0..) |child_mi, i| wrapped[i] = .{ .menu_item = child_mi };
-                try appendContextMenuItems(popup, wrapped[0..n], null, caps, id_map, next_id);
+                try appendContextMenuItems(session, popup, wrapped[0..n], null, caps);
             }
             const branch_flags: UINT = MF_POPUP | MF_STRING | (if (caps.has(effective_cap)) 0 else MF_GRAYED);
             _ = AppendMenuW(hmenu, branch_flags, @intFromPtr(popup), label);
         } else {
-            if (@as(usize, next_id.*) - 1 >= id_map.len) return error.MenuFull;
-            const id = next_id.*;
-            id_map[id - 1] = .{ .item = it, .cap = effective_cap };
-            next_id.* += 1;
+            if (@as(usize, session.next_id) - 1 >= session.id_map.len) return error.MenuFull;
+            const id = session.next_id;
+            session.id_map[id - 1] = .{ .item = it, .cap = effective_cap, .owner = hmenu, .row = row };
+            session.next_id += 1;
             const flags: UINT = MF_STRING | (if (caps.has(effective_cap)) 0 else MF_GRAYED);
             _ = AppendMenuW(hmenu, flags, id, label);
         }
@@ -1552,13 +1643,26 @@ fn appendContextMenuItems(
 const PopupShellKind = enum { popup, completion };
 
 /// Per-shell state stashed at `GWLP_USERDATA` on the shell HWND — lets `popupShellProc` (which only ever
-/// gets an HWND from the OS) reach back to the concrete prism control to fire `hide()`/`on_accept`. Heap-
-/// allocated (one per shown Popup/CompletionPopup instance, via `page_allocator`), freed in `Window.deinit`.
+/// gets an HWND from the OS) reach back to the ENTRY it realizes and to the `Window` that owns the layer.
+/// Heap-allocated (one per shown Popup/CompletionPopup instance, via `page_allocator`), freed in
+/// `Window.deinit`.
 const PopupShellData = struct {
+    /// The window whose overlay layer this surface realizes an entry of. A view-originated close has to
+    /// reach the LAYER (§3a item 4), not just this HWND, and the OS hands the WndProc nothing but an HWND.
+    win: *Window,
+    /// The entry's control — the layer's identity for this surface (`OverlayLayer.remove` takes it).
+    control: *prism.Control,
     kind: PopupShellKind,
     popup: ?*prism.Popup = null, // set when kind == .popup
     completion: ?*prism.CompletionPopup = null, // set when kind == .completion
-    listbox_hwnd: HWND = null, // completion only: the native candidate-list child (routes LBN_DBLCLK/Enter)
+    listbox_hwnd: HWND = null, // completion only: the native candidate-list child (routes LBN_DBLCLK)
+    /// Does this shell take activation (§3a item 3)? False for every non-activating surface, which is
+    /// what `WM_MOUSEACTIVATE` answers `MA_NOACTIVATE` to.
+    activating: bool = false,
+    /// WM_CHAR delivers UTF-16 code units; a supplementary-plane char arrives as two messages. The high
+    /// half parks here until its partner folds both into one u21 — the same fold `Window.onChar` does for
+    /// the top-level window, kept per shell so two surfaces cannot interleave into each other's pair.
+    pending_high_surrogate: u16 = 0,
 };
 
 /// One open shell: the prism control it belongs to (the lookup key — `Popup.control`/`CompletionPopup.control`),
@@ -1566,6 +1670,14 @@ const PopupShellData = struct {
 /// message-loop filters don't need a GWLP_USERDATA round-trip for every lookup).
 const PopupShellEntry = struct { control: *prism.Control, hwnd: HWND, data: *PopupShellData };
 const MAX_POPUP_SHELLS = 16; // generous cap on concurrently-open Popup/CompletionPopup instances
+
+/// One surface this window currently holds for one overlay entry (§3a Invariants: "each surface is
+/// exactly one entry ... and no surface outlives its entry"). The reconcile diffs the held set against
+/// the layer; `realization` is what it opened, so a close knows which primitive to end.
+const ProjectedSurface = struct {
+    control: *prism.Control,
+    realization: overlay_plan.Realization,
+};
 
 const cls_popup_shell: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("prism_popup_shell");
 var popup_shell_class_registered = false;
@@ -1589,54 +1701,134 @@ fn popupShellDataFrom(hwnd: HWND) ?*PopupShellData {
     return @ptrFromInt(@as(usize, @bitCast(p)));
 }
 
-/// Hide `shell_hwnd` — the shared dismiss action for BOTH `WM_ACTIVATE(WA_INACTIVE)` (focus-loss) and an
-/// Escape keypress anywhere under the shell (see `Window.pumpUntilClosed`). Does NOT destroy the shell —
-/// it's reused on the next show. The controls keep no open flag to notify (open-state is overlay
-/// membership, 01M28TBWV); making this view-originated close a `layer.remove` is the overlay reconcile's
-/// job (01M28MT3F, rendering-projections.md §3a).
-fn dismissPopupShell(shell_hwnd: HWND, data: *PopupShellData) void {
-    _ = data;
-    _ = ShowWindow(shell_hwnd, SW_HIDE);
+/// A VIEW-originated close of the entry this shell realizes (§3a item 4, "dismissal runs through the
+/// model, both ways"): a shell losing activation, an Escape inside an activating shell. It removes the
+/// ENTRY from the layer; the reconcile that follows hides the HWND. The view never hides a surface whose
+/// entry is still in the layer, and a bare `remove` IS a whole close because open-state is overlay
+/// membership for every consumer (01M28TBWV; §3a Invariants) — there is no flag beside it to clear.
+///
+/// This REPLACES the old `dismissPopupShell` (which hid the window and left the model open, so a Repl
+/// went on routing every key to a popup nobody could see).
+fn viewCloseShell(data: *PopupShellData) void {
+    data.win.closeEntryFromView(data.control);
 }
 
-/// Accept the currently-selected row of a CompletionPopup shell's candidate LISTBOX (fires `on_accept`,
-/// sets `accepted`) and hide the shell. Shared by the shell's own `WM_COMMAND(LBN_DBLCLK)` handling and
-/// `Window.pumpUntilClosed`'s Enter-key interception (a plain LISTBOX fires no notification for Enter).
-fn acceptCompletionAndDismiss(shell_hwnd: HWND, data: *PopupShellData) void {
-    const cp = data.completion orelse return dismissPopupShell(shell_hwnd, data);
-    const lb = data.listbox_hwnd orelse return dismissPopupShell(shell_hwnd, data);
-    const sel = SendMessageW(lb, LB_GETCURSEL, 0, 0);
-    if (sel != CB_ERR) { // CB_ERR == LB_ERR (shared -1 "no selection" sentinel, already defined above)
-        const idx: usize = @intCast(sel);
-        if (idx < cp.candidates.len) {
-            if (cp.on_accept) |cb| cb(cp.ctx, cp.candidates[idx]);
-            cp.accepted = true;
-        }
-    }
-    _ = ShowWindow(shell_hwnd, SW_HIDE);
-}
-
-/// The popup shell's own WndProc: `WM_ACTIVATE(WA_INACTIVE)` (the shell lost activation — the user clicked
-/// elsewhere) dismisses it; `WM_COMMAND` with an `LBN_DBLCLK` notification (forwarded here from the child
-/// LISTBOX a CompletionPopup shell hosts) accepts the double-clicked candidate. Everything else defaults.
+/// The popup shell's own WndProc.
+///   * `WM_ACTIVATE(WA_INACTIVE)` — the shell lost activation (the user clicked elsewhere): a view close.
+///   * `WM_MOUSEACTIVATE` — a non-activating surface (§3a item 3) refuses foreground so it can never
+///     become a second key authority beside the model's; the click is still delivered.
+///   * `WM_COMMAND(LBN_DBLCLK)` from the candidate LISTBOX — a POINTER CHOICE in a completion popup:
+///     it drives the listbox's selection into the model and runs the control's OWN `accept()` (§3a item
+///     2), then closes through the layer. The backend no longer re-implements the accept.
+///   * `WM_KEYDOWN(VK_ESCAPE)` in an ACTIVATING shell — the OS gave this surface the keyboard, so Escape
+///     arrives here rather than at the top-level `routeKey`: a view close.
+/// Everything else defaults.
 fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
     switch (msg) {
         WM_ACTIVATE => {
             const state: u16 = @truncate(wparam & 0xFFFF);
             if (state == WA_INACTIVE) {
-                if (popupShellDataFrom(hwnd)) |d| dismissPopupShell(hwnd, d);
+                if (popupShellDataFrom(hwnd)) |d| viewCloseShell(d);
             }
             return 0;
+        },
+        WM_MOUSEACTIVATE => {
+            if (popupShellDataFrom(hwnd)) |d| {
+                if (!d.activating) return MA_NOACTIVATE;
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+        WM_KEYDOWN => {
+            if (popupShellDataFrom(hwnd)) |d| {
+                if (d.activating) {
+                    if (wparam == VK_ESCAPE) {
+                        viewCloseShell(d);
+                        return 0;
+                    }
+                    // Arrows generate no WM_CHAR, so map the VKs to the neutral `enix_term.Key` codes,
+                    // exactly as the top-level window does for its own owner-draw composites.
+                    const key: ?u21 = switch (wparam) {
+                        VK_UP => prism.enix_term.Key.up,
+                        VK_DOWN => prism.enix_term.Key.down,
+                        VK_LEFT => prism.enix_term.Key.left,
+                        VK_RIGHT => prism.enix_term.Key.right,
+                        else => null,
+                    };
+                    if (key) |k| {
+                        routeShellKey(d, k);
+                        return 0;
+                    }
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+        WM_CHAR => {
+            // §3a item 3's tail: a shell that ACTIVATED holds the keyboard, and a key its native children
+            // did not consume surfaces here. Route it to the ENTRY's own `on_key` — the one thing that
+            // makes an owner-draw composite inside an activating shell typeable, and the same dispatch
+            // the top-level window's `onChar` performs (a native child with focus gets its own WM_CHAR and
+            // never bubbles here, so the two authorities still partition rather than fight).
+            if (popupShellDataFrom(hwnd)) |d| {
+                if (d.activating) {
+                    if (shellFoldChar(d, @truncate(wparam))) |key| routeShellKey(d, key);
+                    return 0;
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         WM_COMMAND => {
             const notify: u16 = @truncate((wparam >> 16) & 0xFFFF);
             if (notify == LBN_DBLCLK) {
-                if (popupShellDataFrom(hwnd)) |d| acceptCompletionAndDismiss(hwnd, d);
+                if (popupShellDataFrom(hwnd)) |d| acceptCompletionChoice(d);
             }
             return 0;
         },
         else => return DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+/// One WM_CHAR code unit → a complete codepoint, or null while a surrogate pair is still half-delivered.
+/// Mirrors `Window.onChar`; an unpaired half is dropped (malformed input, nothing sane to route).
+fn shellFoldChar(data: *PopupShellData, cu: u16) ?u21 {
+    if (cu >= 0xD800 and cu <= 0xDBFF) {
+        data.pending_high_surrogate = cu;
+        return null;
+    }
+    if (cu >= 0xDC00 and cu <= 0xDFFF) {
+        const hi = data.pending_high_surrogate;
+        data.pending_high_surrogate = 0;
+        if (hi == 0) return null;
+        return 0x10000 + ((@as(u21, hi) - 0xD800) << 10) + (@as(u21, cu) - 0xDC00);
+    }
+    data.pending_high_surrogate = 0; // any non-surrogate voids a dangling high half
+    return cu;
+}
+
+/// Offer a key to the entry this shell realizes, then repaint it: an owner-draw composite hides its
+/// internals from `children()` (a Repl's embedded Console), so neither a root flag nor a subtree walk can
+/// see the keystroke's dirt — the same blindness `Window.routeKey` bridges by invalidating the known
+/// target. A repaint on an ignored key is a wasted blit, not a bug.
+fn routeShellKey(data: *PopupShellData, key: u21) void {
+    const c = data.control;
+    if (c.on_key) |h| _ = h(c, key);
+    _ = InvalidateRect(data.win.shellHwndFor(c), null, 1);
+}
+
+/// A pointer choice in a completion popup's LISTBOX: move the OS's selection into the model, then run
+/// the control's OWN `accept()` (which fires `on_accept` and latches `accepted`) and close through the
+/// layer. The backend supplies only the fact the OS knows — WHICH row the pointer landed on.
+fn acceptCompletionChoice(data: *PopupShellData) void {
+    const cp = data.completion orelse return viewCloseShell(data);
+    const lb = data.listbox_hwnd orelse return viewCloseShell(data);
+    const sel = SendMessageW(lb, LB_GETCURSEL, 0, 0);
+    if (sel != CB_ERR) { // CB_ERR == LB_ERR (shared -1 "no selection" sentinel, already defined above)
+        const idx: usize = @intCast(sel);
+        if (idx < cp.candidates.len) {
+            cp.selected = idx;
+            cp.accept(); // the control's own model step — never a backend copy of it (§3a Invariants)
+        }
+    }
+    viewCloseShell(data);
 }
 
 // ── MessageBox: the neutral modal mapped onto the OS modal (MessageBoxW) ─────────────────────────────
@@ -1862,12 +2054,32 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
         WM_INITMENUPOPUP => {
             // A popup menu (submenu) is about to be displayed. wparam = the popup's HMENU. Fire the
             // corresponding branch's on_open hook (a11y + binding notification — tells the ViewModel which
-            // menu branch just opened, e.g. announce(ctx, "menu: File opened")).
+            // menu branch just opened, e.g. announce(ctx, "menu: File opened")), and — when this is a
+            // TRACKED ContextMenu cascade — fold the OS's open into the MODEL (§3a item 7), so the
+            // semantic face shows the cascade the human sees.
             if (windowFromHwnd(hwnd)) |w| {
                 const popup: HMENU = @ptrFromInt(wparam);
                 w.onMenuOpen(popup);
+                w.onOsMenuPopup(popup);
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+        WM_MENUSELECT => {
+            // The OS moved a tracked menu's highlight; fold it back into `ContextMenu.highlight` (§3a
+            // item 7) — the semantic face reads the cursor from the MODEL.
+            if (windowFromHwnd(hwnd)) |w| {
+                const item: u16 = @truncate(wparam & 0xFFFF);
+                const flags: u16 = @truncate((wparam >> 16) & 0xFFFF);
+                w.onMenuSelect(item, flags, @ptrFromInt(@as(usize, @bitCast(lparam))));
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+        WM_PRISM_OPEN_OS_MENU => {
+            // §3a item 5: the reconcile marked an entry projected and POSTED this, so `TrackPopupMenuEx`
+            // enters its own modal loop from the top of the pump — never nested inside the handler, tick
+            // or C callback whose mutation asked for it.
+            if (windowFromHwnd(hwnd)) |w| w.runPendingOsMenu();
+            return 0;
         },
         WM_LBUTTONDOWN => {
             // Native-mode pointer routing (M1.5 native side): a click on the parent window's client area
@@ -1878,7 +2090,12 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             // native controls, the parent window itself). Caps set is empty — the native projection carries
             // no prism cap membrane; `invokeAction` enforces any per-action cap gate (Denied = no-op).
             if (windowFromHwnd(hwnd)) |w| {
-                if (w.root) |root| _ = coords.windowClick(root, coords.pointFromLParam(.host_px, lparam), .{});
+                const p = coords.pointFromLParam(.host_px, lparam);
+                // Light-dismiss FIRST (§3a item 4): a non-activating overlay surface never fires
+                // `WA_INACTIVE`, so a click that misses every open entry is what closes it — through
+                // the layer, never by hiding a window whose entry stays open.
+                w.onOutsideClick();
+                if (w.root) |root| _ = coords.windowClick(root, p, .{});
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
@@ -2574,16 +2791,16 @@ pub const Window = struct {
     haccel: HACCEL = null,
     accels: [MAX_ACCELS]ACCEL = undefined,
     n_accels: usize = 0,
-    // Popup-family shell registry (Popup/CompletionPopup's shared OWNED WS_POPUP window — see the
-    // "Popup-family native mapping" section below). Keyed by the owning control's pointer so `showPopup`/
-    // `showCompletionPopup` can reuse an already-created shell instead of leaking a fresh HWND on every
-    // show, and so `pumpUntilClosed`'s dismiss-key filter can find "does this HWND belong to an open
-    // shell". A shell's heap `PopupShellData` is freed when the shell is torn down (`deinit`).
+    // Popup-family shell CACHE (the shared OWNED WS_POPUP window — see the "Popup-family native mapping"
+    // section below). Keyed by the entry control's pointer so a re-opened entry reuses its shell instead
+    // of leaking a fresh HWND every time. This is a cache, NOT the open-state: what is open is the
+    // `overlay` layer's membership, and `surfaces` is what this window currently projects from it. A
+    // shell's heap `PopupShellData` is freed when the shell is torn down (`deinit`).
     n_popup_shells: usize = 0,
     popup_shells: [MAX_POPUP_SHELLS]PopupShellEntry = undefined,
     // Tooltip native mapping (win32 P3, tracker 01KXK2Q75) — the ONE shared TRACKING tooltip control
-    // (see the "Tooltip native mapping" section below). Lazily created on the first `showTooltip`;
-    // `tooltip_shown` lets `hideTooltip` no-op cheaply when nothing is currently tracked-active.
+    // (see the "Tooltip native mapping" section below). Lazily created by the reconcile's first
+    // `.tooltip` realization; `tooltip_shown` lets its close step no-op cheaply when nothing is tracked.
     tooltip_hwnd: HWND = null,
     tooltip_shown: bool = false,
     // Native-mode keyboard routing (the input half of the composite/owner-draw projection): a keypress on
@@ -2600,6 +2817,34 @@ pub const Window = struct {
     // networked app drains its sockets / runs its keepalive cadence here).
     on_tick: ?*const fn (?*anyopaque) void = null,
     tick_ctx: ?*anyopaque = null,
+
+    // ── The overlay reconcile (rendering-projections.md §3a; 01M28MT3F) ───────────────────────────────
+    /// The tree's `OverlayLayer` — the ONE source of open-state for every floating surface this window
+    /// shows, in BOTH directions: a push opens a surface, a `pop`/`remove`/`clear` closes it, and every
+    /// view-originated close (a menu cancel or choice, `WA_INACTIVE`, Escape in an activating shell) is
+    /// itself a `remove`. There is no second opening API — the old public `show*`/`hide*` are now the
+    /// reconcile's private realization steps. `null` ⇒ nothing floats (a host that never set a layer).
+    overlay: ?*prism.OverlayLayer = null,
+    /// This window's OWN last-seen value of the layer's change generation (`OverlayLayer.changedSince`).
+    /// Per consumer on purpose: a single read-and-cleared bit let the C ABI's headless `prism_tree_frame`
+    /// steal an open/close from a running loop, which then never drew it (01M28T85G RISK 10).
+    overlay_seen: u32 = 0,
+    /// The surfaces this window currently holds, one per non-subsumed entry — "each surface is exactly
+    /// one entry (a subsumed cascade child its root's), and no surface outlives its entry" (§3a
+    /// Invariants). The reconcile diffs this against the layer.
+    n_surfaces: usize = 0,
+    surfaces: [prism.MAX_OVERLAYS]ProjectedSurface = undefined,
+    /// An `.os_menu` entry marked projected whose `TrackPopupMenuEx` has been POSTED but not yet entered
+    /// (§3a item 5: modal entry is posted, never nested). A re-entrant `sync` sees the entry already
+    /// projected and does not post a second time.
+    pending_os_menu: ?*prism.Control = null,
+    /// The live `TrackPopupMenuEx` session, published for the duration of its blocking call so the
+    /// `WM_MENUSELECT`/`WM_INITMENUPOPUP` that arrive on THIS window during it can fold the OS's
+    /// highlight and cascade back into the model (§3a item 7).
+    menu_session: ?*OsMenuSession = null,
+    /// Re-entrancy guard: the reconcile runs from `sync`, which the OS menu's own modal loop re-enters
+    /// through the sync timer. One reconcile at a time.
+    reconciling: bool = false,
 
     /// Open a top-level window with the native title bar. `title` is the caption text; `width`/`height`
     /// are the outer window size in pixels. Shows the window; call `pumpUntilClosed` to run it.
@@ -2830,10 +3075,12 @@ pub const Window = struct {
         if (c.vtable.widget) |widgetFn| {
             const spec = widgetFn(c);
             // Popup-family kinds (ContextMenu/Popup/CompletionPopup) + Tooltip are NOT realized here:
-            // they're OWNED surfaces built/shown on demand by `showContextMenu`/`showPopup`/
-            // `showCompletionPopup`/`showTooltip` (host-triggered — a right-click, a dropdown-open, an
-            // autocomplete-trigger, a hover decision), not a fixed-class WS_CHILD widget the static tree
-            // walk creates at `present`-time. A host that embeds one of these directly in the static tree
+            // they're OWNED surfaces the OVERLAY RECONCILE creates for an entry pushed into the layer
+            // (`reconcileOverlay` → `realizeEntry`, rendering-projections.md §3a), not a fixed-class
+            // WS_CHILD widget the static tree walk creates at `present`-time. Note that the reconcile
+            // re-enters THIS function for a shell's CONTENTS (`showEntryShell`), where an ordinary
+            // control subtree does realize normally — it is the popup control itself that has no WS_CHILD
+            // form. A host that embeds one of these directly in the static tree
             // (unusual but not forbidden — they render/measure fine as ordinary cell/pixel controls
             // otherwise) gets a silent no-HWND no-op here, matching their neutral "hidden ⇒ no
             // children()/footprint" cell semantics; `mappedClass` never sees these kinds (see its own
@@ -3380,6 +3627,20 @@ pub const Window = struct {
     /// resize the widget is out of scope — the native widget keeps its arranged rect; a measure-affecting
     /// change should also `relayout`, a noted follow-on).
     pub fn sync(self: *Window) void {
+        // The overlay reconcile rides the SAME model→view fold (01M28MT3F, rendering-projections.md
+        // §3a item 1), gated on the layer's change generation read through this window's OWN last-seen
+        // value — the per-consumer signal every cell projection reads. `bounds` is published here for the
+        // same reason the terminal loops publish theirs: a control that opens an entry sizes and clamps
+        // it against the LIVE projection's surface, which under a native run is the client area in
+        // PIXELS (`ContextMenu.rectFor`, the Repl's completion popup, the C ABI's
+        // `prism_contextmenu_open` — c-abi.md §9b).
+        if (self.overlay) |layer| {
+            var rc: RECT = undefined;
+            _ = GetClientRect(self.hwnd, &rc);
+            const client = coords.sizeFromExtent(.host_px, rc.right - rc.left, rc.bottom - rc.top);
+            layer.bounds = .{ .w = client.w, .h = client.h };
+            if (layer.changedSince(&self.overlay_seen)) self.reconcileOverlay();
+        }
         for (self.widgets[0..self.n_widgets]) |e| {
             // An owner-draw composite re-rasterizes on a model change ANYWHERE in its subtree: a
             // `.visual` invalidate marks ONLY the touched node (control.zig — no upward spine walk),
@@ -3560,6 +3821,21 @@ pub const Window = struct {
     /// bridgeable (found live: typed text in the commlink win GUI stayed invisible until Enter
     /// dirtied the composite root). A repaint on an ignored key is a wasted DIB blit, not a bug.
     fn routeKey(self: *Window, key: u21) void {
+        // THE ONE KEY RULE, in every projection (§3a item 3; `OverlayLayer.routeKey`, `prism_tree_key`,
+        // both terminal loops through `prism.routeLoopKey`): the topmost entry with a wired `on_key`
+        // owns the keyboard EXCLUSIVELY — consumed or not, nothing behind it sees the key, so an open
+        // menu's Escape closes the menu and can never reach the ring or a quit path. A key-transparent
+        // entry (a Tooltip, the Repl's CompletionPopup) passes keys through to that owner, or, when no
+        // entry owns them, to the main tree's `FocusRing` — whose owner may drive the popup through its
+        // own API (Repl → CompletionPopup). The native projection REALIZES that rule here rather than
+        // replacing it; the non-activating surfaces (§3a item 3) are what keep it true, since an
+        // activating shell would take these keys before this function ever ran.
+        if (self.overlay) |layer| {
+            if (layer.routeKey(key) != null) {
+                self.sync(); // the owner may have moved a highlight or closed a level
+                return;
+            }
+        }
         const ring = self.focus_ring orelse return;
         _ = ring.handleKey(key);
         if (ring.focused()) |f| {
@@ -3949,36 +4225,301 @@ pub const Window = struct {
         _ = RedrawWindow(self.hwnd, null, null, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
     }
 
-    // ── Popup-family show/hide (ContextMenu / Popup / CompletionPopup) — see the module-level "Popup-
-    // family native mapping" section above for the shared shape this implements. ─────────────────────────
+    // ── The overlay reconcile (rendering-projections.md §3a, 01M28MT3F) ──────────────────────────────
+    // The native projection's answer to "what does a pushed overlay entry MEAN here". The cell
+    // projections composite the layer into their surface; this one cannot — its floating surfaces are OS
+    // objects, not pixels in the main surface — so it RECONCILES: one owned native surface per entry,
+    // realized by kind, with the layer as the one source of open-state in BOTH directions. The old
+    // host-imperative `show*`/`hide*` are now this reconcile's private realization steps, and nothing
+    // opens a native popup except by pushing an entry.
+    //
+    // The realization-by-kind, subsumption and activation DECISIONS live in `win32_overlay.zig` so they
+    // are host-testable (§3a's forces: "Native has no host-testable gate beyond the cross-build"); what
+    // follows is the USER32 half that acts on them.
 
-    /// Show `cm` as a native `TrackPopupMenuEx` cascade anchored at `cm.control.rect`'s top-left (CLIENT
-    /// coords of THIS window — the caller arranges `cm.control` via `ContextMenu.rectFor` + `.arrange`
-    /// exactly as the cell/pixel projections already require). `caps` cap-gates every leaf AND every branch
-    /// header (`MF_GRAYED`) against its EFFECTIVE cap — `attenuateChildCap` walked eagerly down the whole
-    /// `sub_items` tree at build time (see `appendContextMenuItems`), the native-path equivalent of the
-    /// cell/pixel `openSubmenu`'s per-open membrane. Blocks until the user picks an item or dismisses the
-    /// menu (TrackPopupMenu owns its own popup HWND, dismiss, and focus — no shell window needed here).
-    /// Fires the chosen leaf's action directly, re-checking its EFFECTIVE (attenuated) cap first — fail-
-    /// closed even if a grayed entry were somehow clicked, and enforcing the SAME cap the graying used
-    /// (not the item's raw declared `.cap`, which the membrane may have narrowed to `CTX_CAP_UNREACHABLE`).
-    pub fn showContextMenu(self: *Window, cm: *prism.ContextMenu, caps: prism.CapSet) void {
-        var pt = POINT{ .x = @intCast(cm.control.rect.x), .y = @intCast(cm.control.rect.y) };
-        _ = ClientToScreen(self.hwnd, &pt);
-        var id_map: [MAX_CM_ITEMS]?IdEntry = [_]?IdEntry{null} ** MAX_CM_ITEMS;
-        var next_id: u16 = 1;
+    /// Bind the layer this window projects. `runApp`'s `.native` arm forwards `Options.overlay` here,
+    /// exactly as the `.terminal` arms forward it to their loops.
+    pub fn setOverlay(self: *Window, layer: *prism.OverlayLayer) void {
+        self.overlay = layer;
+        self.overlay_seen = 0; // unseen ⇒ the first sync reconciles whatever is already open
+    }
+
+    /// The shell HWND realizing `control`, or null when it has none (an OS menu, the tooltip).
+    fn shellHwndFor(self: *Window, control: *const prism.Control) HWND {
+        const idx = self.popupShellEntryIdx(control) orelse return null;
+        return self.popup_shells[idx].hwnd;
+    }
+
+    /// Index into `surfaces` for `control`, or null.
+    fn surfaceIdx(self: *Window, control: *const prism.Control) ?usize {
+        for (self.surfaces[0..self.n_surfaces], 0..) |s, i| if (s.control == control) return i;
+        return null;
+    }
+
+    fn addSurface(self: *Window, control: *prism.Control, r: overlay_plan.Realization) void {
+        if (self.n_surfaces >= self.surfaces.len) return;
+        self.surfaces[self.n_surfaces] = .{ .control = control, .realization = r };
+        self.n_surfaces += 1;
+    }
+
+    fn dropSurfaceAt(self: *Window, i: usize) void {
+        var j = i;
+        while (j + 1 < self.n_surfaces) : (j += 1) self.surfaces[j] = self.surfaces[j + 1];
+        self.n_surfaces -= 1;
+    }
+
+    /// Fold the model → the view: bring the native surface set into agreement with the layer.
+    ///
+    /// Gated by the caller on `OverlayLayer.changedSince(&self.overlay_seen)` (see `sync`), the same
+    /// per-consumer generation read every cell projection makes. Runs where the window already folds
+    /// model → view, so an entry pushed from a click handler, a tick, or a C callback is realized on the
+    /// very next tick with no separate path.
+    ///
+    /// CLOSE FIRST, then open: a cascade child that became subsumed (its root was projected as one OS
+    /// menu) must lose its own surface before anything else is realized, and a surface whose entry left
+    /// the layer must never outlive it (§3a Invariants).
+    fn reconcileOverlay(self: *Window) void {
+        const layer = self.overlay orelse return;
+        if (self.reconciling) return; // the OS menu's modal loop re-enters `sync` through the timer
+        self.reconciling = true;
+        defer self.reconciling = false;
+
+        // 1. Close every surface the layer no longer wants (gone, or now subsumed).
+        var i: usize = 0;
+        while (i < self.n_surfaces) {
+            const s = self.surfaces[i];
+            const wanted = overlay_plan.desiredRealization(layer, s.control);
+            if (wanted != null and wanted.? == s.realization) {
+                i += 1;
+                continue;
+            }
+            self.endSurface(s);
+            self.dropSurfaceAt(i);
+        }
+
+        // 2. Open (or refresh) a surface for every entry that wants one, bottom-up so the last-pushed
+        //    entry ends up topmost — the layer's own z-order rule, lifted onto owned windows.
+        var e: usize = 0;
+        while (e < layer.count) : (e += 1) {
+            const entry = layer.entries[e];
+            const r = overlay_plan.realizationOf(layer, entry.control);
+            if (r == .subsumed) continue;
+            if (self.surfaceIdx(entry.control)) |idx| {
+                self.refreshSurface(self.surfaces[idx], entry);
+                continue;
+            }
+            if (self.realizeEntry(entry, r)) self.addSurface(entry.control, r);
+        }
+    }
+
+    /// End the native surface realizing `s`, because its entry left the layer (or was subsumed). A shell
+    /// hides and is KEPT for reuse; an OS menu's own modal loop is ended from outside it (`EndMenu`).
+    fn endSurface(self: *Window, s: ProjectedSurface) void {
+        switch (s.realization) {
+            .os_menu => {
+                if (self.pending_os_menu == s.control) self.pending_os_menu = null;
+                if (self.menu_session != null) _ = EndMenu();
+            },
+            .tooltip => self.hideTooltipSurface(),
+            .completion_shell, .shell => {
+                if (self.popupShellEntryIdx(s.control)) |idx| _ = ShowWindow(self.popup_shells[idx].hwnd, SW_HIDE);
+            },
+            .subsumed => {},
+        }
+    }
+
+    /// An entry that already has its surface: push whatever the model changed into it. The OS menu owns
+    /// its own view state while it is tracked (§3a item 2), so there is nothing to push there.
+    fn refreshSurface(self: *Window, s: ProjectedSurface, entry: prism.OverlayEntry) void {
+        switch (s.realization) {
+            .os_menu, .subsumed => {},
+            .tooltip => self.showTooltipSurface(entry) catch {},
+            .shell => self.repositionShell(entry),
+            .completion_shell => {
+                self.repositionShell(entry);
+                const cp: *prism.CompletionPopup = @fieldParentPtr("control", s.control);
+                if (self.popupShellEntryIdx(s.control)) |idx| {
+                    if (self.popup_shells[idx].data.listbox_hwnd) |lb| {
+                        _ = SendMessageW(lb, LB_RESETCONTENT, 0, 0);
+                        populateStrings(lb, LB_ADDSTRING, cp.candidates);
+                        if (cp.candidates.len > 0) {
+                            _ = SendMessageW(lb, LB_SETCURSEL, @min(cp.selected, cp.candidates.len - 1), 0);
+                        }
+                    }
+                }
+            },
+        }
+    }
+
+    /// Realize one entry as its native primitive. Returns true when a surface now exists for it (an
+    /// `.os_menu` counts from the moment it is marked projected — §3a item 5's posted entry).
+    fn realizeEntry(self: *Window, entry: prism.OverlayEntry, r: overlay_plan.Realization) bool {
+        switch (r) {
+            .subsumed => return false,
+            .os_menu => {
+                // ONE tracked menu at a time: `TrackPopupMenuEx` is modal and topmost by construction, so
+                // a second `.os_menu` entry is not realized now — it is left unprojected and the NEXT
+                // reconcile (after this menu closes) opens it. Recording a surface for it here instead
+                // would leave an entry marked projected with no OS object behind it.
+                if (self.pending_os_menu != null or self.menu_session != null) return false;
+                // §3a item 5: mark projected, POST, open from the top of the loop. Marking first is what
+                // makes a `sync` re-entered during the menu's own modal loop find the entry already
+                // projected instead of posting a second open.
+                self.pending_os_menu = entry.control;
+                if (PostMessageW(self.hwnd, WM_PRISM_OPEN_OS_MENU, 0, 0) == 0) {
+                    self.pending_os_menu = null;
+                    return false;
+                }
+                return true;
+            },
+            .tooltip => {
+                self.showTooltipSurface(entry) catch return false;
+                return true;
+            },
+            .completion_shell => {
+                const cp: *prism.CompletionPopup = @fieldParentPtr("control", entry.control);
+                self.showCompletionShell(cp, entry) catch return false;
+                return true;
+            },
+            .shell => {
+                self.showEntryShell(entry) catch return false;
+                return true;
+            },
+        }
+    }
+
+    /// A VIEW-originated close (§3a item 4): remove `control` from the layer, then reconcile so its
+    /// surface goes away in the SAME step. The view never hides a surface whose entry is still in the
+    /// layer; with no layer bound there is nothing that could have opened one.
+    fn closeEntryFromView(self: *Window, control: *prism.Control) void {
+        const layer = self.overlay orelse return;
+        _ = layer.remove(control);
+        _ = layer.changedSince(&self.overlay_seen); // this window IS the change's origin; don't re-see it
+        self.reconcileOverlay();
+    }
+
+    // ── The OS menu (`.context_menu` → TrackPopupMenuEx) ─────────────────────────────────────────────
+
+    /// Run the posted open (§3a item 5). Called from `WM_PRISM_OPEN_OS_MENU`, i.e. from the TOP of the
+    /// message loop — never nested inside the mutation that asked for it.
+    ///
+    /// The whole `sub_items` cascade is built as ONE OS object (the eager-attenuation build), so a
+    /// cascade child the model opens above it is subsumed rather than given a second surface. Every leaf
+    /// AND branch header is `MF_GRAYED` against its EFFECTIVE cap — `attenuateChildCap` walked eagerly
+    /// down the tree, the native equivalent of `openSubmenu`'s per-open membrane — using the menu's own
+    /// `invoke_caps`, the SAME cap-set its keyboard path presents (`ContextMenu.onKeyFn`), so the two
+    /// input paths into one control can never disagree about what is enabled.
+    ///
+    /// `TrackPopupMenuEx` BLOCKS in its own modal loop. While it does, this window's procedure keeps
+    /// receiving `WM_MENUSELECT`/`WM_INITMENUPOPUP`, which fold the OS-owned highlight and cascade back
+    /// into the model through `menu_session` (§3a item 7).
+    fn runPendingOsMenu(self: *Window) void {
+        const control = self.pending_os_menu orelse return;
+        self.pending_os_menu = null;
+        const layer = self.overlay orelse return;
+        if (!layer.contains(control)) return; // closed again before the post was delivered
+        const cm = overlay_plan.contextMenuOf(control) orelse return;
+        const entry = self.entryFor(control) orelse return;
+
         const hmenu = CreatePopupMenu() orelse return;
         defer _ = DestroyMenu(hmenu);
-        appendContextMenuItems(hmenu, cm.items, null, caps, &id_map, &next_id) catch return;
+        var session = OsMenuSession{ .root = cm };
+        session.recordLevel(hmenu, cm);
+        appendContextMenuItems(&session, hmenu, cm.items, null, cm.invoke_caps) catch return;
+
+        const pt = self.entryScreenOrigin(entry);
+        self.menu_session = &session;
         const flags: UINT = TPM_RETURNCMD | TPM_RIGHTBUTTON;
         const chosen = TrackPopupMenuEx(hmenu, flags, pt.x, pt.y, self.hwnd, null);
-        if (chosen <= 0) return; // cancelled / no selection
-        const idx: usize = @intCast(chosen - 1);
-        if (idx >= id_map.len) return;
-        const entry = id_map[idx] orelse return;
-        if (entry.cap == prism.CTX_CAP_UNREACHABLE) return; // fail-closed: an attenuated/forged child never fires (mirrors ContextMenu.activate)
-        if (!caps.has(entry.cap)) return; // defense in depth (MF_GRAYED already should have blocked the click) — checks the EFFECTIVE cap
+        self.menu_session = null;
+
+        // Whatever happened, the OS menu is gone: this is a VIEW close, so it runs the control's own
+        // model step and then leaves the layer — never a hidden window with an entry still open.
+        if (chosen > 0) self.fireOsMenuChoice(&session, @intCast(chosen - 1));
+        cm.closeCascade(); // the fired leaf's close, and the cancel's: every level leaves the layer
+        _ = layer.remove(control); // a cascade root whose `layer` was never recorded still closes
+        _ = layer.changedSince(&self.overlay_seen);
+        if (self.surfaceIdx(control)) |idx| self.dropSurfaceAt(idx);
+        self.reconcileOverlay();
+    }
+
+    /// Fire the chosen row THROUGH THE MODEL: point the level's own `ContextMenu` at the chosen row and
+    /// run `activate`, which re-checks the cap and fires the action exactly as the keyboard path does
+    /// (§3a: "a backend never re-implements a control's model step").
+    ///
+    /// The fallback — no model level was folded back for that HMENU, which happens only when the host
+    /// wired no `submenu` storage hook, so `WM_INITMENUPOPUP` had nothing to open — still fires the
+    /// action, and still through the SAME fail-closed recheck of the EFFECTIVE (attenuated) cap the
+    /// graying used, never the item's raw declared `.cap`.
+    fn fireOsMenuChoice(self: *Window, session: *OsMenuSession, idx: usize) void {
+        _ = self;
+        if (idx >= session.id_map.len) return;
+        const entry = session.id_map[idx] orelse return;
+        if (session.levelOf(entry.owner)) |cm| {
+            if (entry.row < cm.items.len) {
+                cm.highlight = entry.row;
+                _ = cm.activate(cm.invoke_caps);
+                return;
+            }
+        }
+        if (entry.cap == prism.CTX_CAP_UNREACHABLE) return; // fail-closed (mirrors ContextMenu.activate)
+        if (!session.root.invoke_caps.has(entry.cap)) return; // the EFFECTIVE cap, not the declared one
         if (entry.item.menu_item.action) |act| act(entry.item.menu_item.ctx);
+    }
+
+    /// `WM_MENUSELECT` while a tracked menu is up: the OS moved its highlight. Fold it back into the
+    /// model's `highlight` (§3a item 7) — the semantic face reads the cursor from the MODEL, so without
+    /// this it shows a stale row for the whole time the OS owns the menu.
+    fn onMenuSelect(self: *Window, item: u16, flags: u16, hmenu: HMENU) void {
+        const session = self.menu_session orelse return;
+        const cm = session.levelOf(hmenu) orelse return;
+        // A branch row reports its POSITION (there is no command id for a popup); a leaf reports its id.
+        // Both resolve to the same thing here because one native entry is appended per model item, in
+        // order (`appendContextMenuItems`).
+        const row: usize = if (flags & MF_POPUP != 0)
+            item
+        else blk: {
+            if (item == 0 or @as(usize, item) - 1 >= session.id_map.len) return;
+            const e = session.id_map[item - 1] orelse return;
+            break :blk e.row;
+        };
+        if (row >= cm.items.len or cm.highlight == row) return;
+        cm.highlight = row;
+        cm.control.invalidate(.visual); // the layer folds an entry's own invalidation into its generation
+    }
+
+    /// `WM_INITMENUPOPUP` while a tracked menu is up: the OS is opening a cascade level. Run the MODEL's
+    /// own submenu open for the branch it hangs from — the same `openSubmenu` the keyboard path runs
+    /// (`ContextMenu.submenu`, the host's storage hook) — so the semantic face shows the cascade the
+    /// human sees, anchored to its parent. The child is subsumed into this same OS object, so it gets no
+    /// surface of its own (`win32_overlay.hasLayerAncestor`).
+    ///
+    /// A host that wired no `submenu` hook gets no model child (the OS menu still works; the face just
+    /// cannot show that level) — the same limitation the keyboard path has always had.
+    fn onOsMenuPopup(self: *Window, popup: HMENU) void {
+        const session = self.menu_session orelse return;
+        const site = session.siteOf(popup) orelse return;
+        const parent = session.levelOf(site.owner) orelse return;
+        if (site.row >= parent.items.len) return;
+        parent.highlight = site.row;
+        const layer = self.overlay orelse return;
+        const before = layer.count;
+        // The control's OWN submenu-storage hook — literally what `ContextMenu.onKeyFn` calls for
+        // Right/Enter on a branch, so the OS-driven and keyboard-driven opens are one path.
+        const sm = parent.submenu orelse return;
+        if (!sm.open(sm.ctx, parent)) return;
+        if (layer.count <= before) return;
+        const child_control = layer.top() orelse return;
+        const child = overlay_plan.contextMenuOf(child_control) orelse return;
+        session.recordLevel(popup, child);
+        _ = layer.changedSince(&self.overlay_seen); // we ARE this change; don't re-reconcile on it
+    }
+
+    /// The entry record for `control`, or null when it is not in the layer.
+    fn entryFor(self: *Window, control: *const prism.Control) ?prism.OverlayEntry {
+        const layer = self.overlay orelse return null;
+        for (layer.entries[0..layer.count]) |e| if (e.control == control) return e;
+        return null;
     }
 
     /// Find the open shell (if any) belonging to `control` (a `Popup.control` or `CompletionPopup.control`
@@ -3990,32 +4531,89 @@ pub const Window = struct {
         return null;
     }
 
-    /// Move + resize + (re)show an already-created shell at `rect` (CLIENT coords of this window,
-    /// converted to screen coords here).
-    fn repositionPopupShell(self: *Window, hwnd: HWND, rect: prism.Rect) void {
-        var pt = POINT{ .x = @intCast(rect.x), .y = @intCast(rect.y) };
-        _ = ClientToScreen(self.hwnd, &pt);
-        _ = SetWindowPos(hwnd, HWND_TOP, pt.x, pt.y, @intCast(rect.w), @intCast(rect.h), 0);
-        _ = ShowWindow(hwnd, SW_SHOW);
+    // ── Placement: an entry's rect → screen (§3a item 6) ─────────────────────────────────────────────
+    // "Each entry's rect is in one named layout space; only the native projection composes island
+    // transforms" (§3a Invariants). An `Entry.anchor` names the control whose layout space its rect is
+    // in: null = the root's (client PIXELS here), otherwise the anchor's. The one case where those
+    // differ is an anchor INSIDE an owner-draw composite, whose subtree lays out in island CELLS at
+    // (0,0) while the composite's own rect stays its slot in window pixels — so a control that anchors
+    // an entry to itself (the Repl's completion popup) yields a rect in island cells.
+    //
+    // The composite's own `rect` is NOT the transform: it is relative to whatever HWND hosts the island
+    // (the window, a scroll host, another popup shell), so the island's HWND is the only thing that
+    // knows where it sits on screen. Composing island cells → island px → that HWND's screen origin is
+    // the whole reason this lives in the native projection alone; the cell projections have one space
+    // and ignore `anchor` entirely.
+
+    /// The island (owner-draw composite) `c` lives inside, with the realized HWND that hosts it — or
+    /// null when `c` is in the window's own host-pixel space.
+    fn islandHostOf(self: *Window, c: *const prism.Control) ?WidgetEntry {
+        var n: ?*const prism.Control = c;
+        while (n) |k| : (n = k.parent) {
+            if (!coords.isIsland(k)) continue;
+            for (self.widgets[0..self.n_widgets]) |e| {
+                if (e.owner_draw and e.control == k) return e;
+            }
+        }
+        return null;
     }
 
-    /// Create a fresh owned `WS_POPUP` shell at `rect` (CLIENT coords of this window), tagged with `data`
-    /// for the shell's own WndProc. Shown immediately (`SW_SHOW` — takes activation, so a later click
-    /// elsewhere fires the `WM_ACTIVATE(WA_INACTIVE)` dismiss; a flyout that must not steal focus on open
-    /// is a documented follow-on, not needed by either current caller).
-    fn createPopupShell(self: *Window, rect: prism.Rect, data: *PopupShellData) !HWND {
+    /// Where an entry's rect origin lands on SCREEN, and which HWND its size is measured against.
+    const EntryPlacement = struct { origin: POINT, size: prism.Size, host: HWND };
+
+    fn placeEntry(self: *Window, entry: prism.OverlayEntry) EntryPlacement {
+        var pt = POINT{ .x = @intCast(entry.rect.x), .y = @intCast(entry.rect.y) };
+        var size = prism.Size{ .w = entry.rect.w, .h = entry.rect.h };
+        var host = self.hwnd;
+        if (entry.anchor) |a| {
+            if (self.islandHostOf(a)) |island| {
+                // Island CELLS → island pixels, then that island HWND's own client→screen transform.
+                pt.x = @as(i32, entry.rect.x) * @as(i32, od_font.cell_w);
+                pt.y = @as(i32, entry.rect.y) * @as(i32, od_font.cell_h);
+                size = .{ .w = entry.rect.w *| od_font.cell_w, .h = entry.rect.h *| od_font.cell_h };
+                host = island.hwnd;
+            }
+        }
+        _ = ClientToScreen(host, &pt);
+        return .{ .origin = pt, .size = size, .host = host };
+    }
+
+    /// The screen point an entry anchors at — what `TrackPopupMenuEx` and the tooltip's track position
+    /// both want.
+    fn entryScreenOrigin(self: *Window, entry: prism.OverlayEntry) POINT {
+        return self.placeEntry(entry).origin;
+    }
+
+    /// Move + resize + (re)show an already-created shell at `entry`'s placement. `SW_SHOWNA` for a
+    /// non-activating surface (§3a item 3) — re-showing with `SW_SHOW` would hand it the foreground the
+    /// `WS_EX_NOACTIVATE` style exists to refuse.
+    fn repositionShell(self: *Window, entry: prism.OverlayEntry) void {
+        const idx = self.popupShellEntryIdx(entry.control) orelse return;
+        const e = self.popup_shells[idx];
+        const p = self.placeEntry(entry);
+        _ = SetWindowPos(e.hwnd, HWND_TOP, p.origin.x, p.origin.y, @intCast(p.size.w), @intCast(p.size.h), 0);
+        _ = ShowWindow(e.hwnd, if (e.data.activating) SW_SHOW else SW_SHOWNA);
+    }
+
+    /// Create a fresh owned `WS_POPUP` shell at `p`, tagged with `data` for the shell's own WndProc.
+    ///
+    /// ACTIVATION is the entry's, not the shell's (§3a item 3): a surface holding native focus targets
+    /// takes it, everything else is created `WS_EX_NOACTIVATE` and shown `SW_SHOWNA`, so it can never
+    /// become a second key authority beside the model's. A non-activating shell also never fires
+    /// `WM_ACTIVATE(WA_INACTIVE)`, which is why an outside click closes it through the main window's own
+    /// light-dismiss instead (`onOutsideClick`).
+    fn createPopupShell(self: *Window, p: EntryPlacement, data: *PopupShellData) !HWND {
         ensurePopupShellClassRegistered(self.hinst);
-        var pt = POINT{ .x = @intCast(rect.x), .y = @intCast(rect.y) };
-        _ = ClientToScreen(self.hwnd, &pt);
+        const ex_style: DWORD = WS_EX_TOOLWINDOW | (if (data.activating) 0 else WS_EX_NOACTIVATE);
         const hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW,
+            ex_style,
             cls_popup_shell,
             std.unicode.utf8ToUtf16LeStringLiteral(""),
             WS_POPUP | WS_BORDER,
-            pt.x,
-            pt.y,
-            @intCast(rect.w),
-            @intCast(rect.h),
+            p.origin.x,
+            p.origin.y,
+            @intCast(p.size.w),
+            @intCast(p.size.h),
             self.hwnd, // OWNER — WS_POPUP (not WS_CHILD) makes this an owned TOP-LEVEL window, not a child
             null,
             self.hinst,
@@ -4023,86 +4621,87 @@ pub const Window = struct {
         );
         if (hwnd == null) return error.CreateWindowFailed;
         _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, @bitCast(@intFromPtr(data)));
-        _ = ShowWindow(hwnd, SW_SHOW);
+        _ = ShowWindow(hwnd, if (data.activating) SW_SHOW else SW_SHOWNA);
         return hwnd;
     }
 
-    /// Show `popup` in its owned shell, anchored + sized to `rect` (CLIENT coords of this window — the
-    /// caller computes it via `Popup.rectFor` exactly as the cell/pixel path does). First show: creates
-    /// the shell, then RE-ARRANGES `popup.control` at a ZERO-origin rect the size of `rect` (so `child`'s
-    /// arranged rect lands in the shell's OWN local coordinate space, not this window's — the shell's
-    /// on-screen position already carries the anchor) before realizing `child` recursively into the shell
-    /// HWND (reusing the same "swap `self.hwnd` to a different parent for the duration" trick the rebar's
-    /// band children already use). A later show of the SAME instance just repositions + re-shows.
-    pub fn showPopup(self: *Window, popup: *prism.Popup, rect: prism.Rect) !void {
-        if (self.popupShellEntryIdx(&popup.control)) |idx| {
-            self.repositionPopupShell(self.popup_shells[idx].hwnd, rect);
-            return;
-        }
-        const data = try std.heap.page_allocator.create(PopupShellData);
-        errdefer std.heap.page_allocator.destroy(data);
-        data.* = .{ .kind = .popup, .popup = popup };
-        const hwnd = try self.createPopupShell(rect, data);
+    /// Register a freshly-created shell, or tear it down if the registry is full.
+    fn recordShell(self: *Window, control: *prism.Control, hwnd: HWND, data: *PopupShellData) !void {
         if (self.n_popup_shells >= self.popup_shells.len) {
             _ = DestroyWindow(hwnd);
             std.heap.page_allocator.destroy(data);
             return error.PopupShellFull;
         }
-        self.popup_shells[self.n_popup_shells] = .{ .control = &popup.control, .hwnd = hwnd, .data = data };
+        self.popup_shells[self.n_popup_shells] = .{ .control = control, .hwnd = hwnd, .data = data };
         self.n_popup_shells += 1;
-        // Arrange against the shell's TRUE client size (its OUTER size is `rect.w`×`rect.h`, but WS_BORDER
-        // eats a couple of non-client pixels — the same client/outer distinction `layoutTree` already
-        // handles for the main window via `GetClientRect`).
+    }
+
+    /// The shell's TRUE client size — its OUTER size is the placement's, but `WS_BORDER` eats a couple
+    /// of non-client pixels (the same client/outer distinction `layoutTree` draws for the main window).
+    fn shellClientSize(hwnd: HWND) prism.Size {
         var crc: RECT = undefined;
         _ = GetClientRect(hwnd, &crc);
-        const cw: u16 = @intCast(@max(0, crc.right - crc.left));
-        const ch: u16 = @intCast(@max(0, crc.bottom - crc.top));
-        _ = popup.control.measure(.{ .w = cw, .h = ch }, layoutPx(&self.measure_ctx));
-        popup.control.arrange(.{ .x = 0, .y = 0, .w = cw, .h = ch }); // shell-local — see doc above
+        return .{
+            .w = @intCast(@max(0, crc.right - crc.left)),
+            .h = @intCast(@max(0, crc.bottom - crc.top)),
+        };
+    }
+
+    /// Realize an overlay entry into the shared owned shell — §3a item 2's catch-all arm: "`.flyout_popup`
+    /// and every other control → the shell, the entry realized into it by the main tree's realize rule".
+    /// The entry's control (a `Popup`'s wrapper, or any control a host pushed directly) is RE-ARRANGED at
+    /// a ZERO-origin rect the size of the shell's client area, so its children land in the shell's own
+    /// coordinate space — the shell's on-screen position already carries the anchor — and then realized
+    /// recursively into the shell HWND (the "swap `self.hwnd` to a different parent for the duration"
+    /// trick the rebar's band children already use).
+    fn showEntryShell(self: *Window, entry: prism.OverlayEntry) !void {
+        if (self.popupShellEntryIdx(entry.control) != null) {
+            self.repositionShell(entry);
+            return;
+        }
+        const layer = self.overlay orelse return error.NoOverlay;
+        const data = try std.heap.page_allocator.create(PopupShellData);
+        errdefer std.heap.page_allocator.destroy(data);
+        // A `Popup` keeps its wrapped child; anything else realizes itself.
+        const is_popup = if (entry.control.vtable.widget) |w| w(entry.control).kind == .flyout_popup else false;
+        const popup: ?*prism.Popup = if (is_popup) @as(*prism.Popup, @fieldParentPtr("control", entry.control)) else null;
+        data.* = .{
+            .win = self,
+            .control = entry.control,
+            .kind = .popup,
+            .popup = popup,
+            .activating = overlay_plan.surfaceActivates(layer, entry.control),
+        };
+        const hwnd = try self.createPopupShell(self.placeEntry(entry), data);
+        try self.recordShell(entry.control, hwnd, data);
+
+        const client = shellClientSize(hwnd);
+        _ = entry.control.measure(client, layoutPx(&self.measure_ctx));
+        entry.control.arrange(.{ .x = 0, .y = 0, .w = client.w, .h = client.h }); // shell-local
         const saved_hwnd = self.hwnd;
         self.hwnd = hwnd;
-        self.realize(popup.child) catch {};
+        self.realize(if (popup) |p| p.child else entry.control) catch {};
         self.hwnd = saved_hwnd;
     }
 
-    /// Hide `popup`'s shell (if shown). Does not destroy it — a later `showPopup` reuses the same HWND.
-    pub fn hidePopup(self: *Window, popup: *prism.Popup) void {
-        if (self.popupShellEntryIdx(&popup.control)) |idx| _ = ShowWindow(self.popup_shells[idx].hwnd, SW_HIDE);
-    }
-
-    /// Show `cp` in the SAME shell kind `showPopup` uses, but hosting a native LISTBOX (populated from
-    /// `cp.candidates`/`cp.selected`) instead of realizing an arbitrary child. `rect` is CLIENT coords of
-    /// this window (from `CompletionPopup.rectFor`). A later show of the same instance repositions +
-    /// repopulates the listbox (candidates may have changed between shows — e.g. a REPL's live filter).
-    pub fn showCompletionPopup(self: *Window, cp: *prism.CompletionPopup, rect: prism.Rect) !void {
-        cp.show();
-        if (self.popupShellEntryIdx(&cp.control)) |idx| {
-            const e = self.popup_shells[idx];
-            self.repositionPopupShell(e.hwnd, rect);
-            if (e.data.listbox_hwnd) |lb| {
-                _ = SendMessageW(lb, LB_RESETCONTENT, 0, 0);
-                populateStrings(lb, LB_ADDSTRING, cp.candidates);
-                if (cp.candidates.len > 0) _ = SendMessageW(lb, LB_SETCURSEL, @min(cp.selected, cp.candidates.len - 1), 0);
-            }
+    /// Realize a `.completion_list` entry: the SAME shell kind, hosting a native LISTBOX populated from
+    /// `candidates`/`selected`, and NON-ACTIVATING (§3a item 2). The non-activating half is the whole
+    /// point: the rejected "activating CompletionPopup shell" made the LISTBOX a second key authority
+    /// beside `Repl.onKey`, so Escape and Enter bypassed the model and needed message-pump intercepts to
+    /// patch back. Here the popup is key-transparent, its owner drives it, and a POINTER choice runs the
+    /// control's own `accept` (`acceptCompletionChoice`).
+    fn showCompletionShell(self: *Window, cp: *prism.CompletionPopup, entry: prism.OverlayEntry) !void {
+        if (self.popupShellEntryIdx(&cp.control) != null) {
+            self.refreshSurface(.{ .control = &cp.control, .realization = .completion_shell }, entry);
             return;
         }
         const data = try std.heap.page_allocator.create(PopupShellData);
         errdefer std.heap.page_allocator.destroy(data);
-        data.* = .{ .kind = .completion, .completion = cp };
-        const hwnd = try self.createPopupShell(rect, data);
-        if (self.n_popup_shells >= self.popup_shells.len) {
-            _ = DestroyWindow(hwnd);
-            std.heap.page_allocator.destroy(data);
-            return error.PopupShellFull;
-        }
-        self.popup_shells[self.n_popup_shells] = .{ .control = &cp.control, .hwnd = hwnd, .data = data };
-        self.n_popup_shells += 1;
-        // Size the listbox to the shell's TRUE client area (its OUTER size is `rect.w`×`rect.h`; WS_BORDER
-        // eats a couple of non-client pixels — see the matching comment in `showPopup`).
-        var crc: RECT = undefined;
-        _ = GetClientRect(hwnd, &crc);
-        const cw: i32 = @max(0, crc.right - crc.left);
-        const ch: i32 = @max(0, crc.bottom - crc.top);
+        data.* = .{ .win = self, .control = &cp.control, .kind = .completion, .completion = cp, .activating = false };
+        const hwnd = try self.createPopupShell(self.placeEntry(entry), data);
+        try self.recordShell(&cp.control, hwnd, data);
+
+        const client = shellClientSize(hwnd);
         const listbox = CreateWindowExW(
             0,
             cls_listbox,
@@ -4110,8 +4709,8 @@ pub const Window = struct {
             WS_CHILD | WS_VISIBLE | LBS_NOTIFY,
             0,
             0,
-            cw,
-            ch,
+            @intCast(client.w),
+            @intCast(client.h),
             hwnd,
             null,
             self.hinst,
@@ -4125,17 +4724,12 @@ pub const Window = struct {
         }
     }
 
-    /// Hide `cp`'s shell (if shown). Does not destroy it — a later `showCompletionPopup` reuses the HWND.
-    pub fn hideCompletionPopup(self: *Window, cp: *prism.CompletionPopup) void {
-        if (self.popupShellEntryIdx(&cp.control)) |idx| _ = ShowWindow(self.popup_shells[idx].hwnd, SW_HIDE);
-    }
-
     // ── Tooltip native mapping (win32 P3, tracker 01KXK2Q75) — see `win32_tooltip.zig`'s module doc for
     // the TRACK-mode scope-fence rationale (no backend hover/mouse-move plumbing needed or added). ONE
     // shared TOOLTIPS_CLASS control services every `Tooltip` instance shown through this Window (ordinary
-    // win32 tooltip usage never shows more than one tip at a time); `showTooltip`/`hideTooltip` are
-    // HOST-TRIGGERED (exactly like `showPopup`/`showContextMenu`) — the caller decides when a tip should
-    // appear (its own hover loop, a focus event, anything) and calls these at that moment. ─────────────────
+    // win32 tooltip usage never shows more than one tip at a time). WHEN a tip appears is no longer a
+    // host call: it is a `.tooltip` entry's presence in the overlay layer, and the reconcile's
+    // `showTooltipSurface`/`hideTooltipSurface` are its realization steps (§3a item 2). ─────────────────
 
     /// The one shared tracking tool's stable identity (`TOOLINFOW.uId`) — must be the SAME value across
     /// every `TTM_ADDTOOLW`/`TTM_TRACKACTIVATE`/`TTM_TRACKPOSITION`/`TTM_UPDATETIPTEXTW` call for it.
@@ -4167,28 +4761,27 @@ pub const Window = struct {
         return hwnd;
     }
 
-    /// Show `tip` (its `.text`) tracked at `rect`'s top-left (CLIENT coords of THIS window — the caller
-    /// computes it via `Tooltip.rectFor` exactly as the cell/pixel projections already require, mirroring
-    /// `showPopup`/`showContextMenu`'s existing convention). Updates the shared tool's text
-    /// (`TTM_UPDATETIPTEXTW`), repositions it (`TTM_TRACKPOSITION`, SCREEN coords), then activates it
-    /// (`TTM_TRACKACTIVATE` TRUE). A later call (same or a different `Tooltip`) repositions + re-texts the
-    /// SAME shared tool — only one tip is ever shown at a time, matching ordinary tooltip usage.
-    pub fn showTooltip(self: *Window, tip: *const prism.Tooltip, rect: prism.Rect) !void {
+    /// Realize a `.tooltip` entry on the shared tracking tool: update its text (`TTM_UPDATETIPTEXTW`),
+    /// track it to the entry's screen position (`TTM_TRACKPOSITION`) and activate it
+    /// (`TTM_TRACKACTIVATE` TRUE). Non-activating by construction — a tooltip control never takes focus.
+    /// One tip at a time, matching ordinary tooltip usage; a second `.tooltip` entry retargets the same
+    /// tool rather than creating a second one.
+    fn showTooltipSurface(self: *Window, entry: prism.OverlayEntry) !void {
+        const tip: *const prism.Tooltip = @fieldParentPtr("control", @as(*const prism.Control, entry.control));
         const hwnd = try self.ensureTooltipCreated();
         var buf: [512]u16 = undefined;
         const wide = try toWide(&buf, tip.text);
         var ti = win32_tooltip.trackToolInfo(self.hwnd, TOOLTIP_TOOL_ID, wide);
         _ = SendMessageW(hwnd, win32_tooltip.TTM_UPDATETIPTEXTW, 0, @bitCast(@intFromPtr(&ti)));
-        var pt = POINT{ .x = rect.x, .y = rect.y };
-        _ = ClientToScreen(self.hwnd, &pt);
+        const pt = self.entryScreenOrigin(entry);
         _ = SendMessageW(hwnd, win32_tooltip.TTM_TRACKPOSITION, 0, makeLong(pt.x, pt.y));
         _ = SendMessageW(hwnd, win32_tooltip.TTM_TRACKACTIVATE, 1, @bitCast(@intFromPtr(&ti)));
         self.tooltip_shown = true;
     }
 
-    /// Deactivate the shared tracking tool (`TTM_TRACKACTIVATE` FALSE). No-op if nothing is currently
-    /// shown or the tooltip control was never created (nothing to hide).
-    pub fn hideTooltip(self: *Window) void {
+    /// Deactivate the shared tracking tool (`TTM_TRACKACTIVATE` FALSE) — the reconcile's close step for
+    /// a `.tooltip` entry. No-op if nothing is currently shown or the control was never created.
+    fn hideTooltipSurface(self: *Window) void {
         if (!self.tooltip_shown) return;
         const hwnd = self.tooltip_hwnd orelse return;
         var ti = win32_tooltip.trackToolInfo(self.hwnd, TOOLTIP_TOOL_ID, std.unicode.utf8ToUtf16LeStringLiteral(""));
@@ -4196,22 +4789,33 @@ pub const Window = struct {
         self.tooltip_shown = false;
     }
 
-    /// Does `hwnd` belong to (or lie inside) an open popup shell? Used by `pumpUntilClosed`'s Escape
-    /// filter — Escape must dismiss the shell no matter which native child inside it has focus.
-    fn popupShellContaining(self: *Window, hwnd: HWND) ?usize {
-        for (self.popup_shells[0..self.n_popup_shells], 0..) |e, i| {
-            if (e.hwnd == hwnd or IsChild(e.hwnd, hwnd) != 0) return i;
+    /// A click that landed on the MAIN window's client area while surfaces are open. A non-activating
+    /// surface never loses activation (it never had any), so `WM_ACTIVATE(WA_INACTIVE)` cannot be its
+    /// light-dismiss: this is. Every non-activating entry leaves the layer — a view close through the
+    /// model, exactly like the activating shells' `WA_INACTIVE` path.
+    ///
+    /// It needs no hit test, and MUST not do one. An owned popup shell is a top-level window: a click
+    /// inside it goes to ITS HWND (MA_NOACTIVATE still delivers the click), so the main window's
+    /// `WM_LBUTTONDOWN` arriving at all already means the point missed every surface. Hit-testing the
+    /// layer here would also be a coordinate-space error — an island-anchored entry's rect is in island
+    /// CELLS while this point is host PIXELS, the confusion `win32_coords.zig` exists to make
+    /// unrepresentable (§3a item 6).
+    fn onOutsideClick(self: *Window) void {
+        const layer = self.overlay orelse return;
+        if (layer.isEmpty()) return;
+        // Collect first, then close: `closeEntryFromView` reconciles, which compacts `surfaces` underneath
+        // an in-place walk.
+        var doomed: [prism.MAX_OVERLAYS]*prism.Control = undefined;
+        var n: usize = 0;
+        for (self.surfaces[0..self.n_surfaces]) |s| {
+            if (s.realization == .os_menu) continue; // the OS menu owns its own dismiss
+            const activating = if (self.popupShellEntryIdx(s.control)) |idx| self.popup_shells[idx].data.activating else false;
+            if (activating) continue; // its own WA_INACTIVE handles it
+            if (n >= doomed.len) break;
+            doomed[n] = s.control;
+            n += 1;
         }
-        return null;
-    }
-
-    /// Is `hwnd` specifically a CompletionPopup shell's candidate LISTBOX? (Narrower than
-    /// `popupShellContaining` — Enter accepts only a completion popup, never a generic Popup's child.)
-    fn completionListboxShell(self: *Window, hwnd: HWND) ?usize {
-        for (self.popup_shells[0..self.n_popup_shells], 0..) |e, i| {
-            if (e.data.kind == .completion and e.data.listbox_hwnd == hwnd) return i;
-        }
-        return null;
+        for (doomed[0..n]) |c| self.closeEntryFromView(c);
     }
 
     /// Run the standard message loop until the window is closed (WM_QUIT). Blocks. If a menu accelerator
@@ -4233,17 +4837,16 @@ pub const Window = struct {
     pub fn pumpUntilClosed(self: *Window) void {
         var msg: MSG = undefined;
         while (GetMessageW(&msg, null, 0, 0) > 0) {
-            // Popup-family dismiss/accept keys, intercepted HERE (not via a per-HWND subclass — this
-            // codebase deliberately avoids subclassing standard controls) because Escape must dismiss a
-            // shell regardless of which native child inside it has focus, and a plain LISTBOX fires no
-            // notification for Enter at all.
-            if (msg.message == WM_KEYDOWN and msg.wParam == VK_ESCAPE) {
-                if (self.popupShellContaining(msg.hwnd)) |idx| {
-                    const e = self.popup_shells[idx];
-                    dismissPopupShell(e.hwnd, e.data);
-                    continue;
-                }
-            }
+            // NO popup Escape/Enter intercepts here any more (01M28MT3F, §3a item 4). They existed
+            // because the shells were an independent key authority: an ACTIVATING CompletionPopup shell
+            // took the keyboard, so Escape and Enter reached the LISTBOX instead of `Repl.onKey`, and
+            // the pump had to snatch them back and re-implement dismiss + accept. §3a rejects that shape
+            // outright — the completion shell is now non-activating and key-transparent, the model's key
+            // owner keeps the keyboard (`routeKey`), and an activating shell handles its own Escape as a
+            // view close in `popupShellProc`. Both intercepts, and the backend-side accept/hide they
+            // needed, are gone rather than kept "just in case": a second path into a close is exactly how
+            // model and view drift.
+            //
             // PgUp/PgDn page a log (01KZZ6HWB, focus-aware since 01KZZK04P): scrolling is pure VIEW
             // state the native EDIT already owns, so no control-model plumbing. Route by FOCUS first —
             // `msg.hwnd` IS the focused HWND receiving this WM_KEYDOWN, so if it's itself a realized
@@ -4269,11 +4872,6 @@ pub const Window = struct {
                 }
             }
             if (msg.message == WM_KEYDOWN and msg.wParam == VK_RETURN) {
-                if (self.completionListboxShell(msg.hwnd)) |idx| {
-                    const e = self.popup_shells[idx];
-                    acceptCompletionAndDismiss(e.hwnd, e.data);
-                    continue;
-                }
                 // Enter on a focused native EDIT (01KZYVNDZ — the prompt-line contract): the OS has
                 // owned the EDIT's live text since realize (the backend's model→HWND push is one-way),
                 // so first read the native text BACK into the model (`Control.set_text`), then

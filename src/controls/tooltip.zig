@@ -16,11 +16,12 @@
 //! **Glyph tiers**: a real box frame on cp437/unicode, ASCII `+ - |` on ascii7. Theme: `hover` border
 //! token (it reads as the hover affordance), `fg` text on the `bg` field.
 //! **Native mapping**: `widget` returns `.tooltip` (a discoverability tag only — see
-//! `core.WidgetKind.tooltip`'s doc comment). The win32 backend's `showTooltip`/`hideTooltip` take
-//! `*Tooltip` directly and drive a SHARED `TOOLTIPS_CLASS` control in TRACKING mode (`TTF_TRACK` +
+//! `core.WidgetKind.tooltip`'s doc comment). The win32 backend's overlay reconcile realizes a `.tooltip`
+//! entry onto a SHARED `TOOLTIPS_CLASS` control in TRACKING mode (`TTF_TRACK` +
 //! `TTM_TRACKACTIVATE`/`TTM_TRACKPOSITION` — see `win32_tooltip.zig`'s module doc for why TRACK mode: it
-//! is HOST-TRIGGERED, matching the trigger contract documented above, without needing the backend to own
-//! continuous mouse tracking, which win32.zig does not have (tracker 01KXK2Q75)).
+//! needs no backend-owned continuous mouse tracking, which win32.zig does not have, tracker 01KXK2Q75).
+//! WHEN a tip shows is the same trigger contract documented above, expressed as the entry's presence in
+//! the layer; the tooltip is non-activating and key-transparent, as it is in every projection.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -115,8 +116,8 @@ pub const Tooltip = struct {
         return self.text;
     }
 
-    /// `.tooltip`-kind descriptor with no payload — the win32 backend's `showTooltip` reads `text`
-    /// directly off `*Tooltip` (the `.statusbar`/`.context_menu` kinds' `@fieldParentPtr` cast-back is the
+    /// `.tooltip`-kind descriptor with no payload — the win32 reconcile casts back to `*Tooltip` and
+    /// reads `text` off it (the `.statusbar`/`.context_menu` kinds' `@fieldParentPtr` cast-back is the
     /// existing precedent for this shape). Present only so `vtable.widget != null` is a discoverable,
     /// host-testable "has a native mapping" contract, matching every other mapped control.
     fn widgetFn(c: *const Control) core.NativeWidget {

@@ -506,6 +506,46 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
   rendering has a test that can fail — verified red by temporarily breaking the CapSet field name and the
   same-tree check, then reverted. Gate: `zig build test` 22/22 steps, 1690/1690 tests (was 1683 — the 7
   new tests), `x86_64-windows-gnu` cross-build clean.
+- **The native projection reconciles `tree.overlay` into owned OS surfaces — the layer is its one
+  open-state source, in both directions** (01M28MT3F; `rendering-projections.md` §3a, `c-abi.md` §9b).
+  Under `.native` a pushed entry used to be invisible: ContextMenu/CompletionPopup were opened by a host
+  calling `Window.showContextMenu`/`showPopup`/`showCompletionPopup`/`showTooltip`, so a C ABI caller
+  (which has no `Window`), an agent opening a menu by verb, and a Repl whose popup seam was wired all got
+  nothing on screen — while the Repl went on routing every key to a popup nobody could see. `runNative`
+  now forwards `Options.overlay` and `Window.sync` reconciles the native surface set against it, gated on
+  the layer's change generation read through the window's OWN last-seen value. The `show*`/`hide*` pair is
+  gone as a public API: realization is by kind (§3a item 2) — `.context_menu` → one `TrackPopupMenuEx`
+  over the whole `sub_items` cascade, `.completion_list` → the non-activating LISTBOX shell, `.tooltip` →
+  the tracking tooltip, everything else → an owned shell realized by the main tree's own realize rule.
+  A cascade child opened above a natively-projected root is **subsumed into that root's OS object, by
+  LINEAGE recorded at open** (`ContextMenu.parent_menu`), never by stack position — the shortcut that
+  breaks the moment anything is pushed between a parent and its child. Keys are the one rule every
+  projection shares: `Window.routeKey` offers `OverlayLayer.routeKey` first, and the surfaces that must
+  not become a second key authority are created `WS_EX_NOACTIVATE` + shown `SW_SHOWNA` and answer
+  `MA_NOACTIVATE` (§3a item 3). Dismissal runs through the model both ways: a model close ends the
+  surface (`EndMenu` for a tracked menu), and every view close — a menu cancel or choice, `WA_INACTIVE`,
+  an outside click on a non-activating surface, Escape in an activating shell — runs the control's own
+  model step and then `layer.remove`s the entry. `TrackPopupMenuEx` is entered from a POSTED
+  `WM_APP`-range message with the entry marked projected first, so the modal loop is never nested in the
+  mutation that asked for it and a re-entrant `sync` finds it already projected (§3a item 5). Placement
+  composes island cells → island px → that island HWND's screen origin from `Entry.anchor` (§3a item 6);
+  the cell projections ignore the field. The OS's own view state folds back into the model (§3a item 7):
+  `WM_MENUSELECT` → `ContextMenu.highlight`, `WM_INITMENUPOPUP` → the control's own `submenu` hook (the
+  same open the keyboard runs), so the semantic face never shows a stale cursor or misses a cascade the
+  human sees; a chosen row fires by pointing `highlight` at it and running `activate`, so native and
+  keyboard are one model step. C ABI: the native window publishes its client PIXELS as
+  `OverlayLayer.bounds` every sync, which is what makes `prism_contextmenu_open` work under a native run;
+  `prism_c.h`'s `prism_control_rect` comment now says "the active projection's layout unit" instead of
+  "(cells)". **Deleted, not kept:** `acceptCompletionAndDismiss` and `dismissPopupShell`'s re-implemented
+  accept/hide, and the `pumpUntilClosed` Escape/Enter shell intercepts they needed — patches for the
+  activating completion shell §3a rejects outright. **Defect fixed on the way:** a ContextMenu item whose
+  label failed `toWide` was SKIPPED, shifting every later row's native position and command id relative to
+  the model; it now occupies its position with an empty label, which is what lets `WM_MENUSELECT`'s
+  position index address `items` directly. New host-testable module `src/backends/win32_overlay.zig` (the
+  reconcile's decision half — win32.zig is `@compileError`-guarded, so nothing inside it can be asserted
+  on the host), wired into `zig build test` beside `win32_theme`/`win32_coords`. Gate: `zig build test`
+  (incl. `cabi-check`) 1693/1693, `x86_64-windows-gnu` cross-build clean, `zig fmt --check` clean. NOT
+  verified on a real Windows session — §3a keeps its `[candidate]` tag until 01KYPBMPZ runs it there.
 
 ## 2026-09-06
 

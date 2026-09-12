@@ -22,12 +22,15 @@
 //! **Semantic face**: `role = .group` (a container; the child carries the interactive roles).
 //! **Native mapping**: `widget` returns `.flyout_popup` (a discoverability tag only — the child subtree is
 //! arbitrary, so it isn't scalar `NativeWidget` payload; see `core.WidgetKind.flyout_popup`'s doc comment).
-//! The win32 backend's `showPopup` takes `*Popup` directly: it creates (or reuses) an OWNED `WS_POPUP`
-//! shell window at `control.rect` (already anchored + sized by `rectFor` in whatever unit the active
-//! `LayoutContext` uses — pixels in native mode), realizes `child` recursively INTO that shell (reusing
-//! the same "swap `self.hwnd` to a different parent for the duration of a sub-realize" trick the rebar's
-//! band children already use), and dismisses the shell on focus loss (`WM_ACTIVATE(WA_INACTIVE)`) — the
-//! native analogue of the neutral outside-click contract above. `CompletionPopup` shares this same shell.
+//! The win32 backend's overlay reconcile realizes a `.flyout_popup` entry into an OWNED `WS_POPUP` shell
+//! at the entry's rect (anchored + sized by `rectFor` in whatever unit the active `LayoutContext` uses —
+//! pixels in native mode), realizing `child` recursively INTO that shell (reusing the same "swap
+//! `self.hwnd` to a different parent for the duration of a sub-realize" trick the rebar's band children
+//! already use). Dismiss is the neutral outside-click contract above, routed through the layer: focus
+//! loss (`WM_ACTIVATE(WA_INACTIVE)`) for a shell that took activation, an outside click on the main
+//! window for one that did not, and either way the ENTRY leaves the layer rather than the window being
+//! hidden behind a still-open model (rendering-projections.md §3a item 4). `CompletionPopup` shares the
+//! same shell.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -133,8 +136,8 @@ pub const Popup = struct {
 
     /// Native-widget mapping (win32 owned `WS_POPUP` shell, see the file doc comment). A bare
     /// `.flyout_popup`-kind descriptor with no payload — the wrapped `child` is an arbitrary subtree, not
-    /// scalar data a generic descriptor can carry; the win32 backend's `showPopup` takes `*Popup` directly
-    /// and reaches `child` off it. Present only so `vtable.widget != null` is discoverable/host-testable.
+    /// scalar data a generic descriptor can carry; the win32 reconcile casts back to `*Popup` and reaches
+    /// `child` off it. Present only so `vtable.widget != null` is discoverable/host-testable.
     fn widgetFn(c: *const Control) core.NativeWidget {
         _ = c;
         return .{ .kind = .flyout_popup };
