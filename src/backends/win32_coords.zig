@@ -22,7 +22,7 @@ const BitmapFont = prism.framebuffer.BitmapFont;
 
 pub const Space = enum {
     /// Client pixels of the HWND a realized tree is laid out in: the main window (`layoutTree`) or a
-    /// popup shell (`showPopup`). `layoutPx` is its unit. Every control outside an island is here.
+    /// popup shell (`showEntryShell`). `layoutPx` is its unit. Every control outside an island is here.
     host_px,
     /// Client pixels of one owner-draw island's HWND, origin at its top-left. The HWND is sized to the
     /// composite's host slot.

@@ -32,11 +32,13 @@
 //! **Semantic face**: `role = .listbox` (an interactive selection list).
 //! **Native mapping**: `widget` returns `.completion_list` carrying `items`/`selected` (the existing
 //! `NativeWidget` list fields — see `core.WidgetKind.completion_list`'s doc comment). The win32 backend's
-//! `showCompletionPopup` shares the SAME owned `WS_POPUP` shell `Popup`'s `.flyout_popup` mapping uses, but
-//! hosts a native `LISTBOX` child (populated from `candidates`/`selected`) instead of realizing an
-//! arbitrary child subtree. Accepts on `LBN_DBLCLK` (the listbox forwards it to the shell as `WM_COMMAND`)
-//! or Enter (intercepted in the message loop — a plain `LISTBOX` fires no notification for Enter); dismiss
-//! on focus loss reuses the shell's shared `WM_ACTIVATE(WA_INACTIVE)` handling.
+//! overlay reconcile realizes a `.completion_list` entry into the SAME owned `WS_POPUP` shell the
+//! `.flyout_popup` mapping uses, but hosting a native `LISTBOX` child (populated from
+//! `candidates`/`selected`) instead of an arbitrary child subtree, and NON-ACTIVATING: the popup is
+//! key-transparent in every projection, so Escape and Enter reach its OWNER (a Repl), never a shell that
+//! took the keyboard away from the model (rendering-projections.md §3a items 2/3, which reject the
+//! activating shell that used to need message-pump Escape/Enter intercepts). A POINTER choice
+//! (`LBN_DBLCLK`) runs this control's own `accept`; every close is the entry leaving the layer.
 
 const std = @import("std");
 const core = @import("../core/core.zig");

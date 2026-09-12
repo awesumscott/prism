@@ -16,12 +16,13 @@
 //! But the common tooltip control exposes a SECOND, orthogonal mode: `TTF_TRACK` + `TTM_TRACKACTIVATE`/
 //! `TTM_TRACKPOSITION` (MSDN "Tooltip Controls" §Tracking tooltips; commctrl.h). In this mode the APP
 //! decides exactly when to show/hide/reposition the tip — NO mouse-move relay, NO subclassing, NO overlay
-//! HWND system required at all. That is EXACTLY the shape `showContextMenu`/`showPopup`/
-//! `showCompletionPopup` already use (a `Window.showXxx`/`hideXxx` pair the host calls at a moment of its
-//! own choosing — win32.zig's "Popup-family native mapping" section), and it is EXACTLY the trigger model
+//! HWND system required at all. That is EXACTLY the shape the whole popup family uses (win32.zig's
+//! "Popup-family native mapping" section): a surface opened and closed on a decision made elsewhere —
+//! today, a `.tooltip` entry's presence in the tree's `OverlayLayer`, which the overlay reconcile
+//! realizes onto this control (rendering-projections.md §3a item 2). And it is EXACTLY the trigger model
 //! `tooltip.zig`'s own doc comment already assigns: "the TRIGGER... rides the host's pointerMove/
 //! sem_state.hovered loop". TRACK mode is the mapping that fits the ALREADY-DOCUMENTED contract without
-//! inventing new backend hover plumbing — so `showTooltip`/`hideTooltip` (win32.zig) build on this file's
+//! inventing new backend hover plumbing — so the reconcile's tooltip realization steps build on this file's
 //! pure TRACK-mode `TOOLINFOW` builder, and the hover-SUBCLASS mode stays the recorded successor's job
 //! once/if the prerequisite overlay-HWND design slice lands (`TTF_SUBCLASS`/`TTF_IDISHWND` constants are
 //! transcribed below too, for that successor, but nothing here builds a subclass-mode tool).
@@ -155,7 +156,7 @@ test "trackToolInfo: carries the caller's hwndOwner, uId, and text pointer throu
 }
 
 test "trackToolInfo: identical hwndOwner/uId across two calls (add-time vs. update-time parity)" {
-    // showTooltip re-derives a fresh TOOLINFOW on every call (add, update-text, track-activate); TTM_*
+    // The tooltip realization step re-derives a fresh TOOLINFOW per call (add, update-text, activate); TTM_*
     // matches tools by (hwnd, uId), so two builds for the SAME logical tool must agree on both, even
     // though the text (and thus lpszText) differs between an initial ADDTOOL and a later UPDATETIPTEXT.
     var dummy: u8 = 0;

@@ -333,9 +333,11 @@ test "surfaceActivates: only a shell holding native focus targets takes activati
 
     try testing.expect(surfaceActivates(&layer, &with_focus.control));
     try testing.expect(!surfaceActivates(&layer, &no_focus.control));
-    // The completion LISTBOX is a native focus target, and the shell STILL must not activate — the
-    // rejected "activating CompletionPopup shell" is exactly this case, so the rule is by realization,
-    // not by what the subtree happens to contain.
+    // A completion shell is non-activating BY REALIZATION and never by inspection. Its LISTBOX is a real
+    // native focus target, but the backend creates it — it is not in the model subtree at all — so an
+    // implementation that reasoned "it holds a focus target, therefore activate" (the rejected
+    // "activating CompletionPopup shell", which needed message-pump Escape/Enter intercepts to claw the
+    // keys back from the OS) would be a hardcoded `true` here. That is what this row is red against.
     try testing.expect(!surfaceActivates(&layer, &cp.control));
     try testing.expect(!surfaceActivates(&layer, &tip.control));
 }

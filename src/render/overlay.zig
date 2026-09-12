@@ -529,6 +529,47 @@ test "OverlayLayer.contains: membership is open-state" {
     try testing.expect(!layer.contains(&a.control));
 }
 
+test "the cell projections IGNORE an entry's anchor: the same rect composites identically with and without one (rendering-projections.md §3a item 6)" {
+    // `Entry.anchor` names the control whose LAYOUT SPACE the rect is in. The cell projections have ONE
+    // space, so the field is pure metadata to them — only the native projection composes an island's
+    // transform from it. A composite that translated by the anchor would make a Repl's popup land in a
+    // different place here than in the headless seam; this pins that it cannot.
+    const saved = core.glyphs.mode;
+    core.glyphs.force(.ascii7);
+    defer core.glyphs.mode = saved;
+
+    var anchor_ctl = TextBlock.init("anchor");
+    _ = anchor_ctl.control.measure(.{ .w = 6, .h = 1 }, core.layout.cell);
+    anchor_ctl.control.arrange(.{ .x = 5, .y = 3, .w = 6, .h = 1 }); // far from the entry's own rect
+
+    const rect = Rect{ .x = 1, .y = 1, .w = 3, .h = 1 };
+    var unanchored = TextBlock.init("POP");
+    var anchored = TextBlock.init("POP");
+
+    var s_plain = try Surface.init(testing.allocator, 12, 4);
+    defer s_plain.deinit(testing.allocator);
+    var layer_plain = OverlayLayer{};
+    _ = try layer_plain.push(&unanchored.control, rect, null);
+    layer_plain.render(&s_plain, core.layout.cell);
+
+    var s_anchored = try Surface.init(testing.allocator, 12, 4);
+    defer s_anchored.deinit(testing.allocator);
+    var layer_anchored = OverlayLayer{};
+    _ = try layer_anchored.push(&anchored.control, rect, &anchor_ctl.control);
+    layer_anchored.render(&s_anchored, core.layout.cell);
+
+    var y: u16 = 0;
+    while (y < 4) : (y += 1) {
+        var x: u16 = 0;
+        while (x < 12) : (x += 1) {
+            try testing.expectEqualStrings(s_plain.at(x, y).glyph(), s_anchored.at(x, y).glyph());
+        }
+    }
+    // …and the entry still landed at its own rect, not the anchor's.
+    try testing.expectEqual(@as(u16, 1), anchored.control.rect.x);
+    try testing.expectEqual(@as(u16, 1), anchored.control.rect.y);
+}
+
 test "OverlayLayer: zero-size entry renders nothing and contains nothing" {
     var tb = TextBlock.init("ghost");
     var layer = OverlayLayer{};
