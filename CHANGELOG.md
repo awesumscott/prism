@@ -407,6 +407,44 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
     unit-fast` host units 7538/7542 (4 skipped) with `user/compositor_sem_store.zig`'s one-wire-shape-behind
     test given the same `pre_version` row (its `current` literal gains the version byte).
 
+- **CompletionPopup and Tooltip get real semantic faces — 01M28TCAF's forest reaches open overlay
+  entries, but these two controls' OWN faces were empty** (01M296F5M). `CompletionPopup` used
+  `children = core.noopChildren`: an open popup projected as a bare `list` with no candidates and no
+  selection. It now derives a `.listitem` stub per candidate (name = the candidate text,
+  `sem_state.selected` on the cursor row) at the popup's current address on every walk, exactly as
+  `ContextMenu.deriveSemFace` does — bounded to a new `MAX_SEM_ITEMS`/`SEM_NAMES_CAP` pair (the surplus
+  past the bound dropped from the FACE only; the visual render is unaffected, still scrolling through
+  every candidate). No row ever carries `focused`: the popup is key-transparent, so `selected` is the
+  only cursor marker it needs. **Never-clamp-silently at the Repl seam**: `CompletionPopup.semFaceFits`
+  mirrors `ContextMenu.semFaceFits`, and `repl.zig`'s Tab handling now calls it on the committed
+  candidate list — an over-long list is discarded WHOLE (as if `on_candidates` had returned nothing)
+  rather than opening a popup whose face would silently truncate while the visual list kept scrolling,
+  the same rule ContextMenu's own C-ABI construction path already follows (c-abi.md §9b/Invariants).
+  The file doc's `role = .listbox` claim was also wrong (prism has no such `Role` — `.listbox` is
+  `core.WidgetKind`'s native-mapping tag, a different enum); fixed to `.list`.
+  `Tooltip` had `role = .label, name = ""` — a shown tooltip projected as an unnamed label. **Decision:
+  `name` derives from `text` at every projection walk, not author-set once at construction.** A new
+  `Control.VTable.semanticName` hook (the sibling of the existing `semanticValue` hook, same "read live,
+  never a stored copy to go stale" shape) lets `semantic/projection.zig`'s `open()` visitor prefer it
+  over the plain `name` field; `Tooltip.semanticName` returns `self.text`. Argument: a live Tooltip is
+  ONE instance a host reuses and re-texts per hovered target with no setter (`win32_tooltip.zig`'s
+  `showTooltip` already "re-derives a fresh TOOLINFOW on every call (add, update-text, track-activate)"
+  for exactly this reason) — an author-set `name` copied once at `init` would go stale the instant a
+  host wrote a new `.text` into an existing instance, the same baked-in-value bug class 01M28T85G's
+  ContextMenu fix closed for `children()`. **Rejected: a `setText` method that also writes `name`.**
+  Every existing/future caller (the win32 backend, a Zig host) would have to remember to route through
+  it instead of the plain field `renderFn`/`paintFn` already read live, reopening the exact
+  two-sources-of-truth drift this fix exists to close — and nothing forces that discipline the way a
+  vtable hook, consulted unconditionally by the one projection walk, does.
+  Tests (each red against the pre-change behavior): N candidates project N `.listitem` rows with the
+  right one selected and the cursor's move re-selects the right row; a `MAX_SEM_ITEMS + 10`-candidate
+  list is bounded to `MAX_SEM_ITEMS` rows in the face while `candidates.len` itself is untouched; no
+  popup row ever carries `focused`; the Repl's Tab refuses that same over-long list whole (popup stays
+  closed, `candidates` stays empty); a Tooltip's `semanticName` tracks an in-place `.text` rewrite with
+  no render pass in between, proven both as a direct hook call and end-to-end through `semanticView`.
+  Gate: `zig build test` (incl. `cabi-check`) 1690/1690, `x86_64-windows-gnu` cross-build clean
+  (`prism_c.dll` built).
+
 ## 2026-09-06
 
 - **Review-fallout #3 — the tail review's five bugs, over the C ABI** (01M1TAHM6C; c-abi.md §2, §4, §6).

@@ -389,6 +389,16 @@ pub const Control = struct {
         /// `widget`/`.edit`: Calendar and Stepper have NO native-widget mapping at all, so this is the
         /// only channel their current value reaches the semantic wire through.
         semanticValue: ?*const fn (*const Control) SemanticValue = null,
+        /// The control's semantic `name`, read live at every projection walk instead of the plain `name`
+        /// field — the SAME "no stored copy to go stale" shape `semanticValue` uses, for a control whose
+        /// displayed identity derives from ANOTHER field a host mutates directly with no setter (Tooltip's
+        /// `text`: the win32 backend's `showTooltip` re-derives a fresh native tooltip "on every call (add,
+        /// update-text, track-activate)" because one `*Tooltip` is reused and re-texted per hovered target
+        /// — an author-set `name` copied once at construction would go stale the moment that happened,
+        /// exactly the class of baked-in-value bug 01M28T85G's ContextMenu fix closed for `children()`).
+        /// `null` (default) ⇒ the plain `name` field, unchanged for every other control — most controls'
+        /// name is author-set once and never drifts from what it was constructed with.
+        semanticName: ?*const fn (*const Control) []const u8 = null,
         /// Owner-draw opt-in for the native (USER32) backend. A COMPOSITE control draws its own cells but
         /// has NO native-widget mapping (`widget == null`): in native mode the backend would otherwise leave
         /// it BLANK. Setting `owner_draw = true` tells the backend to give it a pixel child window painted by

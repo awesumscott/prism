@@ -385,6 +385,19 @@ the trampoline has no way to find its node — and pushes a Zig caller into glob
   borrowed. "Open" is the popup's membership in `tree.overlay` and nothing else (the rule the cascade
   follows below), so every close — the Repl's own, an unwire, a host's generic `prism_tree_overlay_pop`
   — is a whole close, and the Repl never routes keys to a popup that is no longer there.
+- **CompletionPopup's own semantic face (01M296F5M).** Each candidate projects as a `.listitem` stub
+  (name = the candidate, `selected` on the cursor row), derived fresh at the popup's current address on
+  every walk exactly as `ContextMenu.deriveSemFace` is (bounded to `CompletionPopup.MAX_SEM_ITEMS`, the
+  surplus dropped from the FACE only — the visual render still scrolls through every candidate). §4a's
+  sink itself keeps NO count or byte cap (unchanged — that invariant is about the sink's own growable
+  storage), but this Repl seam is where the never-clamp-silently rule bites anyway: `repl.zig`'s Tab
+  handling calls `CompletionPopup.semFaceFits` on the committed candidate list and, on a list too long
+  for the face, discards it WHOLE — as if `on_candidates` had returned nothing — rather than opening a
+  popup whose a11y projection would silently show only the first `MAX_SEM_ITEMS` rows while the visual
+  popup scrolled through all of them. The same shape as ContextMenu's own C-ABI construction path
+  refusing (`PRISM_ERR_ARG`) an over-long item list instead of dropping the surplus quietly; here there
+  is no synchronous C-caller status to carry the refusal (the sink fires deep inside the Repl's own key
+  handling), so it reuses §4a's existing all-or-nothing discard the same way a failed push already does.
 - A FOCUSED Repl is offered Tab before the FocusRing cycles focus (`Control.wants_tab`), so both
   completion seams work through `prism_tree_key` and in `prism_tree_run`; it declines Tab (and focus moves
   on) when neither seam has anything to do. The popup opens below the input row when it fits the layer's

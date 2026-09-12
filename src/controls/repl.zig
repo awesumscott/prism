@@ -402,7 +402,15 @@ pub fn ReplTyped(
                             const p = self.popup orelse return true;
                             const layer = self.popup_layer orelse return true;
                             if (candidates_opt) |candidates| {
-                                if (candidates.len > 0) {
+                                // Refuse (never silently truncate the semantic face) a candidate list
+                                // longer than CompletionPopup's own bounded a11y projection can hold:
+                                // c-abi.md's Invariants ("never a silent clamp") + §9b (ContextMenu's own
+                                // C-ABI construction path refusing an over-long item list) generalize to
+                                // this seam. The whole list is discarded -- exactly as if `on_candidates`
+                                // had returned nothing -- rather than shown with a silently face-truncated
+                                // a11y projection while the visual popup scrolls through all of it
+                                // (completion_popup.zig's `semFaceFits` doc).
+                                if (candidates.len > 0 and CompletionPopup.semFaceFits(candidates)) {
                                     // Update the candidates slice and show the popup.
                                     p.candidates = candidates;
                                     p.ctx = self;
@@ -413,7 +421,7 @@ pub fn ReplTyped(
                                     return true; // consumed
                                 }
                             }
-                            return true; // Tab consumed by the popup seam even with no candidates
+                            return true; // Tab consumed by the popup seam even with no candidates (or an over-long list refused)
                         }
                     }
                     // ── suffix seam ───────────────────────────────────────────────────────────────
@@ -793,6 +801,34 @@ test "Repl popup seam: Tab with no candidates does not open popup" {
     _ = r.control.on_key.?(&r.control, '\t'); // Tab: candidates = null → no show
     try testing.expect(!r.isPopupOpen());
     try testing.expectEqual(@as(usize, 0), layer.count);
+}
+
+// A candidate list one past CompletionPopup.MAX_SEM_ITEMS — static storage (the popup borrows
+// candidates as caller-owned, so this must outlive the callback, like `popup_test_candidates` above).
+// The count is what this test exercises, not the content, so every slot is the same literal.
+const too_many_candidates: [completion_popup_mod.MAX_SEM_ITEMS + 1][]const u8 = [_][]const u8{"c"} ** (completion_popup_mod.MAX_SEM_ITEMS + 1);
+
+fn tooManyCandidatesFn(_: *Control, prefix: []const u8, _: ?*anyopaque) ?[]const []const u8 {
+    _ = prefix;
+    return &too_many_candidates;
+}
+
+test "Repl popup seam: an over-long candidate list is refused whole -- never a silently face-truncated popup (01M296F5M)" {
+    var r = TestRepl.init();
+    var popup = CompletionPopup.init(&.{});
+    var layer = OverlayLayer{};
+
+    r.popup = &popup;
+    r.popup_layer = &layer;
+    r.on_candidates = tooManyCandidatesFn; // returns MAX_SEM_ITEMS + 1 candidates
+
+    _ = r.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 8 });
+    // Tab: an over-long list is discarded whole (never-clamp-silently), exactly as if `on_candidates`
+    // had returned null — the popup never opens, and `popup.candidates` is untouched (still empty).
+    _ = r.control.on_key.?(&r.control, '\t');
+    try testing.expect(!r.isPopupOpen());
+    try testing.expectEqual(@as(usize, 0), layer.count);
+    try testing.expectEqual(@as(usize, 0), popup.candidates.len);
 }
 
 test "Repl popup seam: keys routed to popup while open; Enter accepts + replaces input" {

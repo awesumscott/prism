@@ -29,7 +29,22 @@
 //! and keeps it in view (mirroring the `scrollToCursor` idiom in `TableView`). Wrap-around (bottom→top or
 //! top→bottom) resets the offset to follow the cursor to whichever end it landed on.
 //!
-//! **Semantic face**: `role = .listbox` (an interactive selection list).
+//! **Semantic face**: `role = .list` (prism has no `.listbox` role — that name is `core.WidgetKind`'s
+//! NATIVE-mapping tag, a different enum; `List`/`ContextMenu` are also `.list`). Each candidate projects
+//! as a `.listitem` child stub — name = the candidate string, `sem_state.selected` on the cursor row —
+//! derived at the popup's CURRENT address on every `children()` walk, the same "never bake in an
+//! address" shape `ContextMenu.deriveSemFace` uses (01M28T85G BUG 6), bounded to `MAX_SEM_ITEMS`
+//! non-surplus rows: a candidate list longer than that is dropped from the FACE past the bound (the
+//! visual render is unaffected — it scrolls through every candidate regardless). No row ever carries
+//! `focused`: the popup is KEY-TRANSPARENT (the file doc above, "Key-transparent") — the Repl that
+//! opened it keeps the keys the whole time a popup floats over it (focus-model.md "The forest"), so
+//! `selected` is the only cursor marker a row needs. `CompletionPopup.semFaceFits` is the same
+//! never-clamp-silently check `ContextMenu.semFaceFits` is (c-abi.md Invariants): the Repl's popup seam
+//! (`repl.zig`'s Tab handling) calls it and REFUSES (discards the whole candidate list, as if none were
+//! returned) rather than accept a list whose face would be silently truncated — the boundary a host's
+//! `on_candidates` callback crosses must not let a silent drop the raw Zig API tolerates reach it
+//! unnoticed, exactly as ContextMenu's own C-ABI construction path already refuses an over-long item
+//! list instead of dropping the surplus quietly.
 //! **Native mapping**: `widget` returns `.completion_list` carrying `items`/`selected` (the existing
 //! `NativeWidget` list fields — see `core.WidgetKind.completion_list`'s doc comment). The win32 backend's
 //! `showCompletionPopup` shares the SAME owned `WS_POPUP` shell `Popup`'s `.flyout_popup` mapping uses, but
@@ -60,6 +75,33 @@ const box = box_chrome.box;
 /// Default maximum visible rows (without scrolling). A follow-on may expose this as a field.
 pub const DEFAULT_MAX_VISIBLE: u16 = 8;
 
+/// Maximum non-surplus candidates exposed in the semantic face (the visual render is unbounded — it
+/// scrolls through every candidate via `max_visible`/`scroll_offset` regardless). Mirrors
+/// `ContextMenu.MAX_SEM_ITEMS`'s role for this control's own bounded scratch storage.
+pub const MAX_SEM_ITEMS: usize = 64;
+
+/// Name-arena capacity (bytes of candidate text across one popup's face). Mirrors
+/// `ContextMenu.SEM_NAMES_CAP`'s sizing (`MAX_SEM_ITEMS * 64`).
+pub const SEM_NAMES_CAP: usize = MAX_SEM_ITEMS * 64;
+
+/// A dummy vtable for semantic-stub Control nodes (no layout/render; children() → &.{}) — identical in
+/// shape to `context_menu.zig`'s own (each file owns its copy; these are leaf stubs the projection only
+/// calls `children` on).
+const stub_vtable = Control.VTable{
+    .measure = stubMeasure,
+    .arrange = stubArrange,
+    .render = stubRender,
+    .children = stubChildren,
+};
+fn stubMeasure(_: *Control, _: Size, _: core.LayoutContext) Size {
+    return .{};
+}
+fn stubArrange(_: *Control, _: Rect) void {}
+fn stubRender(_: *const Control, _: *Surface) void {}
+fn stubChildren(_: *const Control) []const *Control {
+    return &.{};
+}
+
 pub const CompletionPopup = struct {
     control: Control,
     /// The candidate strings. Caller-owned, must outlive the popup while it is visible.
@@ -81,11 +123,21 @@ pub const CompletionPopup = struct {
     /// Opaque owner context passed to `on_accept`.
     ctx: ?*anyopaque = null,
 
+    // ── Semantic-face backing (candidate-level projection) ─────────────────────────────────────────
+    /// Per-candidate semantic stub Controls (role=.listitem, name=candidate text, `selected` on cursor).
+    sem_nodes: [MAX_SEM_ITEMS]Control = undefined,
+    /// Pointers into sem_nodes — what childrenFn returns.
+    sem_kids: [MAX_SEM_ITEMS]*Control = undefined,
+    /// Number of valid entries in sem_nodes / sem_kids (≤ MAX_SEM_ITEMS).
+    sem_n: usize = 0,
+    /// Name arena: candidate text for all stubbed rows, contiguous.
+    sem_names: core.FixedBuf(SEM_NAMES_CAP) = .{},
+
     const vtable = Control.VTable{
         .measure = measureFn,
         .arrange = core.noopArrange,
         .render = renderFn,
-        .children = core.noopChildren,
+        .children = childrenFn,
         .paint = paintFn,
         .widget = widgetFn,
     };
@@ -174,6 +226,67 @@ pub const CompletionPopup = struct {
             },
             else => return false,
         }
+    }
+
+    /// Would `candidates`' semantic face fit without a drop — at most `MAX_SEM_ITEMS` rows and their
+    /// text within `SEM_NAMES_CAP`? Mirrors `ContextMenu.semFaceFits` exactly: the Zig face silently
+    /// drops the surplus (the visual render is unaffected — `move`/`accept`/render all still walk the
+    /// full `candidates` slice), but a boundary that never clamps silently (c-abi.md Invariants) checks
+    /// this FIRST and refuses instead of letting that same drop reach it unnoticed — the Repl's popup
+    /// seam (`repl.zig`'s Tab handling) is that boundary here, the way ContextMenu's C-ABI construction
+    /// path is for menu items.
+    pub fn semFaceFits(candidates: []const []const u8) bool {
+        if (candidates.len > MAX_SEM_ITEMS) return false;
+        var bytes: usize = 0;
+        for (candidates) |c| bytes += c.len;
+        return bytes <= SEM_NAMES_CAP;
+    }
+
+    /// Derive `sem_nodes` / `sem_kids` / `sem_names` from `candidates` AT `self`'s current address —
+    /// every one of them is self-referential (`sem_kids[i] = &self.sem_nodes[i]`, each stub's `name`
+    /// slices into this struct), so it runs on every `childrenFn` call rather than once at construction
+    /// (`ContextMenu.deriveSemFace`'s doc; 01M28T85G BUG 6). Walks `candidates` in order, up to
+    /// `MAX_SEM_ITEMS`; surplus candidates (or names past the arena) are dropped from the FACE only —
+    /// `semFaceFits` is what a boundary that must never do that silently checks first. Each stub gets:
+    ///   role = .listitem, name = the candidate string
+    ///   sem_state.selected = true for the row at `self.selected` (the combobox cursor)
+    /// Deliberately NO `focused`: the popup is key-transparent (the file doc's "Key-transparent") — the
+    /// Repl keeps the keys the whole time this floats over it, so there is no tree-local focus target
+    /// here to mark (focus-model.md "The forest"). Also no `actions`: verbs are app/host policy, not
+    /// this control's identity (`List.makeRows`'s doc states the same split for its own rows).
+    /// Stubs are born CLEAN (no dirty flags): they draw nothing themselves (the popup's own render draws
+    /// every row), matching `ContextMenu`'s stubs.
+    fn deriveSemFace(self: *CompletionPopup) void {
+        self.sem_n = 0;
+        self.sem_names.len = 0;
+        for (self.candidates, 0..) |cand, i| {
+            if (self.sem_n >= MAX_SEM_ITEMS) break;
+            const n = self.sem_n;
+            const start = self.sem_names.len;
+            self.sem_names.put(cand);
+            const name_slice = self.sem_names.slice()[start..self.sem_names.len];
+            self.sem_nodes[n] = Control{
+                .vtable = &stub_vtable,
+                .role = .listitem,
+                .name = name_slice,
+                .sem_state = .{ .selected = i == self.selected },
+                .needs_measure = false,
+                .needs_arrange = false,
+                .needs_render = false,
+            };
+            self.sem_kids[n] = &self.sem_nodes[n];
+            self.sem_n += 1;
+        }
+    }
+
+    fn childrenFn(c: *const Control) []const *Control {
+        // The semantic stubs — the candidate-level nodes the a11y projection walks: role=.listitem,
+        // name=candidate text, `selected` on the cursor row. Derived HERE, at the address being walked,
+        // on every call (`deriveSemFace`'s doc) — the ContextMenu/TabControl/DatePicker `children()`
+        // shape, const-cast and single-threaded-walk safe. The visual render never reads them.
+        const self: *CompletionPopup = @constCast(@as(*const CompletionPopup, @fieldParentPtr("control", c)));
+        self.deriveSemFace();
+        return self.sem_kids[0..self.sem_n];
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
@@ -755,4 +868,53 @@ test "CompletionPopup native paint: the CELL render is UNCHANGED (dual-mode inva
     // Row 0 = "alpha" (not selected → fg green); Row 1 = "beta" (selected → accent yellow). Unperturbed.
     try testing.expectEqual(Color.green, s.at(r.x + 1, r.y + 1).fg);
     try testing.expectEqual(Color.yellow, s.at(r.x + 1, r.y + 2).fg);
+}
+
+// ── a11y / semantic projection tests ────────────────────────────────────────────────────────────
+
+test "CompletionPopup a11y: N candidates project N .listitem rows, the cursor row selected" {
+    var cp = CompletionPopup.init(&sample_candidates); // alpha/beta/gamma/delta
+    const kids = cp.control.vtable.children(&cp.control);
+    try testing.expectEqual(@as(usize, 4), kids.len);
+    for (kids) |k| try testing.expectEqual(core.Role.listitem, k.role);
+    try testing.expectEqualStrings("alpha", kids[0].name);
+    try testing.expectEqualStrings("beta", kids[1].name);
+    try testing.expectEqualStrings("gamma", kids[2].name);
+    try testing.expectEqualStrings("delta", kids[3].name);
+    // A hard-coded single-stub face would fail the count/name assertions above; this is what
+    // discriminates it from a real per-candidate derivation.
+    for (kids, 0..) |k, i| try testing.expectEqual(i == 0, k.sem_state.selected);
+
+    // Move the cursor: the SAME control re-derives which row is selected on the next walk.
+    cp.move(1); // → "beta"
+    const kids2 = cp.control.vtable.children(&cp.control);
+    for (kids2, 0..) |k, i| try testing.expectEqual(i == 1, k.sem_state.selected);
+}
+
+test "CompletionPopup a11y: rows are never focused -- the popup is key-transparent (focus-model.md 'The forest')" {
+    var cp = CompletionPopup.init(&sample_candidates);
+    cp.move(2); // move the cursor off row 0, so a wrong "focused == selected" impl would be visible
+    const kids = cp.control.vtable.children(&cp.control);
+    for (kids) |k| try testing.expect(!k.focused);
+}
+
+test "CompletionPopup a11y: a candidate list past MAX_SEM_ITEMS is bounded -- the surplus is dropped from the FACE only" {
+    const n = MAX_SEM_ITEMS + 10;
+    var buf: [n][]const u8 = undefined;
+    var storage: [n][8]u8 = undefined;
+    for (0..n) |i| buf[i] = try std.fmt.bufPrint(&storage[i], "c{d}", .{i});
+
+    var cp = CompletionPopup.init(&buf);
+    const kids = cp.control.vtable.children(&cp.control);
+    // FACE bounded at MAX_SEM_ITEMS even though `candidates` itself holds MAX_SEM_ITEMS + 10.
+    try testing.expectEqual(MAX_SEM_ITEMS, kids.len);
+    try testing.expectEqualStrings("c0", kids[0].name);
+    try testing.expectEqualStrings(buf[MAX_SEM_ITEMS - 1], kids[MAX_SEM_ITEMS - 1].name);
+    // The VISUAL render is unaffected by the face bound: `candidates` (what render/move/accept walk)
+    // still holds every row.
+    try testing.expectEqual(n, cp.candidates.len);
+    // The seam-level check: this list does NOT fit the face, so a boundary that never clamps silently
+    // (repl.zig's Tab handling) must refuse it whole rather than accept a silently-truncated face.
+    try testing.expect(!CompletionPopup.semFaceFits(&buf));
+    try testing.expect(CompletionPopup.semFaceFits(&sample_candidates));
 }

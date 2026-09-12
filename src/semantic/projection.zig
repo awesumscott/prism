@@ -162,6 +162,9 @@ pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void {
             // Stepper have no native-widget mapping at all). `null` ⇒ `.none`, so an unmigrated control
             // is unaffected.
             const typed: core.SemanticValue = if (n.vtable.semanticValue) |sv| sv(n) else .none;
+            // The emitted name: `vtable.semanticName` if the control derives it fresh (Tooltip's `text`),
+            // else the plain `name` field every other control still uses (`control.zig`'s doc).
+            const name: []const u8 = if (n.vtable.semanticName) |sn| sn(n) else n.name;
             const state: core.State = .{
                 // the gate — computed here, never stored
                 .focused = n.focused and self.key_target and self.view.host_focused,
@@ -170,7 +173,7 @@ pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void {
                 .selected = n.sem_state.selected,
                 .hovered = n.sem_state.hovered,
             };
-            self.s.open(n.role, n.name, n.id, state, n.actions, self.view.caps, value, typed);
+            self.s.open(n.role, name, n.id, state, n.actions, self.view.caps, value, typed);
             return false;
         }
         fn tomb(self: *@This(), n: *const Control) bool {
@@ -293,6 +296,7 @@ const controls = @import("../controls/controls.zig");
 const TextBlock = controls.TextBlock;
 const StackPanel = controls.StackPanel;
 const Button = controls.Button;
+const Tooltip = controls.Tooltip;
 const FocusRing = @import("../input/focus.zig").FocusRing;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const Cap = core.Cap;
@@ -907,4 +911,19 @@ test "forest: READ and INVOKE address the same forest — every emitted ordinal 
     f.menu.control.observe_cap = OWNER_CAP;
     try testing.expect(resolveById(&f.base.control, &f.layer, .{}, "menu") == null);
     try testing.expectEqual(&f.menu.control, resolveById(&f.base.control, &f.layer, .{ .held = &.{OWNER_CAP} }, "menu").?);
+}
+
+test "semanticView: a Tooltip's emitted name is `vtable.semanticName`'s LIVE `.text`, not a baked-in copy (01M296F5M)" {
+    var tip = Tooltip.init("first target");
+    var t1 = SemanticText{};
+    semanticView(&tip.control, .{ .host_focused = true, .overlay = null }, &t1);
+    try testing.expect(std.mem.indexOf(u8, t1.slice(), "first target") != null);
+
+    // The only mutation path Tooltip has: a public field, no setter (the file doc's rejected
+    // alternative). The NEXT walk must see it with no render pass or re-construction in between.
+    tip.text = "second target";
+    var t2 = SemanticText{};
+    semanticView(&tip.control, .{ .host_focused = true, .overlay = null }, &t2);
+    try testing.expect(std.mem.indexOf(u8, t2.slice(), "second target") != null);
+    try testing.expect(std.mem.indexOf(u8, t2.slice(), "first target") == null);
 }

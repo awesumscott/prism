@@ -6,6 +6,13 @@
 //! the pointer. `rectFor` computes where to anchor it relative to the target's arranged rect.
 //!
 //! **Semantic face**: `role = .label` (an advisory annotation, not interactive — no actions, no keys).
+//! `name` is DERIVED from `text` at every projection walk (`vtable.semanticName`, `control.zig`'s doc),
+//! never copied once at construction: a live Tooltip is a single instance a host reuses and re-texts
+//! per hovered target (see the win32 backend note below — one `*Tooltip`, `.text` rewritten in place,
+//! no setter), so an author-set `name` would go stale the instant that happened with nothing to catch
+//! it. Rejected: a `setText` that also writes `name` — every existing/future caller (win32_tooltip.zig,
+//! a Zig host) would have to remember to route through it instead of the plain field `render`/`paint`
+//! already read live, reopening the exact two-sources-of-truth drift this fix exists to close.
 //! **Glyph tiers**: a real box frame on cp437/unicode, ASCII `+ - |` on ascii7. Theme: `hover` border
 //! token (it reads as the hover affordance), `fg` text on the `bg` field.
 //! **Native mapping**: `widget` returns `.tooltip` (a discoverability tag only — see
@@ -44,6 +51,7 @@ pub const Tooltip = struct {
         .children = core.noopChildren,
         .paint = paintFn,
         .widget = widgetFn,
+        .semanticName = semanticNameFn,
     };
 
     pub fn init(text: []const u8) Tooltip {
@@ -96,6 +104,15 @@ pub const Tooltip = struct {
             const end = r.x + r.w - 1; // last interior col (exclusive of the right border)
             _ = render.drawText(s, r.x + 1, r.y + 1, end, self.text, fg);
         }
+    }
+
+    /// The semantic `name` derived fresh from `text` on every projection walk (`vtable.semanticName`,
+    /// the file doc's "Semantic face") — reads whatever `.text` currently holds, so a host that rewrites
+    /// `tip.text` in place between shows (no setter exists; the field is public and read live by
+    /// `renderFn`/`win32_tooltip.zig` too) is reflected on the very next walk, never one behind it.
+    fn semanticNameFn(c: *const Control) []const u8 {
+        const self: *const Tooltip = @fieldParentPtr("control", c);
+        return self.text;
     }
 
     /// `.tooltip`-kind descriptor with no payload — the win32 backend's `showTooltip` reads `text`
@@ -189,6 +206,26 @@ test "Tooltip: role = .label, not interactive" {
     try testing.expectEqual(core.Role.label, tip.control.role);
     try testing.expect(tip.control.on_key == null);
     try testing.expectEqual(@as(usize, 0), tip.control.vtable.children(&tip.control).len);
+}
+
+test "Tooltip a11y: semanticName tracks an in-place `.text` rewrite with no render pass in between (01M296F5M)" {
+    // A hard-coded stub (name fixed at construction) would pass the FIRST assertion and fail the
+    // second: the whole point of deriving from `text` is that a live Tooltip is reused and re-texted
+    // for a new hovered target with no setter to also touch a stale `name` copy.
+    var tip = Tooltip.init("first target");
+    try testing.expect(tip.control.vtable.semanticName != null);
+    try testing.expectEqualStrings("first target", tip.control.vtable.semanticName.?(&tip.control));
+    tip.text = "second target"; // the only mutation path that exists (a public field, no setter)
+    try testing.expectEqualStrings("second target", tip.control.vtable.semanticName.?(&tip.control));
+}
+
+test "Tooltip a11y: the projection emits the derived name, not the unset `control.name` field" {
+    // `semanticView`'s open() visitor prefers `vtable.semanticName` over the plain `name` field
+    // (projection.zig) -- confirm the field itself stays "" (nobody sets it) while the hook still
+    // reports the real text, i.e. the emitted name comes from the hook, not a field a caller forgot.
+    const tip = Tooltip.init("hover text");
+    try testing.expectEqualStrings("", tip.control.name);
+    try testing.expectEqualStrings("hover text", tip.control.vtable.semanticName.?(&tip.control));
 }
 
 test "Tooltip: maps to WidgetKind.tooltip (native TTF_TRACK mapping)" {
