@@ -2045,8 +2045,8 @@ fn emitCtorSetupAndCall(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec
                 } else if (std.mem.eql(u8, desc, "MenuItemDesc")) {
                     try w(alloc, buf,
                         \\    const {s}_items = [_]generated.PrismMenuItemDesc{{
-                        \\        .{{ .label_ptr = "Open", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 }},
-                        \\        .{{ .label_ptr = "Save", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 }},
+                        \\        .{{ .label_ptr = "Open", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0, .id_ptr = "open", .id_len = 4 }},
+                        \\        .{{ .label_ptr = "Save", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0, .id_ptr = "save", .id_len = 4 }},
                         \\    }};
                         \\
                     , .{a.name});

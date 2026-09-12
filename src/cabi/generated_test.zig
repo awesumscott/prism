@@ -1737,8 +1737,8 @@ test "generated: prism_contextmenu_new returns non-NULL" {
     defer tree.deinit();
     const t = treePtr(&tree);
     const items_items = [_]generated.PrismMenuItemDesc{
-        .{ .label_ptr = "Open", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
-        .{ .label_ptr = "Save", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Open", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0, .id_ptr = "open", .id_len = 4 },
+        .{ .label_ptr = "Save", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0, .id_ptr = "save", .id_len = 4 },
     };
     const ctrl = generated.prism_contextmenu_new(t, &items_items, items_items.len).?;
     _ = ctrl;

@@ -619,5 +619,7 @@ internal static unsafe partial class NativeMethods
         public ushort cap;
         public byte is_separator;
         public byte depth;
+        public byte* id_ptr;
+        public nuint id_len;
     }
 

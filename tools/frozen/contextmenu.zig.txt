@@ -75,16 +75,24 @@ fn buildMenuLevel(
             continue;
         }
         const label = try cabi.copyToArena(tree, cabi.sliceOf(d.label_ptr, d.label_len));
+        // The row's author-assigned automation id (01M296ERP) — copied into the arena like `label`, then
+        // carried on the `Item` itself (`context_menu.zig`'s `Item.id` doc): `deriveSemFace` copies it
+        // verbatim onto that row's re-derived stub on every walk, so it never depends on this row's flat
+        // index or depth — an id a C caller left empty (`id_len == 0`) stays empty here too, and the wire
+        // sink's own id authoring gate (unchanged) withholds that row's verb exactly as for any other
+        // actable `Control` with no id.
+        const id = try cabi.copyToArena(tree, cabi.sliceOf(d.id_ptr, d.id_len));
         if (is_branch) {
             const child_depth = descs[start.*].depth; // == depth+1 given the pre-validated sequence
             const sub_items = try buildMenuLevel(tree, root_node, ctxs, descs, start, child_depth, own_cap, true);
             if (sub_items.len > prism.CTX_MAX_SUB_ITEMS) return error.Arg;
-            try list.append(a, .{ .menu_item = .{ .label = label }, .cap = own_cap, .sub_items = sub_items });
+            try list.append(a, .{ .menu_item = .{ .label = label }, .cap = own_cap, .sub_items = sub_items, .id = id });
         } else {
             ctxs[row_flat_index] = .{ .node = root_node, .index = @intCast(row_flat_index) };
             try list.append(a, .{
                 .menu_item = .{ .label = label, .action = cabi.contextMenuActionTrampoline, .ctx = &ctxs[row_flat_index] },
                 .cap = own_cap,
+                .id = id,
             });
         }
     }

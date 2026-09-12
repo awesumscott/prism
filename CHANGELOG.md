@@ -445,6 +445,39 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
   Gate: `zig build test` (incl. `cabi-check`) 1690/1690, `x86_64-windows-gnu` cross-build clean
   (`prism_c.dll` built).
 
+- **ContextMenu rows get a stable automation id, so their verbs stop being withheld on the wire**
+  (01M296ERP; c-abi.md §9b, semantic-ui.md §Relocation). 01M28TCAF/01M296F5M put an open ContextMenu's
+  rows on the semantic face, but `ContextMenu.Item` carried no id: `deriveSemFace` built every row's stub
+  with `id = ""`, so the id authoring gate (`wire_sink.zig`'s `SemanticWire.open`, unchanged) correctly
+  refused every row's `invoke`/`scroll` verb (`FLAG_BAD_ID`) — an agent could SEE an open menu but could
+  not act on any row in it. **The id scheme is not a new convention** — semantic-ui.md §Relocation already
+  rules the act address is an author-assigned TEXT id (never positional/derived), and every other actable
+  prism control already carries one, assigned once at construction (`.control.id = "run"`). ContextMenu
+  cannot follow that literally because its rows are re-derived stub `Control`s at the menu's current
+  address on EVERY walk (01M28T85G BUG 6), not persistent author-held controls — so `Item` gains
+  `id: []const u8 = ""`, the author sets it once on the data the author DOES hold, and `deriveSemFace`
+  copies it verbatim onto that walk's stub. This is what makes it stable under a rebuild that inserts a
+  sibling: the id travels with the `Item` value, never recomputed from the row's flat index or label
+  (an index-derived id shifts under exactly that edit; a label-derived one collides on a duplicate or
+  breaks under localization — the same class of bug session-rag finding 20260728182455 names for an
+  unrelated tool: an identifier derived over a population is unstable once that population changes).
+  C ABI: `PrismMenuItemDesc` gains `id_ptr`/`id_len` (the same `(ptr,len)` shape every `.str` desc field
+  uses) — a REAL layout break, not a `depth`-style tail-padding one (`sizeof` 24→40 on x86_64, 12→20 on
+  i686), so `PRISM_ABI_MAJOR` 2→3 (minor resets to 0). The frozen ctor (`tools/frozen/contextmenu.zig.txt`)
+  copies `id_ptr`/`id_len` into the arena and onto the built `Item.id` for both leaf and branch rows; the
+  C# wrapper (`tools/frozen/contextmenu.ctrl.cs.txt`) gains `MenuItem.Id` (default `""`), marshaled the
+  same way `Label` is.
+  Tests (each red without the fix): a row authored with an id gets its verb disclosed on the wire
+  (`FLAG_BAD_ID` clear, `SemWireReader` shows the verb) for both a leaf (`invoke`) and a branch
+  (`scroll`); a paired negative in the SAME stream — a sibling row left with the default empty id still
+  has its verb withheld, proving the fix didn't touch the gate, only fed it; and an id survives a rebuild
+  that inserts a new sibling row before/after it (an index-derived id would have followed the row's OLD
+  position instead).
+  Gate: `zig build test` (incl. `cabi-check`) clean (0 compile/test failures; the one interim break was a
+  stale hand-written `PrismMenuItemDesc` literal in `tools/gen-cabi.zig`'s own `MenuItemDesc` test-value
+  template — the type has no field defaults, so it needed the same two-field addition as every other
+  hand-written literal in `cabi_test.zig`), `x86_64-windows-gnu` cross-build clean (`prism_c.dll` built).
+
 ## 2026-09-06
 
 - **Review-fallout #3 — the tail review's five bugs, over the C ABI** (01M1TAHM6C; c-abi.md §2, §4, §6).

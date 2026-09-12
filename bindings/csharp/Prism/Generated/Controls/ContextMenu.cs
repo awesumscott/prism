@@ -3,10 +3,14 @@ using Prism.Native;
 
 namespace Prism.Controls;
 
-/// <summary>A `ContextMenu` entry — {label, cap, isSeparator}, optionally a BRANCH carrying its own
+/// <summary>A `ContextMenu` entry — {label, cap, isSeparator, id}, optionally a BRANCH carrying its own
 /// submenu (01M28J4MT). Flattened to the wire's pre-order, depth-tagged `PrismMenuItemDesc` array by
-/// <see cref="ContextMenu"/>'s constructor, exactly as `TreeView.Flatten` flattens `TreeNode`.</summary>
-public sealed record MenuItem(string Label, ushort Cap = 0, bool IsSeparator = false, MenuItem[]? Children = null)
+/// <see cref="ContextMenu"/>'s constructor, exactly as `TreeView.Flatten` flattens `TreeNode`.
+/// <see cref="Id"/> is the row's author-assigned automation id (01M296ERP) — REQUIRED for this row's
+/// verb (invoke/open-submenu) to reach the semantic wire at all (the id authoring gate, c-abi.md §9b);
+/// empty (the default, same as <see cref="Separator"/>'s implicit one) withholds it exactly like any
+/// other id-less actable control.</summary>
+public sealed record MenuItem(string Label, ushort Cap = 0, bool IsSeparator = false, MenuItem[]? Children = null, string Id = "")
 {
     public static MenuItem Separator() => new(string.Empty, 0, true);
 }
@@ -48,6 +52,7 @@ public sealed class ContextMenu : Control, IIndexInvoked
             for (int i = 0; i < flat.Count; i++)
             {
                 DescMarshal.PinUtf8(flat[i].Item.Label, handles, out var labelPtr, out var labelLen);
+                DescMarshal.PinUtf8(flat[i].Item.Id, handles, out var idPtr, out var idLen);
                 descs[i] = new PrismMenuItemDesc
                 {
                     label_ptr = labelPtr,
@@ -55,6 +60,8 @@ public sealed class ContextMenu : Control, IIndexInvoked
                     cap = flat[i].Item.Cap,
                     is_separator = (byte)(flat[i].Item.IsSeparator ? 1 : 0),
                     depth = flat[i].Depth,
+                    id_ptr = idPtr,
+                    id_len = idLen,
                 };
             }
             fixed (PrismMenuItemDesc* descsPtr = descs)

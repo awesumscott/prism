@@ -48,7 +48,13 @@ pub const PRISM_ERR_NOT_FOUND: i32 = -9;
 pub const PRISM_ERR_TOO_SMALL: i32 = -10;
 pub const PRISM_ERR_IO: i32 = -11;
 
-pub const PRISM_ABI_MAJOR: u32 = 2; // c-abi.md §9b, §3a: ContextMenu's PrismMenuItemDesc gains a `depth`
+pub const PRISM_ABI_MAJOR: u32 = 3; // 01M296ERP: ContextMenu's PrismMenuItemDesc gains `id_ptr`/`id_len`
+// (the row's author-assigned automation id, c-abi.md §9b/semantic-ui.md §Relocation) so a menu row's
+// verb reaches the wire (FLAG_BAD_ID) at all -- UNLIKE `depth` below, this does NOT fit in the struct's
+// tail padding: two more (ptr, len) fields GROW `sizeof(PrismMenuItemDesc)` (24 -> 40 on x86_64, 12 -> 20
+// on i686 -- measured via @sizeOf on both targets), so an old caller's array stride is flat-out wrong
+// against the new library, not merely reading a repurposed byte. Minor resets to 0.
+// major 2, minor 0: ContextMenu's PrismMenuItemDesc gains a `depth`
 // field -- in the struct's former tail padding, so no size or offset moves; the break is SEMANTIC (an old
 // caller never writes that byte, so whatever it held reads as a depth, c-abi.md §9b) -- and TreeView's
 // depth parse tightens to the strict §3a rule (a behavior change a caller could observe) -- both ride the
@@ -56,7 +62,7 @@ pub const PRISM_ABI_MAJOR: u32 = 2; // c-abi.md §9b, §3a: ContextMenu's PrismM
 // rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
 // `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
-pub const PRISM_ABI_MINOR: u32 = 3; // major 2, minor 3 (01M28TCAF): `prism_tree_semantic` projects the
+pub const PRISM_ABI_MINOR: u32 = 0; // major 2, minor 3 (01M28TCAF): `prism_tree_semantic` projects the
 // forest — `root` with `tree.overlay` floating above it, each entry behind a `layer` record (stream
 // version 2, c-abi.md §10) — and `prism_tree_key`'s key owner is the topmost entry WITH an `on_key`, so a
 // key-transparent entry pushed over an open menu no longer hands the keys back to the focus ring.

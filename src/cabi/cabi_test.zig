@@ -2161,9 +2161,9 @@ test "ContextMenu: separator is skipped by highlight/move; activate fires on_inv
     defer tree.deinit();
     const t = asTreePtr(&tree);
     const items = [_]generated.PrismMenuItemDesc{
-        .{ .label_ptr = "Open", .label_len = 4, .cap = cabi.PRISM_CAP_PUBLIC, .is_separator = 0, .depth = 0 },
-        .{ .label_ptr = "", .label_len = 0, .cap = 0, .is_separator = 1, .depth = 0 },
-        .{ .label_ptr = "Delete", .label_len = 6, .cap = 7, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Open", .label_len = 4, .cap = cabi.PRISM_CAP_PUBLIC, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "", .label_len = 0, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 1, .depth = 0 },
+        .{ .label_ptr = "Delete", .label_len = 6, .cap = 7, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
     };
     const h = generated.prism_contextmenu_new(t, &items, items.len).?;
     var hi: u32 = 999;
@@ -2206,11 +2206,11 @@ test "ContextMenu cascade: a 3-level menu builds the right tree and on_invoke re
     const t = asTreePtr(&tree);
     // 0 File(branch) -> 1 "Open Recent"(branch) -> 2 doc1.txt(leaf), 3 doc2.txt(leaf); 4 Edit(leaf, sibling of File)
     const items = [_]generated.PrismMenuItemDesc{
-        .{ .label_ptr = "File", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
-        .{ .label_ptr = "Open Recent", .label_len = 11, .cap = 0, .is_separator = 0, .depth = 1 },
-        .{ .label_ptr = "doc1.txt", .label_len = 8, .cap = 0, .is_separator = 0, .depth = 2 },
-        .{ .label_ptr = "doc2.txt", .label_len = 8, .cap = 0, .is_separator = 0, .depth = 2 },
-        .{ .label_ptr = "Edit", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "File", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Open Recent", .label_len = 11, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 1 },
+        .{ .label_ptr = "doc1.txt", .label_len = 8, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 2 },
+        .{ .label_ptr = "doc2.txt", .label_len = 8, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 2 },
+        .{ .label_ptr = "Edit", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
     };
     const root = generated.prism_contextmenu_new(t, &items, items.len).?;
     var fired: u32 = 999;
@@ -2257,9 +2257,9 @@ test "prism_tree_semantic projects tree.overlay: an open menu and its cascade fl
     const t = asTreePtr(&tree);
     const btn = generated.prism_button_new(t, "OK", 2).?;
     const items = [_]generated.PrismMenuItemDesc{
-        .{ .label_ptr = "File", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
-        .{ .label_ptr = "Open", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 1 },
-        .{ .label_ptr = "Quit", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "File", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Open", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 1 },
+        .{ .label_ptr = "Quit", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
     };
     const menu = generated.prism_contextmenu_new(t, &items, items.len).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, btn, 40, 20));
@@ -2316,8 +2316,8 @@ test "ContextMenu cascade: reopening the branch already open returns the SAME ch
     defer tree.deinit();
     const t = asTreePtr(&tree);
     const items = [_]generated.PrismMenuItemDesc{
-        .{ .label_ptr = "Edit", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
-        .{ .label_ptr = "Undo", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 1 },
+        .{ .label_ptr = "Edit", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Undo", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 1 },
     };
     const root = generated.prism_contextmenu_new(t, &items, items.len).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
@@ -2336,8 +2336,8 @@ test "ContextMenu cascade: §3a rejects a separator followed by a deeper row (a 
     defer tree.deinit();
     const t = asTreePtr(&tree);
     const items = [_]generated.PrismMenuItemDesc{
-        .{ .label_ptr = "", .label_len = 0, .cap = 0, .is_separator = 1, .depth = 0 },
-        .{ .label_ptr = "kid", .label_len = 3, .cap = 0, .is_separator = 0, .depth = 1 },
+        .{ .label_ptr = "", .label_len = 0, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 1, .depth = 0 },
+        .{ .label_ptr = "kid", .label_len = 3, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 1 },
     };
     try testing.expect(generated.prism_contextmenu_new(t, &items, items.len) == null);
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
@@ -2348,14 +2348,14 @@ test "ContextMenu cascade: §3a rejects a nonzero first-row depth and a +2 jump"
     defer tree.deinit();
     const t = asTreePtr(&tree);
     const bad_first = [_]generated.PrismMenuItemDesc{
-        .{ .label_ptr = "a", .label_len = 1, .cap = 0, .is_separator = 0, .depth = 1 },
+        .{ .label_ptr = "a", .label_len = 1, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 1 },
     };
     try testing.expect(generated.prism_contextmenu_new(t, &bad_first, bad_first.len) == null);
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
 
     const bad_jump = [_]generated.PrismMenuItemDesc{
-        .{ .label_ptr = "a", .label_len = 1, .cap = 0, .is_separator = 0, .depth = 0 },
-        .{ .label_ptr = "b", .label_len = 1, .cap = 0, .is_separator = 0, .depth = 2 },
+        .{ .label_ptr = "a", .label_len = 1, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "b", .label_len = 1, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 2 },
     };
     try testing.expect(generated.prism_contextmenu_new(t, &bad_jump, bad_jump.len) == null);
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
@@ -2366,20 +2366,20 @@ test "ContextMenu cascade: a branch with 65 direct children is PRISM_ERR_ARG (PR
     defer tree.deinit();
     const t = asTreePtr(&tree);
     var items: [66]generated.PrismMenuItemDesc = undefined;
-    items[0] = .{ .label_ptr = "root", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 };
+    items[0] = .{ .label_ptr = "root", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 };
     var i: usize = 0;
     while (i < 65) : (i += 1) {
-        items[i + 1] = .{ .label_ptr = "k", .label_len = 1, .cap = 0, .is_separator = 0, .depth = 1 };
+        items[i + 1] = .{ .label_ptr = "k", .label_len = 1, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 1 };
     }
     try testing.expect(generated.prism_contextmenu_new(t, &items, items.len) == null);
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
 
     // 64 direct children is exactly the cap -- accepted.
     var items64: [65]generated.PrismMenuItemDesc = undefined;
-    items64[0] = .{ .label_ptr = "root", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 };
+    items64[0] = .{ .label_ptr = "root", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 };
     i = 0;
     while (i < 64) : (i += 1) {
-        items64[i + 1] = .{ .label_ptr = "k", .label_len = 1, .cap = 0, .is_separator = 0, .depth = 1 };
+        items64[i + 1] = .{ .label_ptr = "k", .label_len = 1, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 1 };
     }
     try testing.expect(generated.prism_contextmenu_new(t, &items64, items64.len) != null);
 }
@@ -2390,8 +2390,8 @@ test "ContextMenu cascade: per-child cap attenuation is baked in at construction
     const t = asTreePtr(&tree);
     // branch cap=5; child declares cap=9 (not <=5, not PUBLIC) -> attenuated to UNREACHABLE -> never fires.
     const items = [_]generated.PrismMenuItemDesc{
-        .{ .label_ptr = "Branch", .label_len = 6, .cap = 5, .is_separator = 0, .depth = 0 },
-        .{ .label_ptr = "Over", .label_len = 4, .cap = 9, .is_separator = 0, .depth = 1 },
+        .{ .label_ptr = "Branch", .label_len = 6, .cap = 5, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Over", .label_len = 4, .cap = 9, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 1 },
     };
     const root = generated.prism_contextmenu_new(t, &items, items.len).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
@@ -2411,9 +2411,9 @@ test "ContextMenu cascade: a REOPENED child keeps its Node-owned control fields 
     defer tree.deinit();
     const t = asTreePtr(&tree);
     const items = [_]generated.PrismMenuItemDesc{
-        .{ .label_ptr = "Edit", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
-        .{ .label_ptr = "Undo", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 1 },
-        .{ .label_ptr = "Redo", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 1 },
+        .{ .label_ptr = "Edit", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Undo", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 1 },
+        .{ .label_ptr = "Redo", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 1 },
     };
     const root = generated.prism_contextmenu_new(t, &items, items.len).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
@@ -2447,8 +2447,8 @@ test "ContextMenu cascade child and the Repl-owned popup are born parented -- no
     defer tree.deinit();
     const t = asTreePtr(&tree);
     const items = [_]generated.PrismMenuItemDesc{
-        .{ .label_ptr = "Edit", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
-        .{ .label_ptr = "Undo", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 1 },
+        .{ .label_ptr = "Edit", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Undo", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 1 },
     };
     const root = generated.prism_contextmenu_new(t, &items, items.len).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, root, 40, 20));
@@ -2484,8 +2484,8 @@ test "ContextMenu: a highlight move alone repaints -- the entry's own invalidati
     const t = asTreePtr(&tree);
     const base = generated.prism_textblock_new(t, "base", 4).?;
     const items = [_]generated.PrismMenuItemDesc{
-        .{ .label_ptr = "Cut", .label_len = 3, .cap = 0, .is_separator = 0, .depth = 0 },
-        .{ .label_ptr = "Copy", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Cut", .label_len = 3, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Copy", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
     };
     const menu = generated.prism_contextmenu_new(t, &items, items.len).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, base, 20, 6));
@@ -2510,7 +2510,7 @@ test "OverlayLayer: a headless frame polled during a run can't steal the loop's 
     const t = asTreePtr(&tree);
     const base = generated.prism_textblock_new(t, "base", 4).?;
     const items = [_]generated.PrismMenuItemDesc{
-        .{ .label_ptr = "Cut", .label_len = 3, .cap = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Cut", .label_len = 3, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
     };
     const menu = generated.prism_contextmenu_new(t, &items, items.len).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, base, 10, 4));
@@ -2544,9 +2544,9 @@ test "ContextMenu owns the keyboard as the top overlay entry: Down/Right/Enter/E
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &focus_items, 1));
     // 0 Open(leaf) 1 More(branch, cap 7) -> 2 Deep(leaf, cap 7)
     const items = [_]generated.PrismMenuItemDesc{
-        .{ .label_ptr = "Open", .label_len = 4, .cap = 0, .is_separator = 0, .depth = 0 },
-        .{ .label_ptr = "More", .label_len = 4, .cap = 7, .is_separator = 0, .depth = 0 },
-        .{ .label_ptr = "Deep", .label_len = 4, .cap = 7, .is_separator = 0, .depth = 1 },
+        .{ .label_ptr = "Open", .label_len = 4, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "More", .label_len = 4, .cap = 7, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 },
+        .{ .label_ptr = "Deep", .label_len = 4, .cap = 7, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 1 },
     };
     const root = generated.prism_contextmenu_new(t, &items, items.len).?;
     var fired: u32 = 999;
@@ -2602,19 +2602,19 @@ test "ContextMenu: a level whose semantic face would silently drop rows or label
     const t = asTreePtr(&tree);
     // 65 root rows (the semantic face holds 64): was accepted, with row 65 silently missing from the face.
     var rows65: [65]generated.PrismMenuItemDesc = undefined;
-    for (&rows65) |*d| d.* = .{ .label_ptr = "k", .label_len = 1, .cap = 0, .is_separator = 0, .depth = 0 };
+    for (&rows65) |*d| d.* = .{ .label_ptr = "k", .label_len = 1, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 };
     try testing.expect(generated.prism_contextmenu_new(t, &rows65, rows65.len) == null);
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
     try testing.expect(generated.prism_contextmenu_new(t, &rows65, 64) != null); // exactly the cap: fine
     // Labels past the name arena (64 rows x 65 bytes > 4096) on one level.
     const long = "x" ** 65;
     var fat: [64]generated.PrismMenuItemDesc = undefined;
-    for (&fat) |*d| d.* = .{ .label_ptr = long, .label_len = long.len, .cap = 0, .is_separator = 0, .depth = 0 };
+    for (&fat) |*d| d.* = .{ .label_ptr = long, .label_len = long.len, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 };
     try testing.expect(generated.prism_contextmenu_new(t, &fat, fat.len) == null);
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
     // A separator row costs nothing in the face: 64 rows + separators still fit.
     var with_sep: [66]generated.PrismMenuItemDesc = undefined;
-    for (&with_sep, 0..) |*d, i| d.* = .{ .label_ptr = "k", .label_len = 1, .cap = 0, .is_separator = @intFromBool(i % 33 == 32), .depth = 0 };
+    for (&with_sep, 0..) |*d, i| d.* = .{ .label_ptr = "k", .label_len = 1, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = @intFromBool(i % 33 == 32), .depth = 0 };
     try testing.expect(generated.prism_contextmenu_new(t, &with_sep, with_sep.len) != null);
 }
 

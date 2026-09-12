@@ -31,6 +31,12 @@
 //!
 //! **Semantic face**: `role = .list`; each non-separator row projects as a `.menuitem` child with:
 //! - `name` = the display label (mnemonic `&` stripped)
+//! - `id` = `Item.id`, the author-assigned automation id (01M296ERP), copied verbatim onto the row's stub
+//!   every walk — never derived from the row's index or label, so it is stable across a rebuild that
+//!   inserts a sibling (`Item.id`'s doc comment has the full argument). An actable row (leaf or branch)
+//!   left with the default empty id has its verb withheld on the wire (`FLAG_BAD_ID`) by the SAME id
+//!   authoring gate every other actable `Control` answers to (`wire_sink.zig`'s `SemanticWire.open`) —
+//!   this control supplies the id, it does not special-case the gate.
 //! - `state.disabled` = true for items whose `menu_item.children.len > 0` (branch, no action at this
 //!   level) — reuse `disabled` since there is no "has-submenu" bit in `State`; a branch IS always
 //!   activatable via the submenu-open verb
@@ -116,6 +122,26 @@ pub const Item = struct {
     menu_item: menu.MenuItem,
     cap: Cap = core.PUBLIC,
     sub_items: []const Item = &.{},
+
+    /// The row's author-assigned automation id (01M296ERP; `Control.id`'s own contract, semantic-ui.md
+    /// §Relocation) — REQUIRED for a leaf or branch row's verb (`invoke`/`scroll`) to be disclosed on the
+    /// wire; empty is the same "unaddressable, so unactable" refusal (`FLAG_BAD_ID`) every other
+    /// action-bearing `Control` already gets. Not a NEW convention: every other actable control in prism
+    /// already carries an author-set `Control.id` (`.control.id = "run"` etc.) assigned ONCE, directly on
+    /// the control, at construction. `ContextMenu` cannot follow that shape verbatim because its rows
+    /// are not distinct author-held `Control`s — they're re-derived stub `Control`s
+    /// (`deriveSemFace`) at whatever address the menu currently lives, on EVERY walk (01M28T85G BUG 6).
+    /// So the author-assigned value has to live on the data the author DOES hold directly — this `Item`
+    /// — and travel through the re-derivation unchanged, copied verbatim onto that walk's stub. This is
+    /// what makes it stable under a rebuild that inserts a new sibling: the id sits on the ITEM VALUE
+    /// itself, never computed from the row's position or count in the (possibly just-changed) `items`
+    /// slice, so an insert anywhere else in the array cannot perturb an existing item's own id (contrast
+    /// a row-index-derived id, which shifts under exactly that edit, or a content/label-derived one,
+    /// which breaks under localization or a duplicate label — session-rag finding
+    /// 20260728182455 on the same class of bug: an identifier recomputed against the current population
+    /// is unstable across a mutation of that population; the fix is always to mint once and carry it
+    /// with the data, never rederive it from the data's current shape).
+    id: []const u8 = "",
 
     /// pub (01M28J4MT): a caller building the tree once and driving the cascade externally (the C ABI's
     /// `prism_contextmenu_open_submenu`, which cannot reach into this module's private helpers) needs the
@@ -262,6 +288,11 @@ pub const ContextMenu = struct {
     /// did exactly that — 01M28T85G BUG 6; 01M28K3BR/01M1SZMYSK were earlier instances of the same class
     /// fixed one caller at a time). Separators are skipped; each stub gets:
     ///   role = .menuitem, name = the display text (mnemonic `&` stripped)
+    ///   id = item.id, copied VERBATIM (01M296ERP) — the author-assigned automation id travels with the
+    ///     `Item` value itself, never recomputed from this walk's row index, so it survives a rebuild that
+    ///     inserts a sibling anywhere else in `items` (`Item.id`'s own doc). Empty ⇒ the wire sink's id
+    ///     authoring gate withholds this row's verb (`FLAG_BAD_ID`) exactly as for any other actable
+    ///     `Control` with no id — this file does not re-implement that gate, it only supplies the id.
     ///   actions[0] = { .verb = .invoke, .cap = item.cap } for leaf items (have an action)
     ///              = { .verb = .scroll, .cap = item.cap } for branch items (have children, open submenu)
     ///              No action entry for items with neither (action=null, children=0).
@@ -300,6 +331,7 @@ pub const ContextMenu = struct {
                 .vtable = &stub_vtable,
                 .role = .menuitem,
                 .name = name_slice,
+                .id = it.id,
                 .sem_state = .{ .selected = highlighted },
                 .focused = highlighted,
                 .actions = if (n_actions > 0) self.sem_actions[n][0..1] else &.{},
@@ -989,6 +1021,94 @@ test "ContextMenu a11y: revert-proof — without the stubs, no menuitem nodes ap
     var v = semantic.SemanticText{};
     semantic.semanticView(&cm.control, .{ .host_focused = true, .overlay = null }, &v);
     try testing.expect(std.mem.indexOf(u8, v.slice(), "menuitem") != null);
+}
+
+// ── automation id tests (01M296ERP) ─────────────────────────────────────────────────────────────
+
+test "ContextMenu wire: a row with an authored id gets its verb disclosed, not FLAG_BAD_ID" {
+    // A branch AND a leaf, both authored with ids, alongside a leaf left WITHOUT one — proves the
+    // gate is per-row (RED without the fix: every row lacked an id field at all, so this whole stream
+    // came back FLAG_BAD_ID with all three verbs withheld).
+    const sub = [_]menu.MenuItem{.{ .label = "Sub", .action = cmAction }};
+    const items = [_]Item{
+        .{ .menu_item = .{ .label = "Cut", .action = cmAction }, .id = "cut" }, // leaf, authored id
+        .{ .menu_item = .{ .label = "More", .children = &sub }, .id = "more" }, // branch, authored id
+    };
+    var cm = ContextMenu.init(&items);
+    var sink = semantic.SemanticWire{};
+    semantic.semanticView(&cm.control, .{ .host_focused = true, .overlay = null }, &sink);
+    var buf: [512]u8 = undefined;
+    const n = sink.serialize(&buf);
+    try testing.expect((buf[0] & semantic.SemanticWire.FLAG_BAD_ID) == 0); // no authoring defect
+
+    var rd = semantic.SemWireReader.init(buf[0..n]);
+    var saw_cut = false;
+    var saw_more = false;
+    while (rd.next()) |e| {
+        if (e.kind != .open) continue;
+        if (std.mem.eql(u8, e.name, "Cut")) {
+            try testing.expectEqualStrings("cut", e.id);
+            try testing.expectEqual(@as(usize, 1), e.verbs.len); // invoke disclosed
+            saw_cut = true;
+        } else if (std.mem.eql(u8, e.name, "More")) {
+            try testing.expectEqualStrings("more", e.id);
+            try testing.expectEqual(@as(usize, 1), e.verbs.len); // scroll disclosed
+            saw_more = true;
+        }
+    }
+    try testing.expect(saw_cut and saw_more);
+}
+
+test "ContextMenu wire: a row left WITHOUT an id still withholds its verb (paired negative — the gate itself is untouched)" {
+    // "Cut" is authored with an id; "Paste" is not (default ""). Same sink, one instance apiece, so
+    // the two rows can only differ by the one variable under test.
+    const items = [_]Item{
+        .{ .menu_item = .{ .label = "Cut", .action = cmAction }, .id = "cut" },
+        .{ .menu_item = .{ .label = "Paste", .action = cmAction } }, // no id — the authoring defect
+    };
+    var cm = ContextMenu.init(&items);
+    var sink = semantic.SemanticWire{};
+    semantic.semanticView(&cm.control, .{ .host_focused = true, .overlay = null }, &sink);
+    var buf: [512]u8 = undefined;
+    const n = sink.serialize(&buf);
+    try testing.expect((buf[0] & semantic.SemanticWire.FLAG_BAD_ID) != 0); // "Paste"'s missing id trips the gate
+
+    var rd = semantic.SemWireReader.init(buf[0..n]);
+    while (rd.next()) |e| {
+        if (e.kind != .open) continue;
+        if (std.mem.eql(u8, e.name, "Cut")) {
+            try testing.expectEqual(@as(usize, 1), e.verbs.len); // the AUTHORED row is unaffected
+        } else if (std.mem.eql(u8, e.name, "Paste")) {
+            try testing.expectEqual(@as(usize, 0), e.verbs.len); // withheld: unaddressable ⇒ never advertised actable
+        }
+    }
+}
+
+test "ContextMenu a11y: an item's id is carried on the ITEM, so it survives a rebuild that inserts a new sibling" {
+    // Before: two items, ids "cut"/"paste", at indices 0/1.
+    const before = [_]Item{
+        .{ .menu_item = .{ .label = "Cut", .action = cmAction }, .id = "cut" },
+        .{ .menu_item = .{ .label = "Paste", .action = cmAction }, .id = "paste" },
+    };
+    var cm_before = ContextMenu.init(&before);
+    const kids_before = cm_before.control.vtable.children(&cm_before.control);
+    try testing.expectEqualStrings("cut", kids_before[0].id);
+    try testing.expectEqualStrings("paste", kids_before[1].id);
+
+    // After: the SAME two items, unchanged, but a new "Copy" is INSERTED between them — "paste" is now
+    // at index 2, not 1. An index-derived id would have silently become "row 1"'s id instead of
+    // following "Paste" to its new slot; the authored id does not move.
+    const after = [_]Item{
+        .{ .menu_item = .{ .label = "Cut", .action = cmAction }, .id = "cut" },
+        .{ .menu_item = .{ .label = "Copy", .action = cmAction }, .id = "copy" },
+        .{ .menu_item = .{ .label = "Paste", .action = cmAction }, .id = "paste" },
+    };
+    var cm_after = ContextMenu.init(&after);
+    const kids_after = cm_after.control.vtable.children(&cm_after.control);
+    try testing.expectEqual(@as(usize, 3), kids_after.len);
+    try testing.expectEqualStrings("cut", kids_after[0].id); // unmoved
+    try testing.expectEqualStrings("copy", kids_after[1].id); // the new sibling
+    try testing.expectEqualStrings("paste", kids_after[2].id); // followed "Paste" to index 2, unchanged
 }
 
 // ── submenu cascade tests ────────────────────────────────────────────────────────────────────────

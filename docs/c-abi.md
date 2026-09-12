@@ -319,6 +319,42 @@ already sitting in that stack/heap memory reads as `depth` under the new library
 mis-shaped menu on the unlucky run where it does. The major bump exists to force a recompile against the
 new header (which zero-initializes or explicitly sets `depth`), not because any offset moved.
 
+**A row's automation id (01M296ERP) — the SAME major bump's rationale, but this time the struct actually
+GROWS.** A `ContextMenu` row's `menu_item`/`cap`/`is_separator` are author-declared content, exactly like
+a Button's `.control.id = "run"` is — semantic-ui.md §Relocation's ruling that the act address is an
+author-assigned TEXT id, never a positional/derived one, binds AUTHOR-facing controls, and a menu row's
+label/action/cap ARE the author's declared automation surface (not a composite's internal glyph, which
+that same ruling exempts). So `PrismMenuItemDesc` gains `id_ptr`/`id_len` — the SAME `(ptr, len)` shape
+every other `.str` desc field already uses (`label_ptr`/`label_len`) — and the constructor
+(`buildMenuLevel`, `tools/frozen/contextmenu.zig.txt`) copies it straight onto the built `Item.id`
+(`context_menu.zig`), which `deriveSemFace` copies verbatim onto that row's re-derived stub on every walk.
+Empty (a C caller passing `NULL`/`0`, or a C# `MenuItem` built without `Id`) is not a special case here —
+it is the ordinary "no id" state every other actable `Control` already has, and the EXISTING id
+authoring gate (`wire_sink.zig`'s `SemanticWire.open`, unchanged by this) withholds that row's verb
+(`FLAG_BAD_ID`) exactly as it always has for an unaddressable actable node.
+**Unlike `depth`, this does NOT land in tail padding.** Two more fields — a pointer plus a `size_t` —
+need 16 more bytes on x86_64 (`sizeof(PrismMenuItemDesc)` 24 → 40) and 8 more on i686 (12 → 20), measured
+via `@sizeOf` on both targets: there is no spare padding this size lying around after `depth`. So an old
+caller's array-of-`PrismMenuItemDesc` stride is flatly wrong against the new library, not merely reading
+a byte it never wrote — the break is a genuine layout change on top of `depth`'s semantic one, and both
+still ride a single bump (`PRISM_ABI_MAJOR` 2 → 3, minor resets to 0) for the same reason as before: one
+recompile, not two. Every hand-written `PrismMenuItemDesc{...}` literal in this tree (the frozen
+`cabi_test.zig` suite, the generator's own `MenuItemDesc` test-value template in `tools/gen-cabi.zig`)
+needed the two new fields added by hand — the type has no default for them (matching every other `.str`
+desc field), so a stale literal is a compile error, not a silent zero-fill.
+**Why the id lives on `Item`, not derived from the row's position.** `ContextMenu`'s semantic stubs are
+re-derived from `items` at the menu's current address on EVERY walk (`deriveSemFace`, 01M28T85G BUG 6) —
+there is no persistent per-row `Control` an author could stamp an id onto once, the way a Button author
+writes `.control.id = "run"` at construction. An id computed from the row's flat index or its label would
+have looked plausible and been WRONG: an index-derived id shifts the moment a caller inserts a sibling
+row anywhere earlier in `items` (a rebuild an agent's own stored automation script cannot see coming),
+and a label-derived one collides on any duplicate label or breaks under localization — the same failure
+class a derived-over-the-live-set identifier always has once the population it is derived from changes
+under it (session-rag finding 20260728182455, about a completely unrelated tool, names the identical
+mechanism). So the id has to be data the author supplies and that travels with the `Item` value itself,
+immune to the array's own shape — which is exactly what `Item.id` is: copied onto the stub verbatim, never
+recomputed from `deriveSemFace`'s own loop index.
+
 The exports, all against `tree.overlay`:
 - `prism_contextmenu_open(c, ax, ay)` — push a ROOT menu at `ContextMenu.rectFor(items, ax, ay, area)`.
   The library sizes it because only it can: the width is the widest mnemonic-stripped label in display
