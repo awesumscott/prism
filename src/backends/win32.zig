@@ -2036,7 +2036,7 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
                 // Light-dismiss FIRST (§3a item 4): a non-activating overlay surface never fires
                 // `WA_INACTIVE`, so a click that misses every open entry is what closes it — through
                 // the layer, never by hiding a window whose entry stays open.
-                w.onOutsideClick(p);
+                w.onOutsideClick();
                 if (w.root) |root| _ = coords.windowClick(root, p, .{});
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -4293,6 +4293,11 @@ pub const Window = struct {
         switch (r) {
             .subsumed => return false,
             .os_menu => {
+                // ONE tracked menu at a time: `TrackPopupMenuEx` is modal and topmost by construction, so
+                // a second `.os_menu` entry is not realized now — it is left unprojected and the NEXT
+                // reconcile (after this menu closes) opens it. Recording a surface for it here instead
+                // would leave an entry marked projected with no OS object behind it.
+                if (self.pending_os_menu != null or self.menu_session != null) return false;
                 // §3a item 5: mark projected, POST, open from the top of the loop. Marking first is what
                 // makes a `sync` re-entered during the menu's own modal loop find the entry already
                 // projected instead of posting a second open.
@@ -4722,21 +4727,31 @@ pub const Window = struct {
 
     /// A click that landed on the MAIN window's client area while surfaces are open. A non-activating
     /// surface never loses activation (it never had any), so `WM_ACTIVATE(WA_INACTIVE)` cannot be its
-    /// light-dismiss: this is. Every non-activating entry that does not claim the point leaves the layer
-    /// — a view close through the model, exactly like the activating shells' `WA_INACTIVE` path.
-    fn onOutsideClick(self: *Window, p: coords.HostPx) void {
+    /// light-dismiss: this is. Every non-activating entry leaves the layer — a view close through the
+    /// model, exactly like the activating shells' `WA_INACTIVE` path.
+    ///
+    /// It needs no hit test, and MUST not do one. An owned popup shell is a top-level window: a click
+    /// inside it goes to ITS HWND (MA_NOACTIVATE still delivers the click), so the main window's
+    /// `WM_LBUTTONDOWN` arriving at all already means the point missed every surface. Hit-testing the
+    /// layer here would also be a coordinate-space error — an island-anchored entry's rect is in island
+    /// CELLS while this point is host PIXELS, the confusion `win32_coords.zig` exists to make
+    /// unrepresentable (§3a item 6).
+    fn onOutsideClick(self: *Window) void {
         const layer = self.overlay orelse return;
         if (layer.isEmpty()) return;
-        if (layer.hitTest(p.x, p.y) != null) return; // the topmost surface claims it
-        var i: usize = self.n_surfaces;
-        while (i > 0) {
-            i -= 1;
-            const s = self.surfaces[i];
+        // Collect first, then close: `closeEntryFromView` reconciles, which compacts `surfaces` underneath
+        // an in-place walk.
+        var doomed: [prism.MAX_OVERLAYS]*prism.Control = undefined;
+        var n: usize = 0;
+        for (self.surfaces[0..self.n_surfaces]) |s| {
+            if (s.realization == .os_menu) continue; // the OS menu owns its own dismiss
             const activating = if (self.popupShellEntryIdx(s.control)) |idx| self.popup_shells[idx].data.activating else false;
             if (activating) continue; // its own WA_INACTIVE handles it
-            if (s.realization == .os_menu) continue; // the OS menu owns its own dismiss
-            self.closeEntryFromView(s.control);
+            if (n >= doomed.len) break;
+            doomed[n] = s.control;
+            n += 1;
         }
+        for (doomed[0..n]) |c| self.closeEntryFromView(c);
     }
 
     /// Run the standard message loop until the window is closed (WM_QUIT). Blocks. If a menu accelerator
