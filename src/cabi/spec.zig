@@ -74,16 +74,32 @@ const prism = @import("prism");
 /// `PrismGridTrack{ uint8_t kind; uint16_t v; }` (kind: 0=fixed,1=auto,2=star), converted via
 /// `cabi.trackFromDesc`.
 ///
-/// `usize` / `signal` / `caps` (01M28HAJA) describe the three C-visible ctor shapes a FROZEN template
-/// takes and nothing above renders: a bare `size_t` (TableView's `rows_n`), a `PrismSignal*` of kind
-/// `CtorArg.signal_kind` bound AT construction (RadioButton's `group`), and a `(const uint16_t* caps,
-/// size_t n)` cap set held for the control's life (RemotePane). They exist so a frozen entry's `ctor`
-/// can describe its real export exactly — the generated ctor test is the proof, since it calls that
-/// export with one argument per `ctor` entry and fails to COMPILE on any mismatch. The generator has no
-/// mechanical (non-frozen) rendering for them, and rejects one on a non-frozen entry at comptime rather
-/// than emit a half-derived export; 01M28T65K carries that rendering (`signal` also needs its
-/// subscription semantics decided — `RadioButton.init` stores the pointer but subscribes only in the
-/// template).
+/// `usize` / `signal` / `caps` (01M28HAJA, mechanical rendering landed 01M28T65K): a bare `size_t`
+/// (TableView's frozen `rows_n`), a `PrismSignal*` of kind `CtorArg.signal_kind` SUBSCRIBED to at
+/// construction, and a `(const uint16_t* caps, size_t n)` cap set arena-duped and held for the control's
+/// life (RemotePane's frozen `caps`). On a FROZEN entry these still just describe the template's real
+/// export exactly (the generated ctor test is the proof — it calls that export with one argument per
+/// `ctor` entry and fails to COMPILE on any mismatch); RadioButton's frozen `group` stays hand-written
+/// because `RadioButton.init` only STORES the pointer (real subscription is the separate, assert-based
+/// `bindGroup`, which the C ABI must never call — c-abi.md §6), which is NOT the mechanical `.signal`
+/// contract below, so it can never convert.
+///
+/// On a MECHANICAL entry, `.signal` means the ctor itself establishes the subscription — ctor-time
+/// `trySubscribe(&node.body.<name>.control, signal_level)` right after the Node reaches its stable arena
+/// address (subscribing any earlier has no stable `&control` to give the signal; `emitZigCtor` mirrors
+/// radiobutton.zig.txt's own hand shape exactly), with a `PRISM_ERR_FULL` status on a full subscriber
+/// list and an unsubscribe ROLLBACK if the subsequent `tree.node_list.append` OOMs (so a construction
+/// that ultimately fails never leaves a live subscription to a Node nobody holds). `signal_level`
+/// (required on a mechanical `.signal` arg — mirrors `Bind.level`) says which invalidation the
+/// subscription fires. No explicit teardown is ever emitted: this ABI has no per-control destroy (only
+/// whole-tree `prism_tree_destroy`, which frees every Node/SignalNode it owns in one arena, together),
+/// so a subscriber and its signal always share exactly one tree and die in the same instant — the
+/// same-tree check above (mirroring BUG-1, 01M1TAHM6C) is what makes that atomic co-ownership hold: it
+/// is the only way a subscriber could otherwise outlive its signal (or vice versa) in this ABI, by
+/// smuggling a handle in from a DIFFERENT tree with its own destroy schedule, and it is refused before
+/// the subscribe ever runs. A control needing to REBIND or explicitly unbind a signal later does not fit
+/// `.signal` at all — model that as a `.binds` entry instead (which already has its own bind/unbind
+/// exports and idempotent-rebind handling).
 pub const ArgKind = enum { u8, u16, u32, u32_as_usize, f32, str, child, child_opt, children, u8_enum, items_str, items_struct, items_track, usize, signal, caps };
 
 /// One field of an `items_struct` descriptor mirror — see `ArgKind`'s doc. `name` is both the mirror
@@ -139,6 +155,11 @@ pub const CtorArg = struct {
     /// Required (and ONLY meaningful) when `kind == .signal` — which `prism_signal_<kind>_new` family the
     /// handle must come from (RadioButton's group is a `u32` signal carrying its `usize` index).
     signal_kind: ?BindKind = null,
+    /// Required when `kind == .signal` on a MECHANICAL entry (same "frozen leaves it null" shape as
+    /// `target_ty`) — the invalidation level the ctor-time `trySubscribe` passes, mirroring `Bind.level`.
+    /// A frozen entry leaves it null: its template performs its own subscription (or, like RadioButton,
+    /// deliberately does not — see `ArgKind`'s doc), never this generic post-construction subscribe.
+    signal_level: ?InvalidationLevel = null,
 };
 
 pub const BindKind = enum { str, u8, u32, f32 };

@@ -285,6 +285,15 @@ pub fn build(b: *std.Build) void {
     const cabi_unit = b.addTest(.{ .root_module = prism_c, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(cabi_unit).step);
 
+    // The generator's OWN mechanical-rendering tests (01M28T65K): gen-cabi.zig's `.usize`/`.signal`/
+    // `.caps` ArgKind rendering has no MECHANICAL consumer in `spec.zig`'s `specs` today (RadioButton/
+    // RemotePane/TableView's real uses are all frozen), so `cabi-check`'s own byte-diff never reaches
+    // it — this test root calls the emitters directly against a synthetic `ControlSpec` (declared inside
+    // gen-cabi.zig itself, never added to `specs`) so a regression in that rendering still fails a build
+    // instead of reading as untested coverage.
+    const gen_cabi_unit = b.addTest(.{ .root_module = gen_cabi_mod, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(gen_cabi_unit).step);
+
     // The gallery's View+VM (`examples/gallery_view.zig`) is projection-agnostic (imports only `prism`),
     // so its View+VM unit tests run on the host — the win32 example is a thin host over it. A separate
     // test root because examples aren't part of the library module.
