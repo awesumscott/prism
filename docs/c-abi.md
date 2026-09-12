@@ -623,7 +623,7 @@ direct-write path already did (`combo_box.zig`).
 
 **01M1ST0DP/01M1ST0E4 (this wave) landed class B and class D** — TextInput/TextArea/Console/Repl (class
 B) and RadioButton/RemotePane/ScrollViewer (class D), kind_tags 43-49 — as `frozen = true` entries (their
-real ctor-arg shapes, or their real editing behavior, have no mechanical rendering) whose real export
+real ctor-arg shapes, or their real editing behavior, have no mechanical rendering at the time) whose real export
 bodies are hand-written `tools/frozen/<name>.zig.txt` templates, exactly like the five slice-1 controls. `Tag.initClosable` (a
 second ctor variant on the already-tabled `tag` entry) needed no new Kind — it is a hand export placed
 directly in `cabi.zig` instead. This wave also landed a new callback typedef (`prism_str_fn`, a str-valued
@@ -706,10 +706,29 @@ template's real exports exactly, so `emitTests` runs the same ctor-non-NULL, wro
 round-trip, bind-repaint, cross-tree-signal and callback tests against the hand-written code. The
 description cannot silently drift: the ctor test calls the template's `prism_<name>_new` with one
 argument per `ctor` row, so a row that disagrees with the real signature fails to compile. Three
-`ArgKind` members exist only for this — `usize` (TableView's `rows_n`), `signal` (RadioButton's group,
-bound at construction) and `caps` (RemotePane's cap set) — and the generator refuses them on a mechanical
-entry, which has no rendering for them yet (01M28T65K; `signal` also needs its ctor-time subscription
-semantics decided). A table row describes only what fits its shape: a `Callback` is a control FIELD a
+`ArgKind` members — `usize` (TableView's `rows_n`), `signal` (a `PrismSignal*` of `signal_kind`) and
+`caps` (a `const uint16_t* caps, size_t n` set) — describe TableView/RadioButton/RemotePane's frozen
+ctors exactly (01M28HAJA); **01M28T65K landed their MECHANICAL rendering** across all four derived
+artifacts (`emitZigCtor`/`emitHeaderProto`/`emitNativeMethodsDecl`/`emitCsCtorAndCreate`) so a FUTURE
+non-frozen entry can use them too — `usize` passes through bare (the ABI is either 32-bit-Enix or the
+`x86_64-windows-gnu` cross-build; `size_t`/`nuint` are correct on both, so no width decision was needed);
+`caps` arena-dupes into an untyped `.{ .held = copy }` literal (a tree-owned, set-once copy, like
+RemotePane's); `signal` validates (signalOf/kind/same-tree — BUG-1, 01M1TAHM6C's ctor-time twin) BEFORE
+construction and calls `trySubscribe(&node.body.<name>.control, signal_level)` (a new required
+`CtorArg.signal_level`, mirroring `Bind.level`) right AFTER the Node reaches its stable arena address —
+the earliest point a subscription can name a real, permanent `&control` — with a `PRISM_ERR_FULL` status
+and an unsubscribe rollback if the following `tree.node_list.append` OOMs. No explicit teardown is ever
+emitted: this ABI has no per-control destroy (only whole-tree `prism_tree_destroy`, freeing every
+Node/SignalNode it owns in one arena together), so a ctor-time subscriber and its signal always share
+one tree and die in the same instant — the same-tree check is what makes that atomic co-ownership hold,
+since it is the only way one could otherwise outlive the other in this ABI. RadioButton's frozen `group`
+still cannot convert to mechanical: `RadioButton.init` only STORES the pointer (real subscription is the
+separate, assert-based `bindGroup`, which the ABI must never call), which is a DIFFERENT contract than
+`.signal`'s ctor-time-subscribe — not a rendering gap. No control in `specs` uses `.signal`/`.caps`/
+`.usize` on a mechanical entry yet, so `cabi-check`'s own byte-diff never reaches this code; `gen-cabi.zig`
+carries its own host-unit tests (`zig build test`) that call the four emitters directly against a
+synthetic `ControlSpec`, so the rendering still has a test that goes red on a regression. A table row
+describes only what fits its shape: a `Callback` is a control FIELD a
 trampoline writes (Breadcrumb/ContextMenu's `on_invoke` registers the Node's own `idx_cb` instead); a
 `Setter` sets a value (Accordion's `toggle`, the `key`/`move`/`open` exports are actions). Those
 template-only exports keep their hand coverage in `cabi_test.zig`.

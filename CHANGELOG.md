@@ -477,6 +477,35 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
   stale hand-written `PrismMenuItemDesc` literal in `tools/gen-cabi.zig`'s own `MenuItemDesc` test-value
   template — the type has no field defaults, so it needed the same two-field addition as every other
   hand-written literal in `cabi_test.zig`), `x86_64-windows-gnu` cross-build clean (`prism_c.dll` built).
+- **Mechanical rendering for `ArgKind.usize`/`.signal`/`.caps`** (01M28T65K; `c-abi.md` §12). These three
+  described a FROZEN template's real ctor only (TableView's `rows_n`, RadioButton's `group`, RemotePane's
+  `caps` — 01M28HAJA) and the generator refused them on a mechanical entry. `gen-cabi.zig` now derives all
+  four artifacts for them (`emitZigCtor`/`emitHeaderProto`/`emitNativeMethodsDecl`/`emitCsCtorAndCreate`),
+  matching the established per-kind conventions exactly (`.usize` is a bare `size_t`/`usize`/`nuint`
+  scalar — one C ABI, so no width fork was needed; `.caps` mirrors `.items_track`'s flat-array-plus-count
+  shape and arena-dupes into an untyped `.{ .held = copy }` literal, like remotepane.zig.txt; `.signal`
+  mirrors `.child`'s handle-param shape). The real design content was `.signal`'s ctor-time subscription:
+  a new `CtorArg.signal_level` (required on a mechanical entry, mirroring `Bind.level`) drives a
+  `trySubscribe(&node.body.<name>.control, signal_level)` emitted right AFTER the Node reaches its stable
+  arena address (the earliest point a subscription can name a permanent `&control` — mirrors
+  radiobutton.zig.txt's own hand shape), with `PRISM_ERR_FULL` on a full subscriber list and an
+  unsubscribe rollback if the following `tree.node_list.append` OOMs. No teardown export is ever emitted:
+  this ABI has no per-control destroy (only whole-tree `prism_tree_destroy`, freeing every Node/SignalNode
+  it owns in one arena together), so a ctor-time subscriber and its signal always share one tree and die
+  in the same instant — the pre-construction same-tree check (BUG-1, 01M1TAHM6C's ctor-time twin) is what
+  makes that atomic co-ownership hold, since smuggling in a cross-tree handle is the only way one could
+  otherwise outlive the other here. RadioButton's frozen `group` still does not convert: `RadioButton.init`
+  only STORES the pointer (the real, assert-based `bindGroup` subscribe is a separate call the ABI must
+  never make), a genuinely different contract from `.signal`'s ctor-time-subscribe, not a rendering gap —
+  left frozen and filed nowhere further (a design mismatch, not a remainder). No entry in `specs` uses
+  these three kinds mechanically yet, so `cabi-check`'s byte-diff never reaches this code (confirmed: a
+  fresh `zig build cabi-gen` against the current table is byte-identical to every committed artifact);
+  seven new host-unit tests inside `gen-cabi.zig` itself call the four emitters directly against a
+  synthetic `ControlSpec` and assert on the generated TEXT (validate-before-construct ordering, the
+  same-tree check, the OOM rollback, the CapSet literal, the header/P-Invoke/wrapper param shapes) so the
+  rendering has a test that can fail — verified red by temporarily breaking the CapSet field name and the
+  same-tree check, then reverted. Gate: `zig build test` 22/22 steps, 1690/1690 tests (was 1683 — the 7
+  new tests), `x86_64-windows-gnu` cross-build clean.
 
 ## 2026-09-06
 

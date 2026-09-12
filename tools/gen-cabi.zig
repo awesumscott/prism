@@ -34,14 +34,13 @@ comptime {
         if (!@hasDecl(s.Type, s.ctor_fn)) @compileError(s.name ++ ": Type has no `" ++ s.ctor_fn ++ "` decl (ctor_fn)");
         for (s.ctor) |a| {
             if (a.kind == .u8_enum and a.enum_name == null) @compileError(s.name ++ ": a u8_enum ctor arg needs enum_name");
-            // 01M28HAJA: these three describe a FROZEN template's real ctor; no emitter derives an export
-            // from them (01M28T65K), so a mechanical entry naming one would reach an `unreachable` in the
-            // per-kind type maps at generate time -- caught here instead.
-            switch (a.kind) {
-                .usize, .signal, .caps => if (!s.frozen) @compileError(s.name ++ ": ArgKind ." ++ @tagName(a.kind) ++ " has no mechanical rendering (01M28T65K) -- frozen entries only"),
-                else => {},
-            }
             if (a.kind == .signal and a.signal_kind == null) @compileError(s.name ++ ": a signal ctor arg needs signal_kind");
+            // 01M28T65K: `usize`/`caps` are mechanical unconditionally; `signal`'s mechanical rendering
+            // ALSO needs to know which invalidation level its ctor-time `trySubscribe` fires (mirrors
+            // `Bind.level`) -- a frozen entry leaves it null (same "frozen leaves it null" shape as
+            // `target_ty` below), since its template subscribes by hand (or, like RadioButton,
+            // deliberately never subscribes at all -- see `ArgKind`'s doc in spec.zig).
+            if (a.kind == .signal and a.signal_level == null and !s.frozen) @compileError(s.name ++ ": a signal ctor arg on a mechanical entry needs signal_level (01M28T65K)");
             if (a.kind == .items_struct) {
                 if (a.desc_name == null) @compileError(s.name ++ ": an items_struct ctor arg needs desc_name");
                 if (std.mem.eql(u8, a.desc_name.?, "GridTrack")) @compileError(s.name ++ ": desc_name GridTrack is items_track's own mirror");
@@ -164,6 +163,7 @@ fn cKindOf(k: spec.ArgKind) []const u8 {
         .u16 => "uint16_t",
         .u32, .u32_as_usize => "uint32_t",
         .f32 => "float",
+        .usize => "size_t",
         else => unreachable,
     };
 }
@@ -173,6 +173,7 @@ fn zigArgType(k: spec.ArgKind) []const u8 {
         .u16 => "u16",
         .u32, .u32_as_usize => "u32",
         .f32 => "f32",
+        .usize => "usize",
         else => unreachable,
     };
 }
@@ -449,6 +450,12 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
             .items_str => try w(alloc, buf, ", {s}_ptrs: ?[*]const ?[*]const u8, {s}_lens: ?[*]const usize, {s}_n: usize", .{ a.name, a.name, a.name }),
             .items_struct => try w(alloc, buf, ", {s}_ptr: ?[*]const Prism{s}, {s}_n: usize", .{ a.name, a.desc_name.?, a.name }),
             .items_track => try w(alloc, buf, ", {s}_ptr: ?[*]const PrismGridTrack, {s}_n: usize", .{ a.name, a.name }),
+            // A ctor-time signal handle: `_h` suffix mirrors `.child`'s own handle-param convention
+            // (`emitZigBind`'s bind export uses the same suffix on its own `sig_h` param).
+            .signal => try w(alloc, buf, ", {s}_h: ?*cabi.PrismSignal", .{a.name}),
+            // A cap set crossing the boundary: a plain typed array + count, same shape as `.items_track`
+            // (a flat array of ONE wire-mirror type, no per-element struct conversion).
+            .caps => try w(alloc, buf, ", {s}_ptr: ?[*]const u16, {s}_n: usize", .{ a.name, a.name }),
             else => try w(alloc, buf, ", {s}: {s}", .{ a.name, zigArgType(a.kind) }),
         }
     }
@@ -604,15 +611,70 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
                 , .{ a.name, a.name, a.name });
                 try w(alloc, &ctor_call, "{s}", .{a.name});
             },
+            .caps => {
+                // Arena-dupe into a tree-owned, set-once copy (remotepane.zig.txt's exact shape) --
+                // construction-time, never mutated after (unlike `prism_control_set_invoke_caps`'s
+                // repeatedly-settable general-buffer path).
+                try w(alloc, buf, "    if ({s}_n > 0 and {s}_ptr == null) {{ tree.last_error = cabi.PRISM_ERR_NULL; return null; }}\n", .{ a.name, a.name });
+                try w(alloc, buf, "    const {s}_copy = tree.arena.allocator().dupe(u16, cabi.sliceOfU16({s}_ptr, {s}_n)) catch {{ tree.last_error = cabi.PRISM_ERR_OOM; return null; }};\n", .{ a.name, a.name, a.name });
+                // An untyped struct literal, not a named `cabi.CapSet{...}` -- lets Zig's result-type
+                // inference resolve it against whatever the real ctor's own CapSet-shaped param type is
+                // (this generator never needs to name it), same as the frozen template.
+                try w(alloc, &ctor_call, ".{{ .held = {s}_copy }}", .{a.name});
+            },
+            .signal => {
+                // Validate BEFORE construction (signalOf/kind/same-tree — mirrors emitZigBind's own BUG-1
+                // fix exactly): a ctor-time subscribe needs the SignalNode again after the Node exists, so
+                // its handle is resolved once here and reused post-construction below.
+                try w(alloc, buf,
+                    \\    const {s}_sn = cabi.signalOf({s}_h) orelse {{ tree.last_error = cabi.PRISM_ERR_NULL; return null; }};
+                    \\    if ({s}_sn.kind != .{s}) {{ tree.last_error = cabi.PRISM_ERR_KIND; return null; }}
+                    \\    // Same-tree invariant (BUG-1, 01M1TAHM6C): a signal belongs to the tree that
+                    \\    // created it, exactly like a control -- letting a cross-tree signal reach a
+                    \\    // ctor-time subscribe would leave EITHER tree's destroy dangling the other's
+                    \\    // pointer (c-abi.md §12).
+                    \\    if ({s}_sn.tree != tree) {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }}
+                    \\
+                , .{ a.name, a.name, a.name, bindKindTag(a.signal_kind.?), a.name });
+                try w(alloc, &ctor_call, "&{s}_sn.body.{s}", .{ a.name, bindKindTag(a.signal_kind.?) });
+            },
             else => try w(alloc, &ctor_call, "{s}", .{a.name}),
         }
     }
 
     try raw(alloc, buf, "    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };\n");
     try w(alloc, buf, "    node.* = .{{ .kind = .{s}, .tree = tree, .body = .{{ .{s} = prism.{s}.{s}({s}) }} }};\n", .{ s.name, s.name, @typeName(s.Type)[std.mem.lastIndexOf(u8, @typeName(s.Type), ".").? + 1 ..], s.ctor_fn, ctor_call.items });
+    // Ctor-time signal subscribe (01M28T65K, spec.zig's ArgKind doc): the SUBSCRIBE happens here, not in
+    // the validation pass above, because `trySubscribe` needs `&node.body.<name>.control` -- a stable
+    // arena address that does not exist until this line runs. Mirrors radiobutton.zig.txt's own hand
+    // shape exactly (BUG-1, 01M1TAHM6C's ctor-time cross-tree check plus this subscribe both moved out of
+    // a separate bind export because RadioButton's group binds AT construction).
+    for (s.ctor) |a| {
+        if (a.kind != .signal) continue;
+        try w(alloc, buf, "    if (!{s}_sn.body.{s}.trySubscribe(&node.body.{s}.control, .{s})) {{ tree.last_error = cabi.PRISM_ERR_FULL; return null; }}\n", .{ a.name, bindKindTag(a.signal_kind.?), s.name, invalidationTag(a.signal_level.?) });
+    }
     try raw(alloc, buf, "    cabi.seedBuiltins(node);\n");
     try raw(alloc, buf, "    node.control().ctx = node;\n");
-    try raw(alloc, buf, "    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };\n");
+    {
+        var has_signal_arg = false;
+        for (s.ctor) |a| {
+            if (a.kind == .signal) has_signal_arg = true;
+        }
+        if (has_signal_arg) {
+            // Rollback (matches radiobutton.zig.txt): if the tree can't even track the finished Node, its
+            // ctor-time subscription must not outlive that failure either -- unsubscribe before returning
+            // OOM, or the signal's subscriber list holds a pointer to a Node nobody (not even this tree)
+            // has a way to reach again.
+            try raw(alloc, buf, "    tree.node_list.append(tree.galloc, node) catch {\n");
+            for (s.ctor) |a| {
+                if (a.kind != .signal) continue;
+                try w(alloc, buf, "        {s}_sn.body.{s}.unsubscribe(&node.body.{s}.control);\n", .{ a.name, bindKindTag(a.signal_kind.?), s.name });
+            }
+            try raw(alloc, buf, "        tree.last_error = cabi.PRISM_ERR_OOM;\n        return null;\n    };\n");
+        } else {
+            try raw(alloc, buf, "    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };\n");
+        }
+    }
     try raw(alloc, buf, "    tree.last_error = cabi.PRISM_OK;\n");
     try raw(alloc, buf, "    return @ptrCast(node);\n}\n");
 }
@@ -922,6 +984,8 @@ fn emitHeaderProto(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !vo
             .items_str => try w(alloc, buf, ", const uint8_t* const* {s}_ptrs, const size_t* {s}_lens, size_t {s}_n", .{ a.name, a.name, a.name }),
             .items_struct => try w(alloc, buf, ", const Prism{s}* {s}, size_t {s}_n", .{ a.desc_name.?, a.name, a.name }),
             .items_track => try w(alloc, buf, ", const PrismGridTrack* {s}, size_t {s}_n", .{ a.name, a.name }),
+            .signal => try w(alloc, buf, ", PrismSignal* {s}", .{a.name}),
+            .caps => try w(alloc, buf, ", const uint16_t* {s}, size_t {s}_n", .{ a.name, a.name }),
             else => try w(alloc, buf, ", {s} {s}", .{ cKindOf(a.kind), a.name }),
         }
     }
@@ -999,6 +1063,7 @@ fn cSharpArgType(k: spec.ArgKind) []const u8 {
         .u16 => "ushort",
         .u32, .u32_as_usize => "uint",
         .f32 => "float",
+        .usize => "nuint",
         else => unreachable,
     };
 }
@@ -1058,6 +1123,8 @@ fn emitNativeMethodsDecl(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpe
             .items_str => try w(alloc, buf, ", byte** {s}Ptrs, nuint* {s}Lens, nuint {s}N", .{ csIdent(a.name), csIdent(a.name), csIdent(a.name) }),
             .items_struct => try w(alloc, buf, ", Prism{s}* {s}, nuint {s}N", .{ a.desc_name.?, csIdent(a.name), csIdent(a.name) }),
             .items_track => try w(alloc, buf, ", PrismGridTrack* {s}, nuint {s}N", .{ csIdent(a.name), csIdent(a.name) }),
+            .signal => try w(alloc, buf, ", nint {s}", .{csIdent(a.name)}),
+            .caps => try w(alloc, buf, ", ushort* {s}, nuint {s}N", .{ csIdent(a.name), csIdent(a.name) }),
             else => try w(alloc, buf, ", {s} {s}", .{ cSharpArgType(a.kind), csIdent(a.name) }),
         }
     }
@@ -1218,9 +1285,15 @@ fn csSignalType(k: spec.BindKind) []const u8 {
 fn ctorNeedsUnsafe(ctor: []const spec.CtorArg) bool {
     for (ctor) |a| {
         switch (a.kind) {
-            .str, .children, .items_str, .items_struct, .items_track => return true,
+            .str, .children, .items_str, .items_struct, .items_track, .caps => return true,
             else => {},
         }
+    }
+    return false;
+}
+fn hasSignalCtorArg(ctor: []const spec.CtorArg) bool {
+    for (ctor) |a| {
+        if (a.kind == .signal) return true;
     }
     return false;
 }
@@ -1325,7 +1398,9 @@ fn csCtorArgType(alloc: std.mem.Allocator, a: spec.CtorArg, is_last: bool) ![]co
         .items_str => "string[]",
         .items_struct => try std.fmt.allocPrint(alloc, "{s}[]", .{a.desc_name.?}),
         .items_track => "Track[]",
-        .usize, .signal, .caps => unreachable, // frozen-only (validation) -- a frozen entry's wrapper is its template
+        .usize => "nuint",
+        .signal => csSignalType(a.signal_kind.?),
+        .caps => "ushort[]",
     };
 }
 
@@ -1380,7 +1455,19 @@ fn emitCsCtorAndCreate(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
         const camel = arg_names.items[i];
         if (i != 0) try raw(alloc, &call_args, ", ");
         switch (a.kind) {
-            .usize, .signal, .caps => unreachable, // frozen-only (validation) -- a frozen entry's wrapper is its template
+            .usize => try w(alloc, &call_args, "{s}", .{camel}),
+            .signal => {
+                try w(alloc, &pre, "        ArgumentNullException.ThrowIfNull({s});\n", .{camel});
+                // Managed twin of the native same-tree check (BUG-1, 01M1TAHM6C) -- a clear
+                // ArgumentException here beats an opaque PrismException from the native ctor-time refusal.
+                try w(alloc, &pre, "        if (!ReferenceEquals({s}.Tree, tree)) throw new ArgumentException(\"{s} belongs to a different PrismTree\", nameof({s}));\n", .{ camel, camel, camel });
+                try w(alloc, &call_args, "{s}.Handle", .{camel});
+            },
+            .caps => {
+                try w(alloc, &body, "        ArgumentNullException.ThrowIfNull({s});\n", .{camel});
+                try fixed_clauses.append(alloc, try std.fmt.allocPrint(alloc, "        fixed (ushort* {s}Ptr = {s})\n", .{ camel, camel }));
+                try w(alloc, &call_args, "{s}Ptr, (nuint){s}.Length", .{ camel, camel });
+            },
             .u8, .u16, .u32, .u32_as_usize, .f32 => try w(alloc, &call_args, "{s}", .{camel}),
             .u8_enum => try w(alloc, &call_args, "(byte){s}", .{camel}),
             .str => {
@@ -1689,7 +1776,7 @@ fn writeCsControlFile(alloc: std.mem.Allocator, s: spec.ControlSpec) ![]u8 {
     const hybrid = isHybridControl(s.name);
     const needs_gc = ctorNeedsGcHandles(s.ctor);
     const needs_text = ctorNeedsSystemText(s.ctor);
-    const needs_signals = s.binds.len > 0;
+    const needs_signals = s.binds.len > 0 or hasSignalCtorArg(s.ctor);
 
     if (needs_gc) try raw(alloc, &buf, "using System.Runtime.InteropServices;\n");
     if (needs_text) try raw(alloc, &buf, "using System.Text;\n");
@@ -2593,4 +2680,137 @@ pub fn main(init: std.process.Init) !void {
     }
     std.debug.print("usage: gen-cabi write|check ...\n", .{});
     return error.UnknownMode;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════════
+// ── tests: mechanical `.usize`/`.signal`/`.caps` rendering (01M28T65K) ────────────────────────────────
+// No control in `spec.zig`'s real `specs` table uses these three kinds on a MECHANICAL (non-frozen)
+// entry today (RadioButton/RemotePane/TableView's real uses are all frozen, so `cabi-check`'s own
+// byte-diff never reaches this code — a fresh `zig build cabi-gen` run against the current `specs` is
+// confirmed byte-IDENTICAL to the committed artifacts with this rendering added). Per debugging.md rule
+// 5 (a diagnostic must be ABLE to fail), these four tests call the emitters DIRECTLY against a synthetic
+// `ControlSpec` that never touches `specs`/`cabi.zig`/`src/controls/` — so the rendering is checked
+// without needing a real ABI-visible consumer. Each assertion is a substring of the GENERATED ARTIFACT
+// text (not of this generator's own source), so it goes RED the instant the emitted shape drifts: delete
+// the same-tree check, drop the OOM-rollback unsubscribe, reorder validate-before-construct, forget the
+// CapSet arena-dupe, or mis-type a header/P-Invoke/wrapper parameter, and the matching `expect` fails.
+const testing_only_synth = struct {
+    // A trivial named struct only so `@typeName` (emitZigCtor's ctor-fn-call text) has something to
+    // slice — its shape is never read by any emitter (no `@hasField`/`@hasDecl` runs outside the real
+    // `specs` comptime walk at the top of this file, so a fixture never needs to look like a real control).
+    const Ctrl = struct {};
+    const ctor: [3]spec.CtorArg = .{
+        .{ .name = "n", .kind = .usize },
+        .{ .name = "group", .kind = .signal, .signal_kind = .u32, .signal_level = .visual },
+        .{ .name = "caps", .kind = .caps },
+    };
+    const control_spec = spec.ControlSpec{
+        .name = "synthsignal",
+        .Type = Ctrl,
+        .kind_tag = 255,
+        .frozen = false,
+        .ctor = &ctor,
+    };
+};
+
+test "emitZigCtor: mechanical .usize passes through as a bare size_t/usize param" {
+    const alloc = std.testing.allocator;
+    var buf = Buf.empty;
+    defer buf.deinit(alloc);
+    try emitZigCtor(alloc, &buf, testing_only_synth.control_spec);
+    const out = buf.items;
+    try std.testing.expect(std.mem.indexOf(u8, out, ", n: usize") != null);
+}
+
+test "emitZigCtor: mechanical .caps arena-dupes into an untyped CapSet literal (matches remotepane.zig.txt)" {
+    const alloc = std.testing.allocator;
+    var buf = Buf.empty;
+    defer buf.deinit(alloc);
+    try emitZigCtor(alloc, &buf, testing_only_synth.control_spec);
+    const out = buf.items;
+    try std.testing.expect(std.mem.indexOf(u8, out, ", caps_ptr: ?[*]const u16, caps_n: usize") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "caps_n > 0 and caps_ptr == null") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "cabi.sliceOfU16(caps_ptr, caps_n)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, ".{ .held = caps_copy }") != null);
+}
+
+test "emitZigCtor: mechanical .signal validates before construction, subscribes after, and rolls back on OOM" {
+    const alloc = std.testing.allocator;
+    var buf = Buf.empty;
+    defer buf.deinit(alloc);
+    try emitZigCtor(alloc, &buf, testing_only_synth.control_spec);
+    const out = buf.items;
+    try std.testing.expect(std.mem.indexOf(u8, out, ", group_h: ?*cabi.PrismSignal") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "cabi.signalOf(group_h)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "group_sn.kind != .u32") != null);
+    // Same-tree invariant (BUG-1, 01M1TAHM6C's ctor-time twin) — refusing this is what makes a
+    // subscriber and its signal always share one tree's atomic wholesale free (spec.zig's ArgKind doc).
+    try std.testing.expect(std.mem.indexOf(u8, out, "group_sn.tree != tree") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "&group_sn.body.u32") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "group_sn.body.u32.trySubscribe(&node.body.synthsignal.control, .visual)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "PRISM_ERR_FULL") != null);
+    // The OOM-rollback unsubscribe (radiobutton.zig.txt's own shape) — a construction that ultimately
+    // can't be tracked by the tree must not leave a live subscription to it.
+    try std.testing.expect(std.mem.indexOf(u8, out, "group_sn.body.u32.unsubscribe(&node.body.synthsignal.control)") != null);
+
+    // ORDER: validate (signalOf/kind/tree) before the Node exists, subscribe only after — reversing this
+    // is exactly the bug the design note in spec.zig's ArgKind doc calls out (no stable `&control` exists
+    // before construction).
+    const validate_at = std.mem.indexOf(u8, out, "cabi.signalOf(group_h)").?;
+    const ctor_at = std.mem.indexOf(u8, out, "node.* = .{").?;
+    const subscribe_at = std.mem.indexOf(u8, out, "trySubscribe(&node.body.synthsignal.control").?;
+    try std.testing.expect(validate_at < ctor_at);
+    try std.testing.expect(ctor_at < subscribe_at);
+}
+
+test "emitHeaderProto: mechanical .usize/.signal/.caps render the matching C declaration" {
+    const alloc = std.testing.allocator;
+    var buf = Buf.empty;
+    defer buf.deinit(alloc);
+    try emitHeaderProto(alloc, &buf, testing_only_synth.control_spec);
+    const out = buf.items;
+    try std.testing.expect(std.mem.indexOf(u8, out, "size_t n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "PrismSignal* group") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "const uint16_t* caps, size_t caps_n") != null);
+}
+
+test "emitNativeMethodsDecl: mechanical .usize/.signal/.caps render the matching P/Invoke decl" {
+    const alloc = std.testing.allocator;
+    var buf = Buf.empty;
+    defer buf.deinit(alloc);
+    try emitNativeMethodsDecl(alloc, &buf, testing_only_synth.control_spec);
+    const out = buf.items;
+    try std.testing.expect(std.mem.indexOf(u8, out, "nuint n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "nint group") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "ushort* caps, nuint capsN") != null);
+}
+
+test "emitCsCtorAndCreate: mechanical .signal/.caps render a typed wrapper param + null/tree checks + pinning" {
+    // An arena, not `std.testing.allocator` directly: `emitCsCtorAndCreate` allocates several small
+    // per-arg camelCase/fixed-clause strings via the passed allocator that it never frees itself (the
+    // real caller is `writeCsControlFiles`'s own short-lived arena) -- unrelated to the .signal/.caps
+    // rendering this test checks, so an arena here avoids a leak failure this test isn't about.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var buf = Buf.empty;
+    try emitCsCtorAndCreate(alloc, &buf, testing_only_synth.control_spec, "SynthSignal");
+    const out = buf.items;
+    // .signal's wrapper-facing type comes from csSignalType(signal_kind) — the SAME family a `.binds`
+    // entry's BindX uses, so a UInt32 signal ctor arg and a UInt32 bind share one wrapper type.
+    try std.testing.expect(std.mem.indexOf(u8, out, "UIntSignal group") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "ArgumentNullException.ThrowIfNull(group)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "ReferenceEquals(group.Tree, tree)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "group.Handle") != null);
+    // .caps's wrapper-facing type is a managed array, pinned with `fixed` (remotepane.ctrl.cs.txt's shape).
+    try std.testing.expect(std.mem.indexOf(u8, out, "ushort[] caps") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "ArgumentNullException.ThrowIfNull(caps)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "fixed (ushort* capsPtr = caps)") != null);
+}
+
+test "csCtorArgType: .usize/.signal/.caps have real (non-unreachable) C# wrapper types" {
+    const alloc = std.testing.allocator;
+    try std.testing.expectEqualStrings("nuint", try csCtorArgType(alloc, testing_only_synth.ctor[0], false));
+    try std.testing.expectEqualStrings("UIntSignal", try csCtorArgType(alloc, testing_only_synth.ctor[1], false));
+    try std.testing.expectEqualStrings("ushort[]", try csCtorArgType(alloc, testing_only_synth.ctor[2], true));
 }
