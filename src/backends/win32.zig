@@ -1659,6 +1659,10 @@ const PopupShellData = struct {
     /// Does this shell take activation (§3a item 3)? False for every non-activating surface, which is
     /// what `WM_MOUSEACTIVATE` answers `MA_NOACTIVATE` to.
     activating: bool = false,
+    /// WM_CHAR delivers UTF-16 code units; a supplementary-plane char arrives as two messages. The high
+    /// half parks here until its partner folds both into one u21 — the same fold `Window.onChar` does for
+    /// the top-level window, kept per shell so two surfaces cannot interleave into each other's pair.
+    pending_high_surrogate: u16 = 0,
 };
 
 /// One open shell: the prism control it belongs to (the lookup key — `Popup.control`/`CompletionPopup.control`),
@@ -1735,12 +1739,39 @@ fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         WM_KEYDOWN => {
-            if (wparam == VK_ESCAPE) {
-                if (popupShellDataFrom(hwnd)) |d| {
-                    if (d.activating) {
+            if (popupShellDataFrom(hwnd)) |d| {
+                if (d.activating) {
+                    if (wparam == VK_ESCAPE) {
                         viewCloseShell(d);
                         return 0;
                     }
+                    // Arrows generate no WM_CHAR, so map the VKs to the neutral `enix_term.Key` codes,
+                    // exactly as the top-level window does for its own owner-draw composites.
+                    const key: ?u21 = switch (wparam) {
+                        VK_UP => prism.enix_term.Key.up,
+                        VK_DOWN => prism.enix_term.Key.down,
+                        VK_LEFT => prism.enix_term.Key.left,
+                        VK_RIGHT => prism.enix_term.Key.right,
+                        else => null,
+                    };
+                    if (key) |k| {
+                        routeShellKey(d, k);
+                        return 0;
+                    }
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+        WM_CHAR => {
+            // §3a item 3's tail: a shell that ACTIVATED holds the keyboard, and a key its native children
+            // did not consume surfaces here. Route it to the ENTRY's own `on_key` — the one thing that
+            // makes an owner-draw composite inside an activating shell typeable, and the same dispatch
+            // the top-level window's `onChar` performs (a native child with focus gets its own WM_CHAR and
+            // never bubbles here, so the two authorities still partition rather than fight).
+            if (popupShellDataFrom(hwnd)) |d| {
+                if (d.activating) {
+                    if (shellFoldChar(d, @truncate(wparam))) |key| routeShellKey(d, key);
+                    return 0;
                 }
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -1754,6 +1785,33 @@ fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
         },
         else => return DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+/// One WM_CHAR code unit → a complete codepoint, or null while a surrogate pair is still half-delivered.
+/// Mirrors `Window.onChar`; an unpaired half is dropped (malformed input, nothing sane to route).
+fn shellFoldChar(data: *PopupShellData, cu: u16) ?u21 {
+    if (cu >= 0xD800 and cu <= 0xDBFF) {
+        data.pending_high_surrogate = cu;
+        return null;
+    }
+    if (cu >= 0xDC00 and cu <= 0xDFFF) {
+        const hi = data.pending_high_surrogate;
+        data.pending_high_surrogate = 0;
+        if (hi == 0) return null;
+        return 0x10000 + ((@as(u21, hi) - 0xD800) << 10) + (@as(u21, cu) - 0xDC00);
+    }
+    data.pending_high_surrogate = 0; // any non-surrogate voids a dangling high half
+    return cu;
+}
+
+/// Offer a key to the entry this shell realizes, then repaint it: an owner-draw composite hides its
+/// internals from `children()` (a Repl's embedded Console), so neither a root flag nor a subtree walk can
+/// see the keystroke's dirt — the same blindness `Window.routeKey` bridges by invalidating the known
+/// target. A repaint on an ignored key is a wasted blit, not a bug.
+fn routeShellKey(data: *PopupShellData, key: u21) void {
+    const c = data.control;
+    if (c.on_key) |h| _ = h(c, key);
+    _ = InvalidateRect(data.win.shellHwndFor(c), null, 1);
 }
 
 /// A pointer choice in a completion popup's LISTBOX: move the OS's selection into the model, then run
@@ -4184,6 +4242,12 @@ pub const Window = struct {
     pub fn setOverlay(self: *Window, layer: *prism.OverlayLayer) void {
         self.overlay = layer;
         self.overlay_seen = 0; // unseen ⇒ the first sync reconciles whatever is already open
+    }
+
+    /// The shell HWND realizing `control`, or null when it has none (an OS menu, the tooltip).
+    fn shellHwndFor(self: *Window, control: *const prism.Control) HWND {
+        const idx = self.popupShellEntryIdx(control) orelse return null;
+        return self.popup_shells[idx].hwnd;
     }
 
     /// Index into `surfaces` for `control`, or null.
