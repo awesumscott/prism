@@ -8,6 +8,62 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## 2026-09-14
+
+- **The C# wrapper's first real-Windows run: five defects, four of them invisible to the cross-build**
+  (01M2EYVG6, 01M2EZYZ1S, 01M2F3HZZ, 01M2F31M8; partial results on 01KYPBMPZ; `c-abi.md` §2 and §9c).
+  Scott ran the wrapper's visual tests on an actual Windows desktop for the first time. The annex gate —
+  host tests plus the `x86_64-windows-gnu` cross-build — proves ABI and link correctness and nothing
+  about behavior, and every item below sat behind it.
+  - **The binding was unloadable at HEAD**, two counts deep. `Prism.Sample` did not compile: the
+    generated `Prism.Controls.Console` collides with `System.Console` under `using Prism.Controls;`.
+    Behind that, every `new PrismTree()` threw — the ABI-3 bump (`bf1c5f918`) updated
+    `PrismMenuItemDesc` and its marshalling but left `NativeMethods.AbiMajor` at 2. The version guard
+    worked exactly as designed; nothing had re-run the C# leg since.
+  - **`Node.control()` carried a 1.68 MB stack frame** and blew .NET's 1.5 MB main thread at the first
+    control constructor. `switch (self.kind)` — the parallel field — left no proof of `body`'s active
+    tag, so all 56 arms were unproven tagged-union accesses, each lowered in Debug to a whole-union
+    (31,368-byte) stack copy to read one tag byte. Now `switch (self.body) { inline else => |*p|
+    &p.control }`: the tag is the switch's own premise. Windows-only in effect (Linux Debug's max frame
+    was 17,984), and the symptom — "Stack overflow." at a P/Invoke — reads as a marshalling bug.
+  - **The pattern was systemic**, not local to that one accessor. A generated
+    `Node.bodyOf(comptime k) ?*Payload` now makes the kind check and the narrowing one act, swept
+    through the generator, the 16 frozen templates and `src/cabi/cabi.zig`. Debug frames ≥ 50 KB: 31 →
+    26, with none of the survivors prism's by this pattern.
+  - **The mouse was strictly weaker than the keyboard.** `win32.zig`'s `onCommand` invoked every
+    control's verb with an empty `CapSet` while every keyboard path presents the control's own
+    `invoke_caps`, so a cap-gated action fired on Enter/Space and was silent on a click — with no error,
+    because `Denied` is swallowed by design. The decision moved to `win32_activation.zig`, a
+    host-testable peer of `win32_theme`/`tooltip`/`coords`/`overlay`, so it can be asserted at all.
+  - **Per-Monitor-V2 DPI awareness.** The window was DPI-unaware, so at 216 dpi Windows bitmap-stretched
+    it and `GetWindowRect` returned virtualized pixels that disagreed with the screen's. PMv2 is entered
+    via `SetThreadDpiAwarenessContext` resolved at runtime through `GetProcAddress` (a link-time import
+    of a 1607+ symbol would make the dll fail to *load* on older Windows), thread-scoped so a host's own
+    windows are never re-scaled, and held for the window's whole life — DPI virtualization is a property
+    of the calling thread as much as of the window. `PixelMetrics.scaledFor(dpi)`, `scaleRefPx` for the
+    loose literals and the initial window size, and `BitmapFont.scale` with a replicating blit for the
+    8×8 owner-draw asset carry the rest; `WM_DPICHANGED` adopts the OS's suggested rect and re-sends
+    `WM_SETFONT`. The font itself needed no code: a stock `HFONT` realizes against the DC it is selected
+    into, so once the thread is aware it already comes out right (13 px unaware, 29 px aware, same
+    object) — hand-scaling `lfHeight` double-scaled it to 63, and the fix was deleting that path.
+  - **`c-abi.md` §9c now says which pixels.** Placement under a native run is physical device pixels,
+    and the device-independent unit is the CELL — a prism tree is authored in cells and the projection
+    converts through the window's own DPI-primed font metrics, so pixels appear only at the boundary and
+    on both sides of it at once. Cells are to prism what DIPs are to WPF/WinUI.
+  - **Sample**: `Prism.Sample` gained a ContextMenu (leaf, cap-gated leaf, separator, cascade branch,
+    every row id'd), an overlay-pushed Popup, and `--admin` so the cap gate is observable rather than a
+    silent non-event; its placement numbers are picked off `mode`, because the same call means cells
+    under `--mode terminal` and client pixels under `--mode native`.
+  - Assertions, since none of this path runs under any gate: `PixelMetrics.scaledFor`, three
+    `BitmapFont.scaled`/blit tests (one pinning every scaled pixel against the *unscaled* render rather
+    than hand-copied constants), and four `win32_activation` tests whose negative and same-kind-fixture
+    halves defeat an implementation that returns "holds everything" or ignores its argument. Each was
+    break-and-confirmed against the real pre-fix behavior.
+  - Verified: host tests + `cabi-check` PASS, `x86_64-windows-gnu` cross-build green, `dotnet test`
+    63/63, native run exits clean, and the cap gate and overlay re-checked live at 216 dpi — a C ABI
+    `prism_contextmenu_open` producing a real `#32768` window, and an overlay push of (80,96,320,56)
+    landing at client+(80,96) sized 320×56 to the pixel.
+
 ## 2026-09-11
 
 - **What floats above the tree is on the semantic face: the projection is a forest** (01M28TCAF;

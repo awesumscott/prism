@@ -58,11 +58,19 @@ already-built root. The alternative — smuggling a prebuilt root through `build
 
 Every control the C layer creates lives in a **`Node`** record: `{ kind: Kind, user: ?*anyopaque,
 actions: [MAX_ACTIONS]Action, cbs: [MAX_ACTIONS]?ActionFn, body: union(Kind) { … } }`. The public
-`PrismControl*` is a pointer to the `Node`. Every typed export (`prism_textblock_set_text`) checks
-`node.kind` and returns `PRISM_ERR_KIND` on a mismatch; the untyped tree exports reach the embedded
-`Control` through the union. This turns the worst foreign-caller failure — a wrong-typed handle —
-from silent UB into a status code, at the cost of one tag compare per call. Raw `*Control` never
-crosses the boundary.
+`PrismControl*` is a pointer to the `Node`. Every typed export (`prism_textblock_set_text`) opens with
+`node.bodyOf(.textblock) orelse return PRISM_ERR_KIND`, which returns the body AS that kind or null;
+the untyped tree exports reach the embedded `Control` through the union. This turns the worst
+foreign-caller failure — a wrong-typed handle — from silent UB into a status code, at the cost of one
+tag compare per call. Raw `*Control` never crosses the boundary.
+
+`bodyOf` makes the kind check AND the narrowing **one act**, which is not a stylistic preference: the
+earlier form tested the PARALLEL `kind` field and then read `node.body.<k>`, and that guard proves
+nothing to the compiler about the union's active tag. Every such read is an unproven tagged-union field
+access, which a Debug build lowers to a safety check that copies the WHOLE union to read one tag byte —
+N accesses, N copies, scaling with the largest control in the union rather than with the one in hand
+(01M2F31M8; the 56-arm instance in `Node.control` reached a 1.68 MB stack frame and blew .NET's main
+thread, 01M2EYVG6). Switching on `body` itself makes the tag the switch's own premise.
 
 Handles are **owned by their tree and freed only by `prism_tree_destroy`**. There is no per-control
 free: the retained model has no use for one (a rebuilt subtree is a `Mount` swap, a later slice), and a
