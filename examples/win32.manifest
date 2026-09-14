@@ -14,4 +14,16 @@
         language="*" />
     </dependentAssembly>
   </dependency>
+  <!-- Per-Monitor V2 DPI awareness for prism's own EXEs. The library additionally enters PMv2 on the
+       creating thread (win32.zig `enterPerMonitorV2`), which is what covers a HOST process that embeds
+       prism_c.dll and whose manifest we do not own; this entry is the declarative half for the exes
+       prism builds itself. PMv2 (not the older `true`/system-aware or `true/pm`) is what makes the OS
+       scale the non-client area and comctl32 v6 common controls — most of what the backend realizes. -->
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+      <!-- Downlevel fallback for Windows 8.1/10 builds that do not parse <dpiAwareness>. -->
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+    </windowsSettings>
+  </application>
 </assembly>

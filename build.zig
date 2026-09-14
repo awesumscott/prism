@@ -287,6 +287,18 @@ pub fn build(b: *std.Build) void {
     });
     const win32_overlay_unit = b.addTest(.{ .root_module = win32_overlay_mod, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(win32_overlay_unit).step);
+    // What caps a control PRESENTS on user activation (01M2EZYZ1S). Same extraction reason as
+    // win32_overlay above, and the same §3a force: the WM_COMMAND route had no host-testable gate, so
+    // a mouse click presenting an empty CapSet while the keyboard presented the control's own survived
+    // the cross-build and was only found by running the backend on a real Windows desktop.
+    const win32_activation_mod = b.createModule(.{
+        .root_source_file = b.path("src/backends/win32_activation.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = prism }},
+    });
+    const win32_activation_unit = b.addTest(.{ .root_module = win32_activation_mod, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(win32_activation_unit).step);
     // The `runApp` dispatcher's host-testable half (mode parse + cell→framebuffer render-to-buffer +
     // the semantic projection smoke). A separate test root since it pulls the backend modules.
     const app_unit = b.addTest(.{ .root_module = prism_app, .filters = test_filters }); // inherits prism_app's user32/gdi32 link on Windows

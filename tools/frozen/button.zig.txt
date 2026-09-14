@@ -28,7 +28,7 @@ pub export fn prism_button_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usiz
 }
 pub export fn prism_button_on_click(c: ?*cabi.PrismControl, fn_: ?cabi.PrismActionFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .button) return cabi.PRISM_ERR_KIND;
+    _ = node.bodyOf(.button) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
     return cabi.addAction(node, @intFromEnum(prism.Verb.invoke), cabi.PRISM_CAP_PUBLIC, fn_);
 }
 

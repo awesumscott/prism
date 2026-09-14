@@ -21,9 +21,31 @@ pub const Framebuffer = struct {
 /// A fixed-cell bitmap font. `glyph(cp)` returns up to 16 row bitmaps (bit 7 = leftmost pixel); the
 /// first `cell_h` are used, the first `cell_w` bits of each. `cell_w` ≤ 8 (one byte per row).
 pub const BitmapFont = struct {
+    /// The EFFECTIVE cell size in device pixels — what every grid, hit-test and placement calculation
+    /// divides by. For a scaled font this is the source glyph box multiplied by `scale`, which is why
+    /// those callers need no scale-awareness of their own.
     cell_w: u8,
     cell_h: u8,
     glyph: *const fn (cp: u21) [16]u8,
+    /// Integer pixel replication factor. 1 = blit the glyph bits 1:1 (the historical behavior, and the
+    /// default, so every existing `BitmapFont` literal is unchanged). >1 = each source bit paints a
+    /// `scale`×`scale` block, which is how a 1-bit bitmap font stays legible on a high-DPI display
+    /// without a second font asset. The glyph DATA is always the source box (≤8 bits wide, ≤16 rows);
+    /// only the destination grows.
+    scale: u8 = 1,
+
+    /// This font at `n`× pixel replication. `n == 0` is treated as 1 (a zero-size cell would divide by
+    /// zero in every grid calculation downstream).
+    pub fn scaled(self: BitmapFont, n: u8) BitmapFont {
+        const k: u8 = @max(1, n);
+        if (k == 1) return self;
+        return .{
+            .cell_w = @intCast(@min(@as(u16, self.cell_w) * k, 255)),
+            .cell_h = @intCast(@min(@as(u16, self.cell_h) * k, 255)),
+            .glyph = self.glyph,
+            .scale = k,
+        };
+    }
 };
 
 /// Map a `Color` to a palette index 0..7 (ANSI order). `default` ⇒ black background / light-grey text.
@@ -80,6 +102,7 @@ pub fn present(surface: *const Surface, fb: Framebuffer, font: BitmapFont, palet
                 font.cell_h,
                 fg,
                 bg,
+                font.scale,
             );
         }
     }
@@ -104,17 +127,27 @@ pub fn blitBitmapGlyph(
     cell_h: u8,
     fg: u32,
     bg: u32,
+    scale: u8,
 ) void {
+    const k: u32 = @max(1, @as(u32, scale));
     const draw_h = @min(@as(u32, cell_h), max_h);
     const draw_w = @min(@as(u32, cell_w), max_w);
     var gy: u32 = 0;
     while (gy < draw_h) : (gy += 1) {
         const py = dy + gy;
-        const row = rows[@intCast(gy)];
+        // DESTINATION pixel → SOURCE glyph bit. At scale 1 these divisions are identities, so the
+        // unscaled path is bit-for-bit what it was. The source box is always ≤8 bits by ≤16 rows
+        // however large the destination cell is, which is what keeps `7 - sx` in range — widening
+        // `cell_w` alone (without this mapping) would shift by a negative amount past 8 px.
+        const sy = gy / k;
+        if (sy >= rows.len) break;
+        const row = rows[@intCast(sy)];
         var gx: u32 = 0;
         while (gx < draw_w) : (gx += 1) {
             const px = dx + gx;
-            const on = (row >> @intCast(7 - gx)) & 1 != 0;
+            const sx = gx / k;
+            if (sx > 7) break;
+            const on = (row >> @intCast(7 - sx)) & 1 != 0;
             pixels[py * pitch + px] = if (on) fg else bg;
         }
     }
@@ -455,6 +488,84 @@ pub fn rasterizeToDib(surface: *const Surface, pixels: []u32, w_px: u32, h_px: u
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+
+test "BitmapFont.scaled: the cell grows by the factor, the glyph DATA does not, and scale 1 is identity" {
+    try testing.expectEqual(@as(u8, 1), font8x8.scale);
+    // Identity must return the SAME font, not a reconstructed one (every existing caller relies on the
+    // unscaled path being untouched).
+    const one = font8x8.scaled(1);
+    try testing.expectEqual(font8x8.cell_w, one.cell_w);
+    try testing.expectEqual(font8x8.cell_h, one.cell_h);
+    try testing.expectEqual(@as(u8, 1), one.scale);
+    // 0 is treated as 1 — a zero-size cell divides by zero in every grid calculation downstream.
+    try testing.expectEqual(font8x8.cell_w, font8x8.scaled(0).cell_w);
+
+    const two = font8x8.scaled(2);
+    try testing.expectEqual(@as(u8, 16), two.cell_w);
+    try testing.expectEqual(@as(u8, 16), two.cell_h);
+    try testing.expectEqual(@as(u8, 2), two.scale);
+    const three = font8x8.scaled(3);
+    try testing.expectEqual(@as(u8, 24), three.cell_w);
+    try testing.expectEqual(@as(u8, 24), three.cell_h);
+}
+
+test "present at scale 2: each source glyph pixel becomes a 2x2 block, and a 16px-wide cell never shifts out of the 8-bit source row" {
+    // The failure this guards: `blitBitmapGlyph` reads `row >> (7 - gx)`. Widening the cell to 16 WITHOUT
+    // mapping destination->source would evaluate `7 - 8` and shift by a negative amount. So this test is
+    // as much a crash guard as a correctness one — it cannot pass without the gx/scale mapping.
+    var s = try Surface.init(testing.allocator, 1, 1);
+    defer s.deinit(testing.allocator);
+    s.putCluster(0, 0, "\u{2500}", 1, .red, .default); // ─ : a solid line on one row, all 8 columns
+
+    const two = font8x8.scaled(2);
+    var pixels = [_]u32{0} ** (16 * 16);
+    const fb = Framebuffer{ .pixels = &pixels, .width = 16, .height = 16, .pitch = 16 };
+    present(&s, fb, two, &default_palette);
+
+    const red = default_palette[paletteIndex(.red, false)];
+    const black = default_palette[paletteIndex(.default, true)];
+
+    // Source row 3 is the line ⇒ destination rows 6 AND 7 are red across all 16 columns (vertical
+    // replication), and every one of the 16 columns is red (horizontal replication).
+    var x: u32 = 0;
+    while (x < 16) : (x += 1) {
+        try testing.expectEqual(red, pixels[6 * 16 + x]);
+        try testing.expectEqual(red, pixels[7 * 16 + x]);
+    }
+    // The rows on either side of the replicated pair are background — proves the block is exactly 2 tall
+    // and did not smear (a wrong divisor would paint a band, which "all red" alone would not catch).
+    x = 0;
+    while (x < 16) : (x += 1) {
+        try testing.expectEqual(black, pixels[5 * 16 + x]);
+        try testing.expectEqual(black, pixels[8 * 16 + x]);
+    }
+}
+
+test "present at scale 2: a glyph with INTERIOR structure replicates horizontally, not just solid rows" {
+    // A solid row is satisfied by any horizontal mapping at all (even a broken one that repeats bit 7
+    // sixteen times). This uses a glyph with alternating set/clear columns so the horizontal divisor is
+    // actually exercised: each source column must become exactly two destination columns.
+    var s = try Surface.init(testing.allocator, 1, 1);
+    defer s.deinit(testing.allocator);
+    s.putCluster(0, 0, "|", 1, .red, .default);
+
+    const one = font8x8;
+    const two = font8x8.scaled(2);
+    var p1 = [_]u32{0} ** (8 * 8);
+    var p2 = [_]u32{0} ** (16 * 16);
+    present(&s, Framebuffer{ .pixels = &p1, .width = 8, .height = 8, .pitch = 8 }, one, &default_palette);
+    present(&s, Framebuffer{ .pixels = &p2, .width = 16, .height = 16, .pitch = 16 }, two, &default_palette);
+
+    // Every destination pixel must equal its source pixel at (x/2, y/2) — the definition of the mapping,
+    // checked against the UNSCALED render rather than against hand-copied constants.
+    var y: u32 = 0;
+    while (y < 16) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 16) : (x += 1) {
+            try testing.expectEqual(p1[(y / 2) * 8 + (x / 2)], p2[y * 16 + x]);
+        }
+    }
+}
 
 test "present: blits a cell's glyph into the framebuffer with fg/bg colours" {
     var s = try Surface.init(testing.allocator, 2, 1);

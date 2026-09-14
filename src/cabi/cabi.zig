@@ -441,8 +441,8 @@ pub fn addAction(node: *generated.Node, verb: u8, cap: u16, fn_: ?PrismActionFn)
 /// forever -- an authority-gate divergence where the keyboard path can fire a callback the agent path
 /// would deny (01M1T5HZV item 3b). A no-op for every other control kind (cheap kind check).
 fn syncTagCloseAction(node: *generated.Node, slot: usize) void {
-    if (node.kind != .tag) return;
-    if (node.body.tag.close_action) |*ca| {
+    const tag = node.bodyOf(.tag) orelse return; // guard AND narrowing in one act (01M2F31M8)
+    if (tag.close_action) |*ca| {
         if (ca.verb == node.actions[slot].verb) {
             ca.cap = node.actions[slot].cap;
             ca.handler = node.actions[slot].handler;
@@ -1192,8 +1192,9 @@ pub export fn prism_completionpopup_on_accept(c: ?*PrismControl, fn_: ?PrismStrF
     // would silently die the next time the seam re-wires `on_accept` on Tab. Checked, not silently allowed.
     if (node.repl_owned_popup) return PRISM_ERR_STATE;
     node.str_cb = fn_;
-    node.body.completionpopup.ctx = node;
-    node.body.completionpopup.on_accept = if (fn_ != null) onAcceptTrampoline else null;
+    const cp = node.bodyOf(.completionpopup) orelse return PRISM_ERR_KIND;
+    cp.ctx = node;
+    cp.on_accept = if (fn_ != null) onAcceptTrampoline else null;
     return PRISM_OK;
 }
 
@@ -1253,8 +1254,9 @@ pub export fn prism_propertygrid_set_selected(c: ?*PrismControl, has_value: u8, 
     // currently reads OOB, not because it's a designed no-op) -- uniform convention with accordion/
     // breadcrumb's PRISM_ERR_ARG rather than a THIRD undocumented "index" behavior beside their ERR_ARG
     // and List's clamp.
-    if (has_value != 0 and idx >= node.body.propertygrid.rows.len) return PRISM_ERR_ARG;
-    node.body.propertygrid.selected = if (has_value != 0) @as(usize, idx) else null;
+    const pg = node.bodyOf(.propertygrid) orelse return PRISM_ERR_KIND;
+    if (has_value != 0 and idx >= pg.rows.len) return PRISM_ERR_ARG;
+    pg.selected = if (has_value != 0) @as(usize, idx) else null;
     node.control().invalidate(.visual);
     return PRISM_OK;
 }
@@ -1264,7 +1266,8 @@ pub export fn prism_propertygrid_on_commit(c: ?*PrismControl, fn_: ?PrismIndexSt
     const node = nodeOf(c) orelse return PRISM_ERR_NULL;
     if (node.kind != .propertygrid) return PRISM_ERR_KIND;
     node.idx_str_cb = fn_;
-    node.body.propertygrid.on_commit = if (fn_ != null) onPropertyGridCommitTrampoline else null;
+    const pg = node.bodyOf(.propertygrid) orelse return PRISM_ERR_KIND;
+    pg.on_commit = if (fn_ != null) onPropertyGridCommitTrampoline else null;
     return PRISM_OK;
 }
 

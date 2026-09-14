@@ -19,8 +19,13 @@ if [ -f "${CACHE_DIR_SH}" ]; then
   export ZIG_LOCAL_CACHE_DIR
 fi
 
-echo "== cross-building prism_c.dll (x86_64-windows-gnu) from ${PRISM_DIR} =="
-(cd "${PRISM_DIR}" && zig build cabi -Dtarget=x86_64-windows-gnu)
+# ReleaseSafe, NOT the default Debug: this is what a consumer actually ships (the NuGet native runtime,
+# 01M1TT63W), so it is what the validation should exercise -- a Debug artifact was never the right thing
+# to prove Windows behavior about. It is NO LONGER a workaround: the Debug build's 1.68 MB stack frame in
+# Node.control (01M2EYVG6), which used to blow .NET's 1.5 MB main thread at the first control
+# constructor, is FIXED at the source, and a Debug dll passes the same 1.5 MB-stack probe now.
+echo "== cross-building prism_c.dll (x86_64-windows-gnu, ReleaseSafe) from ${PRISM_DIR} =="
+(cd "${PRISM_DIR}" && zig build cabi -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe)
 
 DLL="${PRISM_DIR}/zig-out/bin/prism_c.dll"
 echo "== dll: ${DLL} =="

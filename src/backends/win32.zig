@@ -20,6 +20,7 @@ const win32_tooltip = @import("win32_tooltip.zig");
 // The native projection's coordinate spaces (host px / island px / island cells) and the click and
 // owner-draw island layout math, typed per space (same extraction reason).
 const coords = @import("win32_coords.zig");
+const activation = @import("win32_activation.zig"); // what caps a control presents on user activation
 // The overlay reconcile's DECISION half — realization by kind, cascade-child subsumption by lineage,
 // which surfaces activate (rendering-projections.md §3a). Platform-free, so its assertions run on any
 // host under `zig build test`; this file owns the USER32 calls it decides on.
@@ -216,6 +217,7 @@ const SW_SHOW: i32 = 5;
 const SW_HIDE: i32 = 0; // ShowWindow: hide the window (winuser.h SW_HIDE = 0)
 const WM_DESTROY: UINT = 0x0002;
 const WM_SIZE: UINT = 0x0005;
+const WM_DPICHANGED: UINT = 0x02E0; // (winuser.h) PMv2: this window's DPI changed; lParam = the OS's suggested new window RECT*
 const WM_COMMAND: UINT = 0x0111;
 const WM_SETFONT: UINT = 0x0030;
 const WM_TIMER: UINT = 0x0113;
@@ -300,6 +302,7 @@ const HWND_TOP: HWND = null; // (HWND)0 — top of the z-order (HWND is already 
 const SWP_NOSIZE: UINT = 0x0001;
 const SWP_NOMOVE: UINT = 0x0002;
 const SWP_NOACTIVATE: UINT = 0x0010;
+const SWP_NOZORDER: UINT = 0x0004;
 
 // ── LISTBOX styles + messages (winuser.h). ───────────────────────────────────────────────────────────
 const LBS_NOTIFY: DWORD = 0x0001; // send WM_COMMAND on selection change / double-click
@@ -475,7 +478,7 @@ const LVCF_WIDTH: UINT = 0x0002;
 const LVCF_TEXT: UINT = 0x0004;
 const LVCF_SUBITEM: UINT = 0x0008;
 const LVIF_TEXT: UINT = 0x0001;
-const LV_COL_PX_PER_UNIT: i32 = 8; // a column's neutral cell-width → device px (the cell→px scale we use)
+const LV_COL_PX_PER_UNIT: i32 = 8; // a column's neutral cell-width → device px at the REFERENCE dpi; scale with `scaleRefPx`
 // LVCOLUMNW — a column descriptor (commctrl.h tag _LVCOLUMNW). We set FMT|WIDTH|TEXT|SUBITEM. The real
 // header adds three Vista+ trailing fields (cxMin/cxDefault/cxIdeal) we don't declare — safe for the
 // same mask-gated reason as TVINSERTSTRUCTW above (LVCOLUMNW has no `cbSize`, so the OS never reads a
@@ -988,7 +991,34 @@ const cls_rebar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("ReBarW
 // The owner-draw rasterization font + palette: the library's built-in 8×8 cell font + the dim VGA palette
 // (`framebuffer.font8x8` / `default_palette`). A future backend can supply a fuller font; this is enough to
 // draw a composite's box-drawing chrome + ascii text legibly. Cell size 8×8 ⇒ the px→cell grid divides by 8.
-const od_font = prism.framebuffer.font8x8;
+const od_font_base = prism.framebuffer.font8x8;
+
+/// The owner-draw island font for `dpi`. The built-in 8x8 is a REFERENCE-DPI asset: at 225% an island
+/// rendered 1:1 is a third the size of every OS-drawn control beside it. There is no higher-resolution
+/// font to switch to, so the cell is replicated by an integer factor (`BitmapFont.scaled`) — the one
+/// place in this backend where DPI is handled by magnification rather than by real re-rendering, and
+/// it is honest about that: integer-only, so glyph edges stay crisp instead of resampled to mush.
+///
+/// The factor is the scale ROUNDED DOWN to an integer (96-143 -> 1x, 144-239 -> 2x, 240+ -> 3x): an
+/// island slightly smaller than nominal reads as a dense panel, while one rounded UP overflows the slot
+/// the host layout reserved for it.
+/// A reference-DPI (96) device-pixel length at `dpi`, rounded to nearest, never collapsing a nonzero
+/// length to 0. The `i32` twin of `PixelMetrics.scaledFor`'s per-field scaling, for the loose px
+/// literals that are not part of the metric struct (a list column's cell→px scale, a rebar band's
+/// ideal width).
+fn scaleRefPx(v: i32, dpi: u16) i32 {
+    const ref: i32 = prism.PixelMetrics.reference_dpi;
+    if (dpi == prism.PixelMetrics.reference_dpi or v == 0) return v;
+    const mag: i64 = if (v < 0) -@as(i64, v) else @as(i64, v);
+    const scaled: i64 = @divTrunc(mag * @as(i64, dpi) + @divTrunc(ref, 2), ref);
+    const out: i32 = @intCast(@max(1, @min(scaled, std.math.maxInt(i32))));
+    return if (v < 0) -out else out;
+}
+
+fn odFontFor(dpi: u16) prism.framebuffer.BitmapFont {
+    const k: u8 = @intCast(@max(1, @min(@as(u32, dpi) / prism.PixelMetrics.reference_dpi, 8)));
+    return od_font_base.scaled(k);
+}
 const od_palette = &prism.framebuffer.default_palette;
 const OD_MAX_PX = 4096 * 4096; // a sanity cap on a single owner-draw child's pixel buffer (16 MP)
 
@@ -1122,7 +1152,11 @@ pub const WinMeasureCtx = struct {
     font: HFONT = null,
     line_h: u16 = FALLBACK_CHAR_H,
     char_w: u16 = FALLBACK_CHAR_W,
+    // NOTE: `font` is always the STOCK DEFAULT_GUI_FONT, which the system owns — it must never be
+    // DeleteObject'd, and there is nothing here to release. See `primeMeasureFont` for why no
+    // per-DPI font is created.
 };
+
 
 /// Real GDI text width: reads the font from the `WinMeasureCtx` in `ctx`, gets a screen DC, selects
 /// the font, measures the UTF-16 string, restores + releases. Falls back to the cell-approximation if
@@ -1154,24 +1188,102 @@ fn gdiTextWidth(ctx: ?*const anyopaque, s: []const u8) u16 {
 // per-control chrome, the flat pad DOUBLE-counted on every bevel control (button/checkbox/combo/…). Bare
 // `line_height = mc.line_h` is also the semantically correct value — chrome is a control's concern, not a
 // smear on the font's line height.)
+/// The reference (96-dpi) metric set. Never used for layout directly any more — each window
+/// scales it into `Window.pixel_metrics` for its own DPI. Kept as the single source the scale
+/// derives from, and as what the host-unit tests pin against.
 const win32_pixel_metrics: prism.PixelMetrics = .{};
 
-/// Prime GDI font metrics from the DEFAULT_GUI_FONT (the same font `realize` sends children via
-/// WM_SETFONT). Returns a `WinMeasureCtx` stored in `Window.measure_ctx` before laying out — each
-/// window gets its own metrics with no shared module-level globals between windows.
-fn primeMeasureFont() WinMeasureCtx {
+// ── DPI (Per-Monitor V2) ────────────────────────────────────────────────────────────────────────────
+// Resolved at RUNTIME through GetProcAddress, never as link-time `extern "user32"` imports: these three
+// arrived in Windows 10 1607, and a static import of a missing symbol makes the whole module fail to
+// LOAD on anything older — turning "this window is blurry on an old OS" into "prism_c.dll will not
+// load". Absent ⇒ every call site falls back to the 96-dpi path that shipped before this, which is
+// exactly the old behavior.
+const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: DpiAwarenessContext = @ptrFromInt(@as(usize, @bitCast(@as(isize, -4))));
+
+extern "kernel32" fn GetProcAddress(HINSTANCE, [*:0]const u8) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn LoadLibraryA([*:0]const u8) callconv(.winapi) HINSTANCE;
+
+const GetDpiForWindowFn = *const fn (HWND) callconv(.winapi) UINT;
+const DpiAwarenessContext = *anyopaque;
+const SetThreadDpiAwarenessContextFn = *const fn (?DpiAwarenessContext) callconv(.winapi) ?DpiAwarenessContext;
+
+var dpi_api_resolved = false;
+var pGetDpiForWindow: ?GetDpiForWindowFn = null;
+var pSetThreadDpiAwarenessContext: ?SetThreadDpiAwarenessContextFn = null;
+
+fn resolveDpiApi() void {
+    if (dpi_api_resolved) return;
+    dpi_api_resolved = true;
+    const u32dll = LoadLibraryA("user32.dll");
+    if (u32dll == null) return;
+    if (GetProcAddress(u32dll, "GetDpiForWindow")) |p| pGetDpiForWindow = @ptrCast(p);
+    if (GetProcAddress(u32dll, "SetThreadDpiAwarenessContext")) |p| pSetThreadDpiAwarenessContext = @ptrCast(p);
+}
+
+/// This window's DPI, or the 96 reference when the OS is too old to say. Every pixel length the backend
+/// budgets is scaled against this (`PixelMetrics.scaledFor`), and the font is created at it.
+fn dpiForWindow(hwnd: HWND) u16 {
+    resolveDpiApi();
+    if (pGetDpiForWindow) |f| {
+        const d = f(hwnd);
+        if (d != 0) return @intCast(d);
+    }
+    return prism.PixelMetrics.reference_dpi;
+}
+
+/// Make the CALLING THREAD Per-Monitor-V2 aware for the duration of a window's life, returning the
+/// previous context so the caller can restore it. Scoped to the thread, NOT the process, deliberately:
+/// prism is a LIBRARY, and `SetProcessDpiAwarenessContext` would silently re-scale a host application's
+/// own windows as a side effect of opening a prism one. A window's awareness is fixed at CreateWindowEx
+/// time from the thread context, so bracketing creation is enough to make the window itself PMv2.
+///
+/// PMv2 (not V1) is what buys the parts prism does not implement itself: the OS scales the non-client
+/// area (title bar, system menu) and comctl32 v6 common controls — which is most of what `realize`
+/// creates — and each top-level window gets its own DPI rather than the primary monitor's.
+fn enterPerMonitorV2() ?DpiAwarenessContext {
+    resolveDpiApi();
+    if (pSetThreadDpiAwarenessContext) |f| {
+        const prev = f(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if (debug_layout) std.debug.print("[dpi] SetThreadDpiAwarenessContext(PMv2) resolved=yes prev={?*}\n", .{prev});
+        return prev;
+    }
+    if (debug_layout) std.debug.print("[dpi] SetThreadDpiAwarenessContext UNRESOLVED — window stays DPI-unaware\n", .{});
+    return null;
+}
+
+fn restoreDpiContext(prev: ?DpiAwarenessContext) void {
+    if (prev == null) return;
+    if (pSetThreadDpiAwarenessContext) |f| _ = f(prev);
+}
+
+/// Prime this window's GDI text metrics. Returns the STOCK DEFAULT_GUI_FONT — deliberately unmodified.
+///
+/// A stock HFONT is not a fixed pixel size: it carries a LOGFONT whose `lfHeight` is realized against
+/// the DC it is selected into, and a DPI-AWARE thread's DC reports the real LOGPIXELSY. So once the
+/// window is PMv2 (`enterPerMonitorV2`, held for the window's whole life) the stock font already comes
+/// out at the right physical size and `GetTextMetricsW` already reports DPI-correct metrics — measured
+/// at 216 dpi: line height 13 px unaware, 29 px aware, from the same stock object.
+///
+/// This replaced a version that read the stock LOGFONT, scaled `lfHeight` by dpi/96 and created its own
+/// font. That DOUBLE-scaled — the manual factor and then the aware DC's — and measured 63 px where 29
+/// was right. Recording it because the failure looks like the opposite bug (text far too large reads as
+/// "the DPI fix overshot" rather than "the DPI fix was applied twice").
+fn primeMeasureFont(hwnd: HWND) WinMeasureCtx {
     var mc = WinMeasureCtx{};
     mc.font = @ptrCast(GetStockObject(DEFAULT_GUI_FONT));
     if (mc.font == null) return mc;
-    if (GetDC(null)) |dc| {
-        defer _ = ReleaseDC(null, dc);
-        const prev = SelectObject(dc, mc.font);
-        defer _ = SelectObject(dc, prev);
-        var tm: TEXTMETRICW = undefined;
-        if (GetTextMetricsW(dc, &tm) != 0 and tm.tmHeight > 0) {
-            mc.line_h = @intCast(tm.tmHeight);
-            if (tm.tmAveCharWidth > 0) mc.char_w = @intCast(tm.tmAveCharWidth);
-        }
+    // The WINDOW's DC, not the screen's: on a multi-monitor setup with mixed scaling, GetDC(null) is
+    // the PRIMARY monitor's, so a window living on a 216-dpi secondary would measure against the
+    // primary's 96 and lay a small font into a large client. The window DC follows the window.
+    const dc = GetDC(hwnd) orelse GetDC(null) orelse return mc;
+    defer _ = ReleaseDC(hwnd, dc);
+    const prev = SelectObject(dc, mc.font);
+    defer _ = SelectObject(dc, prev);
+    var tm: TEXTMETRICW = undefined;
+    if (GetTextMetricsW(dc, &tm) != 0 and tm.tmHeight > 0) {
+        mc.line_h = @intCast(tm.tmHeight);
+        if (tm.tmAveCharWidth > 0) mc.char_w = @intCast(tm.tmAveCharWidth);
     }
     return mc;
 }
@@ -1180,14 +1292,14 @@ fn primeMeasureFont() WinMeasureCtx {
 // fixed` is an ABSTRACT (cell) unit — `fixed = 12` means "12 character-cells wide", scaled to pixels by
 // `unit_w`/`unit_h`. So unit_w = the font's average char width and unit_h = its line height (NOT 1 — that
 // made a 12-cell label column 12 device pixels, ~2 chars, clipping cell-authored trees like the gallery).
-fn layoutPx(mc: *const WinMeasureCtx) prism.LayoutContext {
+fn layoutPx(mc: *const WinMeasureCtx, pm: *const prism.PixelMetrics) prism.LayoutContext {
     return .{
         .textWidthFn = gdiTextWidth,
         .text_ctx = mc,
         .line_height = mc.line_h,
         .unit_w = mc.char_w,
         .unit_h = mc.line_h,
-        .pixel = &win32_pixel_metrics, // native projection → per-control bevel/pad chrome in measure
+        .pixel = pm, // native projection → per-control bevel/pad chrome in measure, SCALED to this window's DPI
         .statusbar_is_chrome = true, // msctls_statusbar32 CCS_BOTTOM auto-docks OUTSIDE the laid-out area — its in-tree slot collapses and layoutTree() shrinks the client rect by the LIVE bar height instead (the dead-band fix, 2026-08-14)
     };
 }
@@ -1892,6 +2004,23 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             if (windowFromHwnd(hwnd)) |w| w.relayout();
             return 0;
         },
+        WM_DPICHANGED => {
+            // The window moved to a monitor with a different DPI, or the user changed the scale. Under
+            // PMv2 this is the ONLY notice we get, and ignoring it leaves a window whose font, metric
+            // budget and widget sizes all belong to the previous monitor.
+            //
+            // lParam is a RECT* the OS has already computed for us — the correct new window rect at the
+            // new DPI. Microsoft's contract is that a PMv2 window ADOPTS it verbatim (not a rect of its
+            // own devising), which is what keeps a drag across a monitor boundary from jumping.
+            // HIWORD/LOWORD of wParam are the new Y/X dpi and are equal for every display Windows
+            // supports today; `dpiForWindow` re-reads the authoritative value anyway.
+            if (windowFromHwnd(hwnd)) |w| {
+                const nr: *const RECT = @ptrFromInt(@as(usize, @bitCast(lparam)));
+                _ = SetWindowPos(hwnd, null, nr.left, nr.top, nr.right - nr.left, nr.bottom - nr.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                w.reprimeForDpi();
+            }
+            return 0;
+        },
         WM_COMMAND => {
             // LOWORD(wParam) is the command id, HIWORD(wParam) the notification code (0 for a menu/
             // accelerator; CBN_*/LBN_*/BN_* for a control notification). Menu + accelerator commands live at
@@ -2229,8 +2358,8 @@ fn ownerDrawProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv
             // `islandTarget` lays the island out itself, so a relayout since the last paint can't leave
             // the subtree in host pixels under the click.
             if (ownerDrawDataFrom(hwnd)) |d| {
-                const cell = coords.islandCellFromPx(coords.pointFromLParam(.island_px, lparam), od_font);
-                const target = coords.islandTarget(d.control, coords.islandGrid(islandClientSize(hwnd), od_font), cell);
+                const cell = coords.islandCellFromPx(coords.pointFromLParam(.island_px, lparam), odFontFor(dpiForWindow(hwnd)));
+                const target = coords.islandTarget(d.control, coords.islandGrid(islandClientSize(hwnd), odFontFor(dpiForWindow(hwnd))), cell);
                 prism.invokeAction(target, .invoke, .{}) catch {};
             }
             return 0;
@@ -2358,6 +2487,7 @@ fn scrollHostRangeInfo(content: u16, viewport: u16, pos: u16) SCROLLINFO {
 /// top-down 32bpp DIB, and blits. Transient buffers come from `page_allocator` (Windows-only path) and are
 /// freed before returning; on OOM (or a degenerate size) it clears to the window bg and returns (no crash).
 fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
+    const od_font = odFontFor(dpiForWindow(hwnd));
     var rc: RECT = undefined;
     _ = GetClientRect(hwnd, &rc);
     const px = coords.sizeFromExtent(.island_px, rc.right - rc.left, rc.bottom - rc.top);
@@ -2457,13 +2587,14 @@ fn populateTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc) void {
 /// Build a native SysListView32 (report mode) from a `.table` descriptor: insert the columns, then a row
 /// per data row (subitem 0 = LVM_INSERTITEMW, subitems 1..n = LVM_SETITEMTEXTW), and select `selected`.
 fn populateTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const []const u8, selected: usize) void {
+    const dpi = dpiForWindow(hwnd);
     var buf: [512]u16 = undefined;
     for (cols, 0..) |col, ci| {
         const wide = toWideMut(&buf, col.title) catch continue;
         var lvc = LVCOLUMNW{
             .mask = LVCF_FMT | LVCF_WIDTH | LVCF_TEXT | LVCF_SUBITEM,
             .fmt = 0, // LVCFMT_LEFT
-            .cx = @as(i32, @intCast(col.width)) * LV_COL_PX_PER_UNIT,
+            .cx = scaleRefPx(@as(i32, @intCast(col.width)) * LV_COL_PX_PER_UNIT, dpi),
             .pszText = wide,
             .iSubItem = @intCast(ci),
         };
@@ -2650,6 +2781,7 @@ fn populateToolbar(hwnd: HWND, labels: []const []const u8, base_id: i32) usize {
 /// mojibake on real Windows (comctl32 reading our UTF-16 `lpText` as narrow chars). Fixed at the
 /// constant's definition above; round-tripped for real by the "REBARBANDINFOW + RB_INSERTBAND_W…" test.
 fn populateRebar(hwnd: HWND, toolbars: []const HWND, captions: []const []const u8) void {
+    const dpi = dpiForWindow(hwnd);
     const n = @min(toolbars.len, captions.len);
     var lbl_buf: [128]u16 = undefined;
     for (0..n) |i| {
@@ -2661,7 +2793,7 @@ fn populateRebar(hwnd: HWND, toolbars: []const HWND, captions: []const []const u
             .hwndChild = tb_hwnd,
             .cxMinChild = 0, // let the toolbar set its own minimum
             .cyMinChild = 24, // sensible default in px (GUESS-LIST — measure from toolbar HWND follow-on)
-            .cx = 200, // initial ideal width in px (resizable by the user dragging the gripper)
+            .cx = @intCast(scaleRefPx(200, dpi)), // initial ideal width in px at the reference dpi (user-resizable by the gripper)
         };
         // Set band caption if the label is non-empty.
         if (captions[i].len > 0) {
@@ -2749,6 +2881,19 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
 /// show stderr in the launching terminal).
 pub var debug_layout: bool = false;
 
+/// Turn the layout dump on from the environment (`PRISM_WIN32_DEBUG_LAYOUT=1`). `debug_layout` had no
+/// writer at all before this — a diagnostic nothing could switch on is a diagnostic that does not
+/// exist (docs/debugging.md §Diagnostic integrity: every diagnostic must be ABLE to fire). Read once
+/// per `present`; a bad/absent value leaves it off.
+fn refreshDebugLayoutFlag() void {
+    var buf: [8]u16 = undefined;
+    const name = std.unicode.utf8ToUtf16LeStringLiteral("PRISM_WIN32_DEBUG_LAYOUT");
+    const n = GetEnvironmentVariableW(name, &buf, buf.len);
+    debug_layout = (n == 1 and buf[0] == '1');
+}
+
+extern "kernel32" fn GetEnvironmentVariableW([*:0]const u16, [*]u16, DWORD) callconv(.winapi) DWORD;
+
 fn dumpRects(c: *prism.Control, depth: usize) void {
     const pad = "                                ";
     const r = c.rect;
@@ -2775,6 +2920,15 @@ pub const Window = struct {
     /// so `layoutTree` can build a `LayoutContext` with `text_ctx = &self.measure_ctx` (no globals).
     /// Each `Window` instance carries its own metrics, enabling independent multi-window measurement.
     measure_ctx: WinMeasureCtx = .{},
+    /// This window's DPI, re-read on every present and on WM_DPICHANGED. 96 until the window exists
+    /// (or on an OS with no GetDpiForWindow), which is exactly the pre-DPI behavior.
+    dpi: u16 = prism.PixelMetrics.reference_dpi,
+    /// `PixelMetrics` scaled to `dpi`. Every bevel/pad/indicator length the measure pass budgets comes
+    /// from HERE, not from the 96-dpi literals, so prism reserves the space the OS actually draws into.
+    pixel_metrics: prism.PixelMetrics = .{},
+    /// The thread's DPI-awareness context from BEFORE this window entered PMv2, restored in `deinit`
+    /// so a host thread that opens a prism window gets its own context back afterwards.
+    prev_dpi_ctx: ?DpiAwarenessContext = null,
     // Menu command table: index = (menu command id − MENU_ID_BASE). A leaf MenuItem's {action, ctx} is
     // recorded at its assigned id when the bar is built, so a WM_COMMAND whose id ≥ MENU_ID_BASE routes
     // to its action. Menu ids live ABOVE the widget id range, so the two never collide.
@@ -2849,6 +3003,7 @@ pub const Window = struct {
     /// Open a top-level window with the native title bar. `title` is the caption text; `width`/`height`
     /// are the outer window size in pixels. Shows the window; call `pumpUntilClosed` to run it.
     pub fn open(title: []const u8, width: i32, height: i32) !Window {
+        refreshDebugLayoutFlag();
         const hinst = GetModuleHandleW(null);
         ensureCommonControls(); // load comctl32's tab/trackbar/status + tree/list classes before any create
         if (!class_registered) {
@@ -2864,6 +3019,16 @@ pub const Window = struct {
             class_registered = true;
         }
         var title_buf: [256]u16 = undefined;
+        // PMv2 is entered for the WINDOW'S WHOLE LIFE on this thread, and restored in `deinit` — not
+        // bracketed around CreateWindowEx alone. Creating the window under PMv2 is necessary but NOT
+        // sufficient: DPI virtualization is a property of the CALLING THREAD as much as of the window,
+        // so a later `GetClientRect` from a thread that has been put back to unaware returns
+        // VIRTUALIZED coordinates for an aware window. Measured 2026-09-14 at 216 dpi: the window was
+        // genuinely PMv2 (1080x576 physical) while `layoutTree` read its client as 467x220 — the
+        // logical size — and laid a DPI-scaled 29 px font into a 96-dpi box, collapsing the last three
+        // controls to 0x0. Still thread-scoped rather than a process-wide
+        // SetProcessDpiAwarenessContext: prism is a LIBRARY and must not re-scale a host's own windows.
+        const prev_dpi_ctx = enterPerMonitorV2();
         const hwnd = CreateWindowExW(
             0,
             class_name,
@@ -2879,9 +3044,26 @@ pub const Window = struct {
             null,
         );
         if (hwnd == null) return error.CreateWindowFailed;
+        const dpi = dpiForWindow(hwnd);
+        // `width`/`height` reach us as REFERENCE-DPI pixels — `runRoot` passes `cols*8, rows*16`, two
+        // 96-dpi cell literals. Before PMv2 the OS virtualized them up for us; now they are physical, so
+        // a 225% display got a window 2.25x too small and every child collapsed to a 0x0 rect against a
+        // client area the DPI-scaled font could not fit in. Scale the OUTER size, which is right rather
+        // than approximate under PMv2: the OS scales the non-client chrome by the same factor, so
+        // outer = (client + chrome) scales uniformly. Resize BEFORE ShowWindow so there is no visible
+        // snap from the wrong size to the right one.
+        if (dpi != prism.PixelMetrics.reference_dpi) {
+            _ = SetWindowPos(hwnd, null, 0, 0, scaleRefPx(width, dpi), scaleRefPx(height, dpi), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
         _ = ShowWindow(hwnd, SW_SHOW);
         _ = UpdateWindow(hwnd);
-        return .{ .hwnd = hwnd, .hinst = hinst };
+        return .{
+            .hwnd = hwnd,
+            .hinst = hinst,
+            .dpi = dpi,
+            .pixel_metrics = win32_pixel_metrics.scaledFor(dpi),
+            .prev_dpi_ctx = prev_dpi_ctx,
+        };
     }
 
     /// Close the window (destroy it ⇒ WM_DESTROY ⇒ the message loop ends). Used by a menu/command that
@@ -3017,7 +3199,10 @@ pub const Window = struct {
         // Prime this window's GDI font metrics and store them in `self.measure_ctx`. The pixel
         // LayoutContext carries a pointer to `self.measure_ctx`, so each window measures with its
         // own font — no module-level globals shared between windows.
-        self.measure_ctx = primeMeasureFont();
+        refreshDebugLayoutFlag();
+        self.dpi = dpiForWindow(self.hwnd);
+        self.pixel_metrics = win32_pixel_metrics.scaledFor(self.dpi);
+        self.measure_ctx = primeMeasureFont(self.hwnd);
         self.layoutTree();
         try self.realize(root);
         // First-present correction for the status-bar chrome: the pre-realize layoutTree had no bar
@@ -3045,15 +3230,15 @@ pub const Window = struct {
         // HWND height is authoritative (DPI-correct); before the bar is realized this subtracts 0 —
         // `present` runs a correcting relayout right after `realize` for that first pass.
         h -= self.statusBarChromeH();
-        _ = root.measure(.{ .w = w, .h = h }, layoutPx(&self.measure_ctx));
+        _ = root.measure(.{ .w = w, .h = h }, layoutPx(&self.measure_ctx, &self.pixel_metrics));
         root.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
         // The pass above laid every realized island's subtree out in host pixels too; put each back in
         // its island cells, so between passes a descendant's rect is always in its island's space.
         for (self.widgets[0..self.n_widgets]) |e| {
-            if (e.owner_draw) coords.settleIsland(e.control, od_font);
+            if (e.owner_draw) coords.settleIsland(e.control, odFontFor(self.dpi));
         }
         if (debug_layout) {
-            std.debug.print("[layout] client {d}x{d} line_h={d} char_w={d}\n", .{ w, h, self.measure_ctx.line_h, self.measure_ctx.char_w });
+            std.debug.print("[layout] dpi={d} client {d}x{d} line_h={d} char_w={d} pad={d} bevel={d}\n", .{ self.dpi, w, h, self.measure_ctx.line_h, self.measure_ctx.char_w, self.pixel_metrics.control_pad, self.pixel_metrics.bevel_width });
             dumpRects(root, 0);
         }
     }
@@ -3157,7 +3342,15 @@ pub const Window = struct {
                 null,
             );
             if (child != null) {
-                if (GetStockObject(DEFAULT_GUI_FONT)) |font| _ = SendMessageW(child, WM_SETFONT, @intFromPtr(font), 1);
+                // The window's OWN DPI-scaled font, not the 96-dpi stock object: a child sent the stock
+                // font renders at 96 dpi while `measure_ctx` budgeted space at this window's DPI, so the
+                // two disagree by the scale factor on every scaled display. Falls back to the stock font
+                // only when priming failed.
+                if (self.measure_ctx.font) |font| {
+                    _ = SendMessageW(child, WM_SETFONT, @intFromPtr(font), 1);
+                } else if (GetStockObject(DEFAULT_GUI_FONT)) |font| {
+                    _ = SendMessageW(child, WM_SETFONT, @intFromPtr(font), 1);
+                }
                 // A themed `.table`'s embedded column header (SysHeader32) HWND, captured below for the
                 // NM_CUSTOMDRAW header-theming path. `null` for every other kind.
                 var table_header_hwnd: HWND = null;
@@ -3480,7 +3673,7 @@ pub const Window = struct {
             .h = if (r.h > reserve_h) r.h - reserve_h else 0,
         };
         const page_avail = prism.Size{ .w = page_rect.w, .h = page_rect.h };
-        const lx = layoutPx(&self.measure_ctx);
+        const lx = layoutPx(&self.measure_ctx, &self.pixel_metrics);
         // Realize every page, tagging entries with their page index.
         for (tc.pages, 0..) |page, i| {
             const pg = page.content;
@@ -3532,7 +3725,7 @@ pub const Window = struct {
         if (self.n_widgets < self.widgets.len) {
             self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .label, .owner_draw = true, .od_data = data, .tab_page = self.realize_tab_page };
             self.n_widgets += 1;
-            coords.settleIsland(c, od_font); // the host pass that sized this slot laid the subtree out in pixels
+            coords.settleIsland(c, odFontFor(self.dpi)); // the host pass that sized this slot laid the subtree out in pixels
         } else {
             std.heap.page_allocator.destroy(data);
             _ = DestroyWindow(child);
@@ -3543,6 +3736,27 @@ pub const Window = struct {
     /// status bar is exempt from the move (it CCS_BOTTOM auto-docks): instead we forward it a WM_SIZE so it
     /// re-docks across the new width, then re-divide its panes (`setStatusParts` against the new client
     /// width) so per-pane boundaries track the resize.
+    /// Re-prime everything that is a function of DPI, then rebuild. Called from WM_DPICHANGED.
+    ///
+    /// Order matters: the font and the metric set must BOTH be replaced before anything re-measures,
+    /// or the pass mixes the old font's text extents with the new DPI's pad budget. The child widgets
+    /// are re-sent the new font because WM_SETFONT is a one-shot — a child keeps whatever font it was
+    /// last handed, so a window that only relaid out would move correctly sized boxes around text that
+    /// is still rendered at the old DPI.
+    fn reprimeForDpi(self: *Window) void {
+        const new_dpi = dpiForWindow(self.hwnd);
+        if (new_dpi == self.dpi and self.measure_ctx.font != null) return; // nothing actually changed
+        self.dpi = new_dpi;
+        self.pixel_metrics = win32_pixel_metrics.scaledFor(new_dpi);
+        self.measure_ctx = primeMeasureFont(self.hwnd);
+        if (self.measure_ctx.font) |font| {
+            for (self.widgets[0..self.n_widgets]) |e| {
+                if (e.hwnd != null) _ = SendMessageW(e.hwnd, WM_SETFONT, @intFromPtr(font), 1);
+            }
+        }
+        self.relayout();
+    }
+
     fn relayout(self: *Window) void {
         if (self.root == null) return;
         self.layoutTree();
@@ -3859,9 +4073,16 @@ pub const Window = struct {
         if (id == 0 or id > self.n_widgets) return;
         const e = self.widgets[id - 1];
         switch (e.kind) {
-            .button => prism.invokeAction(e.control, .invoke, .{}) catch {},
+            // The control's OWN `invoke_caps`, resolved by `win32_activation.activationCaps` — the
+            // same set its keyboard path presents (`Button.onKeyFn`, `Checkbox.onKeyFn`,
+            // `RadioButton.onKeyFn`), which is what this function's doc comment above already claims.
+            // Passing a bare `.{}` here made the MOUSE strictly weaker than the KEYBOARD: a host that
+            // set `invoke_caps` got its cap-gated action on Enter/Space and silence on click
+            // (01M2EZYZ1S). The answer lives in that host-testable module rather than in a switch here
+            // precisely so it CAN be asserted — nothing on this path runs under any gate.
+            .button => prism.invokeAction(e.control, .invoke, activation.activationCaps(e.control)) catch {},
             // the native auto-checkbox/radio already flipped its own display; mirror it through the verb
-            .checkbox, .radio => prism.invokeAction(e.control, .toggle, .{}) catch {},
+            .checkbox, .radio => prism.invokeAction(e.control, .toggle, activation.activationCaps(e.control)) catch {},
             .combo => {
                 // CBN_SELCHANGE: the user picked a new item. Read the native selection, drive the ComboBox.
                 if (notify == CBN_SELCHANGE) {
@@ -4568,9 +4789,10 @@ pub const Window = struct {
         if (entry.anchor) |a| {
             if (self.islandHostOf(a)) |island| {
                 // Island CELLS → island pixels, then that island HWND's own client→screen transform.
-                pt.x = @as(i32, entry.rect.x) * @as(i32, od_font.cell_w);
-                pt.y = @as(i32, entry.rect.y) * @as(i32, od_font.cell_h);
-                size = .{ .w = entry.rect.w *| od_font.cell_w, .h = entry.rect.h *| od_font.cell_h };
+                const isl_font = odFontFor(self.dpi);
+                pt.x = @as(i32, entry.rect.x) * @as(i32, isl_font.cell_w);
+                pt.y = @as(i32, entry.rect.y) * @as(i32, isl_font.cell_h);
+                size = .{ .w = entry.rect.w *| isl_font.cell_w, .h = entry.rect.h *| isl_font.cell_h };
                 host = island.hwnd;
             }
         }
@@ -4676,7 +4898,7 @@ pub const Window = struct {
         try self.recordShell(entry.control, hwnd, data);
 
         const client = shellClientSize(hwnd);
-        _ = entry.control.measure(client, layoutPx(&self.measure_ctx));
+        _ = entry.control.measure(client, layoutPx(&self.measure_ctx, &self.pixel_metrics));
         entry.control.arrange(.{ .x = 0, .y = 0, .w = client.w, .h = client.h }); // shell-local
         const saved_hwnd = self.hwnd;
         self.hwnd = hwnd;
@@ -4717,7 +4939,12 @@ pub const Window = struct {
             null,
         );
         if (listbox != null) {
-            if (GetStockObject(DEFAULT_GUI_FONT)) |font| _ = SendMessageW(listbox, WM_SETFONT, @intFromPtr(font), 1);
+            // Same DPI-scaled font as every other child (see `realize`).
+            if (self.measure_ctx.font) |font| {
+                _ = SendMessageW(listbox, WM_SETFONT, @intFromPtr(font), 1);
+            } else if (GetStockObject(DEFAULT_GUI_FONT)) |font| {
+                _ = SendMessageW(listbox, WM_SETFONT, @intFromPtr(font), 1);
+            }
             populateStrings(listbox, LB_ADDSTRING, cp.candidates);
             if (cp.candidates.len > 0) _ = SendMessageW(listbox, LB_SETCURSEL, @min(cp.selected, cp.candidates.len - 1), 0);
             data.listbox_hwnd = listbox;
@@ -4912,6 +5139,9 @@ pub const Window = struct {
     /// WS_CHILD, top-level window, so it does NOT die automatically with the main window.
     /// Safe to call after `pumpUntilClosed` returns; idempotent.
     pub fn deinit(self: *Window) void {
+        // Hand the thread's DPI-awareness context back to whoever owned it before `open`.
+        restoreDpiContext(self.prev_dpi_ctx);
+        self.prev_dpi_ctx = null;
         if (self.haccel) |h| {
             _ = DestroyAcceleratorTable(h);
             self.haccel = null;

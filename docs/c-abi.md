@@ -471,7 +471,31 @@ popup shell), with the layer as the one source of open-state in both directions 
 placement export speaks the native layout's unit — `prism_tree_overlay_push`'s rect and
 `prism_control_rect` are client pixels, and `prism_contextmenu_open`/`_open_submenu` size against the
 running window's client area, so the tree's render area is the live projection's, not only the last
-headless layout's. The native window publishes that client area as `OverlayLayer.bounds` on every sync,
+headless layout's.
+
+**"Client pixels" means PHYSICAL device pixels, and the device-independent unit is the CELL.** The
+question a scaled display forces — *which* pixels? — has one answer because the native window is
+**Per-Monitor-V2 DPI aware** (`win32.zig`'s `enterPerMonitorV2`, entered on the thread that opens the
+window and held for that window's whole life, restored in `deinit` — thread-scoped rather than
+process-wide so a host's own windows are never re-scaled as a side effect of opening a prism one).
+Holding it for the whole life, not just across `CreateWindowEx`, is load-bearing: **DPI virtualization
+is a property of the CALLING THREAD as much as of the window**, so a `GetClientRect` issued from a
+thread that has been put back to unaware returns VIRTUALIZED coordinates for a genuinely aware window.
+Under PMv2
+nothing is virtualized: `GetClientRect`, screen coordinates, `prism_control_rect` and an overlay entry's
+rect are all the same physical-pixel space, so a host may freely mix a coordinate it got from its own
+message loop with one it got from prism. A DPI-UNAWARE window is what makes those two spaces disagree,
+silently and only on a scaled display — which is the state this ABI shipped in until 2026-09-14
+(measured at 216 dpi: a window bitmap-stretched by the OS, reporting logical pixels that were 2.25× off
+the screen's).
+
+This does not put a display-dependent number in the authoring model, because the authoring model was
+never in pixels: a prism tree is written in CELLS (`Grid.Track.fixed = 12` is twelve character-cells),
+and the native projection converts through the window's own font metrics (`unit_w`/`unit_h`), which are
+themselves primed at the window's DPI. Cells are to prism what DIPs are to WPF/WinUI — the unit that
+survives a scale change — and pixels appear only at the projection boundary, on both sides of it at
+once. A C ABI caller placing an overlay from a `prism_control_rect` it just read is therefore correct at
+every scale without converting anything. The native window publishes that client area as `OverlayLayer.bounds` on every sync,
 exactly as each terminal loop publishes its surface size, which is what makes `prism_contextmenu_open`
 (whose `PRISM_ERR_STATE` means "no projection has composited yet") work under a native run at all.
 

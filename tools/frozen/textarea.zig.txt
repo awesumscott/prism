@@ -17,10 +17,10 @@ pub export fn prism_textarea_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismC
 }
 pub export fn prism_textarea_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.textarea) orelse return cabi.PRISM_ERR_KIND;
     if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
     const text = cabi.sliceOf(ptr, len);
-    var ta = &node.body.textarea;
+    var ta = b;
     const line_cap = ta.lines[0].len;
     const max_lines = ta.lines.len;
     // Validate the WHOLE split fits before mutating anything -- a rejected set must leave the control
@@ -52,10 +52,10 @@ pub export fn prism_textarea_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8,
 }
 pub export fn prism_textarea_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.textarea) orelse return cabi.PRISM_ERR_KIND;
     const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
     const ol = out_len orelse return cabi.PRISM_ERR_NULL;
-    var ta = &node.body.textarea;
+    var ta = b;
     // Serialize into the control's OWN `sig_buf` (`\n`-joined -- the SAME format `notifyChange` already
     // computes there when an out_sig is bound; zero extra allocation, no Node-level scratch needed).
     // NARROWER borrow contract than TextBlock's get_text: this rebuilds `sig_buf` on EVERY call, so the
@@ -82,38 +82,38 @@ pub export fn prism_textarea_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]con
 }
 pub export fn prism_textarea_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.PrismSignal) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.textarea) orelse return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
-    node.body.textarea.bindOutput(&sn.body.str);
+    b.bindOutput(&sn.body.str);
     return cabi.PRISM_OK;
 }
 pub export fn prism_textarea_unbind_output(c: ?*cabi.PrismControl) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
-    node.body.textarea.out_sig = null;
+    const b = node.bodyOf(.textarea) orelse return cabi.PRISM_ERR_KIND;
+    b.out_sig = null;
     return cabi.PRISM_OK;
 }
 pub export fn prism_textarea_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismActionFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.textarea) orelse return cabi.PRISM_ERR_KIND;
     // TextArea.on_change carries NO value (unlike TextInput's) -- it reuses the existing prism_action_fn
     // shape (control, user) via a dedicated generic void_cb slot, not the new prism_str_fn.
     node.void_cb = fn_;
-    node.body.textarea.on_change = if (fn_ != null) cabi.onVoidChangeTrampoline else null;
+    b.on_change = if (fn_ != null) cabi.onVoidChangeTrampoline else null;
     return cabi.PRISM_OK;
 }
 pub export fn prism_textarea_set_follow_tail(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
-    node.body.textarea.follow_tail = v != 0;
+    const b = node.bodyOf(.textarea) orelse return cabi.PRISM_ERR_KIND;
+    b.follow_tail = v != 0;
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_textarea_set_read_only(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textarea) return cabi.PRISM_ERR_KIND;
-    node.body.textarea.read_only = v != 0;
+    const b = node.bodyOf(.textarea) orelse return cabi.PRISM_ERR_KIND;
+    b.read_only = v != 0;
     return cabi.PRISM_OK;
 }

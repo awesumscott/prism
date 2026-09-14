@@ -17,78 +17,78 @@ pub export fn prism_console_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.PrismCo
 }
 pub export fn prism_console_append(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .console) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.console) orelse return cabi.PRISM_ERR_KIND;
     if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
-    node.body.console.append(cabi.sliceOf(ptr, len));
+    b.append(cabi.sliceOf(ptr, len));
     return cabi.PRISM_OK;
 }
 pub export fn prism_console_appendline(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .console) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.console) orelse return cabi.PRISM_ERR_KIND;
     if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
-    node.body.console.appendLine(cabi.sliceOf(ptr, len));
+    b.appendLine(cabi.sliceOf(ptr, len));
     return cabi.PRISM_OK;
 }
 pub export fn prism_console_line_count(c: ?*cabi.PrismControl, out_v: ?*u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .console) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.console) orelse return cabi.PRISM_ERR_KIND;
     const out = out_v orelse return cabi.PRISM_ERR_NULL;
-    out.* = @intCast(node.body.console.lineCount());
+    out.* = @intCast(b.lineCount());
     return cabi.PRISM_OK;
 }
 pub export fn prism_console_get_line(c: ?*cabi.PrismControl, index: u32, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .console) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.console) orelse return cabi.PRISM_ERR_KIND;
     const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
     const ol = out_len orelse return cabi.PRISM_ERR_NULL;
-    if (index >= node.body.console.lineCount()) return cabi.PRISM_ERR_ARG;
+    if (index >= b.lineCount()) return cabi.PRISM_ERR_ARG;
     // Returns a slice DIRECTLY into the ring's own storage (no scratch copy, mirroring TextBlock's
     // get_text) -- valid until the ring evicts this slot (max_lines further appendLine/appendLine-via-
     // append-then-flush calls), a narrower but explicit staleness window than the tree-wide "next
     // non-get call" rule, inherent to a fixed-capacity ring.
-    const line = node.body.console.lineSlice(@intCast(index));
+    const line = b.lineSlice(@intCast(index));
     op.* = if (line.len > 0) line.ptr else null;
     ol.* = line.len;
     return cabi.PRISM_OK;
 }
 pub export fn prism_console_flush(c: ?*cabi.PrismControl) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .console) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.console) orelse return cabi.PRISM_ERR_KIND;
     // Commits whatever `append` has accumulated in the partial head line as a complete entry, WITHOUT
     // writing more text -- the only way to close a partial line from the C side (`appendline` itself
     // always flushes an EXISTING partial as its OWN line first, per Console.appendLine's own doc comment,
     // so it cannot be used to CONTINUE one).
-    node.body.console.flushLine();
+    b.flushLine();
     return cabi.PRISM_OK;
 }
 pub export fn prism_console_scroll_up(c: ?*cabi.PrismControl, n: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .console) return cabi.PRISM_ERR_KIND;
-    node.body.console.scrollUp(@intCast(n));
+    const b = node.bodyOf(.console) orelse return cabi.PRISM_ERR_KIND;
+    b.scrollUp(@intCast(n));
     return cabi.PRISM_OK;
 }
 pub export fn prism_console_scroll_down(c: ?*cabi.PrismControl, n: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .console) return cabi.PRISM_ERR_KIND;
-    node.body.console.scrollDown(@intCast(n));
+    const b = node.bodyOf(.console) orelse return cabi.PRISM_ERR_KIND;
+    b.scrollDown(@intCast(n));
     return cabi.PRISM_OK;
 }
 pub export fn prism_console_set_prompt(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .console) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.console) orelse return cabi.PRISM_ERR_KIND;
     if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
     // The prompt is a `[]const u8` prism itself keeps around (read every render) -- copy into the tree's
     // general per-node buffer (str_buf; Console has no OTHER use for it) so it outlives the caller's
     // buffer, same convention as TextBlock.set_text.
     cabi.replaceBuf(u8, node.tree.galloc, &node.str_buf, cabi.sliceOf(ptr, len)) catch return cabi.PRISM_ERR_OOM;
-    node.body.console.prompt = node.str_buf.items;
+    b.prompt = node.str_buf.items;
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_console_on_submit(c: ?*cabi.PrismControl, fn_: ?cabi.PrismStrFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .console) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.console) orelse return cabi.PRISM_ERR_KIND;
     node.str_submit_cb = fn_;
-    node.body.console.on_submit = if (fn_ != null) cabi.onStrSubmitTrampoline else null;
+    b.on_submit = if (fn_ != null) cabi.onStrSubmitTrampoline else null;
     return cabi.PRISM_OK;
 }

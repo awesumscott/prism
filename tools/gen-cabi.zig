@@ -687,13 +687,13 @@ fn emitZigSetter(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, st: s
         .child_opt => "?*cabi.PrismControl",
     };
     try w(alloc, buf, "pub export fn prism_{s}_set_{s}(c: ?*cabi.PrismControl, v: {s}) callconv(.c) i32 {{\n", .{ s.name, st.suffix, arg_ty });
-    try w(alloc, buf, "    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;\n    if (node.kind != .{s}) return cabi.PRISM_ERR_KIND;\n", .{s.name});
+    try w(alloc, buf, "    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;\n    const b = node.bodyOf(.{s}) orelse return cabi.PRISM_ERR_KIND;\n", .{s.name});
     if (st.guard_bind_field) |f| {
-        try w(alloc, buf, "    if (node.body.{s}.{s} != null) return cabi.PRISM_ERR_STATE;\n", .{ s.name, f });
+        try w(alloc, buf, "    if (b.{s} != null) return cabi.PRISM_ERR_STATE;\n", .{f});
     }
     switch (st.kind) {
-        .f32, .color => try w(alloc, buf, "    node.body.{s}.{s}(v);\n", .{ s.name, st.method }),
-        .u32_as_usize => try w(alloc, buf, "    node.body.{s}.{s}(@as(usize, v));\n", .{ s.name, st.method }),
+        .f32, .color => try w(alloc, buf, "    b.{s}(v);\n", .{st.method}),
+        .u32_as_usize => try w(alloc, buf, "    b.{s}(@as(usize, v));\n", .{st.method}),
         .child_opt => {
             try w(alloc, buf,
                 \\    var new_ctrl: ?*prism.Control = null;
@@ -703,13 +703,13 @@ fn emitZigSetter(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, st: s
                 \\        child.parented = true;
                 \\        new_ctrl = child.control();
                 \\    }}
-                \\    if (node.body.{s}.child) |old_ctrl| {{
+                \\    if (b.child) |old_ctrl| {{
                 \\        const old_node: *Node = @ptrCast(@alignCast(old_ctrl.ctx.?));
                 \\        old_node.parented = false;
                 \\    }}
-                \\    node.body.{s}.{s}(new_ctrl);
+                \\    b.{s}(new_ctrl);
                 \\
-            , .{ s.name, s.name, st.method });
+            , .{st.method});
         },
     }
     try raw(alloc, buf, "    return cabi.PRISM_OK;\n}\n");
@@ -719,7 +719,7 @@ fn emitZigBind(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spec
     try w(alloc, buf, "pub export fn prism_{s}_bind_{s}(c: ?*cabi.PrismControl, sig_h: ?*cabi.PrismSignal) callconv(.c) i32 {{\n", .{ s.name, b.suffix });
     try w(alloc, buf,
         \\    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-        \\    if (node.kind != .{s}) return cabi.PRISM_ERR_KIND;
+        \\    const b = node.bodyOf(.{s}) orelse return cabi.PRISM_ERR_KIND;
         \\    const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
         \\    if (sn.kind != .{s}) return cabi.PRISM_ERR_KIND;
         \\    // BUG-1 (01M1TAHM6C): a signal belongs to the tree it was created on, exactly like a
@@ -727,7 +727,7 @@ fn emitZigBind(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spec
         \\    // B would leave EITHER tree's destroy dangling the other's pointer (a freed *Control still
         \\    // in the signal's subscriber list, or a freed signal a control still points at).
         \\    if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG;
-        \\    var ctrl_holder = &node.body.{s};
+        \\    const ctrl_holder = b;
         \\    const ctrl = &ctrl_holder.control;
         \\    if (!sn.body.{s}.trySubscribe(ctrl, .{s})) return cabi.PRISM_ERR_FULL;
         \\    // BUG-C (01M1T2JKAH): trySubscribe is IDEMPOTENT (true, no new entry, when already
@@ -741,12 +741,12 @@ fn emitZigBind(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spec
         \\    return cabi.PRISM_OK;
         \\}}
         \\
-    , .{ s.name, bindKindTag(b.kind), s.name, bindKindTag(b.kind), invalidationTag(b.level), b.field, bindKindTag(b.kind), b.field, bindKindTag(b.kind), invalidationTag(b.level) });
+    , .{ s.name, bindKindTag(b.kind), bindKindTag(b.kind), invalidationTag(b.level), b.field, bindKindTag(b.kind), b.field, bindKindTag(b.kind), invalidationTag(b.level) });
 
     try w(alloc, buf, "pub export fn prism_{s}_unbind_{s}(c: ?*cabi.PrismControl) callconv(.c) i32 {{\n", .{ s.name, b.suffix });
     try w(alloc, buf,
         \\    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-        \\    if (node.kind != .{s}) return cabi.PRISM_ERR_KIND;
+        \\    const b = node.bodyOf(.{s}) orelse return cabi.PRISM_ERR_KIND;
         \\
     , .{s.name});
     // A control with MORE THAN ONE bind (Calendar's day; TimePicker's hour+minute) has no single generic
@@ -754,17 +754,17 @@ fn emitZigBind(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spec
     // ALSO no generic `unbind()` (confirmed from source: only `bindSelected`/`unbindSelected` exist —
     // 01M1ST0DX). Every other (single-bind, generic-`unbind`) control matches the default branch below.
     if (std.mem.eql(u8, s.name, "calendar")) {
-        try raw(alloc, buf, "    node.body.calendar.unbindDay();\n");
+        try raw(alloc, buf, "    b.unbindDay();\n");
     } else if (std.mem.eql(u8, s.name, "timepicker")) {
         if (std.mem.eql(u8, b.suffix, "hour")) {
-            try raw(alloc, buf, "    node.body.timepicker.unbindHour();\n");
+            try raw(alloc, buf, "    b.unbindHour();\n");
         } else {
-            try raw(alloc, buf, "    node.body.timepicker.unbindMinute();\n");
+            try raw(alloc, buf, "    b.unbindMinute();\n");
         }
     } else if (std.mem.eql(u8, s.name, "tabcontrol")) {
-        try raw(alloc, buf, "    node.body.tabcontrol.unbindSelected();\n");
+        try raw(alloc, buf, "    b.unbindSelected();\n");
     } else {
-        try w(alloc, buf, "    node.body.{s}.unbind();\n", .{s.name});
+        try w(alloc, buf, "    b.unbind();\n", .{});
     }
     try w(alloc, buf, "    node.control().invalidate(.{s});\n    return cabi.PRISM_OK;\n}}\n", .{invalidationTag(b.level)});
 }
@@ -773,13 +773,13 @@ fn emitZigCallback(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, cb:
     try w(alloc, buf, "pub export fn prism_{s}_on_{s}(c: ?*cabi.PrismControl, fn_: ?{s}) callconv(.c) i32 {{\n", .{ s.name, cb.suffix, cbTypedef(cb.kind) });
     try w(alloc, buf,
         \\    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-        \\    if (node.kind != .{s}) return cabi.PRISM_ERR_KIND;
+        \\    const b = node.bodyOf(.{s}) orelse return cabi.PRISM_ERR_KIND;
         \\    node.{s} = fn_;
-        \\    node.body.{s}.{s} = if (fn_ != null) {s} else null;
+        \\    b.{s} = if (fn_ != null) {s} else null;
         \\    return cabi.PRISM_OK;
         \\}}
         \\
-    , .{ s.name, cbField(cb.kind), s.name, cb.field, trampolineFor(cb.kind) });
+    , .{ s.name, cbField(cb.kind), cb.field, trampolineFor(cb.kind) });
 }
 
 pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
@@ -869,12 +869,49 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
     try raw(alloc, &buf,
         \\    },
         \\
+        \\    /// Switches on `body` ITSELF, not on the parallel `kind` field, and takes the payload by
+        \\    /// POINTER. Both halves are load-bearing (01M2EYVG6):
+        \\    ///
+        \\    /// `switch (self.kind)` left Zig no proof of `body`'s active tag, so every `self.body.<f>`
+        \\    /// arm was an UNPROVEN tagged-union field access. Debug lowers that to a safety check that
+        \\    /// loads the WHOLE union by value to read its tag -- a 31 KB memcpy into a per-arm stack
+        \\    /// slot, once for each of the arms, for a 1.68 MB stack frame on a function that returns a
+        \\    /// pointer. It blew .NET's 1.5 MB main thread at the first control constructor on Windows
+        \\    /// (the C# binding's very first call), while Linux's 8 MB stack hid it entirely.
+        \\    ///
+        \\    /// Switching on the union makes the tag the switch's own premise, so no check and no copy is
+        \\    /// emitted; `inline else` monomorphizes one arm per member, and `|*payload|` keeps it a
+        \\    /// pointer into `self.body` rather than a copy of it. Every member is a prism control and
+        \\    /// every prism control embeds `control: Control`, which is what makes one arm cover all.
         \\    pub fn control(self: *Node) *prism.Control {
-        \\        return switch (self.kind) {
+        \\        return switch (self.body) {
+        \\            inline else => |*payload| &payload.control,
+        \\        };
+        \\    }
         \\
-    );
-    inline for (specs) |s| try w(alloc, &buf, "            .{s} => &self.body.{s}.control,\n", .{ s.name, s.name });
-    try raw(alloc, &buf,
+        \\    /// This node's body AS `k`, or null when it is some other kind — the KIND GUARD AND THE
+        \\    /// NARROWING AS ONE ACT, which is the point (01M2F31M8). The shape every typed export used
+        \\    /// to open with was:
+        \\    ///
+        \\    ///     if (node.kind != .repl) return cabi.PRISM_ERR_KIND;
+        \\    ///     ... node.body.repl ...          // and again, and again
+        \\    ///
+        \\    /// That guard tests the PARALLEL `kind` field, so it proves nothing to the compiler about
+        \\    /// `body`'s active tag: every `node.body.repl` after it is an UNPROVEN tagged-union field
+        \\    /// access, which Debug lowers to a safety check that copies the WHOLE union (31 KB) into a
+        \\    /// fresh stack slot to read one tag byte. N accesses, N copies —
+        \\    /// `prism_repl_on_candidates` reached 267,920 bytes of frame from eight of them, and the
+        \\    /// same pattern at 56 arms gave `control()` a 1.68 MB frame that blew .NET's main thread
+        \\    /// (01M2EYVG6).
+        \\    ///
+        \\    /// Switching on `body` makes the tag the switch's own premise: one proven access here, a
+        \\    /// plain pointer out, and no copy at any call site however many times it dereferences.
+        \\    /// Returning an OPTIONAL rather than taking the guard's error code keeps this module free
+        \\    /// of the ABI's status values — the caller still writes its own `orelse return`.
+        \\    pub fn bodyOf(self: *Node, comptime k: Kind) ?*@FieldType(@FieldType(Node, "body"), @tagName(k)) {
+        \\        return switch (self.body) {
+        \\            k => |*payload| payload,
+        \\            else => null,
         \\        };
         \\    }
         \\};
@@ -899,12 +936,17 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
         \\    cabi.replaceBuf(u16, node.tree.galloc, &node.invoke_caps_buf, cabi.sliceOfU16(caps, n)) catch return cabi.PRISM_ERR_OOM;
         \\    const held = node.invoke_caps_buf.items;
-        \\    switch (node.kind) {
-        \\        .button => node.body.button.invoke_caps = .{ .held = held },
-        \\        .checkbox => node.body.checkbox.invoke_caps = .{ .held = held },
-        \\        .radiobutton => node.body.radiobutton.invoke_caps = .{ .held = held },
-        \\        .tag => node.body.tag.invoke_caps = .{ .held = held },
-        \\        .contextmenu => node.body.contextmenu.invoke_caps = .{ .held = held },
+        \\    // Switch on `body`, NOT on the parallel `kind` field (01M2F31M8): switching on the union
+        \\    // makes the active tag the switch's OWN premise, so each arm's pointer capture is proven and
+        \\    // costs nothing. The `node.kind` form this replaced produced five UNPROVEN accesses, each
+        \\    // lowered in Debug to a whole-union (31 KB) stack copy just to read a tag byte. The kind
+        \\    // guard above keeps its place: it owns the ERROR CODE and must run before the allocation.
+        \\    switch (node.body) {
+        \\        .button => |*p| p.invoke_caps = .{ .held = held },
+        \\        .checkbox => |*p| p.invoke_caps = .{ .held = held },
+        \\        .radiobutton => |*p| p.invoke_caps = .{ .held = held },
+        \\        .tag => |*p| p.invoke_caps = .{ .held = held },
+        \\        .contextmenu => |*p| p.invoke_caps = .{ .held = held },
         \\        else => unreachable,
         \\    }
         \\    return cabi.PRISM_OK;

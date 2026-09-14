@@ -43,7 +43,7 @@ pub export fn prism_breadcrumb_new(t: ?*cabi.PrismTree, segments: ?[*]const Pris
 
 pub export fn prism_breadcrumb_on_invoke(c: ?*cabi.PrismControl, fn_: ?cabi.PrismIndexFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .breadcrumb) return cabi.PRISM_ERR_KIND;
+    _ = node.bodyOf(.breadcrumb) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
     node.idx_cb = fn_;
     return cabi.PRISM_OK;
 }
@@ -52,8 +52,8 @@ pub export fn prism_breadcrumb_on_invoke(c: ?*cabi.PrismControl, fn_: ?cabi.Pris
 /// registered `on_invoke` callback with `index` on success.
 pub export fn prism_breadcrumb_activate(c: ?*cabi.PrismControl, index: u32, caps: ?[*]const u16, n: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .breadcrumb) return cabi.PRISM_ERR_KIND;
-    const bc = &node.body.breadcrumb;
+    const b = node.bodyOf(.breadcrumb) orelse return cabi.PRISM_ERR_KIND;
+    const bc = b;
     if (index >= bc.segments.len) return cabi.PRISM_ERR_ARG;
     if (n > 0 and caps == null) return cabi.PRISM_ERR_NULL;
     const capset = cabi.capSetOf(caps, n);

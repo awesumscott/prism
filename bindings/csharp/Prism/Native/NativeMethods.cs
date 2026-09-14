@@ -27,7 +27,7 @@ internal static unsafe partial class NativeMethods
 
     /// <summary>prism_c.h's PRISM_ABI_MAJOR — the major version this binding was written against.
     /// prism_abi_version() packs (major &lt;&lt; 16) | minor; only major is gated (c-abi.md §10a).</summary>
-    public const uint AbiMajor = 2u;
+    public const uint AbiMajor = 3u;
 
     /// <summary>The native library's reported minor version, read once at first use. This binding does
     /// not currently probe any optional newer-minor symbol, so it is exposed for callers/diagnostics

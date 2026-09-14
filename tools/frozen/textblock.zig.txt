@@ -26,24 +26,24 @@ pub export fn prism_textblock_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: u
 }
 pub export fn prism_textblock_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.textblock) orelse return cabi.PRISM_ERR_KIND;
     // R5 (cabi review 01M1SQ5S3P): a bound TextBlock's displayed text is the SIGNAL's value
     // (get_text reads through it) — a raw set_text here would silently write somewhere nobody reads,
     // which is worse than an error. Unbind first, or set through the signal.
-    if (node.body.textblock.text_sig != null) return cabi.PRISM_ERR_STATE;
+    if (b.text_sig != null) return cabi.PRISM_ERR_STATE;
     if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
     cabi.replaceBuf(u8, node.tree.galloc, &node.str_buf, cabi.sliceOf(ptr, len)) catch return cabi.PRISM_ERR_OOM;
-    var tb = &node.body.textblock;
+    var tb = b;
     tb.text = node.str_buf.items;
     tb.control.invalidate(.measure);
     return cabi.PRISM_OK;
 }
 pub export fn prism_textblock_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.textblock) orelse return cabi.PRISM_ERR_KIND;
     const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
     const ol = out_len orelse return cabi.PRISM_ERR_NULL;
-    const tb = &node.body.textblock;
+    const tb = b;
     const txt: []const u8 = if (tb.text_sig) |sg| sg.get() else tb.text;
     // 01M1TT636 (ABI minor 6): apply the uniform (NULL, 0) empty-OUT-string rule here too -- textblock
     // was the sole historical exception (header_preamble.h.txt used to carve it out explicitly), left
@@ -56,11 +56,11 @@ pub export fn prism_textblock_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]co
 }
 pub export fn prism_textblock_bind_text(c: ?*cabi.PrismControl, str_sig: ?*cabi.PrismSignal) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.textblock) orelse return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(str_sig) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
-    var tb = &node.body.textblock;
+    var tb = b;
     const ctrl = &tb.control;
     // Try the NEW signal FIRST — if it's already at PRISM_MAX_SUBS, nothing about the old binding is
     // touched (c-abi.md §6: PRISM_ERR_FULL at PRISM_MAX_SUBS).
@@ -83,16 +83,16 @@ pub export fn prism_textblock_bind_text(c: ?*cabi.PrismControl, str_sig: ?*cabi.
 }
 pub export fn prism_textblock_unbind_text(c: ?*cabi.PrismControl) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
-    node.body.textblock.unbind();
+    const b = node.bodyOf(.textblock) orelse return cabi.PRISM_ERR_KIND;
+    b.unbind();
     node.control().invalidate(.measure); // BUG-3 — see bind_text's comment
     return cabi.PRISM_OK;
 }
 pub export fn prism_textblock_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textblock) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.textblock) orelse return cabi.PRISM_ERR_KIND;
     const col = cabi.checkedEnum(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
-    node.body.textblock.fg = col;
+    b.fg = col;
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }

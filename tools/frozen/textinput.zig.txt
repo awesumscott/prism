@@ -17,21 +17,21 @@ pub export fn prism_textinput_new(t: ?*cabi.PrismTree) callconv(.c) ?*cabi.Prism
 }
 pub export fn prism_textinput_set_text(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;
     if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
     // TextInput.setText silently CLAMPS an over-capacity write (an inline [256]u8 buffer) -- the c-abi
     // boundary prefers an explicit status over a silent truncation (c-abi.md §7), so the cap is checked
     // HERE, before the real setText ever runs.
-    if (len > node.body.textinput.buf.len) return cabi.PRISM_ERR_ARG;
-    node.body.textinput.setText(cabi.sliceOf(ptr, len));
+    if (len > b.buf.len) return cabi.PRISM_ERR_ARG;
+    b.setText(cabi.sliceOf(ptr, len));
     return cabi.PRISM_OK;
 }
 pub export fn prism_textinput_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]const u8, out_len: ?*usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;
     const op = out_ptr orelse return cabi.PRISM_ERR_NULL;
     const ol = out_len orelse return cabi.PRISM_ERR_NULL;
-    const txt = node.body.textinput.slice();
+    const txt = b.slice();
     // An empty result's ptr is NULL (header_preamble.h.txt's conventions block, 01M1T5HZV item 5 —
     // this used to return the buffer's base address even at len 0, the inconsistency that NIT fixed).
     op.* = if (txt.len > 0) txt.ptr else null;
@@ -40,55 +40,55 @@ pub export fn prism_textinput_get_text(c: ?*cabi.PrismControl, out_ptr: ?*?[*]co
 }
 pub export fn prism_textinput_bind_output(c: ?*cabi.PrismControl, sig: ?*cabi.PrismSignal) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .str) return cabi.PRISM_ERR_KIND;
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
     // OUTBOUND only: TextInput WRITES this signal on every edit (bindOutput is a plain pointer
     // assignment on the prism side) -- unlike an INBOUND bind there is no subscribe/PRISM_MAX_SUBS
     // involved, so no PRISM_ERR_FULL path exists here.
-    node.body.textinput.bindOutput(&sn.body.str);
+    b.bindOutput(&sn.body.str);
     return cabi.PRISM_OK;
 }
 pub export fn prism_textinput_unbind_output(c: ?*cabi.PrismControl) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
-    node.body.textinput.out_sig = null;
+    const b = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;
+    b.out_sig = null;
     return cabi.PRISM_OK;
 }
 pub export fn prism_textinput_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismStrFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;
     node.str_cb = fn_;
-    node.body.textinput.on_change = if (fn_ != null) cabi.onStrChangeTrampoline else null;
+    b.on_change = if (fn_ != null) cabi.onStrChangeTrampoline else null;
     return cabi.PRISM_OK;
 }
 pub export fn prism_textinput_on_submit(c: ?*cabi.PrismControl, fn_: ?cabi.PrismStrFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;
     node.str_submit_cb = fn_;
-    node.body.textinput.on_submit = if (fn_ != null) cabi.onStrSubmitTrampoline else null;
+    b.on_submit = if (fn_ != null) cabi.onStrSubmitTrampoline else null;
     return cabi.PRISM_OK;
 }
 pub export fn prism_textinput_set_mask(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
-    node.body.textinput.mask = v != 0;
+    const b = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;
+    b.mask = v != 0;
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }
 pub export fn prism_textinput_set_multiline(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
-    node.body.textinput.multiline = v != 0;
+    const b = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;
+    b.multiline = v != 0;
     node.control().invalidate(.measure);
     return cabi.PRISM_OK;
 }
 pub export fn prism_textinput_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .textinput) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.textinput) orelse return cabi.PRISM_ERR_KIND;
     const col = cabi.checkedEnum(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
-    node.body.textinput.fg = col;
+    b.fg = col;
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }

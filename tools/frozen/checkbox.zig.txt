@@ -26,22 +26,22 @@ pub export fn prism_checkbox_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: us
 }
 pub export fn prism_checkbox_set_checked(c: ?*cabi.PrismControl, checked: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .checkbox) return cabi.PRISM_ERR_KIND;
-    node.body.checkbox.set(checked != 0);
+    const b = node.bodyOf(.checkbox) orelse return cabi.PRISM_ERR_KIND;
+    b.set(checked != 0);
     return cabi.PRISM_OK;
 }
 pub export fn prism_checkbox_get_checked(c: ?*cabi.PrismControl, out_checked: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .checkbox) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.checkbox) orelse return cabi.PRISM_ERR_KIND;
     const out = out_checked orelse return cabi.PRISM_ERR_NULL;
-    out.* = @intFromBool(node.body.checkbox.checked);
+    out.* = @intFromBool(b.checked);
     return cabi.PRISM_OK;
 }
 pub export fn prism_checkbox_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismBoolFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .checkbox) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.checkbox) orelse return cabi.PRISM_ERR_KIND;
     node.bool_cb = fn_;
-    node.body.checkbox.on_change = if (fn_ != null) cabi.onChangeTrampoline else null;
+    b.on_change = if (fn_ != null) cabi.onChangeTrampoline else null;
     return cabi.PRISM_OK;
 }
 

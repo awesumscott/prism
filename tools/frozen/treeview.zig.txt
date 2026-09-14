@@ -82,17 +82,17 @@ pub export fn prism_treeview_new(t: ?*cabi.PrismTree, nodes: ?[*]const PrismTree
 /// contract: a no-op on an out-of-range index (the native tree is the authority).
 pub export fn prism_treeview_set_cursor(c: ?*cabi.PrismControl, row_index: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .treeview) return cabi.PRISM_ERR_KIND;
-    node.body.treeview.setCursor(@intCast(row_index));
+    const b = node.bodyOf(.treeview) orelse return cabi.PRISM_ERR_KIND;
+    b.setCursor(@intCast(row_index));
     return cabi.PRISM_OK;
 }
 
 /// The number of currently-VISIBLE rows (collapsed subtrees pruned) — `tv.rows.len`.
 pub export fn prism_treeview_row_count(c: ?*cabi.PrismControl, out_v: ?*u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .treeview) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.treeview) orelse return cabi.PRISM_ERR_KIND;
     const out = out_v orelse return cabi.PRISM_ERR_NULL;
-    out.* = @intCast(node.body.treeview.rows.len);
+    out.* = @intCast(b.rows.len);
     return cabi.PRISM_OK;
 }
 
@@ -104,7 +104,7 @@ pub export fn prism_treeview_row_count(c: ?*cabi.PrismControl, out_v: ?*u32) cal
 /// actually offers).
 pub export fn prism_treeview_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .treeview) return cabi.PRISM_ERR_KIND;
+    _ = node.bodyOf(.treeview) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
     const k = std.math.cast(u21, key) orelse return cabi.PRISM_ERR_ARG;
     const consumed = node.control().on_key.?(node.control(), k);
     if (out_consumed) |o| o.* = @intFromBool(consumed);

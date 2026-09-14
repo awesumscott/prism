@@ -236,7 +236,47 @@ pub const PixelMetrics = struct {
 
     // ── font reference ─────────────────────────────────────────────────────────────────────────
     font: FontRef = .{},
+
+    /// The reference DPI every literal above is written at. Windows' own Win9x-era control metrics
+    /// (checkbox_box_px=13, scrollbar_thick=16) are defined at exactly this DPI, which is why the
+    /// defaults can be transcribed from USER32 unchanged.
+    pub const reference_dpi: u16 = 96;
+
+    /// This metric set rescaled to `dpi`. EVERY field here is a device-pixel length written at
+    /// `reference_dpi`, so on a scaled display they are all wrong by the scale factor — a 13 px
+    /// checkbox indicator is 29 px at 225%, and a backend that budgets 13 measures a control the OS
+    /// then draws too big for. A DPI-aware backend calls this once per window per DPI and lays out
+    /// against the result (`win32.zig`'s `Window.pixel_metrics`, re-primed on WM_DPICHANGED).
+    ///
+    /// Rounds to nearest rather than truncating, and never lets a NONZERO length round away to 0: a
+    /// 1 px focus-ring inset that vanishes is a control with no inset, not a control with a small
+    /// one. `bevel_depth` is a MODE (0=solid, 1=gradient), not a length, so it is carried through
+    /// unscaled — scaling an enum is how a gradient silently becomes something else.
+    pub fn scaledFor(self: PixelMetrics, dpi: u16) PixelMetrics {
+        if (dpi == reference_dpi) return self;
+        var out = self;
+        out.control_pad = scaleLen(self.control_pad, dpi);
+        out.control_gap = scaleLen(self.control_gap, dpi);
+        out.bevel_width = scaleLen(self.bevel_width, dpi);
+        out.border_radius = scaleLen(self.border_radius, dpi);
+        out.focus_ring_inset = scaleLen(self.focus_ring_inset, dpi);
+        out.focus_ring_width = scaleLen(self.focus_ring_width, dpi);
+        out.button_pad_h = scaleLen(self.button_pad_h, dpi);
+        out.button_pad_v = scaleLen(self.button_pad_v, dpi);
+        out.checkbox_box_px = scaleLen(self.checkbox_box_px, dpi);
+        out.scrollbar_thick = scaleLen(self.scrollbar_thick, dpi);
+        out.font.size_px = scaleLen(self.font.size_px, dpi);
+        return out;
+    }
 };
+
+/// One reference-DPI length in device pixels at `dpi`, rounded to nearest. Zero stays zero (an
+/// absent feature stays absent); anything nonzero stays at least 1.
+fn scaleLen(v: u16, dpi: u16) u16 {
+    if (v == 0) return 0;
+    const scaled = (@as(u32, v) * @as(u32, dpi) + PixelMetrics.reference_dpi / 2) / PixelMetrics.reference_dpi;
+    return @intCast(@max(1, @min(scaled, std.math.maxInt(u16))));
+}
 
 /// A reference to the theme's proportional font — face name + size — that the pixel LayoutContext
 /// uses to derive text metrics. Carried in `PixelMetrics.font`. All fields have usable defaults
@@ -660,4 +700,53 @@ test "PixelMetrics: bevel_width > 0; focus_ring_width ≥ 2 (accessibility floor
     try testing.expect(m.checkbox_box_px > 0);
     try testing.expect(m.scrollbar_thick > 0);
     try testing.expect(m.font.size_px > 0);
+}
+
+test "PixelMetrics.scaledFor: scales every length, leaves the reference DPI alone, and never rounds a nonzero length to 0" {
+    const base = PixelMetrics{};
+    try testing.expectEqual(@as(u16, 96), PixelMetrics.reference_dpi);
+
+    // IDENTITY at the reference DPI — the early-out must return the metrics unchanged, not a rounded
+    // round-trip of them.
+    const same = base.scaledFor(96);
+    try testing.expectEqual(base.checkbox_box_px, same.checkbox_box_px);
+    try testing.expectEqual(base.bevel_width, same.bevel_width);
+    try testing.expectEqual(base.font.size_px, same.font.size_px);
+
+    // POSITIVE: 225% (216 dpi) — the scale factor the 2026-09-14 real-Windows session actually ran at.
+    // Hand-computed round-half-up: 13*2.25=29.25→29, 16*2.25=36, 2*2.25=4.5→5, 1*2.25=2.25→2,
+    // 4*2.25=9, 8*2.25=18, 14*2.25=31.5→32.
+    const big = base.scaledFor(216);
+    try testing.expectEqual(@as(u16, 29), big.checkbox_box_px);
+    try testing.expectEqual(@as(u16, 36), big.scrollbar_thick);
+    try testing.expectEqual(@as(u16, 5), big.bevel_width);
+    try testing.expectEqual(@as(u16, 2), big.focus_ring_inset);
+    try testing.expectEqual(@as(u16, 9), big.control_pad);
+    try testing.expectEqual(@as(u16, 9), big.control_gap);
+    try testing.expectEqual(@as(u16, 18), big.button_pad_h);
+    try testing.expectEqual(@as(u16, 9), big.button_pad_v);
+    try testing.expectEqual(@as(u16, 32), big.font.size_px);
+
+    // 150% (144 dpi), the other common step: 13*1.5=19.5 must round UP, not truncate to 19.
+    try testing.expectEqual(@as(u16, 20), base.scaledFor(144).checkbox_box_px);
+
+    // ZERO STAYS ZERO — border_radius defaults to 0 (classic USER32 squares corners). A scale that
+    // invents a 1 px radius would round every corner on a high-DPI display.
+    try testing.expectEqual(@as(u16, 0), base.border_radius);
+    try testing.expectEqual(@as(u16, 0), big.border_radius);
+    try testing.expectEqual(@as(u16, 0), base.scaledFor(48).border_radius);
+
+    // NONZERO NEVER VANISHES when scaling DOWN. At 48 dpi a 1 px inset is 0.5 px; truncation would
+    // delete the focus ring's inset entirely rather than making it small.
+    const small = base.scaledFor(48);
+    try testing.expect(small.focus_ring_inset >= 1);
+    try testing.expect(small.bevel_width >= 1);
+    try testing.expect(small.checkbox_box_px >= 1);
+
+    // bevel_depth is a MODE, not a length — it must survive both directions untouched.
+    var gradient = PixelMetrics{ .bevel_depth = 1 };
+    try testing.expectEqual(@as(u8, 1), gradient.scaledFor(216).bevel_depth);
+    try testing.expectEqual(@as(u8, 1), gradient.scaledFor(48).bevel_depth);
+    gradient.bevel_depth = 0;
+    try testing.expectEqual(@as(u8, 0), gradient.scaledFor(216).bevel_depth);
 }

@@ -29,18 +29,18 @@ pub export fn prism_remotepane_new(t: ?*cabi.PrismTree, handle: u32, caps: ?[*]c
 }
 pub export fn prism_remotepane_set_projection(c: ?*cabi.PrismControl, ptr: ?[*]const u8, len: usize) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .remotepane) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.remotepane) orelse return cabi.PRISM_ERR_KIND;
     if (len > 0 and ptr == null) return cabi.PRISM_ERR_NULL;
     // `setProjection` reconstructs synchronously into the pane's OWN fixed `[MAX_NODES]ReconNode` buffer
     // (each ReconNode copies its own name/id/value into inline storage) -- `bytes` need not outlive the
     // call, so no tree-owned copy is needed here (unlike the ctor's caps, which the control keeps).
-    node.body.remotepane.setProjection(cabi.sliceOf(ptr, len));
+    b.setProjection(cabi.sliceOf(ptr, len));
     return cabi.PRISM_OK;
 }
 pub export fn prism_remotepane_is_truncated(c: ?*cabi.PrismControl, out_v: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .remotepane) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.remotepane) orelse return cabi.PRISM_ERR_KIND;
     const out = out_v orelse return cabi.PRISM_ERR_NULL;
-    out.* = @intFromBool(node.body.remotepane.isTruncated());
+    out.* = @intFromBool(b.isTruncated());
     return cabi.PRISM_OK;
 }

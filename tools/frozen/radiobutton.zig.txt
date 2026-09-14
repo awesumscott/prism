@@ -28,18 +28,22 @@ pub export fn prism_radiobutton_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len:
         return null;
     };
     node.* = .{ .kind = .radiobutton, .tree = tree, .body = .{ .radiobutton = prism.RadioButton.init(label, @as(usize, index), &sn.body.u32) } };
+    // The body was just WRITTEN, so its tag is known here; `bodyOf(...).?` re-states that as a proven
+    // pointer so the accesses below cost nothing (01M2F31M8 -- an unproven `node.body.radiobutton` is a
+    // whole-union stack copy per access in Debug).
+    const b = node.bodyOf(.radiobutton).?;
     // Manual subscribe, NOT `RadioButton.bindGroup()` -- bindGroup calls the ASSERT-based
     // `Signal.subscribe` (spec.zig's Bind doc / c-abi.md §6: the C ABI must use the bool-returning
     // `trySubscribe`, never the assert-based path a real `bindX` calls, so a full signal is a status
     // code here, never a panic).
-    if (!sn.body.u32.trySubscribe(&node.body.radiobutton.control, .visual)) {
+    if (!sn.body.u32.trySubscribe(&b.control, .visual)) {
         tree.last_error = cabi.PRISM_ERR_FULL;
         return null;
     }
     cabi.seedBuiltins(node);
     node.control().ctx = node;
     tree.node_list.append(tree.galloc, node) catch {
-        sn.body.u32.unsubscribe(&node.body.radiobutton.control);
+        sn.body.u32.unsubscribe(&b.control);
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
@@ -48,18 +52,18 @@ pub export fn prism_radiobutton_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len:
 }
 pub export fn prism_radiobutton_on_change(c: ?*cabi.PrismControl, fn_: ?cabi.PrismU32Fn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .radiobutton) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.radiobutton) orelse return cabi.PRISM_ERR_KIND;
     // Reuses the existing usize-valued trampoline (Stepper/Pagination's shape) verbatim -- RadioButton's
     // own on_change is ALSO `fn(*Control, selected: usize, ctx) void`.
     node.u32_cb = fn_;
-    node.body.radiobutton.on_change = if (fn_ != null) cabi.onU32ChangeTrampoline else null;
+    b.on_change = if (fn_ != null) cabi.onU32ChangeTrampoline else null;
     return cabi.PRISM_OK;
 }
 pub export fn prism_radiobutton_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .radiobutton) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.radiobutton) orelse return cabi.PRISM_ERR_KIND;
     const col = cabi.checkedEnum(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
-    node.body.radiobutton.fg = col;
+    b.fg = col;
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }

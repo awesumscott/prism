@@ -65,9 +65,10 @@ pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const Prism
         return null;
     };
     node.* = .{ .kind = .accordion, .tree = tree, .body = .{ .accordion = prism.Accordion.init(secs, single_expand != 0) } };
+    const b = node.bodyOf(.accordion).?; // just written above; a proven pointer (01M2F31M8)
     // See this file's header comment: seat every section's `_accordion` at the REAL, stable
     // `node.body.accordion` before any verb can reach a header.
-    for (node.body.accordion.sections) |*sec| sec._accordion = &node.body.accordion;
+    for (b.sections) |*sec| sec._accordion = b;
     cabi.seedBuiltins(node);
     node.control().ctx = node;
     tree.node_list.append(tree.galloc, node) catch {
@@ -83,18 +84,18 @@ pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const Prism
 /// instead (the section headers carry no `PrismControl` handle of their own to invoke through).
 pub export fn prism_accordion_toggle(c: ?*cabi.PrismControl, index: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .accordion) return cabi.PRISM_ERR_KIND;
-    if (index >= node.body.accordion.sections.len) return cabi.PRISM_ERR_ARG;
-    node.body.accordion.toggle(@intCast(index));
+    const b = node.bodyOf(.accordion) orelse return cabi.PRISM_ERR_KIND;
+    if (index >= b.sections.len) return cabi.PRISM_ERR_ARG;
+    b.toggle(@intCast(index));
     return cabi.PRISM_OK;
 }
 
 /// Read section `index`'s current `expanded` state.
 pub export fn prism_accordion_expanded(c: ?*cabi.PrismControl, index: u32, out_v: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .accordion) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.accordion) orelse return cabi.PRISM_ERR_KIND;
     const out = out_v orelse return cabi.PRISM_ERR_NULL;
-    if (index >= node.body.accordion.sections.len) return cabi.PRISM_ERR_ARG;
-    out.* = @intFromBool(node.body.accordion.sections[index].expanded);
+    if (index >= b.sections.len) return cabi.PRISM_ERR_ARG;
+    out.* = @intFromBool(b.sections[index].expanded);
     return cabi.PRISM_OK;
 }

@@ -26,20 +26,20 @@ pub export fn prism_scrollviewer_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismC
 }
 pub export fn prism_scrollviewer_set_scroll(c: ?*cabi.PrismControl, x: u16, y: u16) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .scrollviewer) return cabi.PRISM_ERR_KIND;
-    node.body.scrollviewer.setScroll(x, y);
+    const b = node.bodyOf(.scrollviewer) orelse return cabi.PRISM_ERR_KIND;
+    b.setScroll(x, y);
     return cabi.PRISM_OK;
 }
 pub export fn prism_scrollviewer_ensure_visible(c: ?*cabi.PrismControl, y: u16, h: u16) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .scrollviewer) return cabi.PRISM_ERR_KIND;
-    node.body.scrollviewer.ensureVisible(y, h);
+    const b = node.bodyOf(.scrollviewer) orelse return cabi.PRISM_ERR_KIND;
+    b.ensureVisible(y, h);
     return cabi.PRISM_OK;
 }
 pub export fn prism_scrollviewer_set_show_scrollbar(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .scrollviewer) return cabi.PRISM_ERR_KIND;
-    node.body.scrollviewer.show_scrollbar = v != 0;
+    const b = node.bodyOf(.scrollviewer) orelse return cabi.PRISM_ERR_KIND;
+    b.show_scrollbar = v != 0;
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }

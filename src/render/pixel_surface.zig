@@ -307,7 +307,7 @@ fn bitmapGlyphDraw(
     // path — reuse-sweep 2026-08-11, prism-core-render.md finding 1); `clip_w`/`clip_h` here are
     // already the caller's own clip rect (not derived from a fixed surface bound the way `present`'s
     // `fb.width -| base_x` is), so they pass straight through as `max_w`/`max_h`.
-    fb.blitBitmapGlyph(pixels, pitch, dx, dy, clip_w, clip_h, font.glyph(cp), font.cell_w, font.cell_h, fg, bg);
+    fb.blitBitmapGlyph(pixels, pitch, dx, dy, clip_w, clip_h, font.glyph(cp), font.cell_w, font.cell_h, fg, bg, font.scale);
 }
 
 /// Default font metrics wrapping `font8x8` (the 8×8 bitmap font from `framebuffer.zig`).

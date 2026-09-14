@@ -21,9 +21,9 @@ pub export fn prism_border_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl
 }
 pub export fn prism_border_set_fg(c: ?*cabi.PrismControl, color: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .border) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.border) orelse return cabi.PRISM_ERR_KIND;
     const col = cabi.checkedEnum(prism.Color, color) orelse return cabi.PRISM_ERR_ARG;
-    node.body.border.fg = col;
+    b.fg = col;
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }

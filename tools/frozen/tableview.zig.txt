@@ -73,21 +73,21 @@ pub export fn prism_tableview_new(
 
 pub export fn prism_tableview_set_row_cursor(c: ?*cabi.PrismControl, row_index: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .tableview) return cabi.PRISM_ERR_KIND;
-    node.body.tableview.setRowCursor(@intCast(row_index));
+    const b = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND;
+    b.setRowCursor(@intCast(row_index));
     return cabi.PRISM_OK;
 }
 pub export fn prism_tableview_click_header(c: ?*cabi.PrismControl, col_index: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .tableview) return cabi.PRISM_ERR_KIND;
-    node.body.tableview.clickHeader(@intCast(col_index));
+    const b = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND;
+    b.clickHeader(@intCast(col_index));
     return cabi.PRISM_OK;
 }
 /// Route one key through the control's own `on_key` (Up/Down move the row cursor, Left/Right move the
 /// column cursor, Enter activates a control-column cell / 's' sorts on the cursor column).
 pub export fn prism_tableview_key(c: ?*cabi.PrismControl, key: u32, out_consumed: ?*u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .tableview) return cabi.PRISM_ERR_KIND;
+    _ = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
     const k = std.math.cast(u21, key) orelse return cabi.PRISM_ERR_ARG;
     const consumed = node.control().on_key.?(node.control(), k);
     if (out_consumed) |o| o.* = @intFromBool(consumed);

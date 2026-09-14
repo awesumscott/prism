@@ -36,28 +36,28 @@ pub export fn prism_list_new(t: ?*cabi.PrismTree, items_ptrs: ?[*]const ?[*]cons
 /// review 01M1SQ5S3P): refuses while `selected_sig` is bound, matching every mechanical guarded setter.
 pub export fn prism_list_set_selected(c: ?*cabi.PrismControl, has_value: u8, idx: u32, confirm: u8) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .list) return cabi.PRISM_ERR_KIND;
-    if (node.body.list.selected_sig != null) return cabi.PRISM_ERR_STATE;
+    const b = node.bodyOf(.list) orelse return cabi.PRISM_ERR_KIND;
+    if (b.selected_sig != null) return cabi.PRISM_ERR_STATE;
     if (has_value == 0) {
-        node.body.list.selected = null;
+        b.selected = null;
         node.control().invalidate(.visual);
         return cabi.PRISM_OK;
     }
     // N3 (01M1TAHM6C): `List.setSelected` CLAMPS an out-of-range index (its own documented native-Zig
     // contract, unchanged for that caller) -- the C ABI boundary picks the uniform ERR_ARG convention
     // instead (matching accordion/breadcrumb) rather than silently clamping across a language boundary.
-    if (idx >= node.body.list.items.len) return cabi.PRISM_ERR_ARG;
-    node.body.list.setSelected(@intCast(idx), confirm != 0);
+    if (idx >= b.items.len) return cabi.PRISM_ERR_ARG;
+    b.setSelected(@intCast(idx), confirm != 0);
     return cabi.PRISM_OK;
 }
 
 pub export fn prism_list_bind_selected(c: ?*cabi.PrismControl, sig_h: ?*cabi.PrismSignal) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .list) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.list) orelse return cabi.PRISM_ERR_KIND;
     const sn = cabi.signalOf(sig_h) orelse return cabi.PRISM_ERR_NULL;
     if (sn.kind != .u32) return cabi.PRISM_ERR_KIND;
     if (sn.tree != node.tree) return cabi.PRISM_ERR_ARG; // BUG-1 (01M1TAHM6C)
-    var lst = &node.body.list;
+    var lst = b;
     const ctrl = &lst.control;
     if (!sn.body.u32.trySubscribe(ctrl, .visual)) return cabi.PRISM_ERR_FULL;
     // BUG-C (01M1T2JKAH): trySubscribe is idempotent -- re-binding the SAME signal must not unsubscribe it.
@@ -76,16 +76,16 @@ pub export fn prism_list_bind_selected(c: ?*cabi.PrismControl, sig_h: ?*cabi.Pri
 }
 pub export fn prism_list_unbind_selected(c: ?*cabi.PrismControl) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .list) return cabi.PRISM_ERR_KIND;
-    node.body.list.unbindSelected();
+    const b = node.bodyOf(.list) orelse return cabi.PRISM_ERR_KIND;
+    b.unbindSelected();
     node.control().invalidate(.visual);
     return cabi.PRISM_OK;
 }
 
 pub export fn prism_list_on_confirm(c: ?*cabi.PrismControl, fn_: ?cabi.PrismIndexFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
-    if (node.kind != .list) return cabi.PRISM_ERR_KIND;
+    const b = node.bodyOf(.list) orelse return cabi.PRISM_ERR_KIND;
     node.idx_cb = fn_;
-    node.body.list.on_confirm = if (fn_ != null) cabi.onListConfirmTrampoline else null;
+    b.on_confirm = if (fn_ != null) cabi.onListConfirmTrampoline else null;
     return cabi.PRISM_OK;
 }
