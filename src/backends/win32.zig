@@ -1157,7 +1157,6 @@ pub const WinMeasureCtx = struct {
     // per-DPI font is created.
 };
 
-
 /// Real GDI text width: reads the font from the `WinMeasureCtx` in `ctx`, gets a screen DC, selects
 /// the font, measures the UTF-16 string, restores + releases. Falls back to the cell-approximation if
 /// the font isn't primed yet or any GDI call fails.
