@@ -5,7 +5,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <IsPackable>false</IsPackable>
     <RootNamespace>Prism</RootNamespace>
   </PropertyGroup>
 
@@ -15,5 +14,268 @@
          blittable by construction (byte/ushort/uint/int/nuint/nint/pointers/function pointers). -->
     <AssemblyAttribute Include="System.Runtime.CompilerServices.DisableRuntimeMarshallingAttribute" />
   </ItemGroup>
+
+  <!-- ── NuGet packaging (01M1TT63W) ──────────────────────────────────────────────────────────────
+       The package is Prism.dll PLUS the two natives the Zig tree builds, laid out at
+       runtimes/<rid>/native — the paths `NativeMethods.ProbePaths` walks, so the layout is defined by
+       what the resolver looks for rather than by convention alone.
+
+       `dotnet pack` PACKAGES those natives; it does not BUILD them (MSBuild has no business driving a
+       Zig cross-compile, and a pack that silently shelled out to `zig` would make the package's contents
+       depend on whatever was on PATH). So their existence is a precondition — a CHECKED one:
+       `PrismVerifyNatives` below fails the pack with the exact commands to run. `../pack.sh` is the
+       one-command driver that runs those commands and then packs.
+
+       PackageId is `Enix.Prism`, not `Prism`: `Prism` on nuget.org is the long-established
+       Prism MVVM library, and a package that shadows it in a consumer's search results is a hazard
+       whichever feed it lands on. The assembly, namespace and types stay `Prism`. -->
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>Enix.Prism</PackageId>
+    <Title>prism — a capability-shaped UI tree</Title>
+    <Description>C# object model over the prism C ABI (annex/prism/include/prism_c.h): one retained declarative control tree with a render projection and a capability-gated semantic projection. Ships the native prism_c library for linux-x64 and win-x64.</Description>
+    <Authors>Enix</Authors>
+    <PackageTags>ui;tui;accessibility;semantic-ui;prism</PackageTags>
+    <IncludeSymbols>false</IncludeSymbols>
+    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
+    <!-- No RID-specific build here: the package is RID-agnostic and carries both runtimes. -->
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+
+    <PrismAnnexRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', '..'))</PrismAnnexRoot>
+    <PrismHeader Condition="'$(PrismHeader)' == ''">$(PrismAnnexRoot)include/prism_c.h</PrismHeader>
+    <!-- The default locations `../pack.sh` installs to — a per-RID prefix, kept out of the plain
+         `zig-out/` the dev loop (test.sh) owns so a Debug .so built for the test run can never be the
+         thing that gets packaged. Overridable with -p: for an out-of-tree build. -->
+    <PrismLinuxNative Condition="'$(PrismLinuxNative)' == ''">$(PrismAnnexRoot)zig-out-pack/linux-x64/lib/libprism_c.so</PrismLinuxNative>
+    <PrismWindowsNative Condition="'$(PrismWindowsNative)' == ''">$(PrismAnnexRoot)zig-out-pack/win-x64/bin/prism_c.dll</PrismWindowsNative>
+    <!-- The package version is <PRISM_ABI_MAJOR>.<PRISM_ABI_MINOR>.<patch>, read out of the header by
+         PrismVerifyNatives — a consumer's version range is then literally an ABI range. Only the patch
+         is a free number. -->
+    <PrismPackagePatch Condition="'$(PrismPackagePatch)' == ''">0</PrismPackagePatch>
+
+    <!-- NuGet's extension point for files that are neither build output nor plain content. An
+         `<None Pack="true">` added from inside a target is too late — pack has already collected its
+         file list by then (measured: the natives were silently absent from the nupkg). -->
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);PrismPackNatives</TargetsForTfmSpecificContentInPackage>
+  </PropertyGroup>
+
+  <UsingTask TaskName="PrismAbiPackCheck" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Header ParameterType="System.String" Required="true" />
+      <NativeMethodsSource ParameterType="System.String" Required="true" />
+      <Natives ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <AbiMajor ParameterType="System.String" Output="true" />
+      <AbiMinor ParameterType="System.String" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Class" Language="cs"><![CDATA[
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using Microsoft.Build.Framework;
+using Microsoft.Build.Utilities;
+
+// Makes "a Prism.dll and a native from different ABI majors in one package" unbuildable rather than
+// merely unlikely. Three numbers must agree before a single byte is packed:
+//   1. include/prism_c.h's PRISM_ABI_MAJOR/MINOR — which `zig build test` already pins to the library's
+//      own cabi.PRISM_ABI_MAJOR/MINOR (cabi_test.zig, 01M28T85G BUG 8);
+//   2. NativeMethods.AbiMajor, the constant compiled into the Prism.dll this very pack is producing —
+//      which the same Zig test pins to the header (01M28J533);
+//   3. the PRISM_ABI_STAMP=<major>.<minor> marker linked into each native BINARY (cabi.zig's
+//      prism_abi_stamp). This is the only one that is a property of the ARTIFACT rather than of the
+//      source tree, and it is the one that catches the real failure: a stale zig-out/ from before an
+//      ABI bump. It is read from the file's bytes, not by loading the library, because prism_c.dll is
+//      cross-compiled for Windows and cannot be loaded on the Linux host that packs it.
+// The package version is then (1), so a consumer's version range is an ABI range.
+public sealed class PrismAbiPackCheck : Task
+{
+    [Required] public string Header { get; set; }
+    [Required] public string NativeMethodsSource { get; set; }
+    [Required] public ITaskItem[] Natives { get; set; }
+    [Output] public string AbiMajor { get; set; }
+    [Output] public string AbiMinor { get; set; }
+
+    private const string StampKey = "PRISM_ABI_STAMP=";
+
+    public override bool Execute()
+    {
+        if (!File.Exists(Header))
+        {
+            Log.LogError("prism pack: the ABI header '{0}' does not exist.", Header);
+            return false;
+        }
+        var header = File.ReadAllText(Header);
+        int major = Define(header, "PRISM_ABI_MAJOR");
+        int minor = Define(header, "PRISM_ABI_MINOR");
+        if (major < 0 || minor < 0)
+        {
+            Log.LogError("prism pack: could not read PRISM_ABI_MAJOR/PRISM_ABI_MINOR from '{0}'.", Header);
+            return false;
+        }
+
+        if (!File.Exists(NativeMethodsSource))
+        {
+            Log.LogError("prism pack: '{0}' does not exist.", NativeMethodsSource);
+            return false;
+        }
+        int bindingMajor = CsAbiMajor(File.ReadAllText(NativeMethodsSource));
+        if (bindingMajor < 0)
+        {
+            Log.LogError("prism pack: could not read `public const uint AbiMajor` from '{0}'.", NativeMethodsSource);
+            return false;
+        }
+        if (bindingMajor != major)
+        {
+            Log.LogError(
+                "prism pack: the managed binding is ABI major {0} (NativeMethods.AbiMajor in '{1}') but the header is major {2}. " +
+                "`zig build test` in annex/prism fails on exactly this — fix it there, do not pack around it.",
+                bindingMajor, NativeMethodsSource, major);
+            return false;
+        }
+
+        foreach (var native in Natives)
+        {
+            var path = native.GetMetadata("FullPath");
+            var rid = native.GetMetadata("Rid");
+            var howToBuild = native.GetMetadata("HowToBuild");
+            if (!File.Exists(path))
+            {
+                Log.LogError(
+                    "prism pack: the {0} native '{1}' does not exist. `dotnet pack` PACKAGES the natives the Zig tree " +
+                    "builds; it does not build them. Run annex/prism/bindings/csharp/pack.sh (builds both, then packs), " +
+                    "or build this one yourself from annex/prism:{2}  {3}",
+                    rid, path, Environment.NewLine, howToBuild);
+                return false;
+            }
+
+            var found = StampsIn(File.ReadAllBytes(path));
+            if (found.Count == 0)
+            {
+                Log.LogError(
+                    "prism pack: the {0} native '{1}' carries no {2} marker. Either it is not a prism_c binary, or it " +
+                    "predates the marker (cabi.zig's prism_abi_stamp) — rebuild it: {3}",
+                    rid, path, StampKey, howToBuild);
+                return false;
+            }
+            var want = major + "." + minor;
+            foreach (var stamp in found)
+            {
+                if (stamp != want)
+                {
+                    Log.LogError(
+                        "prism pack: the {0} native '{1}' is ABI {2}, but this package is ABI {3} (include/prism_c.h) and " +
+                        "its Prism.dll is compiled for major {4}. Packaging them together would ship a package that throws " +
+                        "PrismAbiException on first use. Rebuild the native: {5}",
+                        rid, path, stamp, want, bindingMajor, howToBuild);
+                    return false;
+                }
+            }
+            Log.LogMessage(MessageImportance.High, "prism pack: {0} native {1} — ABI {2} OK", rid, path, want);
+        }
+
+        AbiMajor = major.ToString();
+        AbiMinor = minor.ToString();
+        return true;
+    }
+
+    /// <summary>`#define &lt;name&gt; &lt;digits&gt;u` out of the committed header, or -1.</summary>
+    private static int Define(string text, string name)
+    {
+        var key = "#define " + name + " ";
+        int at = text.IndexOf(key, StringComparison.Ordinal);
+        if (at < 0) return -1;
+        int p = at + key.Length;
+        while (p < text.Length && text[p] == ' ') p++;
+        int start = p;
+        while (p < text.Length && text[p] >= '0' && text[p] <= '9') p++;
+        if (p == start) return -1;
+        return int.Parse(text.Substring(start, p - start));
+    }
+
+    /// <summary>`public const uint AbiMajor = &lt;digits&gt;u;` out of the hand-written binding, or -1.
+    /// Deliberately the same shape as cabi_test.zig's `csAbiMajor`, reading the same file.</summary>
+    private static int CsAbiMajor(string src)
+    {
+        const string key = "public const uint AbiMajor = ";
+        int at = src.IndexOf(key, StringComparison.Ordinal);
+        if (at < 0) return -1;
+        int p = at + key.Length;
+        int start = p;
+        while (p < src.Length && src[p] >= '0' && src[p] <= '9') p++;
+        if (p == start) return -1;
+        return int.Parse(src.Substring(start, p - start));
+    }
+
+    /// <summary>Every distinct `PRISM_ABI_STAMP=x.y` in the raw bytes. ALL of them are checked, not just
+    /// the first: a binary that somehow carried two different versions is a mismatch, not a pass.</summary>
+    private static List<string> StampsIn(byte[] bytes)
+    {
+        var key = Encoding.ASCII.GetBytes(StampKey);
+        var seen = new List<string>();
+        for (int i = 0; i + key.Length < bytes.Length; i++)
+        {
+            bool hit = true;
+            for (int k = 0; k < key.Length; k++)
+            {
+                if (bytes[i + k] != key[k]) { hit = false; break; }
+            }
+            if (!hit) continue;
+            var sb = new StringBuilder();
+            for (int j = i + key.Length; j < bytes.Length; j++)
+            {
+                byte b = bytes[j];
+                if ((b >= (byte)'0' && b <= (byte)'9') || b == (byte)'.') sb.Append((char)b);
+                else break;
+            }
+            var s = sb.ToString();
+            if (s.Length > 0 && !seen.Contains(s)) seen.Add(s);
+        }
+        return seen;
+    }
+}
+]]></Code>
+    </Task>
+  </UsingTask>
+
+  <!-- Runs only under `dotnet pack` (GenerateNuspec is a pack-only target), so an ordinary
+       `dotnet build` / `dotnet test` cycle never needs the natives to exist. -->
+  <Target Name="PrismVerifyNatives" BeforeTargets="GenerateNuspec">
+    <ItemGroup>
+      <PrismNative Include="$(PrismLinuxNative)">
+        <Rid>linux-x64</Rid>
+        <HowToBuild>zig build cabi -Doptimize=ReleaseSafe --prefix zig-out-pack/linux-x64</HowToBuild>
+      </PrismNative>
+      <PrismNative Include="$(PrismWindowsNative)">
+        <Rid>win-x64</Rid>
+        <HowToBuild>zig build cabi -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe --prefix zig-out-pack/win-x64</HowToBuild>
+      </PrismNative>
+    </ItemGroup>
+
+    <PrismAbiPackCheck Header="$(PrismHeader)"
+                       NativeMethodsSource="$(MSBuildThisFileDirectory)Native/NativeMethods.cs"
+                       Natives="@(PrismNative)">
+      <Output TaskParameter="AbiMajor" PropertyName="PrismAbiMajor" />
+      <Output TaskParameter="AbiMinor" PropertyName="PrismAbiMinor" />
+    </PrismAbiPackCheck>
+
+    <PropertyGroup>
+      <PackageVersion>$(PrismAbiMajor).$(PrismAbiMinor).$(PrismPackagePatch)</PackageVersion>
+      <Version>$(PackageVersion)</Version>
+    </PropertyGroup>
+
+    <Message Importance="High" Text="prism pack: Enix.Prism $(PackageVersion) (ABI $(PrismAbiMajor).$(PrismAbiMinor))" />
+  </Target>
+
+  <!-- The layout `NativeMethods.ProbePaths` walks: runtimes/<rid>/native/<file>. A trailing `/` on
+       PackagePath keeps each file's own name. Depends on the check above, so there is no ordering in
+       which a native is collected into the package without having been verified. -->
+  <Target Name="PrismPackNatives" DependsOnTargets="PrismVerifyNatives">
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="$(PrismLinuxNative)" PackagePath="runtimes/linux-x64/native/" />
+      <TfmSpecificPackageFile Include="$(PrismWindowsNative)" PackagePath="runtimes/win-x64/native/" />
+    </ItemGroup>
+  </Target>
 
 </Project>

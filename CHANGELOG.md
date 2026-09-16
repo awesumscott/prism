@@ -10,6 +10,35 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 
 ## 2026-09-15
 
+- **The C# bindings ship as a NuGet package, and it cannot pair a `Prism.dll` with a native of another
+  ABI major** (01M1TT63W; `c-abi.md` §11a). `Enix.Prism` = `lib/net10.0/Prism.dll` +
+  `runtimes/linux-x64/native/libprism_c.so` + `runtimes/win-x64/native/prism_c.dll`, version
+  `PRISM_ABI_MAJOR.MINOR.<patch>` read out of `include/prism_c.h` at pack time, so a consumer's version
+  range is an ABI range. Id is `Enix.Prism`, not `Prism` — that id belongs to the Prism MVVM library on
+  nuget.org; the assembly, namespace and types are unchanged.
+  - **The layout is the resolver's probe list, not a convention followed on faith.**
+    `NativeMethods.ProbePaths` now walks `runtimes/<rid>/native/` under the assembly's directory as well
+    as beside it, and both ends assert the same strings: `Prism.Tests/NativeResolverTests` from the
+    resolver's side, `pack-test.sh` from the nupkg's. Measured while sabotage-checking: with that probe
+    removed a `dotnet build` consumer still resolves the native through the host's deps.json, so the
+    probe is not what makes the common case work — it is what makes the shipped layout resolvable
+    without host machinery the package does not control, and what lets the two lists be pinned together.
+  - **`prism_abi_stamp`** — a `PRISM_ABI_STAMP=<major>.<minor>` marker linked into every `prism_c` binary,
+    so the ABI can be read out of a `.so`/`.dll` FILE. `prism_abi_version()` answers the same question
+    but only to a process that loaded the library, and the packaging host cannot load a `prism_c.dll`
+    cross-compiled for Windows. Pack refuses unless the header, `NativeMethods.AbiMajor` (the constant in
+    the `Prism.dll` being packed) and every native's stamp agree — the stamp being the only one of the
+    three that is a property of the ARTIFACT, which is what catches a stale `zig-out/` from before a bump.
+  - **`dotnet pack` packages the natives; it never builds them, and none is committed.** `pack.sh` builds
+    both ReleaseSafe into `zig-out-pack/<rid>/` (kept out of the `zig-out/` the `test.sh` dev loop owns,
+    so a Debug `.so` can't be what ships) and then packs. A bare `dotnet pack` with a native missing or
+    stale fails naming the exact `zig build` command — a checked precondition, not a silent one.
+  - **Verified by consuming the package, not by asserting a file exists**: `pack-test.sh` reads the
+    nupkg's entry list, then restores it into `Prism.PackConsumer` from a local feed with every other
+    source cleared, builds with NO RuntimeIdentifier (the mode that does not flatten the native beside
+    the assembly) and runs it, checking via `/proc/self/maps` that the library that loaded came from
+    `runtimes/<rid>/native` and renders a row through the ABI. The win-x64 half is inspected, never
+    executed — there is no Windows runtime on the build host.
 - **TableView control columns cross the C ABI — a per-CELL callback, and two sort-mapping defects found
   building it** (01M28J533; `c-abi.md` §4b, `views.md`). `Column.buttons` — one embedded interactive
   `Button` per data row, prism's `DataGridViewButtonColumn` — was the last of the three surfaces

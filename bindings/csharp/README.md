@@ -9,6 +9,8 @@ C# object model over `annex/prism/include/prism_c.h` (design: `../../docs/c-abi.
 - `Prism.Tests/` — xunit, headless (builds a tree, lays it out, asserts rendered text, clicks, checks
   cap-gated actions, checks exception/thread/dispose behavior).
 - `Prism.Sample/` — a console program building the `examples/app_tree.zig` tree in C#.
+- `Prism.PackConsumer/` — a consumer of the PACKAGE (a `PackageReference`, never a project reference),
+  run by `pack-test.sh` to prove the produced nupkg resolves its native.
 
 ## Build
 
@@ -34,3 +36,40 @@ builds the native library with the shared Zig cache, exports `PRISM_C_LIB`, and 
 ```sh
 PRISM_C_LIB=/path/to/libprism_c.so ~/.dotnet/dotnet run --project Prism.Sample -- --mode terminal
 ```
+
+## NuGet package
+
+`Enix.Prism` — `lib/net10.0/Prism.dll` plus the natives at `runtimes/linux-x64/native/libprism_c.so` and
+`runtimes/win-x64/native/prism_c.dll`. That layout is not a convention the package guesses at: it is the
+list `NativeMethods.ProbePaths` walks, asserted from the resolver's side by `Prism.Tests`
+(`NativeResolverTests`) and from the package's side by `pack-test.sh`. (The .NET host's own deps.json
+probing resolves the same files — measured — so the probe is what makes the SHIPPED layout resolvable
+without relying on host machinery the package does not control.) The package id is `Enix.Prism`, not
+`Prism`, which on nuget.org is the long-established Prism MVVM library; the assembly and namespace stay
+`Prism`.
+
+The version is `PRISM_ABI_MAJOR.PRISM_ABI_MINOR.<patch>`, read out of `include/prism_c.h` at pack time,
+so a consumer's version range is an ABI range.
+
+```sh
+./pack.sh            # builds both natives (ReleaseSafe) from the Zig tree, then packs
+./pack-test.sh       # pack.sh + inspect the nupkg's entries + restore/run Prism.PackConsumer
+```
+
+`dotnet pack` **packages** the natives; it never builds them. Their existence is a checked precondition:
+run with a missing or stale native, the pack fails naming the exact `zig build` command
+(`Prism.csproj`'s `PrismVerifyNatives`). Nothing is ever hand-copied into the repo — `pack.sh` installs
+to `zig-out-pack/<rid>/`, deliberately not the `zig-out/` the `test.sh` dev loop owns.
+
+**A package cannot ship a `Prism.dll` and a native from different ABI majors.** Three numbers must agree
+before anything is packed: the header's `PRISM_ABI_MAJOR/MINOR`, `NativeMethods.AbiMajor` (the constant
+compiled into the `Prism.dll` being packed), and the `PRISM_ABI_STAMP=<major>.<minor>` marker linked into
+each native binary (`cabi.zig`'s `prism_abi_stamp`). The stamp is read from the file's bytes rather than
+by calling `prism_abi_version()`, because `prism_c.dll` is cross-compiled and cannot be loaded on the
+host that packs it — and it is the only one of the three that is a property of the ARTIFACT, so it is
+what catches a stale native left over from before an ABI bump. `zig build test` pins the first two to the
+library itself.
+
+**Not verified here:** the win-x64 half of the package is inspected, never executed — no Windows runtime
+on this host. `win-validate.sh` runs the cross-built `prism_c.dll` under WSL, but against a
+self-contained publish, not through the package.

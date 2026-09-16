@@ -893,6 +893,17 @@ pub export fn prism_abi_version() callconv(.c) u32 {
     return (PRISM_ABI_MAJOR << 16) | PRISM_ABI_MINOR;
 }
 
+/// The ABI version as an ASCII marker linked INTO every built `prism_c` binary, so the version can be
+/// read out of a `.so`/`.dll` FILE without loading or running it. `prism_abi_version()` above answers the
+/// same question, but only to a process that has already loaded the library — and the packaging step that
+/// most needs the answer (`bindings/csharp/Prism/Prism.csproj`'s `PrismVerifyNatives`, 01M1TT63W) is
+/// packing a `prism_c.dll` cross-compiled for Windows, which this Linux host cannot load at all. Without
+/// a static marker, a stale native from an older tree could be packaged beside a current `Prism.dll` and
+/// the mismatch would surface only as a `PrismAbiException` on a consumer's machine.
+/// `export` (not merely `pub`) so the linker keeps the bytes in both the ELF `.so` and the PE `.dll`.
+pub const abi_stamp = std.fmt.comptimePrint("PRISM_ABI_STAMP={d}.{d}", .{ PRISM_ABI_MAJOR, PRISM_ABI_MINOR });
+pub export const prism_abi_stamp: [abi_stamp.len + 1]u8 = (abi_stamp ++ "\x00").*;
+
 pub export fn prism_tree_new() callconv(.c) ?*PrismTree {
     const alloc = std.heap.smp_allocator;
     const t = alloc.create(Tree) catch return null;

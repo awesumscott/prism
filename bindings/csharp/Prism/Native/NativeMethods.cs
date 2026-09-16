@@ -48,9 +48,73 @@ internal static unsafe partial class NativeMethods
         }
     }
 
-    /// <summary>Load order (task spec): PRISM_C_LIB (a full path) if set, else libprism_c.so /
-    /// prism_c.dll / libprism_c.dylib beside this assembly, else default OS probing (returning
-    /// IntPtr.Zero falls through to the runtime's normal resolution).</summary>
+    /// <summary>The native library's file name on this OS — the name the Zig build installs, and the
+    /// name the NuGet package's runtimes/&lt;rid&gt;/native folder carries.</summary>
+    internal static string NativeFileName =>
+        OperatingSystem.IsWindows() ? "prism_c.dll"
+        : OperatingSystem.IsMacOS() ? "libprism_c.dylib"
+        : "libprism_c.so";
+
+    /// <summary>The RIDs whose runtimes/&lt;rid&gt;/native folder this process would accept, most specific
+    /// first. <see cref="RuntimeInformation.RuntimeIdentifier"/> can be a distro-qualified RID
+    /// (e.g. "ubuntu.24.04-x64") on some hosts, so the portable "&lt;os&gt;-&lt;arch&gt;" form the package
+    /// actually ships under is always tried as well.</summary>
+    internal static IEnumerable<string> RuntimeIdentifiers()
+    {
+        var reported = RuntimeInformation.RuntimeIdentifier;
+        if (!string.IsNullOrEmpty(reported))
+        {
+            yield return reported;
+        }
+
+        var os = OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsMacOS() ? "osx" : "linux";
+        var arch = RuntimeInformation.ProcessArchitecture switch
+        {
+            Architecture.X64 => "x64",
+            Architecture.X86 => "x86",
+            Architecture.Arm64 => "arm64",
+            Architecture.Arm => "arm",
+            _ => null,
+        };
+        if (arch is not null)
+        {
+            var portable = $"{os}-{arch}";
+            if (portable != reported)
+            {
+                yield return portable;
+            }
+        }
+    }
+
+    /// <summary>Every path this resolver tries under <paramref name="baseDir"/>, in order. Exposed (and
+    /// asserted in Prism.Tests) because the NuGet package's layout is DEFINED as what this returns: the
+    /// pack step lays the natives out at runtimes/&lt;rid&gt;/native so that these paths find them, rather
+    /// than laying them out by convention and hoping the resolver agrees (01M1TT63W).</summary>
+    internal static IEnumerable<string> ProbePaths(string baseDir)
+    {
+        var name = NativeFileName;
+        // Flattened beside the assembly: a `dotnet publish -r <rid>` (self-contained or not) copies the
+        // package's native here, and so does a hand-copy during development.
+        yield return Path.Combine(baseDir, name);
+        // The package layout itself. A RID-agnostic `dotnet build` copies runtimes/<rid>/native/<file>
+        // into the output directory as that SUBTREE — it does not flatten it — so the probe above misses
+        // it, and the layout the package ships is reachable from here only by walking it.
+        // MEASURED, so it is not overclaimed: with this loop removed, a `dotnet build` consumer of the
+        // package still resolves the native, because the .NET host's own deps.json-driven probing finds
+        // the same file. What this loop buys is that the SHIPPED LAYOUT IS RESOLVED BY THIS RESOLVER
+        // rather than by host machinery the package does not control — it needs no deps.json beside the
+        // app, which an xcopy of an output tree, a single-file bundle, or a plugin
+        // AssemblyLoadContext may not have. It is also what lets Prism.Tests assert that the package's
+        // paths and the resolver's paths are the same strings (NativeResolverTests).
+        foreach (var rid in RuntimeIdentifiers())
+        {
+            yield return Path.Combine(baseDir, "runtimes", rid, "native", name);
+        }
+    }
+
+    /// <summary>Load order: PRISM_C_LIB (a full path) if set, else each of <see cref="ProbePaths"/> under
+    /// this assembly's directory, else default OS probing (returning IntPtr.Zero falls through to the
+    /// runtime's normal resolution, which is what resolves a package reference through deps.json).</summary>
     private static nint ResolveLibrary(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
     {
         if (libraryName != LibraryName)
@@ -64,16 +128,8 @@ internal static unsafe partial class NativeMethods
             return fromEnv;
         }
 
-        var baseDir = AppContext.BaseDirectory;
-        string[] candidates = OperatingSystem.IsWindows()
-            ? new[] { "prism_c.dll" }
-            : OperatingSystem.IsMacOS()
-                ? new[] { "libprism_c.dylib" }
-                : new[] { "libprism_c.so" };
-
-        foreach (var name in candidates)
+        foreach (var candidate in ProbePaths(AppContext.BaseDirectory))
         {
-            var candidate = Path.Combine(baseDir, name);
             if (File.Exists(candidate) && NativeLibrary.TryLoad(candidate, out var handle))
             {
                 return handle;

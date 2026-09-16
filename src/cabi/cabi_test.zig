@@ -3069,6 +3069,33 @@ test "cabi: the C# binding's NativeMethods.AbiMajor agrees with prism_abi_versio
     try testing.expectError(error.MissingConst, csAbiMajor("public const uint AbiMinor = 4u;"));
 }
 
+test "cabi: prism_abi_stamp is the marker the NuGet pack step reads out of the native binary (01M1TT63W)" {
+    // `PrismVerifyNatives` (bindings/csharp/Prism/Prism.csproj) searches the raw bytes of each native it
+    // is about to package for "PRISM_ABI_STAMP=<major>.<minor>" and refuses to pack one whose numbers
+    // disagree with include/prism_c.h. That is the check standing between a consumer and a package whose
+    // Prism.dll and libprism_c.so/prism_c.dll came from different ABI majors, so the exact text it parses
+    // is pinned here — and pinned to the LIBRARY'S OWN constants, not to a literal that could drift past
+    // them on the next bump.
+    const s = std.mem.sliceTo(&cabi.prism_abi_stamp, 0);
+    try testing.expectEqualStrings(cabi.abi_stamp, s);
+    try testing.expectEqual(@as(usize, cabi.abi_stamp.len), s.len); // NUL-terminated, for a C-string reader
+    const prefix = "PRISM_ABI_STAMP=";
+    try testing.expect(std.mem.startsWith(u8, s, prefix));
+    const rest = s[prefix.len..];
+    const dot = std.mem.indexOfScalar(u8, rest, '.') orelse return error.MalformedStamp;
+    try testing.expectEqual(cabi.PRISM_ABI_MAJOR, try std.fmt.parseInt(u32, rest[0..dot], 10));
+    try testing.expectEqual(cabi.PRISM_ABI_MINOR, try std.fmt.parseInt(u32, rest[dot + 1 ..], 10));
+    // The paired positive for the pack step's search: the marker is a PREFIXED key, so a binary carrying
+    // some other version's stamp is found and REJECTED rather than not found at all (the pack step
+    // distinguishes "no prism stamp — not a prism binary" from "wrong version"). A stamp for major 3
+    // still parses, and parses to 3.
+    const other = "PRISM_ABI_STAMP=3.7";
+    const orest = other[prefix.len..];
+    const odot = std.mem.indexOfScalar(u8, orest, '.').?;
+    try testing.expectEqual(@as(u32, 3), try std.fmt.parseInt(u32, orest[0..odot], 10));
+    try testing.expectEqual(@as(u32, 7), try std.fmt.parseInt(u32, orest[odot + 1 ..], 10));
+}
+
 test "Repl.on_candidates: unwiring the seam from INSIDE its own callback is PRISM_ERR_STATE and the Tab survives (01M28T85G BUG 4) [crash-red]" {
     var tree = newTestTree();
     defer tree.deinit();

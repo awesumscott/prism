@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- A consumer of the PACKAGE, not of the project: the only reference here is a PackageReference, and
+       the nuget.config beside this file clears every source but the local feed pack-test.sh fills. So a
+       restore can only succeed against the nupkg that run just produced, and a successful RUN is
+       evidence the package's runtimes/<rid>/native layout resolved (01M1TT63W).
+
+       Deliberately NOT RID-specific: `dotnet build` with no RuntimeIdentifier is the consumption mode
+       that does NOT flatten the native beside the assembly — the hardest one for the resolver — so it is
+       the one worth testing. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>prism-pack-consumer</AssemblyName>
+    <RootNamespace>Prism.PackConsumer</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <PrismPackageVersion Condition="'$(PrismPackageVersion)' == ''">*</PrismPackageVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Enix.Prism" Version="$(PrismPackageVersion)" />
+  </ItemGroup>
+
+</Project>

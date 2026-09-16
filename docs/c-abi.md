@@ -615,9 +615,39 @@ window — because a loop that only a keystroke can end is not a loop an applica
 
 `annex/prism/bindings/csharp/`: `Prism` (the library: `PrismTree : IDisposable`, `Control` +
 per-type wrappers, typed signals, `RunOptions`, `NativeLibrary` resolution via `PRISM_C_LIB` then
-beside the assembly then default probing), `Prism.Tests` (xunit, headless through §9),
+`NativeMethods.ProbePaths` then default probing), `Prism.Tests` (xunit, headless through §9),
 `Prism.Sample` (one program, terminal on Linux / native on Windows — the `runapp_demo` thesis in
-C#). Interop is `LibraryImport` (source-generated; no runtime marshalling stubs), `net10.0`.
+C#), `Prism.PackConsumer` (a consumer of the PACKAGE, §11a). Interop is `LibraryImport`
+(source-generated; no runtime marshalling stubs), `net10.0`.
+
+### 11a. The package's layout is the resolver's probe list, and its version is the ABI
+
+The `Enix.Prism` NuGet package carries `Prism.dll` and both natives. Two rulings shape it, and both are
+about a failure that is invisible until a consumer's first call:
+
+**The layout is defined by what the resolver probes, not by convention.** `runtimes/<rid>/native/` is
+also the NuGet convention, but the package does not ship there *because* it is the convention — it ships
+there because that is the list `NativeMethods.ProbePaths` walks, and both ends assert it (`Prism.Tests`
+from the resolver's side, `pack-test.sh` from the nupkg's). The .NET host's deps.json probing resolves
+the same files, so the probe is not what makes a standard `dotnet build` consumer work; what it buys is
+that the shipped layout is resolved by the binding itself rather than by host machinery the package does
+not control, and that the two lists can be pinned to each other at all.
+
+**A package cannot pair a `Prism.dll` and a native from different ABI majors.** §10a gates a *loaded*
+library on major, which surfaces the mismatch as a `PrismAbiException` on the consumer's machine — too
+late for something a build produced. So the pack step refuses to build such a package: it requires
+`include/prism_c.h`'s `PRISM_ABI_MAJOR/MINOR`, `NativeMethods.AbiMajor` (the constant compiled into the
+`Prism.dll` being packed), and a `PRISM_ABI_STAMP=<major>.<minor>` marker linked into each native binary
+to agree. The stamp exists because the version has to be readable out of a `.dll` FILE: `prism_c.dll` is
+cross-compiled for Windows and the Linux host that packs it cannot load it to ask `prism_abi_version()`.
+It is also the only one of the three that is a property of the artifact rather than of the source tree,
+which is exactly the drift that matters — a stale `zig-out/` from before a bump. The package VERSION is
+then `MAJOR.MINOR.<patch>` from the same header, so a consumer's version range is an ABI range.
+
+The natives are built by the Zig tree and packaged, never built by MSBuild and never committed: a pack
+that shelled out to `zig` would make a package's contents depend on whatever `zig` was on PATH. Their
+existence is therefore a precondition — a checked one, failing the pack with the exact build command,
+not a silent one producing a package with a missing runtime.
 
 ### 12. The generator comes second, from one table
 
@@ -891,6 +921,9 @@ changed value. Landing counts/dates: `CHANGELOG.md`.
   `tools/gen-cabi.zig`, §12); `zig build cabi-check` enforces that the committed artifacts never drift
   from a fresh generation.
 - A managed exception is parked and rethrown on the managed side; it never unwinds native frames.
+- A published package pairs a `Prism.dll` and natives of ONE ABI major (§11a): the header, the binding's
+  `AbiMajor`, and each native binary's own `PRISM_ABI_STAMP` must agree or the pack fails — and the
+  package's version IS that ABI.
 - A signal belongs to exactly one tree, like a control (BUG-1, 01M1TAHM6C): every `bind`/ctor-time-signal
   export checks the signal's tree against the control's and is `PRISM_ERR_ARG` on a mismatch — a
   cross-tree bind is checked and rejected, never silent UB (the managed C# side checks it too, as an
