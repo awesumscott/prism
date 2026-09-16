@@ -44,8 +44,10 @@ cabi/         the C ABI (`prism_c` module → libprism_c.so / prism_c.dll, the `
                 hand-adapted controls — TextInput/TextArea/Console/Repl class B, RadioButton/RemotePane/
                 ScrollViewer class D (01M1ST0DP/E4), Accordion/TreeView/List/TableView/Breadcrumb/
                 ContextMenu the last class-C controls (01M1SZMYSK) — plus Tag's second `initClosable`
-                ctor variant), the four signal kinds, the headless layout/frame/row_text/key/semantic
-                seam, and
+                ctor variant), the four signal kinds, the headless cell layout/frame/row_text/key/semantic
+                seam, its PIXEL twin — the host-embed seam a WinForms/WPF/Avalonia host renders prism
+                content into its OWN window through (`layout_px`/`frame_px`/`pixels`/`pointer`, c-abi.md
+                §9c) — and
                 `prism_tree_run` over `run_app.zig`'s `runRoot`. `cabi_test.zig` (hand-ported + per-fix +
                 class-C + hand-adapter host-unit tests) and `generated_test.zig`
                 (mechanical per-control tests) are pulled into `cabi.zig`'s `test {}` block.

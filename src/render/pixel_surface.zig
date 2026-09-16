@@ -188,6 +188,29 @@ fn paletteRgba(c: core.Color) Rgba {
     return default_palette[paletteIndex(c, false)];
 }
 
+/// The truecolor twin of ANY cell `Theme` — each of the eight role tokens resolved through the SAME
+/// `default_palette` lookup `default_pixel_theme` was hand-derived with. A pixel projection of a tree
+/// authored against a cell theme (the C ABI's host-embed seam, `c-abi.md` §9c) needs the palette that
+/// theme names, not a second, independently-chosen one: without this, `theme.light` (white field, black
+/// ink) would paint on `default_pixel_theme`'s black field and the host would see the wrong program.
+/// `bg` resolves with `is_bg = true` so a theme that names `.default` as its background (none of the
+/// presets does; a caller's theme may) gets the background half of the `.default` split rather than the
+/// foreground one. Pure; the `comptime` block below pins it against the hand-typed `default_pixel_theme`,
+/// so the two derivations can never disagree.
+pub fn pixelThemeFrom(t: *const core.Theme) PixelTheme {
+    // Start from the ruled default so every NON-token field (`palette`, and anything added beside it)
+    // keeps its documented default instead of riding `undefined`; the loop then overwrites exactly the
+    // role fields. Driven by `ColorToken` itself — the comptime block above already proves each tag has
+    // a field of the right type on BOTH structs, so a role added to the vocabulary is carried here with
+    // no edit, and one that is not is a compile error there rather than a silently unthemed color.
+    var out: PixelTheme = default_pixel_theme;
+    inline for (@typeInfo(core.ColorToken).@"enum".fields) |tok| {
+        const is_bg = comptime std.mem.eql(u8, tok.name, "bg");
+        @field(out, tok.name) = default_palette[paletteIndex(@field(t, tok.name), is_bg)];
+    }
+    return out;
+}
+
 /// The ruled default pixel theme — black/green hacker identity, same as `theme.default` but
 /// in truecolor. Derived from the `default_palette` (the classic dim 8-colour ANSI set) so the
 /// visual identity matches the cell projection exactly.
@@ -237,6 +260,13 @@ comptime {
     );
     if (default_pixel_theme.bevel_dark != paletteRgba(want.bevel_dark)) @compileError(
         "default_pixel_theme.bevel_dark drifted from theme.default.bevel_dark (via default_palette) — update one or the other",
+    );
+    // …and the GENERAL derivation (`pixelThemeFrom`, the C ABI host-embed seam's theme resolver) must
+    // reproduce the hand-typed literal exactly for the one theme both describe. Two derivations of the
+    // same palette is the drift this whole block exists to prevent; a field added to `PixelTheme` that
+    // `pixelThemeFrom` forgets fails HERE rather than shipping a silently half-themed pixel surface.
+    if (!std.meta.eql(pixelThemeFrom(want), default_pixel_theme)) @compileError(
+        "pixelThemeFrom(theme.default) disagrees with default_pixel_theme — one of the two derivations is wrong",
     );
 }
 
@@ -1606,6 +1636,34 @@ pub const CellAdapter = struct {
 
 // ── tests ────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+const theme_presets = @import("../core/theme.zig");
+
+test "pixelThemeFrom: a NON-default theme resolves to ITS palette, not the default's" {
+    // The comptime block above pins `pixelThemeFrom(theme.default)` against `default_pixel_theme`; that
+    // is the only theme it can reach. The case that matters for the C ABI host-embed seam (c-abi.md §9c)
+    // is a DIFFERENT theme — if the derivation ignored its argument, `light` would come back as the
+    // black/green hacker identity and a host would paint the wrong program. POSITIVE: light's white
+    // field / black ink resolve to the palette's white and black. NEGATIVE (the paired half that makes
+    // the positive mean something): they DIFFER from default's, so a stubbed-out derivation fails here.
+    const light = pixelThemeFrom(&theme_presets.light);
+    try testing.expectEqual(@as(Rgba, 0xAAAAAA), light.bg); // .white → palette index 7
+    try testing.expectEqual(@as(Rgba, 0x000000), light.fg); // .black → palette index 0
+    try testing.expectEqual(@as(Rgba, 0x0000AA), light.accent); // .blue  → palette index 4
+    try testing.expect(light.bg != default_pixel_theme.bg); // …and it is NOT the default's black field
+    try testing.expect(light.fg != default_pixel_theme.fg);
+
+    // `bg` is the one field resolved with `is_bg = true`: a theme naming `.default` as its background
+    // takes the BACKGROUND half of the `.default` split (index 0, black), while a `.default` foreground
+    // takes index 7. Without the split both would land on the same color and a `.default`/`.default`
+    // theme would render invisible text.
+    var both_default = theme_presets.default;
+    both_default.bg = .default;
+    both_default.fg = .default;
+    const bd = pixelThemeFrom(&both_default);
+    try testing.expectEqual(@as(Rgba, 0x000000), bd.bg);
+    try testing.expectEqual(@as(Rgba, 0xAAAAAA), bd.fg);
+    try testing.expect(bd.bg != bd.fg);
+}
 
 // ── origin_y — the pixel scroll-origin primitive (rendering-projections.md) ─────────────────────────
 

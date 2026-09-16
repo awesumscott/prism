@@ -8,6 +8,64 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## 2026-09-16
+
+- **The host-embed pixel seam — prism content rendered into a window the HOST owns** (01M1TT63N;
+  `c-abi.md` §9c, `PRISM_ABI_MINOR` 0 → 1, purely additive). The third hosting mode, and the one defined
+  by the negation of the other two: `prism_tree_run`'s terminal and native-USER32 modes each have prism
+  own both the OS surface and the event loop, which a WinForms/WPF/Avalonia host — already owning both —
+  can use for nothing. §9's cell seam has the right shape (pull-based, host-driven) and the wrong output:
+  `row_text` returns UTF-8 rows, so a host could assert on a tree and not draw one, and the ABI had no
+  pointer surface at all. Four exports close that:
+  - **`prism_tree_layout_px(t, root, w, h, theme)`** measures + arranges at PIXEL extent and paints
+    through `pixel_surface.paintSurface` — the truecolor native-widget dispatch Enix's own
+    `user/prism_windowed.zig` presents through, driven the way that (metal-proven) caller drives it:
+    `setNativePaintAll`, `layoutContextNative`, and the CellAdapter's cell buffer left BLANK so a
+    paintless container resolves to the theme background rather than to a cell render mispositioned by
+    pixel-unit rects. A size change reallocates and forces a full repaint; the host's resize handler.
+  - **`prism_tree_frame_px`** is the incremental twin of `prism_tree_frame` — the host's PAINT handler,
+    so a repaint is not a relayout and `painted == 0` says to skip the blit entirely.
+  - **`prism_tree_pixels`** BORROWS the `0x00RRGGBB` buffer (a per-frame copy across the boundary was
+    rejected on the path most sensitive to one). Lifetime is §3's rule one seam out: valid until the next
+    `_layout_px`, repainted IN PLACE by `_frame_px` — so the pointer survives a frame and the contents do
+    not. `pitch` rides beside `w` because every host bitmap API takes a stride.
+  - **`prism_tree_pointer`** routes the host's own device through `hit_test.pointerDown`: overlay stack
+    top-down first (the order `prism_tree_key` already routes keys in), then the main root. Cap-checked
+    by the SAME `invokeAction` an agent's verb goes through, so the first pointer surface in this ABI
+    opens no enforcement hole — a denied click still reports its hit and runs nothing. No `in_callback`
+    bracket of its own: the guard lives on the action trampoline, which is what keeps `prism_tree_destroy`
+    refusing while a click handler is on the stack (asserted).
+  - **Pixels on BOTH sides at once.** The tree is arranged on the pixel `LayoutContext`, so
+    `prism_control_rect` reports pixels under this seam (§9b's rule extended) and a host passes its
+    client-area mouse coordinate through unconverted. The authoring model is untouched — a tree is still
+    written in CELLS; pixels appear only at the projection boundary.
+  - **Two library-level pieces the seam needed, both earning their place beyond it.**
+    `Scheduler.frameLayout` is `frame`'s dirty passes WITHOUT the cell render, because reaching
+    incrementality through `frame` would mean handing it a cell `Surface` while the tree is arranged in
+    pixels — wrong output guarded by a clip, at O(w·h) per panel per frame. `OverlayLayer.paintPixels` is
+    `render`'s pixel twin, so an entry pushed by an embedded program is as visible as in a terminal run;
+    its ARRANGE half is load-bearing beyond the pixels, since `hitTest` needs absolute rects on an
+    entry's CHILDREN and a never-composited layer would route every click to the entry ROOT and look
+    right while being wrong. `pixel_surface.pixelThemeFrom` derives any cell theme's truecolor twin
+    through the palette lookup `default_pixel_theme` was hand-derived with, comptime-pinned against it.
+  - **C#: `PixelBuffer` is a `readonly ref struct`** — the borrow rule carried by the type system rather
+    than by a doc comment, since a ref struct cannot be stored in a field, captured by a lambda, or used
+    as a generic argument. `PrismTree.LayoutPixels/FramePixels/Pixels/PointerDown` + a `PrismTheme` enum
+    complete the object model.
+  - **UNVERIFIED, and why:** no window is ever opened. The gate is headless on both legs (`zig build
+    test` + the Windows cross-build; xunit with no display), so the one step nothing executes is the
+    BLIT — `WriteableBitmap.WritePixels` / `Bitmap.LockBits` from `PixelBuffer.Data` at
+    `PixelBuffer.Stride` — plus the host's own resize/paint/mouse wiring, and with it the claim that
+    `0x00RRGGBB` is byte-compatible with `Bgr32`/`Format32bppRgb`/`Bgra8888` (reasoned from the layout,
+    never observed). `01M2M8MF59` is the desktop sample that would observe it. Everything below that line
+    is covered: 7 host-unit tests in `cabi_test.zig` and 6 xunit facts in `Prism.Tests/PixelSeamTests.cs`,
+    each with its paired negative, and the three load-bearing ones sabotage-checked (drop `paintSurface`
+    → the pixels test reds; ignore the new w/h → the resize test reds; route the pointer at a fixed
+    coordinate → the routing test reds).
+  - Deliberately NOT crossed, carrier named: pointer MOVE/hover and a caller-supplied `PixelTheme` /
+    `FontMetrics` (which wants `PrismRunOptions`' versioned-struct treatment, not a bare struct) —
+    `01M2M8MQ74`.
+
 ## 2026-09-15
 
 - **The C# bindings ship as a NuGet package, and it cannot pair a `Prism.dll` with a native of another

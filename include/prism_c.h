@@ -101,6 +101,11 @@ enum prism_color { PRISM_COLOR_DEFAULT = 0, PRISM_COLOR_BLACK = 1, PRISM_COLOR_R
 enum prism_orientation { PRISM_ORIENT_VERTICAL = 0, PRISM_ORIENT_HORIZONTAL = 1 };
 enum prism_run_mode { PRISM_MODE_TERMINAL = 0, PRISM_MODE_WINDOW = 1, PRISM_MODE_NATIVE = 2,
                       PRISM_MODE_SEMANTIC = 3 };
+/* prism_tree_layout_px's theme selector (c-abi.md §9c) -- the preset whose COLOR identity the host-embed
+ * pixel surface is painted in (core/theme.zig's presets, in presetByName order). Dimensional metrics are
+ * supplied unconditionally, so PRISM_THEME_DEFAULT is a pixel-native BLACK/GREEN program, not a refusal. */
+enum prism_theme { PRISM_THEME_DEFAULT = 0, PRISM_THEME_LIGHT = 1, PRISM_THEME_HIGH_CONTRAST = 2,
+                   PRISM_THEME_CLASSIC = 3, PRISM_THEME_NATIVE = 4 };
 /* Semantic state bits (core/control.zig TreeState, packed as wire_sink.zig stateByte). */
 #define PRISM_STATE_DISABLED 0x01u
 #define PRISM_STATE_CHECKED  0x02u
@@ -212,7 +217,13 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 0u  /* major 4: (0, this bump) TableView control-column cell buttons (above).
+#define PRISM_ABI_MINOR 1u  /* major 4: (1, this bump, 01M1TT63N) the HOST-EMBED pixel seam -- four new
+                                symbols (prism_tree_layout_px / _frame_px / _pixels / _pointer, c-abi.md
+                                §9c) letting a host render prism content into a window IT owns and route
+                                its OWN pointer device. Purely additive: no existing signature, struct or
+                                constant moved, so an ABI-4.0 caller links and runs unchanged -- which is
+                                the case this major/minor split exists to express (§10a).
+                                (0) TableView control-column cell buttons (above).
                                 Prior major (3): (0) ContextMenu row ids. Prior major (2): (0) the
                                 §3a depth rule, the ContextMenu cascade, the §4a PrismStrSink + Repl
                                 completion seams; (1) the semantic stream's per-event typed value
@@ -271,10 +282,13 @@ PrismControl* prism_tag_new_closable(PrismTree* t, const uint8_t* ptr, size_t le
  * PRISM_ERR_NOT_FOUND). `caps` is the presented cap-set, borrowed for the call only (NULL, 0 = PUBLIC). */
 int32_t prism_control_invoke(PrismControl* c, uint8_t verb, const uint16_t* caps, size_t n);
 /* Arranged rect after the last layout, in the ACTIVE PROJECTION'S layout unit: cells under the headless
- * seam and a terminal run, client PIXELS under a native (prism_tree_run PRISM_MODE_NATIVE) run. The same
+ * cell seam and a terminal run, client PIXELS under a native (prism_tree_run PRISM_MODE_NATIVE) run AND
+ * under the host-embed pixel seam (prism_tree_layout_px, c-abi.md §9c -- which is what lets a host pass
+ * its own mouse coordinate straight to prism_tree_pointer). The same
  * holds for prism_tree_overlay_push's rect and for prism_contextmenu_open's (ax, ay) — one tree, many
  * projections, so a placement export speaks whichever unit the running projection lays out in
- * (docs/c-abi.md §9b). */
+ * (docs/c-abi.md §9b). A tree has ONE arranged geometry: calling both layout entry points re-arranges it
+ * in the later one's unit, so a host picks a seam and stays in it. */
 int32_t prism_control_rect(PrismControl* c, uint16_t* x, uint16_t* y, uint16_t* w, uint16_t* h);
 
 /* ── smaller class-C omissions (01M1SZMYSK) — hand exports beside an already-mechanical spec.zig entry
@@ -722,13 +736,49 @@ int32_t prism_tree_key(PrismTree* t, uint32_t key, uint8_t* out_consumed);
 int32_t prism_tree_semantic(PrismTree* t, PrismControl* root, const uint16_t* caps, size_t n,
                             uint8_t* buf, size_t cap, size_t* out_len);
 
+/* ── the host-embed pixel seam (c-abi.md §9c, 01M1TT63N) ───────────────────────────────────────── *
+ * The THIRD hosting mode. prism_tree_run's two modes each have prism own the OS surface AND the event
+ * loop (a terminal; a USER32 window with an HWND per leaf). A WinForms/WPF/Avalonia host already owns
+ * both and cannot call a blocking loop. The cell seam above has the right SHAPE for such a host --
+ * host-driven, non-blocking, pull-based -- but its output is a TEXT grid. These four exports are that
+ * seam in PIXELS: the host calls layout_px on resize and frame_px per paint, blits the buffer
+ * prism_tree_pixels borrows into its own bitmap, and feeds its own mouse through prism_tree_pointer. */
+/* Measure + arrange `root` (must belong to `t`) at w x h PIXELS and paint it into a tree-owned truecolor
+ * surface through the native-widget dispatch (beveled/etched pixel widgets, NOT a cell render scaled up).
+ * `theme` is an enum prism_theme value; an unknown one is PRISM_ERR_ARG. Re-callable; a different size
+ * reallocates the pixel buffer AND forces a full relayout + repaint, exactly as prism_tree_layout does
+ * for the cell seam. This is the call a host makes from its resize handler. */
+int32_t prism_tree_layout_px(PrismTree* t, PrismControl* root, uint16_t w, uint16_t h, uint8_t theme);
+/* One incremental frame over the last layout_px'd root -- the pixel twin of prism_tree_frame, and what a
+ * host's paint/idle handler calls so a repaint is not a full relayout. *out_painted (may be NULL) = 1 if
+ * anything repainted. PRISM_ERR_STATE before the first prism_tree_layout_px. */
+int32_t prism_tree_frame_px(PrismTree* t, uint8_t* out_painted);
+/* Borrow the painted RGBA buffer: *out_pixels is 0x00RRGGBB, *out_pitch pixels per row (== *out_w today;
+ * a separate field because every host bitmap API takes a stride). The borrow is valid until the next
+ * prism_tree_layout_px -- which may REALLOCATE -- or prism_tree_destroy; prism_tree_frame_px repaints in
+ * place, so the pointer survives it and the CONTENT does not. Every out-parameter is required
+ * (PRISM_ERR_NULL). PRISM_ERR_STATE before the first prism_tree_layout_px. */
+int32_t prism_tree_pixels(PrismTree* t, const uint32_t** out_pixels, uint32_t* out_w, uint32_t* out_h,
+                          uint32_t* out_pitch);
+/* Route a pointer-down at (x, y) -- PIXEL coordinates in the same space layout_px laid the tree out in,
+ * so a host passes its client-area mouse coordinate through unconverted. Overlay entries are consulted
+ * top-down first (the order prism_tree_key routes keys in), then the main root; the hit's .invoke fires
+ * cap-checked against `caps` through the SAME invokeAction an agent's verb uses, so a click never
+ * bypasses a cap. *out_hit (required) = the control under the point whatever the invoke outcome, or NULL
+ * if the point missed the tree -- a NULL hit with a non-empty overlay is the outside-click a host's own
+ * dismiss policy reads (this export is the mechanism, never the policy). PRISM_ERR_STATE before the
+ * first prism_tree_layout_px (nothing is arranged to hit-test). */
+int32_t prism_tree_pointer(PrismTree* t, uint16_t x, uint16_t y, const uint16_t* caps, size_t n,
+                           PrismControl** out_hit);
+
 /* ── overlay layer (01M1TT62Z) -- float a control subtree ABOVE the main tree, hit-tested first ──── *
  * One layer per tree; a fixed PRISM_MAX_OVERLAYS-deep stack of BORROWED control handles (never freed by
  * the layer). Composited over `surface` after every prism_tree_layout/prism_tree_frame repaint;
  * prism_tree_key routes to the topmost entry that has wired a generic on_key (entries above it are
- * key-transparent). This headless ABI
- * has no pointer/mouse surface at all -- a host driving its OWN pointer source builds routing/dismiss
- * POLICY atop hit_test/top/is_empty itself (the layer is a pure mechanism, never the policy). */
+ * key-transparent). A host driving its OWN pointer source routes clicks either through
+ * prism_tree_pointer (the host-embed pixel seam above, which consults this stack top-down first) or atop
+ * hit_test/top/is_empty itself; the DISMISS policy is the host's in both cases -- the layer is a pure
+ * mechanism, never the policy. */
 /* Push `c` (must belong to `t`) onto the top of the stack at absolute rect (x, y, w, h) -- it becomes
  * the visually-topmost, first-hit-tested entry, and the key owner if it wires an on_key. It floats from
  * the root it is projected with (gate it with prism_control_set_observe_cap -- c-abi.md §10).

@@ -35,6 +35,7 @@
 const std = @import("std");
 const core = @import("../core/core.zig");
 const hit_test = @import("../input/hit_test.zig");
+const pixel_surface = @import("pixel_surface.zig");
 const FocusRing = @import("../input/focus.zig").FocusRing;
 const Control = core.Control;
 const Surface = core.Surface;
@@ -202,6 +203,38 @@ pub const OverlayLayer = struct {
             _ = e.control.measure(.{ .w = e.rect.w, .h = e.rect.h }, ctx);
             e.control.arrange(e.rect);
             e.control.render(s);
+        }
+    }
+
+    /// `render`'s PIXEL twin — measure + arrange every entry at its rect, then paint each through the
+    /// native-widget dispatch (`pixel_surface.paintSurface`), bottom-up, over an already-painted main
+    /// tree. The C ABI's host-embed seam composites the layer with this (`c-abi.md` §9c), so an entry
+    /// pushed by a program that renders into a HOST's window is as visible there as in a terminal run —
+    /// "one tree, many projections: every projection shows the same open-state"
+    /// (`rendering-projections.md` §3a).
+    ///
+    /// It cannot be `render` plus a cell→pixel flush: under a pixel `LayoutContext` the entry's rects are
+    /// pixel coordinates, so a cell render of it writes at pixel-indexed cell positions — the same
+    /// mispositioning the main tree's own pixel path exists to avoid. `adapter` is the CellAdapter
+    /// `paintSurface` falls back to for a node with no `paint` body; `setNativePaintAll` is the caller's
+    /// to run on the entry (the seam does it for the whole tree at layout time).
+    ///
+    /// The ARRANGE half matters beyond the pixels: `hitTest` requires absolute rects on the entry's
+    /// CHILDREN, so a layer that was pushed but never composited hit-tests only to the entry root.
+    pub fn paintPixels(
+        self: *const OverlayLayer,
+        ps: *pixel_surface.PixelSurface,
+        theme: *const core.Theme,
+        adapter: *pixel_surface.CellAdapter,
+        ctx: core.LayoutContext,
+    ) void {
+        var i: usize = 0;
+        while (i < self.count) : (i += 1) {
+            const e = self.entries[i];
+            if (e.rect.w == 0 or e.rect.h == 0) continue;
+            _ = e.control.measure(.{ .w = e.rect.w, .h = e.rect.h }, ctx);
+            e.control.arrange(e.rect);
+            pixel_surface.paintSurface(e.control, ps, theme, adapter);
         }
     }
 

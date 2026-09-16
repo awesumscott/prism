@@ -57,7 +57,24 @@ pub const Scheduler = struct {
     /// if `dst` was painted (the caller should diff + present it), false if the frame was idle (skip —
     /// no layout, no paint, no present). `area` is the root's arranged rectangle.
     pub fn frame(self: *Scheduler, dst: *Surface, area: Rect) bool {
-        if (!anyDirty(self.root, .visual)) return false; // fully idle ⇒ no work, no present
+        if (!self.frameLayout(area)) return false; // fully idle ⇒ no work, no present
+        @memset(dst.cells, .{});
+        self.root.render(dst);
+        return true;
+    }
+
+    /// The dirty passes WITHOUT the cell render — `frame`'s own first half, and the entry point for a
+    /// projection whose rasterizer is not `Control.render`: the pixel/native path paints through
+    /// `pixel_surface.paintSurface`, and the C ABI's host-embed seam drives exactly this (`c-abi.md`
+    /// §9c). Returns true iff the tree was visual-dirty, i.e. iff the caller should now paint.
+    ///
+    /// Splitting this out is not a convenience: a pixel projection that reached incrementality through
+    /// `frame` would have to hand it a cell `Surface` while the tree is arranged in PIXEL units, so every
+    /// control's `render` would write at pixel-indexed cell coordinates — clipped away by `Surface.set`'s
+    /// bounds check, but only after a background fill walks the rect cell by cell at PIXEL scale. Wrong
+    /// output guarded by a clip, at O(w·h) cost per panel per frame.
+    pub fn frameLayout(self: *Scheduler, area: Rect) bool {
+        if (!anyDirty(self.root, .visual)) return false;
         if (anyDirty(self.root, .measure)) {
             _ = self.root.measure(.{ .w = area.w, .h = area.h }, self.ctx);
             clearDirty(self.root, .measure);
@@ -66,8 +83,6 @@ pub const Scheduler = struct {
             self.root.arrange(area);
             clearDirty(self.root, .arrange);
         }
-        @memset(dst.cells, .{});
-        self.root.render(dst);
         clearDirty(self.root, .visual);
         return true;
     }

@@ -51,6 +51,19 @@ public enum RunMode : byte
     Semantic = 3,
 }
 
+/// <summary>Mirrors prism_c.h's `enum prism_theme` — the preset whose COLOR identity the host-embed
+/// pixel seam paints in (<see cref="PrismTree.LayoutPixels"/>, c-abi.md §9c). Dimensional metrics are
+/// supplied unconditionally by the library, so <see cref="Default"/> is a pixel-native black/green
+/// program rather than a refusal to paint.</summary>
+public enum PrismTheme : byte
+{
+    Default = 0,
+    Light = 1,
+    HighContrast = 2,
+    Classic = 3,
+    Native = 4,
+}
+
 /// <summary>Key codes for PrismTree.SendKey: a Unicode scalar (&lt;= 0x1FFFFF, else PRISM_ERR_ARG), or
 /// one of prism's routing sentinels (prism_c.h's PRISM_KEY_*). Tab/BackTab/Enter/Esc are now formally
 /// named PRISM_KEY_* defines in the header; Space remains a plain ASCII value (no PRISM_KEY_ name).</summary>
@@ -74,8 +87,10 @@ public static class Key
     public const uint MaxScalar = 0x1FFFFF;
 }
 
-/// <summary>A control's arranged rect after the last layout (cells) — prism_control_rect's four out
-/// params.</summary>
+/// <summary>A control's arranged rect after the last layout, in the ACTIVE PROJECTION'S layout unit —
+/// prism_control_rect's four out params. Cells after <see cref="PrismTree.Layout"/> or a terminal run;
+/// client PIXELS after <see cref="PrismTree.LayoutPixels"/> or a native run (c-abi.md §9b/§9c), which is
+/// what lets a host feed a rect from here straight back to <see cref="PrismTree.PointerDown"/>.</summary>
 public readonly record struct Rect(ushort X, ushort Y, ushort Width, ushort Height);
 
 /// <summary>PRISM_CAP_PUBLIC — the no-cap-required sentinel (core.PUBLIC).</summary>

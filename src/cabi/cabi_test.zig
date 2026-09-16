@@ -2193,11 +2193,10 @@ fn tvColX(ci: u16) u16 {
 }
 
 /// Press at (x, y) on the table, presenting `caps` — the routing a POINTER backend performs
-/// (`prism.pointerDown`: hit-test the arranged tree, then cap-checked `.invoke` on the hit). This ABI is
-/// headless and deliberately exports no pointer surface of its own (prism_c.h, the overlay section: "a
-/// host driving its OWN pointer source builds routing/dismiss POLICY atop hit_test/top/is_empty"), so a
-/// cell button's CLICK path is exercised through the library call the native backend makes — the same
-/// `Control` tree, reached through this node's handle.
+/// (`prism.pointerDown`: hit-test the arranged tree, then cap-checked `.invoke` on the hit). The ABI's
+/// own click route, `prism_tree_pointer`, needs a PIXEL layout (c-abi.md §9c) while this fixture is on
+/// the CELL seam, so a cell button's CLICK path is exercised through the library call both that export
+/// and the native backend make — the same `Control` tree, reached through this node's handle.
 fn tvPress(h: ?*PrismControl, x: u16, y: u16, caps: prism.CapSet) void {
     _ = prism.pointerDown(cabi.nodeOf(h).?.control(), x, y, caps);
 }
@@ -3501,4 +3500,402 @@ test "OverlayLayer: prism_tree_key routes to the topmost overlay's on_key BEFORE
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key(t, '\r', &consumed));
     try testing.expectEqual(@as(u32, 1), g_invoke_hits);
     try testing.expectEqual(@as(u32, 1), g_overlay_hits); // unchanged
+}
+
+// ── the host-embed pixel seam (c-abi.md §9c, 01M1TT63N) ─────────────────────────────────────────────
+// The third hosting mode: the host owns the window and the loop, prism hands back pixels and takes the
+// host's pointer. Every test below asserts BOTH directions of the thing it checks (debugging.md rule 5):
+// a probe that can only come out one way proves nothing about the mechanism under it.
+
+const PRISM_THEME_DEFAULT: u8 = 0;
+const PRISM_THEME_LIGHT: u8 = 1;
+const PRISM_THEME_NATIVE: u8 = 4;
+
+/// The painted background for a theme, derived the way the library derives it rather than transcribed —
+/// a hardcoded literal here would still pass if the seam ignored its `theme` argument.
+fn pxBgOf(t: prism.Theme) u32 {
+    return prism.pixel_surface.pixelThemeFrom(&t).bg;
+}
+
+/// Read one pixel out of a borrowed `prism_tree_pixels` buffer.
+fn pxAt(pixels: [*]const u32, pitch: u32, x: u32, y: u32) u32 {
+    return pixels[y * pitch + x];
+}
+
+/// Does ANY pixel in the half-open rect differ from `bg`? "prism drew something here."
+fn pxAnyNonBg(pixels: [*]const u32, pitch: u32, x: u16, y: u16, w: u16, h: u16, bg: u32) bool {
+    var yy: u32 = y;
+    while (yy < @as(u32, y) + h) : (yy += 1) {
+        var xx: u32 = x;
+        while (xx < @as(u32, x) + w) : (xx += 1) {
+            if (pxAt(pixels, pitch, xx, yy) != bg) return true;
+        }
+    }
+    return false;
+}
+
+/// How MANY pixels in the half-open rect differ from `bg` — the "more ink than before" probe. A count,
+/// not a bool, because "the tree repainted at all" is satisfied by a stale frame: only a count can say
+/// that a LONGER string put more ink on the surface than the shorter one it replaced.
+fn pxCountNonBg(pixels: [*]const u32, pitch: u32, x: u16, y: u16, w: u16, h: u16, bg: u32) u32 {
+    var n: u32 = 0;
+    var yy: u32 = y;
+    while (yy < @as(u32, y) + h) : (yy += 1) {
+        var xx: u32 = x;
+        while (xx < @as(u32, x) + w) : (xx += 1) {
+            if (pxAt(pixels, pitch, xx, yy) != bg) n += 1;
+        }
+    }
+    return n;
+}
+
+/// The borrowed buffer descriptor, unwrapped.
+const PxView = struct { pixels: [*]const u32, w: u32, h: u32, pitch: u32 };
+fn pxView(t: ?*PrismTree) !PxView {
+    var p: ?[*]const u32 = null;
+    var w: u32 = 0;
+    var h: u32 = 0;
+    var pitch: u32 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pixels(t, &p, &w, &h, &pitch));
+    return .{ .pixels = p orelse return error.NullPixels, .w = w, .h = h, .pitch = pitch };
+}
+
+fn ctrlRect(c: ?*PrismControl) !struct { x: u16, y: u16, w: u16, h: u16 } {
+    var x: u16 = 0;
+    var y: u16 = 0;
+    var w: u16 = 0;
+    var h: u16 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_rect(c, &x, &y, &w, &h));
+    return .{ .x = x, .y = y, .w = w, .h = h };
+}
+
+test "pixel seam: a host-owned surface receives the pixels prism drew (01M1TT63N)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const btn = generated.prism_button_new(t, "OK", 2).?;
+    const kids = [_]?*PrismControl{btn};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+
+    // NEGATIVE half #1: nothing is painted yet, so the borrow is refused rather than handing back a
+    // stale/empty pointer a host would blit as garbage.
+    var p: ?[*]const u32 = null;
+    var w: u32 = 0;
+    var h: u32 = 0;
+    var pitch: u32 = 0;
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_tree_pixels(t, &p, &w, &h, &pitch));
+    // …and so is a pointer route (nothing is arranged to hit-test).
+    var hit: ?*PrismControl = null;
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_tree_pointer(t, 1, 1, null, 0, &hit));
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 240, 120, PRISM_THEME_NATIVE));
+    const v = try pxView(t);
+    try testing.expectEqual(@as(u32, 240), v.w);
+    try testing.expectEqual(@as(u32, 120), v.h);
+    try testing.expectEqual(@as(u32, 240), v.pitch); // a host's blit stride
+
+    const bg = pxBgOf(prism.theme.native);
+    const r = try ctrlRect(btn);
+    try testing.expect(r.w > 0 and r.h > 0); // the button was arranged at all (pixel units)
+
+    // POSITIVE: the button's own rect carries pixels that are NOT the background — prism painted a
+    // widget there, not an empty field.
+    try testing.expect(pxAnyNonBg(v.pixels, v.pitch, r.x, r.y, r.w, r.h, bg));
+    // NEGATIVE half #2 (what makes the positive mean something): the bottom row, well below the
+    // arranged content, is untouched background. Without it, "some pixel differs from bg" would also be
+    // true of a buffer full of noise, or of a bg constant that simply never occurs.
+    try testing.expect(!pxAnyNonBg(v.pixels, v.pitch, 0, @intCast(v.h - 1), @intCast(v.w), 1, bg));
+
+    // The theme argument is REALLY consulted: the same tree under `default` (black field) paints a
+    // different background from `light` (white field). A seam that ignored `theme` fails one half.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 240, 120, PRISM_THEME_DEFAULT));
+    const dark = try pxView(t);
+    const dark_corner = pxAt(dark.pixels, dark.pitch, 0, dark.h - 1);
+    try testing.expectEqual(pxBgOf(prism.theme.default), dark_corner);
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 240, 120, PRISM_THEME_LIGHT));
+    const bright = try pxView(t);
+    const bright_corner = pxAt(bright.pixels, bright.pitch, 0, bright.h - 1);
+    try testing.expectEqual(pxBgOf(prism.theme.light), bright_corner);
+    try testing.expect(dark_corner != bright_corner);
+
+    // An unknown theme tag is a status code, never an `@enumFromInt` (c-abi.md §5); so is a zero extent.
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_layout_px(t, panel, 240, 120, 99));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_layout_px(t, panel, 0, 120, PRISM_THEME_NATIVE));
+}
+
+test "pixel seam: a resize is reflected in the buffer, the stride, and the arranged geometry (01M1TT63N)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const btn = generated.prism_button_new(t, "Resize", 6).?;
+    const kids = [_]?*PrismControl{btn};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    const bg = pxBgOf(prism.theme.native);
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 200, 80, PRISM_THEME_NATIVE));
+    const small = try pxView(t);
+    try testing.expectEqual(@as(u32, 200), small.w);
+    try testing.expectEqual(@as(u32, 80), small.h);
+    try testing.expectEqual(@as(u32, 200), small.pitch);
+    const small_root = try ctrlRect(panel);
+    try testing.expectEqual(@as(u16, 200), small_root.w);
+    try testing.expectEqual(@as(u16, 80), small_root.h);
+
+    // Grow. The buffer, the stride the host blits with, and the tree's arranged geometry all move.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 320, 140, PRISM_THEME_NATIVE));
+    const big = try pxView(t);
+    try testing.expectEqual(@as(u32, 320), big.w);
+    try testing.expectEqual(@as(u32, 140), big.h);
+    try testing.expectEqual(@as(u32, 320), big.pitch);
+    const big_root = try ctrlRect(panel);
+    try testing.expectEqual(@as(u16, 320), big_root.w);
+    try testing.expectEqual(@as(u16, 140), big_root.h);
+    // The PAIRED halves: the new numbers actually DIFFER from the old ones, and the far corner of the
+    // GROWN buffer is real, addressable, painted memory — not a short allocation the new stride indexes
+    // past (which is what a resize that forgot to reallocate would look like).
+    try testing.expect(big.w != small.w and big.h != small.h and big.pitch != small.pitch);
+    try testing.expectEqual(bg, pxAt(big.pixels, big.pitch, big.w - 1, big.h - 1));
+    // …and the content was REPAINTED at the new size, not merely reallocated.
+    const r2 = try ctrlRect(btn);
+    try testing.expect(pxAnyNonBg(big.pixels, big.pitch, r2.x, r2.y, r2.w, r2.h, bg));
+
+    // Shrink: the same, downward — the reallocation path is exercised in both directions.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 120, 48, PRISM_THEME_NATIVE));
+    const tiny = try pxView(t);
+    try testing.expectEqual(@as(u32, 120), tiny.w);
+    try testing.expectEqual(@as(u32, 48), tiny.h);
+    try testing.expectEqual(@as(u16, 120), (try ctrlRect(panel)).w);
+}
+
+var g_px_hits_a: u32 = 0;
+var g_px_hits_b: u32 = 0;
+fn pxCbA(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
+    g_px_hits_a += 1;
+}
+fn pxCbB(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
+    g_px_hits_b += 1;
+}
+
+test "pixel seam: a pointer routed from the host reaches the RIGHT control (01M1TT63N)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    // TWO distinct buttons with TWO distinct counters: "the right control" is only assertable when a
+    // wrong route shows up somewhere (one shared counter would pass on any hit at all).
+    const a = generated.prism_button_new(t, "Alpha", 5).?;
+    const b = generated.prism_button_new(t, "Bravo", 5).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_button_on_click(a, pxCbA));
+    try testing.expectEqual(PRISM_OK, generated.prism_button_on_click(b, pxCbB));
+    const kids = [_]?*PrismControl{ a, b };
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 2).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 240, 160, PRISM_THEME_NATIVE));
+
+    const ra = try ctrlRect(a);
+    const rb = try ctrlRect(b);
+    try testing.expect(ra.y != rb.y); // the two really are at different places to aim at
+
+    g_px_hits_a = 0;
+    g_px_hits_b = 0;
+    var hit: ?*PrismControl = null;
+
+    // Click the middle of Alpha: Alpha fires, Bravo does not, and the reported hit is Alpha's handle.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer(t, ra.x + ra.w / 2, ra.y + ra.h / 2, null, 0, &hit));
+    try testing.expectEqual(a, hit.?);
+    try testing.expectEqual(@as(u32, 1), g_px_hits_a);
+    try testing.expectEqual(@as(u32, 0), g_px_hits_b);
+
+    // Click the middle of Bravo: the counters swap roles — the route follows the coordinate.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer(t, rb.x + rb.w / 2, rb.y + rb.h / 2, null, 0, &hit));
+    try testing.expectEqual(b, hit.?);
+    try testing.expectEqual(@as(u32, 1), g_px_hits_a);
+    try testing.expectEqual(@as(u32, 1), g_px_hits_b);
+
+    // A point past the surface misses everything: NULL hit, nothing fired.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer(t, 60000, 60000, null, 0, &hit));
+    try testing.expect(hit == null);
+    try testing.expectEqual(@as(u32, 1), g_px_hits_a);
+    try testing.expectEqual(@as(u32, 1), g_px_hits_b);
+}
+
+var g_px_gated: u32 = 0;
+fn pxGatedCb(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
+    g_px_gated += 1;
+}
+
+test "pixel seam: a host click is cap-checked by the SAME invokeAction an agent's verb is (01M1TT63N)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const ADMIN: u16 = 7;
+    const btn = generated.prism_button_new(t, "Danger", 6).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(btn, @intFromEnum(prism.Verb.invoke), ADMIN, pxGatedCb));
+    const kids = [_]?*PrismControl{btn};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 200, 80, PRISM_THEME_NATIVE));
+    const r = try ctrlRect(btn);
+    const cx = r.x + r.w / 2;
+    const cy = r.y + r.h / 2;
+
+    g_px_gated = 0;
+    var hit: ?*PrismControl = null;
+    // NEGATIVE: an unheld cap denies the invoke. The hit is still REPORTED (a host wants to move focus
+    // or show a denial), but the handler does not run — a click is enforcement, not just discovery.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer(t, cx, cy, null, 0, &hit));
+    try testing.expectEqual(btn, hit.?);
+    try testing.expectEqual(@as(u32, 0), g_px_gated);
+
+    // POSITIVE: presenting the cap fires the very same click.
+    var caps = [_]u16{ADMIN};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer(t, cx, cy, &caps, 1, &hit));
+    try testing.expectEqual(btn, hit.?);
+    try testing.expectEqual(@as(u32, 1), g_px_gated);
+}
+
+var g_px_overlay: u32 = 0;
+fn pxOverlayCb(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
+    g_px_overlay += 1;
+}
+
+test "pixel seam: the pointer consults the overlay stack BEFORE the main tree (01M1TT63N)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const base = generated.prism_button_new(t, "Base", 4).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_button_on_click(base, pxCbA));
+    const kids = [_]?*PrismControl{base};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    const pop = generated.prism_button_new(t, "Pop", 3).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_button_on_click(pop, pxOverlayCb));
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 240, 120, PRISM_THEME_NATIVE));
+    const rb = try ctrlRect(base);
+    const cx = rb.x + rb.w / 2;
+    const cy = rb.y + rb.h / 2;
+
+    g_px_hits_a = 0;
+    g_px_overlay = 0;
+    var hit: ?*PrismControl = null;
+
+    // NEGATIVE half: with an EMPTY overlay the same point routes to the main tree.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer(t, cx, cy, null, 0, &hit));
+    try testing.expectEqual(base, hit.?);
+    try testing.expectEqual(@as(u32, 1), g_px_hits_a);
+    try testing.expectEqual(@as(u32, 0), g_px_overlay);
+
+    // POSITIVE half: float an entry OVER that same point — it takes the click, and the base button
+    // behind it does not fire (last-painted-wins, the order prism_tree_key already routes keys in).
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_push(t, pop, rb.x, rb.y, rb.w, rb.h));
+    // An overlay change does not dirty the ROOT, so the INCREMENTAL frame must still composite it —
+    // that is what `px_overlay_seen` + the forced `invalidateAll` are for. Driving this half through
+    // `frame_px` rather than a fresh `layout_px` is what makes that path asserted at all (a host opens a
+    // menu from a click handler and then repaints; it does not relayout).
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer(t, cx, cy, null, 0, &hit));
+    try testing.expectEqual(pop, hit.?);
+    try testing.expectEqual(@as(u32, 1), g_px_overlay);
+    try testing.expectEqual(@as(u32, 1), g_px_hits_a); // unchanged — nothing leaked to the tree behind
+
+    // …and the entry is VISIBLE, not merely hit-testable: the arrange half of the composite is what puts
+    // absolute rects on an entry's CHILDREN, so a layer that was pushed but never composited would still
+    // pass every routing assertion above (`hitTest` falls back to the entry root) while painting nothing.
+    // `pop`'s own arranged rect is the proof it was laid out at the rect it was pushed at.
+    const rp = try ctrlRect(pop);
+    try testing.expectEqual(rb.x, rp.x);
+    try testing.expectEqual(rb.y, rp.y);
+    const bg = pxBgOf(prism.theme.native);
+    const v = try pxView(t);
+    try testing.expect(pxAnyNonBg(v.pixels, v.pitch, rp.x, rp.y, rp.w, rp.h, bg));
+
+    // NEGATIVE, closing the loop: pop the entry, frame again, and the click goes back to the base tree.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_pop(t));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted); // a CLOSE repaints too, or the popup is never erased
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer(t, cx, cy, null, 0, &hit));
+    try testing.expectEqual(base, hit.?);
+    try testing.expectEqual(@as(u32, 2), g_px_hits_a);
+    try testing.expectEqual(@as(u32, 1), g_px_overlay);
+}
+
+var g_px_destroy_status: i32 = 0;
+var g_px_destroy_tree: ?*PrismTree = null;
+fn pxDestroyingCb(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
+    g_px_destroy_status = cabi.prism_tree_destroy(g_px_destroy_tree);
+}
+
+test "pixel seam: prism_tree_destroy is REFUSED while a pointer-routed callback is on the stack (01M1TT63N)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const btn = generated.prism_button_new(t, "Boom", 4).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_button_on_click(btn, pxDestroyingCb));
+    const kids = [_]?*PrismControl{btn};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 200, 80, PRISM_THEME_NATIVE));
+    const r = try ctrlRect(btn);
+
+    // POSITIVE: the click reaches the callback at all (a refusal proves nothing if nothing ran — the
+    // status below would still read PRISM_OK's seed if the route never fired, so it is seeded to OK).
+    g_px_destroy_status = PRISM_OK;
+    g_px_destroy_tree = t;
+    defer g_px_destroy_tree = null;
+    var hit: ?*PrismControl = null;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer(t, r.x + r.w / 2, r.y + r.h / 2, null, 0, &hit));
+    try testing.expectEqual(btn, hit.?);
+    // NEGATIVE: …and the destroy it attempted from inside was refused, so the `defer tree.deinit()`
+    // above frees a LIVE tree rather than double-freeing one the callback tore down under the router.
+    // The `in_callback` bracket lives on the action trampoline, which is exactly why this seam needs no
+    // guard of its own (cabi.zig, `prism_tree_pointer`'s doc comment).
+    try testing.expectEqual(PRISM_ERR_STATE, g_px_destroy_status);
+}
+
+test "pixel seam: frame_px is incremental — idle skips, a bound signal change repaints (01M1TT63N)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const sig = cabi.prism_signal_str_new(t, "idle", 4).?;
+    const tb = generated.prism_textblock_new(t, "", 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_bind_text(tb, sig));
+    const kids = [_]?*PrismControl{tb};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+
+    // NEGATIVE: before any layout_px there is nothing to frame.
+    var painted: u8 = 3;
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_tree_frame_px(t, &painted));
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 200, 60, PRISM_THEME_NATIVE));
+    const bg = pxBgOf(prism.theme.native);
+    const v = try pxView(t);
+    const r = try ctrlRect(tb);
+    try testing.expect(pxAnyNonBg(v.pixels, v.pitch, r.x, r.y, r.w, r.h, bg)); // "idle" is on screen
+    const ink_before = pxCountNonBg(v.pixels, v.pitch, r.x, r.y, r.w, r.h, bg);
+
+    // A clean tree paints nothing — the whole point of an incremental frame in a host's paint handler.
+    painted = 3;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted);
+
+    // A real change repaints. (The borrow survives a frame_px — only layout_px may reallocate.)
+    try testing.expectEqual(PRISM_OK, cabi.prism_signal_str_set(sig, "a much longer status line", 25));
+    painted = 3;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    const after = try pxView(t);
+    try testing.expectEqual(v.pixels, after.pixels); // same borrow, repainted in place
+    const r2 = try ctrlRect(tb);
+    // The pixels genuinely CHANGED, and changed in the direction the longer string implies: strictly
+    // more ink than "idle" put there. A repaint that re-blitted the old text would leave the count equal
+    // — which is the half that makes `painted == 1` above mean the surface, not just the flag, moved.
+    const ink_after = pxCountNonBg(after.pixels, after.pitch, r2.x, r2.y, r2.w, r2.h, bg);
+    try testing.expect(ink_after > ink_before);
 }
