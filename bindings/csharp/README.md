@@ -5,9 +5,11 @@ C# object model over `annex/prism/include/prism_c.h` (design: `../../docs/c-abi.
 ## Projects
 
 - `Prism/` — the library (`PrismTree`, `Control` + `TextBlock`/`Button`/`Checkbox`/`StackPanel`/`Border`,
-  the four `*Signal` types, `RunOptions`).
+  the four `*Signal` types, `RunOptions`, and `PixelBuffer` — the borrowed frame a host blits into a
+  window it owns, `c-abi.md` §9c).
 - `Prism.Tests/` — xunit, headless (builds a tree, lays it out, asserts rendered text, clicks, checks
-  cap-gated actions, checks exception/thread/dispose behavior).
+  cap-gated actions, checks exception/thread/dispose behavior). `PixelSeamTests` drives the host-embed
+  seam the same way — no window is opened, so the BLIT itself is the one step untested here (`01M2M8MF59`).
 - `Prism.Sample/` — a console program building the `examples/app_tree.zig` tree in C#.
 
 ## Build

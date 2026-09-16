@@ -252,9 +252,9 @@ from a click and is silently dead from the keyboard) one control further on. It 
 `DescFieldKind.caps` field: a `(const uint16_t*, size_t)` pair inside the descriptor, widening the same
 way a `.str` field already does.
 
-**This ABI exports no pointer surface** (§9a), so a C caller's own activation path is the cell cursor
-plus `prism_tableview_key` Enter; a click reaches a cell button through whatever pointer source the host
-runs — the native backend under `prism_tree_run`, or a host routing its own device through hit-testing.
+**A cell button's keyboard path is the cell cursor plus `prism_tableview_key` Enter**; a click reaches
+it through whatever pointer source the host runs — the native backend under `prism_tree_run`, the
+host-embed seam's `prism_tree_pointer` (§9c), or a host routing its own device through hit-testing.
 Both paths are cap-checked identically (`hit_test.pointerDown` → `invokeAction`), and both report through
 the same registered callback.
 
@@ -301,8 +301,9 @@ UTF-8 (continuation cells skipped, as `Surface.dumpPlain` does); `prism_tree_key
 a key through a `FocusRing` over `prism_tree_set_focus(tree, controls, n)`;
 `prism_control_invoke(control, verb, caps, n)` drives a verb the way an agent would. Together they let
 a C# test build a tree, assert the rendered text, click a button, and assert the bound text changed —
-on Linux, with no TTY, in milliseconds. The same exports are what an embedding host uses to render
-prism content into its own window, so they are not test-only.
+on Linux, with no TTY, in milliseconds. The SHAPE is what an embedding host needs — host-driven,
+non-blocking, pull-based — so these are not test-only; the OUTPUT is a text grid, which is why the
+host-embed mode gets a pixel twin of this seam rather than reusing it (§9c).
 
 ### 9a. The overlay layer crosses too (01M1TT62Z)
 
@@ -312,9 +313,12 @@ rect, hit-tested first — gets its own C surface on `PrismTree` rather than sta
 `PRISM_MAX_OVERLAYS`-deep stack of borrowed handles (`PRISM_ERR_FULL`/`PRISM_ERR_STATE` at the two
 edges); `prism_tree_overlay_is_empty`/`_top`/`_hit_test` are the read-only primitives a host builds its
 own dismiss/routing POLICY on top of — the layer stays a pure mechanism (`Popup`'s doc comment: outside-
-click/modality is the host's call), and this ABI genuinely has **no pointer/mouse surface at all** (every
-other control's click equivalent is `prism_control_invoke`, called directly against a known handle), so
-`hit_test` is the primitive a host with its OWN pointer source (a native message loop) routes atop.
+click/modality is the host's call). `hit_test` is the primitive a host with its OWN pointer source (a
+native message loop) routes atop — and remained the ABI's *only* pointer-shaped export until §9c's
+host-embed seam grew `prism_tree_pointer`, which consults this layer top-down before the main root. The
+DISMISS half is still the host's: `prism_tree_pointer` reporting a NULL hit while the stack is non-empty
+is the outside-click, not a decision about it. Every other control's click equivalent remains
+`prism_control_invoke`, called directly against a known handle.
 
 Two integration points, not a bolt-on: the headless seam (§9) composites the overlay stack over
 `surface` after every `prism_tree_layout`/`prism_tree_frame` repaint — `prism_tree_frame`'s incremental
@@ -560,6 +564,97 @@ once. A C ABI caller placing an overlay from a `prism_control_rect` it just read
 every scale without converting anything. The native window publishes that client area as `OverlayLayer.bounds` on every sync,
 exactly as each terminal loop publishes its surface size, which is what makes `prism_contextmenu_open`
 (whose `PRISM_ERR_STATE` means "no projection has composited yet") work under a native run at all.
+
+### 9c. The host-embed pixel seam — the third hosting mode (01M1TT63N)
+
+**The three hosting modes are distinguished by who owns the window and who owns the loop.**
+`prism_tree_run` covers two, and in both prism owns BOTH: **terminal** (every OS — prism takes the tty,
+raw mode, alt-screen, and blocks in its own frame loop) and **native USER32** (Windows — prism opens an
+HWND, maps each leaf control to a real child widget, and blocks in the message pump). The third is the
+one a **WinForms / WPF / Avalonia host** needs, and it is defined by the negation: the host already owns
+its window and its message loop, so it can call neither. It wants to be *handed content*.
+
+**Why it needs its own seam rather than reusing either of the other two.** Against `prism_tree_run` the
+objection is structural — a blocking call cannot be made from inside a live message pump, and an
+HWND-per-leaf projection cannot be hosted inside an Avalonia canvas or a WPF visual tree that draws its
+own controls. Against §9's cell seam the objection is narrower and sharper: that seam has exactly the
+right *shape* (pull-based, non-blocking, the host drives) and exactly the wrong *output*. `row_text`
+returns UTF-8 rows, so a host can assert on a tree and cannot draw one — a beveled button is not
+expressible as text. And §9a's layer is honest that "this ABI genuinely has no pointer/mouse surface at
+all": a host that owns a window owns a mouse, and had nowhere to send it.
+
+So the pixel projection that already exists in the library — `render/pixel_surface.zig`'s
+`paintSurface` recursion, the truecolor `PixelSurface` + `PixelPainter` + theme-resolved native-widget
+look that Enix's own `user/prism_windowed.zig` presents through — gets the §9 treatment:
+
+- `prism_tree_layout_px(t, root, w, h, theme)` measures + arranges at **pixel** extent and paints into a
+  tree-owned `PixelSurface`; a size change reallocates and forces a full repaint, exactly as
+  `prism_tree_layout` does for cells. A host calls it from its **resize** handler.
+- `prism_tree_frame_px(t, &painted)` is the incremental twin of `prism_tree_frame` — the **paint**
+  handler's call, so a repaint is not a relayout, and `painted == 0` tells a host to skip the blit.
+- `prism_tree_pixels(t, &ptr, &w, &h, &pitch)` **borrows** the `0x00RRGGBB` buffer. Borrowed, not
+  copied, because a copy across the boundary would be a second full-frame allocation per frame on the
+  path most sensitive to it; the lifetime rule is §3's, one seam out — valid until the next
+  `_layout_px` (which may reallocate) or `destroy`, repainted **in place** by `_frame_px`, so the
+  pointer survives a frame and the contents do not.
+- `prism_tree_pointer(t, x, y, caps, n, &hit)` routes the host's own device through
+  `hit_test.pointerDown`: overlay stack top-down first (the order `prism_tree_key` already routes keys
+  in), then the main root.
+
+**Pixels are the unit on BOTH sides of this seam at once, which is what makes it usable at all.** The
+tree is arranged on the pixel `LayoutContext`, so `prism_control_rect` reports pixels here (§9b's rule,
+extended: a placement export speaks the ACTIVE projection's unit) — and a host therefore passes its
+client-area mouse coordinate to `prism_tree_pointer` **unconverted**, and can place an overlay from a
+rect it just read. The authoring model is untouched by this: a prism tree is still written in CELLS, and
+pixels appear only at the projection boundary (§9b, "Client pixels").
+
+**The overlay layer composites here too, through `OverlayLayer.paintPixels`** — `render`'s pixel twin,
+because under a pixel `LayoutContext` an entry's rects are pixel coordinates and a cell render of it
+would be mispositioned exactly as the main tree's would. §9a's per-consumer generation rule is why the
+seam keeps its own `px_overlay_seen`: a host polling `_frame_px` must not consume an open/close a cell
+caller still has to draw. And the ARRANGE half of that composite is load-bearing beyond the pixels —
+`hitTest` needs absolute rects on an entry's CHILDREN, so a layer that were hit-tested but never
+composited would route every click to the entry ROOT and look correct while being wrong.
+
+**A click is cap-checked identically to an agent's verb.** `hit_test.pointerDown` routes through
+`invokeAction`, the same enforcement the semantic projection uses to *hide* the action — so the fact
+that a host now has a pointer opens no hole (`hit_test.zig`: "projection is discovery, invoke is
+enforcement"). A denied click still REPORTS its hit (a host wants to move focus or show a denial) and
+runs nothing.
+
+**No `in_callback` bracket on the pointer route, deliberately.** The guard belongs on the action
+trampoline (§4), which is where it already is, and `prism_tree_destroy` refusing while a click handler
+is on the stack falls out of that — a second bracket here would be a second mechanism for one rule.
+Item 5's contract is unchanged: a callback may call almost anything on its tree, but not `destroy`/`run`.
+
+**The cell buffer under the pixel surface stays blank on purpose.** The `CellAdapter` is the fallback
+rasterizer for a node with no `paint` body, and this seam never renders the cell tree into it: with
+pixel-unit rects a cell render writes at pixel-indexed cell coordinates — mispositioned output that
+`Surface.set`'s bounds check merely clips, after a background fill has walked the rect cell by cell at
+pixel scale. So a paintless container resolves to the theme background instead, which is the same choice
+`prism_windowed.zig`'s native arrange made after that bug was found on metal. Its one consequence up
+here: `Scheduler` gained `frameLayout` (the dirty passes without the cell render), because reaching
+incrementality through `frame` is exactly what would have required handing it that cell `Surface`.
+
+**Theme is a preset tag, and pixel metrics are supplied unconditionally.** The selector picks the COLOR
+identity; `Theme.pixel` is filled in even for a cell-only preset, because a cell theme would make
+`BackendPolicy.resolve` veto every node to `.cell` ("no pixel metrics to paint with") and, with the cell
+buffer blank, paint an empty window. `PRISM_THEME_DEFAULT` therefore yields a pixel-native black/green
+program rather than a refusal — which is `theming.md`'s own ruling that a palette and its dimensional
+metrics are separate choices. A caller-supplied `PixelTheme` would be a descriptor struct wanting
+§10a's versioning; it and the pointer-MOVE/hover half are `01M2M8MQ74`.
+
+**C#: `PixelBuffer` is a `readonly ref struct`.** The type system carries the borrow rule that a doc
+comment would only describe — a ref struct cannot be stored in a field, captured by a lambda, or used as
+a generic argument, so a frame cannot outlive the window in which it is valid. `Data`/`Stride` feed
+`WriteableBitmap.WritePixels` and `Bitmap.LockBits` directly; `0x00RRGGBB` is byte-compatible with
+`Bgr32`/`Format32bppRgb`/`Bgra8888` on a little-endian host, so the common case needs no conversion.
+
+**What no test on this box can reach: the blit itself.** The annex gate is headless (`zig build test` +
+the Windows cross-build, and xunit with no display), so the seam is verified up to and including the
+buffer's contents, the resize, and the pointer route — and the host-side wiring (blit, resize/paint/mouse
+events) and the claimed pixel-format compatibility are unobserved. `01M2M8MF59` is the desktop sample
+that would observe them.
 
 ### 10. The semantic face crosses too
 

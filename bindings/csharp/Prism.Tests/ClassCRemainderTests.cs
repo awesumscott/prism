@@ -101,9 +101,9 @@ public class ClassCRemainderTests
     [Fact]
     public void TableView_cell_button_fires_CellInvoked_with_that_cell_s_row_and_column()
     {
-        // The control-column surface (01M28J533, ABI major 4). This binding has no pointer surface (the
-        // headless ABI exports none), so the reachable activation is the cell cursor + Enter -- the same
-        // path a keyboard user takes.
+        // The control-column surface (01M28J533, ABI major 4). Activation here is the cell cursor +
+        // Enter -- the keyboard path. (PrismTree.PointerDown, the host-embed seam's click route, is the
+        // other one; it needs a PIXEL layout, which this cell-seam fixture does not do.)
         using var tree = new PrismTree();
         var table = new TableView(
             tree,

@@ -133,7 +133,8 @@ What it **discards** (why it's a third framework, not cheap reuse):
 Windows session.
 
 **Problem.** `OverlayLayer` (`render/overlay.zig`) is the tree's model of what floats above it. The cell
-projections composite it (the headless seam and both terminal loops — `c-abi.md` §9a/§9b). The native
+projections composite it (the headless cell seam and both terminal loops — `c-abi.md` §9a/§9b — and the
+host-embed PIXEL seam, through `OverlayLayer.paintPixels`, §9c). The native
 projection cannot: its floating surfaces are OS objects (a menu, an owned popup window), not pixels in the
 main surface. So what a pushed entry means there — and how its keys, dismissal, focus and semantic face
 behave — needs its own answer. Without one, a pushed entry is invisible under a native run, and a Repl

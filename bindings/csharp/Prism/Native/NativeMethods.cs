@@ -228,6 +228,23 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_tree_semantic(nint t, nint root, ushort* caps, nuint n, byte* buf, nuint cap, nuint* out_len);
 
+    // ── the host-embed pixel seam (c-abi.md §9c) — the host owns the window and the loop ─────────
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_layout_px(nint t, nint root, ushort w, ushort h, byte theme);
+
+    /// <summary>*out_painted (may be NULL) = 1 if anything repainted.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_frame_px(nint t, byte* out_painted);
+
+    /// <summary>Borrows the painted RGBA buffer (0x00RRGGBB). Valid until the next
+    /// prism_tree_layout_px — which may reallocate — or prism_tree_destroy.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_pixels(nint t, uint** out_pixels, uint* out_w, uint* out_h, uint* out_pitch);
+
+    /// <summary>*out_hit = the control under (x, y) whatever the invoke outcome, or NULL on a miss.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_pointer(nint t, ushort x, ushort y, ushort* caps, nuint n, nint* out_hit);
+
     // ── overlay layer (01M1TT62Z) — float a control subtree ABOVE the main tree, hit-tested first ─
     [LibraryImport(LibraryName)]
     public static partial int prism_tree_overlay_push(nint t, nint c, ushort x, ushort y, ushort w, ushort h);

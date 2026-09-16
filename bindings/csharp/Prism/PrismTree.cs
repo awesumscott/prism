@@ -187,14 +187,82 @@ public sealed class PrismTree : IDisposable
         return consumed != 0;
     }
 
+    // ── the host-embed pixel seam (c-abi.md §9c) — the host owns the window AND the loop ──────────
+
+    /// <summary>Measure + arrange <see cref="Root"/> at <paramref name="width"/> × <paramref
+    /// name="height"/> PIXELS and paint it into a tree-owned truecolor surface, through the
+    /// native-widget dispatch (beveled pixel widgets — not a cell render scaled up). This is what a host
+    /// calls from its resize handler; a size change reallocates the buffer and forces a full repaint, so
+    /// any <see cref="PixelBuffer"/> taken before it is stale. Per paint, call <see cref="FramePixels"/>
+    /// instead — it is the incremental one.</summary>
+    public void LayoutPixels(ushort width, ushort height, PrismTheme theme = PrismTheme.Native)
+    {
+        CheckThread();
+        if (Root is null) throw new InvalidOperationException("PrismTree.Root must be set before LayoutPixels.");
+        PrismException.ThrowIfError(NativeMethods.prism_tree_layout_px(Handle, Root.Handle, width, height, (byte)theme));
+    }
+
+    /// <summary>One incremental frame over the last <see cref="LayoutPixels"/>'d root — the pixel twin
+    /// of <see cref="Frame"/>, and what a host's paint/idle handler calls so a repaint is not a full
+    /// relayout. Returns whether anything actually repainted (nothing does if the tree was clean, which
+    /// is the signal to skip the blit entirely). Throws <see cref="PrismStatus.State"/> before the first
+    /// LayoutPixels.</summary>
+    public unsafe bool FramePixels()
+    {
+        CheckThread();
+        byte painted;
+        int status = NativeMethods.prism_tree_frame_px(Handle, &painted);
+        RethrowIfParked(); // before ThrowIfError — see Frame's comment
+        PrismException.ThrowIfError(status);
+        return painted != 0;
+    }
+
+    /// <summary>Borrow the painted RGBA buffer for the host's own blit. The returned <see
+    /// cref="PixelBuffer"/> points at NATIVE memory the tree owns: valid until the next <see
+    /// cref="LayoutPixels"/> (which may reallocate) or <see cref="Dispose"/>, and repainted in place by
+    /// <see cref="FramePixels"/>. Copy out of it inside that window — <see cref="PixelBuffer.AsSpan"/>
+    /// feeds WriteableBitmap.WritePixels / Bitmap.LockBits / Avalonia's WriteableBitmap lock directly.
+    /// Throws <see cref="PrismStatus.State"/> before the first LayoutPixels.</summary>
+    public unsafe PixelBuffer Pixels()
+    {
+        CheckThread();
+        uint* data;
+        uint w, h, pitch;
+        PrismException.ThrowIfError(NativeMethods.prism_tree_pixels(Handle, &data, &w, &h, &pitch));
+        return new PixelBuffer((nint)data, (int)w, (int)h, (int)pitch);
+    }
+
+    /// <summary>Route a pointer-down at (x, y) — PIXEL coordinates in the same space <see
+    /// cref="LayoutPixels"/> laid the tree out in, so a host passes its client-area mouse coordinate
+    /// through unconverted. Overlay entries are consulted top-down first, then the main root; the hit's
+    /// Invoke fires cap-checked against <paramref name="caps"/> by the same enforcement an agent's verb
+    /// goes through, so a click never bypasses a cap. Returns the control under the point whatever the
+    /// invoke outcome, or null if the point missed the tree — a null with a non-empty overlay is the
+    /// outside-click a host's own dismiss policy reads.</summary>
+    public unsafe Control? PointerDown(ushort x, ushort y, params ushort[] caps)
+    {
+        CheckThread();
+        nint hit;
+        int status;
+        fixed (ushort* capsPtr = caps)
+        {
+            status = NativeMethods.prism_tree_pointer(Handle, x, y, capsPtr, (nuint)caps.Length, &hit);
+        }
+
+        RethrowIfParked(); // a click runs a managed callback — park/rethrow before the status, as SendKey does
+        PrismException.ThrowIfError(status);
+        return ControlFromHandle(hit);
+    }
+
     // ── overlay layer (01M1TT62Z) — float a control subtree ABOVE the main tree, hit-tested first ──
 
     /// <summary>Push <paramref name="control"/> onto the top of the overlay stack at absolute rect
     /// (x, y, w, h) — it becomes the visually-topmost, first-hit-tested, first-key-routed entry.
     /// Throws <see cref="PrismStatus.Full"/> beyond <see cref="NativeMethods.MaxOverlays"/>
-    /// concurrently-open entries. This headless tree has no pointer/mouse surface — a host driving its
-    /// own pointer source builds routing/dismiss policy atop <see cref="HitTestOverlay"/>/<see
-    /// cref="OverlayTop"/>/<see cref="OverlayIsEmpty"/> itself (the layer is a pure mechanism).</summary>
+    /// concurrently-open entries. A host driving its own pointer source routes clicks through <see
+    /// cref="PointerDown"/> (which consults this stack top-down first), or builds its own routing atop
+    /// <see cref="HitTestOverlay"/>/<see cref="OverlayTop"/>/<see cref="OverlayIsEmpty"/> when it wants
+    /// to decide the outside-click itself — the layer is a pure mechanism, never the policy.</summary>
     public void PushOverlay(Control control, ushort x, ushort y, ushort w, ushort h)
     {
         CheckThread();

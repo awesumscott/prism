@@ -101,6 +101,11 @@ enum prism_color { PRISM_COLOR_DEFAULT = 0, PRISM_COLOR_BLACK = 1, PRISM_COLOR_R
 enum prism_orientation { PRISM_ORIENT_VERTICAL = 0, PRISM_ORIENT_HORIZONTAL = 1 };
 enum prism_run_mode { PRISM_MODE_TERMINAL = 0, PRISM_MODE_WINDOW = 1, PRISM_MODE_NATIVE = 2,
                       PRISM_MODE_SEMANTIC = 3 };
+/* prism_tree_layout_px's theme selector (c-abi.md §9c) -- the preset whose COLOR identity the host-embed
+ * pixel surface is painted in (core/theme.zig's presets, in presetByName order). Dimensional metrics are
+ * supplied unconditionally, so PRISM_THEME_DEFAULT is a pixel-native BLACK/GREEN program, not a refusal. */
+enum prism_theme { PRISM_THEME_DEFAULT = 0, PRISM_THEME_LIGHT = 1, PRISM_THEME_HIGH_CONTRAST = 2,
+                   PRISM_THEME_CLASSIC = 3, PRISM_THEME_NATIVE = 4 };
 /* Semantic state bits (core/control.zig TreeState, packed as wire_sink.zig stateByte). */
 #define PRISM_STATE_DISABLED 0x01u
 #define PRISM_STATE_CHECKED  0x02u
@@ -212,7 +217,13 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 0u  /* major 4: (0, this bump) TableView control-column cell buttons (above).
+#define PRISM_ABI_MINOR 1u  /* major 4: (1, this bump, 01M1TT63N) the HOST-EMBED pixel seam -- four new
+                                symbols (prism_tree_layout_px / _frame_px / _pixels / _pointer, c-abi.md
+                                §9c) letting a host render prism content into a window IT owns and route
+                                its OWN pointer device. Purely additive: no existing signature, struct or
+                                constant moved, so an ABI-4.0 caller links and runs unchanged -- which is
+                                the case this major/minor split exists to express (§10a).
+                                (0) TableView control-column cell buttons (above).
                                 Prior major (3): (0) ContextMenu row ids. Prior major (2): (0) the
                                 §3a depth rule, the ContextMenu cascade, the §4a PrismStrSink + Repl
                                 completion seams; (1) the semantic stream's per-event typed value
@@ -271,10 +282,13 @@ PrismControl* prism_tag_new_closable(PrismTree* t, const uint8_t* ptr, size_t le
  * PRISM_ERR_NOT_FOUND). `caps` is the presented cap-set, borrowed for the call only (NULL, 0 = PUBLIC). */
 int32_t prism_control_invoke(PrismControl* c, uint8_t verb, const uint16_t* caps, size_t n);
 /* Arranged rect after the last layout, in the ACTIVE PROJECTION'S layout unit: cells under the headless
- * seam and a terminal run, client PIXELS under a native (prism_tree_run PRISM_MODE_NATIVE) run. The same
+ * cell seam and a terminal run, client PIXELS under a native (prism_tree_run PRISM_MODE_NATIVE) run AND
+ * under the host-embed pixel seam (prism_tree_layout_px, c-abi.md §9c -- which is what lets a host pass
+ * its own mouse coordinate straight to prism_tree_pointer). The same
  * holds for prism_tree_overlay_push's rect and for prism_contextmenu_open's (ax, ay) — one tree, many
  * projections, so a placement export speaks whichever unit the running projection lays out in
- * (docs/c-abi.md §9b). */
+ * (docs/c-abi.md §9b). A tree has ONE arranged geometry: calling both layout entry points re-arranges it
+ * in the later one's unit, so a host picks a seam and stays in it. */
 int32_t prism_control_rect(PrismControl* c, uint16_t* x, uint16_t* y, uint16_t* w, uint16_t* h);
 
 /* ── smaller class-C omissions (01M1SZMYSK) — hand exports beside an already-mechanical spec.zig entry
