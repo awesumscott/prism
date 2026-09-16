@@ -66,6 +66,18 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
     `FontMetrics` (which wants `PrismRunOptions`' versioned-struct treatment, not a bare struct) —
     `01M2M8MQ74`.
 
+- **`TextAreaTyped.initInPlace` — a large control initialised through the caller's pointer, not through
+  two stack copies** (01M2F8E60). `init` builds a named `Self` local and returns it by value: in an
+  unoptimised build that is two `Self`-sized objects in `init`'s own frame plus a third in the caller's
+  assignment temporary. Harmless at the stock `TextArea` (16×128); fatal at Enix `commlink`'s
+  `TextAreaTyped(200, 256)` (~155 KiB), measured in a `-Doptimize=Debug` Enix build at `init` 310,340 B
+  and its caller `commlink.buildTree` 158,204 B — a 468 KiB chain against a 256 KiB ring-3 stack, so a
+  Debug `commlink` died in its own tree-builder. `initInPlace` assigns the aggregate literal through
+  `self`, making the caller's storage the result location: nothing `Self`-sized is materialised at all.
+  After the switch `init` is no longer emitted for that instantiation and `buildTree` is 3,040 B.
+  `init` stays, as the by-value form small instantiations use everywhere. Host-unit asserted both arms
+  (poisoned storage in, `init()`'s exact state out, then a working append) and sabotage-checked.
+
 ## 2026-09-15
 
 - **The C# bindings ship as a NuGet package, and it cannot pair a `Prism.dll` with a native of another

@@ -223,8 +223,27 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         }
 
         /// Initialise with one empty line.
+        ///
+        /// BY VALUE — costs ~2·`@sizeOf(Self)` of stack in an unoptimised build (the named local plus
+        /// the return slot; the caller's assignment temporary is a third copy). Fine for the stock
+        /// `TextArea` (16×128); NOT fine for a big instantiation on a small stack — see `initInPlace`,
+        /// which any `Self` above a few KiB should use instead.
         pub fn init() Self {
-            var self: Self = .{
+            var self: Self = undefined;
+            self.initInPlace();
+            return self;
+        }
+
+        /// `init`, written straight into `self` — the form a LARGE instantiation must use.
+        ///
+        /// Assigning the aggregate literal through the pointer makes `self.*` the result location, so
+        /// nothing `Self`-sized is materialised on the stack at all; `init`'s by-value shape puts two
+        /// copies in its own frame and a third in its caller's. Measured 2026-09-16 on `commlink`'s
+        /// `TextAreaTyped(200, 256)` (~155 KiB) in a `-Doptimize=Debug` build: `init` 310,340 B and its
+        /// caller `buildTree` 158,204 B, a 468 KiB chain against Enix's 256 KiB ring-3 stack ceiling
+        /// (`STACK_MAX`, `wire/pm.zig`) — the process could not have started. `initInPlace` is 0 B.
+        pub fn initInPlace(self: *Self) void {
+            self.* = .{
                 .control = .{
                     .vtable = &vtable,
                     .role = .field,
@@ -233,7 +252,6 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             };
             // zero-init the first line
             self.lines[0] = [_]u8{0} ** line_cap;
-            return self;
         }
 
         /// Byte slice for line `row` (read-only).
@@ -726,6 +744,40 @@ test "TextArea: the cell and pixel faces resolve the SAME first visible line (on
     try testing.expectEqual(@as(usize, 3), ta.firstVisible(3));
     ta.anchor_seq = null;
     try testing.expectEqual(@as(usize, 0), ta.firstVisible(99)); // viewport taller than the log
+}
+
+// A LARGE instantiation in caller-owned static storage — commlink's chat-log geometry
+// (`TextAreaTyped(200, 256)`, ~155 KiB), the one `init`'s by-value shape could not fit on a 256 KiB
+// ring-3 stack. Static, not a test local, so the test exercises the real usage: storage that already
+// exists, initialised through a pointer.
+const BigLog = TextAreaTyped(200, 256);
+var big_log: BigLog = undefined;
+
+test "TextArea: initInPlace initialises caller-owned storage to exactly init()'s state, at any size" {
+    // NEGATIVE ARM — the storage is genuinely uninitialised before the call (poisoned to a state
+    // init() can never produce), so a no-op initInPlace would leave these assertions failing.
+    big_log.num_lines = 0xDEAD;
+    big_log.caret_row = 0xBEEF;
+    big_log.next_seq = 0xF00D;
+    big_log.control.role = .list;
+
+    big_log.initInPlace();
+
+    // POSITIVE ARM — field-for-field the same state the by-value init produces on the stock size.
+    const stock = TextArea.init();
+    try testing.expectEqual(stock.num_lines, big_log.num_lines);
+    try testing.expectEqual(stock.caret_row, big_log.caret_row);
+    try testing.expectEqual(stock.caret_col, big_log.caret_col);
+    try testing.expectEqual(stock.next_seq, big_log.next_seq);
+    try testing.expectEqual(stock.anchor_seq, big_log.anchor_seq);
+    try testing.expectEqual(stock.follow_tail, big_log.follow_tail);
+    try testing.expectEqual(stock.read_only, big_log.read_only);
+    try testing.expectEqual(stock.control.role, big_log.control.role);
+    try testing.expectEqualStrings("", big_log.lineSlice(0));
+
+    // …and it is a working control afterwards, not merely a zeroed one.
+    big_log.appendLine("hello");
+    try testing.expectEqualStrings("hello", big_log.lineSlice(0));
 }
 
 test "TextArea: init has one empty line, caret at (0,0)" {
