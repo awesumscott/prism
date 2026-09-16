@@ -184,7 +184,7 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 ## 2026-09-14
 
 - **The C# wrapper's first real-Windows run: five defects, four of them invisible to the cross-build**
-  (01M2EYVG6, 01M2EZYZ1S, 01M2F3HZZ, 01M2F31M8; partial results on 01KYPBMPZ; `c-abi.md` §2 and §9c).
+  (01M2EYVG6, 01M2EZYZ1S, 01M2F3HZZ, 01M2F31M8; partial results on 01KYPBMPZ; `c-abi.md` §2 and §9b).
   Scott ran the wrapper's visual tests on an actual Windows desktop for the first time. The annex gate —
   host tests plus the `x86_64-windows-gnu` cross-build — proves ABI and link correctness and nothing
   about behavior, and every item below sat behind it.
@@ -219,7 +219,7 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
     `WM_SETFONT`. The font itself needed no code: a stock `HFONT` realizes against the DC it is selected
     into, so once the thread is aware it already comes out right (13 px unaware, 29 px aware, same
     object) — hand-scaling `lfHeight` double-scaled it to 63, and the fix was deleting that path.
-  - **`c-abi.md` §9c now says which pixels.** Placement under a native run is physical device pixels,
+  - **`c-abi.md` §9b now says which pixels.** Placement under a native run is physical device pixels,
     and the device-independent unit is the CELL — a prism tree is authored in cells and the projection
     converts through the window's own DPI-primed font metrics, so pixels appear only at the boundary and
     on both sides of it at once. Cells are to prism what DIPs are to WPF/WinUI.
