@@ -1,5 +1,6 @@
 using Prism;
 using Prism.Controls;
+using Prism.Native;
 
 namespace Prism.Tests;
 
@@ -195,6 +196,192 @@ public class PixelSeamTests
 
             status.Value = "a much longer status line";
             Assert.True(tree.FramePixels()); // a real change repaints, in place
+        }
+    }
+
+    // ── the pointer half that is not a click, and a caller's own theme (c-abi.md §9d) ──────────────
+    // Still headless, and the blit is still the unobserved last mile: nothing below opens a window
+    // either, so a real host's WM_MOUSEMOVE coordinates reaching PointerMove is reasoned, not seen.
+
+    [Fact]
+    public void Pointer_move_reports_a_transition_only_when_the_hovered_control_changes()
+    {
+        var (tree, alpha, bravo) = BuildPixelTree();
+        using (tree)
+        {
+            // Before any layout there is nothing arranged to hit-test.
+            var early = Assert.Throws<PrismException>(() => tree.PointerMove(1, 1, out _));
+            Assert.Equal(PrismStatus.State, early.Status);
+
+            tree.LayoutPixels(240, 160, PrismTheme.Native);
+            var ra = alpha.Rect;
+            var rb = bravo.Rect;
+            Assert.NotEqual(ra.Y, rb.Y);
+
+            var hit = tree.PointerMove((ushort)(ra.X + ra.Width / 2), (ushort)(ra.Y + ra.Height / 2), out bool changed);
+            Assert.Same(alpha, hit);
+            Assert.True(changed);
+
+            // A second move WITHIN the same control is not a transition — the flag a host branches its
+            // repaint on, and the reason a move stream is cheap.
+            hit = tree.PointerMove((ushort)(ra.X + ra.Width / 2 + 1), (ushort)(ra.Y + ra.Height / 2), out changed);
+            Assert.Same(alpha, hit);
+            Assert.False(changed);
+
+            hit = tree.PointerMove((ushort)(rb.X + rb.Width / 2), (ushort)(rb.Y + rb.Height / 2), out changed);
+            Assert.Same(bravo, hit);
+            Assert.True(changed);
+
+            // Off the tree: a transition to nothing, then no further transitions out there.
+            Assert.Null(tree.PointerMove(60000, 60000, out changed));
+            Assert.True(changed);
+            Assert.Null(tree.PointerMove(60001, 60001, out changed));
+            Assert.False(changed);
+        }
+    }
+
+    [Fact]
+    public void Pointer_move_dirties_the_surface_on_a_transition_and_invokes_nothing()
+    {
+        var (tree, alpha, _) = BuildPixelTree();
+        using (tree)
+        {
+            int clicks = 0;
+            alpha.Clicked += _ => clicks++;
+
+            tree.LayoutPixels(240, 160, PrismTheme.Native);
+            Assert.False(tree.FramePixels()); // settle
+
+            var r = alpha.Rect;
+            ushort cx = (ushort)(r.X + r.Width / 2);
+            ushort cy = (ushort)(r.Y + r.Height / 2);
+
+            tree.PointerMove(cx, cy, out bool changed);
+            Assert.True(changed);
+            Assert.True(tree.FramePixels()); // the transition really marked something dirty
+
+            tree.PointerMove((ushort)(cx + 1), cy, out changed);
+            Assert.False(changed);
+            Assert.False(tree.FramePixels()); // …and a non-transition really did not
+
+            // Hovering, however often, invokes nothing; the same coordinate CLICKED does. Without the
+            // second half, "0 clicks" would also hold for a coordinate that never hit the button.
+            for (int i = 0; i < 4; i++)
+            {
+                tree.PointerMove(cx, cy);
+                tree.PointerMove(60000, 60000);
+            }
+
+            Assert.Equal(0, clicks);
+            Assert.Same(alpha, tree.PointerDown(cx, cy));
+            Assert.Equal(1, clicks);
+        }
+    }
+
+    [Fact]
+    public void Caller_supplied_palette_and_metrics_reach_the_surface()
+    {
+        var (tree, alpha, _) = BuildPixelTree();
+        using (tree)
+        {
+            // Baseline through the options form with no overrides — identical to the preset call.
+            tree.LayoutPixels(200, 80, new PixelOptions { Theme = PrismTheme.Native });
+            uint presetBg = tree.Pixels().Row(79)[0];
+            ushort presetH = alpha.Rect.Height;
+
+            // A palette of the host's own: 0x00123456 is in no preset, so a seam ignoring Colors cannot
+            // produce it by accident.
+            const uint mine = 0x00123456;
+            tree.LayoutPixels(200, 80, new PixelOptions
+            {
+                Theme = PrismTheme.Native,
+                Colors = [mine, 0x00FFEE00, 0x00FF00FF, 0x00FF0000, 0x0000FFFF, 0x00888888, 0x00CCCCCC, 0x00222222],
+            });
+            Assert.Equal(mine, tree.Pixels().Row(79)[0]);
+            Assert.NotEqual(mine, presetBg);
+
+            // …and it is per-CALL, not latched onto the tree.
+            tree.LayoutPixels(200, 80, new PixelOptions { Theme = PrismTheme.Native });
+            Assert.Equal(presetBg, tree.Pixels().Row(79)[0]);
+
+            // Metrics change the ARRANGED geometry, in the direction the numbers say, and clearing them
+            // restores the preset's exactly.
+            tree.LayoutPixels(300, 160, new PixelOptions
+            {
+                Theme = PrismTheme.Native,
+                Metrics = new PixelMetrics { ControlPad = 12, BevelWidth = 6, ButtonPadV = 10 },
+            });
+            ushort fatH = alpha.Rect.Height;
+            Assert.True(fatH > presetH, $"fat {fatH} should exceed preset {presetH}");
+
+            tree.LayoutPixels(300, 160, new PixelOptions { Theme = PrismTheme.Native });
+            Assert.Equal(presetH, alpha.Rect.Height);
+
+            // DPI rescales the box model; 96 is the reference, so it is a no-op.
+            tree.LayoutPixels(300, 160, new PixelOptions { Theme = PrismTheme.Native, Dpi = 192 });
+            Assert.True(alpha.Rect.Height > presetH);
+            tree.LayoutPixels(300, 160, new PixelOptions { Theme = PrismTheme.Native, Dpi = 96 });
+            Assert.Equal(presetH, alpha.Rect.Height);
+        }
+    }
+
+    [Fact]
+    public void Pixel_options_reject_what_the_library_cannot_honor()
+    {
+        var (tree, _, _) = BuildPixelTree();
+        using (tree)
+        {
+            tree.LayoutPixels(200, 80, new PixelOptions { Theme = PrismTheme.Light });
+
+            // A FontScale past the cap is a status code, never a silent clamp.
+            var over = Assert.Throws<PrismException>(() =>
+                tree.LayoutPixels(200, 80, new PixelOptions { FontScale = 9 }));
+            Assert.Equal(PrismStatus.Arg, over.Status);
+
+            // A Colors array that is not exactly eight roles is caught managed-side, before the boundary.
+            Assert.Throws<ArgumentException>(() =>
+                tree.LayoutPixels(200, 80, new PixelOptions { Colors = [1, 2, 3] }));
+            Assert.Throws<ArgumentNullException>(() => tree.LayoutPixels(200, 80, (PixelOptions)null!));
+
+            // POSITIVE half: the legal maximum is accepted, so the refusals above are about the values.
+            tree.LayoutPixels(200, 80, new PixelOptions
+            {
+                Theme = PrismTheme.Default,
+                Font = PrismFont.Bitmap8x8,
+                FontScale = 4,
+                Dpi = 144,
+                Colors = [0, 1, 2, 3, 4, 5, 6, 7],
+                Metrics = new PixelMetrics(),
+            });
+        }
+    }
+
+    [Fact]
+    public unsafe void PrismPixelOptions_layout_matches_the_header()
+    {
+        // The struct crosses by LAYOUT. The header documents sizeof 72 and prism's own build asserts it;
+        // this is the managed mirror's half of that agreement.
+        Assert.Equal(72, sizeof(PrismPixelOptions));
+    }
+
+    [Fact]
+    public void The_font_selection_is_measured_with()
+    {
+        var tree = new PrismTree();
+        using (tree)
+        {
+            var block = new TextBlock(tree, "MMMM");
+            tree.Root = new StackPanel(tree, Orientation.Vertical, block);
+
+            tree.LayoutPixels(300, 200, new PixelOptions { Font = PrismFont.Bitmap8x16 });
+            ushort tall = block.Rect.Height;
+            tree.LayoutPixels(300, 200, new PixelOptions { Font = PrismFont.Bitmap8x8 });
+            ushort shortH = block.Rect.Height;
+            Assert.True(tall > shortH, $"8x16 {tall} should exceed 8x8 {shortH}");
+
+            // …and font_scale is the size lever a bitmap face has.
+            tree.LayoutPixels(300, 200, new PixelOptions { Font = PrismFont.Bitmap8x8, FontScale = 2 });
+            Assert.True(block.Rect.Height > shortH);
         }
     }
 }

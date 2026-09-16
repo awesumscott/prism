@@ -61,7 +61,17 @@ pub fn hitTest(root: *Control, x: u16, y: u16) ?*Control {
 ///
 /// Usage: `state.hovered = pointerMove(root, x, y, state.hovered);`
 pub fn pointerMove(root: *Control, x: u16, y: u16, prev: ?*Control) ?*Control {
-    const hit = hitTest(root, x, y);
+    return applyHover(hitTest(root, x, y), prev);
+}
+
+/// The TRANSITION half of `pointerMove`, split out so a caller that resolves the hit over a FOREST
+/// rather than one root (the overlay z-stack: `OverlayLayer.pointerMove`, and the C ABI's host-embed
+/// seam through it) applies the identical rule instead of re-deriving it. Given the control under the
+/// pointer and the one currently flagged, move the `hovered` flag and mark BOTH the loser and the
+/// gainer `.visual` dirty; a hit equal to `prev` is a no-op (no re-dirty), which is what makes a
+/// high-rate move stream cost one repaint per TRANSITION rather than one per move. Returns the new
+/// hovered control (feed back as `prev`). Pure apart from the two flag writes; no allocation.
+pub fn applyHover(hit: ?*Control, prev: ?*Control) ?*Control {
     if (hit == prev) return prev; // no transition: nothing to invalidate
     if (prev) |p| {
         p.sem_state.hovered = false;

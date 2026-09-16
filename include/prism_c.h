@@ -106,6 +106,66 @@ enum prism_run_mode { PRISM_MODE_TERMINAL = 0, PRISM_MODE_WINDOW = 1, PRISM_MODE
  * supplied unconditionally, so PRISM_THEME_DEFAULT is a pixel-native BLACK/GREEN program, not a refusal. */
 enum prism_theme { PRISM_THEME_DEFAULT = 0, PRISM_THEME_LIGHT = 1, PRISM_THEME_HIGH_CONTRAST = 2,
                    PRISM_THEME_CLASSIC = 3, PRISM_THEME_NATIVE = 4 };
+/* PrismPixelOptions.font (c-abi.md §9d) -- which BUILT-IN bitmap face the host-embed pixel seam measures
+ * and rasterizes with. Closed, and for a harder reason than prism_theme's set: a prism FontMetrics is
+ * three function pointers plus a glyph table, so it cannot cross a C boundary as data at all; what a
+ * caller names is which of the library's own faces to use. font_scale covers the sizes in between.
+ * (The variable-advance glyph-atlas face is deliberately absent -- it is incompatible with the cell
+ * adapter this seam builds.) */
+enum prism_font { PRISM_FONT_8X16 = 0, PRISM_FONT_8X8 = 1 };
+#define PRISM_MAX_FONT_SCALE 4u      /* PrismPixelOptions.font_scale's cap (pixel_surface.max_font_scale) */
+/* PrismPixelOptions.flags -- which OPTIONAL groups the caller filled in. Explicit bits rather than
+ * sentinel values because every field in both groups has a legitimate zero (0x000000 is black; a 0
+ * border_radius is the square Win9x corner), so "unset" is not expressible in the value. An unknown bit
+ * is PRISM_ERR_ARG, the same rule an unrecognized enum tag gets. */
+#define PRISM_PIXEL_OPT_COLORS  0x01u
+#define PRISM_PIXEL_OPT_METRICS 0x02u
+/* prism_tree_layout_px_opts' caller-supplied theme + metrics (c-abi.md §9d). VERSIONED exactly as
+ * PrismRunOptions is: zero the struct, set struct_size = sizeof(PrismPixelOptions), and the library
+ * rejects a size it does not recognize -- which is what lets the palette, the box model and the font
+ * selection each gain a field later without an ABI break. Holds no pointer and no size_t, so this layout
+ * (and its sizeof, 72) is the same on 32- and 64-bit targets; prism's own build asserts the number.
+ * With flags == 0 it reproduces prism_tree_layout_px(theme) exactly. */
+typedef struct prism_pixel_options {
+    uint32_t struct_size;      /* sizeof(PrismPixelOptions) -- the version */
+    uint32_t flags;            /* PRISM_PIXEL_OPT_* bitset; unknown bits -> PRISM_ERR_ARG */
+    uint8_t  theme;            /* enum prism_theme -- the BASE preset the two groups override */
+    uint8_t  font;             /* enum prism_font */
+    uint8_t  font_scale;       /* integer glyph replication, 1..PRISM_MAX_FONT_SCALE; 0 reads as 1,
+                                  above the cap is PRISM_ERR_ARG (never a silent clamp) */
+    uint8_t  _pad0;
+    uint16_t dpi;              /* 0 => 96 (no scaling); else the BOX metrics below are rescaled per
+                                  field for that density. A bitmap face has no continuous size, so
+                                  glyph scale is font_scale's job -- a DPI-aware host sets both. */
+    uint16_t _pad1;
+    /* PRISM_PIXEL_OPT_COLORS: the eight role colors as 0x00RRGGBB, in enum prism_color_token order:
+       bg, fg, accent, danger, hover, border, bevel_light, bevel_dark. These REPLACE the preset's
+       palette outright: a pixel widget resolves its color by role, so all eight are yours and the
+       preset contributes none. One consequence worth knowing: the eight also become the cell color
+       VOCABULARY for this surface, so a control given an explicit enum prism_color (a TextBlock fg,
+       say) resolves to one of your eight rather than to the dim-ANSI value that name carries
+       elsewhere -- prism_color N maps to colors[N-1]. */
+    uint32_t colors[8];
+    /* PRISM_PIXEL_OPT_METRICS: the native-widget box model, in device pixels at the REFERENCE DPI (96)
+       -- `dpi` above rescales them, so a caller writes ONE set of numbers whatever the display. */
+    uint16_t control_pad;      /* interior padding per side */
+    uint16_t control_gap;      /* gap between siblings in a panel */
+    uint16_t bevel_width;      /* raised/recessed bevel stroke width (2 = the Win9x 3D look, 1 = flat) */
+    uint16_t border_radius;    /* corner radius (0 = square, the classic USER32 look) */
+    uint16_t focus_ring_inset;
+    uint16_t focus_ring_width;
+    uint16_t button_pad_h;     /* extra horizontal padding inside a Button, on top of control_pad */
+    uint16_t button_pad_v;
+    uint16_t checkbox_box_px;  /* checkbox/radio indicator square side */
+    uint16_t scrollbar_thick;  /* scrollbar track width/height */
+    uint8_t  bevel_depth;      /* a MODE (0 = solid edge, 1 = gradient), not a length -- never rescaled */
+    uint8_t  _pad2[3];
+} PrismPixelOptions;
+/* PrismPixelOptions.colors' index order -- core/theme.zig's ColorToken, which PixelTheme.color switches
+ * on; prism's build asserts the two stay in step. */
+enum prism_color_token { PRISM_TOK_BG = 0, PRISM_TOK_FG = 1, PRISM_TOK_ACCENT = 2, PRISM_TOK_DANGER = 3,
+                         PRISM_TOK_HOVER = 4, PRISM_TOK_BORDER = 5, PRISM_TOK_BEVEL_LIGHT = 6,
+                         PRISM_TOK_BEVEL_DARK = 7 };
 /* Semantic state bits (core/control.zig TreeState, packed as wire_sink.zig stateByte). */
 #define PRISM_STATE_DISABLED 0x01u
 #define PRISM_STATE_CHECKED  0x02u
@@ -217,7 +277,15 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 1u  /* major 4: (1, this bump, 01M1TT63N) the HOST-EMBED pixel seam -- four new
+#define PRISM_ABI_MINOR 2u  /* major 4: (2, this bump, 01M2M8MQ7) the pixel seam's remaining two knobs
+                                (c-abi.md §9d) -- prism_tree_pointer_move routes the host's pointer MOVES
+                                (hover: the half of the device that is not a click), and
+                                prism_tree_layout_px_opts takes a VERSIONED PrismPixelOptions so a host
+                                can supply its own palette, box metrics, DPI and font selection instead of
+                                only a preset tag. Two new symbols and one new struct; prism_tree_layout_px
+                                is retained and forwards to the options form, so an ABI-4.1 caller links
+                                and runs unchanged.
+                                (1, 01M1TT63N) the HOST-EMBED pixel seam -- four new
                                 symbols (prism_tree_layout_px / _frame_px / _pixels / _pointer, c-abi.md
                                 §9c) letting a host render prism content into a window IT owns and route
                                 its OWN pointer device. Purely additive: no existing signature, struct or
@@ -770,6 +838,37 @@ int32_t prism_tree_pixels(PrismTree* t, const uint32_t** out_pixels, uint32_t* o
  * first prism_tree_layout_px (nothing is arranged to hit-test). */
 int32_t prism_tree_pointer(PrismTree* t, uint16_t x, uint16_t y, const uint16_t* caps, size_t n,
                            PrismControl** out_hit);
+
+/* ── the pointer half that is not a click, and a caller's own theme (c-abi.md §9d, 01M2M8MQ7) ───── *
+ * Both additive at PRISM_ABI_MINOR 2: an ABI-4.1 caller links and runs against this library unchanged. */
+/* Route a pointer MOVE at (x, y) -- the same PIXEL space and the same forest as prism_tree_pointer
+ * (overlay stack top-down, then the main root). The hit gains the `hovered` semantic state bit, the
+ * control that had it loses it, and BOTH are marked visual-dirty, so the next prism_tree_frame_px
+ * reports painted = 1 and repaints them.
+ * *out_changed (may be NULL) = 1 iff the hovered control CHANGED. That flag, not a coalescing buffer,
+ * is this seam's answer to a host that delivers moves at an arbitrary rate: the route is a hit-test walk
+ * with no allocation and no invoke, and a move WITHIN one control re-dirties nothing -- so N moves over
+ * one control cost ONE repaint, not N. Rate-limiting stays the host's: it owns the loop, its message
+ * pump already coalesces, and prism cannot wake itself to flush a deferred move.
+ * *out_hit (may be NULL) = the control under the point, or NULL on a miss (a tooltip / status-line host
+ * wants it; a host that only repaints passes NULL).
+ * It is a separate export from prism_tree_pointer, not an event-kind tag on it, because the two differ
+ * in argument set and in ENFORCEMENT: a click is cap-checked through invokeAction and takes `caps`, a
+ * move invokes nothing and must not be cap-gated. `caps` is therefore absent here by design.
+ * The previous hover is kept ON THE TREE (a host has nowhere sensible to keep an opaque control identity
+ * between two mouse messages); prism_tree_layout_px/_opts clears it, since a relayout moves every rect
+ * and this seam holds no pointer position to re-resolve against.
+ * PRISM_ERR_STATE before the first prism_tree_layout_px (nothing is arranged to hit-test). */
+int32_t prism_tree_pointer_move(PrismTree* t, uint16_t x, uint16_t y, PrismControl** out_hit,
+                                uint8_t* out_changed);
+/* prism_tree_layout_px with a caller-supplied palette, box metrics, DPI and font instead of a bare
+ * preset tag -- identical in every other respect, and prism_tree_layout_px is implemented AS this call
+ * with a default-filled options value, so the two cannot drift. `opts` is required (PRISM_ERR_NULL).
+ * PRISM_ERR_ARG for an unrecognized struct_size, an unknown flag bit, an unknown theme or font tag, or a
+ * font_scale above PRISM_MAX_FONT_SCALE -- and NOTHING on the tree is written before every one of those
+ * has passed, so a rejected call leaves a surface the host is already blitting exactly as it was. */
+int32_t prism_tree_layout_px_opts(PrismTree* t, PrismControl* root, uint16_t w, uint16_t h,
+                                  const PrismPixelOptions* opts);
 
 /* ── overlay layer (01M1TT62Z) -- float a control subtree ABOVE the main tree, hit-tested first ──── *
  * One layer per tree; a fixed PRISM_MAX_OVERLAYS-deep stack of BORROWED control handles (never freed by

@@ -10,6 +10,65 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 
 ## 2026-09-16
 
+- **The host-embed seam's other two knobs: the pointer half that is not a click, and the caller's own
+  theme** (01M2M8MQ7; `c-abi.md` §9d, `PRISM_ABI_MINOR` 1 → 2, additive — an ABI-4.1 caller links and
+  runs unchanged). The two §9c named and did not cross.
+  - **`prism_tree_pointer_move(t, x, y, &hit, &changed)`** routes a host's MOVES over the same forest a
+    click takes (overlay stack top-down, then the main root) through the new `OverlayLayer.pointerMove`,
+    the layer's hover twin of `pointerDown`. It is a SEPARATE export rather than an event-kind tag on
+    `prism_tree_pointer` because the two differ in arguments and in enforcement, not in a label: a click
+    takes `caps` and fires `invokeAction`, a move invokes nothing and must not be cap-gated, and a
+    click's routing carries an `on_pointer`-ancestor fallback a move has no use for. The library already
+    draws that line (`hit_test.pointerDown`/`pointerMove` are two functions), so the ABI mirrors its own
+    seam; and "the export that can run a caller's handler" stays at exactly one export.
+  - **`*out_changed` is the whole answer to move RATE, and coalescing stays the host's.** prism owns no
+    loop or timer at this seam, so a coalescer would have nothing to flush with; and the expensive thing
+    — the repaint — is already coalesced structurally rather than temporally, since
+    `hit_test.applyHover` (the transition rule, split out of `pointerMove` so the forest router cannot
+    re-derive it differently) dirties nothing when the hit is unchanged. N moves across one control cost
+    one repaint, asserted against `prism_tree_frame_px`'s own `painted` flag in both directions.
+  - **`prev` lives on the tree**, with its handle cached beside it so the no-transition path costs no
+    `controlToHandle` scan. A relayout DROPS the hover, flag included: every rect just moved and this
+    seam holds no pointer position to re-resolve against, and the semantic projection carries that flag,
+    so a stale one is a lie a reader can see.
+  - **`prism_tree_layout_px_opts(t, root, w, h, *PrismPixelOptions)`** takes a caller's own palette, box
+    metrics, DPI and font. VERSIONED (`struct_size` first, §10a) rather than a bare struct, so each of
+    those groups can gain a field later without spending another major bump; no pointer and no `size_t`
+    in it, so the layout and the header's stated `72` hold on every target. `prism_tree_layout_px` is
+    retained and implemented AS this call with a default-filled value — one implementation, asserted
+    byte-identical.
+  - **The palette had to reach the PALETTE, not just the role fields** — the subtlety the tests caught
+    and the reason the first shape was wrong. A `paint` body never reads `PixelTheme`'s role fields: it
+    asks `theme.color(token)` for a cell `Color` and resolves that through `resolveCell`, which routes
+    every named color through the 8-entry `palette` and consults the role fields only for `.default`.
+    Overriding the role fields alone changed the surface clear and not one widget. The crossing remaps
+    the eight tokens onto the eight distinct palette slots (comptime-pinned against `paletteIndex`) and
+    fills them with the caller's colors; the visible consequence — under a caller palette an explicit
+    `prism_color` N resolves to `colors[N-1]` — is stated in the header.
+  - **Font crosses as a selector plus an integer scale, which is forced, not a shortcut.** A prism
+    `FontMetrics` is three function pointers and a glyph table, so it cannot cross as data; a caller
+    names a built-in face (`enum prism_font`) and `pixel_surface.scaledBitmapMetrics` — new, the metrics
+    twin of `BitmapFont.scaled`, monomorphizing `textWidth` on the scaled cell width — supplies the
+    sizes in between. The resolved metrics are stored on the tree and fed to BOTH the pixel
+    `LayoutContext` and the `PixelSurface`, because a measure that disagrees with the draw lays a label
+    out for a size it is not rendered at. `dpi` rescales the box model per field (`scaledFor`), glyph
+    size being `font_scale`'s job.
+  - **Validation before commit:** struct size, unknown flag bits, both enum tags and the font-scale
+    range are checked before the tree's theme/metrics/hover state is touched, so a rejected options
+    struct leaves a surface the host is already blitting exactly as it was — asserted.
+  - **UNVERIFIED, in §9c's own terms:** no window is opened here either, so the blit and a host's real
+    `WM_MOUSEMOVE` coordinates arriving at `prism_tree_pointer_move` are reasoned, never observed
+    (`01M2M8MF59` is the desktop sample that would observe them). Covered: 12 host-unit tests in
+    `cabi_test.zig`, 3 library tests (`OverlayLayer.pointerMove`, two for `scaledBitmapMetrics`) and 6
+    xunit facts, each with its paired negative. Five sabotages in a cold throwaway cache produced five
+    reds: drop the token→palette remap, report every move as a transition, scale the glyph cell without
+    the advance, accept any flag bit, keep the hover across a relayout.
+  - **Found and filed, not silently absorbed:** no pixel `paint` body varies on `sem_state.hovered`
+    (only the CELL render of `Button` does), so under this seam a hover repaints identical output today
+    — the flag is real and read by the semantic projection and `Tooltip`, but the affordance is not
+    painted. It is a visual change to a body Enix's own `prism_windowed.zig` presents through, which
+    this gate cannot cover: `01M2MVMPJ`.
+
 - **The host-embed pixel seam — prism content rendered into a window the HOST owns** (01M1TT63N;
   `c-abi.md` §9c, `PRISM_ABI_MINOR` 0 → 1, purely additive). The third hosting mode, and the one defined
   by the negation of the other two: `prism_tree_run`'s terminal and native-USER32 modes each have prism

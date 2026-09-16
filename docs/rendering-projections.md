@@ -528,8 +528,13 @@ the embedded asset, and kerned proportional advance are built (CHANGELOG 2026-07
 
 ## Known omissions (called out so they're not surprises)
 
-- **No pointer input at all** — no hit-testing, `Rect`-contains, hover, capture, or mouse. Both pixel and
-  native are mouse-first; this is a whole missing input axis (today: keyboard tab via `FocusRing` only).
+- **Pointer input: the POSITIONAL half exists, the STATEFUL half does not.** `input/hit_test.zig` has
+  `Rect`-contains, last-painted-wins hit-testing, cap-checked click routing (`pointerDown` →
+  `invokeAction`) and hover (`pointerMove`, which moves the `hovered` flag and reports the transition);
+  `render/overlay.zig` extends both over the z-stack, and the C ABI hands a host both halves
+  (`prism_tree_pointer` / `prism_tree_pointer_move`, `c-abi.md` §9c/§9d). What is still absent is
+  everything that needs to REMEMBER a pointer between events: capture/drag, a wheel/scroll event, and
+  enter/leave beyond the single `hovered` bit.
 - **No time source** — the scheduler is pull-once-on-dirty; animation/blink/transitions need a frame clock.
 - **Multi-window / multi-surface** — the stack assumes one root/`Surface`; Enix display-server + "agents
   own windows" is inherently multi-window, which a global metric/policy would block (→ thread, don't

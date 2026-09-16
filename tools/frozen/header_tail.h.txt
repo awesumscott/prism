@@ -82,6 +82,37 @@ int32_t prism_tree_pixels(PrismTree* t, const uint32_t** out_pixels, uint32_t* o
 int32_t prism_tree_pointer(PrismTree* t, uint16_t x, uint16_t y, const uint16_t* caps, size_t n,
                            PrismControl** out_hit);
 
+/* ── the pointer half that is not a click, and a caller's own theme (c-abi.md §9d, 01M2M8MQ7) ───── *
+ * Both additive at PRISM_ABI_MINOR 2: an ABI-4.1 caller links and runs against this library unchanged. */
+/* Route a pointer MOVE at (x, y) -- the same PIXEL space and the same forest as prism_tree_pointer
+ * (overlay stack top-down, then the main root). The hit gains the `hovered` semantic state bit, the
+ * control that had it loses it, and BOTH are marked visual-dirty, so the next prism_tree_frame_px
+ * reports painted = 1 and repaints them.
+ * *out_changed (may be NULL) = 1 iff the hovered control CHANGED. That flag, not a coalescing buffer,
+ * is this seam's answer to a host that delivers moves at an arbitrary rate: the route is a hit-test walk
+ * with no allocation and no invoke, and a move WITHIN one control re-dirties nothing -- so N moves over
+ * one control cost ONE repaint, not N. Rate-limiting stays the host's: it owns the loop, its message
+ * pump already coalesces, and prism cannot wake itself to flush a deferred move.
+ * *out_hit (may be NULL) = the control under the point, or NULL on a miss (a tooltip / status-line host
+ * wants it; a host that only repaints passes NULL).
+ * It is a separate export from prism_tree_pointer, not an event-kind tag on it, because the two differ
+ * in argument set and in ENFORCEMENT: a click is cap-checked through invokeAction and takes `caps`, a
+ * move invokes nothing and must not be cap-gated. `caps` is therefore absent here by design.
+ * The previous hover is kept ON THE TREE (a host has nowhere sensible to keep an opaque control identity
+ * between two mouse messages); prism_tree_layout_px/_opts clears it, since a relayout moves every rect
+ * and this seam holds no pointer position to re-resolve against.
+ * PRISM_ERR_STATE before the first prism_tree_layout_px (nothing is arranged to hit-test). */
+int32_t prism_tree_pointer_move(PrismTree* t, uint16_t x, uint16_t y, PrismControl** out_hit,
+                                uint8_t* out_changed);
+/* prism_tree_layout_px with a caller-supplied palette, box metrics, DPI and font instead of a bare
+ * preset tag -- identical in every other respect, and prism_tree_layout_px is implemented AS this call
+ * with a default-filled options value, so the two cannot drift. `opts` is required (PRISM_ERR_NULL).
+ * PRISM_ERR_ARG for an unrecognized struct_size, an unknown flag bit, an unknown theme or font tag, or a
+ * font_scale above PRISM_MAX_FONT_SCALE -- and NOTHING on the tree is written before every one of those
+ * has passed, so a rejected call leaves a surface the host is already blitting exactly as it was. */
+int32_t prism_tree_layout_px_opts(PrismTree* t, PrismControl* root, uint16_t w, uint16_t h,
+                                  const PrismPixelOptions* opts);
+
 /* ── overlay layer (01M1TT62Z) -- float a control subtree ABOVE the main tree, hit-tested first ──── *
  * One layer per tree; a fixed PRISM_MAX_OVERLAYS-deep stack of BORROWED control handles (never freed by
  * the layer). Composited over `surface` after every prism_tree_layout/prism_tree_frame repaint;

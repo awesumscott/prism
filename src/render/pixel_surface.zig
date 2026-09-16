@@ -361,6 +361,48 @@ pub const font8x16_metrics = FontMetrics{
     .font = font8x16,
 };
 
+/// The largest integer replication `scaledBitmapMetrics` will instantiate. Each factor monomorphizes
+/// its own `textWidth` (below), so the set is closed at comptime; 4x of the 8x16 face is a 32x64 cell,
+/// already past any density a 1-bit bitmap face reads well at.
+pub const max_font_scale: u8 = 4;
+
+/// `base` at integer pixel replication `k` — `BitmapFont.scaled`'s FontMetrics twin, and the whole
+/// answer to "make the text bigger" for a bitmap face: there is no higher-resolution asset to switch
+/// to, so the cell is replicated by an integer factor (the same honest magnification `win32.zig`'s
+/// `odFontFor` does for an owner-draw island — integer-only, so glyph edges stay crisp rather than
+/// resampled to mush).
+///
+/// `k <= 1` returns `base` untouched; above `max_font_scale` it clamps. `base` is COMPTIME because
+/// `textWidth` must report the SCALED advance and `fixedTextWidth` monomorphizes on the cell width —
+/// so the scaled instantiation is selected from a comptime table keyed by `base.font.cell_w * k`
+/// rather than smuggling a runtime width through `LayoutContext.text_ctx`.
+///
+/// Only meaningful for a FIXED-CELL bitmap metrics value (`font8x8_metrics` / `font8x16_metrics`); an
+/// atlas metrics value (`glyph_atlas.atlasMetrics`) has per-glyph advances and is rejected at compile
+/// time by the assert below rather than silently measured as if it were fixed-cell.
+pub fn scaledBitmapMetrics(comptime base: FontMetrics, k: u8) FontMetrics {
+    comptime {
+        if (base.font.cell_w == 0 or base.font.cell_h == 0) @compileError(
+            "scaledBitmapMetrics: base is not a fixed-cell bitmap FontMetrics (zero cell size — an atlas sentinel?)",
+        );
+        if (base.line_height != base.font.cell_h) @compileError(
+            "scaledBitmapMetrics: base.line_height must be the font's cell height for the scaled line height to follow",
+        );
+    }
+    if (k <= 1) return base;
+    const kk = @min(k, max_font_scale);
+    var out = base;
+    inline for (2..max_font_scale + 1) |n_usize| {
+        const n: u8 = @intCast(n_usize);
+        if (kk == n) {
+            out.font = base.font.scaled(n);
+            out.line_height = @as(u16, base.line_height) * @as(u16, n);
+            out.textWidth = fixedTextWidth(@as(u16, base.font.cell_w) * @as(u16, n));
+        }
+    }
+    return out;
+}
+
 /// Build a pixel `LayoutContext` from `FontMetrics`. Thread this into `control.measure()` so
 /// the control tree produces pixel-coordinate desired sizes and arrange rects.
 ///
@@ -2239,6 +2281,67 @@ test "font8x16_metrics: CellAdapter tiles cells at the 16-tall pitch" {
     try testing.expectEqual(red, ps.get(15, 31)); // bottom-right corner of the surface
     // Cell (0,0) is blank → background.
     try testing.expectEqual(@as(Rgba, 0x000000), ps.get(0, 0));
+}
+
+test "scaledBitmapMetrics: every metric scales together -- cell, line height AND the measured advance" {
+    // The failure this is written against is a PARTIAL scale: a bigger glyph cell whose `textWidth`
+    // still reports the 1x advance lays every label out at a third of its drawn width. So all three
+    // are asserted, and against the 1x values (the negative half) rather than against literals alone.
+    const one = font8x16_metrics;
+    const two = scaledBitmapMetrics(font8x16_metrics, 2);
+    try testing.expectEqual(@as(u8, 16), two.font.cell_w); // 8 -> 16
+    try testing.expectEqual(@as(u8, 32), two.font.cell_h); // 16 -> 32
+    try testing.expectEqual(@as(u8, 2), two.font.scale); // the blit replicates
+    try testing.expectEqual(@as(u16, 32), two.line_height);
+    try testing.expectEqual(@as(u16, 2) * one.textWidth(null, "hello"), two.textWidth(null, "hello"));
+    try testing.expectEqual(@as(u16, 80), two.textWidth(null, "hello")); // 5 glyphs x 16 px
+
+    // …and the 1x half: a scale of 0 or 1 is the base value UNCHANGED, not a silently different one.
+    // (`fn` pointers compare by identity, which is exactly the "same instantiation" claim here.)
+    const same = scaledBitmapMetrics(font8x16_metrics, 1);
+    try testing.expectEqual(one.line_height, same.line_height);
+    try testing.expectEqual(one.font.cell_w, same.font.cell_w);
+    try testing.expect(one.textWidth == same.textWidth);
+    try testing.expect(one.textWidth != two.textWidth); // a DIFFERENT monomorphization, not a shared one
+    try testing.expectEqual(one.font.cell_h, scaledBitmapMetrics(font8x16_metrics, 0).font.cell_h);
+
+    // Above the closed set it CLAMPS rather than falling through the table and returning a 1x value
+    // with a scaled cell (the shape a plain `if` chain gets wrong): 255 must land exactly on max.
+    const big = scaledBitmapMetrics(font8x16_metrics, 255);
+    const top = scaledBitmapMetrics(font8x16_metrics, max_font_scale);
+    try testing.expectEqual(top.font.cell_w, big.font.cell_w);
+    try testing.expectEqual(top.line_height, big.line_height);
+    try testing.expect(top.textWidth == big.textWidth);
+    try testing.expectEqual(@as(u16, 16 * max_font_scale), top.line_height);
+
+    // The 8x8 face scales on the same rule (the helper is not hardwired to one base).
+    const small2 = scaledBitmapMetrics(font8x8_metrics, 2);
+    try testing.expectEqual(@as(u16, 16), small2.line_height);
+    try testing.expectEqual(@as(u8, 16), small2.font.cell_w);
+}
+
+test "scaledBitmapMetrics: a scaled face really draws a taller glyph than the 1x face" {
+    // The metric numbers above are a claim about MEASUREMENT; this is the claim about INK. Same glyph,
+    // same origin, two faces: the 2x face must put ink on a row the 1x face never reaches.
+    var ps = try PixelSurface.init(testing.allocator, 32, 64);
+    defer ps.deinit(testing.allocator);
+    ps.theme = &default_pixel_theme;
+
+    const fg: Rgba = 0x00AA00;
+    const bg: Rgba = 0x000000;
+    const one = font8x16_metrics;
+    const two = scaledBitmapMetrics(font8x16_metrics, 2);
+
+    // Row 20 is inside the 2x cell (0..32) and past the 1x cell (0..16).
+    @memset(ps.pixels, bg);
+    one.glyphDraw(ps.pixels, 32, 0, 0, 32, 64, '█', fg, bg, one.font);
+    try testing.expectEqual(fg, ps.get(0, 8)); // 1x DOES ink its own rows
+    try testing.expectEqual(bg, ps.get(0, 20)); // …and cannot reach row 20
+
+    @memset(ps.pixels, bg);
+    two.glyphDraw(ps.pixels, 32, 0, 0, 32, 64, '█', fg, bg, two.font);
+    try testing.expectEqual(fg, ps.get(0, 20)); // the 2x face does
+    try testing.expectEqual(fg, ps.get(12, 20)); // …and is twice as wide, too
 }
 
 // ── PixelPainter + paintControl dispatch (arc S1: the seam + paint-if-present-else-CellAdapter) ───

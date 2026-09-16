@@ -3549,6 +3549,22 @@ fn pxCountNonBg(pixels: [*]const u32, pitch: u32, x: u16, y: u16, w: u16, h: u16
     return n;
 }
 
+/// The RIGHTMOST column of the half-open rect that carries ink, relative to `x` (0 if none does) — the
+/// horizontal twin of `pxCountNonBg`, for a claim about ADVANCE WIDTH. An arranged rect cannot carry
+/// that claim under a stretching panel (every child gets the panel's width whatever the font), so the
+/// drawn extent is what says a wider glyph really is wider.
+fn pxInkRight(pixels: [*]const u32, pitch: u32, x: u16, y: u16, w: u16, h: u16, bg: u32) u32 {
+    var right: u32 = 0;
+    var yy: u32 = y;
+    while (yy < @as(u32, y) + h) : (yy += 1) {
+        var xx: u32 = x;
+        while (xx < @as(u32, x) + w) : (xx += 1) {
+            if (pxAt(pixels, pitch, xx, yy) != bg and xx - x > right) right = xx - x;
+        }
+    }
+    return right;
+}
+
 /// The borrowed buffer descriptor, unwrapped.
 const PxView = struct { pixels: [*]const u32, w: u32, h: u32, pitch: u32 };
 fn pxView(t: ?*PrismTree) !PxView {
@@ -3898,4 +3914,508 @@ test "pixel seam: frame_px is incremental — idle skips, a bound signal change 
     // — which is the half that makes `painted == 1` above mean the surface, not just the flag, moved.
     const ink_after = pxCountNonBg(after.pixels, after.pitch, r2.x, r2.y, r2.w, r2.h, bg);
     try testing.expect(ink_after > ink_before);
+}
+
+// ── the pointer half that is not a click, and a caller's own theme (c-abi.md §9d, 01M2M8MQ7) ────────
+// `prism_tree_pointer_move` + `prism_tree_layout_px_opts`. Same rule as the block above: every probe is
+// asserted in BOTH directions, and every "the seam consulted my value" claim is paired with a case where
+// a seam that IGNORED it would come out differently.
+
+const PRISM_FONT_8X16: u8 = 0;
+const PRISM_FONT_8X8: u8 = 1;
+
+/// A default-filled options value — what `prism_tree_layout_px` itself forwards.
+fn pxOpts(theme: u8) cabi.PrismPixelOptions {
+    return .{ .struct_size = @sizeOf(cabi.PrismPixelOptions), .theme = theme };
+}
+
+/// Is `c` flagged `hovered`? Read through the ABI's OWN observable (the semantic stream's state byte),
+/// not by reaching into the Zig control: the flag is only worth moving if a caller can see it moved.
+fn pxHovered(t: ?*PrismTree, c: ?*PrismControl) !bool {
+    var buf: [512]u8 = undefined;
+    var out_len: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_semantic(t, c, null, 0, &buf, buf.len, &out_len));
+    var rd = prism.SemWireReader.init(buf[0..out_len]);
+    const e = rd.next() orelse return error.EmptyProjection;
+    return e.state.hovered;
+}
+
+test "pointer move: the TRANSITION contract — onto A, within A, onto B, off the tree (01M2M8MQ7)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const a = generated.prism_button_new(t, "Alpha", 5).?;
+    const b = generated.prism_button_new(t, "Bravo", 5).?;
+    const kids = [_]?*PrismControl{ a, b };
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 2).?;
+
+    // NEGATIVE: before any layout_px nothing is arranged, so there is nothing to hit-test.
+    var hit: ?*PrismControl = null;
+    var changed: u8 = 9;
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_tree_pointer_move(t, 1, 1, &hit, &changed));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_pointer_move(null, 1, 1, &hit, &changed));
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 240, 160, PRISM_THEME_NATIVE));
+    const ra = try ctrlRect(a);
+    const rb = try ctrlRect(b);
+    try testing.expect(ra.y != rb.y); // two distinct targets to move between
+
+    // Onto A: a transition, A is the hit, and A carries the flag while B does not.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, ra.x + ra.w / 2, ra.y + ra.h / 2, &hit, &changed));
+    try testing.expectEqual(@as(u8, 1), changed);
+    try testing.expectEqual(a, hit.?);
+    try testing.expect(try pxHovered(t, a));
+    try testing.expect(!(try pxHovered(t, b)));
+
+    // WITHIN A (a different pixel of the same control): NOT a transition — the contract that makes a
+    // high-rate move stream cheap. The hit is still reported, so a tooltip host keeps its target.
+    changed = 9;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, ra.x + ra.w / 2 + 1, ra.y + ra.h / 2, &hit, &changed));
+    try testing.expectEqual(@as(u8, 0), changed);
+    try testing.expectEqual(a, hit.?);
+    try testing.expect(try pxHovered(t, a));
+
+    // Onto B: a transition, and A's flag is CLEARED. Both halves — a router that only ever SET the new
+    // hover would leave every control it ever touched flagged and still pass the positive half.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, rb.x + rb.w / 2, rb.y + rb.h / 2, &hit, &changed));
+    try testing.expectEqual(@as(u8, 1), changed);
+    try testing.expectEqual(b, hit.?);
+    try testing.expect(try pxHovered(t, b));
+    try testing.expect(!(try pxHovered(t, a)));
+
+    // Off the tree entirely: a transition to NOTHING — hit is NULL and no control is left flagged.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, 60000, 60000, &hit, &changed));
+    try testing.expectEqual(@as(u8, 1), changed);
+    try testing.expect(hit == null);
+    try testing.expect(!(try pxHovered(t, a)));
+    try testing.expect(!(try pxHovered(t, b)));
+
+    // …and a second miss is NOT a transition (null == null), so a pointer wandering outside the surface
+    // does not report a change per message.
+    changed = 9;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, 60001, 60001, &hit, &changed));
+    try testing.expectEqual(@as(u8, 0), changed);
+    try testing.expect(hit == null);
+
+    // Both out-params are optional; passing neither is a legal "just move the flag" call.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, ra.x + ra.w / 2, ra.y + ra.h / 2, null, null));
+    try testing.expect(try pxHovered(t, a));
+}
+
+test "pointer move: a transition dirties the surface and a same-control move does NOT (01M2M8MQ7)" {
+    // `changed` is a claim about REPAINTS, so it is asserted against the repaint: frame_px's own
+    // painted flag, which is what a host actually branches on.
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const a = generated.prism_button_new(t, "Alpha", 5).?;
+    const b = generated.prism_button_new(t, "Bravo", 5).?;
+    const kids = [_]?*PrismControl{ a, b };
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 2).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 240, 160, PRISM_THEME_NATIVE));
+    const ra = try ctrlRect(a);
+    const rb = try ctrlRect(b);
+
+    var painted: u8 = 9;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted); // settle: the tree is clean
+
+    // A transition marks BOTH the gainer and (on the second leg) the loser visual-dirty.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, ra.x + ra.w / 2, ra.y + ra.h / 2, null, null));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+
+    // A move WITHIN the same control dirties nothing — N moves over one control cost ONE repaint.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, ra.x + ra.w / 2 + 1, ra.y + ra.h / 2 + 1, null, null));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    try testing.expectEqual(@as(u8, 0), painted);
+
+    // …and crossing to the other control dirties again (so the 0 above is "no transition", not "hover
+    // never dirties anything").
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, rb.x + rb.w / 2, rb.y + rb.h / 2, null, null));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+}
+
+var g_px_move_click: u32 = 0;
+fn pxMoveClickCb(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
+    g_px_move_click += 1;
+}
+
+test "pointer move: hovering INVOKES NOTHING — the enforcement asymmetry that keeps it a separate export (01M2M8MQ7)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const btn = generated.prism_button_new(t, "Fire", 4).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_button_on_click(btn, pxMoveClickCb));
+    const kids = [_]?*PrismControl{btn};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 200, 80, PRISM_THEME_NATIVE));
+    const r = try ctrlRect(btn);
+    const cx = r.x + r.w / 2;
+    const cy = r.y + r.h / 2;
+
+    g_px_move_click = 0;
+    // NEGATIVE: moving over the button — repeatedly, and across a transition each way — runs nothing.
+    var i: u32 = 0;
+    while (i < 5) : (i += 1) {
+        try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, cx, cy, null, null));
+        try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, 60000, 60000, null, null));
+    }
+    try testing.expectEqual(@as(u32, 0), g_px_move_click);
+    // POSITIVE, on the SAME coordinate: the click route does fire it. Without this half, "0 invokes"
+    // would also be satisfied by a coordinate that never hit the button at all.
+    var hit: ?*PrismControl = null;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer(t, cx, cy, null, 0, &hit));
+    try testing.expectEqual(btn, hit.?);
+    try testing.expectEqual(@as(u32, 1), g_px_move_click);
+}
+
+test "pointer move: an overlay entry takes the hover from the main tree, top-down (01M2M8MQ7)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const under = generated.prism_button_new(t, "Under", 5).?;
+    const kids = [_]?*PrismControl{under};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    const over = generated.prism_button_new(t, "Over", 4).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 240, 160, PRISM_THEME_NATIVE));
+
+    const ru = try ctrlRect(under);
+    const cx = ru.x + ru.w / 2;
+    const cy = ru.y + ru.h / 2;
+
+    // BEFORE the push, that coordinate hovers the main tree's button.
+    var hit: ?*PrismControl = null;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, cx, cy, &hit, null));
+    try testing.expectEqual(under, hit.?);
+
+    // Float an entry over exactly that point; the same coordinate now hovers the ENTRY, and the main
+    // tree's control loses the flag — the same top-down order prism_tree_pointer routes clicks in.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_push(t, over, ru.x, ru.y, ru.w, ru.h));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, null)); // composite: entries get arranged
+    var changed: u8 = 9;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, cx, cy, &hit, &changed));
+    try testing.expectEqual(@as(u8, 1), changed);
+    try testing.expectEqual(over, hit.?);
+    try testing.expect(!(try pxHovered(t, under)));
+
+    // Pop it and the hover falls back through to the main tree — so the entry CLAIMED the point rather
+    // than the coordinate simply having stopped hitting anything.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_pop(t));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, null));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, cx, cy, &hit, &changed));
+    try testing.expectEqual(@as(u8, 1), changed);
+    try testing.expectEqual(under, hit.?);
+}
+
+test "pointer move: a relayout DROPS the routed hover, flag and all (01M2M8MQ7)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const btn = generated.prism_button_new(t, "Hover", 5).?;
+    const kids = [_]?*PrismControl{btn};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 200, 80, PRISM_THEME_NATIVE));
+    const r = try ctrlRect(btn);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, r.x + r.w / 2, r.y + r.h / 2, null, null));
+    try testing.expect(try pxHovered(t, btn)); // POSITIVE: it really was hovered first
+
+    // A resize moves every rect and this seam keeps no pointer position, so the hover is dropped —
+    // the FLAG too, or the semantic projection would keep claiming a pointer is over it.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 320, 140, PRISM_THEME_NATIVE));
+    try testing.expect(!(try pxHovered(t, btn)));
+
+    // …and the dropped `prev` is really dropped: the next move onto the same control reports a
+    // TRANSITION (a stale prev would report 0 and leave the flag off forever).
+    var changed: u8 = 9;
+    const r2 = try ctrlRect(btn);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, r2.x + r2.w / 2, r2.y + r2.h / 2, null, &changed));
+    try testing.expectEqual(@as(u8, 1), changed);
+    try testing.expect(try pxHovered(t, btn));
+}
+
+test "layout_px_opts: a caller's OWN palette replaces the preset's, per role (01M2M8MQ7)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const btn = generated.prism_button_new(t, "Themed", 6).?;
+    const kids = [_]?*PrismControl{btn};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+
+    // Baseline: the NATIVE preset through the options form with no overrides — the background is the
+    // preset's, derived the way the library derives it (a literal here would pass on an ignored theme).
+    const W: u16 = 96;
+    const H: u16 = 48;
+    var o = pxOpts(PRISM_THEME_NATIVE);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, W, H, &o));
+    const preset = try pxView(t);
+    const preset_bg = pxBgOf(prism.theme.native);
+    try testing.expectEqual(preset_bg, pxAt(preset.pixels, preset.pitch, 0, preset.h - 1));
+
+    // Now a palette of the caller's own. `0x00123456` is nothing any preset contains, so a seam that
+    // ignored `colors` cannot accidentally produce it.
+    const MINE: u32 = 0x00123456;
+    o.flags = cabi.PRISM_PIXEL_OPT_COLORS;
+    o.colors = .{ MINE, 0x00FFEE00, 0x00FF00FF, 0x00FF0000, 0x0000FFFF, 0x00888888, 0x00CCCCCC, 0x00222222 };
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, W, H, &o));
+    const mine = try pxView(t);
+    try testing.expectEqual(MINE, pxAt(mine.pixels, mine.pitch, 0, mine.h - 1));
+    try testing.expect(MINE != preset_bg); // the two halves really differ
+    // COPY the frame out: `prism_tree_pixels` borrows ONE buffer that the next layout repaints IN
+    // PLACE, so two views taken across a relayout are the same memory and comparing them compares a
+    // frame with itself (a check that can only come out equal — debugging.md rule 5).
+    var themed_copy: [@as(usize, W) * @as(usize, H)]u32 = undefined;
+    @memcpy(&themed_copy, mine.pixels[0..themed_copy.len]);
+    const r = try ctrlRect(btn);
+
+    // The override is per-CALL, not sticky: clearing the flag returns the preset's palette. (A seam that
+    // latched the caller's colors onto the tree would pass every check above and fail here.)
+    o.flags = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, W, H, &o));
+    const back = try pxView(t);
+    try testing.expectEqual(preset_bg, pxAt(back.pixels, back.pitch, 0, back.h - 1));
+
+    // A non-`bg` ROLE is consulted too — and named precisely, not merely "something differs". The
+    // button's top-left corner sits on both the top and the left bevel band, so it is the LIT edge,
+    // which resolves through the `bevel_light` role (index 6). That is the assertion that would have
+    // caught a palette reaching only the surface clear: overriding the PixelTheme's role fields alone
+    // leaves this pixel at the preset's 0xAAAAAA, because a paint body resolves by cell color through
+    // the 8-entry palette, not from those fields.
+    const BEVEL_LIGHT = o.colors[6];
+    try testing.expectEqual(BEVEL_LIGHT, themed_copy[@as(usize, r.y) * W + r.x]);
+    // …and the preset's own lit edge is a DIFFERENT value, restored once the flag is cleared.
+    const preset_lit = pxAt(back.pixels, back.pitch, r.x, r.y);
+    try testing.expect(preset_lit != BEVEL_LIGHT);
+    try testing.expectEqual(prism.pixel_surface.default_palette[7], preset_lit); // native's bevel_light = white
+}
+
+test "layout_px_opts: caller metrics and DPI change the ARRANGED geometry, not just the paint (01M2M8MQ7)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const btn = generated.prism_button_new(t, "Metrics", 7).?;
+    const kids = [_]?*PrismControl{btn};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+
+    var o = pxOpts(PRISM_THEME_NATIVE);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 300, 160, &o));
+    const base = try ctrlRect(btn);
+    try testing.expect(base.h > 0);
+
+    // A FATTER box model: a control's native height is bevel + pad inclusive, so a button measured
+    // against these is taller than the preset's.
+    o.flags = cabi.PRISM_PIXEL_OPT_METRICS;
+    o.control_pad = 12;
+    o.control_gap = 4;
+    o.bevel_width = 6;
+    o.button_pad_v = 10;
+    o.button_pad_h = 10;
+    o.checkbox_box_px = 13;
+    o.scrollbar_thick = 16;
+    o.focus_ring_inset = 1;
+    o.focus_ring_width = 2;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 300, 160, &o));
+    const fat = try ctrlRect(btn);
+    try testing.expect(fat.h > base.h);
+
+    // …and a THINNER one is shorter than the fat one — the direction follows the numbers rather than
+    // "any override makes it bigger".
+    o.control_pad = 0;
+    o.bevel_width = 1;
+    o.button_pad_v = 0;
+    o.button_pad_h = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 300, 160, &o));
+    const thin = try ctrlRect(btn);
+    try testing.expect(thin.h < fat.h);
+
+    // Clearing the flag restores the preset's geometry exactly (per-call, not latched).
+    o.flags = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 300, 160, &o));
+    try testing.expectEqual(base.h, (try ctrlRect(btn)).h);
+
+    // DPI rescales the box model per field. 192 dpi (2x) is taller than the unscaled default…
+    o.dpi = 192;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 300, 160, &o));
+    const hidpi = try ctrlRect(btn);
+    try testing.expect(hidpi.h > base.h);
+    // …while 96 — the reference density — is IDENTICAL to leaving it 0, which is the half that says the
+    // scale is a real per-field rescale and not "any nonzero dpi inflates something".
+    o.dpi = 96;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 300, 160, &o));
+    try testing.expectEqual(base.h, (try ctrlRect(btn)).h);
+}
+
+test "layout_px_opts: the font selection is measured AND drawn with (01M2M8MQ7)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const tb = generated.prism_textblock_new(t, "MMMM", 4).?;
+    const kids = [_]?*PrismControl{tb};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+
+    // 8x16 (the seam's default face) vs 8x8: same advance, DOUBLE the line height.
+    var o = pxOpts(PRISM_THEME_NATIVE);
+    o.font = PRISM_FONT_8X16;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 300, 200, &o));
+    const tall = try ctrlRect(tb);
+    o.font = PRISM_FONT_8X8;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 300, 200, &o));
+    const short = try ctrlRect(tb);
+    try testing.expect(tall.h > short.h); // the LINE metric follows the face
+    // (Width is deliberately NOT asserted from the arranged rect: a StackPanel stretches every child to
+    // the panel's width, so `rect.w` is the panel's number whatever the font — an equality there would
+    // hold for a seam that ignored the face entirely. The ADVANCE claim is made below, from the ink.)
+
+    // font_scale is the size lever a bitmap face HAS: 2x grows the measured line…
+    o.font = PRISM_FONT_8X8;
+    o.font_scale = 2;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 300, 200, &o));
+    const scaled = try ctrlRect(tb);
+    try testing.expect(scaled.h > short.h);
+
+    // …and the INK follows the measurement, not just the rect: a 2x face puts more non-background
+    // pixels inside the control, and puts them FURTHER RIGHT (the advance really doubled). A partially
+    // scaled FontMetrics — a bigger box laid out around 1x glyphs — fails exactly these two.
+    const bg = pxBgOf(prism.theme.native);
+    const v2 = try pxView(t);
+    const ink2 = pxCountNonBg(v2.pixels, v2.pitch, scaled.x, scaled.y, scaled.w, scaled.h, bg);
+    const right2 = pxInkRight(v2.pixels, v2.pitch, scaled.x, scaled.y, scaled.w, scaled.h, bg);
+    o.font_scale = 1;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 300, 200, &o));
+    const r1 = try ctrlRect(tb);
+    const v1 = try pxView(t);
+    const ink1 = pxCountNonBg(v1.pixels, v1.pitch, r1.x, r1.y, r1.w, r1.h, bg);
+    const right1 = pxInkRight(v1.pixels, v1.pitch, r1.x, r1.y, r1.w, r1.h, bg);
+    try testing.expect(ink1 > 0); // the 1x face drew SOMETHING (so the comparison is between two draws)
+    try testing.expect(ink2 > ink1);
+    try testing.expect(right2 > right1);
+}
+
+test "layout_px_opts: every rejectable field is a status code, and a rejection writes NOTHING (01M2M8MQ7)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const btn = generated.prism_button_new(t, "Guard", 5).?;
+    const kids = [_]?*PrismControl{btn};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+
+    // Establish a surface to protect: LIGHT, so a rejected call that half-applied a DEFAULT-based
+    // options struct would be visible as a changed background.
+    var o = pxOpts(PRISM_THEME_LIGHT);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 200, 80, &o));
+    const light_bg = pxBgOf(prism.theme.light);
+    const v0 = try pxView(t);
+    try testing.expectEqual(light_bg, pxAt(v0.pixels, v0.pitch, 0, v0.h - 1));
+    const geom0 = try ctrlRect(btn);
+
+    // A required pointer.
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_layout_px_opts(t, panel, 200, 80, null));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_layout_px_opts(null, panel, 200, 80, &o));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_layout_px_opts(t, null, 200, 80, &o));
+
+    // An unrecognized struct_size — §10a's whole mechanism. BOTH directions: too small AND too large,
+    // because a `<` check and an `==` check differ exactly there.
+    var bad = pxOpts(PRISM_THEME_DEFAULT);
+    bad.struct_size = @sizeOf(cabi.PrismPixelOptions) - 4;
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_layout_px_opts(t, panel, 200, 80, &bad));
+    bad.struct_size = @sizeOf(cabi.PrismPixelOptions) + 4;
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_layout_px_opts(t, panel, 200, 80, &bad));
+    bad.struct_size = 0;
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_layout_px_opts(t, panel, 200, 80, &bad));
+
+    // An unknown flag bit: a caller asking for a group this library does not implement is told so.
+    bad = pxOpts(PRISM_THEME_DEFAULT);
+    bad.flags = 0x80000000;
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_layout_px_opts(t, panel, 200, 80, &bad));
+    bad.flags = cabi.PRISM_PIXEL_OPT_COLORS | 0x04;
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_layout_px_opts(t, panel, 200, 80, &bad));
+
+    // Unknown tags, and an out-of-range font scale (rejected, never silently clamped).
+    bad = pxOpts(99);
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_layout_px_opts(t, panel, 200, 80, &bad));
+    bad = pxOpts(PRISM_THEME_DEFAULT);
+    bad.font = 99;
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_layout_px_opts(t, panel, 200, 80, &bad));
+    bad = pxOpts(PRISM_THEME_DEFAULT);
+    bad.font_scale = prism.pixel_surface.max_font_scale + 1;
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_layout_px_opts(t, panel, 200, 80, &bad));
+    // …and a zero extent, the check the preset form already had.
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_layout_px_opts(t, panel, 0, 80, &o));
+
+    // THE POINT OF THE BLOCK: after all of those refusals the surface a host is blitting is untouched —
+    // same palette, same geometry. Validation-before-commit, not validation-as-you-go.
+    const v1 = try pxView(t);
+    try testing.expectEqual(light_bg, pxAt(v1.pixels, v1.pitch, 0, v1.h - 1));
+    try testing.expectEqual(geom0.h, (try ctrlRect(btn)).h);
+
+    // POSITIVE closing half: every one of those fields at a LEGAL value is accepted, so the rejections
+    // above are about the values and not about the export refusing work in general.
+    var good = pxOpts(PRISM_THEME_DEFAULT);
+    good.flags = cabi.PRISM_PIXEL_OPT_COLORS | cabi.PRISM_PIXEL_OPT_METRICS;
+    good.font = PRISM_FONT_8X8;
+    good.font_scale = prism.pixel_surface.max_font_scale;
+    good.dpi = 144;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 200, 80, &good));
+}
+
+test "layout_px_opts: prism_tree_layout_px IS this call with defaults — byte-identical output (01M2M8MQ7)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+
+    const btn = generated.prism_button_new(t, "Same", 4).?;
+    const kids = [_]?*PrismControl{btn};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    const W: u16 = 64;
+    const H: u16 = 32;
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, W, H, PRISM_THEME_LIGHT));
+    var via_tag: [@as(usize, W) * @as(usize, H)]u32 = undefined;
+    const a = try pxView(t);
+    @memcpy(&via_tag, a.pixels[0..via_tag.len]);
+
+    const o = pxOpts(PRISM_THEME_LIGHT);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, W, H, &o));
+    const b = try pxView(t);
+    try testing.expectEqualSlices(u32, &via_tag, b.pixels[0..via_tag.len]);
+
+    // The negative half: a DIFFERENT preset through the same options form is NOT byte-identical, so the
+    // equality above is a real agreement and not two calls that both ignored their theme.
+    const d = pxOpts(PRISM_THEME_DEFAULT);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, W, H, &d));
+    const c = try pxView(t);
+    try testing.expect(!std.mem.eql(u32, &via_tag, c.pixels[0..via_tag.len]));
+}
+
+test "cabi: PrismPixelOptions' layout is the one prism_c.h documents (01M2M8MQ7)" {
+    // The struct crosses the boundary by LAYOUT, and the header states a size a C caller writes into
+    // `struct_size`. The comptime assert in cabi.zig pins the size; this pins the OFFSETS a hand-written
+    // C or C# mirror has to reproduce, and the header's stated number against the real one.
+    const P = cabi.PrismPixelOptions;
+    try testing.expectEqual(@as(usize, 72), @sizeOf(P));
+    try testing.expectEqual(@as(usize, 0), @offsetOf(P, "struct_size"));
+    try testing.expectEqual(@as(usize, 4), @offsetOf(P, "flags"));
+    try testing.expectEqual(@as(usize, 8), @offsetOf(P, "theme"));
+    try testing.expectEqual(@as(usize, 9), @offsetOf(P, "font"));
+    try testing.expectEqual(@as(usize, 10), @offsetOf(P, "font_scale"));
+    try testing.expectEqual(@as(usize, 12), @offsetOf(P, "dpi"));
+    try testing.expectEqual(@as(usize, 16), @offsetOf(P, "colors"));
+    try testing.expectEqual(@as(usize, 48), @offsetOf(P, "control_pad"));
+    try testing.expectEqual(@as(usize, 68), @offsetOf(P, "bevel_depth"));
+
+    // The header's own `sizeof(PrismPixelOptions) == 72` claim, read out of the committed header rather
+    // than restated here (the same embed the ABI-version agreement test reads).
+    const header = @embedFile("prism_c_h");
+    try testing.expect(std.mem.indexOf(u8, header, "its sizeof, 72) is the same on 32- and 64-bit targets") != null);
+    try testing.expectEqual(@as(u32, prism.pixel_surface.max_font_scale), try headerDefine(header, "PRISM_MAX_FONT_SCALE"));
 }

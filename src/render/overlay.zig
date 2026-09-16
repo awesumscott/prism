@@ -267,6 +267,20 @@ pub const OverlayLayer = struct {
         @import("../semantic/semantic.zig").invokeAction(hit, .invoke, caps) catch {};
         return hit;
     }
+
+    /// Route a pointer MOVE over the forest: resolve the hit overlays-first (falling through to
+    /// `mainRoot`), then apply `hit_test.applyHover`'s one transition rule. Returns the new hovered
+    /// control — thread it back as `prev`, exactly as `hit_test.pointerMove`'s single-root form.
+    ///
+    /// It takes `mainRoot` where `pointerDown` above does NOT, and the asymmetry is the routing, not an
+    /// oversight: a DOWN that misses every overlay still has to be *routed* by the main tree, and that
+    /// route is richer than a hit (the `on_pointer` ancestor fallback `hit_test.pointerDown` captures on
+    /// its own descent), so the caller does the fall-through with the function that owns it. A MOVE has
+    /// no routing at all — only a hit — so the combined hit-test IS the whole job, and splitting it in
+    /// two would let the two halves disagree about which control the pointer is over.
+    pub fn pointerMove(self: *const OverlayLayer, mainRoot: *Control, x: u16, y: u16, prev: ?*Control) ?*Control {
+        return hit_test.applyHover(self.hitTestCombined(mainRoot, x, y), prev);
+    }
 };
 
 /// What a run loop does with one decoded key.
@@ -459,6 +473,60 @@ test "OverlayLayer.pointerDown: routes a click through the cap-checked invoke" {
     try testing.expectEqual(@as(u32, 1), overlay_invoke_count);
     // A miss routes nothing.
     try testing.expectEqual(@as(?*Control, null), layer.pointerDown(11, 3, .{ .held = &.{ADMIN} }));
+}
+
+test "OverlayLayer.pointerMove: hover crosses the z-stack -- an entry takes it FROM the main tree and gives it back" {
+    // The main tree's button and an overlay entry over PART of its row, so one move sequence walks
+    // main -> overlay -> main and each leg is asserted in BOTH directions (the flag that gained it AND
+    // the flag that lost it): a router that only ever set the new hover would pass a one-sided check.
+    var main_btn = Button.init("main", &.{.{ .verb = .invoke }});
+    var root = StackPanel.init(&.{&main_btn.control});
+    _ = root.control.measure(.{ .w = 12, .h = 3 }, core.layout.cell);
+    root.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 3 });
+
+    var over = TextBlock.init("over");
+    var layer = OverlayLayer{};
+    _ = try layer.push(&over.control, .{ .x = 0, .y = 0, .w = 4, .h = 1 }, null);
+    var s = try Surface.init(testing.allocator, 12, 3);
+    defer s.deinit(testing.allocator);
+    layer.render(&s, core.layout.cell); // entries arranged -- hitTest needs absolute child rects
+
+    const row = main_btn.control.rect.y;
+    try testing.expect(main_btn.control.rect.contains(6, row)); // a main-tree-only column exists
+
+    // Leg 1: onto the MAIN tree (the point misses every entry) -- the overlay does not swallow it.
+    var hov = layer.pointerMove(&root.control, 6, row, null);
+    try testing.expectEqual(&main_btn.control, hov.?);
+    try testing.expect(main_btn.control.sem_state.hovered);
+    try testing.expect(!over.control.sem_state.hovered);
+
+    // Leg 2: onto the OVERLAY -- it takes the hover, and the main tree's flag is CLEARED.
+    hov = layer.pointerMove(&root.control, 0, 0, hov);
+    try testing.expectEqual(&over.control, hov.?);
+    try testing.expect(over.control.sem_state.hovered);
+    try testing.expect(!main_btn.control.sem_state.hovered); // the losing half
+
+    // Leg 3: the SAME point again -- no transition, and (the part that matters for a move stream) the
+    // entry is not re-dirtied.
+    over.control.needs_render = false;
+    hov = layer.pointerMove(&root.control, 0, 0, hov);
+    try testing.expectEqual(&over.control, hov.?);
+    try testing.expect(!over.control.needs_render);
+
+    // Leg 4: back onto the main tree -- the entry gives the hover back, and both flags flip again.
+    hov = layer.pointerMove(&root.control, 6, row, hov);
+    try testing.expectEqual(&main_btn.control, hov.?);
+    try testing.expect(main_btn.control.sem_state.hovered);
+    try testing.expect(!over.control.sem_state.hovered);
+
+    // Leg 5: off everything -- the hover clears entirely (null, not "stuck on the last control").
+    // The point is outside the ROOT's own rect too, not merely off every child: a point inside the
+    // panel would hit the panel itself (a structural group absorbs), which is a hover, not a miss.
+    try testing.expect(!root.control.rect.contains(11, 9));
+    hov = layer.pointerMove(&root.control, 11, 9, hov);
+    try testing.expectEqual(@as(?*Control, null), hov);
+    try testing.expect(!main_btn.control.sem_state.hovered);
+    try testing.expect(!over.control.sem_state.hovered);
 }
 
 test "OverlayLayer: changedSince is PER CONSUMER -- one consumer seeing a change never hides it from another (01M28T85G RISK 10)" {

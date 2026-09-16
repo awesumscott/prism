@@ -64,6 +64,75 @@ public enum PrismTheme : byte
     Native = 4,
 }
 
+/// <summary>Mirrors prism_c.h's `enum prism_font` — which BUILT-IN bitmap face the host-embed pixel
+/// seam measures and rasterizes with (<see cref="PixelOptions.Font"/>, c-abi.md §9d). A prism
+/// FontMetrics is function pointers plus a glyph table, so a caller names a face rather than supplying
+/// one; <see cref="PixelOptions.FontScale"/> covers the sizes in between.</summary>
+public enum PrismFont : byte
+{
+    /// <summary>8×16 — the seam's default face.</summary>
+    Bitmap8x16 = 0,
+
+    /// <summary>8×8 — same advance, half the line height.</summary>
+    Bitmap8x8 = 1,
+}
+
+/// <summary>A host's own palette, box metrics, DPI and font for <see cref="PrismTree.LayoutPixels(ushort,
+/// ushort, PixelOptions)"/> (prism_c.h's PrismPixelOptions, c-abi.md §9d) — what an embedding app uses to
+/// make a prism surface match the chrome around it. Every property is optional: with none set this is
+/// exactly <c>LayoutPixels(w, h, theme)</c>.</summary>
+public sealed class PixelOptions
+{
+    /// <summary>The BASE preset. Supplies the palette and box metrics the two overrides replace.</summary>
+    public PrismTheme Theme { get; init; } = PrismTheme.Native;
+
+    /// <summary>The eight role colors as 0x00RRGGBB, in the order bg, fg, accent, danger, hover, border,
+    /// bevelLight, bevelDark. Null (the default) keeps the preset's. A non-null array must have exactly
+    /// eight entries. These replace the preset's palette outright — and become the cell color vocabulary
+    /// for this surface too, so a control given an explicit <see cref="Color"/> N resolves to
+    /// Colors[N-1] rather than to the dim-ANSI value that name carries elsewhere.</summary>
+    public uint[]? Colors { get; init; }
+
+    /// <summary>The native-widget box model in device pixels at the REFERENCE density (96 dpi) — <see
+    /// cref="Dpi"/> rescales it, so you write one set of numbers whatever the display. Null keeps the
+    /// preset's.</summary>
+    public PixelMetrics? Metrics { get; init; }
+
+    /// <summary>The display's DPI. 0 (the default) means 96 — no scaling. Scales the BOX MODEL; a bitmap
+    /// face has no continuous size, so glyph scale is <see cref="FontScale"/>'s job and a DPI-aware host
+    /// sets both.</summary>
+    public ushort Dpi { get; init; }
+
+    public PrismFont Font { get; init; } = PrismFont.Bitmap8x16;
+
+    /// <summary>Integer glyph replication, 1..4 (prism_c.h's PRISM_MAX_FONT_SCALE); 0 reads as 1. Above
+    /// the cap throws <see cref="PrismStatus.Arg"/> — never a silent clamp.</summary>
+    public byte FontScale { get; init; }
+}
+
+/// <summary>The dimensional half of a <see cref="PixelOptions"/> — prism_c.h's PrismPixelOptions box-model
+/// fields, at the reference density (96 dpi). Defaults are the Win9x/USER32 literals prism itself uses.</summary>
+public sealed class PixelMetrics
+{
+    public ushort ControlPad { get; init; } = 4;
+    public ushort ControlGap { get; init; } = 4;
+
+    /// <summary>Bevel stroke width: 2 is the Win9x 3D look, 1 is flat/modern.</summary>
+    public ushort BevelWidth { get; init; } = 2;
+
+    /// <summary>A MODE (0 = solid edge, 1 = gradient), not a length — never rescaled by Dpi.</summary>
+    public byte BevelDepth { get; init; }
+
+    /// <summary>Corner radius; 0 is the square classic-USER32 corner.</summary>
+    public ushort BorderRadius { get; init; }
+    public ushort FocusRingInset { get; init; } = 1;
+    public ushort FocusRingWidth { get; init; } = 2;
+    public ushort ButtonPadH { get; init; } = 8;
+    public ushort ButtonPadV { get; init; } = 4;
+    public ushort CheckboxBoxPx { get; init; } = 13;
+    public ushort ScrollbarThick { get; init; } = 16;
+}
+
 /// <summary>Key codes for PrismTree.SendKey: a Unicode scalar (&lt;= 0x1FFFFF, else PRISM_ERR_ARG), or
 /// one of prism's routing sentinels (prism_c.h's PRISM_KEY_*). Tab/BackTab/Enter/Esc are now formally
 /// named PRISM_KEY_* defines in the header; Space remains a plain ASCII value (no PRISM_KEY_ name).</summary>

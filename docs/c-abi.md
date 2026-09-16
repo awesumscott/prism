@@ -315,9 +315,10 @@ edges); `prism_tree_overlay_is_empty`/`_top`/`_hit_test` are the read-only primi
 own dismiss/routing POLICY on top of — the layer stays a pure mechanism (`Popup`'s doc comment: outside-
 click/modality is the host's call). `hit_test` is the primitive a host with its OWN pointer source (a
 native message loop) routes atop — and remained the ABI's *only* pointer-shaped export until §9c's
-host-embed seam grew `prism_tree_pointer`, which consults this layer top-down before the main root. The
-DISMISS half is still the host's: `prism_tree_pointer` reporting a NULL hit while the stack is non-empty
-is the outside-click, not a decision about it. Every other control's click equivalent remains
+host-embed seam grew `prism_tree_pointer`, joined by §9d's `prism_tree_pointer_move`; both consult this
+layer top-down before the main root (the move through `OverlayLayer.pointerMove`, the layer's own hover
+twin). The DISMISS half is still the host's: `prism_tree_pointer` reporting a NULL hit while the stack
+is non-empty is the outside-click, not a decision about it. Every other control's click equivalent remains
 `prism_control_invoke`, called directly against a known handle.
 
 Two integration points, not a bolt-on: the headless seam (§9) composites the overlay stack over
@@ -641,8 +642,8 @@ identity; `Theme.pixel` is filled in even for a cell-only preset, because a cell
 `BackendPolicy.resolve` veto every node to `.cell` ("no pixel metrics to paint with") and, with the cell
 buffer blank, paint an empty window. `PRISM_THEME_DEFAULT` therefore yields a pixel-native black/green
 program rather than a refusal — which is `theming.md`'s own ruling that a palette and its dimensional
-metrics are separate choices. A caller-supplied `PixelTheme` would be a descriptor struct wanting
-§10a's versioning; it and the pointer-MOVE/hover half are `01M2M8MQ74`.
+metrics are separate choices. The tag is still the SIMPLE form and still the whole of
+`prism_tree_layout_px`; §9d adds the general one beside it rather than replacing it.
 
 **C#: `PixelBuffer` is a `readonly ref struct`.** The type system carries the borrow rule that a doc
 comment would only describe — a ref struct cannot be stored in a field, captured by a lambda, or used as
@@ -655,6 +656,108 @@ the Windows cross-build, and xunit with no display), so the seam is verified up 
 buffer's contents, the resize, and the pointer route — and the host-side wiring (blit, resize/paint/mouse
 events) and the claimed pixel-format compatibility are unobserved. `01M2M8MF59` is the desktop sample
 that would observe them.
+
+### 9d. The pointer half that is not a click, and the caller's own theme (01M2M8MQ7)
+
+§9c crossed the CLICK and a preset TAG. The two knobs it named and did not cross are here, both additive
+(`PRISM_ABI_MINOR` 1 → 2): `prism_tree_pointer_move(t, x, y, &hit, &changed)` and
+`prism_tree_layout_px_opts(t, root, w, h, *PrismPixelOptions)`.
+
+**Hover is its own export, not an event-kind tag on `prism_tree_pointer`** — because the two differ in
+their ARGUMENTS and in their ENFORCEMENT, not in a label. A click takes `caps` and fires through
+`invokeAction`; a move invokes nothing, so `caps` on it would be a parameter that means nothing and
+invites a host to believe hover is gated. A click's routing also has a step a move has no use for: the
+`on_pointer`-bearing-ancestor fallback `hit_test.pointerDown` captures during its own descent. One
+export with a kind tag would be an export where half the arguments are ignored depending on the tag, and
+§5's "a garbage tag off the boundary is a status code" would then owe a whole kind×argument validation
+matrix. The library already draws this line — `hit_test.pointerDown` and `pointerMove` are two functions,
+and `OverlayLayer` likewise has `pointerDown`, `routeKey` and now `pointerMove` rather than one
+`routeEvent(kind)` — so the ABI mirrors its own seam instead of inventing a merged one. Keeping them
+apart also keeps "the export that can run a caller's handler" at exactly ONE export.
+
+**The KEYS precedent argues the same way, read carefully.** Keys have one export because a key has one
+routing (the topmost entry with an `on_key`, then the `FocusRing`) and one outcome (consumed or not).
+The pointer has two routings that differ at their core — where the target comes from — which is why the
+count differs.
+
+**Coalescing is the host's, and `changed` is prism's whole answer to the rate.** A host that owns the
+loop (§9c's defining property) may deliver a move per mouse message. prism does not buffer them, for a
+structural reason and a cost reason. Structural: this seam is pull-based and prism owns no loop and no
+timer here, so a coalescer would have nothing to flush WITH — the host would have to call again to
+release the pending move, which is the move call it already had. Cost: the route is a hit-test walk with
+no allocation and no invoke; the expensive thing is the REPAINT, and that is already coalesced —
+structurally, by the transition rule rather than temporally by a buffer. `hit_test.applyHover` dirties
+nothing when the hit is unchanged, so N moves across one control produce exactly one dirty control, and
+`*out_changed` hands the host the same fact so it can skip even the `_frame_px` call. A second
+coalescer under a message pump that already coalesces would add latency and nothing else.
+
+**`prev` lives on the tree.** A host has nowhere sensible to keep an opaque control identity between two
+mouse messages, and this seam already owns the per-tree state the pointer route needs (`px_root`,
+`px_area`). Its handle is cached beside it so the no-transition path — the common one in a move stream —
+costs no `controlToHandle` scan, which is what keeps §9a's "not hot" claim about that scan true now that
+a pointer event can arrive per message. A relayout DROPS the hover, flag included: every rect just
+moved and this seam holds no pointer POSITION to re-resolve against, so the alternative is a `hovered`
+flag asserting a control is under a pointer that may now be somewhere else — and the semantic projection
+carries that flag, so a stale one is a lie a reader can see.
+
+**Pixels, unconverted, on both sides — §9c's rule, not a second one.** `prism_tree_pointer_move` takes
+the same client-area coordinate `prism_tree_pointer` does, in the space `prism_tree_layout_px` arranged,
+which is the space `prism_control_rect` reports (§9b's rule extended). Nothing here re-introduces a cell
+number: the seam's cell buffer stays blank for §9c's reason, and hover writes a semantic flag, never a
+cell.
+
+**What hover MOVES and what reads it.** The flag is `sem_state.hovered` — carried by the semantic
+projection (so an agent/AT reader and a C# `SemanticResult` see it), read by `Tooltip`'s show/hide rule,
+and read by the CELL render of `Button`. The pixel `paint` bodies do NOT vary on it yet, so under this
+seam a hover today produces a repaint whose output is identical; making a pixel widget show a hover
+affordance is `01M2MVMPJ`.
+
+**`PrismPixelOptions` is versioned because it is a descriptor, not because it is big.** `struct_size`
+first, `PrismRunOptions`' treatment (§10a): the library rejects a size it does not recognize, which is
+what makes the palette, the box model and the font selection each able to gain a field later without
+spending another major bump. It carries no pointer and no `size_t`, so its layout — and the `72` the
+header states — is the same on 32- and 64-bit targets, and a caller's `struct_size` is comparable across
+both. `prism_tree_layout_px` is RETAINED and implemented AS this call with a default-filled value, so
+the preset form and the options form cannot drift into two behaviours.
+
+**A caller's eight ROLE colors have to reach the palette, not just the role fields — which is the whole
+subtlety.** A `paint` body does not read `PixelTheme`'s role fields: it asks `theme.color(token)` for a
+cell `Color` and resolves THAT through `PixelTheme.resolveCell`, which sends every named color through
+the 8-entry `palette` and consults the role fields only for `.default`. So overriding the role fields
+alone changes the surface clear and reaches not one widget — a caller-supplied palette that looks
+applied and is not. The crossing therefore remaps the eight tokens onto the eight distinct palette slots
+(`role_cell`, comptime-pinned against `paletteIndex`) and fills those slots with the caller's colors,
+which is what makes eight independently selectable roles expressible at all. Its one visible
+consequence, stated in the header: under a caller palette the cell color VOCABULARY is the caller's
+eight roles too, so a control given an explicit `prism_color` N resolves to `colors[N-1]`.
+
+**Font crosses as a SELECTOR, not a struct, and that is forced.** A prism `FontMetrics` is three
+function pointers plus a glyph table; it cannot cross a C boundary as data. What a caller can name is
+which of the library's own faces to use (`enum prism_font`) plus an integer replication factor
+(`font_scale` → `pixel_surface.scaledBitmapMetrics`, the metrics twin of `BitmapFont.scaled` that
+`win32.zig`'s `odFontFor` already uses for an owner-draw island) — integer-only magnification, because a
+1-bit bitmap face has no continuous size and resampling one is mush. The atlas face is deliberately not
+selectable: it has per-glyph advances and is incompatible with the `CellAdapter` this seam builds
+(`glyph_atlas.atlasMetrics`' own doc comment). The seam stores the resolved metrics on the tree and
+feeds the SAME value to the pixel `LayoutContext` and to the `PixelSurface`, because a measure that
+disagrees with the draw is a label laid out for a size it is not rendered at.
+
+**`dpi` scales the BOX MODEL only, and says so.** `PixelMetrics.scaledFor(dpi)` rescales every length
+per field, the way a DPI-aware `win32.zig` window does; the glyph size is `font_scale`'s job because
+the bitmap face has no continuous size. A host doing DPI properly sets both. A caller therefore writes
+ONE set of reference-DPI (96) numbers whatever the display.
+
+**Validation happens BEFORE anything is written.** Struct size, unknown flag bits, both enum tags and
+the font-scale range are all checked first; only then is the tree's theme/metrics/hover state touched.
+A rejected options struct leaves a surface the host is already blitting exactly as it was, rather than
+half-reconfigured — the same "stage, then commit" rule `_layout_px`'s buffer reallocation follows.
+
+**What no test on this box reached, in §9c's own terms.** No window is opened here either, so the blit
+and a host's real `WM_MOUSEMOVE` coordinates arriving at `prism_tree_pointer_move` are reasoned, never
+observed; the same `01M2M8MF59` desktop sample is what would observe them. Everything below that — the
+transition contract, the repaint it does and does not cause, the flag as the semantic projection reports
+it, the palette/metrics/DPI/font reaching the painted surface, and every rejection — is asserted in
+`cabi_test.zig` and `PixelSeamTests.cs`.
 
 ### 10. The semantic face crosses too
 
@@ -701,7 +804,8 @@ grammar `streamWellFormed` enforces around it.
 ### 10a. Options structs are versioned; the loop can be ended programmatically
 
 `PrismRunOptions` opens with `struct_size`, so a field can be added without an ABI break (the library
-rejects an unknown size). `prism_abi_version` packs major/minor so an additive release is expressible
+rejects an unknown size) — the treatment every descriptor struct a caller CONFIGURES with gets, which is
+why §9d's `PrismPixelOptions` opens the same way rather than crossing as a bare struct. `prism_abi_version` packs major/minor so an additive release is expressible
 and the C# side gates on major, probing optional symbols for a newer minor. `prism_tree_request_quit`
 lets a program's own "Exit" end `run` — the terminal loop checks a flag each pass, native closes the
 window — because a loop that only a keystroke can end is not a loop an application controls.

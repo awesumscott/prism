@@ -301,6 +301,27 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_tree_pointer(nint t, ushort x, ushort y, ushort* caps, nuint n, nint* out_hit);
 
+    // ── the pointer half that is not a click, and a caller's own theme (c-abi.md §9d, ABI 4.2) ────
+    /// <summary>Route a pointer MOVE: the hit gains the hovered state bit, the control that had it
+    /// loses it, both are marked visual-dirty. *out_changed (may be NULL) = 1 iff the hovered control
+    /// CHANGED; *out_hit (may be NULL) = the control under the point, or NULL on a miss. No caps: a
+    /// move invokes nothing.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_pointer_move(nint t, ushort x, ushort y, nint* out_hit, byte* out_changed);
+
+    /// <summary>prism_tree_layout_px with a caller-supplied palette, box metrics, DPI and font.
+    /// `opts` is required; an unrecognized StructSize is PRISM_ERR_ARG.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_layout_px_opts(nint t, nint root, ushort w, ushort h, PrismPixelOptions* opts);
+
+    /// <summary>PrismPixelOptions.Flags — which optional groups are filled in (prism_c.h's
+    /// PRISM_PIXEL_OPT_*). An unknown bit is PRISM_ERR_ARG.</summary>
+    public const uint PixelOptColors = 0x01u;
+    public const uint PixelOptMetrics = 0x02u;
+
+    /// <summary>prism_c.h's PRISM_MAX_FONT_SCALE — PrismPixelOptions.FontScale's cap.</summary>
+    public const byte MaxFontScale = 4;
+
     // ── overlay layer (01M1TT62Z) — float a control subtree ABOVE the main tree, hit-tested first ─
     [LibraryImport(LibraryName)]
     public static partial int prism_tree_overlay_push(nint t, nint c, ushort x, ushort y, ushort w, ushort h);
@@ -349,4 +370,39 @@ internal unsafe struct PrismRunOptions
     public nuint TitleLen;
     public delegate* unmanaged[Cdecl]<nint, void> OnTick; // prism_tick_fn, may be null; fires on the run thread
     public nint TickUser;
+}
+
+/// <summary>Mirrors prism_c.h's PrismPixelOptions exactly (c-abi.md §9d): field order and types as
+/// declared, natural alignment reproducing the header's offsets (struct_size@0 flags@4 theme@8 font@9
+/// font_scale@10 dpi@12 colors@16 control_pad@48 bevel_depth@68, sizeof 72). It holds no pointer and no
+/// size_t, so that layout is the same on every target — Prism.Tests asserts sizeof == 72 so a silent
+/// alignment divergence fails loud. Zero the struct, then set StructSize = (uint)sizeof(PrismPixelOptions);
+/// the library rejects an unrecognized size with PRISM_ERR_ARG, which is what makes a later field
+/// additive rather than an ABI break.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct PrismPixelOptions
+{
+    public uint StructSize;
+    public uint Flags;           // NativeMethods.PixelOpt* bitset
+    public byte Theme;           // enum prism_theme — the BASE preset
+    public byte Font;            // enum prism_font
+    public byte FontScale;       // 1..NativeMethods.MaxFontScale; 0 reads as 1
+    public byte Pad0;
+    public ushort Dpi;           // 0 => 96 (unscaled)
+    public ushort Pad1;
+    public fixed uint Colors[8]; // 0x00RRGGBB, in ColorToken order
+    public ushort ControlPad;
+    public ushort ControlGap;
+    public ushort BevelWidth;
+    public ushort BorderRadius;
+    public ushort FocusRingInset;
+    public ushort FocusRingWidth;
+    public ushort ButtonPadH;
+    public ushort ButtonPadV;
+    public ushort CheckboxBoxPx;
+    public ushort ScrollbarThick;
+    public byte BevelDepth;      // a MODE (0 = solid, 1 = gradient), never rescaled by Dpi
+    public byte Pad2A;
+    public byte Pad2B;
+    public byte Pad2C;
 }

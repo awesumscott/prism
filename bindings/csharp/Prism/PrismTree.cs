@@ -202,6 +202,50 @@ public sealed class PrismTree : IDisposable
         PrismException.ThrowIfError(NativeMethods.prism_tree_layout_px(Handle, Root.Handle, width, height, (byte)theme));
     }
 
+    /// <summary><see cref="LayoutPixels(ushort, ushort, PrismTheme)"/> with the host's OWN palette, box
+    /// metrics, DPI and font instead of a bare preset (c-abi.md §9d) — identical in every other respect.
+    /// The native options struct is VERSIONED, so a prism release can add a knob here without breaking
+    /// this binding. Throws <see cref="PrismStatus.Arg"/> for an unknown theme/font, a FontScale above 4,
+    /// or a <see cref="PixelOptions.Colors"/> array that is not exactly eight entries.</summary>
+    public unsafe void LayoutPixels(ushort width, ushort height, PixelOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        CheckThread();
+        if (Root is null) throw new InvalidOperationException("PrismTree.Root must be set before LayoutPixels.");
+        if (options.Colors is { } c && c.Length != 8)
+            throw new ArgumentException("PixelOptions.Colors must have exactly 8 entries (one per role).", nameof(options));
+
+        var o = default(PrismPixelOptions);
+        o.StructSize = (uint)sizeof(PrismPixelOptions);
+        o.Theme = (byte)options.Theme;
+        o.Font = (byte)options.Font;
+        o.FontScale = options.FontScale;
+        o.Dpi = options.Dpi;
+        if (options.Colors is { } colors)
+        {
+            o.Flags |= NativeMethods.PixelOptColors;
+            for (int i = 0; i < 8; i++) o.Colors[i] = colors[i];
+        }
+
+        if (options.Metrics is { } m)
+        {
+            o.Flags |= NativeMethods.PixelOptMetrics;
+            o.ControlPad = m.ControlPad;
+            o.ControlGap = m.ControlGap;
+            o.BevelWidth = m.BevelWidth;
+            o.BevelDepth = m.BevelDepth;
+            o.BorderRadius = m.BorderRadius;
+            o.FocusRingInset = m.FocusRingInset;
+            o.FocusRingWidth = m.FocusRingWidth;
+            o.ButtonPadH = m.ButtonPadH;
+            o.ButtonPadV = m.ButtonPadV;
+            o.CheckboxBoxPx = m.CheckboxBoxPx;
+            o.ScrollbarThick = m.ScrollbarThick;
+        }
+
+        PrismException.ThrowIfError(NativeMethods.prism_tree_layout_px_opts(Handle, Root.Handle, width, height, &o));
+    }
+
     /// <summary>One incremental frame over the last <see cref="LayoutPixels"/>'d root — the pixel twin
     /// of <see cref="Frame"/>, and what a host's paint/idle handler calls so a repaint is not a full
     /// relayout. Returns whether anything actually repainted (nothing does if the tree was clean, which
@@ -253,6 +297,34 @@ public sealed class PrismTree : IDisposable
         PrismException.ThrowIfError(status);
         return ControlFromHandle(hit);
     }
+
+    /// <summary>Route a pointer MOVE at (x, y) — the half of the device that is not a click (c-abi.md
+    /// §9d). Same PIXEL space and same forest as <see cref="PointerDown"/>: overlay entries top-down,
+    /// then the main root. The hit gains the hovered state bit, the control that had it loses it, and
+    /// both are marked visual-dirty so the next <see cref="FramePixels"/> repaints them.
+    /// <para><paramref name="changed"/> is true iff the hovered control CHANGED — that flag, not a
+    /// coalescing buffer, is prism's answer to a host delivering moves at an arbitrary rate: the route
+    /// allocates nothing and invokes nothing, and a move WITHIN one control dirties nothing, so N moves
+    /// over one control cost ONE repaint. Rate-limiting stays yours; your message pump already
+    /// coalesces, and prism cannot wake itself to flush a deferred move.</para>
+    /// <para>Returns the control under the point, or null on a miss. No caps parameter: a move invokes
+    /// nothing, so there is nothing to cap-check — which is why this is its own method rather than a
+    /// flag on PointerDown. Throws <see cref="PrismStatus.State"/> before the first LayoutPixels.</para>
+    /// </summary>
+    public unsafe Control? PointerMove(ushort x, ushort y, out bool changed)
+    {
+        CheckThread();
+        nint hit;
+        byte ch;
+        int status = NativeMethods.prism_tree_pointer_move(Handle, x, y, &hit, &ch);
+        PrismException.ThrowIfError(status);
+        changed = ch != 0;
+        return ControlFromHandle(hit);
+    }
+
+    /// <summary><see cref="PointerMove(ushort, ushort, out bool)"/> for a host that only wants the
+    /// hovered target, not the transition flag.</summary>
+    public Control? PointerMove(ushort x, ushort y) => PointerMove(x, y, out _);
 
     // ── overlay layer (01M1TT62Z) — float a control subtree ABOVE the main tree, hit-tested first ──
 

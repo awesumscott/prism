@@ -69,7 +69,14 @@ pub const PRISM_ABI_MAJOR: u32 = 4; // 01M28J533: `prism_tableview_new` gains a 
 // rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
 // `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
-pub const PRISM_ABI_MINOR: u32 = 1; // major 4, minor 1 (01M1TT63N): the HOST-EMBED pixel seam
+pub const PRISM_ABI_MINOR: u32 = 2; // major 4, minor 2 (01M2M8MQ7): the pixel seam's remaining two
+// knobs, both additive (c-abi.md §9d) — `prism_tree_pointer_move` routes the host's pointer MOVES
+// (the half of the device that is not a click) through `OverlayLayer.pointerMove`, and
+// `prism_tree_layout_px_opts` takes a VERSIONED `PrismPixelOptions` (`struct_size` first, §10a) so a
+// host can supply its own palette, its own box metrics, its display's DPI and a font selection
+// instead of only a preset tag. `prism_tree_layout_px` is retained and forwards to it, so an ABI-4.1
+// caller links and runs unchanged.
+// major 4, minor 1 (01M1TT63N): the HOST-EMBED pixel seam
 // (c-abi.md §9c) — `prism_tree_layout_px`/`_frame_px` render the tree into a tree-owned truecolor
 // `PixelSurface`, `prism_tree_pixels` borrows that buffer for a host to blit into a window IT owns, and
 // `prism_tree_pointer` routes the host's OWN pointer device through `hit_test.pointerDown`. Purely
@@ -222,11 +229,95 @@ pub fn checkedEnum(comptime E: type, v: anytype) ?E {
 const RunModeTag = enum(u8) { terminal = 0, window = 1, native = 2, semantic = 3 };
 
 /// `prism_tree_layout_px`'s theme selector (c-abi.md §9c) — the preset whose COLOR identity the
-/// host-embed pixel surface is painted in. The wire tags are the order `theme.presetByName` lists,
-/// and the set is closed on purpose: a caller-supplied `PixelTheme` would be a 9-field struct crossing
-/// the boundary, which wants `PrismRunOptions`' versioned-struct treatment (§10a) rather than a bare
-/// one — `01M2M8MQ74` carries it, together with the pointer-MOVE half this seam also does not cross.
+/// host-embed pixel surface is painted in. The wire tags are the order `theme.presetByName` lists.
+/// Still a closed set, but it is no longer the ONLY way to name a palette: `PrismPixelOptions` (§9d)
+/// takes a preset as its BASE and overrides the eight role colors on top of it.
 const ThemeTag = enum(u8) { default = 0, light = 1, high_contrast = 2, classic = 3, native = 4 };
+
+/// `PrismPixelOptions.font`'s selector — which built-in bitmap face the pixel seam measures and
+/// rasterizes with. Closed, and closed for a reason the theme tag's set is not: a `FontMetrics` is
+/// three FUNCTION POINTERS and a glyph table, not data, so it cannot cross a C boundary as a struct at
+/// all; what a caller can name is which of the library's own faces to use. `font_scale` supplies the
+/// sizes in between (`pixel_surface.scaledBitmapMetrics` — integer replication of the 1-bit face,
+/// which is the only enlargement a bitmap font has). The atlas face is deliberately absent: it has
+/// per-glyph advances and is incompatible with the `CellAdapter` this seam builds
+/// (`glyph_atlas.atlasMetrics`' own doc comment).
+const FontTag = enum(u8) { font_8x16 = 0, font_8x8 = 1 };
+
+/// `PrismPixelOptions.flags` — which OPTIONAL groups of the struct the caller actually filled in.
+/// Explicit bits rather than sentinel values because every field in both groups has a legitimate zero
+/// (`0x000000` is black, `border_radius = 0` is the square Win9x corner), so "unset" is not expressible
+/// in the value itself. An unknown bit is `PRISM_ERR_ARG`, the same rule §5 applies to a garbage enum
+/// tag: a caller setting a bit this library does not implement is asking for something it will not get.
+pub const PRISM_PIXEL_OPT_COLORS: u32 = 0x01;
+pub const PRISM_PIXEL_OPT_METRICS: u32 = 0x02;
+const PIXEL_OPT_KNOWN: u32 = PRISM_PIXEL_OPT_COLORS | PRISM_PIXEL_OPT_METRICS;
+
+/// `PrismPixelOptions` (prism_c.h, c-abi.md §9d) — the host-embed pixel seam's caller-supplied theme +
+/// metrics, opening with `struct_size` exactly as `PrismRunOptions` does (§10a) so the palette, the box
+/// model and the font selection can each gain a field later without an ABI break. `colors` is in
+/// `core.ColorToken` declaration order, the same order `PixelTheme.color` switches on, so the two can
+/// never be transcribed out of step (a comptime block below pins it).
+///
+/// Unlike `PrismRunOptions` this struct holds NO pointers and no `usize`, so its layout is identical on
+/// 32- and 64-bit targets — the size assert below therefore pins one number for every target rather
+/// than only the 64-bit one, and a `struct_size` written by a 32-bit caller matches a 64-bit library's.
+pub const PrismPixelOptions = extern struct {
+    struct_size: u32,
+    /// `PRISM_PIXEL_OPT_*` bitset; unknown bits are `PRISM_ERR_ARG`.
+    flags: u32 = 0,
+    /// `ThemeTag` — the BASE preset. Supplies the palette, and the box metrics, that the two optional
+    /// groups then override; with neither group set this reproduces `prism_tree_layout_px` exactly.
+    theme: u8 = 0,
+    /// `FontTag` — which built-in bitmap face to measure and draw with.
+    font: u8 = 0,
+    /// Integer glyph replication, 1..`pixel_surface.max_font_scale`; 0 is read as 1. Above the max is
+    /// `PRISM_ERR_ARG` rather than a silent clamp — a host that asked for 8x and got 4x would lay its
+    /// window out for the size it asked for.
+    font_scale: u8 = 0,
+    _pad0: u8 = 0,
+    /// The display's DPI. 0 means `PixelMetrics.reference_dpi` (96) — i.e. no scaling. Otherwise the
+    /// resolved box metrics are `PixelMetrics.scaledFor(dpi)`, which is the same per-field rescale
+    /// `win32.zig`'s DPI-aware window does. This scales the BOX MODEL only; the bitmap face has no
+    /// continuous size, so glyph scale is `font_scale`'s job and a host doing DPI properly sets both.
+    dpi: u16 = 0,
+    _pad1: u16 = 0,
+    /// `PRISM_PIXEL_OPT_COLORS`: the eight role colors as `0x00RRGGBB`, in `core.ColorToken` order —
+    /// bg, fg, accent, danger, hover, border, bevel_light, bevel_dark.
+    colors: [8]u32 = .{0} ** 8,
+    /// `PRISM_PIXEL_OPT_METRICS`: the `core.PixelMetrics` box model, in device pixels at the REFERENCE
+    /// DPI (96) — `dpi` above rescales them, so a caller writes one set of numbers whatever the display.
+    control_pad: u16 = 0,
+    control_gap: u16 = 0,
+    bevel_width: u16 = 0,
+    border_radius: u16 = 0,
+    focus_ring_inset: u16 = 0,
+    focus_ring_width: u16 = 0,
+    button_pad_h: u16 = 0,
+    button_pad_v: u16 = 0,
+    checkbox_box_px: u16 = 0,
+    scrollbar_thick: u16 = 0,
+    /// A MODE (0 = solid edge, 1 = gradient), not a length — carried through `scaledFor` unscaled.
+    bevel_depth: u8 = 0,
+    _pad2: [3]u8 = .{ 0, 0, 0 },
+};
+comptime {
+    // No pointer or usize field, so this is the size on EVERY target the library builds for, and the
+    // header can state one number. A field added in the tail padding would not move it — which is the
+    // one growth this struct must NOT accept silently, since `struct_size` is how a caller's version is
+    // recognized; anything added here goes AFTER `_pad2` and grows the number.
+    if (@sizeOf(PrismPixelOptions) != 72) {
+        @compileError("PrismPixelOptions must be exactly 72 bytes on every target (prism_c.h's documented layout) — check field order/padding");
+    }
+    // `colors` is indexed by `ColorToken`'s ordinal on both sides of the boundary. Driven by the enum
+    // itself so a role added to the vocabulary fails HERE rather than silently reading a neighbour's
+    // color — the same guard shape `pixel_surface.zig`'s `pixelThemeFrom` convergence block uses.
+    const toks = @typeInfo(prism.ColorToken).@"enum".fields;
+    if (toks.len != 8) @compileError("PrismPixelOptions.colors is 8 entries but core.ColorToken has a different count — grow the array, the header and PRISM_ABI_MAJOR together (an array size change is NOT additive)");
+    for (toks, 0..) |f, i| {
+        if (f.value != i) @compileError("core.ColorToken ordinals are no longer 0..7 in declaration order — PrismPixelOptions.colors indexes by them");
+    }
+}
 
 // ── small helpers ───────────────────────────────────────────────────────────────────────────────────
 pub inline fn treeOf(p: ?*PrismTree) ?*Tree {
@@ -867,6 +958,25 @@ pub const Tree = struct {
     /// the surface value is rebuilt per call — a stack-local theme would dangle the moment it returned.
     px_theme: prism.Theme = prism.theme.native,
     px_ptheme: prism.pixel_surface.PixelTheme = prism.pixel_surface.default_pixel_theme,
+    /// A caller-supplied palette's backing store (`PRISM_PIXEL_OPT_COLORS`, §9d). `PixelTheme.palette`
+    /// is a POINTER, so the eight values have to outlive the options struct the caller passed in and
+    /// the `PixelSurface` value rebuilt per call — the tree is the only thing here with that lifetime.
+    /// Unused (and `px_ptheme.palette` left null, i.e. the dim-ANSI default) when the flag is clear.
+    px_palette: [8]u32 = .{0} ** 8,
+    /// The face this seam measures and rasterizes with (`PrismPixelOptions.font`/`font_scale`, §9d).
+    /// Stored for the same reason the themes are: `PixelSurface.metrics` is rebuilt per call from it,
+    /// and the pixel `LayoutContext` must MEASURE with the same face the paint DRAWS with or every
+    /// label is laid out for a size it isn't rendered at.
+    px_metrics: prism.pixel_surface.FontMetrics = prism.pixel_surface.font8x16_metrics,
+    /// The control currently flagged `hovered` by `prism_tree_pointer_move` (§9d), and its handle.
+    /// The `prev` of `hit_test.pointerMove` lives HERE rather than on the host because the host has
+    /// nowhere sensible to keep an opaque control identity between two mouse messages, and this seam
+    /// already owns the per-tree state the pointer route needs (`px_root`, `px_area`). The handle is
+    /// cached beside the pointer so the no-transition path — the common one in a move stream — costs no
+    /// `controlToHandle` scan at all. Both are cleared by `prism_tree_layout_px_opts`: a relayout moves
+    /// every rect, and this seam holds no pointer POSITION to re-resolve the hover against.
+    px_hover: ?*prism.Control = null,
+    px_hover_handle: ?*PrismControl = null,
     /// The PIXEL seam's OWN view of `overlay`'s generation — separate from `overlay_seen` for the reason
     /// that field's comment gives: a consumer that observes a change must not hide it from another
     /// (01M28T85G RISK 10). A host polling `prism_tree_frame_px` and a cell caller polling
@@ -1542,6 +1652,88 @@ fn resolveThemes(tag: ThemeTag) struct { prism.Theme, prism.pixel_surface.PixelT
     return .{ t, prism.pixel_surface.pixelThemeFrom(&t) };
 }
 
+/// §9d validation. SEPARATE from the apply below, and called first, so every rejectable field is
+/// checked BEFORE anything on the tree is written: a rejected options struct leaves the surface a host
+/// is already blitting exactly as it was, rather than half-reconfigured (the same "stage, then commit"
+/// rule `_layout_px`'s buffer realloc already follows). Returns the two checked tags, or null.
+const PixelTags = struct { tag: ThemeTag, face: FontTag };
+fn validatePixelOptions(o: *const PrismPixelOptions) ?PixelTags {
+    if (o.struct_size != @sizeOf(PrismPixelOptions)) return null;
+    if (o.flags & ~PIXEL_OPT_KNOWN != 0) return null;
+    const tag = checkedEnum(ThemeTag, o.theme) orelse return null;
+    const face = checkedEnum(FontTag, o.font) orelse return null;
+    if (o.font_scale > prism.pixel_surface.max_font_scale) return null;
+    return .{ .tag = tag, .face = face };
+}
+
+/// Which cell `Color` each `ColorToken` is remapped to when a caller supplies its own palette — the
+/// one with that token's ORDINAL as its `paletteIndex`, so role *i* resolves to `colors[i]`.
+///
+/// The indirection is forced by where a `paint` body's color actually comes from, which is NOT the
+/// `PixelTheme`'s role fields: a body asks `theme.color(token)` for a cell `Color` and resolves THAT
+/// through `PixelTheme.resolveCell`, which sends every named color through the 8-entry `palette` and
+/// consults the role fields only for `.default`. So overriding the role fields alone changes the
+/// surface clear and nothing else — a caller-supplied palette that silently did not reach a single
+/// widget. Remapping the eight tokens onto the eight distinct palette slots, and filling those slots
+/// with the caller's colors, is what makes the eight role colors independently selectable at all.
+///
+/// Its one visible consequence, stated in the header: under a caller palette the cell color VOCABULARY
+/// is the caller's eight roles too, so a control given an explicit `prism_color` resolves to one of
+/// them rather than to the dim-ANSI value that color names elsewhere.
+const role_cell: [8]prism.Color = .{ .black, .red, .green, .yellow, .blue, .magenta, .cyan, .white };
+comptime {
+    for (role_cell, 0..) |c, i| {
+        if (prism.pixel_surface.paletteIndex(c, false) != i) @compileError(
+            "role_cell[i] must be the cell Color whose paletteIndex is i — the caller-palette remap depends on it",
+        );
+    }
+    if (@typeInfo(prism.ColorToken).@"enum".fields.len != role_cell.len) @compileError(
+        "role_cell must have one entry per ColorToken",
+    );
+}
+
+/// Apply a VALIDATED options struct to `tree`. Order: the preset, then the caller's palette, then the
+/// caller's box metrics, then the DPI rescale, then the face.
+fn applyPixelConfig(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) void {
+    var t, var pt = resolveThemes(v.tag);
+    if (o.flags & PRISM_PIXEL_OPT_COLORS != 0) {
+        tree.px_palette = o.colors;
+        pt.palette = &tree.px_palette;
+        inline for (@typeInfo(prism.ColorToken).@"enum".fields, 0..) |f, i| {
+            @field(pt, f.name) = o.colors[i]; // the `.default` half + the surface clear
+            @field(t, f.name) = role_cell[i]; // the token -> palette-slot remap (see above)
+        }
+    }
+    if (o.flags & PRISM_PIXEL_OPT_METRICS != 0) {
+        t.pixel = .{
+            .control_pad = o.control_pad,
+            .control_gap = o.control_gap,
+            .bevel_width = o.bevel_width,
+            .bevel_depth = o.bevel_depth,
+            .border_radius = o.border_radius,
+            .focus_ring_inset = o.focus_ring_inset,
+            .focus_ring_width = o.focus_ring_width,
+            .button_pad_h = o.button_pad_h,
+            .button_pad_v = o.button_pad_v,
+            .checkbox_box_px = o.checkbox_box_px,
+            .scrollbar_thick = o.scrollbar_thick,
+            // `font` (the FontRef face/size) is NOT crossed: this seam rasterizes with a built-in
+            // bitmap face named by `PrismPixelOptions.font`, and a FontRef naming some other face
+            // would be a request nothing here can honor. It keeps its default.
+        };
+    }
+    if (o.dpi != 0 and o.dpi != prism.PixelMetrics.reference_dpi) t.pixel = t.pixel.?.scaledFor(o.dpi);
+
+    // `scaledBitmapMetrics` takes its base COMPTIME (it monomorphizes `textWidth` on the scaled cell
+    // width), so the face selection is a switch over two comptime constants, not a runtime value fed in.
+    tree.px_metrics = switch (v.face) {
+        .font_8x16 => prism.pixel_surface.scaledBitmapMetrics(prism.pixel_surface.font8x16_metrics, o.font_scale),
+        .font_8x8 => prism.pixel_surface.scaledBitmapMetrics(prism.pixel_surface.font8x8_metrics, o.font_scale),
+    };
+    tree.px_theme = t;
+    tree.px_ptheme = pt;
+}
+
 /// Build the `PixelSurface` value over the tree's own buffer. Rebuilt per call rather than stored,
 /// because it carries a `*const PixelTheme` back into the tree (`px_ptheme`) and a stored copy would
 /// duplicate the theme every host would then have to keep in sync.
@@ -1552,7 +1744,7 @@ fn pxSurfaceOf(tree: *Tree) prism.pixel_surface.PixelSurface {
         .height = tree.px_h,
         .pitch = tree.px_w,
         .theme = &tree.px_ptheme,
-        .metrics = prism.pixel_surface.font8x16_metrics,
+        .metrics = tree.px_metrics,
     };
 }
 
@@ -1582,13 +1774,45 @@ fn pxPaint(tree: *Tree) void {
 /// `prism_tree_layout` does for the cell seam (a per-subtree memo would otherwise leave the fresh buffer
 /// blank). `theme` is a `ThemeTag` wire value; an unknown one is `PRISM_ERR_ARG`, never an
 /// `@enumFromInt` (§5).
+///
+/// Retained unchanged at ABI 4.2 and IMPLEMENTED as `prism_tree_layout_px_opts` with a default-filled
+/// options value — ONE implementation, so the preset form and the options form cannot drift into two
+/// behaviours (§9d).
 pub export fn prism_tree_layout_px(t: ?*PrismTree, root: ?*PrismControl, w: u16, h: u16, theme: u8) callconv(.c) i32 {
+    const opts = PrismPixelOptions{ .struct_size = @sizeOf(PrismPixelOptions), .theme = theme };
+    return prism_tree_layout_px_opts(t, root, w, h, &opts);
+}
+
+/// `prism_tree_layout_px` with a caller-supplied palette, box metrics, DPI and font instead of a bare
+/// preset tag (c-abi.md §9d) — identical in every other respect, including the reallocate-and-full-
+/// repaint on a size change. `opts` is a VERSIONED struct (`struct_size` first, §10a): the library
+/// rejects a size it does not recognize with `PRISM_ERR_ARG`, which is what lets the palette, the box
+/// model and the font selection each gain a field later without a major bump. An unknown theme tag,
+/// font tag, flag bit, or an out-of-range `font_scale` is likewise `PRISM_ERR_ARG`, and NOTHING on the
+/// tree is written before every one of them has passed — a rejected call leaves the surface a host is
+/// already blitting exactly as it was, rather than half-reconfigured.
+pub export fn prism_tree_layout_px_opts(
+    t: ?*PrismTree,
+    root: ?*PrismControl,
+    w: u16,
+    h: u16,
+    opts_ptr: ?*const PrismPixelOptions,
+) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const node = nodeOf(root) orelse return PRISM_ERR_NULL;
+    const opts = opts_ptr orelse return PRISM_ERR_NULL;
     if (node.tree != tree) return PRISM_ERR_ARG;
     if (w == 0 or h == 0) return PRISM_ERR_ARG;
-    const tag = checkedEnum(ThemeTag, theme) orelse return PRISM_ERR_ARG;
-    tree.px_theme, tree.px_ptheme = resolveThemes(tag);
+    const checked = validatePixelOptions(opts) orelse return PRISM_ERR_ARG;
+    applyPixelConfig(tree, opts, checked);
+    // A relayout DROPS the routed hover (§9d): every rect just moved, and this seam keeps no pointer
+    // POSITION to re-resolve against, so the alternative is a `hovered` flag claiming a control is under
+    // a pointer that may now be over something else. The host's next move re-establishes it. The FLAG is
+    // cleared, not merely the pointer — a stale `hovered = true` would otherwise survive on a control
+    // nothing points at and show up in the semantic projection as a lie.
+    if (tree.px_hover) |p| p.sem_state.hovered = false;
+    tree.px_hover = null;
+    tree.px_hover_handle = null;
 
     const npix = @as(usize, w) * @as(usize, h);
     if (tree.px_pixels.len != npix) {
@@ -1615,7 +1839,7 @@ pub export fn prism_tree_layout_px(t: ?*PrismTree, root: ?*PrismControl, w: u16,
     tree.px_root = node.control();
     tree.px_scheduler = prism.Scheduler.init(node.control());
     tree.px_scheduler.?.ctx = prism.pixel_surface.layoutContextNative(
-        prism.pixel_surface.font8x16_metrics,
+        tree.px_metrics, // the SAME face `pxSurfaceOf` draws with — measure and paint must agree
         &tree.px_theme.pixel.?,
     );
     tree.px_scheduler.?.invalidateAll();
@@ -1714,6 +1938,59 @@ pub export fn prism_tree_pointer(
         return PRISM_OK;
     };
     out.* = controlToHandle(tree, hit);
+    return PRISM_OK;
+}
+
+/// Route a pointer MOVE at `(x, y)` — the half of a host's pointer device that is not a click
+/// (c-abi.md §9d). Same PIXEL space as `prism_tree_pointer`, so a host passes its client-area mouse
+/// coordinate through unconverted, and the same forest: the overlay stack is consulted top-down first,
+/// then the main root (`OverlayLayer.pointerMove`). The hit gains the `hovered` semantic flag, the
+/// control that had it loses it, and BOTH are marked `.visual` dirty so the next `prism_tree_frame_px`
+/// repaints them.
+///
+/// `*out_changed` (may be NULL) is 1 iff the hovered control CHANGED. That flag, not a coalescing
+/// buffer, is this seam's whole answer to a host that delivers moves at an arbitrary rate: the route is
+/// a hit-test walk with no allocation and no invoke, and a move WITHIN one control re-dirties nothing,
+/// so N moves over one control cost one repaint, not N. Rate-limiting is the host's — it owns the loop
+/// (§9c), its message pump already coalesces, and prism cannot wake itself to flush a deferred move.
+/// `*out_hit` (may be NULL) is the control under the point, or NULL on a miss — what a host driving a
+/// tooltip or a status line needs, and an out-param rather than a later addition because a C signature
+/// cannot grow one without a major bump.
+///
+/// What the flag it moves feeds: the semantic projection (an agent/AT reader sees `hovered`),
+/// `Tooltip`'s show/hide rule, and `Button`'s CELL render. No pixel `paint` body varies on it yet, so
+/// under THIS seam a hover repaints identical output today — `01M2MVMPJ` carries the affordance.
+///
+/// It is a SEPARATE export from `prism_tree_pointer` rather than an event-kind tag on it because the
+/// two differ in what they take and what they enforce, not merely in a label: a click is cap-checked
+/// through `invokeAction` and needs `caps`, a move invokes nothing and must not be cap-gated, and a
+/// click's routing has an `on_pointer` ancestor fallback a move has no use for. The library draws the
+/// same line (`hit_test.pointerDown`/`pointerMove` are two functions), and keeping it here keeps
+/// "the export that can run a handler" at exactly one export.
+///
+/// `PRISM_ERR_STATE` before the first `prism_tree_layout_px` (nothing is arranged to hit-test). No
+/// `in_callback` bracket: this route reaches no C callback at all.
+pub export fn prism_tree_pointer_move(
+    t: ?*PrismTree,
+    x: u16,
+    y: u16,
+    out_hit: ?*?*PrismControl,
+    out_changed: ?*u8,
+) callconv(.c) i32 {
+    const tree = treeOf(t) orelse return PRISM_ERR_NULL;
+    const root = tree.px_root orelse return PRISM_ERR_STATE;
+    const prev = tree.px_hover;
+    const hit = tree.overlay.pointerMove(root, x, y, prev);
+    const changed = hit != prev;
+    if (changed) {
+        tree.px_hover = hit;
+        // Resolve the handle ONLY on a transition — the scan is `controlToHandle`'s linear walk of
+        // `node_list`, and a move stream's common case is no transition at all (§9a's "not hot" claim
+        // about that scan is what this preserves now that a pointer event can arrive per mouse message).
+        tree.px_hover_handle = if (hit) |h| controlToHandle(tree, h) else null;
+    }
+    if (out_hit) |oh| oh.* = tree.px_hover_handle;
+    if (out_changed) |oc| oc.* = @intFromBool(changed);
     return PRISM_OK;
 }
 
