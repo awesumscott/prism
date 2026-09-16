@@ -928,10 +928,17 @@ non-frozen entry can use them too — `usize` passes through bare (the ABI is ei
 `x86_64-windows-gnu` cross-build; `size_t`/`nuint` are correct on both, so no width decision was needed);
 `caps` arena-dupes into an untyped `.{ .held = copy }` literal (a tree-owned, set-once copy, like
 RemotePane's); `signal` validates (signalOf/kind/same-tree — BUG-1, 01M1TAHM6C's ctor-time twin) BEFORE
-construction and calls `trySubscribe(&node.body.<name>.control, signal_level)` (a new required
+construction and calls `trySubscribe(&b.control, signal_level)` (a new required
 `CtorArg.signal_level`, mirroring `Bind.level`) right AFTER the Node reaches its stable arena address —
 the earliest point a subscription can name a real, permanent `&control` — with a `PRISM_ERR_FULL` status
-and an unsubscribe rollback if the following `tree.node_list.append` OOMs. No explicit teardown is ever
+and an unsubscribe rollback if the following `tree.node_list.append` OOMs. That `b` is the §2 idiom, not
+a local convenience: the constructor has just WRITTEN the body, so `const b = node.bodyOf(.<name>).?`
+re-states the already-known tag as a proven pointer. **The generator emits ONE narrowing idiom, with no
+exception for the path it hand-writes** — an emitted `&node.body.<name>.control` would compile and would
+be the last unproven tagged-union access in the C layer, costing a whole-union copy per touch in Debug
+exactly as §2 describes (01M2F8E5X; the frozen ctors — radiobutton.zig.txt, contextmenu.zig.txt — took
+the same bind in 01M2F31M8, and a generator that disagreed with its own templates is the divergence this
+closes). A ctor arg literally named `b` would shadow the bind, so the table refuses one at generate time. No explicit teardown is ever
 emitted: this ABI has no per-control destroy (only whole-tree `prism_tree_destroy`, freeing every
 Node/SignalNode it owns in one arena together), so a ctor-time subscriber and its signal always share
 one tree and die in the same instant — the same-tree check is what makes that atomic co-ownership hold,

@@ -86,9 +86,12 @@ const prism = @import("prism");
 /// contract below, so it can never convert.
 ///
 /// On a MECHANICAL entry, `.signal` means the ctor itself establishes the subscription — ctor-time
-/// `trySubscribe(&node.body.<name>.control, signal_level)` right after the Node reaches its stable arena
-/// address (subscribing any earlier has no stable `&control` to give the signal; `emitZigCtor` mirrors
-/// radiobutton.zig.txt's own hand shape exactly), with a `PRISM_ERR_FULL` status on a full subscriber
+/// `trySubscribe(&b.control, signal_level)` right after the Node reaches its stable arena address
+/// (subscribing any earlier has no stable `&control` to give the signal; `emitZigCtor` mirrors
+/// radiobutton.zig.txt's own hand shape exactly, `b` included — the body was just written, so
+/// `const b = node.bodyOf(.<name>).?` re-states the known tag as a proven pointer rather than leaving
+/// the C layer's one remaining unproven tagged-union access here, 01M2F8E5X), with a `PRISM_ERR_FULL`
+/// status on a full subscriber
 /// list and an unsubscribe ROLLBACK if the subsequent `tree.node_list.append` OOMs (so a construction
 /// that ultimately fails never leaves a live subscription to a Node nobody holds). `signal_level`
 /// (required on a mechanical `.signal` arg — mirrors `Bind.level`) says which invalidation the

@@ -66,6 +66,32 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
     `FontMetrics` (which wants `PrismRunOptions`' versioned-struct treatment, not a bare struct) —
     `01M2M8MQ74`.
 
+- **The generator's own ctor path now uses the one narrowing idiom it emits everywhere else**
+  (01M2F8E5X; `c-abi.md` §12). 01M2F31M8's `bodyOf` sweep converted every guarded body access in
+  generated.zig, the 16 frozen templates and `cabi.zig`, but left `emitZigCtor`'s ctor-time signal
+  subscribe and its OOM-rollback unsubscribe writing `&node.body.<name>.control`. The skip carried no
+  recorded reason in either the task or the commit — and the sweep's own record says it converted the
+  constructors it found, with radiobutton.zig.txt and contextmenu.zig.txt taking exactly this bind
+  (`const b = node.bodyOf(.<k>).?`, sound because the body was just written). So the two sites were an
+  oversight the follow-on task read as deliberate, and the generator was left disagreeing with the
+  templates it is meant to be the single definer of.
+  - Converted: one `const b` bound right after `node.* = ...`, reached by both the `trySubscribe` and the
+    rollback `unsubscribe`, emitted only when a ctor actually has a `.signal` arg (an unused local is a
+    compile error in the GENERATED file, which is the wrong place to learn it). A ctor arg named `b`
+    would shadow the bind, so `validateSpecs` refuses one at generate time — the generator's standing
+    premise that a table mistake is a compile error HERE, not a surprise one file away.
+  - **The artifacts do not move, and that is the measurement.** No entry in `specs` uses `.signal` on a
+    mechanical (non-frozen) row — RadioButton's is frozen and never reaches `emitZigCtor` — so
+    `zig build cabi-gen` reproduces the committed files byte-for-byte and the Debug frame cost of the two
+    sites was, today, zero. What the conversion buys is that the FIRST mechanical control with a
+    ctor-time signal cannot ship the pre-sweep shape by inheritance: the hand-written emit path is
+    precisely where the generator's guarantees would otherwise stop.
+  - Pinned by `gen-cabi.zig`'s own host-unit tests against the synthetic spec (the emit path has no real
+    consumer to regress): the bind exists, is ordered body-write → bind → subscribe → rollback, and
+    `node.body.synthsignal` appears NOWHERE in the output — plus a second, signal-less fixture whose
+    output must contain no bind at all, so `has_signal_arg` is pinned in both directions rather than to
+    "always". Sabotage-checked in a throwaway cold cache: reverting the emit alone reds 2 of 1739.
+
 ## 2026-09-15
 
 - **The C# bindings ship as a NuGet package, and it cannot pair a `Prism.dll` with a native of another

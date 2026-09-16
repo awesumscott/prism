@@ -62,6 +62,22 @@ comptime {
                 if (!found) @compileError(s.name ++ ": parallel_to names a ctor arg that doesn't exist: " ++ other);
             }
         }
+        // 01M2F8E5X: a mechanical ctor with a `.signal` arg emits `const b = node.bodyOf(.<k>).?;` before
+        // its ctor-time `trySubscribe`, so a ctor arg named `b` would render a PARAMETER the bind shadows
+        // -- a Zig error inside generated.zig, one file away from the table that caused it. Caught here
+        // instead, which is this generator's whole premise. Frozen entries never reach `emitZigCtor`
+        // (RadioButton's own `group` is one), so the collision cannot arise for them.
+        if (!s.frozen) {
+            var has_signal_ctor_arg = false;
+            for (s.ctor) |a| {
+                if (a.kind == .signal) has_signal_ctor_arg = true;
+            }
+            if (has_signal_ctor_arg) {
+                for (s.ctor) |a| {
+                    if (std.mem.eql(u8, a.name, "b")) @compileError(s.name ++ ": a ctor arg named `b` collides with the body bind emitZigCtor emits for a ctor-time signal subscribe (01M2F8E5X) -- rename the arg");
+                }
+            }
+        }
         for (s.setters) |st| {
             if (!@hasDecl(s.Type, st.method)) @compileError(s.name ++ ": Type has no `" ++ st.method ++ "` decl (setter)");
         }
@@ -655,36 +671,44 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
 
     try raw(alloc, buf, "    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };\n");
     try w(alloc, buf, "    node.* = .{{ .kind = .{s}, .tree = tree, .body = .{{ .{s} = prism.{s}.{s}({s}) }} }};\n", .{ s.name, s.name, @typeName(s.Type)[std.mem.lastIndexOf(u8, @typeName(s.Type), ".").? + 1 ..], s.ctor_fn, ctor_call.items });
-    // Ctor-time signal subscribe (01M28T65K, spec.zig's ArgKind doc): the SUBSCRIBE happens here, not in
-    // the validation pass above, because `trySubscribe` needs `&node.body.<name>.control` -- a stable
-    // arena address that does not exist until this line runs. Mirrors radiobutton.zig.txt's own hand
-    // shape exactly (BUG-1, 01M1TAHM6C's ctor-time cross-tree check plus this subscribe both moved out of
-    // a separate bind export because RadioButton's group binds AT construction).
+    var has_signal_arg = false;
     for (s.ctor) |a| {
-        if (a.kind != .signal) continue;
-        try w(alloc, buf, "    if (!{s}_sn.body.{s}.trySubscribe(&node.body.{s}.control, .{s})) {{ tree.last_error = cabi.PRISM_ERR_FULL; return null; }}\n", .{ a.name, bindKindTag(a.signal_kind.?), s.name, invalidationTag(a.signal_level.?) });
+        if (a.kind == .signal) has_signal_arg = true;
+    }
+    // Ctor-time signal subscribe (01M28T65K, spec.zig's ArgKind doc): the SUBSCRIBE happens here, not in
+    // the validation pass above, because `trySubscribe` needs a stable arena `&control` -- an address
+    // that does not exist until the `node.* = ...` line above runs. Mirrors radiobutton.zig.txt's own
+    // hand shape exactly (BUG-1, 01M1TAHM6C's ctor-time cross-tree check plus this subscribe both moved
+    // out of a separate bind export because RadioButton's group binds AT construction) -- INCLUDING its
+    // `bodyOf` bind: the body was just WRITTEN, so `.?` re-states the already-known tag as a PROVEN
+    // pointer. Emitting `&node.body.<name>.control` instead would work, and would be the ONE unproven
+    // tagged-union access left in the whole C layer (01M2F8E5X): a whole-union copy per touch in a Debug
+    // build, and a second idiom in the one file whose job is to make every export identical. One idiom,
+    // emitted once, however many signal args a future mechanical control declares (c-abi.md 2/12).
+    if (has_signal_arg) {
+        try w(alloc, buf, "    const b = node.bodyOf(.{s}).?;\n", .{s.name});
+        for (s.ctor) |a| {
+            if (a.kind != .signal) continue;
+            try w(alloc, buf, "    if (!{s}_sn.body.{s}.trySubscribe(&b.control, .{s})) {{ tree.last_error = cabi.PRISM_ERR_FULL; return null; }}\n", .{ a.name, bindKindTag(a.signal_kind.?), invalidationTag(a.signal_level.?) });
+        }
     }
     try raw(alloc, buf, "    cabi.seedBuiltins(node);\n");
     try raw(alloc, buf, "    node.control().ctx = node;\n");
-    {
-        var has_signal_arg = false;
+    if (has_signal_arg) {
+        // Rollback (matches radiobutton.zig.txt): if the tree can't even track the finished Node, its
+        // ctor-time subscription must not outlive that failure either -- unsubscribe before returning
+        // OOM, or the signal's subscriber list holds a pointer to a Node nobody (not even this tree)
+        // has a way to reach again.
+        try raw(alloc, buf, "    tree.node_list.append(tree.galloc, node) catch {\n");
         for (s.ctor) |a| {
-            if (a.kind == .signal) has_signal_arg = true;
+            if (a.kind != .signal) continue;
+            try w(alloc, buf, "        {s}_sn.body.{s}.unsubscribe(&b.control);\n", .{ a.name, bindKindTag(a.signal_kind.?) });
         }
-        if (has_signal_arg) {
-            // Rollback (matches radiobutton.zig.txt): if the tree can't even track the finished Node, its
-            // ctor-time subscription must not outlive that failure either -- unsubscribe before returning
-            // OOM, or the signal's subscriber list holds a pointer to a Node nobody (not even this tree)
-            // has a way to reach again.
-            try raw(alloc, buf, "    tree.node_list.append(tree.galloc, node) catch {\n");
-            for (s.ctor) |a| {
-                if (a.kind != .signal) continue;
-                try w(alloc, buf, "        {s}_sn.body.{s}.unsubscribe(&node.body.{s}.control);\n", .{ a.name, bindKindTag(a.signal_kind.?), s.name });
-            }
-            try raw(alloc, buf, "        tree.last_error = cabi.PRISM_ERR_OOM;\n        return null;\n    };\n");
-        } else {
-            try raw(alloc, buf, "    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };\n");
-        }
+        try raw(alloc, buf, "        tree.last_error = cabi.PRISM_ERR_OOM;\n        return null;\n    };\n");
+    } else {
+        // No signal arg -> no `b` bind above, because an unused local is a compile error in the
+        // GENERATED file, which is the wrong place to learn it.
+        try raw(alloc, buf, "    tree.node_list.append(tree.galloc, node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };\n");
     }
     try raw(alloc, buf, "    tree.last_error = cabi.PRISM_OK;\n");
     try raw(alloc, buf, "    return @ptrCast(node);\n}\n");
@@ -2767,7 +2791,7 @@ pub fn main(init: std.process.Init) !void {
 // entry today (RadioButton/RemotePane/TableView's real uses are all frozen, so `cabi-check`'s own
 // byte-diff never reaches this code — a fresh `zig build cabi-gen` run against the current `specs` is
 // confirmed byte-IDENTICAL to the committed artifacts with this rendering added). Per debugging.md rule
-// 5 (a diagnostic must be ABLE to fail), these four tests call the emitters DIRECTLY against a synthetic
+// 5 (a diagnostic must be ABLE to fail), the tests below call the emitters DIRECTLY against a synthetic
 // `ControlSpec` that never touches `specs`/`cabi.zig`/`src/controls/` — so the rendering is checked
 // without needing a real ABI-visible consumer. Each assertion is a substring of the GENERATED ARTIFACT
 // text (not of this generator's own source), so it goes RED the instant the emitted shape drifts: delete
@@ -2789,6 +2813,20 @@ const testing_only_synth = struct {
         .kind_tag = 255,
         .frozen = false,
         .ctor = &ctor,
+    };
+
+    // The same fixture MINUS the signal arg (01M2F8E5X). Two specs, not one reused instance, because the
+    // assertion it serves is that the body bind appears for one and NOT for the other — a fixture that
+    // could not differ would prove nothing (debugging.md rule 5).
+    const plain_ctor: [1]spec.CtorArg = .{
+        .{ .name = "n", .kind = .usize },
+    };
+    const no_signal_spec = spec.ControlSpec{
+        .name = "synthplain",
+        .Type = Ctrl,
+        .kind_tag = 254,
+        .frozen = false,
+        .ctor = &plain_ctor,
     };
 };
 
@@ -2826,20 +2864,58 @@ test "emitZigCtor: mechanical .signal validates before construction, subscribes 
     // subscriber and its signal always share one tree's atomic wholesale free (spec.zig's ArgKind doc).
     try std.testing.expect(std.mem.indexOf(u8, out, "group_sn.tree != tree") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "&group_sn.body.u32") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "group_sn.body.u32.trySubscribe(&node.body.synthsignal.control, .visual)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "group_sn.body.u32.trySubscribe(&b.control, .visual)") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "PRISM_ERR_FULL") != null);
     // The OOM-rollback unsubscribe (radiobutton.zig.txt's own shape) — a construction that ultimately
     // can't be tracked by the tree must not leave a live subscription to it.
-    try std.testing.expect(std.mem.indexOf(u8, out, "group_sn.body.u32.unsubscribe(&node.body.synthsignal.control)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "group_sn.body.u32.unsubscribe(&b.control)") != null);
 
     // ORDER: validate (signalOf/kind/tree) before the Node exists, subscribe only after — reversing this
     // is exactly the bug the design note in spec.zig's ArgKind doc calls out (no stable `&control` exists
     // before construction).
     const validate_at = std.mem.indexOf(u8, out, "cabi.signalOf(group_h)").?;
     const ctor_at = std.mem.indexOf(u8, out, "node.* = .{").?;
-    const subscribe_at = std.mem.indexOf(u8, out, "trySubscribe(&node.body.synthsignal.control").?;
+    const subscribe_at = std.mem.indexOf(u8, out, "trySubscribe(&b.control").?;
     try std.testing.expect(validate_at < ctor_at);
     try std.testing.expect(ctor_at < subscribe_at);
+}
+
+test "emitZigCtor: the ctor-time subscribe narrows through bodyOf, never an unproven node.body access (01M2F8E5X)" {
+    const alloc = std.testing.allocator;
+    var buf = Buf.empty;
+    defer buf.deinit(alloc);
+    try emitZigCtor(alloc, &buf, testing_only_synth.control_spec);
+    const out = buf.items;
+    // POSITIVE: the just-written body is bound ONCE, as a proven pointer, and both the subscribe and its
+    // OOM-rollback unsubscribe reach the control THROUGH that bind.
+    try std.testing.expect(std.mem.indexOf(u8, out, "const b = node.bodyOf(.synthsignal).?;") != null);
+    const write_at = std.mem.indexOf(u8, out, "node.* = .{").?;
+    const bind_at = std.mem.indexOf(u8, out, "const b = node.bodyOf(.synthsignal).?;").?;
+    const sub_at = std.mem.indexOf(u8, out, "trySubscribe(&b.control").?;
+    const unsub_at = std.mem.indexOf(u8, out, "unsubscribe(&b.control").?;
+    try std.testing.expect(write_at < bind_at); // `.?` is only sound AFTER the body is written
+    try std.testing.expect(bind_at < sub_at);
+    try std.testing.expect(sub_at < unsub_at);
+    // NEGATIVE, paired with the positive above: the pre-01M2F31M8 idiom is GONE from this emitter. A
+    // regression to `&node.body.<k>.control` compiles, passes every other assertion here, and reads as an
+    // ordinary refactor -- while costing a whole-union copy per touch in Debug (c-abi.md §2) and leaving
+    // the generator as the last place in the C layer emitting the unproven form.
+    try std.testing.expect(std.mem.indexOf(u8, out, "node.body.synthsignal") == null);
+}
+
+test "emitZigCtor: a ctor with NO signal arg emits no body bind (an unused local would not compile)" {
+    const alloc = std.testing.allocator;
+    var buf = Buf.empty;
+    defer buf.deinit(alloc);
+    try emitZigCtor(alloc, &buf, testing_only_synth.no_signal_spec);
+    const out = buf.items;
+    // The INCLUDES half of the bind lives in the test above; this is its EXCLUDES half, and the two
+    // together are what pin `has_signal_arg` to the right condition rather than to "always" or "never".
+    try std.testing.expect(std.mem.indexOf(u8, out, "node.bodyOf(") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "trySubscribe") == null);
+    // ...and the no-signal spec still renders a real ctor, so an emitter that returned early would fail.
+    try std.testing.expect(std.mem.indexOf(u8, out, "pub export fn prism_synthplain_new") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "tree.node_list.append(tree.galloc, node)") != null);
 }
 
 test "emitHeaderProto: mechanical .usize/.signal/.caps render the matching C declaration" {
