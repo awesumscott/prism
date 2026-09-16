@@ -240,7 +240,7 @@ fn descCFieldType(k: spec.DescFieldKind) []const u8 {
         .u32 => "uint32_t",
         .f32 => "float",
         .child => "PrismControl*",
-        .str => unreachable, // widens to two fields — handled by the caller before reaching this
+        .str, .caps => unreachable, // widen to two fields — handled by the caller before reaching this
     };
 }
 fn descZigFieldType(k: spec.DescFieldKind) []const u8 {
@@ -250,7 +250,7 @@ fn descZigFieldType(k: spec.DescFieldKind) []const u8 {
         .u32 => "u32",
         .f32 => "f32",
         .child => "?*cabi.PrismControl",
-        .str => unreachable,
+        .str, .caps => unreachable,
     };
 }
 fn descCsFieldType(k: spec.DescFieldKind) []const u8 {
@@ -260,7 +260,7 @@ fn descCsFieldType(k: spec.DescFieldKind) []const u8 {
         .u32 => "uint",
         .f32 => "float",
         .child => "nint",
-        .str => unreachable,
+        .str, .caps => unreachable,
     };
 }
 
@@ -359,6 +359,8 @@ fn emitHeaderDescStruct(alloc: std.mem.Allocator, buf: *Buf, d: DescRef) !void {
     for (d.fields) |f| {
         if (f.kind == .str) {
             try w(alloc, buf, "    const uint8_t* {s}_ptr;\n    size_t {s}_len;", .{ f.name, f.name });
+        } else if (f.kind == .caps) {
+            try w(alloc, buf, "    const uint16_t* {s}_ptr;\n    size_t {s}_len;", .{ f.name, f.name });
         } else {
             try w(alloc, buf, "    {s} {s};", .{ descCFieldType(f.kind), f.name });
         }
@@ -384,6 +386,8 @@ fn emitZigDescStruct(alloc: std.mem.Allocator, buf: *Buf, d: DescRef) !void {
     for (d.fields) |f| {
         if (f.kind == .str) {
             try w(alloc, buf, "    {s}_ptr: ?[*]const u8,\n    {s}_len: usize,\n", .{ f.name, f.name });
+        } else if (f.kind == .caps) {
+            try w(alloc, buf, "    {s}_ptr: ?[*]const u16,\n    {s}_len: usize,\n", .{ f.name, f.name });
         } else {
             try w(alloc, buf, "    {s}: {s},\n", .{ f.name, descZigFieldType(f.kind) });
         }
@@ -409,6 +413,8 @@ fn emitCsDescStruct(alloc: std.mem.Allocator, buf: *Buf, d: DescRef) !void {
     for (d.fields) |f| {
         if (f.kind == .str) {
             try w(alloc, buf, "        public byte* {s}_ptr;\n        public nuint {s}_len;\n", .{ f.name, f.name });
+        } else if (f.kind == .caps) {
+            try w(alloc, buf, "        public ushort* {s}_ptr;\n        public nuint {s}_len;\n", .{ f.name, f.name });
         } else {
             try w(alloc, buf, "        public {s} {s};\n", .{ descCsFieldType(f.kind), f.name });
         }
@@ -588,6 +594,11 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
                         .u8_enum => try w(alloc, buf, "                .{s} = cabi.checkedEnum({s}, _d.{s}) orelse {{ tree.last_error = cabi.PRISM_ERR_ARG; return null; }},\n", .{ f.name, f.enum_name.?, f.name }),
                         .child => try w(alloc, buf, "                .{s} = cabi.parentOneChild(tree, _d.{s}) catch |err| {{ tree.last_error = if (err == error.Null) cabi.PRISM_ERR_NULL else cabi.PRISM_ERR_ARG; return null; }},\n", .{ f.name, f.name }),
                         .u8, .u16, .u32, .f32 => try w(alloc, buf, "                .{s} = _d.{s},\n", .{ f.name, f.name }),
+                        // `.caps` is frozen-only today (TableView's per-cell invoke_caps, 01M28J533):
+                        // the template does its own conversion, so no mechanical control has ever needed
+                        // one. Panic loud at generate time rather than emit an arena-dupe path nothing
+                        // exercises -- the first mechanical consumer lands it WITH its test.
+                        .caps => std.debug.panic("emitZigCtor: desc field '{s}' is `.caps` on a MECHANICAL control -- add the arena-dupe conversion here first", .{f.name}),
                     }
                 }
                 try raw(alloc, buf, "            };\n        }\n    }\n");
@@ -830,6 +841,11 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    void_cb: ?cabi.PrismActionFn = null,
         \\    idx_cb: ?cabi.PrismIndexFn = null,
         \\    idx_str_cb: ?cabi.PrismIndexStrFn = null,
+        \\    // New in ABI major 4 (01M28J533): TableView's control-column cell buttons. ONE callback per
+        \\    // CONTROL (the `idx_cb` pattern), but the interactive unit is addressed by (row, col) rather
+        \\    // than by a single index -- each cell's own `cabi.CellCtx` carries that pair and
+        \\    // `cabi.cellButtonTrampoline` forwards it here.
+        \\    cell_cb: ?cabi.PrismCellFn = null,
         \\    eval_cb: ?cabi.PrismEvalFn = null,
         \\    // N4 (01M1TAHM6C): a plain [PRISM_EVAL_OUT_CAP]u8 (4096 bytes) here sat on EVERY Node
         \\    // regardless of kind -- only `.repl` ever uses it. An optional arena-allocated slice costs
@@ -925,10 +941,10 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    // because there was no way to grant its keyboard path the cap it needed. TableView also
         \\    // carries an `invoke_caps` field (table_view.zig CellButton) but it is PER-CELL -- one
         \\    // embedded Button per data row, each seeded from its own CellButton.invoke_caps at
-        \\    // construction -- so there is no single control-level field for this export to write; a
-        \\    // per-cell setter is a materially different (larger) surface with no consumer yet, so
+        \\    // construction -- so there is no single control-level field for this export to write, and
         \\    // `.tableview` stays PRISM_ERR_KIND here rather than silently doing nothing or picking one
-        \\    // cell arbitrarily.
+        \\    // cell arbitrarily. Each cell declares its OWN set in `PrismCellButtonDesc.invoke_caps`
+        \\    // (01M28J533, c-abi.md §4b) -- the per-cell surface this comment used to call unbuilt.
         \\    // A ContextMenu's are the caps its keyboard path presents (Enter on a row, Right into a branch)
         \\    // while it owns the keyboard as the topmost overlay entry; its cascade children copy them at
         \\    // every open (contextmenu.zig.txt, 01M28T85G).
@@ -1374,6 +1390,12 @@ fn wrapperDescFieldCsType(f: spec.DescField) []const u8 {
         .f32 => "float",
         .u8_enum => csEnumType(f.enum_name.?),
         .child => "Control",
+        // Only TableView's per-cell `invoke_caps` uses `.caps` today and TableView is FROZEN, so its
+        // wrapper/marshalling is hand-written in tools/frozen/tableview.ctrl.cs.txt and this mechanical
+        // path never sees it. A future MECHANICAL control with a caps desc field needs the public type
+        // here AND the per-element pinning in `emitCsCtorAndCreate`'s items_struct branch -- panic loud
+        // at generate time rather than emit half a marshaller (the `no test literal` branch's precedent).
+        .caps => std.debug.panic("wrapperDescFieldCsType: field '{s}' is `.caps` on a MECHANICAL control -- add the C# ushort[] pin path first", .{f.name}),
     };
 }
 
@@ -1566,6 +1588,9 @@ fn emitCsCtorAndCreate(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
                         .child => try w(alloc, &body, "                {s} = {s}[i].{s}.Handle,\n", .{ f.name, camel, fpascal }),
                         .u8_enum => try w(alloc, &body, "                {s} = (byte){s}[i].{s},\n", .{ f.name, camel, fpascal }),
                         .u8, .u16, .u32, .f32 => try w(alloc, &body, "                {s} = {s}[i].{s},\n", .{ f.name, camel, fpascal }),
+                        // See `wrapperDescFieldCsType`'s `.caps` arm: frozen-only today, and a mechanical
+                        // consumer must land the pin path before this emitter can write one.
+                        .caps => std.debug.panic("emitCsCtorAndCreate: desc field '{s}' is `.caps` on a MECHANICAL control -- add the C# ushort[] pin path first", .{f.name}),
                     }
                 }
                 try raw(alloc, &body, "            };\n        }\n");
@@ -2161,6 +2186,18 @@ fn emitCtorSetupAndCall(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec
                         \\    const {s}_items = [_]generated.PrismTableColumnDesc{{
                         \\        .{{ .title_ptr = "Col", .title_len = 3, .width = 6 }},
                         \\    }};
+                        \\
+                    , .{a.name});
+                } else if (std.mem.eql(u8, desc, "CellButtonDesc")) {
+                    // EMPTY on purpose (01M28J533): this control's generated setter test is
+                    // `Observe.selected_row`, which proves the row cursor moved by watching the accent
+                    // cells move -- a control column paints the embedded Button's own chrome instead of
+                    // row text, so seeding buttons here would change what that generic test observes.
+                    // The ctor arg's real conversion coverage (identity, cap gating, the ARG rejections)
+                    // is `cabi_test.zig`'s hand suite; what this literal proves is the SIGNATURE, which
+                    // an empty array proves exactly as well.
+                    try w(alloc, buf,
+                        \\    const {s}_items = [_]generated.PrismCellButtonDesc{{}};
                         \\
                     , .{a.name});
                 } else if (std.mem.eql(u8, desc, "SegmentDesc")) {

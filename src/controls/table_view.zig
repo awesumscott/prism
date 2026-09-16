@@ -417,7 +417,12 @@ pub const TableView = struct {
                 return true;
             },
             '\r', '\n' => { // Enter — activate the focused cell's action (only a CONTROL/button cell has one)
-                if (self.cellButton(self.row_cursor, self.col_cursor)) |cell| {
+                // `row_cursor` is a DISPLAY index (renderFn compares `di == row_cursor`) and `cellButton`
+                // takes a DATA row, so this maps through `sortedRow` exactly as `refreshCellFocus` does
+                // when it lights that same cell. Without the mapping the LIT cell and the FIRED cell are
+                // different rows under an active sort — the keyboard silently activating some other
+                // record's button (01M28J533; the same 01M0F4DCZ class as the selection-bit fix).
+                if (self.cellButton(self.sortedRow(self.row_cursor), self.col_cursor)) |cell| {
                     if (cell.on_key) |k| return k(cell, key); // → Button.onKey → cap-checked .invoke
                 }
                 return false;
@@ -473,19 +478,24 @@ pub const TableView = struct {
         self.scrollToCursor(); // re-sync scroll offset to the latest rect height
         var y = final.y +| 1; // header occupies final.y
         const bottom = final.y +| final.h;
-        var di = self.scroll_top; // data-row index of `it`
-        for (self.items[self.scroll_top..]) |*it| {
+        // `di` is a DISPLAY index and `ri = sortedRow(di)` the data row shown there — the same mapping
+        // `renderFn` paints with and `arrangeNative` already arranges with. Iterating `items` in DATA
+        // order instead (what this loop did) placed row `di`'s RECT on the screen line where row
+        // `sortedRow(di)`'s TEXT is painted, so under an active sort a click hit-tested onto a different
+        // record's cell button than the one under the pointer (01M28J533).
+        var di = self.scroll_top;
+        while (di < self.items.len) : (di += 1) {
             if (y >= bottom) break;
-            it.control.arrange(.{ .x = final.x, .y = y, .w = final.w, .h = 1 });
+            const ri = self.sortedRow(di);
+            self.items[ri].control.arrange(.{ .x = final.x, .y = y, .w = final.w, .h = 1 });
             // Arrange any CONTROL-column cell buttons to their column sub-rect so hit-testing reaches them
             // (text cells keep a zero rect — a click on them lands on the row, the prior behavior).
             for (self.columns, 0..) |col, ci| {
-                if (self.cellButton(di, ci)) |cell| {
+                if (self.cellButton(ri, ci)) |cell| {
                     const cx = final.x +| self.colStart(ci);
                     cell.arrange(.{ .x = cx, .y = y, .w = col.width, .h = 1 });
                 }
             }
-            di += 1;
             y +|= 1;
         }
     }
@@ -1609,6 +1619,86 @@ test "TableView control column: Enter on the focused cell activates that cell's 
     fired = 999;
     _ = tbl.control.on_key.?(&tbl.control, '\r');
     try testing.expectEqual(@as(usize, 1), fired);
+}
+
+/// 3 rows whose first column is deliberately OUT of order ("c","a","b"), with a control column whose
+/// every cell carries its own data-row ctx — so an ascending sort on column 0 really permutes (display
+/// 0,1,2 → data 1,2,0) and any display/data confusion shows up as the WRONG row firing. Shared by the two
+/// sort-mapping tests below (01M28J533); each one owns the returned TableView.
+const SortedFixture = struct {
+    tbl: TableView,
+    ctxs: *[3]RowCtx,
+
+    fn init(a: std.mem.Allocator, fired: *usize) !SortedFixture {
+        const ctxs = try a.create([3]RowCtx);
+        ctxs.* = .{ .{ .row = 0, .fired = fired }, .{ .row = 1, .fired = fired }, .{ .row = 2, .fired = fired } };
+        const btns = try a.alloc(CellButton, 3);
+        for (btns, 0..) |*b, i| b.* = .{ .label = "X", .handler = rowCtxHandler, .ctx = &ctxs[i] };
+        const cols = try a.alloc(Column, 2);
+        cols[0] = .{ .title = "Name", .width = 6 };
+        cols[1] = .{ .title = "Act", .width = 6, .buttons = btns };
+        const rows = try a.alloc([]const []const u8, 3);
+        rows[0] = &.{ "c", "-" };
+        rows[1] = &.{ "a", "-" };
+        rows[2] = &.{ "b", "-" };
+        return .{ .tbl = try TableView.init(a, cols, rows), .ctxs = ctxs };
+    }
+};
+
+test "TableView control column: Enter fires the cell the CURSOR LIGHTS, under an active sort (01M28J533)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var fired: usize = 999;
+    var fx = try SortedFixture.init(a, &fired);
+    const tbl = &fx.tbl;
+    _ = tbl.control.on_key.?(&tbl.control, 0xF005); // Right → the control column
+    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down → display row 1
+
+    // UNSORTED (the paired positive): display 1 IS data 1 — an implementation that ignores the
+    // permutation passes here, which is exactly why this half cannot stand alone.
+    fired = 999;
+    _ = tbl.control.on_key.?(&tbl.control, '\r');
+    try testing.expectEqual(@as(usize, 1), fired);
+
+    // SORTED ascending on column 0: display 1 is now data row 2 ("b"), and `refreshCellFocus` LIGHTS that
+    // cell — so Enter must fire it. (Before the fix, `onKey` passed the display index straight to
+    // `cellButton`, firing data row 1's button while the highlight sat on data row 2's.)
+    tbl.clickHeader(0);
+    try testing.expectEqual(@as(usize, 2), tbl.sortedRow(1)); // the fixture really permutes
+    try testing.expect(tbl.cellButton(2, 1).?.focused); // …and the cursor lights data row 2's cell
+    fired = 999;
+    _ = tbl.control.on_key.?(&tbl.control, '\r');
+    try testing.expectEqual(@as(usize, 2), fired);
+}
+
+test "TableView control column: a CELL-mode click lands on the row PAINTED there, under an active sort (01M28J533)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var fired: usize = 999;
+    var fx = try SortedFixture.init(a, &fired);
+    const tbl = &fx.tbl;
+    const btn_x: u16 = 7; // col 0 width 6 + the 1-cell gutter
+    const disp1_y: u16 = 2; // header at y 0, display row 0 at y 1, display row 1 at y 2
+
+    // UNSORTED (the paired positive): display 1 is data 1.
+    _ = tbl.control.measure(.{ .w = 24, .h = 8 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = 8 });
+    fired = 999;
+    _ = hit_test.pointerDown(&tbl.control, btn_x, disp1_y, .{});
+    try testing.expectEqual(@as(usize, 1), fired);
+
+    // SORTED: `renderFn` paints data row `sortedRow(di)` on display line `di`, so the button the user SEES
+    // at that line is data row 2's. The cell-mode arrange used to walk `items` in DATA order and place row
+    // `di`'s rect there instead, so the click hit-tested onto the wrong record's button — silently, and
+    // with the right-looking label under the cursor.
+    tbl.clickHeader(0);
+    _ = tbl.control.measure(.{ .w = 24, .h = 8 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = 8 });
+    fired = 999;
+    _ = hit_test.pointerDown(&tbl.control, btn_x, disp1_y, .{});
+    try testing.expectEqual(@as(usize, 2), fired);
 }
 
 test "TableView control column: the cell projects as an actionable .button child (semantic face)" {

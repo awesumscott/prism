@@ -1678,7 +1678,8 @@ test "generated: prism_tableview_new returns non-NULL" {
         cells_ptrs[_idx] = _it.ptr;
         cells_lens[_idx] = _it.len;
     }
-    const ctrl = generated.prism_tableview_new(t, &cols_items, cols_items.len, &cells_ptrs, &cells_lens, cells_strs.len, 4).?;
+    const buttons_items = [_]generated.PrismCellButtonDesc{};
+    const ctrl = generated.prism_tableview_new(t, &cols_items, cols_items.len, &cells_ptrs, &cells_lens, cells_strs.len, 4, &buttons_items, buttons_items.len).?;
     _ = ctrl;
 }
 
@@ -1704,7 +1705,8 @@ test "generated: prism_tableview_set_row_cursor round trip (rendered output chan
         cells_ptrs[_idx] = _it.ptr;
         cells_lens[_idx] = _it.len;
     }
-    const ctrl = generated.prism_tableview_new(t, &cols_items, cols_items.len, &cells_ptrs, &cells_lens, cells_strs.len, 4).?;
+    const buttons_items = [_]generated.PrismCellButtonDesc{};
+    const ctrl = generated.prism_tableview_new(t, &cols_items, cols_items.len, &cells_ptrs, &cells_lens, cells_strs.len, 4, &buttons_items, buttons_items.len).?;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
     var before: [512]u8 = undefined;
     const blen = snapshotRows(t, 12, &before);

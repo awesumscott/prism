@@ -41,9 +41,10 @@
 //! `buildSemNodes` had a SEPARATE dangling-self-pointer bug (its semantic-stub backing is entirely
 //! self-referential, exactly the `Accordion._accordion` class of bug) — fixed in `context_menu.zig`
 //! itself (made `pub`, re-run once the value settles at its final tree-owned address) and confirmed via
-//! a real crash surfaced by combining ContextMenu with TableView in one tree. Submenus (ContextMenu),
-//! control-column cell buttons (TableView), and the popup-completion seam (Repl/CompletionPopup) are
-//! FILED, not built — see each control's `tools/frozen/<name>.zig.txt` header comment for why. Also
+//! a real crash surfaced by combining ContextMenu with TableView in one tree. Three surfaces were FILED
+//! out of that wave and have each landed since: ContextMenu submenus + the Repl/CompletionPopup seam
+//! (ABI major 2, c-abi.md §9b/§4a) and TableView's control-column cell buttons (ABI major 4, §4b — the
+//! `buttons` ctor arg + `prism_cell_fn`). Also
 //! landed: the smaller omissions within the 7 earlier class-C controls (CompletionPopup.on_accept,
 //! StatusBar.initWidths, PropertyGrid.selected/on_commit, via new hand exports beside their mechanical
 //! entries) and Repl.on_eval (the new `prism_eval_fn` out-buffer convention — the one callback in this
@@ -110,7 +111,11 @@ pub const ArgKind = enum { u8, u16, u32, u32_as_usize, f32, str, child, child_op
 /// `(const uint8_t* <name>_ptr, size_t <name>_len)` pair in the mirror, arena-copied on conversion.
 /// `child` widens to a `PrismControl* <name>` handle, parented via `cabi.parentOneChild` on conversion
 /// (exactly like a scalar `.child` ctor arg). `u8_enum` needs `enum_name` (see `CtorArg.enum_name`'s doc).
-pub const DescFieldKind = enum { str, u8, u16, u32, f32, u8_enum, child };
+/// `caps` (01M28J533) widens to a `(const uint16_t* <name>_ptr, size_t <name>_len)` pair — the DESC-FIELD
+/// twin of `ArgKind.caps`'s scalar `(caps, n)` set, arena-duped on conversion and held for the control's
+/// life; TableView's per-CELL `invoke_caps` is its first consumer (a cap set is per cell, not per control,
+/// so `prism_control_set_invoke_caps` structurally cannot carry it — see `tools/frozen/tableview.zig.txt`).
+pub const DescFieldKind = enum { str, u8, u16, u32, f32, u8_enum, child, caps };
 pub const DescField = struct {
     name: []const u8,
     kind: DescFieldKind,
@@ -627,7 +632,10 @@ pub const specs = [_]ControlSpec{
         .{ .suffix = "selected", .field = "selected_sig", .kind = .u32, .level = .visual },
     }, .observe = .selected_row },
     // TableView: cells cross as ONE flat row-major `items_str` (`cells_n == rows_n * cols_n`, checked by
-    // the template), and `rows_n` is a bare `size_t` — the frozen-only `ArgKind.usize`.
+    // the template), and `rows_n` is a bare `size_t` — the frozen-only `ArgKind.usize`. `buttons` is the
+    // CONTROL-COLUMN surface (01M28J533): one descriptor per CELL, keyed by (row, col) — `Column.buttons`
+    // is consumed by `TableView.init`'s own row build, so it is ctor data, never a post-construction
+    // setter. PRISM_ABI_MAJOR 4 (a new ctor parameter, c-abi.md §4b).
     .{ .name = "tableview", .Type = prism.TableView, .kind_tag = 53, .frozen = true, .ctor = &.{
         .{ .name = "cols", .kind = .items_struct, .desc_name = "TableColumnDesc", .desc_fields = &.{
             .{ .name = "title", .kind = .str },
@@ -635,6 +643,13 @@ pub const specs = [_]ControlSpec{
         } },
         .{ .name = "cells", .kind = .items_str },
         .{ .name = "rows_n", .kind = .usize },
+        .{ .name = "buttons", .kind = .items_struct, .desc_name = "CellButtonDesc", .desc_fields = &.{
+            .{ .name = "row", .kind = .u32, .doc = "the DATA row this cell button belongs to; a column's rows must be 0..k-1, each exactly once, else prism_tableview_new is PRISM_ERR_ARG (never a silently dropped cell)" },
+            .{ .name = "col", .kind = .u32, .doc = "the column index; < cols_n, else PRISM_ERR_ARG" },
+            .{ .name = "label", .kind = .str },
+            .{ .name = "cap", .kind = .u16, .doc = "the cap gating THIS cell's .invoke action (0 = PUBLIC)" },
+            .{ .name = "invoke_caps", .kind = .caps, .doc = "caps this cell PRESENTS on keyboard (Enter) activation, per cell -- mirrors Button.invoke_caps; a pointer click presents the viewer's own caps instead" },
+        } },
     }, .setters = &.{
         .{ .suffix = "row_cursor", .method = "setRowCursor", .kind = .u32_as_usize },
     }, .observe = .selected_row },

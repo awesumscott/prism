@@ -284,6 +284,33 @@ internal static unsafe class Trampolines
 
     public static delegate* unmanaged[Cdecl]<nint, uint, nint, void> IndexFn => &IndexInvoked;
 
+    /// <summary>`prism_cell_fn` (ABI major 4, 01M28J533) — the per-CELL twin of <see cref="IndexInvoked"/>
+    /// for a control whose interactive unit is a (row, column) pair: TableView's control-column cell
+    /// buttons. `control` is the TableView's handle; the cell's own embedded Button has none.</summary>
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void CellInvoked(nint control, uint row, uint col, nint user)
+    {
+        Control? ctrl = null;
+        try
+        {
+            var target = GCHandle.FromIntPtr(user).Target;
+            ctrl = target as Control;
+            (target as ICellInvoked)?.RaiseCellInvoked(row, col);
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                ctrl?.Tree.Park(ex);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    public static delegate* unmanaged[Cdecl]<nint, uint, uint, nint, void> CellFn => &CellInvoked;
+
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void IndexStrChanged(nint control, uint index, byte* ptr, nuint len, nint user)
     {
@@ -492,6 +519,14 @@ internal interface IStrSubmit
 internal interface IIndexInvoked
 {
     void RaiseIndexInvoked(uint index);
+}
+
+/// <summary>Implemented by a wrapper control whose interactive unit is a CELL — a (row, column) pair
+/// rather than one index (TableView's control-column buttons) — `Trampolines.CellInvoked` dispatches to
+/// this with the fired cell's data row and column (01M28J533, ABI major 4).</summary>
+internal interface ICellInvoked
+{
+    void RaiseCellInvoked(uint row, uint col);
 }
 
 /// <summary>Implemented by a wrapper control whose per-item hook ALSO carries a str payload keyed by

@@ -8,6 +8,55 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## 2026-09-15
+
+- **TableView control columns cross the C ABI — a per-CELL callback, and two sort-mapping defects found
+  building it** (01M28J533; `c-abi.md` §4b, `views.md`). `Column.buttons` — one embedded interactive
+  `Button` per data row, prism's `DataGridViewButtonColumn` — was the last of the three surfaces
+  01M1SZMYSK filed out of the class-C wave. The filing task's premise that it was an OverlayLayer
+  consumer was wrong and is corrected in the task and in §9a: a cell button is painted and hit-tested
+  in place by TableView itself, nothing floats.
+  - **`prism_cell_fn(control, row, col, user)`** — `prism_index_fn`'s shape with the second coordinate,
+    because a cell's identity is a pair in a grid, not a position in a sequence. Everything else follows
+    the existing per-item idiom exactly: ONE callback registered per control
+    (`prism_tableview_on_cell_invoke`), each cell's own arena `{node, row, col}` (`cabi.CellCtx`,
+    `IdxCtx` one coordinate wider) recovered by one shared trampoline, the TableView's handle as
+    `control`, `in_callback` tracked. A packed `(row << 16) | col` was rejected: it defines an unpacking
+    convention every binding must re-implement and truncates past 65 535 rows.
+  - **The buttons are ctor data, so `PRISM_ABI_MAJOR` 3 → 4** (minor resets to 0). `TableView.init` ->
+    `buildRows` consumes `Column.buttons` to build the cells' child controls, so no additive setter can
+    place one without rebuilding every row — the ctor's ARITY changes instead, which is what a major
+    bump is for. A second constructor beside the first was rejected: `spec.zig` carries one ctor row per
+    control and that row IS the descriptor mirror, the generated ctor test and the C# signature.
+  - **One flat `PrismCellButtonDesc[]` keyed by (row, col)**, with a coverage rule that is not a
+    convenience check: `prism.Column.buttons` is a slice parallel to the rows, so a HOLE has no
+    representation and would silently become another row's button. A column mentioned by any descriptor
+    must be covered contiguously from row 0 (rows `0..k-1`, each once, `k <= rows_n`; rows past `k` stay
+    text cells) — anything else is `PRISM_ERR_ARG`.
+  - **Per-cell `invoke_caps`**, via the first `DescFieldKind.caps` field (a `(const uint16_t*, size_t)`
+    pair inside a descriptor, widening the way `.str` already does). Omitting it would have recreated the
+    BUG-3 asymmetry — an action that fires from a click and is silently dead from the keyboard — one
+    control further on; `prism_control_set_invoke_caps` still refuses `.tableview`, now for the stated
+    reason that each cell carries its own.
+  - **Two defects in the activation path, both display-vs-data row confusion** (`table_view.zig`).
+    `row_cursor` is a DISPLAY index, and `refreshCellFocus` lights `sortedRow(row_cursor)` — but `onKey`'s
+    Enter passed the raw cursor to `cellButton`, so under an active sort the keyboard fired a DIFFERENT
+    record's button than the one the cursor was lighting. The cell-mode `arrangeFn` had the same bug one
+    level out: it walked `items` in DATA order and placed row `di`'s rect on the line where row
+    `sortedRow(di)`'s text is painted, so a click hit-tested onto the wrong record's cell button — with
+    the right-looking label under the pointer. `arrangeNative` already mapped correctly; both now match
+    it and `renderFn`.
+  - **The C# binding's `AbiMajor` is now build-checked** against `prism_abi_version`, the way the header
+    already was. That constant is hand-written, the major-3 bump left it at 2, and every `new PrismTree()`
+    threw until someone ran the wrapper on a real Windows desktop (2026-09-14 below) — this annex's gate
+    never executes the C# leg, so the check reads the committed `.cs` from the Zig test instead.
+  - C# side: `TableView`'s ctor takes an optional `CellButton[]`, `CellInvoked` is its event
+    (`ICellInvoked` + `Trampolines.CellFn`), and `DescMarshal.PinCaps` is `PinUtf8`'s cap-set twin.
+  - 1718 → 1728 host tests (7 C ABI, 2 library, 1 ABI-agreement) and 63 → 65 xunit tests. Sabotage-proved
+    in a cold throwaway cache, five arms: each sort mapping reverted, the trampoline's row made a
+    constant, the coverage guard neutered, and the C# constant set back to 3 — every one turns its own
+    test red and nothing else.
+
 ## 2026-09-14
 
 - **The C# wrapper's first real-Windows run: five defects, four of them invisible to the cross-build**

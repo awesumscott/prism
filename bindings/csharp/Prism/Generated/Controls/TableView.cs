@@ -3,24 +3,38 @@ using Prism.Native;
 
 namespace Prism.Controls;
 
-/// <summary>A `TableView` column — {title, width}. Mirrors `prism.Column` (text columns only; control
-/// columns / cell buttons are not wired — see tools/frozen/tableview.zig.txt's header comment).</summary>
+/// <summary>A `TableView` column — {title, width}. Mirrors `prism.Column`'s own `{title, width}`; a
+/// column becomes a CONTROL column by supplying <see cref="CellButton"/>s for it at construction (they
+/// are keyed by (row, col), not carried on the column — see <see cref="TableView"/>).</summary>
 public readonly record struct Column(string Title, ushort Width);
 
-// HAND ADAPTER (class C, 01M1SZMYSK) from src/cabi/spec.zig's FROZEN tableview entry — `init` needs an
-// allocator (like List/TreeView). Cells cross as a FLAT row-major array (rows.Length * columns.Length).
-public sealed class TableView : Control
+/// <summary>One cell of a CONTROL column — an embedded interactive button in the cell at
+/// (<paramref name="Row"/>, <paramref name="Col"/>), prism's `DataGridViewButtonColumn` analogue.
+/// `Cap` gates the cell's own invoke; `InvokeCaps` is what THIS cell presents on keyboard (Enter)
+/// activation (a pointer click presents the viewer's caps instead), mirroring `Button.InvokeCaps`.
+/// A column that has any cell button must have one for rows 0..k-1 with no gaps (rows past k stay text
+/// cells) — a hole throws <see cref="PrismException"/> from the constructor.</summary>
+public readonly record struct CellButton(uint Row, uint Col, string Label, ushort Cap = 0, ushort[]? InvokeCaps = null);
+
+// HAND ADAPTER (class C, 01M1SZMYSK; control columns 01M28J533) from src/cabi/spec.zig's FROZEN tableview
+// entry — `init` needs an allocator (like List/TreeView). Cells cross as a FLAT row-major array
+// (rows.Length * columns.Length); cell buttons cross as a flat (row, col)-keyed descriptor array.
+public sealed class TableView : Control, ICellInvoked
 {
-    public unsafe TableView(PrismTree tree, Column[] columns, string[][] rows)
-        : base(tree, Create(tree, columns, rows))
+    private Action<TableView, uint, uint>? _cellInvoked;
+    private bool _registered;
+
+    public unsafe TableView(PrismTree tree, Column[] columns, string[][] rows, CellButton[]? cellButtons = null)
+        : base(tree, Create(tree, columns, rows, cellButtons))
     {
     }
 
-    private static unsafe nint Create(PrismTree tree, Column[] columns, string[][] rows)
+    private static unsafe nint Create(PrismTree tree, Column[] columns, string[][] rows, CellButton[]? cellButtons)
     {
         tree.CheckThread();
         ArgumentNullException.ThrowIfNull(columns);
         ArgumentNullException.ThrowIfNull(rows);
+        cellButtons ??= Array.Empty<CellButton>();
         var handles = new global::System.Collections.Generic.List<GCHandle>(); // qualified: Prism.Controls.List collides with the bare name
         try
         {
@@ -40,13 +54,30 @@ public sealed class TableView : Control
                     DescMarshal.PinUtf8(text, handles, out cellPtrs[r * columns.Length + c], out cellLens[r * columns.Length + c]);
                 }
             }
+            var btnDescs = new PrismCellButtonDesc[cellButtons.Length];
+            for (int i = 0; i < cellButtons.Length; i++)
+            {
+                DescMarshal.PinUtf8(cellButtons[i].Label, handles, out var labelPtr, out var labelLen);
+                DescMarshal.PinCaps(cellButtons[i].InvokeCaps, handles, out var capsPtr, out var capsLen);
+                btnDescs[i] = new PrismCellButtonDesc
+                {
+                    row = cellButtons[i].Row,
+                    col = cellButtons[i].Col,
+                    label_ptr = labelPtr,
+                    label_len = labelLen,
+                    cap = cellButtons[i].Cap,
+                    invoke_caps_ptr = capsPtr,
+                    invoke_caps_len = capsLen,
+                };
+            }
             fixed (PrismTableColumnDesc* colsPtr = colDescs)
             fixed (byte** cellPtrsPtr = cellPtrs)
             fixed (nuint* cellLensPtr = cellLens)
+            fixed (PrismCellButtonDesc* btnPtr = btnDescs)
             {
                 return PrismTree.CheckHandle(
                     tree,
-                    NativeMethods.prism_tableview_new(tree.Handle, colsPtr, (nuint)columns.Length, cellPtrsPtr, cellLensPtr, (nuint)cellPtrs.Length, (nuint)rows.Length),
+                    NativeMethods.prism_tableview_new(tree.Handle, colsPtr, (nuint)columns.Length, cellPtrsPtr, cellLensPtr, (nuint)cellPtrs.Length, (nuint)rows.Length, btnPtr, (nuint)btnDescs.Length),
                     nameof(NativeMethods.prism_tableview_new));
             }
         }
@@ -55,6 +86,29 @@ public sealed class TableView : Control
             DescMarshal.FreeAll(handles);
         }
     }
+
+    /// <summary>Raised when a control-column cell button fires — by a pointer click on it, or by Enter on
+    /// the cell cursor — with the cell's DATA row and column. The row is the one supplied at construction,
+    /// so it stays correct under <see cref="ClickHeader"/>'s sort.</summary>
+    public event Action<TableView, uint, uint>? CellInvoked
+    {
+        add
+        {
+            EnsureRegistered();
+            _cellInvoked += value;
+        }
+        remove => _cellInvoked -= value;
+    }
+
+    private unsafe void EnsureRegistered()
+    {
+        if (_registered) return;
+        Tree.CheckThread();
+        PrismException.ThrowIfError(NativeMethods.prism_tableview_on_cell_invoke(Handle, Trampolines.CellFn));
+        _registered = true;
+    }
+
+    void ICellInvoked.RaiseCellInvoked(uint row, uint col) => _cellInvoked?.Invoke(this, row, col);
 
     public void SetRowCursor(uint rowIndex)
     {

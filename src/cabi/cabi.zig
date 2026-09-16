@@ -48,7 +48,14 @@ pub const PRISM_ERR_NOT_FOUND: i32 = -9;
 pub const PRISM_ERR_TOO_SMALL: i32 = -10;
 pub const PRISM_ERR_IO: i32 = -11;
 
-pub const PRISM_ABI_MAJOR: u32 = 3; // 01M296ERP: ContextMenu's PrismMenuItemDesc gains `id_ptr`/`id_len`
+pub const PRISM_ABI_MAJOR: u32 = 4; // 01M28J533: `prism_tableview_new` gains a `buttons` parameter (the
+// control-column cell buttons, `PrismCellButtonDesc[]`, c-abi.md §4b). `Column.buttons` is consumed by
+// `TableView.init`'s own row build, so the cell buttons are CONSTRUCTION data -- there is no
+// post-construction setter that could carry them additively, and a second constructor beside this one
+// would fork the control's ctor in a table (spec.zig) whose whole contract is one ctor row per control.
+// An old caller's call site has the wrong ARITY against the new library, which is what a major bump is
+// for. Minor resets to 0.
+// major 3, minor 0 (01M296ERP): ContextMenu's PrismMenuItemDesc gains `id_ptr`/`id_len`
 // (the row's author-assigned automation id, c-abi.md §9b/semantic-ui.md §Relocation) so a menu row's
 // verb reaches the wire (FLAG_BAD_ID) at all -- UNLIKE `depth` below, this does NOT fit in the struct's
 // tail padding: two more (ptr, len) fields GROW `sizeof(PrismMenuItemDesc)` (24 -> 40 on x86_64, 12 -> 20
@@ -141,6 +148,14 @@ pub const PrismIndexFn = *const fn (?*PrismControl, u32, ?*anyopaque) callconv(.
 /// (PropertyGrid's `on_commit(row, new_value)`) — `(control, index, ptr, len, user)`, the same
 /// never-NUL-terminated `(ptr, len)` convention every string crosses the boundary with.
 pub const PrismIndexStrFn = *const fn (?*PrismControl, u32, ?[*]const u8, usize, ?*anyopaque) callconv(.c) void;
+/// New in ABI major 4 (01M28J533): the per-CELL invoke shape for a control whose interactive unit is
+/// addressed by a (row, column) PAIR rather than by one index — TableView's control-column cell buttons,
+/// its first and only consumer. `PrismIndexFn` structurally cannot carry this: one `u32` names one
+/// position in one sequence, and a cell's identity is two coordinates in a grid (packing them into one
+/// word would make every consumer un-pack a convention the header would then have to define and every
+/// binding re-implement). One callback registered per CONTROL, exactly like `PrismIndexFn`; `row` is the
+/// DATA row the caller supplied (invariant under the table's own sort), `col` the column index.
+pub const PrismCellFn = *const fn (?*PrismControl, u32, u32, ?*anyopaque) callconv(.c) void;
 /// New in ABI minor 5: Repl's `on_eval` — the one callback in this ABI that RETURNS data. `in`/`in_len`
 /// carry the submitted command; the callback writes its result (if any) into the caller-provided
 /// `out`/`out_cap` (a tree-owned scratch buffer, `PRISM_EVAL_OUT_CAP` bytes — see its doc) and sets
@@ -553,6 +568,13 @@ pub fn onVoidChangeTrampoline(c: *prism.Control, ctx: ?*anyopaque) void {
 /// by the time the item's action ever fires.
 pub const IdxCtx = struct { node: *generated.Node, index: u32 };
 
+/// `IdxCtx`'s two-coordinate twin — the per-CELL ctx record for TableView's control-column buttons
+/// (01M28J533). One arena-allocated record per cell button at construction, handed to that cell's
+/// embedded `Button` as its `Control.ctx` (the views.md opaque-owner path `table_view.zig`'s `CellButton`
+/// already documents), and recovered by `cellButtonTrampoline` below. `row` is the DATA row index the C
+/// caller supplied — bound at construction, so the table's own sort permutation can never renumber it.
+pub const CellCtx = struct { node: *generated.Node, row: u32, col: u32 };
+
 /// A §4a `PrismStrSink`'s backing record — ONE per consumer (e.g. one per Repl wired for candidates),
 /// arena-allocated once and REUSED across every call (never a fresh sink per call): `bytes`/`spans`/
 /// `items_buf` are general-allocator buffers that grow to their high-water mark and are freed with the
@@ -612,6 +634,23 @@ pub fn contextMenuActionTrampoline(ctx: ?*anyopaque) void {
     ic.node.tree.in_callback += 1;
     defer ic.node.tree.in_callback -= 1;
     cb(@ptrCast(ic.node), ic.index, ic.node.user);
+}
+
+/// TableView's per-cell `CellButton.handler` (`fn(*Control, ctx) void` — the embedded Button's own
+/// action handler shape, with the cell's `Control.ctx` as the opaque owner pointer) — installed on EVERY
+/// control-column cell at construction with `ctx = &that cell's own CellCtx`; forwards to the control's
+/// single registered `cell_cb` with that cell's (row, col). New in ABI major 4 (01M28J533).
+///
+/// The `*Control` it receives is the embedded cell `Button`, which is NOT a `Node` and has no handle in
+/// this ABI — so the handle that reaches the C caller is the TABLEVIEW's (`cc.node`), exactly as a
+/// ContextMenu row reports through its root. `in_callback` is tracked around the call like every other
+/// trampoline here, so a callback re-entering `prism_tree_destroy`/`prism_tree_run` is refused.
+pub fn cellButtonTrampoline(_: *prism.Control, ctx: ?*anyopaque) void {
+    const cc: *CellCtx = @ptrCast(@alignCast(ctx.?));
+    const cb = cc.node.cell_cb orelse return;
+    cc.node.tree.in_callback += 1;
+    defer cc.node.tree.in_callback -= 1;
+    cb(@ptrCast(cc.node), cc.row, cc.col, cc.node.user);
 }
 
 /// `List.on_confirm`'s shape (`fn(*Control, index: usize, ctx) void`) — new in ABI minor 5.

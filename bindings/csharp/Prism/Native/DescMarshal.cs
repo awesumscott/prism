@@ -35,6 +35,25 @@ internal static unsafe class DescMarshal
         len = (nuint)bytes.Length;
     }
 
+    /// <summary>`PinUtf8`'s cap-set twin (01M28J533): pin one descriptor's own `ushort[]` cap set — a
+    /// `.caps` desc field (spec.zig's `DescFieldKind`), whose first consumer is TableView's per-cell
+    /// `invoke_caps`. Same reason as a string's: each cell carries its OWN array, and one `fixed` cannot
+    /// span N of them. A null/empty set needs no pin (`ptr = null, len = 0`, matching
+    /// `cabi.sliceOfU16`'s `len == 0` shortcut).</summary>
+    public static void PinCaps(ushort[]? caps, List<GCHandle> handles, out ushort* ptr, out nuint len)
+    {
+        if (caps is null || caps.Length == 0)
+        {
+            ptr = null;
+            len = 0;
+            return;
+        }
+        var h = GCHandle.Alloc(caps, GCHandleType.Pinned);
+        handles.Add(h);
+        ptr = (ushort*)h.AddrOfPinnedObject();
+        len = (nuint)caps.Length;
+    }
+
     public static void FreeAll(List<GCHandle> handles)
     {
         foreach (var h in handles)

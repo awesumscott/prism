@@ -99,6 +99,66 @@ public class ClassCRemainderTests
     }
 
     [Fact]
+    public void TableView_cell_button_fires_CellInvoked_with_that_cell_s_row_and_column()
+    {
+        // The control-column surface (01M28J533, ABI major 4). This binding has no pointer surface (the
+        // headless ABI exports none), so the reachable activation is the cell cursor + Enter -- the same
+        // path a keyboard user takes.
+        using var tree = new PrismTree();
+        var table = new TableView(
+            tree,
+            new[] { new Column("Name", 6), new Column("Act", 6) },
+            new[] { new[] { "z", "-" }, new[] { "q", "-" } },
+            new[]
+            {
+                new CellButton(0, 1, "Go"),
+                new CellButton(1, 1, "Go"),
+            });
+        tree.Root = table;
+        tree.Layout(30, 10);
+        tree.Frame();
+        Assert.Contains("Go", tree.Text()); // the embedded button really rendered in its cell
+
+        (uint Row, uint Col)? fired = null;
+        table.CellInvoked += (_, row, col) => fired = (row, col);
+
+        Assert.True(table.SendKey(0xF005)); // Right -> the control column
+        Assert.True(table.SendKey(13)); // Enter on row 0's cell
+        Assert.Equal((uint)0, fired!.Value.Row);
+        Assert.Equal((uint)1, fired!.Value.Col);
+
+        // The paired positive that defeats a constant: a different cell reports a different row.
+        fired = null;
+        Assert.True(table.SendKey(0xF003)); // Down -> row 1
+        Assert.True(table.SendKey(13));
+        Assert.Equal((uint)1, fired!.Value.Row);
+        Assert.Equal((uint)1, fired!.Value.Col);
+    }
+
+    [Fact]
+    public void TableView_rejects_a_cell_button_column_with_a_hole()
+    {
+        // `prism.Column.buttons` is a slice parallel to the rows and cannot express a gap, so a column
+        // covered at rows 0 and 2 but not 1 is refused at construction rather than silently sliding row
+        // 2's button onto row 1.
+        using var tree = new PrismTree();
+        var ex = Assert.Throws<PrismException>(() => new TableView(
+            tree,
+            new[] { new Column("Name", 6), new Column("Act", 6) },
+            new[] { new[] { "a", "-" }, new[] { "b", "-" }, new[] { "c", "-" } },
+            new[] { new CellButton(0, 1, "Go"), new CellButton(2, 1, "Go") }));
+        Assert.Equal(PrismStatus.Arg, ex.Status);
+
+        // The paired positive: the same table WITH the missing row constructs.
+        var ok = new TableView(
+            tree,
+            new[] { new Column("Name", 6), new Column("Act", 6) },
+            new[] { new[] { "a", "-" }, new[] { "b", "-" }, new[] { "c", "-" } },
+            new[] { new CellButton(0, 1, "Go"), new CellButton(1, 1, "Go"), new CellButton(2, 1, "Go") });
+        Assert.NotEqual(0, ok.Handle);
+    }
+
+    [Fact]
     public void Breadcrumb_Activate_fires_Invoked_with_the_right_index_and_denies_an_unheld_cap()
     {
         using var tree = new PrismTree();

@@ -1,13 +1,39 @@
-// ── TableView (class C hand adapter, 01M1SZMYSK) — `init(alloc, columns, rows) !TableView` needs an
-// ALLOCATOR (like List/TreeView). `rows` is `[]const []const []const u8` (row x cell); the wire shape is
-// a FLAT `items_str`-style `(ptrs, lens, n)` triple with `n = rows_n * cols_n`, sliced into `cols_n`-wide
-// row spans here (a `Column`'s own `title`/`width` fit `items_struct`'s vocabulary exactly, so
-// `PrismTableColumnDesc` is generated from spec.zig's `tableview` ctor row, never declared here --
-// 01M28HAJA). `Column.buttons` (a per-row embedded interactive Button, `CellButton{label,handler,cap,ctx,
-// invoke_caps}`) is NOT wired here -- filed (01M1SZMYSK's remainder) as a distinct follow-on: it needs a
-// per-CELL (row, AND column) ctx-carrying callback, a materially larger surface than every other control
-// in this wave, and no consumer of a control-column exists yet to prove the shape against. Ctor,
-// row/col cursor, sort-by-header, and key routing (Up/Down/Left/Right/Enter/'s') all work today.
+// ── TableView (class C hand adapter, 01M1SZMYSK; control columns 01M28J533) ──────────────────────────
+// `init(alloc, columns, rows) !TableView` needs an ALLOCATOR (like List/TreeView). `rows` is
+// `[]const []const []const u8` (row x cell); the wire shape is a FLAT `items_str`-style `(ptrs, lens, n)`
+// triple with `n = rows_n * cols_n`, sliced into `cols_n`-wide row spans here (a `Column`'s own
+// `title`/`width` fit `items_struct`'s vocabulary exactly, so `PrismTableColumnDesc` is generated from
+// spec.zig's `tableview` ctor row, never declared here -- 01M28HAJA).
+//
+// CONTROL COLUMNS (`Column.buttons`, one `CellButton{label,handler,cap,ctx,invoke_caps}` per data row --
+// an embedded interactive `Button` painted and hit-tested IN the cell; nothing to do with the
+// OverlayLayer, which the filing task's original premise had it grouped with). Two things make this
+// surface different from every other per-item control in this ABI, and both are answered by mirroring an
+// existing idiom rather than inventing one:
+//
+//   * IDENTITY IS A PAIR. `prism_index_fn` names one position in one sequence; a cell is (row, column) in
+//     a grid. So the wire gains `prism_cell_fn(control, row, col, user)` -- `prism_index_fn`'s shape with
+//     the second coordinate, registered ONCE per control (`prism_tableview_on_cell_invoke`), exactly like
+//     `prism_breadcrumb_on_invoke`/`prism_contextmenu_on_invoke`. Each cell's `CellButton.handler` is the
+//     SHARED `cabi.cellButtonTrampoline` and its `ctx` is that cell's own arena-allocated `cabi.CellCtx`
+//     ({node, row, col}) -- the `cabi.IdxCtx` pattern contextmenu.zig.txt already uses, one coordinate
+//     wider. The `row` a callback reports is the DATA row the caller supplied, bound at construction, so
+//     the table's sort permutation can never renumber it.
+//   * THE BUTTONS ARE CTOR DATA, NOT A SETTER. `TableView.init` -> `buildRows` consumes `Column.buttons`
+//     to build the per-cell child controls, so a post-construction `set_cell_button` could not place one
+//     without rebuilding every row (`setRows`, which also resets sort state and drops any cell
+//     augmentation). Hence the `buttons` ctor parameter -- and hence PRISM_ABI_MAJOR 4: the ctor's arity
+//     changed (c-abi.md §4b).
+//
+// WIRE SHAPE: one FLAT `PrismCellButtonDesc[]` keyed by (row, col), not a per-column array-of-arrays --
+// the same choice the cells themselves already make, and the only one expressible as a single
+// `items_struct`. A column MENTIONED by any descriptor must be covered CONTIGUOUSLY from row 0: its
+// descriptors are exactly rows `0..k-1`, each once (`k` = that column's descriptor count, `k <= rows_n`),
+// anything else is `PRISM_ERR_ARG`. That is not a convenience check -- `prism.Column.buttons` is a slice
+// parallel to `rows` with `cellButton(ri, ci)` reading `buttons[ri]` for `ri < buttons.len`, so a
+// "sparse" column has no representation for a HOLE: a missing middle row would silently become some
+// other row's button, and a trailing gap is the legitimate `k < rows_n` case (rows past `k` stay text
+// cells). Never a silent clamp or a silently misattributed cell (c-abi.md §9b Invariants).
 pub export fn prism_tableview_new(
     t: ?*cabi.PrismTree,
     cols: ?[*]const PrismTableColumnDesc,
@@ -16,6 +42,8 @@ pub export fn prism_tableview_new(
     cell_lens: ?[*]const usize,
     cells_n: usize,
     rows_n: usize,
+    buttons: ?[*]const PrismCellButtonDesc,
+    buttons_n: usize,
 ) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
     if (cols_n > 0 and cols == null) {
@@ -24,6 +52,10 @@ pub export fn prism_tableview_new(
     }
     if (cells_n != rows_n * cols_n) {
         tree.last_error = cabi.PRISM_ERR_ARG;
+        return null;
+    }
+    if (buttons_n > 0 and buttons == null) {
+        tree.last_error = cabi.PRISM_ERR_NULL;
         return null;
     }
     const columns = tree.arena.allocator().alloc(prism.Column, cols_n) catch {
@@ -53,10 +85,23 @@ pub export fn prism_tableview_new(
     };
     i = 0;
     while (i < rows_n) : (i += 1) rows[i] = flat[i * cols_n .. (i + 1) * cols_n];
+    // `node` is allocated BEFORE the cell buttons (contextmenu.zig.txt's own shape): every `CellCtx`
+    // closes over a stable `*Node`, and an arena allocation never moves, so this address is final even
+    // though `node.*` isn't written until below.
     const node = tree.arena.allocator().create(Node) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
     };
+    if (buttons_n > 0) {
+        buildCellButtons(tree, node, columns, rows_n, buttons.?[0..buttons_n]) catch |err| {
+            tree.last_error = switch (err) {
+                error.OutOfMemory => cabi.PRISM_ERR_OOM,
+                error.Arg => cabi.PRISM_ERR_ARG,
+                error.Null => cabi.PRISM_ERR_NULL,
+            };
+            return null;
+        };
+    }
     node.* = .{ .kind = .tableview, .tree = tree, .body = .{ .tableview = prism.TableView.init(tree.arena.allocator(), columns, rows) catch {
         tree.last_error = cabi.PRISM_ERR_OOM;
         return null;
@@ -69,6 +114,74 @@ pub export fn prism_tableview_new(
     };
     tree.last_error = cabi.PRISM_OK;
     return @ptrCast(node);
+}
+
+/// Convert the flat `(row, col)` descriptor array into each mentioned column's `Column.buttons` slice,
+/// under this file's coverage rule (see its header comment). Runs BEFORE `TableView.init`, because
+/// `init` -> `buildRows` is what turns a `CellButton` into the cell's embedded `Button`.
+///
+/// `error.Arg` covers every mis-keyed descriptor: a column out of range, a row past `rows_n`, a row past
+/// its own column's descriptor count (the hole case -- a column's rows must be `0..k-1`), and a duplicate
+/// (row, col). `error.Null` is a caps `(ptr, len)` pair with a NULL pointer and a nonzero length, the
+/// same convention every other pointer/length pair on this boundary uses.
+fn buildCellButtons(
+    tree: *cabi.Tree,
+    node: *Node,
+    columns: []prism.Column,
+    rows_n: usize,
+    descs: []const PrismCellButtonDesc,
+) (std.mem.Allocator.Error || error{ Arg, Null })!void {
+    const a = tree.arena.allocator();
+    // Pass 1: per-column descriptor counts (which also FIX each column's `buttons.len`).
+    const counts = try a.alloc(usize, columns.len);
+    @memset(counts, 0);
+    for (descs) |d| {
+        if (d.col >= columns.len or d.row >= rows_n) return error.Arg;
+        counts[d.col] += 1;
+    }
+    // Pass 2: one flat backing array + per-column offsets, so a cell's slot is `offs[col] + row`.
+    const offs = try a.alloc(usize, columns.len);
+    var running: usize = 0;
+    for (columns, 0..) |_, ci| {
+        offs[ci] = running;
+        running += counts[ci];
+    }
+    const cells = try a.alloc(prism.CellButton, descs.len);
+    const filled = try a.alloc(bool, descs.len);
+    @memset(filled, false);
+    for (descs) |d| {
+        if (d.row >= counts[d.col]) return error.Arg; // a hole: this column's rows aren't 0..k-1
+        const at = offs[d.col] + d.row;
+        if (filled[at]) return error.Arg; // the same (row, col) twice
+        filled[at] = true;
+        if (d.invoke_caps_len > 0 and d.invoke_caps_ptr == null) return error.Null;
+        const ctx = try a.create(cabi.CellCtx);
+        ctx.* = .{ .node = node, .row = d.row, .col = d.col };
+        cells[at] = .{
+            .label = try cabi.copyToArena(tree, cabi.sliceOf(d.label_ptr, d.label_len)),
+            .handler = cabi.cellButtonTrampoline,
+            .cap = d.cap,
+            .ctx = ctx,
+            .invoke_caps = .{ .held = try a.dupe(u16, cabi.sliceOfU16(d.invoke_caps_ptr, d.invoke_caps_len)) },
+        };
+    }
+    // Every slot is now written exactly once: `descs.len` distinct in-range (row, col) pairs, each
+    // column's rows bounded by its own count -- so no `filled` check is needed a second time here.
+    for (columns, 0..) |*col, ci| {
+        if (counts[ci] > 0) col.buttons = cells[offs[ci] .. offs[ci] + counts[ci]];
+    }
+}
+
+/// Register the ONE per-control callback every control-column cell button reports through
+/// (`cabi.cellButtonTrampoline` -> this `cell_cb`), mirroring `prism_breadcrumb_on_invoke`/
+/// `prism_contextmenu_on_invoke` with the per-CELL `(row, col)` shape. Registering it after construction
+/// is fine and is the point: each cell's trampoline is installed at construction and reads this slot at
+/// FIRE time, so a table built before its host wired the hook still delivers.
+pub export fn prism_tableview_on_cell_invoke(c: ?*cabi.PrismControl, fn_: ?cabi.PrismCellFn) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    _ = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
+    node.cell_cb = fn_;
+    return cabi.PRISM_OK;
 }
 
 pub export fn prism_tableview_set_row_cursor(c: ?*cabi.PrismControl, row_index: u32) callconv(.c) i32 {

@@ -204,6 +204,60 @@ typedef (its inputs) is new. §4's out-buffer stays the shape for ONE string bou
 sees (`out_cap`). C# needs nothing beyond the existing trampoline pattern: decode `in`, run a
 `Func<string, IEnumerable<string>?>`, push each UTF-8 encoding inside a `fixed`, throw on a non-OK status.
 
+### 4b. A per-CELL callback: identity is a (row, column) pair
+
+`prism_index_fn` (§4) addresses a control's interactive unit by ONE index, which is exactly right for a
+sequence — a Breadcrumb segment, a ContextMenu row, a List item. `TableView`'s control columns are the
+first unit that is not in a sequence: a `CellButton` is an embedded interactive `Button` at a (row,
+column) in a grid (`table_view.zig`, `views.md`). So the wire gains `prism_cell_fn(control, row, col,
+user)` — `prism_index_fn`'s shape with the second coordinate — and nothing else about the idiom changes:
+ONE callback registered per CONTROL (`prism_tableview_on_cell_invoke`), each cell's own arena-allocated
+`{node, row, col}` ctx recovered by a SHARED trampoline, the TableView's handle as `control` (the cell's
+embedded Button is internal and has no handle), `in_callback` tracked so a callback cannot re-enter
+`destroy`/`run`.
+
+**Why not pack the pair into the existing `uint32_t`.** A packed `(row << 16) | col` needs an un-packing
+convention this header would have to define and every binding re-implement, silently truncates a table
+past 65 535 rows, and reads as a plain index to anything that does not know the convention. Two
+parameters cost one register and say what they mean.
+
+**The row a callback reports is the DATA row the caller supplied**, bound into that cell's ctx at
+construction — so the table's sort permutation, which renumbers DISPLAY rows on every `click_header`,
+can never renumber it. A host indexes its own model by the row it handed in.
+
+**Cell buttons are constructor data, hence a major bump.** `prism.Column.buttons` is consumed by
+`TableView.init`'s own row build (it is what turns a `CellButton` into the cell's child control), so no
+post-construction setter can place one without rebuilding every row — and `setRows`, the rebuild, also
+resets sort state and drops any cell augmentation. `prism_tableview_new` therefore takes a `buttons`
+parameter, `PRISM_ABI_MAJOR` 3 → 4: not a struct growing (§9b's two bumps) but the ctor's ARITY changing,
+which an old caller's call site cannot even compile against. The alternative — a second constructor
+beside the first — was rejected: `spec.zig` carries one ctor row per control and that row IS the
+generated descriptor mirror, the generated ctor test and the C# signature, so a second ctor would fork
+the table's own model of a control to avoid a recompile every in-tree consumer gets for free (§12).
+
+**One flat descriptor array, keyed by (row, col)** — `PrismCellButtonDesc{row, col, label, cap,
+invoke_caps}`, the same flat shape the cells themselves already cross in, and the only one expressible as
+a single `items_struct`. A column MENTIONED by any descriptor must be covered contiguously from row 0:
+exactly rows `0..k-1`, each once, `k <= rows_n`; anything else is `PRISM_ERR_ARG`. This is the
+Invariants' no-silent-clamp rule applied to a shape that cannot represent the alternative —
+`Column.buttons` is a slice parallel to the rows, so a HOLE has no representation and a missing middle
+row would silently become some other row's button. A trailing gap is the legitimate `k < rows_n` case:
+rows past `k` stay text cells.
+
+**`invoke_caps` is per CELL, which is why it rides the descriptor.** It is the cap-set the cell PRESENTS
+on keyboard activation (`Button.invoke_caps`; a pointer click presents the viewer's own). There is no
+control-level field for it here — `prism_control_set_invoke_caps` stays `PRISM_ERR_KIND` on `.tableview`
+for exactly that reason — and omitting it would have recreated the BUG-3 asymmetry (an action that fires
+from a click and is silently dead from the keyboard) one control further on. It is the first
+`DescFieldKind.caps` field: a `(const uint16_t*, size_t)` pair inside the descriptor, widening the same
+way a `.str` field already does.
+
+**This ABI exports no pointer surface** (§9a), so a C caller's own activation path is the cell cursor
+plus `prism_tableview_key` Enter; a click reaches a cell button through whatever pointer source the host
+runs — the native backend under `prism_tree_run`, or a host routing its own device through hit-testing.
+Both paths are cap-checked identically (`hit_test.pointerDown` → `invokeAction`), and both report through
+the same registered callback.
+
 ### 5. Booleans are `uint8_t`, enums are their wire tags
 
 `bool` has no fixed ABI width across marshallers; `uint8_t` does. Verbs cross as `verbId` (the
@@ -286,7 +340,7 @@ The three controls this primitive was built for each needed MORE than the primit
 it: `ContextMenu` a recursive item descriptor (a flat `PrismMenuItemDesc` cannot express a branch) and
 `Repl`'s `on_candidates` a variable-count string result (§4's out-buffer returns one string) — both ruled
 in §9b — while `TableView`'s `CellButton` was never an overlay consumer (an embedded `Button` painted
-in-cell; `01M28J533`).
+in-cell; `01M28J533`, landed as §4b's per-cell callback).
 
 ### 9b. The overlay's consumers: the ContextMenu cascade and the Repl completion popup
 
@@ -683,8 +737,9 @@ host drives activation directly (`prism_breadcrumb_activate`, cap-checked, fires
 needs a real per-item ctx-only action (`menu.MenuItem.action` has no `*Control` param at all), so each
 item gets its own small arena-allocated `{node, index}` record (`cabi.IdxCtx`) and a dedicated trampoline.
 TableView's columns/rows land (a flat row-major cell array, `items_n = rows_n * cols_n`); its
-control-column cell buttons do NOT (a materially larger per-CELL, not just per-item, surface with no
-consumer yet to prove the shape against) — filed. ContextMenu shipped top level only; its cascade is §9b.
+control-column cell buttons were filed out of that wave as a per-CELL, not just per-item, surface and
+landed later as §4b (`prism_cell_fn` + the `buttons` ctor parameter, 01M28J533). ContextMenu shipped top
+level only; its cascade is §9b.
 Repl's `on_eval` landed via a NEW convention, `prism_eval_fn` — the first callback in this ABI to RETURN
 data: the C callback writes its result into a
 tree-owned scratch buffer (`PRISM_EVAL_OUT_CAP` = 4096 bytes) the trampoline supplies, reporting bytes
@@ -843,7 +898,7 @@ changed value. Landing counts/dates: `CHANGELOG.md`.
 - `prism_control_set_invoke_caps` is `PRISM_ERR_KIND` on any control kind without a settable,
   control-level `invoke_caps` field (Button/Checkbox/RadioButton/Tag/ContextMenu carry one; Tag added
   01M1TAHM6C, BUG-3; ContextMenu's keyboard 01M28T85G); TableView carries `invoke_caps` too, but PER CELL,
-  so it stays `PRISM_ERR_KIND` there. An
+  so it stays `PRISM_ERR_KIND` there and each cell declares its own in `PrismCellButtonDesc` (§4b). An
   out-of-range item index is `PRISM_ERR_ARG` uniformly across every export that takes one (N3,
   01M1TAHM6C) — never a silent clamp or no-op, even where the underlying native-Zig control itself
   clamps for a same-process caller.

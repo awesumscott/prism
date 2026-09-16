@@ -49,7 +49,8 @@
  *     RadioButton/Tag — the only four carrying a settable, control-level `invoke_caps` field today
  *     (cabi review 01M1SQ5S3P, NIT; RadioButton added 01M1ST0E4; Tag added 01M1TAHM6C, BUG-3). TableView
  *     also carries `invoke_caps`, but PER CELL (CellButton, one embedded Button per data row) — there is
- *     no single control-level field this export could write, so it stays PRISM_ERR_KIND there.
+ *     no single control-level field this export could write, so it stays PRISM_ERR_KIND there and each
+ *     cell declares its own set in PrismCellButtonDesc.invoke_caps (c-abi.md §4b).
  *   - An out-of-range index argument (a row/segment/item index beyond the control's current count) is
  *     PRISM_ERR_ARG uniformly (accordion/breadcrumb/list/propertygrid's set_selected — N3, 01M1TAHM6C) —
  *     never a silent clamp or a silent no-op across this boundary, even where the underlying native-Zig
@@ -160,6 +161,14 @@ typedef void (*prism_index_fn)(PrismControl* control, uint32_t index, void* user
 /* ABI minor 5: the per-item shape for a hook that ALSO carries a str payload keyed by an index
  * (PropertyGrid's on_commit(row, new_value)). */
 typedef void (*prism_index_str_fn)(PrismControl* control, uint32_t index, const uint8_t* ptr, size_t len, void* user);
+/* ABI major 4 (01M28J533): the per-CELL invoke shape -- the interactive unit is a (row, column) PAIR in a
+ * grid, not one position in a sequence, so prism_index_fn's single uint32_t cannot name it (packing two
+ * coordinates into one word would define a convention every binding must then un-pack). TableView's
+ * control-column cell buttons are its consumer: ONE callback registered per CONTROL (prism_tableview_
+ * on_cell_invoke), `row` the DATA row the caller supplied at construction -- invariant under the table's
+ * own sort -- and `col` the column index. `control` is the TABLEVIEW's handle: the embedded cell Button
+ * is internal to the control and has no handle in this ABI. */
+typedef void (*prism_cell_fn)(PrismControl* control, uint32_t row, uint32_t col, void* user);
 /* ABI minor 5: Repl's on_eval -- the ONE callback in this ABI that RETURNS data. `in`/`in_len` carry the
  * submitted command; the callback writes its result (if any) into the caller-provided `out`/`out_cap`
  * (a tree-owned scratch buffer, PRISM_EVAL_OUT_CAP bytes) and sets `*out_len` to the bytes written
@@ -184,7 +193,13 @@ int32_t prism_strsink_push(PrismStrSink* s, const uint8_t* ptr, size_t len);
 /* (major << 16) | minor. Major bumps on an incompatible change to this header; minor on an additive one.
  * The C# side refuses a different major and probes optional symbols for a newer minor. */
 uint32_t prism_abi_version(void);
-#define PRISM_ABI_MAJOR 3u  /* 01M296ERP: ContextMenu's PrismMenuItemDesc gains `id_ptr`/`id_len` (the
+#define PRISM_ABI_MAJOR 4u  /* 01M28J533: prism_tableview_new gains a `buttons` parameter -- the control
+                                column cell buttons (PrismCellButtonDesc[], c-abi.md §4b). A cell button
+                                is CONSTRUCTION data (prism.Column.buttons is consumed by TableView.init's
+                                own row build), so no additive setter could carry it, and the ctor's ARITY
+                                changes: an old caller's call site does not compile, let alone link, against
+                                this header. Minor resets to 0.
+                                Prior bump (major 3): ContextMenu's PrismMenuItemDesc gained `id_ptr`/`id_len` (the
                                 row's author-assigned automation id, c-abi.md §9b) so a menu row's verb can
                                 reach the semantic wire at all (the id authoring gate, FLAG_BAD_ID). UNLIKE
                                 the prior `depth` bump, this does NOT fit in the struct's tail padding: two
@@ -197,7 +212,8 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 0u  /* major 3: (0, this bump) ContextMenu row ids (above). Prior major (2): (0) the
+#define PRISM_ABI_MINOR 0u  /* major 4: (0, this bump) TableView control-column cell buttons (above).
+                                Prior major (3): (0) ContextMenu row ids. Prior major (2): (0) the
                                 §3a depth rule, the ContextMenu cascade, the §4a PrismStrSink + Repl
                                 completion seams; (1) the semantic stream's per-event typed value
                                 (01M28M28Q); (2) the semantic stream carries its own format version (byte 1,

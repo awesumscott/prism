@@ -113,6 +113,12 @@ pub fn build(b: *std.Build) void {
     // header is what a caller compiles against and the library what it links, so a test fails the build
     // when their PRISM_ABI_MAJOR/MINOR disagree.
     prism_c.addAnonymousImport("prism_c_h", .{ .root_source_file = b.path("include/prism_c.h") });
+    // The C# binding's own hand-written copy of the same number (01M28J533). `NativeMethods.AbiMajor` is
+    // NOT generated, and a major bump that misses it makes every `new PrismTree()` throw -- the ABI-3 bump
+    // did exactly that and it surfaced only on a real Windows desktop (CHANGELOG 2026-09-14), because the
+    // annex gate never runs the C# leg. Embedding it gives that number the same build-failing agreement
+    // check the header already has.
+    prism_c.addAnonymousImport("native_methods_cs", .{ .root_source_file = b.path("bindings/csharp/Prism/Native/NativeMethods.cs") });
     const prism_c_lib = b.addLibrary(.{
         .name = "prism_c",
         .root_module = prism_c,

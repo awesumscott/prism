@@ -2106,7 +2106,7 @@ test "TableView: ctor from a flat cell array, row cursor, header-click sort, key
         ptrs[i] = c.ptr;
         lens[i] = c.len;
     }
-    const h = generated.prism_tableview_new(t, &cols, cols.len, &ptrs, &lens, cells.len, 2).?;
+    const h = generated.prism_tableview_new(t, &cols, cols.len, &ptrs, &lens, cells.len, 2, null, 0).?;
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_set_row_cursor(h, 1));
     try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(h, 0)); // sort by Name asc
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 10));
@@ -2122,9 +2122,343 @@ test "TableView: cells_n must equal rows_n * cols_n" {
     const cells = [_][]const u8{"x"};
     var ptrs: [1]?[*]const u8 = .{cells[0].ptr};
     var lens: [1]usize = .{cells[0].len};
-    const h = generated.prism_tableview_new(t, &cols, cols.len, &ptrs, &lens, 1, 2); // claims 2 rows, only 1 cell
+    const h = generated.prism_tableview_new(t, &cols, cols.len, &ptrs, &lens, 1, 2, null, 0); // claims 2 rows, only 1 cell
     try testing.expect(h == null);
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+}
+
+// ── TableView control columns: the per-CELL invoke callback (01M28J533, ABI major 4) ─────────────────
+// Fixture: 3 rows x 2 columns, column 1 a CONTROL column (one cell button per row). Every test below
+// drives the SAME shape so a failure names the behavior, not the setup.
+
+const CellFire = struct {
+    var n: usize = 0;
+    var last_row: u32 = 0xFFFF_FFFF;
+    var last_col: u32 = 0xFFFF_FFFF;
+    var last_user: ?*anyopaque = null;
+    fn reset() void {
+        n = 0;
+        last_row = 0xFFFF_FFFF;
+        last_col = 0xFFFF_FFFF;
+        last_user = null;
+    }
+    fn cb(_: ?*PrismControl, row: u32, col: u32, user: ?*anyopaque) callconv(.c) void {
+        n += 1;
+        last_row = row;
+        last_col = col;
+        last_user = user;
+    }
+};
+
+const TV_COLS = [_]generated.PrismTableColumnDesc{
+    .{ .title_ptr = "Name", .title_len = 4, .width = 6 },
+    .{ .title_ptr = "Do", .title_len = 2, .width = 6 },
+};
+/// 3 rows x 2 cols, row-major; column 0 deliberately NOT in sorted order, so a `click_header` sort
+/// really permutes (the sort-related assertions below would be vacuous on pre-sorted data).
+const TV_CELLS = [_][]const u8{ "c", "x", "a", "y", "b", "z" };
+
+fn tvNew(t: ?*cabi.PrismTree, buttons: []const generated.PrismCellButtonDesc) !?*PrismControl {
+    var ptrs: [TV_CELLS.len]?[*]const u8 = undefined;
+    var lens: [TV_CELLS.len]usize = undefined;
+    for (TV_CELLS, 0..) |c, i| {
+        ptrs[i] = c.ptr;
+        lens[i] = c.len;
+    }
+    return generated.prism_tableview_new(
+        t,
+        &TV_COLS,
+        TV_COLS.len,
+        &ptrs,
+        &lens,
+        TV_CELLS.len,
+        3,
+        if (buttons.len > 0) buttons.ptr else null,
+        buttons.len,
+    );
+}
+
+/// The three cell buttons of column 1, one per data row.
+fn tvButtons() [3]generated.PrismCellButtonDesc {
+    return .{
+        .{ .row = 0, .col = 1, .label_ptr = "R0", .label_len = 2, .cap = 0, .invoke_caps_ptr = null, .invoke_caps_len = 0 },
+        .{ .row = 1, .col = 1, .label_ptr = "R1", .label_len = 2, .cap = 0, .invoke_caps_ptr = null, .invoke_caps_len = 0 },
+        .{ .row = 2, .col = 1, .label_ptr = "R2", .label_len = 2, .cap = 0, .invoke_caps_ptr = null, .invoke_caps_len = 0 },
+    };
+}
+
+/// The x of column `ci`'s first cell (col 0 starts at 0; each column advances width + the 1-cell gutter).
+fn tvColX(ci: u16) u16 {
+    return if (ci == 0) 0 else (TV_COLS[0].width + 1);
+}
+
+/// Press at (x, y) on the table, presenting `caps` — the routing a POINTER backend performs
+/// (`prism.pointerDown`: hit-test the arranged tree, then cap-checked `.invoke` on the hit). This ABI is
+/// headless and deliberately exports no pointer surface of its own (prism_c.h, the overlay section: "a
+/// host driving its OWN pointer source builds routing/dismiss POLICY atop hit_test/top/is_empty"), so a
+/// cell button's CLICK path is exercised through the library call the native backend makes — the same
+/// `Control` tree, reached through this node's handle.
+fn tvPress(h: ?*PrismControl, x: u16, y: u16, caps: prism.CapSet) void {
+    _ = prism.pointerDown(cabi.nodeOf(h).?.control(), x, y, caps);
+}
+
+test "TableView cell buttons: a click fires on_cell_invoke with THAT cell's (row, col)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const btns = tvButtons();
+    const h = (try tvNew(t, &btns)).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_cell_invoke(h, CellFire.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 10));
+
+    // Row 1's button (display row 1 == data row 1: no sort is active), at the control column's x.
+    CellFire.reset();
+    tvPress(h, tvColX(1), 2, .{});
+    try testing.expectEqual(@as(usize, 1), CellFire.n);
+    try testing.expectEqual(@as(u32, 1), CellFire.last_row);
+    try testing.expectEqual(@as(u32, 1), CellFire.last_col);
+
+    // The PAIRED positive that defeats a constant: a DIFFERENT cell reports a different row.
+    CellFire.reset();
+    tvPress(h, tvColX(1), 3, .{});
+    try testing.expectEqual(@as(usize, 1), CellFire.n);
+    try testing.expectEqual(@as(u32, 2), CellFire.last_row);
+    try testing.expectEqual(@as(u32, 1), CellFire.last_col);
+}
+
+test "TableView cell buttons: a press OUTSIDE the button fires nothing (with the inside press as its positive)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const btns = tvButtons();
+    const h = (try tvNew(t, &btns)).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_cell_invoke(h, CellFire.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 10));
+
+    // The TEXT cell of the same row (column 0): inside the table, inside the row, outside every button.
+    CellFire.reset();
+    tvPress(h, tvColX(0), 2, .{});
+    try testing.expectEqual(@as(usize, 0), CellFire.n);
+
+    // The HEADER line (y = 0) — the control column's x, but chrome, not a data row.
+    CellFire.reset();
+    tvPress(h, tvColX(1), 0, .{});
+    try testing.expectEqual(@as(usize, 0), CellFire.n);
+
+    // BELOW the last data row (3 rows: y = 1..3), still inside the laid-out table rect.
+    CellFire.reset();
+    tvPress(h, tvColX(1), 5, .{});
+    try testing.expectEqual(@as(usize, 0), CellFire.n);
+
+    // The paired positive, same tree and same callback: the button ITSELF still fires. Without this an
+    // implementation that never wired the callback at all would pass every assertion above.
+    CellFire.reset();
+    tvPress(h, tvColX(1), 2, .{});
+    try testing.expectEqual(@as(usize, 1), CellFire.n);
+    try testing.expectEqual(@as(u32, 1), CellFire.last_row);
+}
+
+test "TableView cell buttons: Enter on the cell cursor fires the cell the cursor LIGHTS, under a sort too" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const btns = tvButtons();
+    const h = (try tvNew(t, &btns)).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_cell_invoke(h, CellFire.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 10));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, 0xF005, &consumed)); // Right → col 1
+
+    // UNSORTED: display 1 == data 1.
+    CellFire.reset();
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_set_row_cursor(h, 1));
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, '\r', &consumed));
+    try testing.expectEqual(@as(usize, 1), CellFire.n);
+    try testing.expectEqual(@as(u32, 1), CellFire.last_row);
+
+    // SORTED ascending on column 0 ("c","a","b" → display 0,1,2 = data 1,2,0): the cursor still names
+    // display row 1, which is now data row 2. The keyboard must fire the cell the cursor LIGHTS
+    // (refreshCellFocus lights sortedRow(row_cursor)), not the same-numbered data row.
+    CellFire.reset();
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_click_header(h, 0));
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_set_row_cursor(h, 1));
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, '\r', &consumed));
+    try testing.expectEqual(@as(usize, 1), CellFire.n);
+    try testing.expectEqual(@as(u32, 2), CellFire.last_row);
+    try testing.expectEqual(@as(u32, 1), CellFire.last_col);
+}
+
+test "TableView cell buttons: a cap-gated cell is DENIED without the cap and fires WITH it (both paths)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const ADMIN: u16 = 7;
+    const admin_caps = [_]u16{ADMIN};
+    var btns = tvButtons();
+    btns[1].cap = ADMIN; // row 1's button needs ADMIN…
+    btns[1].invoke_caps_ptr = &admin_caps; // …and PRESENTS it on keyboard activation (per cell)
+    btns[1].invoke_caps_len = admin_caps.len;
+    const h = (try tvNew(t, &btns)).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_cell_invoke(h, CellFire.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 10));
+
+    // Pointer with NO caps: the cap-check denies it, silently by design.
+    CellFire.reset();
+    tvPress(h, tvColX(1), 2, .{});
+    try testing.expectEqual(@as(usize, 0), CellFire.n);
+
+    // The same press presenting ADMIN fires it (the paired positive — otherwise "never fires" passes).
+    CellFire.reset();
+    tvPress(h, tvColX(1), 2, .{ .held = &admin_caps });
+    try testing.expectEqual(@as(usize, 1), CellFire.n);
+    try testing.expectEqual(@as(u32, 1), CellFire.last_row);
+
+    // …and the KEYBOARD is not weaker than the pointer (the BUG-3 class, CHANGELOG 2026-09-14): row 1's
+    // own invoke_caps present ADMIN, so Enter on it fires. Row 0 has no cap to need — its Enter fires too,
+    // which is the negative's paired positive: this assertion pair fails an implementation that ignores
+    // per-cell invoke_caps in EITHER direction.
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, 0xF005, &consumed)); // Right → col 1
+    CellFire.reset();
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_set_row_cursor(h, 1));
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, '\r', &consumed));
+    try testing.expectEqual(@as(usize, 1), CellFire.n);
+    try testing.expectEqual(@as(u32, 1), CellFire.last_row);
+    CellFire.reset();
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_set_row_cursor(h, 0));
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, '\r', &consumed));
+    try testing.expectEqual(@as(usize, 1), CellFire.n);
+    try testing.expectEqual(@as(u32, 0), CellFire.last_row);
+}
+
+test "TableView cell buttons: a callback that MUTATES the model leaves the table's own iteration intact" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const btns = tvButtons();
+    const h = (try tvNew(t, &btns)).?;
+    // The callback re-enters the control it fired from and changes the very state the table iterates by:
+    // it re-sorts (rebuilding the row permutation and every cell's focus bit) and moves the row cursor,
+    // from INSIDE the activation the table is still unwinding.
+    const Mutating = struct {
+        var handle: ?*PrismControl = null;
+        var fires: usize = 0;
+        var rows: [4]u32 = .{ 0xFFFF_FFFF, 0xFFFF_FFFF, 0xFFFF_FFFF, 0xFFFF_FFFF };
+        fn cb(_: ?*PrismControl, row: u32, _: u32, _: ?*anyopaque) callconv(.c) void {
+            if (fires < rows.len) rows[fires] = row;
+            fires += 1;
+            _ = generated.prism_tableview_click_header(handle, 0); // re-sort under our own feet
+            _ = generated.prism_tableview_set_row_cursor(handle, 0);
+        }
+    };
+    Mutating.handle = h;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_cell_invoke(h, Mutating.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 10));
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_key(h, 0xF005, &consumed)); // Right → the
+    // control column, so the cell-focus invariant below has a cell to name at all.
+
+    tvPress(h, tvColX(1), 2, .{});
+    try testing.expectEqual(@as(usize, 1), Mutating.fires); // fired ONCE — the re-sort did not re-enter it
+    try testing.expectEqual(@as(u32, 1), Mutating.rows[0]); // …for the cell that was actually pressed
+
+    // The mutation REALLY happened (without this the test proves nothing about re-entrancy): the sort is
+    // active, so display order is now the sorted one — row_text reads the permuted rows. The re-sort ran
+    // inside the callback and only invalidated, so repaint first (and assert it DID repaint: a frame that
+    // painted nothing would let the pre-sort surface answer the question).
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    var buf: [64]u8 = undefined;
+    var needed: usize = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_row_text(t, 1, &buf, buf.len, &needed));
+    try testing.expect(std.mem.startsWith(u8, buf[0..needed], "a")); // "c","a","b" sorted → "a" first
+    // …and the table still agrees with itself: exactly ONE cell button is focused, and it is the one the
+    // (re-sorted) cursor names — the invariant a corrupted iteration breaks.
+    const node = cabi.nodeOf(h).?;
+    const tv = node.bodyOf(.tableview).?;
+    var focused: usize = 0;
+    var focused_ri: usize = 0;
+    for (0..3) |ri| {
+        if (tv.items[ri].fields[1].focused) {
+            focused += 1;
+            focused_ri = ri;
+        }
+    }
+    try testing.expectEqual(@as(usize, 1), focused);
+    try testing.expectEqual(tv.sortedRow(tv.row_cursor), focused_ri);
+
+    // And the control still ROUTES correctly afterwards: the next press on a laid-out cell fires exactly
+    // once more, for the row under the pointer in the NEW display order (display 1 → data 2 after the
+    // ascending sort of "c","a","b").
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 10));
+    Mutating.fires = 0;
+    tvPress(h, tvColX(1), 2, .{});
+    try testing.expectEqual(@as(usize, 1), Mutating.fires);
+    try testing.expectEqual(@as(u32, 2), Mutating.rows[0]);
+}
+
+test "TableView cell buttons: a mis-keyed descriptor array is PRISM_ERR_ARG, never a silently misplaced cell" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const base = tvButtons();
+
+    { // a column index past the schema
+        var bad = base;
+        bad[2].col = 9;
+        try testing.expect((try tvNew(t, &bad)) == null);
+        try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    }
+    { // a row index past the data rows
+        var bad = base;
+        bad[2].row = 3;
+        try testing.expect((try tvNew(t, &bad)) == null);
+        try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    }
+    { // a HOLE: rows 0 and 2 of a column, no row 1 — `Column.buttons` cannot express the gap
+        const holed = [_]generated.PrismCellButtonDesc{ base[0], base[2] };
+        try testing.expect((try tvNew(t, &holed)) == null);
+        try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    }
+    { // the same (row, col) twice
+        const dup = [_]generated.PrismCellButtonDesc{ base[0], base[0] };
+        try testing.expect((try tvNew(t, &dup)) == null);
+        try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
+    }
+    { // a caps (ptr, len) pair with a NULL pointer and a nonzero length
+        var bad = base;
+        bad[1].invoke_caps_len = 2;
+        try testing.expect((try tvNew(t, &bad)) == null);
+        try testing.expectEqual(cabi.PRISM_ERR_NULL, cabi.prism_tree_last_error(t));
+    }
+    // The paired positive: the SAME fixture, correctly keyed, constructs — so the rejections above are
+    // the keying being checked, not the fixture being broken.
+    try testing.expect((try tvNew(t, &base)) != null);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_last_error(t));
+    // …and a PARTIAL column (rows 0..k-1 with k < rows_n) is legal — the tail rows stay text cells.
+    const partial = [_]generated.PrismCellButtonDesc{ base[0], base[1] };
+    try testing.expect((try tvNew(t, &partial)) != null);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_last_error(t));
+}
+
+test "TableView cell buttons: on_cell_invoke is PRISM_ERR_KIND on a wrong-kind handle, and the user pointer rides through" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_tableview_on_cell_invoke(other, CellFire.cb));
+
+    const btns = tvButtons();
+    const h = (try tvNew(t, &btns)).?;
+    var owner: u32 = 0xC0FFEE;
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_user(h, &owner));
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_cell_invoke(h, CellFire.cb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 30, 10));
+    CellFire.reset();
+    tvPress(h, tvColX(1), 1, .{});
+    try testing.expectEqual(@as(usize, 1), CellFire.n);
+    try testing.expectEqual(@as(?*anyopaque, @ptrCast(&owner)), CellFire.last_user);
 }
 
 test "Breadcrumb: activate fires on_invoke with the right index; a denied cap does not fire" {
@@ -2709,6 +3043,30 @@ test "cabi: include/prism_c.h's PRISM_ABI_MAJOR/MINOR agree with prism_abi_versi
     try testing.expectEqual(cabi.PRISM_ABI_MAJOR, try headerDefine(header, "PRISM_ABI_MAJOR"));
     try testing.expectEqual(cabi.PRISM_ABI_MINOR, try headerDefine(header, "PRISM_ABI_MINOR"));
     try testing.expectEqual(cabi.PRISM_SEM_WIRE_VERSION, try headerDefine(header, "PRISM_SEM_WIRE_VERSION"));
+}
+
+/// Parse `public const uint AbiMajor = <digits>u;` out of the C# binding's hand-written NativeMethods.cs.
+fn csAbiMajor(src: []const u8) !u32 {
+    const key = "public const uint AbiMajor = ";
+    const at = std.mem.indexOf(u8, src, key) orelse return error.MissingConst;
+    var p = at + key.len;
+    const start = p;
+    while (p < src.len and std.ascii.isDigit(src[p])) p += 1;
+    if (p == start) return error.MissingConst;
+    return std.fmt.parseInt(u32, src[start..p], 10);
+}
+
+test "cabi: the C# binding's NativeMethods.AbiMajor agrees with prism_abi_version (01M28J533)" {
+    // The SAME failure the header check above exists for, one binding further out: `AbiMajor` is
+    // hand-written (not generated from spec.zig), and the major-3 bump left it at 2 — so every
+    // `new PrismTree()` threw PrismAbiException, and nothing caught it until the wrapper was run on a real
+    // Windows desktop (CHANGELOG 2026-09-14), because this annex's gate never executes the C# leg. Reading
+    // the committed .cs here makes that drift a BUILD failure instead.
+    const src = @embedFile("native_methods_cs");
+    try testing.expectEqual(cabi.PRISM_ABI_MAJOR, try csAbiMajor(src));
+    // The paired positive for the parser itself: a nonexistent constant is an ERROR, not a silent 0 that
+    // would make the assertion above pass for the wrong reason on any parse drift.
+    try testing.expectError(error.MissingConst, csAbiMajor("public const uint AbiMinor = 4u;"));
 }
 
 test "Repl.on_candidates: unwiring the seam from INSIDE its own callback is PRISM_ERR_STATE and the Tab survives (01M28T85G BUG 4) [crash-red]" {

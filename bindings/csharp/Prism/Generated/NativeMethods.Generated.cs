@@ -487,7 +487,11 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     public static partial nint prism_tableview_new(nint t, PrismTableColumnDesc* cols, nuint colsN,
-        byte** cellPtrs, nuint* cellLens, nuint cellsN, nuint rowsN);
+        byte** cellPtrs, nuint* cellLens, nuint cellsN, nuint rowsN,
+        PrismCellButtonDesc* buttons, nuint buttonsN);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tableview_on_cell_invoke(nint c, delegate* unmanaged[Cdecl]<nint, uint, uint, nint, void> fn);
 
     [LibraryImport(LibraryName)]
     public static partial int prism_tableview_set_row_cursor(nint c, uint rowIndex);
@@ -601,6 +605,18 @@ internal static unsafe partial class NativeMethods
         public byte* title_ptr;
         public nuint title_len;
         public ushort width;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public unsafe struct PrismCellButtonDesc
+    {
+        public uint row;
+        public uint col;
+        public byte* label_ptr;
+        public nuint label_len;
+        public ushort cap;
+        public ushort* invoke_caps_ptr;
+        public nuint invoke_caps_len;
     }
 
     [StructLayout(LayoutKind.Sequential)]
