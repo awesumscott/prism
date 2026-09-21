@@ -92,6 +92,14 @@ pub const TableView = struct {
     /// Row-index permutation for the active sort. perm[display_i] = data_row_i. null = identity order.
     /// Allocated from `alloc`; leaks into the arena like the other allocations (by design).
     perm: ?[]usize = null,
+    /// `rows` reordered into DISPLAY order (`perm_rows[display_i] = rows[perm[display_i]]`), rebuilt
+    /// alongside `perm` by `rebuildPerm` — this is what `widgetFn` hands the native `.table` descriptor
+    /// so the SysListView32 shows the SAME order the cell/pixel renderer paints (01M2M0GMX: the native
+    /// path used to hand over `rows` unpermuted while `selected`/`row_cursor` stayed a display index, so
+    /// under an active sort the native widget disagreed with the cell renderer about both order and which
+    /// row `selected` named). `null` iff `perm` is null (identity order; `widgetFn` then hands `rows`
+    /// directly — no wasted copy). Allocated from `alloc`; leaks into the arena like `perm`.
+    perm_rows: ?[]const []const []const u8 = null,
     /// Optional prism `Theme` override for the native owner-draw path (mirrors `Button.theme`). When
     /// non-null, the win32 backend themes the SysListView32 rows via NM_CUSTOMDRAW (item text/bg colors
     /// from this theme's tokens) instead of the OS system colors. `null` ⇒ OS visual style (the default).
@@ -116,12 +124,16 @@ pub const TableView = struct {
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn, .paints_subtree = true };
 
     /// The native `.table` descriptor: the column schema (titles + widths) + the data rows, for a
-    /// SysListView32 report-mode realization (header columns + report rows). The selected row rides
-    /// `selected` (the row cursor). Slices are caller/arena-backed and outlive the realize pass. The control
-    /// still renders its OWN cells when no native backend is present.
+    /// SysListView32 report-mode realization (header columns + report rows). `table_rows` carries the
+    /// rows in DISPLAY order (`perm_rows` under an active sort, else `rows` unchanged) so the native
+    /// widget's row order matches what the cell/pixel renderer paints (01M2M0GMX) — `selected` (the row
+    /// cursor) is a display index either way, and now names the SAME row in both. Slices are
+    /// caller/arena-backed and outlive the realize pass. The control still renders its OWN cells when no
+    /// native backend is present.
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const TableView = @fieldParentPtr("control", c);
-        return .{ .kind = .table, .columns = self.col_descs, .table_rows = self.rows, .selected = self.row_cursor, .theme = self.theme };
+        const display_rows = self.perm_rows orelse self.rows;
+        return .{ .kind = .table, .columns = self.col_descs, .table_rows = display_rows, .selected = self.row_cursor, .theme = self.theme };
     }
 
     /// Build a TableView. Allocates one `.listitem` control per data row (with one `.field` child per
@@ -196,6 +208,7 @@ pub const TableView = struct {
         self.kids = built.kids;
         self.col_descs = built.col_descs;
         self.perm = null;
+        self.perm_rows = null;
         self.sort_col = null;
         self.clampCursors();
         if (rows.len == 0) {
@@ -222,9 +235,13 @@ pub const TableView = struct {
         return @fieldParentPtr("control", c);
     }
 
-    /// Set the row cursor to `row_index` (a data-row index, 0-based). No-ops if out of range.
-    /// Fires `.visual` invalidation only. The native ListView is the interaction authority; this keeps
-    /// the prism cursor in sync with what the user selected in the native widget.
+    /// Set the row cursor to `row_index` (a DISPLAY-row index, 0-based — same space as `row_cursor`
+    /// everywhere else in this file; under an active sort it is NOT a `rows` index, see `sortedRow`).
+    /// No-ops if out of range. Fires `.visual` invalidation only. The native ListView is the interaction
+    /// authority; this keeps the prism cursor in sync with what the user selected in the native widget —
+    /// the win32 backend's `onListItemChange` feeds it `nmlv.iItem`, the index into the ListView it
+    /// itself populated from `widgetFn`'s (now display-ordered, 01M2M0GMX) `table_rows`, so `iItem` is a
+    /// display index too.
     pub fn setRowCursor(self: *TableView, row_index: usize) void {
         if (row_index >= self.rows.len) return;
         self.moveRow(row_index);
@@ -248,20 +265,26 @@ pub const TableView = struct {
         self.control.invalidate(.visual);
     }
 
-    /// Rebuild the sort permutation for the current sort_col / sort_asc. Identity if sort_col is null.
+    /// Rebuild the sort permutation for the current sort_col / sort_asc, AND `perm_rows` (the rows
+    /// reordered to match it — what `widgetFn` hands the native descriptor, 01M2M0GMX). Identity
+    /// (`perm = perm_rows = null`) if sort_col is null, the table is empty, or either allocation fails
+    /// (OOM falls back to unsorted, matching the pre-existing `perm`-only OOM behavior — no crash).
     fn rebuildPerm(self: *TableView) void {
         const n = self.rows.len;
         if (n == 0) {
             self.perm = null;
+            self.perm_rows = null;
             return;
         }
         const sc = self.sort_col orelse {
             self.perm = null;
+            self.perm_rows = null;
             return;
         };
         // Allocate (arena-backed; leaks intentionally, like items/kids).
         const p = self.alloc.alloc(usize, n) catch {
             self.perm = null;
+            self.perm_rows = null;
             return;
         };
         for (p, 0..) |*v, i| v.* = i;
@@ -280,7 +303,14 @@ pub const TableView = struct {
         };
         const ctx = SortCtx{ .asc = self.sort_asc, .col = sc, .rows = self.rows };
         std.sort.block(usize, p, ctx, SortCtx.lt);
+        const pr = self.alloc.alloc([]const []const u8, n) catch {
+            self.perm = null;
+            self.perm_rows = null;
+            return;
+        };
+        for (pr, 0..) |*row, i| row.* = self.rows[p[i]];
         self.perm = p;
+        self.perm_rows = pr;
     }
 
     /// Sort-indicator glyph for a column header. Empty string if not the active sort column.
@@ -915,6 +945,44 @@ test "TableView: maps to WidgetKind.table with a column schema + data rows descr
     try testing.expectEqual(@as(usize, 2), wgt.table_rows.len);
     try testing.expectEqualStrings("a.txt", wgt.table_rows[0][0]);
     try testing.expectEqual(@as(usize, 1), wgt.selected); // the row cursor rides `selected`
+}
+
+test "TableView: widgetFn hands the native descriptor rows in DISPLAY order under an active sort, not data order (01M2M0GMX)" {
+    // Before the fix, widgetFn handed the native backend `self.rows` UNPERMUTED while `selected` stayed a
+    // DISPLAY index — under an active sort the SysListView32 would show data order (charlie, alice, bob)
+    // while the cell renderer painted sorted order (alice, bob, charlie), and `selected` named a different
+    // row in each. This asserts the INCLUDE side: `table_rows` must reorder to match the sort. The sibling
+    // test above ("maps to WidgetKind.table...") is the paired EXCLUDE side — no active sort, so
+    // `table_rows` stays untouched (identity == `rows`), which this test's fixture alone can't distinguish
+    // from a permute-always bug.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cols = [_]Column{ .{ .title = "Name", .width = 8 }, .{ .title = "Score", .width = 5 } };
+    const rows = [_][]const []const u8{
+        &.{ "charlie", "30" },
+        &.{ "alice", "10" },
+        &.{ "bob", "20" },
+    };
+    var tbl = try TableView.init(a, &cols, &rows);
+    tbl.clickHeader(0); // ascending sort on Name → display order: alice, bob, charlie
+    const wgt = tbl.control.vtable.widget.?(&tbl.control);
+    try testing.expectEqual(@as(usize, 3), wgt.table_rows.len);
+    try testing.expectEqualStrings("alice", wgt.table_rows[0][0]);
+    try testing.expectEqualStrings("bob", wgt.table_rows[1][0]);
+    try testing.expectEqualStrings("charlie", wgt.table_rows[2][0]);
+    // `selected` is still a display index (row_cursor never moved off its default 0), and it now names
+    // the SAME row the cell renderer paints at display 0: `wgt.table_rows[wgt.selected]` must agree with
+    // `tbl.rows[tbl.sortedRow(tbl.row_cursor)]` — the cell/pixel side's own row lookup.
+    try testing.expectEqual(@as(usize, 0), wgt.selected);
+    try testing.expectEqualStrings(tbl.rows[tbl.sortedRow(tbl.row_cursor)][0], wgt.table_rows[wgt.selected][0]);
+    // Move the cursor to display row 1 ("bob") and re-derive the descriptor — the agreement must hold
+    // there too, not just at the default cursor position.
+    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down → row_cursor 1 (display)
+    const wgt2 = tbl.control.vtable.widget.?(&tbl.control);
+    try testing.expectEqual(@as(usize, 1), wgt2.selected);
+    try testing.expectEqualStrings("bob", wgt2.table_rows[wgt2.selected][0]);
+    try testing.expectEqualStrings(tbl.rows[tbl.sortedRow(tbl.row_cursor)][0], wgt2.table_rows[wgt2.selected][0]);
 }
 
 // ── sort tests ──────────────────────────────────────────────────────────────────────────────────

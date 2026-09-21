@@ -8,6 +8,36 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## 2026-09-21
+
+- **TableView's native (SysListView32) widget path now honours the sort permutation, and
+  `setRowCursor`'s doc comment stops calling `row_cursor` a data index** (01M2M0GMX, found building
+  01M28J533; `table_view.zig`). `widgetFn` handed the native backend `self.rows` UNPERMUTED while
+  `selected` stayed a DISPLAY index, so under an active sort the SysListView32 showed data order while
+  the cell/pixel renderer painted sorted order, and `selected` named a different row in each.
+  - **`perm_rows`** — `rows` reordered into display order, rebuilt alongside `perm` by `rebuildPerm`
+    (identity/OOM: both fall back to `null`, matching the pre-existing `perm`-only OOM behavior).
+    `widgetFn` now hands the native descriptor `perm_rows orelse rows`, so the SysListView32's row order
+    and `selected` agree with the cell renderer by construction — the native control stays a projection
+    of prism's own sort permutation rather than a second sorting authority.
+  - **`setRowCursor`'s doc comment corrected** to say DISPLAY-row index, not data-row index — confirmed
+    by reading the win32 backend's `onListItemChange`, which feeds it `nmlv.iItem`, the index into the
+    ListView it itself populated from `widgetFn`'s (now display-ordered) `table_rows`.
+  - One new host-unit test (1755 total; was 1754) asserts the native descriptor's row order and
+    `wgt.table_rows[wgt.selected]` agree with the cell side's own `rows[sortedRow(row_cursor)]` lookup,
+    both at the default cursor and after a cursor move — paired against the pre-existing no-sort test
+    (identity order, unaffected). Sabotage-proved in a cold throwaway cache: reverting `widgetFn` to the
+    unpermuted `self.rows` turns the new test red (`expected "alice", found "charlie"`) and nothing
+    else.
+  - The native `.table` descriptor's own consumers were read, not assumed: no C ABI or win32 realize
+    path maps `.table_rows` back to model rows by index, so permuting the descriptor breaks nothing
+    downstream — the (a)-vs-(b) design fork this task raised (permute the descriptor vs. push the sort
+    into the native control via `LVM_SORTITEMS`) is unaffected by that read and stays open as decision
+    01M2VMXA3X0ZB45EQ7K3PA0E1R; this lands the (a) shape per the task's own directive, not a ruling on
+    that decision.
+  - Verified: `zig build test` (incl. `cabi-check`) 1755/1755, `x86_64-windows-gnu` cross-build clean
+    (23/23 steps).
+
 ## 2026-09-16
 
 - **The host-embed seam's other two knobs: the pointer half that is not a click, and the caller's own
