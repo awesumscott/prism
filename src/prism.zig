@@ -15,6 +15,17 @@
 //!   semantic/     semanticView · invokeAction · the text sink
 //!   backends/     terminal — the `prism_terminal` runtime (separate module; demos live in examples/)
 
+// ── the no-prism-linked canary (Enix one-off-verb.md §"Making it testable, not merely asserted") ──
+// Every build that creates this module supplies a `prism_canary` options module; only Enix's
+// `-Dassert_no_prism` build arms it. Armed, analysing THIS root at all is a compile error — so a clean
+// build of a claimed-headless program proves prism never entered its import graph (Zig's lazy
+// analysis would have reached this block had any import path led here). Checked by
+// scripts/no-prism-canary.sh in both directions: the headless program builds clean, a prism-linking
+// one trips this line.
+comptime {
+    if (@import("prism_canary").assert_no_prism) @compileLog("prism root was analyzed");
+}
+
 // ── core substrate ────────────────────────────────────────────────────────────────────────────────
 const core = @import("core/core.zig");
 pub const Size = core.Size;

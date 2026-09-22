@@ -33,6 +33,10 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    // src/prism.zig's root imports `prism_canary` unconditionally (the Enix no-prism-linked canary,
+    // Enix one-off-verb.md) — this library's own builds always supply it DISARMED; only the Enix
+    // build's `-Dassert_no_prism` ever arms it. A new prism.zig-rooted module here needs the same line.
+    prism.addImport("prism_canary", disarmedCanary(b));
 
     // The hosted-terminal app runtime (Terminal dispatcher + the frame loop). Depends on `prism`; kept
     // separate so the library stays platform-free + host-tested.
@@ -143,6 +147,7 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     });
+    spec_host_prism.addImport("prism_canary", disarmedCanary(b));
     const spec_mod = b.createModule(.{
         .root_source_file = b.path("src/cabi/spec.zig"),
         .target = b.graph.host,
@@ -360,6 +365,7 @@ pub fn build(b: *std.Build) void {
         .target = win32_verify_target,
         .optimize = optimize,
     });
+    win32_verify_prism.addImport("prism_canary", disarmedCanary(b));
     const win32_verify_mod = b.createModule(.{
         .root_source_file = b.path("src/backends/win32.zig"),
         .target = win32_verify_target,
@@ -383,4 +389,11 @@ pub fn build(b: *std.Build) void {
         "build-win32-verify",
         "Cross-compile the win32 GUESS-LIST verify probe (x86_64-windows-gnu test binary) to zig-out/win32-verify/ — run the emitted exe on real Windows to see PASS/FAIL",
     ).dependOn(&win32_verify_install.step);
+}
+
+/// The `prism_canary` options every src/prism.zig-rooted module needs, disarmed (see `prism` above).
+fn disarmedCanary(b: *std.Build) *std.Build.Module {
+    const o = b.addOptions();
+    o.addOption(bool, "assert_no_prism", false);
+    return o.createModule();
 }
