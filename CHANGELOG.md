@@ -8,6 +8,18 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## 2026-09-22
+
+- **`src/prism.zig`'s root carries the Enix no-prism-linked canary** (01M3426SR, Enix
+  `one-off-verb.md` §"Making it testable"). A root `comptime` block reads a `prism_canary` options
+  module and does `@compileLog("prism root was analyzed")` when it is armed. So a build that arms it
+  fails the moment anything analyzes this library's root. Every `src/prism.zig`-rooted module in this
+  `build.zig` (`prism`, `spec_host_prism`, `win32_verify_prism`) now supplies it DISARMED through
+  `disarmedCanary`. Only the Enix build's `-Dassert_no_prism` arms it, and only for its
+  `assert-no-prism*` check steps. A new `prism.zig`-rooted module needs the same `addImport`, or it
+  fails to resolve `prism_canary`. Verified: `zig build test` and the `-Dtarget=x86_64-windows-gnu`
+  cross-build are both green with the canary in place.
+
 ## 2026-09-21
 
 - **TableView's native (SysListView32) widget path now honours the sort permutation, and
