@@ -187,7 +187,7 @@ pub export fn prism_tableview_on_cell_invoke(c: ?*cabi.PrismControl, fn_: ?cabi.
 pub export fn prism_tableview_set_row_cursor(c: ?*cabi.PrismControl, row_index: u32) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     const b = node.bodyOf(.tableview) orelse return cabi.PRISM_ERR_KIND;
-    b.setRowCursor(@intCast(row_index));
+    b.setRowCursor(.at(row_index)); // a DISPLAY position (prism_c.h), never a data row
     return cabi.PRISM_OK;
 }
 pub export fn prism_tableview_click_header(c: ?*cabi.PrismControl, col_index: u32) callconv(.c) i32 {

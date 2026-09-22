@@ -206,9 +206,13 @@ landed record.)
   (the opaque-context command path above), so it reaches the owning View/app without `@fieldParentPtr`.
   A control column crosses the C ABI as construction data keyed by (row, column), reporting through one
   per-control callback — `c-abi.md` §4b owns that shape and its rationale. One invariant the control
-  column makes load-bearing: `row_cursor` is a DISPLAY index, so every consumer that reaches a cell by it
+  column makes load-bearing: `row_cursor` is a DISPLAY position, so every consumer that reaches a cell by it
   (`refreshCellFocus`, the Enter handler, the cell-mode arrange) maps through `sortedRow` — a consumer
-  that skips the mapping lights one record's cell and fires another's under an active sort.
+  that skips the mapping lights one record's cell and fires another's under an active sort. The two index
+  spaces are distinct opaque types, `DisplayRow` and `DataRow` (the `NsRoot` precedent,
+  vms-without-the-vm.md), with `sortedRow` the one conversion, so skipping it is a compile error rather
+  than a comment disagreement; the first thing the types caught was an app-side consumer (progman's
+  Processes-tab quick-verbs) reading the cursor as a record index.
 
 ## Red-team record (2026-06-19)
 

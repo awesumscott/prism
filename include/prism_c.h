@@ -721,7 +721,7 @@ PrismControl* prism_tableview_new(PrismTree* t, const PrismTableColumnDesc* cols
  * registering replaces. Registering AFTER construction is the normal case -- every cell's trampoline is
  * installed at construction and reads this slot when it fires. */
 int32_t       prism_tableview_on_cell_invoke(PrismControl* c, prism_cell_fn fn);
-int32_t       prism_tableview_set_row_cursor(PrismControl* c, uint32_t row_index);   /* no-op if out of range */
+int32_t       prism_tableview_set_row_cursor(PrismControl* c, uint32_t row_index);   /* a DISPLAY position (sorted order), not a data row; no-op if out of range */
 int32_t       prism_tableview_click_header(PrismControl* c, uint32_t col_index);     /* toggle/activate sort on that column */
 /* Route one key through the control's own on_key: Up/Down move the row cursor, Left/Right the column
  * cursor, Enter activates a control-column cell, 's' sorts on the cursor column. */

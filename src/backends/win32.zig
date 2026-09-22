@@ -4387,7 +4387,7 @@ pub const Window = struct {
         const e = self.widgetByHwnd(nmlv.hdr.hwndFrom) orelse return;
         if (e.kind != .table) return;
         const tv = prism.TableView.fromControl(e.control) orelse return;
-        tv.setRowCursor(@intCast(nmlv.iItem));
+        tv.setRowCursor(.at(@intCast(nmlv.iItem))); // iItem indexes the display-ordered table_rows
     }
 
     /// Destroy a realized widget entry's HWND and free its owner-draw heap data (if any). Used by teardown +

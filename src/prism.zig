@@ -136,6 +136,8 @@ pub const TreeNode = controls.TreeNode; // a TreeView node: { label, children, e
 pub const TableView = controls.TableView;
 pub const Column = controls.Column; // a TableView column: { title, width }
 pub const CellButton = controls.CellButton; // a TableView control/button column's per-row cell
+pub const DisplayRow = controls.DisplayRow; // a TableView row position in display (sorted) order
+pub const DataRow = controls.DataRow; // a TableView row index into the caller's `rows`
 // ── new panels (append-only; orchestrator may union-merge) ───────────────────────────────────────
 pub const Canvas = controls.Canvas;
 pub const CanvasPos = controls.CanvasPos; // absolute (x,y) position for a Canvas child

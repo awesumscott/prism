@@ -2377,11 +2377,11 @@ test "TableView cell buttons: a callback that MUTATES the model leaves the table
     const node = cabi.nodeOf(h).?;
     const tv = node.bodyOf(.tableview).?;
     var focused: usize = 0;
-    var focused_ri: usize = 0;
+    var focused_ri: prism.DataRow = .at(0);
     for (0..3) |ri| {
         if (tv.items[ri].fields[1].focused) {
             focused += 1;
-            focused_ri = ri;
+            focused_ri = .at(ri);
         }
     }
     try testing.expectEqual(@as(usize, 1), focused);
