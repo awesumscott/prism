@@ -15,7 +15,7 @@ const prism = @import("prism");
 // Platform-free theme helpers (extracted so their tests run on the host under `zig build test`).
 const win32_theme = @import("win32_theme.zig");
 // Platform-free Tooltip TTM_*/TOOLINFOW helpers (same extraction reason — see its module doc for the
-// TRACK-mode scope-fence rationale, tracker 01KXK2Q75).
+// TRACK-mode scope-fence rationale).
 const win32_tooltip = @import("win32_tooltip.zig");
 // The native projection's coordinate spaces (host px / island px / island cells) and the click and
 // owner-draw island layout math, typed per space (same extraction reason).
@@ -54,11 +54,9 @@ const HDC = ?*anyopaque;
 const HFONT = ?*anyopaque;
 const HGDIOBJ = ?*anyopaque;
 const UINT_PTR = usize; // SetTimer's nIDEvent + its return id are UINT_PTR
-// TEXTMETRICW (filled by GetTextMetricsW). We only consult tmHeight for the line height, but the WHOLE
-// struct must be laid out correctly so the OS writes the right bytes. Fields are LONG (i32) until the
-// trailing run (tmFirstChar..tmCharSet are WCHAR/BYTE). Transcribed from wingdi.h. VERIFIED (2026-07-16,
-// real Windows via WSL interop, tracker 01KXK2Q7B): field order matches wingdi.h tagTEXTMETRICW exactly;
-// real `GetTextMetricsW` populates a sane `tmHeight` — see "TEXTMETRICW: real GetTextMetricsW…" below.
+// TEXTMETRICW (filled by GetTextMetricsW). Only tmHeight is read, but the WHOLE struct must lay out as in
+// wingdi.h (LONG fields, then the WCHAR/BYTE tail) so the OS writes the right bytes. Verified on real
+// Windows: see the "TEXTMETRICW: real GetTextMetricsW…" test below.
 const TEXTMETRICW = extern struct {
     tmHeight: i32,
     tmAscent: i32,
@@ -145,19 +143,16 @@ extern "user32" fn AppendMenuW(HMENU, UINT, UINT_PTR, LPCWSTR) callconv(.winapi)
 extern "user32" fn SetMenu(HWND, HMENU) callconv(.winapi) BOOL;
 extern "user32" fn DestroyMenu(HMENU) callconv(.winapi) BOOL;
 extern "user32" fn DestroyWindow(HWND) callconv(.winapi) BOOL;
-// TrackPopupMenuEx (winuser.h): pops a context/cascade menu at (x, y) SCREEN coords, `hwnd` is the
-// "owner" that receives its WM_COMMAND (or, with TPM_RETURNCMD, the call blocks and returns the chosen
-// command id directly — no WM_COMMAND routing needed for a one-shot popup). `lptpm` (extra exclusion
-// rect) is unused here (null). GUESS-LIST item (unverified on real Windows).
+// TrackPopupMenuEx: pops a menu at SCREEN (x, y); with TPM_RETURNCMD it blocks and returns the chosen command
+// id (no WM_COMMAND routing); `lptpm` is unused (null). Unverified on real Windows.
 extern "user32" fn TrackPopupMenuEx(HMENU, UINT, i32, i32, HWND, ?*anyopaque) callconv(.winapi) BOOL;
-// EndMenu (winuser.h): ends the OS menu's own modal loop from OUTSIDE it — the native realization of a
-// MODEL-originated close while a `TrackPopupMenuEx` is up (rendering-projections.md §3a item 4: "A model
-// close ends the surface (`EndMenu` for an open OS menu)"). GUESS-LIST item (unverified on real Windows).
+// EndMenu: ends the OS menu's modal loop from outside it — the native realization of a model-originated close
+// while `TrackPopupMenuEx` is up. Unverified on real Windows.
+// see: rendering-projections.md#3a-the-overlay-layer-under-the-native-projection
 extern "user32" fn EndMenu() callconv(.winapi) BOOL;
-// PostMessageW (winuser.h): QUEUES a message rather than calling the window procedure inline. §3a item 5
-// ("modal entry is posted, never nested") rides this: the reconcile marks an entry projected and posts
-// itself, so `TrackPopupMenuEx`'s own message loop is entered from the TOP of the pump — never inside the
-// handler, timer tick or C callback whose mutation asked for it.
+// PostMessageW QUEUES rather than calling the window procedure inline: modal entry is posted, never nested, so
+// `TrackPopupMenuEx`'s loop is entered from the TOP of the pump, never inside the handler that asked for it.
+// see: rendering-projections.md#3a-the-overlay-layer-under-the-native-projection
 extern "user32" fn PostMessageW(HWND, UINT, WPARAM, LPARAM) callconv(.winapi) BOOL;
 // ClientToScreen (winuser.h): converts a client-coordinate POINT (in place) to screen coordinates —
 // used to anchor a TrackPopupMenu / an owned popup shell window at a control's already-arranged rect.
@@ -294,10 +289,8 @@ const CB_SETCURSEL: UINT = 0x014E; // select item wParam (−1 clears selection)
 const CB_GETCURSEL: UINT = 0x0147; // returns the selected index (CB_ERR = -1 if none)
 const CBN_SELCHANGE: u16 = 1; // WM_COMMAND HIWORD notify: the combo's selection changed (user-driven)
 const CBN_DROPDOWN: u16 = 7; // WM_COMMAND HIWORD notify: the combo's list is about to drop down
-// (No combo tall-window workaround needed: the comctl32-v6 manifest makes the dropdown a separate FLOATING
-// window, so the combo HWND stays its arranged cell height and the list sizes itself / scrolls.)
-// SetWindowPos: raise a combo to the top of the sibling z-order when it drops down, so the (non-v6) dropdown
-// list paints OVER later-created siblings (a GroupBox below it) instead of behind them. HWND_TOP = (HWND)0.
+// Under the comctl32-v6 manifest the dropdown is a separate floating window, so the combo HWND keeps its cell height.
+// SetWindowPos raises a combo on drop-down so a non-v6 list paints OVER later-created siblings (a GroupBox below it).
 const HWND_TOP: HWND = null; // (HWND)0 — top of the z-order (HWND is already nullable: ?*anyopaque)
 const SWP_NOSIZE: UINT = 0x0001;
 const SWP_NOMOVE: UINT = 0x0002;
@@ -325,9 +318,8 @@ const TBS_NOTICKS: DWORD = 0x0010;
 const TRACKBAR_MAX: i32 = 1000; // we map the normalized value 0.0–1.0 onto 0–1000 like the progress bar
 
 // ── SCROLLBAR window class styles + messages (winuser.h). ────────────────────────────────────────
-// The "SCROLLBAR" class is a standard USER32 standalone scrollbar (distinct from the window-frame
-// scrollbars enabled by WS_HSCROLL/WS_VSCROLL). SBS_HORZ/SBS_VERT select the axis; the range +
-// page size are set/read via SetScrollInfo/GetScrollInfo with a SCROLLINFO struct.
+// The "SCROLLBAR" class is the standalone scrollbar (not the WS_HSCROLL/WS_VSCROLL frame bars); SBS_HORZ/SBS_VERT pick
+// the axis, and range + page size go through SetScrollInfo/GetScrollInfo.
 const SBS_HORZ: DWORD = 0x0000; // horizontal standalone scrollbar (winuser.h)
 const SBS_VERT: DWORD = 0x0001; // vertical standalone scrollbar (winuser.h)
 // Scroll codes carried in WM_HSCROLL/WM_VSCROLL LOWORD(wParam) for a scrollbar control (NOT the
@@ -390,10 +382,8 @@ const NMHDR = extern struct {
     idFrom: UINT_PTR,
     code: UINT,
 };
-// TCITEMW — the tab item descriptor (commctrl.h). We only set TCIF_TEXT/pszText; the rest must still be
-// laid out correctly so TCM_INSERTITEMW reads the right offsets. VERIFIED (2026-07-16, real Windows via
-// WSL interop, tracker 01KXK2Q7B): a real SysTabControl32 accepts two TCM_INSERTITEMW calls using this
-// layout and TCM_GETITEMCOUNT reflects both — see "TCITEMW: real TCM_INSERTITEMW…" below.
+// TCITEMW — the tab item descriptor (commctrl.h). Only TCIF_TEXT/pszText is set, but the layout must be exact so
+// TCM_INSERTITEMW reads the right offsets. Verified on real Windows: see the "TCITEMW: real TCM_INSERTITEMW…" test below.
 const TCITEMW = extern struct {
     mask: UINT = 0,
     dwState: DWORD = 0,
@@ -419,19 +409,13 @@ const TV_FIRST: UINT = 0x1100;
 const TVM_INSERTITEMW: UINT = TV_FIRST + 50; // 0x1132 — insert a node from a TVINSERTSTRUCTW
 const TVIF_TEXT: UINT = 0x0001; // the item's pszText is valid
 const TVIF_CHILDREN: UINT = 0x0040; // the item's cChildren is valid (shows the +/- button for a branch)
-// The TVI_* sentinels are `(HTREEITEM)(ULONG_PTR)-0xNNNN` (commctrl.h) — NEGATIVE offsets that SIGN-EXTEND
-// to the high pointer range, so on x64 they're 0xFFFFFFFFFFFF_0000/_0002, NOT the low-32-bit 0xFFFF0000.
-// (Truncating to 0xFFFF0000 makes COMCTL32 mistake the root sentinel for a real HTREEITEM and dereference
-// 0xFFFF0000 → segfault. The 2's-complement form below is correct on both 32- and 64-bit.)
+// The TVI_* sentinels are `(HTREEITEM)(ULONG_PTR)-0xNNNN`: negative offsets that SIGN-EXTEND to the high pointer range
+// (x64: 0xFFFFFFFFFFFF_0000/_0002). Truncating to 0xFFFF0000 makes COMCTL32 dereference the root sentinel and segfault.
 const TVI_ROOT: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(@as(isize, -0x10000)))); // insert at the tree root
 const TVI_LAST: HTREEITEM = @ptrFromInt(@as(usize, @bitCast(@as(isize, -0x0FFFE)))); // append after the parent's last child
 const HTREEITEM = ?*anyopaque;
-// TVITEMW — a tree item (commctrl.h). We set TVIF_TEXT|TVIF_CHILDREN; the rest must lay out correctly so
-// the OS reads the right offsets. Transcribed from MinGW commctrl.h tagTVITEMW; field order confirmed
-// identical to the header. VERIFIED (2026-07-16, real Windows via WSL interop, tracker 01KXK2Q7B): a
-// real SysTreeView32 accepts TVM_INSERTITEMW with the TVI_ROOT/TVI_LAST sentinels below, TVM_GETCOUNT
-// reflects the inserts, and TVM_SELECTITEM + the real TVN_SELCHANGEDW payload round-trips `lParam` —
-// see "TVITEMW/TVINSERTSTRUCTW + TVN_SELCHANGEDW…" below.
+// TVITEMW — a tree item (commctrl.h tagTVITEMW). TVIF_TEXT|TVIF_CHILDREN are set, but the layout must be exact so the OS
+// reads the right offsets. Verified on real Windows: see the "TVITEMW/TVINSERTSTRUCTW + TVN_SELCHANGEDW…" test below.
 const TVITEMW = extern struct {
     mask: UINT = 0,
     hItem: HTREEITEM = null,
@@ -444,19 +428,9 @@ const TVITEMW = extern struct {
     cChildren: i32 = 0,
     lParam: LPARAM = 0,
 };
-// TVINSERTSTRUCTW — where + what to insert (commctrl.h). The `_WIN32_IE >= 0x0400` layout makes `item` an
-// anonymous union of {TVITEMEXW, TVITEMW}; TVITEMEXW is TVITEMW + a trailing `int iIntegral`, so the union's
-// size/offset is governed by the larger TVITEMEXW. We embed a TVITEMW then pad the union tail with the extra
-// `iIntegral` int so the struct size matches the header (we only ever write the TVITEMW prefix).
-// CHECKED (2026-07-16, tracker 01KXK2Q7B): the ACTUAL modern header (any-windows-any/commctrl.h, an
-// `_WIN32_IE >= 0x0600` build) adds three MORE trailing fields to TVITEMEXW (`uStateEx`, `hwnd`,
-// `iExpandedImage`) beyond `iIntegral`, making the real union larger than this struct assumes. Judged
-// SAFE regardless: TVITEMEXW carries no `cbSize` version sentinel, so the ONLY way these Win32 struct-
-// evolution APIs stay backward-compatible is by never reading a field whose mask bit isn't set — this
-// is documented, load-bearing Win32 behavior (unlike REBARBANDINFOW below, which DOES use `cbSize` and
-// so is versioned differently). We only ever set TVIF_TEXT|TVIF_CHILDREN|TVIF_LPARAM, so the OS never
-// touches the missing tail. VERIFIED functionally (not just reasoned) by a real TVM_INSERTITEMW round
-// trip — see "TVITEMW/TVINSERTSTRUCTW + TVN_SELCHANGEDW…" below.
+// TVINSERTSTRUCTW — where + what to insert (commctrl.h). `item` is a union of {TVITEMEXW, TVITEMW} sized by the larger TVITEMEXW (TVITEMW + `iIntegral`);
+// we embed a TVITEMW, pad with `iIntegral`, and only write the TVITEMW prefix. The `_WIN32_IE >= 0x0600` tail fields (`uStateEx`, `hwnd`, `iExpandedImage`)
+// are safe to omit: TVITEMEXW has no `cbSize` and the OS never reads a field whose mask bit is unset. Verified by a real TVM_INSERTITEMW round trip.
 const TVINSERTSTRUCTW = extern struct {
     hParent: HTREEITEM = null,
     hInsertAfter: HTREEITEM = null,
@@ -479,11 +453,9 @@ const LVCF_TEXT: UINT = 0x0004;
 const LVCF_SUBITEM: UINT = 0x0008;
 const LVIF_TEXT: UINT = 0x0001;
 const LV_COL_PX_PER_UNIT: i32 = 8; // a column's neutral cell-width → device px at the REFERENCE dpi; scale with `scaleRefPx`
-// LVCOLUMNW — a column descriptor (commctrl.h tag _LVCOLUMNW). We set FMT|WIDTH|TEXT|SUBITEM. The real
-// header adds three Vista+ trailing fields (cxMin/cxDefault/cxIdeal) we don't declare — safe for the
-// same mask-gated reason as TVINSERTSTRUCTW above (LVCOLUMNW has no `cbSize`, so the OS never reads a
-// field outside the mask). VERIFIED (2026-07-16, real Windows via WSL interop, tracker 01KXK2Q7B): a
-// real SysListView32 accepts LVM_INSERTCOLUMNW with this layout — see "LVCOLUMNW/LVITEMW…" below.
+// LVCOLUMNW — a column descriptor (commctrl.h). FMT|WIDTH|TEXT|SUBITEM are set; the three Vista+ tail fields
+// (cxMin/cxDefault/cxIdeal) are undeclared, safe for TVINSERTSTRUCTW's mask-gated reason (no `cbSize`).
+// Verified on real Windows: see the "LVCOLUMNW/LVITEMW…" test below.
 const LVCOLUMNW = extern struct {
     mask: UINT = 0,
     fmt: i32 = 0,
@@ -494,14 +466,9 @@ const LVCOLUMNW = extern struct {
     iImage: i32 = 0,
     iOrder: i32 = 0,
 };
-// LVITEMW — a row/subitem (commctrl.h tag _LVITEMW). We set iItem/iSubItem + (TEXT) pszText. The trailing
-// `_WIN32_WINNT >= 0x0501` fields (iGroupId/cColumns/puColumns) are included so the struct matched the
-// XP-era header's size — the ACTUAL modern header adds one more Vista+ trailing field (`piColFmt`, an
-// `int*`) past `puColumns`; safe for the same mask-gated reason noted on LVCOLUMNW above (no `cbSize`
-// on this struct either). VERIFIED (2026-07-16, real Windows via WSL interop, tracker 01KXK2Q7B): a
-// real SysListView32 accepts LVM_INSERTITEMW with this layout, LVM_GETITEMCOUNT reflects it, and a real
-// LVM_SETITEMSTATE selection round-trips through the actual LVN_ITEMCHANGED payload — see
-// "LVCOLUMNW/LVITEMW + LVM_GETHEADER hwndFrom forwarding…" below.
+// LVITEMW — a row/subitem (commctrl.h). iItem/iSubItem + (TEXT) pszText are set; the `_WIN32_WINNT >= 0x0501` tail (iGroupId/cColumns/puColumns)
+// matches the XP-era size and the Vista+ `piColFmt` is undeclared for LVCOLUMNW's mask-gated reason. Verified on real Windows (insert, count, and a
+// selection round-trip through the real LVN_ITEMCHANGED payload): see the "LVCOLUMNW/LVITEMW + LVM_GETHEADER hwndFrom forwarding…" test below.
 const LVITEMW = extern struct {
     mask: UINT = 0,
     iItem: i32 = 0,
@@ -523,14 +490,10 @@ const LVIS_SELECTED: UINT = 0x0002;
 const LVIS_FOCUSED: UINT = 0x0001;
 
 // ── WM_NOTIFY selection-change notifications for tree + list (commctrl.h) ─────────────────────────
-// TVN_FIRST = (UINT)(0U-400U). REAL-WINDOWS VERIFY (2026-07-16, tracker 01KXK2Q7B): cross-referenced
-// against Zig's bundled MinGW header (lib/libc/include/any-windows-any/commctrl.h) — the ORIGINAL guess
-// here was `TVN_FIRST-2`, which is actually `TVN_SELCHANGEDA` (the ANSI variant); the real Unicode value
-// is `TVN_FIRST-51`. Our SysTreeView32 is created via CreateWindowExW (Unicode), so the OS only ever
-// sends the W-suffixed code — the old constant NEVER matched, so `onTreeSelChange` (below) silently
-// never fired on real Windows: tree selection never reached the prism model. Fixed to the verified
-// value; runtime-confirmed by the "TVN_SELCHANGEDW: real tree selection" test below (captures the
-// actual code comctl32 sends and asserts it equals this constant).
+
+// TVN_FIRST = (UINT)(0U-400U). The tree is created via CreateWindowExW, so the OS sends only the W code
+// (`TVN_FIRST-51`); `TVN_FIRST-2` is the ANSI TVN_SELCHANGEDA and never fires `onTreeSelChange`. Runtime-confirmed by
+// the "TVN_SELCHANGEDW: real tree selection" test below, which captures the code comctl32 sends and compares it.
 const TVN_FIRST: UINT = 0xFFFFFE70; // (UINT)(0U-400U)
 const TVN_SELCHANGEDW: UINT = TVN_FIRST -% 51; // 0xFFFFFE3D — selection changed (new item set), W variant
 // LVN_FIRST = (UINT)(0U-100U); LVN_ITEMCHANGED = LVN_FIRST-1.
@@ -566,14 +529,10 @@ const NMLISTVIEW = extern struct {
 };
 
 // ── NM_CUSTOMDRAW themed common-control path (commctrl.h) ─────────────────────────────────────────
-// Standard common controls (SysTreeView32, SysListView32, …) draw their rows in the OS system colors.
-// To honor a prism Theme the parent handles NM_CUSTOMDRAW: a per-control draw protocol the control runs
-// in stages. The parent steers it with a return value (an LRESULT carrying CDRF_* flags), and at the
-// item-prepaint stage may overwrite the item's text/background COLORREFs in the NM{TV,LV}CUSTOMDRAW
-// payload before the control paints. This is the WM_DRAWITEM analogue for the comctl32 classes that
-// can't be flipped to BS_OWNERDRAW.
-//
-// NM_CUSTOMDRAW = NM_FIRST - 12, NM_FIRST = (0U - 0) = 0  →  0u -% 12 = 0xFFFFFFF4 (commctrl.h).
+
+// Tree/list controls draw in the OS system colors. To honor a prism Theme the parent handles NM_CUSTOMDRAW, a staged draw protocol steered by the
+// returned CDRF_* flags: at the item-prepaint stage it may overwrite the item's COLORREFs in the NM{TV,LV}CUSTOMDRAW payload. This is the WM_DRAWITEM
+// analogue for classes that can't be BS_OWNERDRAW. NM_CUSTOMDRAW = NM_FIRST - 12 = 0xFFFFFFF4 (commctrl.h).
 const NM_CUSTOMDRAW: UINT = 0xFFFFFFF4; // NM_FIRST(0) - 12
 // Draw stages (NMCUSTOMDRAW.dwDrawStage) + return flags (the LRESULT the parent returns). commctrl.h:
 const CDDS_PREPAINT: DWORD = 0x00000001; // about to paint the whole control (the first callback)
@@ -604,35 +563,24 @@ const NMCUSTOMDRAW = extern struct {
     _pad1: u32 = 0, // align lItemlParam to offset 72 on x64
     lItemlParam: LPARAM,
 };
-// NM{TV,LV}CUSTOMDRAW — the tree/list custom-draw payloads. Both place `clrText` immediately after the
-// NMCUSTOMDRAW base and `clrTextBk` 4 bytes later (commctrl.h tags _NMTVCUSTOMDRAW / tagNMLVCUSTOMDRAW),
-// so a single struct covers writing the two color fields for BOTH controls. The real structs have more
-// trailing fields (iLevel; iSubItem/dwItemType/…); we never read past clrTextBk, so the shorter view is
-// ABI-safe to overlay (we only write into the first two color words of a larger live buffer).
+// NM{TV,LV}CUSTOMDRAW — the tree/list payloads. Both place `clrText` right after the NMCUSTOMDRAW base and `clrTextBk` 4 bytes later, so one
+// struct covers writing both color fields for BOTH controls. The real structs have more trailing fields; we never read past clrTextBk, so
+// overlaying the shorter view on a larger live buffer is ABI-safe (only its first two color words are written).
 const NMTVLVCUSTOMDRAW = extern struct {
     nmcd: NMCUSTOMDRAW,
     clrText: DWORD, // COLORREF for the item's foreground text (write at CDDS_ITEMPREPAINT)
     clrTextBk: DWORD, // COLORREF for the item's background
 };
 comptime {
-    // ABI guard: clrText must sit immediately after the 80-byte NMCUSTOMDRAW base and clrTextBk 4
-    // bytes later — matching commctrl.h NMTVCUSTOMDRAW and NMLVCUSTOMDRAW. Checked at cross-compile
-    // time for x64-windows; the runtime test "NMTVLVCUSTOMDRAW: clrText/clrTextBk…" validates on
-    // real Windows.
+    // ABI guard: clrText must sit right after the 80-byte NMCUSTOMDRAW base and clrTextBk 4 bytes later (commctrl.h NMTVCUSTOMDRAW and
+    // NMLVCUSTOMDRAW). Checked at cross-compile time; the "NMTVLVCUSTOMDRAW: clrText/clrTextBk…" test validates it on real Windows.
     std.debug.assert(@sizeOf(NMCUSTOMDRAW) == 80);
     std.debug.assert(@offsetOf(NMTVLVCUSTOMDRAW, "clrText") == 80);
     std.debug.assert(@offsetOf(NMTVLVCUSTOMDRAW, "clrTextBk") == 84);
 }
-// NMLVCUSTOMDRAW — the LISTVIEW custom-draw payload (commctrl.h tagNMLVCUSTOMDRAW). The prefix matches
-// NMTVLVCUSTOMDRAW (clrText@80, clrTextBk@84); the LISTVIEW additionally carries `iSubItem` (the 0-based
-// column) at offset 88, read at CDDS_SUBITEMPREPAINT to theme each column (task 01KW49SRT). The real
-// struct has more trailing fields (dwItemType, clrFace, iIconEffect, …); we never read past iSubItem.
-// CHECKED (2026-07-16, tracker 01KXK2Q7B): field order matches MinGW commctrl.h tagNMLVCUSTOMDRAW
-// exactly through `iSubItem`@88. The comptime asserts below + the "NMTVLVCUSTOMDRAW…" runtime test
-// confirm the clrText/clrTextBk prefix; the real-Windows probe exercises the LISTVIEW's whole-row
-// PREPAINT/ITEMPREPAINT stage sequence (see "NM_CUSTOMDRAW: real PREPAINT then ITEMPREPAINT…" below) but
-// does NOT drive a multi-column CDDS_SUBITEMPREPAINT specifically — `iSubItem`'s offset is header-
-// confirmed, not runtime-exercised, this pass.
+// NMLVCUSTOMDRAW — the LISTVIEW custom-draw payload (commctrl.h): the NMTVLVCUSTOMDRAW prefix (clrText@80, clrTextBk@84) plus `iSubItem` (0-based
+// column) at 88, read at CDDS_SUBITEMPREPAINT to theme each column; nothing past it is read. Offsets are header-checked and the prefix and stage
+// sequence are runtime-tested, but no multi-column CDDS_SUBITEMPREPAINT is driven, so `iSubItem`'s offset is not runtime-verified.
 const NMLVCUSTOMDRAW = extern struct {
     nmcd: NMCUSTOMDRAW, // 0..80
     clrText: DWORD, // 80
@@ -647,20 +595,14 @@ comptime {
     std.debug.assert(@offsetOf(NMLVCUSTOMDRAW, "iSubItem") == 88);
 }
 
-// ── NM_CUSTOMDRAW themed TOOLBAR / TRACKBAR / HEADER path (commctrl.h) — task 01KW49SRZ ───────────────
-// Extends the tree/list themed custom-draw to the remaining native control kinds so a `Theme` paints a
-// UNIFORM surface across every comctl32 class. The toolbar carries its colors in a richer payload
-// (NMTBCUSTOMDRAW); the trackbar + header have NO color fields, so the parent paints them with GDI.
-//
-// NMTBCUSTOMDRAW — the ToolbarWindow32 custom-draw payload (commctrl.h tag _NMTBCUSTOMDRAW). x64 layout
-// (the three leading HANDLEs force 8-byte alignment, so the COLORREF run starts at offset 104):
-//   nmcd(0,80) hbrMonoDither(80,8) hbrLines(88,8) hpenLines(96,8) clrText(104,4) clrMark(108,4)
-//   clrTextHighlight(112,4) clrBtnFace(116,4) clrBtnHighlight(120,4) clrHighlightHotTrack(124,4)
-//   rcText(128,16) nStringBkMode(144,4) nHLStringBkMode(148,4) iListGap(152,4) = 156, padded to 160.
-// CHECKED (2026-07-16, tracker 01KXK2Q7B): field order + offsets confirmed against Zig's bundled MinGW
-// commctrl.h `_NMTBCUSTOMDRAW` exactly. Not runtime-exercised THIS pass (the real-Windows probe drives
-// the tree's PREPAINT/ITEMPREPAINT sequence but doesn't add a toolbar button + force its customdraw) —
-// the header cross-reference is the strongest check applied here; open follow-on for a runtime pass.
+// ── NM_CUSTOMDRAW themed TOOLBAR / TRACKBAR / HEADER path (commctrl.h) ───────────────────────────────
+
+// Extends the themed custom-draw so a `Theme` paints a uniform surface across every comctl32 class. The toolbar carries its colors in
+// NMTBCUSTOMDRAW; the trackbar + header have no color fields, so the parent paints them with GDI.
+
+// NMTBCUSTOMDRAW (commctrl.h), x64: nmcd(0,80) hbrMonoDither@80 hbrLines@88 hpenLines@96 (8-byte HANDLEs) clrText@104 clrMark@108 clrTextHighlight@112
+// clrBtnFace@116 clrBtnHighlight@120 clrHighlightHotTrack@124 rcText(128,16) nStringBkMode@144 nHLStringBkMode@148 iListGap@152 = 156, padded to 160.
+// Header-checked against MinGW commctrl.h; not runtime-exercised (the real-Windows probe never forces a toolbar customdraw).
 const NMTBCUSTOMDRAW = extern struct {
     nmcd: NMCUSTOMDRAW, // 0..80
     hbrMonoDither: ?*anyopaque, // 80  HBRUSH (mono-dither brush; unused)
@@ -683,13 +625,10 @@ comptime {
     std.debug.assert(@offsetOf(NMTBCUSTOMDRAW, "clrHighlightHotTrack") == 124);
 }
 // TBCDRF_* — toolbar custom-draw return flags ORed onto the LRESULT to make the toolbar HONOR our colors
-// (without USECDCOLORS the clr* fields are ignored). CHECKED (2026-07-16, tracker 01KXK2Q7B) against
-// Zig's bundled MinGW commctrl.h — both values match exactly; not runtime-exercised (see note above).
+// (without USECDCOLORS the clr* fields are ignored). Header-checked, not runtime-exercised.
 const TBCDRF_HILITEHOTTRACK: LRESULT = 0x00020000; // use clrHighlightHotTrack for the hot button
 const TBCDRF_USECDCOLORS: LRESULT = 0x00800000; // honor the clr* fields we wrote in NMTBCUSTOMDRAW
-// Trackbar custom-draw part ids carried in NMCUSTOMDRAW.dwItemSpec (commctrl.h TBCD_*). CHECKED
-// (2026-07-16, tracker 01KXK2Q7B) against Zig's bundled MinGW commctrl.h — all three values match
-// exactly; not runtime-exercised (no trackbar customdraw in the real-Windows probe this pass).
+// Trackbar custom-draw part ids carried in NMCUSTOMDRAW.dwItemSpec (commctrl.h TBCD_*). Header-checked, not runtime-exercised.
 const TBCD_TICS: usize = 0x0001; // the tick-mark gutter
 const TBCD_THUMB: usize = 0x0002; // the draggable thumb
 const TBCD_CHANNEL: usize = 0x0003; // the groove the thumb slides in
@@ -728,39 +667,14 @@ extern "gdi32" fn CreateSolidBrush(DWORD) callconv(.winapi) HBRUSH;
 extern "gdi32" fn DeleteObject(HGDIOBJ) callconv(.winapi) BOOL;
 
 // ── owner-draw themed path: WM_DRAWITEM + GDI paint helpers (winuser.h / wingdi.h) ─────────────────
-// Standard win32 controls draw their own colors from the OS visual style. To honor a prism Theme
-// natively the backend sets BS_OWNERDRAW on the button at realize time (when spec.theme != null) and
-// handles WM_DRAWITEM to paint the control using the theme's color tokens.
-//
-// VERBATIM constants transcribed from winuser.h / wingdi.h:
-//   WM_DRAWITEM = 0x002B (winuser.h — sent to the parent when an owner-draw item needs painting)
-//   ODT_BUTTON  = 4     (winuser.h — DRAWITEMSTRUCT.CtlType for a BUTTON control)
-//   ODA_DRAWENTIRE = 0x0001 (winuser.h — itemAction: redraw the entire control)
-//   ODA_SELECT     = 0x0002 (winuser.h — itemAction: selection state changed)
-//   ODA_FOCUS      = 0x0004 (winuser.h — itemAction: focus state changed)
-//   ODS_SELECTED   = 0x0001 (winuser.h — itemState: the item is selected / button is pressed)
-//   ODS_GRAYED     = 0x0002 (winuser.h — itemState: the item is grayed / disabled)
-//   ODS_DISABLED   = 0x0004 (winuser.h — itemState: the item is disabled)
-//   ODS_CHECKED    = 0x0008 (winuser.h — itemState: the item is checked)
-//   ODS_FOCUS      = 0x0010 (winuser.h — itemState: the item has keyboard focus)
-//   ODS_DEFAULT    = 0x0020 (winuser.h — itemState: the item is the default button)
-//   BS_OWNERDRAW   = 0x0000000B (winuser.h — button style: the parent owns all drawing)
-//   TRANSPARENT    = 1         (wingdi.h — SetBkMode mode: text background is not painted)
-//   DT_CENTER      = 0x00000001 (wingdi.h — DrawTextW: center-align horizontally)
-//   DT_VCENTER     = 0x00000004 (wingdi.h — DrawTextW: center-align vertically within the rect)
-//   DT_SINGLELINE  = 0x00000020 (wingdi.h — DrawTextW: draw on a single line)
-//   DT_NOCLIP      = 0x00000100 (wingdi.h — DrawTextW: do not clip to the rect)
-//
-// DRAWITEMSTRUCT layout (x64): five UINT fields (5×4=20 bytes) + explicit _pad (4 bytes) to align HWND
-// to 8, then HWND@24 (8 bytes), HDC@32 (8 bytes), RECT@40 (16 bytes), ULONG_PTR@56 (8 bytes). Total: 64.
-// Locked by comptime assertions below; the "DRAWITEMSTRUCT:" runtime test verifies on real Windows.
-// CHECKED (2026-07-16, tracker 01KXK2Q7B, cross-referenced against Zig's bundled MinGW winuser.h — these
-// three stay unused in dispatch, so a real-Windows runtime probe can't exercise them; a header diff is
-// the strongest available check): ODS_DEFAULT=0x0020, ODA_SELECT=0x0002, ODA_FOCUS=0x0004 all match
-// winuser.h exactly. The active dispatch path (WM_DRAWITEM, ODT_BUTTON, ODA_DRAWENTIRE, ODS_SELECTED,
-// ODS_DISABLED, ODS_FOCUS, BS_OWNERDRAW) is both header-cross-referenced AND runtime-verified by the
-// "DRAWITEMSTRUCT: real WM_DRAWITEM dispatch…" test below (a real owner-draw BUTTON's WM_DRAWITEM
-// payload, written entirely by USER32, is read back through this exact struct).
+
+// To honor a prism Theme natively the backend sets BS_OWNERDRAW on the button at realize time (when spec.theme != null)
+// and paints it from WM_DRAWITEM using the theme's color tokens. Constants below are transcribed verbatim from
+// winuser.h / wingdi.h; ODS_DEFAULT=0x0020, ODA_SELECT=0x0002 and ODA_FOCUS=0x0004 stay unused in dispatch (header-checked only).
+
+// DRAWITEMSTRUCT layout (x64): five UINTs (20 bytes) + a 4-byte pad to align HWND, then HWND@24, HDC@32, RECT@40,
+// ULONG_PTR@56 = 64 bytes. Locked by the comptime asserts below. The active dispatch path is runtime-verified by the
+// "DRAWITEMSTRUCT: real WM_DRAWITEM dispatch…" test, which reads a real owner-draw BUTTON's payload back through this struct.
 const WM_DRAWITEM: UINT = 0x002B;
 const ODT_BUTTON: UINT = 4;
 const ODA_DRAWENTIRE: UINT = 0x0001;
@@ -809,12 +723,10 @@ extern "gdi32" fn LineTo(HDC, i32, i32) callconv(.winapi) BOOL;
 extern "user32" fn InflateRect(*RECT, i32, i32) callconv(.winapi) BOOL; // shrink/grow a RECT in place
 
 // ── common-control registration (comctl32) ───────────────────────────────────────────────────────
-// The tab/trackbar/status AND the new tree/list classes live in comctl32.dll; `InitCommonControlsEx`
-// loads + registers the requested class groups before any are created. Called once in `Window.open`. The
-// ICC_* flags select the class groups (commctrl.h). VERIFIED (2026-07-16, real Windows via WSL interop,
-// tracker 01KXK2Q7B): `InitCommonControlsEx` with this exact OR'd set succeeds, and every mapped native
-// class (tree/list/tab/toolbar/rebar/status/edit+updown/trackbar) creates a real HWND — see
-// "ICC_* + common-control classes…" below.
+
+// The tab/trackbar/status/tree/list classes live in comctl32.dll; `InitCommonControlsEx` registers the requested class
+// groups (ICC_*, commctrl.h) once in `Window.open`, before any is created. Verified on real Windows: see the
+// "ICC_* + common-control classes…" test below.
 const ICC_LISTVIEW_CLASSES: DWORD = 0x0001; // SysListView32 (+ header)
 const ICC_TREEVIEW_CLASSES: DWORD = 0x0002; // SysTreeView32
 const ICC_BAR_CLASSES: DWORD = 0x0004; // toolbar/status bar/trackbar
@@ -839,17 +751,10 @@ const cls_treeview: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("Sys
 const cls_listview: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SysListView32"); // WC_LISTVIEW
 
 // ── UPDOWN (msctls_updown32) messages + notifications (commctrl.h). ─────────────────────────────────
-// The updown spinner is a companion to a "buddy" EDIT control: UDM_SETBUDDY links them (the OS auto-
-// positions the spinner adjacent to the EDIT and resizes both). UDM_SETRANGE32 sets the integer range;
-// UDM_SETPOS32 / UDM_GETPOS32 read/write the current position. WM_NOTIFY / UDN_DELTAPOS fires BEFORE
-// a ± click changes the value, letting us intercept and drive the prism model.
-//
-// VERIFIED (2026-07-16, real Windows via WSL interop, tracker 01KXK2Q7B): UDM_SETBUDDY/UDM_SETRANGE32/
-// UDM_SETPOS32/UDM_GETPOS32 all confirmed against Zig's bundled MinGW commctrl.h AND round-tripped on a
-// real EDIT+UPDOWN buddy pair (SETPOS32(42) → GETPOS32 returns 42) — see "NMUPDOWN/UDM_*…" below.
-// UDN_DELTAPOS/NMUPDOWN layout is header-cross-referenced correct, but NOT runtime-fired this pass: a
-// real click needs a synthesized WM_LBUTTONDOWN/UP at the spinner's arrow hit-rect, which was judged not
-// worth the coordinate-fragility risk for this pass — open follow-on if the click path is ever suspect.
+
+// The spinner pairs with a "buddy" EDIT (UDM_SETBUDDY); UDN_DELTAPOS fires via WM_NOTIFY BEFORE a ± click changes the value, so we can drive the
+// prism model first. UDM_* are runtime-verified on a real pair ("NMUPDOWN/UDM_*…" test below); UDN_DELTAPOS/NMUPDOWN are header-checked only,
+// since a real click needs a synthesized WM_LBUTTONDOWN/UP at the arrow hit-rect.
 const WM_USER: UINT = 0x0400; // base for private control messages (winuser.h)
 const UDM_SETBUDDY: UINT = WM_USER + 105; // 0x0469 — set the buddy HWND (wParam = buddy HWND, lParam = 0)
 const UDM_SETRANGE32: UINT = WM_USER + 111; // 0x046F — set int32 range (wParam = low, lParam = high)
@@ -865,8 +770,7 @@ const UDN_FIRST: UINT = 0xFFFFFD2F; // (0U - 721) — updown notification base
 const UDN_DELTAPOS: UINT = 0xFFFFFD2E; // UDN_FIRST - 1 — position about to change
 // NMUPDOWN — the WM_NOTIFY payload for UDN_DELTAPOS (commctrl.h _NM_UPDOWN):
 //   hdr: NMHDR (hwndFrom + idFrom + code), iPos: current position, iDelta: signed delta (+1 or -1).
-// CHECKED (2026-07-16, tracker 01KXK2Q7B): field order matches Zig's bundled MinGW commctrl.h
-// `tagNM_UPDOWN` exactly (hdr, iPos, iDelta) — not runtime-fired this pass, see the UDN_DELTAPOS note above.
+// Header-checked (hdr, iPos, iDelta); not runtime-fired (see the UPDOWN note above).
 const NMUPDOWN = extern struct {
     hdr: NMHDR, // standard NMHDR prefix (hwndFrom, idFrom, code)
     iPos: i32, // current position before the change
@@ -875,26 +779,16 @@ const NMUPDOWN = extern struct {
 const cls_updown: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctls_updown32"); // UPDOWN_CLASS
 
 // ── TOOLBAR (ToolbarWindow32) styles, messages + TBBUTTON struct (commctrl.h). ─────────────────────
-// The native toolbar window class is "ToolbarWindow32" (WC_TOOLBAR). Buttons are added in bulk via
-// TB_ADDBUTTONS (an array of TBBUTTON structs). TB_BUTTONSTRUCTSIZE MUST be sent first (gives comctl32
-// the size of TBBUTTON in case the struct ever grows). TB_AUTOSIZE resizes the toolbar to fit its
-// buttons after population (optional — we use a prism-arranged rect, so we MoveWindow instead).
-//
-// VERIFIED (2026-07-16, real Windows via WSL interop, tracker 01KXK2Q7B): every constant here + the
-// TBBUTTON layout confirmed against Zig's bundled MinGW commctrl.h, and a real ToolbarWindow32 accepts
-// TB_ADDBUTTONS + reads back TB_GETBUTTON correctly once TB_BUTTONSTRUCTSIZE is sent with the RIGHT
-// message id — see the `TB_BUTTONSTRUCTSIZE` fix note below and "TBBUTTON + TB_BUTTONSTRUCTSIZE…".
+
+// Buttons are added in bulk via TB_ADDBUTTONS; TB_BUTTONSTRUCTSIZE MUST be sent first (it tells comctl32 the TBBUTTON size).
+// We MoveWindow to the prism-arranged rect instead of TB_AUTOSIZE. Constants and layout are header-checked, and a real
+// toolbar add/read-back is verified by the "TBBUTTON + TB_BUTTONSTRUCTSIZE…" test below.
 const BTNS_BUTTON: DWORD = 0x0000; // a standard push button (TBSTYLE_BUTTON)
 const BTNS_SEP: DWORD = 0x0001; // a separator (TBSTYLE_SEP)
 const TBSTATE_ENABLED: u8 = 0x04; // the button is enabled (responds to clicks)
-// TB_ADDBUTTONS / TB_ADDSTRING / TB_BUTTONSTRUCTSIZE / TB_AUTOSIZE are WM_USER + n (commctrl.h).
-// They share the WM_USER + n numbering; exact offsets taken from the Windows SDK:
-// REAL-WINDOWS VERIFY (2026-07-16, tracker 01KXK2Q7B): cross-referenced against Zig's bundled MinGW
-// commctrl.h — the ORIGINAL guess `WM_USER+52` (0x0434) is not TB_BUTTONSTRUCTSIZE at all; the real
-// value is `WM_USER+30` (0x041E). Since this message MUST precede TB_ADDBUTTONS (it tells comctl32 the
-// TBBUTTON struct size), the toolbar was never actually being told our TBBUTTON layout — it silently
-// fell back to a default size assumption, corrupting/dropping every button we then added. Fixed to the
-// verified value; runtime-confirmed by the "TBBUTTON: real toolbar add/read-back" test below.
+// TB_* are WM_USER + n (commctrl.h). TB_BUTTONSTRUCTSIZE is `WM_USER+30`; `WM_USER+52` is not that message, and sending it
+// leaves comctl32 on a default size assumption that corrupts or drops every button added after it. Runtime-confirmed by
+// the "TBBUTTON: real toolbar add/read-back" test below.
 const TB_BUTTONSTRUCTSIZE: UINT = WM_USER + 30; // 0x041E — MUST send before TB_ADDBUTTONS
 const TB_ADDBUTTONS: UINT = WM_USER + 20; // 0x0414 — add nCount TBBUTTON entries
 const TB_AUTOSIZE: UINT = WM_USER + 33; // 0x0421 — resize toolbar to content
@@ -902,14 +796,9 @@ const TB_AUTOSIZE: UINT = WM_USER + 33; // 0x0421 — resize toolbar to content
 const TBSTYLE_FLAT: DWORD = 0x0800; // flat buttons (no 3D border; modern look)
 const TBSTYLE_LIST: DWORD = 0x1000; // text beside the button bitmap (no bitmap here, just text)
 const CCS_NODIVIDER: DWORD = 0x0040; // suppress the top divider line (cleaner embedded toolbar)
-// TBBUTTON — the per-button descriptor sent to TB_ADDBUTTONS (commctrl.h tagTBBUTTON).
-// VERIFIED (2026-07-16, tracker 01KXK2Q7B): field layout matches MinGW commctrl.h tagTBBUTTON exactly,
-// AND a real TB_ADDBUTTONS/TB_GETBUTTON round trip on real Windows confirms the OS parses it correctly.
-// Fields: iBitmap (int, bitmap index — 0 for text-only), idCommand (int, WM_COMMAND id),
-//         fsState (byte), fsStyle (byte), bReserved[2] (byte[2] — padding, NOT on 64-bit),
-//         dwData (DWORD_PTR, app data), iString (INT_PTR, string index or literal pointer).
-// On x64 the struct is 32 bytes (iBitmap:4 idCommand:4 state:1 style:1 reserved[6]:6 dwData:8 iStr:8).
-// On x86 it is 20 bytes (reserved is [2]). We target x64; the cross-build uses x86_64-windows-gnu.
+// TBBUTTON — the per-button descriptor sent to TB_ADDBUTTONS (commctrl.h tagTBBUTTON). Layout header-checked and verified by
+// a real TB_ADDBUTTONS/TB_GETBUTTON round trip. On x64 it is 32 bytes (iBitmap:4 idCommand:4 state:1 style:1 reserved[6]
+// dwData:8 iString:8); on x86 it is 20 (reserved is [2]). The cross-build targets x86_64-windows-gnu.
 const TBBUTTON = extern struct {
     iBitmap: i32 = 0, // bitmap index (I_IMAGENONE = -2 for text-only; 0 also works with no imagelist)
     idCommand: i32, // the WM_COMMAND id fired when the button is clicked
@@ -921,17 +810,12 @@ const TBBUTTON = extern struct {
 };
 // The toolbar window class (WC_TOOLBAR, commctrl.h):
 const cls_toolbar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("ToolbarWindow32"); // WC_TOOLBAR
-// Cap on toolbar buttons we realize natively (buttons beyond this are dropped — a noted follow-on).
+// Cap on toolbar buttons we realize natively (buttons beyond this are dropped).
 const MAX_TB_REALIZE_BUTTONS = 32;
 
 // ── REBAR (ReBarWindow32) styles, messages + REBARBANDINFOW struct (commctrl.h). ─────────────────
-// A rebar is a container window that hosts one or more toolbar "bands" in a resizable, draggable
-// layout (the Win32 "coolbar"). Each band wraps one child HWND (typically a ToolbarWindow32).
-//
-// VERIFIED (2026-07-16, real Windows via WSL interop, tracker 01KXK2Q7B): every constant + the
-// REBARBANDINFOW layout confirmed against Zig's bundled MinGW commctrl.h, and a real ReBarWindow32
-// accepts RB_INSERTBAND_W (see the fix note below) + reports the band via RB_GETBANDCOUNT — see
-// "REBARBANDINFOW + RB_INSERTBAND_W…" below.
+// A rebar hosts toolbar "bands" (one child HWND each) in a resizable, draggable layout. Constants and layout are
+// header-checked; a real rebar accepts RB_INSERTBAND_W and reports the band (see "REBARBANDINFOW + RB_INSERTBAND_W…" below).
 const RBS_VARHEIGHT: DWORD = 0x0200; // allow bands to have variable heights
 const RBS_BANDBORDERS: DWORD = 0x0400; // draw borders around bands
 const CCS_NODIVIDER_REBAR: DWORD = 0x0040; // suppress the top divider line (reuse CCS_NODIVIDER)
@@ -942,24 +826,13 @@ const RBIM_SIZE: UINT = 0x0040; // cx (ideal width) field is valid
 const RBIM_TEXT: UINT = 0x0004; // lpText field is valid
 const RBBS_CHILDEDGE: UINT = 0x0004; // draw an edge around the top/bottom of the child window
 const RBBS_GRIPPERALWAYS: UINT = 0x0080; // always draw a gripper for the band (draggable)
-// RB_INSERTBAND: wParam = index (0xFFFF = append), lParam = *REBARBANDINFOW.
-// REAL-WINDOWS VERIFY (2026-07-16, tracker 01KXK2Q7B): cross-referenced against Zig's bundled MinGW
-// commctrl.h — the ORIGINAL guess `WM_USER+1` (0x0401) is `RB_INSERTBANDA` (the ANSI variant); the real
-// W form is `WM_USER+10` (0x040A). We fill a REBARBANDINFOW with a UTF-16 `lpText`, so sending the A
-// message id made comctl32 read that pointer as a narrow (ANSI) string when RBIM_TEXT was set — every
-// non-empty band caption (`populateRebar`'s `captions`) would render as 1-character mojibake (UTF-16LE
-// ASCII text has a zero high byte, which an ANSI reader sees as the terminator). Fixed to the verified
-// value; runtime-confirmed by the "REBARBANDINFOW: real rebar band insert" test below.
+// RB_INSERTBAND: wParam = index (0xFFFF = append), lParam = *REBARBANDINFOW. The W form is `WM_USER+10`; `WM_USER+1` is
+// RB_INSERTBANDA, which would read our UTF-16 `lpText` as ANSI and render every caption as one character. Runtime-confirmed
+// by the "REBARBANDINFOW: real rebar band insert" test below.
 const RB_INSERTBAND_W: UINT = 0x040A; // WM_USER + 10 — insert a band (W form, commctrl.h)
-// REBARBANDINFOW — one band descriptor (commctrl.h tagREBARBANDINFOW).
-// VERIFIED (2026-07-16, tracker 01KXK2Q7B): field order matches MinGW commctrl.h tagREBARBANDINFOW
-// exactly through `cxHeader`. The real header adds a Vista+ trailing `rcChevronLocation`+`uChevronState`
-// pair we don't declare — genuinely SAFE (unlike TVINSERTSTRUCTW/LVCOLUMNW/LVITEMW's mask-gated safety):
-// this struct DOES carry `cbSize`, the field this whole family of Win32 structs uses to let a caller
-// pass an intentionally-smaller, older-shaped struct — `@sizeOf(REBARBANDINFOW)` here is a valid, legal
-// "V3-sized" struct, not an accidental truncation. Functionally round-tripped on real Windows (RB_
-// INSERTBAND_W + RB_GETBANDCOUNT) — see "REBARBANDINFOW + RB_INSERTBAND_W…" below.
-// Size field: cbSize is the struct size (version guard). Fields present up to _WIN32_IE >= 0x0400.
+// REBARBANDINFOW — one band descriptor (commctrl.h), declared through `cxHeader` (_WIN32_IE >= 0x0400). The Vista+ tail
+// (`rcChevronLocation`, `uChevronState`) is undeclared: this struct carries `cbSize`, so a smaller older-shaped struct is a
+// legal "V3-sized" one, unlike the mask-gated TVINSERTSTRUCTW/LVCOLUMNW/LVITEMW. Round-tripped on real Windows.
 const REBARBANDINFOW = extern struct {
     cbSize: UINT = @sizeOf(REBARBANDINFOW), // size sentinel (version guard)
     fMask: UINT = 0, // which fields below are valid (RBIM_* flags)
@@ -1026,10 +899,8 @@ const OD_MAX_PX = 4096 * 4096; // a sanity cap on a single owner-draw child's pi
 const MF_STRING: UINT = 0x00000000; // a text menu item
 const MF_POPUP: UINT = 0x00000010; // the item opens a submenu (uIDNewItem is the submenu HMENU)
 const MF_SEPARATOR: UINT = 0x00000800; // a separator line (uIDNewItem + lpNewItem ignored)
-// ── ACCEL accelerator-table entry + flags (winuser.h). One ACCEL maps a key (with modifiers) to a
-// command id; TranslateAcceleratorW posts WM_COMMAND(id) when the user presses the combo. We build one
-// per top-level menu entry's mnemonic so Alt-<letter> opens the menu (matches USER32's own behaviour for a
-// menu bar, made explicit here so it works even when the focus is on a child control that eats Alt).
+// ── ACCEL accelerator-table entry + flags (winuser.h). One ACCEL maps a key (with modifiers) to a command id; TranslateAcceleratorW posts WM_COMMAND(id).
+// One is built per top-level menu mnemonic so Alt-<letter> opens the menu even when focus is on a child control that eats Alt.
 const FVIRTKEY: u8 = 0x01; // ACCEL.key is a virtual-key code (not a char)
 const FALT: u8 = 0x10; // the Alt modifier must be down
 const ACCEL = extern struct {
@@ -1059,12 +930,9 @@ fn makeLong(low: i32, high: i32) LPARAM {
     return @as(LPARAM, @intCast(lo | (hi << 16)));
 }
 
-// A realized widget: the control it came from, its child HWND, and its kind (for resize + WM_COMMAND).
-// `owner_draw` marks a composite painted via the DIB-blit fallback (no native widget): it has no
-// `WidgetKind` (the kind field is unused/`.label` placeholder), reflows by MoveWindow + an InvalidateRect
-// repaint, and routes no WM_COMMAND. `od_data` is its heap `OwnerDrawData` (freed on teardown).
-// `buddy_hwnd` is used by `.numericupdown`: `hwnd` is the buddy EDIT (for MoveWindow resize), and
-// `buddy_hwnd` is the updown spinner HWND (auto-positioned by UDM_SETBUDDY; destroyed with `hwnd`).
+// A realized widget: the control it came from, its child HWND, and its kind (for resize + WM_COMMAND). `owner_draw` marks a composite painted via the
+// DIB-blit fallback (no native widget): `kind` is a `.label` placeholder, it reflows by MoveWindow + InvalidateRect, routes no WM_COMMAND, and `od_data` is its
+// heap `OwnerDrawData` (freed on teardown). For `.numericupdown`, `hwnd` is the buddy EDIT and `buddy_hwnd` the updown spinner (positioned by UDM_SETBUDDY).
 const WidgetEntry = struct {
     control: *prism.Control,
     hwnd: HWND,
@@ -1082,7 +950,7 @@ const WidgetEntry = struct {
     /// (themed_customdraw) to paint with the right colors.
     /// Lifetime: the theme pointed to must outlive the window (same contract as NativeWidget.theme).
     theme_ptr: ?*const prism.Theme = null,
-    /// Tab-page index for the per-page HWND show/hide cache (01KW18210). −1 = not a tab-page widget;
+    /// Tab-page index for the per-page HWND show/hide cache. −1 = not a tab-page widget;
     /// ≥ 0 = the page index this widget belongs to (set by `realizeTabPages`). On tab switch,
     /// `onTabSelChange` hides all entries whose `tab_page` differs from the new index and shows those
     /// that match — no destroy+recreate churn.
@@ -1133,16 +1001,9 @@ const cls_trackbar: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msc
 const cls_tab: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SysTabControl32"); // WC_TABCONTROL
 const cls_status: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("msctls_statusbar32"); // STATUSCLASSNAME
 
-// Pixel layout metrics. Native widgets are placed in pixels, so the layout pass runs with a pixel
-// `LayoutContext` (a control's `measure` returns pixel sizes) whose `textWidth` is REAL per-font GDI
-// measurement (GetTextExtentPoint32W against the window's DEFAULT_GUI_FONT) and whose `line_height` is
-// the font's tmHeight.
-//
-// MULTI-WINDOW: `LayoutContext.textWidthFn` takes an opaque `?*const anyopaque` context (the new
-// protocol). The win32 backend passes a `*const WinMeasureCtx` so each window carries its own font
-// metrics with no module-level globals shared between windows. The font is primed once per `present`
-// and stored in `Window.measure_ctx` (on-stack in the window object). See `LayoutContext` in
-// `core/layout.zig` for the protocol design.
+// Pixel layout metrics. Native widgets are placed in pixels, so the layout pass runs a pixel `LayoutContext` whose `textWidth` is REAL
+// per-font GDI measurement (GetTextExtentPoint32W against DEFAULT_GUI_FONT) and whose `line_height` is the font's tmHeight. Each window carries its
+// own `WinMeasureCtx` (primed per `present`, in `Window.measure_ctx`) through `LayoutContext.textWidthFn`'s opaque context (`core/layout.zig`): no globals.
 const FALLBACK_CHAR_W: u16 = 8; // used only before `present` primes the GDI font (e.g. a stray measure)
 const FALLBACK_CHAR_H: u16 = 20;
 
@@ -1175,29 +1036,16 @@ fn gdiTextWidth(ctx: ?*const anyopaque, s: []const u8) u16 {
     return @intCast(@max(0, sz.cx));
 }
 
-// The win32 projection is the native/pixel projection, so its `LayoutContext` carries `PixelMetrics`:
-// each control's `measure` then sizes its OWN slot via `ctx.nativeControlH`/`nativeIndicatorH` (the bevel
-// stroke + interior padding added on top of the font line height — the "sliver button"/"combo overflows
-// the control below it" fix), instead of the backend smearing a flat chrome pad across every kind. The
-// `PixelMetrics{}` defaults ARE the Win9x/USER32 dimensional literals (bevel_width=2, control_pad=4,
-// checkbox_box_px=13, …) — exactly the chrome a native common-control draws — so the win32 backend always
-// supplies them; the cell projection leaves `.pixel` null and is untouched.
-//
-// (Supersedes the old flat `CONTROL_CHROME_PX` line-height pad: once `LayoutContext.pixel` gave measure
-// per-control chrome, the flat pad DOUBLE-counted on every bevel control (button/checkbox/combo/…). Bare
-// `line_height = mc.line_h` is also the semantically correct value — chrome is a control's concern, not a
-// smear on the font's line height.)
-/// The reference (96-dpi) metric set. Never used for layout directly any more — each window
-/// scales it into `Window.pixel_metrics` for its own DPI. Kept as the single source the scale
-/// derives from, and as what the host-unit tests pin against.
+// The win32 projection is the native/pixel projection, so its `LayoutContext` carries `PixelMetrics`: each control's `measure` sizes its OWN
+// slot via `ctx.nativeControlH`/`nativeIndicatorH` (bevel stroke + padding on top of the font line height), defaulting to the Win9x/USER32
+// literals (bevel_width=2, control_pad=4, checkbox_box_px=13, …). `line_height = mc.line_h` stays bare: a flat pad would double-count every bevel control.
+/// The reference (96-dpi) metric set: the single source each window scales into `Window.pixel_metrics` for its own DPI, and what the
+/// host-unit tests pin against. Never used for layout directly.
 const win32_pixel_metrics: prism.PixelMetrics = .{};
 
 // ── DPI (Per-Monitor V2) ────────────────────────────────────────────────────────────────────────────
-// Resolved at RUNTIME through GetProcAddress, never as link-time `extern "user32"` imports: these three
-// arrived in Windows 10 1607, and a static import of a missing symbol makes the whole module fail to
-// LOAD on anything older — turning "this window is blurry on an old OS" into "prism_c.dll will not
-// load". Absent ⇒ every call site falls back to the 96-dpi path that shipped before this, which is
-// exactly the old behavior.
+// Resolved at RUNTIME via GetProcAddress, never as link-time imports: these arrived in Windows 10 1607, and a static import
+// of a missing symbol fails the whole module LOAD on older systems. Absent => every call site takes the 96-dpi path.
 const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: DpiAwarenessContext = @ptrFromInt(@as(usize, @bitCast(@as(isize, -4))));
 
 extern "kernel32" fn GetProcAddress(HINSTANCE, [*:0]const u8) callconv(.winapi) ?*anyopaque;
@@ -1258,16 +1106,10 @@ fn restoreDpiContext(prev: ?DpiAwarenessContext) void {
 
 /// Prime this window's GDI text metrics. Returns the STOCK DEFAULT_GUI_FONT — deliberately unmodified.
 ///
-/// A stock HFONT is not a fixed pixel size: it carries a LOGFONT whose `lfHeight` is realized against
-/// the DC it is selected into, and a DPI-AWARE thread's DC reports the real LOGPIXELSY. So once the
-/// window is PMv2 (`enterPerMonitorV2`, held for the window's whole life) the stock font already comes
-/// out at the right physical size and `GetTextMetricsW` already reports DPI-correct metrics — measured
-/// at 216 dpi: line height 13 px unaware, 29 px aware, from the same stock object.
-///
-/// This replaced a version that read the stock LOGFONT, scaled `lfHeight` by dpi/96 and created its own
-/// font. That DOUBLE-scaled — the manual factor and then the aware DC's — and measured 63 px where 29
-/// was right. Recording it because the failure looks like the opposite bug (text far too large reads as
-/// "the DPI fix overshot" rather than "the DPI fix was applied twice").
+/// A stock HFONT carries a LOGFONT whose `lfHeight` is realized against the DC it is selected into, and a DPI-AWARE
+/// thread's DC reports the real LOGPIXELSY. So once the window is PMv2 (`enterPerMonitorV2`, held for its life) the stock
+/// font already comes out at the right physical size (measured at 216 dpi: line height 13 px unaware, 29 px aware).
+/// Scaling `lfHeight` by dpi/96 on top DOUBLE-scales (63 px where 29 is right) and reads as "the DPI fix overshot".
 fn primeMeasureFont(hwnd: HWND) WinMeasureCtx {
     var mc = WinMeasureCtx{};
     mc.font = @ptrCast(GetStockObject(DEFAULT_GUI_FONT));
@@ -1287,10 +1129,9 @@ fn primeMeasureFont(hwnd: HWND) WinMeasureCtx {
     return mc;
 }
 
-// The pixel layout context is built per-`present` from the window's own `WinMeasureCtx`. `Grid.Track.
-// fixed` is an ABSTRACT (cell) unit — `fixed = 12` means "12 character-cells wide", scaled to pixels by
-// `unit_w`/`unit_h`. So unit_w = the font's average char width and unit_h = its line height (NOT 1 — that
-// made a 12-cell label column 12 device pixels, ~2 chars, clipping cell-authored trees like the gallery).
+// The pixel layout context is built per-`present` from the window's own `WinMeasureCtx`. `Grid.Track.fixed` is an ABSTRACT
+// (cell) unit scaled to pixels by `unit_w`/`unit_h` = the font's average char width and line height; a unit of 1 would make
+// a 12-cell label column 12 device pixels and clip cell-authored trees.
 fn layoutPx(mc: *const WinMeasureCtx, pm: *const prism.PixelMetrics) prism.LayoutContext {
     return .{
         .textWidthFn = gdiTextWidth,
@@ -1299,7 +1140,7 @@ fn layoutPx(mc: *const WinMeasureCtx, pm: *const prism.PixelMetrics) prism.Layou
         .unit_w = mc.char_w,
         .unit_h = mc.line_h,
         .pixel = pm, // native projection → per-control bevel/pad chrome in measure, SCALED to this window's DPI
-        .statusbar_is_chrome = true, // msctls_statusbar32 CCS_BOTTOM auto-docks OUTSIDE the laid-out area — its in-tree slot collapses and layoutTree() shrinks the client rect by the LIVE bar height instead (the dead-band fix, 2026-08-14)
+        .statusbar_is_chrome = true, // CCS_BOTTOM status bars dock OUTSIDE the laid-out area: the in-tree slot collapses and layoutTree() shrinks the client rect by the LIVE bar height
     };
 }
 
@@ -1347,13 +1188,10 @@ fn scrollbarNormalize(pos: i32, page: UINT) f32 {
 }
 
 // ── OS theme bridge ──────────────────────────────────────────────────────────────────────────────────
-// What win32 actually lets the app theme is NARROW: the window CLASS background brush (set at register
-// time, drawn behind the client area) and any control the app owner-draws / handles WM_CTLCOLOR* for.
-// STANDARD controls (BUTTON/EDIT/COMBOBOX/LISTBOX/trackbar/tab) draw THEMSELVES from the OS visual style
-// + system colors — the app does NOT pick their text/fill colors without owner-draw (BS_OWNERDRAW etc.),
-// which is out of this slice. So the honest contract: the window/panel bg follows COLOR_BTNFACE (done at
-// class registration), and this bridge READS the OS system colors so a FUTURE owner-draw / themed-draw
-// path can consult them. It does not push app colors INTO standard controls.
+
+// win32 lets the app theme only the window CLASS background brush and controls it owner-draws or answers WM_CTLCOLOR* for;
+// STANDARD controls draw from the OS visual style. So the window/panel bg follows COLOR_BTNFACE (set at class registration)
+// and this bridge READS the OS system colors for an owner-draw/themed-draw path; it never pushes app colors into standard controls.
 
 /// A system color read from `GetSysColor`: the raw 0x00BBGGRR plus its nearest match in prism's 16-color
 /// `Color` palette (prism's cell `Color` is a 4-bit ANSI enum, not true-color, so a future themed-draw
@@ -1404,7 +1242,7 @@ pub const themedButtonColors = win32_theme.themedButtonColors;
 /// Paints: background fill (FillRect) → top+left bevel lines (lit edge) → bottom+right bevel lines
 /// (shadow edge) → centered label text (DrawTextW) → focus rect if focused (DrawFocusRect).
 ///
-/// HOST-TEST RULING (task 01KWJDMS): the semantic/mapping logic (state → fill/text/bevel colors) lives
+/// HOST-TEST SPLIT: the semantic/mapping logic (state → fill/text/bevel colors) lives
 /// in `win32_theme.themedButtonColors` and is fully host-tested there. The rect arithmetic here
 /// (r=right-1, b=bottom-1, 2-pixel bevel segments, InflateRect(-3,-3) for the focus rect) is too
 /// trivial to extract independently. The GDI draw calls (FillRect/CreateSolidBrush/CreatePen/LineTo/
@@ -1572,23 +1410,11 @@ const class_name = std.unicode.utf8ToUtf16LeStringLiteral("PrismWindow");
 var class_registered = false;
 
 // ── Popup-family native mapping (ContextMenu / Popup / CompletionPopup) — shared plumbing ────────────
-// The "popup" controls (a right-click menu, a generic flyout, an autocomplete dropdown) share one
-// problem: an OS-owned SURFACE placed relative to an anchor, dismissed when the user's attention leaves
-// it. They are NOT opened by a host calling a `show*` method any more — an entry in the tree's
-// `OverlayLayer` is what opens one, and `Window.reconcileOverlay` realizes it (01M28MT3F,
-// rendering-projections.md §3a); what follows is the machinery that reconcile calls.
-//
-// ContextMenu gets its surface for free — USER32's own `TrackPopupMenuEx` owns a popup HWND, dismiss and
-// focus — so it needs no shell: `runPendingOsMenu` builds an HMENU cascade straight off the control's own
-// `items`/`sub_items` (mirroring `Window.appendItems`'s menu-bar builder) and cap-gates each leaf.
-// win32 has no generic "float a control" primitive, so every other kind shares ONE hand-rolled owned
-// `WS_POPUP` SHELL: one small window class (`cls_popup_shell`), created once per control instance (cached
-// in `Window.popup_shells`, keyed by the control's pointer) and repositioned/reused on subsequent opens,
-// torn down in `Window.deinit`. The shell's WndProc handles the VIEW-originated closes (`WA_INACTIVE`,
-// Escape in an activating shell) and a completion listbox's `LBN_DBLCLK` choice — each of which runs the
-// control's own model step and then removes the ENTRY, never hides a window behind a still-open model.
-// What is INSIDE the shell differs by kind (an arbitrary child subtree realized by the main tree's rule;
-// one native LISTBOX for a completion popup) and lives in the per-kind realization step.
+
+// An OverlayLayer entry opens a popup and `Window.reconcileOverlay` realizes it. ContextMenu rides USER32's `TrackPopupMenuEx`
+// (no shell); every other kind shares ONE owned `WS_POPUP` shell per control, cached in `Window.popup_shells`. View-originated
+// closes run the control's own model step, then remove the ENTRY — never hide a window behind a still-open model.
+// see: rendering-projections.md#3a-the-overlay-layer-under-the-native-projection
 
 const MAX_CM_ITEMS = 128; // a ContextMenu cascade's flat native command-id space (ALL depths share it —
 // TrackPopupMenu returns one flat id regardless of submenu nesting, same as the menu bar's `menu_cmds`).
@@ -1673,9 +1499,8 @@ const OsMenuSession = struct {
 /// `menu_item.children` fallback stays un-attenuated (`null`), matching `openSubmenu`'s PUBLIC-open legacy
 /// path (their `.cap` is always `PUBLIC`, so attenuation would be a no-op anyway).
 ///
-/// A branch's own popup header is now grayed too (parity with `openSubmenu`'s `caps.has(it.cap)` entry
-/// gate) — closes the one path where an unauthorized branch's children could otherwise be *reached* in the
-/// native tree even though each child's own cap was still individually enforced.
+/// A branch's own popup header is grayed too (parity with `openSubmenu`'s `caps.has(it.cap)` entry gate), so an
+/// unauthorized branch's children are not reachable in the native tree.
 ///
 /// `session.id_map[id-1]` records the leaf's `Item` pointer, its EFFECTIVE cap and its SITE (level HMENU
 /// + row index) so the reconcile can map the chosen command id back to the model level and run
@@ -1686,9 +1511,8 @@ const OsMenuSession = struct {
 /// **Native position index == model item index, by construction.** Exactly one native entry is appended
 /// per `Item`, separators included, in order — so `WM_MENUSELECT`'s position (which is all it gives for a
 /// branch row) indexes `items` directly. A label that fails `toWide` is appended with an EMPTY label
-/// rather than SKIPPED, which is what keeps that true: a skipped row used to shift every later row's
-/// position and command id relative to the model, silently mis-firing the cascade fold-back and (before
-/// it existed) leaving a hole in the id map.
+/// rather than SKIPPED, which is what keeps that true: a skipped row would shift every later row's position and command
+/// id relative to the model, silently mis-firing the cascade fold-back.
 ///
 /// **Residual deviation from the cell/pixel path** (a genuine Win32 API limitation, not an oversight):
 /// `TrackPopupMenuEx` needs the complete `HMENU` cascade built before it can run, so the ENTIRE tree
@@ -1812,14 +1636,11 @@ fn popupShellDataFrom(hwnd: HWND) ?*PopupShellData {
     return @ptrFromInt(@as(usize, @bitCast(p)));
 }
 
-/// A VIEW-originated close of the entry this shell realizes (§3a item 4, "dismissal runs through the
-/// model, both ways"): a shell losing activation, an Escape inside an activating shell. It removes the
-/// ENTRY from the layer; the reconcile that follows hides the HWND. The view never hides a surface whose
-/// entry is still in the layer, and a bare `remove` IS a whole close because open-state is overlay
-/// membership for every consumer (01M28TBWV; §3a Invariants) — there is no flag beside it to clear.
-///
-/// This REPLACES the old `dismissPopupShell` (which hid the window and left the model open, so a Repl
-/// went on routing every key to a popup nobody could see).
+/// A VIEW-originated close of the entry this shell realizes (§3a item 4, "dismissal runs through the model, both
+/// ways"): a shell losing activation, an Escape inside an activating shell. It removes the ENTRY from the layer and the
+/// reconcile that follows hides the HWND; the view never hides a surface whose entry is still in the layer. A bare
+/// `remove` IS a whole close because open-state is overlay membership for every consumer (§3a Invariants).
+/// see: rendering-projections.md#3a-the-overlay-layer-under-the-native-projection
 fn viewCloseShell(data: *PopupShellData) void {
     data.win.closeEntryFromView(data.control);
 }
@@ -1830,7 +1651,7 @@ fn viewCloseShell(data: *PopupShellData) void {
 ///     become a second key authority beside the model's; the click is still delivered.
 ///   * `WM_COMMAND(LBN_DBLCLK)` from the candidate LISTBOX — a POINTER CHOICE in a completion popup:
 ///     it drives the listbox's selection into the model and runs the control's OWN `accept()` (§3a item
-///     2), then closes through the layer. The backend no longer re-implements the accept.
+///     2), then closes through the layer. The backend does not re-implement the accept.
 ///   * `WM_KEYDOWN(VK_ESCAPE)` in an ACTIVATING shell — the OS gave this surface the keyboard, so Escape
 ///     arrives here rather than at the top-level `routeKey`: a view close.
 /// Everything else defaults.
@@ -1874,11 +1695,9 @@ fn popupShellProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         WM_CHAR => {
-            // §3a item 3's tail: a shell that ACTIVATED holds the keyboard, and a key its native children
-            // did not consume surfaces here. Route it to the ENTRY's own `on_key` — the one thing that
-            // makes an owner-draw composite inside an activating shell typeable, and the same dispatch
-            // the top-level window's `onChar` performs (a native child with focus gets its own WM_CHAR and
-            // never bubbles here, so the two authorities still partition rather than fight).
+            // §3a item 3's tail: an ACTIVATED shell holds the keyboard; a key its native children did not consume lands here
+            // and goes to the ENTRY's own `on_key`, as the top-level `onChar` does (a focused native child gets its own
+            // WM_CHAR and never bubbles here, so the two authorities partition rather than fight).
             if (popupShellDataFrom(hwnd)) |d| {
                 if (d.activating) {
                     if (shellFoldChar(d, @truncate(wparam))) |key| routeShellKey(d, key);
@@ -2004,15 +1823,9 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             return 0;
         },
         WM_DPICHANGED => {
-            // The window moved to a monitor with a different DPI, or the user changed the scale. Under
-            // PMv2 this is the ONLY notice we get, and ignoring it leaves a window whose font, metric
-            // budget and widget sizes all belong to the previous monitor.
-            //
-            // lParam is a RECT* the OS has already computed for us — the correct new window rect at the
-            // new DPI. Microsoft's contract is that a PMv2 window ADOPTS it verbatim (not a rect of its
-            // own devising), which is what keeps a drag across a monitor boundary from jumping.
-            // HIWORD/LOWORD of wParam are the new Y/X dpi and are equal for every display Windows
-            // supports today; `dpiForWindow` re-reads the authoritative value anyway.
+            // The window moved to a monitor with a different DPI (or the scale changed). Under PMv2 this is the ONLY notice; ignoring it
+            // leaves font, metric budget and widget sizes on the old DPI. lParam is a RECT* the OS computed for the new DPI, and a PMv2 window
+            // ADOPTS it verbatim (a drag across a monitor boundary then does not jump); `dpiForWindow` re-reads the authoritative dpi.
             if (windowFromHwnd(hwnd)) |w| {
                 const nr: *const RECT = @ptrFromInt(@as(usize, @bitCast(lparam)));
                 _ = SetWindowPos(hwnd, null, nr.left, nr.top, nr.right - nr.left, nr.bottom - nr.top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -2021,18 +1834,14 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             return 0;
         },
         WM_COMMAND => {
-            // LOWORD(wParam) is the command id, HIWORD(wParam) the notification code (0 for a menu/
-            // accelerator; CBN_*/LBN_*/BN_* for a control notification). Menu + accelerator commands live at
-            // MENU_ID_BASE+ (above the widget id range = widget index + 1, ≤ MAX_WIDGETS), so the two never
-            // collide: route by range. A child widget activation (button click / checkbox toggle / combo or
-            // listbox selection change) drives the bound control by verb; a menu/accelerator selection runs
-            // the recorded MenuItem action.
+            // LOWORD(wParam) is the command id, HIWORD the notification code (0 for a menu/accelerator). Menu and accelerator
+            // commands live at MENU_ID_BASE+, above the widget range (index + 1, <= MAX_WIDGETS), so routing is by range:
+            // a widget activation drives the bound control by verb, a menu/accelerator id runs the recorded MenuItem action.
             if (windowFromHwnd(hwnd)) |w| {
                 const id: u16 = @truncate(wparam);
                 const notify: u16 = @truncate(wparam >> 16);
-                // A combobox dropping its list: raise it to the top of the sibling z-order so the legacy
-                // (non-v6) dropdown paints OVER later-created siblings (e.g. a GroupBox below it) rather than
-                // behind them. lParam is the combo's HWND; act only on the drop (it re-orders nothing else).
+                // A combobox dropping its list: raise it in the sibling z-order so a legacy (non-v6) dropdown paints OVER
+                // later-created siblings (e.g. a GroupBox below it). lParam is the combo's HWND; act only on the drop.
                 if (notify == CBN_DROPDOWN) {
                     const combo: HWND = @ptrFromInt(@as(usize, @bitCast(lparam)));
                     if (combo != null) _ = SetWindowPos(combo, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -2042,11 +1851,8 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             return 0;
         },
         WM_NOTIFY => {
-            // A common-control notification (lParam → NMHDR). We handle:
-            //   • TCN_SELCHANGE    — tab strip user picked a different tab → drive the TabControl + rebuildBody.
-            //   • UDN_DELTAPOS     — updown spinner about to step → drive the NumericUpDown value.
-            //   • TVN_SELCHANGEDW  — SysTreeView32 selection changed → drive the prism TreeView cursor.
-            //   • LVN_ITEMCHANGED  — SysListView32 item state changed → drive the prism TableView row cursor.
+            // A common-control notification (lParam -> NMHDR): TCN_SELCHANGE drives the TabControl, UDN_DELTAPOS the
+            // NumericUpDown, TVN_SELCHANGEDW the TreeView cursor, LVN_ITEMCHANGED the TableView row cursor.
             // Everything else falls through to the OS default.
             if (windowFromHwnd(hwnd)) |w| {
                 const nm: *const NMHDR = @ptrFromInt(@as(usize, @bitCast(lparam)));
@@ -2060,10 +1866,8 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
                     return 0;
                 }
                 if (nm.code == UDN_DELTAPOS) {
-                    // UDN_DELTAPOS fires BEFORE the position changes: lParam → NMUPDOWN.
-                    // hwndFrom is the msctls_updown32 spinner (no control id); look it up via buddy_hwnd.
-                    // Apply the delta (iDelta is signed: +1 = up/increment, -1 = down/decrement) scaled by
-                    // the control's nud_step and drive the NumericUpDown via setValue.
+                    // Fires BEFORE the position changes (lParam -> NMUPDOWN); hwndFrom is the updown spinner (no control id), looked
+                    // up via buddy_hwnd. iDelta (+1/-1) is scaled by the control's nud_step and applied through setValue.
                     w.onNudDelta(nm.hwndFrom, lparam);
                     return 0; // return 0 to allow the position change (non-zero would reject it)
                 }
@@ -2079,11 +1883,9 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         WM_HSCROLL => {
-            // A horizontal scroll event. Two sources share this message:
-            //   • a horizontal trackbar (`.slider`) — lParam is the trackbar HWND, route to onSliderScroll.
-            //   • a horizontal standalone scrollbar (`.scrollbar`) — lParam is the bar HWND,
-            //     route to onScrollBarScroll (passes wparam for the scroll code + HIWORD track pos).
-            // Route by the realized entry's `kind` so the two paths never mis-cast each other.
+            // Two sources share WM_HSCROLL: a trackbar (`.slider` -> onSliderScroll) and a standalone scrollbar (`.scrollbar` ->
+            // onScrollBarScroll, which takes wparam's scroll code + HIWORD track pos). Route by the realized entry's `kind`
+            // so the two paths never mis-cast each other.
             if (windowFromHwnd(hwnd)) |w| {
                 const bar: HWND = @ptrFromInt(@as(usize, @bitCast(lparam)));
                 if (bar != null) {
@@ -2151,9 +1953,8 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         WM_CHAR => {
-            // Translated character input on the TOP-LEVEL window (a native child with focus gets its own
-            // WM_CHAR and never bubbles here) → the focus ring, same codes as the terminal loop's ground
-            // pass ('\r' Enter, 0x08 Backspace, '\t' Tab-cycles-focus, 0x1B Esc, printables).
+            // Character input on the TOP-LEVEL window (a focused native child gets its own WM_CHAR) goes to the focus ring,
+            // same codes as the terminal loop ('\r' Enter, 0x08 Backspace, '\t' Tab-cycles-focus, 0x1B Esc, printables).
             if (windowFromHwnd(hwnd)) |w| {
                 w.onChar(@truncate(wparam));
                 return 0;
@@ -2180,11 +1981,8 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         WM_INITMENUPOPUP => {
-            // A popup menu (submenu) is about to be displayed. wparam = the popup's HMENU. Fire the
-            // corresponding branch's on_open hook (a11y + binding notification — tells the ViewModel which
-            // menu branch just opened, e.g. announce(ctx, "menu: File opened")), and — when this is a
-            // TRACKED ContextMenu cascade — fold the OS's open into the MODEL (§3a item 7), so the
-            // semantic face shows the cascade the human sees.
+            // wparam = the popup's HMENU. Fire the branch's on_open hook (a11y + binding notification), and for a TRACKED
+            // ContextMenu cascade fold the OS's open into the MODEL (§3a item 7) so the semantic face shows the same cascade.
             if (windowFromHwnd(hwnd)) |w| {
                 const popup: HMENU = @ptrFromInt(wparam);
                 w.onMenuOpen(popup);
@@ -2210,13 +2008,9 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             return 0;
         },
         WM_LBUTTONDOWN => {
-            // Native-mode pointer routing (M1.5 native side): a click on the parent window's client area
-            // (i.e. NOT swallowed by a child HWND) is routed into the prism tree via `coords.windowClick`,
-            // in the main tree's own unit: `layoutTree` arranges it in client pixels, so the click's pixels
-            // hit-test it undivided. Owner-draw composite children route their OWN WM_LBUTTONDOWN in
-            // `ownerDrawProc`; this handler covers any remaining parent-level click (empty areas between
-            // native controls, the parent window itself). Caps set is empty — the native projection carries
-            // no prism cap membrane; `invokeAction` enforces any per-action cap gate (Denied = no-op).
+            // A click on the parent's client area (not swallowed by a child HWND) is routed into the prism tree via `coords.windowClick`,
+            // in the main tree's own unit (client pixels); owner-draw children route their own click in `ownerDrawProc`. The cap set is
+            // empty (the native projection has no prism cap membrane); `invokeAction` enforces any per-action gate (Denied = no-op).
             if (windowFromHwnd(hwnd)) |w| {
                 const p = coords.pointFromLParam(.host_px, lparam);
                 // Light-dismiss FIRST (§3a item 4): a non-activating overlay surface never fires
@@ -2301,13 +2095,10 @@ fn setStatusParts(hwnd: HWND, sb: *const prism.StatusBar) void {
 }
 
 // ── owner-draw: a pixel child window that paints a composite control's cell render ───────────────────
-// A composite control (`widget == null`, `vtable.owner_draw == true`) gets one of these children at its
-// arranged rect. Its USERDATA holds a heap `OwnerDrawData{ *Control }`. On WM_PAINT we lay the control's
-// OWN subtree out in island cells (client_px / cell), render it into a cell Surface, rasterize that to a
-// 32bpp top-down DIB (the framebuffer's `0x00RRGGBB` == BI_RGB pixels), and SetDIBitsToDevice it into the
-// client DC — so the composite appears in native mode as its cell rendering rasterized to pixels. The
-// island layout is scoped (`coords.renderIsland`/`islandTarget`/`settleIsland`): the composite's own
-// `rect` stays its slot in host pixels, and only its descendants live in island cells.
+
+// A composite (`widget == null`, `vtable.owner_draw == true`) gets one of these children at its arranged rect; USERDATA holds a heap
+// `OwnerDrawData`. WM_PAINT lays the control's OWN subtree out in island cells, renders a cell Surface, rasterizes it to a top-down
+// 32bpp DIB (`0x00RRGGBB` == BI_RGB) and blits it. The composite's own `rect` stays its slot in host pixels; only descendants are island cells.
 const OwnerDrawData = struct { control: *prism.Control };
 
 /// Register the `PrismOwnerDraw` window class once (CS_HREDRAW|CS_VREDRAW so a resize triggers a full
@@ -2336,7 +2127,7 @@ const WM_LBUTTONDOWN: UINT = 0x0201;
 /// The owner-draw child's WndProc: paint the bound control's cell render as a DIB on WM_PAINT; swallow
 /// WM_ERASEBKGND (we clear in the paint); on WM_LBUTTONDOWN map the island pixel click to an island cell
 /// and hit-test the composite's subtree in island cells — the DEEPEST child whose cell rect covers the
-/// click gets `.invoke` (M1.5 native-side sub-cell hit-test; same cap-gated path as the Enix half).
+/// click gets `.invoke` (the same cap-gated path as the Enix half).
 /// A miss (click outside any child) falls back to invoking the composite root (top-level composites).
 /// Everything else defaults.
 fn ownerDrawProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
@@ -2351,11 +2142,9 @@ fn ownerDrawProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv
             return 0;
         },
         WM_LBUTTONDOWN => {
-            // Sub-cell hit-test (M1.5 native side): the click's island pixel → its island cell (`od_font`'s
-            // cell size), then the deepest child whose island rect covers it gets the invoke; a miss falls
-            // back to the composite root (top-level composites: ContextMenu item, toggle composite).
-            // `islandTarget` lays the island out itself, so a relayout since the last paint can't leave
-            // the subtree in host pixels under the click.
+            // Sub-cell hit-test: the click's island pixel -> island cell (`od_font`'s cell size); the deepest child whose island rect
+            // covers it gets the invoke, else the composite root. `islandTarget` lays the island out itself, so a relayout since
+            // the last paint cannot leave the subtree in host pixels under the click.
             if (ownerDrawDataFrom(hwnd)) |d| {
                 const cell = coords.islandCellFromPx(coords.pointFromLParam(.island_px, lparam), odFontFor(dpiForWindow(hwnd)));
                 const target = coords.islandTarget(d.control, coords.islandGrid(islandClientSize(hwnd), odFontFor(dpiForWindow(hwnd))), cell);
@@ -2380,15 +2169,11 @@ fn islandClientSize(hwnd: HWND) coords.Size(.island_px) {
     return coords.sizeFromExtent(.island_px, rc.right - rc.left, rc.bottom - rc.top);
 }
 
-// ── ScrollViewer native mapping (`.scrollviewer`, win32 P3 01KXK2Q6) — a scroll-host child window ──────
-// A `.scrollviewer` control has no single win32 class to map to (there is no native "scrolled panel"
-// class); the mapping instead hosts a plain custom-class child window with its OWN frame scrollbars
-// (WS_HSCROLL|WS_VSCROLL) and re-parents the ScrollViewer's single child subtree under it — see
-// `Window.realize`'s `.scrollviewer` branch, which reuses the Rebar kind's swapped-`self.hwnd` recursion
-// verbatim. Because every descendant HWND is then a real child of this host, Windows clips them to its
-// bounds for free, and "scrolling" is just repositioning them (`repositionScrollChildren`) — the flat-
-// parented backend's only way to get native clip+scroll (every OTHER widget kind parents flat to the
-// top-level window).
+// ── ScrollViewer native mapping (`.scrollviewer`) — a scroll-host child window ──────────────────────────
+
+// win32 has no "scrolled panel" class, so the mapping hosts a custom-class child with its OWN frame scrollbars (WS_HSCROLL|WS_VSCROLL)
+// and re-parents the ScrollViewer's child subtree under it (`Window.realize`'s `.scrollviewer` branch reuses the Rebar swapped-`self.hwnd`
+// recursion). Descendants are real children, so Windows clips them for free and scrolling is `repositionScrollChildren`.
 
 /// GWLP_USERDATA payload for a `.scrollviewer` scroll host: the bound ScrollViewer control (recovered via
 /// `@fieldParentPtr` in `scrollHostProc`) plus a back-pointer to the owning `Window` — the WndProc is a
@@ -2421,9 +2206,8 @@ fn ensureScrollHostClass(hinst: HINSTANCE) void {
 /// (SetScrollInfo), and repositions every realized child immediately (mirrors the standalone ScrollBar's
 /// "push back immediately, don't wait for the next sync tick"). Everything else defaults.
 ///
-/// GUESS-LIST: the discrete scroll-code arithmetic (LINEUP/DOWN/PAGEUP/DOWN/TOP/BOTTOM → new nPos) mirrors
-/// `onScrollBarScroll`'s existing, working math for the standalone `.scrollbar` kind — transcribed, not
-/// reinterpreted. Not yet exercised on a real Windows session (win32-only; no host test possible).
+/// Unverified on real Windows (win32-only, no host test): the scroll-code arithmetic (LINEUP/DOWN/PAGEUP/DOWN/TOP/BOTTOM -> new nPos)
+/// is transcribed from `onScrollBarScroll`'s math for the standalone `.scrollbar` kind.
 fn scrollHostProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
     switch (msg) {
         WM_HSCROLL, WM_VSCROLL => {
@@ -2525,12 +2309,8 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
 }
 
 // ── Incremental tree/table sync messages (commctrl.h) — used by `sync()`'s content diff ─────────────
-// Standard literals (same TV_FIRST/LVM_FIRST + offset pattern as the realize-path constants above). The
-// numeric values are well-known commctrl.h definitions; not host-testable (win32-only). CHECKED
-// (2026-07-16, tracker 01KXK2Q7B) against Zig's bundled MinGW commctrl.h — all match exactly.
-// LVM_GETITEMCOUNT is additionally runtime-confirmed by the real-Windows probe below (it isn't sync-
-// path-only — the realize path also reads it); the rest of this block (the incremental diff path itself)
-// isn't exercised by the probe this pass.
+// Standard commctrl.h literals (same TV_FIRST/LVM_FIRST + offset pattern as the realize-path constants), header-checked.
+// LVM_GETITEMCOUNT is also runtime-confirmed by the real-Windows probe below; the incremental diff path itself is not.
 const TVM_DELETEITEM: UINT = TV_FIRST + 1; // 0x1101 — delete an item; hItem = TVI_ROOT/NULL deletes ALL
 const TVM_GETNEXTITEM: UINT = TV_FIRST + 10; // 0x110A — navigate the tree (wParam = TVGN_* relationship)
 const TVM_GETITEMW: UINT = TV_FIRST + 62; // 0x113E — read an item (we read TVIF_TEXT into our buffer)
@@ -2695,8 +2475,8 @@ fn nextTreeItem(hwnd: HWND, rel: WPARAM, from: HTREEITEM) HTREEITEM {
 /// diff). A listview's rows are flat, so this is a clean three-phase delta: UPDATE overlapping rows
 /// cell-by-cell (read each cell with LVM_GETITEMTEXTW, push only the ones that changed), INSERT the new
 /// trailing rows (mirrors `populateTable`'s row loop), and DELETE the removed trailing rows from the end.
-/// Columns are set once at realize and not re-diffed here (a column-schema change is a structural rebuild,
-/// a noted follow-on). Selection is left OS-driven — we never send LVM_SETITEMSTATE on a content tick.
+/// Columns are set once at realize and not re-diffed here (a column-schema change needs a structural rebuild).
+/// Selection is left OS-driven: we never send LVM_SETITEMSTATE on a content tick.
 fn syncTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const []const u8) void {
     const raw = SendMessageW(hwnd, LVM_GETITEMCOUNT, 0, 0);
     const old_count: usize = if (raw > 0) @intCast(raw) else 0;
@@ -2771,14 +2551,9 @@ fn populateToolbar(hwnd: HWND, labels: []const []const u8, base_id: i32) usize {
     return n;
 }
 
-/// Insert each toolbar child into the rebar as a REBARBANDINFOW band. `toolbars` is the array of
-/// already-realized child ToolBar HWNDs (one per band) and `captions` are the band label strings.
-/// Each band embeds its toolbar HWND as `hwndChild`; the rebar auto-sizes it. Best-effort per band.
-/// VERIFIED (2026-07-16, tracker 01KXK2Q7B): REBARBANDINFOW layout confirmed against Zig's bundled
-/// MinGW commctrl.h, and `RB_INSERTBAND_W` was found to be WRONG here — it held `RB_INSERTBANDA`'s
-/// value (the ANSI message id), so a non-empty `captions[i]` would have rendered as 1-character
-/// mojibake on real Windows (comctl32 reading our UTF-16 `lpText` as narrow chars). Fixed at the
-/// constant's definition above; round-tripped for real by the "REBARBANDINFOW + RB_INSERTBAND_W…" test.
+/// Insert each toolbar child into the rebar as a REBARBANDINFOW band. `toolbars` is the array of already-realized child ToolBar
+/// HWNDs (one per band) and `captions` are the band label strings. Each band embeds its toolbar as `hwndChild`; the rebar auto-sizes
+/// it. Best-effort per band. `RB_INSERTBAND_W` must be the W message id (see its definition), or captions render as mojibake.
 fn populateRebar(hwnd: HWND, toolbars: []const HWND, captions: []const []const u8) void {
     const dpi = dpiForWindow(hwnd);
     const n = @min(toolbars.len, captions.len);
@@ -2791,7 +2566,7 @@ fn populateRebar(hwnd: HWND, toolbars: []const HWND, captions: []const []const u
             .fStyle = RBBS_CHILDEDGE | RBBS_GRIPPERALWAYS,
             .hwndChild = tb_hwnd,
             .cxMinChild = 0, // let the toolbar set its own minimum
-            .cyMinChild = 24, // sensible default in px (GUESS-LIST — measure from toolbar HWND follow-on)
+            .cyMinChild = 24, // a default px height, not measured from the toolbar HWND
             .cx = @intCast(scaleRefPx(200, dpi)), // initial ideal width in px at the reference dpi (user-resizable by the gripper)
         };
         // Set band caption if the label is non-empty.
@@ -2818,12 +2593,9 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
         .button => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON },
         .checkbox => .{ cls_button, WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX },
         .edit => .{ cls_edit, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_LEFT | ES_AUTOHSCROLL },
-        // A multi-line EDIT (TextArea, 01KXK2Q77): the SAME "EDIT" class as `.edit`, distinguished by
-        // style — ES_MULTILINE (multi-line + Enter-splits-a-line semantics), ES_AUTOVSCROLL + WS_VSCROLL
-        // (scroll as the caret advances past the visible bottom), ES_WANTRETURN (Enter inserts a newline
-        // rather than firing a dialog default button). Mirrors `.numericupdown` reusing `cls_edit` under a
-        // DIFFERENT kind for the same reason: the win32 CLASS is shared, the STYLE + kind-specific
-        // behavior are not.
+        // A multi-line EDIT: the SAME "EDIT" class as `.edit`, distinguished by style (ES_MULTILINE, ES_AUTOVSCROLL + WS_VSCROLL,
+        // ES_WANTRETURN so Enter inserts a newline rather than firing a dialog default button), as `.numericupdown` reuses
+        // `cls_edit` under a different kind: the win32 CLASS is shared, the STYLE and kind-specific behavior are not.
         .textarea => .{ cls_edit, WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | ES_LEFT | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN },
         .progress => .{ cls_progress, WS_CHILD | WS_VISIBLE },
         // A self-managing radio (mutual exclusion within its WS_GROUP run); BM_SETCHECK syncs it.
@@ -2865,11 +2637,9 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
         // matters here (unlike most other kinds) — this window hosts REAL native children (its re-parented
         // subtree), so it must not paint over them during its own erase/redraw.
         .scrollviewer => .{ cls_scrollhost, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_HSCROLL | WS_VSCROLL },
-        // Popup-family kinds (ContextMenu/Popup/CompletionPopup) + Tooltip are OWNED surfaces, not a
-        // fixed-class WS_CHILD widget — `realize()` intercepts all of them and returns BEFORE this
-        // function is ever called for them (see the early-return there), so this arm is provably dead
-        // — kept (rather than folded into the exhaustiveness guard via an `else`) so a genuine new
-        // `WidgetKind` variant still can't silently fall through unmapped.
+        // Popup-family kinds and Tooltip are OWNED surfaces, not fixed-class WS_CHILD widgets: `realize()` returns before
+        // calling this, so the arm is dead. It stays (rather than an `else`) so a genuinely new `WidgetKind` still
+        // cannot fall through unmapped.
         .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
     };
 }
@@ -2880,10 +2650,9 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
 /// show stderr in the launching terminal).
 pub var debug_layout: bool = false;
 
-/// Turn the layout dump on from the environment (`PRISM_WIN32_DEBUG_LAYOUT=1`). `debug_layout` had no
-/// writer at all before this — a diagnostic nothing could switch on is a diagnostic that does not
-/// exist (docs/debugging.md §Diagnostic integrity: every diagnostic must be ABLE to fire). Read once
-/// per `present`; a bad/absent value leaves it off.
+/// Turn the layout dump on from the environment (`PRISM_WIN32_DEBUG_LAYOUT=1`): a diagnostic nothing can switch on does not
+/// exist (docs/debugging.md §Diagnostic integrity: every diagnostic must be ABLE to fire). Read once per `present`; a
+/// bad/absent value leaves it off.
 fn refreshDebugLayoutFlag() void {
     var buf: [8]u16 = undefined;
     const name = std.unicode.utf8ToUtf16LeStringLiteral("PRISM_WIN32_DEBUG_LAYOUT");
@@ -2944,43 +2713,36 @@ pub const Window = struct {
     haccel: HACCEL = null,
     accels: [MAX_ACCELS]ACCEL = undefined,
     n_accels: usize = 0,
-    // Popup-family shell CACHE (the shared OWNED WS_POPUP window — see the "Popup-family native mapping"
-    // section below). Keyed by the entry control's pointer so a re-opened entry reuses its shell instead
-    // of leaking a fresh HWND every time. This is a cache, NOT the open-state: what is open is the
-    // `overlay` layer's membership, and `surfaces` is what this window currently projects from it. A
-    // shell's heap `PopupShellData` is freed when the shell is torn down (`deinit`).
+    // Popup-family shell CACHE (the shared OWNED WS_POPUP window), keyed by the entry control's pointer so a re-opened entry
+    // reuses its shell. Not the open-state: that is the `overlay` layer's membership, and `surfaces` is what this window
+    // projects from it. A shell's heap `PopupShellData` is freed at teardown (`deinit`).
     n_popup_shells: usize = 0,
     popup_shells: [MAX_POPUP_SHELLS]PopupShellEntry = undefined,
-    // Tooltip native mapping (win32 P3, tracker 01KXK2Q75) — the ONE shared TRACKING tooltip control
-    // (see the "Tooltip native mapping" section below). Lazily created by the reconcile's first
-    // `.tooltip` realization; `tooltip_shown` lets its close step no-op cheaply when nothing is tracked.
+    // The ONE shared TRACKING tooltip control (see "Tooltip native mapping" below), created lazily by the first `.tooltip`
+    // realization; `tooltip_shown` lets its close step no-op cheaply when nothing is tracked.
     tooltip_hwnd: HWND = null,
     tooltip_shown: bool = false,
-    // Native-mode keyboard routing (the input half of the composite/owner-draw projection): a keypress on
-    // the TOP-LEVEL window routes through this ring exactly like the terminal loop's `ring.handleKey` —
-    // same u21 codes (printables + the `enix_term.Key` private-use arrows), so a cell-composite control
-    // (Repl, Console, TextArea's composite face) is typeable in native mode. Native child widgets (EDIT,
-    // BUTTON…) hold their own keyboard focus and never bubble WM_CHAR here, so the two paths can't fight.
+    // Native-mode keyboard routing: a keypress on the TOP-LEVEL window routes through this ring like the terminal loop's
+    // `ring.handleKey` (same u21 codes), so cell-composite controls are typeable. Native child widgets hold their own
+    // focus and never bubble WM_CHAR here, so the two paths cannot fight.
     focus_ring: ?*prism.FocusRing = null,
     // WM_CHAR delivers UTF-16 code units: a supplementary-plane char arrives as two messages (high then
     // low surrogate); the high half parks here until its partner folds both into one u21.
     pending_high_surrogate: u16 = 0,
-    // Per-tick app hook, fired from the sync timer's WM_TIMER BEFORE `sync()` (so model changes it makes
-    // are pushed the same tick) — the native-mode analog of `prism_terminal.RunOptions.on_tick` (a
-    // networked app drains its sockets / runs its keepalive cadence here).
+    // Per-tick app hook, fired from the sync timer BEFORE `sync()` so its model changes are pushed the same tick (the native
+    // analog of `prism_terminal.RunOptions.on_tick`; a networked app drains sockets / runs keepalives here).
     on_tick: ?*const fn (?*anyopaque) void = null,
     tick_ctx: ?*anyopaque = null,
 
-    // ── The overlay reconcile (rendering-projections.md §3a; 01M28MT3F) ───────────────────────────────
-    /// The tree's `OverlayLayer` — the ONE source of open-state for every floating surface this window
-    /// shows, in BOTH directions: a push opens a surface, a `pop`/`remove`/`clear` closes it, and every
-    /// view-originated close (a menu cancel or choice, `WA_INACTIVE`, Escape in an activating shell) is
-    /// itself a `remove`. There is no second opening API — the old public `show*`/`hide*` are now the
-    /// reconcile's private realization steps. `null` ⇒ nothing floats (a host that never set a layer).
+    // ── The overlay reconcile (rendering-projections.md §3a) ──────────────────────────────────────────
+    /// The tree's `OverlayLayer` — the ONE source of open-state for every floating surface this window shows, in BOTH
+    /// directions: a push opens a surface, a `pop`/`remove`/`clear` closes it, and every view-originated close (menu cancel
+    /// or choice, `WA_INACTIVE`, Escape in an activating shell) is itself a `remove`. There is no second opening API; the
+    /// `show*`/`hide*` steps are the reconcile's private realizations. `null` => nothing floats.
     overlay: ?*prism.OverlayLayer = null,
-    /// This window's OWN last-seen value of the layer's change generation (`OverlayLayer.changedSince`).
-    /// Per consumer on purpose: a single read-and-cleared bit let the C ABI's headless `prism_tree_frame`
-    /// steal an open/close from a running loop, which then never drew it (01M28T85G RISK 10).
+    /// This window's OWN last-seen value of the layer's change generation (`OverlayLayer.changedSince`). Per consumer on
+    /// purpose: a single read-and-cleared bit would let the C ABI's headless `prism_tree_frame` steal an open/close from a
+    /// running loop, which then never drew it.
     overlay_seen: u32 = 0,
     /// The surfaces this window currently holds, one per non-subsumed entry — "each surface is exactly
     /// one entry (a subsumed cascade child its root's), and no surface outlives its entry" (§3a
@@ -3018,15 +2780,9 @@ pub const Window = struct {
             class_registered = true;
         }
         var title_buf: [256]u16 = undefined;
-        // PMv2 is entered for the WINDOW'S WHOLE LIFE on this thread, and restored in `deinit` — not
-        // bracketed around CreateWindowEx alone. Creating the window under PMv2 is necessary but NOT
-        // sufficient: DPI virtualization is a property of the CALLING THREAD as much as of the window,
-        // so a later `GetClientRect` from a thread that has been put back to unaware returns
-        // VIRTUALIZED coordinates for an aware window. Measured 2026-09-14 at 216 dpi: the window was
-        // genuinely PMv2 (1080x576 physical) while `layoutTree` read its client as 467x220 — the
-        // logical size — and laid a DPI-scaled 29 px font into a 96-dpi box, collapsing the last three
-        // controls to 0x0. Still thread-scoped rather than a process-wide
-        // SetProcessDpiAwarenessContext: prism is a LIBRARY and must not re-scale a host's own windows.
+        // PMv2 is held for the WINDOW'S WHOLE LIFE on this thread (restored in `deinit`), not bracketed around CreateWindowEx: DPI
+        // virtualization is a property of the CALLING THREAD too, so an unaware thread's `GetClientRect` on an aware window returns virtualized
+        // coordinates (measured at 216 dpi: 1080x576 read as 467x220, collapsing the last three controls). Thread-scoped: prism must not re-scale a host's windows.
         const prev_dpi_ctx = enterPerMonitorV2();
         const hwnd = CreateWindowExW(
             0,
@@ -3044,13 +2800,9 @@ pub const Window = struct {
         );
         if (hwnd == null) return error.CreateWindowFailed;
         const dpi = dpiForWindow(hwnd);
-        // `width`/`height` reach us as REFERENCE-DPI pixels — `runRoot` passes `cols*8, rows*16`, two
-        // 96-dpi cell literals. Before PMv2 the OS virtualized them up for us; now they are physical, so
-        // a 225% display got a window 2.25x too small and every child collapsed to a 0x0 rect against a
-        // client area the DPI-scaled font could not fit in. Scale the OUTER size, which is right rather
-        // than approximate under PMv2: the OS scales the non-client chrome by the same factor, so
-        // outer = (client + chrome) scales uniformly. Resize BEFORE ShowWindow so there is no visible
-        // snap from the wrong size to the right one.
+        // `width`/`height` arrive as REFERENCE-DPI pixels (`runRoot` passes `cols*8, rows*16`); under PMv2 the OS no longer
+        // virtualizes them, so scale the OUTER size (the OS scales the non-client chrome by the same factor, so
+        // outer = client + chrome scales uniformly). Resize BEFORE ShowWindow so there is no visible snap.
         if (dpi != prism.PixelMetrics.reference_dpi) {
             _ = SetWindowPos(hwnd, null, 0, 0, scaleRefPx(width, dpi), scaleRefPx(height, dpi), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
@@ -3081,8 +2833,8 @@ pub const Window = struct {
     /// entries; each branch becomes a popup submenu, each leaf a command). Attaches it via `SetMenu`. Leaf
     /// command ids are namespaced at MENU_ID_BASE+ (above the widget id range) and routed by `onMenuCommand`
     /// on WM_COMMAND. A leaf with no `action` is still shown but does nothing (id reserved, action null →
-    /// not recorded, so it's inert). Call after `open`; safe to call once (rebuild = a noted follow-on —
-    /// `DestroyMenu` the old bar first). Returns `error.MenuFull` if the model exceeds MAX_MENU_COMMANDS.
+    /// not recorded, so it's inert). Call after `open`, once: a rebuild must `DestroyMenu` the old bar first. Returns
+    /// `error.MenuFull` if the model exceeds MAX_MENU_COMMANDS.
     pub fn setMenu(self: *Window, items: []const menu_mod.MenuItem) !void {
         self.n_menu_cmds = 0;
         self.n_accels = 0;
@@ -3204,11 +2956,9 @@ pub const Window = struct {
         self.measure_ctx = primeMeasureFont(self.hwnd);
         self.layoutTree();
         try self.realize(root);
-        // First-present correction for the status-bar chrome: the pre-realize layoutTree had no bar
-        // HWND to measure (statusBarChromeH() == 0), so the tree was laid out one bar-height too
-        // tall. Now that realize created the bar (the OS sized it), re-lay and move everything into
-        // the client-minus-bar rect. One extra pass, only when a bar exists; no visible flicker —
-        // nothing painted between realize and this correction.
+        // First-present correction for the status-bar chrome: the pre-realize layoutTree had no bar HWND to measure
+        // (statusBarChromeH() == 0), so the tree was one bar-height too tall. Now that the OS sized the bar, re-lay once
+        // (only when a bar exists; nothing painted between realize and this).
         if (self.statusBarChromeH() != 0) self.relayout();
         // The realize pass paints the initial state; clear render-dirty so the first `sync()` tick is a
         // no-op (every control starts `needs_render = true`).
@@ -3221,13 +2971,9 @@ pub const Window = struct {
         _ = GetClientRect(self.hwnd, &rc);
         const w: u16 = @intCast(@max(0, rc.right - rc.left));
         var h: u16 = @intCast(@max(0, rc.bottom - rc.top));
-        // The native status bar is WINDOW CHROME (CCS_BOTTOM: it auto-docks at the true client
-        // bottom and ignores any layout rect). Its in-tree slot measures 0 (`statusbar_is_chrome`),
-        // and the tree is laid out in client-minus-bar so the bottom-most laid-out control sits
-        // directly ABOVE the real bar. Both halves together kill the dead band the dock's unused
-        // slot left between the prompt row and the bar (the 2026-08-14 commlink eyeball). The LIVE
-        // HWND height is authoritative (DPI-correct); before the bar is realized this subtracts 0 —
-        // `present` runs a correcting relayout right after `realize` for that first pass.
+        // The native status bar is WINDOW CHROME (CCS_BOTTOM docks at the true client bottom and ignores any layout rect): its
+        // in-tree slot measures 0 (`statusbar_is_chrome`) and the tree is laid out in client-minus-bar, so no dead band sits
+        // above the bar. The LIVE HWND height is authoritative (DPI-correct); before realize it subtracts 0 and `present` re-lays.
         h -= self.statusBarChromeH();
         _ = root.measure(.{ .w = w, .h = h }, layoutPx(&self.measure_ctx, &self.pixel_metrics));
         root.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
@@ -3258,17 +3004,9 @@ pub const Window = struct {
     fn realize(self: *Window, c: *prism.Control) !void {
         if (c.vtable.widget) |widgetFn| {
             const spec = widgetFn(c);
-            // Popup-family kinds (ContextMenu/Popup/CompletionPopup) + Tooltip are NOT realized here:
-            // they're OWNED surfaces the OVERLAY RECONCILE creates for an entry pushed into the layer
-            // (`reconcileOverlay` → `realizeEntry`, rendering-projections.md §3a), not a fixed-class
-            // WS_CHILD widget the static tree walk creates at `present`-time. Note that the reconcile
-            // re-enters THIS function for a shell's CONTENTS (`showEntryShell`), where an ordinary
-            // control subtree does realize normally — it is the popup control itself that has no WS_CHILD
-            // form. A host that embeds one of these directly in the static tree
-            // (unusual but not forbidden — they render/measure fine as ordinary cell/pixel controls
-            // otherwise) gets a silent no-HWND no-op here, matching their neutral "hidden ⇒ no
-            // children()/footprint" cell semantics; `mappedClass` never sees these kinds (see its own
-            // comment).
+            // Popup-family kinds and Tooltip are OWNED surfaces the OVERLAY RECONCILE creates for a pushed entry (`reconcileOverlay` ->
+            // `realizeEntry`), not WS_CHILD widgets of the static walk, so they return here (the reconcile re-enters for a shell's CONTENTS).
+            // Embedded directly in the static tree they are a silent no-HWND no-op, matching their hidden => no `children()` cell semantics.
             switch (spec.kind) {
                 .context_menu, .flyout_popup, .completion_list, .tooltip => return,
                 else => {},
@@ -3283,21 +3021,9 @@ pub const Window = struct {
             if (spec.kind == .scrollviewer) ensureScrollHostClass(self.hinst);
             var buf: [512]u16 = undefined;
             const id = self.n_widgets + 1; // control id = widget index + 1 (WM_COMMAND LOWORD)
-            // WS_GROUP bounds an auto-radio mutual-exclusion run: it marks the FIRST control of a group, and
-            // consecutive BS_AUTORADIOBUTTONs between two WS_GROUP markers exclude each other. So WS_GROUP
-            // belongs on the FIRST radio of a run (not every one — that makes each a group-of-one with no
-            // exclusion) and on the first NON-radio control after a run (to close it). Adjust per realize order.
-            //
-            // NOTE (the clean long-term fix, if this ever misbehaves): this groups radios by ADJACENCY in
-            // realize order, which matches the tree for the normal case (a group's radios share a parent
-            // panel, so they're contiguous). It is WRONG only if two DISTINCT logical groups (different group
-            // Signals) are realized as immediate neighbours with no control between them — the OS would merge
-            // them into one exclusion run. prism already distinguishes groups by the shared `Signal(usize)`;
-            // the robust fix is to NOT rely on native auto-exclusion at all — drive each radio's BM_SETCHECK
-            // from its group Signal in `sync()` (which needs every radio `.subscribe()`d to the group so a
-            // sibling's change flags it `needs_render`; init deliberately doesn't auto-subscribe — the
-            // address-changes-on-copy caveat). That makes the group Signal the single source of truth across
-            // every projection, the way the cell/terminal render already works.
+            // WS_GROUP marks the FIRST control of an auto-radio exclusion run: it goes on the first radio of a run and on the first NON-radio after
+            // one. This groups by ADJACENCY in realize order, so two logical groups realized as neighbours would merge; the robust fix is driving
+            // each radio's BM_SETCHECK from its group Signal in `sync()` (every radio `.subscribe()`d to the group; init does not auto-subscribe).
             var style = mapped[1];
             // A scrollbar's axis style isn't in mappedClass (the switch returns the bare base style so its
             // exhaustiveness stays simple); inject it here from the descriptor's `horizontal` flag.
@@ -3306,12 +3032,10 @@ pub const Window = struct {
             }
             // Themed owner-draw: when a button carries a prism Theme override, replace the default
             // BS_PUSHBUTTON style with BS_OWNERDRAW so the parent window handles all painting via
-            // WM_DRAWITEM. Only `.button` kind is owner-drawn here; other kinds are a follow-on.
+            // WM_DRAWITEM. Only the `.button` kind is owner-drawn here.
             const is_themed_button = (spec.kind == .button and spec.theme != null);
-            // Themed common controls: no BS_OWNERDRAW flip — comctl32 classes can't be owner-drawn that
-            // way. Instead the parent honors the theme via NM_CUSTOMDRAW (handled in WM_NOTIFY → the
-            // `handleCustomDraw` dispatcher). We only need to remember the theme + flag the entry here.
-            // tree/list theme their rows; trackbar (.slider) + toolbar theme their parts (task 01KW49SRZ).
+            // Themed common controls cannot be flipped to BS_OWNERDRAW; the parent honors the theme via NM_CUSTOMDRAW (WM_NOTIFY ->
+            // `handleCustomDraw`), so we only remember the theme and flag the entry. tree/list theme rows; trackbar + toolbar theme parts.
             const is_themed_customdraw = ((spec.kind == .tree or spec.kind == .table or
                 spec.kind == .slider or spec.kind == .toolbar) and spec.theme != null);
             if (is_themed_button) {
@@ -3341,10 +3065,8 @@ pub const Window = struct {
                 null,
             );
             if (child != null) {
-                // The window's OWN DPI-scaled font, not the 96-dpi stock object: a child sent the stock
-                // font renders at 96 dpi while `measure_ctx` budgeted space at this window's DPI, so the
-                // two disagree by the scale factor on every scaled display. Falls back to the stock font
-                // only when priming failed.
+                // The window's OWN DPI-scaled font, not the 96-dpi stock object: a stock-font child renders at 96 dpi while
+                // `measure_ctx` budgeted at this window's DPI. Stock font only when priming failed.
                 if (self.measure_ctx.font) |font| {
                     _ = SendMessageW(child, WM_SETFONT, @intFromPtr(font), 1);
                 } else if (GetStockObject(DEFAULT_GUI_FONT)) |font| {
@@ -3356,7 +3078,7 @@ pub const Window = struct {
                 switch (spec.kind) {
                     .label, .button, .edit, .group => {}, // caption-only: set by the window text already
                     .textarea => {
-                        // Caption set by CreateWindowExW already; apply the LOG stance (01KZYVNE8):
+                        // Caption set by CreateWindowExW already; apply the LOG stance:
                         // read_only via the runtime message (no per-kind style fork in mappedClass),
                         // and an initial tail pin so a pre-populated log opens at its end.
                         if (spec.read_only) _ = SendMessageW(child, EM_SETREADONLY, 1, 0);
@@ -3387,11 +3109,9 @@ pub const Window = struct {
                     },
                     .tab => {
                         insertTabs(child, spec.items);
-                        // Restore the selected tab. rebuildBody() destroys + recreates the strip on every
-                        // page switch, and a fresh SysTabControl32 defaults to tab 0 — without this the strip
-                        // visually snaps back to tab 0 while the prism body shows the real page, and then a
-                        // click on the already-(falsely)-selected tab fires no TCN_SELCHANGE, wedging the
-                        // switch. Programmatic TCM_SETCURSEL does NOT re-fire TCN_SELCHANGE (no realize loop).
+                        // Restore the selected tab: rebuildBody() recreates the strip per page switch and a fresh SysTabControl32 defaults
+                        // to tab 0, so without this a click on the falsely-selected tab fires no TCN_SELCHANGE and wedges the switch.
+                        // Programmatic TCM_SETCURSEL does NOT re-fire TCN_SELCHANGE (no realize loop).
                         _ = SendMessageW(child, TCM_SETCURSEL, spec.selected, 0);
                     },
                     .statusbar => {
@@ -3431,10 +3151,9 @@ pub const Window = struct {
                     const nud_range_lo: i32 = @intFromFloat(@round(spec.nud_min));
                     const nud_range_hi: i32 = @intFromFloat(@round(spec.nud_max));
                     const nud_pos: i32 = @intFromFloat(@round(spec.value));
-                    // The spinner is NOT given a control id (hMenu = null); WM_NOTIFY/UDN_DELTAPOS carries
-                    // hwndFrom so we identify it via widgetByBuddyHwnd and drive the prism model.
-                    // UDS_SETBUDDYINT: auto-formats the integer into the buddy EDIT on each step.
-                    // UDS_ARROWKEYS: Up/Down arrow keys drive the value; UDS_ALIGNRIGHT: spinner to the right.
+                    // The spinner has no control id (hMenu = null); WM_NOTIFY/UDN_DELTAPOS carries hwndFrom, resolved via
+                    // widgetByBuddyHwnd. UDS_SETBUDDYINT formats the integer into the buddy EDIT on each step; UDS_ARROWKEYS
+                    // makes Up/Down drive the value; UDS_ALIGNRIGHT places the spinner on the right.
                     const spinner = CreateWindowExW(
                         0,
                         cls_updown,
@@ -3511,15 +3230,9 @@ pub const Window = struct {
                     // HWND; separate HWND realize of them would create duplicate ghost controls.
                     return;
                 } else if (spec.kind == .rebar) {
-                    // A Rebar container: record the rebar HWND as one WidgetEntry (for MoveWindow), then
-                    // realize each child ToolBar as a standalone HWND (so they get their own WM_COMMAND
-                    // routing), and finally insert each toolbar HWND as a REBARBANDINFO band in the rebar.
-                    // The child toolbars must be VISIBLE (WS_VISIBLE) children of the rebar, not of the
-                    // top-level window — re-parent them to the rebar HWND with the same CreateWindowExW call
-                    // but passing `child` (the rebar HWND) as the parent. We achieve this by setting the rebar
-                    // HWND as the parent for each toolbar child's CreateWindowExW call during realize. Because
-                    // realize uses `self.hwnd` as the parent for all creates, we temporarily swap it to `child`
-                    // (the rebar HWND) for the duration of the rebar's children realize, then restore it.
+                    // A Rebar container: record the rebar HWND (for MoveWindow), realize each child ToolBar as its own HWND (own
+                    // WM_COMMAND routing), then insert each as a REBARBANDINFO band. The toolbars must be VISIBLE children of the
+                    // rebar, so `self.hwnd` is swapped to the rebar HWND for the children's realize (every create parents to it).
                     if (self.n_widgets < self.widgets.len) {
                         self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .rebar, .tab_page = self.realize_tab_page };
                         self.n_widgets += 1;
@@ -3556,15 +3269,9 @@ pub const Window = struct {
                     self.prev_radio = false;
                     return; // children already realized above; skip the standard recursion
                 } else if (spec.kind == .scrollviewer) {
-                    // A ScrollViewer: `child` is the PrismScrollHost container at the viewport's arranged
-                    // rect. Set its own frame-scrollbar range/page/position for both axes from the
-                    // descriptor's content extent + current offset, record its WidgetEntry, then realize
-                    // the ScrollViewer's SINGLE child subtree AS A CHILD OF THIS HOST — the Rebar branch's
-                    // swapped-`self.hwnd` recursion above, reused verbatim. `ScrollViewer.arrangeFn` always
-                    // arranges its child at (0,0,child_w,child_h) regardless of the viewport rect (see
-                    // scroll_viewer.zig), so every descendant's `c.rect` is ALREADY host-local — no
-                    // coordinate translation needed here, unlike the rebar bands (which get positioned by
-                    // the rebar itself).
+                    // A ScrollViewer: `child` is the PrismScrollHost at the viewport's arranged rect. Set its frame-scrollbar range/page/position
+                    // per axis, record the entry, then realize the single child subtree AS A CHILD OF THIS HOST (the Rebar branch's swapped-`self.hwnd`
+                    // recursion). `ScrollViewer.arrangeFn` arranges its child at (0,0), so every descendant's `c.rect` is already host-local.
                     const hinfo = scrollHostRangeInfo(spec.content_w, r.w, spec.scroll_x);
                     const vinfo = scrollHostRangeInfo(spec.content_h, r.h, spec.scroll_y);
                     _ = SetScrollInfo(child, SB_HORZ, &hinfo, 1);
@@ -3612,10 +3319,9 @@ pub const Window = struct {
                         self.n_widgets += 1;
                     }
                     self.prev_radio = (spec.kind == .radio); // track for the next widget's WS_GROUP decision
-                    // A TabControl: pre-realize ALL page subtrees (not just the selected page that
-                    // `children()` would expose) so the per-page HWND show/hide cache is populated.
-                    // Each page's widgets are tagged with their page index (realize_tab_page) and
-                    // non-selected pages are hidden. `onTabSelChange` then shows/hides instead of rebuild.
+                    // A TabControl: pre-realize ALL page subtrees (not just the selected page `children()` exposes) so the per-page
+                    // HWND show/hide cache is populated; widgets are tagged with their page index (`realize_tab_page`) and
+                    // non-selected pages are hidden. `onTabSelChange` then shows/hides instead of rebuilding.
                     if (spec.kind == .tab) {
                         self.realizeTabPages(c);
                         return; // skip the standard children() recursion — realizeTabPages handled it
@@ -3632,30 +3338,18 @@ pub const Window = struct {
         for (c.vtable.children(c)) |child| try self.realize(child);
     }
 
-    /// Pre-realize all tab pages for the per-page HWND show/hide cache (01KW18210). Called immediately
-    /// after the `.tab` HWND itself is created in `realize`. For each page:
-    ///   • The selected page was already laid out by `layoutTree` (the selected-page arrange path); we
-    ///     realize it normally (realize_tab_page = selected).
-    ///   • Non-selected pages are laid out here (measure + arrange into the SAME body rect the selected
-    ///     page uses) and realized hidden (SW_HIDE on every HWND created while realize_tab_page = i).
-    /// After this call, `onTabSelChange` can show/hide page widget groups instead of destroy+recreate.
+    /// Pre-realize all tab pages for the per-page HWND show/hide cache. Called right after the `.tab` HWND is created in
+    /// `realize`. The selected page was already laid out by `layoutTree` and realizes normally; non-selected pages are
+    /// measured + arranged here into the SAME body rect and realized hidden (SW_HIDE on every HWND created while
+    /// `realize_tab_page = i`). After this, `onTabSelChange` shows/hides page widget groups instead of destroy+recreate.
     ///
-    /// Layout for non-selected pages: we derive the body rect from the TabControl's arranged `c.rect`
-    /// using the same geometry as `arrangeFn` (strip_h rows for the tab bar, frame_pad inset) without
-    /// touching the TabControl's `selected` field — the layout is purely additive (realize-time only).
-    ///
-    /// `tc.strip_h` here is `line_height + control_pad` (tab_control.zig's `measureFn`, since
-    /// 01M0XH5MX) — prism's OWN estimate of the real SysTabControl32 strip height, used only to
-    /// position/size these page HWNDs beneath the REAL native strip (Windows draws that strip itself;
-    /// `paintFn`'s bevel simulation is never invoked for a `.tab`-kind widget, since it's realized as a
-    /// real HWND, not owner-drawn). `line_height` alone under-estimated a real tab strip's height
-    /// (a real strip is taller than the bare font line — it carries its own internal padding); adding
-    /// `control_pad` — the SAME Win9x-literal chrome budget every other bevel control in this backend
-    /// already adds to its own `line_height` — is consistent with that established approximation
-    /// strategy, not a special case. A live `TCM_ADJUSTRECT` query against the real HWND would be more
-    /// exact, but every other control here (Button/CheckBox/ComboBox/…) sizes chrome from static
-    /// `PixelMetrics` literals rather than querying live native metrics, so a query-based TabControl
-    /// would be the one inconsistent control, not an improvement to the rest. Left as a formula.
+    /// The body rect derives from the TabControl's arranged `c.rect` with `arrangeFn`'s geometry (`strip_h` rows for the
+    /// tab bar, `frame_pad` inset), without touching `selected`. `tc.strip_h` is `line_height + control_pad`
+    /// (tab_control.zig's `measureFn`): prism's OWN estimate of the real SysTabControl32 strip height, used only to size
+    /// page HWNDs beneath the native strip (which Windows draws; `paintFn`'s bevel simulation never runs for a `.tab`).
+    /// A bare `line_height` under-estimates the strip, and `control_pad` is the same Win9x chrome budget every bevel
+    /// control here adds. A live `TCM_ADJUSTRECT` query would be exact but make this the one control sized by query
+    /// rather than static `PixelMetrics` literals.
     fn realizeTabPages(self: *Window, c: *prism.Control) void {
         const tc: *prism.TabControl = @fieldParentPtr("control", c);
         const n = tc.pages.len;
@@ -3731,10 +3425,6 @@ pub const Window = struct {
         }
     }
 
-    /// Re-lay-out the tree for the current client size and move every child widget to its new rect. A
-    /// status bar is exempt from the move (it CCS_BOTTOM auto-docks): instead we forward it a WM_SIZE so it
-    /// re-docks across the new width, then re-divide its panes (`setStatusParts` against the new client
-    /// width) so per-pane boundaries track the resize.
     /// Re-prime everything that is a function of DPI, then rebuild. Called from WM_DPICHANGED.
     ///
     /// Order matters: the font and the metric set must BOTH be replaced before anything re-measures,
@@ -3756,6 +3446,9 @@ pub const Window = struct {
         self.relayout();
     }
 
+    /// Re-lay-out the tree for the current client size and move every child widget to its new rect. A status bar is exempt from
+    /// the move (CCS_BOTTOM auto-docks): it is forwarded a WM_SIZE to re-dock across the new width, then its panes are
+    /// re-divided (`setStatusParts` against the new width) so per-pane boundaries track the resize.
     fn relayout(self: *Window) void {
         if (self.root == null) return;
         self.layoutTree();
@@ -3766,11 +3459,9 @@ pub const Window = struct {
                 setStatusParts(e.hwnd, sb); // re-divide the parts against the new bar width
                 continue;
             }
-            // Toolbar per-button entries share the toolbar HWND but `control` = the child Button.
-            // A Button's rect is the toolbar-relative cell layout — NOT the toolbar HWND position. Skip
-            // MoveWindow for these sub-entries (the toolbar HWND entry, whose control IS the ToolBar,
-            // handles the move). Detect: kind == .toolbar AND control's widget returns != .toolbar kind
-            // (i.e., the control is a child button, not the ToolBar itself).
+            // Toolbar per-button entries share the toolbar HWND but `control` = the child Button, whose rect is toolbar-relative, so
+            // MoveWindow is skipped for them (the entry whose control IS the ToolBar moves the HWND). Detect: kind == .toolbar
+            // AND the control's widget kind != .toolbar.
             if (e.kind == .toolbar) {
                 const is_bar_entry = if (e.control.vtable.widget) |wfn| wfn(e.control).kind == .toolbar else false;
                 if (!is_bar_entry) continue; // per-button sub-entry — skip MoveWindow
@@ -3789,11 +3480,9 @@ pub const Window = struct {
             // An owner-draw child must re-rasterize at the new size: MoveWindow + the class's CS_HREDRAW|
             // CS_VREDRAW already invalidate it, but force a repaint so the cell grid re-tiles cleanly.
             if (e.owner_draw) _ = InvalidateRect(e.hwnd, null, 1);
-            // A scroll host's viewport just moved to `r` (its new arranged rect): refresh both axes'
-            // SetScrollInfo range/page against the new viewport size (the max scroll position shifts with
-            // it) and re-derive child positions from the (possibly re-clamped) offset — `scroll_child`
-            // entries need no special handling above (their MoveWindow is already relative to the ACTUAL
-            // win32 parent, the host, not `self.hwnd`).
+            // A scroll host's viewport just moved to `r`: refresh both axes' SetScrollInfo range/page against the new size (the
+            // max scroll position shifts with it) and re-derive child positions from the re-clamped offset. `scroll_child`
+            // entries need no special handling above (their MoveWindow is relative to the host, their ACTUAL win32 parent).
             if (e.kind == .scrollviewer) {
                 if (e.control.vtable.widget) |wfn| {
                     const spec = wfn(e.control);
@@ -3829,24 +3518,17 @@ pub const Window = struct {
         }
     }
 
-    /// Push reactive model changes to the native widgets — the MVVM loop's native half. A bound `Signal`
-    /// change updates the prism `Control` (sets `needs_render`); this walks the realized widget map and,
-    /// for each control flagged dirty, RE-READS its `widget()` descriptor and pushes it to the HWND:
-    /// `SetWindowTextW` for a label/button caption, `BM_SETCHECK` for a checkbox whose `checked` flipped.
-    /// The control's render-dirty flag is cleared after pushing, so a clean tick costs only the scan.
+    /// Push reactive model changes to the native widgets — the MVVM loop's native half. A bound `Signal` change updates the
+    /// prism `Control` (sets `needs_render`); this walks the realized widget map and, for each control flagged dirty,
+    /// RE-READS its `widget()` descriptor and pushes it to the HWND (`SetWindowTextW` for a caption, `BM_SETCHECK` for a
+    /// checkbox, ...). The dirty flag is cleared after pushing, so a clean tick costs only the scan.
     ///
-    /// The app calls this from its message loop — here a `WM_TIMER` tick (see `startSync`) drives it, but
-    /// it can also be called after dispatching input. It does NOT relayout (a caption change that would
-    /// resize the widget is out of scope — the native widget keeps its arranged rect; a measure-affecting
-    /// change should also `relayout`, a noted follow-on).
+    /// The app calls this from its message loop (a `WM_TIMER` tick, see `startSync`) or after dispatching input. It does NOT
+    /// relayout: the widget keeps its arranged rect, so a measure-affecting change must also call `relayout`.
     pub fn sync(self: *Window) void {
-        // The overlay reconcile rides the SAME model→view fold (01M28MT3F, rendering-projections.md
-        // §3a item 1), gated on the layer's change generation read through this window's OWN last-seen
-        // value — the per-consumer signal every cell projection reads. `bounds` is published here for the
-        // same reason the terminal loops publish theirs: a control that opens an entry sizes and clamps
-        // it against the LIVE projection's surface, which under a native run is the client area in
-        // PIXELS (`ContextMenu.rectFor`, the Repl's completion popup, the C ABI's
-        // `prism_contextmenu_open` — c-abi.md §9b).
+        // The overlay reconcile rides the SAME model->view fold (rendering-projections.md §3a item 1), gated on the layer's change
+        // generation read through this window's OWN last-seen value. `bounds` is published here so a control that opens an entry
+        // sizes and clamps it against the LIVE surface, which under a native run is the client area in PIXELS.
         if (self.overlay) |layer| {
             var rc: RECT = undefined;
             _ = GetClientRect(self.hwnd, &rc);
@@ -3855,14 +3537,9 @@ pub const Window = struct {
             if (layer.changedSince(&self.overlay_seen)) self.reconcileOverlay();
         }
         for (self.widgets[0..self.n_widgets]) |e| {
-            // An owner-draw composite re-rasterizes on a model change ANYWHERE in its subtree: a
-            // `.visual` invalidate marks ONLY the touched node (control.zig — no upward spine walk),
-            // and a composite's dirty node is usually a CHILD (a Repl keystroke dirties its Console,
-            // never the Repl root), so gating on the root's own flag missed every keystroke — typed
-            // input only appeared when Enter happened to dirty the root (found live, the commlink win
-            // GUI's first real session). Walk the subtree; its WM_PAINT re-renders the whole cell
-            // Surface anyway, and the flags are cleared here so a quiescent composite goes back to
-            // costing nothing. It has no `widget()` descriptor to push.
+            // An owner-draw composite re-rasterizes on a model change ANYWHERE in its subtree: a `.visual` invalidate marks only the
+            // touched node, and a composite's dirty node is usually a CHILD (a Repl keystroke dirties its Console, never the root),
+            // so gating on the root's flag missed keystrokes. Its WM_PAINT re-renders the whole Surface; flags clear here.
             if (e.owner_draw) {
                 if (subtreeNeedsRender(e.control)) {
                     _ = InvalidateRect(e.hwnd, null, 1);
@@ -3881,14 +3558,9 @@ pub const Window = struct {
                     } else |_| {}
                 },
                 .textarea => {
-                    // Same push as `.edit` — `spec.text` is already CRLF-joined by `TextArea.widgetFn` —
-                    // but through the LARGE module scratch (single UI thread): a chat-log TextArea
-                    // (01KZYVNE8) is thousands of bytes, and the old 512-unit stack buffer made toWide
-                    // FAIL (error, not truncate) ⇒ the push silently vanished once the log grew.
-                    // The at-bottom check must read the scroll state BEFORE the text push resets it.
-                    // At-bottom iff nPos has reached the top of the last page (nPos + nPage > nMax,
-                    // GetScrollInfo's inclusive-nMax convention); a scrollbar-less short log reads
-                    // 0+0 >= 0 → pinned, the right default.
+                    // Same push as `.edit` (`spec.text` is CRLF-joined by `TextArea.widgetFn`) but through the LARGE module scratch: a chat-log
+                    // TextArea is thousands of bytes, and a 512-unit stack buffer makes toWide FAIL so the push would vanish. Read the scroll
+                    // state BEFORE the push resets it: at-bottom iff nPos + nPage >= nMax (inclusive); a scrollbar-less log reads pinned.
                     var si = SCROLLINFO{ .fMask = SIF_ALL };
                     const was_at_bottom = if (spec.follow_tail and GetScrollInfo(e.hwnd, SB_VERT, &si) != 0)
                         si.nPos + @as(i32, @intCast(si.nPage)) >= si.nMax
@@ -3897,11 +3569,9 @@ pub const Window = struct {
                     if (toWide(&textarea_wide_buf, spec.text)) |wide| {
                         _ = SetWindowTextW(e.hwnd, wide);
                         if (spec.follow_tail and was_at_bottom) {
-                            // The LOG stance: pin the view to the end after every push (caret to the
-                            // text end, then scroll the caret into view — the EDIT idiom) — but ONLY
-                            // when the reader was already at the bottom: a paged-up reader
-                            // (PgUp, 01KZZ6HWB) must not be yanked down by every arriving message
-                            // (the standard chat-log contract). Paging back to the bottom re-pins.
+                            // The LOG stance: pin the view to the end (caret to the text end, then scroll it into view) ONLY when the
+                            // reader was already at the bottom; a paged-up reader must not be yanked down by every arriving message.
+                            // Paging back to the bottom re-pins.
                             _ = SendMessageW(e.hwnd, EM_SETSEL, 0x0FFF_FFFF, 0x0FFF_FFFF);
                             _ = SendMessageW(e.hwnd, EM_SCROLLCARET, 0, 0);
                         }
@@ -3922,18 +3592,16 @@ pub const Window = struct {
                 .listbox => {
                     _ = SendMessageW(e.hwnd, LB_SETCURSEL, spec.selected, 0);
                 },
-                // The tab strip's selected page is OS-driven; the page-content HWND swap on TCN_SELCHANGE
-                // is the noted follow-on (we realize the strip, not the page swap), so no sync push here.
+                // The tab strip's selected page is OS-driven; `TCN_SELCHANGE` swaps the page content, so there is no sync push.
                 .tab => {},
                 // Re-push the pane texts (a bound pane Signal changed) — re-divides parts + sets each text.
                 .statusbar => {
                     const sb: *const prism.StatusBar = @fieldParentPtr("control", e.control);
                     setStatusParts(e.hwnd, sb);
                 },
-                // A native tree/table content change is reconciled incrementally: update the cells/labels
-                // that actually changed and insert/delete only the trailing rows, leaving the OS-owned
-                // selection (and a tree's expand/collapse) untouched. Structural tree changes fall back to a
-                // clear+repopulate inside `syncTree`. Selection stays OS-driven (no SETITEMSTATE here).
+                // A native tree/table content change is reconciled incrementally (changed cells/labels, trailing rows) so the OS-owned
+                // selection and a tree's expand/collapse survive; a structural tree change falls back to clear+repopulate in `syncTree`.
+                // Selection stays OS-driven (no SETITEMSTATE here).
                 .tree => syncTree(e.hwnd, spec.tree_nodes),
                 .table => syncTable(e.hwnd, spec.columns, spec.table_rows),
                 .scrollbar => {
@@ -3947,9 +3615,8 @@ pub const Window = struct {
                     const nud_pos: i32 = @intFromFloat(@round(spec.value));
                     if (e.buddy_hwnd) |sp| _ = SendMessageW(sp, UDM_SETPOS32, 0, @intCast(nud_pos));
                 },
-                // Toolbar buttons are OS-drawn + enabled/disabled by the OS; a content change would need
-                // a full re-population (a noted follow-on). The toolbar HWND entry and each button-child
-                // entry share the same HWND; just clear the dirty flag — no push needed for static buttons.
+                // Toolbar buttons are OS-drawn and enabled/disabled by the OS, and the HWND entry and each button-child entry share one
+                // HWND: only the dirty flag needs clearing, there is no push for static buttons.
                 .toolbar => {},
                 // Rebar: the container geometry is static (bands are resize-by-user); no sync push needed.
                 .rebar => {},
@@ -4026,23 +3693,15 @@ pub const Window = struct {
         self.routeKey(key);
     }
 
-    /// Route a neutral key code through the focus ring (no ring installed ⇒ inert, the pre-existing
-    /// click-only native mode). The focused owner-draw entry is then invalidated UNCONDITIONALLY:
-    /// a composite may hide its internals from `children()` (Repl's embedded Console — "not a
-    /// separate tree node"), so neither the root flag NOR the subtree walk can see the keystroke's
-    /// dirt; the focus target is known right here, which is the one place the blindness is
-    /// bridgeable (found live: typed text in the commlink win GUI stayed invisible until Enter
-    /// dirtied the composite root). A repaint on an ignored key is a wasted DIB blit, not a bug.
+    /// Route a neutral key code through the focus ring (no ring installed => inert). The focused owner-draw entry is then
+    /// invalidated UNCONDITIONALLY: a composite may hide its internals from `children()` (the Repl's embedded Console), so neither
+    /// the root flag nor the subtree walk sees the keystroke's dirt, and the focus target known here is the one place the
+    /// blindness is bridgeable. A repaint on an ignored key is a wasted DIB blit, not a bug.
     fn routeKey(self: *Window, key: u21) void {
-        // THE ONE KEY RULE, in every projection (§3a item 3; `OverlayLayer.routeKey`, `prism_tree_key`,
-        // both terminal loops through `prism.routeLoopKey`): the topmost entry with a wired `on_key`
-        // owns the keyboard EXCLUSIVELY — consumed or not, nothing behind it sees the key, so an open
-        // menu's Escape closes the menu and can never reach the ring or a quit path. A key-transparent
-        // entry (a Tooltip, the Repl's CompletionPopup) passes keys through to that owner, or, when no
-        // entry owns them, to the main tree's `FocusRing` — whose owner may drive the popup through its
-        // own API (Repl → CompletionPopup). The native projection REALIZES that rule here rather than
-        // replacing it; the non-activating surfaces (§3a item 3) are what keep it true, since an
-        // activating shell would take these keys before this function ever ran.
+        // THE ONE KEY RULE, in every projection (§3a item 3): the topmost entry with a wired `on_key` owns the keyboard EXCLUSIVELY,
+        // consumed or not, so an open menu's Escape closes the menu and never reaches the ring. A key-transparent entry (Tooltip,
+        // CompletionPopup) passes keys to that owner or, absent one, to the main tree's `FocusRing`; non-activating surfaces keep this true.
+        // see: rendering-projections.md#3a-the-overlay-layer-under-the-native-projection
         if (self.overlay) |layer| {
             if (layer.routeKey(key) != null) {
                 self.sync(); // the owner may have moved a highlight or closed a level
@@ -4072,13 +3731,9 @@ pub const Window = struct {
         if (id == 0 or id > self.n_widgets) return;
         const e = self.widgets[id - 1];
         switch (e.kind) {
-            // The control's OWN `invoke_caps`, resolved by `win32_activation.activationCaps` — the
-            // same set its keyboard path presents (`Button.onKeyFn`, `Checkbox.onKeyFn`,
-            // `RadioButton.onKeyFn`), which is what this function's doc comment above already claims.
-            // Passing a bare `.{}` here made the MOUSE strictly weaker than the KEYBOARD: a host that
-            // set `invoke_caps` got its cap-gated action on Enter/Space and silence on click
-            // (01M2EZYZ1S). The answer lives in that host-testable module rather than in a switch here
-            // precisely so it CAN be asserted — nothing on this path runs under any gate.
+            // The control's OWN `invoke_caps`, resolved by `win32_activation.activationCaps`: the same set its keyboard path
+            // presents. A bare `.{}` here would make the MOUSE weaker than the KEYBOARD (a cap-gated action fires on Enter/Space and
+            // is silent on click). The answer lives in that host-testable module because nothing on this path runs under a gate.
             .button => prism.invokeAction(e.control, .invoke, activation.activationCaps(e.control)) catch {},
             // the native auto-checkbox/radio already flipped its own display; mirror it through the verb
             .checkbox, .radio => prism.invokeAction(e.control, .toggle, activation.activationCaps(e.control)) catch {},
@@ -4109,14 +3764,11 @@ pub const Window = struct {
             // is UDN_DELTAPOS (WM_NOTIFY) which we handle in wndProc; ignore EN_CHANGE here to avoid
             // double-driving the model (the sync tick pushes the canonical value back via UDM_SETPOS32).
             .numericupdown => {},
-            // A toolbar button click: the WidgetEntry's `control` is the prism child the button maps to
-            // (set per-button in realize's multi-entry loop). Invoke it. The toolbar HWND's own entry (the
-            // first one, for MoveWindow) has `control` = the ToolBar itself — invoking it would fire the
-            // toolbar's own .invoke action (none by default). The per-child entries have `control` = child.
+            // A toolbar button click: the WidgetEntry's `control` is the prism child the button maps to (set per-button in realize);
+            // the toolbar HWND's own first entry has `control` = the ToolBar itself, which has no .invoke action to fire.
             .toolbar => prism.invokeAction(e.control, .invoke, .{}) catch {},
-            // label/edit/progress/group aren't verb-activated leaves; slider+scrollbar are WM_HSCROLL/
-            // WM_VSCROLL (not WM_COMMAND); tab is WM_NOTIFY; statusbar is display-only; tree/table
-            // selection is OS-driven via WM_NOTIFY (NM_*/LVN_*/TVN_*; driving prism cursor = follow-on).
+            // label/edit/progress/group aren't verb-activated leaves; slider+scrollbar are WM_HSCROLL/WM_VSCROLL (not WM_COMMAND); tab is
+            // WM_NOTIFY; statusbar is display-only; tree/table selection is OS-driven via WM_NOTIFY (TVN_*/LVN_*), handled in wndProc.
             .label, .edit, .progress, .group, .slider, .scrollbar, .tab, .statusbar, .tree, .table, .rebar => {},
             // A scroll host's frame scrollbar is WM_HSCROLL/WM_VSCROLL sent directly to ITS OWN WndProc
             // (`scrollHostProc`), never WM_COMMAND to the top-level window — same reasoning as slider/scrollbar.
@@ -4141,9 +3793,8 @@ pub const Window = struct {
         const new_page: i16 = @intCast(sel);
         const tc: *prism.TabControl = @fieldParentPtr("control", e.control);
         tc.selectTab(@intCast(sel)); // reactive: the bound Signal updates, the page subtree re-lays-out
-        // Use the per-page HWND show/hide cache (01KW18210) when available — check whether any widget
-        // carries a non−1 tab_page tag (set by realizeTabPages). If the cache is warm (at least one
-        // cached entry exists), show/hide page groups instead of destroying + recreating the whole set.
+        // Use the per-page HWND show/hide cache when warm: any widget with `tab_page >= 0` (set by realizeTabPages) means page
+        // groups are shown/hidden instead of destroying + recreating the whole set.
         var has_cache = false;
         for (self.widgets[0..self.n_widgets]) |we| {
             if (we.tab_page >= 0) {
@@ -4178,8 +3829,7 @@ pub const Window = struct {
     fn onSliderScroll(self: *Window, from: HWND) void {
         const e = self.widgetByHwnd(from) orelse return;
         if (e.kind != .slider) return;
-        // Guard the cast on the real vtable — a ScrollBar now has its own `.scrollbar` kind and is no longer
-        // mis-routed here, but the vtable guard is kept as a belt-and-suspenders defence.
+        // Guard the cast on the real vtable (belt and suspenders: a `.scrollbar` kind routes elsewhere).
         const sl = prism.Slider.fromControl(e.control) orelse return;
         const pos = SendMessageW(from, TBM_GETPOS, 0, 0); // 0..TRACKBAR_MAX
         const norm: f32 = @as(f32, @floatFromInt(@max(0, @min(pos, TRACKBAR_MAX)))) / @as(f32, @floatFromInt(TRACKBAR_MAX));
@@ -4261,15 +3911,14 @@ pub const Window = struct {
         return null;
     }
 
-    /// Dispatch an NM_CUSTOMDRAW (sent for a themed common control) by the realized control kind. Each
-    /// native class carries its draw colors in a different payload, so the protocol differs per kind:
-    ///   • tree  — color the whole item at item-prepaint (clrText/clrTextBk), CDRF_NEWFONT.
-    ///   • table — report mode paints only column 0 at the item stage; ask for per-subitem callbacks and
-    ///             theme EACH column at sub-item-prepaint so the whole row is themed (task 01KW49SRT).
-    ///   • toolbar — write the NMTBCUSTOMDRAW button colors + USECDCOLORS (task 01KW49SRZ).
-    ///   • slider  — FillRect the trackbar channel/thumb (no color fields) (task 01KW49SRZ).
-    /// A header notification (the listview's column band) is matched separately via `themeForHeaderHwnd`.
-    /// Non-themed controls / unmatched senders fall through to CDRF_DODEFAULT (the OS default paint).
+    /// Dispatch an NM_CUSTOMDRAW (sent for a themed common control) by the realized control kind; each native class carries its
+    /// colors in a different payload:
+    ///   - tree    — color the whole item at item-prepaint (clrText/clrTextBk), CDRF_NEWFONT.
+    ///   - table   — report mode paints only column 0 at the item stage; ask for per-subitem callbacks and theme EACH column.
+    ///   - toolbar — write the NMTBCUSTOMDRAW button colors + USECDCOLORS.
+    ///   - slider  — FillRect the trackbar channel/thumb (no color fields).
+    /// A header notification (the listview's column band) is matched separately via `themeForHeaderHwnd`. Non-themed controls and
+    /// unmatched senders fall through to CDRF_DODEFAULT (the OS default paint).
     fn handleCustomDraw(self: *Window, from: HWND, lp: LPARAM) LRESULT {
         if (self.widgetByHwnd(from)) |e| {
             if (e.themed_customdraw) {
@@ -4321,21 +3970,9 @@ pub const Window = struct {
                 }
             }
         }
-        // The SysHeader32 (the listview's embedded column-header band) sends NM_CUSTOMDRAW to its
-        // parent (the SysListView32). The listview automatically forwards the header's WM_NOTIFY to
-        // the listview's parent (the prism window) — MSDN "List-View Controls — About List-View
-        // Controls": "Because the header control belongs to the list-view control, its notifications
-        // are forwarded to the list-view control's parent window. However, the hwndFrom member of
-        // the NMHDR structure in the forwarded notification identifies the header control, not the
-        // list-view control." No subclassing required.
-        // `widgetByHwnd(from)` misses the header (not in our widget list); `themeForHeaderHwnd`
-        // scans for the recorded `header_hwnd` and matches by HWND.
-        // VERIFIED (2026-07-16, real Windows via WSL interop, tracker 01KXK2Q7B): a real SysListView32's
-        // embedded SysHeader32, forced to repaint, sends WM_NOTIFY whose `hwndFrom` equals exactly the
-        // HWND `LVM_GETHEADER` returns — the MSDN quote above is CONFIRMED, not just documented. See
-        // "LVCOLUMNW/LVITEMW + LVM_GETHEADER hwndFrom forwarding…" in the verify probe below. (This also
-        // required embedding the same comctl32-v6 manifest the real app ships with — see the probe's own
-        // header comment for why a bare unmanifested test binary gave a false negative here.)
+        // A SysListView32 forwards its embedded SysHeader32's NM_CUSTOMDRAW to the listview's parent with `hwndFrom` = the HEADER, so
+        // `widgetByHwnd(from)` misses it and `themeForHeaderHwnd` matches the recorded `header_hwnd`; no subclassing. Verified on real
+        // Windows ("LVCOLUMNW/LVITEMW + LVM_GETHEADER hwndFrom forwarding…" in the probe below, which needs the comctl32-v6 manifest).
         if (self.themeForHeaderHwnd(from)) |th| return themeHeaderCustomDraw(th, lp);
         return CDRF_DODEFAULT;
     }
@@ -4445,17 +4082,12 @@ pub const Window = struct {
         _ = RedrawWindow(self.hwnd, null, null, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
     }
 
-    // ── The overlay reconcile (rendering-projections.md §3a, 01M28MT3F) ──────────────────────────────
-    // The native projection's answer to "what does a pushed overlay entry MEAN here". The cell
-    // projections composite the layer into their surface; this one cannot — its floating surfaces are OS
-    // objects, not pixels in the main surface — so it RECONCILES: one owned native surface per entry,
-    // realized by kind, with the layer as the one source of open-state in BOTH directions. The old
-    // host-imperative `show*`/`hide*` are now this reconcile's private realization steps, and nothing
-    // opens a native popup except by pushing an entry.
-    //
-    // The realization-by-kind, subsumption and activation DECISIONS live in `win32_overlay.zig` so they
-    // are host-testable (§3a's forces: "Native has no host-testable gate beyond the cross-build"); what
-    // follows is the USER32 half that acts on them.
+    // ── The overlay reconcile (rendering-projections.md §3a) ──────────────────────────────────────────
+
+    // The cell projections composite the layer into their surface; here floating surfaces are OS objects, so the window RECONCILES: one
+    // owned native surface per entry, realized by kind, the layer being the one source of open-state in BOTH directions. The decisions
+    // live in `win32_overlay.zig` (host-testable); what follows is the USER32 half that acts on them.
+    // see: rendering-projections.md#3a-the-overlay-layer-under-the-native-projection
 
     /// Bind the layer this window projects. `runApp`'s `.native` arm forwards `Options.overlay` here,
     /// exactly as the `.terminal` arms forward it to their loops.
@@ -4577,10 +4209,9 @@ pub const Window = struct {
         switch (r) {
             .subsumed => return false,
             .os_menu => {
-                // ONE tracked menu at a time: `TrackPopupMenuEx` is modal and topmost by construction, so
-                // a second `.os_menu` entry is not realized now — it is left unprojected and the NEXT
-                // reconcile (after this menu closes) opens it. Recording a surface for it here instead
-                // would leave an entry marked projected with no OS object behind it.
+                // ONE tracked menu at a time: `TrackPopupMenuEx` is modal and topmost, so a second `.os_menu` entry is left unprojected
+                // and the NEXT reconcile (after this menu closes) opens it. Recording a surface for it here would mark an entry
+                // projected with no OS object behind it.
                 if (self.pending_os_menu != null or self.menu_session != null) return false;
                 // §3a item 5: mark projected, POST, open from the top of the loop. Marking first is what
                 // makes a `sync` re-entered during the menu's own modal loop find the entry already
@@ -4752,18 +4383,11 @@ pub const Window = struct {
     }
 
     // ── Placement: an entry's rect → screen (§3a item 6) ─────────────────────────────────────────────
-    // "Each entry's rect is in one named layout space; only the native projection composes island
-    // transforms" (§3a Invariants). An `Entry.anchor` names the control whose layout space its rect is
-    // in: null = the root's (client PIXELS here), otherwise the anchor's. The one case where those
-    // differ is an anchor INSIDE an owner-draw composite, whose subtree lays out in island CELLS at
-    // (0,0) while the composite's own rect stays its slot in window pixels — so a control that anchors
-    // an entry to itself (the Repl's completion popup) yields a rect in island cells.
-    //
-    // The composite's own `rect` is NOT the transform: it is relative to whatever HWND hosts the island
-    // (the window, a scroll host, another popup shell), so the island's HWND is the only thing that
-    // knows where it sits on screen. Composing island cells → island px → that HWND's screen origin is
-    // the whole reason this lives in the native projection alone; the cell projections have one space
-    // and ignore `anchor` entirely.
+
+    // An `Entry.anchor` names the control whose layout space its rect is in (null = the root's, client PIXELS). An anchor INSIDE an
+    // owner-draw composite lays out in island CELLS while the composite's own `rect` stays its slot relative to whatever HWND hosts
+    // the island, so only that HWND knows its screen origin; only the native projection composes island transforms.
+    // see: rendering-projections.md#3a-the-overlay-layer-under-the-native-projection
 
     /// The island (owner-draw composite) `c` lives inside, with the realized HWND that hosts it — or
     /// null when `c` is in the window's own host-pixel space.
@@ -4950,12 +4574,9 @@ pub const Window = struct {
         }
     }
 
-    // ── Tooltip native mapping (win32 P3, tracker 01KXK2Q75) — see `win32_tooltip.zig`'s module doc for
-    // the TRACK-mode scope-fence rationale (no backend hover/mouse-move plumbing needed or added). ONE
-    // shared TOOLTIPS_CLASS control services every `Tooltip` instance shown through this Window (ordinary
-    // win32 tooltip usage never shows more than one tip at a time). WHEN a tip appears is no longer a
-    // host call: it is a `.tooltip` entry's presence in the overlay layer, and the reconcile's
-    // `showTooltipSurface`/`hideTooltipSurface` are its realization steps (§3a item 2). ─────────────────
+    // ── Tooltip native mapping — see `win32_tooltip.zig`'s module doc for the TRACK-mode scope fence ──────────────
+    // ONE shared TOOLTIPS_CLASS control services every `Tooltip` shown through this Window. A tip appears by a `.tooltip` entry's
+    // presence in the overlay layer; `showTooltipSurface`/`hideTooltipSurface` are the reconcile's realization steps (§3a item 2).
 
     /// The one shared tracking tool's stable identity (`TOOLINFOW.uId`) — must be the SAME value across
     /// every `TTM_ADDTOOLW`/`TTM_TRACKACTIVATE`/`TTM_TRACKPOSITION`/`TTM_UPDATETIPTEXTW` call for it.
@@ -5044,11 +4665,8 @@ pub const Window = struct {
         for (doomed[0..n]) |c| self.closeEntryFromView(c);
     }
 
-    /// Run the standard message loop until the window is closed (WM_QUIT). Blocks. If a menu accelerator
-    /// table was built (`setMenu` with mnemonic-bearing commands), `TranslateAcceleratorW` runs first so an
-    /// Alt-<letter> is turned into the command's WM_COMMAND before normal translate/dispatch.
-    /// The first realized follow-tail textarea's HWND (the window's LOG, in the current one-log
-    /// consumer shape) — the PgUp/PgDn scroll target. Null when the tree has none.
+    /// The first realized follow-tail textarea's HWND (the window's LOG in the one-log consumer shape) — the PgUp/PgDn scroll
+    /// target. Null when the tree has none.
     fn firstFollowTailTextarea(self: *Window) ?HWND {
         for (self.widgets[0..self.n_widgets]) |e| {
             if (e.kind == .textarea) {
@@ -5060,31 +4678,20 @@ pub const Window = struct {
         return null;
     }
 
+    /// Run the standard message loop until the window is closed (WM_QUIT). Blocks. If a menu accelerator table was built
+    /// (`setMenu` with mnemonic-bearing commands), `TranslateAcceleratorW` runs first so an Alt-<letter> becomes the command's
+    /// WM_COMMAND before normal translate/dispatch.
     pub fn pumpUntilClosed(self: *Window) void {
         var msg: MSG = undefined;
         while (GetMessageW(&msg, null, 0, 0) > 0) {
-            // NO popup Escape/Enter intercepts here any more (01M28MT3F, §3a item 4). They existed
-            // because the shells were an independent key authority: an ACTIVATING CompletionPopup shell
-            // took the keyboard, so Escape and Enter reached the LISTBOX instead of `Repl.onKey`, and
-            // the pump had to snatch them back and re-implement dismiss + accept. §3a rejects that shape
-            // outright — the completion shell is now non-activating and key-transparent, the model's key
-            // owner keeps the keyboard (`routeKey`), and an activating shell handles its own Escape as a
-            // view close in `popupShellProc`. Both intercepts, and the backend-side accept/hide they
-            // needed, are gone rather than kept "just in case": a second path into a close is exactly how
-            // model and view drift.
-            //
-            // PgUp/PgDn page a log (01KZZ6HWB, focus-aware since 01KZZK04P): scrolling is pure VIEW
-            // state the native EDIT already owns, so no control-model plumbing. Route by FOCUS first —
-            // `msg.hwnd` IS the focused HWND receiving this WM_KEYDOWN, so if it's itself a realized
-            // textarea (follow_tail log OR a plain editor), EM_SCROLL it directly: a focused editable
-            // textarea pages ITSELF, never a sibling log elsewhere in the window. Before this, ANY
-            // follow-tail textarea in the tree unconditionally stole PgUp/PgDn away from whatever
-            // actually had focus (a second textarea, or even an unrelated one, went inert). Only when
-            // focus is on neither (a chat's prompt EDIT, a button, …) do we fall back to the first
-            // follow-tail textarea — the one-log consumer shape (commlink), where PgUp/PgDn is
-            // otherwise inert on the focused prompt. That fallback is still a first-match placeholder
-            // for TWO unfocused logs — a real proximity tie-break (nearest to what, by what metric)
-            // has no consumer yet to validate it against; left for the second-textarea consumer.
+            // No popup Escape/Enter intercepts here: the completion shell is non-activating and key-transparent (the model's key owner
+            // keeps the keyboard via `routeKey`), and an activating shell handles its own Escape as a view close in `popupShellProc`.
+            // A second path into a close is how model and view drift.
+            // see: rendering-projections.md#3a-the-overlay-layer-under-the-native-projection
+
+            // PgUp/PgDn page a log: scrolling is pure VIEW state the native EDIT owns. Route by FOCUS first (`msg.hwnd` is the
+            // focused HWND): a focused textarea pages ITSELF. Only when focus is on neither (a prompt EDIT, a button) fall back to
+            // the first follow-tail textarea (the one-log commlink shape); with two unfocused logs that is a first-match placeholder, see 01KZZK04P.
             if (msg.message == WM_KEYDOWN and (msg.wParam == VK_PRIOR or msg.wParam == VK_NEXT)) {
                 const target: ?HWND = blk: {
                     if (self.widgetByHwnd(msg.hwnd)) |e| {
@@ -5098,14 +4705,9 @@ pub const Window = struct {
                 }
             }
             if (msg.message == WM_KEYDOWN and msg.wParam == VK_RETURN) {
-                // Enter on a focused native EDIT (01KZYVNDZ — the prompt-line contract): the OS has
-                // owned the EDIT's live text since realize (the backend's model→HWND push is one-way),
-                // so first read the native text BACK into the model (`Control.set_text`), then
-                // synthesize '\r' through the control's own `on_key` — the exact submit path the cell
-                // face runs (TextInput fires `on_submit` and consumes when set). Consumed ⇒ sync now
-                // (the handler likely cleared the model — push the empty text back to the HWND) and
-                // swallow the message (a single-line EDIT would just beep). Not consumed (no hook) ⇒
-                // fall through, the historical do-nothing Enter.
+                // Enter on a focused native EDIT (the prompt-line contract): the OS owns the EDIT's live text (the model->HWND push is one-way),
+                // so read it BACK into the model (`Control.set_text`) and synthesize '\r' through the control's own `on_key`, the cell face's
+                // submit path. Consumed => sync now and swallow the message (a single-line EDIT would beep); no hook => fall through.
                 if (self.widgetByHwnd(msg.hwnd)) |e| {
                     if (e.kind == .edit) {
                         if (e.control.set_text) |st| {
@@ -5168,9 +4770,8 @@ pub const Window = struct {
 };
 
 // ── tests (win32-only: ABI layout verification) ──────────────────────────────────────────────────────
-// Pure theme-mapping + vtable-propagation tests have moved to `win32_theme.zig` and now run on
-// the host under `zig build test`. What remains here are the win32-ABI layout assertions that need
-// the extern struct definitions from this file and are only meaningful for x64 Windows targets.
+// Pure theme-mapping tests run on the host in `win32_theme.zig`. What remains here are the win32-ABI layout assertions that need
+// this file's extern structs and are only meaningful for x64 Windows targets.
 const testing = std.testing;
 
 test "NMTVLVCUSTOMDRAW: clrText/clrTextBk sit at the expected x64 offsets past the NMCUSTOMDRAW base" {
@@ -5186,10 +4787,9 @@ test "NMTVLVCUSTOMDRAW: clrText/clrTextBk sit at the expected x64 offsets past t
 }
 
 test "DRAWITEMSTRUCT: x64 layout — five-UINT prefix + pointer-field offsets match winuser.h" {
-    // winuser.h DRAWITEMSTRUCT on x64: five UINT fields (5×4=20 bytes) + 4-byte explicit pad → HWND@24,
-    // HDC@32, RECT@40, ULONG_PTR@56. Total = 64 bytes. If these offsets drift, WM_DRAWITEM dereferences
-    // the wrong hDC or rcItem, silently corrupting the themed paint. Pairs with the comptime assertions
-    // that fire during the cross-build (x64-windows-gnu); this runtime form validates on real Windows.
+    // winuser.h DRAWITEMSTRUCT on x64: five UINTs (20 bytes) + a 4-byte pad -> HWND@24, HDC@32, RECT@40, ULONG_PTR@56 = 64 bytes. Drifting
+    // offsets make WM_DRAWITEM dereference the wrong hDC or rcItem and silently corrupt the themed paint. Pairs with the comptime asserts
+    // that fire during the cross-build; this runtime form validates on real Windows.
     try testing.expectEqual(@as(usize, 64), @sizeOf(DRAWITEMSTRUCT));
     try testing.expectEqual(@as(usize, 24), @offsetOf(DRAWITEMSTRUCT, "hwndItem"));
     try testing.expectEqual(@as(usize, 32), @offsetOf(DRAWITEMSTRUCT, "hDC"));
@@ -5204,23 +4804,16 @@ test "DRAWITEMSTRUCT: x64 layout — five-UINT prefix + pointer-field offsets ma
     try testing.expectEqual(@as(DWORD, 0x0000000B), BS_OWNERDRAW);
 }
 
-// ── real-Windows GUESS-LIST verify probe (tracker 01KXK2Q7B) ──────────────────────────────────────────
-// The tests above are pure ABI-layout checks (comptime-computable — true regardless of which OS runs
-// them). These exercise the BEHAVIORAL half of the guess-list: real comctl32 message round-trips, real
-// WM_NOTIFY/WM_DRAWITEM payloads written by the OS (not by us), and the hwndFrom-forwarding assumption
-// documented at `themeForHeaderHwnd` (~line 3002). Every window is created WITHOUT WS_VISIBLE and never
-// shown — headless, no GUI interaction. WM_PAINT (and the WM_NOTIFY/WM_DRAWITEM it triggers) is forced
-// SYNCHRONOUSLY via `UpdateWindow`/`RedrawWindow(.., RDW_UPDATENOW)` — both deliver WM_PAINT directly to
-// the wndproc when the update region is non-empty, bypassing the message queue — so no GetMessage pump
-// is needed anywhere below: bounded, deterministic runtime.
-//
-// Invocation (cross-compiled; run the emitted exe directly — WSL executes a Windows PE transparently,
-// confirmed 2026-07-16 via `GetComputerNameA`/`systeminfo.exe` round-trip against the real host):
-//   cd annex/prism && ZIG_LOCAL_CACHE_DIR=$(sh ../../scripts/cache-dir.sh) zig build build-win32-verify
-//   zig-out/win32-verify/test.exe
-//
-// A single shared window class + a generic capture proc (file-scoped globals below) — Zig's default
-// test runner is single-threaded and sequential, so reusing globals across tests is safe.
+// ── real-Windows verify probe ────────────────────────────────────────────────────────────────────────
+
+// The tests above are pure ABI-layout checks. These exercise the BEHAVIORAL half: real comctl32 message round-trips, WM_NOTIFY/WM_DRAWITEM
+// payloads written by the OS, and the hwndFrom-forwarding assumption at `themeForHeaderHwnd`. Windows are headless (no GUI interaction) and
+// WM_PAINT is forced synchronously via `UpdateWindow`/`RedrawWindow(.., RDW_UPDATENOW)`, so no GetMessage pump is needed.
+
+// Run (cross-compiled; WSL executes a Windows PE transparently):
+//   cd annex/prism && ZIG_LOCAL_CACHE_DIR=$(sh ../../scripts/cache-dir.sh) zig build build-win32-verify && zig-out/win32-verify/test.exe
+
+// One shared window class + a generic capture proc (file-scoped globals below); Zig's test runner is sequential, so reusing them is safe.
 const WS_POPUP_VERIFY: DWORD = 0x80000000; // WS_POPUP (winuser.h) — a plain hidden top-level container
 
 var g_notify_code: UINT = 0;
@@ -5228,12 +4821,9 @@ var g_notify_hwndFrom: HWND = null;
 var g_notify_count: usize = 0;
 var g_cd_seen_prepaint = false;
 var g_cd_seen_itemprepaint = false;
-// These are "ever seen" flags, NOT "last notification" — a showable (SW_SHOWNOACTIVATE) window sends
-// its OWN interleaved NM_CUSTOMDRAW stream around the specific notification a test triggers, so
-// asserting against "the last WM_NOTIFY code we saw" is unreliable (caught on the real-Windows run: the
-// tree/list selection tests both intermittently saw a LATER, unrelated notification overwrite the code
-// before the assertion ran). Each specific-event flag is set unconditionally whenever that code arrives,
-// regardless of what arrives after it.
+// These are "ever seen" flags, not "last notification": a showable window sends its OWN interleaved NM_CUSTOMDRAW stream around the
+// notification a test triggers, so asserting on the last WM_NOTIFY code is unreliable. Each flag is set whenever its code arrives,
+// regardless of what arrives after.
 var g_tvn_selchanged_seen = false;
 var g_tv_selchange_lparam: LPARAM = -1;
 var g_lvn_itemchanged_seen = false;
@@ -5244,9 +4834,8 @@ var g_drawitem_ctltype: UINT = 0xFFFFFFFF;
 var g_drawitem_hwnditem: HWND = null;
 var g_drawitem_hdc: HDC = null;
 var g_drawitem_itemaction: UINT = 0;
-// The header-forwarding check watches for one SPECIFIC hwndFrom across a whole batch of notifications
-// (the listview's OWN customdraw stream is interleaved with its header's) — a single "last seen" field
-// isn't enough, since the last notification in the batch may come from either HWND.
+// The header-forwarding check watches for one SPECIFIC hwndFrom across a whole batch (the listview's OWN customdraw stream is interleaved
+// with its header's), so a single "last seen" field is not enough.
 var g_watch_hwndFrom: HWND = null;
 var g_watch_hwndFrom_seen = false;
 
@@ -5289,9 +4878,8 @@ fn verifyWndProc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) callconv(.winapi
                 },
                 LVN_ITEMCHANGED => {
                     const nmlv: *const NMLISTVIEW = @ptrFromInt(@as(usize, @bitCast(lp)));
-                    // Mirror the real `onListItemChange` gate (state changed AND newly selected) so a
-                    // spurious/unrelated LVN_ITEMCHANGED (e.g. a focus-only change) can't overwrite the
-                    // captured fields after the meaningful one already landed.
+                    // Mirror the real `onListItemChange` gate (state changed AND newly selected) so an unrelated LVN_ITEMCHANGED (a
+                    // focus-only change) cannot overwrite the captured fields after the meaningful one landed.
                     if ((nmlv.uChanged & LVIF_STATE) != 0 and (nmlv.uNewState & LVIS_SELECTED) != 0) {
                         g_lvn_itemchanged_seen = true;
                         g_lv_itemchange_iitem = nmlv.iItem;
@@ -5342,24 +4930,13 @@ fn verifyEnsureClass() void {
     verify_class_registered = true;
 }
 
-// TWO non-obvious findings from the real-Windows run (2026-07-16) that shaped this window setup — both
-// silently no-op'd the paint-dependent tests (header hwndFrom forwarding, NM_CUSTOMDRAW stage sequence,
-// WM_DRAWITEM) until fixed, so they're recorded here for the next person who extends this probe:
-//   1. A window that is never shown (no `ShowWindow`, regardless of its own WS_VISIBLE bit) has an
-//      EMPTY effective visible region, and comctl32/USER32 skip per-item paint work (NM_CUSTOMDRAW's
-//      item stage, WM_DRAWITEM) for an empty region even though the top-level PREPAINT notification
-//      still fires. A window positioned WELL OFF the virtual desktop bounds (tried: -32000,-32000)
-//      behaves the SAME way even with `ShowWindow(SW_SHOWNOACTIVATE)` — the clip region is still empty
-///     once the window rect doesn't intersect any monitor. Fix: show it ON-SCREEN. `SW_SHOWNOACTIVATE`
-//      still means no focus is stolen and no interaction is required; the window exists for well under
-//      a second per test before `DestroyWindow`.
-//   2. This test binary (a bare `zig test` artifact) has NO application manifest by default, so it runs
-//      every common control under the legacy (v5) unthemed comctl32 codepath — which does not forward
-//      the header's NM_CUSTOMDRAW to the listview's parent the way the real app does. The real app
-//      (`win32_window`/`win32_gallery`/`runapp_demo`) embeds a comctl32-v6 manifest (`examples/win32.rc`)
-//      via `addWin32ResourceFile` specifically to get the modern per-control behavior the whole backend
-//      is written against; `build.zig`'s `build-win32-verify` step embeds the SAME resource for this
-//      binary so the probe exercises the runtime the real app actually ships with, not a legacy stand-in.
+// The window must be shown ON-SCREEN: a never-shown window, or one off the virtual desktop bounds, has an empty effective visible region,
+// and comctl32/USER32 then skip per-item paint work (NM_CUSTOMDRAW's item stage, WM_DRAWITEM) though the top-level PREPAINT still fires.
+// `SW_SHOWNOACTIVATE` steals no focus and needs no interaction; each window lives well under a second before `DestroyWindow`.
+
+// The probe binary must embed the comctl32-v6 manifest (`examples/win32.rc` via `addWin32ResourceFile`, as the `build-win32-verify` step
+// does): without it common controls run the legacy v5 path, which does not forward the header's NM_CUSTOMDRAW to the listview's parent
+// the way the real app (`win32_window`/`win32_gallery`/`runapp_demo`) sees it.
 const ONSCREEN_XY: i32 = 0;
 const SW_SHOWNOACTIVATE: i32 = 4; // winuser.h — show without activating/stealing focus
 
@@ -5451,9 +5028,8 @@ test "TVITEMW/TVINSERTSTRUCTW + TVN_SELCHANGEDW: real tree insert (TVI_ROOT/TVI_
     const count = SendMessageW(tree, TVM_GETCOUNT, 0, 0);
     try testing.expectEqual(@as(LRESULT, 2), count); // proves the OS actually parsed both inserts
 
-    // Force the OS to select the child and fire TVN_SELCHANGEDW — the notification code THIS constant
-    // must match. Before the 2026-07-16 fix this comparison used TVN_SELCHANGEDA's numeric value and
-    // NEVER matched a real Unicode tree's notification, so onTreeSelChange() silently never fired.
+    // Force the OS to select the child and fire TVN_SELCHANGEDW, the code this constant must match (TVN_SELCHANGEDA's value never
+    // matches a Unicode tree's notification, so onTreeSelChange() would silently never fire).
     const TVGN_CARET: WPARAM = 0x0009;
     const TVM_SELECTITEM: UINT = TV_FIRST + 11; // 0x110B (probe-only; verified against commctrl.h)
     _ = SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, @bitCast(@intFromPtr(h_child)));
@@ -5501,16 +5077,12 @@ test "LVCOLUMNW/LVITEMW + LVM_GETHEADER hwndFrom forwarding: real listview inser
     try testing.expect(rowr >= 0);
     try testing.expectEqual(@as(LRESULT, 1), SendMessageW(list, LVM_GETITEMCOUNT, 0, 0));
 
-    // The flagged GUESS-LIST item (~line 3002): the header's forwarded WM_NOTIFY.hwndFrom must equal
-    // the HWND LVM_GETHEADER returns — this is the ONLY way `themeForHeaderHwnd` can match a header
-    // custom-draw notification back to its owning listview's theme.
+    // The header's forwarded WM_NOTIFY.hwndFrom must equal the HWND LVM_GETHEADER returns: that is the ONLY way `themeForHeaderHwnd`
+    // can match a header custom-draw notification back to its owning listview's theme.
     const header_hwnd: HWND = @ptrFromInt(@as(usize, @bitCast(SendMessageW(list, LVM_GETHEADER, 0, 0))));
     try testing.expect(header_hwnd != null);
-    // Watch for `header_hwnd` specifically — the forced repaint interleaves the LISTVIEW's own
-    // NM_CUSTOMDRAW stream with its header's, so "the last notification we saw" is not a reliable
-    // stand-in for "did the header ever forward one" (a probe bug caught on the first real run: the
-    // last hwndFrom in the batch was the listview itself, not the header, which looked like a
-    // forwarding failure but was actually a test-harness mistake).
+    // Watch for `header_hwnd` specifically: the forced repaint interleaves the LISTVIEW's own NM_CUSTOMDRAW stream with its header's,
+    // so "the last notification seen" cannot show whether the header forwarded one.
     g_watch_hwndFrom = header_hwnd;
     verifyForcePaint(list);
     verifyForcePaint(header_hwnd); // the header is a distinct HWND — force ITS paint directly too
@@ -5561,9 +5133,7 @@ test "TBBUTTON + TB_BUTTONSTRUCTSIZE: real toolbar add and read-back" {
     try testing.expectEqual(@as(LRESULT, 2), SendMessageW(toolbar, TB_BUTTONCOUNT, 0, 0));
     var readback: TBBUTTON = undefined;
     const got = SendMessageW(toolbar, TB_GETBUTTON, 1, @bitCast(@intFromPtr(&readback)));
-    try testing.expect(got != 0); // if TB_BUTTONSTRUCTSIZE never landed, comctl32 uses a stale/default
-    // struct size and this read-back either fails or returns garbage — the very bug the 2026-07-16 fix
-    // (WM_USER+52 → WM_USER+30) addresses.
+    try testing.expect(got != 0); // without TB_BUTTONSTRUCTSIZE, comctl32 uses a stale struct size and the read-back fails or returns garbage
     try testing.expectEqual(@as(i32, 101), readback.idCommand);
 }
 
@@ -5584,7 +5154,7 @@ test "REBARBANDINFOW + RB_INSERTBAND_W: real rebar band insert and read-back" {
     };
     const inserted = SendMessageW(rebar, RB_INSERTBAND_W, 0xFFFFFFFF, @bitCast(@intFromPtr(&band)));
     try testing.expect(inserted != 0); // BOOL — 0 means the OS rejected the (band, message-id) pair.
-    // Before the 2026-07-16 fix this sent RB_INSERTBANDA (WM_USER+1); confirm the band actually landed:
+    // Confirm the band actually landed (the A form, WM_USER+1, would not have):
     const RB_GETBANDCOUNT: UINT = WM_USER + 12; // 0x040C (probe-only; verified against commctrl.h)
     try testing.expectEqual(@as(LRESULT, 1), SendMessageW(rebar, RB_GETBANDCOUNT, 0, 0));
 }
@@ -5602,10 +5172,8 @@ test "NMUPDOWN/UDM_*: real EDIT+UPDOWN buddy link and position round-trip" {
     _ = SendMessageW(updown, UDM_SETPOS32, 0, 42);
     const pos = SendMessageW(updown, UDM_GETPOS32, 0, 0);
     try testing.expectEqual(@as(i32, 42), @as(i32, @truncate(pos)));
-    // NOTE: UDN_DELTAPOS (a simulated arrow-button click) is NOT exercised here — synthesizing a
-    // reliable click position headlessly was judged not worth the flakiness risk for this pass; the
-    // struct layout (NMUPDOWN) is comptime-verified above and matches commctl32.h field-for-field. Flag
-    // for a follow-on if the click path itself is ever suspected.
+    // UDN_DELTAPOS (an arrow-button click) is not exercised: a reliable click position is flaky headlessly. The NMUPDOWN layout is
+    // comptime-verified above and matches commctrl.h field-for-field.
 }
 
 test "DRAWITEMSTRUCT: real WM_DRAWITEM dispatch for an owner-draw BS_OWNERDRAW button" {
