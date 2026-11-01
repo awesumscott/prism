@@ -792,7 +792,7 @@ test "cabi: prism_signal_str_get reads back the current value" {
     try testing.expect(std.mem.eql(u8, ptr.?[0..len], "hello"));
 }
 
-test "cabi: prism_signal_str_new's signal_list.append OOM frees str_buf and reports NULL/PRISM_ERR_OOM, no leak (R6, cabi review 01M1SQ5S3P)" {
+test "cabi: prism_signal_str_new's signal_list.append OOM frees str_buf and reports NULL/PRISM_ERR_OOM, no leak" {
     // fail_index=1: the FIRST galloc allocation (str_buf.appendSlice's grow, on the empty ArrayList)
     // succeeds; the SECOND (tree.signal_list.append's grow) fails -- exactly the path R6's fix (already
     // landed in prism_signal_str_new, cabi.zig) guards: without it, this SignalNode would never reach
