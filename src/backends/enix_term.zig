@@ -31,10 +31,8 @@ pub const Key = struct {
     pub const left: u21 = 0xF004;
     pub const right: u21 = 0xF005;
     // 0xF006..0xF00B are TextInput's Home/End/Shift-nav block (text_input.zig header) — the next
-    // free sentinels in prism's 0xF000..0xF00F block are 0xF00C/0xF00D. (wire/display.zig's
-    // WIN_SEM lockstep mapping puts SpecialKey.page_up at a DIFFERENT code (0xF014, outside its
-    // sentinel ceiling) — that automation surface hasn't adopted pgup yet; when it does, the
-    // lockstep is its to extend. These are prism-internal routing sentinels, not the wire's.)
+    // free sentinels in prism's 0xF000..0xF00F block are 0xF00C/0xF00D, the same codes the
+    // wire (wire/display.zig WIN_SEM lockstep mapping) uses for PgUp/PgDn.
     pub const pgup: u21 = 0xF00C;
     pub const pgdn: u21 = 0xF00D;
     pub const esc: u21 = 0x1B;
