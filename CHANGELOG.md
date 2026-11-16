@@ -448,7 +448,7 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
     `on_eval`'s out-buffer convention on its OWN `complete_cb` slot (a separate hook that happens to
     share a wire shape). Both seams needed the core `Repl.on_candidates`/`on_complete` hooks migrated
     to `(*Control, prefix, ctx)` — `on_eval`'s own shape, so a C trampoline can find its node — fixing
-    every in-tree caller (`user/prismsh.zig`'s `completeWord`). `prism_repl_key(c, key, out_consumed)`
+    every in-tree caller (`user/shell/prismsh.zig`'s `completeWord`). `prism_repl_key(c, key, out_consumed)`
     (new, mirrors `prism_treeview_key`): `prism_tree_key`'s generic `FocusRing` hard-codes Tab/Shift-Tab
     as focus-cycle keys and NEVER reaches a focused control at all (`FocusRing.handleKey`), so
     Tab-driven completion needed a per-control key export the same way TreeView already does;
@@ -633,8 +633,8 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
   compat proof (a control with no `semanticValue` round-trips `.typed = .none` with every other field
   byte-for-byte unchanged, `wire_sink.zig`). Gate: `zig build test` (incl. `cabi-check`) 1612/1612
   green, `x86_64-windows-gnu` cross-build clean, `dotnet test bindings/csharp/Prism.Tests` 63/63,
-  `zig fmt` clean. Also touches Enix-imported code (the semantic wire `user/compositor_sem_store.zig`,
-  `user/progman/core.zig`, and every `RemotePane`/`SemWireReader` consumer decode) — `make build` at
+  `zig fmt` clean. Also touches Enix-imported code (the semantic wire `user/win/compositor_sem_store.zig`,
+  `user/win/progman/core.zig`, and every `RemotePane`/`SemWireReader` consumer decode) — `make build` at
   the Enix repo root AND a `-Dtest=true -Dcompositor=true` compile-only build (the actual wire-consumer
   surface, not lazily skipped) both verified clean. Design: `../../docs/design/subsystems/semantic-embed.md`
   "The shape".
@@ -734,7 +734,7 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
     gained the `pre_version` layout with `current` carrying the version byte, as its own procedure says.
     Gate (after merging main): `zig build test` (incl. `cabi-check`) 1670/1670, `x86_64-windows-gnu`
     cross-build clean, `dotnet test bindings/csharp/Prism.Tests` 63/63, Enix `make` clean, `make
-    unit-fast` host units 7538/7542 (4 skipped) with `user/compositor_sem_store.zig`'s one-wire-shape-behind
+    unit-fast` host units 7538/7542 (4 skipped) with `user/win/compositor_sem_store.zig`'s one-wire-shape-behind
     test given the same `pre_version` row (its `current` literal gains the version byte).
 
 - **CompletionPopup and Tooltip get real semantic faces — 01M28TCAF's forest reaches open overlay
@@ -1883,7 +1883,7 @@ Prism gate (`zig build test` 1197 tests + the `-Dtarget=x86_64-windows-gnu` cros
 - **`prism.gallery.GalleryScene`** (src/gallery/gallery.zig) — the 49-control, 8-page gallery as a
   PLATFORM-FREE scene struct (views.md shape: owns its subtree, `init(self, alloc)` in place,
   `root()`/`selectPage`/`pageFocusItems`/`runClicked`), extracted from the retired Enix
-  `prismshowcase` so ONE tree serves both the Enix dual-mode root (`user/prismdemo.zig`) and the
+  `prismshowcase` so ONE tree serves both the Enix dual-mode root (`user/win/prismdemo.zig`) and the
   win32 native example (`examples/win32_gallery.zig`, converged — no second scene copy). The MVVM
   `gallery_view.zig` demo stays separate by design (a data-binding demo, not a scene copy).
 - **Console + Repl `paintFn`** (Projection 2) — the text controls were the last paintless leaves: on
@@ -2174,7 +2174,7 @@ descend into / rasterize its children. Native containers were only correct in is
   `docs/rendering-projections.md` §"The native-widget arc".
 
 ## prism — RemotePane: the cross-process semantic-projection consumer becomes a control (2026-06-25, `main`)
-The prism-pure heart of the M2 "tree-into-app" consumer — `ReconNode` + `reconstruct(bytes)` + render — **moved into prism** from `user/semview_core.zig` (it only ever imported `prism`: `SemWireReader`, `Surface`, `Role`, `Verb` — no syscalls/crt0), so prism and the Enix `semview` pager now share ONE consumer core (no duplication). `user/semview_core.zig` is a thin re-export driver; `user/semview.zig` + its host fixtures (the `ok 46` cap-gate proof) are unchanged.
+The prism-pure heart of the M2 "tree-into-app" consumer — `ReconNode` + `reconstruct(bytes)` + render — **moved into prism** from `user/semview_core.zig` (it only ever imported `prism`: `SemWireReader`, `Surface`, `Role`, `Verb` — no syscalls/crt0), so prism and the Enix `semview` pager now share ONE consumer core (no duplication). `user/semview_core.zig` is a thin re-export driver; `user/win/semview.zig` + its host fixtures (the `ok 46` cap-gate proof) are unchanged.
 - **`render/remote_pane.zig`** (in `controls/`): the render generalized to a clip-to-rect form `renderInto(nodes, surface, rect)` — origin-anchored at `rect.{x,y}`, `drawText` clipped at `rect.x+rect.w`, rows truncated at `rect.y+rect.h`; `renderToSurface` is the `{0,0,w,h}` special case.
 - **`RemotePane`** — a `Control` holding a remote `(handle, cap-set)`; `setProjection` reconstructs host-paged PUBLIC bytes into a fixed node buffer; renders the reconstructed tree clipped to `control.rect`. An `owner_draw` composite (no native-widget map); `children()` returns empty (the remote tree is reconstructed DATA across the boundary, not live child `Control`s); addresses by handle, not focus (audit A5).
 - Barrel: `prism.RemotePane` + `prism.remote_pane`. 8 host tests incl. the cap-gate-by-construction property (a non-owner cap-set yields no secret bytes in the rendered pane) + the owner-sees-secret redaction revert-proof + clip-at-boundary + empty-projection. The Enix-side adoption (the embed arc S1–S3) is in `../../docs/CHANGELOG.md`.
@@ -2237,7 +2237,7 @@ compiles into the ring-3 ELFs) recompiles clean.
   (equal-width tab boxes, `tabIndex`, remainder rides the last tab) + `chrome_glyph_inset`. Pure region
   functions, 5 host tests, exported via `core/core.zig` + the `prism.zig` barrel. These are the SINGLE
   authoritative source for the compositor's SSD title-bar geometry — Enix's `user/theme.zig` mirrors them
-  (prism-free, since theme.zig links into prism-free binaries) and `user/theme_bridge.zig` host-asserts the
+  (prism-free, since theme.zig links into prism-free binaries) and `user/win/theme_bridge.zig` host-asserts the
   mirror agrees region-for-region (the geometry half of chrome convergence; the token half converged earlier
   via `defaultFromPrism`). Width-parametric, so pane-offset (DM24b b-1c) geometry is already supported.
 
@@ -2832,7 +2832,7 @@ Both reverted. The two token vocabularies were **not** merged — only field nam
   View…"* — FALSE at HEAD (and already false when written): `win32_gallery.zig` hosts
   `prism.gallery.GalleryScene` (the 49-control breadth showcase), not this file's `GalleryView`/`GalleryVM`
   MVVM pair. Corrected to name the real split: `GalleryScene` (breadth, hosted by `win32_gallery.zig` +
-  Enix's `user/prismdemo.zig`) vs. this file's MVVM showcase (hosted by `cell_gallery.zig`/`fb_gallery.zig`,
+  Enix's `user/win/prismdemo.zig`) vs. this file's MVVM showcase (hosted by `cell_gallery.zig`/`fb_gallery.zig`,
   and now imported by `live_gallery.zig`).
   `examples/gallery.zig` (a fourth, ad hoc gallery tree — no VM, no test, no importer, no host) and the
   `build.zig` `run-gallery` step it backed are retired; nothing else in the corpus referenced either

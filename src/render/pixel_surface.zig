@@ -229,7 +229,7 @@ pub const default_pixel_theme = PixelTheme{
 // The comment above claims `default_pixel_theme` is "derived from `default_palette` ... so the
 // visual identity matches the cell projection exactly" — true when written, but (until this guard)
 // an UNCHECKED claim: the struct above is a hand-typed literal with no comptime or test drift-guard,
-// unlike the structurally identical prism↔compositor convergence in `user/theme_bridge.zig`, which
+// unlike the structurally identical prism↔compositor convergence in `user/win/theme_bridge.zig`, which
 // IS comptime-asserted (`docs/design/subsystems/theming.md` §"Convergence-Guarded Geometry" — the reusable
 // pattern this instantiates). Same idiom here: derive the truecolor value from the canonical
 // cell-mode source (`core.default_theme`) through the SAME palette lookup `resolveCell` uses, and
@@ -3701,7 +3701,7 @@ test "strokeCircle: clips to the painter rect (S1 containment)" {
 }
 
 // ── S10: the dual-mode showcase end-to-end (the arrange-on-pixel reconciliation) ───────────────────
-// These pin the EXACT contract the dual-mode gallery (prism.gallery + user/prismdemo.zig) relies on (rendering-projections.md §"The
+// These pin the EXACT contract the dual-mode gallery (prism.gallery + user/win/prismdemo.zig) relies on (rendering-projections.md §"The
 // native-widget arc", the S10 open-question): the SAME real-control tree renders NATIVE (proportional
 // beveled widgets) or CELL (the terminal rasterization), switchable, with no cell↔native corruption.
 //

@@ -47,7 +47,7 @@ pub const ChromeGeometry = struct {
 };
 
 /// The default chrome geometry — matches `user/theme.default.bar_h` / `.pad`. Pinned once here;
-/// `user/theme_bridge.zig` comptime-asserts these match the compositor's literal constants.
+/// `user/win/theme_bridge.zig` comptime-asserts these match the compositor's literal constants.
 pub const default_chrome_geometry: ChromeGeometry = .{ .bar_h = 20, .pad = 2 };
 
 // ── chrome bar LAYOUT (the convergence: where the regions are, computed in ONE place) ─────────────
@@ -534,7 +534,7 @@ test "presetByName: resolves the named presets, null for an unknown" {
 test "ChromeGeometry: default constants are the ruled bar height + glyph inset" {
     // Pin the default chrome geometry to the values the compositor's renderBar + chrome.zig
     // hardcode — a compile-time-visible contract between prism and the compositor side.
-    // user/theme_bridge.zig comptime-asserts that user/theme.default matches these same values.
+    // user/win/theme_bridge.zig comptime-asserts that user/theme.default matches these same values.
     try testing.expectEqual(@as(u32, 20), default_chrome_geometry.bar_h);
     try testing.expectEqual(@as(u32, 2), default_chrome_geometry.pad);
 }
