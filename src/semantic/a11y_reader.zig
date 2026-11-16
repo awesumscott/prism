@@ -482,7 +482,7 @@ const Calendar = controls.Calendar;
 const Stepper = controls.Stepper;
 const SemanticText = @import("text_sink.zig").SemanticText;
 
-test "typed narration: a Calendar's date and a Stepper's step reach BOTH sinks in full (01M28T85G BUG 2)" {
+test "typed narration: a Calendar's date and a Stepper's step reach BOTH sinks in full" {
     var cal = Calendar.init(2026, 9);
     cal.setDay(11);
     var step = Stepper.init(5, 3);
@@ -509,7 +509,7 @@ fn fixtureSemanticValue(_: *const Control) SemanticValue {
     return typed_fixture;
 }
 
-test "typed narration: a long index label, an index at maxInt(u32) and free text narrate whole in both sinks, and the reader owns its copy (01M28T85G RISK 15)" {
+test "typed narration: a long index label, an index at maxInt(u32) and free text narrate whole in both sinks, and the reader owns its copy" {
     var label_src: [48]u8 = undefined;
     @memcpy(&label_src, "the forty-eight byte step label nobody clamps!!!");
     var tb = TextBlock.init("x");

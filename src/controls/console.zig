@@ -538,7 +538,7 @@ test "Console: append accumulates in the partial head line" {
     try testing.expectEqualStrings("baz", c.lineSlice(1));
 }
 
-test "Console: append never splits a UTF-8 code point across two scrollback lines (01M28PCSY finding 2)" {
+test "Console: append never splits a UTF-8 code point across two scrollback lines" {
     // line_cap=8 is too small to hold "abcdef" (6 bytes) + a full "€" (U+20AC, 3-byte UTF-8:
     // E2 82 AC) — the wrap must land BEFORE the euro sign's lead byte, not mid-sequence.
     var c = ConsoleTyped(4, 8, 8).init();
@@ -549,7 +549,7 @@ test "Console: append never splits a UTF-8 code point across two scrollback line
     try testing.expectEqualStrings("\u{20AC}", c.lineSlice(1)); // the euro sign arrived WHOLE
 }
 
-test "Console: a code point split ACROSS two append calls still lands whole on one line (01M28T85G nit)" {
+test "Console: a code point split ACROSS two append calls still lands whole on one line" {
     // A streaming caller (prism_console_append from a socket read) ends one call mid-"€" (E2 82 | AC).
     // The first call's two lead bytes fit the line exactly; the continuation byte in the next call
     // wraps — and the lead bytes must move with it.

@@ -1153,7 +1153,7 @@ fn reamrForceFullOnTick(_: ?*anyopaque) void {
     }
 }
 
-test "runEnixTerminal (RISK-1, review batch 2, 01M0VHVAT): a force_full re-arm on an otherwise-idle turn still repaints `back` before presentDiff reads it" {
+test "runEnixTerminal: a force_full re-arm on an otherwise-idle turn still repaints `back` before presentDiff reads it" {
     // `presentDiff`'s own doc (enix_term.zig) assumes `back` already holds a freshly rendered frame —
     // a contract only the dirty-gated `sched.frame` normally guarantees. A `force_full` re-arm with the
     // tree otherwise clean (BUG-3's repaint seam firing with nothing else invalidated that turn) used to
@@ -1210,7 +1210,7 @@ test "runEnixTerminal (RISK-1, review batch 2, 01M0VHVAT): a force_full re-arm o
     try testing.expectEqualStrings("b", front.at(0, 1).glyph());
 }
 
-test "runEnixTerminal (01M0TM9H8's per-test guard): an Io that idles forever fails LOUD via error.EnixTerminalIdleExhausted instead of hanging" {
+test "runEnixTerminal: an Io that idles forever fails LOUD via error.EnixTerminalIdleExhausted instead of hanging" {
     // The regression this guards against: a test whose Io can go `.idle` without ever producing a
     // `.byte`/`.quit` (a bug in a future fixture, or a real loop regression) used to spin the outer
     // loop's `orelse continue` forever with zero pacing — a host CPU core pinned at 100% until the
@@ -1241,7 +1241,7 @@ test "runEnixTerminal (01M0TM9H8's per-test guard): an Io that idles forever fai
     try testing.expectError(error.EnixTerminalIdleExhausted, result);
 }
 
-test "runEnixTerminal composites a pushed overlay over the base render, not just the headless seam (01M28K3PP)" {
+test "runEnixTerminal composites a pushed overlay over the base render, not just the headless seam" {
     // Before this fix, `run_app.Options` had no `overlay` field at all — a C ABI caller's
     // `prism_tree_overlay_push`'d popup rendered only through the headless `prism_tree_frame` polling
     // seam, never through `prism_tree_run`'s real terminal loop. This pins the FREESTANDING arm's
@@ -1292,7 +1292,7 @@ test "runEnixTerminal composites a pushed overlay over the base render, not just
     try testing.expectEqualStrings("R", front.at(2, 1).glyph());
 }
 
-test "runEnixTerminal: the topmost overlay's on_key gets first crack at every key (01M28K3PP, mirrors cabi.zig's prism_tree_key)" {
+test "runEnixTerminal: the topmost overlay's on_key gets first crack at every key" {
     const et = prism.enix_term;
     var base = prism.TextBlock.init("BASE");
     const root = &base.control;
@@ -1358,7 +1358,7 @@ test "routeLoopKey's key codes are the decoder's (the core mirror of enix_term.K
     try testing.expectEqual(et.Key.right, ov.right);
 }
 
-test "runEnixTerminal: Escape with a ContextMenu open CLOSES THE MENU and the app keeps running (01M28T85G RISK 9)" {
+test "runEnixTerminal: Escape with a ContextMenu open CLOSES THE MENU and the app keeps running" {
     // The review's hazard: the menu wired no key handling and the loop let a key the top entry didn't
     // consume fall through to the ring, so an open menu was display-only and Escape QUIT THE APP. Now the
     // menu owns the keyboard while it floats (its generic on_key), and the loop routes exclusively to it.

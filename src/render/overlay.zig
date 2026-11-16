@@ -529,7 +529,7 @@ test "OverlayLayer.pointerMove: hover crosses the z-stack -- an entry takes it F
     try testing.expect(!over.control.sem_state.hovered);
 }
 
-test "OverlayLayer: changedSince is PER CONSUMER -- one consumer seeing a change never hides it from another (01M28T85G RISK 10)" {
+test "OverlayLayer: changedSince is PER CONSUMER -- one consumer seeing a change never hides it from another" {
     var a = TextBlock.init("a");
     var layer = OverlayLayer{};
     var headless_seen: u32 = 0;
@@ -545,7 +545,7 @@ test "OverlayLayer: changedSince is PER CONSUMER -- one consumer seeing a change
     try testing.expect(layer.changedSince(&loop_seen)); // a close too
 }
 
-test "OverlayLayer: an entry's OWN invalidation is a layer change every consumer sees (01M28T85G RISK 11)" {
+test "OverlayLayer: an entry's OWN invalidation is a layer change every consumer sees" {
     var a = TextBlock.init("a");
     var layer = OverlayLayer{};
     _ = try layer.push(&a.control, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, null);
@@ -566,7 +566,7 @@ fn routeDecline(_: *Control, _: u21) bool {
     return false;
 }
 
-test "OverlayLayer.routeKey: the top entry with on_key owns the key EXCLUSIVELY; a key-transparent top or an empty layer routes normally (01M28T85G RISK 9)" {
+test "OverlayLayer.routeKey: the top entry with on_key owns the key EXCLUSIVELY; a key-transparent top or an empty layer routes normally" {
     var layer = OverlayLayer{};
     try testing.expectEqual(@as(?bool, null), layer.routeKey(0x1B)); // empty ⇒ caller routes
     var plain = TextBlock.init("p");
@@ -599,7 +599,7 @@ test "OverlayLayer.keyOwner: a key-transparent entry pushed OVER the owner does 
     try testing.expectEqual(@as(?bool, null), layer.routeKey(0x1B));
 }
 
-test "routeLoopKey: a key the overlay's owner DECLINES is still handled -- never the app hook, the ring, or the quit path (01M28T85G RISK 9)" {
+test "routeLoopKey: a key the overlay's owner DECLINES is still handled -- never the app hook, the ring, or the quit path" {
     var base = TextBlock.init("base");
     base.control.on_key = routeDecline; // would count a hit if a key leaked to the ring
     const items = [_]*Control{&base.control};

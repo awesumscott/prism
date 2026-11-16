@@ -1211,7 +1211,7 @@ test "RemotePane: paintFn cap-gate — owner view has MORE pixel content than pu
     try testing.expect(count_own > count_pub);
 }
 
-test "reconstruct: a producer's typed semantic VALUE (01M28M28Q) survives the cross-process byte trip" {
+test "reconstruct: a producer's typed semantic VALUE survives the cross-process byte trip" {
     // A real Calendar (not a synthetic fixture) is the producer here — the consumer never saw the
     // source Control, only the cap-attenuated wire bytes, exactly the "tree-into-app" property this
     // module's doc comment names.
@@ -1248,7 +1248,7 @@ test "reconstruct: a producer's typed semantic VALUE (01M28M28Q) survives the cr
     try testing.expectEqual(core.SemanticValue.none, out2[0].typedValue());
 }
 
-test "reconstruct: an open menu reconstructs as a keys LAYER after the base — its own depth, the base's ordinals unmoved, rendered floating (01M28TCAF)" {
+test "reconstruct: an open menu reconstructs as a keys LAYER after the base — its own depth, the base's ordinals unmoved, rendered floating" {
     const ContextMenu = @import("context_menu.zig").ContextMenu;
     const Item = @import("context_menu.zig").Item;
     const OverlayLayer = render.OverlayLayer;

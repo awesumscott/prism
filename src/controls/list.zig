@@ -549,7 +549,7 @@ test "List: selected row is rendered with accent color; other rows use default f
     try testing.expectEqual(fg, s.at(0, 2).fg);
 }
 
-test "List: render syncs sem_state.selected onto the selected row's control (01M28KC9J)" {
+test "List: render syncs sem_state.selected onto the selected row's control" {
     var buf: [4096]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&buf);
     const items = [_][]const u8{ "AA", "BB", "CC" };

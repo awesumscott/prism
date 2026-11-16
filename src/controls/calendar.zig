@@ -390,7 +390,7 @@ test "Calendar: signal binding drives selectedDay + invalidates; unbind stops it
     try testing.expect(!cal.control.needs_render); // unbound — no invalidate
 }
 
-test "Calendar: semanticValue publishes the current day, and setDay/signal-set is visible with NO render pass in between (01M28M28Q)" {
+test "Calendar: semanticValue publishes the current day, and setDay/signal-set is visible with NO render pass in between" {
     var cal = Calendar.init(2025, 6);
     cal.setDay(3);
     // Direct vtable call — no measure/arrange/render anywhere in this test — the change-notification

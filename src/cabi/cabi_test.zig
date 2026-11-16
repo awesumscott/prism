@@ -154,7 +154,7 @@ test "cabi: set_text aliasing its own get_text output is safe (shrink)" {
     try testing.expect(std.mem.eql(u8, ptr.?[0..len], "hello"));
 }
 
-test "cabi: get_text's empty result has a NULL ptr, unbound AND through a bound signal (01M1TT636)" {
+test "cabi: get_text's empty result has a NULL ptr, unbound AND through a bound signal" {
     // RULED 2026-09-11 (01M1TT636): prism_textblock_get_text now follows the uniform (NULL, 0) rule
     // every other OUT string in this ABI already follows (prism_textinput_get_text/
     // prism_textarea_get_text, 01M1T5HZV item 5) instead of the frozen slice-1 exception the header
@@ -884,7 +884,7 @@ test "cabi: textinput get_text/set_text round trip; over-capacity write is PRISM
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textinput_set_text(ti, &big, 300));
 }
 
-test "cabi: multiline textinput set_text with MORE lines re-measures (rect height grows, all rows render) -- 01M1T5HZV item 2" {
+test "cabi: multiline textinput set_text with MORE lines re-measures (rect height grows, all rows render)" {
     // `TextInput.setText` used to invalidate `.visual` only, but multiline `measureFn` derives height
     // from the LINE COUNT -- so a set_text with more lines after layout left the control at its OLD
     // (smaller) measured rect until some unrelated invalidation happened to touch `.measure`.
@@ -1486,7 +1486,7 @@ test "BUG-4: TimePicker -- unbinding ONE field of a signal shared by both fields
     try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen])); // the rendered minute changed
 }
 
-test "cabi: re-registering a stricter cap on a closable Tag denies BOTH the keyboard path and the invoke path, consistently (01M1T5HZV item 3b)" {
+test "cabi: re-registering a stricter cap on a closable Tag denies BOTH the keyboard path and the invoke path, consistently" {
     // Construct PUBLIC (cap=0), so Enter fires with no invoke_caps set (matching the existing
     // "Enter fires the close callback" test above) -- then register a STRICTER cap through
     // prism_control_add_action, mirroring the agent's own re-registration path. Before the
@@ -2584,7 +2584,7 @@ test "ContextMenu cascade: a 3-level menu builds the right tree and on_invoke re
     try testing.expectEqual(PRISM_ERR_STATE, generated.prism_contextmenu_open(file_sub, 0, 0));
 }
 
-test "prism_tree_semantic projects tree.overlay: an open menu and its cascade float after the root as layers, the top one owning the keys; an owner-only menu stays out of a PUBLIC stream (01M28TCAF)" {
+test "prism_tree_semantic projects tree.overlay: an open menu and its cascade float after the root as layers, the top one owning the keys; an owner-only menu stays out of a PUBLIC stream" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -2739,7 +2739,7 @@ test "ContextMenu cascade: per-child cap attenuation is baked in at construction
 
 // ── review-3 fixes (01M28T85G) ────────────────────────────────────────────────────────────────────
 
-test "ContextMenu cascade: a REOPENED child keeps its Node-owned control fields -- ctx, name, actions (01M28T85G BUG 3)" {
+test "ContextMenu cascade: a REOPENED child keeps its Node-owned control fields -- ctx, name, actions" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -2775,7 +2775,7 @@ test "ContextMenu cascade: a REOPENED child keeps its Node-owned control fields 
     try testing.expectEqual(@as(u32, 0), hi);
 }
 
-test "ContextMenu cascade child and the Repl-owned popup are born parented -- no layout ctor can adopt them (01M28T85G BUG 7)" {
+test "ContextMenu cascade child and the Repl-owned popup are born parented -- no layout ctor can adopt them" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -2811,7 +2811,7 @@ fn menuRowFg(t: ?*PrismTree, x: u16, y: u16) prism.Color {
     return cabi.treeOf(t).?.surface.?.at(x, y).fg;
 }
 
-test "ContextMenu: a highlight move alone repaints -- the entry's own invalidation reaches the frame (01M28T85G RISK 11)" {
+test "ContextMenu: a highlight move alone repaints -- the entry's own invalidation reaches the frame" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -2837,7 +2837,7 @@ test "ContextMenu: a highlight move alone repaints -- the entry's own invalidati
     try testing.expect(menuRowFg(t, 3, 2) != accent);
 }
 
-test "OverlayLayer: a headless frame polled during a run can't steal the loop's change, and the running loop's bounds win (01M28T85G RISK 10)" {
+test "OverlayLayer: a headless frame polled during a run can't steal the loop's change, and the running loop's bounds win" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -2867,7 +2867,7 @@ test "OverlayLayer: a headless frame polled during a run can't steal the loop's 
     try testing.expectEqual(prism.Size{ .w = 80, .h = 30 }, tree.overlay.bounds.?);
 }
 
-test "ContextMenu owns the keyboard as the top overlay entry: Down/Right/Enter/Escape through prism_tree_key, caps via set_invoke_caps (01M28T85G RISK 9)" {
+test "ContextMenu owns the keyboard as the top overlay entry: Down/Right/Enter/Escape through prism_tree_key, caps via set_invoke_caps" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -2929,7 +2929,7 @@ test "ContextMenu owns the keyboard as the top overlay entry: Down/Right/Enter/E
     try testing.expectEqual(@as(u32, 1), g_invoke_hits);
 }
 
-test "ContextMenu: a level whose semantic face would silently drop rows or labels is PRISM_ERR_ARG, the root included (01M28T85G RISK 16)" {
+test "ContextMenu: a level whose semantic face would silently drop rows or labels is PRISM_ERR_ARG, the root included" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -2951,7 +2951,7 @@ test "ContextMenu: a level whose semantic face would silently drop rows or label
     try testing.expect(generated.prism_contextmenu_new(t, &with_sep, with_sep.len) != null);
 }
 
-test "Repl: a FOCUSED Repl gets Tab through prism_tree_key, and a bottom-row Repl's popup opens ABOVE its input row, on the surface (01M28T85G RISK 14)" {
+test "Repl: a FOCUSED Repl gets Tab through prism_tree_key, and a bottom-row Repl's popup opens ABOVE its input row, on the surface" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -2976,7 +2976,7 @@ fn oneCandidateCb(_: ?*PrismControl, _: ?[*]const u8, _: usize, sink: ?*cabi.Pri
     return 1;
 }
 
-test "Repl popup: unwiring the seam while the popup is open is a COMPLETE close -- after a re-wire the next key reaches the Console (01M28T85G BUG 5)" {
+test "Repl popup: unwiring the seam while the popup is open is a COMPLETE close -- after a re-wire the next key reaches the Console" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -2994,7 +2994,7 @@ test "Repl popup: unwiring the seam while the popup is open is a COMPLETE close 
     try testing.expectEqualStrings("a", repl_node.body.repl.console.inputSlice()); // not swallowed by an invisible popup
 }
 
-test "Repl popup: a generic prism_tree_overlay_pop is a complete close -- the next key reaches the Console; Tab-then-Escape still closes via the Repl (01M28TBWV)" {
+test "Repl popup: a generic prism_tree_overlay_pop is a complete close -- the next key reaches the Console; Tab-then-Escape still closes via the Repl" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -3034,7 +3034,7 @@ fn headerDefine(header: []const u8, comptime name: []const u8) !u32 {
     return std.fmt.parseInt(u32, header[start..p], 10);
 }
 
-test "cabi: include/prism_c.h's PRISM_ABI_MAJOR/MINOR agree with prism_abi_version (01M28T85G BUG 8)" {
+test "cabi: include/prism_c.h's PRISM_ABI_MAJOR/MINOR agree with prism_abi_version" {
     // The header is what a C/C# caller compiles against; the library is what it links. Nothing tied the
     // two -- the header said minor 0 while the library reported 1. This reads the COMMITTED header (the
     // cabi-check keeps it byte-equal to the generator's output) and fails the build on any disagreement.
@@ -3055,7 +3055,7 @@ fn csAbiMajor(src: []const u8) !u32 {
     return std.fmt.parseInt(u32, src[start..p], 10);
 }
 
-test "cabi: the C# binding's NativeMethods.AbiMajor agrees with prism_abi_version (01M28J533)" {
+test "cabi: the C# binding's NativeMethods.AbiMajor agrees with prism_abi_version" {
     // The SAME failure the header check above exists for, one binding further out: `AbiMajor` is
     // hand-written (not generated from spec.zig), and the major-3 bump left it at 2 — so every
     // `new PrismTree()` threw PrismAbiException, and nothing caught it until the wrapper was run on a real
@@ -3068,7 +3068,7 @@ test "cabi: the C# binding's NativeMethods.AbiMajor agrees with prism_abi_versio
     try testing.expectError(error.MissingConst, csAbiMajor("public const uint AbiMinor = 4u;"));
 }
 
-test "cabi: prism_abi_stamp is the marker the NuGet pack step reads out of the native binary (01M1TT63W)" {
+test "cabi: prism_abi_stamp is the marker the NuGet pack step reads out of the native binary" {
     // `PrismVerifyNatives` (bindings/csharp/Prism/Prism.csproj) searches the raw bytes of each native it
     // is about to package for "PRISM_ABI_STAMP=<major>.<minor>" and refuses to pack one whose numbers
     // disagree with include/prism_c.h. That is the check standing between a consumer and a package whose
@@ -3095,7 +3095,7 @@ test "cabi: prism_abi_stamp is the marker the NuGet pack step reads out of the n
     try testing.expectEqual(@as(u32, 7), try std.fmt.parseInt(u32, orest[odot + 1 ..], 10));
 }
 
-test "Repl.on_candidates: unwiring the seam from INSIDE its own callback is PRISM_ERR_STATE and the Tab survives (01M28T85G BUG 4) [crash-red]" {
+test "Repl.on_candidates: unwiring the seam from INSIDE its own callback is PRISM_ERR_STATE and the Tab survives [crash-red]" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -3585,7 +3585,7 @@ fn ctrlRect(c: ?*PrismControl) !struct { x: u16, y: u16, w: u16, h: u16 } {
     return .{ .x = x, .y = y, .w = w, .h = h };
 }
 
-test "pixel seam: a host-owned surface receives the pixels prism drew (01M1TT63N)" {
+test "pixel seam: a host-owned surface receives the pixels prism drew" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -3641,7 +3641,7 @@ test "pixel seam: a host-owned surface receives the pixels prism drew (01M1TT63N
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_layout_px(t, panel, 0, 120, PRISM_THEME_NATIVE));
 }
 
-test "pixel seam: a resize is reflected in the buffer, the stride, and the arranged geometry (01M1TT63N)" {
+test "pixel seam: a resize is reflected in the buffer, the stride, and the arranged geometry" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -3695,7 +3695,7 @@ fn pxCbB(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
     g_px_hits_b += 1;
 }
 
-test "pixel seam: a pointer routed from the host reaches the RIGHT control (01M1TT63N)" {
+test "pixel seam: a pointer routed from the host reaches the RIGHT control" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -3742,7 +3742,7 @@ fn pxGatedCb(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
     g_px_gated += 1;
 }
 
-test "pixel seam: a host click is cap-checked by the SAME invokeAction an agent's verb is (01M1TT63N)" {
+test "pixel seam: a host click is cap-checked by the SAME invokeAction an agent's verb is" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -3777,7 +3777,7 @@ fn pxOverlayCb(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
     g_px_overlay += 1;
 }
 
-test "pixel seam: the pointer consults the overlay stack BEFORE the main tree (01M1TT63N)" {
+test "pixel seam: the pointer consults the overlay stack BEFORE the main tree" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -3847,7 +3847,7 @@ fn pxDestroyingCb(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
     g_px_destroy_status = cabi.prism_tree_destroy(g_px_destroy_tree);
 }
 
-test "pixel seam: prism_tree_destroy is REFUSED while a pointer-routed callback is on the stack (01M1TT63N)" {
+test "pixel seam: prism_tree_destroy is REFUSED while a pointer-routed callback is on the stack" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -3874,7 +3874,7 @@ test "pixel seam: prism_tree_destroy is REFUSED while a pointer-routed callback 
     try testing.expectEqual(PRISM_ERR_STATE, g_px_destroy_status);
 }
 
-test "pixel seam: frame_px is incremental — idle skips, a bound signal change repaints (01M1TT63N)" {
+test "pixel seam: frame_px is incremental — idle skips, a bound signal change repaints" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -3940,7 +3940,7 @@ fn pxHovered(t: ?*PrismTree, c: ?*PrismControl) !bool {
     return e.state.hovered;
 }
 
-test "pointer move: the TRANSITION contract — onto A, within A, onto B, off the tree (01M2M8MQ7)" {
+test "pointer move: the TRANSITION contract — onto A, within A, onto B, off the tree" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -4003,7 +4003,7 @@ test "pointer move: the TRANSITION contract — onto A, within A, onto B, off th
     try testing.expect(try pxHovered(t, a));
 }
 
-test "pointer move: a transition dirties the surface and a same-control move does NOT (01M2M8MQ7)" {
+test "pointer move: a transition dirties the surface and a same-control move does NOT" {
     // `changed` is a claim about REPAINTS, so it is asserted against the repaint: frame_px's own
     // painted flag, which is what a host actually branches on.
     var tree = newTestTree();
@@ -4044,7 +4044,7 @@ fn pxMoveClickCb(_: ?*PrismControl, _: ?*anyopaque) callconv(.c) void {
     g_px_move_click += 1;
 }
 
-test "pointer move: hovering INVOKES NOTHING — the enforcement asymmetry that keeps it a separate export (01M2M8MQ7)" {
+test "pointer move: hovering INVOKES NOTHING — the enforcement asymmetry that keeps it a separate export" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -4074,7 +4074,7 @@ test "pointer move: hovering INVOKES NOTHING — the enforcement asymmetry that 
     try testing.expectEqual(@as(u32, 1), g_px_move_click);
 }
 
-test "pointer move: an overlay entry takes the hover from the main tree, top-down (01M2M8MQ7)" {
+test "pointer move: an overlay entry takes the hover from the main tree, top-down" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -4113,7 +4113,7 @@ test "pointer move: an overlay entry takes the hover from the main tree, top-dow
     try testing.expectEqual(under, hit.?);
 }
 
-test "pointer move: a relayout DROPS the routed hover, flag and all (01M2M8MQ7)" {
+test "pointer move: a relayout DROPS the routed hover, flag and all" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -4140,7 +4140,7 @@ test "pointer move: a relayout DROPS the routed hover, flag and all (01M2M8MQ7)"
     try testing.expect(try pxHovered(t, btn));
 }
 
-test "layout_px_opts: a caller's OWN palette replaces the preset's, per role (01M2M8MQ7)" {
+test "layout_px_opts: a caller's OWN palette replaces the preset's, per role" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -4196,7 +4196,7 @@ test "layout_px_opts: a caller's OWN palette replaces the preset's, per role (01
     try testing.expectEqual(prism.pixel_surface.default_palette[7], preset_lit); // native's bevel_light = white
 }
 
-test "layout_px_opts: caller metrics and DPI change the ARRANGED geometry, not just the paint (01M2M8MQ7)" {
+test "layout_px_opts: caller metrics and DPI change the ARRANGED geometry, not just the paint" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -4253,7 +4253,7 @@ test "layout_px_opts: caller metrics and DPI change the ARRANGED geometry, not j
     try testing.expectEqual(base.h, (try ctrlRect(btn)).h);
 }
 
-test "layout_px_opts: the font selection is measured AND drawn with (01M2M8MQ7)" {
+test "layout_px_opts: the font selection is measured AND drawn with" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -4300,7 +4300,7 @@ test "layout_px_opts: the font selection is measured AND drawn with (01M2M8MQ7)"
     try testing.expect(right2 > right1);
 }
 
-test "layout_px_opts: every rejectable field is a status code, and a rejection writes NOTHING (01M2M8MQ7)" {
+test "layout_px_opts: every rejectable field is a status code, and a rejection writes NOTHING" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -4368,7 +4368,7 @@ test "layout_px_opts: every rejectable field is a status code, and a rejection w
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 200, 80, &good));
 }
 
-test "layout_px_opts: prism_tree_layout_px IS this call with defaults — byte-identical output (01M2M8MQ7)" {
+test "layout_px_opts: prism_tree_layout_px IS this call with defaults — byte-identical output" {
     var tree = newTestTree();
     defer tree.deinit();
     const t = asTreePtr(&tree);
@@ -4397,7 +4397,7 @@ test "layout_px_opts: prism_tree_layout_px IS this call with defaults — byte-i
     try testing.expect(!std.mem.eql(u32, &via_tag, c.pixels[0..via_tag.len]));
 }
 
-test "cabi: PrismPixelOptions' layout is the one prism_c.h documents (01M2M8MQ7)" {
+test "cabi: PrismPixelOptions' layout is the one prism_c.h documents" {
     // The struct crosses the boundary by LAYOUT, and the header states a size a C caller writes into
     // `struct_size`. The comptime assert in cabi.zig pins the size; this pins the OFFSETS a hand-written
     // C or C# mirror has to reproduce, and the header's stated number against the real one.

@@ -1318,7 +1318,7 @@ fn clobberStack() void {
     std.mem.doNotOptimizeAway(&junk);
 }
 
-test "ContextMenu submenu: openSubmenu builds the child's semantic nodes at the child's OWN stable address, not a dead frame (01M28K3BR)" {
+test "ContextMenu submenu: openSubmenu builds the child's semantic nodes at the child's OWN stable address, not a dead frame" {
     const bounds = Size{ .w = 60, .h = 20 };
     var cm = ContextMenu.init(&branch_items_global); // highlight=0, "Edit" — a branch with Sub1/Sub2
 
@@ -1361,7 +1361,7 @@ fn buildMenuInADeadFrame(items: []const Item) ContextMenu {
     return ContextMenu.init(items);
 }
 
-test "ContextMenu: a by-value init()'d menu MOVED to its final home projects its own items from its own storage (01M28T85G BUG 6)" {
+test "ContextMenu: a by-value init()'d menu MOVED to its final home projects its own items from its own storage" {
     const items = sampleItems();
     var cm = buildMenuInADeadFrame(&items);
     clobberStack();

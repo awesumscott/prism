@@ -981,7 +981,7 @@ test "TableView: maps to WidgetKind.table with a column schema + data rows descr
     try testing.expectEqual(@as(usize, 1), wgt.selected); // the row cursor rides `selected`
 }
 
-test "TableView: widgetFn hands the native descriptor rows in DISPLAY order under an active sort, not data order (01M2M0GMX)" {
+test "TableView: widgetFn hands the native descriptor rows in DISPLAY order under an active sort, not data order" {
     // Before the fix, widgetFn handed the native backend `self.rows` UNPERMUTED while `selected` stayed a
     // DISPLAY index — under an active sort the SysListView32 would show data order (charlie, alice, bob)
     // while the cell renderer painted sorted order (alice, bob, charlie), and `selected` named a different
@@ -1021,7 +1021,7 @@ test "TableView: widgetFn hands the native descriptor rows in DISPLAY order unde
 
 // ── sort tests ──────────────────────────────────────────────────────────────────────────────────
 
-test "TableView: DisplayRow → DataRow names ONE record on every path, under a sort where the two spaces differ at every row (01M3426VC)" {
+test "TableView: DisplayRow → DataRow names ONE record on every path, under a sort where the two spaces differ at every row" {
     // The fixture's premise is asserted, not assumed: an ascending sort of (charlie, alice, bob) moves
     // EVERY row (display 0/1/2 ↔ data 1/2/0), so a path that skipped `sortedRow` — or a `sortedRow`
     // that ignored `perm` — reads a different record at every cursor position, never by coincidence.
@@ -1165,7 +1165,7 @@ test "TableView: sort reorders display rows but caller's data slice is not mutat
     try testing.expectEqualStrings("c", tbl.rows[tbl.sortedRow(.at(2)).index()][0]);
 }
 
-test "TableView: clickHeader recomputes cell focus + row selected for the cursor's NEW data row (01M0F4DCZ finding 1)" {
+test "TableView: clickHeader recomputes cell focus + row selected for the cursor's NEW data row" {
     // Regression from the 01M0DSSXS relocation: clickHeader rebuilds the sort permutation but (pre-fix)
     // never recomputes focus/selection, so a sort left both cues naming the PRE-sort data row until the
     // user next moved the cursor. row_cursor never changes value here (stays 0) — only the mapping
@@ -1196,7 +1196,7 @@ test "TableView: clickHeader recomputes cell focus + row selected for the cursor
     try testing.expect(!kids[2].sem_state.selected);
 }
 
-test "TableView: refreshItemState maps `selected` through sortedRow, not raw row_cursor, under an active sort (01M0F4DCZ finding 2)" {
+test "TableView: refreshItemState maps `selected` through sortedRow, not raw row_cursor, under an active sort" {
     // Pre-existing, adjacent bug: refreshItemState compared `i == self.row_cursor` where `i` is a DATA
     // row index but `row_cursor` is a DISPLAY index (renderFn compares `di == row_cursor`; refreshCellFocus
     // already maps correctly via sortedRow). With an active sort those indices diverge, so the row-level
@@ -1597,7 +1597,7 @@ test "TableView control column: the focused cell (row+col cursor) gets sem_state
     try testing.expect(!tbl.cellButton(.at(0), 1).?.focused); // a non-cursor cell is not
 }
 
-test "TableView control column: cell focus updates at cursor-move with NO render pass (01M0DSSXS)" {
+test "TableView control column: cell focus updates at cursor-move with NO render pass" {
     // The review finding's own regression case: semantic publish now fires from `on_input_settled`, BEFORE
     // the render decision, so `cell.focused` must already be correct the instant the cursor moves — no
     // `layoutAndRender` (or any render/paint call) runs anywhere in this test. Before the fix this could
@@ -1618,7 +1618,7 @@ test "TableView control column: cell focus updates at cursor-move with NO render
     try testing.expect(!tbl.cellButton(.at(0), 1).?.focused); // every other cell in the button column — never lit
 }
 
-test "semanticView: the host_focused gate on a TableView cursor cell RECOMPUTED AT CURSOR-MOVE (01M0DSSXS)" {
+test "semanticView: the host_focused gate on a TableView cursor cell RECOMPUTED AT CURSOR-MOVE" {
     // The fixture the ruling's own test obligation demands: a tree whose `focused` state is recomputed
     // through the control's REAL mechanism, not hand-set once — a fixture that only ever SETS the bit once
     // cannot catch the write-back race finding 01KZTA4B3 documents (a per-frame recompute always wins over
@@ -1785,7 +1785,7 @@ const SortedFixture = struct {
     }
 };
 
-test "TableView control column: Enter fires the cell the CURSOR LIGHTS, under an active sort (01M28J533)" {
+test "TableView control column: Enter fires the cell the CURSOR LIGHTS, under an active sort" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1812,7 +1812,7 @@ test "TableView control column: Enter fires the cell the CURSOR LIGHTS, under an
     try testing.expectEqual(@as(usize, 2), fired);
 }
 
-test "TableView control column: a CELL-mode click lands on the row PAINTED there, under an active sort (01M28J533)" {
+test "TableView control column: a CELL-mode click lands on the row PAINTED there, under an active sort" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();

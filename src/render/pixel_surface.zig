@@ -1942,7 +1942,7 @@ test "CellAdapter: flush rasterizes a cell surface into the pixel buffer" {
     try testing.expectEqual(@as(Rgba, 0x000000), ps.get(15, 7));
 }
 
-test "CellAdapter.flushRegion: a NON-cell-aligned region never writes outside itself (01M0WYPJQ)" {
+test "CellAdapter.flushRegion: a NON-cell-aligned region never writes outside itself" {
     // METAL-FOUND on the 1000HA. `flushRegion` snaps the pixel region OUTWARD to whole cells to decide
     // which cells to CONSULT -- correct -- but used to paint each cell in FULL, so a region whose height
     // is not a multiple of cell_h repainted up to (cell_h - 1) rows BELOW itself. In progman that was the
@@ -1989,7 +1989,7 @@ test "CellAdapter.flushRegion: a NON-cell-aligned region never writes outside it
     }
 }
 
-test "CellAdapter.flushRegion: a region starting mid-cell never writes ABOVE itself (01M0WYPJQ)" {
+test "CellAdapter.flushRegion: a region starting mid-cell never writes ABOVE itself" {
     // The same outward snap applies at the TOP edge (cy_lo = floor), so a region whose origin is not
     // cell-aligned could repaint rows above itself. Paired with the test above so neither edge is
     // covered only in one direction.
