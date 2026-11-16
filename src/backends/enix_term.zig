@@ -123,7 +123,7 @@ pub const Decoder = struct {
                     'B' => .{ .key = Key.down },
                     'C' => .{ .key = Key.right },
                     'D' => .{ .key = Key.left },
-                    // The `~`-terminated family (the kernel's own emissions — src/kernel/input.zig):
+                    // The `~`-terminated family (the kernel's own emissions — src/kernel/drivers/input/input.zig):
                     // PgUp = `ESC[5~`, PgDn = `ESC[6~`. Matched by parameter VALUE (see csi_param).
                     '~' => switch (self.csi_param orelse 0) {
                         5 => .{ .key = Key.pgup },
@@ -238,7 +238,7 @@ test "Decoder: ESC O <final> form, parameterized CSI, and a lone ESC via flush" 
 
 test "Decoder: `~`-family decodes by parameter VALUE — PgUp/PgDn land; F5 (15~) is NOT PgUp; Ctrl-PgUp (5;5~) is swallowed" {
     var d = Decoder{};
-    // PgUp = ESC [ 5 ~ (the kernel's own emission, src/kernel/input.zig).
+    // PgUp = ESC [ 5 ~ (the kernel's own emission, src/kernel/drivers/input/input.zig).
     _ = d.feed(0x1b);
     _ = d.feed('[');
     try testing.expect(d.feed('5') == .pending);
