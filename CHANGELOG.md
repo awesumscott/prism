@@ -4,7 +4,7 @@ The record of completed, verified work in the prism UI toolkit (`annex/prism`). 
 standalone host-tested library, so its gate is **`zig build test` (host unit tests) + the
 `-Dtarget=x86_64-windows-gnu` cross-build**, not the Enix QEMU boot suite. Forward-looking work is
 in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-projections,views}.md` +
-`../../docs/design/subsystems/semantic-ui.md`. The Enix-side *adoption* of prism (DM4 M0: the `prismdemo`/
+`semantic-ui.md`. The Enix-side *adoption* of prism (DM4 M0: the `prismdemo`/
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
@@ -636,7 +636,7 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
   `zig fmt` clean. Also touches Enix-imported code (the semantic wire `user/win/compositor_sem_store.zig`,
   `user/win/progman/core.zig`, and every `RemotePane`/`SemWireReader` consumer decode) — `make build` at
   the Enix repo root AND a `-Dtest=true -Dcompositor=true` compile-only build (the actual wire-consumer
-  surface, not lazily skipped) both verified clean. Design: `../../docs/design/subsystems/semantic-embed.md`
+  surface, not lazily skipped) both verified clean. Design: `semantic-embed.md`
   "The shape".
 
 - **Generated tests reach all 18 frozen controls; every descriptor mirror now comes from the table**
@@ -1594,7 +1594,7 @@ test-hardening delta.
 
 ## prism — author-assigned automation ids on the semantic wire (2026-07-10, `main`)
 Prism gate green (1272 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). The prism half of the
-Enix act-leg text-id ruling (`../../docs/design/subsystems/semantic-ui.md` §Relocation, ruled 2026-07-10 off the
+Enix act-leg text-id ruling (`semantic-ui.md` §Relocation, ruled 2026-07-10 off the
 act-leg gate red-team) — the cross-process act address becomes an author-assigned text id instead of a
 positional ordinal.
 - **`Control.id`** (`src/core/control.zig`): the author-assigned automation id, ≤ **`ID_MAX`=16** bytes;
@@ -1944,7 +1944,7 @@ Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) gr
   the binary `SplitView` did. Why it exists: three equal tiles should be 33/33/33, not the binary tree's
   50/25/25 nested split; drag-move/resize are clean over N-ary peers, fiddly over nested-binary chains.
   `SplitView` stays binary for app use. Adoption (PrismTiling swap + the drag features) is Enix-side work.
-  Design: `../../docs/design/subsystems/tiling-as-prism.md` ("The internal node is N-ary").
+  Design: `tiling-as-prism.md` ("The internal node is N-ary").
 
 ## prism — SplitView: configurable divider width (`divider`, default 1; 0 = adjacent panes) (2026-07-01, `main`)
 Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
@@ -1963,7 +1963,7 @@ Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) gr
 ## prism — WindowLeaf: the opaque-pixel tiling leaf (tiling-as-prism keystone) (2026-07-01, `main`)
 Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
 - **`WindowLeaf` — a geometry-only tiling leaf** (01KWDF1HT, `controls/window_leaf.zig`; exported through
-  the `controls` barrel + `prism.WindowLeaf`). The KEYSTONE of tiling-as-prism (`../../docs/design/subsystems/tiling-as-prism.md`):
+  the `controls` barrel + `prism.WindowLeaf`). The KEYSTONE of tiling-as-prism (`tiling-as-prism.md`):
   the leaf kind that lets a prism control tree drive the WM's tiling geometry for an ARBITRARY program, not
   just a prism-native peer. Where its sibling `RemotePane` embeds a peer's *semantic* projection (useless for
   a program that only blits pixels), `WindowLeaf` carries an OPAQUE window `handle` + an `epoch`, greedily
@@ -2476,7 +2476,7 @@ cross-build green throughout; gallery example unaffected.
 The [[semantic-ui]] arc's sequencing ("prove it as a standalone Zig cell-backend TUI library first, then
 adopt into Enix as the display-server DM4 GUI + automation-tree foundation") starts landing as real code.
 Lives at `annex/prism/` (`annex/` = Enix's home for standalone in-between projects); own `build.zig`, host-
-tested, needs Zig 0.16, route the WSL cache to `/tmp`. Design + rationale: `docs/design/subsystems/semantic-ui.md`.
+tested, needs Zig 0.16, route the WSL cache to `/tmp`. Design + rationale: `semantic-ui.md`.
 - **Slice 1 — the layout keystone.** `Surface` (a cell buffer) + the `Control` Measure/Arrange/render
   vtable protocol + `StackPanel`/`TextBlock` + render-to-cells.
 - **Slice 2 — the dynamic loop.** `Signal(T)` with the ruled **explicit bind-time deps** + three-level
@@ -2680,7 +2680,7 @@ marker — printed only after the full prism layout+render path ran in ring 3 wi
 suite is **259 ok / 0 not-ok (1..259), gate PASS**; the rendered UI (framed title, `[ Run ]` button,
 `[x] ready` checkbox, half-filled `█/░` progress bar) lands in serial as visible proof. M0 = static
 render done; M1 (route the Surface through `presentVgaText`/framebuffer), M2 (cap-gated `semanticView`
-over the window protocol) follow. (`docs/design/subsystems/display-server.md` DM4.)
+over the window protocol) follow. (`display-server.md` DM4.)
 (17) **prism wave 5 — theming deepening + interactive terminal demos.** Four preset themes
 (`default` black/green, `light`, `high_contrast` accessibility, `classic` Win9x) + `presetByName`;
 the carried-but-unused tokens now consumed — `bevel_light`/`bevel_dark` drive raised/recessed

@@ -5,7 +5,7 @@ bit leaves the wire `State`"), and the visual consumption point's own dedicated 
 landed in `annex/prism`, with their paired host-unit tests (`zig build test` + the
 `-Dtarget=x86_64-windows-gnu` cross-build; tracker 01KZTV1BY closed the last of these, 2026-08-15).
 Companion to `rendering-projections.md` (the render projections that consume the second factor) and
-`../../../docs/design/subsystems/semantic-ui.md` (the Enix-side thesis that owns the `State` vocabulary
+`semantic-ui.md` (the Enix-side thesis that owns the `State` vocabulary
 and the cross-process publish seam).
 
 ## The problem
@@ -75,7 +75,7 @@ allowed exactly where forgetting is safe.
 
 ### The forest (what floats above the tree)
 
-The semantic face includes the tree's open overlay entries (`../../../docs/design/subsystems/semantic-ui.md`
+The semantic face includes the tree's open overlay entries (`semantic-ui.md`
 "What floats above the tree"), so a tree has several sub-roots — the base, then each entry — but one
 keyboard route: the key owner (`OverlayLayer.keyOwner`, the topmost entry with an `on_key`) when there is
 one, else the base's `FocusRing`. A control is its tree's focus target only inside the sub-root the keys

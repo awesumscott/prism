@@ -4,7 +4,7 @@
 Linux, over a real Linux pty, and in native USER32 mode on Windows (`prism_c.dll` via WSL interop);
 evidence in `CHANGELOG.md`. Windows *console* mode is unexercised (no console over bare WSL interop;
 tracked). Companion to `rendering-projections.md` (the projections the ABI drives) and
-`../../../docs/design/subsystems/semantic-ui.md` (the semantic face the ABI must carry across). The
+`semantic-ui.md` (the semantic face the ABI must carry across). The
 contract itself is `../include/prism_c.h`; this doc is the *why* of its shape.
 
 ## Problem

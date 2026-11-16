@@ -1,6 +1,6 @@
 //! core — the substrate every control builds on (sub-barrel). Geometry, the cell `Surface`, the
 //! Measure/Arrange/render `Control` protocol (with the cap-shaped semantic face), and `FixedBuf`. No
-//! control depends on another; controls depend on this. See `docs/design/subsystems/semantic-ui.md`.
+//! control depends on another; controls depend on this. See `semantic-ui.md`.
 
 const geometry = @import("geometry.zig");
 pub const Size = geometry.Size;

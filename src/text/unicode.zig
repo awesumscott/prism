@@ -1,7 +1,7 @@
 //! Unicode width + grapheme segmentation — THE SEAM. Everything downstream (Measure, render, the
 //! ANSI diff) consumes grapheme *clusters* via `GraphemeIterator` and their column width via
 //! `clusterWidth`/`charWidth`, never raw codepoints. That is the whole point of slice 5's text-measure
-//! floor (`docs/design/subsystems/semantic-ui.md`): the *representation* (a cell holds a cluster — see prism.zig)
+//! floor (`semantic-ui.md`): the *representation* (a cell holds a cluster — see prism.zig)
 //! is the expensive-to-retrofit decision; the *algorithm + data* behind this interface is swappable, so
 //! we can grow it to full UAX-#29 / drop in a Unicode lib later WITHOUT touching the cell grid.
 //!

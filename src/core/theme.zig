@@ -1,13 +1,13 @@
 //! `Theme` — appearance as a user-held contract: a function from semantic role/token to rendering
 //! tokens. Held PER-WINDOW (carried on `Surface`, not shipped by each control), so one theme governs a
-//! whole tree and the user — not the app or the toolkit — owns appearance. See `docs/design/subsystems/theming.md`.
+//! whole tree and the user — not the app or the toolkit — owns appearance. See `theming.md`.
 //!
 //! Independent lifetime is the load-bearing property (themes outlive toolkits outlive apps), so the
 //! token vocabulary is deliberately NARROW and versionable from its first draft: start with exactly the
 //! roles the controls implement, grow by recurrence. The cell backend resolves COLORS now; the pixel/
 //! native backend reads `Theme.pixel` (a `?PixelMetrics`) alongside the cell tokens — both modes are
 //! first-class, both always present in a `Theme`; `pixel = null` means cell-only (the default for all
-//! existing themes). See `docs/design/subsystems/theming.md` and `rendering-projections.md §The native-widget arc`.
+//! existing themes). See `theming.md` and `rendering-projections.md §The native-widget arc`.
 
 const cell = @import("cell.zig");
 const Color = cell.Color;

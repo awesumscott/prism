@@ -1,5 +1,5 @@
 //! prism — a capability-shaped UI tree in Zig (one tree, three projections: cell/pixel render + a
-//! semantic face). See `docs/design/subsystems/semantic-ui.md` for the design.
+//! semantic face). See `semantic-ui.md` for the design.
 //!
 //! THIS is the root BARREL: it re-exports the flat public API. The library is organized by subsystem,
 //! one directory each (so it grows control-by-control without this file churning); dependencies point
