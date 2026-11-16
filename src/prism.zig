@@ -66,7 +66,7 @@ pub const default_theme = core.default_theme; // the ruled black/green hacker id
 pub const ChromeGeometry = core.ChromeGeometry; // shared compositor bar geometry (bar_h + glyph pad)
 pub const default_chrome_geometry = core.default_chrome_geometry; // bar_h=20, pad=2
 // Chrome bar LAYOUT — the convergence: the ✕/tab/title regions computed once from ChromeGeometry,
-// consumed by user/theme.zig's renderBar/renderTabs (the compositor's SSD chrome) so the geometry
+// consumed by user/lib/theme.zig's renderBar/renderTabs (the compositor's SSD chrome) so the geometry
 // decisions live in prism, not in raw cell-count math (the second consumer of the geometry contract).
 pub const BarLayout = core.BarLayout; // single-window bar regions (close button + title origin)
 pub const barLayout = core.barLayout; // (ChromeGeometry, width) → BarLayout

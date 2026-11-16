@@ -942,7 +942,7 @@ pub const Tree = struct {
     /// The `CellAdapter`'s cell buffer — the fallback rasterizer's target for a node with no `paint`
     /// body. Deliberately never RENDERED into: the pixel seam arranges on the PIXEL `LayoutContext`, so
     /// a cell render would write at pixel-indexed cell coordinates (the mispositioned-cell bug the Enix
-    /// native path was fixed for; `user/prism_windowed.zig`'s `arrange`). Kept CLEARED, so a paintless
+    /// native path was fixed for; `user/lib/prism_windowed.zig`'s `arrange`). Kept CLEARED, so a paintless
     /// region resolves to the theme background rather than to garbage.
     px_cells: ?prism.Surface = null,
     /// The pixel seam's own scheduler + arranged area (PIXEL units) and root handle. Separate from the
@@ -1627,7 +1627,7 @@ pub export fn prism_tree_key(t: ?*PrismTree, key: u32, out_consumed: ?*u8) callc
 // buffer for the host's own blit, and `prism_tree_pointer` routes the host's own pointer device.
 //
 // The pixel projection is `render/pixel_surface.zig`'s `paintSurface` recursion — the SAME one Enix's
-// `user/prism_windowed.zig` presents through — driven exactly as that (metal-proven) caller drives it:
+// `user/lib/prism_windowed.zig` presents through — driven exactly as that (metal-proven) caller drives it:
 // `setNativePaintAll` opts the tree in, the measure/arrange runs on the PIXEL `LayoutContext`
 // (`layoutContextNative`, so a control measures at its true bevel+pad-inclusive native height), and the
 // CellAdapter's cell buffer stays CLEARED so a paintless container resolves to the theme background

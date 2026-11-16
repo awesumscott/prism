@@ -28,7 +28,7 @@ pub const default_theme = &theme.default;
 pub const ChromeGeometry = theme.ChromeGeometry;
 pub const default_chrome_geometry = theme.default_chrome_geometry;
 // The chrome bar LAYOUT calculators — the convergence point: where the ✕/tab/title regions are,
-// computed once from ChromeGeometry and shared by user/theme.zig's renderers + the compositor.
+// computed once from ChromeGeometry and shared by user/lib/theme.zig's renderers + the compositor.
 pub const BarLayout = theme.BarLayout;
 pub const barLayout = theme.barLayout;
 pub const TabBox = theme.TabBox;

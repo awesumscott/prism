@@ -586,7 +586,7 @@ all": a host that owns a window owns a mouse, and had nowhere to send it.
 
 So the pixel projection that already exists in the library — `render/pixel_surface.zig`'s
 `paintSurface` recursion, the truecolor `PixelSurface` + `PixelPainter` + theme-resolved native-widget
-look that Enix's own `user/prism_windowed.zig` presents through — gets the §9 treatment:
+look that Enix's own `user/lib/prism_windowed.zig` presents through — gets the §9 treatment:
 
 - `prism_tree_layout_px(t, root, w, h, theme)` measures + arranges at **pixel** extent and paints into a
   tree-owned `PixelSurface`; a size change reallocates and forces a full repaint, exactly as

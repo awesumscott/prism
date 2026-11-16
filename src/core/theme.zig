@@ -35,7 +35,7 @@ pub const Density = struct {
 };
 
 /// Chrome geometry — the pixel dimensions of a compositor title bar (the SSD bar drawn by
-/// `user/theme.zig`'s `renderBar`/`renderTabs`, and the owning-mode CSD bar in `chrome.zig`).
+/// `user/lib/theme.zig`'s `renderBar`/`renderTabs`, and the owning-mode CSD bar in `chrome.zig`).
 /// Kept here so both consumers — the compositor's pixel bar renderer AND any prism pixel-
 /// projection that needs to reserve bar headroom — share ONE authoritative constant set
 /// (the `earn-binding-status` geometry contract with two consumers). A host-unit test in each
@@ -51,7 +51,7 @@ pub const ChromeGeometry = struct {
 pub const default_chrome_geometry: ChromeGeometry = .{ .bar_h = 20, .pad = 2 };
 
 // ── chrome bar LAYOUT (the convergence: where the regions are, computed in ONE place) ─────────────
-// The chrome-convergence point. `user/theme.zig`'s `renderBar`/`renderBarH`/`renderTabs` (the SSD
+// The chrome-convergence point. `user/lib/theme.zig`'s `renderBar`/`renderBarH`/`renderTabs` (the SSD
 // title bar + tab strip the compositor draws) and the owning-mode CSD bar in `chrome.zig` USED to
 // hand-roll their region maths from raw constants (`xbtn_x0 = w - bar_h`, `tab_w = area/ntabs`,
 // `gx0 = pad + 1`). That math is now derived HERE, from `ChromeGeometry`, so the geometry decisions —
