@@ -352,7 +352,7 @@ test "DatePicker: children() returns the embedded calendar control" {
     try testing.expectEqual(&dp.calendar.control, ch[0]);
 }
 
-test "DatePicker: its OWN node carries the typed date, live, over the wire (01M28M28Q ruling via 01M28T85G)" {
+test "DatePicker: its OWN node carries the typed date, live, over the wire" {
     const semantic = @import("../semantic/semantic.zig");
     var dp = DatePicker.init(2026, 9, 11);
     var wire = semantic.SemanticWire{};

@@ -417,7 +417,7 @@ fn buildAccordionInADeadFrame(secs: []Section) Accordion {
     return Accordion.init(secs, false);
 }
 
-test "Accordion: a by-value init()'d accordion MOVED to its final home is the one a header key invalidates (01M28T85G BUG 6 audit)" {
+test "Accordion: a by-value init()'d accordion MOVED to its final home is the one a header key invalidates" {
     var c1 = TextBlock.init("body");
     var secs = [_]Section{.{ .title = "S1", .content = &c1.control }};
     var acc = buildAccordionInADeadFrame(&secs);

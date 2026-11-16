@@ -118,7 +118,7 @@ fn tabHandler(_: *Control, key: u21) bool {
     return key == '\t' and tab_takes;
 }
 
-test "FocusRing: a focused control that wants_tab gets Tab first; declining it lets focus move (01M28T85G RISK 14)" {
+test "FocusRing: a focused control that wants_tab gets Tab first; declining it lets focus move" {
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
     a.control.on_key = tabHandler;

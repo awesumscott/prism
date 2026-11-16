@@ -209,7 +209,7 @@ test "Tooltip: role = .label, not interactive" {
     try testing.expectEqual(@as(usize, 0), tip.control.vtable.children(&tip.control).len);
 }
 
-test "Tooltip a11y: semanticName tracks an in-place `.text` rewrite with no render pass in between (01M296F5M)" {
+test "Tooltip a11y: semanticName tracks an in-place `.text` rewrite with no render pass in between" {
     // A hard-coded stub (name fixed at construction) would pass the FIRST assertion and fail the
     // second: the whole point of deriving from `text` is that a live Tooltip is reused and re-texted
     // for a new hovered target with no setter to also touch a stale `name` copy.

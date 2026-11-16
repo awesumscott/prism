@@ -348,7 +348,7 @@ test "Stepper: signal binding — sig.set drives step, invalidates control" {
     try testing.expectEqual(@as(usize, 2), st.currentStep());
 }
 
-test "Stepper: semanticValue publishes the current step, and setCurrent/signal-set is visible with NO render pass in between (01M28M28Q)" {
+test "Stepper: semanticValue publishes the current step, and setCurrent/signal-set is visible with NO render pass in between" {
     var st = Stepper.init(4, 0);
     st.setCurrent(1);
     // Direct vtable call — no measure/arrange/render anywhere in this test.

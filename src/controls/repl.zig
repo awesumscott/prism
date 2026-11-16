@@ -676,7 +676,7 @@ test "Repl: render delegates to Console (ascii7 mode)" {
     try testing.expectEqualStrings("x", s.at(2, 4).glyph());
 }
 
-test "Repl: a `.visual` invalidate fired directly on the embedded Console bubbles to the outer control (01KZZ6HWJ)" {
+test "Repl: a `.visual` invalidate fired directly on the embedded Console bubbles to the outer control" {
     // The children()-hiding-composite gap: Console has no Signal bindings of its own today (every
     // existing mutation site routes through a Repl wrapper method that ALSO invalidates the outer
     // control), so this simulates what a live Signal bound directly to the embedded child would do —
@@ -693,7 +693,7 @@ test "Repl: a `.visual` invalidate fired directly on the embedded Console bubble
     try testing.expect(r.control.needs_render); // bubbled up the newly-wired parent spine
 }
 
-test "Repl: typing a character (no Enter) marks the outer control dirty (01KZZ6HWJ)" {
+test "Repl: typing a character (no Enter) marks the outer control dirty" {
     // Console's `inputInsert` (driven by Repl's onKey delegation for an ordinary printable key) invalidates
     // ONLY `console.control` — Repl's onKey delegates directly with no wrapping `self.control.invalidate`.
     // Before the parent-spine fix this left the outer Repl's `needs_render` false until Enter (or another
@@ -813,7 +813,7 @@ fn tooManyCandidatesFn(_: *Control, prefix: []const u8, _: ?*anyopaque) ?[]const
     return &too_many_candidates;
 }
 
-test "Repl popup seam: an over-long candidate list is refused whole -- never a silently face-truncated popup (01M296F5M)" {
+test "Repl popup seam: an over-long candidate list is refused whole -- never a silently face-truncated popup" {
     var r = TestRepl.init();
     var popup = CompletionPopup.init(&.{});
     var layer = OverlayLayer{};
@@ -957,7 +957,7 @@ fn unwiringCandidatesFn(c: *Control, _: []const u8, _: ?*anyopaque) ?[]const []c
     return &popup_test_candidates;
 }
 
-test "Repl popup seam: an on_candidates hook that unwires the seam re-entrantly does not crash the Tab (01M28T85G BUG 4) [crash-red]" {
+test "Repl popup seam: an on_candidates hook that unwires the seam re-entrantly does not crash the Tab [crash-red]" {
     var r = TestRepl.init();
     var popup = CompletionPopup.init(&popup_test_candidates);
     var layer = OverlayLayer{};

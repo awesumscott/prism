@@ -987,7 +987,7 @@ test "TextInput: out_sig write-through fires on edit" {
     try testing.expectEqualStrings("", sig.get());
 }
 
-test "TextInput: out_sig notifies on a SAME-LENGTH edit that changes content (01M1T5HZV item 1, BUG mirroring cabi's BUG-1)" {
+test "TextInput: out_sig notifies on a SAME-LENGTH edit that changes content" {
     // Replacing a selection with different text of the SAME width is exactly "same length, different
     // content": the buffer is mutated in place before notifyChange runs, so a naive `sig.set` (once
     // `sig.value` aliases `self.buf`) would compare the new bytes against themselves and never notify.

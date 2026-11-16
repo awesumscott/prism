@@ -948,7 +948,7 @@ test "SemanticWire id gate: an oversize id is dropped whole (never truncated) an
     try testing.expect(ok_rd.next() != null);
 }
 
-test "SemanticWire version byte: a reader FAILS CLOSED on any layout it doesn't know -- older, newer, or no version at all (01M28T85G RISK 12)" {
+test "SemanticWire version byte: a reader FAILS CLOSED on any layout it doesn't know -- older, newer, or no version at all" {
     var b = TextBlock.init("Run");
     b.control.role = .button;
     b.control.name = "Run";
@@ -1241,7 +1241,7 @@ test "streamWellFormed: an unclosed open, a stray close, a role-mismatched close
     try testing.expect(!streamWellFormed(trail[0 .. n + 1]));
 }
 
-test "streamWellFormed: a stream one wire-shape BEHIND is refused, not misparsed (01M28SJNJ, 01M28T85G)" {
+test "streamWellFormed: a stream one wire-shape BEHIND is refused, not misparsed" {
     // The SAME lone "Run" button in every past layout. None carries the version byte, so each is refused
     // at byte 1 (`bad_version`) before a single event decodes.
     // pre-value: [id…][verb_count][verb…], no value, no value_tag.

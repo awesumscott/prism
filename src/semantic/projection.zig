@@ -913,7 +913,7 @@ test "forest: READ and INVOKE address the same forest — every emitted ordinal 
     try testing.expectEqual(&f.menu.control, resolveById(&f.base.control, &f.layer, .{ .held = &.{OWNER_CAP} }, "menu").?);
 }
 
-test "semanticView: a Tooltip's emitted name is `vtable.semanticName`'s LIVE `.text`, not a baked-in copy (01M296F5M)" {
+test "semanticView: a Tooltip's emitted name is `vtable.semanticName`'s LIVE `.text`, not a baked-in copy" {
     var tip = Tooltip.init("first target");
     var t1 = SemanticText{};
     semanticView(&tip.control, .{ .host_focused = true, .overlay = null }, &t1);

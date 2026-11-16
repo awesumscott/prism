@@ -542,7 +542,7 @@ test "TabControl: children() returns tab stubs + the selected page" {
     try testing.expectEqual(&b.control, kids1[2]); // now page B at the last slot
 }
 
-test "TabControl: after the first paint an untouched tree is IDLE -- re-derived tab stubs are born clean (01M28T85G BUG 6 audit)" {
+test "TabControl: after the first paint an untouched tree is IDLE -- re-derived tab stubs are born clean" {
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
     var tc = TabControl.init(&.{
@@ -802,7 +802,7 @@ test "TabControl native paint: a raised tab STRIP + page panel frame are drawn (
     try testing.expectEqual(rgbaOf(.cyan), ps.get(0, strip_h + 8)); // page frame left edge = lit bevel
 }
 
-test "TabControl native paint: the painted page panel matches arrangeFn's page rect for a NON-TRIVIAL frame_pad (01M0XH5MX regression)" {
+test "TabControl native paint: the painted page panel matches arrangeFn's page rect for a NON-TRIVIAL frame_pad" {
     // Pins the fix: `arrangeFn` and `paintFn` used to compute the page rect two different ways
     // (arrange subtracted frame_pad from the page height; paint didn't, and re-derived strip_h
     // independently instead of reading the stored value). frame_pad MUST be non-zero here — a
@@ -969,7 +969,7 @@ test "TabControl: tabAt maps a strip hit to its tab; page area and off-strip ret
     try testing.expectEqual(@as(?usize, null), tc.tabAt(1, 1)); // the page area, below the strip
 }
 
-test "TabControl: tabAt reaches the bottom control_pad band under a pixel context (01M0XH5MX silent fix)" {
+test "TabControl: tabAt reaches the bottom control_pad band under a pixel context" {
     // Before 01M0XH5MX, `measureFn` stored `strip_h = line_height` even in a pixel projection, while
     // `paintFn` independently drew a strip `line_height + control_pad` tall — so `tabAt` (which reads
     // the stored `strip_h`) missed the bottom `control_pad` rows of every painted tab: clicks there fell

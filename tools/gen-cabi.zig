@@ -2880,7 +2880,7 @@ test "emitZigCtor: mechanical .signal validates before construction, subscribes 
     try std.testing.expect(ctor_at < subscribe_at);
 }
 
-test "emitZigCtor: the ctor-time subscribe narrows through bodyOf, never an unproven node.body access (01M2F8E5X)" {
+test "emitZigCtor: the ctor-time subscribe narrows through bodyOf, never an unproven node.body access" {
     const alloc = std.testing.allocator;
     var buf = Buf.empty;
     defer buf.deinit(alloc);

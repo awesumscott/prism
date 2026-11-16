@@ -1040,7 +1040,7 @@ test "TextArea: out_sig not set → no crash on edit" {
     try testing.expectEqualStrings("Z", ta.lineSlice(0));
 }
 
-test "TextArea: out_sig notifies on a SAME-LENGTH edit that changes content (01M1T5HZV item 1, BUG mirroring cabi's BUG-1)" {
+test "TextArea: out_sig notifies on a SAME-LENGTH edit that changes content" {
     // appendLine's drop-oldest-at-capacity shifts every line but keeps the SAME total serialized
     // length when every line is the same width -- exactly the "same length, different content" shape
     // that a `sig.value`/`sig_buf` aliasing bug would silently swallow. Revert-proof: without the fix,
