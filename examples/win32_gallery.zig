@@ -1,7 +1,7 @@
 //! Example: the control gallery rendered as NATIVE win32 widgets (`zig build run-win32_gallery`,
 //! Windows targets only). A thin HOST over the SHARED, platform-free **gallery scene**
 //! (`prism.gallery.GalleryScene`) — the SAME 49-control, 8-page tree the Enix DualMode host
-//! (`user/prismdemo.zig`) presents. This file just `init`s the scene and hands `scene.root()` to the
+//! (`user/win/prismdemo.zig`) presents. This file just `init`s the scene and hands `scene.root()` to the
 //! win32 native `Window`; the win32 backend realizes each leaf as its native widget (button → BUTTON,
 //! combo → COMBOBOX, tree → SysTreeView32, tabs → SysTabControl32, …) and owner-draws the composites.
 //!

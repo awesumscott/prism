@@ -5,7 +5,7 @@
 //! to it). It imports ONLY `prism` — no backend — so it builds + host-tests anywhere and renders to
 //! ANY projection unchanged. This is the MVVM showcase (a smaller, reactive control set); the breadth
 //! showcase (49 controls, static/non-VM by design) is `prism.gallery.GalleryScene`
-//! (`src/gallery/gallery.zig`), hosted by `win32_gallery.zig` and Enix's `user/prismdemo.zig`. THIS
+//! (`src/gallery/gallery.zig`), hosted by `win32_gallery.zig` and Enix's `user/win/prismdemo.zig`. THIS
 //! View's thin hosts are `cell_gallery.zig` and `fb_gallery.zig`; `live_gallery.zig` imports THIS
 //! `GalleryVM` (below) behind its own View + a hand-rolled interactive-TTY loop.
 //!

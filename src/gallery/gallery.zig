@@ -2,7 +2,7 @@
 //!
 //! All 49 prism controls (accordion … tree_view) on 8 labeled TabControl pages, wired ONCE into a
 //! projection-agnostic Control tree that renders to ANY backend: the Enix DualMode windowed present
-//! (`user/prismdemo.zig`), the native win32 widgets (`examples/win32_gallery.zig`), or a headless cell
+//! (`user/win/prismdemo.zig`), the native win32 widgets (`examples/win32_gallery.zig`), or a headless cell
 //! Surface (host tests). It imports ONLY prism (via the barrel, relative path — the library's own
 //! subsystems reach the flat API this way; a user program reaches it through the `prism` module) — no
 //! ulib/window/backend — so it builds + host-tests anywhere.

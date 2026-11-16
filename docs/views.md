@@ -187,7 +187,7 @@ landed record.)
   always app-authored.
 - **Sequencing** — the View *pattern* is landed and proven (the `-Dlive` demo is built as a
   `DashboardView`/`DashboardVM`, no `g_*` globals). The first real Enix consumer is **progman**
-  (`user/progman/`): `ProgmanVM` + `LaunchPaneView`/`ProcessesPaneView`, retained trees, commands via
+  (`user/win/progman/`): `ProgmanVM` + `LaunchPaneView`/`ProcessesPaneView`, retained trees, commands via
   `Control.ctx` — the reference for breaking an app's grown subtree out into a View. Remaining: a
   `View.deinit`/swap convenience and the generic-View shape, each when a consumer forces it.
 - **`TableView` control columns (a `DataGridViewButtonColumn` equivalent)** — `[candidate]`, forced by its
