@@ -385,6 +385,29 @@ pub fn build(b: *std.Build) void {
     const win32_verify_install = b.addInstallArtifact(win32_verify_test, .{
         .dest_dir = .{ .override = .{ .custom = "win32-verify" } },
     });
+    // ── wasm32 library cross-build check ─────────────────────────────────────────────────────────────
+    // Compiles the prism LIBRARY module (never the examples/backends: std.Io.Threaded, reached by their
+    // default log/panic paths, does not build for wasm) for wasm32-freestanding, where pointers are 4
+    // bytes. Run by scripts/prism-gate.sh beside the x86_64-windows-gnu cross-build.
+    const wasm32_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
+    const wasm32_prism = b.createModule(.{
+        .root_source_file = b.path("src/prism.zig"),
+        .target = wasm32_target,
+        .optimize = optimize,
+    });
+    wasm32_prism.addImport("prism_canary", disarmedCanary(b));
+    const wasm32_root = b.createModule(.{
+        .root_source_file = b.path("src/wasm32_check.zig"),
+        .target = wasm32_target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = wasm32_prism }},
+    });
+    const wasm32_obj = b.addObject(.{ .name = "prism-wasm32-check", .root_module = wasm32_root });
+    b.step(
+        "check-wasm32",
+        "Cross-compile the prism library module for wasm32-freestanding (regression check; no output installed)",
+    ).dependOn(&wasm32_obj.step);
+
     b.step(
         "build-win32-verify",
         "Cross-compile the win32 GUESS-LIST verify probe (x86_64-windows-gnu test binary) to zig-out/win32-verify/ — run the emitted exe on real Windows to see PASS/FAIL",
