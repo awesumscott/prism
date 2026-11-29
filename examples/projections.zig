@@ -40,7 +40,7 @@ pub fn main() !void {
 
     _ = sched.frame(&front, area); // first frame: the tree starts dirty ⇒ lays out + paints
     std.debug.print("one tree → cell render (Border ▸ StackPanel ▸ Grid; Button + Unicode clusters):\n", .{});
-    front.dumpPlain();
+    dump(&front);
 
     // ── projection 1b: a reactive change → the minimal ANSI diff; then an idle frame is skipped ──────
     a.status.set("status: 3 windows · 1 agent attached"); // changing the bound signal invalidates v_status
@@ -83,5 +83,15 @@ pub fn main() !void {
     // the toggle invalidated the checkbox ⇒ re-render the tree (the box flips to [x] in place).
     std.debug.print("\nre-render after the agent's edits (status + the checkbox flip):\n", .{});
     _ = sched.frame(&front, area);
-    front.dumpPlain();
+    dump(&front);
+}
+
+/// Prints a surface's plain dump to stderr (the example's verifiable output).
+fn dump(s: *const prism.Surface) void {
+    var buf: [256]u8 = undefined;
+    const stderr = std.debug.lockStderr(&buf);
+    defer std.debug.unlockStderr();
+    const w = &stderr.file_writer.interface;
+    s.dumpPlain(w) catch return;
+    w.flush() catch return;
 }

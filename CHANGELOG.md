@@ -16,7 +16,10 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
   New `zig build check-wasm32` cross-compiles the library module (`src/wasm32_check.zig` forces
   analysis of its declarations) for wasm32-freestanding; `scripts/prism-gate.sh` runs it as a third
   leg beside the x86_64-windows-gnu cross-build. Examples/backends stay out of scope (std.Io.Threaded
-  does not build for wasm). Not verified by the authoring lane (lanes do not build); owed to the orchestrator.
+  does not build for wasm). `Surface.dumpPlain` now takes a `*std.Io.Writer` instead of printing
+  through `std.debug` (whose stderr path does not compile for wasm32); the two examples that call it
+  lock stderr themselves. Verified: host 1756/1756, windows-gnu and wasm32 cross-builds clean; with
+  `align(8)` removed `check-wasm32` goes red on the 12 `@fieldParentPtr` sites.
 
 ## 2026-09-22
 

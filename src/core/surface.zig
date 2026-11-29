@@ -67,8 +67,9 @@ pub const Surface = struct {
     /// Dump the surface row-by-row, bracketed so the laid-out width is visible (the verifiable demo
     /// output). Emits each cell's actual cluster bytes — a UTF-8 terminal renders wide glyphs at their
     /// two columns — and skips continuation cells (their glyph belongs to the wide cell on their left).
-    /// Control bytes are shown as '?'.
-    pub fn dumpPlain(self: *const Surface) void {
+    /// Control bytes are shown as '?'. Writes to `w` rather than stderr so the library stays free of
+    /// OS IO (std.debug's stderr path does not compile for wasm32); the caller flushes.
+    pub fn dumpPlain(self: *const Surface, w: *std.Io.Writer) std.Io.Writer.Error!void {
         var y: u16 = 0;
         while (y < self.h) : (y += 1) {
             var buf: [2048]u8 = undefined;
@@ -86,7 +87,7 @@ pub const Surface = struct {
                     n += g.len;
                 }
             }
-            std.debug.print("|{s}|\n", .{buf[0..n]});
+            try w.print("|{s}|\n", .{buf[0..n]});
         }
     }
 };

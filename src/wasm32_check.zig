@@ -10,8 +10,8 @@ fn refAll(comptime T: type, comptime depth: usize) void {
         else => return,
     }
     inline for (comptime declsOf(T)) |name| {
-        const v = @field(T, name);
-        if (@TypeOf(v) == type) refAll(v, depth - 1) else _ = &v;
+        // Not bound to a `const`: a `pub var` has no comptime value, but its address and type do.
+        if (@TypeOf(@field(T, name)) == type) refAll(@field(T, name), depth - 1) else _ = &@field(T, name);
     }
 }
 
