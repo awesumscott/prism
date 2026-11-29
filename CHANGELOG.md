@@ -8,6 +8,19 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## 2026-11-29
+
+- **prism compiles for wasm32** (01M8MSAQQ). `Control.vtable` is now `align(8)`, so `Control` is
+  8-aligned on every target and `@fieldParentPtr` from a `*Control` is valid for parents holding
+  8-byte fields where pointers are 4 bytes (it failed 12 sites in `scroll_viewer.zig`/`text_area.zig`).
+  New `zig build check-wasm32` cross-compiles the library module (`src/wasm32_check.zig` forces
+  analysis of its declarations) for wasm32-freestanding; `scripts/prism-gate.sh` runs it as a third
+  leg beside the x86_64-windows-gnu cross-build. Examples/backends stay out of scope (std.Io.Threaded
+  does not build for wasm). `Surface.dumpPlain` now takes a `*std.Io.Writer` instead of printing
+  through `std.debug` (whose stderr path does not compile for wasm32); the two examples that call it
+  lock stderr themselves. Verified: host 1756/1756, windows-gnu and wasm32 cross-builds clean; with
+  `align(8)` removed `check-wasm32` goes red on the 12 `@fieldParentPtr` sites.
+
 ## 2026-09-22
 
 - **`src/prism.zig`'s root carries the Enix no-prism-linked canary** (01M3426SR, Enix

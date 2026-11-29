@@ -278,7 +278,9 @@ pub const CapSet = struct {
 pub const Invalidation = enum { measure, arrange, visual };
 
 pub const Control = struct {
-    vtable: *const VTable,
+    // `align(8)` keeps Control at least as aligned as any parent control struct (which may hold 8-byte
+    // fields), so `@fieldParentPtr` from a `*Control` is valid where pointers are 4 bytes (wasm32).
+    vtable: *const VTable align(8),
     desired: Size = .{},
     rect: Rect = .{},
     // Dirty flags consumed by the frame loop (start dirty so the first frame lays out + paints).

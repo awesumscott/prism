@@ -63,7 +63,8 @@ examples/     standalone programs (each its own exe + `zig build run-<name>`):
 
 Builds for Linux, macOS, and Windows from one tree — the library is platform-free, so only the
 `backends/` terminal struct differs per OS (comptime-selected by `@import("builtin").os.tag`). Zig
-cross-compiles, e.g. `zig build -Dtarget=x86_64-windows-gnu`. Enix presents via the display server
+cross-compiles, e.g. `zig build -Dtarget=x86_64-windows-gnu`. The library module alone also builds
+for `wasm32-freestanding` (`zig build check-wasm32`). Enix presents via the display server
 (future) or the VGA text-mode core (`render/vga_text.zig`, host-tested).
 
 The `-Dlive` demo is **confirmed running on Linux, macOS, and Windows** (2026-06-19; Windows in both
