@@ -60,6 +60,10 @@ pub fn build(b: *std.Build) void {
     // imports `prism_win32` only on Windows targets (the win32 module body `@compileError`s elsewhere; the
     // `@import` inside `run_app.zig` is comptime-gated to match, so a non-Windows build never reaches it).
     const is_windows = target.result.os.tag == .windows;
+    // wasm has no host TTY: `prism_terminal` (hence `prism_app`, which imports it) `@compileError`s there,
+    // and `prism_c` needs libc. Skip installing everything that reaches either; the prism-only examples
+    // (headless projections) still build.
+    const is_wasm = target.result.cpu.arch.isWasm();
     const app_imports: []const std.Build.Module.Import = if (is_windows) &.{
         .{ .name = "prism", .module = prism },
         .{ .name = "prism_terminal", .module = prism_terminal },
@@ -134,9 +138,9 @@ pub fn build(b: *std.Build) void {
         prism_c.linkSystemLibrary("comctl32", .{});
         prism_c.addWin32ResourceFile(.{ .file = b.path("examples/win32.rc") });
     }
-    b.installArtifact(prism_c_lib); // installed by default (libprism_c.so / prism_c.dll)
+    if (!is_wasm) b.installArtifact(prism_c_lib); // installed by default (libprism_c.so / prism_c.dll)
     const cabi_step = b.step("cabi", "Build the prism C ABI shared library (libprism_c.so / prism_c.dll)");
-    cabi_step.dependOn(&b.addInstallArtifact(prism_c_lib, .{}).step);
+    if (!is_wasm) cabi_step.dependOn(&b.addInstallArtifact(prism_c_lib, .{}).step);
 
     // ── the one-table generator (c-abi.md §12, tracker 01M1SKSW98) — ALWAYS built for the HOST (it runs
     // during the build, never on the target), regardless of `-Dtarget` ─────────────────────────────────
@@ -197,7 +201,9 @@ pub fn build(b: *std.Build) void {
     inline for (examples) |ex| {
         // The Win32 example links USER32, so build it only for Windows targets (runtime os check ⇒
         // guard the body, not `continue`, which would be comptime control flow in an inline for).
-        if (!ex.win32 or target.result.os.tag == .windows) {
+        // Terminal-runtime examples (`terminal`, and `app` via prism_app) do not build for wasm.
+        const wasm_skip = is_wasm and (ex.terminal or ex.app);
+        if ((!ex.win32 or target.result.os.tag == .windows) and !wasm_skip) {
             var imports: []const std.Build.Module.Import = &.{.{ .name = "prism", .module = prism }};
             if (ex.terminal) imports = &.{
                 .{ .name = "prism", .module = prism },

@@ -8,6 +8,16 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 `../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
+## 2026-11-30
+
+- **wasm targets: clear terminal-backend error, `zig build -Dtarget=wasm32-wasi` path** (01M8NEWYS).
+  `prism_terminal` now `@compileError`s on wasi/emscripten/wasm freestanding naming the target and
+  pointing at the `prism` module (previously failed in `term_posix` termios); `prism_app` reaches it
+  through its terminal import, so it reports the same message. `build.zig` skips installing `prism_c`
+  and the terminal/`prism_app` examples (dashboard, live_gallery, runapp_demo) on wasm, leaving
+  projections, a11y_reader, cell_gallery, fb_gallery. Not yet built by the lane; verified by the
+  orchestrator's wasm32-wasi build.
+
 ## 2026-11-29
 
 - **prism compiles for wasm32** (01M8MSAQQ). `Control.vtable` is now `align(8)`, so `Control` is

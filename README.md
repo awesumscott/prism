@@ -64,7 +64,7 @@ examples/     standalone programs (each its own exe + `zig build run-<name>`):
 Builds for Linux, macOS, and Windows from one tree — the library is platform-free, so only the
 `backends/` terminal struct differs per OS (comptime-selected by `@import("builtin").os.tag`). Zig
 cross-compiles, e.g. `zig build -Dtarget=x86_64-windows-gnu`. The library module alone also builds
-for `wasm32-freestanding` (`zig build check-wasm32`). Enix presents via the display server
+for `wasm32-freestanding` (`zig build check-wasm32`). `zig build -Dtarget=wasm32-wasi` builds the headless examples only: `prism_terminal` `@compileError`s on wasm (no TTY; drive the Scheduler from the `prism` module, as `examples/cell_gallery.zig` does), so the terminal/`prism_app` examples and `prism_c` (needs libc) are skipped there. Enix presents via the display server
 (future) or the VGA text-mode core (`render/vga_text.zig`, host-tested).
 
 The `-Dlive` demo is **confirmed running on Linux, macOS, and Windows** (2026-06-19; Windows in both

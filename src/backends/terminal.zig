@@ -11,6 +11,12 @@ const builtin = @import("builtin");
 const prism = @import("prism");
 
 pub const Terminal = switch (builtin.os.tag) {
+    .wasi, .emscripten => @compileError("prism_terminal has no backend for " ++ @tagName(builtin.cpu.arch) ++ "-" ++ @tagName(builtin.os.tag) ++
+        ": wasm has no host TTY (termios). Import the platform-free `prism` module instead and drive the Scheduler yourself (see examples/cell_gallery.zig)."),
+    .freestanding => if (builtin.cpu.arch.isWasm())
+        @compileError("prism_terminal has no backend for wasm32-freestanding: wasm has no host TTY. Import the platform-free `prism` module instead and drive the Scheduler yourself (see examples/cell_gallery.zig).")
+    else
+        @import("term_posix.zig").Terminal,
     .windows => @import("term_windows.zig").Terminal,
     else => @import("term_posix.zig").Terminal, // linux, macos, *bsd
 };
