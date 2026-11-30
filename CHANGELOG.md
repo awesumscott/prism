@@ -15,8 +15,9 @@ in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-proje
   pointing at the `prism` module (previously failed in `term_posix` termios); `prism_app` reaches it
   through its terminal import, so it reports the same message. `build.zig` skips installing `prism_c`
   and the terminal/`prism_app` examples (dashboard, live_gallery, runapp_demo) on wasm, leaving
-  projections, a11y_reader, cell_gallery, fb_gallery. Not yet built by the lane; verified by the
-  orchestrator's wasm32-wasi build.
+  projections, a11y_reader, cell_gallery, fb_gallery. Verified: `zig build -Dtarget=wasm32-wasi`
+  succeeds and emits those four `.wasm` files; importing `prism_terminal` on wasm32-wasi fails with the
+  new message; prism-gate host 1756/1756, windows-gnu and check-wasm32 clean.
 
 ## 2026-11-29
 
