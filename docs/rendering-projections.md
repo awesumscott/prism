@@ -97,8 +97,9 @@ typeable natively. Native child widgets hold their own OS keyboard focus and nev
 top level, so the two focus authorities partition rather than fight. `Window.on_tick` (fired from the sync
 timer before the dirty-control push) is the native analog of `prism_terminal`'s `RunOptions.on_tick` — the
 periodic app pump a networked program needs; `runApp` forwards both focus and tick into the `native` arm.
-Still not run on a REAL Windows session, so the struct-layout guess-list stays unverified — the
-cross-build proves ABI/link correctness only, never that a widget renders or behaves.
+The cross-build proves ABI/link correctness only, never that a widget renders or behaves; that is proved
+on a real Windows host — `build-win32-verify`'s headless probe runs there, and the backend runs in real
+Windows sessions. A constant no run exercises is marked CHECKED (header cross-reference), never VERIFIED.
 AppKit/GTK remain unexplored. The analysis below is the timeless why-it's-a-separate-framework record. This reuses prism's **layout arithmetic** and **semantic/cap
 model** — and almost nothing else. It is honest to call it *a separate per-toolkit host*, not a backend.
 
@@ -230,7 +231,7 @@ in both directions.**
 - **Composite the stack into one layered window over the client area** (`WS_EX_LAYERED`, the overlay's
   cell/pixel render blitted in). Steelman: one mechanism for every entry, pixels identical to the cell
   projections, the overlay's z-order/hit/key rulings carried over untranslated, keys never leaving the main
-  window, and the logic in host-tested code — for a projection never run on real Windows. It loses on the
+  window, and the logic in host-tested code rather than verified only on a Windows host. It loses on the
   projection's premise: an entry holding a Button renders as a cell imitation beside real buttons; the
   ContextMenu either gives up its OS menu (native look, OS keyboard behavior, the one popup the platform's
   AT can read) or keeps it and the design is not uniform; and a surface that must extend past the owner is
