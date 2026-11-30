@@ -584,9 +584,10 @@ returns UTF-8 rows, so a host can assert on a tree and cannot draw one — a bev
 expressible as text. And §9a's layer is honest that "this ABI genuinely has no pointer/mouse surface at
 all": a host that owns a window owns a mouse, and had nowhere to send it.
 
-So the pixel projection that already exists in the library — `render/pixel_surface.zig`'s
-`paintSurface` recursion, the truecolor `PixelSurface` + `PixelPainter` + theme-resolved native-widget
-look that Enix's own `user/lib/prism_windowed.zig` presents through — gets the §9 treatment:
+So the library's stepped pixel host, `PixelSession` (`rendering-projections.md` "Pixel hosts") — the
+`paintSurface` recursion, the truecolor `PixelSurface` and the state a presenter keeps between calls — gets
+the §9 treatment. The seam is that session crossed: a C host, `runApp`'s window mode and the browser host
+step one implementation, and the tree owns one session rather than the pieces of one.
 
 - `prism_tree_layout_px(t, root, w, h, theme)` measures + arranges at **pixel** extent and paints into a
   tree-owned `PixelSurface`; a size change reallocates and forces a full repaint, exactly as
@@ -691,8 +692,8 @@ nothing when the hit is unchanged, so N moves across one control produce exactly
 `*out_changed` hands the host the same fact so it can skip even the `_frame_px` call. A second
 coalescer under a message pump that already coalesces would add latency and nothing else.
 
-**`prev` lives on the tree.** A host has nowhere sensible to keep an opaque control identity between two
-mouse messages, and this seam already owns the per-tree state the pointer route needs (`px_root`,
+**`prev` lives in the session the tree owns.** A host has nowhere sensible to keep an opaque control
+identity between two mouse messages, and this seam already owns the per-tree state the pointer route needs (`px_root`,
 `px_area`). Its handle is cached beside it so the no-transition path — the common one in a move stream —
 costs no `controlToHandle` scan, which is what keeps §9a's "not hot" claim about that scan true now that
 a pointer event can arrive per message. A relayout DROPS the hover, flag included: every rect just

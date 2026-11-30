@@ -4,7 +4,7 @@
 native-widget dual-mode arc (Projection 2) are shipped; native OS-hosted widgets (Projection 3) are built
 for win32 (`src/backends/win32.zig` — USER32/comctl32; AppKit/GTK unexplored), with the remaining
 control-mapping gaps tracked under Enix arc 01KW18; the native projection's overlay contract (§3a) is
-`[candidate]`. Companion to the toolkit thesis in
+`[candidate]`. The pixel hosts section (the stepped session and the browser host) is `[candidate]`. Companion to the toolkit thesis in
 `semantic-ui.md`. Red-teamed 2026-06-19 (record at the end); the body below is the
 post-red-team version.
 
@@ -265,6 +265,210 @@ in both directions.**
 - A modal native primitive is entered from the top of the message loop, never nested in the mutation that
   requested it.
 - Each entry's rect is in one named layout space; only the native projection composes island transforms.
+
+## Pixel hosts: the stepped session, and the browser as one
+
+`[candidate]` — promotion trigger: promotes to the doc's `[built]` when the web host presents a tree in a
+real browser.
+
+**Problem.** Projection 2 has a rasterizer (`paintSurface`) and no host of its own. Each presenter
+re-derives the same stateful wrapper around it: the C ABI's host-embed seam (`c-abi.md` §9c) keeps a
+surface, a scheduler on the pixel `LayoutContext`, an overlay generation and a hover target; Enix's
+`prism_windowed.zig` keeps a second set. A browser is a third presenter, the first one `runApp` itself
+drives, and the first place a prism program is wanted that is not a document UI: an emulator front end,
+which needs a frame-rate picture inside the tree, held-key state and frame time.
+
+**Forces.**
+- A browser never lets the program block. The page calls in, once per display frame
+  (`requestAnimationFrame`) and once per input event. `terminal.zig`'s `runOpts` and `runEnixTerminal`
+  own their thread; the native arm (§3) already gave its loop to the OS.
+- The frame half of every loop is the same steps, and each copy has had the same defects fixed
+  separately: an overlay change that does not dirty the root, a forced present over a stale buffer, the
+  tick-before-quit order.
+- wasm32-freestanding has no OS: no clock, no stderr, no files. wasm32-wasi has them when the page
+  supplies a WASI object. `std.Io.Threaded` compiles for neither wasm32-freestanding nor
+  wasm32-emscripten, and `std.Io` file IO works on wasm32-wasi (measured 2026-11-29).
+- The purity rule: frame time, keys and pixels reach a program without it naming a backend.
+- The key transport is one translated `u21` per press: text and command keys in one terminal-shaped
+  stream, with no release, no physical identity and no repeat mark. A terminal can supply nothing more.
+  A browser, Win32 and Enix (`lossless-input.md` §S5) can.
+- A canvas takes RGBA bytes with opaque alpha; a `PixelSurface` is `0x00RRGGBB` words.
+- Nothing on the annex gate has a display.
+
+**Chosen shape: one platform-free stepped session that every pixel host drives; a host is whatever
+calls it. The browser host is that session behind a dozen wasm exports.**
+
+1. **`FrameGate`, the frame half every loop shares.** One struct holds the `Scheduler`, the optional
+   `OverlayLayer` and this consumer's own overlay generation. One call publishes the surface size as the
+   layer's bounds, folds an overlay change or a forced repaint into `invalidateAll`, runs the dirty
+   passes and says whether the host must rasterize. The two terminal loops, both C ABI seams and the
+   session compose it with their own rasterizer and present; `routeLoopKey` is its input-side twin. A
+   blocking host is `loop { tick; quit?; gate; raster; present; wait for input; route }`. A called host
+   runs the first five from its frame callback and the last from its event callbacks. Nothing forks.
+
+2. **`PixelSession`, the stepped pixel host core.** It owns what a pixel presenter must remember between
+   calls: the pixel buffer and cell grid, the `FrameGate` on the matching `LayoutContext`, theme, font
+   and box metrics, the hover target, the press target, the key-edge table (item 4), and whether the
+   host holds focus (`PixelSurface.host_focused`). Its verbs are `resize`, `frame`, `pixels`, `pointer`,
+   `click`, `keyEdge`, `key`, `text` and `hostFocus`; every coordinate it takes is a surface pixel.
+   `frame(now)` runs the app's tick, checks the quit flag, runs the gate, paints and composites the
+   overlay, and returns `idle`, `painted` or `quit`. It takes an allocator for its two buffers, so an
+   allocator-free program hands it a fixed buffer.
+   The session carries both looks of the dual-mode arc: native paint arranged in pixels with the cell
+   grid blank, or the cell render arranged in cells and flushed whole through the `CellAdapter`,
+   selected by theme and `BackendPolicy` and switchable while running. In the cell look it divides a
+   pointer coordinate into cells itself, so a host passes pixels in both.
+   The C ABI seam is this session crossed (`c-abi.md` §9c); `runApp` reaches it through `Mode.window`.
+
+3. **The tick carries the frame's time.** `on_tick` takes a `Tick` whose `now` is an opaque monotonic
+   `Instant`; a program subtracts two to get a duration. Each host supplies its own clock: the browser's
+   frame timestamp, the OS clock under the hosted terminal and Win32, a caller-supplied `now` beside
+   `readByte`/`write` on the freestanding terminal arm. The tick fires once per frame opportunity, before
+   the quit check and the dirty gate, and the opportunity is the host's: about 100 ms or the next key in
+   a terminal, the sync timer under Win32, the display's refresh in a browser, and never while a browser
+   tab is hidden. A program that must run at a fixed rate divides elapsed time; it never counts ticks.
+
+4. **Key edges are a second channel beside the translated stream.** `Key` names a physical key by the
+   US-layout legend at its position (the W3C `code` set, which is the USB HID keyboard page respelled).
+   A `KeyEdge` is `{ key, action: down | repeat | up, mods, synthetic }`. A control takes edges through
+   `on_key_edge`; a host hook may take them first. Routing mirrors `routeLoopKey`: while an overlay
+   entry owns the keyboard no edge is delivered; otherwise the host hook, then the focused control.
+   - *Pairing.* The session records which recipient consumed each `down`. That recipient receives
+     exactly one `up` for it: on release, or synthesized (`synthetic`) when the host loses focus, the
+     page hides, the root or ring is replaced, or the same key goes down again unreleased. Focus moving
+     mid-hold does not redirect the `up`. An `up` with no recorded `down` is dropped. A held-key consumer
+     therefore keeps a correct set from edges alone and needs no query.
+   - *One event, one channel.* A consumed `down` or `repeat` produces no translated key. An unconsumed
+     one is translated by the host into the existing `u21` vocabulary (scalars, C0 controls, the
+     `0xF0xx` editing sentinels) and routed by `routeLoopKey`. An `up` never translates.
+   - *The translated stream carries any Unicode scalar.* No router filters by code point: a scalar the
+     focused control declines is dropped by that control.
+   - A terminal delivers no edges. That is the projection's limit, as an unpainted bevel is.
+
+5. **Text is the platform's, committed as scalars.** A control that takes text says so
+   (`Control.accepts_text`), and reports where its caret is (`VTable.text_caret`, in the active unit).
+   While such a control is focused the host routes platform text input to it as scalars through
+   `session.text`; composition in progress stays in the platform's own input element, placed at the
+   caret rect, and only the committed string enters the tree. Outside text focus the host translates
+   key presses itself.
+
+6. **Pointer: the click is a gesture the session owns.** `pointer` takes `move`, `down`, `up` and
+   `leave`. A move is the hover transition (`OverlayLayer.pointerMove`). A `down` records the target and
+   focuses it when it is in the ring (`FocusRing.focus`); an `up` over the same target runs `click`, the
+   one cap-checked route (`OverlayLayer.pointerDown`, then the root) under the session's human-input
+   caps. A release elsewhere runs nothing. A relayout drops both targets, as the seam's hover already
+   was. A host whose own toolkit already made the gesture calls `click` directly.
+
+7. **`Image` shows pixels.** An `Image` holds an optional borrowed source: `0x00RRGGBB` words, the
+   surface's own format, so the paint is a row copy. `bindPixels(comptime w, comptime h, *const [w * h]u32)`
+   makes a mis-sized buffer a compile error; the slice form checks and returns an error. The paint body
+   scales by an integer factor (nearest, the largest that fits, centered) through
+   `PixelPainter.blitScaled`, inside the painter's clip. The program repaints by `invalidate(.visual)`
+   after writing a frame. The cell face keeps the bordered alt-text box, because a cell cannot show a
+   pixel, and the semantic face keeps the alt text: what the picture means is the program's to project
+   as its own nodes. A frame-rate view is this control invalidated every tick; an emulator screen is one
+   in the focus ring with `on_key_edge` set.
+
+8. **The browser host** (`backends/web.zig`, the `prism_web` module).
+   - *Toolchain.* Plain wasm32, freestanding or WASI, with no emscripten. The host's whole need is one
+     import namespace of its own (`log`, `quit`) and its exports, so it is the same for both OS tags. A
+     program that wants `std.Io` files or `std.debug` builds for WASI and its page supplies the WASI
+     object; one that wants neither builds freestanding and takes `prism_web`'s log and panic handlers
+     as its `std_options`. On WASI the reactor exec model is required and checked at compile time: a
+     command's `_start` exits the instance when `main` returns. The page loader merges the caller's
+     import namespaces with its own, so a program attaches whatever else it needs.
+   - *Entry.* The program keeps its ordinary `main` calling `runApp`. On wasm `runApp` builds the tree,
+     registers the instance's one session and returns; `main` returning is not exit. The page calls the
+     start export std provides (`_initialize` on WASI, `_start` on freestanding), then drives. One wasm
+     instance is one window: a second `runApp` in an instance is `error.AlreadyRunning`, and a page with
+     two canvases instantiates the module twice. `Options.mode` defaults to the target's interactive
+     projection (`.window` on wasm, `.terminal` elsewhere). On wasm `.terminal` and `.native` are
+     `error.Unsupported` and `.semantic` writes the projection through `log`.
+   - *The ABI is scalars.* `prism_web_abi`, `_resize(w, h, dpr_milli)`, `_frame(now_ms) flags`,
+     `_pixels`, `_pointer(kind, x, y)`, `_key(key, action, mods) flags`, `_translated(u21)`,
+     `_text_buf`/`_text(len)`, `_text_anchor`, `_focus(bool)`, `_key_code(i)` and `_semantic`.
+     `_key_code` hands the page the DOM `code` string of each `Key` from a table that cannot compile
+     with a key missing, so the page builds its map from the module it loaded and no second list exists
+     to drift. `_semantic` hands out the `SemanticWire` bytes, so a page-side reader (a test, an agent,
+     an accessibility mirror) reads the structured projection. No export may be entered while another
+     is on the stack.
+   - *Present.* A painted frame is converted once, in wasm, into a session-owned RGBA8888 buffer with
+     opaque alpha, and the page hands a view of it to `putImageData`. Whole frame, only on `painted`: the
+     pixel paint clears and repaints the whole surface, so a painted frame has no undamaged region to
+     skip. The page re-derives its view whenever `memory.buffer` changes identity, because growing wasm
+     memory detaches every view.
+   - *Fonts are prism's.* The bitmap face at an integer scale, or an atlas baked from the embedded face
+     or the program's own TTF. Never browser text: measure and draw must read the same metrics, and the
+     buffer is the one thing presented. A script the surface's face lacks does not render, so a program
+     that accepts such text supplies a face that has it.
+   - *Size.* The session works in device pixels. The page reports the canvas backing size and the device
+     pixel ratio; the ratio scales the box model (`PixelMetrics.scaledFor`) and picks the bitmap face's
+     integer scale.
+   - *Keys.* With the canvas focused, each `keydown`/`keyup` is an edge by `code`; an unconsumed press
+     translates from the event's `key`. With a text control focused, DOM focus sits on the host's input
+     element, command keys still translate, and printable input arrives through the element's input and
+     composition events. A consumed or translated key has its default prevented; any other keeps the
+     browser's. The clipboard chords map to the in-toolkit slot, as on every host.
+   - *Leaving.* A browser window is not quit by a key. An Escape nothing claims releases DOM focus from
+     the canvas, which is also what keeps the wrapping ring from trapping a keyboard user. The quit flag
+     ends the session: frames stop and the page is told through `quit`.
+
+9. **What each tier can prove.** Host unit tests cover the session, the gate, the edge table, the RGBA
+   conversion and the export bodies, which are plain functions over a session (`web_core.zig`). A Node
+   harness loads the built `.wasm` of both OS tags with the page library's DOM-free half and a recording
+   canvas stub, and asserts on the real ABI: pixels, idle frames, edges, pairing on blur, the view
+   surviving memory growth. Real DOM event values, IME, HiDPI and what the canvas shows need a browser
+   and are checked there, outside the gate.
+
+**Rejected.**
+- **Emscripten.** Steelman: libc, a virtual filesystem, audio and a main-loop shim arrive ready-made.
+  prism uses none of them, its std log and panic paths do not link there, and it brings an external SDK
+  into a tree that has no C. The loop shim is the same inversion this design makes in the library.
+- **Keep the loops blocking under Asyncify, JSPI or a worker with `Atomics.wait`.** Steelman: `runApp`
+  blocks on every host and no loop is restructured. Asyncify is an external post-link pass with a size
+  and speed cost; JSPI is not in every engine; the worker needs shared memory, hence cross-origin
+  isolation headers a static host may not send, and text input needs the main thread's DOM regardless.
+  The native arm already gave up the blocking shape, and the C ABI hosts need the stepped one.
+- **Compile `prism_c` to wasm and make the page a C ABI host.** The seam has the right shape, but the
+  library is hosted-only (it needs libc) and builds trees through handles, which a Zig program does not.
+  Its session is what is reused.
+- **A DOM-widget host.** Real `<button>`s with the platform's accessibility and text are Projection 3
+  for the DOM: a separate per-toolkit host, and what `.native` would mean on wasm. It does not present
+  Projection 2 and gives a frame-rate picture nothing.
+- **Leave `on_tick` without time; let the program find a clock.** Freestanding wasm and platform-free
+  Enix code have none, so the program would name its backend, and a clock read is a worse frame time
+  than the one the display hands the host.
+- **Translated identity for edges** (a break carries the character latched at make, Enix's wire shape).
+  It needs the make/break latch to survive a modifier change mid-hold, and it moves a key matrix or a
+  joypad with the user's layout. Where a host has only translated identity it maps the character back
+  to its US-layout position.
+- **One typed key event replacing the `u21`.** Steelman: one transport, honest modifiers. A terminal,
+  an agent's `type` verb and the C ABI carry text with no physical key, and IME text has no key at all,
+  so every such source would fabricate the edge half. The two channels also owe different guarantees:
+  pairing for edges, none for text.
+- **A separate live-surface control beside `Image`.** The paint is the same blit; liveness is how often
+  the program invalidates; focus and edge handling are per-instance hooks any control may set.
+- **In-tree IME preedit.** The composing string, its candidate window and reconversion are platform
+  state, as a native EDIT's caret is (§3a item 2); only the commit is model text.
+- **Convert pixels in the page, or make `PixelSurface`'s channel order a comptime parameter, or upload
+  through WebGL with a swizzle.** The page loop puts the hot pass and its correctness outside host
+  tests; a comptime order forks every color constant and golden and still owes opaque alpha; WebGL adds
+  a context and its loss handling to save one linear pass.
+- **Damage rectangles in the present.** The paint is whole-surface, so a rectangle could only come from
+  comparing frames, which costs what the conversion costs. Damage belongs in the paint, not the present
+  (01M8NKJ9C measures whether it is owed).
+
+**Invariants.**
+- Every host's frame is tick, quit check, gate, raster, present, in that order; a present happens only
+  for a painted frame.
+- A session takes surface pixels and returns surface pixels in both looks.
+- Every consumed `down` is followed by exactly one `up` to the same recipient.
+- One physical key event enters the tree on one channel: an edge, or a translated key, never both.
+- Only committed text enters the tree.
+- A click activates on release over the control the press landed on.
+- A wasm instance holds one session; exports never nest.
+- The page holds no view of wasm memory across a call that may grow it.
+- The page's key map and the module's `Key` table are one table.
 
 ## The pivot: a layout-context (the backend-parameterized Measure), done right
 
@@ -528,14 +732,16 @@ the embedded asset, and kerned proportional advance are built (CHANGELOG 2026-07
 
 ## Known omissions (called out so they're not surprises)
 
-- **Pointer input: the POSITIONAL half exists, the STATEFUL half does not.** `input/hit_test.zig` has
-  `Rect`-contains, last-painted-wins hit-testing, cap-checked click routing (`pointerDown` →
-  `invokeAction`) and hover (`pointerMove`, which moves the `hovered` flag and reports the transition);
-  `render/overlay.zig` extends both over the z-stack, and the C ABI hands a host both halves
-  (`prism_tree_pointer` / `prism_tree_pointer_move`, `c-abi.md` §9c/§9d). What is still absent is
-  everything that needs to REMEMBER a pointer between events: capture/drag, a wheel/scroll event, and
-  enter/leave beyond the single `hovered` bit.
-- **No time source** — the scheduler is pull-once-on-dirty; animation/blink/transitions need a frame clock.
+- **Pointer input: position, hover and the click gesture exist; the rest of the stateful half does
+  not.** `input/hit_test.zig` has `Rect`-contains, last-painted-wins hit-testing, cap-checked click
+  routing (`pointerDown` → `invokeAction`) and hover (`pointerMove`); `render/overlay.zig` extends both
+  over the z-stack; `PixelSession` remembers the hover and press targets and makes the click a
+  press-then-release gesture ("Pixel hosts" item 6); the C ABI hands a host both halves
+  (`prism_tree_pointer` / `prism_tree_pointer_move`, `c-abi.md` §9c/§9d). Still absent: capture and
+  drag, a wheel/scroll event, pointer events delivered to a control, and enter/leave beyond the single
+  `hovered` bit (01M8NKJFZ).
+- **Time reaches a program only on the tick** ("Pixel hosts" item 3). `FrameClock` counts ticks, so a
+  transition's wall duration follows its host's tick cadence.
 - **Multi-window / multi-surface** — the stack assumes one root/`Surface`; Enix display-server + "agents
   own windows" is inherently multi-window, which a global metric/policy would block (→ thread, don't
   globalize).
