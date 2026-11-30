@@ -1,0 +1,48 @@
+#!/bin/sh
+# gate.sh -- prism's gate: the host unit tests (cabi-check included), the x86_64-windows-gnu cross-build and
+# the wasm32-freestanding library check, each leg a PASS/FAIL line; exit 0 only when every leg passes.
+# Caches are Zig's defaults unless ZIG_LOCAL_CACHE_DIR / ZIG_GLOBAL_CACHE_DIR are set by the caller.
+set -u
+ZIG=${ZIG:-zig}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT" || exit 2
+LOGDIR=$(mktemp -d "$ROOT/.zig-cache/gate.XXXXXX" 2>/dev/null || { mkdir -p "$ROOT/.zig-cache" && mktemp -d "$ROOT/.zig-cache/gate.XXXXXX"; }) || exit 2
+trap 'rm -rf "$LOGDIR"' EXIT
+fail=0
+pass=0
+
+"$ZIG" build test --summary all >"$LOGDIR/host.log" 2>&1
+rc=$?
+if [ "$rc" -eq 0 ] && grep -Eq '[0-9]+/[0-9]+ tests passed' "$LOGDIR/host.log"; then
+    echo "PASS gate host: $(grep -Eo '[0-9]+/[0-9]+ tests passed' "$LOGDIR/host.log" | tail -n 1) (zig build test, cabi-check included)"
+    pass=$((pass + 1))
+else
+    echo "FAIL gate host: zig build test exit $rc"
+    cat "$LOGDIR/host.log"
+    fail=1
+fi
+
+"$ZIG" build -Dtarget=x86_64-windows-gnu >"$LOGDIR/cross.log" 2>&1
+rc=$?
+if [ "$rc" -eq 0 ]; then
+    echo "PASS gate cross: x86_64-windows-gnu cross-build clean"
+    pass=$((pass + 1))
+else
+    echo "FAIL gate cross: x86_64-windows-gnu cross-build exit $rc"
+    cat "$LOGDIR/cross.log"
+    fail=$((fail + 1))
+fi
+
+"$ZIG" build check-wasm32 >"$LOGDIR/wasm32.log" 2>&1
+rc=$?
+if [ "$rc" -eq 0 ]; then
+    echo "PASS gate wasm32: library module cross-compiles for wasm32-freestanding"
+    pass=$((pass + 1))
+else
+    echo "FAIL gate wasm32: zig build check-wasm32 exit $rc"
+    cat "$LOGDIR/wasm32.log"
+    fail=$((fail + 1))
+fi
+
+echo "pass=$pass fail=$fail"
+[ "$fail" -eq 0 ]

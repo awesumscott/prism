@@ -1,2 +1,4 @@
 # `pack.sh` installs the per-RID natives it packages here (never into zig-out/, which the dev loop owns).
 zig-out-pack/
+.zig-cache/
+zig-out/

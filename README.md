@@ -8,8 +8,9 @@ mash-up, but the semantic face is first-class and the actions are capabilities.
 
 Design + rationale: `semantic-ui.md` + `docs/` (the projection + Views notes;
 `c-abi.md` — the C ABI + C# bindings, contract in `include/prism_c.h`); backlog
-in `docs/TODO.md`. Lives in `annex/` (Enix's home for standalone in-between projects); built standalone
-first, to be adopted into Enix as the GUI + automation-tree foundation (display-server DM4).
+in `docs/TODO.md`. A standalone library; Enix consumes it as a `build.zig.zon` dependency, the GUI +
+automation-tree foundation of its display server. Its gate is `scripts/gate.sh` (host tests, the
+x86_64-windows-gnu cross-build, the wasm32 library check).
 
 ## Source layout
 
@@ -163,3 +164,7 @@ convention: one global cache shared by every tree, one local cache *per tree*, d
 typed (`01M0NF7JC`, `01M1WZ2SY`). Not `/tmp`: it is a 16 G tmpfs that concurrent build caches ENOSPC
 into a phantom SIGBUS.
 Needs Zig 0.16.
+
+## License
+
+GPL-3.0-only; the text is in `LICENSE`.
