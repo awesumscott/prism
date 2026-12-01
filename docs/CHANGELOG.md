@@ -10,6 +10,26 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **`PointerRouter`: pointer events to a control, capture, a wheel with its unit; `PixelSession.pointer` on
+  it** (01M8QSBE0, `pointer-model.md` items 2-6 and the `PixelSession` bullet of 8). `input/pointer.zig`:
+  `PointerEvent { phase: enter|move|down|up|leave, x, y, button, buttons, mods, synthetic }` (signed, relative
+  to the recipient's shown origin), `WheelEvent { dx, dy, unit: line|pixel|page, mods }`, `WheelAccum`
+  (a delta to whole consumer units, remainder kept), `PointerInput` and `PointerRouter` with
+  `sample(pos, buttons, mods)` for mask hosts. `Control.on_pointer_event` and `Control.on_wheel`, per
+  instance; the vtable's click fallback `on_pointer` is renamed `activate_at`. A `down` focuses the
+  nearest ring member at or above the hit and bubbles outward; the first consuming hook holds capture
+  (every `move` and the `up`, wherever the pointer goes, no click), else the click gesture is unchanged. A
+  wheel bubbles to the first `on_wheel` that moved (shift swaps axes) and an unconsumed one is the host's.
+  Pairing follows the key edges: every `enter` a `leave`, every consumed `down` an `up`, `synthetic` when
+  the router makes them, on `hostFocus(false)`, `resize`, `setPolicy`, `replaceRoot`, `deinit` and the new
+  `PixelSession.releaseInput()`; a relayout does not end capture. Hover is re-resolved after a consumed
+  wheel and after a frame whose gate ran a layout pass, replacing "drop on relayout" (the C ABI re-resolves
+  its cached handle with it). `PixelSession.pointer` takes a `PointerInput` in signed surface pixels
+  (floor-divided into cells in the cell look) and returns `consumed` and `captured` beside `hit` and
+  `hover_changed`; `PixelSession.Point` stays for `click`. `web_core` and `cabi` adapt with no change to
+  what they pass. `OverlayLayer.hitTestAt` and `hit_test.hitTestAt` hit-test a signed point. No built-in
+  control takes the hooks yet.
+
 - **Shown geometry: `VTable.content_view`, `core.shownRect`; `hitTest` descends through scrolled content**
   (01M8QSBDY, `pointer-model.md` item 1). `ContentView = { dx, dy, clip }` says where a control shows its
   children; `ScrollViewer` (both looks, gutter outside the clip) and the native `List` implement it, and the

@@ -20,6 +20,7 @@ const Size = geometry.Size;
 const Rect = geometry.Rect;
 const Surface = @import("surface.zig").Surface;
 const KeyEdge = @import("../input/key.zig").KeyEdge;
+const pointer = @import("../input/pointer.zig");
 const LayoutContext = @import("layout.zig").LayoutContext;
 const Theme = @import("theme.zig").Theme;
 
@@ -353,6 +354,16 @@ pub const Control = struct {
     /// stream. A control that returns true for a `down` is the recipient of that key's `repeat`s and its
     /// one `up` (`KeyEdges`), wherever focus has moved to by then. null = takes no edges.
     on_key_edge: ?*const fn (*Control, edge: KeyEdge) bool = null,
+    /// Pointer events (enter / move / down / up / leave), relative to this control's SHOWN origin. A
+    /// `down` returning true takes capture: the control then gets every `move` and the `up` wherever
+    /// the pointer goes, and no click runs (`PointerRouter`). Per instance like `on_key_edge`, so an
+    /// `Image` takes positions without a new control type. A hook that does what a verb does checks
+    /// that verb's cap against the `CapSet`; view state is unchecked. null = takes no pointer events.
+    on_pointer_event: ?*const fn (*Control, pointer.PointerEvent, CapSet) bool = null,
+    /// The wheel, offered from the control under the pointer outward through `parent`. Returns false when
+    /// nothing moved (a scroller at its limit), so the wheel passes to the control around it and finally
+    /// to the host. Never changes a selection. null = takes no wheel.
+    on_wheel: ?*const fn (*Control, pointer.WheelEvent) bool = null,
     /// True for a control whose `on_key` inserts scalars into a text buffer. A pixel host routes platform
     /// text input (IME commits, the OS keyboard) to the focused control only when this is set.
     accepts_text: bool = false,
@@ -451,18 +462,18 @@ pub const Control = struct {
         /// transport). A control whose activation lives in `on_key` keyed off an internal cursor/selection
         /// (TreeView toggling the row under the keyboard cursor) exposes NO `.invoke` Action, so a click
         /// `hitTest`s onto it but `invokeAction(.invoke)` finds nothing — the metal "click focuses the
-        /// window but never activates the control" gap. `on_pointer` closes it: given the ABSOLUTE pointer
+        /// window but never activates the control" gap. `activate_at` closes it: given the ABSOLUTE pointer
         /// `(x,y)` and the viewer's caps, the control maps the point to its own internal target (e.g. y→row),
         /// moves its cursor/selection there, and performs the SAME act keyboard activation does (toggle/run),
         /// returning true if it consumed the click. It is the VTABLE (type-level, like `paint`/`widget`):
         /// every instance of a given control type pointer-routes identically, unlike `on_key` which the
         /// FocusRing wires per-instance. `pointerDown` calls this ONLY as a fallback when the hit (or an
-        /// `on_pointer`-bearing ancestor captured during the hit-walk) has no `.invoke` — and ONLY on
+        /// `activate_at`-bearing ancestor captured during the hit-walk) has no `.invoke` — and ONLY on
         /// `ActionNotFound`, never on `Denied`, so a cap denial can never silently re-route to an unguarded
         /// handler. The impl MUST honor `caps` before mutating (the cap invariant: a click is enforced
         /// exactly like an agent's verb). DEFAULT NULL ⇒ existing controls (Button etc. on `.invoke`) are
         /// unaffected.
-        on_pointer: ?*const fn (*Control, x: u16, y: u16, caps: CapSet) bool = null,
+        activate_at: ?*const fn (*Control, x: u16, y: u16, caps: CapSet) bool = null,
         /// The text caret's rect in the ACTIVE layout unit (cells in the cell look, pixels in the native
         /// look), absolute like `rect`, read from the unit the control was last measured in
         /// (`last_ctx`). A pixel host places its platform input element at it so an IME's candidate

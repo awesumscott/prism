@@ -60,6 +60,11 @@ pub fn hitTest(root: *Control, x: u16, y: u16) ?*Control {
     return hitInner(root, x, y);
 }
 
+/// `hitTest` at a signed point (a pointer outside the surface, a drag): null when it covers nothing.
+pub fn hitTestAt(root: *Control, x: i32, y: i32) ?*Control {
+    return hitInner(root, x, y);
+}
+
 fn hitInner(root: *Control, x: i32, y: i32) ?*Control {
     if (!covers(root.rect, x, y)) return null;
     // The point is inside root. Find the LAST child (paint order) that covers it and recurse; that child's
@@ -114,18 +119,18 @@ pub fn applyHover(hit: ?*Control, prev: ?*Control) ?*Control {
 
 /// A hit with the routed-pointer fallback target captured during the SAME descent that found it.
 /// `target` is the topmost control under the point (what `hitTest` returns); `pointer_handler` is the
-/// deepest control on the path from root to `target` whose vtable sets `on_pointer` (or `null` if none).
+/// deepest control on the path from root to `target` whose vtable sets `activate_at` (or `null` if none).
 /// We capture it on the way DOWN so the target and its handler come from ONE walk and can never disagree
 /// about which control is under the point (`Control.parent` exists, but a walk up from the target would
 /// repeat the descent's shown-geometry decisions).
 pub const Hit = struct { target: *Control, pointer_handler: ?*Control };
 
-/// `hitTest`, but also threads the nearest `on_pointer`-bearing ancestor of the hit. Same last-painted-
+/// `hitTest`, but also threads the nearest `activate_at`-bearing ancestor of the hit. Same last-painted-
 /// wins recursion as `hitTest` (kept in ONE walk so hover and click can never disagree about what's under
-/// the point). `carry` is the best `on_pointer` bearer seen so far on this path (the deeper one wins).
+/// the point). `carry` is the best `activate_at` bearer seen so far on this path (the deeper one wins).
 fn hitPathInner(root: *Control, x: i32, y: i32, carry: ?*Control) ?Hit {
     if (!covers(root.rect, x, y)) return null;
-    const here: ?*Control = if (root.vtable.on_pointer != null) root else carry;
+    const here: ?*Control = if (root.vtable.activate_at != null) root else carry;
     const p = intoChildren(root, x, y) orelse return Hit{ .target = root, .pointer_handler = here };
     const kids = root.vtable.children(root);
     var i: usize = kids.len;
@@ -140,7 +145,7 @@ fn hitPathInner(root: *Control, x: i32, y: i32, carry: ?*Control) ?Hit {
     return Hit{ .target = root, .pointer_handler = here }; // structural groups absorb the hit
 }
 
-/// Hit-test `(x, y)` and capture the `on_pointer`-bearing ancestor in one descent. `null` if the point
+/// Hit-test `(x, y)` and capture the `activate_at`-bearing ancestor in one descent. `null` if the point
 /// missed the tree. `pointer_handler` is the fallback `pointerDown` routes a non-`.invoke` click to.
 pub fn hitTestPath(root: *Control, x: u16, y: u16) ?Hit {
     return hitPathInner(root, x, y, null);
@@ -151,7 +156,7 @@ pub fn hitTestPath(root: *Control, x: u16, y: u16) ?Hit {
 ///      SAME cap-check the semantic projection uses to hide it — a pointer click is enforced identically
 ///      to an agent's verb; a hit whose invoke the viewer can't observe is `Denied` and no-ops); ELSE
 ///   2. on `ActionNotFound` ONLY (a hit with no `.invoke` — a TreeView row, a bare group/label), fall
-///      back to the nearest `on_pointer`-bearing ancestor (captured during the hit-walk) and let IT
+///      back to the nearest `activate_at`-bearing ancestor (captured during the hit-walk) and let IT
 ///      activate the click the way keyboard Enter would (TreeView: set the cursor to the clicked row +
 ///      toggle). A `Denied` from a real `.invoke` NEVER reaches the fallback — a cap denial must not
 ///      silently re-route to an unguarded handler.
@@ -162,9 +167,9 @@ pub fn pointerDown(root: *Control, x: u16, y: u16, caps: CapSet) ?*Control {
     invokeAction(hit.target, .invoke, caps) catch |err| switch (err) {
         // No invoke action on the hit ⇒ try the routed-pointer handler (the TreeView for a TreeItem hit).
         error.ActionNotFound => if (hit.pointer_handler) |h| {
-            _ = h.vtable.on_pointer.?(h, x, y, caps);
+            _ = h.vtable.activate_at.?(h, x, y, caps);
         },
-        error.Denied => {}, // a cap denial no-ops — it must NOT fall through to on_pointer (enforcement)
+        error.Denied => {}, // a cap denial no-ops — it must NOT fall through to activate_at (enforcement)
     };
     return hit.target;
 }
@@ -287,19 +292,19 @@ fn testOnPointer(_: *Control, x: u16, y: u16, _: CapSet) bool {
     return true;
 }
 
-test "pointerDown: a hit with NO .invoke falls back to the nearest on_pointer ancestor (the click=key wire)" {
-    // A group that sets on_pointer, with a plain (no-action, no-on_pointer) label child. A click on the
-    // child hit-tests onto the LABEL (deepest), but the fallback routes to the on_pointer-bearing GROUP —
+test "pointerDown: a hit with NO .invoke falls back to the nearest activate_at ancestor (the click=key wire)" {
+    // A group that sets activate_at, with a plain (no-action, no-activate_at) label child. A click on the
+    // child hit-tests onto the LABEL (deepest), but the fallback routes to the activate_at-bearing GROUP —
     // captured during the SAME descent (Control has no parent pointer to walk up).
     var lbl = TextBlock.init("row");
     var root = StackPanel.init(&.{&lbl.control});
     root.control.vtable = blk: {
-        // shadow the StackPanel vtable with one that adds on_pointer (struct copy + field set)
+        // shadow the StackPanel vtable with one that adds activate_at (struct copy + field set)
         const Local = struct {
             var vt: core.Control.VTable = undefined;
         };
         Local.vt = root.control.vtable.*;
-        Local.vt.on_pointer = testOnPointer;
+        Local.vt.activate_at = testOnPointer;
         break :blk &Local.vt;
     };
     _ = root.control.measure(.{ .w = 10, .h = 3 }, core.layout.cell);
@@ -308,22 +313,22 @@ test "pointerDown: a hit with NO .invoke falls back to the nearest on_pointer an
     on_pointer_fired = 0;
     const hit = pointerDown(&root.control, lbl.control.rect.x, lbl.control.rect.y, .{});
     try testing.expect(hit == &lbl.control); // still reports the deepest hit (the label)
-    try testing.expectEqual(@as(u32, 1), on_pointer_fired); // …but the ANCESTOR's on_pointer activated it
+    try testing.expectEqual(@as(u32, 1), on_pointer_fired); // …but the ANCESTOR's activate_at activated it
     try testing.expectEqual(lbl.control.rect.x, on_pointer_last_xy.x); // absolute coords passed through
     try testing.expectEqual(lbl.control.rect.y, on_pointer_last_xy.y);
 }
 
-test "pointerDown: a DENIED .invoke does NOT fall through to on_pointer (cap enforcement, no bypass)" {
+test "pointerDown: a DENIED .invoke does NOT fall through to activate_at (cap enforcement, no bypass)" {
     const ADMIN: Cap = 1;
-    // A button with a cap-gated .invoke AND an on_pointer: a click with no caps must DENY the invoke and
-    // NOT silently re-route to on_pointer (a cap denial that fell through would be an enforcement hole).
+    // A button with a cap-gated .invoke AND an activate_at: a click with no caps must DENY the invoke and
+    // NOT silently re-route to activate_at (a cap denial that fell through would be an enforcement hole).
     var btn = Button.init("Go", &.{.{ .verb = .invoke, .cap = ADMIN, .handler = hitInvokeHandler }});
     btn.control.vtable = blk: {
         const Local = struct {
             var vt: core.Control.VTable = undefined;
         };
         Local.vt = btn.control.vtable.*;
-        Local.vt.on_pointer = testOnPointer;
+        Local.vt.activate_at = testOnPointer;
         break :blk &Local.vt;
     };
     var root = StackPanel.init(&.{&btn.control});
@@ -334,15 +339,15 @@ test "pointerDown: a DENIED .invoke does NOT fall through to on_pointer (cap enf
     hit_invoke_count = 0;
     _ = pointerDown(&root.control, btn.control.rect.x, btn.control.rect.y, .{}); // no caps → Denied
     try testing.expectEqual(@as(u32, 0), hit_invoke_count); // the invoke handler did NOT run (denied)
-    try testing.expectEqual(@as(u32, 0), on_pointer_fired); // and on_pointer did NOT fire (no bypass)
+    try testing.expectEqual(@as(u32, 0), on_pointer_fired); // and activate_at did NOT fire (no bypass)
 }
 
-test "hitTestPath: captures the deepest on_pointer-bearing ancestor on the descent" {
+test "hitTestPath: captures the deepest activate_at-bearing ancestor on the descent" {
     var lbl = TextBlock.init("x");
     var root = StackPanel.init(&.{&lbl.control});
     _ = root.control.measure(.{ .w = 8, .h = 2 }, core.layout.cell);
     root.control.arrange(.{ .x = 0, .y = 0, .w = 8, .h = 2 });
-    // No on_pointer anywhere ⇒ pointer_handler is null, target is the hit.
+    // No activate_at anywhere ⇒ pointer_handler is null, target is the hit.
     const h0 = hitTestPath(&root.control, lbl.control.rect.x, lbl.control.rect.y) orelse unreachable;
     try testing.expect(h0.target == &lbl.control);
     try testing.expect(h0.pointer_handler == null);

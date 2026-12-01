@@ -214,7 +214,7 @@ pub const WebApp = struct {
     pub fn pointer(self: *WebApp, kind: PointerKind, x: u16, y: u16) PointerFlags {
         if (!self.enter("pointer")) return .{};
         defer self.leave();
-        const p = PixelSession.Point{ .x = x, .y = y };
+        const p = prism.PointerSample{ .x = x, .y = y };
         const r = self.session.pointer(switch (kind) {
             .move => .{ .move = p },
             .down => .{ .down = p },

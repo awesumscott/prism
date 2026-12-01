@@ -89,7 +89,7 @@ pub const TreeView = struct {
     /// Pointer must outlive the realize pass; typically `&theme.default`, `&theme.classic`, etc.
     theme: ?*const core.Theme = null,
 
-    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .on_pointer = onPointer, .paint = paintFn };
+    const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .activate_at = onPointer, .paint = paintFn };
 
     /// The native `.tree` descriptor: the flattened (pre-order, depth-tagged) PROJECTED forest — exactly the
     /// visible rows the cell render + the semantic face expose, so a SysTreeView32 enumerates the same nodes
@@ -300,7 +300,7 @@ pub const TreeView = struct {
         }
     }
 
-    /// Click activation (Control.VTable.on_pointer) — the pointer twin of `onKey`'s Enter/Space toggle.
+    /// Click activation (Control.VTable.activate_at) — the pointer twin of `onKey`'s Enter/Space toggle.
     /// `pointerDown` routes a non-`.invoke` click here (the TreeView exposes no `.invoke`; its activation
     /// lives in the cursor-keyed key handler). We map the ABSOLUTE click y to the visible row under it,
     /// MOVE the cursor there (so a click selects the row the way Up/Down would), and toggle that branch —
@@ -637,7 +637,7 @@ pub const LabelField = struct {
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
-const prism_pointerDown = @import("../input/hit_test.zig").pointerDown; // the click router (on_pointer fallback)
+const prism_pointerDown = @import("../input/hit_test.zig").pointerDown; // the click router (activate_at fallback)
 
 fn layoutAndRender(tv: *TreeView, alloc: std.mem.Allocator, w: u16, h: u16) !Surface {
     _ = tv.control.measure(.{ .w = w, .h = h }, core.layout.cell);
@@ -706,7 +706,7 @@ test "TreeView: expand/collapse toggles the visible row count" {
     try testing.expect(!roots[0].expanded);
 }
 
-test "TreeView: on_pointer click sets the cursor to the clicked row AND toggles it (the click=Enter wire)" {
+test "TreeView: activate_at click sets the cursor to the clicked row AND toggles it (the click=Enter wire)" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -720,9 +720,9 @@ test "TreeView: on_pointer click sets the cursor to the clicked row AND toggles 
     try testing.expectEqual(@as(usize, 0), tv.cursor); // cursor starts on row 0 ("one")
     try testing.expect(!roots[1].expanded);
 
-    // Click row 1 ("two") at screen y = rect.y(0)+1 = 1. on_pointer maps y→row 1, moves cursor, toggles.
+    // Click row 1 ("two") at screen y = rect.y(0)+1 = 1. activate_at maps y→row 1, moves cursor, toggles.
     // The hit `target` is the deepest control under the point (the TreeItem's inline label field); what
-    // matters is the on_pointer fallback fired on the TreeView ancestor — asserted via the state below.
+    // matters is the activate_at fallback fired on the TreeView ancestor — asserted via the state below.
     try testing.expect(prism_pointerDown(&tv.control, 1, 1, .{}) != null); // a row was under the point
     try testing.expectEqual(@as(usize, 1), tv.cursor); // a click SELECTED the clicked row (mirrors Up/Down)
     try testing.expect(roots[1].expanded); // …and EXPANDED it (mirrors Enter) — the metal gap, closed

@@ -668,7 +668,7 @@ that would observe them.
 their ARGUMENTS and in their ENFORCEMENT, not in a label. A click takes `caps` and fires through
 `invokeAction`; a move invokes nothing, so `caps` on it would be a parameter that means nothing and
 invites a host to believe hover is gated. A click's routing also has a step a move has no use for: the
-`on_pointer`-bearing-ancestor fallback `hit_test.pointerDown` captures during its own descent. One
+`activate_at`-bearing-ancestor fallback `hit_test.pointerDown` captures during its own descent. One
 export with a kind tag would be an export where half the arguments are ignored depending on the tag, and
 §5's "a garbage tag off the boundary is a status code" would then owe a whole kind×argument validation
 matrix. The library already draws this line — `hit_test.pointerDown` and `pointerMove` are two functions,
@@ -696,10 +696,12 @@ coalescer under a message pump that already coalesces would add latency and noth
 identity between two mouse messages, and this seam already owns the per-tree state the pointer route needs (`px_root`,
 `px_area`). Its handle is cached beside it so the no-transition path — the common one in a move stream —
 costs no `controlToHandle` scan, which is what keeps §9a's "not hot" claim about that scan true now that
-a pointer event can arrive per message. A relayout DROPS the hover, flag included: every rect just
-moved and this seam holds no pointer POSITION to re-resolve against, so the alternative is a `hovered`
-flag asserting a control is under a pointer that may now be somewhere else — and the semantic projection
-carries that flag, so a stale one is a lie a reader can see.
+a pointer event can arrive per message. A `prism_tree_layout_px` (a new session) DROPS the hover, flag
+included, and a `prism_tree_frame_px` whose gate ran a layout pass re-resolves it at the last position the
+session saw (`PointerRouter.reresolve`), so the flag never asserts a control is under a pointer that is now
+somewhere else — the semantic projection carries that flag, so a stale one is a lie a reader can see. The
+handle cached beside the session is refreshed whenever the session's hover is not the control it was
+resolved for, so a move that reports no transition still returns the right control.
 
 **Pixels, unconverted, on both sides — §9c's rule, not a second one.** `prism_tree_pointer_move` takes
 the same client-area coordinate `prism_tree_pointer` does, in the space `prism_tree_layout_px` arranged,

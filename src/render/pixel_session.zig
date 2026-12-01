@@ -25,6 +25,7 @@ const FocusRing = @import("../input/focus.zig").FocusRing;
 const FrameGate = @import("../scheduling/frame_gate.zig").FrameGate;
 const key_edges = @import("../input/key_edges.zig");
 const key_mod = @import("../input/key.zig");
+const pointer_mod = @import("../input/pointer.zig");
 
 const Control = core.Control;
 const OverlayLayer = overlay_mod.OverlayLayer;
@@ -62,13 +63,12 @@ pub const PixelSession = struct {
 
     pub const FrameResult = enum { idle, painted, quit };
     pub const Point = struct { x: u16, y: u16 };
-    pub const PointerEvent = union(enum) { move: Point, down: Point, up: Point, leave };
-    pub const PointerResult = struct {
-        /// The control under the pointer (move/down), or the one a completed click landed on (up).
-        hit: ?*Control = null,
-        /// A move changed which control is hovered.
-        hover_changed: bool = false,
-    };
+    /// What `pointer` takes: signed surface pixels, the wheel's unit kept (`PointerRouter`).
+    pub const PointerInput = pointer_mod.PointerInput;
+    /// `hit`: the control under the pointer, or the one a completed click landed on. `hover_changed`:
+    /// the hovered control changed. `consumed`: the host suppresses its platform default. `captured`: the
+    /// host holds platform capture.
+    pub const PointerResult = pointer_mod.Result;
 
     alloc: std.mem.Allocator,
     root: *Control,
@@ -89,8 +89,8 @@ pub const PixelSession = struct {
     /// The cell grid tiling the pixel buffer: blank in the native look, the render target in the cell look.
     cells: ?core.Surface = null,
     host_focused: bool = true,
-    hover: ?*Control = null,
-    press: ?*Control = null,
+    /// Hover, press, capture and the held buttons (the pointer's pairing table).
+    router: pointer_mod.PointerRouter = .{},
     /// Which recipient consumed each held key's `down` (the pairing table).
     keys: key_edges.KeyEdges = .{},
     force: bool = true,
@@ -125,8 +125,7 @@ pub const PixelSession = struct {
     }
 
     pub fn deinit(self: *PixelSession) void {
-        self.keys.releaseAll();
-        self.dropTargets();
+        self.releaseInput();
         if (self.buf.len > 0) self.alloc.free(self.buf);
         if (self.cells) |*c| c.deinit(self.alloc);
         self.alloc.destroy(self);
@@ -134,8 +133,10 @@ pub const PixelSession = struct {
 
     /// Set the surface size (pixels) and the DPI the box model is scaled for (0 = reference). Allocates
     /// the new buffer and grid before releasing the old, so an OOM leaves the session as it was. A resize
-    /// is a relayout: hover and press are dropped and the next `frame` paints in full.
+    /// is a relayout: the pointer is released (hover, press and capture end with the synthetic edges the
+    /// pairing owes) and the next `frame` paints in full.
     pub fn resize(self: *PixelSession, w: u16, h: u16, dpi: u16) !void {
+        self.router.release(self.scene());
         const npix = @as(usize, w) * @as(usize, h);
         const fresh = try self.alloc.alloc(u32, npix);
         errdefer self.alloc.free(fresh);
@@ -158,7 +159,6 @@ pub const PixelSession = struct {
         self.w = w;
         self.h = h;
         self.cfg.dpi = dpi;
-        self.dropTargets();
         self.applyLook();
     }
 
@@ -171,8 +171,8 @@ pub const PixelSession = struct {
 
     /// Switch the backend policy at runtime: a re-arrange in the new look, repainted whole.
     pub fn setPolicy(self: *PixelSession, policy: ps_mod.BackendPolicy) void {
+        self.router.release(self.scene());
         self.policy = policy;
-        self.dropTargets();
         self.applyLook();
     }
 
@@ -199,17 +199,26 @@ pub const PixelSession = struct {
     }
 
     pub fn hostFocus(self: *PixelSession, focused: bool) void {
-        // A host that lost focus will never see the matching key-ups.
-        if (!focused) self.keys.releaseAll();
+        // A host that lost focus will never see the matching key-ups or the pointer's up.
+        if (!focused) self.releaseInput();
         if (self.host_focused == focused) return;
         self.host_focused = focused;
         self.root.invalidate(.visual); // the focus ring's ink reads it
     }
 
-    /// Replace the tree. Held keys are released into the old tree first; the next frame paints in full.
-    pub fn replaceRoot(self: *PixelSession, root: *Control) void {
+    /// Release every held key and the pointer (a synthetic `up` for each button its capture took, a
+    /// `leave` for the hover) into the controls that were told of them. A program that rebuilds controls
+    /// in place calls this first: the router and the key table compare addresses, and an arena reset
+    /// returns the same addresses for different controls.
+    pub fn releaseInput(self: *PixelSession) void {
         self.keys.releaseAll();
-        self.dropTargets();
+        self.router.release(self.scene());
+    }
+
+    /// Replace the tree. Held keys and the pointer are released into the old tree first; the next frame
+    /// paints in full.
+    pub fn replaceRoot(self: *PixelSession, root: *Control) void {
+        self.releaseInput();
         self.root = root;
         self.gate.sched.root = root;
         self.applyLook();
@@ -249,6 +258,8 @@ pub const PixelSession = struct {
         if (self.cells == null) return .idle;
         if (!self.gate.begin(self.area(), self.force)) return .idle;
         self.force = false;
+        // A layout pass moved or resized controls under a still pointer: the hover follows them.
+        if (self.gate.sched.damage.full) _ = self.router.reresolve(self.scene());
         switch (self.look) {
             .native => {
                 self.painted = self.snapToCells(self.gate.sched.damage.within(self.area()));
@@ -262,39 +273,28 @@ pub const PixelSession = struct {
         return .painted;
     }
 
-    /// The pointer device. A move is the hover transition; `down` records the target (overlay first, then
-    /// the root) and focuses it when it is a ring member; `up` over the same target is a click; `leave`
-    /// clears the hover.
-    pub fn pointer(self: *PixelSession, ev: PointerEvent) PointerResult {
-        switch (ev) {
-            .move => |p| {
-                const a = self.toArea(p);
-                const prev = self.hover;
-                const hit = self.hitAt(a);
-                self.hover = hit_test.applyHover(hit, prev);
-                return .{ .hit = hit, .hover_changed = hit != prev };
-            },
-            .leave => {
-                const changed = self.hover != null;
-                self.hover = hit_test.applyHover(null, self.hover);
-                return .{ .hover_changed = changed };
-            },
-            .down => |p| {
-                const target = self.hitAt(self.toArea(p));
-                self.press = target;
-                if (target) |t| if (self.cfg.ring) |ring| {
-                    _ = ring.focus(t);
-                };
-                return .{ .hit = target };
-            },
-            .up => |p| {
-                const pressed = self.press;
-                self.press = null;
-                const target = self.hitAt(self.toArea(p));
-                if (pressed != null and pressed == target) return .{ .hit = self.click(p.x, p.y, self.cfg.caps) };
-                return .{ .hit = target };
-            },
-        }
+    /// The pointer device, through the router: `move`, `down`, `up`, `wheel`, `leave` and `cancel`, in
+    /// signed surface pixels (floor-divided into cells in the cell look, so a negative pixel is a
+    /// negative cell). A `down` focuses the nearest ring member at or above the hit, then is offered
+    /// outward to each control's `on_pointer_event`; the first to take it holds capture and no click
+    /// runs, otherwise the click gesture is unchanged (a primary `up` over the `down` control clicks). A
+    /// wheel is offered outward to each `on_wheel` until one moves.
+    pub fn pointer(self: *PixelSession, in: PointerInput) PointerResult {
+        const mapped: PointerInput = switch (in) {
+            .move => |s| .{ .move = self.sampleToArea(s) },
+            .down => |s| .{ .down = self.sampleToArea(s) },
+            .up => |s| .{ .up = self.sampleToArea(s) },
+            .wheel => |w| self.wheelToArea(w),
+            .leave => .leave,
+            .cancel => .cancel,
+        };
+        return self.router.input(self.scene(), mapped);
+    }
+
+    /// A button-mask sample (`PointerRouter.sample`) in signed surface pixels, for a host that delivers
+    /// samples rather than edges.
+    pub fn pointerSample(self: *PixelSession, x: i32, y: i32, buttons: pointer_mod.Buttons, mods: key_mod.Mods) PointerResult {
+        return self.router.sample(self.scene(), self.toUnit(x, .x), self.toUnit(y, .y), buttons, mods);
     }
 
     /// The immediate cap-checked click at a surface pixel: the overlay stack top-down, then the root,
@@ -323,6 +323,43 @@ pub const PixelSession = struct {
     }
 
     // ── internals ──────────────────────────────────────────────────────────────────────────────
+
+    fn scene(self: *const PixelSession) pointer_mod.Scene {
+        return .{ .root = self.root, .overlay = self.cfg.overlay, .ring = self.cfg.ring, .caps = self.cfg.caps };
+    }
+
+    /// A signed surface pixel in the units the tree is arranged in: floor-divided by the cell in the cell
+    /// look.
+    fn toUnit(self: *const PixelSession, v: i32, axis: enum { x, y }) i32 {
+        return switch (self.look) {
+            .native => v,
+            .cell => blk: {
+                const c = self.cellSize();
+                break :blk @divFloor(v, @as(i32, @intCast(if (axis == .x) c.w else c.h)));
+            },
+        };
+    }
+
+    fn sampleToArea(self: *const PixelSession, s: pointer_mod.Sample) pointer_mod.Sample {
+        var r = s;
+        r.x = self.toUnit(s.x, .x);
+        r.y = self.toUnit(s.y, .y);
+        return r;
+    }
+
+    /// The cell look has no pixel scroll: a pixel delta becomes lines (the cell height) in 120ths.
+    fn wheelToArea(self: *const PixelSession, w: pointer_mod.WheelSample) PointerInput {
+        var r = w;
+        r.x = self.toUnit(w.x, .x);
+        r.y = self.toUnit(w.y, .y);
+        if (self.look == .cell and w.unit == .pixel) {
+            const c = self.cellSize();
+            r.dx = @intCast(@divTrunc(@as(i64, w.dx) * 120, c.w));
+            r.dy = @intCast(@divTrunc(@as(i64, w.dy) * 120, c.h));
+            r.unit = .line;
+        }
+        return .{ .wheel = r };
+    }
 
     /// The cell size the grid tiles the surface at, in pixels: what a host multiplies a cell rect by to
     /// get surface pixels in the cell look.
@@ -353,14 +390,6 @@ pub const PixelSession = struct {
         self.force = true;
     }
 
-    /// Hover and press belong to one layout: clear the `hovered` flag too, so a control nothing points
-    /// at does not keep claiming it.
-    fn dropTargets(self: *PixelSession) void {
-        if (self.hover) |p| p.sem_state.hovered = false;
-        self.hover = null;
-        self.press = null;
-    }
-
     fn area(self: *const PixelSession) core.Rect {
         return switch (self.look) {
             .native => .{ .x = 0, .y = 0, .w = self.w, .h = self.h },
@@ -377,11 +406,6 @@ pub const PixelSession = struct {
                 break :blk .{ .x = @intCast(@min(p.x / c.w, std.math.maxInt(u16))), .y = @intCast(@min(p.y / c.h, std.math.maxInt(u16))) };
             },
         };
-    }
-
-    fn hitAt(self: *const PixelSession, a: Point) ?*Control {
-        if (self.cfg.overlay) |layer| return layer.hitTestCombined(self.root, a.x, a.y);
-        return hit_test.hitTest(self.root, a.x, a.y);
     }
 
     fn surface(self: *PixelSession) ps_mod.PixelSurface {
@@ -462,6 +486,10 @@ const theme_mod = @import("../core/theme.zig");
 const Button = controls.Button;
 const StackPanel = controls.StackPanel;
 const TextBlock = controls.TextBlock;
+
+fn P(p: PixelSession.Point) pointer_mod.Sample {
+    return .{ .x = p.x, .y = p.y };
+}
 
 var hits_a: u32 = 0;
 var hits_b: u32 = 0;
@@ -621,27 +649,27 @@ test "PixelSession: a click gesture fires on up over the down target only, and d
     hits_a = 0;
     hits_b = 0;
     // Down alone runs nothing; down+up on one button fires its action exactly once.
-    _ = sess.pointer(.{ .down = pa });
+    _ = sess.pointer(.{ .down = P(pa) });
     try testing.expectEqual(@as(u32, 0), hits_a);
-    _ = sess.pointer(.{ .up = pa });
+    _ = sess.pointer(.{ .up = P(pa) });
     try testing.expectEqual(@as(u32, 1), hits_a);
     // Down on A, up on B: neither fires.
-    _ = sess.pointer(.{ .down = pa });
-    _ = sess.pointer(.{ .up = pb });
+    _ = sess.pointer(.{ .down = P(pa) });
+    _ = sess.pointer(.{ .up = P(pb) });
     try testing.expectEqual(@as(u32, 1), hits_a);
     try testing.expectEqual(@as(u32, 0), hits_b);
     // Focus follows a down on a ring member; a down on a non-member leaves it.
-    _ = sess.pointer(.{ .down = pb });
+    _ = sess.pointer(.{ .down = P(pb) });
     try testing.expect(ring.focused().? == &b.control);
-    _ = sess.pointer(.{ .up = pb });
+    _ = sess.pointer(.{ .up = P(pb) });
     _ = sess.pointer(.{ .down = .{ .x = 199, .y = 119 } }); // the panel, not in the ring
     try testing.expect(ring.focused().? == &b.control);
     // A relayout drops the targets and the hovered flag.
-    _ = sess.pointer(.{ .move = pa });
+    _ = sess.pointer(.{ .move = P(pa) });
     try testing.expect(a.control.sem_state.hovered);
     try sess.resize(200, 120, 0);
     try testing.expect(!a.control.sem_state.hovered);
-    try testing.expect(sess.hover == null and sess.press == null);
+    try testing.expect(sess.router.hover == null and sess.router.press == null);
 }
 
 var tick_quit: bool = false;
@@ -1092,8 +1120,8 @@ fn apply(r: *Rig, step: Step, n: u32) void {
             for (&r.pix, 0..) |*p, i| p.* = @as(u32, @truncate(i)) *% 0x010203 +% n *% 0x070707;
             r.img.control.invalidate(.visual);
         },
-        .hover_btn => _ = r.sess.pointer(.{ .move = Rig.center(&r.btn.control) }),
-        .hover_img => _ = r.sess.pointer(.{ .move = Rig.center(&r.img.control) }),
+        .hover_btn => _ = r.sess.pointer(.{ .move = P(Rig.center(&r.btn.control)) }),
+        .hover_img => _ = r.sess.pointer(.{ .move = P(Rig.center(&r.img.control)) }),
         .hover_leave => _ = r.sess.pointer(.leave),
         .focus_btn2 => _ = r.ring.focus(&r.btn2.control),
         .blur_host => r.sess.hostFocus(n % 2 == 0),
@@ -1364,4 +1392,240 @@ test "atlas face: every control that measures text at paint time paints without 
     defer sess.deinit();
     try sess.resize(320, 400, 0);
     _ = sess.frame(core.Instant.fromMicros(0));
+}
+
+// ── the pointer stream: capture, pairing, the wheel (pointer-model.md items 2-6) ──────────────────
+
+const Recorder = pointer_mod.Recorder;
+
+/// A recording control and a Button in one panel, in the native look at 200 x 120.
+const PtrRig = struct {
+    rec: Recorder = undefined,
+    btn: Button = undefined,
+    kids: [2]*Control = undefined,
+    panel: StackPanel = undefined,
+    sess: *PixelSession = undefined,
+
+    fn init(self: *PtrRig, policy: ps_mod.BackendPolicy) !void {
+        self.rec = Recorder.init();
+        self.rec.want = .{ .w = 60, .h = 30 };
+        self.rec.control.actions = &.{.{ .verb = .invoke, .handler = hitA }};
+        self.btn = Button.init("BBBB", &.{.{ .verb = .invoke, .handler = hitB }});
+        self.kids = .{ &self.rec.control, &self.btn.control };
+        self.panel = StackPanel.init(&self.kids);
+        self.sess = try PixelSession.init(testing.allocator, &self.panel.control, .{ .policy = policy });
+        try self.sess.resize(200, 120, 0);
+        _ = self.sess.frame(core.Instant.fromMicros(0));
+        hits_a = 0;
+        hits_b = 0;
+    }
+
+    fn deinit(self: *PtrRig) void {
+        self.sess.deinit();
+    }
+
+    fn mid(c: *const Control) pointer_mod.Sample {
+        return .{ .x = c.rect.x + c.rect.w / 2, .y = c.rect.y + c.rect.h / 2 };
+    }
+};
+
+test "PixelSession pointer: a consumed press reaches one control relative to its shown origin and runs no click; a Button's runs once" {
+    var rig: PtrRig = undefined;
+    try rig.init(.{});
+    defer rig.deinit();
+    const s = rig.sess;
+    const rec = &rig.rec;
+    const r = rec.control.rect;
+    const rx: i32 = r.x;
+    const ry: i32 = r.y;
+
+    const d = s.pointer(.{ .down = .{ .x = rx + 5, .y = ry + 7 } });
+    try testing.expect(d.consumed and d.captured);
+    const m = s.pointer(.{ .move = .{ .x = -9, .y = -4 } });
+    try testing.expect(m.consumed and m.captured);
+    const u = s.pointer(.{ .up = .{ .x = 190, .y = 110 } });
+    try testing.expect(u.consumed and !u.captured);
+    try testing.expectEqual(@as(u32, 0), hits_a); // no click ran
+
+    const di = rec.find(.down, 0).?;
+    try testing.expectEqual(@as(i32, 5), rec.log[di].x);
+    try testing.expectEqual(@as(i32, 7), rec.log[di].y);
+    const mi = rec.find(.move, di).?;
+    try testing.expectEqual(-9 - rx, rec.log[mi].x);
+    try testing.expectEqual(-4 - ry, rec.log[mi].y);
+    const ui = rec.find(.up, mi).?;
+    try testing.expectEqual(190 - rx, rec.log[ui].x);
+    try testing.expectEqual(@as(usize, 1), rec.count(.up));
+
+    // The same press on a control that takes none is the click gesture, unchanged.
+    rec.take_down = false;
+    _ = s.pointer(.{ .down = .{ .x = rx + 5, .y = ry + 7 } });
+    const unconsumed = s.pointer(.{ .up = .{ .x = rx + 5, .y = ry + 7 } });
+    try testing.expect(!unconsumed.consumed);
+    try testing.expectEqual(@as(u32, 1), hits_a);
+    const b = PtrRig.mid(&rig.btn.control);
+    const bd = s.pointer(.{ .down = b });
+    try testing.expect(!bd.consumed and !bd.captured);
+    _ = s.pointer(.{ .up = .{ .x = b.x, .y = b.y } });
+    try testing.expectEqual(@as(u32, 1), hits_b);
+}
+
+test "PixelSession pointer: hostFocus(false) mid-capture delivers one synthetic up, and a later real up delivers nothing" {
+    var rig: PtrRig = undefined;
+    try rig.init(.{});
+    defer rig.deinit();
+    const s = rig.sess;
+    const rec = &rig.rec;
+    const p = PtrRig.mid(&rec.control);
+    _ = s.pointer(.{ .down = p });
+    try testing.expectEqual(@as(usize, 0), rec.count(.up));
+    s.hostFocus(false);
+    try testing.expectEqual(@as(usize, 1), rec.count(.up));
+    try testing.expect(rec.log[rec.find(.up, 0).?].synthetic);
+    try testing.expect(s.router.capture == null);
+    const n = rec.n;
+    const late = s.pointer(.{ .up = p });
+    try testing.expect(!late.consumed and !late.captured);
+    try testing.expectEqual(n, rec.n);
+    try testing.expectEqual(@as(usize, 1), rec.count(.up));
+}
+
+test "PixelSession pointer: every enter has one leave across leave, resize, setPolicy and replaceRoot" {
+    var rig: PtrRig = undefined;
+    try rig.init(.{});
+    defer rig.deinit();
+    const s = rig.sess;
+    const rec = &rig.rec;
+    const p = PtrRig.mid(&rec.control);
+    _ = s.pointer(.{ .move = p });
+    try testing.expectEqual(@as(usize, 1), rec.count(.enter));
+    _ = s.pointer(.{ .move = .{ .x = p.x + 1, .y = p.y } }); // inside: a move, not another enter
+    try testing.expectEqual(@as(usize, 1), rec.count(.enter));
+    _ = s.pointer(.leave);
+    try testing.expectEqual(@as(usize, 1), rec.count(.leave));
+    _ = s.pointer(.{ .move = p });
+    try s.resize(200, 120, 0);
+    try testing.expectEqual(@as(usize, 2), rec.count(.leave));
+    _ = s.frame(core.Instant.fromMicros(1));
+    // The pointer is not re-entered until it moves again.
+    try testing.expectEqual(@as(usize, 2), rec.count(.enter));
+    _ = s.pointer(.{ .move = p });
+    s.setPolicy(.{ .override = .cell });
+    try testing.expectEqual(@as(usize, 3), rec.count(.leave));
+    _ = s.frame(core.Instant.fromMicros(2));
+    const q = PtrRig.mid(&rec.control);
+    const cz = s.cellSize();
+    _ = s.pointer(.{ .move = .{ .x = q.x * @as(i32, @intCast(cz.w)), .y = q.y * @as(i32, @intCast(cz.h)) } });
+    try testing.expectEqual(@as(usize, 4), rec.count(.enter));
+    var other = Button.init("other", &.{});
+    s.replaceRoot(&other.control);
+    try testing.expectEqual(@as(usize, 4), rec.count(.leave));
+    try testing.expectEqual(rec.count(.enter), rec.count(.leave));
+}
+
+test "PixelSession pointer: capture survives a relayout and local coordinates are recomputed" {
+    var rig: PtrRig = undefined;
+    try rig.init(.{});
+    defer rig.deinit();
+    const s = rig.sess;
+    const rec = &rig.rec;
+    // A gap above the recording control: growing it shifts the control down.
+    var gap = Recorder.init();
+    gap.want = .{ .w = 60, .h = 10 };
+    gap.control.on_pointer_event = null;
+    gap.control.on_wheel = null;
+    var kids = [_]*Control{ &gap.control, &rec.control };
+    var panel = StackPanel.init(&kids);
+    s.replaceRoot(&panel.control);
+    _ = s.frame(core.Instant.fromMicros(1));
+    const y0 = rec.control.rect.y;
+    const p = PtrRig.mid(&rec.control);
+    _ = s.pointer(.{ .down = p });
+    const di = rec.find(.down, 0).?;
+    try testing.expectEqual(@as(i32, p.y) - y0, rec.log[di].y);
+
+    gap.want = .{ .w = 60, .h = 30 };
+    gap.control.invalidate(.measure);
+    _ = s.frame(core.Instant.fromMicros(2));
+    const y1 = rec.control.rect.y;
+    try testing.expect(y1 > y0);
+    const mv = s.pointer(.{ .move = .{ .x = p.x, .y = p.y } });
+    try testing.expect(mv.captured and mv.consumed);
+    try testing.expectEqual(@as(usize, 1), rec.count(.down));
+    try testing.expectEqual(@as(usize, 0), rec.count(.up));
+    const mi = rec.find(.move, di).?;
+    try testing.expectEqual(@as(i32, p.y) - y1, rec.log[mi].y);
+}
+
+test "PixelSession pointer: a wheel goes to the inner scroller until it declines, then the outer; both declining is not consumed" {
+    var inner = Recorder.init();
+    inner.room = 2;
+    inner.want = .{ .w = 60, .h = 40 };
+    var kids = [_]*Control{&inner.control};
+    var outer = Recorder.init();
+    outer.kids = &kids;
+    outer.inset = 5;
+    outer.room = 1;
+    var sess = try PixelSession.init(testing.allocator, &outer.control, .{});
+    defer sess.deinit();
+    try sess.resize(200, 120, 0);
+    _ = sess.frame(core.Instant.fromMicros(0));
+    const p = PtrRig.mid(&inner.control);
+    const w = PixelSession.PointerInput{ .wheel = .{ .x = p.x, .y = p.y, .dy = 360 } };
+    try testing.expect(sess.pointer(w).consumed);
+    try testing.expect(sess.pointer(w).consumed);
+    try testing.expect(sess.pointer(w).consumed); // the inner is out of room: the outer takes it
+    try testing.expect(!sess.pointer(w).consumed); // both decline: left to the host
+    try testing.expectEqual(@as(u32, 4), inner.wheel_calls);
+    try testing.expectEqual(@as(u32, 2), outer.wheel_calls);
+}
+
+test "PixelSession pointer: a cell-look pixel floors into a negative cell" {
+    var rig: PtrRig = undefined;
+    try rig.init(.{ .override = .cell });
+    defer rig.deinit();
+    const s = rig.sess;
+    const rec = &rig.rec;
+    const cs = s.cellSize();
+    const r = rec.control.rect;
+    _ = s.pointer(.{ .down = .{ .x = @as(i32, r.x) * @as(i32, @intCast(cs.w)), .y = @as(i32, r.y) * @as(i32, @intCast(cs.h)) } });
+    _ = s.pointer(.{ .move = .{ .x = -1, .y = -1 } }); // pixel -1 is cell -1, not cell 0
+    const mi = rec.find(.move, 0).?;
+    try testing.expectEqual(-1 - @as(i32, r.x), rec.log[mi].x);
+    try testing.expectEqual(-1 - @as(i32, r.y), rec.log[mi].y);
+    _ = s.pointer(.{ .up = .{ .x = -1, .y = -1 } });
+}
+
+test "PixelSession pointer: a wheel moves the hover with the content and a layout pass under a still pointer re-resolves it" {
+    var f = [2]Recorder{ Recorder.init(), Recorder.init() };
+    f[0].want = .{ .w = 100, .h = 60 };
+    f[1].want = .{ .w = 100, .h = 60 };
+    var kids = [_]*Control{ &f[0].control, &f[1].control };
+    var sv = Recorder.init();
+    sv.kids = &kids;
+    sv.room = 1;
+    sv.step = 60;
+    sv.control.on_pointer_event = null;
+    var sess = try PixelSession.init(testing.allocator, &sv.control, .{});
+    defer sess.deinit();
+    try sess.resize(200, 60, 0);
+    _ = sess.frame(core.Instant.fromMicros(0));
+    const p = PtrRig.mid(&f[0].control);
+    _ = sess.pointer(.{ .move = p });
+    try testing.expect(sess.router.hover == &f[0].control);
+    const w = sess.pointer(.{ .wheel = .{ .x = p.x, .y = p.y, .dy = 120 } });
+    try testing.expect(w.consumed and w.hover_changed);
+    try testing.expect(sess.router.hover == &f[1].control);
+    try testing.expect(f[1].control.sem_state.hovered and !f[0].control.sem_state.hovered);
+
+    // A relayout under the stationary pointer: the first control shrinks to put itself under it, and the
+    // hover follows at the frame with no move.
+    sv.scroll = 0;
+    f[0].want = .{ .w = 100, .h = 40 };
+    f[0].control.invalidate(.measure);
+    _ = sess.frame(core.Instant.fromMicros(1));
+    try testing.expect(sess.router.hover == &f[0].control);
+    try testing.expectEqual(@as(usize, 1), f[1].count(.enter));
+    try testing.expectEqual(@as(usize, 1), f[1].count(.leave));
+    try testing.expectEqual(@as(usize, 2), f[0].count(.enter));
 }

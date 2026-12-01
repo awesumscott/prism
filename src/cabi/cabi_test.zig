@@ -4098,9 +4098,13 @@ test "pointer move: an overlay entry takes the hover from the main tree, top-dow
     // tree's control loses the flag — the same top-down order prism_tree_pointer routes clicks in.
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_push(t, over, ru.x, ru.y, ru.w, ru.h));
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, null)); // composite: entries get arranged
+    // The frame ran a layout pass, so the session re-resolved the hover under the still pointer: the
+    // entry already holds it, and the next move at the same point reports no further transition.
+    try testing.expect(try pxHovered(t, over));
+    try testing.expect(!(try pxHovered(t, under)));
     var changed: u8 = 9;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, cx, cy, &hit, &changed));
-    try testing.expectEqual(@as(u8, 1), changed);
+    try testing.expectEqual(@as(u8, 0), changed);
     try testing.expectEqual(over, hit.?);
     try testing.expect(!(try pxHovered(t, under)));
 
@@ -4108,8 +4112,9 @@ test "pointer move: an overlay entry takes the hover from the main tree, top-dow
     // than the coordinate simply having stopped hitting anything.
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_pop(t));
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, null));
+    try testing.expect(try pxHovered(t, under)); // the same re-resolve, back onto the main tree
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, cx, cy, &hit, &changed));
-    try testing.expectEqual(@as(u8, 1), changed);
+    try testing.expectEqual(@as(u8, 0), changed);
     try testing.expectEqual(under, hit.?);
 }
 

@@ -10,6 +10,24 @@ pub const KeyEdge = @import("key.zig").KeyEdge;
 pub const KeyEdges = @import("key_edges.zig").KeyEdges;
 pub const HostEdgeHook = @import("key_edges.zig").HostEdgeHook;
 
+// Pointer events to a control: vocabulary, the wheel's unit-keeping remainder, and the router with
+// capture and the same pairing contract as key edges.
+const pointer = @import("pointer.zig");
+pub const PointerRouter = pointer.PointerRouter;
+pub const PointerInput = pointer.PointerInput;
+pub const PointerEvent = pointer.PointerEvent;
+pub const PointerPhase = pointer.Phase;
+pub const PointerResult = pointer.Result;
+pub const PointerScene = pointer.Scene;
+pub const PointerSample = pointer.Sample;
+pub const WheelSample = pointer.WheelSample;
+pub const WheelEvent = pointer.WheelEvent;
+pub const WheelUnit = pointer.WheelUnit;
+pub const WheelScale = pointer.WheelScale;
+pub const WheelAccum = pointer.WheelAccum;
+pub const MouseButton = pointer.Button;
+pub const MouseButtons = pointer.Buttons;
+
 // Pointer hit-testing + routing (mouse → semantic action). Pure functions over the arranged tree.
 const hit_test = @import("hit_test.zig");
 pub const hitTest = hit_test.hitTest; // topmost control under (x,y), or null
@@ -20,5 +38,6 @@ test {
     _ = @import("focus.zig");
     _ = @import("key.zig");
     _ = @import("key_edges.zig");
+    _ = pointer;
     _ = hit_test;
 }

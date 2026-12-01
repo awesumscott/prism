@@ -941,6 +941,9 @@ pub const Tree = struct {
     /// The handle of the control the session reports hovered, cached beside it so the no-transition path —
     /// the common one in a move stream — costs no `controlToHandle` scan at all. Cleared with the session.
     hover_handle: ?*PrismControl = null,
+    /// The control `hover_handle` was resolved for. A frame that ran a layout pass re-resolves the hover
+    /// under a still pointer, so the handle is refreshed whenever the session's hover differs from this.
+    hover_ctl: ?*prism.Control = null,
     /// Re-entry guard for `prism_tree_run` (`PRISM_ERR_STATE` on re-entry OR from a callback).
     running: bool = false,
     /// Depth counter incremented around every C callback invocation (the trampolines above);
@@ -1761,6 +1764,7 @@ pub export fn prism_tree_layout_px_opts(
     if (tree.px) |old| old.deinit();
     tree.px = sess;
     tree.hover_handle = null;
+    tree.hover_ctl = null;
     // The session opts the whole tree into the native-paint branch, publishes the surface the overlay
     // sizes and clamps against (in PIXELS here, the unit this projection lays out in, §9b) and paints in
     // full: a new session is a forced frame.
@@ -1871,7 +1875,7 @@ pub export fn prism_tree_pointer(
 /// It is a SEPARATE export from `prism_tree_pointer` rather than an event-kind tag on it because the
 /// two differ in what they take and what they enforce, not merely in a label: a click is cap-checked
 /// through `invokeAction` and needs `caps`, a move invokes nothing and must not be cap-gated, and a
-/// click's routing has an `on_pointer` ancestor fallback a move has no use for. The library draws the
+/// click's routing has an `activate_at` ancestor fallback a move has no use for. The library draws the
 /// same line (`hit_test.pointerDown`/`pointerMove` are two functions), and keeping it here keeps
 /// "the export that can run a handler" at exactly one export.
 ///
@@ -1888,11 +1892,13 @@ pub export fn prism_tree_pointer_move(
     const sess = tree.px orelse return PRISM_ERR_STATE;
     const moved = sess.pointer(.{ .move = .{ .x = x, .y = y } });
     const changed = moved.hover_changed;
-    if (changed) {
-        // Resolve the handle ONLY on a transition — the scan is `controlToHandle`'s linear walk of
-        // `node_list`, and a move stream's common case is no transition at all (§9a's "not hot" claim
-        // about that scan is what this preserves now that a pointer event can arrive per mouse message).
-        tree.hover_handle = if (moved.hit) |h| controlToHandle(tree, h) else null;
+    // Resolve the handle ONLY when the session's hover is not the one it was cached for — the scan is
+    // `controlToHandle`'s linear walk of `node_list`, and a move stream's common case is no transition at
+    // all (§9a's "not hot" claim about that scan is what this preserves now that a pointer event can
+    // arrive per mouse message). A layout pass between moves can re-resolve the hover without a move.
+    if (sess.router.hover != tree.hover_ctl) {
+        tree.hover_ctl = sess.router.hover;
+        tree.hover_handle = if (tree.hover_ctl) |h| controlToHandle(tree, h) else null;
     }
     if (out_hit) |oh| oh.* = tree.hover_handle;
     if (out_changed) |oc| oc.* = @intFromBool(changed);

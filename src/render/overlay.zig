@@ -265,6 +265,24 @@ pub const OverlayLayer = struct {
         return null;
     }
 
+    /// `hitTest` at a signed point.
+    pub fn hitTestAt(self: *const OverlayLayer, x: i32, y: i32) ?*Control {
+        var i: usize = self.count;
+        while (i > 0) {
+            i -= 1;
+            const e = self.entries[i];
+            const r = e.rect;
+            if (x >= r.x and x < @as(i32, r.x) + r.w and y >= r.y and y < @as(i32, r.y) + r.h)
+                return hit_test.hitTestAt(e.control, x, y) orelse e.control;
+        }
+        return null;
+    }
+
+    /// `hitTestCombined` at a signed point.
+    pub fn hitTestAtCombined(self: *const OverlayLayer, mainRoot: *Control, x: i32, y: i32) ?*Control {
+        return self.hitTestAt(x, y) orelse hit_test.hitTestAt(mainRoot, x, y);
+    }
+
     /// Convenience for the common NON-MODAL case: hit-test overlays first, falling through to `mainRoot`
     /// when the point misses every overlay. (A modal host should NOT use this — it wants to catch the miss
     /// as an outside-click dismiss; it calls `hitTest` and handles null itself.)
@@ -287,7 +305,7 @@ pub const OverlayLayer = struct {
     ///
     /// It takes `mainRoot` where `pointerDown` above does NOT, and the asymmetry is the routing, not an
     /// oversight: a DOWN that misses every overlay still has to be *routed* by the main tree, and that
-    /// route is richer than a hit (the `on_pointer` ancestor fallback `hit_test.pointerDown` captures on
+    /// route is richer than a hit (the `activate_at` ancestor fallback `hit_test.pointerDown` captures on
     /// its own descent), so the caller does the fall-through with the function that owns it. A MOVE has
     /// no routing at all — only a hit — so the combined hit-test IS the whole job, and splitting it in
     /// two would let the two halves disagree about which control the pointer is over.

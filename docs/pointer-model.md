@@ -58,7 +58,7 @@ per-instance hooks on `Control`.**
      event's local coordinates and the accessibility mirror's rects read it. No caller reads `rect` to place
      something on screen.
 
-2. **Types** (`input/pointer.zig`).
+2. **Types** `[built]` (01M8QSBE0; `input/pointer.zig`).
    - `Button = primary | secondary | middle`; `Buttons` is their mask.
    - `PointerEvent = { phase: enter | move | down | up | leave, x: i32, y: i32, button, buttons, mods,
      synthetic }`. `x`, `y` are relative to the recipient's shown origin, in the active layout unit, and may
@@ -73,7 +73,7 @@ per-instance hooks on `Control`.**
      `Image` instance takes positions without a new control type. The existing `VTable.on_pointer` (the
      click's fallback activation) is renamed `activate_at`.
 
-3. **`PointerRouter`** holds the hover target and recipient, the press target, the capture (recipient and
+3. **`PointerRouter`** `[built]` (01M8QSBE0) holds the hover target and recipient, the press target, the capture (recipient and
    the buttons it took), the button mask and the last position. It is platform-free and allocator-free,
    takes points already in the tree's unit, and is driven with the scene (`root`, `overlay`, `ring`, `caps`)
    per call. `PixelSession` composes it as it composes `KeyEdges`; so do the terminal loops, the Win32
@@ -83,7 +83,7 @@ per-instance hooks on `Control`.**
    answers `{ hit, hover_changed, consumed, captured }`: `consumed` tells a host to suppress its platform
    default, `captured` to hold platform capture.
 
-4. **Routing.** The hit is the overlay stack top-down, then the root, as today.
+4. **Routing** `[built]` (01M8QSBE0). The hit is the overlay stack top-down, then the root, as today.
    - *Hover.* The hover recipient is the hit, or its nearest ancestor, with `on_pointer_event`. It gets
      `enter`, then `move`s, then one `leave`; `sem_state.hovered` moves as before. After a consumed wheel,
      and after a frame whose gate ran an arrange pass, the router re-resolves the hover at the last
@@ -101,7 +101,7 @@ per-instance hooks on `Control`.**
    - *One event, one channel.* A consumed `down` produces no click; an unconsumed one produces no pointer
      events to that control beyond hover.
 
-5. **Pairing.** Every `enter` gets one `leave` and every consumed `down` one `up`, to the same control. The
+5. **Pairing** `[built]` (01M8QSBE0). Every `enter` gets one `leave` and every consumed `down` one `up`, to the same control. The
    router synthesizes them (`synthetic = true`, last known position) on `cancel`, on host focus loss, on
    `resize`, a look or policy switch, `replaceRoot`, and `PixelSession.releaseInput()`. A synthetic `up`
    means the gesture was taken away: a control that commits on release does not commit. A relayout does not
@@ -110,7 +110,7 @@ per-instance hooks on `Control`.**
    which releases held keys and the pointer into the old controls; this is the generation rule Enix's
    gesture learned, applied at the one place the program knows a rebuild is coming.
 
-6. **Caps.** A hook that does what a verb on the control's face does checks that verb's cap against the
+6. **Caps** `[built]` (01M8QSBE0). A hook that does what a verb on the control's face does checks that verb's cap against the
    `CapSet` it is handed and declines when unheld (a Slider drag is `set_value`). View state (a scroll
    offset, a split ratio) is unchecked, as its keys already are. The click stays the one route through
    `invokeAction`.
@@ -129,9 +129,9 @@ per-instance hooks on `Control`.**
      pixel with `Image.sourcePoint` (the inverse of the centred integer-scale blit).
 
 8. **Crossing each host.**
-   - *`PixelSession`.* `pointer` takes `PointerInput` in signed surface pixels and divides into cells in the
+   - *`PixelSession`* `[built]` (01M8QSBE0). `pointer` takes `PointerInput` in signed surface pixels and divides into cells in the
      cell look (floor, so a negative pixel is a negative cell). `click` stays for a host whose toolkit made
-     the gesture.
+     the gesture; `pointerSample` feeds a button-mask sample through `PointerRouter.sample`.
    - *Browser.* `prism_web_pointer(kind, x, y, button, buttons, mods)` and
      `prism_web_wheel(x, y, dx, dy, unit, mods)`, ABI version 3. The page forwards only primary pointers,
      keeps `setPointerCapture` on every down, maps `pointercancel` and `lostpointercapture` to `cancel`

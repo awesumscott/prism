@@ -311,9 +311,9 @@ calls it. The browser host is that session behind a dozen wasm exports.**
 
 2. **`PixelSession`, the stepped pixel host core.** It owns what a pixel presenter must remember between
    calls: the pixel buffer and cell grid, the `FrameGate` on the matching `LayoutContext`, theme, font
-   and box metrics, the hover target, the press target, the key-edge table (item 4), and whether the
+   and box metrics, the pointer router (hover, press, capture; item 6), the key-edge table (item 4), and whether the
    host holds focus (`PixelSurface.host_focused`). Its verbs are `resize`, `frame`, `pixels`, `damage`,
-   `pointer`, `click`, `keyEdge`, `key` and `hostFocus` (`text` lives on `WebApp`); every coordinate it takes is a surface pixel.
+   `pointer`, `pointerSample`, `click`, `keyEdge`, `key`, `hostFocus` and `releaseInput` (`text` lives on `WebApp`); every coordinate it takes is a surface pixel.
    `frame(now)` runs the app's tick, checks the quit flag, runs the gate, paints and composites the
    overlay, and returns `idle`, `painted` or `quit`. It takes an allocator for its two buffers, so an
    allocator-free program hands it a fixed buffer.
@@ -381,13 +381,23 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    caret rect, and only the committed string enters the tree. Outside text focus the host translates
    key presses itself.
 
-6. **Pointer: the click is a gesture the session owns.** `pointer` takes `move`, `down`, `up` and
-   `leave`. A move is the hover transition (`OverlayLayer.pointerMove`). A `down` records the target and
-   focuses it when it is in the ring (`FocusRing.focus`); an `up` over the same target runs `click`, the
-   one cap-checked route (`OverlayLayer.pointerDown`, then the root) under the session's human-input
-   caps. A release elsewhere runs nothing. A relayout drops both targets, as the seam's hover already
-   was. A host whose own toolkit already made the gesture calls `click` directly. Wheel, capture, pointer
-   events delivered to a control and hit-testing through scrolled content are `pointer-model.md`.
+6. **Pointer: a router the session composes; the click is its fallback gesture.** `pointer` takes a
+   `PointerInput` (`move`, `down`, `up`, `wheel`, `leave`, `cancel`) in signed surface pixels, floor-divided
+   into cells in the cell look, and returns `{ hit, hover_changed, consumed, captured }`. The session holds
+   a `PointerRouter` (`input/pointer.zig`, `pointer-model.md`) the way it holds `KeyEdges`. A move is the
+   hover transition (the hit is the overlay stack top-down, then the root, through shown geometry); the
+   hover recipient is the hit or its nearest ancestor with `on_pointer_event` and gets `enter`, `move`s and
+   one `leave`. A `down` focuses the nearest ring member at or above the hit, then is offered outward to
+   each `on_pointer_event`; the first to return true holds capture: it gets every `move` and the `up`
+   wherever the pointer goes (local to its shown origin, possibly negative), hover is frozen, and no click
+   runs. With no taker the click gesture is unchanged: an `up` over the same primary-`down` target runs
+   `click`, the one cap-checked route (`OverlayLayer.pointerDown`, then the root) under the session's
+   human-input caps; a release elsewhere runs nothing. A wheel is offered outward to each `on_wheel`, which
+   returns false when nothing moved, so an unconsumed wheel is the host's. Every `enter` gets a `leave` and
+   every consumed `down` an `up`, synthesized (`synthetic`) on `hostFocus(false)`, `resize`, `setPolicy`,
+   `replaceRoot`, `deinit` and `releaseInput()`; a relayout does not end capture, and a frame whose gate
+   ran a layout pass re-resolves the hover at the last position. A host whose own toolkit already made the
+   gesture calls `click` directly; a host that delivers button-mask samples calls `pointerSample`.
 
 7. **`Image` shows pixels.** An `Image` holds an optional borrowed source: `0x00RRGGBB` words, the
    surface's own format, so no conversion is needed. `bindPixels(comptime w, comptime h, *const [w * h]u32)`
@@ -783,14 +793,14 @@ the embedded asset, and kerned proportional advance are built (CHANGELOG 2026-07
 
 ## Known omissions (called out so they're not surprises)
 
-- **Pointer input: position, hover and the click gesture exist; the rest of the stateful half does
-  not.** `input/hit_test.zig` has `Rect`-contains, last-painted-wins hit-testing, cap-checked click
-  routing (`pointerDown` → `invokeAction`) and hover (`pointerMove`); `render/overlay.zig` extends both
-  over the z-stack; `PixelSession` remembers the hover and press targets and makes the click a
-  press-then-release gesture ("Pixel hosts" item 6); the C ABI hands a host both halves
-  (`prism_tree_pointer` / `prism_tree_pointer_move`, `c-abi.md` §9c/§9d). Designed and not built
-  (`pointer-model.md`): capture and drag, a wheel event, pointer events delivered to a control with
-  enter/leave, and hit-testing through a scrolled container, which resolves the wrong control today.
+- **Pointer input: the router exists; the controls and most hosts do not use it yet.**
+  `input/hit_test.zig` has last-painted-wins hit-testing through shown geometry, cap-checked click routing
+  (`pointerDown` → `invokeAction`) and hover; `render/overlay.zig` extends both over the z-stack;
+  `PointerRouter` and `PixelSession.pointer` deliver enter/move/down/up/leave to a control's
+  `on_pointer_event` with capture and the key edges' pairing rule, and a wheel with its unit to
+  `on_wheel` ("Pixel hosts" item 6). Designed and not built (`pointer-model.md`): the built-in controls'
+  `on_wheel` and drag hooks, the browser (ABI 3), C ABI stream, Win32, terminal-mouse and desktop-window
+  crossings (the browser and C ABI still send only move, down, up and leave with no buttons or wheel).
 - **Time reaches a program only on the tick** ("Pixel hosts" item 3). `FrameClock` counts ticks, so a
   transition's wall duration follows its host's tick cadence.
 - **Multi-window / multi-surface** — the stack assumes one root/`Surface`; Enix display-server + "agents
