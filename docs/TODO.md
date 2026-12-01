@@ -8,8 +8,6 @@
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
-- [ ] `01M8QEP4BQ` prism: the browser host, Zig half — `prism_web` module (web_core.zig + web.zig exports), `runApp`'s wasm arm with `Mode.window` as the target default, a web_demo example built for wasm32-freestanding and wasm32-wasi (reactor), and a `check-web` gate leg #prism #wasm
-  Design: rendering-projections.md "Pixel hosts" item 8 (lands with 01M8NKCEJ). Raised by 01M8NEY91.
 - [ ] `01M8QEP4C` prism: the browser host, page half — prism_web.js (DOM-free core + DOM layer), the example page, and a Node harness that asserts on the built .wasm of both OS tags as a prism-gate leg #prism #wasm
   Design: rendering-projections.md "Pixel hosts" items 8 and 9 (lands with 01M8NKCEJ). Raised by 01M8NEY91 question 5. Node v20.19.2 is on…
 - [ ] `01M8QEP4CK` prism: text entry and IME in the browser host — a caret-rect query on text controls (`VTable.text_caret`), and the page's input element placed at it, committing scalars #prism #wasm
