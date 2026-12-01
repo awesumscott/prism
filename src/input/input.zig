@@ -25,6 +25,9 @@ pub const WheelEvent = pointer.WheelEvent;
 pub const WheelUnit = pointer.WheelUnit;
 pub const WheelScale = pointer.WheelScale;
 pub const WheelAccum = pointer.WheelAccum;
+pub const PointerKind = pointer.Kind;
+pub const PointerFlags = pointer.Flags;
+pub const pointer_coord_limit = pointer.coord_limit;
 pub const MouseButton = pointer.Button;
 pub const MouseButtons = pointer.Buttons;
 

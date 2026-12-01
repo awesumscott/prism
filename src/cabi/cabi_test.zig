@@ -4570,3 +4570,259 @@ test "image pixels: bad arguments are refused and the previous source keeps show
     try testing.expectEqual(PRISM_ERR_KIND, cabi.prism_image_set_pixels(btn, &other, other.len, 4, 4));
     try testing.expectEqual(PRISM_ERR_KIND, cabi.prism_image_clear_pixels(btn));
 }
+
+// ── the pointer stream over the pixel seam (c-abi.md §9d, 01M8QSBE5) ────────────────────────────────
+// Each probe is paired with its opposite: a drag moves the value AND a move with no button held does not;
+// a bad tag delivers nothing AND the same call with good tags does; a wheel is consumed over a scroller AND
+// not over a label; release_input ends a capture AND the late real up delivers nothing.
+
+const PK_MOVE: u8 = @intFromEnum(prism.PointerKind.move);
+const PK_DOWN: u8 = @intFromEnum(prism.PointerKind.down);
+const PK_UP: u8 = @intFromEnum(prism.PointerKind.up);
+const PK_LEAVE: u8 = @intFromEnum(prism.PointerKind.leave);
+const BTN_PRIMARY: u8 = @intFromEnum(prism.MouseButton.primary);
+const MASK_PRIMARY: u8 = 0x01;
+
+var g_slider_value: f32 = -1;
+var g_slider_changes: u32 = 0;
+fn sliderCb(_: ?*PrismControl, v: f32, _: ?*anyopaque) callconv(.c) void {
+    g_slider_value = v;
+    g_slider_changes += 1;
+}
+
+const SliderRig = struct {
+    t: ?*PrismTree,
+    slider: ?*PrismControl,
+    label: ?*PrismControl,
+    r: @typeInfo(@typeInfo(@TypeOf(ctrlRect)).@"fn".return_type.?).error_union.payload,
+};
+
+fn sliderRig(tree: *cabi.Tree) !SliderRig {
+    const t = asTreePtr(tree);
+    const label = generated.prism_textblock_new(t, "label", 5).?;
+    const slider = generated.prism_slider_new(t, 0, 100, 1, 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_slider_on_change(slider, sliderCb));
+    const kids = [_]?*PrismControl{ label, slider };
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 2).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 240, 120, PRISM_THEME_NATIVE));
+    g_slider_value = -1;
+    g_slider_changes = 0;
+    return .{ .t = t, .slider = slider, .label = label, .r = try ctrlRect(slider) };
+}
+
+fn pev(t: ?*PrismTree, kind: u8, x: i32, y: i32, buttons: u8, flags: *u32) i32 {
+    return cabi.prism_tree_pointer_event(t, kind, x, y, BTN_PRIMARY, buttons, 0, null, 0, flags, null);
+}
+
+test "pointer stream: a slider drag through down/move/up moves its value, outside the surface too" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const f = try sliderRig(&tree);
+    const cx: i32 = f.r.x + f.r.w / 2;
+    const cy: i32 = f.r.y + f.r.h / 2;
+    var flags: u32 = 0;
+    var hit: ?*PrismControl = null;
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_event(f.t, PK_DOWN, cx, cy, BTN_PRIMARY, MASK_PRIMARY, 0, null, 0, &flags, &hit));
+    try testing.expectEqual(f.slider, hit.?);
+    try testing.expect(flags & 0x04 != 0); // consumed
+    try testing.expect(flags & 0x08 != 0); // captured: the host holds platform capture
+    try testing.expect(g_slider_changes >= 1);
+    try testing.expect(g_slider_value > 30 and g_slider_value < 70);
+
+    // A move far right of the surface still drags the value to its maximum (capture).
+    try testing.expectEqual(PRISM_OK, pev(f.t, PK_MOVE, 5000, cy, MASK_PRIMARY, &flags));
+    try testing.expectEqual(@as(f32, 100), g_slider_value);
+    // And far left to its minimum, with a negative coordinate.
+    try testing.expectEqual(PRISM_OK, pev(f.t, PK_MOVE, -5000, cy, MASK_PRIMARY, &flags));
+    try testing.expectEqual(@as(f32, 0), g_slider_value);
+
+    try testing.expectEqual(PRISM_OK, pev(f.t, PK_UP, 5000, cy, 0, &flags));
+    try testing.expect(flags & 0x08 == 0); // capture ended with the last button
+    // The opposite: with no button held and no capture, a move changes no value.
+    const before = g_slider_changes;
+    try testing.expectEqual(PRISM_OK, pev(f.t, PK_MOVE, cx, cy, 0, &flags));
+    try testing.expectEqual(before, g_slider_changes);
+}
+
+test "pointer stream: a mask lacking the held button is the up the host missed; it ends the drag" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const f = try sliderRig(&tree);
+    const cx: i32 = f.r.x + f.r.w / 2;
+    const cy: i32 = f.r.y + f.r.h / 2;
+    var flags: u32 = 0;
+    try testing.expectEqual(PRISM_OK, pev(f.t, PK_DOWN, cx, cy, MASK_PRIMARY, &flags));
+
+    // A move that reports the button still held keeps dragging...
+    try testing.expectEqual(PRISM_OK, pev(f.t, PK_MOVE, 5000, cy, MASK_PRIMARY, &flags));
+    try testing.expectEqual(@as(f32, 100), g_slider_value);
+    try testing.expect(flags & 0x08 != 0);
+    // ...one that reports no button held recovers the missed up first: capture ends, nothing is dragged.
+    try testing.expectEqual(PRISM_OK, pev(f.t, PK_MOVE, -5000, cy, 0, &flags));
+    try testing.expectEqual(@as(f32, 100), g_slider_value);
+    try testing.expect(flags & 0x08 == 0);
+}
+
+test "pointer stream: an out-of-range kind, button, buttons bit or mods bit is ERR_ARG and delivers nothing" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const f = try sliderRig(&tree);
+    const cx: i32 = f.r.x + f.r.w / 2;
+    const cy: i32 = f.r.y + f.r.h / 2;
+    var flags: u32 = 0xFFFF;
+    var hit: ?*PrismControl = null;
+
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, 5, cx, cy, BTN_PRIMARY, MASK_PRIMARY, 0, null, 0, &flags, &hit));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, 255, cx, cy, BTN_PRIMARY, MASK_PRIMARY, 0, null, 0, &flags, &hit));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, PK_DOWN, cx, cy, 3, MASK_PRIMARY, 0, null, 0, &flags, &hit));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, PK_DOWN, cx, cy, BTN_PRIMARY, 0x08, 0, null, 0, &flags, &hit));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, PK_DOWN, cx, cy, BTN_PRIMARY, MASK_PRIMARY, 0x10, null, 0, &flags, &hit));
+    try testing.expectEqual(@as(u32, 0), g_slider_changes);
+    try testing.expectEqual(@as(u32, 0xFFFF), flags); // an out-param is not written on an error
+    // Nothing was routed: no capture exists, so a move with the button "held" drags nothing.
+    try testing.expectEqual(PRISM_OK, pev(f.t, PK_MOVE, 5000, cy, 0, &flags));
+    try testing.expectEqual(@as(u32, 0), g_slider_changes);
+    // The same call with good tags delivers.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_event(f.t, PK_DOWN, cx, cy, BTN_PRIMARY, MASK_PRIMARY, 0, null, 0, &flags, &hit));
+    try testing.expect(g_slider_changes >= 1);
+
+    // NULL and state guards.
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_pointer_event(f.t, PK_MOVE, 0, 0, 0, 0, 0, null, 0, null, &hit));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_pointer_event(null, PK_MOVE, 0, 0, 0, 0, 0, null, 0, &flags, &hit));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_pointer_event(f.t, PK_MOVE, 0, 0, 0, 0, 0, null, 3, &flags, &hit));
+    var fresh = newTestTree();
+    defer fresh.deinit();
+    try testing.expectEqual(PRISM_ERR_STATE, pev(asTreePtr(&fresh), PK_MOVE, 0, 0, 0, &flags));
+    var consumed: u8 = 7;
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_tree_pointer_wheel(asTreePtr(&fresh), 0, 0, 0, 120, 0, 0, &consumed));
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_tree_release_input(asTreePtr(&fresh)));
+}
+
+test "pointer stream: caps passed per call gate a drag (a slider offering set_value needs it held)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const slider = generated.prism_slider_new(t, 0, 100, 1, 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_slider_on_change(slider, sliderCb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, slider, 240, 60, PRISM_THEME_NATIVE));
+    const r = try ctrlRect(slider);
+    const cx: i32 = r.x + r.w / 2;
+    const cy: i32 = r.y + r.h / 2;
+    const ctl = cabi.nodeOf(slider).?.control();
+    ctl.actions = &.{.{ .verb = .set_value, .cap = 7 }};
+    g_slider_changes = 0;
+    var flags: u32 = 0;
+    // Unheld: nothing changes. Held (passed per call): the same press moves it.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_event(t, PK_DOWN, cx, cy, BTN_PRIMARY, MASK_PRIMARY, 0, null, 0, &flags, null));
+    try testing.expectEqual(@as(u32, 0), g_slider_changes);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_event(t, PK_UP, cx, cy, BTN_PRIMARY, 0, 0, null, 0, &flags, null));
+    const caps = [_]u16{7};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_event(t, PK_DOWN, cx, cy, BTN_PRIMARY, MASK_PRIMARY, 0, &caps, 1, &flags, null));
+    try testing.expect(g_slider_changes >= 1);
+}
+
+var g_img_ups: u32 = 0;
+var g_img_synth_ups: u32 = 0;
+var g_img_downs: u32 = 0;
+fn imgHook(_: *prism.Control, e: prism.PointerEvent, _: prism.CapSet) bool {
+    switch (e.phase) {
+        .down => {
+            g_img_downs += 1;
+            return true;
+        },
+        .up => {
+            g_img_ups += 1;
+            if (e.synthetic) g_img_synth_ups += 1;
+            return true;
+        },
+        else => return false,
+    }
+}
+
+test "pointer stream: release_input mid-drag delivers exactly one synthetic up; the late real up delivers nothing" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const img = generated.prism_image_new(t, null, 0).?;
+    cabi.nodeOf(img).?.control().on_pointer_event = imgHook;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, img, 120, 80, PRISM_THEME_NATIVE));
+    g_img_ups = 0;
+    g_img_synth_ups = 0;
+    g_img_downs = 0;
+    var flags: u32 = 0;
+
+    try testing.expectEqual(PRISM_OK, pev(t, PK_DOWN, 10, 10, MASK_PRIMARY, &flags));
+    try testing.expectEqual(@as(u32, 1), g_img_downs);
+    try testing.expect(flags & 0x08 != 0);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_release_input(t));
+    try testing.expectEqual(@as(u32, 1), g_img_ups);
+    try testing.expectEqual(@as(u32, 1), g_img_synth_ups);
+    // The host's own up arrives late: it reaches no one. And a second release is a no-op.
+    try testing.expectEqual(PRISM_OK, pev(t, PK_UP, 10, 10, 0, &flags));
+    try testing.expectEqual(@as(u32, 1), g_img_ups);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_release_input(t));
+    try testing.expectEqual(@as(u32, 1), g_img_ups);
+
+    // The opposite: a real up with no release delivers one real (not synthetic) up.
+    try testing.expectEqual(PRISM_OK, pev(t, PK_DOWN, 10, 10, MASK_PRIMARY, &flags));
+    try testing.expectEqual(PRISM_OK, pev(t, PK_UP, 10, 10, 0, &flags));
+    try testing.expectEqual(@as(u32, 2), g_img_ups);
+    try testing.expectEqual(@as(u32, 1), g_img_synth_ups);
+}
+
+test "pointer stream: a wheel is consumed over a scroller and not over a label; bad unit or mods deliver nothing" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const label = generated.prism_textblock_new(t, "label", 5).?;
+    var rows: [30]?*PrismControl = undefined;
+    for (&rows) |*r| r.* = generated.prism_textblock_new(t, "row", 3).?;
+    const inner = generated.prism_stackpanel_new(t, 0, &rows, rows.len).?;
+    const sv = generated.prism_scrollviewer_new(t, inner).?;
+    const kids = [_]?*PrismControl{ label, sv };
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 2).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 200, 100, PRISM_THEME_NATIVE));
+    const rl = try ctrlRect(label);
+    const rs = try ctrlRect(sv);
+    const LINE: u8 = @intFromEnum(prism.WheelUnit.line);
+    var consumed: u8 = 9;
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_wheel(t, rs.x + rs.w / 2, rs.y + rs.h / 2, 0, 360, LINE, 0, &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_wheel(t, rl.x + 2, rl.y + rl.h / 2, 0, 360, LINE, 0, &consumed));
+    try testing.expectEqual(@as(u8, 0), consumed);
+
+    consumed = 9;
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_wheel(t, rs.x + 2, rs.y + 2, 0, 360, 3, 0, &consumed));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_wheel(t, rs.x + 2, rs.y + 2, 0, 360, LINE, 0x10, &consumed));
+    try testing.expectEqual(@as(u8, 9), consumed);
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_pointer_wheel(t, 0, 0, 0, 0, LINE, 0, null));
+}
+
+test "pointer stream: prism_tree_pointer and prism_tree_pointer_move behave as before" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const a = generated.prism_button_new(t, "Alpha", 5).?;
+    const b = generated.prism_button_new(t, "Bravo", 5).?;
+    const kids = [_]?*PrismControl{ a, b };
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 2).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 240, 160, PRISM_THEME_NATIVE));
+    const ra = try ctrlRect(a);
+    const rb = try ctrlRect(b);
+    var hit: ?*PrismControl = null;
+    var changed: u8 = 9;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, ra.x + 1, ra.y + 1, &hit, &changed));
+    try testing.expectEqual(a, hit.?);
+    try testing.expectEqual(@as(u8, 1), changed);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer(t, rb.x + 1, rb.y + 1, null, 0, &hit));
+    try testing.expectEqual(b, hit.?);
+    // The stream's hover and the old pair's hover are one router.
+    var flags: u32 = 0;
+    try testing.expectEqual(PRISM_OK, pev(t, PK_MOVE, ra.x + 1, ra.y + 1, 0, &flags));
+    try testing.expect(flags & 0x01 != 0);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, ra.x + 2, ra.y + 1, &hit, &changed));
+    try testing.expectEqual(@as(u8, 0), changed);
+    try testing.expectEqual(PRISM_OK, pev(t, PK_LEAVE, 0, 0, 0, &flags));
+}

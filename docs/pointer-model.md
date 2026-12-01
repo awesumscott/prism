@@ -1,7 +1,7 @@
 # prism pointer model — wheel, capture, and pointer events to a control
 
-`[built]` for the router, the controls, the browser host and the hosted terminal (a Slider is dragged and a
-ScrollViewer wheel-scrolled under it); the C ABI, Win32 and desktop crossings (item 8) are candidates. Completes `rendering-projections.md` "Pixel hosts" item 6, which stops at hover and the click
+`[built]` for the router, the controls, the browser host, the C ABI and the hosted terminal (a Slider is dragged and a
+ScrollViewer wheel-scrolled under it); the Win32 and desktop crossings (item 8) are candidates. Completes `rendering-projections.md` "Pixel hosts" item 6, which stops at hover and the click
 gesture. Its shown-geometry primitive (item 1) is also what `desktop-host.md` and `accessibility-web.md`
 place things with.
 
@@ -162,12 +162,18 @@ per-instance hooks on `Control`.**
      registers `wheel` non-passive and prevents its default only when `consumed`, so a wheel at a
      viewer's limit scrolls the page. `examples/web_demo.zig` carries a Slider and a ScrollViewer whose
      value and offset show in the status line, which `tools/web-harness.mjs` reads from the semantic bytes.
-   - *C ABI.* Additive: `prism_tree_pointer_event(t, kind, x, y, button, buttons, mods, caps, n, &flags,
-     &hit)` with `int32_t` coordinates and check-converted tags, `prism_tree_pointer_wheel`, and
-     `prism_tree_release_input`. `prism_tree_pointer` (a click the host's toolkit made) and
-     `prism_tree_pointer_move` (hover only) remain; a host uses that pair or the stream, not both within a
-     gesture. `c-abi.md` §9d's argument for separate exports held while a move carried no buttons; a stream
-     that carries buttons and mods on every kind has one argument list.
+   - *C ABI* `[built]` (01M8QSBE5). `prism_tree_pointer_event(t, kind, x, y, button, buttons, mods, caps, n,
+     &flags, &hit)` with `int32_t` coordinates (clamped to the browser's 24-bit magnitude),
+     `prism_tree_pointer_wheel(t, x, y, dx, dy, unit, mods, &consumed)` and `prism_tree_release_input`, ABI
+     4.4, additive. Kind, button, unit, the `buttons` mask and `mods` are check-converted: an unknown tag or
+     reserved bit is `PRISM_ERR_ARG` and nothing is routed. `buttons` is used as the browser's is: the
+     missed-up recovery is `PixelSession.pointerReported`, which `web_core` calls too, so the two hosts
+     cannot disagree about it. `caps` are per call, set on the session around the route. The enums
+     (`prism_pointer_kind`, `prism_pointer_button`, `prism_wheel_unit`) and `PRISM_BUTTONS_*` /
+     `PRISM_POINTER_*` are generated from the prism types. `prism_tree_pointer` (a click the host's toolkit
+     made) and `prism_tree_pointer_move` (hover only) remain; a host uses that pair or the stream, not
+     both within a gesture. `c-abi.md` §9d's argument for separate exports held while a move carried no
+     buttons; a stream that carries buttons and mods on every kind has one argument list.
    - *Win32 native.* The top-level window and each owner-draw island feed a router held by the `Window`
      from `WM_LBUTTONDOWN/UP` (and R, M), `WM_MOUSEMOVE`, `WM_MOUSEWHEEL`, `WM_MOUSEHWHEEL`,
      `WM_MOUSELEAVE` and `WM_CAPTURECHANGED` (a `cancel`), calling `SetCapture` while the result says

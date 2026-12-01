@@ -297,6 +297,65 @@ pub const PixelSession = struct {
         return self.router.input(self.scene(), mapped);
     }
 
+    /// One event from a host that REPORTS the device (the browser page, the C ABI): `kind`, a signed
+    /// position (clamped to `coord_limit`), the button a `down`/`up` is for and `buttons`, the mask the host
+    /// says is held after the event. A `move` or `down` whose mask lacks a button the router still holds
+    /// means the host missed that `up` (released outside the window, a capture lost without a report): the
+    /// router is owed it first, at this position, marked `missed` (it ends the gesture and releases a
+    /// capture, its `up` `synthetic`, but completes no click).
+    pub fn pointerReported(self: *PixelSession, kind: pointer_mod.Kind, x: i32, y: i32, button: pointer_mod.Button, buttons: pointer_mod.Buttons, mods: key_mod.Mods) PointerResult {
+        const lim = pointer_mod.coord_limit;
+        const s = pointer_mod.Sample{
+            .x = std.math.clamp(x, -lim, lim),
+            .y = std.math.clamp(y, -lim, lim),
+            .button = button,
+            .mods = mods,
+        };
+        var owed: PointerResult = .{};
+        if (kind == .move or kind == .down) {
+            inline for (.{ pointer_mod.Button.primary, pointer_mod.Button.secondary, pointer_mod.Button.middle }) |b| {
+                if (self.router.buttons.has(b) and !buttons.has(b) and !(kind == .down and b == button)) {
+                    var u = s;
+                    u.button = b;
+                    u.missed = true;
+                    const r = self.pointer(.{ .up = u });
+                    owed.consumed = owed.consumed or r.consumed;
+                    owed.hover_changed = owed.hover_changed or r.hover_changed;
+                }
+            }
+        }
+        var r = self.pointer(switch (kind) {
+            .move => .{ .move = s },
+            .down => .{ .down = s },
+            .up => .{ .up = s },
+            .leave => .leave,
+            .cancel => .cancel,
+        });
+        r.consumed = r.consumed or owed.consumed;
+        r.hover_changed = r.hover_changed or owed.hover_changed;
+        return r;
+    }
+
+    /// One reported wheel event (`pointerReported`'s sibling): position and deltas clamped to
+    /// `coord_limit`, `line`/`page` deltas in 120ths, `pixel` in surface pixels.
+    pub fn wheelReported(self: *PixelSession, x: i32, y: i32, dx: i32, dy: i32, unit: pointer_mod.WheelUnit, mods: key_mod.Mods) PointerResult {
+        const lim = pointer_mod.coord_limit;
+        return self.pointer(.{ .wheel = .{
+            .x = std.math.clamp(x, -lim, lim),
+            .y = std.math.clamp(y, -lim, lim),
+            .dx = std.math.clamp(dx, -lim, lim),
+            .dy = std.math.clamp(dy, -lim, lim),
+            .unit = unit,
+            .mods = mods,
+        } });
+    }
+
+    /// Replace the capabilities pointer clicks run under (a host that carries them per call, as the C
+    /// ABI does, sets them around the call and clears them after).
+    pub fn setCaps(self: *PixelSession, caps: core.CapSet) void {
+        self.cfg.caps = caps;
+    }
+
     /// A button-mask sample (`PointerRouter.sample`) in signed surface pixels, for a host that delivers
     /// samples rather than edges.
     pub fn pointerSample(self: *PixelSession, x: i32, y: i32, buttons: pointer_mod.Buttons, mods: key_mod.Mods) PointerResult {

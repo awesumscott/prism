@@ -319,6 +319,22 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_tree_host_focus(nint t, byte focused);
 
+    /// <summary>prism_tree_pointer_event — one event of the pointer device (c-abi.md §9d, ABI 4.4). An unknown
+    /// kind/button or unknown buttons/mods bit is PRISM_ERR_ARG and nothing is routed; *out_flags are
+    /// PRISM_POINTER_* bits; out_hit may be null.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_pointer_event(nint t, byte kind, int x, int y, byte button, byte buttons, byte mods, ushort* caps, nuint n, uint* out_flags, nint* out_hit);
+
+    /// <summary>prism_tree_pointer_wheel — *out_consumed = 1 iff a control moved. An unknown unit or mods bit
+    /// is PRISM_ERR_ARG.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_pointer_wheel(nint t, int x, int y, int dx, int dy, byte unit, byte mods, byte* out_consumed);
+
+    /// <summary>prism_tree_release_input — a synthetic up to a capturing control, a leave to the hover, a
+    /// synthetic key up to each held key.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_release_input(nint t);
+
     /// <summary>prism_image_set_pixels — BORROWS `len` uint32 (0x00RRGGBB, row-major) until the next
     /// set/clear or the tree's destroy. PRISM_ERR_ARG for w or h zero, w * h &gt; len, or misalignment.</summary>
     [LibraryImport(LibraryName)]

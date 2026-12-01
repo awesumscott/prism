@@ -762,8 +762,46 @@ transition contract, the repaint it does and does not cause, the flag as the sem
 it, the palette/metrics/DPI/font reaching the painted surface, and every rejection — is asserted in
 `cabi_test.zig` and `PixelSeamTests.cs`.
 
-**The rest of the pointer is designed, not crossed.** Buttons, capture and the wheel reach a C host as a
-stream beside these two exports (`pointer-model.md` item 8).
+**The pointer stream (01M8QSBE5, `PRISM_ABI_MINOR` 3 → 4, additive: three exports and generated
+vocabularies, nothing existing touched).** A WinForms/WPF/Avalonia host owns a mouse with buttons and a
+wheel and could send only a finished click and a hover; buttons, capture and the wheel now cross as a
+stream beside those two exports (`pointer-model.md` item 8).
+
+`prism_tree_pointer_event(t, kind, x, y, button, buttons, mods, caps, n, &flags, &hit)` is
+`PixelSession.pointerReported`, the same entry the browser host uses. `kind` is `enum prism_pointer_kind`
+(move, down, up, leave, cancel), `button` `enum prism_pointer_button` (the one a down or up is for),
+`buttons` the `PRISM_BUTTONS_*` mask the host says is held after the event, `mods` `PRISM_MOD_*`.
+Coordinates are `int32_t` pixels in the `prism_tree_layout_px` space, negative or past the surface while a
+control holds capture, clamped to a 24-bit magnitude. A `move` or `down` whose mask lacks a button the
+router still holds is the up the host missed (released outside the window): it is delivered first, at the
+new position, as a recovered up that ends the gesture and releases a capture (the control's `up` is
+`synthetic`) but completes no click. `*out_flags` carries `PRISM_POINTER_HIT`, `_HOVER_CHANGED`, `_CONSUMED`
+(suppress the platform default) and `_CAPTURED` (keep the platform's mouse capture); `*out_hit` (may be NULL)
+is the control under the pointer, or the one a completed click landed on. `caps` gate what a click or a
+drag does exactly as in `prism_tree_pointer`: they are passed per call and set on the session only around
+it. Unlike a move, this export can run a handler, so it sits inside the `in_callback` bracket.
+
+`prism_tree_pointer_wheel(t, x, y, dx, dy, unit, mods, &consumed)` offers the wheel from the hit outward;
+`unit` is `enum prism_wheel_unit` (line and page deltas in 120ths, pixel deltas in surface pixels), and
+`*consumed` is 0 at every scroller's limit so the host's page scrolls. `prism_tree_release_input(t)` is
+`PixelSession.releaseInput`: a synthetic `up` to a capturing control, a `leave` to the hover, a synthetic
+key `up` to each held key, for a host about to rebuild controls in place or one whose window lost a
+capture it never reported.
+
+Every tag and every reserved `buttons` or `mods` bit is validated before anything is routed
+(`PRISM_ERR_ARG`, out-params untouched); all three exports are `PRISM_ERR_STATE` before the first
+`prism_tree_layout_px`. A host uses `prism_tree_pointer` plus `prism_tree_pointer_move` or the stream,
+never both within one gesture: the old pair has no buttons, so a press it routed is invisible to the
+capture the stream's `up` expects. The separate-export argument above held while a move carried no
+buttons; a stream that carries `buttons` and `mods` on every kind has one argument list, and a `caps`
+that a move or wheel ignores is the one parameter that means nothing there, which the doc states rather
+than splitting the stream into six exports. The enums are generated from `prism.PointerKind`,
+`MouseButton`, `WheelUnit`, `MouseButtons` and `PointerFlags` (`tools/gen-cabi.zig`), and the C#
+`PrismPointerKind`, `PrismPointerButton`, `PrismWheelUnit`, `PrismButtons` and `PrismPointerFlags` from the
+same declarations; `PrismTree.PointerEvent` returns a `PointerResult` (flags and hit), `PointerWheel` a
+bool, `ReleaseInput` nothing. No window is opened here, so a real host's mouse messages are reasoned, not
+observed; delivery, capture, the missed up, the wheel and every rejection are asserted in `cabi_test.zig`
+and `PixelSeamTests.cs`.
 
 ### 10. The semantic face crosses too
 

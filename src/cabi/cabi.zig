@@ -69,7 +69,12 @@ pub const PRISM_ABI_MAJOR: u32 = 4; // 01M28J533: `prism_tableview_new` gains a 
 // rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
 // `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
-pub const PRISM_ABI_MINOR: u32 = 3; // major 4, minor 3 (01M8QEP4D): the pixel seam's keyboard and Image pixels,
+pub const PRISM_ABI_MINOR: u32 = 4; // major 4, minor 4 (01M8QSBE5): the pointer stream over the pixel seam, additive
+// (c-abi.md §9d) — `prism_tree_pointer_event` (kind, button, buttons mask, mods, caps; flags and hit out),
+// `prism_tree_pointer_wheel` and `prism_tree_release_input`; `enum prism_pointer_kind`/`prism_pointer_button`/
+// `prism_wheel_unit` and the `PRISM_BUTTONS_*`/`PRISM_POINTER_*` bits are generated from the prism types.
+// Three new symbols, nothing existing touched.
+// (previous: major 4, minor 3 (01M8QEP4D): the pixel seam's keyboard and Image pixels,
 // additive (c-abi.md §9e) — `prism_tree_key_edge`/`prism_tree_host_focus` cross physical key edges (and a
 // focus loss that releases held keys), `prism_image_set_pixels`/`_clear_pixels` borrow a host buffer for an
 // `Image`; `enum prism_key` is generated from `prism.Key`. Four new symbols, nothing existing touched.
@@ -1900,10 +1905,7 @@ pub export fn prism_tree_pointer_move(
     // `controlToHandle`'s linear walk of `node_list`, and a move stream's common case is no transition at
     // all (§9a's "not hot" claim about that scan is what this preserves now that a pointer event can
     // arrive per mouse message). A layout pass between moves can re-resolve the hover without a move.
-    if (sess.router.hover != tree.hover_ctl) {
-        tree.hover_ctl = sess.router.hover;
-        tree.hover_handle = if (tree.hover_ctl) |h| controlToHandle(tree, h) else null;
-    }
+    syncHover(tree, sess);
     if (out_hit) |oh| oh.* = tree.hover_handle;
     if (out_changed) |oc| oc.* = @intFromBool(changed);
     return PRISM_OK;
@@ -1952,6 +1954,111 @@ pub export fn prism_tree_host_focus(t: ?*PrismTree, focused: u8) callconv(.c) i3
 
 /// `prism_tree_key_edge`'s `mods` bits (`prism.Mods`' declaration order); the rest are reserved zero.
 pub const PRISM_MOD_KNOWN: u8 = 0x0F;
+
+/// `prism_tree_pointer_event`'s `buttons` bits (`prism.MouseButtons`' declaration order); the rest are
+/// reserved zero. Generated into the header as `PRISM_BUTTONS_*`.
+pub const PRISM_BUTTONS_KNOWN: u8 = 0x07;
+
+/// Bring the cached hover handle in line with the router's hover (see `prism_tree_pointer_move`).
+fn syncHover(tree: *Tree, sess: *prism.PixelSession) void {
+    if (sess.router.hover != tree.hover_ctl) {
+        tree.hover_ctl = sess.router.hover;
+        tree.hover_handle = if (tree.hover_ctl) |h| controlToHandle(tree, h) else null;
+    }
+}
+
+/// One event of the host's pointer DEVICE (c-abi.md §9d): the stream form, for a host that owns a mouse
+/// with buttons and a wheel and would otherwise send only a finished click (`prism_tree_pointer`) and a
+/// hover (`prism_tree_pointer_move`). `kind` is a `prism_pointer_kind` (move, down, up, leave, cancel),
+/// `button` a `prism_pointer_button` (the one a down/up is for; ignored otherwise), `buttons` the mask of
+/// `PRISM_BUTTONS_*` the host says is held AFTER this event, `mods` a bit set of `PRISM_MOD_*`.
+/// `x`, `y` are signed pixels in the `prism_tree_layout_px` space, and may be negative or past the
+/// surface while a control holds capture (clamped to a 24-bit magnitude). A `move` or `down` whose mask
+/// lacks a button the router still holds is the `up` the host missed (released outside the window): it is
+/// delivered first as a recovered up that ends the gesture but completes no click.
+/// An unknown kind or button, or a set unknown buttons/mods bit, is `PRISM_ERR_ARG` BEFORE anything is
+/// routed. `caps` gate what a click or a drag does, exactly as in `prism_tree_pointer`. `*out_flags`
+/// (required) receives `PRISM_POINTER_*` bits (hit, hover_changed, consumed, captured); `*out_hit` (may be
+/// NULL) the control under the pointer, or the one a completed click landed on, or NULL.
+/// A host uses this stream OR the `prism_tree_pointer`/`prism_tree_pointer_move` pair within one gesture,
+/// not both. `PRISM_ERR_STATE` before the first `prism_tree_layout_px`. The `in_callback` bracket is here
+/// because a handler the event reaches may run a bound C callback.
+pub export fn prism_tree_pointer_event(
+    t: ?*PrismTree,
+    kind: u8,
+    x: i32,
+    y: i32,
+    button: u8,
+    buttons: u8,
+    mods: u8,
+    caps: ?[*]const u16,
+    n: usize,
+    out_flags: ?*u32,
+    out_hit: ?*?*PrismControl,
+) callconv(.c) i32 {
+    const tree = treeOf(t) orelse return PRISM_ERR_NULL;
+    const flags = out_flags orelse return PRISM_ERR_NULL;
+    if (n > 0 and caps == null) return PRISM_ERR_NULL;
+    const k = checkedEnum(prism.PointerKind, kind) orelse return PRISM_ERR_ARG;
+    const b = checkedEnum(prism.MouseButton, button) orelse return PRISM_ERR_ARG;
+    if (buttons & ~PRISM_BUTTONS_KNOWN != 0 or mods & ~PRISM_MOD_KNOWN != 0) return PRISM_ERR_ARG;
+    const sess = tree.px orelse return PRISM_ERR_STATE;
+    tree.in_callback += 1;
+    defer tree.in_callback -= 1;
+    // The caps slice is the caller's, valid for this call only: set them around the route, clear after.
+    sess.setCaps(capSetOf(caps, n));
+    defer sess.setCaps(.{});
+    const r = sess.pointerReported(k, x, y, b, @bitCast(buttons), @bitCast(mods));
+    syncHover(tree, sess);
+    flags.* = @bitCast(prism.PointerFlags.of(r));
+    if (out_hit) |oh| oh.* = if (r.hit) |h| (if (h == tree.hover_ctl) tree.hover_handle else controlToHandle(tree, h)) else null;
+    return PRISM_OK;
+}
+
+/// One wheel event at `(x, y)` (c-abi.md §9d). `unit` is a `prism_wheel_unit`; `line` and `page` deltas are
+/// in 120ths of a unit (a wheel notch of three lines is `dy = 360`), `pixel` deltas are surface pixels.
+/// Positive `dy` moves toward later content, positive `dx` right. The wheel is offered from the control
+/// under the point outward until one moves; `*out_consumed` (required) is 1 iff one did (the host then
+/// suppresses its own scroll), and 0 at every scroller's limit so the host's page scrolls. An unknown unit
+/// or mods bit is `PRISM_ERR_ARG` and delivers nothing. `PRISM_ERR_STATE` before the first
+/// `prism_tree_layout_px`.
+pub export fn prism_tree_pointer_wheel(
+    t: ?*PrismTree,
+    x: i32,
+    y: i32,
+    dx: i32,
+    dy: i32,
+    unit: u8,
+    mods: u8,
+    out_consumed: ?*u8,
+) callconv(.c) i32 {
+    const tree = treeOf(t) orelse return PRISM_ERR_NULL;
+    const out = out_consumed orelse return PRISM_ERR_NULL;
+    const u = checkedEnum(prism.WheelUnit, unit) orelse return PRISM_ERR_ARG;
+    if (mods & ~PRISM_MOD_KNOWN != 0) return PRISM_ERR_ARG;
+    const sess = tree.px orelse return PRISM_ERR_STATE;
+    tree.in_callback += 1;
+    defer tree.in_callback -= 1;
+    const r = sess.wheelReported(x, y, dx, dy, u, @bitCast(mods));
+    syncHover(tree, sess);
+    out.* = @intFromBool(r.consumed);
+    return PRISM_OK;
+}
+
+/// Release everything the pointer and keyboard owe the controls that were told of them (c-abi.md §9d): a
+/// synthetic `up` to a control holding capture, a `leave` to the hover, a synthetic key `up` to each held
+/// key. A host calls it before it rebuilds controls in place (an arena reset returns the same addresses
+/// for different controls) and when its window loses capture it never reported. Idempotent.
+/// `PRISM_ERR_STATE` before the first `prism_tree_layout_px`.
+pub export fn prism_tree_release_input(t: ?*PrismTree) callconv(.c) i32 {
+    const tree = treeOf(t) orelse return PRISM_ERR_NULL;
+    const sess = tree.px orelse return PRISM_ERR_STATE;
+    tree.in_callback += 1;
+    defer tree.in_callback -= 1;
+    sess.releaseInput();
+    syncHover(tree, sess);
+    return PRISM_OK;
+}
 
 /// Show a host-owned `w` x `h` pixel buffer in an `Image` (c-abi.md §9e). `pixels` points at `len`
 /// `uint32_t`s, row-major 0x00RRGGBB, and is BORROWED, not copied (a copy per frame is the cost §9c

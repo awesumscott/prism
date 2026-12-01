@@ -197,3 +197,37 @@ int32_t prism_tree_request_quit(PrismTree* t);
 }
 #endif
 #endif /* PRISM_C_H */
+
+/* ── the pointer stream over the pixel seam (c-abi.md §9d, 01M8QSBE5) ────────────────────────────── *
+ * Additive at PRISM_ABI_MINOR 4: an ABI-4.3 caller links and runs against this library unchanged. */
+/* One event of the host's pointer DEVICE, for a host that owns a mouse with buttons and a wheel and would
+ * otherwise send only a finished click (prism_tree_pointer) and a hover (prism_tree_pointer_move). `kind`
+ * is an enum prism_pointer_kind, `button` an enum prism_pointer_button (the one a down or up is for),
+ * `buttons` the PRISM_BUTTONS_* mask the host says is held AFTER the event, `mods` a bit set of
+ * PRISM_MOD_*. x, y are signed PIXELS in the prism_tree_layout_px space and may be negative or past the
+ * surface while a control holds capture (clamped to a 24-bit magnitude). A move or down whose mask lacks a
+ * button the router still holds is the up the host missed (released outside the window): it is delivered
+ * first as a recovered up that ends the gesture and completes no click. An unknown kind or button, or an
+ * unknown buttons/mods bit, is PRISM_ERR_ARG and nothing is routed. `caps` gate what a click or a drag
+ * does, as in prism_tree_pointer. *out_flags (required) = PRISM_POINTER_* bits (hit, hover_changed,
+ * consumed -- suppress the platform default, captured -- hold platform capture); *out_hit (may be NULL) =
+ * the control under the pointer, or the one a completed click landed on, or NULL. Within one gesture a
+ * host uses this stream OR the prism_tree_pointer / prism_tree_pointer_move pair, not both.
+ * PRISM_ERR_STATE before prism_tree_layout_px. */
+int32_t prism_tree_pointer_event(PrismTree* t, uint8_t kind, int32_t x, int32_t y, uint8_t button,
+                                 uint8_t buttons, uint8_t mods, const uint16_t* caps, size_t n,
+                                 uint32_t* out_flags, PrismControl** out_hit);
+/* One wheel event at (x, y). `unit` is an enum prism_wheel_unit; line and page deltas are in 120ths of a
+ * unit (a notch of three lines is dy = 360), pixel deltas are surface pixels. Positive dy moves toward
+ * later content, positive dx right. The wheel is offered from the control under the point outward until
+ * one moves; *out_consumed (required) = 1 iff one did (suppress the host's own scroll), 0 at every
+ * scroller's limit so the host's page scrolls. An unknown unit or mods bit is PRISM_ERR_ARG and delivers
+ * nothing. PRISM_ERR_STATE before prism_tree_layout_px. */
+int32_t prism_tree_pointer_wheel(PrismTree* t, int32_t x, int32_t y, int32_t dx, int32_t dy, uint8_t unit,
+                                 uint8_t mods, uint8_t* out_consumed);
+/* Release everything the pointer and keyboard owe the controls that were told of them: a synthetic up to
+ * a control holding capture, a leave to the hover, a synthetic key up to each held key. Call it before
+ * rebuilding controls in place (an arena reset returns the same addresses for different controls) and
+ * when the window loses a capture it never reported. Idempotent. PRISM_ERR_STATE before
+ * prism_tree_layout_px. */
+int32_t prism_tree_release_input(PrismTree* t);

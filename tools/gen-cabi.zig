@@ -1146,6 +1146,44 @@ fn emitHeaderKeys(alloc: std.mem.Allocator, buf: *Buf) !void {
     try raw(alloc, buf, "\n");
 }
 
+/// The pointer stream's vocabulary, generated from `prism.PointerKind`/`MouseButton`/`MouseButtons`/
+/// `WheelUnit`/`PointerFlags` so the header cannot drift from the library (c-abi.md §9d).
+fn emitHeaderPointer(alloc: std.mem.Allocator, buf: *Buf) !void {
+    try raw(alloc, buf,
+        \\/* ── the pointer stream (c-abi.md §9d, ABI minor 4) -- GENERATED from prism.PointerKind / MouseButton /
+        \\ * WheelUnit / PointerFlags; ordinals and bits are append-only ─────────────────────────────────── */
+        \\/* prism_tree_pointer_event's `kind`. `cancel` is a gesture taken away: held buttons are released. */
+        \\enum prism_pointer_kind {
+        \\
+    );
+    inline for (@typeInfo(prism.PointerKind).@"enum".fields) |f| {
+        try w(alloc, buf, "    PRISM_POINTER_KIND_{s} = {d},\n", .{ try upperSnake(alloc, f.name), f.value });
+    }
+    try raw(alloc, buf, "};\n/* prism_tree_pointer_event's `button`: the one a down or up is for. */\nenum prism_pointer_button {\n");
+    inline for (@typeInfo(prism.MouseButton).@"enum".fields) |f| {
+        try w(alloc, buf, "    PRISM_POINTER_BUTTON_{s} = {d},\n", .{ try upperSnake(alloc, f.name), f.value });
+    }
+    try raw(alloc, buf, "};\n/* prism_tree_pointer_wheel's `unit`. line and page deltas are in 120ths of a unit; pixel is surface pixels. */\nenum prism_wheel_unit {\n");
+    inline for (@typeInfo(prism.WheelUnit).@"enum".fields) |f| {
+        try w(alloc, buf, "    PRISM_WHEEL_UNIT_{s} = {d},\n", .{ try upperSnake(alloc, f.name), f.value });
+    }
+    try raw(alloc, buf, "};\n/* prism_tree_pointer_event's `buttons`: the mask held AFTER the event; any other bit is PRISM_ERR_ARG. */\n");
+    comptime var bit: u8 = 0;
+    inline for (@typeInfo(prism.MouseButtons).@"struct".fields) |f| {
+        if (f.name[0] == '_') continue;
+        try w(alloc, buf, "#define PRISM_BUTTONS_{s} 0x{X:0>2}u\n", .{ try upperSnake(alloc, f.name), @as(u8, 1) << bit });
+        bit += 1;
+    }
+    try raw(alloc, buf, "/* prism_tree_pointer_event's `*out_flags` bits. */\n");
+    comptime var fbit: u5 = 0;
+    inline for (@typeInfo(prism.PointerFlags).@"struct".fields) |f| {
+        if (f.name[0] == '_') continue;
+        try w(alloc, buf, "#define PRISM_POINTER_{s} 0x{X:0>2}u\n", .{ try upperSnake(alloc, f.name), @as(u32, 1) << fbit });
+        fbit += 1;
+    }
+    try raw(alloc, buf, "\n");
+}
+
 pub fn writeHeader(alloc: std.mem.Allocator) ![]u8 {
     var buf = Buf.empty;
     defer buf.deinit(alloc);
@@ -1167,6 +1205,7 @@ pub fn writeHeader(alloc: std.mem.Allocator) ![]u8 {
         try emitHeaderProto(alloc, &buf, s);
     }
     try emitHeaderKeys(alloc, &buf);
+    try emitHeaderPointer(alloc, &buf);
     try raw(alloc, &buf, @embedFile("frozen/header_tail.h.txt"));
     return buf.toOwnedSlice(alloc);
 }
@@ -2030,6 +2069,48 @@ fn writeCsKeys(alloc: std.mem.Allocator) ![]u8 {
     return buf.toOwnedSlice(alloc);
 }
 
+/// `Prism.PrismPointerKind` / `PrismPointerButton` / `PrismWheelUnit` / `PrismButtons` / `PrismPointerFlags`,
+/// generated from the same prism types the header's pointer enums are (c-abi.md §9d).
+fn writeCsPointer(alloc: std.mem.Allocator) ![]u8 {
+    var buf = Buf.empty;
+    try raw(alloc, &buf,
+        \\namespace Prism;
+        \\
+        \\/// <summary>GENERATED (c-abi.md §9d) from prism.PointerKind by tools/gen-cabi.zig. Cancel is a gesture taken
+        \\/// away (a lost capture): held buttons are released. Ordinals are append-only.</summary>
+        \\public enum PrismPointerKind : byte
+        \\{
+        \\
+    );
+    inline for (@typeInfo(prism.PointerKind).@"enum".fields) |f| {
+        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, f.name), f.value });
+    }
+    try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. The button a pointer down or up is for.</summary>\npublic enum PrismPointerButton : byte\n{\n");
+    inline for (@typeInfo(prism.MouseButton).@"enum".fields) |f| {
+        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, f.name), f.value });
+    }
+    try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. A wheel delta's unit: Line and Page are in 120ths of a unit, Pixel in surface pixels.</summary>\npublic enum PrismWheelUnit : byte\n{\n");
+    inline for (@typeInfo(prism.WheelUnit).@"enum".fields) |f| {
+        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, f.name), f.value });
+    }
+    try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. The mouse buttons held.</summary>\n[Flags]\npublic enum PrismButtons : byte\n{\n    None = 0,\n");
+    comptime var bit: u8 = 0;
+    inline for (@typeInfo(prism.MouseButtons).@"struct".fields) |f| {
+        if (f.name[0] == '_') continue;
+        try w(alloc, &buf, "    {s} = 0x{X:0>2},\n", .{ try csPascalFromSnake(alloc, f.name), @as(u8, 1) << bit });
+        bit += 1;
+    }
+    try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. What a pointer event answered.</summary>\n[Flags]\npublic enum PrismPointerFlags : uint\n{\n    None = 0,\n");
+    comptime var fbit: u5 = 0;
+    inline for (@typeInfo(prism.PointerFlags).@"struct".fields) |f| {
+        if (f.name[0] == '_') continue;
+        try w(alloc, &buf, "    {s} = 0x{X:0>2},\n", .{ try csPascalFromSnake(alloc, f.name), @as(u32, 1) << fbit });
+        fbit += 1;
+    }
+    try raw(alloc, &buf, "}\n");
+    return buf.toOwnedSlice(alloc);
+}
+
 fn writeCsControlFiles(alloc: std.mem.Allocator) ![]ControlFile {
     var out = std.ArrayListUnmanaged(ControlFile).empty;
     inline for (specs) |s| {
@@ -2039,6 +2120,7 @@ fn writeCsControlFiles(alloc: std.mem.Allocator) ![]ControlFile {
         try out.append(alloc, .{ .name = name, .content = content });
     }
     try out.append(alloc, .{ .name = "PrismKey.cs", .content = try writeCsKeys(alloc) });
+    try out.append(alloc, .{ .name = "PrismPointer.cs", .content = try writeCsPointer(alloc) });
     return out.toOwnedSlice(alloc);
 }
 

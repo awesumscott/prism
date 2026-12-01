@@ -10,6 +10,20 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **C ABI: the pointer stream over the pixel seam** (01M8QSBE5; `c-abi.md` §9d, `PRISM_ABI_MINOR` 3 → 4,
+  additive). `prism_tree_pointer_event` (kind, button, held-buttons mask, mods, per-call caps; flags and hit
+  out), `prism_tree_pointer_wheel` and `prism_tree_release_input` reach `PixelSession.pointerReported` /
+  `wheelReported` / `releaseInput`. The browser host's missed-up recovery moved into `pointerReported` and
+  `web_core` calls it, so the page and the C ABI share one implementation (`PointerKind`, `PointerFlags` and
+  the 24-bit coordinate limit moved to `input/pointer.zig` with it). Tags and reserved bits are
+  check-converted (`PRISM_ERR_ARG`, nothing routed); `enum prism_pointer_kind`, `prism_pointer_button`,
+  `prism_wheel_unit`, `PRISM_BUTTONS_*` and `PRISM_POINTER_*` and the C# `PrismPointerKind` / `PrismPointerButton` /
+  `PrismWheelUnit` / `PrismButtons` / `PrismPointerFlags` are generated from the prism types.
+  C#: `PrismTree.PointerEvent` / `PointerWheel` / `ReleaseInput`. Proofs in `cabi_test.zig` and `PixelSeamTests.cs`:
+  a slider dragged through the stream (outside the surface too), a mask lacking the held button ends the drag
+  without a click, an out-of-range tag or reserved bit delivers nothing, caps gate a drag, `release_input`
+  mid-drag delivers one synthetic up and the late real up none, a wheel is consumed over a scroller and not
+  over a label, and `prism_tree_pointer` / `prism_tree_pointer_move` are unchanged.
 - **Win32 native: key edges and an Image's pixel source** (01M8QEP4D). `src/backends/win32_keys.zig` (a new
   host-test root) holds the decisions: scancode + extended bit to `Key` (a compile-time table, every `Key`
   reachable from exactly one scancode), the `lParam` decode (bit 30 = repeat), and "a consumed edge is not

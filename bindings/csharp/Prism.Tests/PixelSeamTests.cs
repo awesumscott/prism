@@ -412,6 +412,105 @@ public class PixelSeamTests
         }
     }
 
+    // ── the pointer stream (c-abi.md §9d) ────────────────────────────────────────────────────────────
+
+    private static (PrismTree tree, Slider slider, List<float> values) BuildSliderTree()
+    {
+        var tree = new PrismTree();
+        var slider = new Slider(tree, 0f, 100f, 1f, 0f);
+        var values = new List<float>();
+        slider.Changed += (_, v) => values.Add(v);
+        tree.Root = new StackPanel(tree, Orientation.Vertical, new TextBlock(tree, "label"), slider);
+        tree.LayoutPixels(240, 120, PrismTheme.Native);
+        return (tree, slider, values);
+    }
+
+    [Fact]
+    public void Pointer_stream_drags_a_slider_outside_the_surface_and_a_missed_up_ends_it()
+    {
+        var (tree, slider, values) = BuildSliderTree();
+        using (tree)
+        {
+            var r = slider.Rect;
+            int cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
+
+            var down = tree.PointerEvent(PrismPointerKind.Down, cx, cy, PrismPointerButton.Primary, PrismButtons.Primary);
+            Assert.Same(slider, down.Hit);
+            Assert.True(down.Consumed);
+            Assert.True(down.Captured);
+            Assert.NotEmpty(values);
+            Assert.InRange(values[^1], 30f, 70f);
+
+            tree.PointerEvent(PrismPointerKind.Move, 5000, cy, buttons: PrismButtons.Primary);
+            Assert.Equal(100f, values[^1]);
+            tree.PointerEvent(PrismPointerKind.Move, -5000, cy, buttons: PrismButtons.Primary);
+            Assert.Equal(0f, values[^1]);
+
+            // The page missed the up: a move reporting no button held ends the drag instead of continuing it.
+            int n = values.Count;
+            var moved = tree.PointerEvent(PrismPointerKind.Move, 5000, cy, buttons: PrismButtons.None);
+            Assert.False(moved.Captured);
+            Assert.Equal(n, values.Count);
+
+            // The opposite half: a real up after a fresh down ends capture too.
+            tree.PointerEvent(PrismPointerKind.Down, cx, cy, buttons: PrismButtons.Primary);
+            Assert.False(tree.PointerEvent(PrismPointerKind.Up, cx, cy).Captured);
+        }
+    }
+
+    [Fact]
+    public void Pointer_stream_tags_are_checked_and_state_is_enforced()
+    {
+        var tree = new PrismTree();
+        using (tree)
+        {
+            tree.Root = new StackPanel(tree, Orientation.Vertical, new Slider(tree, 0f, 100f, 1f, 0f));
+            Assert.Equal(PrismStatus.State, Assert.Throws<PrismException>(() => tree.PointerEvent(PrismPointerKind.Move, 1, 1)).Status);
+            Assert.Equal(PrismStatus.State, Assert.Throws<PrismException>(() => tree.PointerWheel(1, 1, 0, 120)).Status);
+            Assert.Equal(PrismStatus.State, Assert.Throws<PrismException>(() => tree.ReleaseInput()).Status);
+
+            tree.LayoutPixels(240, 120, PrismTheme.Native);
+            Assert.Equal(PrismStatus.Arg, Assert.Throws<PrismException>(() => tree.PointerEvent((PrismPointerKind)9, 1, 1)).Status);
+            Assert.Equal(PrismStatus.Arg, Assert.Throws<PrismException>(() => tree.PointerEvent(PrismPointerKind.Down, 1, 1, (PrismPointerButton)7)).Status);
+            Assert.Equal(PrismStatus.Arg, Assert.Throws<PrismException>(() => tree.PointerEvent(PrismPointerKind.Down, 1, 1, buttons: (PrismButtons)0x40)).Status);
+            Assert.Equal(PrismStatus.Arg, Assert.Throws<PrismException>(() => tree.PointerEvent(PrismPointerKind.Down, 1, 1, mods: (PrismMods)0x80)).Status);
+            Assert.Equal(PrismStatus.Arg, Assert.Throws<PrismException>(() => tree.PointerWheel(1, 1, 0, 120, (PrismWheelUnit)9)).Status);
+            Assert.Equal(PrismStatus.Arg, Assert.Throws<PrismException>(() => tree.PointerWheel(1, 1, 0, 120, PrismWheelUnit.Line, (PrismMods)0x80)).Status);
+        }
+    }
+
+    [Fact]
+    public void Pointer_stream_release_input_ends_a_drag_and_a_wheel_is_consumed_only_over_a_scroller()
+    {
+        var (tree, slider, values) = BuildSliderTree();
+        using (tree)
+        {
+            var r = slider.Rect;
+            int cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
+            tree.PointerEvent(PrismPointerKind.Down, cx, cy, buttons: PrismButtons.Primary);
+            tree.ReleaseInput();
+            int n = values.Count;
+            // The capture is gone: a move that claims the button is still held drags nothing.
+            tree.PointerEvent(PrismPointerKind.Move, 5000, cy, buttons: PrismButtons.Primary);
+            Assert.Equal(n, values.Count);
+            tree.ReleaseInput(); // idempotent
+        }
+
+        var wt = new PrismTree();
+        using (wt)
+        {
+            var rows = Enumerable.Range(0, 30).Select(i => (Control)new TextBlock(wt, $"row {i}")).ToArray();
+            var label = new TextBlock(wt, "label");
+            var sv = new ScrollViewer(wt, new StackPanel(wt, Orientation.Vertical, rows));
+            wt.Root = new StackPanel(wt, Orientation.Vertical, label, sv);
+            wt.LayoutPixels(200, 100, PrismTheme.Native);
+            var rs = sv.Rect;
+            var rl = label.Rect;
+            Assert.True(wt.PointerWheel(rs.X + rs.Width / 2, rs.Y + rs.Height / 2, 0, 360));
+            Assert.False(wt.PointerWheel(rl.X + 2, rl.Y + rl.Height / 2, 0, 360));
+        }
+    }
+
     private static uint CentreOf(PrismTree tree, Image img)
     {
         tree.FramePixels();

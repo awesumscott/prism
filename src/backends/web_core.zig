@@ -61,22 +61,13 @@ pub const KeyFlags = packed struct(u32) {
     _: u30 = 0,
 };
 
-pub const PointerFlags = packed struct(u32) {
-    /// A control is under the pointer (move, down) or a click landed on one (up).
-    hit: bool = false,
-    hover_changed: bool = false,
-    /// A control took the event: the page prevents its default (a wheel's page scroll, a drag's selection).
-    consumed: bool = false,
-    /// A control holds capture: the page keeps `setPointerCapture` on the pointer.
-    captured: bool = false,
-    _: u28 = 0,
-};
+pub const PointerFlags = prism.PointerFlags;
 
 /// `cancel` is a gesture taken away (`pointercancel`, `lostpointercapture`): held buttons are released.
-pub const PointerKind = enum(u8) { move, down, up, leave, cancel };
+pub const PointerKind = prism.PointerKind;
 
 /// The magnitude page coordinates and wheel deltas are clamped to, so no sum a control forms can overflow.
-pub const coord_limit: i32 = 1 << 24;
+pub const coord_limit: i32 = prism.pointer_coord_limit;
 /// What `translated` did with one scalar.
 pub const Translated = enum(u32) {
     /// Not a Unicode scalar value.
@@ -270,34 +261,7 @@ pub const WebApp = struct {
     pub fn pointer(self: *WebApp, kind: PointerKind, x: i32, y: i32, button: prism.MouseButton, buttons: prism.MouseButtons, mods: prism.Mods) PointerFlags {
         if (!self.enter("pointer")) return .{};
         defer self.leave();
-        const s = prism.PointerSample{
-            .x = std.math.clamp(x, -coord_limit, coord_limit),
-            .y = std.math.clamp(y, -coord_limit, coord_limit),
-            .button = button,
-            .mods = mods,
-        };
-        var owed: PixelSession.PointerResult = .{};
-        if (kind == .move or kind == .down) {
-            inline for (.{ prism.MouseButton.primary, prism.MouseButton.secondary, prism.MouseButton.middle }) |b| {
-                if (self.session.router.buttons.has(b) and !buttons.has(b) and !(kind == .down and b == button)) {
-                    var u = s;
-                    u.button = b;
-                    u.missed = true;
-                    const r = self.session.pointer(.{ .up = u });
-                    owed.consumed = owed.consumed or r.consumed;
-                    owed.hover_changed = owed.hover_changed or r.hover_changed;
-                }
-            }
-        }
-        var r = self.session.pointer(switch (kind) {
-            .move => .{ .move = s },
-            .down => .{ .down = s },
-            .up => .{ .up = s },
-            .leave => .leave,
-            .cancel => .cancel,
-        });
-        r.consumed = r.consumed or owed.consumed;
-        r.hover_changed = r.hover_changed or owed.hover_changed;
+        const r = self.session.pointerReported(kind, x, y, button, buttons, mods);
         // A move that only hovered, or a leave, runs no handler; a press, a release or a drag that a
         // control took may.
         if (r.consumed or (r.hit != null and (kind == .down or kind == .up))) self.retire();
@@ -310,20 +274,13 @@ pub const WebApp = struct {
     pub fn wheel(self: *WebApp, x: i32, y: i32, dx: i32, dy: i32, unit: prism.WheelUnit, mods: prism.Mods) PointerFlags {
         if (!self.enter("wheel")) return .{};
         defer self.leave();
-        const r = self.session.pointer(.{ .wheel = .{
-            .x = std.math.clamp(x, -coord_limit, coord_limit),
-            .y = std.math.clamp(y, -coord_limit, coord_limit),
-            .dx = std.math.clamp(dx, -coord_limit, coord_limit),
-            .dy = std.math.clamp(dy, -coord_limit, coord_limit),
-            .unit = unit,
-            .mods = mods,
-        } });
+        const r = self.session.wheelReported(x, y, dx, dy, unit, mods);
         if (r.consumed) self.retire();
         return flagsOf(r);
     }
 
     fn flagsOf(r: PixelSession.PointerResult) PointerFlags {
-        return .{ .hit = r.hit != null, .hover_changed = r.hover_changed, .consumed = r.consumed, .captured = r.captured };
+        return prism.PointerFlags.of(r);
     }
 
     /// One physical key edge. `key_ordinal`, `action` and `mods` are page input: an out-of-range ordinal

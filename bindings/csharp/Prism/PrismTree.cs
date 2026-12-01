@@ -357,6 +357,66 @@ public sealed class PrismTree : IDisposable
         PrismException.ThrowIfError(status);
     }
 
+    /// <summary>Route one event of the host's pointer DEVICE (c-abi.md §9d) — the stream form, for a host
+    /// that owns a mouse with buttons and a wheel and would otherwise send only a finished click
+    /// (<see cref="PointerDown"/>) and a hover (<see cref="PointerMove(ushort, ushort, out bool)"/>).
+    /// <paramref name="x"/>, <paramref name="y"/> are signed PIXELS in the <see cref="LayoutPixels(ushort,
+    /// ushort, PrismTheme)"/> space and may be negative or past the surface while a control holds capture.
+    /// <paramref name="button"/> is the one a down or up is for; <paramref name="buttons"/> the mask the
+    /// host says is held AFTER the event: a move or down whose mask lacks a button prism still holds is the
+    /// up the host missed (released outside the window), recovered first as an up that ends the gesture
+    /// and completes no click. An unknown tag or mask bit throws <see cref="PrismStatus.Arg"/> and nothing
+    /// is routed. <paramref name="caps"/> gate what a click or drag does, as in <see cref="PointerDown"/>.
+    /// Within one gesture use this stream OR the PointerDown/PointerMove pair, not both. Throws <see
+    /// cref="PrismStatus.State"/> before the first LayoutPixels.</summary>
+    public unsafe PointerResult PointerEvent(PrismPointerKind kind, int x, int y,
+        PrismPointerButton button = PrismPointerButton.Primary, PrismButtons buttons = PrismButtons.None,
+        PrismMods mods = PrismMods.None, params ushort[] caps)
+    {
+        CheckThread();
+        uint flags;
+        nint hit;
+        int status;
+        fixed (ushort* capsPtr = caps)
+        {
+            status = NativeMethods.prism_tree_pointer_event(Handle, (byte)kind, x, y, (byte)button, (byte)buttons,
+                (byte)mods, capsPtr, (nuint)caps.Length, &flags, &hit);
+        }
+
+        RethrowIfParked(); // a handler the event reaches may run a managed callback
+        PrismException.ThrowIfError(status);
+        return new PointerResult((PrismPointerFlags)flags, ControlFromHandle(hit));
+    }
+
+    /// <summary>Route one wheel event at (x, y) (c-abi.md §9d). <see cref="PrismWheelUnit.Line"/> and
+    /// <see cref="PrismWheelUnit.Page"/> deltas are in 120ths of a unit (a three-line notch is dy = 360),
+    /// <see cref="PrismWheelUnit.Pixel"/> in surface pixels; positive dy moves toward later content.
+    /// Returns true iff a control moved — the host then suppresses its own scroll; false at every
+    /// scroller's limit so the host's page scrolls. An unknown unit or mods bit throws <see
+    /// cref="PrismStatus.Arg"/> and delivers nothing.</summary>
+    public unsafe bool PointerWheel(int x, int y, int dx, int dy, PrismWheelUnit unit = PrismWheelUnit.Line,
+        PrismMods mods = PrismMods.None)
+    {
+        CheckThread();
+        byte consumed;
+        int status = NativeMethods.prism_tree_pointer_wheel(Handle, x, y, dx, dy, (byte)unit, (byte)mods, &consumed);
+        RethrowIfParked();
+        PrismException.ThrowIfError(status);
+        return consumed != 0;
+    }
+
+    /// <summary>Release everything the pointer and keyboard owe the controls that were told of them (c-abi.md
+    /// §9d): a synthetic up to a control holding capture, a leave to the hover, a synthetic key up to each
+    /// held key. Call it before rebuilding controls in place and when the window loses a capture it never
+    /// reported. Idempotent. Throws <see cref="PrismStatus.State"/> before the first LayoutPixels.</summary>
+    public void ReleaseInput()
+    {
+        CheckThread();
+        int status = NativeMethods.prism_tree_release_input(Handle);
+        RethrowIfParked();
+        PrismException.ThrowIfError(status);
+    }
+
     // ── overlay layer (01M1TT62Z) — float a control subtree ABOVE the main tree, hit-tested first ──
 
     /// <summary>Push <paramref name="control"/> onto the top of the overlay stack at absolute rect

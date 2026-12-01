@@ -54,6 +54,31 @@ pub const Buttons = packed struct(u8) {
 
 pub const Phase = enum { enter, move, down, up, leave };
 
+/// The kinds of pointer event a host that reports a device (the browser page, the C ABI) sends. `cancel`
+/// is a gesture taken away (`pointercancel`, a lost capture): held buttons are released. Ordinals are
+/// append-only: the C header's `enum prism_pointer_kind` is generated from this.
+pub const Kind = enum(u8) { move, down, up, leave, cancel };
+
+/// The magnitude a reported coordinate or wheel delta is clamped to, so no sum a control forms can overflow.
+pub const coord_limit: i32 = 1 << 24;
+
+/// What a reported event answers, as the bits both the page and the C ABI return (`Result`, flattened).
+/// Bit order is append-only: the C header's `PRISM_POINTER_*` are generated from it.
+pub const Flags = packed struct(u32) {
+    /// A control is under the pointer (move, down) or a click landed on one (up).
+    hit: bool = false,
+    hover_changed: bool = false,
+    /// A control took the event: the host suppresses its platform default (a wheel's page scroll, a drag's selection).
+    consumed: bool = false,
+    /// A control holds capture: the host keeps platform capture on the pointer.
+    captured: bool = false,
+    _: u28 = 0,
+
+    pub fn of(r: Result) Flags {
+        return .{ .hit = r.hit != null, .hover_changed = r.hover_changed, .consumed = r.consumed, .captured = r.captured };
+    }
+};
+
 /// One pointer transition for one control. `x`, `y` are relative to the recipient's SHOWN origin, in the
 /// active layout unit, and may be negative or past its extent while it holds capture. `buttons` is the
 /// held mask after this event. `synthetic` marks an `enter`/`leave`/`up` the router made (focus loss,
