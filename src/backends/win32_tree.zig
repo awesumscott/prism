@@ -7,7 +7,8 @@
 
 const std = @import("std");
 
-/// NMTREEVIEW.action values (commctrl.h). `TVE_COLLAPSERESET` is `0x8000 | TVE_COLLAPSE`; the low bits decide.
+/// NMTREEVIEW.action values (commctrl.h). Flags ride above the low two bits (`TVE_COLLAPSERESET` 0x8000, `TVE_EXPANDPARTIAL` 0x4000);
+/// the low two bits decide.
 pub const TVE_COLLAPSE: u32 = 0x0001;
 pub const TVE_EXPAND: u32 = 0x0002;
 pub const TVE_TOGGLE: u32 = 0x0003;
@@ -48,7 +49,7 @@ pub const Expanding = union(enum) {
 pub fn decideExpanding(echo_active: bool, action: u32, lparam: isize, rows: usize, currently_expanded: bool) Expanding {
     if (echo_active) return .allow;
     const row = rowFromParam(lparam, rows) orelse return .allow;
-    const expand = switch (action & 0x7fff) {
+    const expand = switch (action & 0x0003) {
         TVE_EXPAND => true,
         TVE_COLLAPSE => false,
         TVE_TOGGLE => !currently_expanded,
@@ -88,6 +89,7 @@ test "decideExpanding routes a user expand to the model and vetoes the OS change
 test "decideExpanding: collapse, collapse-reset and toggle resolve against the model state" {
     try std.testing.expect(!decideExpanding(false, TVE_COLLAPSE, 0, 4, true).route.expand);
     try std.testing.expect(!decideExpanding(false, 0x8000 | TVE_COLLAPSE, 0, 4, true).route.expand);
+    try std.testing.expect(decideExpanding(false, 0x4000 | TVE_EXPAND, 0, 4, false).route.expand); // TVE_EXPANDPARTIAL
     try std.testing.expect(decideExpanding(false, TVE_TOGGLE, 0, 4, false).route.expand);
     try std.testing.expect(!decideExpanding(false, TVE_TOGGLE, 0, 4, true).route.expand);
 }

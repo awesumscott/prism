@@ -483,3 +483,23 @@ test "pumpInput: a lone Escape quits unclaimed, quit keys quit at the top level 
     try testing.expectEqual(.more, pumpInput(&t4, &f.st, f.host()));
     try testing.expectEqual(@as(u32, 0), keys_claimed);
 }
+
+test "pumpInput: Shift-Tab (ESC [ Z) moves focus back through the ring (01M8SVY7H)" {
+    var a = prism.Button.init("A", &.{});
+    var b = prism.Button.init("B", &.{});
+    var c = prism.Button.init("C", &.{});
+    const kids = [_]*prism.Control{ &a.control, &b.control, &c.control };
+    var panel = prism.StackPanel.init(&kids);
+    var ring = prism.FocusRing.init(&kids);
+    var router: prism.PointerRouter = .{ .buttonless_motion = false };
+    var st: InputState = .{ .dec = .{} };
+    const h: InputHost = .{ .quit_keys = &.{}, .overlay = null, .hook = null, .ring = &ring, .router = &router, .root = &panel.control, .caps = .{} };
+    const plan = bytesPlan("\t\x1b[Z\x1b[Z");
+    var t = ScriptTerm{ .plan = &plan };
+    _ = pumpInput(&t, &st, h); // Tab
+    try testing.expectEqual(@as(usize, 1), ring.idx);
+    _ = pumpInput(&t, &st, h); // Shift-Tab
+    try testing.expectEqual(@as(usize, 0), ring.idx);
+    _ = pumpInput(&t, &st, h); // Shift-Tab wraps
+    try testing.expectEqual(@as(usize, 2), ring.idx);
+}
