@@ -1,0 +1,151 @@
+//! The native projection's realize-descent decision — its platform-free half.
+//!
+//! `Window.realize` walks the control tree creating one OS control per mapped widget. Whether the walk
+//! then DESCENDS into a mapped control's semantic children is a per-kind fact, and getting it wrong is
+//! not cosmetic: a `.table`'s `children()` are `RowItem`s whose `CellField`s advertise `.edit`, a
+//! `.tree`'s are `TreeItem`s whose `LabelField`s advertise `.label`. Those children are the SEMANTIC
+//! face (a11y / agent value channel — `semantic/projection.zig` reads an `.edit` widget's text), whose
+//! data the OS control is populated from the descriptor instead. Descending into them created one
+//! hidden HWND per cell plus a `widgets[]` entry pointing into arena memory that `TableView.setRows`
+//! frees, so the next `Window.sync` dereferenced freed `CellField`s (01M8SGNB1).
+//!
+//! No extern, no `@compileError` guard: `zig build test` runs this on any host, like win32_overlay.zig.
+
+const std = @import("std");
+const prism = @import("prism");
+
+const Control = prism.Control;
+const WidgetKind = prism.WidgetKind;
+
+/// Whether the trailing `children()` recursion in `Window.realize` applies to a mapped control of this
+/// kind. The switch has NO `else`: a new `WidgetKind` is a compile error here, forcing the decision.
+pub fn descendsIntoChildren(kind: WidgetKind) bool {
+    return switch (kind) {
+        // A titled frame whose children are REAL controls laid out inside it.
+        .group => true,
+        // The OS control is populated from the descriptor; semantic children (rows, cells, items,
+        // fields) must never become widgets of their own.
+        .table, .tree, .listbox, .combo, .statusbar, .completion_list => false,
+        // Leaves: no children, or none that are native.
+        .label, .button, .checkbox, .edit, .textarea, .progress, .radio, .slider, .scrollbar, .numericupdown => false,
+        // Host their children through their OWN branch in `realize` (page pre-realize, swapped parent,
+        // TBBUTTON encoding) and return before the trailing recursion; false here is the same answer.
+        .tab, .scrollviewer, .rebar, .toolbar => false,
+        // Owned overlay surfaces: `realize` returns before creating anything.
+        .context_menu, .flyout_popup, .tooltip => false,
+    };
+}
+
+/// The children `Window.realize` recurses into for `c` after handling `c` itself.
+pub fn childrenToRealize(c: *Control) []const *Control {
+    if (c.vtable.widget) |widgetFn| {
+        if (!descendsIntoChildren(widgetFn(c).kind)) return &.{};
+    }
+    return c.vtable.children(c);
+}
+
+/// Test helper: how many mapped (widget-bearing) controls a realize walk from `c` would create.
+fn countWidgets(c: *Control, out: []*Control, n: *usize) void {
+    if (c.vtable.widget != null) {
+        out[n.*] = c;
+        n.* += 1;
+    }
+    for (childrenToRealize(c)) |child| countWidgets(child, out, n);
+}
+
+const testing = std.testing;
+
+test "descendsIntoChildren: only a group walks its children in the trailing recursion" {
+    try testing.expect(descendsIntoChildren(.group));
+    inline for (@typeInfo(WidgetKind).@"enum".fields) |f| {
+        const k: WidgetKind = @enumFromInt(f.value);
+        if (k != .group) try testing.expect(!descendsIntoChildren(k));
+    }
+}
+
+test "realize walk: a TableView of N rows x M columns realizes ONE widget, not N*M cell EDITs" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cols = [_]prism.Column{ .{ .title = "Name", .width = 8 }, .{ .title = "Size", .width = 6 } };
+    const rows = [_][]const []const u8{ &.{ "a", "1" }, &.{ "b", "2" }, &.{ "c", "3" } };
+    var tbl = try prism.TableView.init(a, &cols, &rows);
+
+    // The premise: the semantic face DOES carry cell widgets that would be realized if walked.
+    const row0 = tbl.control.vtable.children(&tbl.control)[0];
+    const cell0 = row0.vtable.children(row0)[0];
+    try testing.expectEqual(WidgetKind.edit, cell0.vtable.widget.?(cell0).kind);
+
+    var got: [64]*Control = undefined;
+    var n: usize = 0;
+    countWidgets(&tbl.control, &got, &n);
+    try testing.expectEqual(@as(usize, 1), n);
+    try testing.expectEqual(&tbl.control, got[0]);
+}
+
+test "realize walk: after setRows the walk names only the table, never a freed CellField" {
+    var arena1 = std.heap.ArenaAllocator.init(testing.allocator);
+    const cols = [_]prism.Column{ .{ .title = "Name", .width = 8 }, .{ .title = "Size", .width = 6 } };
+    const rows1 = [_][]const []const u8{ &.{ "a", "1" }, &.{ "b", "2" } };
+    var tbl = try prism.TableView.init(arena1.allocator(), &cols, &rows1);
+
+    var first: [16]*Control = undefined;
+    var n1: usize = 0;
+    countWidgets(&tbl.control, &first, &n1); // what `widgets[]` would hold after realize
+
+    // The retained-View rebuild: reset the owning arena, then setRows (reallocating from the same allocator).
+    _ = arena1.reset(.free_all);
+    defer arena1.deinit();
+    const rows2 = [_][]const []const u8{ &.{ "x", "9" }, &.{ "y", "8" }, &.{ "z", "7" } };
+    try tbl.setRows(&cols, &rows2);
+
+    // Everything the realize pass registered must still be live: the table control itself, nothing
+    // that pointed into the arena `setRows` just replaced.
+    for (first[0..n1]) |c| try testing.expectEqual(&tbl.control, c);
+    try testing.expectEqual(@as(usize, 1), n1);
+    // A fresh walk likewise names only the table (the new cells are not entered either).
+    var second: [16]*Control = undefined;
+    var n2: usize = 0;
+    countWidgets(&tbl.control, &second, &n2);
+    try testing.expectEqual(@as(usize, 1), n2);
+}
+
+test "realize walk: a TreeView and a List realize only themselves (no per-node LabelField / row widgets)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var roots = [_]prism.TreeNode{ .{ .label = "alpha" }, .{ .label = "beta" } };
+    var tv = try prism.TreeView.init(a, &roots);
+    const item0 = tv.control.vtable.children(&tv.control)[0];
+    const lf = item0.vtable.children(item0)[0];
+    try testing.expectEqual(WidgetKind.label, lf.vtable.widget.?(lf).kind); // premise
+
+    var got: [32]*Control = undefined;
+    var n: usize = 0;
+    countWidgets(&tv.control, &got, &n);
+    try testing.expectEqual(@as(usize, 1), n);
+
+    const items = [_][]const u8{ "one", "two", "three" };
+    var list = try prism.List.init(a, &items);
+    n = 0;
+    countWidgets(&list.control, &got, &n);
+    try testing.expectEqual(@as(usize, 1), n);
+}
+
+test "realize walk: a GroupBox still realizes its child (the one kind that descends)" {
+    const lbl_vt = Control.VTable{ .measure = undefined, .arrange = undefined, .render = undefined, .children = struct {
+        fn kids(_: *const Control) []const *Control {
+            return &.{};
+        }
+    }.kids, .widget = struct {
+        fn w(_: *const Control) prism.NativeWidget {
+            return .{ .kind = .label, .text = "x" };
+        }
+    }.w };
+    var leaf: Control = .{ .vtable = &lbl_vt };
+    var gb = prism.GroupBox.init("g", &leaf);
+    var got: [4]*Control = undefined;
+    var n: usize = 0;
+    countWidgets(&gb.control, &got, &n);
+    try testing.expectEqual(@as(usize, 2), n);
+}

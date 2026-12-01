@@ -354,6 +354,16 @@ pub fn build(b: *std.Build) void {
     });
     const win32_overlay_unit = b.addTest(.{ .root_module = win32_overlay_mod, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(win32_overlay_unit).step);
+    // Whether `Window.realize` descends into a mapped control's semantic children (01M8SGNB1). Same
+    // extraction reason as win32_overlay above.
+    const win32_realize_mod = b.createModule(.{
+        .root_source_file = b.path("src/backends/win32_realize.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = prism }},
+    });
+    const win32_realize_unit = b.addTest(.{ .root_module = win32_realize_mod, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(win32_realize_unit).step);
     // What caps a control PRESENTS on user activation (01M2EZYZ1S). Same extraction reason as
     // win32_overlay above, and the same §3a force: the WM_COMMAND route had no host-testable gate, so
     // a mouse click presenting an empty CapSet while the keyboard presented the control's own survived

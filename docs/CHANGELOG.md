@@ -10,6 +10,17 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-01
 
+- **win32: `realize` no longer descends into a native table/tree/list's semantic children** (01M8SGNB1, found by trk-gui
+  `--mode native`: changing the state combo re-queried, `TableView.setRows` freed the old cells, and `Window.sync`
+  segfaulted on them). A `.table`'s `children()` are `RowItem`s whose `CellField`s advertise `.edit` (a `.tree`'s `TreeItem`s
+  carry `.label` `LabelField`s), so the trailing recursion built a hidden EDIT/STATIC HWND and a `widgets[]` entry per
+  cell/node, pointing into arena memory the rebuild frees, and filled `MAX_WIDGETS` on long tables. The decision now lives
+  in the host-tested `src/backends/win32_realize.zig` (`descendsIntoChildren`, an exhaustive per-kind switch; only
+  `.group` walks its children there, `.tab`/`.scrollviewer`/`.rebar`/`.toolbar` host theirs in their own branches) and
+  `Window.realize` recurses through `childrenToRealize`. `CellField`/`LabelField` keep their widget descriptor: it is the
+  semantic face's value channel (`semantic/projection.zig` reads an `.edit` widget's text), so the backend, not the
+  control, owns the rule. Tests walk a 3x2 table, a tree, a list and a group; the post-`setRows` walk names only the table.
+
 - **Terminal: a frame bigger than `AnsiBuf` is presented whole, never truncated** (01M8SDVNT, found by trk-gui in a
   ~120-column console: the first full repaint stopped mid-border and the rest never appeared). `AnsiBuf` is a fixed 8 KiB
   buffer that clamped on overflow, and each host swapped front/back as if the whole frame had landed, so the dropped cells

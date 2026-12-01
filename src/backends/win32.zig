@@ -35,6 +35,7 @@ const activation = @import("win32_activation.zig"); // what caps a control prese
 // which surfaces activate (rendering-projections.md §3a). Platform-free, so its assertions run on any
 // host under `zig build test`; this file owns the USER32 calls it decides on.
 const overlay_plan = @import("win32_overlay.zig");
+const realize_plan = @import("win32_realize.zig");
 
 comptime {
     if (builtin.os.tag != .windows) @compileError("prism_win32 is Windows-only (build it for a -windows target)");
@@ -3441,7 +3442,10 @@ pub const Window = struct {
             try self.realizeOwnerDraw(c);
             return;
         }
-        for (c.vtable.children(c)) |child| try self.realize(child);
+        // The semantic children of a descriptor-populated control (a table's RowItem/CellField, a tree's TreeItem/LabelField, a list's rows)
+        // are NOT widgets — the OS control is filled from the descriptor, and a stale `widgets[]` entry on an arena-freed cell crashed `sync`.
+        // `win32_realize.zig` decides per kind (only a group descends here).
+        for (realize_plan.childrenToRealize(c)) |child| try self.realize(child);
     }
 
     /// Pre-realize all tab pages for the per-page HWND show/hide cache. Called right after the `.tab` HWND is created in
