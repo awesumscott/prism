@@ -26,8 +26,6 @@
   Raised by the desktop-host design (desktop-host.md, commit 5427b6f).
 - [?] `01M8QSBZK` Which platform does the desktop host prove first, and is a Mac available for the macOS half? #prism #scott-decision
   Raised by the desktop-host design (desktop-host.md, commit 5427b6f).
-- [ ] <a id="01M8QEP4D7BMEBCBNWP9PDDJRG"></a>`01M8QEP4D` prism win32 native: deliver key edges (WM_KEYDOWN/WM_KEYUP -> KeyEdge through the pairing table) and show an Image's pixel source in its owner-draw island #prism #win32
-  Carrier for the win32 face of two library additions made for the browser host (design: rendering-projections.md "Pixel hosts" items 4 and…
 
 ## prism C ABI + C# bindings — author prism programs from C# over a shared library built from the Zig tree  (01M8QEP47)
 Design: c-abi.md; contract: include/prism_c.h. Slice 1 = five controls end to end (TextBlock, Button, Checkbox, StackPanel, Border) + four…
@@ -44,7 +42,6 @@ Design: c-abi.md; contract: include/prism_c.h. Slice 1 = five controls end to en
 ## prism win32 native-widget backend (Projection 3) — cross-platform host, off the Enix path  (01M8QEP48)
 ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Control = view-model, the HWND = view. Off the Enix critical…
 
-- [ ] [`01M8QEP4D`](#01M8QEP4D7BMEBCBNWP9PDDJRG) prism win32 native: deliver key edges (WM_KEYDOWN/WM_KEYUP -> KeyEdge through the pairing table) and show an Image's pixel source in its owner-draw island
 - [ ] `01M8QEP4K` prism win32: real-Windows validation session — the cross-build proves ABI/link only #prism #scott-testing #win32
   01KW1811F is BUILT and verified complete on main (host units + x86_64-windows-gnu cross-build both green, re-run 2026-07-29). What has…
 
