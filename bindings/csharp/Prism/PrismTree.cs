@@ -80,6 +80,12 @@ public sealed class PrismTree : IDisposable
     /// disposed. Every Control and every *Signal calls this once, at construction.</summary>
     internal void TrackHandle(GCHandle handle) => _ownedHandles.Add(handle);
 
+    // The live Image pixel pins (BindPixels): Dispose unpins whatever is still held, so a host that never
+    // disposed its PinnedPixels does not leak the array's pin past the tree (the borrow ends with the tree).
+    private readonly global::System.Collections.Generic.List<Prism.Controls.Image.PinnedPixels> _pins = new();
+    internal void TrackPin(Prism.Controls.Image.PinnedPixels pin) => _pins.Add(pin);
+    internal void UntrackPin(Prism.Controls.Image.PinnedPixels pin) => _pins.Remove(pin);
+
     /// <summary>Parks the first exception raised inside a native callback; a later park while one is
     /// already pending is dropped (the first cause wins — matching "an exception escaping aborts the
     /// process", we can surface only one exception per re-entrant call anyway).</summary>
@@ -355,6 +361,7 @@ public sealed class PrismTree : IDisposable
         int status = NativeMethods.prism_tree_host_focus(Handle, (byte)(focused ? 1 : 0));
         RethrowIfParked();
         PrismException.ThrowIfError(status);
+        if (!focused) _heldButtons = PrismButtons.None;
     }
 
     /// <summary>Route one event of the host's pointer DEVICE (c-abi.md §9d) — the stream form, for a host
@@ -367,25 +374,52 @@ public sealed class PrismTree : IDisposable
     /// up the host missed (released outside the window), recovered first as an up that ends the gesture
     /// and completes no click. An unknown tag or mask bit throws <see cref="PrismStatus.Arg"/> and nothing
     /// is routed. <paramref name="caps"/> gate what a click or drag does, as in <see cref="PointerDown"/>.
-    /// Within one gesture use this stream OR the PointerDown/PointerMove pair, not both. Throws <see
+    /// Leave <paramref name="buttons"/> out and the wrapper tracks the held mask from the stream (a Down adds
+    /// its button, an Up removes it); pass it to override. Within one gesture use this stream OR the PointerDown/PointerMove pair, not both. Throws <see
     /// cref="PrismStatus.State"/> before the first LayoutPixels.</summary>
     public unsafe PointerResult PointerEvent(PrismPointerKind kind, int x, int y,
-        PrismPointerButton button = PrismPointerButton.Primary, PrismButtons buttons = PrismButtons.None,
+        PrismPointerButton button = PrismPointerButton.Primary, PrismButtons? buttons = null,
         PrismMods mods = PrismMods.None, params ushort[] caps)
     {
         CheckThread();
+        // `buttons` null: the mask AFTER this event, tracked here from the stream itself (a down adds its
+        // button, an up removes it, a cancel clears) so a plain Down / Move / Up sequence reads as one held
+        // button and not as a missed up on the first move. An explicit mask is the host's word and also
+        // becomes the tracked state.
+        PrismButtons mask = buttons ?? HeldAfter(kind, button);
         uint flags;
         nint hit;
         int status;
         fixed (ushort* capsPtr = caps)
         {
-            status = NativeMethods.prism_tree_pointer_event(Handle, (byte)kind, x, y, (byte)button, (byte)buttons,
+            status = NativeMethods.prism_tree_pointer_event(Handle, (byte)kind, x, y, (byte)button, (byte)mask,
                 (byte)mods, capsPtr, (nuint)caps.Length, &flags, &hit);
         }
 
         RethrowIfParked(); // a handler the event reaches may run a managed callback
         PrismException.ThrowIfError(status);
+        _heldButtons = mask;
         return new PointerResult((PrismPointerFlags)flags, ControlFromHandle(hit));
+    }
+
+    private PrismButtons _heldButtons;
+
+    private PrismButtons HeldAfter(PrismPointerKind kind, PrismPointerButton button)
+    {
+        PrismButtons bit = button switch
+        {
+            PrismPointerButton.Primary => PrismButtons.Primary,
+            PrismPointerButton.Secondary => PrismButtons.Secondary,
+            PrismPointerButton.Middle => PrismButtons.Middle,
+            _ => PrismButtons.None,
+        };
+        return kind switch
+        {
+            PrismPointerKind.Down => _heldButtons | bit,
+            PrismPointerKind.Up => _heldButtons & ~bit,
+            PrismPointerKind.Cancel => PrismButtons.None,
+            _ => _heldButtons,
+        };
     }
 
     /// <summary>Route one wheel event at (x, y) (c-abi.md §9d). <see cref="PrismWheelUnit.Line"/> and
@@ -415,6 +449,7 @@ public sealed class PrismTree : IDisposable
         int status = NativeMethods.prism_tree_release_input(Handle);
         RethrowIfParked();
         PrismException.ThrowIfError(status);
+        _heldButtons = PrismButtons.None;
     }
 
     // ── overlay layer (01M1TT62Z) — float a control subtree ABOVE the main tree, hit-tested first ──
@@ -594,6 +629,8 @@ public sealed class PrismTree : IDisposable
         }
 
         _disposed = true;
+        foreach (var pin in _pins.ToArray()) pin.Release(unbind: false); // native memory is gone: just unpin
+        _pins.Clear();
         foreach (var handle in _ownedHandles)
         {
             if (handle.IsAllocated) handle.Free();

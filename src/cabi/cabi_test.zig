@@ -4826,3 +4826,77 @@ test "pointer stream: prism_tree_pointer and prism_tree_pointer_move behave as b
     try testing.expectEqual(@as(u8, 0), changed);
     try testing.expectEqual(PRISM_OK, pev(t, PK_LEAVE, 0, 0, 0, &flags));
 }
+
+// ── review of 0b01886..f997edd: a callback must not free the session the export is still routing into ──
+
+var g_relayout_t: ?*PrismTree = null;
+var g_relayout_root: ?*PrismControl = null;
+var g_relayout_status: i32 = 99;
+fn relayoutCb(_: ?*PrismControl, _: f32, _: ?*anyopaque) callconv(.c) void {
+    g_relayout_status = cabi.prism_tree_layout_px(g_relayout_t, g_relayout_root, 240, 120, PRISM_THEME_NATIVE);
+}
+
+test "pointer stream: a callback that relayouts the tree mid-route is refused with ERR_STATE (the export keeps its session)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const slider = generated.prism_slider_new(t, 0, 100, 1, 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_slider_on_change(slider, relayoutCb));
+    const kids = [_]?*PrismControl{slider};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 240, 120, PRISM_THEME_NATIVE));
+    g_relayout_t = t;
+    g_relayout_root = panel;
+    g_relayout_status = 99;
+    const r = try ctrlRect(slider);
+    const cx: i32 = r.x + r.w / 2;
+    const cy: i32 = r.y + r.h / 2;
+    const live = tree.px.?;
+    var flags: u32 = 0;
+
+    // Every routing export that can reach the handler: the drag's down, its move, the wheel and the up.
+    try testing.expectEqual(PRISM_OK, pev(t, PK_DOWN, cx, cy, MASK_PRIMARY, &flags));
+    try testing.expectEqual(PRISM_ERR_STATE, g_relayout_status);
+    try testing.expect(tree.px.? == live); // the session the export is writing to was not replaced
+    g_relayout_status = 99;
+    try testing.expectEqual(PRISM_OK, pev(t, PK_MOVE, cx + 5, cy, MASK_PRIMARY, &flags));
+    try testing.expectEqual(PRISM_ERR_STATE, g_relayout_status);
+    try testing.expect(tree.px.? == live);
+    try testing.expectEqual(PRISM_OK, pev(t, PK_UP, cx + 5, cy, 0, &flags));
+
+    // The opposite: outside any route the same relayout succeeds and replaces the session.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 240, 120, PRISM_THEME_NATIVE));
+}
+
+test "pointer stream: caps are per call; a call after a held-caps one with caps=NULL runs nothing gated (review of 0b01886..f997edd)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const slider = generated.prism_slider_new(t, 0, 100, 1, 0).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_slider_on_change(slider, sliderCb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, slider, 240, 60, PRISM_THEME_NATIVE));
+    const r = try ctrlRect(slider);
+    const cx: i32 = r.x + r.w / 2;
+    const cy: i32 = r.y + r.h / 2;
+    cabi.nodeOf(slider).?.control().actions = &.{.{ .verb = .set_value, .cap = 7 }};
+    g_slider_changes = 0;
+    var flags: u32 = 0;
+    const caps = [_]u16{7};
+    // Held: the press moves the value.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_event(t, PK_DOWN, cx, cy, BTN_PRIMARY, MASK_PRIMARY, 0, &caps, 1, &flags, null));
+    try testing.expect(g_slider_changes >= 1);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_event(t, PK_UP, cx, cy, BTN_PRIMARY, 0, 0, &caps, 1, &flags, null));
+    // The very next call passes NO caps: the previous call's grant must not linger on the session.
+    g_slider_changes = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_event(t, PK_DOWN, cx + 3, cy, BTN_PRIMARY, MASK_PRIMARY, 0, null, 0, &flags, null));
+    try testing.expectEqual(@as(u32, 0), g_slider_changes);
+    // And an export that takes no caps at all (a bare move) while a drag is captured: the router reads the
+    // session's caps, so a grant left behind by the held-caps down would keep moving the value here. The
+    // per-call `setCaps(.{})` on the way out is what this pins (the next caps-taking call overwrites, so
+    // only a caps-free route can see the leak).
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_event(t, PK_UP, cx, cy, BTN_PRIMARY, 0, 0, null, 0, &flags, null));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_event(t, PK_DOWN, cx, cy, BTN_PRIMARY, MASK_PRIMARY, 0, &caps, 1, &flags, null));
+    g_slider_changes = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, @intCast(r.x + r.w - 2), @intCast(cy), null, null));
+    try testing.expectEqual(@as(u32, 0), g_slider_changes);
+}

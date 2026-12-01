@@ -959,6 +959,11 @@ pub const Tree = struct {
     /// `prism_tree_destroy`/`prism_tree_run` refuse (`PRISM_ERR_STATE`) while this is nonzero
     /// (prism_c.h item 5 — a callback may call almost anything on its tree, but not those two).
     in_callback: u32 = 0,
+    /// Depth counter of the pixel-seam routing exports that can run a handler (`prism_tree_pointer`, `_pointer_event`,
+    /// `_pointer_wheel`, `_key_edge`, `_host_focus`, `_release_input`): each holds the `PixelSession` it routes
+    /// into for the whole call, so `prism_tree_layout_px_opts` (which REPLACES and frees that session) is
+    /// refused with `PRISM_ERR_STATE` while this is nonzero (c-abi.md section 5).
+    px_route: u32 = 0,
     /// The status behind the most recent NULL-returning constructor (`prism_tree_last_error`); cleared
     /// to `PRISM_OK` by the next successful one.
     last_error: i32 = PRISM_OK,
@@ -1758,6 +1763,9 @@ pub export fn prism_tree_layout_px_opts(
     if (node.tree != tree) return PRISM_ERR_ARG;
     if (w == 0 or h == 0) return PRISM_ERR_ARG;
     const checked = validatePixelOptions(opts) orelse return PRISM_ERR_ARG;
+    // A handler a routing export is running may not replace the session that export is still writing into
+    // (it would free it under the call): refused, the caller relayouts after the event returns (section 5).
+    if (tree.px_route > 0) return PRISM_ERR_STATE;
     // Stage the new session BEFORE releasing the old one, so an OOM leaves the tree with the surface the
     // caller already holds a borrow on rather than a freed one (`replaceBuf`'s rule, §3).
     const sess = prism.PixelSession.init(tree.galloc, node.control(), pixelConfigOf(tree, opts, checked)) catch return PRISM_ERR_OOM;
@@ -1852,6 +1860,8 @@ pub export fn prism_tree_pointer(
     const out = out_hit orelse return PRISM_ERR_NULL;
     if (n > 0 and caps == null) return PRISM_ERR_NULL;
     const sess = tree.px orelse return PRISM_ERR_STATE;
+    tree.px_route += 1;
+    defer tree.px_route -= 1;
     // The session's immediate cap-checked route: overlays top-down, then the root.
     const hit = sess.click(x, y, capSetOf(caps, n)) orelse {
         out.* = null;
@@ -1933,6 +1943,8 @@ pub export fn prism_tree_key_edge(
     const a = checkedEnum(prism.KeyAction, action) orelse return PRISM_ERR_ARG;
     if (mods & ~PRISM_MOD_KNOWN != 0) return PRISM_ERR_ARG;
     const sess = tree.px orelse return PRISM_ERR_STATE;
+    tree.px_route += 1;
+    defer tree.px_route -= 1;
     tree.in_callback += 1;
     defer tree.in_callback -= 1;
     out.* = @intFromBool(sess.keyEdge(.{ .key = k, .action = a, .mods = @bitCast(mods) }));
@@ -1946,6 +1958,8 @@ pub export fn prism_tree_key_edge(
 pub export fn prism_tree_host_focus(t: ?*PrismTree, focused: u8) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const sess = tree.px orelse return PRISM_ERR_STATE;
+    tree.px_route += 1;
+    defer tree.px_route -= 1;
     tree.in_callback += 1;
     defer tree.in_callback -= 1;
     sess.hostFocus(focused != 0);
@@ -2003,6 +2017,8 @@ pub export fn prism_tree_pointer_event(
     const b = checkedEnum(prism.MouseButton, button) orelse return PRISM_ERR_ARG;
     if (buttons & ~PRISM_BUTTONS_KNOWN != 0 or mods & ~PRISM_MOD_KNOWN != 0) return PRISM_ERR_ARG;
     const sess = tree.px orelse return PRISM_ERR_STATE;
+    tree.px_route += 1;
+    defer tree.px_route -= 1;
     tree.in_callback += 1;
     defer tree.in_callback -= 1;
     // The caps slice is the caller's, valid for this call only: set them around the route, clear after.
@@ -2037,6 +2053,8 @@ pub export fn prism_tree_pointer_wheel(
     const u = checkedEnum(prism.WheelUnit, unit) orelse return PRISM_ERR_ARG;
     if (mods & ~PRISM_MOD_KNOWN != 0) return PRISM_ERR_ARG;
     const sess = tree.px orelse return PRISM_ERR_STATE;
+    tree.px_route += 1;
+    defer tree.px_route -= 1;
     tree.in_callback += 1;
     defer tree.in_callback -= 1;
     const r = sess.wheelReported(x, y, dx, dy, u, @bitCast(mods));
@@ -2053,6 +2071,8 @@ pub export fn prism_tree_pointer_wheel(
 pub export fn prism_tree_release_input(t: ?*PrismTree) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const sess = tree.px orelse return PRISM_ERR_STATE;
+    tree.px_route += 1;
+    defer tree.px_route -= 1;
     tree.in_callback += 1;
     defer tree.in_callback -= 1;
     sess.releaseInput();

@@ -459,6 +459,27 @@ public class PixelSeamTests
     }
 
     [Fact]
+    public void Pointer_stream_default_mask_tracks_the_held_button_so_a_default_args_drag_works()
+    {
+        var (tree, slider, values) = BuildSliderTree();
+        using (tree)
+        {
+            var r = slider.Rect;
+            int cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
+            // No `buttons` anywhere: Down holds Primary, so the Move is a drag and not a missed up.
+            Assert.True(tree.PointerEvent(PrismPointerKind.Down, cx, cy).Captured);
+            var moved = tree.PointerEvent(PrismPointerKind.Move, 5000, cy);
+            Assert.True(moved.Captured);
+            Assert.Equal(100f, values[^1]);
+            // The Up releases it: the next default Move drags nothing.
+            Assert.False(tree.PointerEvent(PrismPointerKind.Up, 5000, cy).Captured);
+            int n = values.Count;
+            tree.PointerEvent(PrismPointerKind.Move, -5000, cy);
+            Assert.Equal(n, values.Count);
+        }
+    }
+
+    [Fact]
     public void Pointer_stream_tags_are_checked_and_state_is_enforced()
     {
         var tree = new PrismTree();
@@ -549,5 +570,19 @@ public class PixelSeamTests
             tree.Dispose();
             late.Dispose();
         }
+    }
+
+    [Fact]
+    public void Image_pixels_pin_is_released_when_the_tree_is_disposed_even_if_the_pin_never_was()
+    {
+        var tree = new PrismTree();
+        var img = new Image(tree, "pic");
+        tree.Root = new StackPanel(tree, Orientation.Vertical, img);
+        tree.LayoutPixels(200, 120, PrismTheme.Native);
+        var pin = img.BindPixels(new uint[16], 4, 4);
+        Assert.True(pin.IsPinned);
+        tree.Dispose(); // the host never disposed `pin`
+        Assert.False(pin.IsPinned);
+        pin.Dispose(); // still safe after
     }
 }

@@ -40,7 +40,9 @@ public sealed partial class Image
 
         // The native side now references the new buffer; the old pin has nothing left to protect.
         _pinned?.Release(unbind: false);
-        return _pinned = new PinnedPixels(this, pin);
+        var pinned = new PinnedPixels(this, pin);
+        Tree.TrackPin(pinned);
+        return _pinned = pinned;
     }
 
     /// <summary>Drop the pixel source; the image returns to its placeholder and any pin is released.</summary>
@@ -55,6 +57,7 @@ public sealed partial class Image
     internal void Unpinned(PinnedPixels p)
     {
         if (ReferenceEquals(_pinned, p)) _pinned = null;
+        Tree.UntrackPin(p);
     }
 
     /// <summary>The pin behind <see cref="BindPixels"/>: keeps the host's array at a fixed address for as
@@ -65,6 +68,10 @@ public sealed partial class Image
         private readonly Image _image;
         private GCHandle _pin;
 
+        /// <summary>True until the array is unpinned (by Dispose, a later bind, ClearPixels or the tree's
+        /// Dispose).</summary>
+        public bool IsPinned => _pin.IsAllocated;
+
         internal PinnedPixels(Image image, GCHandle pin)
         {
             _image = image;
@@ -74,6 +81,7 @@ public sealed partial class Image
         internal void Release(bool unbind)
         {
             if (!_pin.IsAllocated) return;
+            // Unpin FIRST-equivalent bookkeeping below must run even when the unbind call throws.
             if (unbind && !_image.Tree.IsDisposed)
             {
                 _image.Tree.CheckThread();

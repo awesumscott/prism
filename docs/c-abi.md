@@ -629,6 +629,15 @@ trampoline (§4), which is where it already is, and `prism_tree_destroy` refusin
 is on the stack falls out of that — a second bracket here would be a second mechanism for one rule.
 Item 5's contract is unchanged: a callback may call almost anything on its tree, but not `destroy`/`run`.
 
+**One more refusal: `prism_tree_layout_px(_opts)` from a handler a pixel-seam route is running.** Every export that
+routes into handlers (`prism_tree_pointer`, `_pointer_event`, `_pointer_wheel`, `_key_edge`, `_host_focus`,
+`_release_input`) holds the `PixelSession` it routes into for the whole call, and a relayout replaces and frees that
+session, so the export would go on writing the router's capture, the key-edge pairing and the hover into freed
+memory. The tree counts those calls (`px_route`) and the relayout answers `PRISM_ERR_STATE`, the same shape as
+`destroy`'s refusal and for the same reason: it is refused rather than deferred because a deferred free would leave
+the in-flight export routing into a session the tree no longer shows. A host that wants to resize or retheme from
+a handler records the request and calls `_layout_px` after the event call returns.
+
 **The cell buffer under the pixel surface stays blank on purpose.** The `CellAdapter` is the fallback
 rasterizer for a node with no `paint` body, and this seam never renders the cell tree into it: with
 pixel-unit rects a cell render writes at pixel-indexed cell coordinates — mispositioned output that
