@@ -18,7 +18,9 @@ const ps = prism.pixel_surface;
 
 /// Bumped when an export's signature or meaning changes; the page checks it before driving.
 /// 2: `damage` (the rect a painted frame rewrote); a page that presents it may skip the rest of the frame.
-pub const abi_version: u32 = 2;
+/// 3: `pointer` carries `button`, `buttons` and `mods` in signed pixels and a `cancel` kind and answers
+/// `consumed` and `captured`; `wheel` is new.
+pub const abi_version: u32 = 3;
 
 /// Bytes the page may stage for `text` (committed UTF-8).
 pub const text_cap = 4096;
@@ -45,11 +47,18 @@ pub const PointerFlags = packed struct(u32) {
     /// A control is under the pointer (move, down) or a click landed on one (up).
     hit: bool = false,
     hover_changed: bool = false,
-    _: u30 = 0,
+    /// A control took the event: the page prevents its default (a wheel's page scroll, a drag's selection).
+    consumed: bool = false,
+    /// A control holds capture: the page keeps `setPointerCapture` on the pointer.
+    captured: bool = false,
+    _: u28 = 0,
 };
 
-pub const PointerKind = enum(u8) { move, down, up, leave };
+/// `cancel` is a gesture taken away (`pointercancel`, `lostpointercapture`): held buttons are released.
+pub const PointerKind = enum(u8) { move, down, up, leave, cancel };
 
+/// The magnitude page coordinates and wheel deltas are clamped to, so no sum a control forms can overflow.
+pub const coord_limit: i32 = 1 << 24;
 /// What `translated` did with one scalar.
 pub const Translated = enum(u32) {
     /// Not a Unicode scalar value.
@@ -211,17 +220,63 @@ pub const WebApp = struct {
         return .{ .ptr = self.rgba.ptr, .w = self.w, .h = self.h };
     }
 
-    pub fn pointer(self: *WebApp, kind: PointerKind, x: u16, y: u16) PointerFlags {
+    /// One pointer event in signed surface pixels (a captured drag leaves the canvas, so negative and
+    /// past-the-edge are legitimate). `button` is the one a `down` or `up` is for; `buttons` is the mask the
+    /// page says is held after the event (the DOM's order). A `move` or a `down` whose mask lacks a button
+    /// the router still holds means the page missed that `up` (released outside the window, a capture lost
+    /// without a report): the router is owed it first, at this position.
+    pub fn pointer(self: *WebApp, kind: PointerKind, x: i32, y: i32, button: prism.MouseButton, buttons: prism.MouseButtons, mods: prism.Mods) PointerFlags {
         if (!self.enter("pointer")) return .{};
         defer self.leave();
-        const p = prism.PointerSample{ .x = x, .y = y };
-        const r = self.session.pointer(switch (kind) {
-            .move => .{ .move = p },
-            .down => .{ .down = p },
-            .up => .{ .up = p },
+        const s = prism.PointerSample{
+            .x = std.math.clamp(x, -coord_limit, coord_limit),
+            .y = std.math.clamp(y, -coord_limit, coord_limit),
+            .button = button,
+            .mods = mods,
+        };
+        var owed: PixelSession.PointerResult = .{};
+        if (kind == .move or kind == .down) {
+            inline for (.{ prism.MouseButton.primary, prism.MouseButton.secondary, prism.MouseButton.middle }) |b| {
+                if (self.session.router.buttons.has(b) and !buttons.has(b) and !(kind == .down and b == button)) {
+                    var u = s;
+                    u.button = b;
+                    const r = self.session.pointer(.{ .up = u });
+                    owed.consumed = owed.consumed or r.consumed;
+                    owed.hover_changed = owed.hover_changed or r.hover_changed;
+                }
+            }
+        }
+        var r = self.session.pointer(switch (kind) {
+            .move => .{ .move = s },
+            .down => .{ .down = s },
+            .up => .{ .up = s },
             .leave => .leave,
+            .cancel => .cancel,
         });
-        return .{ .hit = r.hit != null, .hover_changed = r.hover_changed };
+        r.consumed = r.consumed or owed.consumed;
+        r.hover_changed = r.hover_changed or owed.hover_changed;
+        return flagsOf(r);
+    }
+
+    /// One wheel event at a surface pixel. `line` and `page` deltas are in 120ths of a unit (a DOM line
+    /// delta of 3 is 360); `pixel` deltas are surface pixels, already scaled by the page's backing ratio.
+    /// `consumed` is true only when a control moved: the page then prevents the default scroll.
+    pub fn wheel(self: *WebApp, x: i32, y: i32, dx: i32, dy: i32, unit: prism.WheelUnit, mods: prism.Mods) PointerFlags {
+        if (!self.enter("wheel")) return .{};
+        defer self.leave();
+        const r = self.session.pointer(.{ .wheel = .{
+            .x = std.math.clamp(x, -coord_limit, coord_limit),
+            .y = std.math.clamp(y, -coord_limit, coord_limit),
+            .dx = std.math.clamp(dx, -coord_limit, coord_limit),
+            .dy = std.math.clamp(dy, -coord_limit, coord_limit),
+            .unit = unit,
+            .mods = mods,
+        } });
+        return flagsOf(r);
+    }
+
+    fn flagsOf(r: PixelSession.PointerResult) PointerFlags {
+        return .{ .hit = r.hit != null, .hover_changed = r.hover_changed, .consumed = r.consumed, .captured = r.captured };
     }
 
     /// One physical key edge. `key_ordinal`, `action` and `mods` are page input: an out-of-range ordinal
@@ -647,16 +702,16 @@ test "damage: only the damaged rect is converted, and after hover, focus and Ima
     app.rgba[0] = 0xFF & @as(u8, @truncate(app.session.pixels()[0] >> 16)); // restore what the full conversion holds
 
     // Hover and focus transitions, then compare the whole buffer with a full conversion.
-    _ = app.pointer(.move, 10, 10);
+    _ = app.pointer(.move, 10, 10, .primary, .{}, .{});
     _ = app.frame(2);
     try Check.full(app);
-    _ = app.pointer(.move, 10, 100);
+    _ = app.pointer(.move, 10, 100, .primary, .{}, .{});
     _ = app.frame(3);
     try Check.full(app);
     fx.img.control.invalidate(.visual);
     _ = app.frame(4);
     try Check.full(app);
-    _ = app.pointer(.leave, 0, 0);
+    _ = app.pointer(.leave, 0, 0, .primary, .{}, .{});
     _ = app.frame(5);
     try Check.full(app);
     // An idle frame reports nothing painted and leaves the damage as it was.

@@ -10,6 +10,16 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **The browser host takes buttons, capture and the wheel** (01M8QSBE4, `pointer-model.md` item 8).
+  `prism_web_pointer(kind, x, y, button, buttons, mods)` (signed pixels; `cancel` kind; answers `consumed`
+  and `captured`) and `prism_web_wheel(x, y, dx, dy, unit, mods)`, ABI 3, with check-converted tags. The
+  page's `buttons` mask recovers a missed `up` (a move or down whose mask lacks a held button gets that
+  `up` first). `prism_web.js` forwards primary pointers and known buttons, captures on down, maps
+  `pointercancel` and a mid-gesture `lostpointercapture` to `cancel`, turns a chorded button into a `down`,
+  registers `wheel` non-passive (line and page in 120ths, pixels scaled by the backing ratio) and prevents
+  its default only when consumed. `web_demo` gains a Slider and a ScrollViewer; the harness proves a drag
+  outside the canvas, a cancel, a missed up, out-of-range tags, the wheel's `preventDefault` at and short
+  of the limit, and the version-2 refusal, on both wasm tags.
 - **Controls take the wheel and the drag** (01M8QSBE2, `pointer-model.md` item 7). `ScrollViewer.on_wheel`
   scrolls by `line_h` per line (one notch is three lines in the cell and the native look), by pixels in the
   native look, by the viewport less a line per page, and declines at its limit; its gutter drags in both

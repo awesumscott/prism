@@ -425,7 +425,7 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      projection (`.window` on wasm, `.terminal` elsewhere). On wasm `.terminal` and `.native` are
      `error.Unsupported` and `.semantic` writes the projection through `log`.
    - *The ABI is scalars.* `prism_web_abi`, `_resize(w, h, dpr_milli)`, `_frame(now_ms) flags`,
-     `_pixels`, `_damage`, `_pointer(kind, x, y)`, `_key(key, action, mods) flags`, `_translated(u21)`,
+     `_pixels`, `_damage`, `_pointer(kind, x, y, button, buttons, mods) flags`, `_wheel(x, y, dx, dy, unit, mods) flags`, `_key(key, action, mods) flags`, `_translated(u21)`,
      `_text_buf`/`_text(len)`, `_text_anchor`, `_focus_rect`, `_focus(bool)`, `_key_code(i)` and `_semantic`.
      `_key_code` hands the page the DOM `code` string of each `Key` from a table that cannot compile
      with a key missing, so the page builds its map from the module it loaded and no second list exists
@@ -442,8 +442,8 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      present all of it. A resize clears the canvas, and the first frame after it is a whole-surface damage.
      Whole-frame present was the first cut, on the reasoning that it fits 16.6 ms; the measurement above
      (paint dominates, conversion is 20-28%) overturned it. The page re-derives its view whenever
-     `memory.buffer` changes identity, because growing wasm memory detaches every view. The ABI version is 2:
-     a page that presents the damage rect needs the export.
+     `memory.buffer` changes identity, because growing wasm memory detaches every view. The ABI version is 3
+     (2 added `_damage`, which a page that presents the damage rect needs; 3 the pointer stream below).
    - *Fonts are prism's.* The bitmap face at an integer scale, or an atlas baked from the embedded face
      or the program's own TTF. Never browser text: measure and draw must read the same metrics, and the
      buffer is the one thing presented. A script the surface's face lacks does not render, so a program
@@ -800,7 +800,7 @@ the embedded asset, and kerned proportional advance are built (CHANGELOG 2026-07
   `on_pointer_event` with capture and the key edges' pairing rule, and a wheel with its unit to
   `on_wheel` ("Pixel hosts" item 6); ScrollViewer, List, TableView, TreeView, TextArea, Console, Slider,
   ScrollBar and SplitView take them (`pointer-model.md` item 7). Designed and not built (`pointer-model.md`):
-  the browser (ABI 3), C ABI stream, Win32, terminal-mouse and desktop-window crossings (the browser and C ABI still send only move, down, up and leave with no buttons or wheel).
+  C ABI stream, Win32, terminal-mouse and desktop-window crossings (the C ABI still sends only move, down, up and leave with no buttons or wheel). The browser crosses it (ABI 3, "Pixel hosts" item 8).
 - **Time reaches a program only on the tick** ("Pixel hosts" item 3). `FrameClock` counts ticks, so a
   transition's wall duration follows its host's tick cadence.
 - **Multi-window / multi-surface** — the stack assumes one root/`Surface`; Enix display-server + "agents

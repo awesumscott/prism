@@ -5,15 +5,21 @@
 // ABI (src/backends/web.zig): scalars, plus descriptors of u32s in module memory valid until the next
 // export. Every view over module memory is re-derived on use, because growing memory detaches them all.
 
-export const ABI_VERSION = 2;
+export const ABI_VERSION = 3;
 
 /** `frame` result bits. */
 export const FRAME = Object.freeze({ PAINTED: 1, QUIT: 2, TEXT_FOCUS: 4 });
 /** `key` result bits. */
 export const KEY = Object.freeze({ CONSUMED: 1, TRANSLATED: 2 });
 /** `pointer` result bits. */
-export const POINTER = Object.freeze({ HIT: 1, HOVER_CHANGED: 2 });
-export const POINTER_KIND = Object.freeze({ MOVE: 0, DOWN: 1, UP: 2, LEAVE: 3 });
+export const POINTER = Object.freeze({ HIT: 1, HOVER_CHANGED: 2, CONSUMED: 4, CAPTURED: 8 });
+/** CANCEL is a gesture taken away (`pointercancel`, `lostpointercapture`): the module releases what is held. */
+export const POINTER_KIND = Object.freeze({ MOVE: 0, DOWN: 1, UP: 2, LEAVE: 3, CANCEL: 4 });
+/** The module's button order (the DOM's `button` is 0 left, 1 middle, 2 right). */
+export const POINTER_BUTTON = Object.freeze({ PRIMARY: 0, SECONDARY: 1, MIDDLE: 2 });
+/** The held-button mask bits: the DOM's `buttons` values for the three the module knows. */
+export const BUTTONS = Object.freeze({ PRIMARY: 1, SECONDARY: 2, MIDDLE: 4 });
+export const WHEEL_UNIT = Object.freeze({ LINE: 0, PIXEL: 1, PAGE: 2 });
 export const KEY_ACTION = Object.freeze({ DOWN: 0, REPEAT: 1, UP: 2 });
 export const TRANSLATED = Object.freeze({ REJECTED: 0, HANDLED: 1, UNCLAIMED: 2 });
 export const MODS = Object.freeze({ SHIFT: 1, CTRL: 2, ALT: 4, META: 8 });
@@ -88,9 +94,22 @@ class PrismApp {
     return this.x.prism_web_frame(now);
   }
 
-  /** Kind is a POINTER_KIND; x and y are surface pixels. Returns the POINTER bits. */
-  pointer(kind, x, y) {
-    return this.x.prism_web_pointer(kind, Math.round(x), Math.round(y));
+  /**
+   * Kind is a POINTER_KIND; x and y are signed surface pixels (a captured drag leaves the canvas);
+   * `button` a POINTER_BUTTON (a `down` or `up`'s); `buttons` the BUTTONS mask held after the event;
+   * `mods` a MODS mask. Returns the POINTER bits: CONSUMED = a control took it, CAPTURED = keep the capture.
+   */
+  pointer(kind, x, y, button = 0, buttons = 0, mods = 0) {
+    return this.x.prism_web_pointer(kind, Math.round(x), Math.round(y), button, buttons, mods);
+  }
+
+  /**
+   * One wheel event at surface pixels (x, y). `unit` a WHEEL_UNIT: line and page deltas are in 120ths of a
+   * unit (a DOM line delta of 3 is 360), pixel deltas are surface pixels. Returns the POINTER bits; CONSUMED
+   * only when a control moved, so the page prevents its own scroll exactly then.
+   */
+  wheel(x, y, dx, dy, unit, mods = 0) {
+    return this.x.prism_web_wheel(Math.round(x), Math.round(y), Math.round(dx), Math.round(dy), unit, mods);
   }
 
   /** One physical key edge: `ordinal` from keyMap(), `action` a KEY_ACTION, `mods` a MODS mask. Returns KEY bits. */
@@ -301,24 +320,74 @@ export function mount(canvas, app, { onlog = null } = {}) {
   }
   cleanups.push(() => ro.disconnect());
 
-  // Pointer, in surface pixels.
+  // Pointer, in surface pixels. Primary pointers only (a second touch is not a second pointer here).
+  const modsOf = (e) => (e.shiftKey ? MODS.SHIFT : 0) | (e.ctrlKey ? MODS.CTRL : 0) | (e.altKey ? MODS.ALT : 0) | (e.metaKey ? MODS.META : 0);
   const at = (e) => {
     const r = canvas.getBoundingClientRect();
     return [(e.clientX - r.left) * (canvas.width / (r.width || 1)), (e.clientY - r.top) * (canvas.height / (r.height || 1))];
   };
-  listen(canvas, "pointermove", (e) => app.pointer(POINTER_KIND.MOVE, ...at(e)));
+  const domButton = [POINTER_BUTTON.PRIMARY, POINTER_BUTTON.MIDDLE, POINTER_BUTTON.SECONDARY]; // by `button`
+  const bitOf = [BUTTONS.PRIMARY, BUTTONS.SECONDARY, BUTTONS.MIDDLE]; // by POINTER_BUTTON
+  let held = 0; // the BUTTONS mask this page has told the module is down
+  let active = null; // the pointerId of the gesture in progress
+  const primary = (e) => e.isPrimary !== false;
+  listen(canvas, "pointermove", (e) => {
+    if (!primary(e)) return;
+    const [x, y] = at(e);
+    const mods = modsOf(e);
+    const buttons = (e.buttons ?? held) & 7;
+    // A button pressed while another is held arrives as a move with a wider mask, not as a pointerdown.
+    if (held) for (const b of [POINTER_BUTTON.PRIMARY, POINTER_BUTTON.SECONDARY, POINTER_BUTTON.MIDDLE]) {
+      if (buttons & bitOf[b] & ~held) {
+        held |= bitOf[b];
+        app.pointer(POINTER_KIND.DOWN, x, y, b, held, mods);
+      }
+    }
+    if (held) { held = buttons; if (!held) active = null; } // a mask that dropped to zero: the module owes itself the up
+    app.pointer(POINTER_KIND.MOVE, x, y, POINTER_BUTTON.PRIMARY, buttons, mods);
+  });
   listen(canvas, "pointerdown", (e) => {
+    if (!primary(e)) return;
+    const button = domButton[e.button];
+    if (button === undefined) return; // back, forward, eraser: nothing to route
     e.preventDefault();
     canvas.focus();
     try { canvas.setPointerCapture(e.pointerId); } catch { /* a synthetic pointer */ }
-    app.pointer(POINTER_KIND.DOWN, ...at(e));
+    active = e.pointerId;
+    held = ((e.buttons ?? 0) | bitOf[button]) & 7;
+    app.pointer(POINTER_KIND.DOWN, ...at(e), button, held, modsOf(e));
   });
   listen(canvas, "pointerup", (e) => {
-    app.pointer(POINTER_KIND.UP, ...at(e));
-    try { canvas.releasePointerCapture(e.pointerId); } catch { /* not captured */ }
+    if (!primary(e)) return;
+    const button = domButton[e.button];
+    if (button === undefined) return;
+    held = (e.buttons ?? 0) & 7;
+    if (!held) active = null; // before the release: its `lostpointercapture` is not a cancel
+    app.pointer(POINTER_KIND.UP, ...at(e), button, held, modsOf(e));
+    if (!held) try { canvas.releasePointerCapture(e.pointerId); } catch { /* not captured */ }
   });
-  listen(canvas, "pointercancel", () => app.pointer(POINTER_KIND.LEAVE, 0, 0));
-  listen(canvas, "pointerleave", () => app.pointer(POINTER_KIND.LEAVE, 0, 0));
+  const cancel = (e) => {
+    if (!primary(e) || active === null) return;
+    active = null;
+    held = 0;
+    app.pointer(POINTER_KIND.CANCEL, 0, 0);
+  };
+  listen(canvas, "pointercancel", cancel);
+  listen(canvas, "lostpointercapture", cancel);
+  listen(canvas, "pointerleave", (e) => { if (primary(e)) app.pointer(POINTER_KIND.LEAVE, 0, 0); });
+  // The wheel: non-passive, so a consumed one can keep the page from scrolling; an unconsumed one (the
+  // limit, or nothing under it) is the browser's. Pixel deltas are CSS pixels: scale them to the backing.
+  listen(canvas, "wheel", (e) => {
+    const r = canvas.getBoundingClientRect();
+    const sx = canvas.width / (r.width || 1);
+    const sy = canvas.height / (r.height || 1);
+    const [x, y] = at(e);
+    let dx = e.deltaX, dy = e.deltaY, unit = WHEEL_UNIT.PIXEL;
+    if (e.deltaMode === 1) { unit = WHEEL_UNIT.LINE; dx *= 120; dy *= 120; }
+    else if (e.deltaMode === 2) { unit = WHEEL_UNIT.PAGE; dx *= 120; dy *= 120; }
+    else { dx *= sx; dy *= sy; }
+    if (app.wheel(x, y, dx, dy, unit, modsOf(e)) & POINTER.CONSUMED) e.preventDefault();
+  }, { passive: false });
 
   // The text element: the platform's input surface for a focused text control (see the doc comment).
   const ta = document.createElement("textarea");
@@ -376,7 +445,6 @@ export function mount(canvas, app, { onlog = null } = {}) {
   // Keys: edges by physical `code`; the default is prevented exactly when the wasm side took or translated it.
   // With the element focused a printable press keeps its default (the element produces the text, which
   // arrives through `input`), and a press during a composition belongs to the IME.
-  const modsOf = (e) => (e.shiftKey ? MODS.SHIFT : 0) | (e.ctrlKey ? MODS.CTRL : 0) | (e.altKey ? MODS.ALT : 0) | (e.metaKey ? MODS.META : 0);
   const onKey = (down) => (e) => {
     // A composition belongs to the IME, so its downs are skipped; its ups are still forwarded (they never
     // translate), else a key whose down was consumed before the composition would stay held.

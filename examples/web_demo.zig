@@ -1,7 +1,9 @@
 //! Example: the browser host's program. One tree: a TextInput, a Button, a Pause button (stops the
 //! picture, so the host sees idle frames), a TextBlock bound to a held-key count, and an `Image` bound to a
 //! 160x120 buffer the tick repaints from the frame time. The image takes
-//! focus and a physical-key `on_key_edge`, so the count follows real key-downs and key-ups.
+//! focus and a physical-key `on_key_edge`, so the count follows real key-downs and key-ups. Below the
+//! picture sit a Slider and a ScrollViewer over ten rows; their value and offset join the status line, so a
+//! page-side test reads a drag and a wheel back from the semantic bytes.
 //!
 //! Built for wasm32-freestanding and wasm32-wasi (reactor) by `zig build web` into `zig-out/web/`, where a
 //! page drives it through the `prism_web` exports. The same file runs unchanged on a hosted target:
@@ -31,21 +33,31 @@ const App = struct {
     paused: bool = false,
     held_text: prism.TextBlock,
     held_sig: prism.Signal([]const u8),
-    held_buf: [48]u8 = undefined,
+    held_buf: [96]u8 = undefined,
     pic: prism.Image,
     pixels: [img_w * img_h]u32 = undefined,
     held: [prism.Key.count]bool = .{false} ** prism.Key.count,
     held_n: u32 = 0,
     clicks: u32 = 0,
-    kids: [5]*prism.Control = undefined,
+    slider: prism.Slider,
+    slider_val: u32 = 0,
+    rows: [row_n]prism.TextBlock = undefined,
+    row_names: [row_n][8]u8 = undefined,
+    row_kids: [row_n]*prism.Control = undefined,
+    row_stack: prism.StackPanel = undefined,
+    viewer: prism.ScrollViewer = undefined,
+    scroll_y: u32 = 0,
+    kids: [7]*prism.Control = undefined,
     stack: prism.StackPanel = undefined,
-    focus: [4]*prism.Control = undefined,
+    focus: [6]*prism.Control = undefined,
 };
+
+const row_n = 10;
 
 var app: *App = undefined;
 
 fn showHeld(a: *App) void {
-    const msg = std.fmt.bufPrint(&a.held_buf, "keys held: {d}  clicks: {d}  paused: {d}", .{ a.held_n, a.clicks, @intFromBool(a.paused) }) catch "keys held";
+    const msg = std.fmt.bufPrint(&a.held_buf, "keys held: {d}  clicks: {d}  paused: {d}  slider: {d}  scroll: {d}", .{ a.held_n, a.clicks, @intFromBool(a.paused), a.slider_val, a.scroll_y }) catch "keys held";
     a.held_sig.set(msg);
     a.held_text.control.name = msg; // the semantic face names the counters too, so a page-side reader sees them
 }
@@ -53,6 +65,12 @@ fn showHeld(a: *App) void {
 fn onClick(_: *prism.Control, ctx: ?*anyopaque) void {
     const a: *App = @ptrCast(@alignCast(ctx.?));
     a.clicks += 1;
+    showHeld(a);
+}
+
+fn onSlide(_: *prism.Control, v: f32, ctx: ?*anyopaque) void {
+    const a: *App = @ptrCast(@alignCast(ctx.?));
+    a.slider_val = @intFromFloat(@round(v));
     showHeld(a);
 }
 
@@ -97,6 +115,11 @@ fn paint(a: *App, now: prism.Instant) void {
 
 fn onTick(_: ?*anyopaque, tick: prism.Tick) void {
     if (!app.paused) paint(app, tick.now);
+    // The viewer has no change callback: the tick reads its offset.
+    if (app.viewer.scroll_y != app.scroll_y) {
+        app.scroll_y = app.viewer.scroll_y;
+        showHeld(app);
+    }
 }
 
 fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
@@ -109,7 +132,18 @@ fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
         .held_text = prism.TextBlock.init(""),
         .held_sig = prism.Signal([]const u8).init(""),
         .pic = prism.Image.init("a frame-rate picture"),
+        .slider = prism.Slider.initNamed("level", 0, 100, 5, 0),
     };
+    a.slider.on_change = onSlide;
+    a.slider.control.ctx = a;
+    for (&a.rows, 0..) |*r, i| {
+        const name = std.fmt.bufPrint(&a.row_names[i], "row {d}", .{i}) catch "row";
+        r.* = prism.TextBlock.init(name);
+        a.row_kids[i] = &r.control;
+    }
+    a.row_stack = prism.StackPanel.init(&a.row_kids);
+    a.viewer = prism.ScrollViewer.init(alloc, &a.row_stack.control);
+    a.viewer.show_scrollbar = true;
     a.btn.control.ctx = a;
     a.pause_btn.control.ctx = a;
     a.held_text.control.role = .label;
@@ -118,9 +152,9 @@ fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
     paint(a, prism.Instant.fromMicros(0));
     a.pic.bindPixels(img_w, img_h, &a.pixels);
     a.pic.control.on_key_edge = onEdge;
-    a.kids = .{ &a.input.control, &a.btn.control, &a.pause_btn.control, &a.held_text.control, &a.pic.control };
+    a.kids = .{ &a.input.control, &a.btn.control, &a.pause_btn.control, &a.held_text.control, &a.pic.control, &a.slider.control, &a.viewer.control };
     a.stack = prism.StackPanel.init(&a.kids);
-    a.focus = .{ &a.input.control, &a.btn.control, &a.pause_btn.control, &a.pic.control };
+    a.focus = .{ &a.input.control, &a.btn.control, &a.pause_btn.control, &a.pic.control, &a.slider.control, &a.viewer.control };
     return &a.stack.control;
 }
 

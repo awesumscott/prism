@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import {
   instantiate, pumpFrame, translateKey, ABI_VERSION,
-  FRAME, KEY, POINTER_KIND, KEY_ACTION, TRANSLATED, mount,
+  FRAME, KEY, POINTER, POINTER_KIND, POINTER_BUTTON, BUTTONS, WHEEL_UNIT, KEY_ACTION, TRANSLATED, mount,
 } from "../src/backends/web/prism_web.js";
 
 process.removeAllListeners("warning"); // node:wasi's ExperimentalWarning is noise in TAP
@@ -62,7 +62,9 @@ async function boot(tag, { onlog } = {}) {
     clicks: () => counters(app).clicks,
     paused: () => counters(app).paused,
     center() { const a = app.focusRect(); return [a.x + (a.w >> 1), a.y + (a.h >> 1)]; },
-    click(x, y) { app.pointer(POINTER_KIND.DOWN, x, y); app.pointer(POINTER_KIND.UP, x, y); },
+    click(x, y) { app.pointer(POINTER_KIND.DOWN, x, y, 0, BUTTONS.PRIMARY); app.pointer(POINTER_KIND.UP, x, y); },
+    slider: () => counters(app).slider,
+    scroll: () => counters(app).scroll,
   };
   return h;
 }
@@ -73,6 +75,7 @@ class FakeEl {
     this.doc = doc;
     this.tagName = tag;
     this.listeners = new Map();
+    this.listenerOpts = new Map();
     this.style = {};
     this.attrs = {};
     this.children = [];
@@ -85,7 +88,11 @@ class FakeEl {
   setAttribute(k, v) { this.attrs[k] = v; }
   appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
   remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this); this.parentNode = null; }
-  addEventListener(type, fn) { if (!this.listeners.has(type)) this.listeners.set(type, new Set()); this.listeners.get(type).add(fn); }
+  addEventListener(type, fn, opts) {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+    this.listeners.get(type).add(fn);
+    if (opts) { if (!this.listenerOpts.has(type)) this.listenerOpts.set(type, []); this.listenerOpts.get(type).push(opts); }
+  }
   removeEventListener(type, fn) { this.listeners.get(type)?.delete(fn); }
   getBoundingClientRect() { return { left: 0, top: 0, width: this.width, height: this.height }; }
   getContext() { return this.ctx; }
@@ -178,9 +185,9 @@ function inputValue(app) {
 /** The demo's counters, read from the semantic bytes (its status line is a labelled node). */
 function counters(app) {
   const text = new TextDecoder("latin1").decode(app.semantic());
-  const m = /keys held: (\d+) {2}clicks: (\d+) {2}paused: (\d)/.exec(text);
+  const m = /keys held: (\d+) {2}clicks: (\d+) {2}paused: (\d) {2}slider: (\d+) {2}scroll: (\d+)/.exec(text);
   assert.ok(m, "the status node is in the semantic bytes");
-  return { held: Number(m[1]), clicks: Number(m[2]), paused: Number(m[3]) };
+  return { held: Number(m[1]), clicks: Number(m[2]), paused: Number(m[3]), slider: Number(m[4]), scroll: Number(m[5]) };
 }
 
 /** What the demo's tick paints at image pixel (x, y) for frame time `nowMs`. */
@@ -377,7 +384,7 @@ for (const tag of TAGS) {
     assert.equal(h.clicks(), 0);
     h.click(cx, cy);
     assert.equal(h.clicks(), 1, "one click");
-    h.app.pointer(POINTER_KIND.DOWN, cx, cy);
+    h.app.pointer(POINTER_KIND.DOWN, cx, cy, 0, BUTTONS.PRIMARY);
     h.app.pointer(POINTER_KIND.UP, cx, 230); // below every control
     assert.equal(h.clicks(), 1, "released elsewhere: no click");
   });
@@ -529,8 +536,8 @@ for (const tag of TAGS) {
     m.dom.step(1032);
     assert.equal(m.app.textAnchor().w + m.app.textAnchor().h, 0, "the Image holds focus");
     assert.equal(m.doc.activeElement, m.canvas, "the canvas holds DOM focus");
-    m.canvas.fire("pointerdown", { clientX: 4, clientY: 4, pointerId: 1 }); // a click on the TextInput row (the Image keeps Tab)
-    m.canvas.fire("pointerup", { clientX: 4, clientY: 4, pointerId: 1 });
+    m.canvas.fire("pointerdown", { clientX: 4, clientY: 4, pointerId: 1, button: 0, buttons: 1 }); // a click on the TextInput row (the Image keeps Tab)
+    m.canvas.fire("pointerup", { clientX: 4, clientY: 4, pointerId: 1, button: 0, buttons: 0 });
     m.dom.step(1048);
     assert.equal(m.doc.activeElement, m.ta, "back on the TextInput: the element holds DOM focus");
   });
@@ -549,6 +556,205 @@ for (const tag of TAGS) {
     assert.equal(m.doc.activeElement, m.doc.body, "the page does not take the keyboard back");
   });
 
+
+  // ── buttons, capture and the wheel ───────────────────────────────────────────────────────────────
+  // The Image keeps Tab, so the Slider and the ScrollViewer below it are reached the way a user does: a
+  // press just under the control above takes focus (the ring member at or above the hit), and its rect is
+  // then the focus rect. The surface is 320x340: the ScrollViewer shows about half of its ten rows.
+
+  /** Focus the control under (x, y) with a click, and answer its rect. */
+  const clickFocus = (h, x, y) => {
+    h.app.pointer(POINTER_KIND.DOWN, x, y, POINTER_BUTTON.PRIMARY, BUTTONS.PRIMARY);
+    h.app.pointer(POINTER_KIND.UP, x, y);
+    return h.app.focusRect();
+  };
+  /** The Slider's and the ScrollViewer's rects (surface pixels) in an already-framed demo. */
+  const findRects = (h) => {
+    h.tabTo(3);
+    const img = h.app.focusRect();
+    const slider = clickFocus(h, 4, img.y + img.h + 2);
+    const viewer = clickFocus(h, 4, slider.y + slider.h + 2);
+    assert.ok(slider.w > 0 && slider.h > 0 && viewer.w > 0 && viewer.h > 0, "the Slider and the ScrollViewer have rects");
+    assert.ok(viewer.y > slider.y && slider.y >= img.y + img.h, "they sit below the Image, in order");
+    assert.ok(viewer.h < 10 * 14, `the viewer shows fewer rows than it holds (${viewer.h}px)`);
+    return { slider, viewer };
+  };
+  const mid = (r) => [r.x + (r.w >> 1), r.y + (r.h >> 1)];
+
+  /** A booted, framed demo at 320x340 with the Slider's and the ScrollViewer's rects. */
+  const pointerRig = async () => {
+    const h = await boot(tag);
+    h.app.resize(320, 340, 1000);
+    h.pump(1000);
+    return { h, ...findRects(h), mid };
+  };
+
+  await T("slider: a down, a move outside the canvas and an up: the value follows, the click counter does not move", async () => {
+    const { h, slider, mid } = await pointerRig();
+    const [cx, cy] = mid(slider);
+    assert.equal(h.slider(), 0);
+    const d = h.app.pointer(POINTER_KIND.DOWN, cx, cy, POINTER_BUTTON.PRIMARY, BUTTONS.PRIMARY);
+    assert.ok(d & POINTER.CONSUMED && d & POINTER.CAPTURED, "the Slider took the press and holds capture");
+    const mid1 = h.slider();
+    assert.ok(mid1 > 20 && mid1 < 80, `the value followed the press (${mid1})`);
+    const far = h.app.pointer(POINTER_KIND.MOVE, 5000, -300, 0, BUTTONS.PRIMARY);
+    assert.ok(far & POINTER.CAPTURED, "outside the canvas the capture still routes");
+    assert.equal(h.slider(), 100, "a move far right and above the canvas pins the value at its maximum");
+    h.app.pointer(POINTER_KIND.MOVE, -5000, 9000, 0, BUTTONS.PRIMARY);
+    assert.equal(h.slider(), 0, "and far left at its minimum");
+    const u = h.app.pointer(POINTER_KIND.UP, -5000, 9000);
+    assert.equal(u & POINTER.CAPTURED, 0, "the up ends the capture");
+    assert.equal(h.clicks(), 0, "no click ran");
+    h.app.pointer(POINTER_KIND.MOVE, cx, cy);
+    assert.equal(h.slider(), 0, "a move after the up drags nothing");
+  });
+
+  await T("cancel: after a consumed down a cancel releases it; a later move and up change nothing", async () => {
+    const { h, slider, mid } = await pointerRig();
+    const [cx, cy] = mid(slider);
+    h.app.pointer(POINTER_KIND.DOWN, slider.x + 2, cy, 0, BUTTONS.PRIMARY);
+    const down = h.slider();
+    h.app.pointer(POINTER_KIND.CANCEL, 0, 0);
+    const mv = h.app.pointer(POINTER_KIND.MOVE, 5000, cy, 0, BUTTONS.PRIMARY);
+    assert.equal(mv & POINTER.CAPTURED, 0, "no capture after the cancel");
+    h.app.pointer(POINTER_KIND.UP, 5000, cy);
+    assert.equal(h.slider(), down, "neither the move nor the up moved the value");
+    assert.equal(h.clicks(), 0);
+    void cx;
+  });
+
+  await T("buttons: a move whose mask lost the held button is the up the page missed; the drag ends", async () => {
+    const { h, slider, mid } = await pointerRig();
+    const [cx, cy] = mid(slider);
+    h.app.pointer(POINTER_KIND.DOWN, slider.x + 2, cy, 0, BUTTONS.PRIMARY);
+    const down = h.slider();
+    const mv = h.app.pointer(POINTER_KIND.MOVE, 5000, cy, 0, 0); // the mouse went up outside the window
+    assert.equal(mv & POINTER.CAPTURED, 0, "the router was owed its up");
+    assert.equal(h.slider(), down, "the move did not drag");
+    h.app.pointer(POINTER_KIND.MOVE, 5000, cy, 0, BUTTONS.PRIMARY); // a stale held mask on a later move is a hover, not a drag
+    assert.equal(h.slider(), down);
+    void cx;
+  });
+
+  await T("out of range: a kind, a button or a wheel unit past the table reaches nothing", async () => {
+    const { h, slider, viewer, mid } = await pointerRig();
+    const [cx, cy] = mid(slider);
+    assert.equal(h.app.x.prism_web_pointer(5, cx, cy, 0, 1, 0), 0, "kind 5");
+    assert.equal(h.app.x.prism_web_pointer(0xffffffff, cx, cy, 0, 1, 0), 0, "kind -1");
+    assert.equal(h.app.x.prism_web_pointer(POINTER_KIND.DOWN, cx, cy, 3, 1, 0), 0, "button 3");
+    assert.equal(h.app.x.prism_web_pointer(POINTER_KIND.DOWN, cx, cy, 0xffffffff, 1, 0), 0, "button -1");
+    assert.equal(h.slider(), 0, "nothing reached the Slider");
+    const [vx, vy] = mid(viewer);
+    assert.equal(h.app.x.prism_web_wheel(vx, vy, 0, 360, 3, 0), 0, "unit 3");
+    assert.equal(h.app.x.prism_web_wheel(vx, vy, 0, 360, 0xffffffff, 0), 0, "unit -1");
+    h.pump(1016);
+    assert.equal(h.scroll(), 0, "nothing reached the viewer");
+    // The same press with a valid button does reach it.
+    assert.ok(h.app.pointer(POINTER_KIND.DOWN, cx, cy, 0, 1) & POINTER.CONSUMED);
+    assert.ok(h.slider() > 0);
+  });
+
+  await T("wheel: a line wheel over the viewer scrolls it; at the limit it does not", async () => {
+    const { h, viewer, mid } = await pointerRig();
+    const [vx, vy] = mid(viewer);
+    assert.equal(h.scroll(), 0);
+    const f = h.app.wheel(vx, vy, 0, 360, WHEEL_UNIT.LINE);
+    assert.ok(f & POINTER.CONSUMED, "consumed");
+    h.pump(1016);
+    assert.equal(h.scroll(), 48, "three 16px lines (the native look scrolls in pixels)");
+    let last = 0;
+    for (let i = 0; i < 20; i += 1) last = h.app.wheel(vx, vy, 0, 360, WHEEL_UNIT.LINE);
+    assert.equal(last & POINTER.CONSUMED, 0, "at the limit nothing moved");
+    h.pump(1032);
+    const end = h.scroll();
+    assert.ok(end > 3, "it reached the end");
+    assert.ok(h.app.wheel(vx, vy, 0, -360, WHEEL_UNIT.LINE) & POINTER.CONSUMED, "back up");
+    // Nothing under the wheel scrolls: the TextInput row.
+    assert.equal(h.app.wheel(4, 4, 0, 360, WHEEL_UNIT.LINE) & POINTER.CONSUMED, 0);
+  });
+
+  const mountedRig = async (name, fn) => mountedTest(name, async (m) => {
+    m.dom.observers[0].cb([{ contentRect: { width: 320, height: 340 } }]);
+    m.dom.step(1032);
+    const { slider, viewer } = findRects(m);
+    m.dom.step(1048);
+    await fn(m, slider, viewer);
+  });
+  const centre = mid;
+
+  await mountedRig("dom: a wheel over the viewer is preventDefaulted; at the limit and over a non-scroller it is not", async (m, _s, viewer) => {
+    const [x, y] = centre(viewer);
+    const wheel = (cx, cy, dy, mode = 1) => m.canvas.fire("wheel", { clientX: cx, clientY: cy, deltaX: 0, deltaY: dy, deltaMode: mode });
+    const first = wheel(x, y, 3);
+    assert.equal(first.defaultPrevented, true, "consumed: the page does not scroll");
+    m.dom.step(1064);
+    assert.equal(m.scroll(), 48);
+    for (let i = 0; i < 20; i += 1) wheel(x, y, 3);
+    const atLimit = wheel(x, y, 3);
+    assert.equal(atLimit.defaultPrevented, false, "at the limit the wheel is the browser's");
+    assert.equal(wheel(4, 4, 3).defaultPrevented, false, "over a control that scrolls nothing");
+    const reg = [...(m.canvas.listenerOpts.get("wheel") ?? [])];
+    assert.deepEqual(reg, [{ passive: false }], "registered non-passive");
+  });
+
+  await mountedRig("dom: wheel deltas cross by mode: lines and pages in 120ths, pixels scaled by the backing ratio", async (m, _s, viewer) => {
+    const seen = [];
+    const real = m.app.wheel.bind(m.app);
+    m.app.wheel = (...a) => { seen.push(a); return real(...a); };
+    const [x, y] = centre(viewer);
+    m.canvas.fire("wheel", { clientX: x, clientY: y, deltaX: 1, deltaY: 3, deltaMode: 1 });
+    m.canvas.fire("wheel", { clientX: x, clientY: y, deltaX: 0, deltaY: 1, deltaMode: 2, shiftKey: true });
+    m.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: m.canvas.width / 2, height: m.canvas.height / 2 }); // a 2x backing ratio
+    m.canvas.fire("wheel", { clientX: x / 2, clientY: y / 2, deltaX: 5, deltaY: 40, deltaMode: 0 });
+    assert.deepEqual(seen[0].slice(2), [120, 360, WHEEL_UNIT.LINE, 0]);
+    assert.deepEqual(seen[1].slice(2), [0, 120, WHEEL_UNIT.PAGE, 1], "a page, with its modifier");
+    assert.deepEqual(seen[2], [x, y, 10, 80, WHEEL_UNIT.PIXEL, 0], "pixels are scaled, and the position is in backing pixels");
+  });
+
+  await mountedRig("dom: pointercancel after a consumed down leaves no capture: a later move and up change nothing", async (m, slider) => {
+    const [x, y] = [slider.x + 2, slider.y + (slider.h >> 1)];
+    const ev = (extra) => ({ pointerId: 1, isPrimary: true, ...extra });
+    const down = m.canvas.fire("pointerdown", ev({ clientX: x, clientY: y, button: 0, buttons: 1 }));
+    assert.equal(down.defaultPrevented, true);
+    const held = m.slider();
+    m.canvas.fire("pointercancel", ev({ clientX: x, clientY: y }));
+    m.canvas.fire("pointermove", ev({ clientX: 5000, clientY: y, buttons: 1 }));
+    m.canvas.fire("pointerup", ev({ clientX: 5000, clientY: y, button: 0, buttons: 0 }));
+    assert.equal(m.slider(), held, "the gesture was taken away");
+    assert.equal(m.clicks(), 0);
+  });
+
+  await mountedRig("dom: a drag follows the pointer outside the canvas; `lostpointercapture` after the up is not a cancel, before it is", async (m, slider) => {
+    const y = slider.y + (slider.h >> 1);
+    const ev = (extra) => ({ pointerId: 1, isPrimary: true, ...extra });
+    const kinds = [];
+    const real = m.app.pointer.bind(m.app);
+    m.app.pointer = (k, ...a) => { kinds.push(k); return real(k, ...a); };
+    m.canvas.fire("pointerdown", ev({ clientX: slider.x + 2, clientY: y, button: 0, buttons: 1 }));
+    m.canvas.fire("pointermove", ev({ clientX: 9000, clientY: -40, buttons: 1 }));
+    assert.equal(m.slider(), 100, "the value follows a pointer outside the canvas");
+    m.canvas.fire("pointerup", ev({ clientX: 9000, clientY: -40, button: 0, buttons: 0 }));
+    m.canvas.fire("lostpointercapture", ev({}));
+    assert.deepEqual(kinds, [POINTER_KIND.DOWN, POINTER_KIND.MOVE, POINTER_KIND.UP], "the release's own lostpointercapture sends nothing");
+    m.canvas.fire("pointerdown", ev({ clientX: slider.x + 2, clientY: y, button: 0, buttons: 1 }));
+    m.canvas.fire("lostpointercapture", ev({})); // the browser took the capture away mid-drag
+    assert.equal(kinds.at(-1), POINTER_KIND.CANCEL);
+  });
+
+  await mountedRig("dom: only primary pointers and known buttons cross", async (m, slider) => {
+    const y = slider.y + (slider.h >> 1);
+    const seen = [];
+    const real = m.app.pointer.bind(m.app);
+    m.app.pointer = (...a) => { seen.push(a); return real(...a); };
+    m.canvas.fire("pointerdown", { pointerId: 2, isPrimary: false, clientX: slider.x + 2, clientY: y, button: 0, buttons: 1 });
+    m.canvas.fire("pointerdown", { pointerId: 1, isPrimary: true, clientX: slider.x + 2, clientY: y, button: 3, buttons: 8 });
+    assert.deepEqual(seen, []);
+    const right = m.canvas.fire("pointerdown", { pointerId: 1, isPrimary: true, clientX: slider.x + 2, clientY: y, button: 2, buttons: 2 });
+    assert.equal(seen[0][3], POINTER_BUTTON.SECONDARY, "the DOM's right button is the module's secondary");
+    assert.equal(seen[0][4], BUTTONS.SECONDARY);
+    assert.equal(right.defaultPrevented, true);
+  });
+
   await T("no error was logged through the page's log import", async () => {
     const h = await boot(tag);
     h.app.resize(320, 240, 1000);
@@ -558,7 +764,9 @@ for (const tag of TAGS) {
 }
 
 await test("ABI refusal: a module reporting version+1 is rejected; version itself is accepted", async () => {
-  await assert.rejects(instantiate(stubModule(ABI_VERSION + 1)), /ABI version 3/);
+  assert.equal(ABI_VERSION, 3);
+  await assert.rejects(instantiate(stubModule(ABI_VERSION - 1)), /ABI version 2/, "a version-2 module (the old pointer signature) is refused");
+  await assert.rejects(instantiate(stubModule(ABI_VERSION + 1)), /ABI version 4/);
   const ok = await instantiate(stubModule(ABI_VERSION));
   assert.ok(ok, "the matching version loads");
 });
@@ -570,6 +778,8 @@ await test("instantiate rejects a module whose imports the caller left out (the 
 
 skip("real DOM event field values (code, key, repeat, isComposing)", "needs a browser");
 skip("canvas pixels on a screen", "needs a browser");
+skip("real wheel deltas: a trackpad's pixel stream, a notched wheel's lines, `deltaMode` per platform", "needs a browser");
+skip("touch: a primary touch drags a Slider and scrolls nothing by itself (`touch-action: none`)", "needs a browser");
 skip("HiDPI: devicePixelRatio and device-pixel-content-box sizes", "needs a browser");
 
 // ── TAP ────────────────────────────────────────────────────────────────────────────────────────────

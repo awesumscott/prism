@@ -1,7 +1,7 @@
 # prism pointer model — wheel, capture, and pointer events to a control
 
-`[candidate]` — promotes to `[built]` when a Slider is dragged and a ScrollViewer wheel-scrolled under the
-browser host. Completes `rendering-projections.md` "Pixel hosts" item 6, which stops at hover and the click
+`[built]` for the router, the controls and the browser host (a Slider is dragged and a ScrollViewer
+wheel-scrolled under it); the C ABI, Win32, terminal and desktop crossings (item 8) are candidates. Completes `rendering-projections.md` "Pixel hosts" item 6, which stops at hover and the click
 gesture. Its shown-geometry primitive (item 1) is also what `desktop-host.md` and `accessibility-web.md`
 place things with.
 
@@ -138,11 +138,21 @@ per-instance hooks on `Control`.**
    - *`PixelSession`* `[built]` (01M8QSBE0). `pointer` takes `PointerInput` in signed surface pixels and divides into cells in the
      cell look (floor, so a negative pixel is a negative cell). `click` stays for a host whose toolkit made
      the gesture; `pointerSample` feeds a button-mask sample through `PointerRouter.sample`.
-   - *Browser.* `prism_web_pointer(kind, x, y, button, buttons, mods)` and
-     `prism_web_wheel(x, y, dx, dy, unit, mods)`, ABI version 3. The page forwards only primary pointers,
-     keeps `setPointerCapture` on every down, maps `pointercancel` and `lostpointercapture` to `cancel`
-     (today `pointercancel` is a `leave`), scales a pixel-mode wheel by the canvas backing ratio, registers
-     `wheel` non-passive and prevents its default only when `consumed`.
+   - *Browser* `[built]` (01M8QSBE4). `prism_web_pointer(kind, x, y, button, buttons, mods)` and
+     `prism_web_wheel(x, y, dx, dy, unit, mods)`, ABI version 3; both answer `hit`, `hover_changed`,
+     `consumed` and `captured`. Kind (move, down, up, leave, cancel), button (primary, secondary, middle; the
+     DOM's 0, 2, 1 map to it in the page) and wheel unit are check-converted: an out-of-range one reaches
+     nothing and answers 0. Coordinates are signed and clamped to a 24-bit magnitude. `buttons` is the DOM's
+     mask (1, 2, 4), and it is used: a `move` or `down` whose mask lacks a button the router still holds
+     is the `up` the page missed (a release outside the window, a capture lost unreported), and the router
+     is given that `up` at the new position first. The page forwards only primary pointers and the three
+     buttons, calls `setPointerCapture` on every down, maps `pointercancel` and a `lostpointercapture` that
+     arrives while a gesture is held to `cancel` (the one after its own `up` is not), turns a button
+     pressed while another is held (the DOM sends it as a `pointermove` with a wider mask) into a `down`,
+     scales a pixel-mode wheel by the canvas backing ratio and sends line and page deltas in 120ths,
+     registers `wheel` non-passive and prevents its default only when `consumed`, so a wheel at a
+     viewer's limit scrolls the page. `examples/web_demo.zig` carries a Slider and a ScrollViewer whose
+     value and offset show in the status line, which `tools/web-harness.mjs` reads from the semantic bytes.
    - *C ABI.* Additive: `prism_tree_pointer_event(t, kind, x, y, button, buttons, mods, caps, n, &flags,
      &hit)` with `int32_t` coordinates and check-converted tags, `prism_tree_pointer_wheel`, and
      `prism_tree_release_input`. `prism_tree_pointer` (a click the host's toolkit made) and

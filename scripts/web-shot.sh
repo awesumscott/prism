@@ -2,10 +2,11 @@
 # web-shot.sh -- real-browser check of the browser host (examples/web/ + zig-out/web/): serves the page on
 # localhost, screenshots it in headless Chromium/Chrome (swiftshader, no GPU or display), and asserts from the
 # PNG's pixels. Orchestrator-run, NOT a gate leg: it needs a browser binary.
-#   positive: the screenshot is the requested size and holds the demo Image's picture -- a block of strongly
-#             chromatic pixels the size of the 160x120 buffer, centred. (The picture is a plasma animated from
-#             Tick.now, so no single colour is stable; the UI around it is grey and the page background is
-#             near-black, so chroma is the picture's signature.)
+#   positive: the screenshot is the requested size and holds the demo Image's picture -- a 160x120 window of
+#             strongly chromatic pixels (the densest such window; the Slider's fill is chromatic too, so not
+#             the bounding box of all chroma), centred. (The picture is a plasma animated from Tick.now, so no
+#             single colour is stable; the UI around it is mostly grey and the page background is near-black, so
+#             chroma is the picture's signature.)
 #   negative: the same page with no .wasm to fetch screenshots WITHOUT that block, so a blank page cannot pass.
 # Needs `zig build web` first. Browser: $CHROME, else the Playwright Chromium in ~/.cache/ms-playwright, else
 # google-chrome / chromium on PATH. Runs on plain Linux; on WSL it needs no Windows interop.
@@ -75,19 +76,27 @@ for y in range(h):
             p = a + b - c; pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
             cur[i] = (cur[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
     rows.append(cur); prev = cur
-n, x0, x1, y0, y1 = 0, w, -1, h, -1
+# The UI around the picture has chromatic parts too (the Slider's fill), so the picture is the 160x120 window
+# holding the most chromatic pixels, found on a summed-area table, not the bounding box of all of them.
+n, sat = 0, [[0] * (w + 1) for _ in range(h + 1)]
 for y in range(h):
-    r = rows[y]
+    r, run, row, above = rows[y], 0, sat[y + 1], sat[y]
     for x in range(w):
         px = r[x * bpp:x * bpp + 3]
-        if max(px) - min(px) > 48:
-            n += 1; x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y)
-bw, bh = (x1 - x0 + 1, y1 - y0 + 1) if n else (0, 0)
-cx = (x0 + x1) / 2 if n else -1
-print(f"  {path.rsplit('/', 1)[-1]}: {w}x{h}, {n} chromatic px, block {bw}x{bh} centred at x={cx}")
+        c = 1 if max(px) - min(px) > 48 else 0
+        n += c; run += c; row[x + 1] = above[x + 1] + run
+PW, PH = 160, 120
+best, bx, by = 0, -1, -1
+for y in range(0, h - PH + 1):
+    top, bot = sat[y], sat[y + PH]
+    for x in range(0, w - PW + 1):
+        c = bot[x + PW] - bot[x] - top[x + PW] + top[x]
+        if c > best: best, bx, by = c, x, y
+cx = bx + PW / 2 if n else -1
+print(f"  {path.rsplit('/', 1)[-1]}: {w}x{h}, {n} chromatic px, best {PW}x{PH} window holds {best} at x={bx} y={by}, centred at x={cx}")
 size_ok = (w, h) == (W, H)
 # the 160x120 picture is drawn at 1:1 (the grey UI and #101014 page have chroma <= 48); allow slack either way
-pic = n >= 160 * 120 // 2 and 120 <= bw <= 200 and 90 <= bh <= 150 and abs(cx - W / 2) <= 20
+pic = best >= PW * PH // 2 and abs(cx - W / 2) <= 20
 ok = size_ok and (pic if expect == "picture" else n == 0)
 sys.exit(0 if ok else 1)
 PY

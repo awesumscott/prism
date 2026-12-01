@@ -14,6 +14,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const core = @import("web_core.zig");
+const prism = @import("prism");
 
 comptime {
     if (builtin.cpu.arch != .wasm32)
@@ -88,10 +89,6 @@ fn instance() ?*WebApp {
     return core.current();
 }
 
-fn clampCoord(v: i32) u16 {
-    return @intCast(std.math.clamp(v, 0, std.math.maxInt(u16)));
-}
-
 export fn prism_web_abi() u32 {
     return core.abi_version;
 }
@@ -129,11 +126,29 @@ export fn prism_web_damage() u32 {
     return @intFromPtr(&scratch);
 }
 
-/// kind: 0 move, 1 down, 2 up, 3 leave. Coordinates are surface pixels.
-export fn prism_web_pointer(kind: u32, x: i32, y: i32) u32 {
+/// kind: 0 move, 1 down, 2 up, 3 leave, 4 cancel. x, y: signed surface pixels. button: 0 primary,
+/// 1 secondary, 2 middle (the `down` or `up`'s). buttons: the held mask after the event, bit 0 primary,
+/// 1 secondary, 2 middle (the DOM's `buttons`). mods: as `prism_web_key`. An out-of-range kind or button
+/// reaches nothing and answers 0. -> PointerFlags: bit 0 hit, 1 hover_changed, 2 consumed, 3 captured.
+export fn prism_web_pointer(kind: u32, x: i32, y: i32, button: u32, buttons: u32, mods: u32) u32 {
     const a = instance() orelse return 0;
     const k = std.enums.fromInt(core.PointerKind, kind) orelse return 0;
-    return @bitCast(a.pointer(k, clampCoord(x), clampCoord(y)));
+    const b = std.enums.fromInt(prism.MouseButton, button) orelse return 0;
+    const held: prism.MouseButtons = @bitCast(@as(u8, @truncate(buttons & 0x07)));
+    return @bitCast(a.pointer(k, x, y, b, held, modsOf(mods)));
+}
+
+/// unit: 0 line, 1 pixel, 2 page. dx, dy: 120ths of a line or page, or surface pixels (positive = toward
+/// later content / right). -> PointerFlags; `consumed` only when a control moved. An out-of-range unit
+/// reaches nothing.
+export fn prism_web_wheel(x: i32, y: i32, dx: i32, dy: i32, unit: u32, mods: u32) u32 {
+    const a = instance() orelse return 0;
+    const u = std.enums.fromInt(prism.WheelUnit, unit) orelse return 0;
+    return @bitCast(a.wheel(x, y, dx, dy, u, modsOf(mods)));
+}
+
+fn modsOf(bits: u32) prism.Mods {
+    return @bitCast(@as(u8, @truncate(bits & 0x0F)));
 }
 
 /// action: 0 down, 1 repeat, 2 up; mods: bit 0 shift, 1 ctrl, 2 alt, 3 meta.
