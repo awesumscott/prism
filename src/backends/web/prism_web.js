@@ -5,10 +5,10 @@
 // ABI (src/backends/web.zig): scalars, plus descriptors of u32s in module memory valid until the next
 // export. Every view over module memory is re-derived on use, because growing memory detaches them all.
 
-export const ABI_VERSION = 3;
+export const ABI_VERSION = 4;
 
 /** `frame` result bits. */
-export const FRAME = Object.freeze({ PAINTED: 1, QUIT: 2, TEXT_FOCUS: 4 });
+export const FRAME = Object.freeze({ PAINTED: 1, QUIT: 2, TEXT_FOCUS: 4, SEMANTIC: 8 });
 /** `key` result bits. */
 export const KEY = Object.freeze({ CONSUMED: 1, TRANSLATED: 2 });
 /** `pointer` result bits. */
@@ -23,6 +23,10 @@ export const WHEEL_UNIT = Object.freeze({ LINE: 0, PIXEL: 1, PAGE: 2 });
 export const KEY_ACTION = Object.freeze({ DOWN: 0, REPEAT: 1, UP: 2 });
 export const TRANSLATED = Object.freeze({ REJECTED: 0, HANDLED: 1, UNCLAIMED: 2 });
 export const MODS = Object.freeze({ SHIFT: 1, CTRL: 2, ALT: 4, META: 8 });
+/** The module's `Verb` ordinals, for `act`; `VERBS` are the bits of a mirror node's `verbs`. */
+export const VERB = Object.freeze({ INVOKE: 0, TOGGLE: 1, SET_VALUE: 2, FOCUS: 3, SCROLL: 4, TEXT: 5 });
+/** What `act` answers. STALE: the page re-reads the mirror and does not retry. */
+export const ACT = Object.freeze({ DONE: 0, STALE: 1, UNKNOWN: 2, REFUSED: 3, OFF: 4 });
 export const LOG_LEVELS = Object.freeze(["err", "warn", "info", "debug"]);
 
 const TEXT_CAP = 4096;
@@ -187,6 +191,29 @@ class PrismApp {
     return map;
   }
 
+  /**
+   * The accessibility mirror: the decoded tree `{ generation, roots }` (see `decodeMirror`), or null when the
+   * mirror is off, nothing has painted, or the stream does not decode.
+   */
+  mirror() {
+    const d = this.desc(this.x.prism_web_mirror(), 2);
+    if (d[1] === 0) return null;
+    return decodeMirror(new Uint8Array(this.memory.buffer, d[0], d[1]).slice());
+  }
+
+  /**
+   * An assistive technology's activation or focus move on the node `key` of the mirror read at
+   * `generation`: `verb` a VERB. Returns an ACT value; the module runs the verb under the session's caps.
+   */
+  act(key, verb, generation) {
+    return this.x.prism_web_act(key >>> 0, verb, generation >>> 0);
+  }
+
+  /** Switch the mirror in the module. Returns whether it is on afterwards. */
+  a11y(on) {
+    return this.x.prism_web_a11y(on ? 1 : 0) === 1;
+  }
+
   /** A copy of the SemanticWire bytes of the tree. */
   semantic() {
     const d = this.desc(this.x.prism_web_semantic(), 2);
@@ -207,6 +234,92 @@ class PrismApp {
       this.view = { buffer, ptr, w, h, data: new Uint8ClampedArray(buffer, ptr, w * h * 4) };
     }
     return { data: this.view.data, width: w, height: h };
+  }
+}
+
+const MIRROR_VERSION = 1;
+const ROLES = ["group", "region", "label", "button", "field", "toggle", "list", "listitem", "menuitem"];
+const KINDS = {
+  1: "label", 2: "button", 3: "checkbox", 4: "edit", 5: "progress", 6: "radio", 7: "combo", 8: "slider", 9: "group",
+  10: "tab", 11: "listbox", 12: "statusbar", 13: "tree", 14: "table", 15: "scrollbar", 16: "numericupdown",
+  17: "textarea", 18: "context_menu", 19: "completion_list", 20: "tooltip",
+};
+
+/**
+ * Decode a mirror stream (src/semantic/mirror_sink.zig) into `{ generation, roots }`. A node is
+ * `{ key, tomb, role, kind, state: { focused, disabled, checked, selected }, ring, text, verbs, num, rect,
+ * name, value, typed, layer, children }`; `key` is the control's address (opaque: matched, never used as
+ * anything else), `rect` is in surface pixels (zero width or height = empty), `num` is the normalized value
+ * of a slider, scrollbar or progress bar (the raw value of a numeric up-down) or null, and `layer` is true on
+ * the first top-level node of each floating entry. Returns null for a stream that does not decode whole.
+ */
+export function decodeMirror(bytes) {
+  try {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (bytes.length < 16 || dv.getUint32(0, true) !== MIRROR_VERSION) return null;
+    if (16 + dv.getUint32(8, true) !== bytes.length) return null;
+    const generation = dv.getUint32(4, true);
+    const dec = new TextDecoder();
+    let p = 16;
+    const u8 = () => dv.getUint8(p++);
+    const u16 = () => { const v = dv.getUint16(p, true); p += 2; return v; };
+    const u32 = () => { const v = dv.getUint32(p, true); p += 4; return v; };
+    const f32 = () => { const v = dv.getFloat32(p, true); p += 4; return v; };
+    const str = () => { const n = u32(); const v = dec.decode(bytes.subarray(p, p + n)); p += n; return v; };
+    const rect = () => ({ x: u32(), y: u32(), w: u32(), h: u32() });
+    const roots = [];
+    const stack = [];
+    let layer = false;
+    while (p < bytes.length) {
+      const tag = u8();
+      if (tag === 1 || tag === 2) {
+        const lo = u32();
+        const hi = u32();
+        const node = { key: hi * 4294967296 + lo, tomb: tag === 2, layer, children: [] };
+        layer = false;
+        if (tag === 2) {
+          node.role = ROLES[u8()];
+          node.rect = rect();
+          Object.assign(node, { kind: null, state: { focused: false, disabled: true, checked: false, selected: false }, ring: false, text: false, verbs: 0, num: null, name: "", value: "", typed: null });
+        } else {
+          node.role = ROLES[u8()];
+          const kind = u8();
+          const st = u8();
+          const fl = u8();
+          node.verbs = u8();
+          const hasNum = u8();
+          const typedTag = u8();
+          node.rect = rect();
+          const num = f32();
+          node.kind = kind === 255 ? null : (KINDS[kind] ?? "other");
+          node.state = { focused: !!(st & 1), disabled: !!(st & 2), checked: !!(st & 4), selected: !!(st & 8) };
+          node.ring = !!(fl & 1);
+          node.text = !!(fl & 2);
+          node.num = hasNum ? num : null;
+          node.name = str();
+          node.value = str();
+          node.typed = null;
+          if (typedTag === 1) node.typed = { type: "date", year: u16(), month: u8(), day: u8() };
+          else if (typedTag === 2) node.typed = { type: "index", index: u32(), count: u32(), label: str() };
+          else if (typedTag === 3) node.typed = { type: "text", text: str() };
+          else if (typedTag !== 0) return null;
+        }
+        if (node.role === undefined) return null;
+        (stack.length ? stack[stack.length - 1].children : roots).push(node);
+        if (tag === 1) stack.push(node);
+      } else if (tag === 3) {
+        if (!stack.pop()) return null;
+      } else if (tag === 4) {
+        u8();
+        stack.length = 0;
+        layer = true;
+      } else {
+        return null;
+      }
+    }
+    return stack.length === 0 ? { generation, roots } : null;
+  } catch {
+    return null;
   }
 }
 
@@ -258,6 +371,336 @@ export function isPrintable(scalar) {
   return scalar >= 0x20 && scalar !== 0x7f && scalar < 0xf000;
 }
 
+// ── the accessibility mirror's page half (docs/accessibility-web.md) ─────────────────────────────────
+
+const STYLE_BASE = {
+  position: "absolute", margin: "0", padding: "0", border: "0", boxSizing: "border-box", overflow: "visible",
+  pointerEvents: "none", whiteSpace: "pre", color: "transparent", background: "transparent", font: "1px sans-serif",
+};
+
+/** The DOM role a node maps to, given its parent's: { tag, role, range } (accessibility-web.md "Role mapping"). */
+function domSpec(n, parentRole) {
+  const k = n.kind;
+  const div = (role) => ({ tag: "div", role: role ?? null, range: false });
+  switch (n.role) {
+    case "group": return div(n.name ? "group" : null);
+    case "region":
+      if (k === "progress") return div("progressbar");
+      if (k === "tooltip") return div("tooltip");
+      return div(n.name ? "region" : null);
+    case "label": return div(null);
+    case "button": return div("button");
+    case "toggle": return div(k === "radio" ? "radio" : "checkbox");
+    case "field":
+      if (k === "edit") return div("textbox");
+      if (k === "textarea") return div("textbox");
+      if (k === "slider" || k === "scrollbar") return { tag: "input", role: null, range: true };
+      if (k === "numericupdown") return div("spinbutton");
+      return div("group");
+    case "list":
+      if (k === "listbox" || k === "completion_list") return div("listbox");
+      if (k === "combo") return div("combobox");
+      if (k === "tree") return div("tree");
+      if (k === "table") return div("table");
+      if (k === "context_menu") return div("menu");
+      return div("list");
+    case "listitem":
+      if (parentRole === "listbox") return div("option");
+      if (parentRole === "tree") return div("treeitem");
+      if (parentRole === "table") return div("row");
+      return div("listitem");
+    case "menuitem": return div(parentRole === "menu" ? "menuitem" : "button");
+    default: return div(null);
+  }
+}
+
+const SELECTABLE = new Set(["option", "treeitem", "row", "tab"]);
+const pad = (v, n) => String(v).padStart(n, "0");
+
+/** The `aria-valuetext` of a typed value: a date as ISO 8601, an index as "n of m" with its label. */
+function valueText(t) {
+  if (!t) return null;
+  if (t.type === "date") return `${pad(t.year, 4)}-${pad(t.month, 2)}-${pad(t.day, 2)}`;
+  if (t.type === "index") return `${t.index + 1} of ${t.count}${t.label ? `, ${t.label}` : ""}`;
+  return t.text || null;
+}
+
+/**
+ * The mirror's DOM: a positioned container beside the canvas of nested keyed elements, one per node of the
+ * module's mirror stream, applied by comparison with what is there. `env`: `canvas`, `app`, `label` (the
+ * container's name), `listen`, `keyMap`, `isMoving()` (the page is moving focus itself), `handOff(el)`.
+ */
+export function createMirror(env) {
+  const { canvas, app, label, listen, keyMap, isMoving, handOff } = env;
+  const root = document.createElement("div");
+  root.setAttribute("role", "group");
+  root.setAttribute("aria-label", label);
+  root.setAttribute("tabindex", "0");
+  Object.assign(root.style, STYLE_BASE, { position: "fixed", left: "0px", top: "0px", width: "0px", height: "0px", overflow: "hidden" });
+  (canvas.parentNode || document.body).appendChild(root);
+
+  const entries = new Map(); // key -> { el, sig, node, attrs, text, css }
+  const byEl = new Map();
+  let model = null;
+  let generation = 0;
+  let sx = 1;
+  let sy = 1;
+  let placed = "";
+  let focused = null; // the entry of the ring member the module says holds focus
+  let textNode = null; // the focused node that takes text, if any
+  const me = { root, syncing: false };
+
+  const entryOf = (el) => {
+    for (let n = el; n; n = n.parentNode) {
+      const en = byEl.get(n);
+      if (en) return en;
+      if (n === root) return null;
+    }
+    return null;
+  };
+  me.has = (el) => {
+    for (let n = el; n; n = n.parentNode) if (n === root) return true;
+    return false;
+  };
+
+  const css = (en, rect, origin) => {
+    const empty = rect.w === 0 || rect.h === 0;
+    const r2 = (v) => Math.round(v * 100) / 100;
+    const s = empty
+      ? { left: "0px", top: "0px", width: "1px", height: "1px" }
+      : {
+          left: `${r2((rect.x - origin.x) * sx)}px`, top: `${r2((rect.y - origin.y) * sy)}px`,
+          width: `${r2(rect.w * sx)}px`, height: `${r2(rect.h * sy)}px`,
+        };
+    const key = `${s.left}|${s.top}|${s.width}|${s.height}`;
+    if (en.css !== key) {
+      en.css = key;
+      Object.assign(en.el.style, s);
+    }
+    return empty ? origin : { x: rect.x, y: rect.y };
+  };
+
+  const setAttrs = (en, want) => {
+    for (const k of Object.keys(want)) {
+      if (en.attrs[k] !== want[k]) { en.el.setAttribute(k, want[k]); en.attrs[k] = want[k]; }
+    }
+    for (const k of Object.keys(en.attrs)) {
+      if (!(k in want)) { en.el.removeAttribute(k); delete en.attrs[k]; }
+    }
+  };
+
+  /** Write one node's attributes, text and box. Returns the origin its children are placed against. */
+  const write = (en, n, spec, origin) => {
+    const want = {};
+    if (spec.role) want.role = spec.role;
+    if (spec.range) { want.type = "range"; want.min = "0"; want.max = "1000"; want.step = "1"; }
+    const leaf = n.children.length === 0;
+    const standing = n.state.focused && n.text; // the page's input element stands for it
+    let text = "";
+    if (n.tomb) {
+      want["aria-disabled"] = "true";
+    } else {
+      if (n.name && !(n.role === "label" && leaf)) want["aria-label"] = n.name;
+      if (n.state.disabled) want["aria-disabled"] = "true";
+      if (spec.role === "checkbox" || spec.role === "radio") want["aria-checked"] = String(n.state.checked);
+      if (SELECTABLE.has(spec.role)) want["aria-selected"] = String(n.state.selected);
+      if (n.kind === "textarea") want["aria-multiline"] = "true";
+      if (spec.role === "progressbar") {
+        want["aria-valuemin"] = "0"; want["aria-valuemax"] = "100"; want["aria-valuenow"] = String(Math.round((n.num ?? 0) * 100));
+      } else if (spec.role === "spinbutton" && n.num !== null) {
+        want["aria-valuenow"] = String(n.num);
+      }
+      const vt = valueText(n.typed) ?? (spec.range ? `${Math.round((n.num ?? 0) * 100)}%` : null);
+      if (vt) want["aria-valuetext"] = vt;
+      if (n.role === "label" && leaf) text = n.name;
+      else if (leaf && (spec.role === "textbox" || (n.role === "field" && spec.role === "group"))) text = n.value;
+    }
+    if (n.ring && !n.tomb) { if (!standing) want.tabindex = "-1"; }
+    if (standing) want["aria-hidden"] = "true";
+    setAttrs(en, want);
+    if (en.text !== text) { en.el.textContent = text; en.text = text; }
+    if (spec.range) {
+      const v = String(Math.round((n.num ?? 0) * 1000));
+      if (en.el.value !== v) en.el.value = v;
+      en.rangeValue = Number(v);
+    }
+    return css(en, n.rect, origin);
+  };
+
+  const seen = new Set();
+  // The indices of a longest increasing run among the non-negative entries of `a`: the children that stay put.
+  const stable = (a) => {
+    const tails = [];
+    const prev = new Array(a.length).fill(-1);
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] < 0) continue;
+      let lo = 0;
+      let hi = tails.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (a[tails[mid]] < a[i]) lo = mid + 1;
+        else hi = mid;
+      }
+      prev[i] = lo > 0 ? tails[lo - 1] : -1;
+      tails[lo] = i;
+    }
+    const keep = new Set();
+    for (let k = tails.length ? tails[tails.length - 1] : -1; k >= 0; k = prev[k]) keep.add(k);
+    return keep;
+  };
+  const place = (parentEl, nodes, parentRole, origin) => {
+    const items = [];
+    for (const n of nodes) {
+      const spec = domSpec(n, parentRole);
+      const sig = `${spec.tag}|${spec.role}|${spec.range}`;
+      let en = entries.get(n.key);
+      let old = null;
+      if (en && en.sig !== sig) { old = en; en = null; } // a role change is the one case that replaces an element
+      if (!en) {
+        const el = document.createElement(spec.tag);
+        Object.assign(el.style, STYLE_BASE);
+        if (spec.range) el.style.opacity = "0.01";
+        en = { el, sig, node: n, attrs: {}, text: "", css: "", rangeValue: 0 };
+        entries.set(n.key, en);
+        byEl.set(el, en);
+      }
+      seen.add(n.key);
+      items.push({ en, n, spec, old });
+    }
+    // What is no longer a child goes; what stays out of order moves; the longest run already in order stays.
+    const want = new Set(items.map((it) => it.en.el));
+    for (const c of [...parentEl.children]) if (!want.has(c)) c.remove();
+    const at = new Map([...parentEl.children].map((c, i) => [c, i]));
+    const keep = stable(items.map((it) => (at.has(it.en.el) ? at.get(it.en.el) : -1)));
+    let ref = null;
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const el = items[i].en.el;
+      if (!keep.has(i)) parentEl.insertBefore(el, ref);
+      ref = el;
+    }
+    for (const { en, n, spec, old } of items) {
+      if (old) { old.el.remove(); byEl.delete(old.el); }
+      en.node = n;
+      const org = write(en, n, spec, origin);
+      if (n.state.focused && n.ring && !n.tomb) {
+        if (n.text) textNode = n;
+        else focused = en;
+      }
+      place(en.el, n.children, spec.role, org);
+    }
+  };
+
+  /** Apply a decoded stream: reuse elements by key and role, write what differs, move only what is out of place. */
+  me.apply = (m) => {
+    model = m;
+    generation = m.generation;
+    const active = document.activeElement;
+    const activeEn = active && active !== root && me.has(active) ? entryOf(active) : null;
+    const activeKey = activeEn ? activeEn.node.key : null;
+    me.syncing = true;
+    try {
+      seen.clear();
+      focused = null;
+      textNode = null;
+      place(root, m.roots, null, { x: 0, y: 0 });
+      for (const [k, en] of entries) {
+        if (seen.has(k)) continue;
+        entries.delete(k);
+        byEl.delete(en.el);
+        if (en.el.parentNode) en.el.remove();
+      }
+      // A moved or replaced element loses focus in a browser: put it back where it was.
+      const now = activeKey !== null ? entries.get(activeKey) : null;
+      if (now && document.activeElement !== now.el && now.attrs.tabindex !== undefined) handOff(now.el);
+    } finally {
+      me.syncing = false;
+    }
+  };
+
+  me.generation = () => generation;
+  /** The element DOM focus belongs on: the module's focused ring member, else the container. */
+  me.focusTarget = () => (focused ? focused.el : root);
+  /** The focused node that takes text (the page's input element stands for it), or null. */
+  me.focusedText = () => textNode;
+  me.entryOf = entryOf;
+
+  /** Re-read the stream now (after a refused or stale act). */
+  me.resync = () => {
+    const m = app.mirror();
+    if (m) me.apply(m);
+  };
+
+  /** Place the container over the canvas's box; true when the backing scale moved (the boxes are rewritten). */
+  me.place = () => {
+    const r = canvas.getBoundingClientRect();
+    const key = `${r.left}|${r.top}|${r.width}|${r.height}|${canvas.width}|${canvas.height}`;
+    if (key === placed) return;
+    placed = key;
+    Object.assign(root.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+    const nx = r.width / (canvas.width || 1);
+    const ny = r.height / (canvas.height || 1);
+    if (nx !== sx || ny !== sy) {
+      sx = nx;
+      sy = ny;
+      for (const en of entries.values()) en.css = ""; // every box is rewritten at the new scale
+      if (model) me.apply(model);
+    }
+  };
+
+  /** Per display frame: read the stream when the module says it changed, and keep the container over the canvas. */
+  me.frame = (flags) => {
+    me.place();
+    if (flags & FRAME.SEMANTIC) me.resync();
+  };
+
+  /** A focus event the page did not cause (an assistive technology moved it): the ring is the authority. */
+  me.foreign = (target) => {
+    const en = entryOf(target);
+    if (!en || !en.node.ring || en.node.tomb || en.node.state.focused) return;
+    if (app.act(en.node.key, VERB.FOCUS, generation) === ACT.STALE) me.resync();
+  };
+
+  // A screen reader's activate is a `click` on the element. The verb is toggle when the node offers it, else invoke.
+  listen(root, "click", (e) => {
+    const en = entryOf(e.target);
+    if (!en || en.node.tomb || en.sig.endsWith("|true")) return;
+    const n = en.node;
+    const verb = n.verbs & (1 << VERB.TOGGLE) ? VERB.TOGGLE : n.verbs & (1 << VERB.INVOKE) ? VERB.INVOKE : -1;
+    if (verb < 0) return;
+    if (app.act(n.key, verb, generation) !== ACT.DONE) me.resync();
+  });
+
+  // A range input's change becomes focus on its node and one translated arrow key (Home or End at an end), so
+  // the control's own key path moves the value; the element then shows what the module says.
+  const press = (code) => {
+    const ordinal = keyMap.get(code);
+    if (ordinal === undefined) return;
+    if (app.key(ordinal, KEY_ACTION.DOWN, 0) & KEY.TRANSLATED) {
+      const scalar = translateKey({ key: code });
+      if (scalar) app.translated(scalar);
+    }
+    app.key(ordinal, KEY_ACTION.UP, 0);
+  };
+  listen(root, "input", (e) => {
+    const en = entryOf(e.target);
+    if (!en || !en.sig.endsWith("|true") || en.node.tomb) return;
+    const v = Number(en.el.value);
+    const old = en.rangeValue;
+    en.el.value = String(old); // until the module speaks
+    if (!(v !== old)) return;
+    const r = app.act(en.node.key, VERB.FOCUS, generation);
+    if (r !== ACT.DONE) { me.resync(); return; }
+    press(v >= 1000 ? "End" : v <= 0 ? "Home" : v > old ? "ArrowRight" : "ArrowLeft");
+  });
+
+  me.destroy = () => {
+    root.remove();
+    entries.clear();
+    byEl.clear();
+  };
+  return me;
+}
+
 /**
  * Drive `app` from `canvas`. Returns { exited, stop }: `exited` resolves when the program quits or
  * `stop()` is called.
@@ -268,9 +711,18 @@ export function isPrintable(scalar) {
  * element produces the text; its `input` events and a finished composition's committed string go to the
  * module through `text`. Between `compositionstart` and `compositionend` nothing is forwarded, keys
  * included: the IME owns them. Command keys still go as translated keys with their default prevented.
+ *
+ * The accessibility mirror (`a11y`, on unless `"off"`; `{ label }` names its container): a positioned
+ * container beside the canvas of keyed elements that mirror the semantic tree (docs/accessibility-web.md).
+ * The canvas is then `aria-hidden` and the mirror's ring members take DOM focus in its place; the key
+ * listeners sit on the container, a `click` on an element is `act`, and the element for the focused text
+ * control is this textarea.
  */
-export function mount(canvas, app, { onlog = null } = {}) {
+export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
   const ctx = canvas.getContext("2d");
+  const wantMirror = !(a11y === "off" || a11y === false);
+  const mirrorLabel = (a11y && typeof a11y === "object" && a11y.label) || (canvas.getAttribute && canvas.getAttribute("aria-label")) || "Application";
+  let mirror = null;
   const keyMap = app.keyMap();
   let running = true;
   let raf = 0;
@@ -283,6 +735,7 @@ export function mount(canvas, app, { onlog = null } = {}) {
   };
 
   canvas.style.touchAction = "none";
+  const canvasTab = canvas.tabIndex;
   if (canvas.tabIndex < 0) canvas.tabIndex = 0;
 
   const finish = () => {
@@ -290,6 +743,11 @@ export function mount(canvas, app, { onlog = null } = {}) {
     running = false;
     cancelAnimationFrame(raf);
     for (const c of cleanups) c();
+    if (mirror) {
+      mirror.destroy();
+      canvas.removeAttribute("aria-hidden");
+      canvas.tabIndex = canvasTab < 0 ? 0 : canvasTab;
+    }
     resolveExited();
   };
   app.host.onquit = finish;
@@ -351,7 +809,7 @@ export function mount(canvas, app, { onlog = null } = {}) {
     const button = domButton[e.button];
     if (button === undefined) return; // back, forward, eraser: nothing to route
     e.preventDefault();
-    canvas.focus();
+    focusHost();
     try { canvas.setPointerCapture(e.pointerId); } catch { /* a synthetic pointer */ }
     active = e.pointerId;
     held = ((e.buttons ?? 0) | bitOf[button]) & 7;
@@ -405,12 +863,13 @@ export function mount(canvas, app, { onlog = null } = {}) {
   });
   (canvas.parentNode || document.body).appendChild(ta);
   cleanups.push(() => ta.remove());
-  const ours = (t) => t === canvas || t === ta;
+  const ours = (t) => t === canvas || t === ta || (mirror !== null && !!t && mirror.has(t));
   let textFocus = false; // the last frame's `text_focus`
   let composing = false;
   let justCommitted = null; // a composition's string, until the end of its task: Safari's trailing `input` repeats it
   let moving = false; // a focus hand-off between the canvas and the element is not the host losing the keyboard
   let placed = "";
+  let taBase = ""; // what the element holds for the focused text control: the content its input is added to
 
   const place = () => {
     const a = app.textAnchor();
@@ -428,12 +887,41 @@ export function mount(canvas, app, { onlog = null } = {}) {
   };
   const handOff = (to) => {
     moving = true;
-    try { to.focus(); } finally { moving = false; }
+    try { to.focus({ preventScroll: true }); } finally { moving = false; }
+  };
+  // The page holds focus: on the canvas, or with the mirror on, on the element of the focused control.
+  const focusHost = () => {
+    if (!mirror) { canvas.focus(); return; }
+    handOff(textFocus ? ta : mirror.focusTarget());
+    app.focus(true);
+  };
+  // The input element stands for the focused text control: it is named by the node and holds its value.
+  const standIn = () => {
+    const tn = textFocus ? mirror.focusedText() : null;
+    if (!tn) {
+      ta.setAttribute("aria-hidden", "true");
+      ta.removeAttribute("aria-label");
+      return;
+    }
+    ta.removeAttribute("aria-hidden");
+    if (tn.name) ta.setAttribute("aria-label", tn.name);
+    else ta.removeAttribute("aria-label");
+    if (!composing && ta.value !== tn.value) {
+      ta.value = tn.value;
+      if (ta.setSelectionRange) ta.setSelectionRange(tn.value.length, tn.value.length);
+    }
+    taBase = tn.value;
   };
   const syncText = (flags) => {
     textFocus = !!(flags & FRAME.TEXT_FOCUS);
     if (textFocus) place();
     const active = document.activeElement;
+    if (mirror) {
+      standIn();
+      const want = textFocus ? ta : mirror.focusTarget();
+      if (ours(active) && active !== want) handOff(want);
+      return;
+    }
     if (textFocus && active === canvas) handOff(ta);
     else if (!textFocus && active === ta) handOff(canvas);
   };
@@ -441,6 +929,18 @@ export function mount(canvas, app, { onlog = null } = {}) {
     const a = document.activeElement;
     if (ours(a)) a.blur();
   };
+
+  if (wantMirror) {
+    mirror = createMirror({ canvas, app, label: mirrorLabel, listen, keyMap, isMoving: () => moving, handOff });
+    canvas.setAttribute("aria-hidden", "true"); // the mirror speaks for it; `aria-hidden` may not sit on a focusable element
+    canvas.tabIndex = -1;
+    app.a11y(true);
+    mirror.place();
+    const first = app.mirror();
+    if (first) mirror.apply(first);
+  } else {
+    app.a11y(false); // no projection walk runs
+  }
 
   // Keys: edges by physical `code`; the default is prevented exactly when the wasm side took or translated it.
   // With the element focused a printable press keeps its default (the element produces the text, which
@@ -463,7 +963,7 @@ export function mount(canvas, app, { onlog = null } = {}) {
       if (app.translated(scalar) === TRANSLATED.UNCLAIMED) release();
     }
   };
-  for (const el of [canvas, ta]) {
+  for (const el of [canvas, ta, ...(mirror ? [mirror.root] : [])]) {
     listen(el, "keydown", onKey(true));
     listen(el, "keyup", onKey(false));
   }
@@ -475,8 +975,8 @@ export function mount(canvas, app, { onlog = null } = {}) {
   listen(ta, "compositionstart", () => { composing = true; });
   listen(ta, "compositionend", (e) => {
     composing = false;
-    const s = typeof e.data === "string" ? e.data : ta.value;
-    ta.value = "";
+    const s = typeof e.data === "string" ? e.data : ta.value.startsWith(taBase) ? ta.value.slice(taBase.length) : ta.value;
+    ta.value = taBase;
     if (!s) return;
     justCommitted = s;
     setTimeout(() => { justCommitted = null; }, 0);
@@ -484,8 +984,8 @@ export function mount(canvas, app, { onlog = null } = {}) {
   });
   listen(ta, "input", (e) => {
     if (composing || e.isComposing) return;
-    const s = typeof e.data === "string" ? e.data : ta.value;
-    ta.value = "";
+    const s = typeof e.data === "string" ? e.data : ta.value.startsWith(taBase) ? ta.value.slice(taBase.length) : ta.value;
+    ta.value = taBase;
     if (s === justCommitted) return;
     commit(s);
   });
@@ -506,6 +1006,16 @@ export function mount(canvas, app, { onlog = null } = {}) {
     listen(el, "focus", onFocus);
     listen(el, "blur", onBlur);
   }
+  if (mirror) {
+    // DOM focus on any mirror element is the host holding the keyboard; one the page did not move there is
+    // an assistive technology's, and the ring follows it. Focus moved by a sync or a hand-off is neither.
+    listen(mirror.root, "focusin", (e) => {
+      if (moving || mirror.syncing) return;
+      app.focus(true);
+      mirror.foreign(e.target);
+    });
+    listen(mirror.root, "focusout", (e) => { if (!moving && !mirror.syncing && !ours(e.relatedTarget)) app.focus(false); });
+  }
   listen(document, "visibilitychange", () => {
     if (document.hidden) app.focus(false);
     else app.focus(ours(document.activeElement));
@@ -515,11 +1025,12 @@ export function mount(canvas, app, { onlog = null } = {}) {
   const loop = (now) => {
     if (!running) return;
     const flags = pumpFrame(app, ctx, now);
+    if (mirror) mirror.frame(flags);
     syncText(flags);
     if (flags & FRAME.QUIT) finish();
     else raf = requestAnimationFrame(loop);
   };
   raf = requestAnimationFrame(loop);
 
-  return { exited, stop: finish };
+  return { exited, stop: finish, a11y: mirror };
 }

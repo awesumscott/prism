@@ -8,7 +8,7 @@ mash-up, but the semantic face is first-class and the actions are capabilities.
 
 Design + rationale: Enix's `semantic-ui.md` + `docs/` (the projection + Views notes;
 `c-abi.md` — the C ABI + C# bindings, contract in `include/prism_c.h`; `pointer-model.md`,
-`desktop-host.md` and `accessibility-web.md` — designed, not built); backlog
+`desktop-host.md` — designed, not built; `accessibility-web.md` — built, awaiting a screen-reader pass); backlog
 in `TODO.md`. A standalone library; Enix consumes it as a `build.zig.zon` dependency, the GUI +
 automation-tree foundation of its display server. Its gate is `scripts/gate.sh` (host tests, the
 x86_64-windows-gnu cross-build, the wasm32 library check, the browser host build).
@@ -41,8 +41,11 @@ backends/     terminal — the `prism_terminal` runtime (Terminal dispatcher + t
               web — the `prism_web` module, the wasm32 browser host: `web_core.zig` (the export bodies over a
                 `PixelSession`, host-tested) behind `web.zig`'s scalar `export fn`s; `runApp`'s wasm arm
                 registers the session, the page drives it (`web_demo` example, `zig build web`);
-                `web/prism_web.js` is the page half (DOM-free core + `mount`), `examples/web/index.html`
-                the example page, `tools/web-harness.mjs` the Node harness (`zig build web-test`)
+                `web/prism_web.js` is the page half (DOM-free core + `mount`; `mount`'s `a11y` option, on by
+                default, is the accessibility mirror: a keyed ARIA overlay over the canvas, fed by
+                `semantic/mirror_sink.zig`'s `SemanticMirror` through `prism_web_mirror`/`_act`/`_a11y`),
+                `examples/web/index.html` the example page, `tools/web-harness.mjs` the Node harness
+                (`zig build web-test`)
 cabi/         the C ABI (`prism_c` module → libprism_c.so / prism_c.dll, the `cabi` build step): every
                 function in `include/prism_c.h` — 56 controls in `spec.zig`'s table (TextBlock/Button/
                 Checkbox/StackPanel/Border frozen from slice 1, 31 more class-A generated, 7 class-C

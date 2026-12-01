@@ -131,6 +131,13 @@ pub const ViewCtx = struct {
 /// because a control never participates in it (`Control.focused` holds only the tree-local half; see
 /// `core/control.zig`).
 pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void {
+    // A sink that declares `at(node)` is told which node the next `open`/`tomb` is for (the mirror's key
+    // and rect come from the node; every other sink needs only the arguments).
+    const SinkT = switch (@typeInfo(@TypeOf(sink))) {
+        .pointer => |p| p.child,
+        else => @TypeOf(sink),
+    };
+    const wants_node = @hasDecl(SinkT, "at");
     const Adapter = struct {
         s: @TypeOf(sink),
         view: ViewCtx, // carried in the visitor (Zig has no capturing closures)
@@ -173,10 +180,12 @@ pub fn semanticView(node: *const Control, view: ViewCtx, sink: anytype) void {
                 .selected = n.sem_state.selected,
                 .hovered = n.sem_state.hovered,
             };
+            if (comptime wants_node) self.s.at(n);
             self.s.open(n.role, name, n.id, state, n.actions, self.view.caps, value, typed);
             return false;
         }
         fn tomb(self: *@This(), n: *const Control) bool {
+            if (comptime wants_node) self.s.at(n);
             self.s.tomb(n.role);
             return false;
         }
@@ -269,6 +278,37 @@ pub fn resolveById(node: *Control, overlay: ?*const OverlayLayer, caps: CapSet, 
         }
     };
     var r = Resolver{ .target = id };
+    _ = projectForest(node, overlay, caps, &r);
+    return r.hit;
+}
+
+/// Resolve a mirror key (a control's address, `SemanticMirror`'s node key) to its `*Control` under `caps`,
+/// or null. The key is only COMPARED with the address of each node the projection emits, never
+/// dereferenced, so a key from a tree that has since been rebuilt resolves to whichever node now sits at
+/// that address, or to nothing. Shares `projectForest` (one walk, one redaction predicate): a node the
+/// viewer cannot observe is unresolvable, and only an OPENED node matches (a tombstone offers no actions).
+pub fn resolveByKey(node: *Control, overlay: ?*const OverlayLayer, caps: CapSet, key: usize) ?*Control {
+    const Resolver = struct {
+        target: usize,
+        hit: ?*Control = null,
+        fn layer(_: *@This(), _: bool) bool {
+            return false;
+        }
+        fn open(self: *@This(), n: *const Control) bool {
+            if (@intFromPtr(n) == self.target) {
+                self.hit = @constCast(n);
+                return true;
+            }
+            return false;
+        }
+        fn tomb(_: *@This(), _: *const Control) bool {
+            return false;
+        }
+        fn close(_: *@This(), _: *const Control) bool {
+            return false;
+        }
+    };
+    var r = Resolver{ .target = key };
     _ = projectForest(node, overlay, caps, &r);
     return r.hit;
 }
@@ -926,4 +966,19 @@ test "semanticView: a Tooltip's emitted name is `vtable.semanticName`'s LIVE `.t
     semanticView(&tip.control, .{ .host_focused = true, .overlay = null }, &t2);
     try testing.expect(std.mem.indexOf(u8, t2.slice(), "second target") != null);
     try testing.expect(std.mem.indexOf(u8, t2.slice(), "first target") == null);
+}
+
+test "resolveByKey: an address resolves under the caps that show the node, and never otherwise" {
+    const SECRET: Cap = 3;
+    var shown = TextBlock.init("x");
+    shown.control.role = .button;
+    var hidden = TextBlock.init("x");
+    hidden.control.role = .button;
+    hidden.control.observe_cap = SECRET;
+    var root = StackPanel.init(&.{ &shown.control, &hidden.control });
+    try testing.expectEqual(&shown.control, resolveByKey(&root.control, null, .{}, @intFromPtr(&shown.control)).?);
+    try testing.expect(resolveByKey(&root.control, null, .{}, @intFromPtr(&hidden.control)) == null); // unobservable
+    try testing.expectEqual(&hidden.control, resolveByKey(&root.control, null, .{ .held = &.{SECRET} }, @intFromPtr(&hidden.control)).?);
+    try testing.expect(resolveByKey(&root.control, null, .{}, 0) == null);
+    try testing.expect(resolveByKey(&root.control, null, .{}, 0x1234_5678) == null); // compared, never dereferenced
 }

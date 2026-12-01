@@ -426,15 +426,18 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      `error.Unsupported` and `.semantic` writes the projection through `log`.
    - *The ABI is scalars.* `prism_web_abi`, `_resize(w, h, dpr_milli)`, `_frame(now_ms) flags`,
      `_pixels`, `_damage`, `_pointer(kind, x, y, button, buttons, mods) flags`, `_wheel(x, y, dx, dy, unit, mods) flags`, `_key(key, action, mods) flags`, `_translated(u21)`,
-     `_text_buf`/`_text(len)`, `_text_anchor`, `_focus_rect`, `_focus(bool)`, `_key_code(i)` and `_semantic`.
+     `_text_buf`/`_text(len)`, `_text_anchor`, `_focus_rect`, `_focus(bool)`, `_key_code(i)`, `_semantic`,
+     `_mirror`, `_act(key, verb, generation)` and `_a11y(on)`.
      `_key_code` hands the page the DOM `code` string of each `Key` from a table that cannot compile
      with a key missing, so the page builds its map from the module it loaded and no second list exists
      to drift. `_semantic` hands out the `SemanticWire` bytes, so a page-side reader (a test, an agent,
-     an accessibility mirror) reads the structured projection; the mirror itself, with its own stream, is
-     `accessibility-web.md`. No export may be entered while another
+     an accessibility mirror) reads the structured projection; the mirror itself, with its own unbounded
+     stream (keys, rects, kinds, verbs), is `accessibility-web.md`: `_mirror` hands that stream out,
+     `_act` runs a screen reader's activation or focus move on a node by key and generation, `_a11y`
+     switches it, and `_frame` answers a `semantic` bit when the stream's generation moved. No export may be entered while another
      is on the stack. A result wider than a scalar is a descriptor of `u32`s in the module's memory, valid
-     until the next export (`_pixels` `{ ptr, w, h }`, `_text_anchor`, `_focus_rect` and `_damage` `{ x, y, w, h }`, `_key_code` and
-     `_semantic` `{ ptr, len }`).
+     until the next export (`_pixels` `{ ptr, w, h }`, `_text_anchor`, `_focus_rect` and `_damage` `{ x, y, w, h }`, `_key_code`,
+     `_semantic` and `_mirror` `{ ptr, len }`).
    - *Present.* A painted frame is converted in wasm into a session-owned RGBA8888 buffer with opaque
      alpha, only inside the frame's damage; the rest of the buffer already holds the frame before. `_damage`
      reports that rect and the page hands the buffer's view to `putImageData(img, 0, 0, dx, dy, dw, dh)`,
@@ -442,8 +445,9 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      present all of it. A resize clears the canvas, and the first frame after it is a whole-surface damage.
      Whole-frame present was the first cut, on the reasoning that it fits 16.6 ms; the measurement above
      (paint dominates, conversion is 20-28%) overturned it. The page re-derives its view whenever
-     `memory.buffer` changes identity, because growing wasm memory detaches every view. The ABI version is 3
-     (2 added `_damage`, which a page that presents the damage rect needs; 3 the pointer stream below).
+     `memory.buffer` changes identity, because growing wasm memory detaches every view. The ABI version is 4
+     (2 added `_damage`, which a page that presents the damage rect needs; 3 the pointer stream below; 4
+     the three mirror exports, which a page that mounts the mirror needs).
    - *Fonts are prism's.* The bitmap face at an integer scale, or an atlas baked from the embedded face
      or the program's own TTF. Never browser text: measure and draw must read the same metrics, and the
      buffer is the one thing presented. A script the surface's face lacks does not render, so a program
@@ -458,8 +462,12 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      through the element's `input` events and, for a composition, as the one string `compositionend`
      commits. Between `compositionstart` and `compositionend` the page forwards nothing, keys included.
      A consumed or translated key has its default prevented; any other keeps the browser's. The clipboard
-     chords map to the in-toolkit slot, as on every host. The canvas holds DOM focus whenever the focused
-     control takes no text, so a touch device raises its keyboard only for a text control.
+     chords map to the in-toolkit slot, as on every host. An arrow key is offered to the focused control
+     first (a Slider steps, a TextInput moves its caret) and moves the ring only when the control declines
+     it (`PixelSession.Config.arrows_to_control`, on here, off in the terminal loops). The canvas holds DOM focus whenever the focused
+     control takes no text, so a touch device raises its keyboard only for a text control. With the
+     accessibility mirror on, DOM focus sits on the mirror element of the focused control instead and the
+     canvas is `aria-hidden`.
    - *Leaving.* A browser window is not quit by a key. An Escape nothing claims releases DOM focus from
      the canvas, which is also what keeps the wrapping ring from trapping a keyboard user. The quit flag
      ends the session: frames stop and the page is told through `quit`.

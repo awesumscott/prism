@@ -13,6 +13,7 @@ import path from "node:path";
 import {
   instantiate, pumpFrame, translateKey, ABI_VERSION,
   FRAME, KEY, POINTER, POINTER_KIND, POINTER_BUTTON, BUTTONS, WHEEL_UNIT, KEY_ACTION, TRANSLATED, mount,
+  VERB, ACT, createMirror, decodeMirror,
 } from "../src/backends/web/prism_web.js";
 
 process.removeAllListeners("warning"); // node:wasi's ExperimentalWarning is noise in TAP
@@ -69,7 +70,10 @@ async function boot(tag, { onlog } = {}) {
   return h;
 }
 
-/** A minimal DOM element: listeners, focus bookkeeping through a shared document, no layout. */
+/** The events a real browser bubbles (`focus` and `blur` do not; `focusin` and `focusout` do). */
+const BUBBLES = new Set(["keydown", "keyup", "click", "input", "focusin", "focusout"]);
+
+/** A minimal DOM element: listeners, bubbling, child bookkeeping and focus through a shared document, no layout. */
 class FakeEl {
   constructor(doc, tag) {
     this.doc = doc;
@@ -84,10 +88,46 @@ class FakeEl {
     this.value = "";
     this.width = 320;
     this.height = 240;
+    this._text = "";
+    this.ops = 0; // appendChild / insertBefore calls on this element: what a diff moved
+    this.writes = 0; // attribute and text writes: what a diff rewrote
   }
-  setAttribute(k, v) { this.attrs[k] = v; }
-  appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
-  remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this); this.parentNode = null; }
+  get textContent() { return this._text; }
+  set textContent(v) { // as in a browser: the children go, the text stays
+    for (const c of [...this.children]) { c.parentNode = null; }
+    this.writes += 1;
+    this.children = [];
+    this._text = String(v);
+  }
+  setAttribute(k, v) { this.writes += 1; this.attrs[k] = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  removeAttribute(k) { this.writes += 1; delete this.attrs[k]; }
+  detach() {
+    if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+    this.parentNode = null;
+  }
+  /** A browser blurs a focused element that is moved or removed, with no relatedTarget. */
+  dropFocus() {
+    const a = this.doc.activeElement;
+    for (let n = a; n; n = n.parentNode) if (n === this) { a.blurQuiet(); return; }
+  }
+  blurQuiet() {
+    this.doc.activeElement = this.doc.body;
+    this.fire("blur", { relatedTarget: null });
+    this.fire("focusout", { relatedTarget: null });
+  }
+  appendChild(c) { return this.insertBefore(c, null); }
+  insertBefore(c, ref) {
+    this.ops += 1;
+    c.dropFocus();
+    c.detach();
+    c.parentNode = this;
+    const i = ref ? this.children.indexOf(ref) : -1;
+    if (i < 0) this.children.push(c);
+    else this.children.splice(i, 0, c);
+    return c;
+  }
+  remove() { this.dropFocus(); this.detach(); }
   addEventListener(type, fn, opts) {
     if (!this.listeners.has(type)) this.listeners.set(type, new Set());
     this.listeners.get(type).add(fn);
@@ -102,21 +142,24 @@ class FakeEl {
     const prev = this.doc.activeElement;
     if (prev === this) return;
     this.doc.activeElement = this;
-    if (prev) prev.fire("blur", { relatedTarget: this });
+    if (prev) { prev.fire("blur", { relatedTarget: this }); prev.fire("focusout", { relatedTarget: this }); }
     this.fire("focus", { relatedTarget: prev });
+    this.fire("focusin", { relatedTarget: prev });
   }
   blur() {
     if (this.doc.activeElement !== this) return;
-    this.doc.activeElement = this.doc.body;
-    this.fire("blur", { relatedTarget: null });
+    this.blurQuiet();
   }
-  /** Dispatch a synthetic event; returns it (with `defaultPrevented`). */
+  /** Dispatch a synthetic event, bubbling where a browser does; returns it (with `defaultPrevented`). */
   fire(type, props = {}) {
     const ev = {
       type, target: this, currentTarget: this, defaultPrevented: false, isComposing: false, repeat: false,
       preventDefault() { this.defaultPrevented = true; }, ...props,
     };
-    for (const fn of [...(this.listeners.get(type) ?? [])]) fn(ev);
+    for (let t = this; t; t = BUBBLES.has(type) ? t.parentNode : null) {
+      ev.currentTarget = t;
+      for (const fn of [...(t.listeners.get(type) ?? [])]) fn(ev);
+    }
     return ev;
   }
 }
@@ -160,10 +203,10 @@ function fakeDom(app, ctx) {
 }
 
 /** A mounted demo: boot + fake DOM + `mount`, one frame run, the canvas focused. */
-async function bootMounted(tag) {
+async function bootMounted(tag, mountOpts = {}) {
   const h = await boot(tag);
   const dom = fakeDom(h.app, h.ctx);
-  const running = mount(dom.canvas, h.app);
+  const running = mount(dom.canvas, h.app, mountOpts);
   dom.canvas.focus();
   dom.step(1000);
   const ta = dom.doc.body.children.find((c) => c.tagName === "textarea");
@@ -175,9 +218,10 @@ async function bootMounted(tag) {
 /** The demo TextInput's value, read from the semantic bytes: its `field` node (depth 1, role 4) is a length-prefixed UTF-8 string. */
 function inputValue(app) {
   const b = app.semantic();
-  const marker = [0x01, 0x04, 0x01, 0x00, 0x00];
   let at = -1;
-  for (let i = 0; i + marker.length < b.length && at < 0; i += 1) if (marker.every((m, j) => b[i + j] === m)) at = i + marker.length;
+  for (let i = 0; i + 4 < b.length && at < 0; i += 1) { // an open (1), role field (4), focused (1), then its name and id
+    if (b[i] === 1 && b[i + 1] === 4 && b[i + 2] === 1) at = i + 4 + b[i + 3] + 1 + b[i + 4 + b[i + 3]];
+  }
   assert.ok(at >= 0, "the field node is in the semantic bytes");
   return new TextDecoder("utf-8").decode(b.slice(at + 1, at + 1 + b[at]));
 }
@@ -441,8 +485,9 @@ for (const tag of TAGS) {
     assert.equal(z.w + z.h, 0, "the Image takes no text");
   });
 
+  // The canvas path: these assert the page half without the mirror (`a11y: "off"`), the opt-out.
   const mountedTest = (name, fn) => T(name, async () => {
-    const m = await bootMounted(tag);
+    const m = await bootMounted(tag, { a11y: "off" });
     try { await fn(m); } finally { m.running.stop(); m.dom.restore(); }
   });
 
@@ -755,6 +800,174 @@ for (const tag of TAGS) {
     assert.equal(right.defaultPrevented, true);
   });
 
+
+  // ── the accessibility mirror ─────────────────────────────────────────────────────────────────────
+  // The default mount: the mirror on. Boxes are relative to the parent element; `absBox` sums them to the
+  // surface pixels the module's `focusRect` is in (the fake canvas is 1:1 with its backing store).
+
+  const mirrorTest = (name, fn) => T(name, async () => {
+    const m = await bootMounted(tag);
+    let t = 1032;
+    m.next = () => m.dom.step((t += 16));
+    try { await fn(m); } finally { m.running.stop(); m.dom.restore(); }
+  });
+  const walk = (el, f) => { f(el); for (const c of el.children) walk(c, f); };
+  const findEl = (m, pred) => { let r = null; walk(m.running.a11y.root, (e) => { if (!r && pred(e)) r = e; }); return r; };
+  const byLabel = (m, label) => findEl(m, (e) => e.attrs["aria-label"] === label);
+  const absBox = (m, el) => {
+    let x = 0, y = 0;
+    for (let n = el; n && n !== m.running.a11y.root; n = n.parentNode) { x += parseFloat(n.style.left); y += parseFloat(n.style.top); }
+    return { x, y, w: parseFloat(el.style.width), h: parseFloat(el.style.height) };
+  };
+  const press = (m, code) => {
+    const at = m.doc.activeElement;
+    at.fire("keydown", { code, key: code });
+    at.fire("keyup", { code, key: code });
+    m.next();
+  };
+
+  await mirrorTest("mirror: Pause is a role=button element with its name; focused, its box is focusRect; a click on it toggles the pause", async (m) => {
+    const pause = byLabel(m, "Pause");
+    assert.ok(pause, "the Pause button has an element");
+    assert.equal(pause.attrs.role, "button");
+    assert.equal(pause.attrs.tabindex, "-1", "a ring member is focusable, never by Tab");
+    assert.equal(m.canvas.attrs["aria-hidden"], "true", "the canvas is out of the tree");
+    assert.equal(m.running.a11y.root.attrs["aria-label"], "Application");
+    assert.equal(m.running.a11y.root.attrs.role, "group", "never role=application");
+    press(m, "Tab");
+    press(m, "Tab"); // input -> Click me -> Pause
+    assert.equal(m.doc.activeElement, pause, "DOM focus follows the ring");
+    assert.deepEqual(absBox(m, pause), m.app.focusRect(), "its box is the focused control's rect");
+    assert.equal(m.paused(), 0);
+    pause.fire("click");
+    assert.equal(m.paused(), 1, "a click on the element is the control's invoke");
+  });
+
+  await mirrorTest("mirror: after a counter changes the same element object is there with new text", async (m) => {
+    const status = findEl(m, (e) => e.textContent.startsWith("keys held"));
+    assert.ok(status, "the status line is an element");
+    assert.match(status.textContent, /clicks: 0/);
+    byLabel(m, "Click me").fire("click");
+    m.next();
+    const after = findEl(m, (e) => e.textContent.startsWith("keys held"));
+    assert.equal(after, status, "the element was reused");
+    assert.match(status.textContent, /clicks: 1/);
+  });
+
+  await mirrorTest("mirror: Tab moves document.activeElement to the next ring member's element", async (m) => {
+    assert.equal(m.doc.activeElement, m.ta, "the TextInput's input element stands in first");
+    press(m, "Tab");
+    assert.equal(m.doc.activeElement, byLabel(m, "Click me"));
+    press(m, "Tab");
+    assert.equal(m.doc.activeElement, byLabel(m, "Pause"));
+    press(m, "Tab");
+    assert.equal(m.doc.activeElement, byLabel(m, "a frame-rate picture"));
+  });
+
+  await mirrorTest("mirror: a focus event the page did not cause moves the ring, and focusRect follows", async (m) => {
+    const btn = byLabel(m, "Click me");
+    btn.focus(); // a reader moved focus
+    m.next();
+    assert.deepEqual(absBox(m, btn), m.app.focusRect());
+    assert.equal(m.doc.activeElement, btn);
+    byLabel(m, "level").focus();
+    m.next();
+    assert.deepEqual(absBox(m, byLabel(m, "level")), m.app.focusRect());
+  });
+
+  await mirrorTest("mirror: with a TextInput focused the input element carries its name and value, and its own element is hidden", async (m) => {
+    assert.equal(m.doc.activeElement, m.ta);
+    assert.equal(m.ta.attrs["aria-label"], "your name");
+    assert.equal(m.ta.attrs["aria-hidden"], undefined, "the stand-in is in the tree");
+    const own = byLabel(m, "your name");
+    assert.equal(own.attrs["aria-hidden"], "true", "the node's own element is out of it");
+    assert.equal(own.attrs.tabindex, undefined, "and not focusable while hidden");
+    m.ta.value = "é";
+    m.ta.fire("input", { data: "é", inputType: "insertText" });
+    m.next();
+    assert.equal(inputValue(m.app), "é");
+    assert.equal(m.ta.value, "é", "the element holds the control's value");
+    press(m, "Tab");
+    assert.equal(m.ta.attrs["aria-hidden"], "true", "off the text control the element leaves the tree");
+    assert.equal(byLabel(m, "your name").attrs["aria-hidden"], undefined);
+    assert.equal(byLabel(m, "your name").textContent, "é", "a text field's element reads its value");
+  });
+
+  await mirrorTest("mirror: a range input's change becomes focus and an arrow key; the control moves and the input shows its value", async (m) => {
+    const range = findEl(m, (e) => e.tagName === "input" && e.attrs.type === "range");
+    assert.ok(range, "the Slider is a native range input");
+    assert.equal(range.attrs["aria-label"], "level");
+    assert.equal(m.slider(), 0);
+    range.value = "300";
+    range.fire("input");
+    m.next();
+    assert.equal(m.slider(), 5, "one arrow key, the control's own step");
+    assert.equal(range.value, "50", "the input shows the control's value, not the page's");
+    assert.equal(m.doc.activeElement, range);
+    range.value = "0";
+    range.fire("input");
+    m.next();
+    assert.equal(m.slider(), 0, "an input at the minimum is Home");
+  });
+
+  await mirrorTest("mirror: an act on a stale generation or an unknown key is refused; the page re-syncs", async (m) => {
+    const gen = m.running.a11y.generation();
+    assert.ok(gen > 0);
+    const pause = byLabel(m, "Pause");
+    const key = m.running.a11y.entryOf(pause).node.key;
+    assert.equal(m.app.act(key, VERB.INVOKE, gen - 1), ACT.STALE);
+    assert.equal(m.app.act(key + 8, VERB.INVOKE, gen), ACT.UNKNOWN);
+    assert.equal(m.app.act(key, VERB.SET_VALUE, gen), ACT.REFUSED, "the verb the node does not offer");
+    assert.equal(m.paused(), 0, "nothing ran");
+    assert.equal(m.app.act(key, VERB.INVOKE, gen), ACT.DONE);
+    assert.equal(m.paused(), 1);
+  });
+
+  await mirrorTest("mirror: boxes are in CSS pixels: they follow the backing ratio and the container follows the canvas", async (m) => {
+    const pause = byLabel(m, "Pause");
+    const full = absBox(m, pause);
+    assert.equal(full.w, m.canvas.width);
+    m.canvas.getBoundingClientRect = () => ({ left: 10, top: 20, width: m.canvas.width / 2, height: m.canvas.height / 2 }); // a 2x backing ratio, moved
+    m.next();
+    const half = absBox(m, pause);
+    assert.deepEqual([half.x, half.y, half.w, half.h], [full.x / 2, full.y / 2, full.w / 2, full.h / 2]);
+    const root = m.running.a11y.root;
+    assert.deepEqual([root.style.left, root.style.top, root.style.width], ["10px", "20px", `${m.canvas.width / 2}px`]);
+  });
+
+  await mirrorTest("mirror: the elements take no pointer, so a press reaches the canvas", async (m) => {
+    walk(m.running.a11y.root, (e) => assert.equal(e.style.pointerEvents, "none"));
+    assert.equal(m.running.a11y.root.style.position, "fixed");
+  });
+
+  await T("mirror: `a11y: \"off\"` creates no element and never reads the mirror; the canvas stays as it was", async () => {
+    const h = await boot(tag);
+    const dom = fakeDom(h.app, h.ctx);
+    let reads = 0;
+    const real = h.app.mirror.bind(h.app);
+    h.app.mirror = () => { reads += 1; return real(); };
+    const running = mount(dom.canvas, h.app, { a11y: "off" });
+    try {
+      dom.canvas.focus();
+      for (let i = 0; i < 4; i += 1) dom.step(1000 + 16 * i);
+      assert.equal(reads, 0, "prism_web_mirror was never called");
+      assert.equal(running.a11y, null);
+      assert.deepEqual(dom.doc.body.children.filter((c) => c.tagName === "div"), [], "no mirror element");
+      assert.equal(dom.canvas.attrs["aria-hidden"], undefined);
+      assert.equal(dom.canvas.tabIndex, 0);
+      assert.equal(real(), null, "the module builds nothing");
+    } finally { running.stop(); dom.restore(); }
+  });
+
+  await T("mirror: `stop` removes the container and gives the canvas back", async () => {
+    const m = await bootMounted(tag);
+    m.running.stop();
+    assert.equal(m.doc.body.children.some((c) => c.tagName === "div"), false);
+    assert.equal(m.canvas.attrs["aria-hidden"], undefined);
+    assert.equal(m.canvas.tabIndex, 0);
+    m.dom.restore();
+  });
+
   await T("no error was logged through the page's log import", async () => {
     const h = await boot(tag);
     h.app.resize(320, 240, 1000);
@@ -763,10 +976,146 @@ for (const tag of TAGS) {
   });
 }
 
+// ── the keyed diff, on hand-made streams ─────────────────────────────────────────────────────────────
+
+/** A mirror over a fake canvas with a scripted module; `show(roots)` applies a model as the module's next stream. */
+function diffRig() {
+  const h = { app: null };
+  const doc = new FakeEl(null, "document");
+  doc.doc = doc;
+  doc.body = new FakeEl(doc, "body");
+  doc.activeElement = doc.body;
+  doc.createElement = (tag) => new FakeEl(doc, tag);
+  const canvas = new FakeEl(doc, "canvas");
+  doc.body.appendChild(canvas);
+  const saved = globalThis.document;
+  globalThis.document = doc;
+  const acts = [];
+  const app = { act: (...a) => { acts.push(a); return ACT.DONE; }, mirror: () => h.model, key: () => 0, translated: () => 0 };
+  const mirror = createMirror({ canvas, app, label: "t", listen: (el, t, fn) => el.addEventListener(t, fn), keyMap: new Map(), isMoving: () => false, handOff: (el) => el.focus() });
+  let gen = 0;
+  const node = (key, role, name, children = [], extra = {}) => ({
+    key, tomb: false, layer: false, role, kind: null, state: { focused: false, disabled: false, checked: false, selected: false },
+    ring: false, text: false, verbs: 0, num: null, rect: { x: 0, y: 0, w: 0, h: 0 }, name, value: "", typed: null, children, ...extra,
+  });
+  return {
+    doc, mirror, acts, node,
+    show(roots) { h.model = { generation: (gen += 1), roots }; mirror.apply(h.model); },
+    restore() { globalThis.document = saved; },
+  };
+}
+
+await test("mirror diff: an unchanged stream rewrites and moves nothing; a changed name rewrites one attribute of the same element", async () => {
+  const r = diffRig();
+  try {
+    const build = (name) => [r.node(1, "group", "list", [r.node(2, "button", "a", [], { ring: true, rect: { x: 0, y: 0, w: 10, h: 5 } }), r.node(3, "button", name, [], { ring: true, rect: { x: 0, y: 5, w: 10, h: 5 } })])];
+    r.show(build("b"));
+    const root = r.mirror.root;
+    const els = [];
+    const walk = (e) => { els.push(e); e.children.forEach(walk); };
+    walk(root);
+    const snap = () => els.map((e) => [e.writes, e.ops]);
+    const before = snap();
+    r.show(build("b"));
+    assert.deepEqual(snap(), before, "nothing was written or moved");
+    const third = root.children[0].children[1];
+    r.show(build("renamed"));
+    assert.equal(root.children[0].children[1], third, "the same element object");
+    assert.equal(third.attrs["aria-label"], "renamed");
+    assert.equal(third.writes, before[els.indexOf(third)][0] + 1, "one attribute written");
+    assert.deepEqual(snap().filter((_, i) => els[i] !== third), before.filter((_, i) => els[i] !== third), "no other element touched");
+  } finally { r.restore(); }
+});
+
+await test("mirror diff: moving one child of four moves one element; a vanished key leaves; a new key arrives", async () => {
+  const r = diffRig();
+  try {
+    const leaf = (k) => r.node(k, "button", `n${k}`, [], { ring: true });
+    r.show([r.node(1, "group", "g", [leaf(10), leaf(11), leaf(12), leaf(13)])]);
+    const g = r.mirror.root.children[0];
+    const [a, b, c, d] = [...g.children];
+    const ops0 = g.ops;
+    r.show([r.node(1, "group", "g", [leaf(10), leaf(12), leaf(11), leaf(13)])]);
+    assert.deepEqual([...g.children], [a, c, b, d], "reordered, the same elements");
+    assert.equal(g.ops - ops0, 1, "one move");
+    r.show([r.node(1, "group", "g", [leaf(11), leaf(12), leaf(13), leaf(10)])]);
+    assert.deepEqual([...g.children], [b, c, d, a]);
+    r.show([r.node(1, "group", "g", [leaf(11), leaf(14), leaf(13)])]);
+    assert.equal(g.children.length, 3);
+    assert.equal(g.children[0], b);
+    assert.equal(g.children[2], d);
+    assert.equal(c.parentNode, null, "a vanished key's element is gone");
+    assert.notEqual(g.children[1], c);
+  } finally { r.restore(); }
+});
+
+await test("mirror diff: a role change replaces the element and the focus comes back to it", async () => {
+  const r = diffRig();
+  try {
+    const n = (role, extra) => [r.node(1, "group", "g", [r.node(5, role, "x", [], { ring: true, ...extra })])];
+    r.show(n("button"));
+    const before = r.mirror.root.children[0].children[0];
+    before.focus();
+    assert.equal(r.doc.activeElement, before);
+    r.show(n("toggle"));
+    const after = r.mirror.root.children[0].children[0];
+    assert.notEqual(after, before, "a role change is the one case that replaces");
+    assert.equal(after.attrs.role, "checkbox");
+    assert.equal(before.parentNode, null);
+    assert.equal(r.doc.activeElement, after, "focus was restored");
+    // A move keeps focus too: a browser drops it on insertBefore.
+    const two = (order) => [r.node(1, "group", "g", order.map((k) => r.node(k, "button", `n${k}`, [], { ring: true })))];
+    r.show(two([6, 5]));
+    const five = r.mirror.root.children[0].children[1];
+    five.focus();
+    const ops = r.mirror.root.children[0].ops;
+    r.show(two([5, 6]));
+    assert.ok(r.mirror.root.children[0].ops > ops, "something moved");
+    assert.equal(r.mirror.root.children[0].children[0], five);
+    assert.equal(r.doc.activeElement, five, "focus survived the move that dropped it");
+  } finally { r.restore(); }
+});
+
+await test("mirror diff: an empty rect stays at one pixel; boxes are relative to the parent; reading order is stream order with layers after the base", async () => {
+  const r = diffRig();
+  try {
+    r.show([
+      r.node(1, "group", "outer", [
+        r.node(2, "button", "in", [], { rect: { x: 30, y: 40, w: 10, h: 8 } }),
+        r.node(3, "button", "clipped", []),
+      ], { rect: { x: 20, y: 30, w: 100, h: 50 } }),
+      r.node(4, "group", "popup", [], { rect: { x: 5, y: 6, w: 7, h: 8 }, layer: true }),
+    ]);
+    const [outer, popup] = r.mirror.root.children;
+    const [inner, clipped] = outer.children;
+    assert.deepEqual([outer.style.left, outer.style.top], ["20px", "30px"]);
+    assert.deepEqual([inner.style.left, inner.style.top, inner.style.width, inner.style.height], ["10px", "10px", "10px", "8px"], "relative to the parent's origin");
+    assert.deepEqual([clipped.style.left, clipped.style.top, clipped.style.width, clipped.style.height], ["0px", "0px", "1px", "1px"], "empty: present, one pixel");
+    assert.equal(popup.attrs["aria-label"], "popup");
+    assert.deepEqual([popup.style.left, popup.style.top], ["5px", "6px"], "a layer's box is against the surface");
+  } finally { r.restore(); }
+});
+
+await test("mirror diff: a click is act(toggle) when the node offers it, else invoke; a node offering neither acts nothing", async () => {
+  const r = diffRig();
+  try {
+    r.show([r.node(1, "group", "g", [
+      r.node(2, "toggle", "t", [], { verbs: (1 << VERB.TOGGLE) | (1 << VERB.INVOKE), ring: true }),
+      r.node(3, "button", "b", [], { verbs: 1 << VERB.INVOKE, ring: true }),
+      r.node(4, "label", "l", []),
+    ])]);
+    const [t, b, l] = r.mirror.root.children[0].children;
+    t.fire("click");
+    b.fire("click");
+    l.fire("click");
+    assert.deepEqual(r.acts, [[2, VERB.TOGGLE, 1], [3, VERB.INVOKE, 1]]);
+  } finally { r.restore(); }
+});
+
 await test("ABI refusal: a module reporting version+1 is rejected; version itself is accepted", async () => {
-  assert.equal(ABI_VERSION, 3);
-  await assert.rejects(instantiate(stubModule(ABI_VERSION - 1)), /ABI version 2/, "a version-2 module (the old pointer signature) is refused");
-  await assert.rejects(instantiate(stubModule(ABI_VERSION + 1)), /ABI version 4/);
+  assert.equal(ABI_VERSION, 4);
+  await assert.rejects(instantiate(stubModule(ABI_VERSION - 1)), /ABI version 3/, "a version-3 module (no mirror exports) is refused");
+  await assert.rejects(instantiate(stubModule(ABI_VERSION + 1)), /ABI version 5/);
   const ok = await instantiate(stubModule(ABI_VERSION));
   assert.ok(ok, "the matching version loads");
 });

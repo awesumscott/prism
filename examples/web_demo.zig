@@ -134,11 +134,14 @@ fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
         .pic = prism.Image.init("a frame-rate picture"),
         .slider = prism.Slider.initNamed("level", 0, 100, 5, 0),
     };
+    a.input.control.name = "your name";
     a.slider.on_change = onSlide;
     a.slider.control.ctx = a;
     for (&a.rows, 0..) |*r, i| {
         const name = std.fmt.bufPrint(&a.row_names[i], "row {d}", .{i}) catch "row";
         r.* = prism.TextBlock.init(name);
+        r.control.role = .label; // the semantic face names what a reader is to hear
+        r.control.name = name;
         a.row_kids[i] = &r.control;
     }
     a.row_stack = prism.StackPanel.init(&a.row_kids);

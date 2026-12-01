@@ -1,0 +1,512 @@
+//! `SemanticMirror` — the projection sink behind the browser host's accessibility mirror
+//! (accessibility-web.md item 1). A fourth sink on `semanticView`, and unlike `SemanticWire` it is
+//! allocator-backed and unbounded: no event cap, no name budget, no automation-id gate (that rule protects
+//! a cross-process address; the mirror's address is the node's own `key`). Per node it records the key (the
+//! control's address, compared and never dereferenced, valid for one generation), the role, the
+//! `WidgetKind`, the state without `hovered`, flags, the shown rect in surface pixels, the cap-attenuated
+//! verbs, the name, the live value, the typed value and the normalized numeric value.
+//!
+//! The sink learns a node's pointer through `at`, which `semanticView` calls before each `open` and `tomb`
+//! on a sink that declares it; every other fact it takes from the sink's own arguments, so the stream shows
+//! exactly what the walk emits.
+//!
+//! The stream is little-endian. A 16-byte header, then the body whose bytes `hash` covers (the generation
+//! is the one thing the header carries that the body does not, so a rebuilt-identical stream hashes equal):
+//!
+//!   header: u32 version, u32 generation, u32 body_len, u32 node_count
+//!   open:   u8 1, u64 key, u8 role, u8 kind (`kind_codes`; 255 none, 0 other), u8 state, u8 flags, u8 verbs, u8 has_num,
+//!           u8 typed_tag, u32 x, y, w, h, f32 num, str name, str value, typed payload
+//!   tomb:   u8 2, u64 key, u8 role, u32 x, y, w, h
+//!   close:  u8 3
+//!   layer:  u8 4, u8 keys
+//!   str:    u32 len, bytes;  typed payload: date u16 year, u8 month, u8 day | index u32 index, u32 count,
+//!           str label | text str
+//!   state bits: 0 focused, 1 disabled, 2 checked, 3 selected. flags: 0 ring member, 1 accepts text.
+//!   verbs: bit i is `Verb` ordinal i. A rect of zero width or height is empty (clipped or unarranged).
+
+const std = @import("std");
+const core = @import("../core/core.zig");
+const Control = core.Control;
+const Role = core.Role;
+const State = core.State;
+const Action = core.Action;
+const CapSet = core.CapSet;
+const SemanticValue = core.SemanticValue;
+const WidgetKind = core.WidgetKind;
+const Verb = core.Verb;
+
+pub const version: u32 = 1;
+pub const header_len = 16;
+pub const no_kind: u8 = 255;
+
+/// The wire's code for each `WidgetKind` a page maps to a DOM role; every other kind with a descriptor
+/// is `kind_other`. Fixed here so the page's table does not depend on the enum's declaration order.
+pub const kind_other: u8 = 0;
+const kind_codes = [_]struct { WidgetKind, u8 }{
+    .{ .label, 1 },        .{ .button, 2 },        .{ .checkbox, 3 },    .{ .edit, 4 },         .{ .progress, 5 },
+    .{ .radio, 6 },        .{ .combo, 7 },         .{ .slider, 8 },      .{ .group, 9 },        .{ .tab, 10 },
+    .{ .listbox, 11 },     .{ .statusbar, 12 },    .{ .tree, 13 },       .{ .table, 14 },       .{ .scrollbar, 15 },
+    .{ .numericupdown, 16 }, .{ .textarea, 17 },   .{ .context_menu, 18 }, .{ .completion_list, 19 }, .{ .tooltip, 20 },
+};
+
+pub fn kindCode(k: WidgetKind) u8 {
+    inline for (kind_codes) |e| if (e[0] == k) return e[1];
+    return kind_other;
+}
+
+/// The kind a wire code names; null for `kind_other` and for a code nothing assigns.
+pub fn kindFromCode(c: u8) ?WidgetKind {
+    inline for (kind_codes) |e| if (e[1] == c) return e[0];
+    return null;
+}
+
+pub const Tag = enum(u8) { open = 1, tomb = 2, close = 3, layer = 4 };
+pub const state_focused: u8 = 1;
+pub const state_disabled: u8 = 2;
+pub const state_checked: u8 = 4;
+pub const state_selected: u8 = 8;
+pub const flag_ring: u8 = 1;
+pub const flag_text: u8 = 2;
+
+pub const SemanticMirror = struct {
+    alloc: std.mem.Allocator,
+    bytes: std.ArrayListUnmanaged(u8) = .empty,
+    /// The focus ring's members (`FocusRing.items`): a node in it is flagged focusable.
+    ring: []const *Control = &.{},
+    /// What a control's cell rect is multiplied by to reach surface pixels (1, 1 in the native look).
+    cell_w: u32 = 1,
+    cell_h: u32 = 1,
+    nodes: u32 = 0,
+    /// An allocation failed while building: the stream is not whole and must not be used.
+    failed: bool = false,
+    cur: ?*const Control = null,
+
+    pub fn init(alloc: std.mem.Allocator) SemanticMirror {
+        return .{ .alloc = alloc };
+    }
+
+    pub fn deinit(self: *SemanticMirror) void {
+        self.bytes.deinit(self.alloc);
+    }
+
+    /// Start a fresh stream (the buffer's capacity is kept).
+    pub fn begin(self: *SemanticMirror) void {
+        self.bytes.clearRetainingCapacity();
+        self.nodes = 0;
+        self.failed = false;
+        self.cur = null;
+        self.put(&(.{0} ** header_len));
+    }
+
+    /// Seal the stream under `generation`. False when the build ran out of memory.
+    pub fn finish(self: *SemanticMirror, generation: u32) bool {
+        if (self.failed) return false;
+        const body: u32 = @intCast(self.bytes.items.len - header_len);
+        const h = self.bytes.items[0..header_len];
+        std.mem.writeInt(u32, h[0..4], version, .little);
+        std.mem.writeInt(u32, h[4..8], generation, .little);
+        std.mem.writeInt(u32, h[8..12], body, .little);
+        std.mem.writeInt(u32, h[12..16], self.nodes, .little);
+        return true;
+    }
+
+    /// Re-stamp a sealed stream with another generation (the body, and so its hash, is unchanged).
+    pub fn setGeneration(self: *SemanticMirror, generation: u32) void {
+        std.mem.writeInt(u32, self.bytes.items[4..8], generation, .little);
+    }
+
+    /// The bytes of the whole stream, header included.
+    pub fn slice(self: *const SemanticMirror) []const u8 {
+        return self.bytes.items;
+    }
+
+    /// A hash of the body: equal for two builds that differ only in generation.
+    pub fn hash(self: *const SemanticMirror) u64 {
+        if (self.bytes.items.len < header_len) return 0;
+        return std.hash.Wyhash.hash(0, self.bytes.items[header_len..]);
+    }
+
+    fn put(self: *SemanticMirror, b: []const u8) void {
+        if (self.failed) return;
+        self.bytes.appendSlice(self.alloc, b) catch {
+            self.failed = true;
+        };
+    }
+    fn p8(self: *SemanticMirror, v: u8) void {
+        self.put(&.{v});
+    }
+    fn p16(self: *SemanticMirror, v: u16) void {
+        var b: [2]u8 = undefined;
+        std.mem.writeInt(u16, &b, v, .little);
+        self.put(&b);
+    }
+    fn p32(self: *SemanticMirror, v: u32) void {
+        var b: [4]u8 = undefined;
+        std.mem.writeInt(u32, &b, v, .little);
+        self.put(&b);
+    }
+    fn p64(self: *SemanticMirror, v: u64) void {
+        var b: [8]u8 = undefined;
+        std.mem.writeInt(u64, &b, v, .little);
+        self.put(&b);
+    }
+    fn pstr(self: *SemanticMirror, s: []const u8) void {
+        self.p32(@intCast(s.len));
+        self.put(s);
+    }
+
+    /// The node the next `open` or `tomb` is for.
+    pub fn at(self: *SemanticMirror, n: *const Control) void {
+        self.cur = n;
+    }
+
+    fn prect(self: *SemanticMirror, n: *const Control) void {
+        const r = core.shownRect(n) orelse core.Rect{};
+        if (r.w == 0 or r.h == 0) {
+            for (0..4) |_| self.p32(0);
+            return;
+        }
+        self.p32(@as(u32, r.x) * self.cell_w);
+        self.p32(@as(u32, r.y) * self.cell_h);
+        self.p32(@as(u32, r.w) * self.cell_w);
+        self.p32(@as(u32, r.h) * self.cell_h);
+    }
+
+    pub fn open(self: *SemanticMirror, role: Role, name: []const u8, _: []const u8, state: State, actions: []const Action, caps: CapSet, value: []const u8, typed: SemanticValue) void {
+        const n = self.cur orelse {
+            self.failed = true; // a walk that never said which node: a mirror without keys is useless
+            return;
+        };
+        self.nodes += 1;
+        self.p8(@intFromEnum(Tag.open));
+        self.p64(@intFromPtr(n));
+        self.p8(@intFromEnum(role));
+        var kind: u8 = no_kind;
+        var num: f32 = 0;
+        var has_num: u8 = 0;
+        if (n.vtable.widget) |w| {
+            const wgt = w(n);
+            kind = kindCode(wgt.kind);
+            switch (wgt.kind) {
+                .slider, .scrollbar, .progress, .numericupdown => {
+                    num = if (std.math.isFinite(wgt.value)) wgt.value else 0;
+                    has_num = 1;
+                },
+                else => {},
+            }
+        }
+        self.p8(kind);
+        // `hovered` is left out on purpose: it changes with every pointer move and no assistive technology
+        // reads it, so a hover must not change a byte of the stream.
+        var st: u8 = 0;
+        if (state.focused) st |= state_focused;
+        if (state.disabled) st |= state_disabled;
+        if (state.checked) st |= state_checked;
+        if (state.selected) st |= state_selected;
+        self.p8(st);
+        var fl: u8 = 0;
+        for (self.ring) |m| if (m == n) {
+            fl |= flag_ring;
+            break;
+        };
+        if (n.accepts_text) fl |= flag_text;
+        self.p8(fl);
+        var verbs: u8 = 0;
+        for (actions) |a| if (caps.has(a.cap)) {
+            verbs |= @as(u8, 1) << @intCast(@intFromEnum(a.verb));
+        };
+        self.p8(verbs);
+        self.p8(has_num);
+        self.p8(switch (typed) {
+            .none => 0,
+            .date => 1,
+            .index => 2,
+            .text => 3,
+        });
+        self.prect(n);
+        self.p32(@bitCast(num));
+        self.pstr(name);
+        self.pstr(value);
+        switch (typed) {
+            .none => {},
+            .date => |d| {
+                self.p16(d.year);
+                self.p8(d.month);
+                self.p8(d.day);
+            },
+            .index => |ix| {
+                self.p32(ix.index);
+                self.p32(ix.count);
+                self.pstr(ix.label);
+            },
+            .text => |t| self.pstr(t),
+        }
+        self.cur = null;
+    }
+
+    pub fn tomb(self: *SemanticMirror, role: Role) void {
+        const n = self.cur orelse {
+            self.failed = true;
+            return;
+        };
+        self.nodes += 1;
+        self.p8(@intFromEnum(Tag.tomb));
+        self.p64(@intFromPtr(n));
+        self.p8(@intFromEnum(role));
+        self.prect(n);
+        self.cur = null;
+    }
+
+    pub fn close(self: *SemanticMirror, _: Role) void {
+        self.p8(@intFromEnum(Tag.close));
+    }
+
+    pub fn layer(self: *SemanticMirror, keys: bool) void {
+        self.p8(@intFromEnum(Tag.layer));
+        self.p8(@intFromBool(keys));
+    }
+};
+
+pub const Rect32 = struct { x: u32 = 0, y: u32 = 0, w: u32 = 0, h: u32 = 0 };
+
+pub const Typed = union(enum) {
+    none,
+    date: struct { year: u16, month: u8, day: u8 },
+    index: struct { index: u32, count: u32, label: []const u8 },
+    text: []const u8,
+};
+
+pub const Open = struct {
+    key: u64,
+    role: Role,
+    kind: ?WidgetKind,
+    state: State,
+    ring: bool,
+    accepts_text: bool,
+    verbs: u8,
+    num: ?f32,
+    rect: Rect32,
+    name: []const u8,
+    value: []const u8,
+    typed: Typed,
+
+    pub fn has(self: Open, v: Verb) bool {
+        return self.verbs & (@as(u8, 1) << @intCast(@intFromEnum(v))) != 0;
+    }
+};
+
+pub const Tomb = struct { key: u64, role: Role, rect: Rect32 };
+
+/// One decoded record, for tests (and any in-process consumer).
+pub const Record = union(enum) {
+    open: Open,
+    tomb: Tomb,
+    close,
+    layer: bool,
+};
+
+/// Decodes a stream. `next` answers null at the end and on a malformed stream (`ok` then false).
+pub const Reader = struct {
+    bytes: []const u8,
+    pos: usize,
+    end: usize,
+    ok: bool = true,
+    generation: u32,
+    node_count: u32,
+
+    pub fn init(bytes: []const u8) ?Reader {
+        if (bytes.len < header_len) return null;
+        if (std.mem.readInt(u32, bytes[0..4], .little) != version) return null;
+        const body = std.mem.readInt(u32, bytes[8..12], .little);
+        if (header_len + @as(usize, body) != bytes.len) return null;
+        return .{
+            .bytes = bytes,
+            .pos = header_len,
+            .end = bytes.len,
+            .generation = std.mem.readInt(u32, bytes[4..8], .little),
+            .node_count = std.mem.readInt(u32, bytes[12..16], .little),
+        };
+    }
+
+    fn take(self: *Reader, n: usize) ?[]const u8 {
+        if (self.pos + n > self.end) {
+            self.ok = false;
+            return null;
+        }
+        const s = self.bytes[self.pos..][0..n];
+        self.pos += n;
+        return s;
+    }
+    fn g8(self: *Reader) ?u8 {
+        return (self.take(1) orelse return null)[0];
+    }
+    fn g16(self: *Reader) ?u16 {
+        return std.mem.readInt(u16, (self.take(2) orelse return null)[0..2], .little);
+    }
+    fn g32(self: *Reader) ?u32 {
+        return std.mem.readInt(u32, (self.take(4) orelse return null)[0..4], .little);
+    }
+    fn g64(self: *Reader) ?u64 {
+        return std.mem.readInt(u64, (self.take(8) orelse return null)[0..8], .little);
+    }
+    fn gstr(self: *Reader) ?[]const u8 {
+        const n = self.g32() orelse return null;
+        return self.take(n);
+    }
+    fn grect(self: *Reader) ?Rect32 {
+        const x = self.g32() orelse return null;
+        const y = self.g32() orelse return null;
+        const w = self.g32() orelse return null;
+        const h = self.g32() orelse return null;
+        return .{ .x = x, .y = y, .w = w, .h = h };
+    }
+    fn grole(self: *Reader) ?Role {
+        const v = self.g8() orelse return null;
+        const r = std.enums.fromInt(Role, v);
+        if (r == null) self.ok = false;
+        return r;
+    }
+
+    pub fn next(self: *Reader) ?Record {
+        if (self.pos >= self.end) return null;
+        const tb = self.g8() orelse return null;
+        const t = std.enums.fromInt(Tag, tb) orelse {
+            self.ok = false;
+            return null;
+        };
+        switch (t) {
+            .close => return .close,
+            .layer => return .{ .layer = (self.g8() orelse return null) != 0 },
+            .tomb => {
+                const key = self.g64() orelse return null;
+                const role = self.grole() orelse return null;
+                const rect = self.grect() orelse return null;
+                return .{ .tomb = .{ .key = key, .role = role, .rect = rect } };
+            },
+            .open => {
+                const key = self.g64() orelse return null;
+                const role = self.grole() orelse return null;
+                const kind_b = self.g8() orelse return null;
+                const st = self.g8() orelse return null;
+                const fl = self.g8() orelse return null;
+                const verbs = self.g8() orelse return null;
+                const has_num = self.g8() orelse return null;
+                const typed_tag = self.g8() orelse return null;
+                const rect = self.grect() orelse return null;
+                const num: f32 = @bitCast(self.g32() orelse return null);
+                const name = self.gstr() orelse return null;
+                const value = self.gstr() orelse return null;
+                const typed: Typed = switch (typed_tag) {
+                    0 => .none,
+                    1 => blk: {
+                        const y = self.g16() orelse return null;
+                        const m = self.g8() orelse return null;
+                        const d = self.g8() orelse return null;
+                        break :blk .{ .date = .{ .year = y, .month = m, .day = d } };
+                    },
+                    2 => blk: {
+                        const i = self.g32() orelse return null;
+                        const c = self.g32() orelse return null;
+                        const l = self.gstr() orelse return null;
+                        break :blk .{ .index = .{ .index = i, .count = c, .label = l } };
+                    },
+                    3 => .{ .text = self.gstr() orelse return null },
+                    else => {
+                        self.ok = false;
+                        return null;
+                    },
+                };
+                return .{ .open = .{
+                    .key = key,
+                    .role = role,
+                    .kind = if (kind_b == no_kind) null else kindFromCode(kind_b),
+                    .state = .{
+                        .focused = st & state_focused != 0,
+                        .disabled = st & state_disabled != 0,
+                        .checked = st & state_checked != 0,
+                        .selected = st & state_selected != 0,
+                    },
+                    .ring = fl & flag_ring != 0,
+                    .accepts_text = fl & flag_text != 0,
+                    .verbs = verbs,
+                    .num = if (has_num != 0) num else null,
+                    .rect = rect,
+                    .name = name,
+                    .value = value,
+                    .typed = typed,
+                } };
+            },
+        }
+    }
+};
+
+// ── tests ───────────────────────────────────────────────────────────────────────────────────────
+const testing = std.testing;
+const projection = @import("projection.zig");
+const controls = @import("../controls/controls.zig");
+
+fn rowsTree(alloc: std.mem.Allocator, n: usize, rows: []controls.TextBlock, kids: []*Control) !void {
+    _ = alloc;
+    for (rows[0..n], 0..) |*r, i| {
+        r.* = controls.TextBlock.init("row");
+        r.control.role = .label;
+        kids[i] = &r.control;
+    }
+}
+
+test "mirror: a tree of more than 64 nodes mirrors whole (the wire's 64-event cap does not apply)" {
+    var rows: [100]controls.TextBlock = undefined;
+    var kids: [100]*Control = undefined;
+    try rowsTree(testing.allocator, 100, &rows, &kids);
+    var root = controls.StackPanel.init(&kids);
+    var m = SemanticMirror.init(testing.allocator);
+    defer m.deinit();
+    m.begin();
+    projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
+    try testing.expect(m.finish(1));
+    var rd = Reader.init(m.slice()).?;
+    try testing.expectEqual(@as(u32, 101), rd.node_count);
+    var opens: usize = 0;
+    while (rd.next()) |r| {
+        if (r == .open) opens += 1;
+    }
+    try testing.expect(rd.ok);
+    try testing.expectEqual(@as(usize, 101), opens);
+}
+
+test "mirror: every wire kind code round-trips and is unique" {
+    var seen: [256]bool = .{false} ** 256;
+    inline for (kind_codes) |e| {
+        try testing.expect(!seen[e[1]]);
+        seen[e[1]] = true;
+        try testing.expectEqual(e[1], kindCode(e[0]));
+        try testing.expectEqual(@as(?WidgetKind, e[0]), kindFromCode(e[1]));
+    }
+    try testing.expectEqual(kind_other, kindCode(.toolbar));
+    try testing.expect(kindFromCode(kind_other) == null);
+}
+
+test "mirror: a node carries its key, kind, verbs under caps, name and value; hover changes no byte" {
+    var btn = controls.Button.init("Go", &.{ .{ .verb = .invoke }, .{ .verb = .toggle, .cap = 7 } });
+    var kids = [_]*Control{&btn.control};
+    var root = controls.StackPanel.init(&kids);
+    var m = SemanticMirror.init(testing.allocator);
+    defer m.deinit();
+    m.ring = &kids;
+    m.begin();
+    projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
+    _ = m.finish(1);
+    const h0 = m.hash();
+    var rd = Reader.init(m.slice()).?;
+    _ = rd.next(); // the panel
+    const b = rd.next().?.open;
+    try testing.expectEqual(@as(u64, @intFromPtr(&btn.control)), b.key);
+    try testing.expectEqualStrings("Go", b.name);
+    try testing.expect(b.has(.invoke) and !b.has(.toggle)); // the toggle's cap is not held
+    try testing.expect(b.ring);
+    btn.control.sem_state.hovered = true;
+    m.begin();
+    projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
+    _ = m.finish(2);
+    try testing.expectEqual(h0, m.hash()); // generation 2 vs 1 and a hover: the same body
+}

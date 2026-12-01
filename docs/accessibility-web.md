@@ -1,6 +1,7 @@
 # prism accessibility mirror — the semantic face's browser binding
 
-`[candidate]` — promotes to `[built]` when a screen reader reads and activates `web_demo` in a real browser.
+`[candidate]` — built and proven under the host tests, the Node harness and a headless Chromium DOM dump; promotes to
+`[built]` when a screen reader reads and activates `web_demo` in a real browser.
 The browser twin of the UIA bridge `rendering-projections.md` §3 calls "a real bridge to write". The thesis
 it binds is Enix's `semantic-ui.md`; the focus rule is `focus-model.md`; node rects come from
 `pointer-model.md` item 1.
@@ -86,7 +87,8 @@ DOM focus follows it.**
    current one is refused and the page re-syncs. Otherwise the key resolves through `resolveByKey` and the
    verb runs through `invokeAction` under the session's human-input caps, the same enforcement a pointer
    click gets. The verb is `toggle` when the node offers it, else `invoke`. A range input's change becomes
-   focus on its node and one translated arrow key per step, so the control's own key path moves the value.
+   focus on its node and one translated arrow key (Home or End at an end), so the control's own key path moves the value; the browser
+   host offers an arrow key to the focused control before the ring does (`PixelSession.Config.arrows_to_control`).
    `set_value`, `scroll` and `text` have no assistive-technology event and are reached through focus and
    keys.
 
@@ -113,7 +115,10 @@ DOM focus follows it.**
 9. **On by default.** The page mounts the mirror unless told `a11y: "off"`. The cost is one projection
    walk and hash per painted frame and a DOM update per semantic change. The build measures it with
    `tools/web-bench.mjs`; above 5% of `frame()`'s median on the gallery at 1920x1080 the default becomes
-   Flutter's opt-in button and the number is recorded.
+   Flutter's opt-in button and the number is recorded. Measured (Node 20, the Image repainting every frame, so
+   every frame rebuilds and hashes the stream), `frame()` median on the gallery at 1920x1080, nine alternating
+   runs each: ReleaseFast 0.875 ms off, 0.888 ms on (+1.5%); ReleaseSmall 0.833 ms off, 0.844 ms on (+1.3%).
+   The default is on.
 
 **Role mapping** (`Role`, refined by `WidgetKind`).
 

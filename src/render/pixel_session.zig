@@ -59,6 +59,11 @@ pub const PixelSession = struct {
         /// `on_key_edge` (`KeyEdges.route`). True = consumed.
         on_key_edge: ?*const fn (ctx: ?*anyopaque, edge: key_mod.KeyEdge) bool = null,
         key_edge_ctx: ?*anyopaque = null,
+        /// Offer an arrow key to the focused control before it moves the ring, so a Slider steps and a
+        /// TextInput moves its caret; a control that declines it leaves the arrow moving focus as before.
+        /// Off by default (the terminal loops' rule: arrows are focus moves); the browser host turns it on,
+        /// where Tab moves focus and an assistive technology's range input arrives as arrow keys.
+        arrows_to_control: bool = false,
     };
 
     pub const FrameResult = enum { idle, painted, quit };
@@ -311,6 +316,11 @@ pub const PixelSession = struct {
     /// the ring. `.quit` is an Escape nothing claimed; a host that does not quit on it ignores it.
     pub fn key(self: *PixelSession, k: u21) overlay_mod.LoopKey {
         var none = FocusRing{ .items = &.{} };
+        if (self.cfg.arrows_to_control and k >= overlay_mod.LoopKeys.up and k <= overlay_mod.LoopKeys.right) {
+            // An open popup that owns the keyboard still gets the key first; otherwise the focused control.
+            const owned = if (self.cfg.overlay) |l| l.keyOwner() != null else false;
+            if (!owned) if (self.cfg.ring) |r| if (r.focused()) |f| if (f.on_key) |h| if (h(f, k)) return .handled;
+        }
         return overlay_mod.routeLoopKey(self.cfg.overlay, null, self.cfg.ring orelse &none, k, false);
     }
 

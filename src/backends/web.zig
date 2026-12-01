@@ -4,8 +4,8 @@
 //!
 //! The ABI is scalars. A result bigger than a scalar is a small descriptor in this module's linear memory:
 //! the export returns its address, and the descriptor is valid until the next export. The page reads it
-//! as `u32`s: `pixels` -> `{ ptr, w, h }`, `text_anchor`, `focus_rect` and `damage` -> `{ x, y, w, h }`, `key_code` and `semantic`
-//! -> `{ ptr, len }`. The page re-derives every view whenever `memory.buffer` changes identity.
+//! as `u32`s: `pixels` -> `{ ptr, w, h }`, `text_anchor`, `focus_rect` and `damage` -> `{ x, y, w, h }`, `key_code`, `semantic`
+//! and `mirror` -> `{ ptr, len }`. The page re-derives every view whenever `memory.buffer` changes identity.
 //!
 //! Entry: the program's ordinary `main` calls `runApp`, which builds the tree and registers the session
 //! here (`register`) and returns; `main` returning is not exit. The page calls std's start export
@@ -208,4 +208,29 @@ export fn prism_web_semantic() u32 {
     const s = a.semantic();
     scratch = .{ @intFromPtr(s.ptr), @intCast(s.len), 0, 0 };
     return @intFromPtr(&scratch);
+}
+
+/// -> `{ ptr, len }` of the accessibility mirror stream (`semantic/mirror_sink.zig`): a header carrying
+/// its generation, then one record per node of the tree under the session's caps. `len` 0 when the mirror
+/// is off or nothing has been painted. Read it when `frame` answers the `semantic` bit.
+export fn prism_web_mirror() u32 {
+    const a = instance() orelse return 0;
+    const s = a.mirror();
+    scratch = .{ @intFromPtr(s.ptr), @intCast(s.len), 0, 0 };
+    return @intFromPtr(&scratch);
+}
+
+/// An assistive technology's activation or focus move. `key` and `generation` are the node's and the
+/// stream's, as `prism_web_mirror` gave them; `verb` is a `Verb` ordinal (0 invoke, 1 toggle, 2 set_value,
+/// 3 focus, 4 scroll, 5 text). -> 0 done, 1 stale generation, 2 unknown key, 3 refused, 4 mirror off.
+export fn prism_web_act(key: u32, verb: u32, generation: u32) u32 {
+    const a = instance() orelse return 4;
+    return @intFromEnum(a.act(key, verb, generation));
+}
+
+/// Switch the mirror: nonzero on, 0 off. -> 1 when it is on afterwards.
+export fn prism_web_a11y(on: u32) u32 {
+    const a = instance() orelse return 0;
+    a.a11y(on != 0);
+    return @intFromBool(a.mirror_on);
 }

@@ -20,7 +20,9 @@ const ps = prism.pixel_surface;
 /// 2: `damage` (the rect a painted frame rewrote); a page that presents it may skip the rest of the frame.
 /// 3: `pointer` carries `button`, `buttons` and `mods` in signed pixels and a `cancel` kind and answers
 /// `consumed` and `captured`; `wheel` is new.
-pub const abi_version: u32 = 3;
+/// 4: the accessibility mirror (accessibility-web.md): `mirror`, `act` and `a11y` are new, and `frame`
+/// answers `semantic`. A page that mounts the mirror needs the three exports, the rule `damage` set for 2.
+pub const abi_version: u32 = 4;
 
 /// Bytes the page may stage for `text` (committed UTF-8).
 pub const text_cap = 4096;
@@ -32,7 +34,23 @@ pub const FrameFlags = packed struct(u32) {
     quit: bool = false,
     /// The focused control takes platform text: the page keeps DOM focus on its input element.
     text_focus: bool = false,
-    _: u29 = 0,
+    /// The mirror's stream changed (its generation moved): the page reads `mirror` and applies it.
+    semantic: bool = false,
+    _: u28 = 0,
+};
+
+/// What `act` did.
+pub const ActResult = enum(u32) {
+    /// The verb ran, or the focus moved.
+    done = 0,
+    /// The generation is not the current one: the page re-reads the mirror and does not retry.
+    stale = 1,
+    /// No node the session's caps may observe sits at the key.
+    unknown = 2,
+    /// The node offers no such verb, the caps do not hold it, or the node is not a ring member (`focus`).
+    refused = 3,
+    /// The mirror is off.
+    off = 4,
 };
 
 pub const KeyFlags = packed struct(u32) {
@@ -84,7 +102,13 @@ pub const Config = struct {
     /// Pick the bitmap face's integer scale from the device pixel ratio at each `resize`. A program that
     /// names its own metrics or atlas turns this off.
     scale_bitmap: bool = true,
+    /// Build the accessibility mirror from the first painted frame. The page can switch it at run time
+    /// (`a11y`).
+    mirror: bool = default_mirror,
 };
+
+/// Whether the mirror is on unless a program or the page says otherwise (accessibility-web.md item 9).
+pub const default_mirror = true;
 
 pub const WebApp = struct {
     alloc: std.mem.Allocator,
@@ -101,12 +125,25 @@ pub const WebApp = struct {
     log_sink: ?LogSink = null,
     text_buf: [text_cap]u8 = undefined,
     sem_buf: []u8 = &.{},
+    /// The accessibility mirror: rebuilt on every painted frame while `mirror_on`, hashed, and re-stamped
+    /// with a new generation only when the hash moved.
+    mirror_sink: prism.SemanticMirror,
+    mirror_on: bool,
+    mirror_gen: u32 = 0,
+    mirror_hash: ?u64 = null,
 
     pub fn init(alloc: std.mem.Allocator, root: *prism.Control, cfg: Config) !*WebApp {
         const self = try alloc.create(WebApp);
         errdefer alloc.destroy(self);
-        self.* = .{ .alloc = alloc, .session = undefined, .scale_bitmap = cfg.scale_bitmap and cfg.session.atlas == null };
+        self.* = .{
+            .alloc = alloc,
+            .session = undefined,
+            .scale_bitmap = cfg.scale_bitmap and cfg.session.atlas == null,
+            .mirror_sink = prism.SemanticMirror.init(alloc),
+            .mirror_on = cfg.mirror,
+        };
         var sc = cfg.session;
+        sc.arrows_to_control = true; // Tab moves focus here; a range input from a reader arrives as arrow keys
         if (sc.quit_requested == null) sc.quit_requested = &self.quit;
         self.session = try PixelSession.init(alloc, root, sc);
         return self;
@@ -116,6 +153,7 @@ pub const WebApp = struct {
         self.session.deinit();
         if (self.rgba.len > 0) self.alloc.free(self.rgba);
         if (self.sem_buf.len > 0) self.alloc.free(self.sem_buf);
+        self.mirror_sink.deinit();
         self.alloc.destroy(self);
     }
 
@@ -181,6 +219,7 @@ pub const WebApp = struct {
             .painted => {
                 self.toRgba();
                 flags.painted = true;
+                if (self.mirror_on and self.syncMirror()) flags.semantic = true;
             },
         }
         flags.text_focus = self.textFocused();
@@ -384,6 +423,93 @@ pub const WebApp = struct {
         }
         const n = wire.serialize(self.sem_buf);
         return self.sem_buf[0..n];
+    }
+
+    /// Rebuild the mirror stream under the session's caps and compare it with the last. True when the
+    /// generation moved. One projection walk; nothing marks a control semantically dirty, so none can forget.
+    fn syncMirror(self: *WebApp) bool {
+        const m = &self.mirror_sink;
+        m.ring = if (self.session.cfg.ring) |r| r.items else &.{};
+        switch (self.session.look) {
+            .native => {
+                m.cell_w = 1;
+                m.cell_h = 1;
+            },
+            .cell => {
+                const c = self.session.cellSize();
+                m.cell_w = c.w;
+                m.cell_h = c.h;
+            },
+        }
+        m.begin();
+        prism.semanticView(self.session.root, .{
+            .caps = self.session.cfg.caps,
+            .host_focused = self.session.host_focused,
+            .overlay = self.session.cfg.overlay,
+        }, m);
+        if (!m.finish(self.mirror_gen)) {
+            // Out of memory: serve nothing rather than half a tree, and rebuild at the next painted frame.
+            m.bytes.clearRetainingCapacity();
+            self.mirror_hash = null;
+            self.log(.warn, "prism_web: the accessibility mirror ran out of memory");
+            return false;
+        }
+        const h = m.hash();
+        if (self.mirror_hash) |old| if (old == h) return false;
+        self.mirror_hash = h;
+        self.mirror_gen +%= 1;
+        m.setGeneration(self.mirror_gen);
+        return true;
+    }
+
+    /// Switch the mirror. Turning it on repaints the surface, so the next painted frame builds and
+    /// announces it; turning it off frees the stream and no projection walk runs again.
+    pub fn a11y(self: *WebApp, on: bool) void {
+        if (!self.enter("a11y")) return;
+        defer self.leave();
+        if (on == self.mirror_on) return;
+        self.mirror_on = on;
+        self.mirror_hash = null;
+        if (on) {
+            self.session.repaintAll();
+        } else {
+            self.mirror_sink.bytes.clearAndFree(self.alloc);
+        }
+    }
+
+    /// The mirror stream (`mirror_sink.zig`), valid until the next frame; empty when the mirror is off or
+    /// no painted frame has built it yet.
+    pub fn mirror(self: *WebApp) []const u8 {
+        if (!self.enter("mirror")) return &.{};
+        defer self.leave();
+        if (!self.mirror_on or self.mirror_hash == null) return &.{};
+        return self.mirror_sink.slice();
+    }
+
+    /// The generation the last `mirror` stream carries.
+    pub fn generation(self: *const WebApp) u32 {
+        return self.mirror_gen;
+    }
+
+    /// An activation or a focus move from an assistive technology, by the key and generation the page read
+    /// in the mirror. The key is compared with the address of every node the session's caps may observe
+    /// (`resolveByKey`) and never dereferenced; a generation that is not the current one is refused. `verb`
+    /// is a `Verb` ordinal: `focus` moves the ring to the node when it is a member, any other runs
+    /// `invokeAction` under the caps a click at this surface runs under.
+    pub fn act(self: *WebApp, node_key: u64, verb: u32, gen: u32) ActResult {
+        if (!self.enter("act")) return .refused;
+        defer self.leave();
+        if (!self.mirror_on) return .off;
+        if (gen != self.mirror_gen) return .stale;
+        const v = std.enums.fromInt(prism.Verb, verb) orelse return .refused;
+        if (node_key > std.math.maxInt(usize)) return .unknown;
+        const node = prism.resolveByKey(self.session.root, self.session.cfg.overlay, self.session.cfg.caps, @intCast(node_key)) orelse return .unknown;
+        if (v == .focus) {
+            const ring = self.session.cfg.ring orelse return .refused;
+            return if (ring.focus(node)) .done else .refused;
+        }
+        prism.invokeAction(node, v, self.session.cfg.caps) catch return .refused;
+        return .done;
     }
 
     fn textFocused(self: *const WebApp) bool {
@@ -724,4 +850,277 @@ test "resize: a huge page-supplied dpr is clamped, never a trap" {
     defer app.deinit();
     try app.resize(16, 16, std.math.maxInt(u32));
     try testing.expectEqual(ps.max_font_scale * ps.font8x16_metrics.line_height, app.session.metrics.line_height);
+}
+
+// ── the accessibility mirror ─────────────────────────────────────────────────────────────────────
+
+const mirror_sink = prism.mirror_sink;
+
+/// The node of `key` in a mirror stream, or null.
+fn mirrorNode(bytes: []const u8, key: u64) ?mirror_sink.Open {
+    var rd = mirror_sink.Reader.init(bytes) orelse return null;
+    while (rd.next()) |r| switch (r) {
+        .open => |o| if (o.key == key) return o,
+        else => {},
+    };
+    return null;
+}
+
+test "mirror: a tree of 150 nodes arrives whole through the host (the wire stops at 64 events)" {
+    var rows: [150]prism.TextBlock = undefined;
+    var kids: [150]*prism.Control = undefined;
+    for (&rows, 0..) |*r, i| {
+        r.* = prism.TextBlock.init("row");
+        r.control.role = .label;
+        kids[i] = &r.control;
+    }
+    var root = prism.StackPanel.init(&kids);
+    const app = try WebApp.init(testing.allocator, &root.control, .{});
+    defer app.deinit();
+    try app.resize(160, 120, 1000);
+    try testing.expect(app.frame(0).semantic);
+    var rd = mirror_sink.Reader.init(app.mirror()).?;
+    try testing.expectEqual(@as(u32, 151), rd.node_count);
+    var opens: u32 = 0;
+    while (rd.next()) |r| {
+        if (r == .open) opens += 1;
+    }
+    try testing.expect(rd.ok);
+    try testing.expectEqual(@as(u32, 151), opens);
+}
+
+/// A header line, then a ScrollViewer over 20 rows of which row 10 is a Button, on a 20 x 8 cell surface.
+const ScrolledButton = struct {
+    rows: [20]prism.TextBlock = undefined,
+    btn: prism.Button = undefined,
+    kids: [20]*prism.Control = undefined,
+    inner: prism.StackPanel = undefined,
+    sv: prism.ScrollViewer = undefined,
+    head: prism.TextBlock = undefined,
+    top: [2]*prism.Control = undefined,
+    root: prism.StackPanel = undefined,
+    items: [1]*prism.Control = undefined,
+    ring: prism.FocusRing = undefined,
+    app: *WebApp = undefined,
+
+    fn init(self: *ScrolledButton) !void {
+        for (&self.rows, 0..) |*r, i| {
+            r.* = prism.TextBlock.init(" ");
+            self.kids[i] = &r.control;
+        }
+        self.btn = prism.Button.init("deep", &.{});
+        self.kids[10] = &self.btn.control;
+        self.inner = prism.StackPanel.init(&self.kids);
+        self.sv = prism.ScrollViewer.init(testing.allocator, &self.inner.control);
+        self.head = prism.TextBlock.init(" ");
+        self.top = .{ &self.head.control, &self.sv.control };
+        self.root = prism.StackPanel.init(&self.top);
+        self.items = .{&self.btn.control};
+        self.ring = prism.FocusRing.init(&self.items);
+        self.app = try WebApp.init(testing.allocator, &self.root.control, .{ .session = .{ .ring = &self.ring, .policy = .{ .override = .cell } } });
+        const cs = self.app.session.cellSize();
+        try self.app.resize(@intCast(20 * cs.w), @intCast(8 * cs.h), 0);
+        _ = self.app.frame(0);
+    }
+
+    fn deinit(self: *ScrolledButton) void {
+        self.app.deinit();
+        self.sv.deinit();
+    }
+};
+
+test "mirror: a Button in a scrolled viewer carries its shown rect in surface pixels; scrolled out, an empty one" {
+    var f: ScrolledButton = undefined;
+    try f.init();
+    defer f.deinit();
+    const key: u64 = @intFromPtr(&f.btn.control);
+    const cs = f.app.session.cellSize();
+    f.sv.setScroll(0, 8);
+    try testing.expect(f.app.frame(1).semantic);
+    const shown = prism.shownRect(&f.btn.control).?;
+    const n = mirrorNode(f.app.mirror(), key).?;
+    try testing.expectEqual(@as(u32, shown.y) * cs.h, n.rect.y);
+    try testing.expectEqual(@as(u32, shown.x) * cs.w, n.rect.x);
+    try testing.expectEqual(@as(u32, shown.w) * cs.w, n.rect.w);
+    try testing.expect(n.rect.y != @as(u32, f.btn.control.rect.y) * cs.h); // not the arranged place
+    f.sv.setScroll(0, 0);
+    try testing.expect(f.app.frame(2).semantic);
+    const gone = mirrorNode(f.app.mirror(), key).?; // still in the tree, in reading order
+    try testing.expectEqual(@as(u32, 0), gone.rect.w * gone.rect.h);
+}
+
+const Gen = struct {
+    var layer: prism.OverlayLayer = .{};
+    var pop: prism.Button = undefined;
+};
+
+test "mirror: the generation holds over an Image frame and a hover, and each of a label, a focus move and an overlay moves it once" {
+    var fx: Fixture = undefined;
+    Gen.layer = .{};
+    Gen.pop = prism.Button.init("POP", &.{});
+    try fx.setup(.{ .overlay = &Gen.layer });
+    defer fx.deinit();
+    const app = fx.app;
+    try testing.expect(app.frame(0).semantic);
+    const g0 = app.generation();
+    try testing.expect(g0 != 0);
+
+    // Only the Image repainted: a painted frame, the same stream.
+    fx.img.control.invalidate(.visual);
+    var f = app.frame(1);
+    try testing.expect(f.painted and !f.semantic);
+    try testing.expectEqual(g0, app.generation());
+    // Only a hover moved (over two controls in turn).
+    const b = fx.btn.control.rect;
+    _ = app.pointer(.move, b.x + 2, b.y + 2, .primary, .{}, .{});
+    f = app.frame(2);
+    try testing.expect(f.painted and !f.semantic);
+    const i = fx.img.control.rect;
+    _ = app.pointer(.move, i.x + 2, i.y + 2, .primary, .{}, .{});
+    f = app.frame(3);
+    try testing.expect(f.painted and !f.semantic);
+    try testing.expectEqual(g0, app.generation());
+
+    // A changed label.
+    fx.btn.control.name = "renamed";
+    fx.btn.control.invalidate(.visual);
+    try testing.expect(app.frame(4).semantic);
+    try testing.expectEqual(g0 + 1, app.generation());
+    // A moved focus.
+    _ = fx.ring.focus(&fx.btn.control);
+    try testing.expect(app.frame(5).semantic);
+    try testing.expectEqual(g0 + 2, app.generation());
+    // An opened overlay.
+    _ = try Gen.layer.push(&Gen.pop.control, .{ .x = 4, .y = 4, .w = 64, .h = 32 }, null);
+    try testing.expect(app.frame(6).semantic);
+    try testing.expectEqual(g0 + 3, app.generation());
+    // Nothing else moved.
+    fx.img.control.invalidate(.visual);
+    _ = app.frame(7);
+    try testing.expectEqual(g0 + 3, app.generation());
+}
+
+var act_runs: u32 = 0;
+fn actHandler(_: *prism.Control, _: ?*anyopaque) void {
+    act_runs += 1;
+}
+
+const act_cap: prism.Cap = 7;
+
+test "act: a held cap runs the handler once; an unheld one, a stale generation and an unknown key run nothing" {
+    var btn = prism.Button.init("go", &.{.{ .verb = .invoke, .cap = act_cap, .handler = actHandler }});
+    var kids = [_]*prism.Control{&btn.control};
+    var root = prism.StackPanel.init(&kids);
+    var ring = prism.FocusRing.init(&kids);
+    const key: u64 = @intFromPtr(&btn.control);
+
+    // Holds the cap.
+    const held = [_]prism.Cap{act_cap};
+    const a = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring, .caps = .{ .held = &held } } });
+    defer a.deinit();
+    try a.resize(160, 120, 1000);
+    _ = a.frame(0);
+    const g = a.generation();
+    act_runs = 0;
+    try testing.expectEqual(ActResult.done, a.act(key, @intFromEnum(prism.Verb.invoke), g));
+    try testing.expectEqual(@as(u32, 1), act_runs);
+    // A stale generation, an unknown key (never dereferenced: wild addresses), a bad verb.
+    try testing.expectEqual(ActResult.stale, a.act(key, @intFromEnum(prism.Verb.invoke), g -% 1));
+    try testing.expectEqual(ActResult.unknown, a.act(0xDEAD_BEEF, @intFromEnum(prism.Verb.invoke), g));
+    try testing.expectEqual(ActResult.unknown, a.act(std.math.maxInt(u64), @intFromEnum(prism.Verb.invoke), g));
+    try testing.expectEqual(ActResult.refused, a.act(key, 99, g));
+    try testing.expectEqual(@as(u32, 1), act_runs);
+    // A verb the node does not offer.
+    try testing.expectEqual(ActResult.refused, a.act(key, @intFromEnum(prism.Verb.toggle), g));
+
+    // Does not hold it: the verb is not in the mirror and `act` is refused however the page got the key.
+    var ring2 = prism.FocusRing.init(&kids);
+    const b = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring2 } });
+    defer b.deinit();
+    try b.resize(160, 120, 1000);
+    _ = b.frame(0);
+    try testing.expect(!mirrorNode(b.mirror(), key).?.has(.invoke));
+    try testing.expectEqual(ActResult.refused, b.act(key, @intFromEnum(prism.Verb.invoke), b.generation()));
+    try testing.expectEqual(@as(u32, 1), act_runs);
+}
+
+test "act: focus moves the ring to a member and refuses a non-member; with the mirror off nothing is acted" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    const app = fx.app;
+    _ = app.frame(0);
+    const g = app.generation();
+    const focus: u32 = @intFromEnum(prism.Verb.focus);
+    try testing.expectEqual(ActResult.done, app.act(@intFromPtr(&fx.btn.control), focus, g));
+    try testing.expect(fx.ring.focused().? == &fx.btn.control);
+    try testing.expectEqual(ActResult.refused, app.act(@intFromPtr(&fx.stack.control), focus, g)); // not a member
+    try testing.expect(fx.ring.focused().? == &fx.btn.control);
+    app.a11y(false);
+    try testing.expectEqual(ActResult.off, app.act(@intFromPtr(&fx.ti.control), focus, g));
+    try testing.expectEqual(@as(usize, 0), app.mirror().len);
+    try testing.expect(fx.ring.focused().? == &fx.btn.control);
+}
+
+test "mirror: a node behind an unheld observe_cap contributes no byte of its name; the holder reads it" {
+    const secret: prism.Cap = 9;
+    var open_label = prism.TextBlock.init("visible-name");
+    open_label.control.role = .label;
+    open_label.control.name = "visible-name";
+    var hidden = prism.TextBlock.init("x");
+    hidden.control.role = .label;
+    hidden.control.name = "classified-name";
+    hidden.control.observe_cap = secret;
+    var kids = [_]*prism.Control{ &open_label.control, &hidden.control };
+    var root = prism.StackPanel.init(&kids);
+
+    const a = try WebApp.init(testing.allocator, &root.control, .{});
+    defer a.deinit();
+    try a.resize(160, 120, 1000);
+    _ = a.frame(0);
+    try testing.expect(std.mem.indexOf(u8, a.mirror(), "visible-name") != null);
+    try testing.expect(std.mem.indexOf(u8, a.mirror(), "classified") == null);
+    try testing.expect(mirrorNode(a.mirror(), @intFromPtr(&hidden.control)) == null);
+
+    const held = [_]prism.Cap{secret};
+    const b = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .caps = .{ .held = &held } } });
+    defer b.deinit();
+    try b.resize(160, 120, 1000);
+    _ = b.frame(0);
+    try testing.expect(std.mem.indexOf(u8, b.mirror(), "classified-name") != null);
+}
+
+test "mirror: off runs no projection walk and answers nothing; turning it on announces the stream at the next frame" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    const app = fx.app;
+    app.a11y(false);
+    var f = app.frame(0);
+    try testing.expect(f.painted and !f.semantic);
+    try testing.expectEqual(@as(u32, 0), app.generation());
+    try testing.expectEqual(@as(usize, 0), app.mirror().len);
+    app.a11y(true);
+    f = app.frame(1);
+    try testing.expect(f.painted and f.semantic);
+    try testing.expect(app.mirror().len > 0);
+}
+
+test "translated: an arrow steps the focused Slider; one a Button declines still moves focus" {
+    var sl = prism.Slider.initNamed("level", 0, 100, 5, 0);
+    var btn = prism.Button.init("go", &.{});
+    var items = [_]*prism.Control{ &sl.control, &btn.control };
+    var root = prism.StackPanel.init(&items);
+    var ring = prism.FocusRing.init(&items);
+    const app = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring } });
+    defer app.deinit();
+    try app.resize(160, 120, 1000);
+    _ = app.frame(0);
+    try testing.expectEqual(Translated.handled, app.translated(0xF005)); // Right
+    try testing.expectEqual(@as(f32, 5), sl.value);
+    try testing.expect(ring.focused().? == &sl.control);
+    _ = ring.focus(&btn.control);
+    try testing.expectEqual(Translated.handled, app.translated(0xF005));
+    try testing.expect(ring.focused().? == &sl.control); // the Button declined: focus moved on (wrapped)
+    try testing.expectEqual(@as(f32, 5), sl.value);
 }

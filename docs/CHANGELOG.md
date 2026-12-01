@@ -10,6 +10,38 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **The browser host's accessibility mirror** (01M8QSBEC, `accessibility-web.md`). `semantic/mirror_sink.zig`'s
+  `SemanticMirror` is a fourth sink on `semanticView` (the walk tells a sink that declares `at` which node an
+  `open` or `tomb` is for): allocator-backed and unbounded, per node the control's address as key, role, a
+  fixed wire code for the `WidgetKind`, state without `hovered`, ring and text flags, the shown rect in
+  surface pixels (`core.shownRect`, times the cell in the cell look, empty when clipped), the cap-attenuated
+  verbs, name, value, typed value and numeric value, behind a versioned header carrying a generation, with a
+  `Reader`. `resolveByKey` runs `projectForest` and compares the key with each emitted address, never
+  dereferencing it. `WebApp` rebuilds and hashes the stream on every painted frame while the mirror is on; a
+  changed hash bumps the generation and sets `FrameFlags.semantic`; `act(key, verb, generation)` refuses a
+  stale generation or unknown key, runs `invokeAction` under `cfg.caps`, or `FocusRing.focus` for `focus`.
+  Exports `prism_web_mirror`, `prism_web_act`, `prism_web_a11y`; ABI 4. `prism_web.js`'s `mount` takes
+  `a11y` (on unless `"off"`, `{ label }`): a fixed, `pointer-events: none` container of nested keyed
+  elements (reused by key and mapped role, written only where they differ, moved by a longest-run diff, a
+  role change replaces and restores focus), the ARIA role table, native `<input type=range>` for sliders and
+  scrollbars, `click` as `act`, a foreign `focus` as `act(focus)`, key listeners on the container, the canvas
+  `aria-hidden`, and the one input element standing for a focused text control (named and holding its value).
+  To make arrows reach a Slider or a caret, `PixelSession.Config.arrows_to_control` (on in the browser host)
+  offers an arrow key to the focused control before the ring moves; a control that declines it still moves
+  focus. `web_demo` names its input and rows. Proofs: a 150-node tree arrives whole; a Button in a scrolled
+  viewer carries its shown rect and an empty one scrolled out; an Image frame and a hover keep the
+  generation while a label, a focus move and an opened overlay each bump it once; a held cap runs the handler
+  once and an unheld cap, a stale generation and a wild key run nothing; an unheld `observe_cap` leaks no
+  byte of the name; on both wasm tags the Pause button is a `role=button` element whose box is `focusRect`,
+  a `click` toggles it, a counter's element is reused with new text, Tab and a foreign `focus` move
+  `activeElement` and the ring, the stand-in input carries the TextInput's name and value, a range input
+  moves the Slider, `a11y: "off"` creates nothing and never reads the mirror; the keyed diff on hand-made
+  streams. Sabotages that each reddened its proof: the sink bounded at 64, a constant hash, no generation
+  check, the key dereferenced, projecting with every cap. Bench (`tools/web-bench.mjs`, Node 20, the gallery
+  at 1920x1080, the Image repainting every frame, nine alternating runs): `frame()` median 0.875 ms off,
+  0.888 ms on (+1.5%) at ReleaseFast, 0.833 ms off, 0.844 ms on (+1.3%) at ReleaseSmall, so the 5% rule keeps
+  the default on. A headless Chromium DOM dump shows the overlay built at the right CSS boxes
+  (`scripts/web-shot.sh` still passes). Not observed: any screen reader (`01M8QSBED`).
 - **The hosted terminal takes the mouse, opt-in** (01M8QSBE8, `pointer-model.md` item 8).
   `enix_term.Decoder{ .mouse = true }` decodes SGR 1006 reports (`CSI < b ; x ; y M|m`) into a `.pointer`
   result: press, drag (the motion bit), release, the four wheel buttons as one line each, modifier bits as
