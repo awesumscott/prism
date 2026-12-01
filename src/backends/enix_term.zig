@@ -305,8 +305,8 @@ pub const WinMouseState = struct { held: u3 = 0 };
 /// Translate one console mouse record into the SGR report the decoder reads, so the Windows console
 /// feeds the same `Decoder` a POSIX terminal does and no second mouse path exists. Returns the report in
 /// `out`, or an empty slice for a record with none (buttonless motion: a terminal reports none either, and
-/// the hover rule of `PointerRouter.buttonless_motion` is the same on both). One report per record.
-pub fn winMouseReport(st: *WinMouseState, m: WinMouse, out: *[32]u8) []const u8 {
+/// the hover rule of `PointerRouter.buttonless_motion` is the same on both). One report per CHANGED button (a coalesced record such as L|R -> 0 reports each), or the one wheel/drag report.
+pub fn winMouseReport(st: *WinMouseState, m: WinMouse, out: *[win_mouse_report_max]u8) []const u8 {
     const moved: u32 = 0x1;
     const wheeled: u32 = 0x4;
     const hwheeled: u32 = 0x8;
@@ -316,35 +316,46 @@ pub fn winMouseReport(st: *WinMouseState, m: WinMouse, out: *[32]u8) []const u8 
     if (m.ctrl & 0xC != 0) mods |= 16; // RIGHT_CTRL_PRESSED | LEFT_CTRL_PRESSED
     const col: i32 = @max(m.x, 0) + 1;
     const row: i32 = @max(m.y, 0) + 1;
-    var code: u32 = 0;
-    var final: u8 = 'M';
+    var len: usize = 0;
     if (m.flags & (wheeled | hwheeled) != 0) {
         // The signed delta is the high word of dwButtonState; positive is forward / right.
         const delta: i16 = @bitCast(@as(u16, @truncate(m.buttons >> 16)));
         if (delta == 0) return out[0..0];
         const away = delta > 0;
-        code = if (m.flags & wheeled != 0) (if (away) 64 else 65) else (if (away) 67 else 66);
-    } else {
-        // dwButtonState bit 0 is the primary, 1 the secondary (rightmost), 2 the middle (second from left).
-        const now: u3 = @truncate(m.buttons & 7);
-        const pressed = now & ~st.held;
-        const released = st.held & ~now;
-        // SGR numbers them primary 0, middle 1, secondary 2.
-        const sgr = [3]u32{ 0, 2, 1 }; // by bit index
-        if (pressed != 0) {
-            const bit = @ctz(pressed);
-            code = sgr[bit];
-            st.held |= @as(u3, 1) << @intCast(bit);
-        } else if (released != 0) {
-            const bit = @ctz(released);
-            code = sgr[bit];
-            final = 'm';
-            st.held &= ~(@as(u3, 1) << @intCast(bit));
-        } else if (m.flags & moved != 0 and st.held != 0) {
-            code = sgr[@ctz(st.held)] | 32; // a drag
-        } else return out[0..0];
+        const code: u32 = if (m.flags & wheeled != 0) (if (away) 64 else 65) else (if (away) 67 else 66);
+        return appendWinReport(out, &len, code | mods, col, row, 'M');
     }
-    return std.fmt.bufPrint(out, "\x1b[<{d};{d};{d}{c}", .{ code | mods, col, row, final }) catch out[0..0];
+    // dwButtonState bit 0 is the primary, 1 the secondary (rightmost), 2 the middle (second from left).
+    // SGR numbers them primary 0, middle 1, secondary 2.
+    const sgr = [3]u32{ 0, 2, 1 }; // by bit index
+    const now: u3 = @truncate(m.buttons & 7);
+    const pressed = now & ~st.held;
+    const released = st.held & ~now;
+    // A coalesced record can change several buttons at once (L|R -> 0): one report per changed button, or
+    // the ones left over stay held in the router until some later click.
+    var bit: u2 = 0;
+    while (bit < 3) : (bit += 1) {
+        if (pressed & (@as(u3, 1) << bit) != 0) _ = appendWinReport(out, &len, sgr[bit] | mods, col, row, 'M');
+    }
+    bit = 0;
+    while (bit < 3) : (bit += 1) {
+        if (released & (@as(u3, 1) << bit) != 0) _ = appendWinReport(out, &len, sgr[bit] | mods, col, row, 'm');
+    }
+    st.held = now;
+    if (len != 0) return out[0..len];
+    if (m.flags & moved != 0 and st.held != 0) {
+        return appendWinReport(out, &len, (sgr[@ctz(st.held)] | 32) | mods, col, row, 'M'); // a drag
+    }
+    return out[0..0];
+}
+
+/// The most bytes `winMouseReport` writes for one record: up to three press and three release reports.
+pub const win_mouse_report_max = 96;
+
+fn appendWinReport(out: *[win_mouse_report_max]u8, len: *usize, code: u32, col: i32, row: i32, final: u8) []const u8 {
+    const w = std.fmt.bufPrint(out[len.*..], "\x1b[<{d};{d};{d}{c}", .{ code, col, row, final }) catch return out[0..len.*];
+    len.* += w.len;
+    return out[0..len.*];
 }
 
 /// U+FFFD, what a malformed UTF-8 sequence decodes to.
@@ -642,7 +653,7 @@ test "Decoder: ESC ESC yields Escape and keeps the second ESC to open the next s
 
 test "winMouseReport: press, drag, release, wheel and modifiers become the SGR reports the decoder reads; buttonless motion is none" {
     var st = WinMouseState{};
-    var buf: [32]u8 = undefined;
+    var buf: [win_mouse_report_max]u8 = undefined;
     const L: u32 = 0x1;
     try testing.expectEqualStrings("\x1b[<0;5;3M", winMouseReport(&st, .{ .x = 4, .y = 2, .buttons = L, .flags = 0, .ctrl = 0 }, &buf));
     try testing.expectEqualStrings("\x1b[<32;6;3M", winMouseReport(&st, .{ .x = 5, .y = 2, .buttons = L, .flags = 1, .ctrl = 0 }, &buf));
@@ -666,4 +677,19 @@ test "winMouseReport: press, drag, release, wheel and modifiers become the SGR r
     for (rep) |b| last = d.feed(b);
     try testing.expectEqual(@as(i32, 3), last.pointer.down.x);
     try testing.expectEqual(@as(i32, 1), last.pointer.down.y);
+}
+
+test "winMouseReport: a coalesced record that changes several buttons reports every one, so none is left held" {
+    var st = WinMouseState{};
+    var buf: [win_mouse_report_max]u8 = undefined;
+    // Left and right pressed in ONE record: a press report for each (primary 0, secondary 2).
+    try testing.expectEqualStrings("\x1b[<0;2;2M\x1b[<2;2;2M", winMouseReport(&st, .{ .x = 1, .y = 1, .buttons = 0x3, .flags = 0, .ctrl = 0 }, &buf));
+    // Both released in one record (L|R -> 0): a release report for each, and the state is clear again.
+    try testing.expectEqualStrings("\x1b[<0;2;2m\x1b[<2;2;2m", winMouseReport(&st, .{ .x = 1, .y = 1, .buttons = 0, .flags = 0, .ctrl = 0 }, &buf));
+    try testing.expectEqual(@as(usize, 0), winMouseReport(&st, .{ .x = 3, .y = 1, .buttons = 0, .flags = 1, .ctrl = 0 }, &buf).len);
+    // One released while another is pressed in the same record: the release first would leave nothing
+    // held; both appear, press and release of different buttons.
+    _ = winMouseReport(&st, .{ .x = 0, .y = 0, .buttons = 0x1, .flags = 0, .ctrl = 0 }, &buf);
+    try testing.expectEqualStrings("\x1b[<2;1;1M\x1b[<0;1;1m", winMouseReport(&st, .{ .x = 0, .y = 0, .buttons = 0x2, .flags = 0, .ctrl = 0 }, &buf));
+    try testing.expectEqualStrings("\x1b[<2;1;1m", winMouseReport(&st, .{ .x = 0, .y = 0, .buttons = 0, .flags = 0, .ctrl = 0 }, &buf));
 }

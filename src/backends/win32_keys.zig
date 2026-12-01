@@ -104,6 +104,46 @@ pub fn passesToTranslate(consumed: bool) bool {
     return !consumed;
 }
 
+pub const WM_KEYDOWN: u32 = 0x0100;
+pub const WM_KEYUP: u32 = 0x0101;
+pub const WM_SYSKEYDOWN: u32 = 0x0104;
+pub const WM_SYSKEYUP: u32 = 0x0105;
+pub const VK_PRIOR: usize = 0x21; // PgUp
+pub const VK_NEXT: usize = 0x22; // PgDn
+
+/// Whether a key message is a physical-key EDGE the top-level window routes, and which: true = a down, false = an up,
+/// null = not routed. A key released while Alt is held arrives as `WM_SYSKEYUP`, not `WM_KEYUP`, so the up must be routed
+/// too or a consumer whose key was consumed on its down (before Alt) is never told it ended. An up is safe to route
+/// blindly: the pairing table drops an up it never recorded (so the Alt key's own up is unconsumed and the system's menu
+/// activation on Alt release still runs). `WM_SYSKEYDOWN` is NOT routed: an Alt chord belongs to the system (menu
+/// mnemonics, Alt-F4), and routing it would let a control swallow those.
+pub fn edgeOf(msg: u32) ?bool {
+    return switch (msg) {
+        WM_KEYDOWN => true,
+        WM_KEYUP, WM_SYSKEYUP => false,
+        else => null,
+    };
+}
+
+pub const Outcome = enum { swallow, pass };
+
+/// What the message pump does with one key message, in ORDER: first the physical-key edge for a message aimed at the
+/// top-level window itself (`to_top_level`), then the PgUp/PgDn log-paging fallback. The edge goes first so a focused
+/// edge consumer (a cell composite, an owner-draw island) sees PgUp/PgDn and its consumed edge wins; an unconsumed one
+/// falls through to the follow-tail textarea paging. `ctx` supplies `edge(is_down, lparam) bool` (consumed) and
+/// `pageLog(up: bool) bool` (a log was paged). Anything swallowed is neither translated nor dispatched.
+pub fn dispatch(ctx: anytype, msg: u32, wparam: usize, lparam: isize, to_top_level: bool) Outcome {
+    if (to_top_level) {
+        if (edgeOf(msg)) |is_down| {
+            if (!passesToTranslate(ctx.edge(is_down, lparam))) return .swallow;
+        }
+    }
+    if (msg == WM_KEYDOWN and (wparam == VK_PRIOR or wparam == VK_NEXT)) {
+        if (ctx.pageLog(wparam == VK_PRIOR)) return .swallow;
+    }
+    return .pass;
+}
+
 pub fn edge(d: Decoded, mods: prism.Mods) KeyEdge {
     return .{ .key = d.key, .action = d.action, .mods = mods };
 }
@@ -168,4 +208,71 @@ test "edge: the decoded key and action carry the modifiers through" {
     try testing.expectEqual(prism.Key.tab, e.key);
     try testing.expect(e.mods.shift and !e.mods.ctrl);
     try testing.expect(!e.synthetic);
+}
+
+const FakeCtx = struct {
+    consume_edge: bool = false,
+    page_ok: bool = true,
+    edges: u32 = 0,
+    ups: u32 = 0,
+    pages: u32 = 0,
+    order: [4]u8 = .{ 0, 0, 0, 0 },
+    n: usize = 0,
+
+    fn edge(self: *FakeCtx, is_down: bool, _: isize) bool {
+        self.edges += 1;
+        if (!is_down) self.ups += 1;
+        self.order[self.n] = 'e';
+        self.n += 1;
+        return self.consume_edge;
+    }
+
+    fn pageLog(self: *FakeCtx, _: bool) bool {
+        self.pages += 1;
+        self.order[self.n] = 'p';
+        self.n += 1;
+        return self.page_ok;
+    }
+};
+
+test "edgeOf: WM_SYSKEYUP is an up edge (a key released under Alt); WM_SYSKEYDOWN is the system's, not routed" {
+    try testing.expectEqual(@as(?bool, true), edgeOf(WM_KEYDOWN));
+    try testing.expectEqual(@as(?bool, false), edgeOf(WM_KEYUP));
+    try testing.expectEqual(@as(?bool, false), edgeOf(WM_SYSKEYUP));
+    try testing.expectEqual(@as(?bool, null), edgeOf(WM_SYSKEYDOWN));
+    try testing.expectEqual(@as(?bool, null), edgeOf(0x0102)); // WM_CHAR
+}
+
+test "dispatch: a WM_SYSKEYUP reaches the edge router as an up, and is swallowed only when a consumer took it" {
+    var c = FakeCtx{};
+    try testing.expectEqual(Outcome.pass, dispatch(&c, WM_SYSKEYUP, 0x41, 0x001E_0001, true));
+    try testing.expectEqual(@as(u32, 1), c.ups); // delivered as an up
+    c.consume_edge = true;
+    try testing.expectEqual(Outcome.swallow, dispatch(&c, WM_SYSKEYUP, 0x41, 0x001E_0001, true));
+    // The opposite: an Alt chord's DOWN never reaches the router, so the system keeps it.
+    var d = FakeCtx{ .consume_edge = true };
+    try testing.expectEqual(Outcome.pass, dispatch(&d, WM_SYSKEYDOWN, 0x41, 0x001E_0001, true));
+    try testing.expectEqual(@as(u32, 0), d.edges);
+    // A key aimed at a native child (not the top-level window) is not routed either.
+    try testing.expectEqual(Outcome.pass, dispatch(&d, WM_KEYUP, 0x41, 0x001E_0001, false));
+    try testing.expectEqual(@as(u32, 0), d.edges);
+}
+
+test "dispatch: PgUp/PgDn go to the key-edge consumer FIRST; only an unconsumed one pages the log" {
+    var taken = FakeCtx{ .consume_edge = true };
+    try testing.expectEqual(Outcome.swallow, dispatch(&taken, WM_KEYDOWN, VK_NEXT, 0x0151_0001, true));
+    try testing.expectEqual(@as(u32, 1), taken.edges);
+    try testing.expectEqual(@as(u32, 0), taken.pages); // the consumed edge won; the log did not page
+    var free = FakeCtx{};
+    try testing.expectEqual(Outcome.swallow, dispatch(&free, WM_KEYDOWN, VK_PRIOR, 0x0149_0001, true));
+    try testing.expectEqualSlices(u8, "ep", free.order[0..2]); // edge asked first, then the log
+    try testing.expectEqual(@as(u32, 1), free.pages);
+    // No log to page: the key passes on (translated, dispatched) as before.
+    var nolog = FakeCtx{ .page_ok = false };
+    try testing.expectEqual(Outcome.pass, dispatch(&nolog, WM_KEYDOWN, VK_NEXT, 0x0151_0001, true));
+    // Aimed at a focused textarea (not the top level): no edge, just the log paging.
+    var ta = FakeCtx{};
+    try testing.expectEqual(Outcome.swallow, dispatch(&ta, WM_KEYDOWN, VK_NEXT, 0x0151_0001, false));
+    try testing.expectEqual(@as(u32, 0), ta.edges);
+    try testing.expectEqual(@as(u32, 1), ta.pages);
 }

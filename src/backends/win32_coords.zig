@@ -225,6 +225,34 @@ pub fn routeIsland(
     return router.input(.{ .root = composite, .ring = ring }, islandInput(in, font));
 }
 
+/// What the host window's own router does with a pointer input whose point may lie in an owner-draw island's
+/// slot (`Window.onPointer`): `.decline` hands the message back to `DefWindowProc`, `.route` is the input to
+/// feed the router (possibly rewritten).
+pub const HostRoute = union(enum) { decline, route: prism.PointerInput };
+
+/// Decide a button or move message for the host router. A host-tree router must never hit-test inside an island's slot
+/// (the descendants are in cells), so with no capture a DOWN there is declined (the island's HWND takes its own) and a MOVE
+/// there is a leave. An UP there is different: a press that began on the host area leaves the router holding a button
+/// (and the top level holding the OS capture), so the up that lands over an island must still reach the router, as an up it
+/// did not see happen (`missed`: it clears the buttons and the pending click without completing one, since the point is
+/// not a host-space point to click at), or the buttons stay held and every island stays dead until a full host click.
+/// `capture_held` is the router's capture, `buttons_held` its button mask. Anything off a slot, or while a control
+/// holds capture (its drag follows the pointer anywhere), routes as it came.
+pub fn hostRoute(root: *Control, in: prism.PointerInput, capture_held: bool, buttons_held: bool) HostRoute {
+    switch (in) {
+        .move => |s| if (!capture_held and inIslandSlot(root, s.x, s.y)) return .{ .route = .leave },
+        .down => |s| if (!capture_held and inIslandSlot(root, s.x, s.y)) return .decline,
+        .up => |s| if (!capture_held and inIslandSlot(root, s.x, s.y)) {
+            if (!buttons_held) return .decline; // nothing was pressed on the host: not ours
+            var missed = s;
+            missed.missed = true;
+            return .{ .route = .{ .up = missed } };
+        },
+        else => {},
+    }
+    return .{ .route = in };
+}
+
 /// Is the host point inside an island's slot? A host-tree router must not hit-test there: the island's
 /// descendants are laid out in cells, which a host point must never be compared against (`windowClick`).
 pub fn inIslandSlot(root: *Control, x: i32, y: i32) bool {
@@ -517,4 +545,52 @@ test "releaseIsland: focus loss takes the island's hover away; a move hovers the
     try testing.expect(!f.x.control.sem_state.hovered);
     releaseIsland(&f.card.control, g, &router, null);
     try testing.expect(!f.y.control.sem_state.hovered);
+}
+
+/// Feed the host router as `Window.onPointer` does: through `hostRoute`, then (when routed) `router.input`.
+fn hostFeed(f: *Fixture, router: *prism.PointerRouter, in: prism.PointerInput) ?prism.PointerResult {
+    return switch (hostRoute(&f.root.control, in, router.capture != null, router.buttons.any())) {
+        .decline => null,
+        .route => |r| router.input(.{ .root = &f.root.control }, r),
+    };
+}
+
+test "hostRoute: a press on the host area released over an island slot ends the press (buttons and capture released), clicks nothing" {
+    var f: Fixture = undefined;
+    f.init();
+    const slot = f.card.control.rect;
+    const br = f.below.control.rect;
+    var router = prism.PointerRouter{};
+    resetInvokes();
+    _ = hostFeed(&f, &router, .{ .down = .{ .x = br.x + 2, .y = br.y + 2 } }).?;
+    try testing.expect(router.buttons.any()); // the host area holds a press: the window would SetCapture
+    // The release lands over the island (the top level holds capture, so the message arrives here).
+    const up = hostFeed(&f, &router, .{ .up = .{ .x = slot.x + 2, .y = slot.y + 2 } });
+    try testing.expect(up != null); // routed, not declined
+    try testing.expect(!router.buttons.any()); // so the window's settleCapture sees "not wanted" and releases
+    try testing.expect(router.capture == null);
+    try testing.expectEqual(@as(u32, 0), invoke_count); // missed: no click completes at a cell-space point
+    // The router is usable again: a full host click now fires.
+    _ = hostFeed(&f, &router, .{ .down = .{ .x = br.x + 2, .y = br.y + 2 } }).?;
+    _ = hostFeed(&f, &router, .{ .up = .{ .x = br.x + 2, .y = br.y + 2 } }).?;
+    try testing.expectEqual(@as(u32, 1), invoke_count);
+}
+
+test "hostRoute: with nothing held an up in a slot is declined; a down in a slot is declined; a move there is a leave; a captured drag routes anywhere" {
+    var f: Fixture = undefined;
+    f.init();
+    const slot = f.card.control.rect;
+    const here: prism.PointerSample = .{ .x = slot.x + 2, .y = slot.y + 2 };
+    try testing.expect(hostRoute(&f.root.control, .{ .up = here }, false, false) == .decline);
+    try testing.expect(hostRoute(&f.root.control, .{ .down = here }, false, false) == .decline);
+    try testing.expect(hostRoute(&f.root.control, .{ .down = here }, false, true) == .decline); // a second button over a slot: no wrong-space hit-test
+    try testing.expect(hostRoute(&f.root.control, .{ .move = here }, false, false).route == .leave);
+    // A control holds capture: its drag, up and move follow the pointer over the slot unchanged.
+    try testing.expect(hostRoute(&f.root.control, .{ .up = here }, true, true).route == .up);
+    try testing.expect(!hostRoute(&f.root.control, .{ .up = here }, true, true).route.up.missed);
+    try testing.expect(hostRoute(&f.root.control, .{ .move = here }, true, true).route == .move);
+    // Off a slot, an up is as it came (not rewritten to missed).
+    const br = f.below.control.rect;
+    const r = hostRoute(&f.root.control, .{ .up = .{ .x = br.x + 1, .y = br.y + 1 } }, false, true).route;
+    try testing.expect(!r.up.missed);
 }

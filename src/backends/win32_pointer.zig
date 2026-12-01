@@ -140,6 +140,17 @@ pub fn captureAction(want: bool, have: bool) CaptureAction {
     return .none;
 }
 
+/// Whether an owner-draw island repaints (and the model is pushed) after a routed message: when the router consumed it or
+/// moved the hover, and on every press edge (a down, an up, a cancel can change what is drawn without either flag). A plain
+/// move over a control that neither takes it nor changes the hover repaints nothing: a mouse move arrives at the pointer rate.
+pub fn islandRepaint(in: prism.PointerInput, consumed: bool, hover_changed: bool) bool {
+    if (consumed or hover_changed) return true;
+    return switch (in) {
+        .down, .up, .cancel => true,
+        else => false,
+    };
+}
+
 /// The wheel as a control sees it, with Shift turning a vertical wheel horizontal as the router does. For a
 /// native host (the `.scrollviewer` child window) that scrolls through `Control.on_wheel` directly.
 pub fn wheelEvent(w: prism.WheelSample) prism.WheelEvent {
@@ -290,4 +301,19 @@ test "wheelEvent: Shift turns a vertical wheel horizontal; with a dx already it 
     try testing.expectEqual(@as(i32, 360), both.dy);
     const plain = wheelEvent(.{ .x = 0, .y = 0, .dy = 360 });
     try testing.expectEqual(@as(i32, 360), plain.dy);
+}
+
+test "islandRepaint: a move or wheel that changed nothing repaints nothing; consumption, hover and press edges do" {
+    const m: prism.PointerInput = .{ .move = .{ .x = 1, .y = 1 } };
+    const w: prism.PointerInput = .{ .wheel = .{ .x = 1, .y = 1, .dy = 120 } };
+    const d: prism.PointerInput = .{ .down = .{ .x = 1, .y = 1 } };
+    try testing.expect(!islandRepaint(m, false, false));
+    try testing.expect(!islandRepaint(w, false, false));
+    try testing.expect(!islandRepaint(.leave, false, false));
+    try testing.expect(islandRepaint(m, true, false));
+    try testing.expect(islandRepaint(m, false, true));
+    try testing.expect(islandRepaint(w, true, false));
+    try testing.expect(islandRepaint(d, false, false));
+    try testing.expect(islandRepaint(.{ .up = .{ .x = 1, .y = 1 } }, false, false));
+    try testing.expect(islandRepaint(.cancel, false, false));
 }

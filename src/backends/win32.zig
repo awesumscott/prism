@@ -3858,7 +3858,6 @@ pub const Window = struct {
     fn onPointer(self: *Window, msg: UINT, wparam: WPARAM, lparam: LPARAM) bool {
         const root = self.root orelse return false;
         var in = ptr.decode(.host_px, msg, wparam, lparam, pointerCtx(self.hwnd, msg)) orelse return false;
-        var to_leave = false;
         switch (in) {
             .wheel => |w| {
                 if (self.wheel_bubbling) return false; // an island or scroll host already took its turn at this one
@@ -3873,11 +3872,15 @@ pub const Window = struct {
                     return false;
                 }
             },
-            .move => |s| to_leave = self.pointer.capture == null and coords.inIslandSlot(root, s.x, s.y),
-            .down, .up => |s| if (self.pointer.capture == null and coords.inIslandSlot(root, s.x, s.y)) return false,
             else => {},
         }
-        if (to_leave) in = .leave;
+        // A point in an island's slot is never hit-tested in the host tree (`coords.hostRoute`): a down there is the island's, a
+        // move there a leave, and an up there that ends a press begun on the host area still reaches the router (as a missed up),
+        // or the router and the OS capture would stay held with every island dead.
+        switch (coords.hostRoute(root, in, self.pointer.capture != null, self.pointer.buttons.any())) {
+            .decline => return false,
+            .route => |r| in = r,
+        }
         trackLeave(self.hwnd, &self.track, in);
         // Light-dismiss FIRST (§3a item 4): a non-activating overlay surface never fires `WA_INACTIVE`, so a click that misses every
         // open entry is what closes it — through the layer, never by hiding a window whose entry stays open.
@@ -3904,7 +3907,7 @@ pub const Window = struct {
         const res = coords.routeIsland(d.control, grid, font, &d.router, self.focus_ring, in);
         settleCapture(hwnd, res.captured or d.router.buttons.any());
         const wheel = in == .wheel;
-        if (!wheel or res.consumed or res.hover_changed) {
+        if (ptr.islandRepaint(in, res.consumed, res.hover_changed)) {
             _ = InvalidateRect(hwnd, null, 1);
             self.sync();
         }
@@ -4937,6 +4940,29 @@ pub const Window = struct {
     /// Run the standard message loop until the window is closed (WM_QUIT). Blocks. If a menu accelerator table was built
     /// (`setMenu` with mnemonic-bearing commands), `TranslateAcceleratorW` runs first so an Alt-<letter> becomes the command's
     /// WM_COMMAND before normal translate/dispatch.
+    /// `keys.dispatch`'s context: the two things the pump can do with a key message.
+    const KeyPump = struct {
+        win: *Window,
+        msg_hwnd: HWND,
+
+        pub fn edge(k: KeyPump, is_down: bool, lparam: isize) bool {
+            return k.win.onKeyEdge(is_down, lparam);
+        }
+
+        pub fn pageLog(k: KeyPump, up: bool) bool {
+            const w = k.win;
+            const target: ?HWND = blk: {
+                if (w.widgetByHwnd(k.msg_hwnd)) |e| {
+                    if (e.kind == .textarea) break :blk e.hwnd;
+                }
+                break :blk w.firstFollowTailTextarea();
+            };
+            const sb_hwnd = target orelse return false;
+            _ = SendMessageW(sb_hwnd, EM_SCROLL, if (up) SB_PAGEUP else SB_PAGEDOWN, 0);
+            return true;
+        }
+    };
+
     pub fn pumpUntilClosed(self: *Window) void {
         var msg: MSG = undefined;
         while (GetMessageW(&msg, null, 0, 0) > 0) {
@@ -4945,21 +4971,13 @@ pub const Window = struct {
             // A second path into a close is how model and view drift.
             // see: rendering-projections.md#3a-the-overlay-layer-under-the-native-projection
 
-            // PgUp/PgDn page a log: scrolling is pure VIEW state the native EDIT owns. Route by FOCUS first (`msg.hwnd` is the
-            // focused HWND): a focused textarea pages ITSELF. Only when focus is on neither (a prompt EDIT, a button) fall back to
-            // the first follow-tail textarea (the one-log commlink shape); with two unfocused logs that is a first-match placeholder, see 01KZZK04P.
-            if (msg.message == WM_KEYDOWN and (msg.wParam == VK_PRIOR or msg.wParam == VK_NEXT)) {
-                const target: ?HWND = blk: {
-                    if (self.widgetByHwnd(msg.hwnd)) |e| {
-                        if (e.kind == .textarea) break :blk e.hwnd;
-                    }
-                    break :blk self.firstFollowTailTextarea();
-                };
-                if (target) |sb_hwnd| {
-                    _ = SendMessageW(sb_hwnd, EM_SCROLL, if (msg.wParam == VK_PRIOR) SB_PAGEUP else SB_PAGEDOWN, 0);
-                    continue;
-                }
-            }
+            // Key messages, in the order `keys.dispatch` fixes: the physical-key edge for a key aimed at the top-level window itself
+            // (its own focus: cell composites and owner-draw islands; a consumed edge is swallowed whole, which stops `TranslateMessage`
+            // posting a WM_CHAR for it; WM_SYSKEYUP is routed too so a key released under Alt still ends), THEN PgUp/PgDn paging a log.
+            // Paging is pure VIEW state the native EDIT owns: route by FOCUS first (`msg.hwnd` is the focused HWND): a focused textarea
+            // pages ITSELF; only when focus is on neither (a prompt EDIT, a button) fall back to the first follow-tail textarea (the
+            // one-log commlink shape); with two unfocused logs that is a first-match placeholder, see 01KZZK04P.
+            if (keys.dispatch(KeyPump{ .win = self, .msg_hwnd = msg.hwnd }, msg.message, msg.wParam, msg.lParam, msg.hwnd == self.hwnd) == .swallow) continue;
             if (msg.message == WM_KEYDOWN and msg.wParam == VK_RETURN) {
                 // Enter on a focused native EDIT (the prompt-line contract): the OS owns the EDIT's live text (the model->HWND push is one-way),
                 // so read it BACK into the model (`Control.set_text`) and synthesize '\r' through the control's own `on_key`, the cell face's
@@ -4981,11 +4999,6 @@ pub const Window = struct {
                         }
                     }
                 }
-            }
-            // Physical-key edges for keys aimed at the top-level window itself (its own focus: cell composites and owner-draw
-            // islands). A consumed edge is swallowed whole, which is what stops `TranslateMessage` posting a WM_CHAR for it.
-            if ((msg.message == WM_KEYDOWN or msg.message == WM_KEYUP) and msg.hwnd == self.hwnd) {
-                if (!keys.passesToTranslate(self.onKeyEdge(msg.message == WM_KEYDOWN, msg.lParam))) continue;
             }
             // An accelerator match is consumed here (posts WM_COMMAND to the window); otherwise translate +
             // dispatch as usual. TranslateAcceleratorW returns nonzero when it handled the message.

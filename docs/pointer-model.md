@@ -188,7 +188,9 @@ per-instance hooks on `Control`.**
      the capture. A press is no longer an activation: it is the gesture, so the click runs on release over the same
      control, or a control that takes the press holds capture. The host scene carries no overlay (a popup shell is its
      own HWND, and an island-anchored entry's rect is in cells); a host point inside an island's slot is never
-     hit-tested (a wheel there is forwarded to the island HWND, a move is a `leave`), and an unconsumed island or
+     hit-tested (a wheel there is forwarded to the island HWND, a move is a `leave`, a down is the island's; an up
+     there with a press held from the host area still reaches the router as a missed up, which clears the button
+     and the OS capture and completes no click: `coords.hostRoute`), and an unconsumed island or
      scroll-host wheel bubbles through `DefWindowProcW` without the top level routing it again (`wheel_bubbling`).
      The `.scrollviewer` host's `WM_MOUSEWHEEL/HWHEEL` calls the bound ScrollViewer's `on_wheel` and commits the offset
      to both native bars. Native child widgets keep the OS's mouse, as they keep its focus. Not done on Win32: the
@@ -206,7 +208,7 @@ per-instance hooks on `Control`.**
      restored, so every return, error included, turns reporting off; with it off nothing is written. On POSIX
      that is the DECSET bytes. The Windows console has no VT input here (records are read), so `setMouse`
      sets `ENABLE_MOUSE_INPUT` with quick-edit off instead, and each `MOUSE_EVENT_RECORD` is translated into
-     the same SGR report by `enix_term.winMouseReport` (a pure function, host-tested: press, drag, release,
+     the same SGR report by `enix_term.winMouseReport` (a pure function, host-tested: press, drag, release (one report per changed button, so a coalesced L|R -> 0 releases both),
      both wheels, modifiers; the cell is made window-relative from `srWindow`). The kernel32 wiring is
      compile-verified by the Windows cross-build, not run against a real console. The loop owns a
      `PointerRouter` over the tree, overlay and ring, and `release`s it on a resize. A terminal reports no

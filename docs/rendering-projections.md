@@ -379,8 +379,12 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      owner-draw islands): `pumpUntilClosed` decodes WM_KEYDOWN/WM_KEYUP (scancode + extended bit to `Key`,
      bit 30 for repeat; `win32_keys.zig`, host-tested) and routes through the `Window`'s own `KeyEdges`; a
      consumed edge is not passed to `TranslateMessage`, so it posts no WM_CHAR. WM_KILLFOCUS releases all.
-     A native child keeps its own OS keyboard, so it sees no edges. WM_SYSKEYDOWN/UP (Alt held, F10) are not
-     delivered. Not yet run on real Windows.
+     The edge is offered before the PgUp/PgDn log paging, so a focused edge consumer sees those keys and a
+     consumed edge wins (`keys.dispatch` fixes the order). A native child keeps its own OS keyboard, so it
+     sees no edges. WM_SYSKEYUP (a key released while Alt is held) IS routed, as an up only: an up the pairing
+     table never recorded is dropped, so a key consumed before Alt went down still ends and the Alt key's own
+     up reaches the system. WM_SYSKEYDOWN (Alt chords, F10) is not delivered, so menu mnemonics and Alt-F4
+     stay the system's. Not yet run on real Windows.
 
 5. **Text is the platform's, committed as scalars.** A control that takes text says so
    (`Control.accepts_text`), and reports where its caret is (`VTable.text_caret`, in the active unit).

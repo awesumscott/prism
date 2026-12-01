@@ -97,7 +97,7 @@ pub const Terminal = struct {
     w: u16 = 80,
     h: u16 = 24,
     // a tiny pending queue so one key can yield a multi-byte sequence (arrow → ESC [ X) across reads
-    pending: [32]u8 = undefined,
+    pending: [prism.enix_term.win_mouse_report_max]u8 = undefined,
     pend_len: u8 = 0,
     pend_pos: u8 = 0,
     /// Console mouse records are translated into SGR reports (`prism.enix_term.winMouseReport`) while on.
@@ -219,7 +219,7 @@ pub const Terminal = struct {
                     ox = info.srWindow.Left;
                     oy = info.srWindow.Top;
                 }
-                var out: [32]u8 = undefined;
+                var out: [prism.enix_term.win_mouse_report_max]u8 = undefined;
                 const rep = prism.enix_term.winMouseReport(&self.mouse_state, .{
                     .x = @as(i32, me.dwMousePosition.X) - ox,
                     .y = @as(i32, me.dwMousePosition.Y) - oy,
