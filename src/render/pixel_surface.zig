@@ -279,7 +279,11 @@ pub const FontMetrics = struct {
     /// Width of `str` in pixels (for the pixel `LayoutContext`). The default sums glyph advances
     /// at the bitmap font's fixed cell width; a TTF atlas does shaped advance widths.
     /// The first argument is the opaque `text_ctx` from `LayoutContext` (null for stateless impls).
-    textWidth: *const fn (ctx: ?*const anyopaque, str: []const u8) u16,
+    textWidthFn: *const fn (ctx: ?*const anyopaque, str: []const u8) u16,
+    /// The opaque context `textWidthFn` receives (null for stateless impls; the atlas face carries its
+    /// `AtlasContext` here). Always measure through `textWidth`, which supplies it, so no call site can
+    /// pass the wrong one.
+    text_ctx: ?*const anyopaque = null,
     /// Height of one text line in pixels.
     line_height: u16,
     /// Draw one Unicode codepoint's glyph at pixel `(dx, dy)` into `pixels` (stride `pitch`).
@@ -299,6 +303,13 @@ pub const FontMetrics = struct {
     ) void,
     /// The backing `BitmapFont` (used by the default `glyphDraw`; a TTF metrics impl ignores it).
     font: BitmapFont,
+
+    /// Width of `str` in pixels, measured with this face's own context. The only way to measure through a
+    /// `FontMetrics`: the raw `textWidthFn` takes an opaque context an atlas face dereferences, so a caller
+    /// cannot supply the wrong one.
+    pub fn textWidth(self: FontMetrics, str: []const u8) u16 {
+        return self.textWidthFn(self.text_ctx, str);
+    }
 };
 
 /// Generic fixed-cell text width: count Unicode codepoints × `cell_w` pixels. The `cell_w` is a
@@ -344,7 +355,7 @@ fn bitmapGlyphDraw(
 /// Cell width = 8 px; line height = 8 px. Identical to the cell→framebuffer present path's
 /// glyph rendering — same visual result, different entry point.
 pub const font8x8_metrics = FontMetrics{
-    .textWidth = bitmapTextWidth,
+    .textWidthFn = bitmapTextWidth,
     .line_height = 8, // font8x8.cell_h = 8
     .glyphDraw = bitmapGlyphDraw,
     .font = font8x8,
@@ -355,7 +366,7 @@ pub const font8x8_metrics = FontMetrics{
 /// `font8x8_metrics` at any `PixelSurface`/`LayoutContext` seam; `glyphDraw` is the same
 /// `bitmapGlyphDraw` (it reads `cell_w`/`cell_h` from the passed font, so it rasterizes all 16 rows).
 pub const font8x16_metrics = FontMetrics{
-    .textWidth = fixedTextWidth(font8x16.cell_w),
+    .textWidthFn = fixedTextWidth(font8x16.cell_w),
     .line_height = 16, // font8x16.cell_h = 16
     .glyphDraw = bitmapGlyphDraw,
     .font = font8x16,
@@ -397,7 +408,7 @@ pub fn scaledBitmapMetrics(comptime base: FontMetrics, k: u8) FontMetrics {
         if (kk == n) {
             out.font = base.font.scaled(n);
             out.line_height = @as(u16, base.line_height) * @as(u16, n);
-            out.textWidth = fixedTextWidth(@as(u16, base.font.cell_w) * @as(u16, n));
+            out.textWidthFn = fixedTextWidth(@as(u16, base.font.cell_w) * @as(u16, n));
         }
     }
     return out;
@@ -417,10 +428,8 @@ pub fn scaledBitmapMetrics(comptime base: FontMetrics, k: u8) FontMetrics {
 /// ```
 pub fn layoutContext(metrics: FontMetrics) core.LayoutContext {
     return .{
-        .textWidthFn = metrics.textWidth,
-        // text_ctx: null — the bitmap font implementation is stateless (reads font8x8 at comptime).
-        // A per-window font impl (e.g. the win32 GDI backend) supplies a non-null text_ctx here.
-        .text_ctx = null,
+        .textWidthFn = metrics.textWidthFn,
+        .text_ctx = metrics.text_ctx,
         .line_height = metrics.line_height,
         // unit_w / unit_h: abstract layout units map 1:1 to pixels for the pixel projection.
         // A Grid.Track.fixed of N means N pixels with this context.
@@ -441,8 +450,8 @@ pub fn layoutContext(metrics: FontMetrics) core.LayoutContext {
 /// the tree contains native-paint controls that draw bevel frames or indicator boxes.
 pub fn layoutContextNative(metrics: FontMetrics, pixel: *const core.PixelMetrics) core.LayoutContext {
     return .{
-        .textWidthFn = metrics.textWidth,
-        .text_ctx = null,
+        .textWidthFn = metrics.textWidthFn,
+        .text_ctx = metrics.text_ctx,
         .line_height = metrics.line_height,
         .unit_w = 1,
         .unit_h = 1,
@@ -2347,9 +2356,9 @@ test "font8x16_metrics: a selectable larger FontMetrics (8-px advance, 16-px lin
     try testing.expectEqual(@as(u8, 16), font8x16_metrics.font.cell_h);
     try testing.expectEqual(@as(u8, 8), font8x16_metrics.font.cell_w);
     // "hello" → 5 × 8 = 40 px wide (advance matches font8x8; only height grew).
-    try testing.expectEqual(@as(u16, 40), font8x16_metrics.textWidth(null, "hello"));
+    try testing.expectEqual(@as(u16, 40), font8x16_metrics.textWidth("hello"));
     // Multibyte codepoints still count as one cell each (a box glyph is 3 UTF-8 bytes).
-    try testing.expectEqual(@as(u16, 8), font8x16_metrics.textWidth(null, "─"));
+    try testing.expectEqual(@as(u16, 8), font8x16_metrics.textWidth("─"));
 }
 
 test "font8x16_metrics: layoutContext yields a 16-px line height" {
@@ -2416,16 +2425,16 @@ test "scaledBitmapMetrics: every metric scales together -- cell, line height AND
     try testing.expectEqual(@as(u8, 32), two.font.cell_h); // 16 -> 32
     try testing.expectEqual(@as(u8, 2), two.font.scale); // the blit replicates
     try testing.expectEqual(@as(u16, 32), two.line_height);
-    try testing.expectEqual(@as(u16, 2) * one.textWidth(null, "hello"), two.textWidth(null, "hello"));
-    try testing.expectEqual(@as(u16, 80), two.textWidth(null, "hello")); // 5 glyphs x 16 px
+    try testing.expectEqual(@as(u16, 2) * one.textWidth("hello"), two.textWidth("hello"));
+    try testing.expectEqual(@as(u16, 80), two.textWidth("hello")); // 5 glyphs x 16 px
 
     // …and the 1x half: a scale of 0 or 1 is the base value UNCHANGED, not a silently different one.
     // (`fn` pointers compare by identity, which is exactly the "same instantiation" claim here.)
     const same = scaledBitmapMetrics(font8x16_metrics, 1);
     try testing.expectEqual(one.line_height, same.line_height);
     try testing.expectEqual(one.font.cell_w, same.font.cell_w);
-    try testing.expect(one.textWidth == same.textWidth);
-    try testing.expect(one.textWidth != two.textWidth); // a DIFFERENT monomorphization, not a shared one
+    try testing.expect(one.textWidthFn == same.textWidthFn);
+    try testing.expect(one.textWidthFn != two.textWidthFn); // a DIFFERENT monomorphization, not a shared one
     try testing.expectEqual(one.font.cell_h, scaledBitmapMetrics(font8x16_metrics, 0).font.cell_h);
 
     // Above the closed set it CLAMPS rather than falling through the table and returning a 1x value
@@ -2434,7 +2443,7 @@ test "scaledBitmapMetrics: every metric scales together -- cell, line height AND
     const top = scaledBitmapMetrics(font8x16_metrics, max_font_scale);
     try testing.expectEqual(top.font.cell_w, big.font.cell_w);
     try testing.expectEqual(top.line_height, big.line_height);
-    try testing.expect(top.textWidth == big.textWidth);
+    try testing.expect(top.textWidthFn == big.textWidthFn);
     try testing.expectEqual(@as(u16, 16 * max_font_scale), top.line_height);
 
     // The 8x8 face scales on the same rule (the helper is not hardwired to one base).

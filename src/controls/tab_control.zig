@@ -427,7 +427,7 @@ pub const TabControl = struct {
             if (sel_start < strip_end) break :narrow_guard;
             // Selected tab is off-screen — paint it alone at the strip start (priority pass).
             const p = self.pages[sel];
-            const text_w = @as(u32, painter.ps.metrics.textWidth(null, p.title));
+            const text_w = @as(u32, painter.ps.metrics.textWidth(p.title));
             const captured: u32 = self.tab_spans[sel]; // sel < n_paint ≤ MAX_TAB_TITLES
             const tab_w: u32 = if (captured != 0) captured else text_w +| (2 *| @as(u32, m.control_pad));
             const tab_h = strip_h +| @as(u32, m.bevel_width); // selected tab always laps the page frame
@@ -441,7 +441,7 @@ pub const TabControl = struct {
 
         for (self.pages, 0..) |p, i| {
             if (x >= strip_end) break;
-            const text_w = @as(u32, painter.ps.metrics.textWidth(null, p.title));
+            const text_w = @as(u32, painter.ps.metrics.textWidth(p.title));
             // The tab's width is its MEASURE-TIME span (" title " in the pixel ctx) — the same source
             // measure/tabAt use, so the painted strip and the hit map cannot drift (pre-unification
             // this used control_pad-based widths that disagreed with both). Fallback (tabs past

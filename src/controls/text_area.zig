@@ -609,7 +609,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
                 const line = self.lineSlice(ri);
                 painter.drawText(x0, ty, line, text_rgba, bg_rgba);
                 if (focused and ri == self.caret_row) {
-                    const text_w = @as(u32, painter.ps.metrics.textWidth(null, line));
+                    const text_w = @as(u32, painter.ps.metrics.textWidth(line));
                     painter.drawText(x0 +| text_w, ty, "|", caret_rgba, bg_rgba);
                 }
             }

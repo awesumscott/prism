@@ -167,9 +167,9 @@ pub const Breadcrumb = struct {
             if (x >= right) break;
             const col_rgba = if (i == last_i) accent_rgba else base_rgba;
             painter.drawText(x, ty, seg.label, col_rgba, bg_rgba);
-            x +|= @as(u32, painter.ps.metrics.textWidth(null, seg.label));
+            x +|= @as(u32, painter.ps.metrics.textWidth(seg.label));
             if (i < last_i) {
-                const sep_w = @as(u32, painter.ps.metrics.textWidth(null, " > "));
+                const sep_w = @as(u32, painter.ps.metrics.textWidth(" > "));
                 painter.drawText(x, ty, " > ", border_rgba, bg_rgba);
                 x +|= sep_w;
             }

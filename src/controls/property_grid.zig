@@ -242,7 +242,7 @@ pub const PropertyGrid = struct {
         const sel_text = painter.resolveColor(theme.color(.bg), false);
 
         // The value column starts at name_width worth of glyph advances from x0.
-        const adv = @as(u32, painter.ps.metrics.textWidth(null, "0"));
+        const adv = @as(u32, painter.ps.metrics.textWidth("0"));
         const name_col_w = @as(u32, self.name_width) *| adv;
         const div_x = x0 +| name_col_w;
 

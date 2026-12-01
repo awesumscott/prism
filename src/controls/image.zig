@@ -249,13 +249,13 @@ pub const Image = struct {
         const marker = "[?]";
         if (self.alt.len == 0) {
             // Just the marker, centred horizontally (mirrors renderFn's centered marker path).
-            const tw = @as(u32, painter.ps.metrics.textWidth(null, marker));
+            const tw = @as(u32, painter.ps.metrics.textWidth(marker));
             const tx = inner.x +| pixel_surface.centerOffset(inner.w, tw);
             painter.drawText(tx, mid_y, marker, fg, bg);
         } else {
             // Marker + space + alt text, left-aligned inside the frame (mirrors renderFn's left path).
-            const marker_w = @as(u32, painter.ps.metrics.textWidth(null, marker));
-            const space_w = @as(u32, painter.ps.metrics.textWidth(null, " "));
+            const marker_w = @as(u32, painter.ps.metrics.textWidth(marker));
+            const space_w = @as(u32, painter.ps.metrics.textWidth(" "));
             painter.drawText(inner.x, mid_y, marker, fg, bg);
             painter.drawText(inner.x +| marker_w +| space_w, mid_y, self.alt, fg, bg);
         }

@@ -766,11 +766,11 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 const lh = @as(u32, painter.ps.metrics.line_height);
 
                 const pre_disp = self.displayOf(buf[0..sel_lo]);
-                const pre_w = @as(u32, painter.ps.metrics.textWidth(null, pre_disp));
+                const pre_w = @as(u32, painter.ps.metrics.textWidth(pre_disp));
                 if (pre_disp.len > 0) painter.drawText(tx, ty, pre_disp, text_rgba, bg_rgba);
 
                 const sel_disp = self.displayOf(buf[sel_lo..sel_hi]);
-                const sel_w = @as(u32, painter.ps.metrics.textWidth(null, sel_disp));
+                const sel_w = @as(u32, painter.ps.metrics.textWidth(sel_disp));
                 if (sel_disp.len > 0) {
                     // Fill the selection region first so line_height gaps (atlas fonts) are covered.
                     const accent_fill = painter.resolveColor(theme.color(.accent), true);
@@ -791,14 +791,14 @@ pub fn TextInputTyped(comptime cap: usize) type {
                 const caret_in_line = @min(self.caret, line_end);
 
                 const pre_disp = self.displayOf(buf[0..caret_in_line]);
-                const pre_w = @as(u32, painter.ps.metrics.textWidth(null, pre_disp));
+                const pre_w = @as(u32, painter.ps.metrics.textWidth(pre_disp));
                 if (pre_disp.len > 0) painter.drawText(tx, ty, pre_disp, text_rgba, bg_rgba);
 
                 painter.drawText(tx +| pre_w, ty, "|", text_rgba, bg_rgba);
 
                 const post_disp = self.displayOf(buf[caret_in_line..line_end]);
                 if (post_disp.len > 0) {
-                    const caret_w = @as(u32, painter.ps.metrics.textWidth(null, "|"));
+                    const caret_w = @as(u32, painter.ps.metrics.textWidth("|"));
                     painter.drawText(tx +| pre_w +| caret_w, ty, post_disp, text_rgba, bg_rgba);
                 }
             }

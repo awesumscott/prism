@@ -883,7 +883,7 @@ test "text_caret: caret at 1 and at 3 differ by exactly two glyph advances, in b
         row.ti.caret = 3;
         const x3 = caret(&row.ti.control).x;
         const advance: u16 = switch (look) {
-            .native => @intCast(sess.metrics.textWidth(null, "a")),
+            .native => @intCast(sess.metrics.textWidth("a")),
             .cell => 1,
         };
         try testing.expect(advance > 0);
@@ -1236,4 +1236,28 @@ test "damage: scrolling and a repaint of a control inside a scroll viewer match 
         _ = b.sess.frame(core.Instant.fromMicros(t));
         try testing.expectEqualSlices(u32, b.sess.pixels(), a.sess.pixels());
     }
+}
+
+test "atlas face: every control that measures text at paint time paints without a null measure context" {
+    const atlas = &@import("glyph_atlas.zig").test_atlas;
+    var btn = Button.init("Go", &.{});
+    var img = controls.Image.init("alt");
+    var av = controls.Avatar.init("AB");
+    var tb = TextBlock.init("hi");
+    var gb = controls.GroupBox.init("T", &tb.control);
+    var pag = controls.Pagination.init(5, 2);
+    var tp = controls.TimePicker.init(10, 30);
+    var ti = controls.TextInput.init();
+    ti.setText("abc");
+    ti.sel_anchor = 0;
+    ti.caret = 2;
+    var bc = controls.Breadcrumb.init(&.{ .{ .label = "a" }, .{ .label = "b" } });
+    var rt = controls.RichText.init(&.{.{ .text = "run" }});
+    var tc = controls.TabControl.init(&.{ .{ .title = "One", .content = &btn.control }, .{ .title = "Two", .content = &av.control } });
+    var kids = [_]*Control{ &img.control, &av.control, &gb.control, &pag.control, &tp.control, &ti.control, &bc.control, &rt.control, &tc.control };
+    var panel = StackPanel.init(&kids);
+    var sess = try PixelSession.init(testing.allocator, &panel.control, .{ .atlas = atlas });
+    defer sess.deinit();
+    try sess.resize(320, 400, 0);
+    _ = sess.frame(core.Instant.fromMicros(0));
 }

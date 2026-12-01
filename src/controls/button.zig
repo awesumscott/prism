@@ -156,7 +156,7 @@ pub const Button = struct {
         const label_rgba = painter.resolveColor(label_color, false);
         const face_bg_rgba = bg_rgba;
         const ch = @as(u32, painter.ps.metrics.line_height);
-        const text_w = @as(u32, painter.ps.metrics.textWidth(null, self.label));
+        const text_w = @as(u32, painter.ps.metrics.textWidth(self.label));
         // Center within the inner face (inset by the bevel + the theme's control padding). A press nudges
         // the label down/right by 1px (the depressed-key affordance), as long as room remains.
         const pad = @as(u32, m.bevel_width) + @as(u32, m.control_pad);

@@ -499,14 +499,14 @@ pub fn ConsoleTyped(
 
             // ── input row: prompt (accent), then the buffer (fg), then the caret when focused ──
             painter.drawText(x0, input_ty, self.prompt, prm_rgba, bg_rgba);
-            const prompt_w = @as(u32, painter.ps.metrics.textWidth(null, self.prompt));
+            const prompt_w = @as(u32, painter.ps.metrics.textWidth(self.prompt));
             const after_prompt_x = x0 +| prompt_w;
             painter.drawText(after_prompt_x, input_ty, self.inputSlice(), base_rgba, bg_rgba);
             if (c.focused and painter.ps.host_focused) {
                 // Caret pixel offset = advance of the text before the caret (byte offset at a UTF-8
                 // boundary). Uses the font's monospace advance — the native analogue of the cell path's
                 // display-column caret; the bitmap font advances one cell_w per codepoint.
-                const caret_px = @as(u32, painter.ps.metrics.textWidth(null, self.input[0..self.input_caret]));
+                const caret_px = @as(u32, painter.ps.metrics.textWidth(self.input[0..self.input_caret]));
                 const caret_x = after_prompt_x +| caret_px;
                 if (caret_x < inner_right) painter.drawText(caret_x, input_ty, "|", accent_rgba, bg_rgba);
             }

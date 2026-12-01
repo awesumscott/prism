@@ -166,7 +166,7 @@ pub const GroupBox = struct {
         // text. Offset by control_pad + a lead-in so it sits inside the left corner, USER32-style.
         if (self.title.len != 0) {
             const lead = @as(u32, m.control_pad) +| @as(u32, m.bevel_width) +| 2;
-            const text_w = @as(u32, painter.ps.metrics.textWidth(null, self.title));
+            const text_w = @as(u32, painter.ps.metrics.textWidth(self.title));
             const bg = painter.fill(theme, .bg);
             const title_col = if (self.fg != .default) self.fg else theme.color(.fg);
             const title_rgba = painter.resolveColor(title_col, false);

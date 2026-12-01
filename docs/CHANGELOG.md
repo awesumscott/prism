@@ -10,6 +10,16 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **Pixel paint no longer panics under an atlas face** (01M8QPKXK). Fourteen controls (Button, Image, Avatar,
+  GroupBox, TabControl, TextInput, TextArea, Console, Breadcrumb, Pagination, TimePicker, PropertyGrid,
+  RichText, RemotePane) measured text at paint time through `metrics.textWidth(null, ...)`, and the atlas
+  face dereferences that context. `FontMetrics` now owns its context: the function pointer is
+  `textWidthFn`, the context is `text_ctx` (set by `atlasMetrics`), and `textWidth(str)` is the one way to
+  measure, so the null form no longer exists. `layoutContext`/`layoutContextNative` also pass `text_ctx`
+  (they passed null, wrong for an atlas face). Proof: a `PixelSession` atlas test paints Image, Avatar,
+  GroupBox, Pagination, TimePicker, TextInput, Breadcrumb, RichText and TabControl; it crashed at HEAD, and
+  restoring a null call site in Avatar crashes it again.
+
 - **Damage-clipped pixel repaint** (01M8QNGP6). A frame-rate `Image` no longer repaints the whole surface.
   `Control.invalidate(.visual)` marks the control itself (`Control.damaged`, not bubbled);
   `Scheduler.frameLayout` reads the marks before its passes clear the flags into `Scheduler.damage` (a
@@ -46,8 +56,6 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
   160x120 picture, so cost still grows with width (about 0.3 / 0.63 / 0.97 ms across the three sizes). The
   ~4 ms p99 bar holds at 1920x1080 under ReleaseFast and is just over under ReleaseSmall; p99 is scheduler
   noise on WSL2 (the 640x480 p99 exceeds the 1080p one), one run per cell. Not measured: a browser.
-  A pre-existing limit found on the way: `Button` and `Image` paint through `metrics.textWidth(null, ...)`,
-  which dereferences a null context under an atlas session; not changed here.
 
 - **Measured: a whole-surface repaint + RGBA conversion per frame in the browser host** (01M8QEP4F).
   `tools/web-bench.mjs` (not a gate leg) drives `zig build web-bench-build`'s eight `examples/web_bench.zig`

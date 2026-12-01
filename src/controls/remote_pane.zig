@@ -539,12 +539,12 @@ pub const RemotePane = struct {
             // Role name (e.g. "button", "label") — draw then advance by its pixel width + 1-cell gap.
             const role_str = roleName(node.role);
             painter.drawText(px, py, role_str, fg, bg);
-            px +|= @as(u32, painter.ps.metrics.textWidth(null, role_str)) +| cw;
+            px +|= @as(u32, painter.ps.metrics.textWidth(role_str)) +| cw;
 
             // Node name or tombstone indicator — advance past it; no trailing gap before verbs follow.
             const name_str = if (node.tomb) "<redacted>" else node.name();
             painter.drawText(px, py, name_str, fg, bg);
-            px +|= @as(u32, painter.ps.metrics.textWidth(null, name_str));
+            px +|= @as(u32, painter.ps.metrics.textWidth(name_str));
 
             // Cap-attenuated verbs (public nodes only, never tombstones) — each preceded by a 1-cell gap.
             if (!node.tomb) {
@@ -552,7 +552,7 @@ pub const RemotePane = struct {
                     px +|= cw; // 1-cell gap mirrors renderInto's `x +| 1`
                     const verb_str = verbName(v);
                     painter.drawText(px, py, verb_str, fg, bg);
-                    px +|= @as(u32, painter.ps.metrics.textWidth(null, verb_str));
+                    px +|= @as(u32, painter.ps.metrics.textWidth(verb_str));
                 }
             }
             row += 1;

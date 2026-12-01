@@ -217,7 +217,7 @@ pub const Pagination = struct {
         painter.fillRect(r, bg_rgba);
 
         const pad = @as(u32, m.bevel_width) +| @as(u32, m.control_pad);
-        const adv = @as(u32, painter.ps.metrics.textWidth(null, "0"));
+        const adv = @as(u32, painter.ps.metrics.textWidth("0"));
         const base: Color = if (self.fg == .default) theme.color(.fg) else self.fg;
         const base_rgba = painter.resolveColor(base, false);
         const accent_cell: Color = theme.color(.accent);
@@ -237,7 +237,7 @@ pub const Pagination = struct {
         for (0..self.page_count) |i| {
             if (x +| 3 *| adv > r.x +| r.w) break;
             const label = std.fmt.bufPrint(&buf, "{d}", .{i + 1}) catch "?";
-            const lw = @as(u32, painter.ps.metrics.textWidth(null, label));
+            const lw = @as(u32, painter.ps.metrics.textWidth(label));
             if (i == cur) {
                 // Raised accent button under the current page.
                 const btn = PixelRect{ .x = x -| 1, .y = r.y +| @as(u32, m.bevel_width), .w = lw +| 2, .h = r.h -| 2 *| @as(u32, m.bevel_width) };

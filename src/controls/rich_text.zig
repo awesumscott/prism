@@ -156,7 +156,7 @@ pub const RichText = struct {
             const fg = painter.resolveColor(if (run.fg == .default) theme.color(.fg) else run.fg, false);
             const bg = painter.resolveColor(if (run.bg == .default) theme.color(.bg) else run.bg, true);
             painter.drawText(x, ty, run.text, fg, bg);
-            x +|= @as(u32, painter.ps.metrics.textWidth(null, run.text));
+            x +|= @as(u32, painter.ps.metrics.textWidth(run.text));
         }
     }
 };

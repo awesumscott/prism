@@ -633,7 +633,8 @@ fn atlasGlyphDraw(
 /// not the cell→pixel transcription path. See `rendering-projections.md` §2 "Self-rendered pixel".
 pub fn atlasMetrics(ctx: *const AtlasContext) FontMetrics {
     return FontMetrics{
-        .textWidth = atlasTextWidthFn,
+        .textWidthFn = atlasTextWidthFn,
+        .text_ctx = ctx,
         .line_height = ctx.atlas.line_height,
         .glyphDraw = atlasGlyphDraw,
         // The `BitmapFont.glyph` field can't be null (it's a function pointer). We supply a dummy
@@ -832,7 +833,7 @@ test "GlyphAtlas.measureText: variable-advance measurement is shorter than fixed
     try testing.expectEqual(@as(u16, 13), variable_width); // 4 (i) + 9 (W)
 
     // A fixed 8-px cell font would give 2×8 = 16 for the same 2-glyph string.
-    const fixed_cell_width: u16 = 2 * 8; // font8x8_metrics.textWidth(null, "iW")
+    const fixed_cell_width: u16 = 2 * 8; // font8x8_metrics.textWidth("iW")
     try testing.expect(variable_width < fixed_cell_width); // 13 < 16 — the proportional win
 
     // Confirm each glyph separately.
@@ -862,8 +863,8 @@ test "atlasTextWidth: FontMetrics seam textWidth uses atlas advances" {
     var ctx = AtlasContext{ .atlas = &test_atlas };
     const metrics = atlasMetrics(&ctx);
     // "iW" = 4 + 9 = 13 px via the FontMetrics seam (identical to measureText).
-    try testing.expectEqual(@as(u16, 13), metrics.textWidth(&ctx, "iW"));
-    try testing.expectEqual(@as(u16, 0), metrics.textWidth(&ctx, ""));
+    try testing.expectEqual(@as(u16, 13), metrics.textWidth("iW"));
+    try testing.expectEqual(@as(u16, 0), metrics.textWidth(""));
 }
 
 test "atlasMetrics: line_height comes from atlas" {
