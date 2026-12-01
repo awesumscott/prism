@@ -99,6 +99,11 @@ pub const TreeView = struct {
     /// from this theme's tokens) instead of the OS system colors. `null` ⇒ OS visual style (the default).
     /// Pointer must outlive the realize pass; typically `&theme.default`, `&theme.classic`, etc.
     theme: ?*const core.Theme = null,
+    /// Called when a branch's expansion changes (keyboard, click, or the native tree's own +/- button), AFTER `node.expanded` is set and
+    /// BEFORE the rows are re-flattened, so a lazy-loading app can fill `node.children` here and have them projected at once. The slice
+    /// the app assigns must outlive the control, like every node slice.
+    on_expand: ?*const fn (ctx: ?*anyopaque, node: *TreeNode, expanded: bool) void = null,
+    on_expand_ctx: ?*anyopaque = null,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .activate_at = onPointer, .paint = paintFn };
 
@@ -293,9 +298,29 @@ pub const TreeView = struct {
         return true;
     }
 
+    /// Whether visible row `row` is an open branch (false for a leaf, a collapsed branch, or an out-of-range row).
+    pub fn rowExpanded(self: *const TreeView, row: usize) bool {
+        if (row >= self.rows.len) return false;
+        const n = self.rows[row].node;
+        return n.isBranch() and n.expanded;
+    }
+
+    /// The count of visible rows (what a native tree is shown).
+    pub fn rowCount(self: *const TreeView) usize {
+        return self.rows.len;
+    }
+
+    /// Expand or collapse the branch at visible row `row`, exactly as the keyboard does (fires `on_expand`, re-flattens). The native
+    /// backend routes a SysTreeView32 expand/collapse notification here. No-ops on a leaf, an out-of-range row, or no change.
+    pub fn setRowExpanded(self: *TreeView, row: usize, want: bool) void {
+        if (row >= self.rows.len) return;
+        self.setExpanded(self.rows[row].node, want);
+    }
+
     fn setExpanded(self: *TreeView, node: *TreeNode, want: bool) void {
         if (!node.isBranch() or node.expanded == want) return;
         node.expanded = want;
+        if (self.on_expand) |f| f(self.on_expand_ctx, node, want);
         self.flatten() catch {}; // re-flatten; on OOM the rows go empty, never dangling (no crash, R2)
         self.clampCursor();
         self.scrollToCursor();
@@ -1364,4 +1389,34 @@ test "TreeView: a wheel down then up leaves no stale rect on a row scrolled out"
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     try testing.expectEqual(@as(?*Control, &tv.items[3].control), hit.hitTest(&tv.control, 1, 3));
     try testing.expectEqual(@as(u16, 0), tv.items[6].control.rect.w);
+}
+
+var lazy_fills: u32 = 0;
+var lazy_real = [_]TreeNode{ .{ .label = "real1" }, .{ .label = "real2" } };
+fn lazyFill(_: ?*anyopaque, node: *TreeNode, expanded: bool) void {
+    if (!expanded) return;
+    lazy_fills += 1;
+    node.children = &lazy_real; // replaces the placeholder: the rows flattened next must show these
+}
+
+test "TreeView.setRowExpanded: the native expand route fires on_expand before re-flattening, so lazily-loaded children are projected" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    lazy_fills = 0;
+    var placeholder = [_]TreeNode{.{ .label = "loading" }};
+    var roots = [_]TreeNode{ .{ .label = "arc", .children = &placeholder }, .{ .label = "other" } };
+    var tv = try TreeView.init(arena.allocator(), &roots);
+    tv.on_expand = lazyFill;
+    try testing.expectEqual(@as(usize, 2), tv.rowCount());
+    try testing.expect(!tv.rowExpanded(0));
+    tv.setRowExpanded(0, true);
+    try testing.expectEqual(@as(u32, 1), lazy_fills);
+    try testing.expect(tv.rowExpanded(0));
+    try testing.expectEqual(@as(usize, 4), tv.rowCount()); // arc, real1, real2, other
+    try testing.expectEqualStrings("real1", tv.node_descs[1].label);
+    tv.setRowExpanded(0, true); // no change: no second fill
+    try testing.expectEqual(@as(u32, 1), lazy_fills);
+    tv.setRowExpanded(0, false);
+    try testing.expectEqual(@as(usize, 2), tv.rowCount());
+    tv.setRowExpanded(99, true); // out of range: ignored
 }

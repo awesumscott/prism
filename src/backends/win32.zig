@@ -37,6 +37,7 @@ const activation = @import("win32_activation.zig"); // what caps a control prese
 const overlay_plan = @import("win32_overlay.zig");
 const realize_plan = @import("win32_realize.zig");
 const combo_plan = @import("win32_combo.zig");
+const tree_plan = @import("win32_tree.zig"); // native TreeView expand routing, rebuild expansion/selection, echo suppression
 
 comptime {
     if (builtin.os.tag != .windows) @compileError("prism_win32 is Windows-only (build it for a -windows target)");
@@ -539,6 +540,7 @@ const LVIS_FOCUSED: UINT = 0x0001;
 // the "TVN_SELCHANGEDW: real tree selection" test below, which captures the code comctl32 sends and compares it.
 const TVN_FIRST: UINT = 0xFFFFFE70; // (UINT)(0U-400U)
 const TVN_SELCHANGEDW: UINT = TVN_FIRST -% 51; // 0xFFFFFE3D — selection changed (new item set), W variant
+const TVN_ITEMEXPANDINGW: UINT = TVN_FIRST -% 54; // 0xFFFFFE3A — a branch is about to expand/collapse (return nonzero to veto), W variant
 // LVN_FIRST = (UINT)(0U-100U); LVN_ITEMCHANGED = LVN_FIRST-1.
 const LVN_FIRST: UINT = 0xFFFFFF9C; // (UINT)(0U-100U)
 const LVN_ITEMCHANGED: UINT = LVN_FIRST -% 1; // 0xFFFFFF9B — item state changed (selection)
@@ -1940,6 +1942,7 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
                     w.onTreeSelChange(lparam);
                     return 0;
                 }
+                if (nm.code == TVN_ITEMEXPANDINGW) return w.onTreeExpanding(lparam);
                 if (nm.code == LVN_ITEMCHANGED) {
                     w.onListItemChange(lparam);
                     return 0;
@@ -2430,7 +2433,11 @@ const TVGN_ROOT: WPARAM = 0x0000; // the first root item
 const TVGN_NEXT: WPARAM = 0x0001; // the next sibling
 const TVGN_PARENT: WPARAM = 0x0003; // the parent item
 const TVGN_CHILD: WPARAM = 0x0004; // the first child
+const TVGN_CARET: WPARAM = 0x0009; // the selected item (TVM_SELECTITEM's wParam to set the selection)
+const TVM_EXPAND: UINT = TV_FIRST + 2; // 0x1102 — expand/collapse an item (wParam = TVE_*, lParam = hItem)
+const TVM_SELECTITEM: UINT = TV_FIRST + 11; // 0x110B — select an item (wParam = TVGN_*, lParam = hItem)
 const TVIF_HANDLE: UINT = 0x0010; // mask bit: hItem identifies the target item for GET/SET
+var g_tree_echo: tree_plan.EchoGuard = .{}; // marks the notifications our own TVM_DELETEITEM/EXPAND/SELECTITEM pushes raise
 const TREE_SYNC_MAX = 512; // pre-order item cap for the in-place diff; over it → full rebuild fallback
 
 const LVM_DELETEITEM: UINT = LVM_FIRST + 8; // 0x1008 — delete a row by index
@@ -2451,7 +2458,7 @@ fn utf16EqlZ(a: ?[*:0]const u16, b: ?[*:0]const u16) bool {
 /// The visible-row index (0-based pre-order position) is stored in TVITEMW.lParam so that
 /// TVN_SELCHANGEDW can recover the prism row index directly from `itemNew.lParam` without a
 /// separate HTREEITEM→index table. This requires adding TVIF_LPARAM to the mask.
-fn populateTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc) void {
+fn populateTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize) void {
     var parents: [TREE_MAX_DEPTH]HTREEITEM = undefined;
     parents[0] = TVI_ROOT;
     var buf: [512]u16 = undefined;
@@ -2472,6 +2479,36 @@ fn populateTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc) void {
         // record this node as the parent for the next-deeper level (if any child follows in pre-order)
         if (d + 1 < TREE_MAX_DEPTH) parents[d + 1] = h;
     }
+    openAndSelect(hwnd, nodes, selected);
+}
+
+/// Open every branch the model has expanded and select the model cursor's row, as ONE pass over the finished forest in pre-order
+/// (a branch can only be opened once its children exist). Our own TVM_EXPAND / TVM_SELECTITEM raise TVN_ITEMEXPANDING /
+/// TVN_SELCHANGED synchronously; `g_tree_echo` marks them so they never reach the model as a user's act.
+fn openAndSelect(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize) void {
+    g_tree_echo.enter();
+    defer g_tree_echo.leave();
+    const want = tree_plan.selectionAfterRebuild(selected, nodes.len);
+    var pick: HTREEITEM = null;
+    var cur: HTREEITEM = nextTreeItem(hwnd, TVGN_ROOT, null);
+    var i: usize = 0;
+    while (cur != null) : (i += 1) {
+        if (tree_plan.isOpen(nodes, i)) _ = SendMessageW(hwnd, TVM_EXPAND, tree_plan.TVE_EXPAND, @bitCast(@intFromPtr(cur)));
+        if (want != null and want.? == i) pick = cur;
+        cur = nextPreorder(hwnd, cur);
+    }
+    if (pick != null) _ = SendMessageW(hwnd, TVM_SELECTITEM, TVGN_CARET, @bitCast(@intFromPtr(pick)));
+}
+
+/// The item after `cur` in pre-order (its first child, else the next sibling of it or of the nearest ancestor that has one).
+fn nextPreorder(hwnd: HWND, cur: HTREEITEM) HTREEITEM {
+    if (nextTreeItem(hwnd, TVGN_CHILD, cur)) |child| return child;
+    var at = cur;
+    while (at != null) {
+        if (nextTreeItem(hwnd, TVGN_NEXT, at)) |sib| return sib;
+        at = nextTreeItem(hwnd, TVGN_PARENT, at);
+    }
+    return null;
 }
 
 /// Build a native SysListView32 (report mode) from a `.table` descriptor: insert the columns, then a row
@@ -2513,9 +2550,11 @@ fn populateTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []con
 
 /// Delete the whole forest and rebuild it from `nodes` (the structural-change fallback for `syncTree`).
 /// TVM_DELETEITEM with a NULL hItem removes every item; `populateTree` then re-inserts the new forest.
-fn rebuildTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc) void {
+fn rebuildTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize) void {
+    g_tree_echo.enter(); // deleting the selected item reports a selection change (no item); it is not the user's
     _ = SendMessageW(hwnd, TVM_DELETEITEM, 0, 0); // NULL hItem ⇒ delete ALL items
-    populateTree(hwnd, nodes);
+    g_tree_echo.leave();
+    populateTree(hwnd, nodes, selected); // re-opens the expanded branches and re-selects the model cursor, echo-suppressed
 }
 
 /// Incrementally reconcile a realized SysTreeView32 with the model's flattened `nodes` (the `sync()` diff).
@@ -2524,8 +2563,9 @@ fn rebuildTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc) void {
 /// per-node depth) we update only the labels that actually changed, in place (TVM_SETITEMW) — selection and
 /// expansion survive untouched, and an unchanged label costs no redraw. A structural change (count or depth
 /// differs, or the tree exceeds `TREE_SYNC_MAX`) falls back to `rebuildTree` (the prior clear+repopulate),
-/// which is correct if heavier. Selection stays OS-driven either way (we never send TVM_SELECTITEM here).
-fn syncTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc) void {
+/// which is correct if heavier, and re-opens the expanded branches and re-selects the model cursor (`selected`) without echoing the
+/// selection change back as a user event (01M8SVY7H). An unchanged shape leaves selection OS-driven.
+fn syncTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize) void {
     // Collect the live items in pre-order with their depth (a child has depth = parent+1), via TVGN_*.
     var items: [TREE_SYNC_MAX]HTREEITEM = undefined;
     var depths: [TREE_SYNC_MAX]u16 = undefined;
@@ -2533,7 +2573,7 @@ fn syncTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc) void {
     var cur: HTREEITEM = nextTreeItem(hwnd, TVGN_ROOT, null);
     var depth: u16 = 0;
     while (cur != null) {
-        if (n >= TREE_SYNC_MAX) return rebuildTree(hwnd, nodes); // too large for the in-place path
+        if (n >= TREE_SYNC_MAX) return rebuildTree(hwnd, nodes, selected); // too large for the in-place path
         items[n] = cur;
         depths[n] = depth;
         n += 1;
@@ -2557,9 +2597,9 @@ fn syncTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc) void {
         }
     }
     // Structural match? Count + every depth must agree (depth clamped the same way `populateTree` clamps).
-    if (n != nodes.len) return rebuildTree(hwnd, nodes);
+    if (n != nodes.len) return rebuildTree(hwnd, nodes, selected);
     for (nodes, 0..) |node, i| {
-        if (depths[i] != @min(node.depth, TREE_MAX_DEPTH - 1)) return rebuildTree(hwnd, nodes);
+        if (depths[i] != @min(node.depth, TREE_MAX_DEPTH - 1)) return rebuildTree(hwnd, nodes, selected);
     }
     // Same shape: update only the labels that changed, preserving selection + expansion.
     var buf: [512]u16 = undefined;
@@ -3246,7 +3286,7 @@ pub const Window = struct {
                         const sb: *const prism.StatusBar = @fieldParentPtr("control", c);
                         setStatusParts(child, sb);
                     },
-                    .tree => populateTree(child, spec.tree_nodes),
+                    .tree => populateTree(child, spec.tree_nodes, spec.selected),
                     .table => {
                         populateTable(child, spec.columns, spec.table_rows, spec.selected);
                         // The header is the listview's own child; record its HWND so a header NM_CUSTOMDRAW
@@ -3742,7 +3782,7 @@ pub const Window = struct {
                 // A native tree/table content change is reconciled incrementally (changed cells/labels, trailing rows) so the OS-owned
                 // selection and a tree's expand/collapse survive; a structural tree change falls back to clear+repopulate in `syncTree`.
                 // Selection stays OS-driven (no SETITEMSTATE here).
-                .tree => syncTree(e.hwnd, spec.tree_nodes),
+                .tree => syncTree(e.hwnd, spec.tree_nodes, spec.selected),
                 .table => syncTable(e.hwnd, spec.columns, spec.table_rows),
                 .scrollbar => {
                     // Model value or thumb_ratio changed: update the native scrollbar's pos/page/range.
@@ -4320,9 +4360,30 @@ pub const Window = struct {
         const nmtv: *const NMTREEVIEWW = @ptrFromInt(@as(usize, @bitCast(lp)));
         const e = self.widgetByHwnd(nmtv.hdr.hwndFrom) orelse return;
         if (e.kind != .tree) return;
-        const row_idx: usize = @intCast(@max(0, nmtv.itemNew.lParam));
         const tv = prism.TreeView.fromControl(e.control) orelse return;
-        tv.setCursor(row_idx);
+        // Our own rebuild/select pushes, and a selection naming no item, are not the user's (`win32_tree.userSelection`).
+        const row = tree_plan.userSelection(g_tree_echo.active(), nmtv.itemNew.hItem != null, nmtv.itemNew.lParam, tv.rowCount()) orelse return;
+        tv.setCursor(row);
+    }
+
+    /// TVN_ITEMEXPANDINGW: the user is expanding/collapsing a branch. The native tree holds only the visible rows, so letting the OS
+    /// open it would show nothing; the model owns expansion. Route the request to `TreeView.setRowExpanded` (which fires the app's
+    /// `on_expand` and re-projects) and VETO the OS change (returns 1): the next sync rebuilds the forest with the branch open or shut.
+    /// Returns the notification's LRESULT (nonzero = veto).
+    fn onTreeExpanding(self: *Window, lp: LPARAM) LRESULT {
+        const nmtv: *const NMTREEVIEWW = @ptrFromInt(@as(usize, @bitCast(lp)));
+        const e = self.widgetByHwnd(nmtv.hdr.hwndFrom) orelse return 0;
+        if (e.kind != .tree) return 0;
+        const tv = prism.TreeView.fromControl(e.control) orelse return 0;
+        const row_param = nmtv.itemNew.lParam;
+        const cur = if (tree_plan.rowFromParam(row_param, tv.rowCount())) |r| tv.rowExpanded(r) else false;
+        switch (tree_plan.decideExpanding(g_tree_echo.active(), nmtv.action, row_param, tv.rowCount(), cur)) {
+            .allow => return 0,
+            .route => |r| {
+                tv.setRowExpanded(r.row, r.expand);
+                return 1;
+            },
+        }
     }
 
     /// LVN_ITEMCHANGED: an item in a SysListView32 changed state. We only act when the new state
@@ -5357,8 +5418,6 @@ test "TVITEMW/TVINSERTSTRUCTW + TVN_SELCHANGEDW: real tree insert (TVI_ROOT/TVI_
 
     // Force the OS to select the child and fire TVN_SELCHANGEDW, the code this constant must match (TVN_SELCHANGEDA's value never
     // matches a Unicode tree's notification, so onTreeSelChange() would silently never fire).
-    const TVGN_CARET: WPARAM = 0x0009;
-    const TVM_SELECTITEM: UINT = TV_FIRST + 11; // 0x110B (probe-only; verified against commctrl.h)
     _ = SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, @bitCast(@intFromPtr(h_child)));
     try testing.expect(g_tvn_selchanged_seen); // comctl32 actually sent TVN_SELCHANGEDW with this constant
     try testing.expectEqual(@as(LPARAM, 1), g_tv_selchange_lparam); // itemNew.lParam == the row index we set

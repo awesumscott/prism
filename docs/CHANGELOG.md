@@ -10,6 +10,21 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-01
 
+- **win32: native TreeView expansion reaches the model; a rebuild keeps selection and expansion; terminal Shift-Tab reverses focus**
+  (01M8SVY7H, from trk-gui's arc view). (1) A SysTreeView32 holds only the projected visible rows, so a native `+` opened
+  nothing and a lazy-loading app never heard of it. `TVN_ITEMEXPANDINGW` now routes to the new `TreeView.setRowExpanded`
+  (the keyboard's own path) and vetoes the OS change; the next sync rebuilds the forest with the branch open or shut.
+  `TreeView.on_expand` (new, with `on_expand_ctx`) fires after `expanded` is set and before the rows re-flatten, so children
+  the app fills in are projected at once. (2) `rebuildTree` (the structural `syncTree` fallback) and `populateTree` now
+  open every branch the model has expanded (`TVM_EXPAND`, in one pre-order pass over the finished forest) and select the
+  model cursor (`TVM_SELECTITEM`), with the notifications those pushes and the `TVM_DELETEITEM` raise marked by an echo
+  guard so they never reach the model (deleting the selected item reported a null-item selection that read as row 0 and
+  jumped the cursor to the first root). The decisions are the host-tested `src/backends/win32_tree.zig` (`decideExpanding`,
+  `userSelection`, `isOpen`, `selectionAfterRebuild`, `EchoGuard`); `win32.zig` is glue. (3) `enix_term.Decoder` maps
+  `ESC [ Z` to `Key.back_tab` (0x19, the code `FocusRing` reverses focus on); it was swallowed as an unmodeled final. Host
+  tests: 7 in `win32_tree`, 1 `TreeView.setRowExpanded`/`on_expand`, 1 decoder, 1 `pumpInput` through the ring. Not verified on a
+  real Windows desktop (the backend only cross-builds). The cursor push for an unchanged-shape sync is still 01M8SF097's.
+
 - **win32: native combos show their dropdown without the comctl32-v6 manifest; the manifest ships as a build helper**
   (01M8SGNB3, found by trk-gui `--mode native`, which embedded no manifest). A combo HWND's height is its selection field
   plus its dropped list; prism handed it the layout cell height, so a pre-v6 control (no manifest) had a zero-pixel list and

@@ -35,6 +35,8 @@ pub const Key = struct {
     pub const pgup: u21 = 0xF00C;
     pub const pgdn: u21 = 0xF00D;
     pub const esc: u21 = 0x1B;
+    /// Shift-Tab (`ESC [ Z`): the back-tab code `FocusRing.handleKey` reverses focus on (the same 0x19 the message box decodes).
+    pub const back_tab: u21 = 0x19;
 };
 
 /// The injected I/O surface. `ctx` is an opaque consumer pointer (e.g. nothing on Enix — fds are
@@ -195,6 +197,7 @@ pub const Decoder = struct {
                     'B' => .{ .key = Key.down },
                     'C' => .{ .key = Key.right },
                     'D' => .{ .key = Key.left },
+                    'Z' => .{ .key = Key.back_tab }, // CBT: the terminal's Shift-Tab
                     // The `~`-terminated family (the kernel's own emissions — src/kernel/drivers/input/input.zig):
                     // PgUp = `ESC[5~`, PgDn = `ESC[6~`. Matched by parameter VALUE (see csi_param).
                     '~' => switch (self.csi_param orelse 0) {
@@ -431,6 +434,14 @@ test "Decoder: printable bytes pass through; arrows decode from ESC [ <final>" {
     _ = d.feed(0x1b);
     _ = d.feed('[');
     try testing.expectEqual(Key.left, d.feed('D').key);
+}
+
+test "Decoder: ESC [ Z (Shift-Tab) decodes to back-tab" {
+    var d = Decoder{};
+    _ = d.feed(0x1b);
+    try testing.expect(d.feed('[') == .pending);
+    try testing.expectEqual(Key.back_tab, d.feed('Z').key);
+    try testing.expectEqual(@as(u21, 0x19), Key.back_tab);
 }
 
 test "Decoder: ESC O <final> form, parameterized CSI, and a lone ESC via flush" {

@@ -394,6 +394,14 @@ pub fn build(b: *std.Build) void {
     });
     const win32_combo_unit = b.addTest(.{ .root_module = win32_combo_mod, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(win32_combo_unit).step);
+    // Native TreeView decisions: expand/collapse routing, which items a rebuild opens, echo suppression (01M8SVY7H).
+    const win32_tree_mod = b.createModule(.{
+        .root_source_file = b.path("src/backends/win32_tree.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const win32_tree_unit = b.addTest(.{ .root_module = win32_tree_mod, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(win32_tree_unit).step);
     // What caps a control PRESENTS on user activation (01M2EZYZ1S). Same extraction reason as
     // win32_overlay above, and the same §3a force: the WM_COMMAND route had no host-testable gate, so
     // a mouse click presenting an empty CapSet while the keyboard presented the control's own survived
