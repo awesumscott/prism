@@ -8,8 +8,6 @@
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
-- [ ] `01M8QEP4CK` prism: text entry and IME in the browser host — a caret-rect query on text controls (`VTable.text_caret`), and the page's input element placed at it, committing scalars #prism #wasm
-  Design: rendering-projections.md "Pixel hosts" item 5 and item 8 "Keys" (lands with 01M8NKCEJ). Raised by 01M8NEY91 question 3.
 - [ ] `01M8QEP4E` prism web host: real-browser validation — a headless-browser screenshot check script, plus the hands-on list no harness reaches (IME, HiDPI, touch, focus leaving the canvas) #prism #wasm #scott-testing
   The annex gate has no display: the Node harness (01M8NKG9Y, 01M8NKGS6) proves the wasm ABI and the page library against stubs, and nothing…
 - [ ] `01M8QEP4F` prism web host: measure the per-frame cost of a whole-surface repaint + RGBA conversion at display rate; the number decides whether a damage-clipped pixel paint design is filed #prism #wasm #measurement
