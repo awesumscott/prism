@@ -33,7 +33,7 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
   paint 7.8-8.1, conversion 2.2-2.4). `frame()` + the view read is within noise of `frame()` alone (the view
   is a typed-array header, no copy). Cost scales with pixel count (about 4 ns per pixel, paint about 3x the
   conversion); the largest cell's p99 is 15-26 ms against the ~4 ms bar, so whole-frame present does not
-  stand at 1920x1080 and paint, not conversion, dominates: the damage-clipped pixel paint design is filed.
+  stand at 1920x1080 and paint, not conversion, dominates: the damage-clipped pixel paint task is filed as 01M8QNGP6.
   Caveats: Node, not a browser (no `putImageData`, no compositor); WSL2, so p99 carries scheduler noise;
   it measures the wasm half only.
 
