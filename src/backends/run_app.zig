@@ -125,6 +125,11 @@ pub const Options = struct {
     /// (default) = unchanged historical routing. Ignored by every other mode.
     on_key: ?*const fn (ctx: ?*anyopaque, key: u21) bool = null,
     key_ctx: ?*anyopaque = null,
+    /// Host-first physical key-edge hook for the pixel hosts: `PixelSession.Config.on_key_edge` /
+    /// `key_edge_ctx`, offered every key `down` before the focused control's `on_key_edge`. A terminal
+    /// delivers no edges, so `.terminal` ignores it.
+    on_key_edge: ?*const fn (ctx: ?*anyopaque, edge: prism.KeyEdge) bool = null,
+    key_edge_ctx: ?*anyopaque = null,
     /// Caller-owned "please end the loop" flag (the C ABI's `prism_tree_request_quit` — c-abi.md
     /// §10a): forwarded to `terminal.RunOptions.quit_requested` for `.terminal` mode; `.native` mode
     /// wraps `on_tick` to poll it and close the window when set. `null` (default) = no external quit
@@ -753,7 +758,7 @@ fn routeKeyHandler(_: *prism.Control, k: u21) bool {
     return k != prism.enix_term.Key.esc;
 }
 
-test "enixRouteKey: table — Escape-only quit ('q' is an ordinary printable now), arrows move focus by default, raw_arrows routes them to on_key instead, tab/printables always reach FocusRing, k>=0x100 unmodeled is a no-op" {
+test "enixRouteKey: table — Escape-only quit ('q' is an ordinary printable now), arrows move focus by default, raw_arrows routes them to on_key instead, tab/printables always reach FocusRing, k>=0x100 unmodeled reaches the focused control" {
     const et = prism.enix_term;
     var a = prism.TextBlock.init("a");
     var b = prism.TextBlock.init("b");
@@ -803,12 +808,13 @@ test "enixRouteKey: table — Escape-only quit ('q' is an ordinary printable now
     try testing.expect(enixRouteKey(&ring, 'x', false, null));
     try testing.expectEqual(@as(u32, 1), route_key_hits);
 
-    // k >= 0x100 that isn't a modeled arrow/esc is a no-op: no focus move, no handler hit.
+    // k >= 0x100 that isn't a modeled arrow/esc goes to the focused control like any key (no router
+    // filters by code point): no focus move, one handler hit.
     route_key_hits = 0;
     const idx_before = ring.idx;
     try testing.expect(enixRouteKey(&ring, 0xF100, false, null));
     try testing.expectEqual(idx_before, ring.idx);
-    try testing.expectEqual(@as(u32, 0), route_key_hits);
+    try testing.expectEqual(@as(u32, 1), route_key_hits);
 }
 
 /// The fixtures' clock: constant, so a test that does not care about time sees none pass.

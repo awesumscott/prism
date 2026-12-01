@@ -19,6 +19,7 @@ const geometry = @import("geometry.zig");
 const Size = geometry.Size;
 const Rect = geometry.Rect;
 const Surface = @import("surface.zig").Surface;
+const KeyEdge = @import("../input/key.zig").KeyEdge;
 const LayoutContext = @import("layout.zig").LayoutContext;
 const Theme = @import("theme.zig").Theme;
 
@@ -340,6 +341,13 @@ pub const Control = struct {
     // Routed input: a focusable control sets `on_key`; the FocusRing dispatches a keypress to the
     // focused control's handler (returns true if it consumed the key). null ⇒ not interactive.
     on_key: ?*const fn (*Control, key: u21) bool = null,
+    /// Physical key edges (down / repeat / up), the second input channel beside `on_key`'s translated
+    /// stream. A control that returns true for a `down` is the recipient of that key's `repeat`s and its
+    /// one `up` (`KeyEdges`), wherever focus has moved to by then. null = takes no edges.
+    on_key_edge: ?*const fn (*Control, edge: KeyEdge) bool = null,
+    /// True for a control whose `on_key` inserts scalars into a text buffer. A pixel host routes platform
+    /// text input (IME commits, the OS keyboard) to the focused control only when this is set.
+    accepts_text: bool = false,
     /// Offer Tab to this control's `on_key` BEFORE the FocusRing cycles focus on it (Win32's
     /// DLGC_WANTTAB): a control with its own use for Tab — a Repl completing the input line — gets it
     /// whenever it is focused, and returns false to let focus move on when it has nothing to do with it.
@@ -612,6 +620,12 @@ pub fn setNativePaintAll(root: *Control) void {
 /// own rect is already set by the caller). Point a leaf's vtable at this instead of hand-writing
 /// `fn arrangeFn(_: *Control, _: Rect) void {}` per file (reuse-sweep 2026-08-03, Enix's prism-controls.md
 /// finding 3 / Enix's followups-2026-08-11-user-prism.md item 9).
+/// True for a translated-stream code that is a command sentinel (arrows, Home/End, PgUp/PgDn: the
+/// `0xF000..0xF00F` block), never a scalar to insert. A control that inserts text declines these.
+pub fn isKeySentinel(key: u21) bool {
+    return key >= 0xF000 and key <= 0xF00F;
+}
+
 pub fn noopArrange(_: *Control, _: Rect) void {}
 
 /// Shared `VTable.children` body for a leaf control (no children). Point a leaf's vtable at this

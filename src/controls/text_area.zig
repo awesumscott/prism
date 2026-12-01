@@ -248,6 +248,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
                     .vtable = &vtable,
                     .role = .field,
                     .on_key = onKey,
+                    .accepts_text = true,
                 },
             };
             // zero-init the first line
@@ -488,6 +489,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
                     if (key < 0x20) break :blk false;
                     if (key >= 0x80 and key < 0xA0) break :blk false;
                     if (key > 0x10FFFF) break :blk false;
+                    if (core.isKeySentinel(key)) break :blk false; // a command code, not text
                     var enc: [4]u8 = undefined;
                     const n = std.unicode.utf8Encode(@intCast(key), &enc) catch break :blk false;
                     self.lineInsert(enc[0..n]);

@@ -248,6 +248,12 @@ pub const gallery = @import("gallery/gallery.zig"); // the 49-control, 8-page Ga
 
 // ── input / scheduling / semantic ─────────────────────────────────────────────────────────────────
 pub const FocusRing = @import("input/input.zig").FocusRing;
+pub const Key = @import("input/input.zig").Key; // a physical key by US-layout legend (the W3C `code` set); ordinals append-only
+pub const Mods = @import("input/input.zig").Mods;
+pub const KeyAction = @import("input/input.zig").KeyAction; // down / repeat / up
+pub const KeyEdge = @import("input/input.zig").KeyEdge; // { key, action, mods, synthetic }: `Control.on_key_edge`'s argument
+pub const KeyEdges = @import("input/input.zig").KeyEdges; // the pairing table: every consumed down gets its up
+pub const HostEdgeHook = @import("input/input.zig").HostEdgeHook;
 pub const hitTest = @import("input/input.zig").hitTest; // pointer → topmost control under (x,y), or null
 pub const pointerDown = @import("input/input.zig").pointerDown; // hit-test + cap-checked .invoke route (click)
 pub const pointerMove = @import("input/input.zig").pointerMove; // hit-test + hover transition (returns hovered)

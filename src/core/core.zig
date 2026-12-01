@@ -43,6 +43,7 @@ pub const chrome_glyph_inset = theme.chrome_glyph_inset;
 
 const control = @import("control.zig");
 pub const Role = control.Role;
+pub const isKeySentinel = control.isKeySentinel;
 pub const State = control.State;
 pub const Verb = control.Verb;
 pub const Cap = control.Cap;

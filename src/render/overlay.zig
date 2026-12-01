@@ -302,8 +302,9 @@ pub const HostKeyHook = struct {
 ///   3. Escape → the focus ring; unconsumed ⇒ `.quit` (a control with its own use for Escape — a Repl
 ///      closing its completion popup — keeps the loop alive, RISK-2/01M0VHVAX);
 ///   4. an arrow → focus movement, or (`raw_arrows`) the focused control's `on_key`;
-///   5. any other key below 0x100 → the ring (Tab cycles focus, the rest reach the focused control);
-///      an unmodeled sentinel (PgUp/PgDn a hook didn't take) is dropped.
+///   5. any other key → the ring (Tab cycles focus, the rest reach the focused control); no router
+///      filters by code point, so the focused control drops what it does not take (an unmodeled
+///      sentinel such as PgUp/PgDn, a scalar it cannot hold).
 pub fn routeLoopKey(overlay: ?*OverlayLayer, host: ?HostKeyHook, ring: *FocusRing, key: u21, raw_arrows: bool) LoopKey {
     if (overlay) |layer| if (layer.routeKey(key) != null) return .handled;
     if (host) |hk| if (hk.f(hk.ctx, key)) return .handled;
@@ -319,9 +320,9 @@ pub fn routeLoopKey(overlay: ?*OverlayLayer, host: ?HostKeyHook, ring: *FocusRin
                 ring.move(1);
             }
         },
-        else => if (key < 0x100) {
-            _ = ring.handleKey(key);
-        },
+        // Every other key, whatever its value: a scalar above U+00FF (CJK, the euro sign) must reach a
+        // focused text control, and a command sentinel a control does not model is declined by it.
+        else => _ = ring.handleKey(key),
     }
     return .handled;
 }

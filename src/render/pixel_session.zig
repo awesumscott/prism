@@ -23,6 +23,8 @@ const overlay_mod = @import("overlay.zig");
 const hit_test = @import("../input/hit_test.zig");
 const FocusRing = @import("../input/focus.zig").FocusRing;
 const FrameGate = @import("../scheduling/frame_gate.zig").FrameGate;
+const key_edges = @import("../input/key_edges.zig");
+const key_mod = @import("../input/key.zig");
 
 const Control = core.Control;
 const OverlayLayer = overlay_mod.OverlayLayer;
@@ -52,6 +54,10 @@ pub const PixelSession = struct {
         tick_ctx: ?*anyopaque = null,
         /// A caller-owned flag read after the tick, in the same `frame`.
         quit_requested: ?*const bool = null,
+        /// The host's own edge hook, offered every key `down` before the focused control's
+        /// `on_key_edge` (`KeyEdges.route`). True = consumed.
+        on_key_edge: ?*const fn (ctx: ?*anyopaque, edge: key_mod.KeyEdge) bool = null,
+        key_edge_ctx: ?*anyopaque = null,
     };
 
     pub const FrameResult = enum { idle, painted, quit };
@@ -85,6 +91,8 @@ pub const PixelSession = struct {
     host_focused: bool = true,
     hover: ?*Control = null,
     press: ?*Control = null,
+    /// Which recipient consumed each held key's `down` (the pairing table).
+    keys: key_edges.KeyEdges = .{},
     force: bool = true,
 
     pub fn init(alloc: std.mem.Allocator, root: *Control, cfg: Config) !*PixelSession {
@@ -114,6 +122,7 @@ pub const PixelSession = struct {
     }
 
     pub fn deinit(self: *PixelSession) void {
+        self.keys.releaseAll();
         self.dropTargets();
         if (self.buf.len > 0) self.alloc.free(self.buf);
         if (self.cells) |*c| c.deinit(self.alloc);
@@ -158,9 +167,26 @@ pub const PixelSession = struct {
     }
 
     pub fn hostFocus(self: *PixelSession, focused: bool) void {
+        // A host that lost focus will never see the matching key-ups.
+        if (!focused) self.keys.releaseAll();
         if (self.host_focused == focused) return;
         self.host_focused = focused;
         self.root.invalidate(.visual); // the focus ring's ink reads it
+    }
+
+    /// Replace the tree. Held keys are released into the old tree first; the next frame paints in full.
+    pub fn replaceRoot(self: *PixelSession, root: *Control) void {
+        self.keys.releaseAll();
+        self.dropTargets();
+        self.root = root;
+        self.gate.sched.root = root;
+        self.applyLook();
+    }
+
+    /// Replace the focus ring (null = none). Held keys are released first.
+    pub fn replaceRing(self: *PixelSession, ring: ?*FocusRing) void {
+        self.keys.releaseAll();
+        self.cfg.ring = ring;
     }
 
     /// The painted RGB words (`0x00RRGGBB`), `w` per row.
@@ -233,6 +259,14 @@ pub const PixelSession = struct {
     pub fn key(self: *PixelSession, k: u21) overlay_mod.LoopKey {
         var none = FocusRing{ .items = &.{} };
         return overlay_mod.routeLoopKey(self.cfg.overlay, null, self.cfg.ring orelse &none, k, false);
+    }
+
+    /// One physical key edge through the pairing table: no delivery while an overlay entry owns the
+    /// keyboard, else the host hook, then the focused control's `on_key_edge`. True = consumed: the host
+    /// then sends no translated key for this press. An `up` never translates whatever it returns.
+    pub fn keyEdge(self: *PixelSession, edge: key_mod.KeyEdge) bool {
+        const hook: ?key_edges.HostEdgeHook = if (self.cfg.on_key_edge) |f| .{ .f = f, .ctx = self.cfg.key_edge_ctx } else null;
+        return self.keys.route(self.cfg.overlay, hook, self.cfg.ring, edge);
     }
 
     // ── internals ──────────────────────────────────────────────────────────────────────────────
@@ -538,4 +572,210 @@ test "PixelSession: quit set inside the tick returns .quit from the same frame a
     try sess.resize(40, 20, 0);
     try testing.expectEqual(PixelSession.FrameResult.quit, sess.frame(core.Instant.fromMicros(0)));
     for (sess.pixels()) |p| try testing.expectEqual(@as(u32, 0), p); // nothing was painted
+}
+
+// ── key-edge proofs ─────────────────────────────────────────────────────────────────────────────
+const KeyEdge = key_mod.KeyEdge;
+const Key = key_mod.Key;
+
+/// A recording edge consumer. Every consumer switches exhaustively on `action`, with no `else`.
+const Rec = struct {
+    tb: TextBlock,
+    downs: u32 = 0,
+    repeats: u32 = 0,
+    ups: u32 = 0,
+    synth_ups: u32 = 0,
+    accept: bool = true,
+    fn onEdge(c: *Control, e: KeyEdge) bool {
+        const self: *Rec = @fieldParentPtr("tb", @as(*TextBlock, @fieldParentPtr("control", c)));
+        switch (e.action) {
+            .down => {
+                self.downs += 1;
+                return self.accept;
+            },
+            .repeat => {
+                self.repeats += 1;
+                return true;
+            },
+            .up => {
+                self.ups += 1;
+                if (e.synthetic) self.synth_ups += 1;
+                return true;
+            },
+        }
+    }
+    fn init(self: *Rec) void {
+        self.* = .{ .tb = TextBlock.init("") };
+        self.tb.control.on_key_edge = onEdge;
+    }
+    fn ctl(self: *Rec) *Control {
+        return &self.tb.control;
+    }
+};
+
+fn kev(key: Key, action: key_mod.KeyAction) KeyEdge {
+    return .{ .key = key, .action = action };
+}
+
+test "key edges: an up goes to the control that consumed the down, not the one focused now" {
+    var a: Rec = undefined;
+    a.init();
+    var b: Rec = undefined;
+    b.init();
+    const items = [_]*Control{ a.ctl(), b.ctl() };
+    var ring = FocusRing.init(&items);
+    var root = TextBlock.init("r");
+    var sess = try PixelSession.init(testing.allocator, &root.control, .{ .ring = &ring });
+    defer sess.deinit();
+    try testing.expect(sess.keyEdge(kev(.w, .down)));
+    ring.move(1);
+    try testing.expect(sess.keyEdge(kev(.w, .repeat)));
+    try testing.expect(sess.keyEdge(kev(.w, .up)));
+    try testing.expectEqual(@as(u32, 1), a.downs);
+    try testing.expectEqual(@as(u32, 1), a.repeats);
+    try testing.expectEqual(@as(u32, 1), a.ups);
+    try testing.expectEqual(@as(u32, 0), b.downs + b.repeats + b.ups);
+}
+
+test "key edges: blur releases every held key to its holder as a synthetic up, and a later real up is dropped" {
+    var a: Rec = undefined;
+    a.init();
+    const items = [_]*Control{a.ctl()};
+    var ring = FocusRing.init(&items);
+    var root = TextBlock.init("r");
+    var sess = try PixelSession.init(testing.allocator, &root.control, .{ .ring = &ring });
+    defer sess.deinit();
+    _ = sess.keyEdge(kev(.w, .down));
+    _ = sess.keyEdge(kev(.space, .down));
+    sess.hostFocus(false);
+    try testing.expectEqual(@as(u32, 2), a.ups);
+    try testing.expectEqual(@as(u32, 2), a.synth_ups);
+    try testing.expect(!sess.keyEdge(kev(.w, .up)));
+    try testing.expect(!sess.keyEdge(kev(.space, .up)));
+    try testing.expectEqual(@as(u32, 2), a.ups);
+}
+
+test "key edges: an unpaired up reaches nobody; down then up reaches the consumer twice" {
+    var a: Rec = undefined;
+    a.init();
+    const items = [_]*Control{a.ctl()};
+    var ring = FocusRing.init(&items);
+    var root = TextBlock.init("r");
+    var sess = try PixelSession.init(testing.allocator, &root.control, .{ .ring = &ring });
+    defer sess.deinit();
+    try testing.expect(!sess.keyEdge(kev(.a, .up)));
+    try testing.expectEqual(@as(u32, 0), a.ups);
+    try testing.expect(sess.keyEdge(kev(.a, .down)));
+    try testing.expect(sess.keyEdge(kev(.a, .up)));
+    try testing.expectEqual(@as(u32, 2), a.downs + a.ups);
+    try testing.expectEqual(@as(usize, 0), sess.keys.heldCount());
+}
+
+test "key edges: a second down for a held key delivers a synthetic up between the two downs" {
+    var a: Rec = undefined;
+    a.init();
+    const items = [_]*Control{a.ctl()};
+    var ring = FocusRing.init(&items);
+    var root = TextBlock.init("r");
+    var sess = try PixelSession.init(testing.allocator, &root.control, .{ .ring = &ring });
+    defer sess.deinit();
+    _ = sess.keyEdge(kev(.w, .down));
+    _ = sess.keyEdge(kev(.w, .down));
+    try testing.expectEqual(@as(u32, 2), a.downs);
+    try testing.expectEqual(@as(u32, 1), a.ups);
+    try testing.expectEqual(@as(u32, 1), a.synth_ups);
+}
+
+test "key edges: an open overlay that owns the keyboard takes no edge; closed, the same edge reaches the control" {
+    var a: Rec = undefined;
+    a.init();
+    const items = [_]*Control{a.ctl()};
+    var ring = FocusRing.init(&items);
+    var root = TextBlock.init("r");
+    var layer = OverlayLayer{};
+    var menu = controls.ContextMenu.init(&.{});
+    var sess = try PixelSession.init(testing.allocator, &root.control, .{ .ring = &ring, .overlay = &layer });
+    defer sess.deinit();
+    _ = try layer.push(&menu.control, .{ .x = 0, .y = 0, .w = 4, .h = 2 }, null);
+    try testing.expect(!sess.keyEdge(kev(.w, .down)));
+    try testing.expectEqual(@as(u32, 0), a.downs);
+    _ = layer.remove(&menu.control);
+    try testing.expect(sess.keyEdge(kev(.w, .down)));
+    try testing.expectEqual(@as(u32, 1), a.downs);
+}
+
+test "key edges: one channel — a consumed down returns true, a declined one false and is not recorded" {
+    var a: Rec = undefined;
+    a.init();
+    const items = [_]*Control{a.ctl()};
+    var ring = FocusRing.init(&items);
+    var root = TextBlock.init("r");
+    var sess = try PixelSession.init(testing.allocator, &root.control, .{ .ring = &ring });
+    defer sess.deinit();
+    try testing.expect(sess.keyEdge(kev(.q, .down)));
+    a.accept = false;
+    try testing.expect(!sess.keyEdge(kev(.e, .down)));
+    try testing.expectEqual(@as(usize, 1), sess.keys.heldCount());
+}
+
+var host_ups: u32 = 0;
+fn hostHook(_: ?*anyopaque, e: KeyEdge) bool {
+    switch (e.action) {
+        .down => {},
+        .repeat => {},
+        .up => host_ups += 1,
+    }
+    return e.key == .f1;
+}
+
+test "key edges: the host hook sees a down before the focused control and is paired like a control" {
+    var a: Rec = undefined;
+    a.init();
+    const items = [_]*Control{a.ctl()};
+    var ring = FocusRing.init(&items);
+    var root = TextBlock.init("r");
+    host_ups = 0;
+    var sess = try PixelSession.init(testing.allocator, &root.control, .{ .ring = &ring, .on_key_edge = hostHook });
+    defer sess.deinit();
+    try testing.expect(sess.keyEdge(kev(.f1, .down)));
+    try testing.expectEqual(@as(u32, 0), a.downs); // the hook took it
+    try testing.expect(sess.keyEdge(kev(.w, .down))); // declined by the hook, taken by the control
+    try testing.expectEqual(@as(u32, 1), a.downs);
+    sess.replaceRing(null); // a ring replacement releases both
+    try testing.expectEqual(@as(u32, 1), host_ups);
+    try testing.expectEqual(@as(u32, 1), a.synth_ups);
+}
+
+test "key edges: a root replacement releases the held keys" {
+    var a: Rec = undefined;
+    a.init();
+    const items = [_]*Control{a.ctl()};
+    var ring = FocusRing.init(&items);
+    var root = TextBlock.init("r");
+    var root2 = TextBlock.init("r2");
+    var sess = try PixelSession.init(testing.allocator, &root.control, .{ .ring = &ring });
+    defer sess.deinit();
+    _ = sess.keyEdge(kev(.w, .down));
+    sess.replaceRoot(&root2.control);
+    try testing.expectEqual(@as(u32, 1), a.synth_ups);
+    try testing.expectEqual(@as(usize, 0), sess.keys.heldCount());
+}
+
+test "accepts_text: true on a TextInput, false on a Button" {
+    const ti = controls.TextInput.init();
+    const btn = Button.init("b", &.{});
+    try testing.expect(ti.control.accepts_text);
+    try testing.expect(!btn.control.accepts_text);
+}
+
+test "routeLoopKey: a scalar above U+00FF reaches a focused TextInput; an unmodeled sentinel is declined" {
+    var ti = controls.TextInput.init();
+    const items = [_]*Control{&ti.control};
+    var ring = FocusRing.init(&items);
+    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, 0x3042, false));
+    try testing.expectEqualStrings("\xE3\x81\x82", ti.slice());
+    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, 0xF00C, false));
+    try testing.expectEqualStrings("\xE3\x81\x82", ti.slice());
+    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, 0x20AC, false));
+    try testing.expectEqualStrings("\xE3\x81\x82\xE2\x82\xAC", ti.slice());
 }

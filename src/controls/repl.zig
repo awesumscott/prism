@@ -164,6 +164,7 @@ pub fn ReplTyped(
                     .vtable = &vtable,
                     .role = .region,
                     .on_key = onKey,
+                    .accepts_text = true,
                     // Tab is completion's key: offered to the Repl before the ring cycles focus, and
                     // declined (focus moves on) when neither seam has anything to do (01M28T85G RISK 14).
                     .wants_tab = true,

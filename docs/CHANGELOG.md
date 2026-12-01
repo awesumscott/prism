@@ -10,6 +10,19 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **Key edges** (01M8QEP4B). `input/key.zig`: `Key` (physical keys by US-layout legend, the W3C `code` set,
+  append-only ordinals), `Mods`, `KeyEdge { key, action: down | repeat | up, mods, synthetic }`.
+  `Control.on_key_edge` and `Control.accepts_text` (set by TextInput, TextArea, Console and Repl).
+  `input/key_edges.zig`: `KeyEdges` records the recipient (host hook or control) that consumed each `down`;
+  `repeat` and `up` go to that recipient whatever has focus, an unpaired `up` is dropped, a re-`down`
+  first delivers a synthetic `up`, and `releaseAll` synthesizes an `up` for every record. No delivery
+  while an overlay entry owns the keyboard. `PixelSession.keyEdge`, `Config.on_key_edge`/`key_edge_ctx`
+  (and the same pair on `run_app.Options`), `replaceRoot`/`replaceRing`; `hostFocus(false)`, either
+  replacement and `deinit` release. Fixed: `routeLoopKey` sent only keys below 0x100 to the ring, so a
+  scalar above U+00FF never reached a focused TextInput; every key now routes, and the text controls decline
+  the `0xF000..0xF00F` command sentinels (`core.isKeySentinel`) instead of inserting them. Proofs
+  sabotage-checked: an `up` routed to the focused control and the restored `key < 0x100` both red.
+
 - **The tick carries frame time** (01M8QEP4AV). `on_tick` is now `fn (ctx: ?*anyopaque, tick: Tick) void`
   on every host: `run_app.Options`, `terminal.RunOptions`, `win32.Window` and `PixelSession.Config`; an
   un-migrated call site is a compile error. `core/time.zig` (`prism.Tick`, `Instant`, `Duration`): an
