@@ -4424,3 +4424,149 @@ test "cabi: PrismPixelOptions' layout is the one prism_c.h documents" {
     try testing.expect(std.mem.indexOf(u8, header, "its sizeof, 72) is the same on 32- and 64-bit targets") != null);
     try testing.expectEqual(@as(u32, prism.pixel_surface.max_font_scale), try headerDefine(header, "PRISM_MAX_FONT_SCALE"));
 }
+
+// ── the pixel seam's keyboard and Image pixels (c-abi.md §9e, 01M8QEP4D) ────────────────────────────
+// Every probe is paired with the check that would catch the opposite bug: an edge reaches a handler AND
+// an unknown tag does not; set_pixels paints the source AND clear_pixels un-paints it; a short buffer is
+// refused AND leaves the previous source showing.
+
+var g_edge_downs: u32 = 0;
+var g_edge_ups: u32 = 0;
+var g_edge_last_synthetic: bool = false;
+fn edgeCounter(_: *prism.Control, e: prism.KeyEdge) bool {
+    switch (e.action) {
+        .down, .repeat => g_edge_downs += 1,
+        .up => {
+            g_edge_ups += 1;
+            g_edge_last_synthetic = e.synthetic;
+        },
+    }
+    return true;
+}
+
+fn edgeFixture(tree: *cabi.Tree) !struct { t: ?*PrismTree, btn: ?*PrismControl } {
+    const t = asTreePtr(tree);
+    const btn = generated.prism_button_new(t, "Edge", 4).?;
+    cabi.nodeOf(btn).?.control().on_key_edge = edgeCounter;
+    const kids = [_]?*PrismControl{btn};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    var items = [_]?*PrismControl{btn};
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 200, 80, PRISM_THEME_NATIVE));
+    g_edge_downs = 0;
+    g_edge_ups = 0;
+    g_edge_last_synthetic = false;
+    return .{ .t = t, .btn = btn };
+}
+
+test "key edge: a known key reaches the focused control's handler; an unknown tag is ERR_ARG and routes nothing" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const f = try edgeFixture(&tree);
+    const A: u8 = @intFromEnum(prism.Key.a);
+    const DOWN: u8 = @intFromEnum(prism.KeyAction.down);
+    const UP: u8 = @intFromEnum(prism.KeyAction.up);
+    var consumed: u8 = 0;
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key_edge(f.t, A, DOWN, 0, &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+    try testing.expectEqual(@as(u32, 1), g_edge_downs);
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key_edge(f.t, A, UP, 0, &consumed));
+    try testing.expectEqual(@as(u32, 1), g_edge_ups);
+
+    // Out-of-range key, action, and a reserved mod bit: each PRISM_ERR_ARG, handler counts unchanged.
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_key_edge(f.t, @intCast(prism.Key.count), DOWN, 0, &consumed));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_key_edge(f.t, 255, DOWN, 0, &consumed));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_key_edge(f.t, A, 3, 0, &consumed));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_key_edge(f.t, A, DOWN, 0x10, &consumed));
+    try testing.expectEqual(@as(u32, 1), g_edge_downs);
+    try testing.expectEqual(@as(u32, 1), g_edge_ups);
+
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_key_edge(f.t, A, DOWN, 0, null));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_key_edge(null, A, DOWN, 0, &consumed));
+}
+
+test "key edge: before the first layout_px it is ERR_STATE" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_tree_key_edge(asTreePtr(&tree), 0, 0, 0, &consumed));
+    try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_tree_host_focus(asTreePtr(&tree), 0));
+}
+
+test "host_focus(0) after a consumed down delivers exactly one synthetic up; focus(1) delivers none" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const f = try edgeFixture(&tree);
+    var consumed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key_edge(f.t, @intFromEnum(prism.Key.a), @intFromEnum(prism.KeyAction.down), 0, &consumed));
+    try testing.expectEqual(@as(u8, 1), consumed);
+
+    // NEGATIVE half: gaining focus releases nothing.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_host_focus(f.t, 1));
+    try testing.expectEqual(@as(u32, 0), g_edge_ups);
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_host_focus(f.t, 0));
+    try testing.expectEqual(@as(u32, 1), g_edge_ups);
+    try testing.expect(g_edge_last_synthetic);
+
+    // Already released: a second loss delivers no second up.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_host_focus(f.t, 0));
+    try testing.expectEqual(@as(u32, 1), g_edge_ups);
+}
+
+fn imageFixture(tree: *cabi.Tree, img_out: *?*PrismControl) !?*PrismTree {
+    const t = asTreePtr(tree);
+    const img = generated.prism_image_new(t, "alt", 3).?;
+    img_out.* = img;
+    const kids = [_]?*PrismControl{img};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 200, 120, PRISM_THEME_NATIVE));
+    return t;
+}
+
+fn imageCentre(t: ?*PrismTree, img: ?*PrismControl) !u32 {
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    const r = try ctrlRect(img);
+    const v = try pxView(t);
+    return pxAt(v.pixels, v.pitch, r.x + r.w / 2, r.y + r.h / 2);
+}
+
+test "image pixels: set_pixels paints the source colour at the blit centre; clear_pixels un-paints it" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    var img: ?*PrismControl = null;
+    const t = try imageFixture(&tree, &img);
+
+    const src = [_]u32{0x00ABCDEF} ** 16;
+    try testing.expectEqual(PRISM_OK, cabi.prism_image_set_pixels(img, &src, src.len, 4, 4));
+    try testing.expectEqual(@as(u32, 0x00ABCDEF), try imageCentre(t, img));
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_image_clear_pixels(img));
+    try testing.expect(try imageCentre(t, img) != 0x00ABCDEF);
+}
+
+test "image pixels: bad arguments are refused and the previous source keeps showing" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    var img: ?*PrismControl = null;
+    const t = try imageFixture(&tree, &img);
+
+    const src = [_]u32{0x00ABCDEF} ** 16;
+    try testing.expectEqual(PRISM_OK, cabi.prism_image_set_pixels(img, &src, src.len, 4, 4));
+
+    const other = [_]u32{0x00112233} ** 16;
+    // w * h larger than the stated length.
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_image_set_pixels(img, &other, 15, 4, 4));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_image_set_pixels(img, &other, other.len, 0, 4));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_image_set_pixels(img, &other, other.len, 4, 0));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_image_set_pixels(img, null, 16, 4, 4));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_image_set_pixels(null, &other, other.len, 4, 4));
+    try testing.expectEqual(@as(u32, 0x00ABCDEF), try imageCentre(t, img));
+
+    // A non-Image is ERR_KIND, for both exports.
+    const btn = generated.prism_button_new(t, "B", 1).?;
+    try testing.expectEqual(PRISM_ERR_KIND, cabi.prism_image_set_pixels(btn, &other, other.len, 4, 4));
+    try testing.expectEqual(PRISM_ERR_KIND, cabi.prism_image_clear_pixels(btn));
+}

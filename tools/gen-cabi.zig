@@ -23,6 +23,7 @@
 
 const std = @import("std");
 const spec = @import("spec");
+const prism = @import("prism");
 const specs = spec.specs;
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
@@ -1112,6 +1113,39 @@ fn frozenHeaderBlock(name: []const u8) []const u8 {
     unreachable;
 }
 
+/// `PRISM_KEYCODE_FOO` for `Key.foo`: upper-cased, the physical-key names (`prism_tree_key_edge`) kept
+/// distinct from the translated-key `PRISM_KEY_*` codes above.
+fn upperSnake(alloc: std.mem.Allocator, name: []const u8) ![]u8 {
+    return std.ascii.allocUpperString(alloc, name);
+}
+
+/// The physical-key vocabulary, generated from `prism.Key`/`KeyAction`/`Mods` so the header cannot drift
+/// from the library (c-abi.md §9e): `enum prism_key`, `enum prism_key_action`, `PRISM_MOD_*`.
+fn emitHeaderKeys(alloc: std.mem.Allocator, buf: *Buf) !void {
+    try raw(alloc, buf,
+        \\/* ── physical keys (c-abi.md §9e, ABI minor 3) -- GENERATED from prism.Key; ordinals are append-only ─── */
+        \\/* prism_tree_key_edge's `key`. Names the key by its US-layout legend (the W3C UI Events `code` set), never
+        \\ * the character it types. An ordinal outside this set is PRISM_ERR_ARG. */
+        \\enum prism_key {
+        \\
+    );
+    inline for (@typeInfo(prism.Key).@"enum".fields) |f| {
+        try w(alloc, buf, "    PRISM_KEYCODE_{s} = {d},\n", .{ try upperSnake(alloc, f.name), f.value });
+    }
+    try raw(alloc, buf, "};\n/* prism_tree_key_edge's `action`. */\nenum prism_key_action {\n");
+    inline for (@typeInfo(prism.KeyAction).@"enum".fields) |f| {
+        try w(alloc, buf, "    PRISM_KEY_ACTION_{s} = {d},\n", .{ try upperSnake(alloc, f.name), f.value });
+    }
+    try raw(alloc, buf, "};\n/* prism_tree_key_edge's `mods`: a bit set; any other bit is PRISM_ERR_ARG. */\n");
+    comptime var bit: u8 = 0;
+    inline for (@typeInfo(prism.Mods).@"struct".fields) |f| {
+        if (f.name[0] == '_') continue;
+        try w(alloc, buf, "#define PRISM_MOD_{s} 0x{X:0>2}u\n", .{ try upperSnake(alloc, f.name), @as(u8, 1) << bit });
+        bit += 1;
+    }
+    try raw(alloc, buf, "\n");
+}
+
 pub fn writeHeader(alloc: std.mem.Allocator) ![]u8 {
     var buf = Buf.empty;
     defer buf.deinit(alloc);
@@ -1132,6 +1166,7 @@ pub fn writeHeader(alloc: std.mem.Allocator) ![]u8 {
         }
         try emitHeaderProto(alloc, &buf, s);
     }
+    try emitHeaderKeys(alloc, &buf);
     try raw(alloc, &buf, @embedFile("frozen/header_tail.h.txt"));
     return buf.toOwnedSlice(alloc);
 }
@@ -1280,7 +1315,7 @@ pub fn writeNativeMethodsGenerated(alloc: std.mem.Allocator) ![]u8 {
 // derived here from ctor/setters/binds/callbacks exactly like generated.zig/prism_c.h; a FROZEN entry
 // splices a stored verbatim template (tools/frozen/<name>.ctrl.cs.txt) exactly like its Zig/header
 // halves. Four controls (Tag/PropertyGrid/CompletionPopup/StatusBar) are mechanical in spec.zig but ALSO
-// carry a hand export beside their mechanical entry (Tag.initClosable; PropertyGrid.selected/on_commit;
+// carry a hand export beside their mechanical entry (Image.set/clearPixels, 01M8QEP4D; Tag.initClosable; PropertyGrid.selected/on_commit;
 // CompletionPopup.on_accept; StatusBar.initWidths — spec.zig's module doc comment): for these the
 // generated file is `partial` and a hand-written `bindings/csharp/Prism/Controls/<Name>.Extra.cs`
 // (OUTSIDE Generated/, so cabi-check never sees it) supplies the hand half — symmetric with cabi.zig's
@@ -1294,7 +1329,7 @@ pub fn writeNativeMethodsGenerated(alloc: std.mem.Allocator) ![]u8 {
 // — see BUG-F's closing report for the exact rename list).
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
 
-const HYBRID_CONTROLS = [_][]const u8{ "tag", "propertygrid", "completionpopup", "statusbar" };
+const HYBRID_CONTROLS = [_][]const u8{ "tag", "propertygrid", "completionpopup", "statusbar", "image" };
 fn isHybridControl(name: []const u8) bool {
     for (HYBRID_CONTROLS) |n| {
         if (std.mem.eql(u8, n, name)) return true;
@@ -1964,6 +1999,37 @@ fn frozenClassName(name: []const u8) []const u8 {
     unreachable;
 }
 
+/// `Prism.PrismKey` / `PrismKeyAction` / `PrismMods`, generated from the same `prism.Key`/`KeyAction`/
+/// `Mods` the header's enums are (c-abi.md §9e), so the managed face cannot drift either.
+fn writeCsKeys(alloc: std.mem.Allocator) ![]u8 {
+    var buf = Buf.empty;
+    try raw(alloc, &buf,
+        \\namespace Prism;
+        \\
+        \\/// <summary>GENERATED (c-abi.md §9e) from prism.Key by tools/gen-cabi.zig — a PHYSICAL key by its US-layout
+        \\/// legend (the W3C UI Events `code` set), never the character it types. Ordinals are append-only.</summary>
+        \\public enum PrismKey : byte
+        \\{
+        \\
+    );
+    inline for (@typeInfo(prism.Key).@"enum".fields) |f| {
+        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, f.name), f.value });
+    }
+    try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. A key transition.</summary>\npublic enum PrismKeyAction : byte\n{\n");
+    inline for (@typeInfo(prism.KeyAction).@"enum".fields) |f| {
+        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, f.name), f.value });
+    }
+    try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. Modifier bits at a key edge.</summary>\n[Flags]\npublic enum PrismMods : byte\n{\n    None = 0,\n");
+    comptime var bit: u8 = 0;
+    inline for (@typeInfo(prism.Mods).@"struct".fields) |f| {
+        if (f.name[0] == '_') continue;
+        try w(alloc, &buf, "    {s} = 0x{X:0>2},\n", .{ try csPascalFromSnake(alloc, f.name), @as(u8, 1) << bit });
+        bit += 1;
+    }
+    try raw(alloc, &buf, "}\n");
+    return buf.toOwnedSlice(alloc);
+}
+
 fn writeCsControlFiles(alloc: std.mem.Allocator) ![]ControlFile {
     var out = std.ArrayListUnmanaged(ControlFile).empty;
     inline for (specs) |s| {
@@ -1972,6 +2038,7 @@ fn writeCsControlFiles(alloc: std.mem.Allocator) ![]ControlFile {
         const name = try std.fmt.allocPrint(alloc, "{s}.cs", .{class_name});
         try out.append(alloc, .{ .name = name, .content = content });
     }
+    try out.append(alloc, .{ .name = "PrismKey.cs", .content = try writeCsKeys(alloc) });
     return out.toOwnedSlice(alloc);
 }
 

@@ -277,7 +277,13 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 2u  /* major 4: (2, this bump, 01M2M8MQ7) the pixel seam's remaining two knobs
+#define PRISM_ABI_MINOR 3u  /* major 4: (3, this bump, 01M8QEP4D) the pixel seam's keyboard and Image pixels
+                                (c-abi.md §9e) -- prism_tree_key_edge crosses a PHYSICAL key edge (down /
+                                repeat / up, enum prism_key) and prism_tree_host_focus a focus change that
+                                releases held keys; prism_image_set_pixels / _clear_pixels borrow a host
+                                buffer for an Image. Four new symbols and three generated enums/defines,
+                                nothing existing touched, so an ABI-4.2 caller links and runs unchanged.
+                                (2, 01M2M8MQ7) the pixel seam's remaining two knobs
                                 (c-abi.md §9d) -- prism_tree_pointer_move routes the host's pointer MOVES
                                 (hover: the half of the device that is not a click), and
                                 prism_tree_layout_px_opts takes a VERSIONED PrismPixelOptions so a host

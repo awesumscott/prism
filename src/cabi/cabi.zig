@@ -69,7 +69,11 @@ pub const PRISM_ABI_MAJOR: u32 = 4; // 01M28J533: `prism_tableview_new` gains a 
 // rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
 // `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
-pub const PRISM_ABI_MINOR: u32 = 2; // major 4, minor 2 (01M2M8MQ7): the pixel seam's remaining two
+pub const PRISM_ABI_MINOR: u32 = 3; // major 4, minor 3 (01M8QEP4D): the pixel seam's keyboard and Image pixels,
+// additive (c-abi.md §9e) — `prism_tree_key_edge`/`prism_tree_host_focus` cross physical key edges (and a
+// focus loss that releases held keys), `prism_image_set_pixels`/`_clear_pixels` borrow a host buffer for an
+// `Image`; `enum prism_key` is generated from `prism.Key`. Four new symbols, nothing existing touched.
+// (previous: major 4, minor 2 (01M2M8MQ7): the pixel seam's remaining two
 // knobs, both additive (c-abi.md §9d) — `prism_tree_pointer_move` routes the host's pointer MOVES
 // (the half of the device that is not a click) through `OverlayLayer.pointerMove`, and
 // `prism_tree_layout_px_opts` takes a VERSIONED `PrismPixelOptions` (`struct_size` first, §10a) so a
@@ -1668,7 +1672,7 @@ comptime {
 /// face.
 fn pixelConfigOf(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) prism.PixelSession.Config {
     var t, var pt = resolveThemes(v.tag);
-    var cfg = prism.PixelSession.Config{ .theme = t, .overlay = &tree.overlay, .dpi = o.dpi };
+    var cfg = prism.PixelSession.Config{ .theme = t, .overlay = &tree.overlay, .ring = &tree.ring, .dpi = o.dpi };
     if (o.flags & PRISM_PIXEL_OPT_COLORS != 0) {
         cfg.palette = o.colors; // the session keeps the eight values `PixelTheme.palette` points at
         inline for (@typeInfo(prism.ColorToken).@"enum".fields, 0..) |f, i| {
@@ -1902,6 +1906,83 @@ pub export fn prism_tree_pointer_move(
     }
     if (out_hit) |oh| oh.* = tree.hover_handle;
     if (out_changed) |oc| oc.* = @intFromBool(changed);
+    return PRISM_OK;
+}
+
+/// Route one PHYSICAL key edge from the host's keyboard (c-abi.md §9e) — the half of a keyboard the
+/// translated `prism_tree_key` cannot carry: a key-UP, and which key moved rather than what it typed.
+/// `key` is a `prism_key` (generated from `prism.Key`, so the header cannot drift from the library),
+/// `action` a `prism_key_action`, `mods` a bit set of `PRISM_MOD_*`; an unknown tag or a set unknown mod
+/// bit is `PRISM_ERR_ARG` BEFORE anything is routed. `*out_consumed` (required) is 1 iff a recipient took
+/// the edge: the host then sends NO translated key for that press (an `up` never translates whatever it
+/// returns). The pairing table guarantees every consumed down its up, so a consumer is never left holding
+/// a key. `PRISM_ERR_STATE` before the first `prism_tree_layout_px`. The `in_callback` bracket is here
+/// because an edge handler may run a bound C callback, which must keep `prism_tree_destroy` refusing.
+pub export fn prism_tree_key_edge(
+    t: ?*PrismTree,
+    key: u8,
+    action: u8,
+    mods: u8,
+    out_consumed: ?*u8,
+) callconv(.c) i32 {
+    const tree = treeOf(t) orelse return PRISM_ERR_NULL;
+    const out = out_consumed orelse return PRISM_ERR_NULL;
+    const k = checkedEnum(prism.Key, key) orelse return PRISM_ERR_ARG;
+    const a = checkedEnum(prism.KeyAction, action) orelse return PRISM_ERR_ARG;
+    if (mods & ~PRISM_MOD_KNOWN != 0) return PRISM_ERR_ARG;
+    const sess = tree.px orelse return PRISM_ERR_STATE;
+    tree.in_callback += 1;
+    defer tree.in_callback -= 1;
+    out.* = @intFromBool(sess.keyEdge(.{ .key = k, .action = a, .mods = @bitCast(mods) }));
+    return PRISM_OK;
+}
+
+/// Tell the seam whether the host's window has keyboard focus (c-abi.md §9e). `focused == 0` releases
+/// every held key (a synthetic `up` to each consumer) and the pointer, since a host that lost focus will
+/// never see the matching ups. Any non-zero `focused` is "focused". `PRISM_ERR_STATE` before the first
+/// `prism_tree_layout_px`.
+pub export fn prism_tree_host_focus(t: ?*PrismTree, focused: u8) callconv(.c) i32 {
+    const tree = treeOf(t) orelse return PRISM_ERR_NULL;
+    const sess = tree.px orelse return PRISM_ERR_STATE;
+    tree.in_callback += 1;
+    defer tree.in_callback -= 1;
+    sess.hostFocus(focused != 0);
+    return PRISM_OK;
+}
+
+/// `prism_tree_key_edge`'s `mods` bits (`prism.Mods`' declaration order); the rest are reserved zero.
+pub const PRISM_MOD_KNOWN: u8 = 0x0F;
+
+/// Show a host-owned `w` x `h` pixel buffer in an `Image` (c-abi.md §9e). `pixels` points at `len`
+/// `uint32_t`s, row-major 0x00RRGGBB, and is BORROWED, not copied (a copy per frame is the cost §9c
+/// refuses for `prism_tree_pixels`): it must stay valid and unmoved until the next `prism_image_set_pixels`
+/// / `prism_image_clear_pixels` on this image or the tree's destroy. A host that rewrites the buffer in
+/// place calls this again with the same pointer to repaint (the bind invalidates the image; an in-place
+/// rewrite alone does not). `PRISM_ERR_KIND` for a non-Image;
+/// `PRISM_ERR_ARG` for `w` or `h` zero, `w * h > len`, or a misaligned pointer, leaving the previous
+/// source in place; `PRISM_ERR_NULL` for a NULL `pixels`.
+pub export fn prism_image_set_pixels(
+    img: ?*PrismControl,
+    pixels: ?[*]const u32,
+    len: usize,
+    w: u16,
+    h: u16,
+) callconv(.c) i32 {
+    const node = nodeOf(img) orelse return PRISM_ERR_NULL;
+    if (node.kind != .image) return PRISM_ERR_KIND;
+    const p = pixels orelse return PRISM_ERR_NULL;
+    if (@intFromPtr(p) % @alignOf(u32) != 0) return PRISM_ERR_ARG;
+    if (w == 0 or h == 0 or @as(usize, w) * h > len) return PRISM_ERR_ARG;
+    node.body.image.bindPixelSlice(w, h, p[0..len]) catch return PRISM_ERR_ARG;
+    return PRISM_OK;
+}
+
+/// Drop an `Image`'s pixel source (c-abi.md §9e); it returns to its placeholder and the host's buffer is
+/// no longer referenced. `PRISM_ERR_KIND` for a non-Image.
+pub export fn prism_image_clear_pixels(img: ?*PrismControl) callconv(.c) i32 {
+    const node = nodeOf(img) orelse return PRISM_ERR_NULL;
+    if (node.kind != .image) return PRISM_ERR_KIND;
+    node.body.image.clearPixels();
     return PRISM_OK;
 }
 

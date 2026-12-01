@@ -69,6 +69,8 @@ public sealed class PrismTree : IDisposable
         ThrowIfDisposed();
     }
 
+    internal bool IsDisposed => _disposed;
+
     internal void ThrowIfDisposed()
     {
         if (_disposed) throw new ObjectDisposedException(nameof(PrismTree));
@@ -325,6 +327,35 @@ public sealed class PrismTree : IDisposable
     /// <summary><see cref="PointerMove(ushort, ushort, out bool)"/> for a host that only wants the
     /// hovered target, not the transition flag.</summary>
     public Control? PointerMove(ushort x, ushort y) => PointerMove(x, y, out _);
+
+    /// <summary>Route one PHYSICAL key edge from the host's keyboard (c-abi.md §9e) — what <see
+    /// cref="SendKey"/> cannot carry: a key-up, and which key moved rather than what it typed. Returns
+    /// true iff a recipient consumed it, in which case the host sends NO translated key for that press;
+    /// an up never translates whatever it returns. The pairing table guarantees every consumed down its
+    /// up. Tab and Shift-Tab reach only a control that asked for Tab. Throws <see
+    /// cref="PrismStatus.State"/> before the first <see cref="LayoutPixels(ushort, ushort, PrismTheme)"/>.
+    /// An edge handler may run a managed callback, so a parked exception is rethrown after the call.</summary>
+    public unsafe bool KeyEdge(PrismKey key, PrismKeyAction action, PrismMods mods = PrismMods.None)
+    {
+        CheckThread();
+        byte consumed;
+        int status = NativeMethods.prism_tree_key_edge(Handle, (byte)key, (byte)action, (byte)mods, &consumed);
+        RethrowIfParked();
+        PrismException.ThrowIfError(status);
+        return consumed != 0;
+    }
+
+    /// <summary>Tell the seam whether the host window has keyboard focus (c-abi.md §9e). Passing false
+    /// releases every held key (a synthetic up to each consumer) and the pointer — a host that lost focus
+    /// never sees the matching ups. Throws <see cref="PrismStatus.State"/> before the first
+    /// LayoutPixels.</summary>
+    public void HostFocus(bool focused)
+    {
+        CheckThread();
+        int status = NativeMethods.prism_tree_host_focus(Handle, (byte)(focused ? 1 : 0));
+        RethrowIfParked();
+        PrismException.ThrowIfError(status);
+    }
 
     // ── overlay layer (01M1TT62Z) — float a control subtree ABOVE the main tree, hit-tested first ──
 

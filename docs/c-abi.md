@@ -1072,6 +1072,42 @@ proves it: `selected_row` — exactly one direct semantic child carries `state.s
 changed index; `typed_value` — the control's own typed `core.SemanticValue` (01M28M28Q) moved to the
 changed value. Landing counts/dates: `CHANGELOG.md`.
 
+### 9e. The pixel seam's keyboard, and Image pixels (01M8QEP4D)
+
+`PRISM_ABI_MINOR` 2 → 3, additive: four exports and three generated vocabularies, nothing existing
+touched. A WinForms/WPF/Avalonia host owns a keyboard with key-up events and `prism_tree_key` has nowhere
+to take them; and a host that draws its own picture has nowhere to put it.
+
+**A physical key edge, not a character.** `prism_tree_key_edge(t, key, action, mods, &consumed)` is
+`PixelSession.keyEdge`: `key` names the key by US-layout legend (`enum prism_key`), `action` is down /
+repeat / up, `mods` a `PRISM_MOD_*` bit set. `*consumed` is 1 iff a recipient took the edge, and the host
+then sends no `prism_tree_key` for that press. Tab and Shift-Tab reach only a control that asked for Tab,
+so an edge consumer cannot trap focus. The pairing table guarantees every consumed down its up (a replaced,
+re-downed or blurred key gets a synthetic up), so a consumer is never left holding a key.
+`prism_tree_host_focus(t, focused)` is `hostFocus`: losing focus releases every held key and the pointer,
+because a host that lost focus will never see the matching ups. Both are `PRISM_ERR_STATE` before the
+first `prism_tree_layout_px`, and both sit inside the `in_callback` bracket, since an edge handler may run
+a bound C callback. The session's focus ring is the tree's own, so an edge goes to the control
+`prism_tree_set_focus` focused, the one `prism_tree_key` would reach.
+
+**The header cannot drift from the library.** `enum prism_key` (constants `PRISM_KEYCODE_*`, distinct from
+the translated `PRISM_KEY_*` codes), `enum prism_key_action` and `PRISM_MOD_*` are generated from
+`prism.Key`, `KeyAction` and `Mods` by `tools/gen-cabi.zig`; the C# `PrismKey`, `PrismKeyAction` and
+`PrismMods` are generated from the same declarations (`Generated/Controls/PrismKey.cs`). `key`, `action`
+and `mods` cross as `uint8_t` and are check-converted (§5): an unknown tag or an unknown mod bit is
+`PRISM_ERR_ARG` and nothing is routed. Ordinals are append-only in the library, which is what makes the
+numbers a wire format.
+
+**Image pixels are borrowed.** `prism_image_set_pixels(img, pixels, len, w, h)` takes `len` `uint32_t`
+(0x00RRGGBB, row-major) and calls `Image.bindPixelSlice`. The stated `len` is an argument because a C
+pointer carries no length, and it is what lets the library refuse `w * h > len` (`PRISM_ERR_ARG`, as for a
+zero extent or a pointer not 4-byte aligned, leaving the previous source) instead of reading past a short
+buffer. The buffer is not copied, the cost §9c refuses for `prism_tree_pixels`: it must stay valid and
+unmoved until the next `set` or `prism_image_clear_pixels` on that image, or the tree's destroy.
+Rewriting it in place does not repaint; calling `set` again with the same pointer does. The C# `Image.
+BindPixels(uint[], w, h)` pins the array and returns a `PinnedPixels` whose `Dispose` unbinds and unpins
+(and is safe after the tree is disposed); a later bind or `ClearPixels` releases the earlier pin itself.
+
 ## Rejected
 
 - **Expose raw `*Control` as the handle.** Cheaper by one tag compare; makes every wrong-typed call

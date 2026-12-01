@@ -277,7 +277,13 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 2u  /* major 4: (2, this bump, 01M2M8MQ7) the pixel seam's remaining two knobs
+#define PRISM_ABI_MINOR 3u  /* major 4: (3, this bump, 01M8QEP4D) the pixel seam's keyboard and Image pixels
+                                (c-abi.md §9e) -- prism_tree_key_edge crosses a PHYSICAL key edge (down /
+                                repeat / up, enum prism_key) and prism_tree_host_focus a focus change that
+                                releases held keys; prism_image_set_pixels / _clear_pixels borrow a host
+                                buffer for an Image. Four new symbols and three generated enums/defines,
+                                nothing existing touched, so an ABI-4.2 caller links and runs unchanged.
+                                (2, 01M2M8MQ7) the pixel seam's remaining two knobs
                                 (c-abi.md §9d) -- prism_tree_pointer_move routes the host's pointer MOVES
                                 (hover: the half of the device that is not a click), and
                                 prism_tree_layout_px_opts takes a VERSIONED PrismPixelOptions so a host
@@ -755,6 +761,125 @@ PrismControl* prism_contextmenu_open_submenu(PrismControl* c, const uint16_t* ca
  * nothing is open. Closing the topmost (key-owning) menu itself is plain prism_tree_overlay_pop. */
 int32_t       prism_contextmenu_close_submenu(PrismControl* c);
 
+/* ── physical keys (c-abi.md §9e, ABI minor 3) -- GENERATED from prism.Key; ordinals are append-only ─── */
+/* prism_tree_key_edge's `key`. Names the key by its US-layout legend (the W3C UI Events `code` set), never
+ * the character it types. An ordinal outside this set is PRISM_ERR_ARG. */
+enum prism_key {
+    PRISM_KEYCODE_A = 0,
+    PRISM_KEYCODE_B = 1,
+    PRISM_KEYCODE_C = 2,
+    PRISM_KEYCODE_D = 3,
+    PRISM_KEYCODE_E = 4,
+    PRISM_KEYCODE_F = 5,
+    PRISM_KEYCODE_G = 6,
+    PRISM_KEYCODE_H = 7,
+    PRISM_KEYCODE_I = 8,
+    PRISM_KEYCODE_J = 9,
+    PRISM_KEYCODE_K = 10,
+    PRISM_KEYCODE_L = 11,
+    PRISM_KEYCODE_M = 12,
+    PRISM_KEYCODE_N = 13,
+    PRISM_KEYCODE_O = 14,
+    PRISM_KEYCODE_P = 15,
+    PRISM_KEYCODE_Q = 16,
+    PRISM_KEYCODE_R = 17,
+    PRISM_KEYCODE_S = 18,
+    PRISM_KEYCODE_T = 19,
+    PRISM_KEYCODE_U = 20,
+    PRISM_KEYCODE_V = 21,
+    PRISM_KEYCODE_W = 22,
+    PRISM_KEYCODE_X = 23,
+    PRISM_KEYCODE_Y = 24,
+    PRISM_KEYCODE_Z = 25,
+    PRISM_KEYCODE_DIGIT0 = 26,
+    PRISM_KEYCODE_DIGIT1 = 27,
+    PRISM_KEYCODE_DIGIT2 = 28,
+    PRISM_KEYCODE_DIGIT3 = 29,
+    PRISM_KEYCODE_DIGIT4 = 30,
+    PRISM_KEYCODE_DIGIT5 = 31,
+    PRISM_KEYCODE_DIGIT6 = 32,
+    PRISM_KEYCODE_DIGIT7 = 33,
+    PRISM_KEYCODE_DIGIT8 = 34,
+    PRISM_KEYCODE_DIGIT9 = 35,
+    PRISM_KEYCODE_BACKQUOTE = 36,
+    PRISM_KEYCODE_MINUS = 37,
+    PRISM_KEYCODE_EQUAL = 38,
+    PRISM_KEYCODE_BRACKET_LEFT = 39,
+    PRISM_KEYCODE_BRACKET_RIGHT = 40,
+    PRISM_KEYCODE_BACKSLASH = 41,
+    PRISM_KEYCODE_SEMICOLON = 42,
+    PRISM_KEYCODE_QUOTE = 43,
+    PRISM_KEYCODE_COMMA = 44,
+    PRISM_KEYCODE_PERIOD = 45,
+    PRISM_KEYCODE_SLASH = 46,
+    PRISM_KEYCODE_SPACE = 47,
+    PRISM_KEYCODE_ENTER = 48,
+    PRISM_KEYCODE_TAB = 49,
+    PRISM_KEYCODE_BACKSPACE = 50,
+    PRISM_KEYCODE_ESCAPE = 51,
+    PRISM_KEYCODE_F1 = 52,
+    PRISM_KEYCODE_F2 = 53,
+    PRISM_KEYCODE_F3 = 54,
+    PRISM_KEYCODE_F4 = 55,
+    PRISM_KEYCODE_F5 = 56,
+    PRISM_KEYCODE_F6 = 57,
+    PRISM_KEYCODE_F7 = 58,
+    PRISM_KEYCODE_F8 = 59,
+    PRISM_KEYCODE_F9 = 60,
+    PRISM_KEYCODE_F10 = 61,
+    PRISM_KEYCODE_F11 = 62,
+    PRISM_KEYCODE_F12 = 63,
+    PRISM_KEYCODE_ARROW_UP = 64,
+    PRISM_KEYCODE_ARROW_DOWN = 65,
+    PRISM_KEYCODE_ARROW_LEFT = 66,
+    PRISM_KEYCODE_ARROW_RIGHT = 67,
+    PRISM_KEYCODE_INSERT = 68,
+    PRISM_KEYCODE_DELETE = 69,
+    PRISM_KEYCODE_HOME = 70,
+    PRISM_KEYCODE_END = 71,
+    PRISM_KEYCODE_PAGE_UP = 72,
+    PRISM_KEYCODE_PAGE_DOWN = 73,
+    PRISM_KEYCODE_SHIFT_LEFT = 74,
+    PRISM_KEYCODE_SHIFT_RIGHT = 75,
+    PRISM_KEYCODE_CONTROL_LEFT = 76,
+    PRISM_KEYCODE_CONTROL_RIGHT = 77,
+    PRISM_KEYCODE_ALT_LEFT = 78,
+    PRISM_KEYCODE_ALT_RIGHT = 79,
+    PRISM_KEYCODE_META_LEFT = 80,
+    PRISM_KEYCODE_META_RIGHT = 81,
+    PRISM_KEYCODE_CAPS_LOCK = 82,
+    PRISM_KEYCODE_NUMPAD0 = 83,
+    PRISM_KEYCODE_NUMPAD1 = 84,
+    PRISM_KEYCODE_NUMPAD2 = 85,
+    PRISM_KEYCODE_NUMPAD3 = 86,
+    PRISM_KEYCODE_NUMPAD4 = 87,
+    PRISM_KEYCODE_NUMPAD5 = 88,
+    PRISM_KEYCODE_NUMPAD6 = 89,
+    PRISM_KEYCODE_NUMPAD7 = 90,
+    PRISM_KEYCODE_NUMPAD8 = 91,
+    PRISM_KEYCODE_NUMPAD9 = 92,
+    PRISM_KEYCODE_NUMPAD_ADD = 93,
+    PRISM_KEYCODE_NUMPAD_SUBTRACT = 94,
+    PRISM_KEYCODE_NUMPAD_MULTIPLY = 95,
+    PRISM_KEYCODE_NUMPAD_DIVIDE = 96,
+    PRISM_KEYCODE_NUMPAD_DECIMAL = 97,
+    PRISM_KEYCODE_NUMPAD_ENTER = 98,
+    PRISM_KEYCODE_NUMPAD_EQUAL = 99,
+    PRISM_KEYCODE_INTL_BACKSLASH = 100,
+    PRISM_KEYCODE_INTL_RO = 101,
+};
+/* prism_tree_key_edge's `action`. */
+enum prism_key_action {
+    PRISM_KEY_ACTION_DOWN = 0,
+    PRISM_KEY_ACTION_REPEAT = 1,
+    PRISM_KEY_ACTION_UP = 2,
+};
+/* prism_tree_key_edge's `mods`: a bit set; any other bit is PRISM_ERR_ARG. */
+#define PRISM_MOD_SHIFT 0x01u
+#define PRISM_MOD_CTRL 0x02u
+#define PRISM_MOD_ALT 0x04u
+#define PRISM_MOD_META 0x08u
+
 /* ── signals — the four kinds the control set binds (census 2026-09-05: str ×4 controls, u32/usize ×5,
  *    f32 ×4, u8 ×3; no control binds bool or i32). u32 carries prism's usize indices. ─────────────── */
 PrismSignal* prism_signal_str_new(PrismTree* t, const uint8_t* ptr, size_t len);
@@ -893,6 +1018,30 @@ PrismControl* prism_tree_overlay_top(PrismTree* t);
  * point misses every overlay (the caller then hit-tests the main tree itself, or, for a modal popup,
  * treats NULL as an outside-click). Requires a completed prism_tree_layout/prism_tree_frame. */
 PrismControl* prism_tree_overlay_hit_test(PrismTree* t, uint16_t x, uint16_t y);
+
+/* ── the pixel seam's keyboard, and Image pixels (c-abi.md §9e, 01M8QEP4D) ───────────────────────── *
+ * Both additive at PRISM_ABI_MINOR 3: an ABI-4.2 caller links and runs against this library unchanged. */
+/* Route one PHYSICAL key edge from the host's keyboard -- what prism_tree_key cannot carry: a key-UP, and
+ * which key moved rather than what it typed. `key` is an enum prism_key, `action` an enum
+ * prism_key_action, `mods` a bit set of PRISM_MOD_*; an unknown tag or an unknown mod bit is PRISM_ERR_ARG
+ * and nothing is routed. *out_consumed (required) = 1 iff a recipient took the edge: the host then sends
+ * NO translated key (prism_tree_key) for that press. An `up` never translates whatever it returns. The
+ * pairing table guarantees every consumed down its up, so a consumer is never left holding a key. Tab and
+ * Shift-Tab reach only a control that asked for Tab. PRISM_ERR_STATE before prism_tree_layout_px. */
+int32_t prism_tree_key_edge(PrismTree* t, uint8_t key, uint8_t action, uint8_t mods, uint8_t* out_consumed);
+/* Tell the seam whether the host's window has keyboard focus. focused = 0 releases every held key (a
+ * synthetic up to each consumer) and the pointer: a host that lost focus never sees the matching ups.
+ * PRISM_ERR_STATE before prism_tree_layout_px. */
+int32_t prism_tree_host_focus(PrismTree* t, uint8_t focused);
+/* Show a host-owned w x h pixel buffer in an Image: `pixels` points at `len` uint32_t, row-major
+ * 0x00RRGGBB. The buffer is BORROWED, not copied: it must stay valid and unmoved until the next
+ * prism_image_set_pixels / prism_image_clear_pixels on this image or prism_tree_destroy. Calling this
+ * again with the same pointer repaints it (an in-place rewrite alone does not). PRISM_ERR_KIND for a
+ * non-Image; PRISM_ERR_NULL for NULL `pixels`; PRISM_ERR_ARG for w or h zero, w * h > len, or a pointer
+ * not 4-byte aligned -- the previous source is left in place. */
+int32_t prism_image_set_pixels(PrismControl* img, const uint32_t* pixels, size_t len, uint16_t w, uint16_t h);
+/* Drop an Image's pixel source (it returns to its placeholder; the host buffer is no longer referenced). */
+int32_t prism_image_clear_pixels(PrismControl* img);
 
 /* ── the run loop ──────────────────────────────────────────────────────────────────────────────── */
 /* Zero the struct, then set struct_size = sizeof(PrismRunOptions). The library rejects an unknown

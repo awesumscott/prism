@@ -309,6 +309,25 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_tree_pointer_move(nint t, ushort x, ushort y, nint* out_hit, byte* out_changed);
 
+    /// <summary>prism_tree_key_edge — one PHYSICAL key edge (c-abi.md §9e). *out_consumed = 1 iff a
+    /// recipient took it. An unknown key/action tag or mod bit is PRISM_ERR_ARG; PRISM_ERR_STATE before
+    /// the first prism_tree_layout_px.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_key_edge(nint t, byte key, byte action, byte mods, byte* out_consumed);
+
+    /// <summary>prism_tree_host_focus — focused = 0 releases every held key and the pointer.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_host_focus(nint t, byte focused);
+
+    /// <summary>prism_image_set_pixels — BORROWS `len` uint32 (0x00RRGGBB, row-major) until the next
+    /// set/clear or the tree's destroy. PRISM_ERR_ARG for w or h zero, w * h &gt; len, or misalignment.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_image_set_pixels(nint img, uint* pixels, nuint len, ushort w, ushort h);
+
+    /// <summary>prism_image_clear_pixels — drop the borrowed source.</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_image_clear_pixels(nint img);
+
     /// <summary>prism_tree_layout_px with a caller-supplied palette, box metrics, DPI and font.
     /// `opts` is required; an unrecognized StructSize is PRISM_ERR_ARG.</summary>
     [LibraryImport(LibraryName)]

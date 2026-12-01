@@ -10,6 +10,15 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **C ABI: key edges and Image pixels cross the pixel seam** (01M8QEP4D; `c-abi.md` §9e, `PRISM_ABI_MINOR`
+  2 → 3, additive). `prism_tree_key_edge` / `prism_tree_host_focus` reach `PixelSession.keyEdge` / `hostFocus`
+  (the session now shares the tree's focus ring, so an edge goes to the focused control); `key`, `action`, `mods`
+  are check-converted (`PRISM_ERR_ARG`), and `enum prism_key`, `enum prism_key_action`, `PRISM_MOD_*` and the C#
+  `PrismKey` / `PrismKeyAction` / `PrismMods` are generated from `prism.Key` / `KeyAction` / `Mods`.
+  `prism_image_set_pixels(img, pixels, len, w, h)` / `prism_image_clear_pixels` borrow a host buffer for an
+  `Image` (`len` is an argument so `w * h > len` is refused); C# `Image.BindPixels` returns a pinning
+  `PinnedPixels`. Zig: 5 `cabi_test.zig` tests; xunit: 2 (84 pass). The C# proof of edge delivery is the Zig one:
+  no stock control consumes an edge.
 - **Fixes from the review of 1e9eb83..0b01886 (web, mirror, keys).** (1) The mirror's generation is retired by
   input that may have run a handler (a successful non-focus `act`, a consumed pointer/wheel/key edge, a handled
   translated key, committed text): `act` answers stale until the next painted frame rebuilds the stream under a

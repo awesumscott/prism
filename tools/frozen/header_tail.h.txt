@@ -137,6 +137,30 @@ PrismControl* prism_tree_overlay_top(PrismTree* t);
  * treats NULL as an outside-click). Requires a completed prism_tree_layout/prism_tree_frame. */
 PrismControl* prism_tree_overlay_hit_test(PrismTree* t, uint16_t x, uint16_t y);
 
+/* ── the pixel seam's keyboard, and Image pixels (c-abi.md §9e, 01M8QEP4D) ───────────────────────── *
+ * Both additive at PRISM_ABI_MINOR 3: an ABI-4.2 caller links and runs against this library unchanged. */
+/* Route one PHYSICAL key edge from the host's keyboard -- what prism_tree_key cannot carry: a key-UP, and
+ * which key moved rather than what it typed. `key` is an enum prism_key, `action` an enum
+ * prism_key_action, `mods` a bit set of PRISM_MOD_*; an unknown tag or an unknown mod bit is PRISM_ERR_ARG
+ * and nothing is routed. *out_consumed (required) = 1 iff a recipient took the edge: the host then sends
+ * NO translated key (prism_tree_key) for that press. An `up` never translates whatever it returns. The
+ * pairing table guarantees every consumed down its up, so a consumer is never left holding a key. Tab and
+ * Shift-Tab reach only a control that asked for Tab. PRISM_ERR_STATE before prism_tree_layout_px. */
+int32_t prism_tree_key_edge(PrismTree* t, uint8_t key, uint8_t action, uint8_t mods, uint8_t* out_consumed);
+/* Tell the seam whether the host's window has keyboard focus. focused = 0 releases every held key (a
+ * synthetic up to each consumer) and the pointer: a host that lost focus never sees the matching ups.
+ * PRISM_ERR_STATE before prism_tree_layout_px. */
+int32_t prism_tree_host_focus(PrismTree* t, uint8_t focused);
+/* Show a host-owned w x h pixel buffer in an Image: `pixels` points at `len` uint32_t, row-major
+ * 0x00RRGGBB. The buffer is BORROWED, not copied: it must stay valid and unmoved until the next
+ * prism_image_set_pixels / prism_image_clear_pixels on this image or prism_tree_destroy. Calling this
+ * again with the same pointer repaints it (an in-place rewrite alone does not). PRISM_ERR_KIND for a
+ * non-Image; PRISM_ERR_NULL for NULL `pixels`; PRISM_ERR_ARG for w or h zero, w * h > len, or a pointer
+ * not 4-byte aligned -- the previous source is left in place. */
+int32_t prism_image_set_pixels(PrismControl* img, const uint32_t* pixels, size_t len, uint16_t w, uint16_t h);
+/* Drop an Image's pixel source (it returns to its placeholder; the host buffer is no longer referenced). */
+int32_t prism_image_clear_pixels(PrismControl* img);
+
 /* ── the run loop ──────────────────────────────────────────────────────────────────────────────── */
 /* Zero the struct, then set struct_size = sizeof(PrismRunOptions). The library rejects an unknown
  * struct_size with PRISM_ERR_ARG (this is how fields are added without an ABI break). Layout on x86-64

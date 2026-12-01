@@ -163,7 +163,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("tools/gen-cabi.zig"),
         .target = b.graph.host,
         .optimize = .Debug,
-        .imports = &.{.{ .name = "spec", .module = spec_mod }},
+        .imports = &.{ .{ .name = "spec", .module = spec_mod }, .{ .name = "prism", .module = spec_host_prism } },
     });
     const gen_cabi_exe = b.addExecutable(.{ .name = "gen-cabi", .root_module = gen_cabi_mod });
 

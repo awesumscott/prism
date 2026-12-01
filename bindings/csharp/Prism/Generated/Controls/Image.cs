@@ -4,7 +4,9 @@ using Prism.Native;
 namespace Prism.Controls;
 
 // GENERATED (c-abi.md §12) from src/cabi/spec.zig's image entry.
-public sealed class Image : Control
+// Image also carries a HAND export beside this mechanical entry (spec.zig's module doc
+// comment) -- see bindings/csharp/Prism/Controls/Image.Extra.cs for that half.
+public sealed partial class Image : Control
 {
     public unsafe Image(PrismTree tree, string alt) : base(tree, Create(tree, alt))
     {

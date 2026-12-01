@@ -384,4 +384,71 @@ public class PixelSeamTests
             Assert.True(block.Rect.Height > shortH);
         }
     }
+
+    // ── the keyboard and Image pixels (c-abi.md §9e) ─────────────────────────────────────────────────
+    // No stock control consumes a key edge (the Zig suite proves delivery with a hook on a control), so
+    // the managed side asserts the crossing: tags are checked, state is enforced, and an edge nobody takes
+    // is reported as not consumed.
+
+    [Fact]
+    public void Key_edges_are_state_and_tag_checked_and_unconsumed_by_a_control_that_takes_none()
+    {
+        var (tree, _, _) = BuildPixelTree();
+        using (tree)
+        {
+            var early = Assert.Throws<PrismException>(() => tree.KeyEdge(PrismKey.A, PrismKeyAction.Down));
+            Assert.Equal(PrismStatus.State, early.Status);
+            Assert.Equal(PrismStatus.State, Assert.Throws<PrismException>(() => tree.HostFocus(false)).Status);
+
+            tree.LayoutPixels(240, 120, PrismTheme.Native);
+            Assert.False(tree.KeyEdge(PrismKey.A, PrismKeyAction.Down, PrismMods.Shift));
+            Assert.False(tree.KeyEdge(PrismKey.A, PrismKeyAction.Up));
+            tree.HostFocus(false);
+            tree.HostFocus(true);
+
+            Assert.Equal(PrismStatus.Arg, Assert.Throws<PrismException>(() => tree.KeyEdge((PrismKey)255, PrismKeyAction.Down)).Status);
+            Assert.Equal(PrismStatus.Arg, Assert.Throws<PrismException>(() => tree.KeyEdge(PrismKey.A, (PrismKeyAction)9)).Status);
+            Assert.Equal(PrismStatus.Arg, Assert.Throws<PrismException>(() => tree.KeyEdge(PrismKey.A, PrismKeyAction.Down, (PrismMods)0x80)).Status);
+        }
+    }
+
+    private static uint CentreOf(PrismTree tree, Image img)
+    {
+        tree.FramePixels();
+        var r = img.Rect;
+        return tree.Pixels().Row(r.Y + r.Height / 2)[r.X + r.Width / 2];
+    }
+
+    [Fact]
+    public void Image_pixels_bind_paint_and_unbind_on_dispose()
+    {
+        var tree = new PrismTree();
+        using (tree)
+        {
+            var img = new Image(tree, "pic");
+            tree.Root = new StackPanel(tree, Orientation.Vertical, img);
+            tree.LayoutPixels(200, 120, PrismTheme.Native);
+
+            var src = new uint[16];
+            Array.Fill(src, 0x00ABCDEFu);
+            uint before = CentreOf(tree, img);
+            Assert.NotEqual(0x00ABCDEFu, before);
+
+            var pin = img.BindPixels(src, 4, 4);
+            Assert.Equal(0x00ABCDEFu, CentreOf(tree, img));
+
+            // A short array is refused and the bound source keeps showing.
+            Assert.Equal(PrismStatus.Arg, Assert.Throws<PrismException>(() => img.BindPixels(new uint[15], 4, 4)).Status);
+            Assert.Equal(0x00ABCDEFu, CentreOf(tree, img));
+
+            pin.Dispose();
+            Assert.NotEqual(0x00ABCDEFu, CentreOf(tree, img));
+            pin.Dispose(); // idempotent
+
+            // Disposing a pin AFTER the tree is gone must not touch freed native memory.
+            var late = img.BindPixels(src, 4, 4);
+            tree.Dispose();
+            late.Dispose();
+        }
+    }
 }
