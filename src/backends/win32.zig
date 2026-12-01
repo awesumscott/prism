@@ -206,7 +206,15 @@ const RDW_ERASE: UINT = 0x0004;
 const RDW_ALLCHILDREN: UINT = 0x0080;
 const RDW_UPDATENOW: UINT = 0x0100;
 const RDW_FRAME: UINT = 0x0400;
-const SS_LEFT: DWORD = 0x0000;
+const SS_LEFT: DWORD = 0x0000; // left-aligned, word-wrapped
+const SS_LEFTNOWORDWRAP: DWORD = 0x000C; // left-aligned, one row clipped (a non-wrapping label, like the cell face)
+const SS_TYPEMASK: DWORD = 0x001F;
+const GWL_STYLE: i32 = -16;
+
+/// A `.label` STATIC's style bits for its `wrap` flag: SS_LEFT wraps, SS_LEFTNOWORDWRAP clips to one row.
+fn labelStyle(style: DWORD, wrap: bool) DWORD {
+    return (style & ~SS_TYPEMASK) | (if (wrap) SS_LEFT else SS_LEFTNOWORDWRAP);
+}
 const BS_PUSHBUTTON: DWORD = 0x0000;
 const BS_AUTOCHECKBOX: DWORD = 0x0003;
 const WS_BORDER: DWORD = 0x00800000;
@@ -3117,6 +3125,7 @@ pub const Window = struct {
             if (spec.kind == .scrollbar) {
                 style |= if (spec.horizontal) SBS_HORZ else SBS_VERT;
             }
+            if (spec.kind == .label) style = labelStyle(style, spec.wrap);
             // Themed owner-draw: when a button carries a prism Theme override, replace the default
             // BS_PUSHBUTTON style with BS_OWNERDRAW so the parent window handles all painting via
             // WM_DRAWITEM. Only the `.button` kind is owner-drawn here.
@@ -3140,7 +3149,8 @@ pub const Window = struct {
             const child = CreateWindowExW(
                 0,
                 mapped[0],
-                try toWide(&buf, spec.text),
+                // A label or log can run past the 512-unit stack idiom (a wrapped body): the large scratch.
+                try toWide(if (spec.kind == .label or spec.kind == .textarea) &textarea_wide_buf else &buf, spec.text),
                 style,
                 @intCast(r.x),
                 @intCast(r.y),
@@ -3640,7 +3650,12 @@ pub const Window = struct {
                 .label, .button, .edit, .group => {
                     // `group` caption + the text leaves: SetWindowTextW (a groupbox's title IS its window text).
                     var buf: [512]u16 = undefined;
-                    if (toWide(&buf, spec.text)) |wide| {
+                    if (e.kind == .label) { // `wrap` may have changed since realize: restyle, then the text push repaints
+                        const cur: DWORD = @truncate(@as(usize, @bitCast(GetWindowLongPtrW(e.hwnd, GWL_STYLE))));
+                        const want = labelStyle(cur, spec.wrap);
+                        if (want != cur) _ = SetWindowLongPtrW(e.hwnd, GWL_STYLE, @bitCast(@as(usize, want)));
+                    }
+                    if (toWide(if (e.kind == .label) &textarea_wide_buf else &buf, spec.text)) |wide| {
                         _ = SetWindowTextW(e.hwnd, wide);
                     } else |_| {}
                 },

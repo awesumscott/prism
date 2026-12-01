@@ -8,6 +8,20 @@ Enix's `semantic-ui.md`. The Enix-side *adoption* of prism (DM4 M0: the `prismde
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
+## 2026-12-01
+
+- **TextBlock and RichText: opt-in word wrap to the arranged width** (01M8SCYGT, asked for by trk-gui). `wrap = true` (or
+  `setWrap`, which invalidates measure) breaks the text with `text.wrap`: a greedy breaker over grapheme clusters that
+  prefers whitespace (trimmed at the break), hard-breaks a word wider than the line, always breaks at explicit newlines, and
+  never splits a cluster. Measure reports the widest line and `lines × line_height`, so StackPanel, Grid and ScrollViewer
+  size the block. Widths come from each projection's own measure, applied to the same pieces the painter draws: display
+  columns in cells, the `LayoutContext` in measure, the face's `FontMetrics` in pixel paint (kerning within a piece
+  included), so the drawn lines match the measured ones. RichText wraps across run boundaries and keeps each run's colours.
+  Win32: `NativeWidget.wrap` picks the STATIC's style, SS_LEFT (wrapping) or SS_LEFTNOWORDWRAP; a non-wrapping label now
+  clips to one row like the cell face, where it used to wrap into a row its rect could not show, and a `wrap` change after
+  realize restyles the window. The STATIC breaks by GDI's own rules, so its break points can differ
+  slightly from the measured ones. The semantic face is unchanged. Not exposed through the C ABI yet.
+
 ## 2026-11-30
 
 - **Review of 0b01886..f997edd: twelve verified findings fixed, each pinned by a test that failed first** (no tracker task).

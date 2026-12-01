@@ -1,9 +1,12 @@
-//! `TextBlock` — a single line of text. Measures + renders by grapheme CLUSTER and display COLUMN (via
+//! `TextBlock` — a line of text. Measures + renders by grapheme CLUSTER and display COLUMN (via
 //! the `text` seam): width is `displayWidth(text)` clipped to the available width, and render lays each
 //! cluster into its column (a wide glyph taking two), never splitting a multi-byte code point.
+//! With `wrap` set it word-wraps to its width instead (`text.wrap`): measure reports the wrapped height,
+//! explicit newlines break, and every projection breaks the same way through its own text measure.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const wrap = @import("../text/text.zig").wrap;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -23,12 +26,14 @@ pub const TextBlock = struct {
     text: []const u8,
     text_sig: ?*Signal([]const u8) = null, // bound source (explicit-deps); read through when set
     fg: Color = .default,
+    /// Word-wrap to the arranged width (off: one row, clipped). Set before layout, or via `setWrap`.
+    wrap: bool = false,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn, .widget = widgetFn, .paint = paintFn };
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const TextBlock = @fieldParentPtr("control", c);
-        return .{ .kind = .label, .text = self.currentText() }; // STATIC label; reflects the bound signal
+        return .{ .kind = .label, .text = self.currentText(), .wrap = self.wrap }; // STATIC label; reflects the bound signal
     }
 
     pub fn init(str: []const u8) TextBlock {
@@ -47,14 +52,22 @@ pub const TextBlock = struct {
     pub fn unbind(self: *TextBlock) void {
         unbindOptional([]const u8, &self.text_sig, &self.control);
     }
+    /// Turn word wrap on or off; the height changes, so this invalidates measure.
+    pub fn setWrap(self: *TextBlock, on: bool) void {
+        if (self.wrap == on) return;
+        self.wrap = on;
+        self.control.invalidate(.measure);
+    }
     fn currentText(self: anytype) []const u8 {
         return if (self.text_sig) |s| s.get() else self.text;
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *TextBlock = @fieldParentPtr("control", c);
-        const w: u16 = @min(ctx.textWidth(currentText(self)), avail.w);
-        return .{ .w = w, .h = if (avail.h == 0) 0 else ctx.line_height };
+        if (avail.h == 0) return .{ .w = @min(ctx.textWidth(currentText(self)), avail.w), .h = 0 };
+        if (!self.wrap) return .{ .w = @min(ctx.textWidth(currentText(self)), avail.w), .h = ctx.line_height };
+        const e = wrap.extent(&[_][]const u8{currentText(self)}, avail.w, ctx);
+        return .{ .w = @min(e.width, avail.w), .h = e.lines *| ctx.line_height };
     }
     fn arrangeFn(c: *Control, final: Rect) void {
         _ = c;
@@ -65,7 +78,25 @@ pub const TextBlock = struct {
         const r = c.rect;
         // Body text inks in the theme's fg unless this block sets an explicit per-instance `fg`.
         const col: Color = if (self.fg == .default) s.theme.color(.fg) else self.fg;
-        _ = render.drawText(s, r.x, r.y, r.x +| r.w, currentText(self), col);
+        if (!self.wrap) {
+            _ = render.drawText(s, r.x, r.y, r.x +| r.w, currentText(self), col);
+            return;
+        }
+        const str = currentText(self);
+        var sink = struct {
+            s: *Surface,
+            r: Rect,
+            str: []const u8,
+            col: Color,
+            y: u16,
+            pub fn line(k: *@This(), l: wrap.Line) bool {
+                if (k.y >= k.r.y +| k.r.h) return false;
+                _ = render.drawText(k.s, k.r.x, k.y, k.r.x +| k.r.w, k.str[l.start..l.end], k.col);
+                k.y += 1;
+                return true;
+            }
+        }{ .s = s, .r = r, .str = str, .col = col, .y = r.y };
+        wrap.forEachLine(&[_][]const u8{str}, r.w, wrap.Columns{}, &sink);
     }
     fn childrenFn(c: *const Control) []const *Control {
         _ = c;
@@ -95,8 +126,34 @@ pub const TextBlock = struct {
         const bg_rgba = painter.resolveColor(theme.color(.bg), true);
         _ = m;
         const lh = @as(u32, painter.ps.metrics.line_height);
-        const ty = if (r.h > lh) r.y +| (r.h - lh) / 2 else r.y;
-        painter.drawText(r.x, ty, currentText(self), text_rgba, bg_rgba);
+        const str = currentText(self);
+        if (!self.wrap) {
+            const ty = if (r.h > lh) r.y +| (r.h - lh) / 2 else r.y;
+            painter.drawText(r.x, ty, str, text_rgba, bg_rgba);
+            return;
+        }
+        // Wrapped: the same breaks measure computed (this face's own widths, the arranged width), the
+        // block centred like the single line when arranged taller than its rows.
+        const metrics = painter.ps.metrics;
+        const max_w: u16 = @intCast(@min(r.w, std.math.maxInt(u16)));
+        const block = @as(u32, wrap.extent(&[_][]const u8{str}, max_w, metrics).lines) * lh;
+        var sink = struct {
+            painter: *PixelPainter,
+            x: u32,
+            y: u32,
+            bottom: u32,
+            lh: u32,
+            str: []const u8,
+            fg: pixel_surface.Rgba,
+            bg: pixel_surface.Rgba,
+            pub fn line(k: *@This(), l: wrap.Line) bool {
+                if (k.y >= k.bottom) return false;
+                k.painter.drawText(k.x, k.y, k.str[l.start..l.end], k.fg, k.bg);
+                k.y += k.lh;
+                return true;
+            }
+        }{ .painter = painter, .x = r.x, .y = if (r.h > block) r.y +| (r.h - block) / 2 else r.y, .bottom = r.y +| r.h, .lh = lh, .str = str, .fg = text_rgba, .bg = bg_rgba };
+        wrap.forEachLine(&[_][]const u8{str}, max_w, metrics, &sink);
     }
 };
 
@@ -271,4 +328,92 @@ test "TextBlock native paint: the CELL render is UNCHANGED (dual-mode invariant)
     t.control.render(&s);
     try testing.expectEqualStrings("h", s.at(0, 0).glyph());
     try testing.expectEqual(core.Color.green, s.at(0, 0).fg); // theme fg, unperturbed by the paint slot
+}
+
+// ── wrap (opt-in) ─────────────────────────────────────────────────────────────────────────────────
+
+test "TextBlock wrap: measures the wrapped height and widest line; renders each line on its row" {
+    var t = TextBlock.init("a warning that is long");
+    t.wrap = true;
+    const d = t.control.measure(.{ .w = 10, .h = 24 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 3), d.h); // "a warning" / "that is" / "long"
+    try testing.expectEqual(@as(u16, 9), d.w);
+    t.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 3 });
+    var s = try Surface.init(testing.allocator, 10, 3);
+    defer s.deinit(testing.allocator);
+    t.control.render(&s);
+    try testing.expectEqualStrings("a", s.at(0, 0).glyph());
+    try testing.expectEqualStrings("g", s.at(8, 0).glyph());
+    try testing.expectEqualStrings("t", s.at(0, 1).glyph());
+    try testing.expectEqualStrings("l", s.at(0, 2).glyph());
+    // off (default): one row, clipped — unchanged
+    var one = TextBlock.init("a warning that is long");
+    try testing.expectEqual(@as(u16, 1), one.control.measure(.{ .w = 10, .h = 24 }, core.layout.cell).h);
+}
+
+test "TextBlock wrap: explicit newlines break; rows past the rect are not drawn" {
+    var t = TextBlock.init("one\ntwo\nthree");
+    t.wrap = true;
+    try testing.expectEqual(@as(u16, 3), t.control.measure(.{ .w = 40, .h = 24 }, core.layout.cell).h);
+    t.control.arrange(.{ .x = 0, .y = 0, .w = 40, .h = 2 });
+    var s = try Surface.init(testing.allocator, 40, 3);
+    defer s.deinit(testing.allocator);
+    t.control.render(&s);
+    try testing.expectEqualStrings("t", s.at(0, 1).glyph());
+    try testing.expectEqualStrings(" ", s.at(0, 2).glyph()); // "three" is past the 2-row rect
+}
+
+test "TextBlock wrap: a StackPanel sizes the wrapped block, placing the next child below it" {
+    const StackPanel = @import("panels/stack_panel.zig").StackPanel;
+    var t = TextBlock.init("aaa bbb ccc");
+    t.wrap = true;
+    var after = TextBlock.init("next");
+    const kids = [_]*Control{ &t.control, &after.control };
+    var sp = StackPanel.init(&kids);
+    _ = sp.control.measure(.{ .w = 4, .h = 10 }, core.layout.cell);
+    sp.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 10 });
+    try testing.expectEqual(@as(u16, 3), t.control.rect.h);
+    try testing.expectEqual(@as(u16, 3), after.control.rect.y);
+}
+
+test "TextBlock wrap: setWrap invalidates measure; the native label carries the flag" {
+    var t = TextBlock.init("x");
+    t.control.needs_measure = false;
+    t.setWrap(false); // no change ⇒ no invalidation
+    try testing.expect(!t.control.needs_measure);
+    t.setWrap(true);
+    try testing.expect(t.control.needs_measure);
+    try testing.expect(t.control.vtable.widget.?(&t.control).wrap);
+}
+
+test "TextBlock wrap native paint: each wrapped line inks its own text row" {
+    var ps = try PixelSurface.init(testing.allocator, 64, 48);
+    defer ps.deinit(testing.allocator);
+    const lh = ps.metrics.line_height;
+    const cw = ps.metrics.textWidth("W");
+    var t = TextBlock.init("WW WW WW");
+    t.wrap = true;
+    t.control.native_paint = true;
+    // room for "WW WW" but not all three words, and exactly two rows ⇒ no centring offset
+    const w: u16 = cw * 5;
+    t.control.rect = .{ .x = 0, .y = 0, .w = w, .h = lh * 2 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 48 });
+    t.control.paint(&painter, t.control.rect, &native_test_theme);
+    const fg = rgbaOf(.green);
+    const rowInked = struct {
+        fn f(p: *const PixelSurface, y0: u32, y1: u32, x0: u32, x1: u32, ink: Rgba) bool {
+            var y = y0;
+            while (y < y1) : (y += 1) {
+                var x = x0;
+                while (x < x1) : (x += 1) if (p.get(x, y) == ink) return true;
+            }
+            return false;
+        }
+    }.f;
+    try testing.expect(rowInked(&ps, 0, lh, cw * 3, cw * 5, fg)); // line 1 "WW WW": ink in its second word
+    try testing.expect(rowInked(&ps, lh, lh * 2, 0, cw * 2, fg)); // line 2 "WW"
+    try testing.expect(!rowInked(&ps, lh, lh * 2, cw * 2, 64, fg)); // nothing after it on line 2
+    // measure through a pixel-width context agrees: two rows
+    const ctx: core.LayoutContext = .{ .textWidthFn = ps.metrics.textWidthFn, .text_ctx = ps.metrics.text_ctx, .line_height = lh };
+    try testing.expectEqual(lh * 2, t.control.measure(.{ .w = w, .h = 100 }, ctx).h);
 }

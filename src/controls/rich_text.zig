@@ -1,6 +1,7 @@
 //! `RichText` — inline styled-run text. Like `TextBlock` but the content is a sequence of `Run`
 //! values, each carrying its own `fg`/`bg` cell attributes. Runs render inline (left-to-right,
-//! no wrapping — single-row, same as `TextBlock`) with per-run cell colors. Wide grapheme clusters
+//! single-row and clipped, or word-wrapped across runs with `wrap` — same as `TextBlock`) with per-run
+//! cell colors. Wide grapheme clusters
 //! are handled correctly (a 2-column glyph is never half-drawn). The cell model (`Cell.fg`/`.bg`)
 //! is the only styling axis prism currently supports; bold/italic/underline are deferred until the
 //! cell model grows those bits.
@@ -9,13 +10,15 @@
 //! `text` slices — a screen-reader or agent projection sees the logical reading-order string,
 //! independent of per-run color splits. Maps to the native `label` widget (same as `TextBlock`).
 //!
-//! **Layout**: single-row horizontal composite. `measure` sums the display width of every run
-//! (in grapheme columns), clamped to `avail.w`. `render` draws each run in sequence, clipping
-//! at the rect boundary. `children()` is always empty — all paint is inline.
+//! **Layout**: a horizontal composite. `measure` sums the display width of every run (in grapheme
+//! columns), clamped to `avail.w`; wrapped, it reports the widest line and the line count (`text.wrap`
+//! over the runs as segments). `render` draws each run in sequence, clipping at the rect boundary.
+//! `children()` is always empty — all paint is inline.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
 const text = @import("../text/text.zig");
+const wrap = text.wrap;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -39,6 +42,8 @@ pub const RichText = struct {
     control: Control,
     /// The styled runs. Caller-owned; the slice + every `Run.text` must outlive the control.
     runs: []const Run,
+    /// Word-wrap across runs to the arranged width (off: one row, clipped). Set before layout, or via `setWrap`.
+    wrap: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -64,7 +69,32 @@ pub const RichText = struct {
         };
     }
 
+    /// Turn word wrap on or off; the height changes, so this invalidates measure.
+    pub fn setWrap(self: *RichText, on: bool) void {
+        if (self.wrap == on) return;
+        self.wrap = on;
+        self.control.invalidate(.measure);
+    }
+
     // ── internal helpers ────────────────────────────────────────────────────────────────────────
+
+    /// Visit the pieces of global byte span `[a, b)`: `f.piece(run, bytes, advance_before)`, where
+    /// `advance_before` is the width (by `measurer`) of the span's earlier pieces.
+    fn eachPiece(self: *const RichText, a: usize, b: usize, measurer: anytype, f: anytype) void {
+        var base: usize = 0;
+        var adv: u32 = 0;
+        for (self.runs) |run| {
+            const lo = @max(a, base);
+            const hi = @min(b, base + run.text.len);
+            if (lo < hi) {
+                const bytes = run.text[lo - base .. hi - base];
+                f.piece(run, bytes, adv);
+                adv += measurer.textWidth(bytes);
+            }
+            base += run.text.len;
+            if (base >= b) break;
+        }
+    }
 
     /// Sum of display widths of all runs (grapheme columns).
     fn totalWidth(self: *const RichText, ctx: core.LayoutContext) u16 {
@@ -80,6 +110,10 @@ pub const RichText = struct {
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *RichText = @fieldParentPtr("control", c);
         if (avail.h == 0 or avail.w == 0) return .{ .w = 0, .h = 0 };
+        if (self.wrap) {
+            const e = wrap.extent(self.runs, avail.w, ctx);
+            return .{ .w = @min(e.width, avail.w), .h = e.lines *| ctx.line_height };
+        }
         const w: u16 = @min(self.totalWidth(ctx), avail.w);
         return .{ .w = w, .h = @min(ctx.line_height, avail.h) };
     }
@@ -93,22 +127,48 @@ pub const RichText = struct {
         const self: *const RichText = @fieldParentPtr("control", c);
         const r = c.rect;
         if (r.w == 0 or r.h == 0) return;
+        if (self.wrap) {
+            var sink = struct {
+                rt: *const RichText,
+                s: *Surface,
+                r: Rect,
+                y: u16,
+                pub fn line(k: *@This(), l: wrap.Line) bool {
+                    if (k.y >= k.r.y +| k.r.h) return false;
+                    k.rt.eachPiece(l.start, l.end, wrap.Columns{}, k);
+                    k.y += 1;
+                    return true;
+                }
+                pub fn piece(k: *@This(), run: Run, bytes: []const u8, adv: u32) void {
+                    if (adv >= k.r.w) return;
+                    _ = putRun(k.s, k.r.x +| @as(u16, @intCast(adv)), k.y, k.r.x +| k.r.w, bytes, run);
+                }
+            }{ .rt = self, .s = s, .r = r, .y = r.y };
+            wrap.forEachLine(self.runs, r.w, wrap.Columns{}, &sink);
+            return;
+        }
 
         const end = r.x +| r.w;
         var x = r.x;
 
         for (self.runs) |run| {
             if (x >= end) break;
-            // Draw this run's clusters inline with per-run fg + bg.
-            // We cannot use render.drawText because it only threads `fg` (bg is always .default);
-            // we call `s.putCluster` directly to carry the run's `bg` as well.
-            var it = text.GraphemeIterator.init(run.text);
-            while (it.next()) |cl| {
-                if (x + cl.width > end) break; // don't half-draw a wide glyph
-                s.putCluster(x, r.y, cl.bytes, cl.width, run.fg, run.bg);
-                x +|= cl.width;
-            }
+            x = putRun(s, x, r.y, end, run.text, run);
         }
+    }
+
+    /// Lay `bytes` (part of `run`) into row `y` from `x0`, clipped at column `end` (never half-drawing a
+    /// wide glyph), in the run's fg + bg; returns the next free column. Not `render.drawText`: that
+    /// threads only `fg`.
+    fn putRun(s: *Surface, x0: u16, y: u16, end: u16, bytes: []const u8, run: Run) u16 {
+        var x = x0;
+        var it = text.GraphemeIterator.init(bytes);
+        while (it.next()) |cl| {
+            if (x + cl.width > end) break;
+            s.putCluster(x, y, cl.bytes, cl.width, run.fg, run.bg);
+            x +|= cl.width;
+        }
+        return x;
     }
 
     fn childrenFn(c: *const Control) []const *Control {
@@ -125,9 +185,9 @@ pub const RichText = struct {
         // allocator or a comptime-capped buffer. Today we return the first run's text — fine
         // for accessibility hints (the role+text pair) but not for screen-reader verbatim read.
         for (self.runs) |run| {
-            if (run.text.len > 0) return .{ .kind = .label, .text = run.text };
+            if (run.text.len > 0) return .{ .kind = .label, .text = run.text, .wrap = self.wrap };
         }
-        return .{ .kind = .label, .text = "" };
+        return .{ .kind = .label, .text = "", .wrap = self.wrap };
     }
 
     /// Pixel-paint vtable body (rendering Projection 2). RichText is a Label (frameless, content-only —
@@ -146,6 +206,36 @@ pub const RichText = struct {
         if (self.runs.len == 0) return;
 
         const lh = @as(u32, painter.ps.metrics.line_height);
+        if (self.wrap) {
+            // The same breaks as measure (this face's widths, the arranged width), each line drawn run
+            // piece by run piece; the block centred when arranged taller than its rows, like one line.
+            const metrics = painter.ps.metrics;
+            const max_w: u16 = @intCast(@min(r.w, std.math.maxInt(u16)));
+            const block = @as(u32, wrap.extent(self.runs, max_w, metrics).lines) * lh;
+            var sink = struct {
+                rt: *const RichText,
+                painter: *PixelPainter,
+                theme: *const Theme,
+                metrics: pixel_surface.FontMetrics,
+                x: u32,
+                y: u32,
+                bottom: u32,
+                lh: u32,
+                pub fn line(k: *@This(), l: wrap.Line) bool {
+                    if (k.y >= k.bottom) return false;
+                    k.rt.eachPiece(l.start, l.end, k.metrics, k);
+                    k.y += k.lh;
+                    return true;
+                }
+                pub fn piece(k: *@This(), run: Run, bytes: []const u8, adv: u32) void {
+                    const fg = k.painter.resolveColor(if (run.fg == .default) k.theme.color(.fg) else run.fg, false);
+                    const bg = k.painter.resolveColor(if (run.bg == .default) k.theme.color(.bg) else run.bg, true);
+                    k.painter.drawText(k.x +| adv, k.y, bytes, fg, bg);
+                }
+            }{ .rt = self, .painter = painter, .theme = theme, .metrics = metrics, .x = r.x, .y = if (r.h > block) r.y +| (r.h - block) / 2 else r.y, .bottom = r.y +| r.h, .lh = lh };
+            wrap.forEachLine(self.runs, max_w, metrics, &sink);
+            return;
+        }
         const ty = if (r.h > lh) r.y +| (r.h - lh) / 2 else r.y;
         const right = r.x +| r.w;
 
@@ -461,4 +551,30 @@ test "RichText native paint: the CELL render is UNCHANGED (dual-mode invariant)"
     try testing.expectEqual(Color.red, s.at(0, 0).fg);
     try testing.expectEqualStrings("c", s.at(2, 0).glyph());
     try testing.expectEqual(Color.blue, s.at(2, 0).fg); // unperturbed by the paint slot
+}
+
+test "RichText wrap: lines cross run boundaries and keep each run's colours" {
+    const runs = [_]Run{
+        .{ .text = "red ", .fg = .red },
+        .{ .text = "blue gre", .fg = .blue },
+        .{ .text = "en", .fg = .green },
+    };
+    var rt = RichText.init(&runs);
+    rt.wrap = true;
+    const d = rt.control.measure(.{ .w = 6, .h = 10 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 3), d.h); // "red" / "blue" / "green"
+    try testing.expectEqual(@as(u16, 5), d.w);
+    rt.control.arrange(.{ .x = 0, .y = 0, .w = 6, .h = 3 });
+    var s = try Surface.init(testing.allocator, 6, 3);
+    defer s.deinit(testing.allocator);
+    rt.control.render(&s);
+    try testing.expectEqualStrings("r", s.at(0, 0).glyph());
+    try testing.expectEqual(Color.red, s.at(0, 0).fg);
+    try testing.expectEqualStrings("b", s.at(0, 1).glyph());
+    try testing.expectEqual(Color.blue, s.at(0, 1).fg);
+    try testing.expectEqualStrings("e", s.at(2, 2).glyph()); // "gre" blue, then "en" green
+    try testing.expectEqual(Color.blue, s.at(2, 2).fg);
+    try testing.expectEqualStrings("e", s.at(3, 2).glyph());
+    try testing.expectEqual(Color.green, s.at(3, 2).fg);
+    try testing.expect(rt.control.vtable.widget.?(&rt.control).wrap);
 }

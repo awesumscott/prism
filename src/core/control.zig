@@ -177,6 +177,8 @@ pub const NativeWidget = struct {
     /// EM_SETREADONLY (the cell face's equivalent is simply not focusing the control).
     follow_tail: bool = false,
     read_only: bool = false,
+    /// A `.label` that word-wraps to its rect (`TextBlock.wrap`); off, the native label clips to one row.
+    wrap: bool = false,
     /// Numeric value in [0, 1] (used by ProgressBar + Slider + ScrollBar; ignored by other kinds). Exposed
     /// here so an agent can read the value through the semantic face without casting to the concrete type.
     value: f32 = 0,

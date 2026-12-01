@@ -4,7 +4,7 @@
 > mutate via `trk add`/`dep`/`in`/`edit`/`state` and regenerate.
 > Brief form: a title and a one-line summary per arc and task; read a body with `trk show <id>`.
 
-> Arc-less drift: 0 remaining task(s) belong to no arc (`trk list --no-arc`).
+> Arc-less drift: 1 remaining task(s) belong to no arc (`trk list --no-arc`).
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
@@ -38,4 +38,9 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
 
 - [ ] `01M8QEP4K` prism win32: real-Windows validation session — the cross-build proves ABI/link only #prism #scott-testing #win32
   01KW1811F is BUILT and verified complete on main (host units + x86_64-windows-gnu cross-build both green, re-run 2026-07-29). What has…
+
+## Arc-less
+
+- [ ] `01M8SDAEJ` win32: fixed-size UTF-16 buffers panic (or overflow in ReleaseFast) on long text #prism #win32
+  Repro: trk-gui (~/dev/zig/trk/gui, prism 48b9d73) --mode native with a TextBlock over 512 UTF-16 units panics: 'index out of bounds: index…
 
