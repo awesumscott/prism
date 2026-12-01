@@ -482,6 +482,12 @@ pub const Control = struct {
         /// by `expectTextCaret` in that control's own test block); null on every other control. A
         /// control never measured returns the empty rect.
         text_caret: ?*const fn (*const Control) Rect = null,
+        /// Whether this text control is MULTI-LINE right now (Enter inserts a line break and Up/Down move the caret
+        /// between lines). A host that offers arrow keys to the focused control first (`arrows_to_control`) keeps
+        /// Up/Down in such a field when it declines them at its first or last line, as a native multi-line field does,
+        /// where a single-line one lets them move focus. Null reads as single-line; read live (TextInput's flag is set
+        /// after init).
+        text_multiline: ?*const fn (*const Control) bool = null,
         /// Where this control SHOWS its children, when that is not where it arranged them: the children's
         /// arranged rects translated by (`dx`, `dy`) and cut to `clip` (both in this control's own
         /// space, the space of its `rect`). `ScrollViewer` arranges its child at (0, 0) and scrolls at

@@ -382,8 +382,14 @@ pub const PixelSession = struct {
             if (!owned) if (self.cfg.ring) |r| if (r.focused()) |f| {
                 if (f.on_key) |h| if (h(f, k)) return .handled;
                 // A text control that declined Left or Right is at its edge: the arrow stays in the field
-                // rather than moving focus away, as in every native text field.
-                if (f.accepts_text and (k == overlay_mod.LoopKeys.left or k == overlay_mod.LoopKeys.right)) return .handled;
+                // rather than moving focus away, as in every native text field. A MULTI-LINE one keeps Up and
+                // Down too (at its first or last line they decline, and focus must not leave the field); a
+                // single-line field has no line to move to, so those still move focus.
+                if (f.accepts_text) {
+                    const horizontal = k == overlay_mod.LoopKeys.left or k == overlay_mod.LoopKeys.right;
+                    const multiline = if (f.vtable.text_multiline) |m| m(f) else false;
+                    if (horizontal or multiline) return .handled;
+                }
             };
         }
         return overlay_mod.routeLoopKey(self.cfg.overlay, null, self.cfg.ring orelse &none, k, false);
@@ -1723,4 +1729,50 @@ test "PixelSession pointer: a wheel moves the hover with the content and a layou
     try testing.expectEqual(@as(usize, 1), f[1].count(.enter));
     try testing.expectEqual(@as(usize, 1), f[1].count(.leave));
     try testing.expectEqual(@as(usize, 2), f[0].count(.enter));
+}
+
+test "arrows_to_control: Up/Down stay in a multi-line text field at its first/last line and still leave a single-line one" {
+    const Row = struct {
+        a: controls.TextInput = undefined,
+        b: controls.TextInput = undefined,
+        kids: [2]*Control = undefined,
+        panel: StackPanel = undefined,
+        items: [2]*Control = undefined,
+        ring: FocusRing = undefined,
+        fn init(self: *@This()) void {
+            self.a = controls.TextInput.init();
+            self.b = controls.TextInput.init();
+            self.kids = .{ &self.a.control, &self.b.control };
+            self.panel = StackPanel.init(&self.kids);
+            self.items = .{ &self.a.control, &self.b.control };
+            self.ring = FocusRing.init(&self.items);
+        }
+    };
+    var row: Row = undefined;
+    row.init();
+    var sess = try PixelSession.init(testing.allocator, &row.panel.control, .{ .ring = &row.ring, .arrows_to_control = true });
+    defer sess.deinit();
+    try sess.resize(320, 96, 0);
+    _ = sess.frame(core.Instant.fromMicros(0));
+
+    // Single-line: Down at its only line is declined by the field and moves focus on, as before.
+    _ = row.ring.focus(&row.a.control);
+    _ = sess.key(KS.down);
+    try testing.expect(row.ring.focused().? == &row.b.control);
+    _ = sess.key(KS.up);
+    try testing.expect(row.ring.focused().? == &row.a.control);
+
+    // Multi-line: the same Up/Down at the first/last line stay in the field (focus does not move).
+    row.a.multiline = true;
+    row.a.setText("one");
+    _ = row.ring.focus(&row.a.control);
+    try testing.expectEqual(overlay_mod.LoopKey.handled, sess.key(KS.down));
+    try testing.expect(row.ring.focused().? == &row.a.control);
+    try testing.expectEqual(overlay_mod.LoopKey.handled, sess.key(KS.up));
+    try testing.expect(row.ring.focused().? == &row.a.control);
+
+    // A multi-line TextArea likewise.
+    var ta = controls.TextArea.init();
+    try testing.expect(ta.control.vtable.text_multiline.?(&ta.control));
+    try testing.expect(!row.b.control.vtable.text_multiline.?(&row.b.control));
 }

@@ -122,12 +122,17 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             .children = core.noopChildren,
             .paint = paintFn,
             .text_caret = caretFn,
+            .text_multiline = multilineFn,
             .widget = widgetFn, // win32 P3 01KXK2Q77 — WidgetKind.textarea (see the file-header doc comment)
             .owner_draw = true,
         };
 
         /// The caret's rect in the unit last measured in: the active row's width before `caret_col`,
         /// the row's offset within the window both faces draw (the follow_tail tail window included).
+        fn multilineFn(_: *const Control) bool {
+            return true;
+        }
+
         fn caretFn(c: *const Control) Rect {
             const self: *const Self = @fieldParentPtr("control", c);
             const ctx = c.last_ctx orelse return .{};

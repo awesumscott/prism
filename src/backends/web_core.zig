@@ -371,6 +371,9 @@ pub const WebApp = struct {
         if (!self.enter("focus")) return;
         defer self.leave();
         self.session.hostFocus(focused);
+        // Losing focus runs the synthetic ups and the leave, which may run handlers: the generation the page holds
+        // names a tree it may not have been shown, exactly as for any other input.
+        if (!focused) self.retire();
     }
 
     /// The `SemanticWire` bytes of the tree under the session's caps. Valid until the next call.

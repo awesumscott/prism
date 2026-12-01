@@ -962,7 +962,7 @@ pub const Tree = struct {
     /// Depth counter of the pixel-seam routing exports that can run a handler (`prism_tree_pointer`, `_pointer_event`,
     /// `_pointer_wheel`, `_key_edge`, `_host_focus`, `_release_input`): each holds the `PixelSession` it routes
     /// into for the whole call, so `prism_tree_layout_px_opts` (which REPLACES and frees that session) is
-    /// refused with `PRISM_ERR_STATE` while this is nonzero (c-abi.md section 5).
+    /// refused with `PRISM_ERR_STATE` while this is nonzero (c-abi.md section 9d).
     px_route: u32 = 0,
     /// The status behind the most recent NULL-returning constructor (`prism_tree_last_error`); cleared
     /// to `PRISM_OK` by the next successful one.

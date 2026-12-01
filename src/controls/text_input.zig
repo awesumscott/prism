@@ -143,7 +143,13 @@ pub fn TextInputTyped(comptime cap: usize) type {
             .widget = widgetFn,
             .paint = paintFn,
             .text_caret = caretFn,
+            .text_multiline = multilineFn,
         };
+
+        fn multilineFn(c: *const Control) bool {
+            const self: *const Self = @fieldParentPtr("control", @constCast(c));
+            return self.multiline;
+        }
 
         /// The caret's rect in the unit last measured in: the first line's width before the caret
         /// (the same grapheme walk both faces paint), inset by the frame in the native look.

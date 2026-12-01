@@ -930,6 +930,28 @@ for (const tag of TAGS) {
     assert.equal(m.slider(), 0, "an input at the minimum is Home");
   });
 
+  await mirrorTest("mirror: an unfocused range stepped twice before a frame takes both steps (the second focus act is not refused as stale)", async (m) => {
+    const range = findEl(m, (e) => e.tagName === "input" && e.attrs.type === "range");
+    assert.equal(m.slider(), 0);
+    assert.notEqual(m.doc.activeElement, range, "not the focused control yet");
+    range.value = "300";
+    range.fire("input");
+    range.value = "600"; // a second step in the same generation: no frame has run between the two
+    range.fire("input");
+    m.next();
+    assert.equal(m.slider(), 10, "two arrow keys, one per step");
+  });
+
+  await mirrorTest("mirror: blur retires the generation (an act the page read before it is refused as stale)", async (m) => {
+    const gen = m.running.a11y.generation();
+    const pause = byLabel(m, "Pause");
+    const key = m.running.a11y.entryOf(pause).node.key;
+    m.app.focus(false); // the host window lost focus: synthetic ups and leave ran, so a handler may have
+    assert.equal(m.app.act(key, VERB.INVOKE, gen), ACT.STALE);
+    m.next();
+    assert.equal(m.app.act(key, VERB.INVOKE, m.running.a11y.generation()), ACT.DONE, "the next frame's stream is current again");
+  });
+
   await mirrorTest("mirror: an act on a stale generation or an unknown key is refused; the page re-syncs", async (m) => {
     const gen = m.running.a11y.generation();
     assert.ok(gen > 0);

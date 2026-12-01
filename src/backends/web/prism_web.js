@@ -445,6 +445,7 @@ export function createMirror(env) {
   const byEl = new Map();
   let model = null;
   let generation = 0;
+  let focusedAt = null; // { key, generation } of the last focus act a range step made, until a frame moves the generation
   let sx = 1;
   let sy = 1;
   let placed = "";
@@ -693,10 +694,12 @@ export function createMirror(env) {
     const old = en.rangeValue;
     en.el.value = String(old); // until the module speaks
     if (!(v !== old)) return;
-    // Already the focused control: no act, so a second step before the next frame is not refused as stale.
-    if (!en.node.state.focused) {
+    // Already the focused control, or focused by the previous step of this same generation (no frame has shown it
+    // yet): no act, so a second step before the next frame is not refused as stale.
+    if (!en.node.state.focused && !(focusedAt && focusedAt.key === en.node.key && focusedAt.generation === generation)) {
       const r = app.act(en.node.key, VERB.FOCUS, generation);
       if (r !== ACT.DONE) { me.resync(); return; }
+      focusedAt = { key: en.node.key, generation };
     }
     // The key that raises the value is the one the control's own axis takes: a vertical scroll bar's
     // value grows downward, and it declines Left and Right (which would move focus instead).

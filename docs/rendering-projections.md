@@ -478,7 +478,7 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      chords map to the in-toolkit slot, as on every host. An arrow key is offered to the focused control
      first (a Slider steps, a TextInput moves its caret) and moves the ring only when the control declines
      it (`PixelSession.Config.arrows_to_control`, on here, off in the terminal loops); a text control that
-     declines Left or Right is at its edge, and the arrow stays in the field. Shift-Tab is the back-tab code. The canvas holds DOM focus whenever the focused
+     declines Left or Right is at its edge, and the arrow stays in the field (Up and Down too for a multi-line one, `VTable.text_multiline`; a single-line field lets them move focus). Shift-Tab is the back-tab code. The canvas holds DOM focus whenever the focused
      control takes no text, so a touch device raises its keyboard only for a text control. With the
      accessibility mirror on, DOM focus sits on the mirror element of the focused control instead and the
      canvas is `aria-hidden`.

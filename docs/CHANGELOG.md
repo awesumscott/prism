@@ -10,6 +10,28 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **Review of 0b01886..f997edd: twelve verified findings fixed, each pinned by a test that failed first** (no tracker task).
+  *Win32 (decisions pure and host-tested; the wiring cross-builds only):* an up that lands over an owner-draw island after a
+  press that began on the host area now reaches the router as a missed up (`coords.hostRoute`), so the buttons and the OS
+  capture end and no click completes at a cell-space point, where the up was dropped and every island stayed dead until a full
+  host click; the island repaints and syncs only on a consumed message, a hover change or a press edge
+  (`ptr.islandRepaint`), not on every WM_MOUSEMOVE; WM_SYSKEYUP routes as an up (a key consumed before Alt went down still
+  ends; WM_SYSKEYDOWN stays the system's) and the key edge is offered before the PgUp/PgDn log paging, both through
+  `keys.dispatch`. *C ABI:* `prism_tree_layout_px(_opts)` from a handler a pixel-seam route is running is `PRISM_ERR_STATE`
+  (the relayout freed the `PixelSession` the export was still writing into), c-abi.md section 9d; a test pins that a held-caps
+  drag does not leave its caps on a later caps-free route. *C#:* the tree releases every `Image` pin on `Dispose`
+  (`PinnedPixels.IsPinned`); `PointerEvent` tracks the held mask when `buttons` is left out, so a default-argument Down, Move,
+  Up is one drag. *Controls:* Console and ScrollViewer match `KeySentinel.pgup/pgdn` instead of raw 0x21/0x22 (typing `!` or
+  `"` no longer scrolls or is swallowed; real PgUp/PgDn page), and `overlay.LoopKeys` aliases the sentinels; TableView and
+  TreeView window their rows like List and empty the rect of every row scrolled out (re-windowed on wheel, cursor-follow, a
+  sort and `setRows`), so a stale rect no longer wins the hit-test, under a sort too. *Browser:* a multi-line text field keeps
+  Up/Down at its first/last line (`VTable.text_multiline`; single-line still leaves); an unfocused range stepped twice before
+  a frame takes both steps; `focus(false)` retires the mirror generation. *Terminal:* `winMouseReport` reports every button a
+  coalesced console record changed (L|R -> 0 released only the lowest). **For the real-Windows session (01M8QEP4K):** a host
+  press released over an island, then a click on an island and on a native child; Alt held while a consumed key is released,
+  Alt-F4 and Alt-menu chords unchanged; PgUp/PgDn with an edge consumer focused and a follow-tail log present; island repaint
+  on a mouse move over a button.
+
 - **Win32 native: the pointer through a PointerRouter** (01M8QSBE6; `pointer-model.md` item 8). `src/backends/win32_pointer.zig`
   (a new host-test root) decodes WM_MOUSEMOVE, the L/R/M button pairs, WM_MOUSEWHEEL/HWHEEL, WM_MOUSELEAVE and
   WM_CAPTURECHANGED into `PointerInput`: signed client points, a wheel's screen point made client-relative, `WHEEL_DELTA`

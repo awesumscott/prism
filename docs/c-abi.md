@@ -808,7 +808,7 @@ than splitting the stream into six exports. The enums are generated from `prism.
 `MouseButton`, `WheelUnit`, `MouseButtons` and `PointerFlags` (`tools/gen-cabi.zig`), and the C#
 `PrismPointerKind`, `PrismPointerButton`, `PrismWheelUnit`, `PrismButtons` and `PrismPointerFlags` from the
 same declarations; `PrismTree.PointerEvent` returns a `PointerResult` (flags and hit), `PointerWheel` a
-bool, `ReleaseInput` nothing. No window is opened here, so a real host's mouse messages are reasoned, not
+bool, `ReleaseInput` nothing. Its `buttons` mask may be left out: the wrapper then tracks the held mask from the stream (a Down adds its button, an Up removes it, a Cancel, `ReleaseInput` and a blur clear it), so a Down, Move, Up sequence in default arguments is one drag and not a missed up on the first move. No window is opened here, so a real host's mouse messages are reasoned, not
 observed; delivery, capture, the missed up, the wheel and every rejection are asserted in `cabi_test.zig`
 and `PixelSeamTests.cs`.
 
@@ -1153,7 +1153,7 @@ buffer. The buffer is not copied, the cost §9c refuses for `prism_tree_pixels`:
 unmoved until the next `set` or `prism_image_clear_pixels` on that image, or the tree's destroy.
 Rewriting it in place does not repaint; calling `set` again with the same pointer does. The C# `Image.
 BindPixels(uint[], w, h)` pins the array and returns a `PinnedPixels` whose `Dispose` unbinds and unpins
-(and is safe after the tree is disposed); a later bind or `ClearPixels` releases the earlier pin itself.
+(and is safe after the tree is disposed); a later bind or `ClearPixels` releases the earlier pin itself, and the tree's `Dispose` releases every pin still held.
 
 ## Rejected
 

@@ -89,14 +89,14 @@ DOM focus follows it.**
    verb runs through `invokeAction` under the session's human-input caps, the same enforcement a pointer
    click gets. Input that may have run a handler retires the generation: a successful `act` (other than
    `focus`), a consumed pointer press, release or drag, a consumed wheel, a consumed key edge, a handled
-   translated key and committed text each mark the stream retired and repaint, so `act` answers stale
+   translated key, committed text and a blur (`focus(false)`, which runs the synthetic ups and the leave) each mark the stream retired and repaint, so `act` answers stale
    until the next painted frame has rebuilt the stream under a new generation (a handler can rebuild a
    control in place under the same key, so a second act on the old generation could run what the user was
    never shown). A hover or a leave does not retire it. A range input's change becomes
-   focus on its node (skipped when it already holds it) and one translated arrow key, so the control's own key
+   focus on its node (skipped when it already holds it, or took it from the previous step of the same generation: the first step's arrow retires the generation, and a second step before the next frame must not be refused as stale) and one translated arrow key, so the control's own key
    path moves the value: Right or Left, Up or Down for a vertical scroll bar (the stream names the axis;
    its value grows downward and it declines Left and Right, which would move focus), Home or End at an end. The browser
-   host offers an arrow key to the focused control before the ring does (`PixelSession.Config.arrows_to_control`).
+   host offers an arrow key to the focused control before the ring does (`PixelSession.Config.arrows_to_control`); a text field that declines an arrow at its edge keeps it (Left and Right always, Up and Down too when the field is multi-line, `VTable.text_multiline`) instead of letting it move focus away.
    `set_value`, `scroll` and `text` have no assistive-technology event and are reached through focus and
    keys.
 
