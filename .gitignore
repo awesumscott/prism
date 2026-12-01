@@ -2,3 +2,4 @@
 zig-out-pack/
 .zig-cache/
 zig-out/
+.session-rag.json
