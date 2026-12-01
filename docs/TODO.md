@@ -4,7 +4,7 @@
 > mutate via `trk add`/`dep`/`in`/`edit`/`state` and regenerate.
 > Brief form: a title and a one-line summary per arc and task; read a body with `trk show <id>`.
 
-> Arc-less drift: 1 remaining task(s) belong to no arc (`trk list --no-arc`).
+> Arc-less drift: 4 remaining task(s) belong to no arc (`trk list --no-arc`).
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
@@ -43,4 +43,10 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
 
 - [ ] `01M8SDEFG` C ABI + C#: expose TextBlock/RichText word wrap (set_wrap) #prism #cabi
   01M8SCYGT added `wrap` to TextBlock and RichText (Zig only). Add `prism_textblock_set_wrap(PrismControl*, bool)` and…
+- [ ] `01M8SF096` win32: a TextInput's EDIT never reports typing back (no EN_CHANGE → on_change) #prism #win32
+  From trk-gui (~/dev/zig/trk/gui, prism a88399a): its filter TextInputs refresh on on_change, which works in --mode terminal, but --mode…
+- [ ] `01M8SF097` win32: a table/list row cursor moved by the app isn't pushed to the native ListView selection #prism #win32
+  From trk-gui: after a data refresh it calls setRows and puts the TableView's row cursor back on the same task (by id) at a new index.…
+- [ ] `01M8SGNB3` win32: native combos need the comctl32 v6 manifest; without it the dropdown never shows — handle it or ship the manifest as a build helper #prism #win32
+  trk-gui embedded no manifest at first: --mode native combos opened with no visible list. Without comctl32 v6 the dropdown is drawn inside…
 
