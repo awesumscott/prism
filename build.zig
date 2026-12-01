@@ -21,7 +21,7 @@ const examples = [_]struct { name: []const u8, terminal: bool = false, win32: bo
 /// Embed prism's comctl32-v6 + Per-Monitor-V2 application manifest (`examples/win32.rc` -> `win32.manifest`, RT_MANIFEST id 1)
 /// into a Windows executable built by a Zig consumer: `@import("prism").addWin32Manifest(prism_dep, exe)` from the consumer's
 /// build.zig, where `prism_dep = b.dependency("prism", .{ .target = target, .optimize = optimize })`. Call it on EXEs only, and
-/// only for Windows targets; the manifest must be the process's own (see docs/desktop-host.md).
+/// only for Windows targets; the manifest must be the process's own (README "Manifest", docs/c-abi.md).
 pub fn addWin32Manifest(dep: *std.Build.Dependency, compile: *std.Build.Step.Compile) void {
     addManifest(dep.builder, compile.root_module);
 }
@@ -159,7 +159,7 @@ pub fn build(b: *std.Build) void {
         // activation context, and only from the EXE; a DLL's id-1 resource is merely a dependency declaration for the
         // loader, and its id-2 resource applies only to an isolation-aware activation. Neither makes a window that
         // prism_c.dll creates under comctl32 v6, so embedding one here promised themed controls it could not deliver.
-        // A C ABI host carries its own manifest (docs/desktop-host.md); combos work without it (win32_combo.zig).
+        // A C ABI host carries its own manifest (docs/c-abi.md); combos work without it (win32_combo.zig).
     }
     if (!is_wasm) b.installArtifact(prism_c_lib); // installed by default (libprism_c.so / prism_c.dll)
     const cabi_step = b.step("cabi", "Build the prism C ABI shared library (libprism_c.so / prism_c.dll)");
