@@ -28,13 +28,10 @@
   Raised by the desktop-host design (desktop-host.md, commit 5427b6f).
 - [ ] <a id="01M8QEP4D7BMEBCBNWP9PDDJRG"></a>`01M8QEP4D` prism win32 native: deliver key edges (WM_KEYDOWN/WM_KEYUP -> KeyEdge through the pairing table) and show an Image's pixel source in its owner-draw island #prism #win32
   Carrier for the win32 face of two library additions made for the browser host (design: rendering-projections.md "Pixel hosts" items 4 and…
-- [ ] <a id="01M8QEP4DQTATQ61EYCBD8QQPR"></a>`01M8QEP4DQ` prism C ABI: cross key edges and Image pixels over the host-embed pixel seam (prism_tree_key_edge, prism_image_set_pixels) — additive minor bump #prism #cabi
-  Carrier for the C ABI face of two library additions made for the browser host (design: rendering-projections.md "Pixel hosts" items 4 and…
 
 ## prism C ABI + C# bindings — author prism programs from C# over a shared library built from the Zig tree  (01M8QEP47)
 Design: c-abi.md; contract: include/prism_c.h. Slice 1 = five controls end to end (TextBlock, Button, Checkbox, StackPanel, Border) + four…
 
-- [ ] [`01M8QEP4DQ`](#01M8QEP4DQTATQ61EYCBD8QQPR) prism C ABI: cross key edges and Image pixels over the host-embed pixel seam (prism_tree_key_edge, prism_image_set_pixels) — additive minor bump
 - [ ] `01M8QEP4HG` prism semantic face: should a floating layer's record carry its ANCHOR relation ("context menu for row 7"), or stay model-only as built in 01M28TCAF? #prism #semantic
   01M28TCAF put overlay entries on the semantic face as a forest (Enix's semantic-ui.md "What floats above the tree"). Each entry carries an…
 - [ ] `01M8QEP4J` prism pixel paint: no widget varies on sem_state.hovered, so the host-embed hover affordance is invisible #cabi #prism
