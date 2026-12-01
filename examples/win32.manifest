@@ -2,7 +2,7 @@
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <!-- Request comctl32 v6 so the common controls use the modern themed implementations: the combobox
        dropdown becomes a SEPARATE FLOATING window (not part of the combo's window rect), so it never
-       overlaps or hides behind sibling controls and needs no tall-window / z-order workaround. -->
+       overlaps or hides behind sibling controls. (Without it, win32.zig sizes each combo HWND to field + list, so combos still work.) -->
   <dependency>
     <dependentAssembly>
       <assemblyIdentity

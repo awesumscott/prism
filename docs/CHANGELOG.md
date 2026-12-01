@@ -10,6 +10,19 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-01
 
+- **win32: native combos show their dropdown without the comctl32-v6 manifest; the manifest ships as a build helper**
+  (01M8SGNB3, found by trk-gui `--mode native`, which embedded no manifest). A combo HWND's height is its selection field
+  plus its dropped list; prism handed it the layout cell height, so a pre-v6 control (no manifest) had a zero-pixel list and
+  v6 only worked because it floats its own. `Window.realize`, `relayout` and `repositionScrollChildren` now give every
+  `.combo` HWND `field + min(items, 8) rows + borders` (queried from the control: CB_GETITEMHEIGHT / CB_GETCOUNT, after
+  WM_SETFONT and population) while `Control.rect` stays the cell height; the arithmetic is the host-tested
+  `src/backends/win32_combo.zig` (`windowHeight`, `fieldOrFallback`). The CBN_DROPDOWN z-order raise stays (a pre-v6 list is
+  still drawn inside the parent's child stack). `build.zig` exports `addWin32Manifest(dep, exe)` (comctl32 v6 + PMv2 in one
+  call, `.rc` plus its include path); prism's own exes use it too. `prism_c.dll` no longer embeds the manifest: Windows
+  honours RT_MANIFEST id 1 only for the process's executable, so the embedding promised themed controls it never delivered;
+  c-abi.md and the README now say a C ABI host carries its own manifest. Not verified on a real Windows desktop (the backend
+  only cross-builds).
+
 - **win32: `realize` no longer descends into a native table/tree/list's semantic children** (01M8SGNB1, found by trk-gui
   `--mode native`: changing the state combo re-queried, `TableView.setRows` freed the old cells, and `Window.sync`
   segfaulted on them). A `.table`'s `children()` are `RowItem`s whose `CellField`s advertise `.edit` (a `.tree`'s `TreeItem`s

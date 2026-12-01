@@ -48,6 +48,15 @@ library artifact (`libprism_c.so` / `prism_c.dll`, the `cabi` install step) and 
 `zig build test` host-unit tests, which call the `export fn`s directly as Zig functions. The Windows
 build links `user32`/`gdi32`/`comctl32`, the same set the win32 examples link.
 
+`prism_c.dll` embeds **no** manifest, deliberately (01M8SGNB3). Windows reads the comctl32-v6 manifest as RT_MANIFEST
+id 1 of the *process's executable* to build the process default activation context; a DLL's id-1 resource is only a
+dependency declaration for the loader, and its id-2 resource applies only under an isolation-aware activation that
+prism does not set up, so an embedded copy never made `prism_c.dll`'s windows use v6 (it had been shipped as if it did).
+A C ABI host (a C# exe, say) must carry its own v6 + PMv2 manifest for themed controls and a floating combo list;
+prism's `examples/win32.manifest` is a ready template. A host that does not still gets working combos, because each
+combo HWND is sized to field + dropped list on every comctl32 version (`win32_combo.zig`); PMv2 is entered per-thread
+by the library regardless (`enterPerMonitorV2`).
+
 **One refactor in the backend layer earns its place:** `runApp(buildTree, opts)` becomes
 `buildTree` + a new `pub fn runRoot(alloc, root, opts)`, and the C layer calls `runRoot` with an
 already-built root. The alternative — smuggling a prebuilt root through `buildTree`'s

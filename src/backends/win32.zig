@@ -36,6 +36,7 @@ const activation = @import("win32_activation.zig"); // what caps a control prese
 // host under `zig build test`; this file owns the USER32 calls it decides on.
 const overlay_plan = @import("win32_overlay.zig");
 const realize_plan = @import("win32_realize.zig");
+const combo_plan = @import("win32_combo.zig");
 
 comptime {
     if (builtin.os.tag != .windows) @compileError("prism_win32 is Windows-only (build it for a -windows target)");
@@ -324,10 +325,15 @@ const WS_VSCROLL: DWORD = 0x00200000; // vertical scrollbar (the combo's dropdow
 const CB_ADDSTRING: UINT = 0x0143; // append an item; returns its index
 const CB_SETCURSEL: UINT = 0x014E; // select item wParam (−1 clears selection)
 const CB_GETCURSEL: UINT = 0x0147; // returns the selected index (CB_ERR = -1 if none)
+const CB_GETCOUNT: UINT = 0x0146; // number of list items
+const CB_GETITEMHEIGHT: UINT = 0x0154; // wParam -1: the selection field's height; 0: one list row's height
 const CBN_SELCHANGE: u16 = 1; // WM_COMMAND HIWORD notify: the combo's selection changed (user-driven)
 const CBN_DROPDOWN: u16 = 7; // WM_COMMAND HIWORD notify: the combo's list is about to drop down
-// Under the comctl32-v6 manifest the dropdown is a separate floating window, so the combo HWND keeps its cell height.
-// SetWindowPos raises a combo on drop-down so a non-v6 list paints OVER later-created siblings (a GroupBox below it).
+// A combo HWND's height is its selection field PLUS its dropped list (`comboHwndHeight`, win32_combo.zig), on every comctl32
+// version: the control keeps its face at the field height and uses the rest as the list extent (a pre-v6 list is drawn
+// inside that extent; v6 floats its own list and ignores the surplus). Layout still treats the control as its cell height.
+// A pre-v6 list is still a child of the combo's parent, so SetWindowPos raises the combo on drop-down to paint it OVER
+// later-created siblings (a GroupBox below it); a v6 floating list needs no raise, and the raise is harmless there.
 const HWND_TOP: HWND = null; // (HWND)0 — top of the z-order (HWND is already nullable: ?*anyopaque)
 const SWP_NOSIZE: UINT = 0x0001;
 const SWP_NOMOVE: UINT = 0x0002;
@@ -1177,6 +1183,19 @@ fn primeMeasureFont(hwnd: HWND) WinMeasureCtx {
 // The pixel layout context is built per-`present` from the window's own `WinMeasureCtx`. `Grid.Track.fixed` is an ABSTRACT
 // (cell) unit scaled to pixels by `unit_w`/`unit_h` = the font's average char width and line height; a unit of 1 would make
 // a 12-cell label column 12 device pixels and clip cell-authored trees.
+/// The height to hand CreateWindowExW / MoveWindow for a `.combo` HWND whose layout cell is `layout_h` tall: field + dropped
+/// list (see win32_combo.zig). Queried from the control itself (its own font/DPI), so call it after WM_SETFONT and item population.
+fn comboHwndHeight(hwnd: HWND, layout_h: u32, dpi: u16) i32 {
+    const field = combo_plan.fieldOrFallback(SendMessageW(hwnd, CB_GETITEMHEIGHT, @bitCast(@as(isize, -1)), 0), layout_h);
+    const item_raw = SendMessageW(hwnd, CB_GETITEMHEIGHT, 0, 0);
+    const item: u32 = if (item_raw > 0) @intCast(item_raw) else field;
+    const count_raw = SendMessageW(hwnd, CB_GETCOUNT, 0, 0);
+    const count: usize = if (count_raw > 0) @intCast(count_raw) else 0;
+    // The selection field's own frame is not in CB_GETITEMHEIGHT(-1); the cell height always covers it, so take the larger.
+    const face = @max(field, layout_h);
+    return @intCast(combo_plan.windowHeight(face, item, count, @intCast(scaleRefPx(2, dpi))));
+}
+
 fn layoutPx(mc: *const WinMeasureCtx, pm: *const prism.PixelMetrics) prism.LayoutContext {
     return .{
         .textWidthFn = gdiTextWidth,
@@ -3209,6 +3228,8 @@ pub const Window = struct {
                     .combo => {
                         populateStrings(child, CB_ADDSTRING, spec.items);
                         if (spec.items.len > 0) _ = SendMessageW(child, CB_SETCURSEL, @min(spec.selected, spec.items.len - 1), 0);
+                        // Created at the cell height above; now that the font and items are in, give it field + list.
+                        _ = MoveWindow(child, @intCast(r.x), @intCast(r.y), @intCast(r.w), comboHwndHeight(child, r.h, self.dpi), 1);
                     },
                     .listbox => {
                         populateStrings(child, LB_ADDSTRING, spec.items);
@@ -3581,7 +3602,8 @@ pub const Window = struct {
             // any entry flagged as a rebar child (the rebar HWND entry is NOT flagged, so it gets moved).
             if (e.rebar_child) continue;
             const r = e.control.rect;
-            _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), @intCast(r.h), 1);
+            const hwnd_h: i32 = if (e.kind == .combo) comboHwndHeight(e.hwnd, r.h, self.dpi) else @intCast(r.h);
+            _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), hwnd_h, 1);
             // For a numericupdown, re-issue UDM_SETBUDDY so the spinner auto-repositions alongside the
             // newly moved EDIT (UDS_ALIGNRIGHT positions it on initial link; a re-link re-positions it).
             if (e.kind == .numericupdown) {
@@ -3624,7 +3646,8 @@ pub const Window = struct {
             const rc = we.control.rect;
             const x: i32 = @as(i32, rc.x) - @as(i32, scroll_x);
             const y: i32 = @as(i32, rc.y) - @as(i32, scroll_y);
-            _ = MoveWindow(we.hwnd, x, y, @intCast(rc.w), @intCast(rc.h), 1);
+            const hwnd_h: i32 = if (we.kind == .combo) comboHwndHeight(we.hwnd, rc.h, self.dpi) else @intCast(rc.h);
+            _ = MoveWindow(we.hwnd, x, y, @intCast(rc.w), hwnd_h, 1);
         }
     }
 

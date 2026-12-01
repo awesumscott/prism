@@ -151,6 +151,13 @@ real USER32 widgets (an HWND per leaf) with GDI text measurement, reactive `sync
 (HMENU + accelerators), MessageBox, a status bar, and change-event wiring (tab swap, slider/combo events).
 Windows-only; cross-compiles `-Dtarget=x86_64-windows-gnu`.
 
+*Manifest.* A native host needs the comctl32-v6 + Per-Monitor-V2 manifest embedded in its **EXE** (Windows reads it
+only from the process's own executable): v6 gives themed controls and a floating combo list. A Zig consumer gets it in
+one call from its `build.zig`: `@import("prism").addWin32Manifest(prism_dep, exe)`, where `prism_dep =
+b.dependency("prism", .{ ... })`. prism's own exes use the same helper. Without v6 everything still works: a combo's
+HWND is always sized to its selection field plus its dropped list (`src/backends/win32_combo.zig`), so the dropdown
+shows on any comctl32 version while layout keeps treating the combo as its cell height.
+
 **Enix adoption — DM4 M0 (done):** prism compiles into an Enix ring-3 ELF and renders a `Control` tree to a
 cell `Surface` (`user/win/prismdemo.zig`, QEMU-TAP asserted). **Next:** M1 (present the Surface to the screen via
 `render/vga_text.zig` / `render/framebuffer.zig` + keyboard input), M2 (the cap-gated `semanticView` over the

@@ -18,6 +18,24 @@ const examples = [_]struct { name: []const u8, terminal: bool = false, win32: bo
     .{ .name = "fb_gallery" }, // GalleryView via the framebuffer projection (headless, renders to heap buffer)
 };
 
+/// Embed prism's comctl32-v6 + Per-Monitor-V2 application manifest (`examples/win32.rc` -> `win32.manifest`, RT_MANIFEST id 1)
+/// into a Windows executable built by a Zig consumer: `@import("prism").addWin32Manifest(prism_dep, exe)` from the consumer's
+/// build.zig, where `prism_dep = b.dependency("prism", .{ .target = target, .optimize = optimize })`. Call it on EXEs only, and
+/// only for Windows targets; the manifest must be the process's own (see docs/desktop-host.md).
+pub fn addWin32Manifest(dep: *std.Build.Dependency, compile: *std.Build.Step.Compile) void {
+    addManifest(dep.builder, compile.root_module);
+}
+
+// The one place the .rc is attached: `owner` is prism's own `std.Build`, so the paths resolve in prism's package root even when
+// a consumer calls through `addWin32Manifest`. `include_paths` makes the .rc's `"win32.manifest"` resolve independent of how the
+// resource compiler anchors relative includes.
+fn addManifest(owner: *std.Build, mod: *std.Build.Module) void {
+    mod.addWin32ResourceFile(.{
+        .file = owner.path("examples/win32.rc"),
+        .include_paths = &.{owner.path("examples")},
+    });
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -137,7 +155,11 @@ pub fn build(b: *std.Build) void {
         prism_c.linkSystemLibrary("user32", .{});
         prism_c.linkSystemLibrary("gdi32", .{});
         prism_c.linkSystemLibrary("comctl32", .{});
-        prism_c.addWin32ResourceFile(.{ .file = b.path("examples/win32.rc") });
+        // No manifest here on purpose (01M8SGNB3): Windows reads RT_MANIFEST id 1 only to create the PROCESS default
+        // activation context, and only from the EXE; a DLL's id-1 resource is merely a dependency declaration for the
+        // loader, and its id-2 resource applies only to an isolation-aware activation. Neither makes a window that
+        // prism_c.dll creates under comctl32 v6, so embedding one here promised themed controls it could not deliver.
+        // A C ABI host carries its own manifest (docs/desktop-host.md); combos work without it (win32_combo.zig).
     }
     if (!is_wasm) b.installArtifact(prism_c_lib); // installed by default (libprism_c.so / prism_c.dll)
     const cabi_step = b.step("cabi", "Build the prism C ABI shared library (libprism_c.so / prism_c.dll)");
@@ -239,7 +261,7 @@ pub fn build(b: *std.Build) void {
             // Embed the comctl32-v6 manifest so the native controls use the modern themed implementations
             // (floating combo dropdown — no overlap with siblings). Windows targets that link USER32 only.
             if (target.result.os.tag == .windows and (ex.win32 or ex.app)) {
-                mod.addWin32ResourceFile(.{ .file = b.path("examples/win32.rc") });
+                addManifest(b, mod);
             }
             b.installArtifact(exe);
             const run = b.addRunArtifact(exe);
@@ -364,6 +386,14 @@ pub fn build(b: *std.Build) void {
     });
     const win32_realize_unit = b.addTest(.{ .root_module = win32_realize_mod, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(win32_realize_unit).step);
+    // The HWND height a native combo is given: field + dropped list, never the bare cell height (01M8SGNB3).
+    const win32_combo_mod = b.createModule(.{
+        .root_source_file = b.path("src/backends/win32_combo.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const win32_combo_unit = b.addTest(.{ .root_module = win32_combo_mod, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(win32_combo_unit).step);
     // What caps a control PRESENTS on user activation (01M2EZYZ1S). Same extraction reason as
     // win32_overlay above, and the same §3a force: the WM_COMMAND route had no host-testable gate, so
     // a mouse click presenting an empty CapSet while the keyboard presented the control's own survived
