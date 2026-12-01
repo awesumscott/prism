@@ -77,7 +77,15 @@ pub const ReadOutcome = union(enum) {
 /// we can't tell "ESC then nothing" from "ESC then [" without the following byte — the standard VT
 /// ambiguity. `flush` resolves a dangling ESC to Escape when input is known idle.
 pub const Decoder = struct {
-    state: enum { ground, esc, csi } = .ground,
+    state: enum { ground, esc, csi, utf8 } = .ground,
+    /// UTF-8 assembly (`.utf8` state): continuation bytes still owed, the scalar so far, and the
+    /// smallest scalar the sequence length may encode (rejects overlong forms).
+    utf8_need: u8 = 0,
+    utf8_acc: u21 = 0,
+    utf8_min: u21 = 0,
+    /// A byte that broke a UTF-8 sequence: `feed` returned U+FFFD for the broken sequence, and this byte
+    /// still has to be fed. The consumer drains it with `takeRedo` after handling each result.
+    redo: ?u8 = null,
     /// Accumulated CSI parameter VALUE (`ESC[5~` → 5). The VALUE, not the last digit — `ESC[15~`
     /// (F5) ends in '5' and must never read as PgUp (`ESC[5~`). `null` after a ';' or non-digit
     /// param byte: a multi-param / modifier sequence is not one we model — swallow it whole.
@@ -96,7 +104,35 @@ pub const Decoder = struct {
                     self.state = .esc;
                     return .pending;
                 }
-                return .{ .key = b };
+                if (b < 0x80) return .{ .key = b };
+                // A UTF-8 lead opens a pending scalar; a stray continuation or an invalid lead
+                // (C0, C1, F5..FF) is one U+FFFD.
+                const lead: struct { need: u8, bits: u8, min: u21 } = switch (b) {
+                    0xC2...0xDF => .{ .need = 1, .bits = b & 0x1f, .min = 0x80 },
+                    0xE0...0xEF => .{ .need = 2, .bits = b & 0x0f, .min = 0x800 },
+                    0xF0...0xF4 => .{ .need = 3, .bits = b & 0x07, .min = 0x10000 },
+                    else => return .{ .key = replacement },
+                };
+                self.state = .utf8;
+                self.utf8_need = lead.need;
+                self.utf8_acc = lead.bits;
+                self.utf8_min = lead.min;
+                return .pending;
+            },
+            .utf8 => {
+                if (b & 0xC0 != 0x80) {
+                    // Not a continuation: the sequence is broken. Emit U+FFFD, keep `b` to be re-fed.
+                    self.state = .ground;
+                    self.redo = b;
+                    return .{ .key = replacement };
+                }
+                self.utf8_acc = (self.utf8_acc << 6) | (b & 0x3f);
+                self.utf8_need -= 1;
+                if (self.utf8_need > 0) return .pending;
+                self.state = .ground;
+                const cp = self.utf8_acc;
+                const ok = cp >= self.utf8_min and cp <= 0x10FFFF and !(cp >= 0xD800 and cp <= 0xDFFF);
+                return .{ .key = if (ok) cp else replacement };
             },
             .esc => {
                 if (b == '[' or b == 'O') {
@@ -139,7 +175,14 @@ pub const Decoder = struct {
         }
     }
 
-    /// Resolve a dangling lone ESC (state `.esc` with no continuation) to Escape; otherwise nothing.
+    /// The byte that broke a UTF-8 sequence, once, or null. Call after handling each `feed` result.
+    pub fn takeRedo(self: *Decoder) ?u8 {
+        const b = self.redo;
+        self.redo = null;
+        return b;
+    }
+
+    /// Resolve a dangling lone ESC (state `.esc` with no continuation) to Escape, or a truncated UTF-8 sequence to U+FFFD; otherwise nothing.
     /// Called when the consumer knows input is idle (readByte returned null) so a bare Escape press
     /// isn't swallowed waiting for a continuation that will never come.
     pub fn flush(self: *Decoder) ?u21 {
@@ -147,9 +190,16 @@ pub const Decoder = struct {
             self.state = .ground;
             return Key.esc;
         }
+        if (self.state == .utf8) { // input went idle mid-scalar
+            self.state = .ground;
+            return replacement;
+        }
         return null;
     }
 };
+
+/// U+FFFD, what a malformed UTF-8 sequence decodes to.
+pub const replacement: u21 = 0xFFFD;
 
 /// One in-place present: render `root` into `back`, diff against `front`, write the minimal delta
 /// through `io`, then swap `front`/`back` (the just-presented frame becomes the next baseline). On the
@@ -320,4 +370,31 @@ test "present: first frame clears + emits the full delta; second frame emits onl
     present(io, root, &front, &back, &force_full);
     try testing.expect(std.mem.indexOf(u8, cap.slice(), "\x1b[2J") == null);
     try testing.expectEqual(@as(usize, 0), cap.slice().len);
+}
+
+test "Decoder: UTF-8 sequences assemble to one scalar; malformed input is U+FFFD and never wedges (01M8QEP4G)" {
+    var d = Decoder{};
+    try testing.expectEqual(Decoder.Result.pending, d.feed(0xC3));
+    try testing.expectEqual(Decoder.Result{ .key = 0xE9 }, d.feed(0xA9));
+    try testing.expectEqual(Decoder.Result.pending, d.feed(0xE3));
+    try testing.expectEqual(Decoder.Result.pending, d.feed(0x81));
+    try testing.expectEqual(Decoder.Result{ .key = 0x3042 }, d.feed(0x82));
+    try testing.expectEqual(Decoder.Result{ .key = replacement }, d.feed(0xA9)); // lone continuation
+    try testing.expectEqual(Decoder.Result{ .key = 'x' }, d.feed('x')); // not wedged
+    // Broken sequence: U+FFFD now, the breaking byte handed back for re-feeding.
+    try testing.expectEqual(Decoder.Result.pending, d.feed(0xC3));
+    try testing.expectEqual(Decoder.Result{ .key = replacement }, d.feed('y'));
+    try testing.expectEqual(@as(?u8, 'y'), d.takeRedo());
+    try testing.expectEqual(@as(?u8, null), d.takeRedo());
+    // Overlong (C0, E0 80 80), surrogate (ED A0 80), and a truncated scalar flushed on idle.
+    try testing.expectEqual(Decoder.Result{ .key = replacement }, d.feed(0xC0));
+    _ = d.feed(0xE0);
+    _ = d.feed(0x80);
+    try testing.expectEqual(Decoder.Result{ .key = replacement }, d.feed(0x80));
+    _ = d.feed(0xED);
+    _ = d.feed(0xA0);
+    try testing.expectEqual(Decoder.Result{ .key = replacement }, d.feed(0x80));
+    _ = d.feed(0xF0);
+    try testing.expectEqual(@as(?u21, replacement), d.flush());
+    try testing.expectEqual(Decoder.Result{ .key = 'z' }, d.feed('z'));
 }

@@ -345,7 +345,9 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
         }
         if (dirty or et_opts.force_full.*) et.presentDiff(et_opts.io, et_opts.front, et_opts.back, et_opts.force_full);
 
-        switch (et_opts.io.readByte(et_opts.io.ctx)) {
+        // A byte that broke a UTF-8 sequence is re-read from the decoder before any new input.
+        const next: prism.enix_term.ReadOutcome = if (dec.takeRedo()) |r| .{ .byte = r } else et_opts.io.readByte(et_opts.io.ctx);
+        switch (next) {
             // RISK-5: a hard I/O stop (EOF/unrecoverable error) quits UNCONDITIONALLY — bypassing the
             // FocusRing entirely, unlike a genuine Escape KEY (below): a broken file descriptor is not
             // a keypress any control gets a vote on. This is also 01M0TM9H8's hang fix: a `FakeIo` whose
@@ -1803,4 +1805,43 @@ test "runEnixTerminal: a tick that dirties a control is painted on the same iter
         if (at == 1) saw_second = true;
     }
     try testing.expect(saw_second);
+}
+
+/// Type `script` into a focused TextInput through `runEnixTerminal` (the script ends in `.quit`); the
+/// typed text lands in `out`.
+fn typeIntoEnix(script: []const u8, out: *prism.TextInput) !void {
+    var kids = [_]*prism.Control{&out.control};
+    var panel = prism.StackPanel.init(&kids);
+    var front = try prism.Surface.init(testing.allocator, 10, 3);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, 10, 3);
+    defer back.deinit(testing.allocator);
+    var io_state = FakeIo{ .script = script };
+    var force_full: bool = true;
+    try runEnixTerminal(&panel.control, .{
+        .width = 10,
+        .height = 3,
+        .focus_items = &kids,
+        .enix_terminal = .{
+            .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte, .now = zeroNow },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    });
+}
+
+test "runEnixTerminal: UTF-8 typed text is assembled into scalars before routing (01M8QEP4G)" {
+    var t = prism.TextInput.init();
+    try typeIntoEnix(&.{ 0xC3, 0xA9 }, &t); // é
+    try testing.expectEqualStrings("é", t.slice());
+    var u = prism.TextInput.init();
+    try typeIntoEnix(&.{ 0xE3, 0x81, 0x82 }, &u); // あ
+    try testing.expectEqualStrings("あ", u.slice());
+    var v = prism.TextInput.init();
+    try typeIntoEnix(&.{ 0xA9, 'x' }, &v); // a lone continuation, then ASCII still arrives
+    try testing.expectEqualStrings("\u{FFFD}x", v.slice());
+    var w = prism.TextInput.init();
+    try typeIntoEnix(&.{ 0xC3, 'x' }, &w); // a broken sequence re-feeds the breaking byte
+    try testing.expectEqualStrings("\u{FFFD}x", w.slice());
 }

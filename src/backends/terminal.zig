@@ -126,6 +126,7 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
     // applied (the POSIX poll at the top, or a Windows resize record in readByte at the bottom).
     var last_w = term.w;
     var last_h = term.h;
+    var redo: ?u8 = null;
     const host_hook: ?prism.HostKeyHook = if (opts.on_key) |f| .{ .f = f, .ctx = opts.key_ctx } else null;
 
     while (true) {
@@ -174,7 +175,9 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
             back = tmp;
         }
 
-        if (term.readByte()) |k| {
+        // A byte that broke a UTF-8 sequence is re-read before any new input.
+        if (redo orelse term.readByte()) |k| {
+            redo = null;
             if (std.mem.indexOfScalar(u8, opts.quit_keys, k) != null) break; // default: q / Ctrl-C
             // Drive the shared `enix_term.Decoder` for the ESC/CSI state machine instead of hand-rolling
             // it here. A fresh decoder per top-level key (not persisted across outer-loop iterations)
@@ -189,7 +192,24 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
                     // invalidated something ⇒ next frame paints.
                     _ = prism.routeLoopKey(opts.overlay, host_hook, ring, key, false);
                 },
-                .pending => {
+                .pending => if (dec.state == .utf8) {
+                    // A UTF-8 lead: assemble the scalar (so "é" is one key, not two bytes). Starved
+                    // mid-scalar (the poll window passed) resolves to U+FFFD.
+                    while (true) {
+                        const b = term.readByte() orelse {
+                            _ = prism.routeLoopKey(opts.overlay, host_hook, ring, prism.enix_term.replacement, false);
+                            break;
+                        };
+                        switch (dec.feed(b)) {
+                            .pending => {},
+                            .key => |key| {
+                                _ = prism.routeLoopKey(opts.overlay, host_hook, ring, key, false);
+                                redo = dec.takeRedo();
+                                break;
+                            },
+                        }
+                    }
+                } else {
                     // k == ESC, ambiguous: a lone press is Escape (quit), but arrow/function keys arrive
                     // as a VT sequence `ESC [ <params> <final>` (or `ESC O <final>`). Read the follow-on:
                     // nothing ⇒ a real Escape; otherwise consume the whole sequence so its bytes never
@@ -284,7 +304,17 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.m
         const key: u21 = blk: {
             switch (dec.feed(raw)) {
                 .key => |k| break :blk k, // ground-state pass-through (raw != ESC)
-                .pending => {}, // raw == ESC — peek ahead below
+                .pending => if (dec.state == .utf8) {
+                    // A UTF-8 lead: assemble the scalar (a modal has no use for it, but its
+                    // continuation bytes must not read as keys). Starved or broken ⇒ ignore.
+                    while (true) {
+                        const b = term.readByte() orelse break :blk 0;
+                        switch (dec.feed(b)) {
+                            .pending => {},
+                            .key => |k| break :blk k,
+                        }
+                    }
+                } else {}, // raw == ESC — peek ahead below
             }
             const k2 = term.readByte() orelse break :blk prism.enix_term.Key.esc;
             switch (dec.feed(k2)) {

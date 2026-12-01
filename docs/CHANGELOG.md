@@ -10,6 +10,13 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **Terminal hosts assemble UTF-8** (01M8QEP4G). Typed non-ASCII arrived as one key per byte ("é" as
+  U+00C3 U+00A9). `enix_term.Decoder` ground state now opens a pending UTF-8 scalar on a lead byte and emits
+  one key; a stray continuation, invalid lead, overlong, surrogate or out-of-range scalar is U+FFFD
+  (`enix_term.replacement`); a byte that breaks a sequence is kept in `Decoder.redo` (`takeRedo`) and re-fed
+  by the host, and `flush` resolves a truncated scalar on idle. `terminal.zig` `run` and `runEnixTerminal`
+  both drain it; the message-box loop discards continuation bytes. Proofs: decoder unit test and a
+  `runEnixTerminal` run into a TextInput ("é", "あ", lone 0xA9 then 'x').
 - **Key edges** (01M8QEP4B). `input/key.zig`: `Key` (physical keys by US-layout legend, the W3C `code` set,
   append-only ordinals), `Mods`, `KeyEdge { key, action: down | repeat | up, mods, synthetic }`.
   `Control.on_key_edge` and `Control.accepts_text` (set by TextInput, TextArea, Console and Repl).
