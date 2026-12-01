@@ -455,7 +455,17 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    harness loads the built `.wasm` of both OS tags with the page library's DOM-free half and a recording
    canvas stub, and asserts on the real ABI: pixels, idle frames, edges, pairing on blur, the view
    surviving memory growth. Real DOM event values, IME, HiDPI and what the canvas shows need a browser
-   and are checked there, outside the gate.
+   and are checked there, outside the gate. `scripts/web-shot.sh` (orchestrator-run) is the automated part:
+   it serves the page, screenshots it in headless Chromium and asserts the demo picture is on screen at
+   the requested size, and absent when the `.wasm` is missing. The rest is hands-on, on real browsers,
+   each recorded seen / not seen:
+   - typing in the TextInput with a CJK IME: the candidate window sits at the caret and only the commit
+     inserts;
+   - a HiDPI display or 200% zoom: the picture is crisp and hit targets are correctly sized;
+   - touch: a tap activates on release, and the soft keyboard rises only for the TextInput;
+   - held arrow keys on the Image, then alt-tab away while held: the held count returns to 0;
+   - Escape with nothing claiming it moves focus out of the canvas, and Tab continues through the page;
+   - Firefox and Safari, not only Chromium.
 
 **Rejected.**
 - **Emscripten.** Steelman: libc, a virtual filesystem, audio and a main-loop shim arrive ready-made.

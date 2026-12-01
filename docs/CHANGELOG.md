@@ -10,6 +10,11 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **Browser host checked in a real browser** (01M8QEP4E). `scripts/web-shot.sh` serves the demo page, shoots it in
+  headless Chromium (swiftshader; Linux, no Windows interop) and asserts from the PNG: the requested size and a
+  centred 160x120 block of chromatic pixels (the plasma is animated, so chroma, not one colour), and no such
+  block when the `.wasm` is missing. Orchestrator-run, not a gate leg. The hands-on list (IME, HiDPI, touch,
+  held keys across alt-tab, Escape focus, Firefox/Safari) is in `rendering-projections.md` "Pixel hosts" item 9.
 - **Pixel paint no longer panics under an atlas face** (01M8QPKXK). Fourteen controls (Button, Image, Avatar,
   GroupBox, TabControl, TextInput, TextArea, Console, Breadcrumb, Pagination, TimePicker, PropertyGrid,
   RichText, RemotePane) measured text at paint time through `metrics.textWidth(null, ...)`, and the atlas
