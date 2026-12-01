@@ -1,7 +1,7 @@
 # prism pointer model — wheel, capture, and pointer events to a control
 
-`[built]` for the router, the controls, the browser host, the C ABI and the hosted terminal (a Slider is dragged and a
-ScrollViewer wheel-scrolled under it); the Win32 and desktop crossings (item 8) are candidates. Completes `rendering-projections.md` "Pixel hosts" item 6, which stops at hover and the click
+`[built]` for the router, the controls, the browser host, the C ABI, the hosted terminal and the Win32 native window (a Slider is dragged and a
+ScrollViewer wheel-scrolled under it; Win32 is cross-built, not yet run on Windows); the desktop crossing (item 8) is a candidate. Completes `rendering-projections.md` "Pixel hosts" item 6, which stops at hover and the click
 gesture. Its shown-geometry primitive (item 1) is also what `desktop-host.md` and `accessibility-web.md`
 place things with.
 
@@ -174,13 +174,25 @@ per-instance hooks on `Control`.**
      made) and `prism_tree_pointer_move` (hover only) remain; a host uses that pair or the stream, not
      both within a gesture. `c-abi.md` §9d's argument for separate exports held while a move carried no
      buttons; a stream that carries buttons and mods on every kind has one argument list.
-   - *Win32 native.* The top-level window and each owner-draw island feed a router held by the `Window`
-     from `WM_LBUTTONDOWN/UP` (and R, M), `WM_MOUSEMOVE`, `WM_MOUSEWHEEL`, `WM_MOUSEHWHEEL`,
-     `WM_MOUSELEAVE` and `WM_CAPTURECHANGED` (a `cancel`), calling `SetCapture` while the result says
-     `captured` or a press is pending. Today a `WM_LBUTTONDOWN` activates at once; it becomes the gesture.
-     `WHEEL_DELTA` fractions times `SPI_GETWHEELSCROLLLINES` are line units, `WHEEL_PAGESCROLL` a page.
-     Points pass through `win32_coords.zig`'s spaces. Native child widgets keep the OS's mouse, as they
-     keep its focus.
+   - *Win32 native* `[built]` (01M8QSBE6; cross-built, not run on real Windows). `win32_pointer.zig` (host-tested, a test root like
+     `win32_keys.zig`) decodes `WM_LBUTTONDOWN/UP` (and R, M), `WM_MOUSEMOVE`, `WM_MOUSEWHEEL`, `WM_MOUSEHWHEEL`,
+     `WM_MOUSELEAVE` and `WM_CAPTURECHANGED` (a `cancel`) into `PointerInput`. Coordinates are signed (a captured drag
+     past the top or left edge is negative; `win32_coords.signedFromLParam`); a wheel's screen point is made client-relative
+     by the caller's `ScreenToClient`. `WHEEL_DELTA` fractions times `SPI_GETWHEELSCROLLLINES` are line units in 120ths
+     (`dy = -delta * lines`, so a notch is 360), `WHEEL_PAGESCROLL` a page, `SPI_GETWHEELSCROLLCHARS` the horizontal
+     wheel; a high-resolution wheel's half-detent messages accumulate in the consumer's `WheelAccum`. The `Window` holds
+     the top-level router and each owner-draw island its own (`OwnerDrawData.router`), the island's pixels
+     floor-divided into its cells inside the island's layout scope (`coords.routeIsland`). A router with a capture, or
+     any button still down, holds `SetCapture` (so the release outside the client still arrives) and gives it back
+     after; `TrackMouseEvent` arms `WM_MOUSELEAVE`. `WM_KILLFOCUS` releases every router (synthetic `up`, `leave`) and
+     the capture. A press is no longer an activation: it is the gesture, so the click runs on release over the same
+     control, or a control that takes the press holds capture. The host scene carries no overlay (a popup shell is its
+     own HWND, and an island-anchored entry's rect is in cells); a host point inside an island's slot is never
+     hit-tested (a wheel there is forwarded to the island HWND, a move is a `leave`), and an unconsumed island or
+     scroll-host wheel bubbles through `DefWindowProcW` without the top level routing it again (`wheel_bubbling`).
+     The `.scrollviewer` host's `WM_MOUSEWHEEL/HWHEEL` calls the bound ScrollViewer's `on_wheel` and commits the offset
+     to both native bars. Native child widgets keep the OS's mouse, as they keep its focus. Not done on Win32: the
+     router's re-resolve of hover after a relayout (a host tree's hover is mostly native widgets).
    - *Desktop window* (`desktop-host.md`). Its shell's button, motion and wheel events, one to one.
    - *Hosted terminal* `[built]` (01M8QSBE8). Opt-in (`RunOptions.mouse`), because mouse reporting takes the terminal's own text
      selection: DECSET 1002 and 1006, `enix_term.Decoder` (its `mouse` flag) parsing `CSI < b ; x ; y M|m`

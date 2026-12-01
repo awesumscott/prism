@@ -28,6 +28,7 @@ const win32_tooltip = @import("win32_tooltip.zig");
 // owner-draw island layout math, typed per space (same extraction reason).
 const coords = @import("win32_coords.zig");
 const keys = @import("win32_keys.zig"); // WM_KEYDOWN/UP -> `Key` edges: the platform-free half
+const ptr = @import("win32_pointer.zig"); // mouse messages -> `PointerInput`, the capture decision: the platform-free half
 const activation = @import("win32_activation.zig"); // what caps a control presents on user activation
 // The overlay reconcile's DECISION half — realization by kind, cascade-child subsumption by lineage,
 // which surfaces activate (rendering-projections.md §3a). Platform-free, so its assertions run on any
@@ -121,6 +122,16 @@ extern "user32" fn UpdateWindow(HWND) callconv(.winapi) BOOL;
 extern "user32" fn RedrawWindow(HWND, ?*const RECT, ?*anyopaque, UINT) callconv(.winapi) BOOL;
 extern "user32" fn GetMessageW(*MSG, HWND, UINT, UINT) callconv(.winapi) i32;
 extern "user32" fn GetKeyState(i32) callconv(.winapi) i16; // high bit = down (the state as of the message being handled)
+extern "user32" fn SetCapture(HWND) callconv(.winapi) HWND; // mouse capture: the release outside the client still arrives
+extern "user32" fn ReleaseCapture() callconv(.winapi) BOOL;
+extern "user32" fn GetCapture() callconv(.winapi) HWND;
+extern "user32" fn ScreenToClient(HWND, *POINT) callconv(.winapi) BOOL; // a WM_MOUSEWHEEL point is in SCREEN coordinates
+extern "user32" fn TrackMouseEvent(*TRACKMOUSEEVENT) callconv(.winapi) BOOL; // one-shot WM_MOUSELEAVE
+extern "user32" fn SystemParametersInfoW(UINT, UINT, ?*anyopaque, UINT) callconv(.winapi) BOOL;
+const TRACKMOUSEEVENT = extern struct { cbSize: DWORD = @sizeOf(TRACKMOUSEEVENT), dwFlags: DWORD, hwndTrack: HWND, dwHoverTime: DWORD = 0 };
+const TME_LEAVE: DWORD = 0x00000002;
+const SPI_GETWHEELSCROLLLINES: UINT = 0x0068; // UINT lines per detent; WHEEL_PAGESCROLL (UINT_MAX) means a page
+const SPI_GETWHEELSCROLLCHARS: UINT = 0x006C; // UINT characters per horizontal detent
 extern "user32" fn TranslateMessage(*const MSG) callconv(.winapi) BOOL;
 extern "user32" fn DispatchMessageW(*const MSG) callconv(.winapi) LRESULT;
 extern "user32" fn PostQuitMessage(i32) callconv(.winapi) void;
@@ -1979,8 +1990,11 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
         },
         WM_KILLFOCUS => {
             // The keyboard went elsewhere (another window, or a native child of this one): a consumer holding keys is owed its
-            // ups now, because the real ones will go to whoever has focus.
-            if (windowFromHwnd(hwnd)) |w| w.releaseKeys();
+            // ups now, because the real ones will go to whoever has focus. A held press is taken away the same way.
+            if (windowFromHwnd(hwnd)) |w| {
+                w.releaseKeys();
+                w.releasePointers();
+            }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         WM_KEYDOWN => {
@@ -2029,18 +2043,14 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             if (windowFromHwnd(hwnd)) |w| w.runPendingOsMenu();
             return 0;
         },
-        WM_LBUTTONDOWN => {
-            // A click on the parent's client area (not swallowed by a child HWND) is routed into the prism tree via `coords.windowClick`,
-            // in the main tree's own unit (client pixels); owner-draw children route their own click in `ownerDrawProc`. The cap set is
-            // empty (the native projection has no prism cap membrane); `invokeAction` enforces any per-action gate (Denied = no-op).
-            if (windowFromHwnd(hwnd)) |w| {
-                const p = coords.pointFromLParam(.host_px, lparam);
-                // Light-dismiss FIRST (§3a item 4): a non-activating overlay surface never fires
-                // `WA_INACTIVE`, so a click that misses every open entry is what closes it — through
-                // the layer, never by hiding a window whose entry stays open.
-                w.onOutsideClick();
-                if (w.root) |root| _ = coords.windowClick(root, p, .{});
-            }
+        ptr.WM_MOUSEMOVE, ptr.WM_LBUTTONDOWN, ptr.WM_LBUTTONUP, ptr.WM_RBUTTONDOWN, ptr.WM_RBUTTONUP, ptr.WM_MBUTTONDOWN, ptr.WM_MBUTTONUP, ptr.WM_MOUSEWHEEL, ptr.WM_MOUSEHWHEEL, ptr.WM_MOUSELEAVE, ptr.WM_CAPTURECHANGED => {
+            // The pointer on the parent's client area (not swallowed by a child HWND) goes through the window's `PointerRouter` in the
+            // main tree's own unit (client pixels): a press is the click gesture (the click runs on release over the same control, or a
+            // control that takes the press holds capture), a move hovers or drags, a wheel scrolls. Owner-draw children route their own
+            // (`ownerDrawProc`), native children keep the OS's mouse. The cap set is empty (the native projection has no prism cap
+            // membrane); `invokeAction` enforces any per-action gate (Denied = no-op). Only a consumed wheel is swallowed; everything else
+            // still reaches `DefWindowProcW`.
+            if (windowFromHwnd(hwnd)) |w| if (w.onPointer(msg, wparam, lparam)) return 0;
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         else => return DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -2121,7 +2131,14 @@ fn setStatusParts(hwnd: HWND, sb: *const prism.StatusBar) void {
 // A composite (`widget == null`, `vtable.owner_draw == true`) gets one of these children at its arranged rect; USERDATA holds a heap
 // `OwnerDrawData`. WM_PAINT lays the control's OWN subtree out in island cells, renders a cell Surface, rasterizes it to a top-down
 // 32bpp DIB (`0x00RRGGBB` == BI_RGB) and blits it. The composite's own `rect` stays its slot in host pixels; only descendants are island cells.
-const OwnerDrawData = struct { control: *prism.Control };
+// It also holds the island's own `PointerRouter` (hover, press, capture live per island: the island is its own HWND and its own
+// coordinate space) and the one-shot leave tracker. The window is reached through `window` (a free WndProc has only the HWND).
+const OwnerDrawData = struct {
+    control: *prism.Control,
+    window: *Window,
+    router: prism.PointerRouter = .{},
+    track: ptr.Tracker = .{},
+};
 
 /// Register the `PrismOwnerDraw` window class once (CS_HREDRAW|CS_VREDRAW so a resize triggers a full
 /// repaint). No class background brush — we clear + paint the whole client area ourselves in WM_PAINT.
@@ -2141,17 +2158,9 @@ fn ensureOwnerDrawClass(hinst: HINSTANCE) void {
     if (RegisterClassExW(&wc) != 0) ownerdraw_class_registered = true;
 }
 
-// WM_LBUTTONDOWN: left button down (winuser.h = 0x0201). Handled in the parent wndProc (host pixels,
-// `coords.windowClick`) AND in the owner-draw child proc (island cells, `coords.islandTarget`). Same
-// message and encoding (LOWORD/HIWORD of lParam = the RECEIVING window's client px x/y), two spaces.
-const WM_LBUTTONDOWN: UINT = 0x0201;
-
 /// The owner-draw child's WndProc: paint the bound control's cell render as a DIB on WM_PAINT; swallow
-/// WM_ERASEBKGND (we clear in the paint); on WM_LBUTTONDOWN map the island pixel click to an island cell
-/// and hit-test the composite's subtree in island cells — the DEEPEST child whose cell rect covers the
-/// click gets `.invoke` (the same cap-gated path as the Enix half).
-/// A miss (click outside any child) falls back to invoking the composite root (top-level composites).
-/// Everything else defaults.
+/// WM_ERASEBKGND (we clear in the paint); route the mouse messages through the island's own `PointerRouter` in island
+/// cells (`Window.onIslandPointer`): the click gesture, hover, capture and the wheel. Everything else defaults.
 fn ownerDrawProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
     switch (msg) {
         WM_ERASEBKGND => return 1, // claim it: our WM_PAINT clears + fills, so no flicker from a default erase
@@ -2163,16 +2172,21 @@ fn ownerDrawProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv
             if (data) |d| paintOwnerDraw(hwnd, hdc, d.control);
             return 0;
         },
-        WM_LBUTTONDOWN => {
-            // Sub-cell hit-test: the click's island pixel -> island cell (`od_font`'s cell size); the deepest child whose island rect
-            // covers it gets the invoke, else the composite root. `islandTarget` lays the island out itself, so a relayout since
-            // the last paint cannot leave the subtree in host pixels under the click.
+        ptr.WM_MOUSEMOVE, ptr.WM_LBUTTONDOWN, ptr.WM_LBUTTONUP, ptr.WM_RBUTTONDOWN, ptr.WM_RBUTTONUP, ptr.WM_MBUTTONDOWN, ptr.WM_MBUTTONUP, ptr.WM_MOUSEWHEEL, ptr.WM_MOUSEHWHEEL, ptr.WM_MOUSELEAVE, ptr.WM_CAPTURECHANGED => {
+            // The island's pointer: island pixels -> island cells (`coords.islandInput`, floor) -> the island's own router, inside the
+            // island's layout scope (`coords.routeIsland`), so a relayout since the last paint cannot leave the subtree in host pixels
+            // under the pointer. A press no longer activates: the click runs on release over the same cell (the gesture), or the control
+            // under it takes the press and holds capture. An unconsumed wheel bubbles to the parent through `DefWindowProcW`.
             if (ownerDrawDataFrom(hwnd)) |d| {
-                const cell = coords.islandCellFromPx(coords.pointFromLParam(.island_px, lparam), odFontFor(dpiForWindow(hwnd)));
-                const target = coords.islandTarget(d.control, coords.islandGrid(islandClientSize(hwnd), odFontFor(dpiForWindow(hwnd))), cell);
-                prism.invokeAction(target, .invoke, .{}) catch {};
+                if (d.window.onIslandPointer(hwnd, d, msg, wparam, lparam)) return 0;
+                if (msg == ptr.WM_MOUSEWHEEL or msg == ptr.WM_MOUSEHWHEEL) {
+                    // The parent must not route this wheel back into the island it came from.
+                    d.window.wheel_bubbling = true;
+                    defer d.window.wheel_bubbling = false;
+                    return DefWindowProcW(hwnd, msg, wparam, lparam);
+                }
             }
-            return 0;
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         else => return DefWindowProcW(hwnd, msg, wparam, lparam),
     }
@@ -2259,6 +2273,29 @@ fn scrollHostProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
             _ = SetScrollInfo(hwnd, bar, &push, 1);
             d.window.repositionScrollChildren(hwnd, sv.scroll_x, sv.scroll_y);
             return 0;
+        },
+        ptr.WM_MOUSEWHEEL, ptr.WM_MOUSEHWHEEL => {
+            // The wheel over a `.scrollviewer` host (or a native child of it that did not take it) scrolls the bound ScrollViewer through
+            // its own `on_wheel`: the lines-per-detent setting, the page sentinel and the fractional remainder are the model's, not
+            // re-derived here. A moved offset is committed to both native bars and the children repositioned, as a bar drag does.
+            const d = scrollHostDataFrom(hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+            const sv: *prism.ScrollViewer = @fieldParentPtr("control", d.control);
+            if (ptr.decode(.host_px, msg, wparam, lparam, Window.pointerCtx(hwnd, msg))) |in| {
+                if (d.control.on_wheel) |on_wheel| {
+                    if (on_wheel(d.control, ptr.wheelEvent(in.wheel))) {
+                        var vert = SCROLLINFO{ .fMask = SIF_POS, .nPos = sv.scroll_y };
+                        _ = SetScrollInfo(hwnd, SB_VERT, &vert, 1);
+                        var horz = SCROLLINFO{ .fMask = SIF_POS, .nPos = sv.scroll_x };
+                        _ = SetScrollInfo(hwnd, SB_HORZ, &horz, 1);
+                        d.window.repositionScrollChildren(hwnd, sv.scroll_x, sv.scroll_y);
+                        return 0;
+                    }
+                }
+            }
+            // Not moved (at a limit, or a fraction of a row so far): the parent has its turn, and the top level must not retry this host.
+            d.window.wheel_bubbling = true;
+            defer d.window.wheel_bubbling = false;
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
         else => return DefWindowProcW(hwnd, msg, wparam, lparam),
     }
@@ -2770,6 +2807,14 @@ pub const Window = struct {
     /// The key-edge pairing table (`prism.KeyEdges`): which control consumed each held physical key, so its up
     /// reaches it whatever has focus by then. Fed from `pumpUntilClosed` (`onKeyEdge`), emptied on WM_KILLFOCUS.
     key_edges: prism.KeyEdges = .{},
+    /// The top-level tree's pointer router (hover, press, capture): fed from the window's mouse messages (`onPointer`), emptied
+    /// on WM_KILLFOCUS. Each owner-draw island holds its own, in its own cell space (`OwnerDrawData.router`).
+    pointer: prism.PointerRouter = .{},
+    /// `TrackMouseEvent(TME_LEAVE)` is armed for this window.
+    track: ptr.Tracker = .{},
+    /// A wheel is being handed between this window and a child HWND (an island forwarded to, or bubbling up from, a scroll host or
+    /// island): the top level must not route it a second time, which would double a fractional wheel's accumulated remainder.
+    wheel_bubbling: bool = false,
     // Per-tick app hook, fired from the sync timer BEFORE `sync()` so its model changes are pushed the same tick (the native
     // analog of `prism_terminal.RunOptions.on_tick`; a networked app drains sockets / runs keepalives here).
     on_tick: ?*const fn (ctx: ?*anyopaque, tick: prism.Tick) void = null,
@@ -2985,6 +3030,7 @@ pub const Window = struct {
     /// route. Call once; resizing thereafter is handled by `relayout`.
     pub fn present(self: *Window, root: *prism.Control) !void {
         self.root = root;
+        self.pointer = .{}; // a replaced tree's controls are not ours to deliver a leave into
         self.n_widgets = 0;
         self.prev_radio = false;
         _ = SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, @bitCast(@intFromPtr(self)));
@@ -3454,7 +3500,7 @@ pub const Window = struct {
             _ = DestroyWindow(child);
             return;
         };
-        data.* = .{ .control = c };
+        data.* = .{ .control = c, .window = self };
         _ = SetWindowLongPtrW(child, GWLP_USERDATA, @bitCast(@intFromPtr(data)));
         if (self.n_widgets < self.widgets.len) {
             self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .label, .owner_draw = true, .od_data = data, .tab_page = self.realize_tab_page };
@@ -3761,6 +3807,132 @@ pub const Window = struct {
         if (self.key_edges.heldCount() == 0) return;
         self.key_edges.releaseAll();
         self.afterKey();
+    }
+
+    /// The decode context a mouse message needs from the OS: Alt and the Windows key (not in `wParam`), and for a wheel the lines and
+    /// characters per detent and where `hwnd`'s client origin is (a wheel's point is in screen coordinates). The two system settings
+    /// are read per wheel message, not cached: they change in Control Panel while the program runs.
+    fn pointerCtx(hwnd: HWND, msg: UINT) ptr.Ctx {
+        var ctx = ptr.Ctx{
+            .alt = GetKeyState(VK_MENU_) < 0,
+            .meta = GetKeyState(VK_LWIN_) < 0 or GetKeyState(VK_RWIN_) < 0,
+        };
+        if (msg == ptr.WM_MOUSEWHEEL or msg == ptr.WM_MOUSEHWHEEL) {
+            var lines: UINT = ctx.wheel_lines;
+            if (SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0) != 0) ctx.wheel_lines = lines;
+            var chars: UINT = ctx.wheel_chars;
+            if (SystemParametersInfoW(SPI_GETWHEELSCROLLCHARS, 0, &chars, 0) != 0) ctx.wheel_chars = chars;
+            var origin = POINT{ .x = 0, .y = 0 };
+            if (ScreenToClient(hwnd, &origin) != 0) ctx.client_from_screen = .{ .x = origin.x, .y = origin.y };
+        }
+        return ctx;
+    }
+
+    /// Arm the one-shot `WM_MOUSELEAVE` for `hwnd` on its first move after a leave (`TrackMouseEvent` is spent by each leave).
+    fn trackLeave(hwnd: HWND, tracker: *ptr.Tracker, in: prism.PointerInput) void {
+        switch (in) {
+            .move => if (tracker.moved()) {
+                var t = TRACKMOUSEEVENT{ .dwFlags = TME_LEAVE, .hwndTrack = hwnd };
+                if (TrackMouseEvent(&t) == 0) tracker.left(); // not armed: try again on the next move
+            },
+            .leave => tracker.left(),
+            else => {},
+        }
+    }
+
+    /// Hold the OS capture while the router wants it (a control holds capture, or a button is still down: its release must reach
+    /// this window outside the client area too), and give it back after.
+    fn settleCapture(hwnd: HWND, want: bool) void {
+        switch (ptr.captureAction(want, GetCapture() == hwnd)) {
+            .set => _ = SetCapture(hwnd),
+            .release => _ = ReleaseCapture(),
+            .none => {},
+        }
+    }
+
+    /// One mouse message aimed at THIS window's own client area, through its router. True = swallow it (a wheel that moved something);
+    /// false = let `DefWindowProcW` have it. A point inside an owner-draw island's slot is never hit-tested here (the island's
+    /// descendants are in cells): a wheel there is forwarded to the island's HWND, a hover there is a leave. The scene carries no
+    /// overlay: a popup shell is its own HWND, and an island-anchored entry's rect is in cells (`onOutsideClick`).
+    /// Not yet run on real Windows (01M8QEP4K).
+    fn onPointer(self: *Window, msg: UINT, wparam: WPARAM, lparam: LPARAM) bool {
+        const root = self.root orelse return false;
+        var in = ptr.decode(.host_px, msg, wparam, lparam, pointerCtx(self.hwnd, msg)) orelse return false;
+        var to_leave = false;
+        switch (in) {
+            .wheel => |w| {
+                if (self.wheel_bubbling) return false; // an island or scroll host already took its turn at this one
+                if (coords.islandAt(root, w.x, w.y)) |isl| {
+                    for (self.widgets[0..self.n_widgets]) |e| {
+                        if (!e.owner_draw or e.control != isl) continue;
+                        self.wheel_bubbling = true; // the island's own bubbling must not come back here
+                        defer self.wheel_bubbling = false;
+                        _ = SendMessageW(e.hwnd, msg, wparam, lparam);
+                        return true;
+                    }
+                    return false;
+                }
+            },
+            .move => |s| to_leave = self.pointer.capture == null and coords.inIslandSlot(root, s.x, s.y),
+            .down, .up => |s| if (self.pointer.capture == null and coords.inIslandSlot(root, s.x, s.y)) return false,
+            else => {},
+        }
+        if (to_leave) in = .leave;
+        trackLeave(self.hwnd, &self.track, in);
+        // Light-dismiss FIRST (§3a item 4): a non-activating overlay surface never fires `WA_INACTIVE`, so a click that misses every
+        // open entry is what closes it — through the layer, never by hiding a window whose entry stays open.
+        switch (in) {
+            .down => |s| if (s.button == .primary) self.onOutsideClick(),
+            else => {},
+        }
+        const res = self.pointer.input(.{ .root = root, .ring = self.focus_ring }, in);
+        settleCapture(self.hwnd, res.captured or self.pointer.buttons.any());
+        const wheel = in == .wheel;
+        if (res.consumed or res.hover_changed or in == .up or in == .cancel) self.sync();
+        return wheel and res.consumed;
+    }
+
+    /// One mouse message aimed at an owner-draw island's HWND, through the island's own router in island cells. Same contract as
+    /// `onPointer`; the island repaints whenever anything it holds may have changed (hover, a press, a drag, a wheel).
+    /// Not yet run on real Windows (01M8QEP4K).
+    fn onIslandPointer(self: *Window, hwnd: HWND, d: *OwnerDrawData, msg: UINT, wparam: WPARAM, lparam: LPARAM) bool {
+        const in = ptr.decode(.island_px, msg, wparam, lparam, pointerCtx(hwnd, msg)) orelse return false;
+        const font = odFontFor(dpiForWindow(hwnd));
+        const grid = coords.islandGrid(islandClientSize(hwnd), font);
+        if (grid.w == 0 or grid.h == 0) return false;
+        trackLeave(hwnd, &d.track, in);
+        const res = coords.routeIsland(d.control, grid, font, &d.router, self.focus_ring, in);
+        settleCapture(hwnd, res.captured or d.router.buttons.any());
+        const wheel = in == .wheel;
+        if (!wheel or res.consumed or res.hover_changed) {
+            _ = InvalidateRect(hwnd, null, 1);
+            self.sync();
+        }
+        return !wheel or res.consumed;
+    }
+
+    /// Take every held press and hover away (WM_KILLFOCUS): a capturing control is owed its synthetic `up` and a hovered one its
+    /// `leave`, in the host tree and in each island, and the OS capture goes back. The real release would go to whoever has focus.
+    fn releasePointers(self: *Window) void {
+        if (self.root) |root| self.pointer.release(.{ .root = root, .ring = self.focus_ring });
+        const font = odFontFor(self.dpi);
+        for (self.widgets[0..self.n_widgets]) |e| {
+            const d = e.od_data orelse continue;
+            if (!e.owner_draw) continue;
+            const grid = coords.islandGrid(islandClientSize(e.hwnd), font);
+            coords.releaseIsland(d.control, grid, &d.router, self.focus_ring);
+            d.track.left();
+        }
+        self.track.left();
+        if (GetCapture() != null) {
+            // Only a capture of ours: another process's window cannot be here, but a native child's must be left alone.
+            var mine = GetCapture() == self.hwnd;
+            for (self.widgets[0..self.n_widgets]) |e| {
+                if (e.owner_draw and GetCapture() == e.hwnd) mine = true;
+            }
+            if (mine) _ = ReleaseCapture();
+        }
+        self.sync();
     }
 
     /// Repaint the focused owner-draw island (a composite may hide its internals from `children()`, so its dirt is not

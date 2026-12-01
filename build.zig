@@ -368,6 +368,16 @@ pub fn build(b: *std.Build) void {
     });
     const win32_keys_unit = b.addTest(.{ .root_module = win32_keys_mod, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(win32_keys_unit).step);
+    // What a mouse message means: message -> `PointerInput` (signed client points, wheel units and the
+    // lines setting), the leave tracker, the capture decision (01M8QSBE6). Imports win32_coords.zig.
+    const win32_pointer_mod = b.createModule(.{
+        .root_source_file = b.path("src/backends/win32_pointer.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = prism }},
+    });
+    const win32_pointer_unit = b.addTest(.{ .root_module = win32_pointer_mod, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(win32_pointer_unit).step);
     // The `runApp` dispatcher's host-testable half (mode parse + cell→framebuffer render-to-buffer +
     // the semantic projection smoke). A separate test root since it pulls the backend modules.
     const app_unit = b.addTest(.{ .root_module = prism_app, .filters = test_filters }); // inherits prism_app's user32/gdi32 link on Windows

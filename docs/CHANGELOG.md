@@ -10,6 +10,25 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **Win32 native: the pointer through a PointerRouter** (01M8QSBE6; `pointer-model.md` item 8). `src/backends/win32_pointer.zig`
+  (a new host-test root) decodes WM_MOUSEMOVE, the L/R/M button pairs, WM_MOUSEWHEEL/HWHEEL, WM_MOUSELEAVE and
+  WM_CAPTURECHANGED into `PointerInput`: signed client points, a wheel's screen point made client-relative, `WHEEL_DELTA`
+  times `SPI_GETWHEELSCROLLLINES` as 120ths of a line (`WHEEL_PAGESCROLL` a page, the chars setting for the horizontal
+  wheel, zero settings route nothing), plus the leave `Tracker`, `captureAction` and `wheelEvent`. `win32_coords.zig` gains
+  `signedFromLParam`, `islandInput` (floor into cells), `routeIsland` / `releaseIsland` (an island's router, run inside
+  its layout scope), `islandAt` / `inIslandSlot`. The `Window` holds the top-level router and each island its own;
+  `SetCapture` follows capture or a held button, `TrackMouseEvent` arms the leave, WM_KILLFOCUS and WM_CAPTURECHANGED
+  take a held press away, and WM_LBUTTONDOWN stops activating: the click runs on release (the island's old
+  invoke-on-press is gone). The `.scrollviewer` host's wheel scrolls through the ScrollViewer's `on_wheel`. Host tests: 13
+  in `win32_pointer`, 5 added to `win32_coords` (a press-release clicks the cell once, a different release or a cancel
+  clicks nothing, floor division, the island slot guard, focus-loss release). Gate: cross-build only for the win32 wiring.
+  **For the real-Windows session (01M8QEP4K):** a drag in an owner-draw island that leaves the window and releases outside,
+  click-on-release in an island and in the host tree, a wheel over a cell composite and over a `.scrollviewer` host
+  (including nested hosts and a half-detent high-resolution wheel), whether `DefWindowProcW` bubbles WM_MOUSEWHEEL
+  synchronously (the `wheel_bubbling` guard assumes it does), `ScreenToClient` under per-monitor DPI, `WM_MOUSELEAVE`
+  after leaving to a child HWND, the capture release on WM_KILLFOCUS, and the cost of re-laying an island out on every
+  move.
+
 - **C ABI: the pointer stream over the pixel seam** (01M8QSBE5; `c-abi.md` §9d, `PRISM_ABI_MINOR` 3 → 4,
   additive). `prism_tree_pointer_event` (kind, button, held-buttons mask, mods, per-call caps; flags and hit
   out), `prism_tree_pointer_wheel` and `prism_tree_release_input` reach `PixelSession.pointerReported` /

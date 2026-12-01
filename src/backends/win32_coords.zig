@@ -75,6 +75,24 @@ pub fn pointFromLParam(comptime space: Space, lparam: isize) Point(space) {
     return .{ .x = @intCast(@max(0, x)), .y = @intCast(@max(0, y)) };
 }
 
+/// A point in `space` that may lie outside the client area: a captured drag's message coordinates are
+/// signed and the pointer router wants them so (`pointFromLParam` clamps to 0, right for a click).
+pub fn SPoint(comptime space: Space) type {
+    return struct {
+        pub const coord_space = space;
+        x: i32,
+        y: i32,
+    };
+}
+
+/// Decode a mouse message's `lParam` keeping the sign of each 16-bit client coordinate.
+pub fn signedFromLParam(comptime space: Space, lparam: isize) SPoint(space) {
+    comptime std.debug.assert(space != .island_cell);
+    const x: i16 = @truncate(lparam & 0xFFFF);
+    const y: i16 = @truncate((lparam >> 16) & 0xFFFF);
+    return .{ .x = x, .y = y };
+}
+
 /// A client extent (a `GetClientRect` width/height) as a size in `space`, clamped into `u16`.
 pub fn sizeFromExtent(comptime space: Space, w: i32, h: i32) Size(space) {
     const max = std.math.maxInt(u16);
@@ -91,6 +109,27 @@ pub fn islandGrid(px: Size(.island_px), font: BitmapFont) IslandGrid {
 /// The island cell under an island pixel.
 pub fn islandCellFromPx(p: IslandPx, font: BitmapFont) IslandCell {
     return .{ .x = p.x / @max(1, font.cell_w), .y = p.y / @max(1, font.cell_h) };
+}
+
+/// A pointer input in island pixels as the island's own unit, cells: the positions floor-divided by the
+/// font's cell (a point left of or above the island is a negative cell). The one place island pixels become
+/// cells for the pointer; the router never sees a pixel inside an island.
+pub fn islandInput(in: prism.PointerInput, font: BitmapFont) prism.PointerInput {
+    const cw: i32 = @max(1, font.cell_w);
+    const ch: i32 = @max(1, font.cell_h);
+    var out = in;
+    switch (out) {
+        .move, .down, .up => |*s| {
+            s.x = @divFloor(s.x, cw);
+            s.y = @divFloor(s.y, ch);
+        },
+        .wheel => |*w| {
+            w.x = @divFloor(w.x, cw);
+            w.y = @divFloor(w.y, ch);
+        },
+        .leave, .cancel => {},
+    }
+    return out;
 }
 
 /// A realized composite's slot in its host tree. Outside the scoped island calls below, a composite's
@@ -167,6 +206,44 @@ pub fn islandTarget(composite: *Control, grid: IslandGrid, p: IslandCell) *Contr
     const isl = Island.enter(composite, grid);
     defer isl.leave();
     return prism.hitTest(composite, p.x, p.y) orelse composite;
+}
+
+/// Route one pointer input (in island pixels) through an island's own router, inside the island's layout
+/// scope so the router's hit tests and shown origins read cell rects. `ring` is the window's focus ring: a
+/// press focuses the control it lands on, as in the host tree. Capture, hover and the click gesture live in
+/// `router`, one per island.
+pub fn routeIsland(
+    composite: *Control,
+    grid: IslandGrid,
+    font: BitmapFont,
+    router: *prism.PointerRouter,
+    ring: ?*prism.FocusRing,
+    in: prism.PointerInput,
+) prism.PointerResult {
+    const isl = Island.enter(composite, grid);
+    defer isl.leave();
+    return router.input(.{ .root = composite, .ring = ring }, islandInput(in, font));
+}
+
+/// Is the host point inside an island's slot? A host-tree router must not hit-test there: the island's
+/// descendants are laid out in cells, which a host point must never be compared against (`windowClick`).
+pub fn inIslandSlot(root: *Control, x: i32, y: i32) bool {
+    return islandAt(root, x, y) != null;
+}
+
+/// The island whose slot holds the host point, or null (also for a point off the surface).
+pub fn islandAt(root: *Control, x: i32, y: i32) ?*const Control {
+    if (x < 0 or y < 0 or x > std.math.maxInt(u16) or y > std.math.maxInt(u16)) return null;
+    const hit = prism.hitTest(root, @intCast(x), @intCast(y)) orelse return null;
+    return islandOnPath(root, hit);
+}
+
+/// Take everything an island's router holds away (a synthetic `up` to a capture, a `leave` to the hover), inside
+/// the island's layout scope: for focus loss, where the real ups will go elsewhere.
+pub fn releaseIsland(composite: *Control, grid: IslandGrid, router: *prism.PointerRouter, ring: ?*prism.FocusRing) void {
+    const isl = Island.enter(composite, grid);
+    defer isl.leave();
+    router.release(.{ .root = composite, .ring = ring });
 }
 
 /// Put a composite's subtree back in island cells after a host layout pass re-laid it in host pixels,
@@ -366,4 +443,78 @@ test "settleIsland: after a host layout pass, the subtree is back in island cell
     try testing.expect(within(f.x.control.rect, g));
     try testing.expect(within(f.y.control.rect, g));
     try testing.expect(f.y.control.rect.y < slot.y);
+}
+
+test "signedFromLParam keeps the sign pointFromLParam clamps; islandInput floors pixels into cells" {
+    const neg: isize = (@as(isize, 0xFFF0) << 16) | 0xFFFB; // (-5, -16)
+    const p = signedFromLParam(.island_px, neg);
+    try testing.expectEqual(@as(i32, -5), p.x);
+    try testing.expectEqual(@as(i32, -16), p.y);
+    const c = pointFromLParam(.island_px, neg);
+    try testing.expectEqual(@as(u16, 0), c.x);
+
+    const in = islandInput(.{ .down = .{ .x = -5, .y = 17, .button = .secondary } }, font8);
+    try testing.expectEqual(@as(i32, -1), in.down.x); // floor, not trunc
+    try testing.expectEqual(@as(i32, 2), in.down.y);
+    try testing.expectEqual(prism.MouseButton.secondary, in.down.button);
+    const w = islandInput(.{ .wheel = .{ .x = 15, .y = 8, .dy = 360 } }, font8);
+    try testing.expectEqual(@as(i32, 1), w.wheel.x);
+    try testing.expectEqual(@as(i32, 360), w.wheel.dy);
+    try testing.expect(islandInput(.leave, font8) == .leave);
+}
+
+test "routeIsland: a press and release inside an island click the cell under it, once, on release" {
+    var f: Fixture = undefined;
+    f.init();
+    const slot = f.card.control.rect;
+    var router = prism.PointerRouter{};
+    const g = f.grid();
+    // Y is island row 2; a pixel inside it (island px) is cell (3, 2).
+    resetInvokes();
+    _ = routeIsland(&f.card.control, g, font8, &router, null, .{ .move = .{ .x = 3 * 8 + 3, .y = 2 * 8 + 5 } });
+    _ = routeIsland(&f.card.control, g, font8, &router, null, .{ .down = .{ .x = 3 * 8 + 3, .y = 2 * 8 + 5 } });
+    try testing.expectEqual(@as(u32, 0), invoke_count); // a press activates nothing
+    _ = routeIsland(&f.card.control, g, font8, &router, null, .{ .up = .{ .x = 3 * 8 + 3, .y = 2 * 8 + 5 } });
+    try testing.expectEqual(@as(u32, 1), invoke_count);
+    try testing.expectEqual(@as(?*Control, &f.y.control), last_invoked);
+    try testing.expectEqual(slot, f.card.control.rect); // the host slot survived the scope
+}
+
+test "routeIsland: a release over a different cell than the press clicks nothing; cancel takes the press away" {
+    var f: Fixture = undefined;
+    f.init();
+    const g = f.grid();
+    var router = prism.PointerRouter{};
+    resetInvokes();
+    _ = routeIsland(&f.card.control, g, font8, &router, null, .{ .down = .{ .x = 3 * 8 + 3, .y = 2 * 8 + 5 } });
+    _ = routeIsland(&f.card.control, g, font8, &router, null, .{ .up = .{ .x = 3 * 8 + 3, .y = 1 * 8 + 5 } }); // on X
+    try testing.expectEqual(@as(u32, 0), invoke_count);
+    _ = routeIsland(&f.card.control, g, font8, &router, null, .{ .down = .{ .x = 3 * 8 + 3, .y = 2 * 8 + 5 } });
+    _ = routeIsland(&f.card.control, g, font8, &router, null, .cancel);
+    _ = routeIsland(&f.card.control, g, font8, &router, null, .{ .up = .{ .x = 3 * 8 + 3, .y = 2 * 8 + 5 } });
+    // A cancel is the gesture taken away: the late release completes no click.
+    try testing.expectEqual(@as(u32, 0), invoke_count);
+}
+
+test "inIslandSlot: a host point inside the island's slot is flagged; one on a host control or off-surface is not" {
+    var f: Fixture = undefined;
+    f.init();
+    const slot = f.card.control.rect;
+    try testing.expect(inIslandSlot(&f.root.control, slot.x + 2, slot.y + 2));
+    const br = f.below.control.rect;
+    try testing.expect(!inIslandSlot(&f.root.control, br.x + 2, br.y + 2));
+    try testing.expect(!inIslandSlot(&f.root.control, -3, 5));
+    try testing.expect(!inIslandSlot(&f.root.control, 70000, 5));
+}
+
+test "releaseIsland: focus loss takes the island's hover away; a move hovers the cell under it" {
+    var f: Fixture = undefined;
+    f.init();
+    const g = f.grid();
+    var router = prism.PointerRouter{};
+    _ = routeIsland(&f.card.control, g, font8, &router, null, .{ .move = .{ .x = 3 * 8 + 3, .y = 2 * 8 + 5 } });
+    try testing.expect(f.y.control.sem_state.hovered);
+    try testing.expect(!f.x.control.sem_state.hovered);
+    releaseIsland(&f.card.control, g, &router, null);
+    try testing.expect(!f.y.control.sem_state.hovered);
 }
