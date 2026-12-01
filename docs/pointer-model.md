@@ -42,16 +42,19 @@ its own press/release pairing (`click_gesture.zig`, Enix repository) beside `Pix
 **Chosen shape: shown geometry in `core`, one `PointerRouter` in `input/` that every host composes, and two
 per-instance hooks on `Control`.**
 
-1. **Shown geometry.** `VTable.content_view: ?*const fn (*const Control) ContentView`, where
+1. **Shown geometry** `[built]` (01M8QSBDY). `VTable.content_view: ?*const fn (*const Control) ContentView`, where
    `ContentView = { dx: i32, dy: i32, clip: Rect }`: this control shows its children's arranged rects
    translated by (`dx`, `dy`) and cut to `clip`. `ScrollViewer` returns its rect origin minus the scroll and
    its viewport less the gutter; the native `List` returns its row offset and inner field, as does any
-   other control that paints arranged children displaced (the build checks `TableView`).
-   A container whose rows have no arranged rects (`TreeView`) keeps mapping the point itself. Two readers:
+   other control that paints arranged children displaced. The native `List` arranges every row, `nat_lh`
+   apart, so a scrolled-out row has a rect to map; in the cell look it returns the identity. `TableView` and
+   `TreeView` arrange their visible rows where they are shown (from `scroll_top`), so they set no
+   `content_view`; `TreeView` also keeps mapping the point itself in `on_pointer`. Two readers:
    - `hitTest` and `hitTestPath` subtract the offset as they descend into such a control, and a point
      outside `clip` hits the container itself.
    - `core.shownRect(c) ?Rect` walks `Control.parent` adding each ancestor's offset and intersecting each
-     clip; null when nothing of the control shows. `PixelSession.textAnchor`, `WebApp.focusRect`, a pointer
+     clip; null when nothing of the control shows. `core.shownRectOf(c, r)` maps any rect in `c`'s space
+     (a caret) the same way. `PixelSession.textAnchor`, `WebApp.focusRect`, a pointer
      event's local coordinates and the accessibility mirror's rects read it. No caller reads `rect` to place
      something on screen.
 

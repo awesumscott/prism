@@ -28,25 +28,53 @@ const Control = core.Control;
 const CapSet = core.CapSet;
 const invokeAction = @import("../semantic/semantic.zig").invokeAction;
 
-/// The TOPMOST (deepest-in-tree, last-painted-wins) control whose arranged `rect` covers `(x, y)`, or
-/// `null` if the point is outside `root` entirely. Walks depth-first over `vtable.children()`. Returns a
-/// containing node REGARDLESS of role (a structural group absorbs a hit the way it paints over the area);
-/// the caller/router decides whether that node is actionable. Requires a completed `arrange` pass (every
-/// `rect` absolute). Pure: no allocation, no recursion past tree depth.
+const Rect = core.Rect;
+
+/// `Rect.contains` over signed coordinates: a point shifted into a child's space by a scroll offset may be
+/// negative, and then covers nothing.
+fn covers(r: Rect, px: i32, py: i32) bool {
+    return px >= r.x and px < @as(i32, r.x) + r.w and py >= r.y and py < @as(i32, r.y) + r.h;
+}
+
+const Pt = struct { x: i32, y: i32 };
+
+/// The child space of `c` for a point in `c`'s own space: the point less `c`'s `content_view` offset, or
+/// null when `c` has a view and the point lies outside its clip (the point then belongs to `c` itself, not
+/// to anything it shows). A control with no `content_view` shows its children where it arranged them.
+fn intoChildren(c: *const Control, px: i32, py: i32) ?Pt {
+    const f = c.vtable.content_view orelse return .{ .x = px, .y = py };
+    const cv = f(c);
+    if (!covers(cv.clip, px, py)) return null;
+    return .{ .x = px - cv.dx, .y = py - cv.dy };
+}
+
+/// The TOPMOST (deepest-in-tree, last-painted-wins) control whose SHOWN rect covers `(x, y)`, or `null`
+/// if the point is outside `root` entirely. Walks depth-first over `vtable.children()`, translating the
+/// point by each `content_view` it descends through (a scrolled `ScrollViewer`, a scrolled native `List`),
+/// so a child is compared where it is shown, not where it was arranged; a point outside such a control's
+/// clip (its gutter, its frame) hits the control itself. Returns a containing node REGARDLESS of role (a
+/// structural group absorbs a hit the way it paints over the area); the caller/router decides whether
+/// that node is actionable. Requires a completed `arrange` pass (every `rect` absolute, or, below a
+/// `content_view`, in that control's child space). Pure: no allocation, no recursion past tree depth.
 pub fn hitTest(root: *Control, x: u16, y: u16) ?*Control {
-    if (!root.rect.contains(x, y)) return null;
+    return hitInner(root, x, y);
+}
+
+fn hitInner(root: *Control, x: i32, y: i32) ?*Control {
+    if (!covers(root.rect, x, y)) return null;
     // The point is inside root. Find the LAST child (paint order) that covers it and recurse; that child's
     // subtree wins over earlier siblings (it painted over them) and over root itself (it painted over it).
+    const p = intoChildren(root, x, y) orelse return root;
     const kids = root.vtable.children(root);
     var i: usize = kids.len;
     while (i > 0) {
         i -= 1;
         const child = kids[i];
-        if (child.rect.contains(x, y)) {
+        if (covers(child.rect, p.x, p.y)) {
             // The last covering child claims the point. Its own walk is authoritative — even if it bottoms
             // out at itself (point in its rect, none of its children) we do NOT retreat to an earlier
             // sibling, because this child painted opaquely over that region.
-            return hitTest(child, x, y) orelse child;
+            return hitInner(child, p.x, p.y) orelse child;
         }
     }
     return root; // inside root, no child covers it ⇒ root is the hit (structural groups absorb)
@@ -87,23 +115,26 @@ pub fn applyHover(hit: ?*Control, prev: ?*Control) ?*Control {
 /// A hit with the routed-pointer fallback target captured during the SAME descent that found it.
 /// `target` is the topmost control under the point (what `hitTest` returns); `pointer_handler` is the
 /// deepest control on the path from root to `target` whose vtable sets `on_pointer` (or `null` if none).
-/// We capture it on the way DOWN because `Control` has no parent pointer — there is nothing to walk up.
+/// We capture it on the way DOWN so the target and its handler come from ONE walk and can never disagree
+/// about which control is under the point (`Control.parent` exists, but a walk up from the target would
+/// repeat the descent's shown-geometry decisions).
 pub const Hit = struct { target: *Control, pointer_handler: ?*Control };
 
 /// `hitTest`, but also threads the nearest `on_pointer`-bearing ancestor of the hit. Same last-painted-
 /// wins recursion as `hitTest` (kept in ONE walk so hover and click can never disagree about what's under
 /// the point). `carry` is the best `on_pointer` bearer seen so far on this path (the deeper one wins).
-fn hitPathInner(root: *Control, x: u16, y: u16, carry: ?*Control) ?Hit {
-    if (!root.rect.contains(x, y)) return null;
+fn hitPathInner(root: *Control, x: i32, y: i32, carry: ?*Control) ?Hit {
+    if (!covers(root.rect, x, y)) return null;
     const here: ?*Control = if (root.vtable.on_pointer != null) root else carry;
+    const p = intoChildren(root, x, y) orelse return Hit{ .target = root, .pointer_handler = here };
     const kids = root.vtable.children(root);
     var i: usize = kids.len;
     while (i > 0) {
         i -= 1;
         const child = kids[i];
-        if (child.rect.contains(x, y)) {
+        if (covers(child.rect, p.x, p.y)) {
             // The last covering child claims the point (it painted over earlier siblings + the parent).
-            return hitPathInner(child, x, y, here) orelse Hit{ .target = child, .pointer_handler = here };
+            return hitPathInner(child, p.x, p.y, here) orelse Hit{ .target = child, .pointer_handler = here };
         }
     }
     return Hit{ .target = root, .pointer_handler = here }; // structural groups absorb the hit
@@ -374,4 +405,90 @@ test "hitTest: nested panels resolve to the deepest leaf" {
     outer.control.arrange(.{ .x = 0, .y = 0, .w = 16, .h = 4 });
     const hit = hitTest(&outer.control, leaf.control.rect.x, leaf.control.rect.y);
     try testing.expect(hit == &leaf.control); // through outer → inner → leaf
+}
+
+// ── shown geometry: a point is compared where the control is SHOWN (01M8QSBDY) ─────────────────────────
+
+/// 20 single-row TextBlocks in a StackPanel, in a ScrollViewer arranged at y = 5.
+const ScrolledRows = struct {
+    rows: [20]TextBlock = undefined,
+    kids: [20]*Control = undefined,
+    sp: StackPanel = undefined,
+    sv: controls.ScrollViewer = undefined,
+    fn init(self: *ScrolledRows, show_scrollbar: bool) void {
+        for (&self.rows, 0..) |*r, i| {
+            r.* = TextBlock.init("row");
+            self.kids[i] = &r.control;
+        }
+        self.sp = StackPanel.init(&self.kids);
+        self.sv = controls.ScrollViewer.init(testing.allocator, &self.sp.control);
+        self.sv.show_scrollbar = show_scrollbar;
+        _ = self.sv.control.measure(.{ .w = 8, .h = 6 }, core.layout.cell);
+        self.sv.control.arrange(.{ .x = 0, .y = 5, .w = 8, .h = 6 });
+    }
+};
+
+test "hitTest: a scrolled ScrollViewer answers the row shown under the point, not the row arranged there" {
+    var f: ScrolledRows = undefined;
+    f.init(false);
+    defer f.sv.deinit();
+    f.sv.setScroll(0, 3);
+    // The viewer's first shown line (y = 5) shows row 3; the rows are arranged at (0, i).
+    try testing.expectEqual(@as(?*Control, &f.rows[3].control), hitTest(&f.sv.control, 1, 5));
+    try testing.expectEqual(@as(?*Control, &f.rows[8].control), hitTest(&f.sv.control, 1, 10));
+    // Unscrolled it is the first row, and the path walk agrees with the plain one.
+    f.sv.setScroll(0, 0);
+    try testing.expectEqual(@as(?*Control, &f.rows[0].control), hitTest(&f.sv.control, 1, 5));
+    f.sv.setScroll(0, 3);
+    try testing.expectEqual(@as(?*Control, &f.rows[3].control), hitTestPath(&f.sv.control, 1, 5).?.target);
+}
+
+test "hitTest: a point in the ScrollViewer's gutter hits the viewer, not the row shown beside it" {
+    var f: ScrolledRows = undefined;
+    f.init(true);
+    defer f.sv.deinit();
+    f.sv.setScroll(0, 3);
+    try testing.expectEqual(@as(?*Control, &f.rows[3].control), hitTest(&f.sv.control, 2, 5));
+    try testing.expectEqual(@as(?*Control, &f.sv.control), hitTest(&f.sv.control, 7, 5)); // the gutter column
+    try testing.expectEqual(@as(?*Control, &f.sv.control), hitTestPath(&f.sv.control, 7, 5).?.target);
+    // Past the viewer is a miss, as before.
+    try testing.expect(hitTest(&f.sv.control, 1, 11) == null);
+}
+
+fn nativeListCtx(pm: *const core.PixelMetrics) core.LayoutContext {
+    const px = @import("../render/pixel_surface.zig");
+    return px.layoutContextNative(px.font8x8_metrics, pm);
+}
+
+test "hitTest: a scrolled native List answers the row shown under the point; its frame hits the List" {
+    var buf: [8192]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "i0", "i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8", "i9" };
+    var list = try controls.List.init(fba.allocator(), &items);
+    const pm = core.PixelMetrics{}; // bevel 2 + pad 4 = 6; font8x8 line height 8
+    _ = list.control.measure(.{ .w = 200, .h = 40 }, nativeListCtx(&pm)); // 3 rows fit
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 40 });
+    list.setSelected(9, false); // scroll_top follows: rows 7, 8, 9 are shown
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 40 });
+    try testing.expectEqual(@as(usize, 7), list.scroll_top);
+    // Row 9 is painted at inner.y + 2 * 8 = 22; row 7 at 6.
+    try testing.expectEqual(@as(?*Control, list.kids[9]), hitTest(&list.control, 10, 24));
+    try testing.expectEqual(@as(?*Control, list.kids[7]), hitTest(&list.control, 10, 6));
+    // The frame (left of the inner field, above its first row) is the List's.
+    try testing.expectEqual(@as(?*Control, &list.control), hitTest(&list.control, 2, 24));
+    try testing.expectEqual(@as(?*Control, &list.control), hitTest(&list.control, 10, 3));
+    // So is the slack under the last whole row.
+    try testing.expectEqual(@as(?*Control, &list.control), hitTest(&list.control, 10, 32));
+}
+
+test "hitTest: an unscrolled native List still answers its first row where it is painted" {
+    var buf: [8192]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "i0", "i1", "i2", "i3", "i4" };
+    var list = try controls.List.init(fba.allocator(), &items);
+    const pm = core.PixelMetrics{};
+    _ = list.control.measure(.{ .w = 200, .h = 40 }, nativeListCtx(&pm));
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 40 });
+    try testing.expectEqual(@as(?*Control, list.kids[0]), hitTest(&list.control, 10, 7));
+    try testing.expectEqual(@as(?*Control, list.kids[1]), hitTest(&list.control, 10, 15));
 }

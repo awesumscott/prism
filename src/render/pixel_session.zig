@@ -184,8 +184,11 @@ pub const PixelSession = struct {
         const f = ring.focused() orelse return null;
         if (!f.accepts_text) return null;
         const caret = f.vtable.text_caret orelse return null;
-        const r = caret(f);
-        if (r.w == 0 and r.h == 0) return null;
+        const own = caret(f);
+        if (own.w == 0 and own.h == 0) return null;
+        // The caret is where it is SHOWN: a TextInput inside a scrolled viewer is not at its arranged rect,
+        // and one scrolled out of view has no anchor.
+        const r = core.shownRectOf(f, own) orelse return null;
         return switch (self.look) {
             .native => .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h },
             .cell => blk: {
@@ -920,6 +923,107 @@ test "textAnchor: null with a Button focused, non-null with a TextInput focused"
     try testing.expect(sess.textAnchor() == null);
     _ = row.ring.focus(&row.ti.control);
     try testing.expect(sess.textAnchor() != null);
+}
+
+/// A header line, then a ScrollViewer over 20 rows of which row 10 is a TextInput; the surface is 20 x 8
+/// cells, so the viewer (at y = 1) shows 7 rows.
+const ScrolledInput = struct {
+    rows: [20]TextBlock = undefined,
+    ti: controls.TextInput = undefined,
+    kids: [20]*Control = undefined,
+    inner: StackPanel = undefined,
+    sv: controls.ScrollViewer = undefined,
+    head: TextBlock = undefined,
+    top_kids: [2]*Control = undefined,
+    root: StackPanel = undefined,
+    items: [1]*Control = undefined,
+    ring: FocusRing = undefined,
+    fn init(self: *ScrolledInput) void {
+        for (&self.rows, 0..) |*r, i| {
+            r.* = TextBlock.init(" ");
+            self.kids[i] = &r.control;
+        }
+        self.ti = controls.TextInput.init();
+        self.ti.setText("WWW");
+        self.kids[10] = &self.ti.control;
+        self.inner = StackPanel.init(&self.kids);
+        self.sv = controls.ScrollViewer.init(testing.allocator, &self.inner.control);
+        self.head = TextBlock.init(" ");
+        self.top_kids = .{ &self.head.control, &self.sv.control };
+        self.root = StackPanel.init(&self.top_kids);
+        self.items = .{&self.ti.control};
+        self.ring = FocusRing.init(&self.items);
+    }
+};
+
+/// The bounding box of the ink (any pixel unlike `bg`) in the pixel rows `[y0, y1)`, or null.
+const InkBox = struct { x0: u32, y0: u32, x1: u32, y1: u32 };
+fn inkBox(sess: *const PixelSession, bg: u32, y0: u32, y1: u32) ?InkBox {
+    const w: u32 = sess.w;
+    var box: ?InkBox = null;
+    var y = y0;
+    while (y < y1) : (y += 1) {
+        var x: u32 = 0;
+        while (x < w) : (x += 1) {
+            if (sess.pixels()[y * w + x] == bg) continue;
+            if (box) |*b| {
+                b.x0 = @min(b.x0, x);
+                b.x1 = @max(b.x1, x);
+                b.y0 = @min(b.y0, y);
+                b.y1 = @max(b.y1, y);
+            } else box = .{ .x0 = x, .y0 = y, .x1 = x, .y1 = y };
+        }
+    }
+    return box;
+}
+
+test "shownRect: a TextInput in a scrolled viewer is where its pixels are, and null once scrolled out" {
+    var f: ScrolledInput = undefined;
+    f.init();
+    defer f.sv.deinit();
+    var sess = try PixelSession.init(testing.allocator, &f.root.control, .{ .ring = &f.ring, .policy = .{ .override = .cell } });
+    defer sess.deinit();
+    const cs = sess.cellSize();
+    try sess.resize(@intCast(20 * cs.w), @intCast(8 * cs.h), 0);
+    _ = sess.frame(core.Instant.fromMicros(0)); // measure + arrange, so the viewer knows its extent
+    f.sv.setScroll(0, 8);
+    _ = sess.frame(core.Instant.fromMicros(1));
+    const shown = core.shownRect(&f.ti.control).?;
+    try testing.expectEqual(@as(u16, 1 + 10 - 8), shown.y); // viewer y + row - scroll, not the arranged y
+    try testing.expect(f.ti.control.rect.y != shown.y);
+    const bg = sess.pixels()[sess.pixels().len - 1];
+    // The only ink in the viewer's rows is the TextInput's, and it lies inside the shown rect.
+    const box = inkBox(sess, bg, 1 * cs.h, 8 * cs.h).?;
+    try testing.expect(box.y0 >= @as(u32, shown.y) * cs.h and box.y1 < @as(u32, shown.y + shown.h) * cs.h);
+    try testing.expect(box.x0 >= @as(u32, shown.x) * cs.w and box.x1 < @as(u32, shown.x + shown.w) * cs.w);
+    // Scrolled to the top, row 10 is below the 7 rows shown: nothing of it shows.
+    f.sv.setScroll(0, 0);
+    _ = sess.frame(core.Instant.fromMicros(2));
+    try testing.expect(core.shownRect(&f.ti.control) == null);
+    try testing.expect(inkBox(sess, bg, 1 * cs.h, 8 * cs.h) == null);
+}
+
+test "textAnchor: moves with the scroll, and is null once the focused TextInput is scrolled out" {
+    var f: ScrolledInput = undefined;
+    f.init();
+    defer f.sv.deinit();
+    var sess = try PixelSession.init(testing.allocator, &f.root.control, .{ .ring = &f.ring, .policy = .{ .override = .cell } });
+    defer sess.deinit();
+    const cs = sess.cellSize();
+    try sess.resize(@intCast(20 * cs.w), @intCast(8 * cs.h), 0);
+    _ = f.ring.focus(&f.ti.control);
+    _ = sess.frame(core.Instant.fromMicros(0)); // measure + arrange, so the viewer knows its extent
+    f.sv.setScroll(0, 6);
+    _ = sess.frame(core.Instant.fromMicros(1));
+    const a6 = sess.textAnchor().?;
+    f.sv.setScroll(0, 8);
+    _ = sess.frame(core.Instant.fromMicros(2));
+    const a8 = sess.textAnchor().?;
+    try testing.expectEqual(@as(u32, 2) * cs.h, a6.y - a8.y); // two rows further scrolled, two rows higher
+    try testing.expectEqual(a6.x, a8.x);
+    f.sv.setScroll(0, 0);
+    _ = sess.frame(core.Instant.fromMicros(3));
+    try testing.expect(sess.textAnchor() == null);
 }
 
 test "routeLoopKey: a scalar above U+00FF reaches a focused TextInput; an unmodeled sentinel is declined" {

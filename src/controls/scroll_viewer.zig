@@ -129,6 +129,7 @@ pub const ScrollViewer = struct {
         // NATIVE widget mapping (rendering Projection 3, win32 P3 01KXK2Q6) — see the file-header doc
         // comment "NATIVE WIDGET MAPPING". Independent of `paint` above (a different backend).
         .widget = widgetFn,
+        .content_view = contentViewFn,
     };
 
     pub fn init(alloc: std.mem.Allocator, child: *Control) ScrollViewer {
@@ -142,6 +143,24 @@ pub const ScrollViewer = struct {
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const ScrollViewer = @fieldParentPtr("control", c);
         return .{ .kind = .scrollviewer, .content_w = self.child_w, .content_h = self.child_h, .scroll_x = self.scroll_x, .scroll_y = self.scroll_y };
+    }
+
+    /// Where the child is shown: it was arranged at (0, 0) and the blit scrolls it, so its shown origin is
+    /// the viewer's origin minus the scroll. The clip is the viewport without the gutter (one cell wide:
+    /// cell units in the cell look, the cell's pixel width in the native look, as `paintFn` draws it).
+    fn contentViewFn(c: *const Control) core.ContentView {
+        const self: *const ScrollViewer = @fieldParentPtr("control", c);
+        const r = c.rect;
+        const gutter: u16 = if (c.last_ctx) |lc| blk: {
+            if (lc.pixel == null) break :blk self.gutterW();
+            const cw = lc.textWidth(" ");
+            break :blk if (self.show_scrollbar and r.w >= 2 *| cw) cw else 0;
+        } else self.gutterW();
+        return .{
+            .dx = @as(i32, r.x) - self.scroll_x,
+            .dy = @as(i32, r.y) - self.scroll_y,
+            .clip = .{ .x = r.x, .y = r.y, .w = r.w -| gutter, .h = r.h },
+        };
     }
 
     pub fn deinit(self: *ScrollViewer) void {

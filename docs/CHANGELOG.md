@@ -10,6 +10,17 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **Shown geometry: `VTable.content_view`, `core.shownRect`; `hitTest` descends through scrolled content**
+  (01M8QSBDY, `pointer-model.md` item 1). `ContentView = { dx, dy, clip }` says where a control shows its
+  children; `ScrollViewer` (both looks, gutter outside the clip) and the native `List` implement it, and the
+  native `List` now arranges every row `nat_lh` apart rather than stopping at its bottom edge. `hitTest` and
+  `hitTestPath` (so `OverlayLayer.hitTest`) compare in the child space and a point outside the clip hits the
+  container; `core.shownRect`/`shownRectOf` walk `Control.parent`. `PixelSession.textAnchor` and
+  `WebApp.focusRect` read them, so a TextInput in a scrolled viewer anchors where it is drawn and has no
+  anchor once scrolled out. A scrolled ScrollViewer used to answer the row arranged under the point (a viewer
+  at y = 5 scrolled by 3 answered row 5 where row 3 is shown). `TableView` and `TreeView` already arrange
+  their visible rows where shown and need no hook. Stale "Control has no parent pointer" comment fixed.
+
 - **Designed, not built: the pointer remainder, a desktop window host, and the accessibility mirror**
   (01M8QEP4FK, 01M8QEP4H, 01M8QEP4GM). Three `[candidate]` docs. `pointer-model.md`: shown geometry
   (`VTable.content_view`, `core.shownRect`), a `PointerRouter` every host composes, per-instance

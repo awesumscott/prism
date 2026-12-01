@@ -288,7 +288,7 @@ pub const WebApp = struct {
         defer self.leave();
         const ring = self.session.cfg.ring orelse return .{};
         const f = ring.focused() orelse return .{};
-        const r = f.rect;
+        const r = prism.shownRect(f) orelse return .{}; // scrolled out of view: nothing to aim at
         return switch (self.session.look) {
             .native => .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h },
             .cell => blk: {

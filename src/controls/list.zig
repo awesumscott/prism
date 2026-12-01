@@ -72,6 +72,7 @@ pub const List = struct {
         // paint walk must NOT recurse into the row children (that re-painted each row a second time at its
         // arranged rect — the metal "doubled-list" bug). Hit-test/semantics still walk the rows.
         .paints_subtree = true,
+        .content_view = contentViewFn,
     };
 
     /// Build a row per item into `alloc`. The allocation is the caller's to free (e.g. reset the arena
@@ -283,12 +284,39 @@ pub const List = struct {
         self.syncSemSelected();
     }
 
+    /// Where the rows are shown. Cell look: where they were arranged. Native look: `paintFn` draws row `i`
+    /// at `inner.y + (i - scroll_top) * lh` inside the frame, and the rows are arranged at `rect.y + i * lh`
+    /// (all of them, see `arrangeFn`), so the offset is the frame inset less the rows scrolled off; the
+    /// clip is the field's whole rows, so the frame and the slack under the last row hit the List itself.
+    fn contentViewFn(c: *const Control) core.ContentView {
+        const self: *const List = @fieldParentPtr("control", c);
+        const r = c.rect;
+        if (self.nat_lh == 0) return .{ .dx = 0, .dy = 0, .clip = r };
+        const pad: u16 = self.nat_pad;
+        const inner_h: u16 = r.h -| 2 *| pad;
+        const whole: u16 = @intCast(@min(self.viewportRows() * self.nat_lh, inner_h));
+        const off: i32 = @intCast(@min(self.scroll_top * self.nat_lh, std.math.maxInt(i32)));
+        return .{
+            .dx = pad,
+            .dy = @as(i32, pad) - off,
+            .clip = .{ .x = r.x +| pad, .y = r.y +| pad, .w = r.w -| 2 *| pad, .h = whole },
+        };
+    }
+
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *List = @fieldParentPtr("control", c);
         self.scrollToSelected(); // native: re-sync the scroll offset to the latest rect height
         var y = final.y;
         const bottom = final.y +| final.h;
         for (self.kids) |child| {
+            // Native rows are all arranged, one `nat_lh` apart (`paintFn`'s pitch), past the field's bottom
+            // too: a scrolled list shows rows that the clip below would leave unarranged, and `measure`
+            // hands rows beyond the avail height a zero `desired`. The cell look clips.
+            if (self.nat_lh != 0) {
+                child.arrange(.{ .x = final.x, .y = y, .w = final.w, .h = self.nat_lh });
+                y +|= self.nat_lh;
+                continue;
+            }
             if (y >= bottom) break;
             const ch = @min(child.desired.h, bottom - y);
             child.arrange(.{ .x = final.x, .y = y, .w = final.w, .h = ch });

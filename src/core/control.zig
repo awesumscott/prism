@@ -23,6 +23,10 @@ const KeyEdge = @import("../input/key.zig").KeyEdge;
 const LayoutContext = @import("layout.zig").LayoutContext;
 const Theme = @import("theme.zig").Theme;
 
+/// See `Control.VTable.content_view`. `dx`/`dy` may be negative (a scrolled child is shown above and left of
+/// where it was arranged).
+pub const ContentView = struct { dx: i32, dy: i32, clip: Rect };
+
 // ── the capability-shaped semantic face (data; the consuming functions live in semantic/) ────────────
 pub const Role = enum { group, region, label, button, field, toggle, list, listitem, menuitem };
 /// The tree-local semantic flags a `Control` stores directly. `focused` is deliberately ABSENT — ruled
@@ -466,6 +470,13 @@ pub const Control = struct {
         /// by `expectTextCaret` in that control's own test block); null on every other control. A
         /// control never measured returns the empty rect.
         text_caret: ?*const fn (*const Control) Rect = null,
+        /// Where this control SHOWS its children, when that is not where it arranged them: the children's
+        /// arranged rects translated by (`dx`, `dy`) and cut to `clip` (both in this control's own
+        /// space, the space of its `rect`). `ScrollViewer` arranges its child at (0, 0) and scrolls at
+        /// blit time; the native `List` paints row `i` at `inner.y + (i - scroll_top) * lh`. `hitTest`
+        /// subtracts the offset on descent and `shownRect` adds it walking up. Null (default) means the
+        /// children are shown where they were arranged. Read live: the answer follows the scroll.
+        content_view: ?*const fn (*const Control) ContentView = null,
     };
 
     /// Comptime-checked contract for a control's own test block: a control that sets `accepts_text`
@@ -651,6 +662,46 @@ pub fn noopArrange(_: *Control, _: Rect) void {}
 /// file (reuse-sweep 2026-08-03, Enix's prism-controls.md finding 3 / Enix's followups-2026-08-11-user-prism.md item 9).
 pub fn noopChildren(_: *const Control) []const *Control {
     return &.{};
+}
+
+/// Where `r`, a rect in `c`'s own space (as `c.rect` is), is SHOWN on the surface: walk `Control.parent`,
+/// adding each ancestor's `content_view` offset and cutting to its clip. Null when nothing of `r` shows
+/// (scrolled out or clipped away). A zero-area `r` (a caret) is kept while its origin lies inside every
+/// clip. Needs the parent links `measure` wires. No caller reads `rect` to place something on screen.
+pub fn shownRectOf(c: *const Control, r: Rect) ?Rect {
+    var x0: i32 = r.x;
+    var y0: i32 = r.y;
+    var x1: i32 = @as(i32, r.x) + r.w;
+    var y1: i32 = @as(i32, r.y) + r.h;
+    const area = r.w != 0 and r.h != 0;
+    var p = c.parent;
+    while (p) |par| : (p = par.parent) {
+        const cvf = par.vtable.content_view orelse continue;
+        const cv = cvf(par);
+        x0 += cv.dx;
+        x1 += cv.dx;
+        y0 += cv.dy;
+        y1 += cv.dy;
+        const cx0: i32 = cv.clip.x;
+        const cy0: i32 = cv.clip.y;
+        const cx1: i32 = cx0 + cv.clip.w;
+        const cy1: i32 = cy0 + cv.clip.h;
+        if (area) {
+            x0 = @max(x0, cx0);
+            y0 = @max(y0, cy0);
+            x1 = @min(x1, cx1);
+            y1 = @min(y1, cy1);
+            if (x1 <= x0 or y1 <= y0) return null;
+        } else if (x0 < cx0 or x0 >= cx1 or y0 < cy0 or y0 >= cy1) return null;
+    }
+    // Every clip is non-negative, but an unclipped chain can still carry a negative offset.
+    if (x0 < 0 or y0 < 0) return null;
+    return .{ .x = @intCast(x0), .y = @intCast(y0), .w = @intCast(x1 - x0), .h = @intCast(y1 - y0) };
+}
+
+/// Where `c` is shown on the surface; see `shownRectOf`.
+pub fn shownRect(c: *const Control) ?Rect {
+    return shownRectOf(c, c.rect);
 }
 
 // ── per-subtree incremental-measure: convergence-lock tests ───────────────────────────────────────
