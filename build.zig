@@ -528,6 +528,14 @@ pub fn build(b: *std.Build) void {
         check_web.dependOn(&ok_obj.step);
     }
     b.getInstallStep().dependOn(web_install);
+    // `web-test`: the page half under Node. The harness loads the built `.wasm` of both OS tags through
+    // `prism_web.js`'s DOM-free core and asserts on the real ABI (a recording canvas stub, a manual frame pump).
+    const web_test = b.step("web-test", "Run tools/web-harness.mjs (Node) against the built web_demo wasm of both OS tags");
+    const harness = b.addSystemCommand(&.{ "node", "--disable-warning=ExperimentalWarning", "tools/web-harness.mjs" });
+    harness.addArg(b.pathJoin(&.{ b.install_path, "web" }));
+    harness.has_side_effects = true;
+    harness.step.dependOn(web_install);
+    web_test.dependOn(&harness.step);
     // The refusals. Each probe is a standalone root importing a `prism_web` built for the refused target. The
     // expected text is the END of the compiler's error line (`expect_errors` matches by line suffix).
     const web_refusals = [_]struct { name: []const u8, query: std.Target.Query, expect: []const u8 }{

@@ -39,7 +39,9 @@ backends/     terminal — the `prism_terminal` runtime (Terminal dispatcher + t
                 maps leaf controls → STATIC/BUTTON child HWNDs (layout controls just position them)
               web — the `prism_web` module, the wasm32 browser host: `web_core.zig` (the export bodies over a
                 `PixelSession`, host-tested) behind `web.zig`'s scalar `export fn`s; `runApp`'s wasm arm
-                registers the session, the page drives it (`web_demo` example, `zig build web`)
+                registers the session, the page drives it (`web_demo` example, `zig build web`);
+                `web/prism_web.js` is the page half (DOM-free core + `mount`), `examples/web/index.html`
+                the example page, `tools/web-harness.mjs` the Node harness (`zig build web-test`)
 cabi/         the C ABI (`prism_c` module → libprism_c.so / prism_c.dll, the `cabi` build step): every
                 function in `include/prism_c.h` — 56 controls in `spec.zig`'s table (TextBlock/Button/
                 Checkbox/StackPanel/Border frozen from slice 1, 31 more class-A generated, 7 class-C
@@ -161,6 +163,9 @@ zig build run            # headless: ONE dashboard tree (Border▸StackPanel▸G
 zig build run -Dlive     # interactive: the same dashboard in your terminal — Tab moves focus,
                          #   Enter/Space invokes the focused button, the bound counter updates (q quits)
 python3 tools/gen-unicode.py <UCD-dir>   # regenerate the Unicode width tables for a new release
+zig build web            # the browser host's wasm (freestanding + wasi reactor) into zig-out/web/
+zig build web-test       # Node harness (tools/web-harness.mjs) asserting on both built wasm tags
+                         #   in the browser: serve the repo root (python3 -m http.server) and open /examples/web/
 ```
 Prefix builds with `ZIG_LOCAL_CACHE_DIR=$(sh ../../scripts/cache-dir.sh)` — the repo's cache
 convention: one global cache shared by every tree, one local cache *per tree*, derived rather than

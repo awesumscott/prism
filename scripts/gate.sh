@@ -1,7 +1,8 @@
 #!/bin/sh
 # gate.sh -- prism's gate: the host unit tests (cabi-check included), the x86_64-windows-gnu cross-build, the
 # wasm32-freestanding library check, the browser host build (web_demo for both wasm targets + the prism_web
-# compile-fail probes) and the doc citation check, each leg a PASS/FAIL line; exit 0 only when every leg passes.
+# compile-fail probes), the browser host's page half (the Node harness over both built wasm tags; needs `node`)
+# and the doc citation check, each leg a PASS/FAIL line; exit 0 only when every leg passes.
 # Caches are Zig's defaults unless ZIG_LOCAL_CACHE_DIR / ZIG_GLOBAL_CACHE_DIR are set by the caller.
 set -u
 ZIG=${ZIG:-zig}
@@ -53,6 +54,18 @@ if [ "$rc" -eq 0 ]; then
 else
     echo "FAIL gate web: zig build check-web exit $rc"
     cat "$LOGDIR/web.log"
+    fail=$((fail + 1))
+fi
+
+"$ZIG" build web-test >"$LOGDIR/webtest.log" 2>&1
+rc=$?
+# Zero assertions must not read as green: require a TAP plan of at least one and no `not ok`.
+if [ "$rc" -eq 0 ] && grep -Eq '^1\.\.[1-9][0-9]*$' "$LOGDIR/webtest.log" && ! grep -Eq '^not ok' "$LOGDIR/webtest.log"; then
+    echo "PASS gate web-test: Node harness on both built wasm tags, $(grep -Ec '^ok ' "$LOGDIR/webtest.log") ok ($(grep -Ec '# SKIP' "$LOGDIR/webtest.log") skipped: needs a browser), plan $(grep -E '^1\.\.' "$LOGDIR/webtest.log" | tail -n 1)"
+    pass=$((pass + 1))
+else
+    echo "FAIL gate web-test: zig build web-test exit $rc (or no TAP plan line / a not ok)"
+    cat "$LOGDIR/webtest.log"
     fail=$((fail + 1))
 fi
 

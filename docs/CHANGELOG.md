@@ -10,6 +10,19 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **The browser host, page half** (01M8QEP4C). `src/backends/web/prism_web.js`: a DOM-free core
+  (`instantiate` merges the caller's imports with `prism_web.log/quit`, runs `_initialize` else `_start`,
+  refuses an unknown ABI version; `resize`, `frame`, `pointer`, `key`, `translated`, `text` in
+  scalar-aligned chunks, `focus`, `textAnchor`, `keyMap()` built from `prism_web_key_code`, `semantic()`,
+  `frameImage()` re-deriving its RGBA view whenever `memory.buffer` changes; `pumpFrame` presents only on
+  `painted`; `translateKey`) and `mount(canvas, app)` (ResizeObserver, rAF loop, pointer capture, keys by
+  `code` with `preventDefault` exactly when consumed or translated, blur/visibility -> `focus(false)`,
+  unclaimed Escape -> `canvas.blur()`, `quit` -> `exited`). `examples/web/index.html`.
+  `tools/web-harness.mjs` (TAP, Node) loads both built wasm tags: first frame and its colour for `now`, idle
+  frames, key map, edges, pairing on blur, click, `memory.grow` surviving, text chunking, ABI refusal;
+  real-DOM values, screen pixels and HiDPI are `# SKIP needs a browser` (01M8NKJ0Q). `zig build web-test`
+  and a `scripts/gate.sh` leg that requires the TAP plan line. `examples/web_demo.zig` gained a Pause
+  button and names its status line in the semantic face, so a page-side reader sees the counters.
 - **The browser host, Zig half** (01M8QEP4BQ). `src/backends/web_core.zig`: `WebApp` over a `PixelSession` as
   plain host-tested functions (`resize`, `frame` -> `FrameFlags { painted, quit, text_focus }` converting
   the painted `0x00RRGGBB` words to RGBA8888 with opaque alpha only on a painted frame, `pixels`, `pointer`,

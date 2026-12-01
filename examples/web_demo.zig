@@ -1,5 +1,6 @@
-//! Example: the browser host's program. One tree: a TextInput, a Button, a TextBlock bound to a held-key
-//! count, and an `Image` bound to a 160x120 buffer the tick repaints from the frame time. The image takes
+//! Example: the browser host's program. One tree: a TextInput, a Button, a Pause button (stops the
+//! picture, so the host sees idle frames), a TextBlock bound to a held-key count, and an `Image` bound to a
+//! 160x120 buffer the tick repaints from the frame time. The image takes
 //! focus and a physical-key `on_key_edge`, so the count follows real key-downs and key-ups.
 //!
 //! Built for wasm32-freestanding and wasm32-wasi (reactor) by `zig build web` into `zig-out/web/`, where a
@@ -26,6 +27,8 @@ const img_h = 120;
 const App = struct {
     input: prism.TextInput,
     btn: prism.Button,
+    pause_btn: prism.Button,
+    paused: bool = false,
     held_text: prism.TextBlock,
     held_sig: prism.Signal([]const u8),
     held_buf: [48]u8 = undefined,
@@ -34,20 +37,28 @@ const App = struct {
     held: [prism.Key.count]bool = .{false} ** prism.Key.count,
     held_n: u32 = 0,
     clicks: u32 = 0,
-    kids: [4]*prism.Control = undefined,
+    kids: [5]*prism.Control = undefined,
     stack: prism.StackPanel = undefined,
-    focus: [3]*prism.Control = undefined,
+    focus: [4]*prism.Control = undefined,
 };
 
 var app: *App = undefined;
 
 fn showHeld(a: *App) void {
-    a.held_sig.set(std.fmt.bufPrint(&a.held_buf, "keys held: {d}  clicks: {d}", .{ a.held_n, a.clicks }) catch "keys held");
+    const msg = std.fmt.bufPrint(&a.held_buf, "keys held: {d}  clicks: {d}  paused: {d}", .{ a.held_n, a.clicks, @intFromBool(a.paused) }) catch "keys held";
+    a.held_sig.set(msg);
+    a.held_text.control.name = msg; // the semantic face names the counters too, so a page-side reader sees them
 }
 
 fn onClick(_: *prism.Control, ctx: ?*anyopaque) void {
     const a: *App = @ptrCast(@alignCast(ctx.?));
     a.clicks += 1;
+    showHeld(a);
+}
+
+fn onPause(_: *prism.Control, ctx: ?*anyopaque) void {
+    const a: *App = @ptrCast(@alignCast(ctx.?));
+    a.paused = !a.paused;
     showHeld(a);
 }
 
@@ -85,7 +96,7 @@ fn paint(a: *App, now: prism.Instant) void {
 }
 
 fn onTick(_: ?*anyopaque, tick: prism.Tick) void {
-    paint(app, tick.now);
+    if (!app.paused) paint(app, tick.now);
 }
 
 fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
@@ -94,19 +105,22 @@ fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
     a.* = .{
         .input = prism.TextInput.init(),
         .btn = prism.Button.init("Click me", &.{.{ .verb = .invoke, .handler = onClick }}),
+        .pause_btn = prism.Button.init("Pause", &.{.{ .verb = .invoke, .handler = onPause }}),
         .held_text = prism.TextBlock.init(""),
         .held_sig = prism.Signal([]const u8).init(""),
         .pic = prism.Image.init("a frame-rate picture"),
     };
     a.btn.control.ctx = a;
+    a.pause_btn.control.ctx = a;
+    a.held_text.control.role = .label;
     a.held_text.bindText(&a.held_sig);
     showHeld(a);
     paint(a, prism.Instant.fromMicros(0));
     a.pic.bindPixels(img_w, img_h, &a.pixels);
     a.pic.control.on_key_edge = onEdge;
-    a.kids = .{ &a.input.control, &a.btn.control, &a.held_text.control, &a.pic.control };
+    a.kids = .{ &a.input.control, &a.btn.control, &a.pause_btn.control, &a.held_text.control, &a.pic.control };
     a.stack = prism.StackPanel.init(&a.kids);
-    a.focus = .{ &a.input.control, &a.btn.control, &a.pic.control };
+    a.focus = .{ &a.input.control, &a.btn.control, &a.pause_btn.control, &a.pic.control };
     return &a.stack.control;
 }
 

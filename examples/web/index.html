@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>prism web demo</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #101014; color: #ddd; font: 14px system-ui, sans-serif; }
+  main { display: grid; grid-template-rows: 1fr auto; height: 100%; }
+  canvas { width: 100%; height: 100%; display: block; outline: none; }
+  canvas:focus-visible { box-shadow: inset 0 0 0 2px #6aa9ff; }
+  footer { padding: 6px 10px; }
+</style>
+</head>
+<body>
+<main>
+  <canvas id="screen" aria-label="prism web demo"></canvas>
+  <footer id="status">loading...</footer>
+</main>
+<script type="module">
+  // Serve the repository root (python3 -m http.server) after `zig build web`, then open /examples/web/.
+  import { instantiate, mount } from "../../src/backends/web/prism_web.js";
+  const status = document.getElementById("status");
+  try {
+    const res = await fetch("../../zig-out/web/web_demo_freestanding.wasm");
+    if (!res.ok) throw new Error(`${res.status} fetching the wasm (run: zig build web)`);
+    const app = await instantiate(await res.arrayBuffer(), {
+      onlog: (level, msg) => console[level === "err" ? "error" : level === "warn" ? "warn" : "log"](`prism: ${msg}`),
+    });
+    const running = mount(document.getElementById("screen"), app);
+    status.textContent = "Tab moves focus, Esc leaves the canvas. The picture takes arrow keys.";
+    await running.exited;
+    status.textContent = "exited";
+  } catch (e) {
+    status.textContent = String(e);
+    console.error(e);
+  }
+</script>
+</body>
+</html>
