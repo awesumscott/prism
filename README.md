@@ -7,7 +7,8 @@ GUI, shell TUI programs, accessibility, and agent control — without scraping. 
 mash-up, but the semantic face is first-class and the actions are capabilities.
 
 Design + rationale: Enix's `semantic-ui.md` + `docs/` (the projection + Views notes;
-`c-abi.md` — the C ABI + C# bindings, contract in `include/prism_c.h`); backlog
+`c-abi.md` — the C ABI + C# bindings, contract in `include/prism_c.h`; `pointer-model.md`,
+`desktop-host.md` and `accessibility-web.md` — designed, not built); backlog
 in `TODO.md`. A standalone library; Enix consumes it as a `build.zig.zon` dependency, the GUI +
 automation-tree foundation of its display server. Its gate is `scripts/gate.sh` (host tests, the
 x86_64-windows-gnu cross-build, the wasm32 library check, the browser host build).

@@ -760,6 +760,9 @@ transition contract, the repaint it does and does not cause, the flag as the sem
 it, the palette/metrics/DPI/font reaching the painted surface, and every rejection — is asserted in
 `cabi_test.zig` and `PixelSeamTests.cs`.
 
+**The rest of the pointer is designed, not crossed.** Buttons, capture and the wheel reach a C host as a
+stream beside these two exports (`pointer-model.md` item 8).
+
 ### 10. The semantic face crosses too
 
 `prism_tree_semantic(tree, root, caps, n, buf, cap, &len)` serializes the cap-gated projection

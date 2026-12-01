@@ -1,0 +1,206 @@
+# prism pointer model — wheel, capture, and pointer events to a control
+
+`[candidate]` — promotes to `[built]` when a Slider is dragged and a ScrollViewer wheel-scrolled under the
+browser host. Completes `rendering-projections.md` "Pixel hosts" item 6, which stops at hover and the click
+gesture. Its shown-geometry primitive (item 1) is also what `desktop-host.md` and `accessibility-web.md`
+place things with.
+
+**Problem.** Everything that must remember a pointer between events is missing. A wheel scrolls nothing, a
+Slider or SplitView cannot be dragged, and a control cannot receive positions (an emulated mouse, light pen
+or touch screen inside an `Image`). `SplitView` has `onPointerDown/Move/Up` that no host calls. Enix carries
+its own press/release pairing (`click_gesture.zig`, Enix repository) beside `PixelSession`'s.
+
+**Forces.**
+- A control's arranged `rect` is not always where it is shown. `ScrollViewer` arranges its child at (0, 0)
+  and applies the scroll at blit time; the native `List` paints row `i` at `inner.y + (i - scroll_top) * lh`.
+  `hit_test.hitTest` compares arranged rects, so inside either it resolves the wrong control: a viewer at
+  y = 5 scrolled by 3 answers row 5 for the point where row 3 is shown (reproduced 2026-11-30 with a
+  20-row StackPanel). Hover and click are wrong there today; `PixelSession.textAnchor` and `focusRect` read
+  the same arranged rects. Every pointer feature below needs the shown geometry first.
+- Platforms agree on capture and disagree on how it ends. While a button is held, the DOM (with
+  `setPointerCapture`), X11 (automatic grab), Wayland (implicit grab) and AppKit (`mouseDragged:` to the
+  mouse-down view) deliver outside moves and the release to the pressing surface; Win32 does so only after
+  `SetCapture`. Only the DOM (`lostpointercapture`, `pointercancel`) and Win32 (`WM_CAPTURECHANGED`) say
+  when capture was lost; elsewhere a host infers it from focus loss or a leave with buttons down.
+  ([Pointer Events](https://w3c.github.io/pointerevents/))
+- Wheel deltas come in three units. DOM `deltaMode` is pixel, line or page (Chrome reports pixels, Firefox
+  has reported lines); Win32 sends 120 per detent with a system lines-per-detent setting (default 3) and a
+  page sentinel; Wayland sends `axis_value120` for wheels and surface-pixel `axis` values for touchpads;
+  AppKit sends lines or, with `hasPreciseScrollingDeltas`, pixels. winit and GTK4 keep the unit as a tag
+  rather than converting.
+  ([deltaMode](https://developer.mozilla.org/en-US/docs/Web/API/WheelEvent/deltaMode),
+  [WM_MOUSEWHEEL](https://learn.microsoft.com/windows/win32/inputdev/wm-mousewheel),
+  [wl_pointer](https://wayland.app/protocols/wayland#wl_pointer))
+- Key edges already set the pairing contract and its vocabulary (`KeyEdges`, `synthetic`, one event on one
+  channel). A second contract for the pointer would be a second thing to learn.
+- Enix's gesture found that a control address is not an identity across an in-place rebuild: an arena reset
+  and replay returns the same addresses for different controls.
+- Enix delivers samples (`x`, `y`, a button mask, signed and possibly outside the content), not edges; a
+  terminal delivers cells; the C ABI host and Win32 deliver messages. The router must not belong to
+  `PixelSession`.
+
+**Chosen shape: shown geometry in `core`, one `PointerRouter` in `input/` that every host composes, and two
+per-instance hooks on `Control`.**
+
+1. **Shown geometry.** `VTable.content_view: ?*const fn (*const Control) ContentView`, where
+   `ContentView = { dx: i32, dy: i32, clip: Rect }`: this control shows its children's arranged rects
+   translated by (`dx`, `dy`) and cut to `clip`. `ScrollViewer` returns its rect origin minus the scroll and
+   its viewport less the gutter; the native `List` returns its row offset and inner field, as does any
+   other control that paints arranged children displaced (the build checks `TableView`).
+   A container whose rows have no arranged rects (`TreeView`) keeps mapping the point itself. Two readers:
+   - `hitTest` and `hitTestPath` subtract the offset as they descend into such a control, and a point
+     outside `clip` hits the container itself.
+   - `core.shownRect(c) ?Rect` walks `Control.parent` adding each ancestor's offset and intersecting each
+     clip; null when nothing of the control shows. `PixelSession.textAnchor`, `WebApp.focusRect`, a pointer
+     event's local coordinates and the accessibility mirror's rects read it. No caller reads `rect` to place
+     something on screen.
+
+2. **Types** (`input/pointer.zig`).
+   - `Button = primary | secondary | middle`; `Buttons` is their mask.
+   - `PointerEvent = { phase: enter | move | down | up | leave, x: i32, y: i32, button, buttons, mods,
+     synthetic }`. `x`, `y` are relative to the recipient's shown origin, in the active layout unit, and may
+     be negative or past its extent while it holds capture.
+   - `WheelEvent = { dx: i32, dy: i32, unit: line | pixel | page, mods }`. Positive `dy` moves toward later
+     content, positive `dx` right. `line` and `page` are in 120ths; `pixel` is surface pixels. A host passes
+     its platform's unit through and applies its lines-per-detent setting (3 when it has none), so one wheel
+     notch is `dy = 360, unit = line`. `WheelAccum` converts a delta to a consumer's whole units (rows,
+     cells, pixels) and keeps the remainder.
+   - `Control.on_pointer_event: ?*const fn (*Control, PointerEvent, CapSet) bool` and
+     `Control.on_wheel: ?*const fn (*Control, WheelEvent) bool`, per instance like `on_key_edge`, so an
+     `Image` instance takes positions without a new control type. The existing `VTable.on_pointer` (the
+     click's fallback activation) is renamed `activate_at`.
+
+3. **`PointerRouter`** holds the hover target and recipient, the press target, the capture (recipient and
+   the buttons it took), the button mask and the last position. It is platform-free and allocator-free,
+   takes points already in the tree's unit, and is driven with the scene (`root`, `overlay`, `ring`, `caps`)
+   per call. `PixelSession` composes it as it composes `KeyEdges`; so do the terminal loops, the Win32
+   window and Enix's windowed presenter. Its input is
+   `PointerInput = move | down | up | wheel | leave | cancel`, each with position, buttons and mods;
+   `sample(pos, buttons, mods)` turns a button-mask sample into those, for hosts that deliver samples. It
+   answers `{ hit, hover_changed, consumed, captured }`: `consumed` tells a host to suppress its platform
+   default, `captured` to hold platform capture.
+
+4. **Routing.** The hit is the overlay stack top-down, then the root, as today.
+   - *Hover.* The hover recipient is the hit, or its nearest ancestor, with `on_pointer_event`. It gets
+     `enter`, then `move`s, then one `leave`; `sem_state.hovered` moves as before. After a consumed wheel,
+     and after a frame whose gate ran an arrange pass, the router re-resolves the hover at the last
+     position, so scrolled or relaid-out content never leaves a stale hover. This replaces dropping hover
+     on relayout.
+   - *Down.* Focus moves to the nearest ring member at or above the hit. The `down` is offered from the hit
+     outward to each `on_pointer_event`; the first to return true holds capture. With no taker the control
+     is the press target of the click gesture, unchanged.
+   - *Capture.* The capturing control receives every `move` and the `up` of each button it took, wherever
+     the pointer is; nothing else is hit-tested, hover is frozen, and no click runs. Capture ends when its
+     last button is released, after which the hover is re-resolved.
+   - *Wheel.* Offered from the hit outward to each `on_wheel`; a control returns false when nothing moved,
+     so a scroller at its limit hands the wheel to the one around it and finally to the host (the page
+     scrolls). Shift with no `dx` swaps the axes. A wheel during capture still goes to the hit.
+   - *One event, one channel.* A consumed `down` produces no click; an unconsumed one produces no pointer
+     events to that control beyond hover.
+
+5. **Pairing.** Every `enter` gets one `leave` and every consumed `down` one `up`, to the same control. The
+   router synthesizes them (`synthetic = true`, last known position) on `cancel`, on host focus loss, on
+   `resize`, a look or policy switch, `replaceRoot`, and `PixelSession.releaseInput()`. A synthetic `up`
+   means the gesture was taken away: a control that commits on release does not commit. A relayout does not
+   end capture (a SplitView drag relays out on every move); local coordinates are recomputed from
+   `shownRect` at each delivery. A program that rebuilds controls in place calls `releaseInput()` first,
+   which releases held keys and the pointer into the old controls; this is the generation rule Enix's
+   gesture learned, applied at the one place the program knows a rebuild is coming.
+
+6. **Caps.** A hook that does what a verb on the control's face does checks that verb's cap against the
+   `CapSet` it is handed and declines when unheld (a Slider drag is `set_value`). View state (a scroll
+   offset, a split ratio) is unchecked, as its keys already are. The click stays the one route through
+   `invokeAction`.
+
+7. **What the controls do.**
+   - `ScrollViewer`: `on_wheel` scrolls by lines times `line_h`, by pixels in the native look, by the
+     viewport less one line per page; the gutter thumb becomes draggable through `on_pointer_event`.
+   - `List`, `TableView`, `TreeView` (native look): `on_wheel` moves `scroll_top` by rows and never the
+     selection. Cursor-follow runs when the selection moves, not on every arrange (`List.arrangeFn`
+     re-follows today, which would snap a wheeled view back). In the cell look a List has no window of its
+     own and declines, so the enclosing ScrollViewer scrolls.
+   - `TextArea`, `Console`: `on_wheel` moves the scrollback by lines through the same anchor PgUp uses.
+   - `Slider`, `ScrollBar`: `down` sets the value from the position, `move` drags it.
+   - `SplitView`: its three public pointer methods become its `on_pointer_event`.
+   - `Image`: none built in. A program sets the hooks on its instance and maps a local point to a source
+     pixel with `Image.sourcePoint` (the inverse of the centred integer-scale blit).
+
+8. **Crossing each host.**
+   - *`PixelSession`.* `pointer` takes `PointerInput` in signed surface pixels and divides into cells in the
+     cell look (floor, so a negative pixel is a negative cell). `click` stays for a host whose toolkit made
+     the gesture.
+   - *Browser.* `prism_web_pointer(kind, x, y, button, buttons, mods)` and
+     `prism_web_wheel(x, y, dx, dy, unit, mods)`, ABI version 3. The page forwards only primary pointers,
+     keeps `setPointerCapture` on every down, maps `pointercancel` and `lostpointercapture` to `cancel`
+     (today `pointercancel` is a `leave`), scales a pixel-mode wheel by the canvas backing ratio, registers
+     `wheel` non-passive and prevents its default only when `consumed`.
+   - *C ABI.* Additive: `prism_tree_pointer_event(t, kind, x, y, button, buttons, mods, caps, n, &flags,
+     &hit)` with `int32_t` coordinates and check-converted tags, `prism_tree_pointer_wheel`, and
+     `prism_tree_release_input`. `prism_tree_pointer` (a click the host's toolkit made) and
+     `prism_tree_pointer_move` (hover only) remain; a host uses that pair or the stream, not both within a
+     gesture. `c-abi.md` §9d's argument for separate exports held while a move carried no buttons; a stream
+     that carries buttons and mods on every kind has one argument list.
+   - *Win32 native.* The top-level window and each owner-draw island feed a router held by the `Window`
+     from `WM_LBUTTONDOWN/UP` (and R, M), `WM_MOUSEMOVE`, `WM_MOUSEWHEEL`, `WM_MOUSEHWHEEL`,
+     `WM_MOUSELEAVE` and `WM_CAPTURECHANGED` (a `cancel`), calling `SetCapture` while the result says
+     `captured` or a press is pending. Today a `WM_LBUTTONDOWN` activates at once; it becomes the gesture.
+     `WHEEL_DELTA` fractions times `SPI_GETWHEELSCROLLLINES` are line units, `WHEEL_PAGESCROLL` a page.
+     Points pass through `win32_coords.zig`'s spaces. Native child widgets keep the OS's mouse, as they
+     keep its focus.
+   - *Desktop window* (`desktop-host.md`). Its shell's button, motion and wheel events, one to one.
+   - *Hosted terminal.* Opt-in (`RunOptions.mouse`), because mouse reporting takes the terminal's own text
+     selection: DECSET 1002 and 1006, `enix_term.Decoder` parsing `CSI < b ; x ; y M|m` into
+     `PointerInput` in cells, wheel buttons as one line-detent each. A terminal reports no motion without a
+     button, so there is no hover.
+     ([xterm control sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html))
+   - *Enix.* The freestanding terminal arm shares the decoder and gains nothing until its console reports a
+     mouse. The windowed presenter (Enix repository) feeds a `PointerRouter` through `sample`, sends
+     `cancel` on focus loss and on `WIN_EV_DROPPED`, and drops its `*prism.Control` instantiation of the
+     gesture; the generic `ClickGestureFor` stays for programs with no prism tree. Enix's window wire has no
+     wheel event; adding one is Enix's.
+
+**Rejected.**
+- **Hit-test a container's displaced children inside the container** (`TreeView`'s way, for all). Each
+  content-owning control would re-implement the descent, and `shownRect` would have no general answer.
+- **Arrange scrolled children where they are shown.** A scroll would be an arrange pass over the whole
+  child, and the banded scratch depends on the child's rects not moving.
+- **Convert every wheel to one unit at the host.** Pixels to 120ths of a line loses a touchpad's
+  single-pixel deltas at a 16-pixel line, and a host cannot convert a page without the target's viewport.
+- **A separate `cancel` phase.** `KeyEdge` already spells a taken-away release as a synthetic `up`.
+- **End capture on relayout**, as hover was dropped. A drag whose own effect is a layout change would end
+  itself.
+- **Pointer hooks in the vtable.** An `Image` would need a subclass to be an emulator's touch screen.
+- **A host-level pointer hook before the tree**, as key edges have. A key has no position, so a host hook is
+  the only way to take it globally; a pointer's target is found by hit test, and a program that wants the
+  whole surface sets the hook on its root.
+
+**Not designed here.** More than one pointer at a time (multi-touch, pinch); click counts; cursor shapes;
+drag and drop between controls; text selection by drag, which is a consumer of the hook.
+
+**Invariants.**
+- Every hit test and every on-screen placement goes through the shown geometry; an arranged rect is layout
+  state.
+- Every `enter` is followed by exactly one `leave`, and every consumed `down` by exactly one `up`, to the
+  same control.
+- One press enters the tree on one channel: pointer events to a capturing control, or the click gesture.
+- A wheel never changes a selection, and an unconsumed wheel is the host's.
+- The router compares its targets and delivers only to controls the program has not released.
+
+**Paired proofs a build needs.**
+- A scrolled ScrollViewer and a scrolled native List: the hit at a shown row is that row, and a point in the
+  gutter or frame hits the container. Sabotage: ignore `content_view` in the descent.
+- `shownRect` of a TextInput inside a scrolled viewer equals where its pixels are (a painted-pixel probe),
+  and is null once scrolled out. Sabotage: return `rect`.
+- A wheel over nested viewers scrolls the inner until its limit, then the outer; at both limits the result
+  is not `consumed`. Sabotage: always return true.
+- Three 40-unit line deltas scroll one row on the third (`WheelAccum`). Sabotage: drop the remainder.
+- A Slider `down`, a `move` outside the surface (negative coordinates), an `up`: the value follows and no
+  click runs; the same press on a Button runs its click once.
+- `hostFocus(false)` mid-drag delivers one synthetic `up`, and a later real `up` delivers nothing.
+  Sabotage: skip the release.
+- A SplitView drag across a relayout keeps capture and the ratio follows.
+- A wheeled List keeps its view across an arrange pass while the selection is unchanged.
+- A consumed wheel re-resolves the hover to the control now under the stationary pointer.
+- Harness: a `wheel` listener call is `preventDefault`ed exactly when consumed, and `pointercancel` after a
+  consumed down leaves no capture.
+- C ABI: an out-of-range kind or button is `PRISM_ERR_ARG` and delivers nothing.

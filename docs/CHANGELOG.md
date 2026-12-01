@@ -10,6 +10,20 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **Designed, not built: the pointer remainder, a desktop window host, and the accessibility mirror**
+  (01M8QEP4FK, 01M8QEP4H, 01M8QEP4GM). Three `[candidate]` docs. `pointer-model.md`: shown geometry
+  (`VTable.content_view`, `core.shownRect`), a `PointerRouter` every host composes, per-instance
+  `on_pointer_event` and `on_wheel`, capture with the key edges' pairing rule, a wheel delta that keeps its
+  unit, and the crossing of each host. `desktop-host.md`: a platform-free `DesktopApp` behind a narrow
+  `Shell`, entered through `Mode.window`; the first shell (SDL3 recommended, opt-in at build) and the first
+  platform are open decisions for Scott. `accessibility-web.md`: a `SemanticMirror` stream with rects and
+  per-generation keys, compared by hash each painted frame, applied by `prism_web.js` to positioned DOM
+  elements; activation through `invokeAction`, the `FocusRing` the one focus authority, a `Role` by
+  `WidgetKind` to ARIA table. Found while designing, reproduced with a throwaway test: `hitTest` inside a
+  scrolled `ScrollViewer` resolves the control at the content-space point, not the one shown (a viewer at
+  y = 5 scrolled by 3 answers row 5 where row 3 is shown), so hover and click are wrong there today.
+  `rendering-projections.md`, `c-abi.md` §9d and the README point at the new docs.
+
 - **Review fixes, review of 434e50c..1e9eb83.** `WebApp.resize` no longer traps on a huge page-supplied
   `dpr_milli` (the scale rounding is done in u64 and clamped; a test resizes with `maxInt(u32)`).
   `runEnixTerminal` keeps waiting for a UTF-8 sequence's continuations across idle reads (`C3, idle, A9` is

@@ -4,7 +4,9 @@
 native-widget dual-mode arc (Projection 2) are shipped; native OS-hosted widgets (Projection 3) are built
 for win32 (`src/backends/win32.zig` — USER32/comctl32; AppKit/GTK unexplored), with the remaining
 control-mapping gaps tracked under Enix arc 01KW18; the native projection's overlay contract (§3a) is
-`[candidate]`. The pixel hosts section (the stepped session and the browser host) is `[candidate]`. Companion to the toolkit thesis in
+`[candidate]`. The pixel hosts section (the stepped session and the browser host) is `[candidate]`; its
+continuations are `pointer-model.md` (wheel, capture, pointer events to a control), `desktop-host.md` (a
+desktop window host) and `accessibility-web.md` (the semantic face's browser binding). Companion to the toolkit thesis in
 Enix's `semantic-ui.md`. Red-teamed 2026-06-19 (record at the end); the body below is the
 post-red-team version.
 
@@ -384,7 +386,8 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    focuses it when it is in the ring (`FocusRing.focus`); an `up` over the same target runs `click`, the
    one cap-checked route (`OverlayLayer.pointerDown`, then the root) under the session's human-input
    caps. A release elsewhere runs nothing. A relayout drops both targets, as the seam's hover already
-   was. A host whose own toolkit already made the gesture calls `click` directly.
+   was. A host whose own toolkit already made the gesture calls `click` directly. Wheel, capture, pointer
+   events delivered to a control and hit-testing through scrolled content are `pointer-model.md`.
 
 7. **`Image` shows pixels.** An `Image` holds an optional borrowed source: `0x00RRGGBB` words, the
    surface's own format, so no conversion is needed. `bindPixels(comptime w, comptime h, *const [w * h]u32)`
@@ -417,7 +420,8 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      `_key_code` hands the page the DOM `code` string of each `Key` from a table that cannot compile
      with a key missing, so the page builds its map from the module it loaded and no second list exists
      to drift. `_semantic` hands out the `SemanticWire` bytes, so a page-side reader (a test, an agent,
-     an accessibility mirror) reads the structured projection. No export may be entered while another
+     an accessibility mirror) reads the structured projection; the mirror itself, with its own stream, is
+     `accessibility-web.md`. No export may be entered while another
      is on the stack. A result wider than a scalar is a descriptor of `u32`s in the module's memory, valid
      until the next export (`_pixels` `{ ptr, w, h }`, `_text_anchor`, `_focus_rect` and `_damage` `{ x, y, w, h }`, `_key_code` and
      `_semantic` `{ ptr, len }`).
@@ -784,9 +788,9 @@ the embedded asset, and kerned proportional advance are built (CHANGELOG 2026-07
   routing (`pointerDown` → `invokeAction`) and hover (`pointerMove`); `render/overlay.zig` extends both
   over the z-stack; `PixelSession` remembers the hover and press targets and makes the click a
   press-then-release gesture ("Pixel hosts" item 6); the C ABI hands a host both halves
-  (`prism_tree_pointer` / `prism_tree_pointer_move`, `c-abi.md` §9c/§9d). Still absent: capture and
-  drag, a wheel/scroll event, pointer events delivered to a control, and enter/leave beyond the single
-  `hovered` bit (01M8NKJFZ).
+  (`prism_tree_pointer` / `prism_tree_pointer_move`, `c-abi.md` §9c/§9d). Designed and not built
+  (`pointer-model.md`): capture and drag, a wheel event, pointer events delivered to a control with
+  enter/leave, and hit-testing through a scrolled container, which resolves the wrong control today.
 - **Time reaches a program only on the tick** ("Pixel hosts" item 3). `FrameClock` counts ticks, so a
   transition's wall duration follows its host's tick cadence.
 - **Multi-window / multi-surface** — the stack assumes one root/`Surface`; Enix display-server + "agents
