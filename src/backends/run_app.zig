@@ -118,7 +118,7 @@ pub const Options = struct {
     /// Per-iteration app hook for the `terminal` and `native` loops (socket drains, keepalive cadences —
     /// see `prism_terminal.RunOptions.on_tick`, whose contract this forwards; native fires it from the
     /// sync timer's WM_TIMER before the dirty-control push).
-    on_tick: ?*const fn (?*anyopaque) void = null,
+    on_tick: ?*const fn (ctx: ?*anyopaque, tick: prism.Tick) void = null,
     tick_ctx: ?*anyopaque = null,
     /// Host-first key hook for `terminal` mode, forwarded verbatim to `terminal.RunOptions.on_key`/
     /// `key_ctx` (the C ABI's `raw_arrows` rides this — cabi.zig installs its own hook here). `null`
@@ -312,7 +312,7 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
     var idle_reads: u32 = 0;
 
     while (true) {
-        if (opts.on_tick) |tick| tick(opts.tick_ctx);
+        if (opts.on_tick) |tick| tick(opts.tick_ctx, .{ .now = et_opts.io.now(et_opts.io.ctx) });
         // RISK-1 (review batch 2, 01M0VHVAT): `presentDiff` requires `back` to already hold a fully
         // rendered frame (enix_term.zig's own doc on `presentDiff`) — but the gate only
         // memsets+renders `back` when the tree is DIRTY; on an idle frame it returns false and leaves
@@ -589,12 +589,12 @@ fn runNative(root: *prism.Control, opts: Options) !void {
         // outlives the whole `pumpUntilClosed` call.
         const Wrap = struct {
             win: *win32.Window,
-            user_tick: ?*const fn (?*anyopaque) void,
+            user_tick: ?*const fn (?*anyopaque, prism.Tick) void,
             user_ctx: ?*anyopaque,
             quit: *const bool,
-            fn tick(ctx: ?*anyopaque) void {
+            fn tick(ctx: ?*anyopaque, tk: prism.Tick) void {
                 const self: *@This() = @ptrCast(@alignCast(ctx.?));
-                if (self.user_tick) |t| t(self.user_ctx);
+                if (self.user_tick) |t| t(self.user_ctx, tk);
                 if (self.quit.*) self.win.close();
             }
         };
@@ -717,7 +717,7 @@ test "renderToPixelSurface: PixelSession's cell look is byte-identical to it for
     });
     defer sess.deinit();
     try sess.resize(80, 24, 0);
-    try testing.expectEqual(prism.PixelSession.FrameResult.painted, sess.frame(0));
+    try testing.expectEqual(prism.PixelSession.FrameResult.painted, sess.frame(prism.Instant.fromMicros(0)));
     try testing.expectEqualSlices(u32, want.pixels, sess.pixels());
 }
 
@@ -811,6 +811,11 @@ test "enixRouteKey: table — Escape-only quit ('q' is an ordinary printable now
     try testing.expectEqual(@as(u32, 0), route_key_hits);
 }
 
+/// The fixtures' clock: constant, so a test that does not care about time sees none pass.
+fn zeroNow(_: ?*anyopaque) prism.Instant {
+    return prism.Instant.fromMicros(0);
+}
+
 /// A scripted, non-blocking `prism.enix_term.Io`: `readByte` walks `script` one byte at a time and,
 /// once exhausted, reports `.quit` — NOT `.idle` forever (01M0TM9H8, the 2026-08-25 hang). A scripted
 /// test whose bytes run out has nothing more to say, EVER, exactly like a closed pipe reporting EOF —
@@ -896,7 +901,7 @@ const AlwaysIdleIo = struct {
 // the thing that actually proves a present happened; the two together pin both "how many times did the
 // loop turn" and "did each turn really present".
 var iter_count: u32 = 0;
-fn countIter(_: ?*anyopaque) void {
+fn countIter(_: ?*anyopaque, _: prism.Tick) void {
     iter_count += 1;
 }
 
@@ -933,7 +938,7 @@ test "runEnixTerminal (fake Io, raw_arrows=false): a plain key + a byte-by-byte 
         .focus_items = &kids,
         .on_tick = countIter,
         .enix_terminal = .{
-            .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte },
+            .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte, .now = zeroNow },
             .front = &front,
             .back = &back,
             .force_full = &force_full,
@@ -993,7 +998,7 @@ test "runEnixTerminal (fake Io, raw_arrows=true): the same arrow byte sequence r
         .on_tick = countIter,
         .enix_raw_arrows = true,
         .enix_terminal = .{
-            .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte },
+            .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte, .now = zeroNow },
             .front = &front,
             .back = &back,
             .force_full = &force_full,
@@ -1044,7 +1049,7 @@ test "runEnixTerminal (fake Io): a lone Escape at an exhausted script quits via 
         .focus_items = &kids,
         .on_tick = countIter,
         .enix_terminal = .{
-            .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte },
+            .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte, .now = zeroNow },
             .front = &front,
             .back = &back,
             .force_full = &force_full,
@@ -1092,7 +1097,7 @@ test "runEnixTerminal (ScriptedIo): a lone Escape resolves via Decoder.flush on 
         .focus_items = &kids,
         .on_tick = countIter,
         .enix_terminal = .{
-            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte },
+            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte, .now = zeroNow },
             .front = &front,
             .back = &back,
             .force_full = &force_full,
@@ -1139,7 +1144,7 @@ test "runEnixTerminal (RISK-1): an idle prompt does not re-present after the fir
         .focus_items = &kids,
         .on_tick = countIter,
         .enix_terminal = .{
-            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte },
+            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte, .now = zeroNow },
             .front = &front,
             .back = &back,
             .force_full = &force_full,
@@ -1163,7 +1168,7 @@ test "runEnixTerminal (RISK-1): an idle prompt does not re-present after the fir
 // tree otherwise completely idle (no key ever arrives that turn, nothing else invalidates anything).
 var reamr_ff_target: ?*bool = null;
 var reamr_ff_on_iter: u32 = 0;
-fn reamrForceFullOnTick(_: ?*anyopaque) void {
+fn reamrForceFullOnTick(_: ?*anyopaque, _: prism.Tick) void {
     iter_count += 1;
     if (iter_count == reamr_ff_on_iter) {
         if (reamr_ff_target) |p| p.* = true;
@@ -1207,7 +1212,7 @@ test "runEnixTerminal: a force_full re-arm on an otherwise-idle turn still repai
         .focus_items = &kids,
         .on_tick = reamrForceFullOnTick,
         .enix_terminal = .{
-            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte },
+            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte, .now = zeroNow },
             .front = &front,
             .back = &back,
             .force_full = &force_full,
@@ -1249,7 +1254,7 @@ test "runEnixTerminal: an Io that idles forever fails LOUD via error.EnixTermina
         .height = h,
         .max_idle_reads = 8, // small: this test must be FAST, not merely bounded
         .enix_terminal = .{
-            .io = .{ .ctx = null, .write = AlwaysIdleIo.write, .readByte = AlwaysIdleIo.readByte },
+            .io = .{ .ctx = null, .write = AlwaysIdleIo.write, .readByte = AlwaysIdleIo.readByte, .now = zeroNow },
             .front = &front,
             .back = &back,
             .force_full = &force_full,
@@ -1290,7 +1295,7 @@ test "runEnixTerminal composites a pushed overlay over the base render, not just
         .height = h,
         .overlay = &layer,
         .enix_terminal = .{
-            .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte },
+            .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte, .now = zeroNow },
             .front = &front,
             .back = &back,
             .force_full = &force_full,
@@ -1352,7 +1357,7 @@ test "runEnixTerminal: the topmost overlay's on_key gets first crack at every ke
         .height = h,
         .overlay = &layer,
         .enix_terminal = .{
-            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte },
+            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte, .now = zeroNow },
             .front = &front,
             .back = &back,
             .force_full = &force_full,
@@ -1421,7 +1426,7 @@ test "runEnixTerminal: Escape with a ContextMenu open CLOSES THE MENU and the ap
         .focus_items = &focus,
         .overlay = &layer,
         .enix_terminal = .{
-            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte },
+            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte, .now = zeroNow },
             .front = &front,
             .back = &back,
             .force_full = &force_full,
@@ -1505,7 +1510,7 @@ test "runEnixTerminal: returns error.EnixTerminalGeometryMismatch when opts.widt
         .width = w + 1, // deliberately mismatched against back.w
         .height = h,
         .enix_terminal = .{
-            .io = .{ .ctx = null, .write = FakeIo.write, .readByte = FakeIo.readByte },
+            .io = .{ .ctx = null, .write = FakeIo.write, .readByte = FakeIo.readByte, .now = zeroNow },
             .front = &front,
             .back = &back,
             .force_full = &force_full,
@@ -1535,7 +1540,7 @@ test "runEnixTerminal: returns error.EnixTerminalGeometryMismatch when front and
         .width = w, // agrees with back.w/back.h...
         .height = h,
         .enix_terminal = .{
-            .io = .{ .ctx = null, .write = FakeIo.write, .readByte = FakeIo.readByte },
+            .io = .{ .ctx = null, .write = FakeIo.write, .readByte = FakeIo.readByte, .now = zeroNow },
             .front = &front, // ...but NOT with front.w
             .back = &back,
             .force_full = &force_full,
@@ -1692,4 +1697,104 @@ test "cell+fb integration: same tree produces same cell layout across two render
             try testing.expectEqual(s1.at(col, row).fg, s2.at(col, row).fg);
         }
     }
+}
+
+// Frame time (01M8QEP4AV): the tick's `now` is the caller-supplied `Io.now`, read once per iteration.
+const ClockedIo = struct {
+    readings: []const u64,
+    plan: []const prism.enix_term.ReadOutcome,
+    reads: usize = 0,
+    idx: usize = 0,
+    /// `idx` (how many reads had happened) at each `write`: a write with idx N happened in iteration N+1.
+    writes_at: [8]usize = undefined,
+    writes: usize = 0,
+
+    fn now(ctx: ?*anyopaque) prism.Instant {
+        const self: *ClockedIo = @ptrCast(@alignCast(ctx.?));
+        const v = self.readings[@min(self.reads, self.readings.len - 1)];
+        self.reads += 1;
+        return prism.Instant.fromMicros(v);
+    }
+    fn readByte(ctx: ?*anyopaque) prism.enix_term.ReadOutcome {
+        const self: *ClockedIo = @ptrCast(@alignCast(ctx.?));
+        const o = self.plan[self.idx];
+        self.idx += 1;
+        return o;
+    }
+    fn write(ctx: ?*anyopaque, _: []const u8) void {
+        const self: *ClockedIo = @ptrCast(@alignCast(ctx.?));
+        if (self.writes < self.writes_at.len) self.writes_at[self.writes] = self.idx;
+        self.writes += 1;
+    }
+};
+
+var tick_prev: ?prism.Instant = null;
+var tick_count: u32 = 0;
+var tick_since_us: u64 = 0;
+var tick_text: ?*prism.TextBlock = null;
+
+fn recordSince(_: ?*anyopaque, tk: prism.Tick) void {
+    tick_count += 1;
+    if (tick_prev) |p| {
+        if (tick_count == 2) tick_since_us = tk.now.since(p).us();
+    }
+    tick_prev = tk.now;
+    if (tick_count == 2) {
+        if (tick_text) |t| {
+            t.text = "changed";
+            t.control.invalidate(.visual);
+        }
+    }
+}
+
+fn runClocked(readings: []const u64, plan: []const prism.enix_term.ReadOutcome, io: *ClockedIo) !void {
+    var tb = prism.TextBlock.init("x");
+    tick_text = &tb;
+    defer tick_text = null;
+    var front = try prism.Surface.init(testing.allocator, 10, 3);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, 10, 3);
+    defer back.deinit(testing.allocator);
+    io.* = .{ .readings = readings, .plan = plan };
+    var force_full: bool = true;
+    tick_prev = null;
+    tick_count = 0;
+    tick_since_us = 0;
+    try runEnixTerminal(&tb.control, .{
+        .width = 10,
+        .height = 3,
+        .on_tick = recordSince,
+        .enix_terminal = .{
+            .io = .{ .ctx = io, .write = ClockedIo.write, .readByte = ClockedIo.readByte, .now = ClockedIo.now },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    });
+}
+
+test "runEnixTerminal: the tick's now is the Io clock, and two ticks 150 us apart differ by 150" {
+    var io: ClockedIo = undefined;
+    try runClocked(&.{ 100, 250 }, &.{ .idle, .quit }, &io);
+    try testing.expectEqual(@as(u32, 2), tick_count);
+    try testing.expectEqual(@as(u64, 150), tick_since_us);
+}
+
+test "runEnixTerminal: a constant clock gives a zero since" {
+    var io: ClockedIo = undefined;
+    try runClocked(&.{100}, &.{ .idle, .quit }, &io);
+    try testing.expectEqual(@as(u32, 2), tick_count);
+    try testing.expectEqual(@as(u64, 0), tick_since_us);
+}
+
+test "runEnixTerminal: a tick that dirties a control is painted on the same iteration" {
+    var io: ClockedIo = undefined;
+    try runClocked(&.{ 100, 250 }, &.{ .idle, .quit }, &io);
+    // Writes at idx 0 are the first frame (iteration 1); the tick-dirtied repaint is iteration 2, whose
+    // `readByte` has not yet run, so it is stamped idx 1.
+    var saw_second = false;
+    for (io.writes_at[0..@min(io.writes, io.writes_at.len)]) |at| {
+        if (at == 1) saw_second = true;
+    }
+    try testing.expect(saw_second);
 }

@@ -21,6 +21,13 @@ pub const Terminal = switch (builtin.os.tag) {
     else => @import("term_posix.zig").Terminal, // linux, macos, *bsd
 };
 
+/// The OS monotonic clock as a frame `Instant` (hosted backends read it themselves).
+fn hostNow() prism.Instant {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const us = std.Io.Timestamp.now(io, .awake).toMicroseconds();
+    return prism.Instant.fromMicros(@intCast(@max(us, 0)));
+}
+
 /// Options for `runOpts` — everything `run` defaults.
 pub const RunOptions = struct {
     /// Called once per loop iteration (bounded by `readByte`'s ~100 ms poll window): the app's
@@ -28,7 +35,7 @@ pub const RunOptions = struct {
     /// (append/invalidate) marks the next frame dirty exactly like a key would, so whatever the
     /// tick produced paints on the following iteration with no extra plumbing. The first networked
     /// consumer is commlink (the Enix repo's cross-platform chat tester).
-    on_tick: ?*const fn (ctx: ?*anyopaque) void = null,
+    on_tick: ?*const fn (ctx: ?*anyopaque, tick: prism.Tick) void = null,
     tick_ctx: ?*anyopaque = null,
     /// Raw bytes that quit the loop. The default keeps `run`'s historical `q`/Ctrl-C; an app whose
     /// input line must be able to TYPE `q` (a chat, an editor) narrows this to Ctrl-C alone. A lone
@@ -126,7 +133,7 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
         // this right) — a tick that itself calls `prism_tree_request_quit` (an app's own "Exit" firing
         // from the tick pump) then ends the loop on the SAME iteration instead of blocking on one more
         // `readByte` first.
-        if (opts.on_tick) |tick| tick(opts.tick_ctx);
+        if (opts.on_tick) |tick| tick(opts.tick_ctx, .{ .now = hostNow() });
         if (opts.quit_requested) |qr| if (qr.*) break;
         term.querySize();
         if (term.w != last_w or term.h != last_h) {

@@ -10,6 +10,19 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **The tick carries frame time** (01M8QEP4AV). `on_tick` is now `fn (ctx: ?*anyopaque, tick: Tick) void`
+  on every host: `run_app.Options`, `terminal.RunOptions`, `win32.Window` and `PixelSession.Config`; an
+  un-migrated call site is a compile error. `core/time.zig` (`prism.Tick`, `Instant`, `Duration`): an
+  `Instant` is an opaque monotonic microsecond count from an unspecified origin, minted only by
+  `Instant.fromMicros`; `since` saturates at zero and `Duration` reads out by `us()`/`ms()`. The hosted
+  terminal and Win32 read the OS monotonic clock themselves; `enix_term.Io` gains a required `now` beside
+  `write`/`readByte`, so a freestanding caller that omits it does not compile; `PixelSession.frame` takes
+  an `Instant` and hands it to the tick. The C ABI keeps `void(*)(void*)`: its trampoline drops the tick,
+  and the C pixel seam passes a zero `Instant` (it sets no tick). `zig build probe-tick-time` (part of
+  `test`) compiles `probes/tick_*.zig` expecting the u64, arithmetic and old-signature diagnostics plus the
+  positive `since` form. Enix-side call sites (`prismsh`, `prismtui`, commlink) wire `Io.now` to their
+  monotonic time syscall in the Enix repository.
+
 - **`Image` shows an app-owned pixel buffer** (01M8QEP4A). `Image.bindPixels(comptime w, comptime h,
   *const [w*h]u32)` makes a mis-sized buffer a compile error (zero extent is a `@compileError`);
   `bindPixelSlice` returns `error.BadGeometry`; `clearPixels` restores the placeholder. Pixel paint

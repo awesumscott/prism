@@ -48,7 +48,7 @@ pub const PixelSession = struct {
         overlay: ?*OverlayLayer = null,
         /// The capabilities a human at this surface holds: what `pointer` clicks run under.
         caps: core.CapSet = .{},
-        on_tick: ?*const fn (ctx: ?*anyopaque) void = null,
+        on_tick: ?*const fn (ctx: ?*anyopaque, tick: core.Tick) void = null,
         tick_ctx: ?*anyopaque = null,
         /// A caller-owned flag read after the tick, in the same `frame`.
         quit_requested: ?*const bool = null,
@@ -169,10 +169,9 @@ pub const PixelSession = struct {
     }
 
     /// One frame: the app's tick, the quit check, the gate, the paint. `now` is the host's monotonic
-    /// frame time; the tick does not carry it yet.
-    pub fn frame(self: *PixelSession, now: u64) FrameResult {
-        _ = now;
-        if (self.cfg.on_tick) |tick| tick(self.cfg.tick_ctx);
+    /// frame time, handed to the tick.
+    pub fn frame(self: *PixelSession, now: core.Instant) FrameResult {
+        if (self.cfg.on_tick) |tick| tick(self.cfg.tick_ctx, .{ .now = now });
         if (self.cfg.quit_requested) |qr| if (qr.*) return .quit;
         if (self.cells == null) return .idle;
         if (!self.gate.begin(self.area(), self.force)) return .idle;
@@ -383,16 +382,16 @@ test "PixelSession: a dirty tree paints, an idle frame leaves the buffer byte-id
     var sess = try PixelSession.init(testing.allocator, &btn.control, .{});
     defer sess.deinit();
     try sess.resize(120, 40, 0);
-    try testing.expectEqual(PixelSession.FrameResult.painted, sess.frame(0));
+    try testing.expectEqual(PixelSession.FrameResult.painted, sess.frame(core.Instant.fromMicros(0)));
     // The button fills the surface: its face is not the background.
     try testing.expect(inked(sess, 0, 0, 120, 40));
     const snap = try testing.allocator.dupe(u32, sess.pixels());
     defer testing.allocator.free(snap);
-    try testing.expectEqual(PixelSession.FrameResult.idle, sess.frame(1));
+    try testing.expectEqual(PixelSession.FrameResult.idle, sess.frame(core.Instant.fromMicros(1)));
     try testing.expectEqualSlices(u32, snap, sess.pixels());
     // A real change repaints.
     btn.control.invalidate(.visual);
-    try testing.expectEqual(PixelSession.FrameResult.painted, sess.frame(2));
+    try testing.expectEqual(PixelSession.FrameResult.painted, sess.frame(core.Instant.fromMicros(2)));
 }
 
 test "PixelSession: an overlay push that does not dirty the root paints; no push is idle" {
@@ -402,14 +401,14 @@ test "PixelSession: an overlay push that does not dirty the root paints; no push
     var sess = try PixelSession.init(testing.allocator, &tb.control, .{ .overlay = &layer });
     defer sess.deinit();
     try sess.resize(160, 80, 0);
-    try testing.expectEqual(PixelSession.FrameResult.painted, sess.frame(0));
-    try testing.expectEqual(PixelSession.FrameResult.idle, sess.frame(1));
+    try testing.expectEqual(PixelSession.FrameResult.painted, sess.frame(core.Instant.fromMicros(0)));
+    try testing.expectEqual(PixelSession.FrameResult.idle, sess.frame(core.Instant.fromMicros(1)));
     // Entry rect in PIXELS (the native look).
     _ = try layer.push(&entry.control, .{ .x = 80, .y = 40, .w = 64, .h = 32 }, null);
     try testing.expect(!tb.control.needs_render); // the root was not dirtied
-    try testing.expectEqual(PixelSession.FrameResult.painted, sess.frame(2));
+    try testing.expectEqual(PixelSession.FrameResult.painted, sess.frame(core.Instant.fromMicros(2)));
     try testing.expect(inked(sess, 80, 40, 64, 32)); // the entry's pixels are present
-    try testing.expectEqual(PixelSession.FrameResult.idle, sess.frame(3));
+    try testing.expectEqual(PixelSession.FrameResult.idle, sess.frame(core.Instant.fromMicros(3)));
 }
 
 test "PixelSession: the two looks differ, and the cell look is the CellAdapter flush of the cell render" {
@@ -426,8 +425,8 @@ test "PixelSession: the two looks differ, and the cell look is the CellAdapter f
     try testing.expectEqual(ps_mod.Backend.cell, cell.look);
     try native.resize(160, 96, 0);
     try cell.resize(160, 96, 0);
-    _ = native.frame(0);
-    _ = cell.frame(0);
+    _ = native.frame(core.Instant.fromMicros(0));
+    _ = cell.frame(core.Instant.fromMicros(0));
     try testing.expect(!std.mem.eql(u32, native.pixels(), cell.pixels()));
 
     // The cell look equals the plain cell render + CellAdapter flush of the same tree (the path
@@ -445,7 +444,7 @@ test "PixelSession: the two looks differ, and the cell look is the CellAdapter f
     defer s.deinit();
     try testing.expectEqual(ps_mod.Backend.cell, s.look); // a cell theme resolves cell
     try s.resize(160, 96, 0);
-    try testing.expectEqual(PixelSession.FrameResult.painted, s.frame(0));
+    try testing.expectEqual(PixelSession.FrameResult.painted, s.frame(core.Instant.fromMicros(0)));
 
     var surf = try core.Surface.init(testing.allocator, 20, 12);
     defer surf.deinit(testing.allocator);
@@ -468,7 +467,7 @@ test "PixelSession: in the cell look a click at a button's cell centre invokes i
     defer sess.deinit();
     try testing.expectEqual(ps_mod.Backend.cell, sess.look);
     try sess.resize(160, 96, 0);
-    _ = sess.frame(0);
+    _ = sess.frame(core.Instant.fromMicros(0));
     const cw: u32 = sess.metrics.font.cell_w;
     const ch: u32 = sess.metrics.line_height;
     const r = b.control.rect; // cells
@@ -495,7 +494,7 @@ test "PixelSession: a click gesture fires on up over the down target only, and d
     var sess = try PixelSession.init(testing.allocator, &panel.control, .{ .ring = &ring });
     defer sess.deinit();
     try sess.resize(200, 120, 0);
-    _ = sess.frame(0);
+    _ = sess.frame(core.Instant.fromMicros(0));
     const ra = a.control.rect;
     const rb = b.control.rect;
     const pa = PixelSession.Point{ .x = ra.x + ra.w / 2, .y = ra.y + ra.h / 2 };
@@ -527,7 +526,7 @@ test "PixelSession: a click gesture fires on up over the down target only, and d
 }
 
 var tick_quit: bool = false;
-fn tickSetsQuit(_: ?*anyopaque) void {
+fn tickSetsQuit(_: ?*anyopaque, _: core.Tick) void {
     tick_quit = true;
 }
 
@@ -537,6 +536,6 @@ test "PixelSession: quit set inside the tick returns .quit from the same frame a
     var sess = try PixelSession.init(testing.allocator, &tb.control, .{ .on_tick = tickSetsQuit, .quit_requested = &tick_quit });
     defer sess.deinit();
     try sess.resize(40, 20, 0);
-    try testing.expectEqual(PixelSession.FrameResult.quit, sess.frame(0));
+    try testing.expectEqual(PixelSession.FrameResult.quit, sess.frame(core.Instant.fromMicros(0)));
     for (sess.pixels()) |p| try testing.expectEqual(@as(u32, 0), p); // nothing was painted
 }

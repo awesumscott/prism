@@ -15,6 +15,11 @@ pub const MAX_CLUSTER_BYTES = cell.MAX_CLUSTER_BYTES;
 
 pub const Surface = @import("surface.zig").Surface;
 
+const time = @import("time.zig");
+pub const Instant = time.Instant;
+pub const Duration = time.Duration;
+pub const Tick = time.Tick;
+
 const theme = @import("theme.zig");
 pub const Theme = theme.Theme;
 pub const ColorToken = theme.ColorToken;
@@ -69,6 +74,7 @@ pub const LayoutContext = layout.LayoutContext;
 
 test {
     _ = @import("surface.zig");
+    _ = time;
     _ = @import("control.zig");
     _ = @import("buf.zig");
     _ = @import("theme.zig");

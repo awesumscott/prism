@@ -47,6 +47,9 @@ pub const Io = struct {
     ctx: ?*anyopaque = null,
     write: *const fn (ctx: ?*anyopaque, bytes: []const u8) void,
     readByte: *const fn (ctx: ?*anyopaque) ReadOutcome,
+    /// The caller's monotonic clock, required: a freestanding host has none of its own, so the tick's
+    /// `now` comes from here (an Enix app wires its monotonic time syscall). Read once per loop iteration.
+    now: *const fn (ctx: ?*anyopaque) core.Instant,
 };
 
 /// A non-blocking read's outcome. `.byte` is ordinary input. `.idle` is the historical `null`
@@ -280,6 +283,9 @@ const Cap = struct {
     fn noByte(_: ?*anyopaque) ReadOutcome {
         return .idle;
     }
+    fn now(_: ?*anyopaque) core.Instant {
+        return core.Instant.fromMicros(0);
+    }
     fn slice(self: *const Cap) []const u8 {
         return self.buf[0..self.len];
     }
@@ -294,7 +300,7 @@ test "present: first frame clears + emits the full delta; second frame emits onl
     defer back.deinit(alloc);
 
     var cap = Cap{};
-    const io = Io{ .ctx = &cap, .write = Cap.write, .readByte = Cap.noByte };
+    const io = Io{ .ctx = &cap, .write = Cap.write, .readByte = Cap.noByte, .now = Cap.now };
 
     // A single TextBlock "hi" as the root.
     var tb = controls.TextBlock.init("hi");

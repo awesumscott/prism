@@ -12,6 +12,13 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const prism = @import("prism");
+
+/// The OS monotonic clock as a frame `Instant`.
+fn hostNow() prism.Instant {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const us = std.Io.Timestamp.now(io, .awake).toMicroseconds();
+    return prism.Instant.fromMicros(@intCast(@max(us, 0)));
+}
 // Platform-free theme helpers (extracted so their tests run on the host under `zig build test`).
 const win32_theme = @import("win32_theme.zig");
 // Platform-free Tooltip TTM_*/TOOLINFOW helpers (same extraction reason — see its module doc for the
@@ -1945,7 +1952,7 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             // any model changes (Signal-driven dirty controls, incl. the hook's own) to the HWNDs.
             if (wparam == SYNC_TIMER_ID) {
                 if (windowFromHwnd(hwnd)) |w| {
-                    if (w.on_tick) |tick| tick(w.tick_ctx);
+                    if (w.on_tick) |tick| tick(w.tick_ctx, .{ .now = hostNow() });
                     w.sync();
                 }
                 return 0;
@@ -2731,7 +2738,7 @@ pub const Window = struct {
     pending_high_surrogate: u16 = 0,
     // Per-tick app hook, fired from the sync timer BEFORE `sync()` so its model changes are pushed the same tick (the native
     // analog of `prism_terminal.RunOptions.on_tick`; a networked app drains sockets / runs keepalives here).
-    on_tick: ?*const fn (?*anyopaque) void = null,
+    on_tick: ?*const fn (ctx: ?*anyopaque, tick: prism.Tick) void = null,
     tick_ctx: ?*anyopaque = null,
 
     // ── The overlay reconcile (rendering-projections.md §3a) ──────────────────────────────────────────

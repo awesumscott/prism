@@ -281,6 +281,27 @@ pub fn build(b: *std.Build) void {
         probe_step.dependOn(&probe_obj.step);
     }
     test_step.dependOn(probe_step);
+    // Inviolability probes for the tick's frame time: `Instant` is not an integer, and the old
+    // `fn (?*anyopaque) void` tick no longer fits `Options.on_tick`; the `since` form compiles.
+    const tick_probe_step = b.step("probe-tick-time", "Tick/Instant compile-fail probes (no u64, no arithmetic, old on_tick signature) + positive probe");
+    const tick_probes = [_]struct { file: []const u8, expect: ?[]const u8 }{
+        .{ .file = "probes/tick_now_u64.zig", .expect = "expected type 'u64', found 'core.time.Instant'" },
+        .{ .file = "probes/tick_now_arith.zig", .expect = "incompatible types: 'core.time.Instant' and 'comptime_int'" },
+        .{ .file = "probes/tick_old_fn.zig", .expect = "expected type '*const fn (?*anyopaque, core.time.Tick) void', found '*const fn (?*anyopaque) void'" },
+        .{ .file = "probes/tick_since_ok.zig", .expect = null },
+    };
+    for (tick_probes) |p| {
+        const probe_mod = b.createModule(.{
+            .root_source_file = b.path(p.file),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{ .{ .name = "prism", .module = prism }, .{ .name = "prism_app", .module = prism_app } },
+        });
+        const probe_obj = b.addObject(.{ .name = "probe-tick-time", .root_module = probe_mod });
+        if (p.expect) |text| probe_obj.expect_errors = .{ .contains = text };
+        tick_probe_step.dependOn(&probe_obj.step);
+    }
+    test_step.dependOn(tick_probe_step);
     test_step.dependOn(cabi_check_step); // c-abi.md §12: generated.zig/prism_c.h/NativeMethods.Generated.cs must match spec.zig
     // The platform-free win32 theme helpers (colorToGdiRgb / themedButtonColors / themedItemColors).
     // Extracted from win32.zig (which is @compileError-guarded Windows-only) so their host-unit

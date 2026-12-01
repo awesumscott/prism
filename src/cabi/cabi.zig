@@ -847,7 +847,7 @@ pub fn onCompleteTrampoline(_: *prism.Control, prefix: []const u8, ctx: ?*anyopa
 
 /// Per-iteration `on_tick` trampoline for `prism_tree_run` — `prism_app.Options.on_tick` is a plain-Zig
 /// fn pointer, so a `prism_tick_fn` (callconv(.c)) cannot be stored there directly; this wraps it.
-fn tickTrampoline(ctx: ?*anyopaque) void {
+fn tickTrampoline(ctx: ?*anyopaque, _: prism.Tick) void {
     const tree: *Tree = @ptrCast(@alignCast(ctx.?));
     const cb = tree.run_on_tick orelse return;
     tree.in_callback += 1;
@@ -1706,7 +1706,7 @@ fn pixelConfigOf(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) prism.P
 /// `gateBegin`), so they are put back when the tree is running.
 fn pxFrame(tree: *Tree, sess: *prism.PixelSession) prism.PixelSession.FrameResult {
     const live = tree.overlay.bounds;
-    const r = sess.frame(0);
+    const r = sess.frame(prism.Instant.fromMicros(0)); // the C ABI seam has no clock and sets no on_tick
     if (tree.running) tree.overlay.bounds = live;
     return r;
 }
