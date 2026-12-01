@@ -407,7 +407,7 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
     const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
     var ring = prism.FocusRing.init(focus);
     var dec = et.Decoder{ .mouse = opts.mouse };
-    var router = prism.PointerRouter{};
+    var router = prism.PointerRouter{ .buttonless_motion = false }; // a terminal reports no motion without a button
     if (opts.mouse) et_opts.io.write(et_opts.io.ctx, et.mouse_on);
     defer if (opts.mouse) et_opts.io.write(et_opts.io.ctx, et.mouse_off);
     // RISK-1: a dirty-flag scheduler gates the expensive measure/arrange/render pass — an idle prompt
@@ -2090,6 +2090,9 @@ test "runEnixTerminal (mouse): a scripted session wheel-scrolls a ScrollViewer a
     });
     try testing.expectEqual(@as(u16, 2), sv.scroll_y);
     try testing.expectEqual(@as(u32, 1), mouse_clicks);
+    // A terminal sends no leave: the router drops the hover after the release, so the Button is not left
+    // drawn hovered.
+    try testing.expect(!btn.control.sem_state.hovered);
     try testing.expectEqualStrings(prism.enix_term.mouse_on, io_state.first[0..io_state.first_len]);
     try testing.expectEqualStrings(prism.enix_term.mouse_off, io_state.last[0..io_state.last_len]);
 }
@@ -2193,4 +2196,40 @@ test "runEnixTerminal (mouse): a malformed report yields no pointer and no stray
     try testing.expectEqual(plan.len, io_state.idx); // nothing before the Alt-x quit early
     try testing.expectEqual(@as(u32, 2), route_key_hits); // the plain 'a', then the Alt-x's Escape (offered to the focused control first)
     try testing.expect(a.control.focused); // two Up arrows on a two-item ring: back where it began
+}
+
+var claimed_keys: u32 = 0;
+fn claimAllKeys(_: *prism.Control, _: u21) bool {
+    claimed_keys += 1;
+    return true;
+}
+
+test "runEnixTerminal (mouse): an Escape directly before a mouse report types nothing (the second ESC opens the report)" {
+    var a = prism.TextBlock.init("a");
+    a.control.on_key = claimAllKeys;
+    var kids = [_]*prism.Control{&a.control};
+    var panel = prism.StackPanel.init(&kids);
+    const w: u16 = 12;
+    const h: u16 = 3;
+    var front = try prism.Surface.init(testing.allocator, w, h);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, w, h);
+    defer back.deinit(testing.allocator);
+    claimed_keys = 0;
+    // Escape, then a drag report, then a wheel report: the Escape is the only key.
+    var io_state = FakeIo{ .script = "\x1b\x1b[<32;5;1M\x1b[<64;5;1M" };
+    var force_full: bool = true;
+    try runEnixTerminal(&panel.control, .{
+        .width = w,
+        .height = h,
+        .focus_items = &kids,
+        .mouse = true,
+        .enix_terminal = .{
+            .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte, .now = zeroNow },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    });
+    try testing.expectEqual(@as(u32, 1), claimed_keys);
 }

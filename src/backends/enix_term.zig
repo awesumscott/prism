@@ -164,10 +164,12 @@ pub const Decoder = struct {
                     return .pending;
                 }
                 // ESC followed by an ordinary byte: a lone Escape, and `b` is a fresh ground byte. We can
-                // only surface one key per feed, so resolve the Escape now and re-feed `b` next call would
-                // drop it — instead, the common consumer treats Escape as quit, so emitting Escape here and
-                // discarding the trailing byte is acceptable for an Alt-combo we don't model. Reset first.
+                // only surface one key per feed, so for an Alt-combo we don't model the Escape is emitted and
+                // the trailing byte discarded. ESC followed by ESC is different: the second one OPENS the
+                // next sequence (an Escape press, then a mouse report or an arrow), so it is kept via `redo`
+                // and fed fresh, or the sequence's tail would arrive as printable keys.
                 self.state = .ground;
+                if (b == 0x1b) self.redo = b;
                 return .{ .key = Key.esc };
             },
             .mouse => return self.feedMouse(b),
@@ -291,6 +293,59 @@ fn mouseInput(code: u32, x: i32, y: i32, final: u8) ?pointer.PointerInput {
 /// (1006). Off is the reverse order, so every exit path leaves the terminal as it was found.
 pub const mouse_on = "\x1b[?1002h\x1b[?1006h";
 pub const mouse_off = "\x1b[?1006l\x1b[?1002l";
+
+/// A Win32 console `MOUSE_EVENT_RECORD`, reduced to what the translation reads: the cell (zero-based, in
+/// the visible window), `dwButtonState`, `dwEventFlags` and `dwControlKeyState`.
+pub const WinMouse = struct { x: i32, y: i32, buttons: u32, flags: u32, ctrl: u32 };
+
+/// The buttons the console reported held at its last record (primary, secondary, middle), so a record
+/// that merely carries the new mask can be told apart into a press and a release.
+pub const WinMouseState = struct { held: u3 = 0 };
+
+/// Translate one console mouse record into the SGR report the decoder reads, so the Windows console
+/// feeds the same `Decoder` a POSIX terminal does and no second mouse path exists. Returns the report in
+/// `out`, or an empty slice for a record with none (buttonless motion: a terminal reports none either, and
+/// the hover rule of `PointerRouter.buttonless_motion` is the same on both). One report per record.
+pub fn winMouseReport(st: *WinMouseState, m: WinMouse, out: *[32]u8) []const u8 {
+    const moved: u32 = 0x1;
+    const wheeled: u32 = 0x4;
+    const hwheeled: u32 = 0x8;
+    var mods: u32 = 0;
+    if (m.ctrl & 0x10 != 0) mods |= 4; // SHIFT_PRESSED
+    if (m.ctrl & 0x3 != 0) mods |= 8; // RIGHT_ALT_PRESSED | LEFT_ALT_PRESSED
+    if (m.ctrl & 0xC != 0) mods |= 16; // RIGHT_CTRL_PRESSED | LEFT_CTRL_PRESSED
+    const col: i32 = @max(m.x, 0) + 1;
+    const row: i32 = @max(m.y, 0) + 1;
+    var code: u32 = 0;
+    var final: u8 = 'M';
+    if (m.flags & (wheeled | hwheeled) != 0) {
+        // The signed delta is the high word of dwButtonState; positive is forward / right.
+        const delta: i16 = @bitCast(@as(u16, @truncate(m.buttons >> 16)));
+        if (delta == 0) return out[0..0];
+        const away = delta > 0;
+        code = if (m.flags & wheeled != 0) (if (away) 64 else 65) else (if (away) 67 else 66);
+    } else {
+        // dwButtonState bit 0 is the primary, 1 the secondary (rightmost), 2 the middle (second from left).
+        const now: u3 = @truncate(m.buttons & 7);
+        const pressed = now & ~st.held;
+        const released = st.held & ~now;
+        // SGR numbers them primary 0, middle 1, secondary 2.
+        const sgr = [3]u32{ 0, 2, 1 }; // by bit index
+        if (pressed != 0) {
+            const bit = @ctz(pressed);
+            code = sgr[bit];
+            st.held |= @as(u3, 1) << @intCast(bit);
+        } else if (released != 0) {
+            const bit = @ctz(released);
+            code = sgr[bit];
+            final = 'm';
+            st.held &= ~(@as(u3, 1) << @intCast(bit));
+        } else if (m.flags & moved != 0 and st.held != 0) {
+            code = sgr[@ctz(st.held)] | 32; // a drag
+        } else return out[0..0];
+    }
+    return std.fmt.bufPrint(out, "\x1b[<{d};{d};{d}{c}", .{ code | mods, col, row, final }) catch out[0..0];
+}
 
 /// U+FFFD, what a malformed UTF-8 sequence decodes to.
 pub const replacement: u21 = 0xFFFD;
@@ -568,4 +623,47 @@ test "Decoder (mouse): lone Escape, Alt-key and arrows keep their meaning with m
     try testing.expect(feedAll(&off, "\x1b[<0;1;1M") == .pending);
     try testing.expect(off.state == .ground);
     try testing.expectEqual(Decoder.Result{ .key = 'y' }, off.feed('y'));
+}
+
+test "Decoder: ESC ESC yields Escape and keeps the second ESC to open the next sequence (a report after an Escape is not typed as text)" {
+    var d = Decoder{ .mouse = true };
+    try testing.expect(d.feed(0x1b) == .pending);
+    try testing.expectEqual(Decoder.Result{ .key = Key.esc }, d.feed(0x1b));
+    try testing.expectEqual(@as(?u8, 0x1b), d.takeRedo());
+    // The kept ESC opens the report; it decodes whole instead of its tail arriving as keys.
+    try testing.expect(d.feed(0x1b) == .pending);
+    try testing.expectEqual(@as(?u8, null), d.takeRedo());
+    const r = feedAll(&d, "[<32;5;1M");
+    try testing.expect(r == .pointer);
+    // An Alt-combo still drops its second byte (no redo).
+    try testing.expectEqual(Key.esc, feedAll(&d, "\x1bx").key);
+    try testing.expectEqual(@as(?u8, null), d.takeRedo());
+}
+
+test "winMouseReport: press, drag, release, wheel and modifiers become the SGR reports the decoder reads; buttonless motion is none" {
+    var st = WinMouseState{};
+    var buf: [32]u8 = undefined;
+    const L: u32 = 0x1;
+    try testing.expectEqualStrings("\x1b[<0;5;3M", winMouseReport(&st, .{ .x = 4, .y = 2, .buttons = L, .flags = 0, .ctrl = 0 }, &buf));
+    try testing.expectEqualStrings("\x1b[<32;6;3M", winMouseReport(&st, .{ .x = 5, .y = 2, .buttons = L, .flags = 1, .ctrl = 0 }, &buf));
+    try testing.expectEqualStrings("\x1b[<0;6;3m", winMouseReport(&st, .{ .x = 5, .y = 2, .buttons = 0, .flags = 0, .ctrl = 0 }, &buf));
+    try testing.expectEqual(@as(usize, 0), winMouseReport(&st, .{ .x = 7, .y = 2, .buttons = 0, .flags = 1, .ctrl = 0 }, &buf).len); // no hover motion
+    // The right button is SGR 2, the middle 1; Shift adds 4.
+    try testing.expectEqualStrings("\x1b[<2;1;1M", winMouseReport(&st, .{ .x = 0, .y = 0, .buttons = 0x2, .flags = 0, .ctrl = 0 }, &buf));
+    try testing.expectEqualStrings("\x1b[<2;1;1m", winMouseReport(&st, .{ .x = 0, .y = 0, .buttons = 0, .flags = 0, .ctrl = 0 }, &buf));
+    try testing.expectEqualStrings("\x1b[<5;1;1M", winMouseReport(&st, .{ .x = 0, .y = 0, .buttons = 0x4, .flags = 0, .ctrl = 0x10 }, &buf));
+    _ = winMouseReport(&st, .{ .x = 0, .y = 0, .buttons = 0, .flags = 0, .ctrl = 0 }, &buf);
+    // A wheel: the signed delta rides in the high word; forward (positive) is up.
+    const fwd: u32 = 120 << 16;
+    const back: u32 = @as(u32, @as(u16, @bitCast(@as(i16, -120)))) << 16;
+    try testing.expectEqualStrings("\x1b[<64;2;2M", winMouseReport(&st, .{ .x = 1, .y = 1, .buttons = fwd, .flags = 4, .ctrl = 0 }, &buf));
+    try testing.expectEqualStrings("\x1b[<65;2;2M", winMouseReport(&st, .{ .x = 1, .y = 1, .buttons = back, .flags = 4, .ctrl = 0 }, &buf));
+    try testing.expectEqualStrings("\x1b[<67;2;2M", winMouseReport(&st, .{ .x = 1, .y = 1, .buttons = fwd, .flags = 8, .ctrl = 0 }, &buf));
+    // And the decoder reads what it wrote.
+    var d = Decoder{ .mouse = true };
+    const rep = winMouseReport(&st, .{ .x = 3, .y = 1, .buttons = L, .flags = 0, .ctrl = 0 }, &buf);
+    var last: Decoder.Result = .pending;
+    for (rep) |b| last = d.feed(b);
+    try testing.expectEqual(@as(i32, 3), last.pointer.down.x);
+    try testing.expectEqual(@as(i32, 1), last.pointer.down.y);
 }

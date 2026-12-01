@@ -64,6 +64,10 @@ pub const List = struct {
     /// The cursor and viewport the native follow last ran for: an arrange pass re-follows only when either
     /// changed, so a wheeled view is not snapped back to the selection by the next layout.
     follow: scroll_cursor.Follow = .{},
+    /// NATIVE: the rows `[win_lo, win_hi)` currently arranged at a real rect (see `layoutRows`); every other
+    /// row's rect is empty.
+    win_lo: usize = 0,
+    win_hi: usize = 0,
     /// The wheel's remainder, in 120ths of a row.
     wheel_acc: pointer.WheelAccum = .{},
 
@@ -123,6 +127,8 @@ pub const List = struct {
         self.kids = built.kids;
         self.items = items;
         self.follow = .{}; // the next arrange re-follows the (clamped) selection
+        self.win_lo = 0; // the fresh rows are unarranged
+        self.win_hi = 0;
         if (self.selected) |s| self.selected = if (items.len == 0) null else @min(s, items.len - 1);
         if (items.len == 0) {
             self.scroll_top = 0;
@@ -265,6 +271,7 @@ pub const List = struct {
         if (self.nat_lh == 0 or self.control.rect.h == 0) return;
         const sel = self.selectedIndex() orelse return;
         self.follow.apply(&self.scroll_top, sel, self.viewportRows());
+        self.layoutRows(self.control.rect);
     }
 
     /// The arrange pass's follow: only when the selection or the viewport changed since the last one (the
@@ -282,8 +289,33 @@ pub const List = struct {
         const self: *List = @fieldParentPtr("control", c);
         if (self.nat_lh == 0 or self.control.rect.h == 0) return false;
         if (!scroll_cursor.wheelRows(&self.scroll_top, &self.wheel_acc, ev, self.rows.len, self.viewportRows(), self.nat_lh)) return false;
+        self.layoutRows(self.control.rect);
         self.control.invalidate(.visual);
         return true;
+    }
+
+    /// NATIVE: arrange the rows of the visible window `[scroll_top, scroll_top + viewportRows)` at `final.y +
+    /// (i - scroll_top) * nat_lh` (relative to the window, so a row index of any size stays inside the u16
+    /// pixel range; an absolute `i * nat_lh` saturated past row ~8191 and every later row hit-tested as the
+    /// List). Every other row gets an empty rect, which covers nothing. Re-run whenever `scroll_top` moves
+    /// (arrange, wheel, cursor-follow). Only the old and new windows are touched, so a scroll is O(window).
+    fn layoutRows(self: *List, final: Rect) void {
+        if (self.nat_lh == 0) return;
+        const n = self.kids.len;
+        const lo = @min(self.scroll_top, n);
+        const hi = @min(n, lo +| self.viewportRows());
+        var i = self.win_lo;
+        while (i < self.win_hi and i < n) : (i += 1) {
+            if (i < lo or i >= hi) self.kids[i].arrange(.{ .x = final.x, .y = final.y, .w = 0, .h = 0 });
+        }
+        var y = final.y;
+        i = lo;
+        while (i < hi) : (i += 1) {
+            self.kids[i].arrange(.{ .x = final.x, .y = y, .w = final.w, .h = self.nat_lh });
+            y +|= self.nat_lh;
+        }
+        self.win_lo = lo;
+        self.win_hi = hi;
     }
 
     /// Write `sem_state.selected` on every row from `selectedIndex()` — the ONE place this happens,
@@ -311,8 +343,8 @@ pub const List = struct {
     }
 
     /// Where the rows are shown. Cell look: where they were arranged. Native look: `paintFn` draws row `i`
-    /// at `inner.y + (i - scroll_top) * lh` inside the frame, and the rows are arranged at `rect.y + i * lh`
-    /// (all of them, see `arrangeFn`), so the offset is the frame inset less the rows scrolled off; the
+    /// at `inner.y + (i - scroll_top) * lh` inside the frame, and the visible window's rows are arranged at
+    /// `rect.y + (i - scroll_top) * lh` (see `layoutRows`), so the offset is just the frame inset; the
     /// clip is the field's whole rows, so the frame and the slack under the last row hit the List itself.
     fn contentViewFn(c: *const Control) core.ContentView {
         const self: *const List = @fieldParentPtr("control", c);
@@ -321,10 +353,9 @@ pub const List = struct {
         const pad: u16 = self.nat_pad;
         const inner_h: u16 = r.h -| 2 *| pad;
         const whole: u16 = @intCast(@min(self.viewportRows() * self.nat_lh, inner_h));
-        const off: i32 = @intCast(@min(self.scroll_top * self.nat_lh, std.math.maxInt(i32)));
         return .{
             .dx = pad,
-            .dy = @as(i32, pad) - off,
+            .dy = pad,
             .clip = .{ .x = r.x +| pad, .y = r.y +| pad, .w = r.w -| 2 *| pad, .h = whole },
         };
     }
@@ -332,17 +363,13 @@ pub const List = struct {
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *List = @fieldParentPtr("control", c);
         self.followIfChanged(); // native: re-sync the scroll offset to a changed selection or rect height
+        if (self.nat_lh != 0) {
+            self.layoutRows(final);
+            return;
+        }
         var y = final.y;
         const bottom = final.y +| final.h;
         for (self.kids) |child| {
-            // Native rows are all arranged, one `nat_lh` apart (`paintFn`'s pitch), past the field's bottom
-            // too: a scrolled list shows rows that the clip below would leave unarranged, and `measure`
-            // hands rows beyond the avail height a zero `desired`. The cell look clips.
-            if (self.nat_lh != 0) {
-                child.arrange(.{ .x = final.x, .y = y, .w = final.w, .h = self.nat_lh });
-                y +|= self.nat_lh;
-                continue;
-            }
             if (y >= bottom) break;
             const ch = @min(child.desired.h, bottom - y);
             child.arrange(.{ .x = final.x, .y = y, .w = final.w, .h = ch });
@@ -1073,7 +1100,7 @@ test "List native wheel: scroll_top moves by rows, never the selection, and a la
     list.scroll_top = 0;
     try testing.expect(!wheel(&list.control, .{ .dy = -120 }));
     // A pixel delta is divided by the row pitch (8 px), a remainder kept.
-    try testing.expect(!wheel(&list.control, .{ .dy = 4, .unit = .pixel }));
+    try testing.expect(wheel(&list.control, .{ .dy = 4, .unit = .pixel })); // a partial row: taken, the view has not moved yet
     try testing.expect(wheel(&list.control, .{ .dy = 4, .unit = .pixel }));
     try testing.expectEqual(@as(usize, 1), list.scroll_top);
 }
@@ -1097,4 +1124,24 @@ test "List cell look: the wheel is declined, so an enclosing ScrollViewer scroll
     try testing.expect(r.consumed);
     try testing.expectEqual(@as(u16, 3), sv.scroll_y);
     try testing.expectEqual(@as(usize, 0), list.scroll_top);
+}
+
+test "List native: a 10000-row list still hit-tests the rows shown past the u16 pixel range" {
+    const hit_test = @import("../input/hit_test.zig");
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const items = try a.alloc([]const u8, 10000);
+    for (items) |*it| it.* = "row";
+    var list = try List.init(a, items);
+    _ = list.control.measure(.{ .w = 200, .h = 40 }, nativeCtx()); // 3 rows visible
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 40 });
+    list.setSelected(9000, false);
+    try testing.expectEqual(@as(usize, 8998), list.scroll_top);
+    // Pixel (10, 7) is the frame inset + one pixel: the first shown row.
+    try testing.expectEqual(@as(?*Control, list.kids[8998]), hit_test.hitTest(&list.control, 10, 7));
+    try testing.expectEqual(@as(?*Control, list.kids[9000]), hit_test.hitTest(&list.control, 10, 6 + 16));
+    // A wheel re-windows the arranged rows.
+    try testing.expect(list.control.on_wheel.?(&list.control, .{ .dy = -120 }));
+    try testing.expectEqual(@as(?*Control, list.kids[8997]), hit_test.hitTest(&list.control, 10, 7));
 }

@@ -97,6 +97,11 @@ pub const Terminal = struct {
         posix.tcsetattr(self.in, .FLUSH, self.orig) catch {};
     }
 
+    /// Turn mouse reporting on or off (SGR button-event tracking, `RunOptions.mouse`).
+    pub fn setMouse(self: *Terminal, on: bool) void {
+        self.present(if (on) prism.enix_term.mouse_on else prism.enix_term.mouse_off);
+    }
+
     pub fn querySize(self: *Terminal) void {
         var ws: posix.winsize = undefined;
         const rc = posix.system.ioctl(self.out, TIOCGWINSZ, @intFromPtr(&ws)); // raw syscall (0 = ok)

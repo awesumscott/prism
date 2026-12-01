@@ -212,6 +212,11 @@ pub const PointerRouter = struct {
     inside: bool = false,
     /// The mask `sample` saw last.
     sampled: Buttons = .{},
+    /// Whether the device reports motion without a button. A terminal does not (no hover motion, no
+    /// leave), so with this false the router treats the pointer as present only while it acts: once a
+    /// wheel turn or the last button's release is routed it sends the `leave` the device never will, so
+    /// a control does not keep its hover look after the click. Default true (a mouse, a browser).
+    buttonless_motion: bool = true,
 
     fn hitAt(scene: Scene, x: i32, y: i32) ?*Control {
         if (scene.overlay) |layer| return layer.hitTestAtCombined(scene.root, x, y);
@@ -383,7 +388,20 @@ pub const PointerRouter = struct {
         return .{ .hit = hit, .hover_changed = changed };
     }
 
+    /// The `leave` a device without buttonless motion never sends: after an `up` or a wheel with no button
+    /// held and no capture, the pointer is gone as far as hover goes (see `buttonless_motion`).
+    fn settleHover(self: *PointerRouter, scene: Scene, r: Result) Result {
+        if (self.buttonless_motion or self.capture != null or self.buttons.any()) return r;
+        var out = r;
+        if (self.onLeave(scene).hover_changed) out.hover_changed = true;
+        return out;
+    }
+
     fn onUp(self: *PointerRouter, scene: Scene, s: Sample) Result {
+        return self.settleHover(scene, self.onUpRoute(scene, s));
+    }
+
+    fn onUpRoute(self: *PointerRouter, scene: Scene, s: Sample) Result {
         self.at(s.x, s.y, s.mods);
         const b = s.button;
         self.buttons = self.buttons.with(b, false);
@@ -408,6 +426,10 @@ pub const PointerRouter = struct {
     }
 
     fn onWheel(self: *PointerRouter, scene: Scene, w: WheelSample) Result {
+        return self.settleHover(scene, self.onWheelRoute(scene, w));
+    }
+
+    fn onWheelRoute(self: *PointerRouter, scene: Scene, w: WheelSample) Result {
         self.at(w.x, w.y, w.mods);
         const hit = hitAt(scene, w.x, w.y);
         var ev = WheelEvent{ .dx = w.dx, .dy = w.dy, .unit = w.unit, .mods = w.mods };
@@ -745,4 +767,24 @@ test "router: a down for a button still held releases the first into its recipie
     try testing.expectEqual(@as(usize, 2), rec.count(.down));
     try testing.expectEqual(@as(usize, 1), rec.count(.up));
     try testing.expect(rec.log[rec.find(.up, 0).?].synthetic);
+}
+
+test "router: without buttonless motion the hover is dropped after the last up and after a wheel; with it, kept" {
+    var rec = Recorder.init();
+    rec.room = 1;
+    layout(&rec.control, 6, 3);
+    var r = PointerRouter{ .buttonless_motion = false };
+    const sc = Scene{ .root = &rec.control };
+    _ = r.input(sc, .{ .down = .{ .x = 1, .y = 1 } });
+    try testing.expect(rec.control.sem_state.hovered); // held: still hovered
+    const up = r.input(sc, .{ .up = .{ .x = 1, .y = 1 } });
+    try testing.expect(!rec.control.sem_state.hovered and up.hover_changed and r.hover == null);
+    try testing.expectEqual(@as(usize, 1), rec.count(.leave));
+    _ = r.input(sc, .{ .move = .{ .x = 1, .y = 1 } }); // a drag-less move re-hovers (terminal never sends one)
+    _ = r.input(sc, .{ .wheel = .{ .x = 1, .y = 1, .dy = 120 } });
+    try testing.expect(!rec.control.sem_state.hovered);
+    var keep = PointerRouter{};
+    _ = keep.input(sc, .{ .down = .{ .x = 1, .y = 1 } });
+    _ = keep.input(sc, .{ .up = .{ .x = 1, .y = 1 } });
+    try testing.expect(rec.control.sem_state.hovered); // a mouse keeps it
 }

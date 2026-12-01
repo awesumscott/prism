@@ -462,8 +462,9 @@ pub const Control = struct {
         /// transport). A control whose activation lives in `on_key` keyed off an internal cursor/selection
         /// (TreeView toggling the row under the keyboard cursor) exposes NO `.invoke` Action, so a click
         /// `hitTest`s onto it but `invokeAction(.invoke)` finds nothing — the metal "click focuses the
-        /// window but never activates the control" gap. `activate_at` closes it: given the ABSOLUTE pointer
-        /// `(x,y)` and the viewer's caps, the control maps the point to its own internal target (e.g. y→row),
+        /// window but never activates the control" gap. `activate_at` closes it: given the pointer `(x,y)` IN THE
+        /// CONTROL'S OWN SPACE (the space of its `rect`: surface-absolute, less any enclosing `content_view`
+        /// scroll offset) and the viewer's caps, the control maps the point to its own internal target (e.g. y→row),
         /// moves its cursor/selection there, and performs the SAME act keyboard activation does (toggle/run),
         /// returning true if it consumed the click. It is the VTABLE (type-level, like `paint`/`widget`):
         /// every instance of a given control type pointer-routes identically, unlike `on_key` which the

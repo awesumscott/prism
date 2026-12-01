@@ -11,7 +11,7 @@
 //! a signal `set` invalidates the control visually. `setValue` is the direct-write path; both clamp
 //! to [0, 1] and fire `on_change`.
 //!
-//! **Keys** (vertical): Up (0xF003) / PageUp (0x21) → toward 0; Down (0xF002) / PageDown (0x22)
+//! **Keys** (vertical): Up (0xF002) / PageUp (0xF00C) → toward 0; Down (0xF003) / PageDown (0xF00D)
 //! → toward 1. PageUp/PageDown step by `thumb_ratio` (one viewport). Home (0xF006) → 0;
 //! End (0xF007) → 1. (Horizontal: Left/Right instead of Up/Down.) Tab/Escape not consumed.
 //!
@@ -140,13 +140,13 @@ pub const ScrollBar = struct {
         const step = self.step;
         const page = self.thumbRatio();
         switch (key) {
-            0xF003 => { // Up
+            0xF002 => { // Up (the decoder's `Key.up`)
                 if (is_vert) {
                     self.adjust(-step);
                     return true;
                 }
             },
-            0xF002 => { // Down
+            0xF003 => { // Down (`Key.down`)
                 if (is_vert) {
                     self.adjust(step);
                     return true;
@@ -172,14 +172,14 @@ pub const ScrollBar = struct {
                 self.setValue(1.0);
                 return true;
             }, // End
-            0x21 => {
+            0xF00C => { // PageUp (`Key.pgup`)
                 self.adjust(-page);
                 return true;
-            }, // PageUp
-            0x22 => {
+            },
+            0xF00D => { // PageDown (`Key.pgdn`)
                 self.adjust(page);
                 return true;
-            }, // PageDown
+            },
             '\t', 0x1B => return false, // pass through
             else => {},
         }
@@ -531,9 +531,10 @@ test "ScrollBar: horizontal — Right/Left keys adjust" {
 test "ScrollBar: vertical — Down/Up keys adjust" {
     var sb = ScrollBar.init(.vertical);
     sb.step = 0.1;
-    _ = sb.control.on_key.?(&sb.control, 0xF002); // Down
+    const K = @import("../backends/enix_term.zig").Key; // the codes a terminal or the browser host sends
+    try testing.expect(sb.control.on_key.?(&sb.control, K.down));
     try testing.expectApproxEqAbs(@as(f32, 0.1), sb.currentValue(), 1e-5);
-    _ = sb.control.on_key.?(&sb.control, 0xF003); // Up
+    try testing.expect(sb.control.on_key.?(&sb.control, K.up));
     try testing.expectApproxEqAbs(@as(f32, 0.0), sb.currentValue(), 1e-5);
 }
 
@@ -550,9 +551,14 @@ test "ScrollBar: PageUp/PageDown adjust by thumb_ratio" {
     var sb = ScrollBar.init(.vertical);
     sb.thumb_ratio = 0.25;
     sb.setValue(0.5);
-    _ = sb.control.on_key.?(&sb.control, 0x22); // PageDown
+    const K = @import("../backends/enix_term.zig").Key;
+    try testing.expect(sb.control.on_key.?(&sb.control, K.pgdn));
     try testing.expectApproxEqAbs(@as(f32, 0.75), sb.currentValue(), 1e-5);
-    _ = sb.control.on_key.?(&sb.control, 0x21); // PageUp
+    try testing.expect(sb.control.on_key.?(&sb.control, K.pgup));
+    try testing.expectApproxEqAbs(@as(f32, 0.5), sb.currentValue(), 1e-5);
+    // The old codes were '!' and '"': printable keys must not move the bar.
+    try testing.expect(!sb.control.on_key.?(&sb.control, 0x22));
+    try testing.expect(!sb.control.on_key.?(&sb.control, 0x21));
     try testing.expectApproxEqAbs(@as(f32, 0.5), sb.currentValue(), 1e-5);
 }
 

@@ -362,6 +362,9 @@ pub fn build(b: *std.Build) void {
     // the semantic projection smoke). A separate test root since it pulls the backend modules.
     const app_unit = b.addTest(.{ .root_module = prism_app, .filters = test_filters }); // inherits prism_app's user32/gdi32 link on Windows
     test_step.dependOn(&b.addRunArtifact(app_unit).step);
+    // The hosted-terminal loop's input half (`pumpInput`), over a scripted terminal.
+    const terminal_unit = b.addTest(.{ .root_module = prism_terminal, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(terminal_unit).step);
 
     // The browser host's export bodies (`web_core.zig`): plain functions over a `PixelSession`, so their
     // tests run on the host. `web.zig` (the wasm shell over them) is built only for wasm, below.

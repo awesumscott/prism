@@ -93,8 +93,10 @@ pub const RunOptions = struct {
     /// Opt-in mouse: enable button-event reporting in SGR encoding (DECSET 1002 and 1006) for the life of
     /// the loop, decode the reports into a `PointerRouter` over the tree (press, drag, release; one line
     /// per wheel detent) and disable reporting on every exit path. Off by default: reporting takes the
-    /// terminal's own text selection, and nothing is written to the terminal for it. A terminal sends no
-    /// motion without a button, so there is no hover.
+    /// terminal's own text selection, and nothing is touched for it. POSIX writes the DECSET enable bytes; the
+    /// Windows console is switched to mouse-record input (quick-edit off) and its records are translated into
+    /// the same reports (`enix_term.winMouseReport`, host-tested; the console wiring itself is compile-verified
+    /// only). A terminal sends no motion without a button, so there is no hover.
     mouse: bool = false,
     /// The cap-set a pointer hook is handed (`mouse`).
     caps: prism.CapSet = .{},
@@ -117,8 +119,8 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
     var term = try Terminal.init();
     defer term.deinit();
     // Declared after `term`'s defer so it runs first: reporting is off before the main screen returns.
-    if (opts.mouse) term.present(prism.enix_term.mouse_on);
-    defer if (opts.mouse) term.present(prism.enix_term.mouse_off);
+    if (opts.mouse) term.setMouse(true);
+    defer if (opts.mouse) term.setMouse(false);
 
     var local_ring: prism.FocusRing = undefined;
     const ring: *prism.FocusRing = if (opts.ring) |r| r else blk: {
@@ -137,8 +139,9 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
     // applied (the POSIX poll at the top, or a Windows resize record in readByte at the bottom).
     var last_w = term.w;
     var last_h = term.h;
-    var redo: ?u8 = null;
-    var router = prism.PointerRouter{};
+    var input = InputState{ .dec = .{ .mouse = opts.mouse } };
+    // A terminal reports no motion without a button, so the router sends the hover `leave` itself.
+    var router = prism.PointerRouter{ .buttonless_motion = false };
     const host_hook: ?prism.HostKeyHook = if (opts.on_key) |f| .{ .f = f, .ctx = opts.key_ctx } else null;
 
     while (true) {
@@ -189,91 +192,92 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
             back = tmp;
         }
 
-        // A byte that broke a UTF-8 sequence is re-read before any new input.
-        if (redo orelse term.readByte()) |k| {
-            redo = null;
-            if (std.mem.indexOfScalar(u8, opts.quit_keys, k) != null) break; // default: q / Ctrl-C
-            // Drive the shared `enix_term.Decoder` for the ESC/CSI state machine instead of hand-rolling
-            // it here. A fresh decoder per top-level key (not persisted across outer-loop iterations)
-            // keeps the exact same SYNCHRONOUS read-ahead timing the hand-rolled version had — draining
-            // the whole VT sequence within this one iteration rather than waiting a full render tick per
-            // byte (which would add up to ~400ms of input latency to arrows/Escape).
-            var dec: prism.enix_term.Decoder = .{ .mouse = opts.mouse };
-            switch (dec.feed(k)) {
-                .pointer => unreachable, // a pointer report needs `ESC [ <`, so never the first byte
-                .key => |key| {
-                    // Ground-state pass-through (k != ESC), routed by the one shared rule
-                    // (`prism.routeLoopKey`: overlay key owner, app hook, ring). A consumed key
-                    // invalidated something ⇒ next frame paints.
-                    _ = prism.routeLoopKey(opts.overlay, host_hook, ring, key, false);
-                },
-                .pending => if (dec.state == .utf8) {
-                    // A UTF-8 lead: assemble the scalar (so "é" is one key, not two bytes). Starved
-                    // mid-scalar (the poll window passed) resolves to U+FFFD.
-                    while (true) {
-                        const b = term.readByte() orelse {
-                            _ = prism.routeLoopKey(opts.overlay, host_hook, ring, prism.enix_term.replacement, false);
-                            break;
+        if (pumpInput(&term, &input, .{
+            .quit_keys = opts.quit_keys,
+            .overlay = opts.overlay,
+            .hook = host_hook,
+            .ring = ring,
+            .router = &router,
+            .root = root,
+            .caps = opts.caps,
+        }) == .quit) break;
+    }
+}
+
+/// What `pumpInput` needs from the loop.
+const InputHost = struct {
+    quit_keys: []const u8,
+    overlay: ?*prism.OverlayLayer,
+    hook: ?prism.HostKeyHook,
+    ring: *prism.FocusRing,
+    router: *prism.PointerRouter,
+    root: *prism.Control,
+    caps: prism.CapSet,
+};
+
+/// The input half of the loop's state: ONE decoder for the whole run, so a mouse report split across two
+/// reads continues instead of its tail being typed as text, and the byte that broke a sequence.
+const InputState = struct {
+    dec: prism.enix_term.Decoder,
+    redo: ?u8 = null,
+};
+
+/// Take input for one loop iteration: one top-level byte, then whatever its sequence needs (a key, a
+/// pointer report, an arrow). Every decoded key goes through `prism.routeLoopKey`, every pointer report
+/// to the `PointerRouter`. `term` is any value with `readByte() ?u8` (the real terminal, or a script).
+///
+/// A sequence the poll window cuts off (a CSI or report still open) stays open in `st.dec` and the next
+/// byte continues it; an idle poll while one is open abandons it, so a stray prefix cannot swallow a later
+/// key. A cut-off lone Escape or UTF-8 lead resolves at once (Escape, U+FFFD).
+fn pumpInput(term: anytype, st: *InputState, h: InputHost) enum { more, quit } {
+    const enix = prism.enix_term;
+    const dec = &st.dec;
+    const k = st.redo orelse term.readByte() orelse {
+        // An idle poll: a sequence left open by an earlier read is not coming back.
+        if (dec.inSequence()) dec.* = .{ .mouse = dec.mouse };
+        return .more;
+    };
+    st.redo = null;
+    // Quit keys are raw bytes at the top level only, never inside a sequence.
+    if (dec.state == .ground and std.mem.indexOfScalar(u8, h.quit_keys, k) != null) return .quit;
+    var res = dec.feed(k);
+    while (true) {
+        switch (res) {
+            .key => |key| {
+                // ESC then another byte is an Alt-combo we do not model: dropped. ESC ESC is an Escape
+                // press (the second ESC is kept in the decoder's redo and opens the next sequence).
+                const alt_combo = key == enix.Key.esc and dec.redo == null;
+                st.redo = dec.takeRedo();
+                if (alt_combo) return .more;
+                // A key goes through the one shared rule (overlay key owner, app hook, ring). An Escape
+                // nobody claims quits.
+                return switch (prism.routeLoopKey(h.overlay, h.hook, h.ring, key, false)) {
+                    .handled => .more,
+                    .quit => .quit,
+                };
+            },
+            .pointer => |p| {
+                _ = h.router.input(.{ .root = h.root, .overlay = h.overlay, .ring = h.ring, .caps = h.caps }, p);
+                st.redo = dec.takeRedo();
+                return .more;
+            },
+            .pending => {
+                if (!dec.inSequence() and dec.state == .ground) { // an unmodeled final, or a cut-off report
+                    st.redo = dec.takeRedo();
+                    return .more;
+                }
+                const b = term.readByte() orelse {
+                    // The poll window passed mid-sequence.
+                    if (dec.flush()) |key| { // a lone ESC, or a truncated UTF-8 scalar
+                        return switch (prism.routeLoopKey(h.overlay, h.hook, h.ring, key, false)) {
+                            .handled => .more,
+                            .quit => .quit,
                         };
-                        switch (dec.feed(b)) {
-                            .pending, .pointer => {}, // a UTF-8 lead cannot open a pointer report
-                            .key => |key| {
-                                _ = prism.routeLoopKey(opts.overlay, host_hook, ring, key, false);
-                                redo = dec.takeRedo();
-                                break;
-                            },
-                        }
                     }
-                } else {
-                    // k == ESC, ambiguous: a lone press is Escape (quit), but arrow/function keys arrive
-                    // as a VT sequence `ESC [ <params> <final>` (or `ESC O <final>`). Read the follow-on:
-                    // nothing ⇒ a real Escape; otherwise consume the whole sequence so its bytes never
-                    // leak to the screen, and map the arrows to focus movement.
-                    const k2 = term.readByte() orelse {
-                        // No continuation ⇒ a genuine lone Escape — the same shared rule as every key, so
-                        // an open menu takes it (closing itself) and a control with its own use for it (a
-                        // Repl closing its completion popup) keeps the loop alive; only an Escape nobody
-                        // claims quits (Escape parity with the freestanding arm, RISK-4/01M0VHVAX).
-                        switch (prism.routeLoopKey(opts.overlay, host_hook, ring, prism.enix_term.Key.esc, false)) {
-                            .handled => continue,
-                            .quit => break,
-                        }
-                    };
-                    switch (dec.feed(k2)) {
-                        .pointer => unreachable,
-                        .key => {}, // ESC + a non-CSI byte (e.g. an Alt-combo): consumed and ignored.
-                        .pending => { // CSI/SS3 opened — drain params + final.
-                            while (true) {
-                                const b = term.readByte() orelse break; // starved mid-sequence: consumed, ignored
-                                switch (dec.feed(b)) {
-                                    .pending => {
-                                        // The decoder's `.csi` state returns `.pending` both while still
-                                        // waiting on param bytes AND once it has silently resolved an
-                                        // unmodeled final (Home/End/F-keys) back to `.ground` — the two
-                                        // are distinguished by `dec.state`, not the `Result` alone.
-                                        if (!dec.inSequence()) { // unmodeled final: consumed, ignored
-                                            redo = dec.takeRedo(); // a cut-off report's breaking byte is next
-                                            break;
-                                        }
-                                        continue; // skip params (e.g. 1;5)
-                                    },
-                                    .pointer => |p| {
-                                        _ = router.input(.{ .root = root, .overlay = opts.overlay, .ring = ring, .caps = opts.caps }, p);
-                                        break;
-                                    },
-                                    .key => |key| {
-                                        // An arrow or a PgUp/PgDn: the shared rule again (an open menu's
-                                        // arrows move ITS highlight; else the app hook — where PgUp/PgDn
-                                        // land — then the arrows→focus-move default).
-                                        _ = prism.routeLoopKey(opts.overlay, host_hook, ring, key, false);
-                                        break;
-                                    },
-                                }
-                            }
-                        },
-                    }
-                },
-            }
+                    return .more; // a CSI or report stays open for the next read
+                };
+                res = dec.feed(b);
+            },
         }
     }
 }
@@ -374,4 +378,111 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.m
             .ignore => {},
         }
     }
+}
+
+// ── pumpInput over a scripted terminal ──────────────────────────────────────────────────────────────
+
+const testing = std.testing;
+
+/// A terminal whose reads are `plan` in order (a null entry is an idle poll), then idle forever.
+const ScriptTerm = struct {
+    plan: []const ?u8,
+    idx: usize = 0,
+    fn readByte(self: *ScriptTerm) ?u8 {
+        if (self.idx >= self.plan.len) return null;
+        self.idx += 1;
+        return self.plan[self.idx - 1];
+    }
+};
+
+var keys_claimed: u32 = 0;
+fn claimKey(_: *prism.Control, _: u21) bool {
+    keys_claimed += 1;
+    return true;
+}
+var clicks_seen: u32 = 0;
+fn countClick(_: *prism.Control, _: ?*anyopaque) void {
+    clicks_seen += 1;
+}
+
+const PumpFixture = struct {
+    btn: prism.Button,
+    kids: [1]*prism.Control = undefined,
+    panel: prism.StackPanel = undefined,
+    ring: prism.FocusRing = undefined,
+    router: prism.PointerRouter = .{ .buttonless_motion = false },
+    st: InputState = .{ .dec = .{ .mouse = true } },
+
+    fn init(self: *PumpFixture) void {
+        self.btn = prism.Button.init("Go", &.{.{ .verb = .invoke, .handler = countClick }});
+        self.btn.control.on_key = claimKey;
+        self.kids = .{&self.btn.control};
+        self.panel = prism.StackPanel.init(&self.kids);
+        _ = self.panel.control.measure(.{ .w = 12, .h = 2 }, prism.layout.cell);
+        self.panel.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 2 });
+        self.ring = prism.FocusRing.init(&self.kids);
+        self.router = .{ .buttonless_motion = false };
+        self.st = .{ .dec = .{ .mouse = true } };
+        keys_claimed = 0;
+        clicks_seen = 0;
+    }
+    fn host(self: *PumpFixture) InputHost {
+        return .{ .quit_keys = &.{ 'q', 3 }, .overlay = null, .hook = null, .ring = &self.ring, .router = &self.router, .root = &self.panel.control, .caps = .{} };
+    }
+    /// Run the script to its end (every byte, then one idle poll).
+    fn run(self: *PumpFixture, plan: []const ?u8) void {
+        var t = ScriptTerm{ .plan = plan };
+        while (t.idx < plan.len) _ = pumpInput(&t, &self.st, self.host());
+    }
+};
+
+fn bytesPlan(comptime s: []const u8) [s.len]?u8 {
+    var out: [s.len]?u8 = undefined;
+    for (s, 0..) |c, i| out[i] = c;
+    return out;
+}
+
+test "pumpInput: an Escape directly before a report routes the Escape and decodes the report, typing nothing" {
+    var f: PumpFixture = undefined;
+    f.init();
+    const plan = bytesPlan("\x1b\x1b[<0;2;1M\x1b[<0;2;1m");
+    f.run(&plan);
+    try testing.expectEqual(@as(u32, 1), keys_claimed); // the Escape alone, claimed by the focused control
+    try testing.expectEqual(@as(u32, 1), clicks_seen); // and the click after it still happened
+    try testing.expect(!f.btn.control.sem_state.hovered); // a terminal sends no leave: the router did
+}
+
+test "pumpInput: a report split across two reads continues, and is not typed as text" {
+    var f: PumpFixture = undefined;
+    f.init();
+    const plan = [_]?u8{ 0x1b, '[', '<', '0', ';', '2', ';', null, '1', 'M' } ++ bytesPlan("\x1b[<0;2;1m");
+    f.run(&plan);
+    try testing.expectEqual(@as(u32, 0), keys_claimed);
+    try testing.expectEqual(@as(u32, 1), clicks_seen);
+}
+
+test "pumpInput: a sequence left open is abandoned by a whole idle poll, so a later key is not swallowed" {
+    var f: PumpFixture = undefined;
+    f.init();
+    const plan = [_]?u8{ 0x1b, '[', '<', '0', null, null, 'a' };
+    f.run(&plan);
+    try testing.expectEqual(@as(u32, 1), keys_claimed); // the 'a'
+}
+
+test "pumpInput: a lone Escape quits unclaimed, quit keys quit at the top level only, an Alt-combo is dropped" {
+    var f: PumpFixture = undefined;
+    f.init();
+    f.btn.control.on_key = null;
+    var t = ScriptTerm{ .plan = &.{ 0x1b, null } };
+    try testing.expectEqual(.quit, pumpInput(&t, &f.st, f.host()));
+    f.init();
+    var t2 = ScriptTerm{ .plan = &.{'q'} };
+    try testing.expectEqual(.quit, pumpInput(&t2, &f.st, f.host()));
+    // A 'q' that ends a CSI is its final byte, not a quit key.
+    var t3 = ScriptTerm{ .plan = &.{ 0x1b, '[', '1', 'q' } };
+    try testing.expectEqual(.more, pumpInput(&t3, &f.st, f.host()));
+    // Alt-x: the Escape is dropped with its byte.
+    var t4 = ScriptTerm{ .plan = &.{ 0x1b, 'x' } };
+    try testing.expectEqual(.more, pumpInput(&t4, &f.st, f.host()));
+    try testing.expectEqual(@as(u32, 0), keys_claimed);
 }

@@ -10,6 +10,23 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **Fixes from the review of 1e9eb83..0b01886 (pointer, hit test, terminal).** (1) `hit_test.Hit` carries the
+  click point in the `activate_at` handler's own space (`handler_x`, `handler_y`: after every enclosing
+  `content_view` shift), and `pointerDown` (so the router's click) passes it: a TreeView in a scrolled
+  ScrollViewer selected the row arranged under the surface point, not the one shown. (2) The native `List`
+  arranges only its visible window, relative to `scroll_top`, and re-arranges when it moves (layout, wheel,
+  cursor-follow); an absolute `i * nat_lh` saturated u16 near row 8191, so later rows hit-tested as the List.
+  (3) `Decoder`: ESC ESC yields Escape and keeps the second ESC (`redo`), so an Escape before a mouse report no
+  longer types the report's tail. (4) `PointerRouter.buttonless_motion` (false in both terminal loops) drops
+  the hover after a wheel and after the last release, as a terminal sends no leave. (5) The hosted terminal
+  loop's input became `pumpInput`, host-tested over a scripted terminal, with one decoder kept across reads
+  (a report split across reads continues; an idle poll abandons an open sequence). (6) Windows console mouse:
+  `Terminal.setMouse` (both backends) and `enix_term.winMouseReport` translating `MOUSE_EVENT_RECORD`s to SGR
+  reports; the translation is host-tested, the kernel32 wiring compile-verified only. (7) `ScrollBar` keys
+  used swapped Up/Down and the printable `!` `"` as PageUp/PageDown; now `Key.up/down/pgup/pgdn`.
+  (8) `TableView`/`TreeView` clamp the window to `rows - viewport` and re-follow the cursor after a shrink.
+  (9) `wheelRows` takes a partial row. `pointer-model.md` brought in line (limits stated).
+  No tracker task; review of 1e9eb83..0b01886.
 - **The browser host's accessibility mirror** (01M8QSBEC, `accessibility-web.md`). `semantic/mirror_sink.zig`'s
   `SemanticMirror` is a fourth sink on `semanticView` (the walk tells a sink that declares `at` which node an
   `open` or `tomb` is for): allocator-backed and unbounded, per node the control's address as key, role, a

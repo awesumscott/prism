@@ -417,9 +417,16 @@ pub const TableView = struct {
 
     fn clampCursors(self: *TableView) void {
         const last = self.rows.len -| 1;
+        const was_cursor = self.row_cursor.index();
         self.row_cursor = .at(@min(self.row_cursor.index(), last));
         self.col_cursor = if (self.columns.len == 0) 0 else @min(self.col_cursor, self.columns.len - 1);
-        self.scroll_top = .at(@min(self.scroll_top.index(), last));
+        // The window never starts past `rows.len - viewport` (a wheel can leave it far down), and when the
+        // clamp moved either, the next arrange re-follows the cursor (as `List.setItems` does) so the
+        // cursor is not left off screen.
+        const last_top = if (self.control.rect.h == 0) last else self.rows.len -| self.dataViewportRows();
+        const clamped = DisplayRow.at(@min(self.scroll_top.index(), last_top));
+        if (clamped.index() != self.scroll_top.index() or self.row_cursor.index() != was_cursor) self.follow = .{};
+        self.scroll_top = clamped;
     }
 
     /// Data rows visible in the viewport, in the active layout unit. CELL mode: `rect.h - 1` (the header
@@ -2161,4 +2168,28 @@ test "TableView wheel: scrolls the data rows (header stays) and never the cursor
     try testing.expectEqual(DisplayRow.at(1), nat.scroll_top);
     try testing.expect(nat.control.on_wheel.?(&nat.control, .{ .dy = @as(i32, nat.nat_row_h) * 2, .unit = .pixel }));
     try testing.expectEqual(DisplayRow.at(3), nat.scroll_top);
+}
+
+test "TableView: setRows that shrinks the rows after a wheel leaves the cursor in view, not a stale window past the end" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var row_data: [20][1][]const u8 = undefined;
+    var row_ptrs: [20][]const []const u8 = undefined;
+    for (&row_data, 0..) |*rd, i| {
+        rd[0] = "x";
+        row_ptrs[i] = rd;
+    }
+    const cols = [_]Column{.{ .title = "Name", .width = 6 }};
+    var tbl = try TableView.init(a, &cols, &row_ptrs);
+    _ = tbl.control.measure(.{ .w = 10, .h = 6 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 6 }); // header + 5 data rows
+    try testing.expect(tbl.control.on_wheel.?(&tbl.control, .{ .dy = 12000 }));
+    try testing.expectEqual(DisplayRow.at(15), tbl.scroll_top);
+    try tbl.setRows(&cols, row_ptrs[0..8]);
+    try testing.expectEqual(DisplayRow.at(3), tbl.scroll_top); // rows less the viewport, not rows - 1 = 7
+    tbl.control.needs_arrange = true;
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 6 });
+    const top = tbl.scroll_top.index();
+    try testing.expect(tbl.row_cursor.index() >= top and tbl.row_cursor.index() < top + 5);
 }

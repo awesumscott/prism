@@ -238,14 +238,22 @@ pub const TreeView = struct {
         }
     }
 
+    /// Keep the cursor and the window inside a (possibly shrunk) row set: the window never starts past
+    /// `rows.len - viewport` (a wheel can leave it far down), and when the clamp moved either, the next
+    /// arrange re-follows the cursor (`follow` reset, as `List.setItems` does) so the cursor is not left
+    /// off screen. A window the rows still fill, and a wheeled view over unchanged rows, are left alone.
     fn clampCursor(self: *TreeView) void {
+        const was_cursor = self.cursor;
+        const was_top = self.scroll_top;
         if (self.rows.len == 0) {
             self.cursor = 0;
             self.scroll_top = 0;
         } else {
             self.cursor = @min(self.cursor, self.rows.len - 1);
-            self.scroll_top = @min(self.scroll_top, self.rows.len - 1);
+            const last_top = if (self.control.rect.h == 0) self.rows.len - 1 else self.rows.len -| self.viewportRows();
+            self.scroll_top = @min(self.scroll_top, last_top);
         }
+        if (self.cursor != was_cursor or self.scroll_top != was_top) self.follow = .{};
     }
 
     /// Adjust `scroll_top` so that `cursor` is within the viewport. Uses `viewportRows()` which
@@ -325,7 +333,7 @@ pub const TreeView = struct {
 
     /// Click activation (Control.VTable.activate_at) — the pointer twin of `onKey`'s Enter/Space toggle.
     /// `pointerDown` routes a non-`.invoke` click here (the TreeView exposes no `.invoke`; its activation
-    /// lives in the cursor-keyed key handler). We map the ABSOLUTE click y to the visible row under it,
+    /// lives in the cursor-keyed key handler). We map the click y (in the TreeView's own space, see `Hit.handler_y`) to the visible row under it,
     /// MOVE the cursor there (so a click selects the row the way Up/Down would), and toggle that branch —
     /// EXACTLY the act keyboard Enter performs on the cursor row.
     ///
@@ -660,6 +668,9 @@ pub const LabelField = struct {
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+const core_tb = @import("text_block.zig");
+const core_sp = @import("panels/stack_panel.zig");
+const core_sv = @import("scroll_viewer.zig");
 const prism_pointerDown = @import("../input/hit_test.zig").pointerDown; // the click router (activate_at fallback)
 
 fn layoutAndRender(tv: *TreeView, alloc: std.mem.Allocator, w: u16, h: u16) !Surface {
@@ -755,6 +766,52 @@ test "TreeView: activate_at click sets the cursor to the clicked row AND toggles
     const rows_before = tv.rows.len;
     _ = prism_pointerDown(&tv.control, 0, 99, .{});
     try testing.expectEqual(rows_before, tv.rows.len);
+}
+
+test "TreeView: a click inside a scrolled ScrollViewer selects the row SHOWN under it (handler-space point)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var roots: [8]TreeNode = undefined;
+    for (&roots) |*r| r.* = .{ .label = "r" };
+    var tv = try TreeView.init(a, &roots);
+    var blocks: [10]core_tb.TextBlock = undefined;
+    var kids: [11]*Control = undefined;
+    for (&blocks, 0..) |*b, i| {
+        b.* = core_tb.TextBlock.init("pad");
+        kids[i] = &b.control;
+    }
+    kids[10] = &tv.control;
+    var sp = core_sp.StackPanel.init(&kids);
+    var sv = core_sv.ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    sv.show_scrollbar = false;
+    _ = sv.control.measure(.{ .w = 10, .h = 6 }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 6 });
+    sv.setScroll(0, 10); // the TreeView's first row is shown at y = 0
+    try testing.expectEqual(@as(usize, 0), tv.cursor);
+    _ = prism_pointerDown(&sv.control, 1, 3, .{});
+    try testing.expectEqual(@as(usize, 3), tv.cursor);
+}
+
+test "TreeView: a rebuild that shrinks the rows after a wheel leaves the cursor in view, not a stale window past the end" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var roots: [20]TreeNode = undefined;
+    for (&roots) |*n| n.* = .{ .label = "r" };
+    var tv = try TreeView.init(a, &roots);
+    defer tv.deinit();
+    _ = tv.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    try testing.expect(tv.control.on_wheel.?(&tv.control, .{ .dy = 12000 }));
+    try testing.expectEqual(@as(usize, 15), tv.scroll_top);
+    tv.roots = roots[0..8];
+    try tv.rebuild();
+    try testing.expectEqual(@as(usize, 3), tv.scroll_top); // rows less the viewport, not rows - 1 = 7
+    tv.control.needs_arrange = true;
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    try testing.expect(tv.cursor >= tv.scroll_top and tv.cursor < tv.scroll_top + 5); // the cursor is shown
 }
 
 // ── native pointer activation — 01KWJ743 ────────────────────────────────────────────────────────

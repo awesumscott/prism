@@ -52,16 +52,23 @@ pub const Follow = struct {
 
 /// A wheel over a row window: move `top` by the whole rows `ev.dy` comes to (a line is one row, a page the
 /// viewport less a row, a pixel `px_per_row` of them), clamped to `[0, total - viewport]`. True when `top`
-/// moved; at either limit it is false (and the remainder dropped) so the wheel passes outward. Never
-/// touches a selection.
+/// moved; at either limit it is false (and the remainder dropped) so the wheel passes outward. A delta that
+/// only adds to a partial row still counts as taken (true) when the window can move that way, so it does not
+/// leak out to an enclosing scroller; a horizontal-only delta is not ours. Never touches a selection.
 pub fn wheelRows(top: *usize, accum: *WheelAccum, ev: WheelEvent, total: usize, viewport: usize, px_per_row: i32) bool {
+    if (ev.dy == 0) return false;
     const max_top = total -| viewport;
     const rows = accum.take(ev.dy, ev.unit, .{
         .per_line = 1,
         .per_page = @intCast(@max(viewport, 2) - 1),
         .px_per_unit = px_per_row,
     });
-    if (rows == 0) return false; // a fraction of a row: kept for the next delta
+    if (rows == 0) {
+        // A fraction of a row, kept for the next delta: taken, unless the window cannot move that way.
+        const at_limit = if (ev.dy > 0) top.* >= max_top else top.* == 0;
+        if (at_limit) accum.reset();
+        return !at_limit;
+    }
     const cur: i64 = @intCast(@min(top.*, std.math.maxInt(i32)));
     const next: usize = @intCast(std.math.clamp(cur + rows, 0, @as(i64, @intCast(@min(max_top, std.math.maxInt(i32))))));
     if (next == top.*) {
@@ -97,4 +104,21 @@ test "followCursor: cursor exactly at the last visible row is not disturbed" {
     var top: usize = 0;
     followCursor(&top, 4, 5); // window [0,5): row 4 is the last visible row
     try testing.expectEqual(@as(usize, 0), top);
+}
+
+test "wheelRows: a partial row is taken (it does not leak to an enclosing scroller); at a limit it passes out; a dx-only delta is not ours" {
+    var top: usize = 0;
+    var acc = WheelAccum{};
+    try testing.expect(wheelRows(&top, &acc, .{ .dy = 40 }, 20, 5, 1)); // a third of a row: taken
+    try testing.expectEqual(@as(usize, 0), top);
+    try testing.expect(wheelRows(&top, &acc, .{ .dy = 40 }, 20, 5, 1));
+    try testing.expect(wheelRows(&top, &acc, .{ .dy = 40 }, 20, 5, 1)); // the third completes the row
+    try testing.expectEqual(@as(usize, 1), top);
+    top = 0;
+    acc = .{};
+    try testing.expect(!wheelRows(&top, &acc, .{ .dy = -40 }, 20, 5, 1)); // a fraction upward at the top: out
+    try testing.expectEqual(@as(i32, 0), acc.rem);
+    top = 15;
+    try testing.expect(!wheelRows(&top, &acc, .{ .dy = 40 }, 20, 5, 1)); // at the bottom: out
+    try testing.expect(!wheelRows(&top, &acc, .{ .dx = 120 }, 20, 5, 1)); // horizontal only
 }

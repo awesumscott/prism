@@ -123,15 +123,23 @@ pub fn applyHover(hit: ?*Control, prev: ?*Control) ?*Control {
 /// We capture it on the way DOWN so the target and its handler come from ONE walk and can never disagree
 /// about which control is under the point (`Control.parent` exists, but a walk up from the target would
 /// repeat the descent's shown-geometry decisions).
-pub const Hit = struct { target: *Control, pointer_handler: ?*Control };
+///
+/// `handler_x`/`handler_y` are the click point in the HANDLER's own space: the space its `rect` is in,
+/// i.e. the point after every enclosing `content_view` shift (a TreeView inside a scrolled ScrollViewer
+/// compares a click against its arranged rect, which is child space, not the surface point). Meaningful
+/// only when `pointer_handler` is set.
+pub const Hit = struct { target: *Control, pointer_handler: ?*Control, handler_x: u16 = 0, handler_y: u16 = 0 };
+
+const Carry = struct { c: ?*Control = null, x: u16 = 0, y: u16 = 0 };
 
 /// `hitTest`, but also threads the nearest `activate_at`-bearing ancestor of the hit. Same last-painted-
 /// wins recursion as `hitTest` (kept in ONE walk so hover and click can never disagree about what's under
 /// the point). `carry` is the best `activate_at` bearer seen so far on this path (the deeper one wins).
-fn hitPathInner(root: *Control, x: i32, y: i32, carry: ?*Control) ?Hit {
+fn hitPathInner(root: *Control, x: i32, y: i32, carry: Carry) ?Hit {
     if (!covers(root.rect, x, y)) return null;
-    const here: ?*Control = if (root.vtable.activate_at != null) root else carry;
-    const p = intoChildren(root, x, y) orelse return Hit{ .target = root, .pointer_handler = here };
+    // `covers` against a u16-origin rect keeps x,y inside u16 here.
+    const here: Carry = if (root.vtable.activate_at != null) .{ .c = root, .x = @intCast(x), .y = @intCast(y) } else carry;
+    const p = intoChildren(root, x, y) orelse return mkHit(root, here);
     const kids = root.vtable.children(root);
     var i: usize = kids.len;
     while (i > 0) {
@@ -139,16 +147,20 @@ fn hitPathInner(root: *Control, x: i32, y: i32, carry: ?*Control) ?Hit {
         const child = kids[i];
         if (covers(child.rect, p.x, p.y)) {
             // The last covering child claims the point (it painted over earlier siblings + the parent).
-            return hitPathInner(child, p.x, p.y, here) orelse Hit{ .target = child, .pointer_handler = here };
+            return hitPathInner(child, p.x, p.y, here) orelse mkHit(child, here);
         }
     }
-    return Hit{ .target = root, .pointer_handler = here }; // structural groups absorb the hit
+    return mkHit(root, here); // structural groups absorb the hit
+}
+
+fn mkHit(target: *Control, from: Carry) Hit {
+    return .{ .target = target, .pointer_handler = from.c, .handler_x = from.x, .handler_y = from.y };
 }
 
 /// Hit-test `(x, y)` and capture the `activate_at`-bearing ancestor in one descent. `null` if the point
 /// missed the tree. `pointer_handler` is the fallback `pointerDown` routes a non-`.invoke` click to.
 pub fn hitTestPath(root: *Control, x: u16, y: u16) ?Hit {
-    return hitPathInner(root, x, y, null);
+    return hitPathInner(root, x, y, .{});
 }
 
 /// Click routing — the click twin of the FocusRing's keyboard dispatch. Hit-test `(x, y)`, then:
@@ -167,7 +179,7 @@ pub fn pointerDown(root: *Control, x: u16, y: u16, caps: CapSet) ?*Control {
     invokeAction(hit.target, .invoke, caps) catch |err| switch (err) {
         // No invoke action on the hit ⇒ try the routed-pointer handler (the TreeView for a TreeItem hit).
         error.ActionNotFound => if (hit.pointer_handler) |h| {
-            _ = h.vtable.activate_at.?(h, x, y, caps);
+            _ = h.vtable.activate_at.?(h, hit.handler_x, hit.handler_y, caps);
         },
         error.Denied => {}, // a cap denial no-ops — it must NOT fall through to activate_at (enforcement)
     };

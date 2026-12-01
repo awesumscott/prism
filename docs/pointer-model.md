@@ -46,10 +46,15 @@ per-instance hooks on `Control`.**
    `ContentView = { dx: i32, dy: i32, clip: Rect }`: this control shows its children's arranged rects
    translated by (`dx`, `dy`) and cut to `clip`. `ScrollViewer` returns its rect origin minus the scroll and
    its viewport less the gutter; the native `List` returns its row offset and inner field, as does any
-   other control that paints arranged children displaced. The native `List` arranges every row, `nat_lh`
-   apart, so a scrolled-out row has a rect to map; in the cell look it returns the identity. `TableView` and
+   other control that paints arranged children displaced. The native `List` arranges only the rows of its
+   visible window, `nat_lh` apart from the window's first row (re-arranged when `scroll_top` moves: a layout
+   pass, a wheel, cursor-follow), and gives every other row an empty rect, so a row index of any size stays in
+   the u16 pixel range (arranging all rows from row 0 saturated at about row 8191 at an 8-pixel line);
+   in the cell look it returns the identity. `TableView` and
    `TreeView` arrange their visible rows where they are shown (from `scroll_top`), so they set no
-   `content_view`; `TreeView` also keeps mapping the point itself in `on_pointer`. Two readers:
+   `content_view`; a `TreeView` inside a scrolled `ScrollViewer` maps its click row from the point in its own
+   space, which `hit_test.Hit` carries to `activate_at` (`handler_x`, `handler_y`: the point after every
+   enclosing `content_view` shift, not the surface point). Two readers:
    - `hitTest` and `hitTestPath` subtract the offset as they descend into such a control, and a point
      outside `clip` hits the container itself.
    - `core.shownRect(c) ?Rect` walks `Control.parent` adding each ancestor's offset and intersecting each
@@ -67,7 +72,9 @@ per-instance hooks on `Control`.**
      content, positive `dx` right. `line` and `page` are in 120ths; `pixel` is surface pixels. A host passes
      its platform's unit through and applies its lines-per-detent setting (3 when it has none), so one wheel
      notch is `dy = 360, unit = line`. `WheelAccum` converts a delta to a consumer's whole units (rows,
-     cells, pixels) and keeps the remainder.
+     cells, pixels) and keeps the remainder. A row-window consumer (`scroll_cursor.wheelRows`) takes a delta
+     that only adds to a partial row (true, nothing moved yet) unless the window is already at that limit, so
+     a touchpad's small pixel deltas do not leak to an enclosing scroller one fraction at a time.
    - `Control.on_pointer_event: ?*const fn (*Control, PointerEvent, CapSet) bool` and
      `Control.on_wheel: ?*const fn (*Control, WheelEvent) bool`, per instance like `on_key_edge`, so an
      `Image` instance takes positions without a new control type. The existing `VTable.on_pointer` (the
@@ -173,12 +180,22 @@ per-instance hooks on `Control`.**
      120 in `line` units), the SGR modifier bits as `Mods`. A report that does not parse, or has no router
      input (an extra button, a wheel release), is swallowed whole: no pointer, no stray keys; one cut off
      by an ESC is dropped and the ESC fed fresh, and a lone Escape, an Alt-key and the arrows decode as
-     with mouse off. `terminal.RunOptions.mouse` (and `run_app.Options.mouse`, with `caps`) writes the enable
-     bytes after raw mode and the disable bytes in a `defer` that runs before the terminal is restored, so
-     every return, error included, turns reporting off; with it off nothing is written. The loop owns a
+     with mouse off; an Escape directly followed by an ESC (an Escape press, then a report) yields the
+     Escape and keeps the second ESC to open the next sequence. `terminal.RunOptions.mouse` (and `run_app.Options.mouse`, with `caps`) writes the enable
+     bytes after raw mode (`Terminal.setMouse`) and the disable bytes in a `defer` that runs before the terminal is
+     restored, so every return, error included, turns reporting off; with it off nothing is written. On POSIX
+     that is the DECSET bytes. The Windows console has no VT input here (records are read), so `setMouse`
+     sets `ENABLE_MOUSE_INPUT` with quick-edit off instead, and each `MOUSE_EVENT_RECORD` is translated into
+     the same SGR report by `enix_term.winMouseReport` (a pure function, host-tested: press, drag, release,
+     both wheels, modifiers; the cell is made window-relative from `srWindow`). The kernel32 wiring is
+     compile-verified by the Windows cross-build, not run against a real console. The loop owns a
      `PointerRouter` over the tree, overlay and ring, and `release`s it on a resize. A terminal reports no
-     motion without a button, so there is no hover. A report split across the 100 ms read window mid-sequence
-     is lost in the hosted loop (its decoder is per key), as a split CSI always was.
+     motion without a button and never a leave, so the router runs with `buttonless_motion = false`: it drops
+     the hover itself after a wheel and after the last button's release, and a control does not keep its
+     hover look after a click. The hosted loop keeps ONE decoder across reads (`pumpInput`, host-tested over
+     a scripted terminal), like the Enix arm: a report split across the 100 ms read window mid-sequence
+     continues with the next byte instead of its tail being typed, and a whole idle poll abandons an open
+     sequence so a stray prefix cannot swallow a later key.
      ([xterm control sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html))
    - *Enix.* The freestanding terminal arm shares the decoder and the routing (`Options.mouse`, covered by
      host tests with a scripted `Io`); it writes the same enable and disable bytes through its `Io`, so a
