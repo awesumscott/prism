@@ -32,7 +32,7 @@
 //! A richer per-control native-draw path (proportional text, stroked frames) is the deep
 //! follow-on — rendering-projections.md §2 "Self-rendered pixel".
 //!
-//! See `docs/rendering-projections.md` + `theming.md` for the design context.
+//! See `rendering-projections.md` + Enix's `theming.md` for the design context.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -118,7 +118,7 @@ pub const PixelTheme = struct {
     /// dim-ANSI set) supplies its own 8-entry palette here; `resolveCell` then routes `.red`/`.green`/…
     /// through it. This is the cell-mode analog of the `bg`/`fg` fields (which only customize
     /// `.default`): with a palette the WHOLE cell vocabulary is theme-controlled, which is what lets
-    /// cell-mode chrome render its exact theme tokens through the cell→tilemap path (render-mode.md
+    /// cell-mode chrome render its exact theme tokens through the cell→tilemap path (Enix's render-mode.md
     /// decision (A)) rather than the dim-ANSI approximation.
     palette: ?*const [8]Rgba = null,
 
@@ -153,7 +153,7 @@ pub const PixelTheme = struct {
 // struct's FIELD list from a comptime loop, but not attach the `color()`/`resolveCell()` methods
 // above to the result (declarations aren't part of `std.builtin.Type.Struct` — there is no comptime
 // way to hand a generated type its own methods), so a full derivation fights the same wall
-// `theme_bridge.zig`'s mirror hits for a different reason (`theming.md`
+// `theme_bridge.zig`'s mirror hits for a different reason (Enix's `theming.md`
 // §"Convergence-Guarded Geometry"). This is exactly the fallback the audit anticipated: a comptime
 // assertion that the two field sets agree. Both `Theme.color()` and `PixelTheme.color()` are already
 // exhaustive `switch`es over `ColorToken` (a new tag is a compile error in both), but exhaustiveness
@@ -230,7 +230,7 @@ pub const default_pixel_theme = PixelTheme{
 // visual identity matches the cell projection exactly" — true when written, but (until this guard)
 // an UNCHECKED claim: the struct above is a hand-typed literal with no comptime or test drift-guard,
 // unlike the structurally identical prism↔compositor convergence in `user/win/theme_bridge.zig`, which
-// IS comptime-asserted (`theming.md` §"Convergence-Guarded Geometry" — the reusable
+// IS comptime-asserted (Enix's `theming.md` §"Convergence-Guarded Geometry" — the reusable
 // pattern this instantiates). Same idiom here: derive the truecolor value from the canonical
 // cell-mode source (`core.default_theme`) through the SAME palette lookup `resolveCell` uses, and
 // `@compileError` on any field that disagrees with the hand-typed literal above — matching
@@ -274,7 +274,7 @@ comptime {
 
 /// The font-metrics seam. Today the default wraps `BitmapFont` (fixed 8×8 cells). A TTF atlas
 /// replaces `textWidth`, `line_height`, and `glyphDraw` here without touching control code.
-/// (Follow-on: `docs/TODO.md` "Fonts / atlas".)
+/// (Follow-on: `TODO.md` "Fonts / atlas".)
 pub const FontMetrics = struct {
     /// Width of `str` in pixels (for the pixel `LayoutContext`). The default sums glyph advances
     /// at the bitmap font's fixed cell width; a TTF atlas does shaped advance widths.
@@ -334,7 +334,7 @@ fn bitmapGlyphDraw(
     font: BitmapFont,
 ) void {
     // The blit inner loop itself lives on `framebuffer.zig` (shared with `present`'s cell→framebuffer
-    // path — reuse-sweep 2026-08-11, prism-core-render.md finding 1); `clip_w`/`clip_h` here are
+    // path — reuse-sweep 2026-08-11, Enix's prism-core-render.md finding 1); `clip_w`/`clip_h` here are
     // already the caller's own clip rect (not derived from a fixed surface bound the way `present`'s
     // `fb.width -| base_x` is), so they pass straight through as `max_w`/`max_h`.
     fb.blitBitmapGlyph(pixels, pitch, dx, dy, clip_w, clip_h, font.glyph(cp), font.cell_w, font.cell_h, fg, bg, font.scale);
@@ -528,7 +528,7 @@ pub const PixelSurface = struct {
     /// resolves it. Per-surface, never global (multi-window mixed-mode — the purity rule).
     backend_policy: BackendPolicy = .{},
     /// Vertical scroll-origin offset in PIXELS — the pixel twin of `core.Surface.origin_y`
-    /// (`docs/rendering-projections.md` §"The pixel scroll-origin primitive"). When non-zero, EVERY
+    /// (`rendering-projections.md` §"The pixel scroll-origin primitive"). When non-zero, EVERY
     /// write/read (`put`/`get`/`fillRect`/`blit`/`drawTextPixel`/`drawTextAtlas`) and
     /// `CellAdapter.flushRegion` translate the absolute pixel row `y` to buffer row `y − origin_y`; rows
     /// outside `[origin_y, origin_y + height)` fold to huge values and are clipped by the bounds check. This
@@ -2184,7 +2184,7 @@ test "PixelTheme: resolveCell maps ANSI colors to palette Rgba values" {
 }
 
 test "PixelTheme.palette: a per-theme palette overrides the dim-ANSI default for named colors" {
-    // The cell-mode chrome case (render-mode.md decision (A)): a theme supplies its OWN 8-entry
+    // The cell-mode chrome case (Enix's render-mode.md decision (A)): a theme supplies its OWN 8-entry
     // palette so `.green`/`.red`/… resolve to EXACT theme tokens (here the Enix black/green chrome
     // colors) through the cell→tilemap path, not the dim-ANSI approximation.
     const enix = [8]Rgba{

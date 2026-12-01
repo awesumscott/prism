@@ -96,7 +96,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
 
-    // The C ABI (docs/c-abi.md; the contract is include/prism_c.h) — a peer of `backends/`, imported by
+    // The C ABI (c-abi.md; the contract is include/prism_c.h) — a peer of `backends/`, imported by
     // nothing else. Same import set as `prism_app` (+ prism_app itself), gated on Windows the identical
     // way, since it drives `prism_app.runRoot` for `prism_tree_run`.
     const cabi_imports: []const std.Build.Module.Import = if (is_windows) &.{
@@ -181,7 +181,7 @@ pub fn build(b: *std.Build) void {
     cabi_gen_run.addArg(b.path(cs_controls_dir_path).getPath(b));
     b.step("cabi-gen", "Regenerate generated.zig / prism_c.h / NativeMethods.Generated.cs / generated_test.zig / Generated/Controls/*.cs from spec.zig — run after editing spec.zig, then `zig build test` + bindings/csharp/test.sh, then commit").dependOn(&cabi_gen_run.step);
 
-    // `check` regenerates into a tmp dir under the worktree (never /tmp — CLAUDE.md) that PERSISTS
+    // `check` regenerates into a tmp dir under the worktree (never /tmp — Enix's CLAUDE.md) that PERSISTS
     // across runs — each artifact is TRUNCATED, not deleted, before every write (gen-cabi.zig's
     // `.flags = .{ .truncate = true }`), so a stale file from a prior run can never leak into the diff
     // — and diffs byte-for-byte against the five committed artifacts above (the 5th, Generated/Controls,

@@ -1,4 +1,4 @@
-//! `TileBox` — a MUTABLE N-ary proportional container for the WM's tiling tree (`tiling-as-prism.md`).
+//! `TileBox` — a MUTABLE N-ary proportional container for the WM's tiling tree (Enix's `tiling-as-prism.md`).
 //! N child controls laid along one axis, each sized by a star-WEIGHT (equal by default → 33/33/33 for
 //! three), with an optional `sash` gap between peers. Unlike the const-slice panels (StackPanel/Grid),
 //! its children mutate at runtime — `insert` / `removeAt` / `move` / `setWeight` — the operations the WM

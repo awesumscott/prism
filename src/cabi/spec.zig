@@ -668,7 +668,7 @@ pub const specs = [_]ControlSpec{
             .{ .name = "cap", .kind = .u16 },
             .{ .name = "is_separator", .kind = .u8 },
             .{ .name = "depth", .kind = .u8, .doc = "§3a: rows[0].depth == 0, each row at most one deeper than its predecessor, else prism_contextmenu_new is PRISM_ERR_ARG; a separator can't be a branch" },
-            .{ .name = "id", .kind = .str, .doc = "01M296ERP: the row's author-assigned automation id (semantic-ui.md §Relocation) -- empty on an actable row means the wire sink withholds its verb (FLAG_BAD_ID), never a positional/derived id (PRISM_ABI_MAJOR 3)" },
+            .{ .name = "id", .kind = .str, .doc = "01M296ERP: the row's author-assigned automation id (Enix's semantic-ui.md §Relocation) -- empty on an actable row means the wire sink withholds its verb (FLAG_BAD_ID), never a positional/derived id (PRISM_ABI_MAJOR 3)" },
         } },
     } },
 };

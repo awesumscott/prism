@@ -1,4 +1,4 @@
-//! The win32-window demo factored into a **View + view-model** (prism Views format, `docs/views.md`).
+//! The win32-window demo factored into a **View + view-model** (prism Views format, `views.md`).
 //!
 //! This file is the demo's content as a projection-agnostic unit: a `WindowVM` (typed signals + command
 //! methods + a retitle-callback the host wires) and a `WindowView` (the control subtree that binds to

@@ -43,7 +43,7 @@
 //! - `actions` = `{invoke}` for leaf items (have an action), `{scroll}` for branch items (have children
 //!   — `scroll` is the closest existing Verb to "expand submenu") — both gated by the item's cap.
 //! - the highlighted row carries `selected` and the tree-local `focused` (`deriveSemFace`); an OPEN menu
-//!   is projected as a floating layer after the base tree (semantic-ui.md "What floats above the tree").
+//!   is projected as a floating layer after the base tree (Enix's semantic-ui.md "What floats above the tree").
 //! The name arena + stub Controls are fixed at `MAX_SEM_ITEMS` (64) and re-derived at the menu's CURRENT
 //! address on every `children()` call, never baked in at construction — so a menu is an ordinary movable
 //! value (`init` by value, a copy into an arena slot, a struct field) with no fix-up step for a caller to
@@ -127,7 +127,7 @@ pub const Item = struct {
     cap: Cap = core.PUBLIC,
     sub_items: []const Item = &.{},
 
-    /// The row's author-assigned automation id (01M296ERP; `Control.id`'s own contract, semantic-ui.md
+    /// The row's author-assigned automation id (01M296ERP; `Control.id`'s own contract, Enix's semantic-ui.md
     /// §Relocation) — REQUIRED for a leaf or branch row's verb (`invoke`/`scroll`) to be disclosed on the
     /// wire; empty is the same "unaddressable, so unactable" refusal (`FLAG_BAD_ID`) every other
     /// action-bearing `Control` already gets. Not a NEW convention: every other actable control in prism

@@ -1,5 +1,5 @@
 //! The 20 host-unit tests that pre-dated the generator split (01M1ST89S — dropped by the
-//! `cabi.zig`/`generated.zig` split, tracker evidence: `git show 5d4c09f9:annex/prism/src/cabi/cabi.zig
+//! `cabi.zig`/`generated.zig` split, tracker evidence: `git show 5d4c09f9:src/cabi/cabi.zig
 //! | grep -c 'test "'` = 20 vs 0 on the tree the split landed). Ported verbatim from that commit's
 //! `cabi.zig` (its tests lived at the bottom of the monolithic file, calling every export fn directly as
 //! a Zig function in the SAME file) into this file, now a THIRD file alongside the split: every export
@@ -8,7 +8,7 @@
 //!
 //! Referenced from `cabi.zig`'s `test {}` block (`_ = @import("cabi_test.zig");`) so Zig's test
 //! collector — which only walks `test {}` blocks it can SEE from a referenced file — picks these up.
-//! Every test runs under `std.testing.allocator` so a leak fails the test (docs/debugging.md
+//! Every test runs under `std.testing.allocator` so a leak fails the test (Enix's debugging.md
 //! §Diagnostic integrity).
 //!
 //! Test-seam fix landed alongside this file: the five FROZEN controls' `generated.zig` export fns
@@ -3504,7 +3504,7 @@ test "OverlayLayer: prism_tree_key routes to the topmost overlay's on_key BEFORE
 
 // ── the host-embed pixel seam (c-abi.md §9c, 01M1TT63N) ─────────────────────────────────────────────
 // The third hosting mode: the host owns the window and the loop, prism hands back pixels and takes the
-// host's pointer. Every test below asserts BOTH directions of the thing it checks (debugging.md rule 5):
+// host's pointer. Every test below asserts BOTH directions of the thing it checks (Enix's debugging.md rule 5):
 // a probe that can only come out one way proves nothing about the mechanism under it.
 
 const PRISM_THEME_DEFAULT: u8 = 0;
@@ -4170,7 +4170,7 @@ test "layout_px_opts: a caller's OWN palette replaces the preset's, per role" {
     try testing.expect(MINE != preset_bg); // the two halves really differ
     // COPY the frame out: `prism_tree_pixels` borrows ONE buffer that the next layout repaints IN
     // PLACE, so two views taken across a relayout are the same memory and comparing them compares a
-    // frame with itself (a check that can only come out equal — debugging.md rule 5).
+    // frame with itself (a check that can only come out equal — Enix's debugging.md rule 5).
     var themed_copy: [@as(usize, W) * @as(usize, H)]u32 = undefined;
     @memcpy(&themed_copy, mine.pixels[0..themed_copy.len]);
     const r = try ctrlRect(btn);

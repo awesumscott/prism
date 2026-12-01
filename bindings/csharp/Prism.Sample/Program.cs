@@ -4,7 +4,7 @@ using Prism.Signals;
 
 namespace Prism.Sample;
 
-/// <summary>The `annex/prism/examples/app_tree.zig` tree, restricted to the five controls this C#
+/// <summary>The `examples/app_tree.zig` tree, restricted to the five controls this C#
 /// binding covers (TextBlock, Button, Checkbox, StackPanel, Border — no Grid/Field, which are out of
 /// scope for slice 1): a title, a status TextBlock bound to a StringSignal, a Save button that sets the
 /// status, a cap-gated Delete button, and a Checkbox. `--mode terminal|native` picks the run mode

@@ -2,7 +2,7 @@
 
 `[built]` — how a chunk of UI becomes a reusable unit written in its own file, bound to a typed
 view-model; the View pattern is landed and proven (progman's `ProgmanVM`/`LaunchPaneView`/
-`ProcessesPaneView`). Companion to `semantic-ui.md` (the thesis) and
+`ProcessesPaneView`). Companion to Enix's `semantic-ui.md` (the thesis) and
 `rendering-projections.md`. Red-teamed 2026-06-19 (record at the end).
 
 **Follow-ups BUILT 2026-06-19** (the red-team's three blockers/seriouses): `Signal.unsubscribe` +
@@ -179,7 +179,7 @@ the View at a fixed address, drive a command (`vm.increment()`), and assert via 
 
 (Command→VM ergonomics, signal teardown, and the list allocator — the doc's original open questions —
 are resolved and stated as built where they belong above: "Bindings + commands", "Lifecycle, ownership,
-and the limits of 'swap'", and the "services bundle" note; `annex/prism/CHANGELOG.md` 2026-06-19 has the
+and the limits of 'swap'", and the "services bundle" note; `CHANGELOG.md` 2026-06-19 has the
 landed record.)
 
 - **Still open:** reusable generic Views — `View(comptime VM: type)` + a duck-typed VM interface for
@@ -191,7 +191,7 @@ landed record.)
   `Control.ctx` — the reference for breaking an app's grown subtree out into a View. Remaining: a
   `View.deinit`/swap convenience and the generic-View shape, each when a consumer forces it.
 - **`TableView` control columns (a `DataGridViewButtonColumn` equivalent)** — `[candidate]`, forced by its
-  first consumer: progman's Processes tab (`render-mode.md` Arc 1), where each running-
+  first consumer: progman's Processes tab (Enix's `render-mode.md` Arc 1), where each running-
   window row needs interactive focus/close/force affordances, not just text. `TableView` v1 cells are
   caller-supplied **strings** (it mirrors `SysListView32` report mode — which itself has no native button
   cells). This adds a **control column**: a `Column` may declare its cells as an interactive control (a
@@ -210,7 +210,7 @@ landed record.)
   (`refreshCellFocus`, the Enter handler, the cell-mode arrange) maps through `sortedRow` — a consumer
   that skips the mapping lights one record's cell and fires another's under an active sort. The two index
   spaces are distinct opaque types, `DisplayRow` and `DataRow` (the `NsRoot` precedent,
-  vms-without-the-vm.md), with `sortedRow` the one conversion, so skipping it is a compile error rather
+  Enix's vms-without-the-vm.md), with `sortedRow` the one conversion, so skipping it is a compile error rather
   than a comment disagreement; the first thing the types caught was an app-side consumer (progman's
   Processes-tab quick-verbs) reading the cursor as a record index.
 

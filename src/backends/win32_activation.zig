@@ -101,7 +101,7 @@ test "activationCaps: the DEFAULT is PUBLIC-only, and an unheld cap is genuinely
 }
 
 test "activationCaps: two controls of the SAME kind do not share an answer" {
-    // The fixture trap docs/debugging.md §Diagnostic integrity names explicitly: a test that reuses ONE
+    // The fixture trap Enix's debugging.md §Diagnostic integrity names explicitly: a test that reuses ONE
     // instance where the assertion needs them to DIFFER proves nothing about which control was read.
     // An implementation that ignored `c` and returned a single global would pass every assertion above.
     const held = [_]prism.Cap{ADMIN};

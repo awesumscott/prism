@@ -1,6 +1,6 @@
 //! Shared Measure/Arrange geometry for a single-child "framed" decorator — a border of `inset_w`×
 //! `inset_h` cells surrounding one child (`Border`, `GroupBox`). Extracted 2026-08-11 (reuse-sweep
-//! followups, prism-controls.md finding 8b) from `arrangeFn`, which was byte-identical between the two
+//! followups, Enix's prism-controls.md finding 8b) from `arrangeFn`, which was byte-identical between the two
 //! controls, and the shared portion of `measureFn` (everything except `GroupBox`'s extra title-width
 //! `@max`, which the caller composes on top of the `FrameMeasure` this returns — see `group_box.zig`).
 //!

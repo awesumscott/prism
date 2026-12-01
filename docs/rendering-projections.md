@@ -5,7 +5,7 @@ native-widget dual-mode arc (Projection 2) are shipped; native OS-hosted widgets
 for win32 (`src/backends/win32.zig` — USER32/comctl32; AppKit/GTK unexplored), with the remaining
 control-mapping gaps tracked under Enix arc 01KW18; the native projection's overlay contract (§3a) is
 `[candidate]`. The pixel hosts section (the stepped session and the browser host) is `[candidate]`. Companion to the toolkit thesis in
-`semantic-ui.md`. Red-teamed 2026-06-19 (record at the end); the body below is the
+Enix's `semantic-ui.md`. Red-teamed 2026-06-19 (record at the end); the body below is the
 post-red-team version.
 
 ## Thesis recap
@@ -210,7 +210,7 @@ in both directions.**
    surface may extend past the owner's client area, a top-level popup's affordance the cell projections
    lack. An entry anchored inside an owner-draw composite is in that island's cell space, so an `Entry` names
    the control whose layout space its rect is in — its `anchor` (null = the root's), the same field the
-   semantic face gates on (`semantic-ui.md` "What floats above the tree"): every push derives its rect from
+   semantic face gates on (Enix's `semantic-ui.md` "What floats above the tree"): every push derives its rect from
    its anchor's rect, or from a root-space point with no anchor, so one field answers both — and the native projection alone
    composes island → owner-draw HWND → screen from the island's HWND, the one place that knows where the
    island sits on screen (the composite's rect is relative to whatever HWND hosts it: the window, a
@@ -219,7 +219,7 @@ in both directions.**
    same human-input `CapSet` every other native input path uses, so no row is enabled that a button holding
    the same cap would refuse.
 7. **The semantic face is model-derived, so projection-invariant.** The semantic walk reads the model, never a
-   render: an open entry projects the same under every projection (`semantic-ui.md` "What floats above the
+   render: an open entry projects the same under every projection (Enix's `semantic-ui.md` "What floats above the
    tree"), and the native one adds or removes nothing. OS accessibility of the native surfaces — the menu
    and the LISTBOX are readable by the platform's AT; an owner-draw surface is opaque, as owner-draw
    composites already are — is the platform's parallel face, not a substitute. The face reads a menu's
@@ -541,7 +541,7 @@ native metrics, the injected `LayoutContext` — lives in `backends/`, which may
    this for Enix rather than waiting on proportional pixels.
 4. **Self-rendered pixel (native widgets)** — **BUILT** as the native-widget dual-mode arc (below): the
    `LayoutContext` measure-pivot, the per-control `paint` bodies, and the session-wide cell↔native switch
-   (`render-mode.md`). Text renders through the bitmap font by default or the
+   (Enix's `render-mode.md`). Text renders through the bitmap font by default or the
    proportional TTF path opt-in per surface (the font note below).
 5. **Native widgets (OS-hosted, Projection 3)** is a per-toolkit side-arc (native look on Win/mac/Linux),
    off the Enix path — built for win32 as its own framework (§3); AppKit/GTK only if a native app on

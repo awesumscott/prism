@@ -2,10 +2,10 @@
 
 `[built]` — the projection gate (§The gate), the tree-local-bit-leaves-`State` split (§"The tree-local
 bit leaves the wire `State`"), and the visual consumption point's own dedicated paired test have all
-landed in `annex/prism`, with their paired host-unit tests (`zig build test` + the
+landed in `prism`, with their paired host-unit tests (`zig build test` + the
 `-Dtarget=x86_64-windows-gnu` cross-build; tracker 01KZTV1BY closed the last of these, 2026-08-15).
 Companion to `rendering-projections.md` (the render projections that consume the second factor) and
-`semantic-ui.md` (the Enix-side thesis that owns the `State` vocabulary
+Enix's `semantic-ui.md` (the Enix-side thesis that owns the `State` vocabulary
 and the cross-process publish seam).
 
 ## The problem
@@ -20,7 +20,7 @@ own — whether the window/surface presenting the tree currently holds keyboard 
 Nothing in the library carried that factor, so every emitted `focused` bit was the tree-local answer
 wearing the cross-process name. A tree presented in a background window asserted a lit control to
 anyone reading it. That is not a cosmetic defect: the semantic projection is a **trust surface**
-(`semantic-ui.md`), and a tree that lies about where the keyboard is, is a tree that lies.
+(Enix's `semantic-ui.md`), and a tree that lies about where the keyboard is, is a tree that lies.
 
 The same second factor is wanted by the render projections. A background window painting a lit cursor
 is wrong for the same reason and by the same bit.
@@ -75,7 +75,7 @@ allowed exactly where forgetting is safe.
 
 ### The forest (what floats above the tree)
 
-The semantic face includes the tree's open overlay entries (`semantic-ui.md`
+The semantic face includes the tree's open overlay entries (Enix's `semantic-ui.md`
 "What floats above the tree"), so a tree has several sub-roots — the base, then each entry — but one
 keyboard route: the key owner (`OverlayLayer.keyOwner`, the topmost entry with an `on_key`) when there is
 one, else the base's `FocusRing`. A control is its tree's focus target only inside the sub-root the keys
@@ -134,11 +134,11 @@ asymmetry is the type telling the truth: `focused` is the only flag with a facto
 (a background window's list still genuinely *has* a selected row and can be hovered without focus). No
 wire-layout change resulted (`stateByte`/`stateFromByte`/`SemVerb`/`MAX_VERBS` all untouched — confirmed
 at landing: `SemVerb`/`MAX_VERBS` derive from the unrelated `Verb` enum's cardinality, never from
-`State`), so `annex/prism`'s existing sinks and the `RemotePane` reconstruction needed no changes at
-the type level — only the ~130 `annex/prism/src` and ~34 Enix call sites that touched the STORED
+`State`), so `prism`'s existing sinks and the `RemotePane` reconstruction needed no changes at
+the type level — only the ~130 `prism/src` and ~34 Enix call sites that touched the STORED
 tree-local bit, all compiler-named, all revisited.
 
-This landed **together with** `semantic-ui.md`'s decoupled-publish ruling: that publish computes
+This landed **together with** Enix's `semantic-ui.md`'s decoupled-publish ruling: that publish computes
 `focused` at the projection walk (never written back), which *is* the derive-only half of this split —
 one coherent change across the two repos (tracker 01KZTV4VN/01KZTTZMA/01KZVFJHY).
 
@@ -222,7 +222,7 @@ all. It answers the question at the two points the question is asked.
 
 ## Test obligation
 
-**LANDED** (`annex/prism/src/controls/table_view.zig`, `annex/prism/src/semantic/projection.zig`) —
+**LANDED** (`src/controls/table_view.zig`, `src/semantic/projection.zig`) —
 paired positive and negative, at the library gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu`
 cross-build), against a tree whose focus state is **recomputed through the control's real mechanism**,
 not hand-set once — a fixture that only ever *sets* the bit cannot catch the write-back race that

@@ -6,7 +6,7 @@
 //! capability-shaped semantic view + drive-by-verb. For the interactive version see `dashboard.zig`
 //! (`zig build run-dashboard`).
 //!
-//! Extracted onto the shared tree 2026-08-11 (reuse-sweep followups, prism-core-render.md finding 3a)
+//! Extracted onto the shared tree 2026-08-11 (reuse-sweep followups, Enix's prism-core-render.md finding 3a)
 //! — this file used to inline its own byte-for-byte copy of `app_tree.zig`'s tree; converging it here
 //! closes the last standalone example (`dashboard.zig`/`a11y_reader.zig`/`runapp_demo.zig` already
 //! shared the tree — see `app_tree.zig`'s own doc comment for the founding thesis this demonstrates).

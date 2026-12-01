@@ -14,7 +14,7 @@ pub const Surface = struct {
     w: u16,
     h: u16,
     /// Appearance policy for everything rendered into this surface — the per-window theme contract
-    /// (`theming.md`). Held here, NOT shipped by each control: `render` already takes
+    /// (Enix's `theming.md`). Held here, NOT shipped by each control: `render` already takes
     /// `*Surface`, so a control reads `s.theme` during render (zero vtable churn). Defaults to the
     /// built-in black/green identity; swap it for a different window's appearance.
     theme: *const theme_mod.Theme = &theme_mod.default,

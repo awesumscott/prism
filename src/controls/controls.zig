@@ -118,10 +118,10 @@ pub const ConsoleTyped = @import("console.zig").ConsoleTyped;
 pub const ConsoleConfig = @import("console.zig").ConsoleConfig;
 pub const Repl = @import("repl.zig").Repl;
 pub const ReplTyped = @import("repl.zig").ReplTyped;
-// ── embedded remote-projection control + its prism-pure consumer core (semantic-embed.md S1) ───────
+// ── embedded remote-projection control + its prism-pure consumer core (Enix's semantic-embed.md S1) ───────
 pub const RemotePane = @import("remote_pane.zig").RemotePane;
 pub const remote_pane = @import("remote_pane.zig"); // the reconstruct→render core: ReconNode/reconstruct/renderInto
-pub const WindowLeaf = @import("window_leaf.zig").WindowLeaf; // the opaque-pixel tiling leaf (tiling-as-prism.md keystone)
+pub const WindowLeaf = @import("window_leaf.zig").WindowLeaf; // the opaque-pixel tiling leaf (Enix's tiling-as-prism.md keystone)
 
 test {
     _ = @import("box_chrome.zig");

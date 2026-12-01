@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace Prism.Native;
 
-/// <summary>Raw P/Invoke surface over annex/prism/include/prism_c.h — every export bound 1:1, in header
+/// <summary>Raw P/Invoke surface over include/prism_c.h — every export bound 1:1, in header
 /// order, with the header's own name. No marshalling: every parameter/return type here is blittable
 /// (byte, ushort, uint, int, nuint, nint, pointers, function pointers), so LibraryImport never falls
 /// back to a runtime marshalling stub (DisableRuntimeMarshallingAttribute on the assembly makes that a

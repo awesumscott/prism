@@ -94,7 +94,7 @@ pub const SemanticText = struct {
         _ = role;
         self.depth -= 1;
     }
-    /// A floating entry follows (semantic-ui.md "What floats above the tree"): a top-level `overlay`
+    /// A floating entry follows (Enix's semantic-ui.md "What floats above the tree"): a top-level `overlay`
     /// heading (`*keys` on the one the keyboard is routed to), the entry's subtree indented under it.
     pub fn layer(self: *SemanticText, keys: bool) void {
         self.depth = 0; // a layer begins at the top level, after the base tree / the previous entry

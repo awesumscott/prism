@@ -1,5 +1,5 @@
 //! `List` — a dynamic control: a vertical stack of one row per item, built into a caller-supplied
-//! allocator (the first "service" beyond a view-model — see `../docs/views.md`). Unlike the fixed
+//! allocator (the first "service" beyond a view-model — see `views.md`). Unlike the fixed
 //! panels, its child count isn't known at compile time, so its rows live in the allocator (typically an
 //! arena the owning View holds + frees on rebuild) and `init` is fallible. v1 rows are plain text; a
 //! generic `List(comptime T)` with a per-item row factory is the documented generalization.

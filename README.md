@@ -6,9 +6,9 @@ capability-gated *semantic* projection (role / state / `{verb, cap}` actions). T
 GUI, shell TUI programs, accessibility, and agent control — without scraping. A WPF/MVVM × SpectreConsole
 mash-up, but the semantic face is first-class and the actions are capabilities.
 
-Design + rationale: `semantic-ui.md` + `docs/` (the projection + Views notes;
+Design + rationale: Enix's `semantic-ui.md` + `docs/` (the projection + Views notes;
 `c-abi.md` — the C ABI + C# bindings, contract in `include/prism_c.h`); backlog
-in `docs/TODO.md`. A standalone library; Enix consumes it as a `build.zig.zon` dependency, the GUI +
+in `TODO.md`. A standalone library; Enix consumes it as a `build.zig.zon` dependency, the GUI +
 automation-tree foundation of its display server. Its gate is `scripts/gate.sh` (host tests, the
 x86_64-windows-gnu cross-build, the wasm32 library check).
 
@@ -55,7 +55,7 @@ cabi/         the C ABI (`prism_c` module → libprism_c.so / prism_c.dll, the `
                 `generated.zig` + the header + the C# `NativeMethods.Generated.cs`/wrapper classes +
                 `generated_test.zig` are produced from `spec.zig` by `tools/gen-cabi.zig` (`zig build
                 cabi-gen` to regenerate, `cabi-check` — wired into `zig build test` — to catch drift).
-                Design: `docs/c-abi.md` §12. A peer of `backends/`, imported by nothing else.
+                Design: `c-abi.md` §12. A peer of `backends/`, imported by nothing else.
 
 examples/     standalone programs (each its own exe + `zig build run-<name>`):
                 projections (headless tour — the default `zig build run`) · dashboard (interactive, needs a TTY)
@@ -135,7 +135,7 @@ sibling (a smaller, reactive control set), hosted by `examples/cell_gallery.zig`
 appearance *policy*: a different authority + lifetime; a pixel backend BUILDS its LayoutContext font metrics
 *from* the theme — composition, not merge). Presets: `default` (black/green hacker), `light`,
 `high_contrast`, `classic`. Controls resolve colors through `s.theme`; bevel tokens drive raised/recessed
-elevation. (`theming.md`.)
+elevation. (Enix's `theming.md`.)
 
 **Win32 native projection** (`backends/win32.zig`): the fourth projection — the same `Control` tree drives
 real USER32 widgets (an HWND per leaf) with GDI text measurement, reactive `sync()`, native menus
@@ -145,7 +145,7 @@ Windows-only; cross-compiles `-Dtarget=x86_64-windows-gnu`.
 **Enix adoption — DM4 M0 (done):** prism compiles into an Enix ring-3 ELF and renders a `Control` tree to a
 cell `Surface` (`user/win/prismdemo.zig`, QEMU-TAP asserted). **Next:** M1 (present the Surface to the screen via
 `render/vga_text.zig` / `render/framebuffer.zig` + keyboard input), M2 (the cap-gated `semanticView` over the
-display-server window protocol — the design's red-team trigger, `semantic-ui.md`). Standalone
+display-server window protocol — the design's red-team trigger, Enix's `semantic-ui.md`). Standalone
 tails: full UAX-#29 behind the unicode seam, per-subtree incremental measure, a pixel `Surface` backend.
 
 ## Run

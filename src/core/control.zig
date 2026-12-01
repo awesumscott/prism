@@ -25,7 +25,7 @@ const Theme = @import("theme.zig").Theme;
 // ── the capability-shaped semantic face (data; the consuming functions live in semantic/) ────────────
 pub const Role = enum { group, region, label, button, field, toggle, list, listitem, menuitem };
 /// The tree-local semantic flags a `Control` stores directly. `focused` is deliberately ABSENT — ruled
-/// 2026-08-13 (tracker 01KZTV4VN, `../../docs/focus-model.md` "The tree-local bit leaves the wire
+/// 2026-08-13 (tracker 01KZTV4VN, `focus-model.md` "The tree-local bit leaves the wire
 /// State"): it is the one flag with a factor OUTSIDE the tree (the window's keyboard-focus state), so
 /// storing it here would let `sem_state.focused = x` / a paint site reading `sem_state.focused` silently
 /// re-open the write-back race the ruling closes. The tree-local INPUT lives on `Control.focused`
@@ -55,7 +55,7 @@ pub const State = packed struct {
 };
 // Append-only — ordinals are wire-stable (the WIN_SEM_INVOKE `SemVerb` mirror in wire/display.zig matches
 // declaration order, and `MAX_VERBS` derives from this cardinality). `text` is the keystroke-AFFORDANCE verb
-// (semantic-embed.md B′): a node that accepts free-form text entry carries a `.text` Action whose `cap` gates
+// (Enix's semantic-embed.md B′): a node that accepts free-form text entry carries a `.text` Action whose `cap` gates
 // who may TYPE into it. It is never the keystroke TRANSPORT (that is `on_key`, one `u21`); it is the cap-check
 // the compositor's `deliverKey` runs (via the `invokeAction` predicate) BEFORE handing a key to `on_key`, so a
 // text affordance is discoverable in the projection (the discovery/enforcement pair) exactly like `.invoke`.
@@ -361,7 +361,7 @@ pub const Control = struct {
     // Null by default — every existing Control literal is unaffected (the field has a default).
     on_invalidate: ?*const fn (*Control) void = null,
     // Backend-selection opt-in for rendering Projection 2 (the native-widget pixel look), lifted onto
-    // the base from the per-control-type field it used to be (render-mode.md, Layer 1). When `true` AND
+    // the base from the per-control-type field it used to be (Enix's render-mode.md, Layer 1). When `true` AND
     // the active theme is pixel-capable (`Theme.pixel != null`), a control's `paintFn` draws its
     // graphical native widget; `false` (default) ⇒ the cell `render` / CellAdapter path (the cell
     // projection is UNTOUCHED either way). Read by each `paintFn` via `paintEngages`; flip a whole tree
@@ -597,7 +597,7 @@ pub const Control = struct {
 };
 
 /// Flip an entire control tree into the native-paint projection: set `native_paint = true` on `root`
-/// and every descendant reachable via `children()`. Load-bearing, not convenience (render-mode.md,
+/// and every descendant reachable via `children()`. Load-bearing, not convenience (Enix's render-mode.md,
 /// Layer 1): a paint-capable node left false renders a BLANK HOLE on a native surface — the dispatcher
 /// keys the native branch on `hasPaint()`, while `native_paint` is read only inside each `paintFn`,
 /// which draws nothing when false. Run ONCE at build/init (tree-prep); a later mode flip changes the
@@ -610,13 +610,13 @@ pub fn setNativePaintAll(root: *Control) void {
 
 /// Shared `VTable.arrange` body for a leaf control (nothing to position — it has no children and its
 /// own rect is already set by the caller). Point a leaf's vtable at this instead of hand-writing
-/// `fn arrangeFn(_: *Control, _: Rect) void {}` per file (reuse-sweep 2026-08-03, prism-controls.md
-/// finding 3 / followups-2026-08-11-user-prism.md item 9).
+/// `fn arrangeFn(_: *Control, _: Rect) void {}` per file (reuse-sweep 2026-08-03, Enix's prism-controls.md
+/// finding 3 / Enix's followups-2026-08-11-user-prism.md item 9).
 pub fn noopArrange(_: *Control, _: Rect) void {}
 
 /// Shared `VTable.children` body for a leaf control (no children). Point a leaf's vtable at this
 /// instead of hand-writing `fn childrenFn(_: *const Control) []const *Control { return &.{}; }` per
-/// file (reuse-sweep 2026-08-03, prism-controls.md finding 3 / followups-2026-08-11-user-prism.md item 9).
+/// file (reuse-sweep 2026-08-03, Enix's prism-controls.md finding 3 / Enix's followups-2026-08-11-user-prism.md item 9).
 pub fn noopChildren(_: *const Control) []const *Control {
     return &.{};
 }

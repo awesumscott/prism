@@ -30,7 +30,7 @@ pub const DEC_MAX = 20;
 
 /// `v` in decimal, left-padded with '0' to at least `min_width` digits (a width past `DEC_MAX` is
 /// clamped to it). Infallible by construction — the buffer holds every `u64` — so a diagnostic path
-/// formatting a number through it has no format error to swallow (docs/debugging.md §Diagnostic
+/// formatting a number through it has no format error to swallow (Enix's debugging.md §Diagnostic
 /// integrity: no fixed buffer + swallowed error on a diagnostic path).
 pub fn decimalPadded(out: *[DEC_MAX]u8, v: u64, min_width: usize) []const u8 {
     var i: usize = DEC_MAX;

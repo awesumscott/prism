@@ -1,4 +1,4 @@
-//! `window_leaf` — the OPAQUE-PIXEL tiling leaf (tiling-as-prism.md §"Two pieces that aren't free" #1).
+//! `window_leaf` — the OPAQUE-PIXEL tiling leaf (Enix's tiling-as-prism.md §"Two pieces that aren't free" #1).
 //!
 //! `RemotePane` (its sibling in `remote_pane.zig`) embeds a peer's *semantic* projection — perfect for a
 //! prism-native peer, useless for a program that only blits pixels (a game, a raw-framebuffer app). General
@@ -18,7 +18,7 @@
 //! arranged rect, the greedy measure, the identity/incarnation predicates, and the vtable-keyed downcast the
 //! compositor uses.
 //!
-//! **The incarnation guard (tiling-as-prism.md; the design's now-retired open-question "WindowLeaf ↔
+//! **The incarnation guard (Enix's tiling-as-prism.md; the design's now-retired open-question "WindowLeaf ↔
 //! ring/backing lifecycle").** A window handle is a winpool SLOT; a died-and-reused slot hosts a DIFFERENT
 //! window incarnation with a bumped `WinInfo.incarnation` (winpool's alloc-only slot-reuse token —
 //! resize-INVARIANT, and DELIBERATELY DISTINCT from `WinInfo.epoch`, the resize-sensitive pixel-stride

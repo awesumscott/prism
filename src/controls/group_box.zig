@@ -31,7 +31,7 @@ pub const GroupBox = struct {
     child: *Control,
     title: []const u8 = "",
     fg: Color = .default, // per-instance frame/title override; .default ⇒ read the theme's border/fg
-    /// Bevel affordance (theming.md elevation), same contract as `Border`: `.flat` (default) keeps the
+    /// Bevel affordance (Enix's theming.md elevation), same contract as `Border`: `.flat` (default) keeps the
     /// plain `border`-token frame (today's look); `.raised`/`.recessed` ink top/left vs bottom/right in
     /// the theme's bevel tokens. The title always inks the `fg` token (it's content, not a bevel edge).
     elevation: core.Elevation = .flat,

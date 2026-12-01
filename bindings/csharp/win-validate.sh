@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# End-to-end native-USER32 validation for the prism C# bindings (docs/c-abi.md's promotion trigger):
+# End-to-end native-USER32 validation for the prism C# bindings (c-abi.md's promotion trigger):
 # cross-build prism_c.dll, publish Prism.Sample self-contained for win-x64, copy the dll beside the exe,
 # then run it directly from WSL bash (finding 2026-07-16: WSL executes cross-compiled Windows exes
 # directly) in native mode with a bounded --exit-after-ticks so a clean exit IS the evidence that the
 # window opened, pumped, ticked, and closed through the ABI. Run BARE (no pipe to tail/grep) so the real
-# exit code of each step survives -- see CLAUDE.md "run bare".
+# exit code of each step survives -- see Enix's CLAUDE.md "run bare".
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

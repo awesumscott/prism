@@ -9,7 +9,7 @@
 #
 # Run BARE (no pipe to tail/grep) so the real exit code of each step survives.
 #
-#   ./pack.sh [output-dir]      (default: <annex/prism>/zig-out-pack/nupkg)
+#   ./pack.sh [output-dir]      (default: <prism>/zig-out-pack/nupkg)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

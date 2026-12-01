@@ -1,4 +1,4 @@
 {
   "render": { "out": "docs/TODO.md", "brief": true },
-  "archive": { "out": "CHANGELOG.md" }
+  "archive": { "out": "docs/CHANGELOG.md" }
 }

@@ -24,7 +24,7 @@ pub const Button = struct {
     label: []const u8,
     fg: Color = .default,
     invoke_caps: CapSet = .{}, // caps the button presents when the user activates it (PUBLIC by default)
-    /// Bevel affordance (theming.md elevation). A one-row button has no box frame, so the bevel rides the
+    /// Bevel affordance (Enix's theming.md elevation). A one-row button has no box frame, so the bevel rides the
     /// bracket chrome: the leading `[ ` inks in the lit token, the trailing ` ]` in the shadowed one —
     /// the cell-grid analogue of a raised 3-D button. Default is `.raised` (the INTENTIONAL default-look
     /// change vs the old flat brackets) so a button reads as pressable; `.recessed` (the pressed look)

@@ -1,7 +1,7 @@
 //! Unicode width + grapheme segmentation — THE SEAM. Everything downstream (Measure, render, the
 //! ANSI diff) consumes grapheme *clusters* via `GraphemeIterator` and their column width via
 //! `clusterWidth`/`charWidth`, never raw codepoints. That is the whole point of slice 5's text-measure
-//! floor (`semantic-ui.md`): the *representation* (a cell holds a cluster — see prism.zig)
+//! floor (Enix's `semantic-ui.md`): the *representation* (a cell holds a cluster — see prism.zig)
 //! is the expensive-to-retrofit decision; the *algorithm + data* behind this interface is swappable, so
 //! we can grow it to full UAX-#29 / drop in a Unicode lib later WITHOUT touching the cell grid.
 //!
@@ -368,7 +368,7 @@ pub fn displayWidth(text: []const u8) u16 {
 // `nextScalar`/`prevScalar` step by one UTF-8 SCALAR (a single code point's leading + continuation
 // bytes), decoded off the leading byte alone — NOT grapheme-cluster-aware (a combining mark or an
 // emoji ZWJ sequence steps as several scalars, not one visual unit; see `GraphemeIterator` above for
-// that). Extracted 2026-08-11 (reuse-sweep followups, prism-core-render.md finding 7) from three
+// that). Extracted 2026-08-11 (reuse-sweep followups, Enix's prism-core-render.md finding 7) from three
 // byte-identical-modulo-field-names copies (`text_area.zig`, `console.zig`) plus a 3×-inlined copy in
 // `text_input.zig` — every one of the four callers is doing simple caret/cursor arithmetic over a raw
 // byte buffer, where the cheaper leading-byte-only decode (vs. `GraphemeIterator`'s full UAX-#29 walk)

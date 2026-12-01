@@ -1,6 +1,6 @@
 //! Shared `attrsAt` body for every panel that stores optional per-child layout attrs in a
 //! `child_attrs` slice and falls back to the type's zero value past the end. Extracted 2026-08-11
-//! (reuse-sweep followups, prism-controls.md finding 6a) from 6 byte-identical copies across
+//! (reuse-sweep followups, Enix's prism-controls.md finding 6a) from 6 byte-identical copies across
 //! `canvas.zig`/`dock_panel.zig`/`grid.zig`/`stack_panel.zig`/`uniform_grid.zig`/`wrap_panel.zig` —
 //! each still keeps its own thin `fn attrsAt(self: *const P, i: usize) T` method (so call sites keep
 //! reading `self.attrsAt(i)`), but the body is now one line delegating here.

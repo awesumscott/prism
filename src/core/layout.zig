@@ -7,7 +7,7 @@
 //! Only text-shaped numbers are unit-specific — leaf text width and the per-line height. The layout
 //! *combinators* (StackPanel sum/max, Grid star-resolve) are unit-polymorphic and read nothing here.
 //! Structural chrome a control *draws as text* (a `Button`'s `[ ]`, a `Border`'s frame glyphs) is
-//! measured through `textWidth` too, so it scales with the unit. See docs/rendering-projections.md.
+//! measured through `textWidth` too, so it scales with the unit. See rendering-projections.md.
 //!
 //! ## Multi-window / per-tree font metrics
 //!

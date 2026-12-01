@@ -33,7 +33,7 @@ public class DescriptorArrayControlsTests
         var text = tree.Text();
         // This construct-and-lay-out pass is the ONLY coverage PropertyGrid/RichText/StatusBar/
         // CompletionPopup get outside their own dedicated tests — a real per-control assertion each,
-        // not just "nothing threw" (docs/debugging.md §Diagnostic integrity).
+        // not just "nothing threw" (Enix's debugging.md §Diagnostic integrity).
         Assert.Contains("name", text); // PropertyGrid's one row ({name,value})
         Assert.Contains("hi", text); // RichText's first run's literal text
         Assert.Contains("left", text); // StatusBar's first pane label
@@ -103,7 +103,7 @@ public class DescriptorArrayControlsTests
     /// `src/cabi/cabi_test.zig`'s "cabi: a Grid built via the C ABI renders the SAME rows as
     /// examples/app_tree.zig's own Grid" test, then running
     /// `ZIG_LOCAL_CACHE_DIR=$HOME/.cache/enix/local zig build test -Dtest-filter="Grid built via the C
-    /// ABI"` from `annex/prism` and capturing its `|...|`-bracketed stdout (one line per row); the
+    /// ABI"` from `prism` and capturing its `|...|`-bracketed stdout (one line per row); the
     /// temporary print was removed again afterward — that Zig test is itself the proof this dump matches
     /// the REAL `app_tree.zig` tree, so this C# test only needs to prove the C# Grid wrapper reproduces
     /// the SAME bytes through the generated bindings.</summary>

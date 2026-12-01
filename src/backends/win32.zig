@@ -2651,7 +2651,7 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
 pub var debug_layout: bool = false;
 
 /// Turn the layout dump on from the environment (`PRISM_WIN32_DEBUG_LAYOUT=1`): a diagnostic nothing can switch on does not
-/// exist (docs/debugging.md §Diagnostic integrity: every diagnostic must be ABLE to fire). Read once per `present`; a
+/// exist (Enix's debugging.md §Diagnostic integrity: every diagnostic must be ABLE to fire). Read once per `present`; a
 /// bad/absent value leaves it off.
 fn refreshDebugLayoutFlag() void {
     var buf: [8]u16 = undefined;
@@ -4811,7 +4811,7 @@ test "DRAWITEMSTRUCT: x64 layout — five-UINT prefix + pointer-field offsets ma
 // WM_PAINT is forced synchronously via `UpdateWindow`/`RedrawWindow(.., RDW_UPDATENOW)`, so no GetMessage pump is needed.
 
 // Run (cross-compiled; WSL executes a Windows PE transparently):
-//   cd annex/prism && ZIG_LOCAL_CACHE_DIR=$(sh ../../scripts/cache-dir.sh) zig build build-win32-verify && zig-out/win32-verify/test.exe
+//   zig build build-win32-verify && zig-out/win32-verify/test.exe
 
 // One shared window class + a generic capture proc (file-scoped globals below); Zig's test runner is sequential, so reusing them is safe.
 const WS_POPUP_VERIFY: DWORD = 0x80000000; // WS_POPUP (winuser.h) — a plain hidden top-level container

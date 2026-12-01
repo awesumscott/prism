@@ -1,5 +1,5 @@
 //! `remote_pane` — the prism-pure CONSUMER substrate for embedding ANOTHER program's cap-gated semantic
-//! projection, plus the `RemotePane` control that renders it into a sub-rectangle (semantic-embed.md S1).
+//! projection, plus the `RemotePane` control that renders it into a sub-rectangle (Enix's semantic-embed.md S1).
 //!
 //! Two layers live here, both platform-free + host-tested (no syscalls, no crt0):
 //!
@@ -17,7 +17,7 @@
 //!      like any other, so it composes into a host tree (e.g. a `SplitView` half). It is `semview`'s
 //!      reconstruct→render path packaged as a composable, sub-rectangle-clipped control. RemotePane RELOCATES
 //!      NOTHING and adds ZERO trust surface on the projection leg: it is a pure consumer of the already-
-//!      serialized, already-redacted PUBLIC projection (semantic-embed.md "no new trust boundary").
+//!      serialized, already-redacted PUBLIC projection (Enix's semantic-embed.md "no new trust boundary").
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -59,7 +59,7 @@ pub const ReconNode = struct {
     state: State = .{},
     depth: u8 = 0,
     /// Which part of the producer's forest the node is in: 0 = the base tree, k = the k-th floating
-    /// overlay layer in z-order (bottom first; semantic-ui.md "What floats above the tree"). `depth` is
+    /// overlay layer in z-order (bottom first; Enix's semantic-ui.md "What floats above the tree"). `depth` is
     /// relative to the node's own layer root, so an open menu's root is depth 0 in its layer.
     layer: u8 = 0,
     tomb: bool = false,
@@ -269,7 +269,7 @@ pub fn anyFocused(nodes: []const ReconNode) bool {
 /// Does forwarding THIS keystroke to `node` mean "run its default action" rather than "edit its text"?
 /// Enter (`\r`/`\n`) asks for INVOKE when the addressed node offers that verb — `TextInput.onKey`
 /// deliberately leaves Enter unconsumed "for an enclosing FocusRing to act on" (its own doc comment); an
-/// embedder forwarding keys with no FocusRing of its own (semantic-embed.md's B′ note: "the HOST decides
+/// embedder forwarding keys with no FocusRing of its own (Enix's semantic-embed.md's B′ note: "the HOST decides
 /// when to address an INVOKE at 'input' instead of forwarding another KEY") is exactly that missing
 /// decision-maker, and this is the one-line rule it applies. Anything else (a printed char, an arrow,
 /// Backspace, Tab) stays a plain KEY forward — never misroutes a real edit into a spurious invoke.
@@ -354,7 +354,7 @@ pub fn renderInto(nodes: []const ReconNode, surface: *Surface, rect: Rect, trunc
     return drawn;
 }
 
-/// S4 / B′ pointer-forward seam (semantic-embed.md §Input routing): map a WINDOW-RELATIVE click landing
+/// S4 / B′ pointer-forward seam (Enix's semantic-embed.md §Input routing): map a WINDOW-RELATIVE click landing
 /// inside a RemotePane's arranged `rect` to the PROJECTION-STABLE ORDINAL of the row it hit — the same
 /// `node_id` a `WIN_SEM_INVOKE` (or `WIN_SEM_KEY`) addresses. `renderInto` lays exactly ONE row per
 /// reconstructed node, top-down, in reconstruction order — and `reconstruct` emits nodes in the wire's
@@ -419,7 +419,7 @@ pub fn verbName(v: Verb) []const u8 {
 /// window's PUBLIC projection (the host pages them over WIN_SEM_READ — that paging loop is the host's job,
 /// S3/S4, NOT this control's). On `setProjection` it reconstructs the typed tree into its own fixed buffer;
 /// on `render` it lays that tree into `control.rect`, clipped. Composes like any other control (a SplitView
-/// half). Adds ZERO trust surface: it consumes only the already-redacted public bytes (semantic-embed.md).
+/// half). Adds ZERO trust surface: it consumes only the already-redacted public bytes (Enix's semantic-embed.md).
 pub const RemotePane = struct {
     control: Control,
     /// The remote window's compositor handle — the projection's source. RemotePane addresses the embeddee
@@ -445,7 +445,7 @@ pub const RemotePane = struct {
         // COMPOSITE control: it draws its own cells (the reconstructed projection) but has no native-widget
         // mapping. owner_draw=true so the win32 backend rasterizes its cell Surface via a child window.
         // paint=paintFn handles the PIXEL (Enix-native) backend: renders the reconstructed tree directly to
-        // pixels so the pane is NOT blank in native/pixel render mode (semantic-embed.md S1 capstone fix).
+        // pixels so the pane is NOT blank in native/pixel render mode (Enix's semantic-embed.md S1 capstone fix).
         .owner_draw = true,
         .paint = paintFn,
     };
@@ -653,7 +653,7 @@ test "remote_pane core: an OWNER projection (full caps) DOES reconstruct the sec
 /// A minimal single-button PUBLIC fixture whose `sem_state.focused` bit is set as directed — the
 /// `anyFocused` twin of `serializeFixture` above (whose own "Run" button never carries a focus cue).
 /// Reused by both legs of the paired anyFocused test below so the ONLY thing that differs between them
-/// is the bit under test (debugging.md's "no negative-only assertion without a paired positive").
+/// is the bit under test (Enix's debugging.md's "no negative-only assertion without a paired positive").
 fn serializeFocusFixture(out: []u8, focused: bool) usize {
     var run_tb = TextBlock.init("Run");
     run_tb.control.role = .button;

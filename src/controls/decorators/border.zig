@@ -29,7 +29,7 @@ pub const Border = struct {
     control: Control,
     child: *Control,
     fg: Color = .default,
-    /// Bevel affordance (theming.md's elevation). `.flat` (the default) keeps today's look: a plain frame
+    /// Bevel affordance (Enix's theming.md's elevation). `.flat` (the default) keeps today's look: a plain frame
     /// in the theme's `border` token. `.raised`/`.recessed` ink the frame's edges in the theme's
     /// bevel_light vs bevel_dark tokens (top/left lit, bottom/right shadowed for raised; inverted for
     /// recessed) so a cell-grid frame reads as elevated/sunken. An explicit `fg` override still wins (it

@@ -1989,7 +1989,7 @@ fn writeCsControlFiles(alloc: std.mem.Allocator) ![]ControlFile {
 // per spec.zig's `Observe` — the accent readback is what closes the "invalidated but not actually
 // re-rendered" gap painted=1 leaves, since the semantic model reads are current without a paint); each
 // callback registers cleanly and, when the SAME control also has a matching-kind setter, fires exactly
-// once on a REAL value change (docs/debugging.md §Diagnostic integrity: able to fail, not just able to
+// once on a REAL value change (Enix's debugging.md §Diagnostic integrity: able to fail, not just able to
 // return PRISM_OK). A callback with no matching setter (RadioButton's `on_change`, which fires from
 // `select()` on key/invoke) gets the registration check plus the wrong-kind check only.
 //
@@ -2472,7 +2472,7 @@ fn emitCallbackTest(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, cb
     try w(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, generated.prism_{s}_on_{s}(ctrl, Impl.cb));\n", .{ s.name, cb.suffix });
     try raw(alloc, buf, "    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_control_set_user(ctrl, &hits));\n");
     // A matching-kind setter on the SAME control proves the callback actually FIRES, not just that
-    // registration returned PRISM_OK (docs/debugging.md §Diagnostic integrity — a check with no
+    // registration returned PRISM_OK (Enix's debugging.md §Diagnostic integrity — a check with no
     // reachable failing path reads as coverage while proving nothing). A callback-only control
     // (RadioButton: `on_change` fires from `select()`, reached by key/invoke, not by a setter) falls
     // back to the registration-only check below; its firing is hand-tested in `cabi_test.zig`.
@@ -2790,7 +2790,7 @@ pub fn main(init: std.process.Init) !void {
 // No control in `spec.zig`'s real `specs` table uses these three kinds on a MECHANICAL (non-frozen)
 // entry today (RadioButton/RemotePane/TableView's real uses are all frozen, so `cabi-check`'s own
 // byte-diff never reaches this code — a fresh `zig build cabi-gen` run against the current `specs` is
-// confirmed byte-IDENTICAL to the committed artifacts with this rendering added). Per debugging.md rule
+// confirmed byte-IDENTICAL to the committed artifacts with this rendering added). Per Enix's debugging.md rule
 // 5 (a diagnostic must be ABLE to fail), the tests below call the emitters DIRECTLY against a synthetic
 // `ControlSpec` that never touches `specs`/`cabi.zig`/`src/controls/` — so the rendering is checked
 // without needing a real ABI-visible consumer. Each assertion is a substring of the GENERATED ARTIFACT
@@ -2817,7 +2817,7 @@ const testing_only_synth = struct {
 
     // The same fixture MINUS the signal arg (01M2F8E5X). Two specs, not one reused instance, because the
     // assertion it serves is that the body bind appears for one and NOT for the other — a fixture that
-    // could not differ would prove nothing (debugging.md rule 5).
+    // could not differ would prove nothing (Enix's debugging.md rule 5).
     const plain_ctor: [1]spec.CtorArg = .{
         .{ .name = "n", .kind = .usize },
     };

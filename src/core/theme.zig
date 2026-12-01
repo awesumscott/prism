@@ -1,20 +1,20 @@
 //! `Theme` — appearance as a user-held contract: a function from semantic role/token to rendering
 //! tokens. Held PER-WINDOW (carried on `Surface`, not shipped by each control), so one theme governs a
-//! whole tree and the user — not the app or the toolkit — owns appearance. See `theming.md`.
+//! whole tree and the user — not the app or the toolkit — owns appearance. See Enix's `theming.md`.
 //!
 //! Independent lifetime is the load-bearing property (themes outlive toolkits outlive apps), so the
 //! token vocabulary is deliberately NARROW and versionable from its first draft: start with exactly the
 //! roles the controls implement, grow by recurrence. The cell backend resolves COLORS now; the pixel/
 //! native backend reads `Theme.pixel` (a `?PixelMetrics`) alongside the cell tokens — both modes are
 //! first-class, both always present in a `Theme`; `pixel = null` means cell-only (the default for all
-//! existing themes). See `theming.md` and `rendering-projections.md §The native-widget arc`.
+//! existing themes). See Enix's `theming.md` and `rendering-projections.md §The native-widget arc`.
 
 const cell = @import("cell.zig");
 const Color = cell.Color;
 
 /// The narrow color token set — semantic roles, not stylistic names. A control reads the token its
 /// role calls for (focus cue → `accent`, a destructive button → `danger`, a frame → `border`); the
-/// user's theme resolves it. Mirrors theming.md's ruled vocabulary, kept small.
+/// user's theme resolves it. Mirrors Enix's theming.md's ruled vocabulary, kept small.
 pub const ColorToken = enum {
     bg, // surface background
     fg, // default foreground (body text, default control ink)
@@ -366,7 +366,7 @@ pub const Theme = struct {
 };
 
 /// The ruled default: a black/green minimalist-hacker identity — black bg, green fg, visible borders,
-/// minimal density (theming.md, user-ruled 2026-06-12). The defaults are themselves just a theme, the
+/// minimal density (Enix's theming.md, user-ruled 2026-06-12). The defaults are themselves just a theme, the
 /// first proof the contract works and overridable like any other. On the 4-bit palette: green ink on a
 /// black field, a yellow accent for focus (diff-visible, the existing focus cue), red for danger, and
 /// white/black bevel edges hinting raised affordance.
@@ -397,7 +397,7 @@ pub const light = Theme{
     .density = .{ .pad = 0, .gap = 0 },
 };
 
-/// `high_contrast` — the accessibility litmus (theming.md): maximum contrast for low-vision use. Black
+/// `high_contrast` — the accessibility litmus (Enix's theming.md): maximum contrast for low-vision use. Black
 /// field, bright white ink + borders, a bold yellow accent that pops against both. Bevels are white/black
 /// (the extremes of the 4-bit palette) so elevation reads at the highest possible separation.
 pub const high_contrast = Theme{

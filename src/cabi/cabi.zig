@@ -1,4 +1,4 @@
-//! The prism C ABI (`docs/c-abi.md`; the contract is `include/prism_c.h` — implement THAT file, byte
+//! The prism C ABI (`c-abi.md`; the contract is `include/prism_c.h` — implement THAT file, byte
 //! for byte in symbol names/signatures). A peer of `backends/`: imports `prism`/`prism_terminal`/
 //! `prism_app` (`prism_win32` on Windows).
 //!
@@ -56,7 +56,7 @@ pub const PRISM_ABI_MAJOR: u32 = 4; // 01M28J533: `prism_tableview_new` gains a 
 // An old caller's call site has the wrong ARITY against the new library, which is what a major bump is
 // for. Minor resets to 0.
 // major 3, minor 0 (01M296ERP): ContextMenu's PrismMenuItemDesc gains `id_ptr`/`id_len`
-// (the row's author-assigned automation id, c-abi.md §9b/semantic-ui.md §Relocation) so a menu row's
+// (the row's author-assigned automation id, c-abi.md §9b, Enix's semantic-ui.md §Relocation) so a menu row's
 // verb reaches the wire (FLAG_BAD_ID) at all -- UNLIKE `depth` below, this does NOT fit in the struct's
 // tail padding: two more (ptr, len) fields GROW `sizeof(PrismMenuItemDesc)` (24 -> 40 on x86_64, 12 -> 20
 // on i686 -- measured via @sizeOf on both targets), so an old caller's array stride is flat-out wrong
@@ -1520,7 +1520,7 @@ pub export fn prism_tree_frame(t: ?*PrismTree, out_painted: ?*u8) callconv(.c) i
     // needs no guard here. If a future control's `on_invalidate`-shaped hook is ever wired to fire FROM
     // a `render`/`notify` path, that path must gain the same `in_callback` bracketing the four
     // trampolines above use, and R16 (SubscriberList.notify's swap-remove-during-iterate hazard when a
-    // subscriber's own callback unsubscribes) becomes live at that point — see `docs/c-abi.md`.
+    // subscriber's own callback unsubscribes) becomes live at that point — see `c-abi.md`.
     //
     // 01M1TT62Z: `Scheduler.frame` only re-`@memset`s + re-renders `surface` when the ROOT is
     // visual-dirty (the incremental contract above) — a popup opened/closed since the last frame, or an
@@ -1639,7 +1639,7 @@ pub export fn prism_tree_key(t: ?*PrismTree, key: u32, out_consumed: ?*u8) callc
 /// `BackendPolicy.resolve` veto every node to `.cell` (`pixel_surface.zig`: "no pixel metrics to paint
 /// with"), and with the cell buffer deliberately blank that renders an empty window rather than a
 /// terminal look. Picking `default` therefore yields a pixel-native BLACK/GREEN program, not a refusal —
-/// which is `theming.md`'s own ruling that a palette and its dimensional metrics are separate choices.
+/// which is Enix's `theming.md`'s own ruling that a palette and its dimensional metrics are separate choices.
 fn resolveThemes(tag: ThemeTag) struct { prism.Theme, prism.pixel_surface.PixelTheme } {
     var t: prism.Theme = switch (tag) {
         .default => prism.theme.default,

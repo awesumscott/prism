@@ -1,4 +1,4 @@
-/* prism_c.h — the C ABI of the prism UI toolkit (annex/prism/src/cabi/). Design: docs/c-abi.md.
+/* prism_c.h — the C ABI of the prism UI toolkit (src/cabi/). Design: c-abi.md.
  *
  * GENERATED (c-abi.md §12) from src/cabi/spec.zig by tools/gen-cabi.zig — `zig build cabi-check` fails
  * the build if this file drifts from a fresh run of the generator. Edit spec.zig (or, for the 18
@@ -355,7 +355,7 @@ int32_t prism_control_invoke(PrismControl* c, uint8_t verb, const uint16_t* caps
  * its own mouse coordinate straight to prism_tree_pointer). The same
  * holds for prism_tree_overlay_push's rect and for prism_contextmenu_open's (ax, ay) — one tree, many
  * projections, so a placement export speaks whichever unit the running projection lays out in
- * (docs/c-abi.md §9b). A tree has ONE arranged geometry: calling both layout entry points re-arranges it
+ * (c-abi.md §9b). A tree has ONE arranged geometry: calling both layout entry points re-arranges it
  * in the later one's unit, so a host picks a seam and stays in it. */
 int32_t prism_control_rect(PrismControl* c, uint16_t* x, uint16_t* y, uint16_t* w, uint16_t* h);
 
@@ -451,7 +451,7 @@ typedef struct PrismMenuItemDesc {
     uint8_t is_separator;
     uint8_t depth; /* §3a: rows[0].depth == 0, each row at most one deeper than its predecessor, else prism_contextmenu_new is PRISM_ERR_ARG; a separator can't be a branch */
     const uint8_t* id_ptr;
-    size_t id_len; /* 01M296ERP: the row's author-assigned automation id (semantic-ui.md §Relocation) -- empty on an actable row means the wire sink withholds its verb (FLAG_BAD_ID), never a positional/derived id (PRISM_ABI_MAJOR 3) */
+    size_t id_len; /* 01M296ERP: the row's author-assigned automation id (Enix's semantic-ui.md §Relocation) -- empty on an actable row means the wire sink withholds its verb (FLAG_BAD_ID), never a positional/derived id (PRISM_ABI_MAJOR 3) */
 } PrismMenuItemDesc;
 
 /* ── controls — slice 1 (FROZEN; regenerated symbol-for-symbol) — constructors return NULL on failure;

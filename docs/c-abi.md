@@ -4,7 +4,7 @@
 Linux, over a real Linux pty, and in native USER32 mode on Windows (`prism_c.dll` via WSL interop);
 evidence in `CHANGELOG.md`. Windows *console* mode is unexercised (no console over bare WSL interop;
 tracked). Companion to `rendering-projections.md` (the projections the ABI drives) and
-`semantic-ui.md` (the semantic face the ABI must carry across). The
+Enix's `semantic-ui.md` (the semantic face the ABI must carry across). The
 contract itself is `../include/prism_c.h`; this doc is the *why* of its shape.
 
 ## Problem
@@ -13,9 +13,9 @@ prism is a Zig library. Its authoring model — a retained `Control` tree, expli
 cap-gated verb actions, one tree → four projections — is the product; Zig is the implementation
 language. A programmer in C# (or any language that can call C) cannot write a prism program today
 because nothing in the library is reachable from outside Zig: there is no `export fn` anywhere in
-`annex/prism`. The ask is a **C# library for writing prism applications**, over a **shared library
+`prism`. The ask is a **C# library for writing prism applications**, over a **shared library
 built from the Zig tree**. The same C surface serves any other binding later; C# is the first consumer,
-so the shape is built for it (`known-shape-first.md`).
+so the shape is built for it (Enix's `known-shape-first.md`).
 
 ## Forces
 
@@ -388,7 +388,7 @@ new header (which zero-initializes or explicitly sets `depth`), not because any 
 
 **A row's automation id (01M296ERP) — the SAME major bump's rationale, but this time the struct actually
 GROWS.** A `ContextMenu` row's `menu_item`/`cap`/`is_separator` are author-declared content, exactly like
-a Button's `.control.id = "run"` is — semantic-ui.md §Relocation's ruling that the act address is an
+a Button's `.control.id = "run"` is — Enix's semantic-ui.md §Relocation's ruling that the act address is an
 author-assigned TEXT id, never a positional/derived one, binds AUTHOR-facing controls, and a menu row's
 label/action/cap ARE the author's declared automation surface (not a composite's internal glyph, which
 that same ruling exempts). So `PrismMenuItemDesc` gains `id_ptr`/`id_len` — the SAME `(ptr, len)` shape
@@ -642,7 +642,7 @@ incrementality through `frame` is exactly what would have required handing it th
 identity; `Theme.pixel` is filled in even for a cell-only preset, because a cell theme would make
 `BackendPolicy.resolve` veto every node to `.cell` ("no pixel metrics to paint with") and, with the cell
 buffer blank, paint an empty window. `PRISM_THEME_DEFAULT` therefore yields a pixel-native black/green
-program rather than a refusal — which is `theming.md`'s own ruling that a palette and its dimensional
+program rather than a refusal — which is Enix's `theming.md`'s own ruling that a palette and its dimensional
 metrics are separate choices. The tag is still the SIMPLE form and still the whole of
 `prism_tree_layout_px`; §9d adds the general one beside it rather than replacing it.
 
@@ -767,7 +767,7 @@ through `SemanticWire`. A C# program written against prism gets the agent/AT tre
 it out of the ABI would make the binding a worse prism than prism.
 
 **It projects the forest.** The ABI has one layer per tree (§9a), so `prism_tree_semantic` always
-projects `root` with `tree.overlay` floating above it (`semantic-ui.md` "What floats above the tree"):
+projects `root` with `tree.overlay` floating above it (Enix's `semantic-ui.md` "What floats above the tree"):
 each open entry follows the root's subtree behind a `layer` record, in stack order, the one
 `prism_tree_key` routes to marked `keys`. There is no anchor argument on `prism_tree_overlay_push` or
 `prism_contextmenu_open`: a C caller's rect is in the root's space (§9b), so its entry floats from the
@@ -780,7 +780,7 @@ owner-only menu takes its open submenu with it out of a PUBLIC stream.
 **A control's own current value is a typed wire property, general mechanism (01M28M28Q, Scott
 2026-09-11).** Each `SemanticWire` event now also carries `Event.typed` (`core.SemanticValue`) — a
 control's DECLARED value (a Calendar's selected date, a Stepper's current step) independent of the
-`.edit`-restricted `Event.value` above (`semantic-embed.md`'s "The shape"). No new export: the ABI
+`.edit`-restricted `Event.value` above (Enix's `semantic-embed.md`'s "The shape"). No new export: the ABI
 already surfaces this generically as raw wire bytes (`SemWireReader` decodes `.typed` like any other
 field), so a C# caller that hand-parses the stream (`PrismTree.Semantic`'s doc comment) reads it the
 same way it reads `.name`/`.value`/`.verbs`.
@@ -813,7 +813,7 @@ window — because a loop that only a keystroke can end is not a loop an applica
 
 ### 11. The C# package is the object model, not a P/Invoke dump
 
-`annex/prism/bindings/csharp/`: `Prism` (the library: `PrismTree : IDisposable`, `Control` +
+`bindings/csharp/`: `Prism` (the library: `PrismTree : IDisposable`, `Control` +
 per-type wrappers, typed signals, `RunOptions`, `NativeLibrary` resolution via `PRISM_C_LIB` then
 `NativeMethods.ProbePaths` then default probing), `Prism.Tests` (xunit, headless through §9),
 `Prism.Sample` (one program, terminal on Linux / native on Windows — the `runapp_demo` thesis in

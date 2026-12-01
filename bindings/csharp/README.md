@@ -1,6 +1,6 @@
 # prism C# bindings
 
-C# object model over `annex/prism/include/prism_c.h` (design: `../../docs/c-abi.md`).
+C# object model over `include/prism_c.h` (design: `c-abi.md`).
 
 ## Projects
 

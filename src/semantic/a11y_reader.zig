@@ -81,7 +81,7 @@ pub const Entry = struct {
     /// value or a sealed entry. Any text/label it carries lives in the reader's own name arena.
     typed: SemanticValue = .none,
     /// Which part of the forest the node is in: 0 = the base tree, k = the k-th floating layer in z-order
-    /// (bottom first — a higher layer floats over every lower one; semantic-ui.md "What floats above the
+    /// (bottom first — a higher layer floats over every lower one; Enix's semantic-ui.md "What floats above the
     /// tree"). An AT announces a node with `layer > 0` as a popup, not as page content.
     layer: u8 = 0,
 };

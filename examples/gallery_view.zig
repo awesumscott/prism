@@ -1,4 +1,4 @@
-//! The control-gallery as a **View + view-model** (prism Views format, `docs/views.md`).
+//! The control-gallery as a **View + view-model** (prism Views format, `views.md`).
 //!
 //! This file is the gallery's content factored into a self-contained, *projection-agnostic* unit: a
 //! `GalleryVM` (typed signals + command methods) and a `GalleryView` (the control subtree that binds
@@ -9,7 +9,7 @@
 //! View's thin hosts are `cell_gallery.zig` and `fb_gallery.zig`; `live_gallery.zig` imports THIS
 //! `GalleryVM` (below) behind its own View + a hand-rolled interactive-TTY loop.
 //!
-//! Format notes (see `docs/views.md`):
+//! Format notes (see `views.md`):
 //!   - The View RECEIVES a typed `*VM` (stored, not closure-captured), so the same View is authored in
 //!     its own file independent of the program's globals — retiring `win32_gallery`'s file-scope `g_*`.
 //!   - Commands reach the View via the opaque-context `Action.handler`/`on_change` (`ctx = self` set at

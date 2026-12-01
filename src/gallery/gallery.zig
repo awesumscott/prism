@@ -7,7 +7,7 @@
 //! subsystems reach the flat API this way; a user program reaches it through the `prism` module) — no
 //! ulib/window/backend — so it builds + host-tests anywhere.
 //!
-//! Format (`docs/views.md`): a struct that owns its whole control subtree, `init(self, alloc)` in place
+//! Format (`views.md`): a struct that owns its whole control subtree, `init(self, alloc)` in place
 //! (NEVER moved after — the controls hold pointers to each other + the arena-backed internals), and
 //! exposes `root()`. The gallery is MOSTLY STATIC (the item data is rodata; only the tree/accordion
 //! nodes mutate in place), so there is no typed view-model — a scene struct + `root()` + per-page focus

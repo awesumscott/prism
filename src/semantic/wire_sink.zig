@@ -28,7 +28,7 @@ pub const ID_MAX = core.ID_MAX; // max automation-id bytes on the wire (re-expor
 
 /// The typed event tag. A projection is a pre-order stream of these, mirroring the open/tomb/close/layer
 /// shape `semanticView` drives — but as a value an agent reads, not a rendered line. `layer` introduces a
-/// floating overlay entry's subtree, after the base tree (semantic-ui.md "What floats above the tree").
+/// floating overlay entry's subtree, after the base tree (Enix's semantic-ui.md "What floats above the tree").
 pub const EventKind = enum(u8) { open = 1, tomb = 2, close = 3, layer = 4 };
 
 /// One structured projection event. `name` is a SLICE into the sink's own name arena (valid for the
@@ -132,7 +132,7 @@ pub const SemanticWire = struct {
     /// the cap-ATTENUATED verbs (only those `caps` satisfies). Name and id are copied into the arena so
     /// the event outlives the walk; a clamp on any bound sets `overflowed` (the reader can see truncation).
     ///
-    /// THE ID AUTHORING GATE (semantic-ui.md §Relocation, ruled 2026-07-10) is enforced HERE, at emit:
+    /// THE ID AUTHORING GATE (Enix's semantic-ui.md §Relocation, ruled 2026-07-10) is enforced HERE, at emit:
     /// an ACTION-BEARING node whose id is missing or over `ID_MAX` is an authoring defect — its verbs
     /// are NOT disclosed (an unaddressable control must never be advertised as actable: fail-closed)
     /// and the stream is flagged `FLAG_BAD_ID`. An oversize id on ANY node is dropped whole, never
@@ -404,7 +404,7 @@ pub const SemanticWire = struct {
 };
 
 /// Validate that every `open` event's non-empty id is UNIQUE within the stream — the consumer-side half
-/// of the id contract (semantic-ui.md §Relocation): a duplicate id makes "which one did you mean"
+/// of the id contract (Enix's semantic-ui.md §Relocation): a duplicate id makes "which one did you mean"
 /// ambiguous, so the consumer rejects the WHOLE stream fail-closed rather than tiebreaking. Walks only
 /// as far as the stream decodes — pair with a full-decode validity check (the store's `decodes`). More
 /// distinct ids than `MAX_EVENTS` (impossible for an honest producer, whose sink is so bounded) is also
@@ -438,7 +438,7 @@ pub fn streamIdsUnique(buf: []const u8) bool {
 ///     opens, with the same role);
 ///   - a `tomb`/`close` carries no payload (no name/id/value/verbs/typed value, state 0) — `tomb()`/
 ///     `close()` record only a role;
-///   - the FOREST shape `semanticView` emits (semantic-ui.md "What floats above the tree"): at most ONE
+///   - the FOREST shape `semanticView` emits (Enix's semantic-ui.md "What floats above the tree"): at most ONE
 ///     un-marked top-level subtree (the base root, an `open` or a `tomb`), then any number of `layer`
 ///     records, each at the top level, each followed by exactly one subtree (an entry root: `open…close`
 ///     or a `tomb`). A `layer` never appears inside a node, never after a sealed (tombed) base — an entry
@@ -450,7 +450,7 @@ pub fn streamIdsUnique(buf: []const u8) bool {
 ///     marker; the flag is exactly how the producer says so.
 ///     Without the flag no honest producer ends inside a node (the byte-budget clamp in `serialize` does
 ///     not set it, so an `out.len`-clamped stream is refused here whether the cut lands mid-record or on
-///     a record boundary — semantic-ui.md's "the byte-budget clamp pages EMPTY").
+///     a record boundary — Enix's semantic-ui.md's "the byte-budget clamp pages EMPTY").
 /// Nesting deeper than `MAX_EVENTS` is refused (no honest producer's sink holds that many events). An
 /// empty buffer is valid (nothing was projected). Pair with `streamIdsUnique` for the id contract.
 pub fn streamWellFormed(buf: []const u8) bool {
@@ -879,7 +879,7 @@ test "SemanticWire: serialize → Reader round-trips the typed event stream" {
 }
 
 test "SemanticWire id gate: an actable node without an id is never advertised as actable" {
-    // The authoring gate (semantic-ui.md §Relocation): an action-bearing node with no id cannot be
+    // The authoring gate (Enix's semantic-ui.md §Relocation): an action-bearing node with no id cannot be
     // addressed over the act wire, so disclosing its verbs would advertise an act nobody can request.
     // The sink withholds the verbs (fail-closed) and flags the stream so the defect is visible.
     var btn = TextBlock.init("Run");

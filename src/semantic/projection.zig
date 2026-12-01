@@ -34,13 +34,13 @@ fn projectWalk(node: *const Control, caps: CapSet, visitor: anytype) bool {
 
 /// Would `projectWalk` emit anything for `node` — an `open` (observable) or a `tomb` (sealed)? An entry
 /// whose root would emit nothing gets no `layer` marker either: a bare marker would disclose an entry the
-/// viewer's projection silences (semantic-ui.md "What floats above the tree", attenuation).
+/// viewer's projection silences (Enix's semantic-ui.md "What floats above the tree", attenuation).
 fn emitsAnything(node: *const Control, caps: CapSet) bool {
     return caps.has(node.observe_cap) or node.tombstone;
 }
 
 /// THE ONE PROJECTION WALK — the single source of "which nodes are emitted, in what pre-order" under a
-/// cap-set, over the tree's whole semantic face: the FOREST `[root, entry₀ … entryₙ₋₁]` (semantic-ui.md
+/// cap-set, over the tree's whole semantic face: the FOREST `[root, entry₀ … entryₙ₋₁]` (Enix's semantic-ui.md
 /// "What floats above the tree"). `semanticView`, `resolveProjected` and `resolveById` all drive THIS,
 /// so the discovery (READ) and address (INVOKE) paths can never apply two divergent redaction predicates
 /// — nor disagree on which floating entries exist (the A3 collapse: exactly one walk, parameterized only
@@ -102,14 +102,14 @@ pub const ViewCtx = struct {
     caps: CapSet = .{},
     /// Does the surface/window presenting this tree currently hold the keyboard? A standalone terminal
     /// or win32 program that IS the focus owner passes `true`; a windowed client passes its window
-    /// manager's live answer (Enix: `window.isFocused()`, a level read — see `semantic-ui.md` "Window
+    /// manager's live answer (Enix: `window.isFocused()`, a level read — see Enix's `semantic-ui.md` "Window
     /// focus"). An `--embed` role is NOT the focus owner and passes `false`.
     host_focused: bool,
     /// What floats above the projected root — the presenting harness's `OverlayLayer` (the one its render
     /// projection composites and routes keys through), or null when nothing can float over this tree.
     /// NO default, for the reason `host_focused` has none: an omitted layer would drop a visible popup AND
     /// leave the base's focus claimed while a menu owns the keys — forgetting fails OPEN
-    /// (semantic-ui.md "What floats above the tree"; focus-model.md "The forest").
+    /// (Enix's semantic-ui.md "What floats above the tree"; focus-model.md "The forest").
     overlay: ?*const OverlayLayer,
 };
 
@@ -570,7 +570,7 @@ test "semanticView: the host_focused gate is control-agnostic — a FocusRing-li
     // above finds `*focused` present despite host_focused=false, failing this test.
 }
 
-// ── the forest: what floats above the tree is on the semantic face (semantic-ui.md "What floats above
+// ── the forest: what floats above the tree is on the semantic face (Enix's semantic-ui.md "What floats above
 //    the tree"; focus-model.md "The forest"; 01M28TCAF) ──────────────────────────────────────────────
 const wire_sink = @import("wire_sink.zig");
 const SemanticWire = wire_sink.SemanticWire;

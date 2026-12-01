@@ -3,10 +3,10 @@
 The record of completed, verified work in the prism UI toolkit. prism is a
 standalone host-tested library, so its gate is **`zig build test` (host unit tests) + the
 `-Dtarget=x86_64-windows-gnu` cross-build**, not the Enix QEMU boot suite. Forward-looking work is
-in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-projections,views}.md` +
-`semantic-ui.md`. The Enix-side *adoption* of prism (DM4 M0: the `prismdemo`/
+in `TODO.md` (beside this file); design rationale in `rendering-projections.md` + `views.md` +
+Enix's `semantic-ui.md`. The Enix-side *adoption* of prism (DM4 M0: the `prismdemo`/
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
-the Enix repository's `docs/CHANGELOG.md` — and cross-noted here as entry (16).
+the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
@@ -35,7 +35,7 @@ the Enix repository's `docs/CHANGELOG.md` — and cross-noted here as entry (16)
 ## 2026-09-22
 
 - **`src/prism.zig`'s root carries the Enix no-prism-linked canary** (01M3426SR, Enix
-  `one-off-verb.md` §"Making it testable"). A root `comptime` block reads a `prism_canary` options
+  Enix's `one-off-verb.md` §"Making it testable"). A root `comptime` block reads a `prism_canary` options
   module and does `@compileLog("prism root was analyzed")` when it is armed. So a build that arms it
   fails the moment anything analyzes this library's root. Every `src/prism.zig`-rooted module in this
   `build.zig` (`prism`, `spec_host_prism`, `win32_verify_prism`) now supplies it DISARMED through
@@ -365,7 +365,7 @@ the Enix repository's `docs/CHANGELOG.md` — and cross-noted here as entry (16)
 ## 2026-09-11
 
 - **What floats above the tree is on the semantic face: the projection is a forest** (01M28TCAF;
-  `semantic-ui.md` "What floats above the tree", `focus-model.md` "The forest", `c-abi.md` §10). An open
+  Enix's `semantic-ui.md` "What floats above the tree", `focus-model.md` "The forest", `c-abi.md` §10). An open
   ContextMenu, Popup, CompletionPopup or Tooltip used to be invisible to every agent/AT reader, and the
   base's focus target still projected `focused` while a menu owned the keys. `semanticView` now takes
   the layer in `ViewCtx.overlay` (no default — every call site states it) and emits the base tree, then
@@ -660,7 +660,7 @@ the Enix repository's `docs/CHANGELOG.md` — and cross-noted here as entry (16)
   `zig fmt` clean. Also touches Enix-imported code (the semantic wire `user/win/compositor_sem_store.zig`,
   `user/win/progman/core.zig`, and every `RemotePane`/`SemWireReader` consumer decode) — `make build` at
   the Enix repo root AND a `-Dtest=true -Dcompositor=true` compile-only build (the actual wire-consumer
-  surface, not lazily skipped) both verified clean. Design: `semantic-embed.md`
+  surface, not lazily skipped) both verified clean. Design: Enix's `semantic-embed.md`
   "The shape".
 
 - **Generated tests reach all 18 frozen controls; every descriptor mirror now comes from the table**
@@ -800,11 +800,11 @@ the Enix repository's `docs/CHANGELOG.md` — and cross-noted here as entry (16)
   (`prism_c.dll` built).
 
 - **ContextMenu rows get a stable automation id, so their verbs stop being withheld on the wire**
-  (01M296ERP; c-abi.md §9b, semantic-ui.md §Relocation). 01M28TCAF/01M296F5M put an open ContextMenu's
+  (01M296ERP; c-abi.md §9b, Enix's semantic-ui.md §Relocation). 01M28TCAF/01M296F5M put an open ContextMenu's
   rows on the semantic face, but `ContextMenu.Item` carried no id: `deriveSemFace` built every row's stub
   with `id = ""`, so the id authoring gate (`wire_sink.zig`'s `SemanticWire.open`, unchanged) correctly
   refused every row's `invoke`/`scroll` verb (`FLAG_BAD_ID`) — an agent could SEE an open menu but could
-  not act on any row in it. **The id scheme is not a new convention** — semantic-ui.md §Relocation already
+  not act on any row in it. **The id scheme is not a new convention** — Enix's semantic-ui.md §Relocation already
   rules the act address is an author-assigned TEXT id (never positional/derived), and every other actable
   prism control already carries one, assigned once at construction (`.control.id = "run"`). ContextMenu
   cannot follow that literally because its rows are re-derived stub `Control`s at the menu's current
@@ -1059,7 +1059,7 @@ the Enix repository's `docs/CHANGELOG.md` — and cross-noted here as entry (16)
   Windows native run re-verified on the 116-export build (`win-validate.sh`).
 
 - **The C ABI + C# bindings, slice 1** (arc 01M1SKR9W; 01M1SKSVKB5 Zig, 01M1SKSVT8 C#, 01M1SKSW1W
-  red-team; `docs/c-abi.md`, contract `include/prism_c.h`). prism programs can now be authored from C#
+  red-team; `c-abi.md`, contract `include/prism_c.h`). prism programs can now be authored from C#
   over a shared library built from this tree: `src/cabi/cabi.zig` (the `prism_c` module →
   `libprism_c.so` / `prism_c.dll`, the `cabi` build step) exports 50 functions — TextBlock, Button,
   Checkbox, StackPanel, Border; str/u8/u32/f32 signals (the set every `bindX` in `controls/` actually
@@ -1083,7 +1083,7 @@ the Enix repository's `docs/CHANGELOG.md` — and cross-noted here as entry (16)
   remaining control set is the in-flight follow-on (01M1SKSW98).
 - **C# bindings: native-USER32 mode verified on real Windows via WSL interop** (01M1SKSWG8, arc
   01M1SKR9W). Slice 1 was Linux-only proven (host suite, the `x86_64-windows-gnu` cross-build linking,
-  and the xunit suite 14/14 against `libprism_c.so`); `docs/c-abi.md`'s promotion trigger — the same
+  and the xunit suite 14/14 against `libprism_c.so`); `c-abi.md`'s promotion trigger — the same
   managed code opening a native window on Windows — had never run. Cross-built `prism_c.dll` (`zig
   build cabi -Dtarget=x86_64-windows-gnu`); its export table carries exactly the 50 `prism_*` symbols
   in `include/prism_c.h` (verified via `objdump -p`'s PE export directory). Added
@@ -1098,7 +1098,7 @@ the Enix repository's `docs/CHANGELOG.md` — and cross-noted here as entry (16)
   shell), exit 0. Windows terminal (console) mode was attempted but not reachable this session: run
   directly it hits `PRISM_ERR_IO` (no console attached over bare WSL interop), and the harness's own
   worktree-isolation guard refuses `cmd.exe` outright; native mode is what the promotion trigger names,
-  so `docs/c-abi.md`'s status flips `[candidate]` → `[active]`. `bindings/csharp/win-validate.sh`
+  so `c-abi.md`'s status flips `[candidate]` → `[active]`. `bindings/csharp/win-validate.sh`
   scripts steps 1-3 end to end for later re-verification.
 
 ## 2026-08-25
@@ -1175,7 +1175,7 @@ the Enix repository's `docs/CHANGELOG.md` — and cross-noted here as entry (16)
   needed — and, after this task's Enix-side half, now gets — the incarnation one. Both-direction tests
   renamed to match (`isStale`/`rebind`/`fromControl` cases); no behavioral change to this library. The
   Enix-side adoption (threading `WinInfo.incarnation` through `compositor.zig`'s `onWindows` seam into
-  `PrismTiling`, replacing the `WinInfo.epoch` it had been feeding) is recorded in `../../docs/CHANGELOG.md`.
+  `PrismTiling`, replacing the `WinInfo.epoch` it had been feeding) is recorded in Enix's `CHANGELOG.md`.
   Gate: `zig build test` green + the x86_64-windows-gnu cross-build.
 
 ## 2026-08-20
@@ -1293,7 +1293,7 @@ Reworked the "stops at the first already-dirty ancestor" test to construct an in
 spine (both root and grandparent already dirty) instead of the violating one. Added two direct tests
 of `ancestorsRenderDirty` — true on an intact spine, false on the exact "root dirty, grandparent
 clean" shape the old test used to enshrine — so the checker is proven able to fail, not just proven to
-compile (docs/debugging.md's diagnostic-integrity rule). win32.zig's direct per-entry `needs_render`
+compile (Enix's debugging.md's diagnostic-integrity rule). win32.zig's direct per-entry `needs_render`
 writes were reviewed against the invariant and are all clears (`= false`); **that review was
 incomplete — corrected by the entry above this one**, which found the invariant DOES break: `realize()`
 clears `needs_render` only on nodes it gives a `WidgetEntry` (a non-null `vtable.widget`), so a
@@ -1307,7 +1307,7 @@ Tracker 01KZTV1BY, closing the residual the 2026-08-13 entry above named ("no de
 yet"). `Surface.host_focused`/`PixelSurface.host_focused` and every focus-cue ink site reading the
 conjunction (`c.focused and s.host_focused` / `painter.ps.host_focused`) were already landed on `main`
 as part of that entry — verified at HEAD, not rebuilt. What was missing was the visual consumption
-point's OWN paired test (`docs/focus-model.md` §"Test obligation" called this out explicitly as still
+point's OWN paired test (`focus-model.md` §"Test obligation" called this out explicitly as still
 open), so a revert of one ink site's `and s.host_focused` compiled clean and was caught by nothing.
 
 Two new paired tests in `src/controls/button.zig`, one per consumption point, both against the SAME
@@ -1324,7 +1324,7 @@ Revert-proof, empirically confirmed at landing (not merely reasoned): deleting `
 focus-ring gate fails the pixel test with a 49th-index buffer mismatch. Both reverted after confirming.
 1332/1332 host tests and the `x86_64-windows-gnu` cross-build green on the restored tree.
 
-`docs/focus-model.md`'s "Test obligation" section and its opening `[built]` line updated to record this
+`focus-model.md`'s "Test obligation" section and its opening `[built]` line updated to record this
 pair as landed — the visual half's dedicated test is no longer a named gap.
 
 ## prism — log scrollback-paging + the terminal host-key seam (2026-08-14)
@@ -1437,7 +1437,7 @@ cross-platform chat tester (`tools/commlink` — its win32/linux host legs run t
 live cross-stack win32↔WSL). Gate: host `zig build test` + the win-gnu cross-build, both green.
 
 ## prism — the focus projection gate + the tree-local bit leaves the wire `State` (2026-08-13)
-Tracker 01KZTV4VN/01KZTTZMA, `docs/focus-model.md` (now `[built]`). `semanticView` gains `ViewCtx { caps,
+Tracker 01KZTV4VN/01KZTTZMA, `focus-model.md` (now `[built]`). `semanticView` gains `ViewCtx { caps,
 host_focused }` (`host_focused` carries no default — every call site is a compile error until it states
 one); the walk's `Adapter.open` emits `.focused = n.focused and view.host_focused` — the conjunction,
 computed once, at the single chokepoint every sink (`SemanticWire`/`A11yReader`/`SemanticText`) rides.
@@ -1478,7 +1478,7 @@ for the 1-bit glyph inner loop. Verified: `zig build test` + windows cross-build
 `run-projections`/`run-a11y_reader` runtime checks (act denial, seal/reveal, checkbox).
 
 ## prism — `backends/terminal.zig` drives the shared `enix_term.Decoder` instead of two hand-rolled ESC/CSI decoders (2026-08-11)
-Reuse-sweep finding (`docs/audits/.../followups-2026-08-11-user-prism.md` task 5, tracker 01KZQJR52):
+Reuse-sweep finding (Enix's `docs/audits/.../followups-2026-08-11-user-prism.md` task 5, tracker 01KZQJR52):
 `run()`'s arrow-key handling and `messageBoxModal()`'s key-decode `blk:` block each hand-rolled the
 same VT `ESC [ <params> <final>` / `ESC O <final>` state machine that `enix_term.Decoder` (already
 built for exactly this, `backends/enix_term.zig`) already implements and host-tests. Both now call
@@ -1554,7 +1554,7 @@ the `x86_64-windows-gnu` cross-build green.
 
 ## prism — reuse sweep: five collapses, zero net behaviour change (2026-08-03)
 Prism gate green (1305 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Implementation
-lane off `../../docs/audits/2026-08-03-reuse-sweep/{prism-core-render,prism-controls}.md` (the
+lane off Enix's `docs/audits/2026-08-03-reuse-sweep/{prism-core-render,prism-controls}.md` (the
 latter never landed in this worktree; findings were relayed directly and independently re-verified
 against source at HEAD before any deletion). Five collapses, each its own commit so a bad one can be
 bisected out:
@@ -1613,12 +1613,12 @@ fixture — a synthetic single-contour square — structurally could not exercis
 filling counters solid would have passed the whole suite). Provenance note: the TTF engine itself
 (runtime parser, baked kern, size-keyed atlas cache, `PixelSurface.atlas` present-path wiring with
 the 8×16 fallback) shipped 2026-07-03 (`7f95221c`); tracker 01KXK310X was filed 07-15 off
-`render-mode.md`'s stale open question — the doc is now reconciled and the task closed with this
+Enix's `render-mode.md`'s stale open question — the doc is now reconciled and the task closed with this
 test-hardening delta.
 
 ## prism — author-assigned automation ids on the semantic wire (2026-07-10, `main`)
 Prism gate green (1272 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). The prism half of the
-Enix act-leg text-id ruling (`semantic-ui.md` §Relocation, ruled 2026-07-10 off the
+Enix act-leg text-id ruling (Enix's `semantic-ui.md` §Relocation, ruled 2026-07-10 off the
 act-leg gate red-team) — the cross-process act address becomes an author-assigned text id instead of a
 positional ordinal.
 - **`Control.id`** (`src/core/control.zig`): the author-assigned automation id, ≤ **`ID_MAX`=16** bytes;
@@ -1673,7 +1673,7 @@ so it's left for the Enix-side owner (see the tracker note on 01KWSYADN).
 ## prism — the pixel scroll-origin primitive: viewport-banded native ScrollViewer scratch (Projection 2) (2026-07-06, `main`)
 Prism gate green (1262 host tests + the `-Dtarget=x86_64-windows-gnu` cross-build). Closes the FOLLOW-ON the
 previous ScrollViewer entry named — the pixel scratch is no longer full-extent — and completes arc 01KW17's
-last native-render primitive. Design: `docs/rendering-projections.md` §"The pixel scroll-origin primitive".
+last native-render primitive. Design: `rendering-projections.md` §"The pixel scroll-origin primitive".
 - **`PixelSurface.origin_y`** (`src/render/pixel_surface.zig`) — the pixel twin of `core.Surface.origin_y`.
   A write/read at absolute pixel row `y` folds to buffer row `y − origin_y`; rows outside
   `[origin_y, origin_y + height)` wrap huge and clip. Honored UNIFORMLY by `put`/`get`/`fillRect`/`blit`/
@@ -1968,7 +1968,7 @@ Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) gr
   the binary `SplitView` did. Why it exists: three equal tiles should be 33/33/33, not the binary tree's
   50/25/25 nested split; drag-move/resize are clean over N-ary peers, fiddly over nested-binary chains.
   `SplitView` stays binary for app use. Adoption (PrismTiling swap + the drag features) is Enix-side work.
-  Design: `tiling-as-prism.md` ("The internal node is N-ary").
+  Design: Enix's `tiling-as-prism.md` ("The internal node is N-ary").
 
 ## prism — SplitView: configurable divider width (`divider`, default 1; 0 = adjacent panes) (2026-07-01, `main`)
 Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
@@ -1987,7 +1987,7 @@ Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) gr
 ## prism — WindowLeaf: the opaque-pixel tiling leaf (tiling-as-prism keystone) (2026-07-01, `main`)
 Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) green.
 - **`WindowLeaf` — a geometry-only tiling leaf** (01KWDF1HT, `controls/window_leaf.zig`; exported through
-  the `controls` barrel + `prism.WindowLeaf`). The KEYSTONE of tiling-as-prism (`tiling-as-prism.md`):
+  the `controls` barrel + `prism.WindowLeaf`). The KEYSTONE of tiling-as-prism (Enix's `tiling-as-prism.md`):
   the leaf kind that lets a prism control tree drive the WM's tiling geometry for an ARBITRARY program, not
   just a prism-native peer. Where its sibling `RemotePane` embeds a peer's *semantic* projection (useless for
   a program that only blits pixels), `WindowLeaf` carries an OPAQUE window `handle` + an `epoch`, greedily
@@ -1997,7 +1997,7 @@ Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) gr
   is host-testable with zero syscalls. Lighter than the deferred `01KVQ9G85` opaque-pixel-embedding path
   because the compositor already composites backings into rects — the only new substrate is a leaf that
   *carries* a handle + receives a rect.
-- **The epoch guard** (tiling-as-prism.md open-question "WindowLeaf ↔ ring/backing lifecycle"). A window
+- **The epoch guard** (Enix's tiling-as-prism.md open-question "WindowLeaf ↔ ring/backing lifecycle"). A window
   handle is a winpool SLOT; a died-and-reused slot hosts a different incarnation with a bumped `WinInfo.epoch`
   (the compositor's `pane_win_epoch` axis). `isStale(current_epoch)` is the refusal a leaf makes when its
   bound `epoch` no longer names the live incarnation — the compositor checks it before blitting so a stale
@@ -2195,13 +2195,13 @@ descend into / rasterize its children. Native containers were only correct in is
   gate (`zig build test`) + the `-Dtarget=x86_64-windows-gnu` cross-build green. The container paint-body
   comments (border/group_box/card/tab_control/split_view) updated from "descent not yet wired" to wired;
   rationale + the remaining arrange-unit contract for a REAL mixed tree (an S10 open-question) in
-  `docs/rendering-projections.md` §"The native-widget arc".
+  `rendering-projections.md` §"The native-widget arc".
 
 ## prism — RemotePane: the cross-process semantic-projection consumer becomes a control (2026-06-25, `main`)
 The prism-pure heart of the M2 "tree-into-app" consumer — `ReconNode` + `reconstruct(bytes)` + render — **moved into prism** from `user/semview_core.zig` (it only ever imported `prism`: `SemWireReader`, `Surface`, `Role`, `Verb` — no syscalls/crt0), so prism and the Enix `semview` pager now share ONE consumer core (no duplication). `user/semview_core.zig` is a thin re-export driver; `user/win/semview.zig` + its host fixtures (the `ok 46` cap-gate proof) are unchanged.
 - **`render/remote_pane.zig`** (in `controls/`): the render generalized to a clip-to-rect form `renderInto(nodes, surface, rect)` — origin-anchored at `rect.{x,y}`, `drawText` clipped at `rect.x+rect.w`, rows truncated at `rect.y+rect.h`; `renderToSurface` is the `{0,0,w,h}` special case.
 - **`RemotePane`** — a `Control` holding a remote `(handle, cap-set)`; `setProjection` reconstructs host-paged PUBLIC bytes into a fixed node buffer; renders the reconstructed tree clipped to `control.rect`. An `owner_draw` composite (no native-widget map); `children()` returns empty (the remote tree is reconstructed DATA across the boundary, not live child `Control`s); addresses by handle, not focus (audit A5).
-- Barrel: `prism.RemotePane` + `prism.remote_pane`. 8 host tests incl. the cap-gate-by-construction property (a non-owner cap-set yields no secret bytes in the rendered pane) + the owner-sees-secret redaction revert-proof + clip-at-boundary + empty-projection. The Enix-side adoption (the embed arc S1–S3) is in `../../docs/CHANGELOG.md`.
+- Barrel: `prism.RemotePane` + `prism.remote_pane`. 8 host tests incl. the cap-gate-by-construction property (a non-owner cap-set yields no secret bytes in the rendered pane) + the owner-sees-secret redaction revert-proof + clip-at-boundary + empty-projection. The Enix-side adoption (the embed arc S1–S3) is in Enix's `CHANGELOG.md`.
 
 ## prism — host-library breadth fan-out: submenu cascade · RichText · Repl out_sig · caret-width · popup scroll · TTF→atlas (2026-06-25, `main`)
 A 5-slice parallel fan-out (worktree-isolated agents, each gated on `zig build test` + the
@@ -2307,7 +2307,7 @@ compiles into the ring-3 ELFs) recompiles clean.
 ## prism — win32 control gallery ported to the Views format (2026-06-20, `arm-uconsole`)
 - **The win32 control gallery is now a View** (`examples/gallery_view.zig` + thinned `examples/win32_gallery.zig`).
   Ports the gallery demo from the inline/file-scope-`g_*` style to the **View + typed view-model** format
-  (`docs/views.md`): a `GalleryVM` (typed signals + command methods, the double-buffered text-signal pattern)
+  (`views.md`): a `GalleryVM` (typed signals + command methods, the double-buffered text-signal pattern)
   + a `GalleryView` that owns the whole control subtree, stores the received `*VM`, exposes `root()`, and has
   a `deinit()` that unbinds every subscription (zero dangling subs after teardown — proven). The interactive
   units (counter buttons, checkbox, slider+progress on a shared signal, radio group, combo) became VM
@@ -2354,7 +2354,7 @@ A fan-out wave (host-tested + `-Dtarget=x86_64-windows-gnu` cross-build green):
   compositor chrome renderer is untouched this wave; the full TitleBar-rendered-through-prism convergence is
   the follow-on (now unblocked by the pixel-Surface present path).
 - **richer prismsh `Repl` reuse** — the prism `Repl` control's history/completion is reused by the Enix
-  windowed shell (the Enix wiring is recorded in `../../docs/CHANGELOG.md`).
+  windowed shell (the Enix wiring is recorded in Enix's `CHANGELOG.md`).
 
 ## prism — fan-out wave 3: TextInput multi-line, TreeView/TableView `.field`, NumericUpDown native (2026-06-19, `arm-uconsole`)
 - **TextInput multi-line** — `multiline` mode: Enter inserts `\n`, Up/Down navigate lines preserving visual
@@ -2500,7 +2500,7 @@ cross-build green throughout; gallery example unaffected.
 The [[semantic-ui]] arc's sequencing ("prove it as a standalone Zig cell-backend TUI library first, then
 adopt into Enix as the display-server DM4 GUI + automation-tree foundation") starts landing as real code.
 Lives at `annex/prism/` (`annex/` = Enix's home for standalone in-between projects); own `build.zig`, host-
-tested, needs Zig 0.16, route the WSL cache to `/tmp`. Design + rationale: `semantic-ui.md`.
+tested, needs Zig 0.16, route the WSL cache to `/tmp`. Design + rationale: Enix's `semantic-ui.md`.
 - **Slice 1 — the layout keystone.** `Surface` (a cell buffer) + the `Control` Measure/Arrange/render
   vtable protocol + `StackPanel`/`TextBlock` + render-to-cells.
 - **Slice 2 — the dynamic loop.** `Signal(T)` with the ruled **explicit bind-time deps** + three-level
@@ -2579,7 +2579,7 @@ the cheap Enix graphical-console path (reuses the whole cell render path, no pro
 (7) **Views + MVVM + reactive lifecycle.** A **View** is a struct that owns its control subtree, stores a
 typed `*VM` (received, not an ambient DataContext), exposes `root() *Control`, binds to the VM's
 `Signal`s, and routes commands back to it — the WPF/MVVM heritage made literal (design + red-team:
-`annex/prism/docs/views.md`). Landed with the library support the red-team showed it needed:
+`views.md`). Landed with the library support the red-team showed it needed:
 **`Signal.unsubscribe`** + idempotent `subscribe` + `TextBlock.unbind` (clean View teardown → swap
 unblocked); an **opaque-context handler** (`Action.handler`/`Checkbox.on_change` carry `Control.ctx:
 ?*anyopaque` set at wire time) so commands reach the View regardless of nesting — no `@fieldParentPtr`
@@ -2704,7 +2704,7 @@ marker — printed only after the full prism layout+render path ran in ring 3 wi
 suite is **259 ok / 0 not-ok (1..259), gate PASS**; the rendered UI (framed title, `[ Run ]` button,
 `[x] ready` checkbox, half-filled `█/░` progress bar) lands in serial as visible proof. M0 = static
 render done; M1 (route the Surface through `presentVgaText`/framebuffer), M2 (cap-gated `semanticView`
-over the window protocol) follow. (`display-server.md` DM4.)
+over the window protocol) follow. (Enix's `display-server.md` DM4.)
 (17) **prism wave 5 — theming deepening + interactive terminal demos.** Four preset themes
 (`default` black/green, `light`, `high_contrast` accessibility, `classic` Win9x) + `presetByName`;
 the carried-but-unused tokens now consumed — `bevel_light`/`bevel_dark` drive raised/recessed
@@ -2718,7 +2718,7 @@ host tests (~301 total); host + Windows cross-build + all examples (gallery/live
 green. The Enix `-Dtest` integration suite re-verified green (259 ok / 1..259, gate PASS) with the
 deepened prism core linked in.
 (18) **prism semantic truncation-contract gaps closed (seam audit A4).** Two `truncation-is-surfaced`
-violations from the `docs/audits/2026-07-02/seam-prism-wm-apps.md` seam audit: (a) `wire_sink.zig`
+violations from the Enix's `docs/audits/2026-07-02/seam-prism-wm-apps.md` seam audit: (a) `wire_sink.zig`
 `serialize` clamped names in the (255, NAME\_CAP=1024] range to the u8 wire field without setting
 `FLAG_TRUNCATED` — the flag byte was written from `overflowed` BEFORE the loop, so the per-name clamp
 was invisible to the reader; fixed by tracking a local `trunc`, writing a placeholder flags byte, and
@@ -2763,7 +2763,7 @@ cross-build + the on-Windows probe all green on the merged tree.
 
 ## Reuse-sweep collapse + a real theme drift guard (2026-08-03)
 
-Two slices out of the whole-tree reuse sweep (`../../docs/audits/2026-08-03-reuse-sweep/`).
+Two slices out of the whole-tree reuse sweep (Enix's `docs/audits/2026-08-03-reuse-sweep/`).
 
 **Boilerplate collapse (01KZ2N8C9).** 45 `paintEngages` wrappers deleted — every one extracted and
 diffed first, not spot-checked, and all 45 were pure pass-throughs around an already-`pub` base. The
@@ -2861,6 +2861,6 @@ Both reverted. The two token vocabularies were **not** merged — only field nam
   `examples/gallery.zig` (a fourth, ad hoc gallery tree — no VM, no test, no importer, no host) and the
   `build.zig` `run-gallery` step it backed are retired; nothing else in the corpus referenced either
   (`README.md`'s "the `examples/gallery` (headless)…" line updated to describe the actual two-tree split).
-  `GalleryScene` (`src/gallery/gallery.zig`) is untouched — static/non-VM by design (`docs/views.md`), not
+  `GalleryScene` (`src/gallery/gallery.zig`) is untouched — static/non-VM by design (`views.md`), not
   part of this convergence. Gate: `zig build test` (1359/1359, unchanged — the hoist neither adds nor
   removes a test) + the `x86_64-windows-gnu` cross-build, both green.

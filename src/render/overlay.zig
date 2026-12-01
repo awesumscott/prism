@@ -55,7 +55,7 @@ pub const Entry = struct {
     /// The control this entry floats FROM — a Repl for its completion popup, the parent menu for a
     /// cascade child, a Tooltip's target; null = the tree's root (a menu opened at a point, any C ABI
     /// push). The semantic face projects an entry only where its anchor is itself projected, so an entry
-    /// is never more visible than what opened it (semantic-ui.md "What floats above the tree"); the rect
+    /// is never more visible than what opened it (Enix's semantic-ui.md "What floats above the tree"); the rect
     /// is expressed in the anchor's layout space (rendering-projections.md §3a item 6). Borrowed, like
     /// `control`.
     anchor: ?*const Control,

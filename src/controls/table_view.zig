@@ -74,7 +74,7 @@ pub const Column = struct { title: []const u8, width: u16, buttons: ?[]const Cel
 /// A row position in DISPLAY order — the order the user sees, the cursor moves in, and the native
 /// SysListView32 reports (`nmlv.iItem`). Under an active sort it is NOT a `rows` index; `sortedRow`
 /// is the one conversion to a `DataRow`. The two index spaces are distinct opaque types (the `NsRoot`
-/// precedent, vms-without-the-vm.md) so handing one where the other belongs is a compile error
+/// precedent, Enix's vms-without-the-vm.md) so handing one where the other belongs is a compile error
 /// (`expected type 'DataRow', found 'DisplayRow'`), not a comment the next edit forgets — four
 /// hand-written "this is a DISPLAY index" comments had already drifted before the types existed.
 pub const DisplayRow = enum(usize) {
@@ -384,7 +384,7 @@ pub const TableView = struct {
     /// Render-independent cell-focus recompute (01M0DSSXS). `cell.focused` on a control-column cell used
     /// to be written INSIDE `renderFn`/`paintFn` ("every cell each render, so none goes stale") — correct
     /// only while render was the tree's first (and only) consumer. Semantic publish now fires from
-    /// `App.on_input_settled`, BEFORE the render decision (`semantic-ui.md`'s decoupled-publish ruling), so
+    /// `App.on_input_settled`, BEFORE the render decision (Enix's `semantic-ui.md`'s decoupled-publish ruling), so
     /// a render-timed recompute is recomputed too LATE for that earlier consumer: a publish that lands
     /// before this wake's render still ships whatever `cell.focused` held from the PREVIOUS render — one
     /// wake behind, while the row-level `selected` cue (set here too) is fresh. `row_cursor`/`col_cursor`

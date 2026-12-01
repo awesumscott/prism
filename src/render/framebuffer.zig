@@ -3,7 +3,7 @@
 //! this → linear pixels). It's the **cheap Enix console path**: it reuses the entire cell render path
 //! and needs no proportional metrics / shaping — just a fixed-cell font. Pure (no syscalls), host-tested;
 //! the Enix backend points `Framebuffer.pixels` at the mapped GOP/VESA framebuffer and supplies a fuller
-//! font. See docs/rendering-projections.md.
+//! font. See rendering-projections.md.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -113,7 +113,7 @@ pub fn present(surface: *const Surface, fb: Framebuffer, font: BitmapFont, palet
 /// to `max_w`×`max_h` (a caller passes however much room is actually left to draw into — `present`
 /// above passes the remaining framebuffer extent past `(dx, dy)`; `pixel_surface.bitmapGlyphDraw`
 /// passes its own caller-supplied clip rect directly, since it isn't blitting against a fixed bound).
-/// Extracted 2026-08-11 (reuse-sweep followups, prism-core-render.md finding 1) from the byte-identical
+/// Extracted 2026-08-11 (reuse-sweep followups, Enix's prism-core-render.md finding 1) from the byte-identical
 /// duplicate of this loop in `present` (above) and `pixel_surface.bitmapGlyphDraw`.
 pub fn blitBitmapGlyph(
     pixels: []u32,
@@ -301,7 +301,7 @@ pub const font8x8 = BitmapFont{ .cell_w = 8, .cell_h = 8, .glyph = glyph8x8 };
 // The legibility upgrade over font8x8: an 8×16 cell (same 8-pixel width, DOUBLE the height) for a taller,
 // more readable letterform on a real panel. Same `BitmapFont` interface (cell_w = 8 ≤ 8, one byte/row,
 // bit 7 = leftmost), so it drops into `present`/`rasterizeToDib`/the pixel `FontMetrics` seam with ZERO
-// plumbing changes — only `cell_h` differs (16 vs 8). theming.md names "`font8x16` shared kernel/userland"
+// plumbing changes — only `cell_h` differs (16 vs 8). Enix's theming.md names "`font8x16` shared kernel/userland"
 // as the precedent-in-miniature for the eventual TTF→atlas rung; this is that font, host-side.
 //
 // SOURCE: the classic IBM VGA 8×16 character ROM font (the standard PC BIOS / VGA text-mode glyphs),

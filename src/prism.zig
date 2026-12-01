@@ -1,5 +1,5 @@
 //! prism — a capability-shaped UI tree in Zig (one tree, three projections: cell/pixel render + a
-//! semantic face). See `semantic-ui.md` for the design.
+//! semantic face). See Enix's `semantic-ui.md` for the design.
 //!
 //! THIS is the root BARREL: it re-exports the flat public API. The library is organized by subsystem,
 //! one directory each (so it grows control-by-control without this file churning); dependencies point
@@ -231,12 +231,12 @@ pub const ConsoleConfig = controls.ConsoleConfig; // capacity documentation stub
 pub const Repl = controls.Repl; // Console + command history + completion hook (suffix + popup seams)
 pub const ReplTyped = controls.ReplTyped; // parameterised by (max_lines, line_cap, input_cap, hist_cap, hist_line_cap)
 
-// ── embedded remote-projection control + its consumer core (semantic-embed.md S1) ──────────────────
+// ── embedded remote-projection control + its consumer core (Enix's semantic-embed.md S1) ──────────────────
 pub const RemotePane = controls.RemotePane; // a Control that renders a remote window's reconstructed projection, clipped to its rect
 pub const remote_pane = controls.remote_pane; // the prism-pure reconstruct→render core: ReconNode/reconstruct/renderInto/renderToSurface (semview's substrate)
-pub const WindowLeaf = controls.WindowLeaf; // the opaque-pixel tiling leaf: carries a window handle + incarnation, receives an arranged rect the compositor blits into (tiling-as-prism.md)
+pub const WindowLeaf = controls.WindowLeaf; // the opaque-pixel tiling leaf: carries a window handle + incarnation, receives an arranged rect the compositor blits into (Enix's tiling-as-prism.md)
 
-// ── scenes: reusable, projection-agnostic multi-control compositions (docs/views.md) ───────────────
+// ── scenes: reusable, projection-agnostic multi-control compositions (views.md) ───────────────
 // A whole gallery/app tree authored once, host-tested here, rendered by any backend (Enix DualMode,
 // win32 native, headless cell). Lives under src/ (not examples/) so a user program can reach it through
 // the `prism` module — a module can't import above its root's directory, and examples/ is not shipped.

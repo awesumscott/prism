@@ -54,7 +54,7 @@ pub fn Signal(comptime T: type) type {
 
 /// Shared body for a control's `bindX(self, sig)`: re-point an optional `?*Signal(T)` FIELD (passed
 /// by pointer, e.g. `&self.value_sig`) at `sig`, unsubscribing any prior binding first so a re-bind
-/// can never leave a stale subscriber. Extracted 2026-08-11 (reuse-sweep followups, prism-controls.md
+/// can never leave a stale subscriber. Extracted 2026-08-11 (reuse-sweep followups, Enix's prism-controls.md
 /// finding 5c) from the byte-identical unsubscribe-then-resubscribe prefix in `calendar.zig`,
 /// `combo_box.zig`, `list.zig`, `numeric_up_down.zig`, `pagination.zig`, `progress_bar.zig`,
 /// `radio_button.zig`, `scroll_bar.zig`, `slider.zig`, `stepper.zig`, `tab_control.zig`,

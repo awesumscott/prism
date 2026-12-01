@@ -33,7 +33,7 @@
     <IsPackable>true</IsPackable>
     <PackageId>Enix.Prism</PackageId>
     <Title>prism — a capability-shaped UI tree</Title>
-    <Description>C# object model over the prism C ABI (annex/prism/include/prism_c.h): one retained declarative control tree with a render projection and a capability-gated semantic projection. Ships the native prism_c library for linux-x64 and win-x64.</Description>
+    <Description>C# object model over the prism C ABI (include/prism_c.h): one retained declarative control tree with a render projection and a capability-gated semantic projection. Ships the native prism_c library for linux-x64 and win-x64.</Description>
     <Authors>Enix</Authors>
     <PackageTags>ui;tui;accessibility;semantic-ui;prism</PackageTags>
     <IncludeSymbols>false</IncludeSymbols>
@@ -130,7 +130,7 @@ public sealed class PrismAbiPackCheck : Task
         {
             Log.LogError(
                 "prism pack: the managed binding is ABI major {0} (NativeMethods.AbiMajor in '{1}') but the header is major {2}. " +
-                "`zig build test` in annex/prism fails on exactly this — fix it there, do not pack around it.",
+                "`zig build test` in prism fails on exactly this — fix it there, do not pack around it.",
                 bindingMajor, NativeMethodsSource, major);
             return false;
         }
@@ -144,8 +144,8 @@ public sealed class PrismAbiPackCheck : Task
             {
                 Log.LogError(
                     "prism pack: the {0} native '{1}' does not exist. `dotnet pack` PACKAGES the natives the Zig tree " +
-                    "builds; it does not build them. Run annex/prism/bindings/csharp/pack.sh (builds both, then packs), " +
-                    "or build this one yourself from annex/prism:{2}  {3}",
+                    "builds; it does not build them. Run bindings/csharp/pack.sh (builds both, then packs), " +
+                    "or build this one yourself from prism:{2}  {3}",
                     rid, path, Environment.NewLine, howToBuild);
                 return false;
             }

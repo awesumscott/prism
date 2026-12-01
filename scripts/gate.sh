@@ -1,6 +1,7 @@
 #!/bin/sh
 # gate.sh -- prism's gate: the host unit tests (cabi-check included), the x86_64-windows-gnu cross-build and
-# the wasm32-freestanding library check, each leg a PASS/FAIL line; exit 0 only when every leg passes.
+# the wasm32-freestanding library check and the doc citation check, each leg a PASS/FAIL line; exit 0 only when
+# every leg passes.
 # Caches are Zig's defaults unless ZIG_LOCAL_CACHE_DIR / ZIG_GLOBAL_CACHE_DIR are set by the caller.
 set -u
 ZIG=${ZIG:-zig}
@@ -41,6 +42,17 @@ if [ "$rc" -eq 0 ]; then
 else
     echo "FAIL gate wasm32: zig build check-wasm32 exit $rc"
     cat "$LOGDIR/wasm32.log"
+    fail=$((fail + 1))
+fi
+
+sh "$ROOT/scripts/doc-cite-check.sh" >"$LOGDIR/cite.log" 2>&1
+rc=$?
+if [ "$rc" -eq 0 ]; then
+    echo "PASS gate cite: every doc cite resolves (bare names; Enix docs named as Enix's)"
+    pass=$((pass + 1))
+else
+    echo "FAIL gate cite: scripts/doc-cite-check.sh exit $rc"
+    cat "$LOGDIR/cite.log"
     fail=$((fail + 1))
 fi
 

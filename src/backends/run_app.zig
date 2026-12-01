@@ -20,7 +20,7 @@
 //! same shape `enix_term.zig`'s own doc comment describes and `prismtui.zig` demonstrates. (Landed
 //! 01M0TM9H8 — the Enix arm was previously a stub; `enix_term.zig` existed but `runApp` never wired it.)
 //!
-//! See docs/rendering-projections.md and docs/TODO.md §"Multi-projection entry point".
+//! See rendering-projections.md and TODO.md §"Multi-projection entry point".
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -99,7 +99,7 @@ pub const Options = struct {
     /// completion popup) — forwarded to `terminal.RunOptions.overlay` for `.terminal` mode (see that
     /// field's doc for the compositing + dirty-forcing + topmost-first-key-routing contract it gets).
     /// `null` (default): nothing floats. `.semantic` projects it too — its entries float after the root
-    /// in the agent face (semantic-ui.md "What floats above the tree"). `.native` takes it as well
+    /// in the agent face (Enix's semantic-ui.md "What floats above the tree"). `.native` takes it as well
     /// (01M28MT3F), but does not COMPOSITE it: its floating surfaces are OS objects, so it RECONCILES
     /// the layer into owned native surfaces — one per entry, realized by kind (an OS menu, the
     /// non-activating completion shell, the tracking tooltip, an owner-draw shell) — with the layer as
@@ -166,7 +166,7 @@ pub const Options = struct {
     /// NIT-6 (01M0VHVAX): note this default is STRICTER than `terminal.zig`'s own documented app-level
     /// convention ("narrows this to Ctrl-C alone" for a text-input app) — going through `runApp`, byte 3
     /// (Ctrl-C) is dead by default too, not just `q`. DECIDED (not Scott's call — a mechanical parity
-    /// question, CLAUDE.md "Interactive... don't block on a decidable call"): keep it Escape-only, do
+    /// question, Enix's CLAUDE.md "Interactive... don't block on a decidable call"): keep it Escape-only, do
     /// NOT special-case Ctrl-C back in. Re-adding it here would silently diverge from freestanding AGAIN
     /// (freestanding literally cannot consult this field — "Freestanding never consults this field"
     /// above — so a hosted-only Ctrl-C default reopens the exact silent-divergence bug this field exists
