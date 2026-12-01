@@ -101,18 +101,61 @@ pub const Image = struct {
     pub fn sourcePoint(self: *const Image, x: i32, y: i32) ?Point {
         if (self.src_w == 0 or x < 0 or y < 0) return null;
         const r = self.control.rect;
-        const sw: u32 = self.src_w;
-        const sh: u32 = self.src_h;
-        const scale = @max(1, @min(r.w / sw, r.h / sh));
-        const ox = pixel_surface.centerOffset(r.w, sw * scale);
-        const oy = pixel_surface.centerOffset(r.h, sh * scale);
+        const f = self.fit(r.w, r.h) orelse return null;
         const ux: u32 = @intCast(x);
         const uy: u32 = @intCast(y);
-        if (ux < ox or uy < oy or ux >= r.w or uy >= r.h) return null;
-        const px = (ux - ox) / scale;
-        const py = (uy - oy) / scale;
-        if (px >= sw or py >= sh) return null;
+        if (ux < f.ox or uy < f.oy or ux >= r.w or uy >= r.h) return null;
+        const px = (ux - f.ox) / f.scale;
+        const py = (uy - f.oy) / f.scale;
+        if (px >= self.src_w or py >= self.src_h) return null;
         return .{ .x = @intCast(px), .y = @intCast(py) };
+    }
+
+    /// Where the source lands in a `w` x `h` area: the largest integer scale that fits (at least 1, so
+    /// the picture is cropped when the area is smaller than the source), centred. `ox`/`oy` are the
+    /// top-left of the scaled picture; null with no source. The one geometry the pixel paint, the
+    /// inverse `sourcePoint` and the native owner-draw island share.
+    pub const Fit = struct { scale: u32, ox: u32, oy: u32 };
+
+    pub fn fit(self: *const Image, w: u32, h: u32) ?Fit {
+        if (self.src_w == 0 or self.src_h == 0) return null;
+        const sw: u32 = self.src_w;
+        const sh: u32 = self.src_h;
+        const scale = @max(1, @min(w / sw, h / sh));
+        return .{
+            .scale = scale,
+            .ox = pixel_surface.centerOffset(w, sw * scale),
+            .oy = pixel_surface.centerOffset(h, sh * scale),
+        };
+    }
+
+    /// The `Image` a control is, or null for any other kind (a host walking `Control`s that must treat
+    /// an Image specially, as the native owner-draw island does).
+    pub fn fromControl(c: *const Control) ?*const Image {
+        if (c.vtable != &vtable) return null;
+        return @fieldParentPtr("control", c);
+    }
+
+    /// Rasterize the bound source into `out` (`w * h` words, `0x00RRGGBB`): `bg` everywhere, then the
+    /// source at its `fit`, nearest-neighbour, cropped to the area. For a host that blits a client-sized
+    /// DIB (the Win32 owner-draw island). False, with `out` untouched, when there is no source or `out`
+    /// is shorter than `w * h`.
+    pub fn renderSourceInto(self: *const Image, out: []u32, w: u32, h: u32, bg: u32) bool {
+        const f = self.fit(w, h) orelse return false;
+        if (out.len < @as(usize, w) * h) return false;
+        @memset(out[0 .. @as(usize, w) * h], bg);
+        const sw: u32 = self.src_w;
+        const sh: u32 = self.src_h;
+        const x1 = @min(w, f.ox + sw * f.scale);
+        const y1 = @min(h, f.oy + sh * f.scale);
+        var y = f.oy;
+        while (y < y1) : (y += 1) {
+            const src_row = self.src_pixels[((y - f.oy) / f.scale) * sw ..][0..sw];
+            const drow = out[@as(usize, y) * w ..][0..w];
+            var x = f.ox;
+            while (x < x1) : (x += 1) drow[x] = src_row[(x - f.ox) / f.scale];
+        }
+        return true;
     }
 
     /// Drop the pixel source; the control returns to the placeholder. Invalidates `.measure`.
@@ -237,15 +280,15 @@ pub const Image = struct {
 
         // A pixel source replaces the placeholder: the largest integer scale that fits (at least 1,
         // clipped when the rect is smaller than the source), centred.
-        if (self.src_w != 0) {
+        if (self.fit(r.w, r.h)) |f| {
             const sw: u32 = self.src_w;
             const sh: u32 = self.src_h;
-            const scale = @max(1, @min(r.w / sw, r.h / sh));
+            const scale = f.scale;
             const dw = sw * scale;
             const dh = sh * scale;
             const dst = PixelRect{
-                .x = r.x +| pixel_surface.centerOffset(r.w, dw),
-                .y = r.y +| pixel_surface.centerOffset(r.h, dh),
+                .x = r.x +| f.ox,
+                .y = r.y +| f.oy,
                 .w = @min(dw, r.w),
                 .h = @min(dh, r.h),
             };
@@ -692,4 +735,48 @@ test "Image.sourcePoint agrees with where the blit paints each source pixel" {
     }
     try testing.expect(img.sourcePoint(3, 2) != null);
     try testing.expect(img.sourcePoint(0, 2) == null);
+}
+
+test "Image.renderSourceInto: the DIB the native island blits matches the pixel paint, bg in the letterbox" {
+    const src = [_]u32{ 0x00AA0000, 0x0000BB00, 0x000000CC, 0x00DDDD00 };
+    var img = Image.init("");
+    img.control.native_paint = true;
+    img.control.rect = .{ .x = 0, .y = 0, .w = 7, .h = 5 };
+    img.bindPixels(2, 2, &src);
+    var buf = [_]Rgba{0} ** 35;
+    var ps = testSurface(&buf, 7, 5);
+    paintImage(&img, &ps, .{ .x = 0, .y = 0, .w = 7, .h = 5 });
+    var out = [_]u32{0} ** 35;
+    try testing.expect(img.renderSourceInto(&out, 7, 5, 0x00FEDCBA));
+    var inside: usize = 0;
+    var y: u32 = 0;
+    while (y < 5) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 7) : (x += 1) {
+            if (img.sourcePoint(@intCast(x), @intCast(y)) != null) {
+                inside += 1;
+                try testing.expectEqual(@as(u32, ps.get(x, y)), out[y * 7 + x]);
+            } else try testing.expectEqual(@as(u32, 0x00FEDCBA), out[y * 7 + x]);
+        }
+    }
+    try testing.expectEqual(@as(usize, 16), inside); // the 4x4 blit
+}
+
+test "Image.renderSourceInto: a smaller area crops, and no source or a short buffer is refused untouched" {
+    const src = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+    var img = Image.init("");
+    var out = [_]u32{0xEE} ** 4;
+    try testing.expect(!img.renderSourceInto(&out, 2, 2, 0)); // no source
+    img.bindPixels(3, 3, &src);
+    try testing.expect(!img.renderSourceInto(out[0..3], 2, 2, 0)); // short
+    try testing.expectEqual(@as(u32, 0xEE), out[0]);
+    try testing.expect(img.renderSourceInto(&out, 2, 2, 0)); // scale 1, cropped to the top-left 2x2
+    try testing.expectEqualSlices(u32, &.{ 1, 2, 4, 5 }, &out);
+}
+
+test "Image.fromControl: an Image is found, any other control is not" {
+    var img = Image.init("");
+    try testing.expect(Image.fromControl(&img.control) == &img);
+    var sp = @import("separator.zig").Separator.init();
+    try testing.expect(Image.fromControl(&sp.control) == null);
 }

@@ -27,6 +27,7 @@ const win32_tooltip = @import("win32_tooltip.zig");
 // The native projection's coordinate spaces (host px / island px / island cells) and the click and
 // owner-draw island layout math, typed per space (same extraction reason).
 const coords = @import("win32_coords.zig");
+const keys = @import("win32_keys.zig"); // WM_KEYDOWN/UP -> `Key` edges: the platform-free half
 const activation = @import("win32_activation.zig"); // what caps a control presents on user activation
 // The overlay reconcile's DECISION half — realization by kind, cascade-child subsumption by lineage,
 // which surfaces activate (rendering-projections.md §3a). Platform-free, so its assertions run on any
@@ -119,6 +120,7 @@ extern "user32" fn ShowWindow(HWND, i32) callconv(.winapi) BOOL;
 extern "user32" fn UpdateWindow(HWND) callconv(.winapi) BOOL;
 extern "user32" fn RedrawWindow(HWND, ?*const RECT, ?*anyopaque, UINT) callconv(.winapi) BOOL;
 extern "user32" fn GetMessageW(*MSG, HWND, UINT, UINT) callconv(.winapi) i32;
+extern "user32" fn GetKeyState(i32) callconv(.winapi) i16; // high bit = down (the state as of the message being handled)
 extern "user32" fn TranslateMessage(*const MSG) callconv(.winapi) BOOL;
 extern "user32" fn DispatchMessageW(*const MSG) callconv(.winapi) LRESULT;
 extern "user32" fn PostQuitMessage(i32) callconv(.winapi) void;
@@ -250,6 +252,13 @@ const WA_INACTIVE: u16 = 0; // WM_ACTIVATE LOWORD(wParam): the window is being d
 const WA_ACTIVE: u16 = 1; // WM_ACTIVATE LOWORD(wParam): activated by other than a mouse click (unused, kept for completeness)
 const WM_KEYDOWN: UINT = 0x0100; // (== WM_KEYFIRST) — a plain LISTBOX fires no notification for Enter, so
 // the message loop intercepts this directly for a completion popup's accept-on-Enter (see `pumpUntilClosed`).
+const WM_KEYUP: UINT = 0x0101; // paired with WM_KEYDOWN for the physical-key edges (`win32_keys.zig`)
+const WM_KILLFOCUS: UINT = 0x0008; // the top-level window lost the keyboard: every held key is released
+const VK_SHIFT_: i32 = 0x10;
+const VK_CONTROL_: i32 = 0x11;
+const VK_MENU_: i32 = 0x12; // Alt
+const VK_LWIN_: i32 = 0x5B;
+const VK_RWIN_: i32 = 0x5C;
 const WM_CHAR: UINT = 0x0102; // translated character input (post-TranslateMessage) — routed to the focus ring
 const VK_RETURN: usize = 0x0D;
 const VK_ESCAPE: usize = 0x1B;
@@ -1968,6 +1977,12 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
+        WM_KILLFOCUS => {
+            // The keyboard went elsewhere (another window, or a native child of this one): a consumer holding keys is owed its
+            // ups now, because the real ones will go to whoever has focus.
+            if (windowFromHwnd(hwnd)) |w| w.releaseKeys();
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
         WM_KEYDOWN => {
             // Arrows only: they generate no WM_CHAR, so map the VKs to the neutral `enix_term.Key` codes
             // prism's controls already understand (Repl history nav, Console scroll). Everything else
@@ -2290,10 +2305,26 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
     }
     if (w_px == 0 or h_px == 0 or @as(usize, w_px) * @as(usize, h_px) > OD_MAX_PX) return;
 
+    const alloc = std.heap.page_allocator;
+
+    // An Image with a bound pixel source shows the SOURCE (integer scale, centred: the same picture the pixel paint draws),
+    // not the cell render's alt-text box. The letterbox is the window colour (COLORREF 0x00BBGGRR -> DIB 0x00RRGGBB).
+    if (prism.Image.fromControl(control)) |img| if (img.src_w != 0) {
+        const npix_src = @as(usize, w_px) * @as(usize, h_px);
+        const buf = alloc.alloc(u32, npix_src) catch return;
+        defer alloc.free(buf);
+        const c: u32 = GetSysColor(@intCast(COLOR_BTNFACE));
+        const bg: u32 = ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF);
+        if (img.renderSourceInto(buf, w_px, h_px, bg)) {
+            var bmi = BITMAPINFO{ .bmiHeader = .{ .biWidth = @intCast(w_px), .biHeight = -@as(i32, @intCast(h_px)) } };
+            _ = SetDIBitsToDevice(hdc, 0, 0, w_px, h_px, 0, 0, 0, h_px, buf.ptr, &bmi, DIB_RGB_COLORS);
+            return;
+        }
+    };
+
     const grid = coords.islandGrid(px, od_font);
     if (grid.w == 0 or grid.h == 0) return;
 
-    const alloc = std.heap.page_allocator;
     var surface = prism.Surface.init(alloc, grid.w, grid.h) catch return;
     defer surface.deinit(alloc);
 
@@ -2736,6 +2767,9 @@ pub const Window = struct {
     // WM_CHAR delivers UTF-16 code units: a supplementary-plane char arrives as two messages (high then
     // low surrogate); the high half parks here until its partner folds both into one u21.
     pending_high_surrogate: u16 = 0,
+    /// The key-edge pairing table (`prism.KeyEdges`): which control consumed each held physical key, so its up
+    /// reaches it whatever has focus by then. Fed from `pumpUntilClosed` (`onKeyEdge`), emptied on WM_KILLFOCUS.
+    key_edges: prism.KeyEdges = .{},
     // Per-tick app hook, fired from the sync timer BEFORE `sync()` so its model changes are pushed the same tick (the native
     // analog of `prism_terminal.RunOptions.on_tick`; a networked app drains sockets / runs keepalives here).
     on_tick: ?*const fn (ctx: ?*anyopaque, tick: prism.Tick) void = null,
@@ -3698,6 +3732,49 @@ pub const Window = struct {
             self.pending_high_surrogate = 0; // any non-surrogate voids a dangling high half
         }
         self.routeKey(key);
+    }
+
+    /// The modifier state at the message being handled (GetKeyState reflects the queue, not the live keyboard).
+    fn currentMods() prism.Mods {
+        return .{
+            .shift = GetKeyState(VK_SHIFT_) < 0,
+            .ctrl = GetKeyState(VK_CONTROL_) < 0,
+            .alt = GetKeyState(VK_MENU_) < 0,
+            .meta = GetKeyState(VK_LWIN_) < 0 or GetKeyState(VK_RWIN_) < 0,
+        };
+    }
+
+    /// One WM_KEYDOWN/WM_KEYUP aimed at THIS window's own keyboard focus, as a physical-key edge through the pairing table
+    /// (the overlay's key owner, then the focused control's `on_key_edge`). True = consumed: the pump then neither translates
+    /// it (no WM_CHAR for a key a control took as a key) nor dispatches it. A native child with focus gets its keys from
+    /// the OS directly, so only what the top-level key path reaches today (cell composites, owner-draw islands) sees edges.
+    /// A key `prism.Key` does not name is unconsumed. Not yet run on real Windows (01KYPBMPZ).
+    fn onKeyEdge(self: *Window, is_down: bool, lparam: isize) bool {
+        const d = keys.decode(is_down, lparam) orelse return false;
+        const consumed = self.key_edges.route(self.overlay, null, self.focus_ring, keys.edge(d, currentMods()));
+        if (consumed) self.afterKey();
+        return consumed;
+    }
+
+    /// Synthetic ups to every consumer still holding a key (WM_KILLFOCUS).
+    fn releaseKeys(self: *Window) void {
+        if (self.key_edges.heldCount() == 0) return;
+        self.key_edges.releaseAll();
+        self.afterKey();
+    }
+
+    /// Repaint the focused owner-draw island (a composite may hide its internals from `children()`, so its dirt is not
+    /// visible to the sync walk; see `routeKey`) and push the model.
+    fn afterKey(self: *Window) void {
+        if (self.focus_ring) |ring| if (ring.focused()) |f| {
+            for (self.widgets[0..self.n_widgets]) |e| {
+                if (e.owner_draw and e.control == f) {
+                    _ = InvalidateRect(e.hwnd, null, 1);
+                    break;
+                }
+            }
+        };
+        self.sync();
     }
 
     /// Route a neutral key code through the focus ring (no ring installed => inert). The focused owner-draw entry is then
@@ -4732,6 +4809,11 @@ pub const Window = struct {
                         }
                     }
                 }
+            }
+            // Physical-key edges for keys aimed at the top-level window itself (its own focus: cell composites and owner-draw
+            // islands). A consumed edge is swallowed whole, which is what stops `TranslateMessage` posting a WM_CHAR for it.
+            if ((msg.message == WM_KEYDOWN or msg.message == WM_KEYUP) and msg.hwnd == self.hwnd) {
+                if (!keys.passesToTranslate(self.onKeyEdge(msg.message == WM_KEYDOWN, msg.lParam))) continue;
             }
             // An accelerator match is consumed here (posts WM_COMMAND to the window); otherwise translate +
             // dispatch as usual. TranslateAcceleratorW returns nonzero when it handled the message.

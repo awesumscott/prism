@@ -10,6 +10,18 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **Win32 native: key edges and an Image's pixel source** (01M8QEP4D). `src/backends/win32_keys.zig` (a new
+  host-test root) holds the decisions: scancode + extended bit to `Key` (a compile-time table, every `Key`
+  reachable from exactly one scancode), the `lParam` decode (bit 30 = repeat), and "a consumed edge is not
+  translated". `Window.pumpUntilClosed` feeds WM_KEYDOWN/WM_KEYUP for the top-level window through its own
+  `KeyEdges` before `TranslateMessage`, so a consumed down posts no WM_CHAR; WM_KILLFOCUS calls `releaseAll`.
+  `Image` gains `fit`, `fromControl` and `renderSourceInto` (the paint and `sourcePoint` now share `fit`), and
+  `paintOwnerDraw` blits a bound source (integer scale, centred, window-colour letterbox) instead of the alt-text
+  box. Host tests: 7 in `win32_keys` (known and unassigned scancodes, extended split, full coverage, decode,
+  no-translate), 3 in `image.zig`. Gate: cross-build only for the win32 wiring. **For the real-Windows session
+  (01KYPBMPZ):** edge delivery and WM_CHAR suppression, WM_KILLFOCUS release (including focus moving to a
+  native child), GetKeyState modifiers, AltGr (reports Ctrl-left fake scancode then E0 38), Shift+navigation
+  fake shifts, WM_SYSKEYDOWN/UP (not delivered), and the Image island's look and repaint on a new frame.
 - **C ABI: key edges and Image pixels cross the pixel seam** (01M8QEP4D; `c-abi.md` §9e, `PRISM_ABI_MINOR`
   2 → 3, additive). `prism_tree_key_edge` / `prism_tree_host_focus` reach `PixelSession.keyEdge` / `hostFocus`
   (the session now shares the tree's focus ring, so an edge goes to the focused control); `key`, `action`, `mods`

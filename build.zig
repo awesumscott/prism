@@ -358,6 +358,16 @@ pub fn build(b: *std.Build) void {
     });
     const win32_activation_unit = b.addTest(.{ .root_module = win32_activation_mod, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(win32_activation_unit).step);
+    // What a WM_KEYDOWN/WM_KEYUP means: scancode -> `Key`, the repeat bit, whether a consumed edge
+    // still translates (01M8QEP4D). Same extraction reason as win32_activation above.
+    const win32_keys_mod = b.createModule(.{
+        .root_source_file = b.path("src/backends/win32_keys.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = prism }},
+    });
+    const win32_keys_unit = b.addTest(.{ .root_module = win32_keys_mod, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(win32_keys_unit).step);
     // The `runApp` dispatcher's host-testable half (mode parse + cell→framebuffer render-to-buffer +
     // the semantic projection smoke). A separate test root since it pulls the backend modules.
     const app_unit = b.addTest(.{ .root_module = prism_app, .filters = test_filters }); // inherits prism_app's user32/gdi32 link on Windows

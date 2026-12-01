@@ -375,6 +375,12 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    - *The translated stream carries any Unicode scalar.* No router filters by code point: a scalar the
      focused control declines is dropped by that control.
    - A terminal delivers no edges. That is the projection's limit, as an unpainted bevel is.
+   - The Win32 native projection delivers them for keys aimed at the top-level window (cell composites and
+     owner-draw islands): `pumpUntilClosed` decodes WM_KEYDOWN/WM_KEYUP (scancode + extended bit to `Key`,
+     bit 30 for repeat; `win32_keys.zig`, host-tested) and routes through the `Window`'s own `KeyEdges`; a
+     consumed edge is not passed to `TranslateMessage`, so it posts no WM_CHAR. WM_KILLFOCUS releases all.
+     A native child keeps its own OS keyboard, so it sees no edges. WM_SYSKEYDOWN/UP (Alt held, F10) are not
+     delivered. Not yet run on real Windows.
 
 5. **Text is the platform's, committed as scalars.** A control that takes text says so
    (`Control.accepts_text`), and reports where its caret is (`VTable.text_caret`, in the active unit).
@@ -409,7 +415,8 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    after writing a frame. The cell face keeps the bordered alt-text box, because a cell cannot show a
    pixel, and the semantic face keeps the alt text: what the picture means is the program's to project
    as its own nodes. A frame-rate view is this control invalidated every tick; an emulator screen is one
-   in the focus ring with `on_key_edge` set.
+   in the focus ring with `on_key_edge` set. The Win32 owner-draw island blits the source, not the cell
+   render, when one is bound (`Image.renderSourceInto`, the same `fit` as the paint); not yet run on real Windows.
 
 8. **The browser host** (`backends/web.zig`, the `prism_web` module).
    - *Toolchain.* Plain wasm32, freestanding or WASI, with no emscripten. The host's whole need is one
