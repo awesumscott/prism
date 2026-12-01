@@ -159,6 +159,13 @@ pub const PixelSession = struct {
         self.applyLook();
     }
 
+    /// Replace the face measure and paint share (a host that learns its device pixel ratio after `init`
+    /// picks the bitmap face's integer scale). Takes effect at the next `resize`, which re-derives the
+    /// layout context and the grid from it. Ignored when the session was built with an atlas.
+    pub fn setMetrics(self: *PixelSession, metrics: ps_mod.FontMetrics) void {
+        if (self.cfg.atlas == null) self.metrics = metrics;
+    }
+
     /// Switch the backend policy at runtime: a re-arrange in the new look, repainted whole.
     pub fn setPolicy(self: *PixelSession, policy: ps_mod.BackendPolicy) void {
         self.policy = policy;
@@ -271,7 +278,9 @@ pub const PixelSession = struct {
 
     // ── internals ──────────────────────────────────────────────────────────────────────────────
 
-    fn cellSize(self: *const PixelSession) struct { w: u32, h: u32 } {
+    /// The cell size the grid tiles the surface at, in pixels: what a host multiplies a cell rect by to
+    /// get surface pixels in the cell look.
+    pub fn cellSize(self: *const PixelSession) struct { w: u32, h: u32 } {
         return .{ .w = @max(self.metrics.font.cell_w, 1), .h = @max(self.metrics.line_height, 1) };
     }
 

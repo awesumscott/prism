@@ -12,6 +12,7 @@ const examples = [_]struct { name: []const u8, terminal: bool = false, win32: bo
     .{ .name = "win32_popup_demo", .win32 = true }, // popup-family native mapping: ContextMenu/Popup/CompletionPopup (Windows only)
     .{ .name = "live_gallery", .terminal = true }, // interactive gallery — full control breadth in a real TTY
     .{ .name = "runapp_demo", .app = true }, // multi-projection entry point: one tree, `--mode {terminal,window,native,semantic}`
+    .{ .name = "web_demo", .app = true }, // the browser host's program; also runs under `--mode terminal` on a hosted target
     .{ .name = "a11y_reader" }, // AT-style accessibility consumer — A11yReader over the shared app tree
     .{ .name = "cell_gallery" }, // GalleryView via the cell projection (headless, runs anywhere)
     .{ .name = "fb_gallery" }, // GalleryView via the framebuffer projection (headless, renders to heap buffer)
@@ -362,6 +363,17 @@ pub fn build(b: *std.Build) void {
     const app_unit = b.addTest(.{ .root_module = prism_app, .filters = test_filters }); // inherits prism_app's user32/gdi32 link on Windows
     test_step.dependOn(&b.addRunArtifact(app_unit).step);
 
+    // The browser host's export bodies (`web_core.zig`): plain functions over a `PixelSession`, so their
+    // tests run on the host. `web.zig` (the wasm shell over them) is built only for wasm, below.
+    const web_core_mod = b.createModule(.{
+        .root_source_file = b.path("src/backends/web_core.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = prism }},
+    });
+    const web_core_unit = b.addTest(.{ .root_module = web_core_mod, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(web_core_unit).step);
+
     // The C ABI's host-unit tests (cabi.zig calls its own `export fn`s directly as Zig functions over a
     // `std.testing.allocator`-backed tree — a leak fails the test).
     const cabi_unit = b.addTest(.{ .root_module = prism_c, .filters = test_filters });
@@ -454,6 +466,98 @@ pub fn build(b: *std.Build) void {
         "check-wasm32",
         "Cross-compile the prism library module for wasm32-freestanding (regression check; no output installed)",
     ).dependOn(&wasm32_obj.step);
+
+    // ── the browser host (prism_web; rendering-projections.md "Pixel hosts" item 8) ─────────────────
+    // `web_demo` for wasm32-freestanding and wasm32-wasi (reactor), installed under `zig-out/web/`, and
+    // the `check-web` step: both builds plus the probe roots that must compile (wasm) or must FAIL with the
+    // named message (a native target; a wasi command). Always these fixed targets, whatever `-Dtarget` is.
+    const web_install = b.step("web", "Build web_demo for wasm32-freestanding and wasm32-wasi (reactor) into zig-out/web/");
+    const check_web = b.step("check-web", "Build web_demo for both wasm targets and run the prism_web compile-fail probes");
+    const WebTarget = struct { name: []const u8, query: std.Target.Query, reactor: bool };
+    const web_targets = [_]WebTarget{
+        .{ .name = "freestanding", .query = .{ .cpu_arch = .wasm32, .os_tag = .freestanding }, .reactor = false },
+        .{ .name = "wasi", .query = .{ .cpu_arch = .wasm32, .os_tag = .wasi }, .reactor = true },
+    };
+    for (web_targets) |wt| {
+        const wtarget = b.resolveTargetQuery(wt.query);
+        const w_prism = b.createModule(.{
+            .root_source_file = b.path("src/prism.zig"),
+            .target = wtarget,
+            .optimize = optimize,
+        });
+        w_prism.addImport("prism_canary", disarmedCanary(b));
+        const w_web = b.createModule(.{
+            .root_source_file = b.path("src/backends/web.zig"),
+            .target = wtarget,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "prism", .module = w_prism }},
+        });
+        const w_app = b.createModule(.{
+            .root_source_file = b.path("src/backends/run_app.zig"),
+            .target = wtarget,
+            .optimize = optimize,
+            .imports = &.{ .{ .name = "prism", .module = w_prism }, .{ .name = "prism_web", .module = w_web } },
+        });
+        const w_demo = b.createModule(.{
+            .root_source_file = b.path("examples/web_demo.zig"),
+            .target = wtarget,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "prism", .module = w_prism },
+                .{ .name = "prism_app", .module = w_app },
+                .{ .name = "prism_web", .module = w_web },
+            },
+        });
+        const demo = b.addExecutable(.{ .name = b.fmt("web_demo_{s}", .{wt.name}), .root_module = w_demo });
+        // The page calls std's start export once and then the `prism_web_*` exports, so keep every export.
+        demo.rdynamic = true;
+        if (wt.reactor) demo.wasi_exec_model = .reactor;
+        const inst = b.addInstallArtifact(demo, .{ .dest_dir = .{ .override = .{ .custom = "web" } } });
+        web_install.dependOn(&inst.step);
+        check_web.dependOn(&inst.step);
+
+        // The positive probe: the same import compiles for this target.
+        const ok_mod = b.createModule(.{
+            .root_source_file = b.path("probes/web_host.zig"),
+            .target = wtarget,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "prism_web", .module = w_web }},
+        });
+        const ok_obj = b.addObject(.{ .name = b.fmt("probe-web-ok-{s}", .{wt.name}), .root_module = ok_mod });
+        if (wt.reactor) ok_obj.wasi_exec_model = .reactor;
+        check_web.dependOn(&ok_obj.step);
+    }
+    b.getInstallStep().dependOn(web_install);
+    // The refusals. Each probe is a standalone root importing a `prism_web` built for the refused target. The
+    // expected text is the END of the compiler's error line (`expect_errors` matches by line suffix).
+    const web_refusals = [_]struct { name: []const u8, query: std.Target.Query, expect: []const u8 }{
+        .{ .name = "native", .query = .{ .cpu_arch = .x86_64, .os_tag = .linux }, .expect = "prism_web is the wasm32 browser host; this target is x86_64-linux" },
+        .{ .name = "wasi-command", .query = .{ .cpu_arch = .wasm32, .os_tag = .wasi }, .expect = "prism_web on wasm32-wasi needs the reactor exec model (exe.wasi_exec_model = .reactor): a command's _start exits the instance when main returns" },
+    };
+    for (web_refusals) |r| {
+        const rtarget = b.resolveTargetQuery(r.query);
+        const r_prism = b.createModule(.{
+            .root_source_file = b.path("src/prism.zig"),
+            .target = rtarget,
+            .optimize = optimize,
+        });
+        r_prism.addImport("prism_canary", disarmedCanary(b));
+        const r_web = b.createModule(.{
+            .root_source_file = b.path("src/backends/web.zig"),
+            .target = rtarget,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "prism", .module = r_prism }},
+        });
+        const r_mod = b.createModule(.{
+            .root_source_file = b.path("probes/web_host.zig"),
+            .target = rtarget,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "prism_web", .module = r_web }},
+        });
+        const r_obj = b.addObject(.{ .name = b.fmt("probe-web-refuse-{s}", .{r.name}), .root_module = r_mod });
+        r_obj.expect_errors = .{ .contains = r.expect };
+        check_web.dependOn(&r_obj.step);
+    }
 
     b.step(
         "build-win32-verify",

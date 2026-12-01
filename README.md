@@ -10,7 +10,7 @@ Design + rationale: Enix's `semantic-ui.md` + `docs/` (the projection + Views no
 `c-abi.md` — the C ABI + C# bindings, contract in `include/prism_c.h`); backlog
 in `TODO.md`. A standalone library; Enix consumes it as a `build.zig.zon` dependency, the GUI +
 automation-tree foundation of its display server. Its gate is `scripts/gate.sh` (host tests, the
-x86_64-windows-gnu cross-build, the wasm32 library check).
+x86_64-windows-gnu cross-build, the wasm32 library check, the browser host build).
 
 ## Source layout
 
@@ -37,6 +37,9 @@ backends/     terminal — the `prism_terminal` runtime (Terminal dispatcher + t
                 term_posix (Linux/macOS/BSD) · term_windows (Win32 console) · enix (seam → render.vga_text)
               win32 — the `prism_win32` native-widget backend (USER32): window/title bar + `present`
                 maps leaf controls → STATIC/BUTTON child HWNDs (layout controls just position them)
+              web — the `prism_web` module, the wasm32 browser host: `web_core.zig` (the export bodies over a
+                `PixelSession`, host-tested) behind `web.zig`'s scalar `export fn`s; `runApp`'s wasm arm
+                registers the session, the page drives it (`web_demo` example, `zig build web`)
 cabi/         the C ABI (`prism_c` module → libprism_c.so / prism_c.dll, the `cabi` build step): every
                 function in `include/prism_c.h` — 56 controls in `spec.zig`'s table (TextBlock/Button/
                 Checkbox/StackPanel/Border frozen from slice 1, 31 more class-A generated, 7 class-C
@@ -65,7 +68,7 @@ examples/     standalone programs (each its own exe + `zig build run-<name>`):
 Builds for Linux, macOS, and Windows from one tree — the library is platform-free, so only the
 `backends/` terminal struct differs per OS (comptime-selected by `@import("builtin").os.tag`). Zig
 cross-compiles, e.g. `zig build -Dtarget=x86_64-windows-gnu`. The library module alone also builds
-for `wasm32-freestanding` (`zig build check-wasm32`). `zig build -Dtarget=wasm32-wasi` builds the headless examples only: `prism_terminal` `@compileError`s on wasm (no TTY; drive the Scheduler from the `prism` module, as `examples/cell_gallery.zig` does), so the terminal/`prism_app` examples and `prism_c` (needs libc) are skipped there. Enix presents via the display server
+for `wasm32-freestanding` (`zig build check-wasm32`). `zig build -Dtarget=wasm32-wasi` builds the headless examples only: `prism_terminal` `@compileError`s on wasm (no TTY; drive the Scheduler from the `prism` module, as `examples/cell_gallery.zig` does), so the terminal/`prism_app` examples and `prism_c` (needs libc) are skipped there. The browser host is its own build: `zig build web` (also part of the default install) builds `web_demo` for wasm32-freestanding and wasm32-wasi (reactor) into `zig-out/web/`, and `zig build check-web` adds the `prism_web` compile-fail probes; `runApp` on wasm defaults to `.window` and registers the session with the page. Enix presents via the display server
 (future) or the VGA text-mode core (`render/vga_text.zig`, host-tested).
 
 The `-Dlive` demo is **confirmed running on Linux, macOS, and Windows** (2026-06-19; Windows in both

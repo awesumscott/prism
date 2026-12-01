@@ -1,0 +1,125 @@
+//! Example: the browser host's program. One tree: a TextInput, a Button, a TextBlock bound to a held-key
+//! count, and an `Image` bound to a 160x120 buffer the tick repaints from the frame time. The image takes
+//! focus and a physical-key `on_key_edge`, so the count follows real key-downs and key-ups.
+//!
+//! Built for wasm32-freestanding and wasm32-wasi (reactor) by `zig build web` into `zig-out/web/`, where a
+//! page drives it through the `prism_web` exports. The same file runs unchanged on a hosted target:
+//!
+//!   zig build run-web_demo -- --mode terminal   # the tree in a TTY (no key edges there: the count stays 0)
+//!   zig build run-web_demo -- --mode semantic   # the agent projection to stderr
+
+const std = @import("std");
+const builtin = @import("builtin");
+const prism = @import("prism");
+const app_module = @import("prism_app");
+
+const is_wasm = builtin.cpu.arch.isWasm();
+const web = if (is_wasm) @import("prism_web") else void;
+
+// A wasm program has no stderr: its log and panic go to the page.
+pub const std_options: std.Options = if (is_wasm) .{ .logFn = web.logFn } else .{};
+pub const panic = if (is_wasm) web.panic else std.debug.FullPanic(std.debug.defaultPanic);
+
+const img_w = 160;
+const img_h = 120;
+
+const App = struct {
+    input: prism.TextInput,
+    btn: prism.Button,
+    held_text: prism.TextBlock,
+    held_sig: prism.Signal([]const u8),
+    held_buf: [48]u8 = undefined,
+    pic: prism.Image,
+    pixels: [img_w * img_h]u32 = undefined,
+    held: [prism.Key.count]bool = .{false} ** prism.Key.count,
+    held_n: u32 = 0,
+    clicks: u32 = 0,
+    kids: [4]*prism.Control = undefined,
+    stack: prism.StackPanel = undefined,
+    focus: [3]*prism.Control = undefined,
+};
+
+var app: *App = undefined;
+
+fn showHeld(a: *App) void {
+    a.held_sig.set(std.fmt.bufPrint(&a.held_buf, "keys held: {d}  clicks: {d}", .{ a.held_n, a.clicks }) catch "keys held");
+}
+
+fn onClick(_: *prism.Control, ctx: ?*anyopaque) void {
+    const a: *App = @ptrCast(@alignCast(ctx.?));
+    a.clicks += 1;
+    showHeld(a);
+}
+
+fn onEdge(_: *prism.Control, edge: prism.KeyEdge) bool {
+    const i = @intFromEnum(edge.key);
+    switch (edge.action) {
+        .down => if (!app.held[i]) {
+            app.held[i] = true;
+            app.held_n += 1;
+        },
+        .up => if (app.held[i]) {
+            app.held[i] = false;
+            app.held_n -= 1;
+        },
+        .repeat => return true,
+    }
+    showHeld(app);
+    return true;
+}
+
+/// A moving plasma, a function of frame time alone.
+fn paint(a: *App, now: prism.Instant) void {
+    const t: u32 = @truncate(now.since(prism.Instant.fromMicros(0)).ms() / 16);
+    var y: u32 = 0;
+    while (y < img_h) : (y += 1) {
+        var x: u32 = 0;
+        while (x < img_w) : (x += 1) {
+            const r: u32 = (x +% t) & 0xFF;
+            const g: u32 = (y +% t *% 2) & 0xFF;
+            const b: u32 = ((x ^ y) +% t *% 3) & 0xFF;
+            a.pixels[y * img_w + x] = (r << 16) | (g << 8) | b;
+        }
+    }
+    a.pic.control.invalidate(.visual);
+}
+
+fn onTick(_: ?*anyopaque, tick: prism.Tick) void {
+    paint(app, tick.now);
+}
+
+fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
+    const a = try alloc.create(App);
+    app = a;
+    a.* = .{
+        .input = prism.TextInput.init(),
+        .btn = prism.Button.init("Click me", &.{.{ .verb = .invoke, .handler = onClick }}),
+        .held_text = prism.TextBlock.init(""),
+        .held_sig = prism.Signal([]const u8).init(""),
+        .pic = prism.Image.init("a frame-rate picture"),
+    };
+    a.btn.control.ctx = a;
+    a.held_text.bindText(&a.held_sig);
+    showHeld(a);
+    paint(a, prism.Instant.fromMicros(0));
+    a.pic.bindPixels(img_w, img_h, &a.pixels);
+    a.pic.control.on_key_edge = onEdge;
+    a.kids = .{ &a.input.control, &a.btn.control, &a.held_text.control, &a.pic.control };
+    a.stack = prism.StackPanel.init(&a.kids);
+    a.focus = .{ &a.input.control, &a.btn.control, &a.pic.control };
+    return &a.stack.control;
+}
+
+fn focusItems(_: *prism.Control) []const *prism.Control {
+    return &app.focus;
+}
+
+pub fn main(init: std.process.Init.Minimal) !void {
+    try app_module.runApp(buildTree, .{
+        .args = init.args,
+        .width = 60,
+        .height = 24,
+        .focus_from = focusItems,
+        .on_tick = onTick,
+    });
+}

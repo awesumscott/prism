@@ -1,7 +1,7 @@
 #!/bin/sh
-# gate.sh -- prism's gate: the host unit tests (cabi-check included), the x86_64-windows-gnu cross-build and
-# the wasm32-freestanding library check and the doc citation check, each leg a PASS/FAIL line; exit 0 only when
-# every leg passes.
+# gate.sh -- prism's gate: the host unit tests (cabi-check included), the x86_64-windows-gnu cross-build, the
+# wasm32-freestanding library check, the browser host build (web_demo for both wasm targets + the prism_web
+# compile-fail probes) and the doc citation check, each leg a PASS/FAIL line; exit 0 only when every leg passes.
 # Caches are Zig's defaults unless ZIG_LOCAL_CACHE_DIR / ZIG_GLOBAL_CACHE_DIR are set by the caller.
 set -u
 ZIG=${ZIG:-zig}
@@ -42,6 +42,17 @@ if [ "$rc" -eq 0 ]; then
 else
     echo "FAIL gate wasm32: zig build check-wasm32 exit $rc"
     cat "$LOGDIR/wasm32.log"
+    fail=$((fail + 1))
+fi
+
+"$ZIG" build check-web >"$LOGDIR/web.log" 2>&1
+rc=$?
+if [ "$rc" -eq 0 ]; then
+    echo "PASS gate web: web_demo builds for wasm32-freestanding and wasm32-wasi (reactor); prism_web refusals hold"
+    pass=$((pass + 1))
+else
+    echo "FAIL gate web: zig build check-web exit $rc"
+    cat "$LOGDIR/web.log"
     fail=$((fail + 1))
 fi
 

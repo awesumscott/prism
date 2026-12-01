@@ -10,6 +10,21 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **The browser host, Zig half** (01M8QEP4BQ). `src/backends/web_core.zig`: `WebApp` over a `PixelSession` as
+  plain host-tested functions (`resize`, `frame` -> `FrameFlags { painted, quit, text_focus }` converting
+  the painted `0x00RRGGBB` words to RGBA8888 with opaque alpha only on a painted frame, `pixels`, `pointer`,
+  `key` -> `KeyFlags`, `translated`, `text` with whole-buffer UTF-8 validation, `textAnchor`, `focus`,
+  `keyCode` from an `EnumArray(Key, []const u8)` that does not compile with a key missing, `semantic`),
+  every entry behind a re-entrancy latch, and the instance's one registration (`error.AlreadyRunning`).
+  `src/backends/web.zig` (`prism_web`): the scalar `export fn prism_web_*` shell, imports `log`/`quit`,
+  `logFn` and `panic`; `@compileError`s off wasm32 and on wasm32-wasi as a command. `run_app.zig`: a wasm
+  arm ahead of the freestanding split (`.window` registers the session, `.terminal`/`.native` are
+  `error.Unsupported`, `.semantic` goes through `log`), `default_mode` (`.window` on wasm) as `Options.mode`'s
+  default, new `Options.theme`/`policy`/`font`; `prism_terminal` is not imported on wasm.
+  `PixelSession.setMetrics`/`cellSize` for the dpr-scaled bitmap face. `examples/web_demo.zig`, built for
+  wasm32-freestanding and wasm32-wasi reactor into `zig-out/web/`; `zig build check-web` (both builds, the
+  refusal probes) is a `scripts/gate.sh` leg.
+
 - **Terminal hosts assemble UTF-8** (01M8QEP4G). Typed non-ASCII arrived as one key per byte ("é" as
   U+00C3 U+00A9). `enix_term.Decoder` ground state now opens a pending UTF-8 scalar on a lead byte and emits
   one key; a stray continuation, invalid lead, overlong, surrogate or out-of-range scalar is U+FFFD

@@ -392,7 +392,9 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      with a key missing, so the page builds its map from the module it loaded and no second list exists
      to drift. `_semantic` hands out the `SemanticWire` bytes, so a page-side reader (a test, an agent,
      an accessibility mirror) reads the structured projection. No export may be entered while another
-     is on the stack.
+     is on the stack. A result wider than a scalar is a descriptor of `u32`s in the module's memory, valid
+     until the next export (`_pixels` `{ ptr, w, h }`, `_text_anchor` `{ x, y, w, h }`, `_key_code` and
+     `_semantic` `{ ptr, len }`).
    - *Present.* A painted frame is converted once, in wasm, into a session-owned RGBA8888 buffer with
      opaque alpha, and the page hands a view of it to `putImageData`. Whole frame, only on `painted`: the
      pixel paint clears and repaints the whole surface, so a painted frame has no undamaged region to

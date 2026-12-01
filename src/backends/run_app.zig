@@ -20,6 +20,13 @@
 //! same shape `enix_term.zig`'s own doc comment describes and `prismtui.zig` demonstrates. (Landed
 //! 01M0TM9H8 — the Enix arm was previously a stub; `enix_term.zig` existed but `runApp` never wired it.)
 //!
+//! On wasm (the browser host, `prism_web`; rendering-projections.md "Pixel hosts" item 8) `runApp` builds
+//! the tree, registers the instance's one `PixelSession` with `prism_web` and returns: `main` returning is
+//! not exit, the page drives the frames through the module's exports. `Options.mode` defaults to the
+//! target's interactive projection (`default_mode`: `.window` on wasm, `.terminal` elsewhere); on wasm
+//! `.terminal` and `.native` are `error.Unsupported` and `.semantic` writes the projection through the
+//! page's `log`. `prism_terminal` is not imported on wasm.
+//!
 //! See rendering-projections.md and TODO.md §"Multi-projection entry point".
 
 const std = @import("std");
@@ -31,7 +38,11 @@ const prism = @import("prism");
 // hits the same wall below). Importing it unconditionally would break every freestanding build, so gate
 // the `@import` itself, the same shape as `win32`. `void` on freestanding ⇒ the `.terminal` arm below
 // never references it there (it drives `prism.enix_term` instead — see the module doc comment).
-const terminal = if (builtin.os.tag == .freestanding) void else @import("prism_terminal");
+const terminal = if (builtin.os.tag == .freestanding or builtin.cpu.arch.isWasm()) void else @import("prism_terminal");
+
+// The browser host: the wasm32 shell over the one registered `WebApp`. `void` everywhere else, so no other
+// target reaches the module (its body `@compileError`s off wasm32).
+const web = if (builtin.cpu.arch.isWasm()) @import("prism_web") else void;
 
 // The win32 backend is Windows-only (its body `@compileError`s on any other target). Importing it
 // unconditionally would break every non-Windows build, so gate the `@import` itself on the target OS.
@@ -42,6 +53,17 @@ const win32 = if (builtin.os.tag == .windows) @import("prism_win32") else void;
 /// rasterize the SAME cell `Surface` two ways; `native` delegates to the OS widgets; `semantic` is the
 /// cap-gated agent projection that rides alongside any of them (it's offered as a standalone mode here so
 /// a headless agent harness can pick it, but a real app typically exposes it over a channel).
+/// The mode a program gets when it names none: the target's interactive projection.
+pub const default_mode: Mode = if (builtin.cpu.arch.isWasm()) .window else .terminal;
+
+/// The face the browser host paints with. The bitmap face is scaled by the device pixel ratio's integer
+/// part; a program with its own metrics or a baked atlas names it here.
+pub const Font = union(enum) {
+    bitmap,
+    metrics: prism.pixel_surface.FontMetrics,
+    atlas: *const prism.glyph_atlas.GlyphAtlas,
+};
+
 pub const Mode = enum {
     terminal, // cell Surface → ANSI over the host TTY (prism_terminal.run)
     window, // cell Surface → pixels via a bitmap font (framebuffer.present)
@@ -67,7 +89,9 @@ pub const WindowSink = enum {
 
 pub const Options = struct {
     /// The mode to run when no `--mode` flag is supplied (or `args` is null, e.g. freestanding/Enix).
-    mode: Mode = .terminal,
+    /// Defaults to `default_mode`. On wasm32-wasi the flag is parsed from `args` too; on wasm32-freestanding
+    /// there is no argv and `mode` is used verbatim.
+    mode: Mode = default_mode,
     /// The process args to parse a `--mode {terminal,window,native,semantic}` flag from. Pass
     /// `init.args` from a `main(init: std.process.Init.Minimal)` (Zig 0.16's capability-passed args). Null
     /// ⇒ no flag parse, `mode` is used verbatim (a test or a fixed-projection / freestanding embed).
@@ -113,11 +137,17 @@ pub const Options = struct {
     caps: prism.CapSet = .{},
     /// What `window` mode emits on the host (no compositor): a one-line summary or a PPM image to stdout.
     window_sink: WindowSink = .summary,
-    /// Window title for `native` mode.
+    /// Window title for `native` mode. Ignored on wasm: the page owns `document.title`.
     title: []const u8 = "prism",
+    /// The browser host's themes and looks (`.window` on wasm; every other target ignores them). `theme`
+    /// null is `prism.theme.native`; `policy` picks the native or cell look; `font` the face.
+    theme: ?prism.Theme = null,
+    policy: prism.pixel_surface.BackendPolicy = .{},
+    font: Font = .bitmap,
     /// Per-iteration app hook for the `terminal` and `native` loops (socket drains, keepalive cadences —
     /// see `prism_terminal.RunOptions.on_tick`, whose contract this forwards; native fires it from the
-    /// sync timer's WM_TIMER before the dirty-control push).
+    /// sync timer's WM_TIMER before the dirty-control push). The browser host fires it once per display
+    /// frame, before the quit check and the dirty gate, with the page's frame timestamp as `tick.now`.
     on_tick: ?*const fn (ctx: ?*anyopaque, tick: prism.Tick) void = null,
     tick_ctx: ?*anyopaque = null,
     /// Host-first key hook for `terminal` mode, forwarded verbatim to `terminal.RunOptions.on_key`/
@@ -225,7 +255,9 @@ pub fn runApp(buildTree: *const fn (std.mem.Allocator) anyerror!*prism.Control, 
     // it, is enough to fail the build). Every freestanding consumer builds its tree from static storage
     // and ignores this allocator (the `.terminal` arm below, the only mode wired for Enix today, never
     // allocates either), so a real value is unreachable — never dereferenced — there.
-    const alloc: std.mem.Allocator = if (builtin.os.tag == .freestanding)
+    const alloc: std.mem.Allocator = if (builtin.cpu.arch.isWasm())
+        std.heap.wasm_allocator
+    else if (builtin.os.tag == .freestanding)
         .{ .ptr = undefined, .vtable = undefined }
     else
         std.heap.page_allocator;
@@ -251,7 +283,11 @@ pub fn runRoot(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !v
     // The hosted half is the explicit `else` arm (not code after an early `return`) so the elision is
     // structural: a future hosted-only statement cannot be hoisted above the guard by accident.
     // UNCHANGED from `runApp`'s old inline body — this is a pure extraction, not a behavior change.
-    if (builtin.os.tag == .freestanding) {
+    // The wasm arm comes first: wasm32-freestanding is also `os.tag == .freestanding`, and must not fall
+    // into the Enix terminal arm.
+    if (builtin.cpu.arch.isWasm()) {
+        try runWeb(alloc, root, opts);
+    } else if (builtin.os.tag == .freestanding) {
         switch (opts.mode) {
             .terminal => try runEnixTerminal(root, opts),
             else => return error.Unsupported, // hosted-only projections; no compositor-side runApp arm yet
@@ -277,6 +313,61 @@ pub fn runRoot(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !v
             .native => try runNative(root, opts),
             .semantic => try runSemantic(root, opts),
         }
+    }
+}
+
+/// The wasm arm: register the one session with the page's host. `.window` builds a `PixelSession` over the
+/// tree and returns; the page drives it. A second call in one instance is `error.AlreadyRunning`.
+fn runWeb(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !void {
+    // wasm32-wasi has an argv; wasm32-freestanding has none. Gated at comptime so the freestanding build
+    // never analyzes the args iterator.
+    const mode = if (builtin.os.tag == .wasi)
+        (if (opts.args) |a| (try modeFromArgs(alloc, a)) orelse opts.mode else opts.mode)
+    else
+        opts.mode;
+    switch (mode) {
+        .window => {
+            if (web.isRunning()) return error.AlreadyRunning;
+            // The focus order: the caller's ring, else one built from `focus_from` / `focus_items`. The
+            // ring outlives this call (the page drives the session after `main` returns).
+            var ring = opts.ring;
+            if (ring == null) {
+                const items = if (opts.focus_from) |f| f(root) else opts.focus_items;
+                const r = try alloc.create(prism.FocusRing);
+                r.* = prism.FocusRing.init(items);
+                ring = r;
+            }
+            var sc = prism.PixelSession.Config{
+                .theme = opts.theme orelse prism.theme.native,
+                .policy = opts.policy,
+                .ring = ring,
+                .overlay = opts.overlay,
+                .caps = opts.caps,
+                .on_tick = opts.on_tick,
+                .tick_ctx = opts.tick_ctx,
+                .quit_requested = opts.quit_requested,
+                .on_key_edge = opts.on_key_edge,
+                .key_edge_ctx = opts.key_edge_ctx,
+            };
+            var scale_bitmap = true;
+            switch (opts.font) {
+                .bitmap => {},
+                .metrics => |m| {
+                    sc.metrics = m;
+                    scale_bitmap = false;
+                },
+                .atlas => |a| sc.atlas = a,
+            }
+            const app = try web.WebApp.init(alloc, root, .{ .session = sc, .scale_bitmap = scale_bitmap });
+            errdefer app.deinit();
+            try web.register(app);
+        },
+        .terminal, .native => return error.Unsupported,
+        .semantic => {
+            var sink = prism.SemanticText{};
+            prism.semanticView(root, .{ .caps = opts.caps, .host_focused = true, .overlay = opts.overlay }, &sink);
+            web.logSlice(.info, sink.slice());
+        },
     }
 }
 

@@ -1,0 +1,177 @@
+//! `prism_web` — the wasm32 browser host ("rendering-projections.md" "Pixel hosts" item 8): `web_core.zig`'s
+//! `WebApp` behind a dozen scalar `export fn`s, plus the two imports (`log`, `quit`) and the `logFn` and
+//! `panic` handlers a freestanding program assigns in its `std_options` / root.
+//!
+//! The ABI is scalars. A result bigger than a scalar is a small descriptor in this module's linear memory:
+//! the export returns its address, and the descriptor is valid until the next export. The page reads it
+//! as `u32`s: `pixels` -> `{ ptr, w, h }`, `text_anchor` -> `{ x, y, w, h }`, `key_code` and `semantic`
+//! -> `{ ptr, len }`. The page re-derives every view whenever `memory.buffer` changes identity.
+//!
+//! Entry: the program's ordinary `main` calls `runApp`, which builds the tree and registers the session
+//! here (`register`) and returns; `main` returning is not exit. The page calls std's start export
+//! (`_initialize` on WASI, `_start` on freestanding) once, then drives.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const core = @import("web_core.zig");
+
+comptime {
+    if (builtin.cpu.arch != .wasm32)
+        @compileError("prism_web is the wasm32 browser host; this target is " ++ @tagName(builtin.cpu.arch) ++ "-" ++ @tagName(builtin.os.tag));
+    if (builtin.os.tag == .wasi and builtin.wasi_exec_model != .reactor)
+        @compileError("prism_web on wasm32-wasi needs the reactor exec model (exe.wasi_exec_model = .reactor): a command's _start exits the instance when main returns");
+}
+
+pub const WebApp = core.WebApp;
+pub const Config = core.Config;
+pub const Level = core.Level;
+pub const FrameFlags = core.FrameFlags;
+pub const KeyFlags = core.KeyFlags;
+pub const key_codes = core.key_codes;
+
+// The page's two imports, module "prism_web".
+extern "prism_web" fn log(ptr: [*]const u8, len: u32, level: u32) void;
+extern "prism_web" fn quit() void;
+
+/// Make `app` the instance's session and route its log through the page. `error.AlreadyRunning` when the
+/// instance already has one.
+pub fn register(app: *WebApp) error{AlreadyRunning}!void {
+    try core.register(app);
+    app.log_sink = .{ .f = sinkLog };
+}
+
+pub fn isRunning() bool {
+    return core.current() != null;
+}
+
+/// Hand `msg` to the page's log.
+pub fn logSlice(level: Level, msg: []const u8) void {
+    log(msg.ptr, @intCast(msg.len), @intFromEnum(level));
+}
+
+fn sinkLog(_: ?*anyopaque, level: Level, msg: []const u8) void {
+    logSlice(level, msg);
+}
+
+/// For `pub const std_options: std.Options = .{ .logFn = prism_web.logFn };`.
+pub fn logFn(
+    comptime level: std.log.Level,
+    comptime scope: @TypeOf(.enum_literal),
+    comptime format: []const u8,
+    args: anytype,
+) void {
+    var buf: [512]u8 = undefined;
+    const prefix = if (scope == .default) "" else @tagName(scope) ++ ": ";
+    const msg = std.fmt.bufPrint(&buf, prefix ++ format, args) catch buf[0..];
+    logSlice(switch (level) {
+        .err => .err,
+        .warn => .warn,
+        .info => .info,
+        .debug => .debug,
+    }, msg);
+}
+
+fn panicFn(msg: []const u8, _: ?usize) noreturn {
+    logSlice(.err, msg);
+    @trap();
+}
+
+/// For `pub const panic = prism_web.panic;` in the program's root.
+pub const panic = std.debug.FullPanic(panicFn);
+
+// ── exports ─────────────────────────────────────────────────────────────────────────────────────
+
+/// Descriptor scratch for results wider than a scalar; one at a time, as exports never nest.
+var scratch: [4]u32 = .{0} ** 4;
+
+fn instance() ?*WebApp {
+    return core.current();
+}
+
+fn clampCoord(v: i32) u16 {
+    return @intCast(std.math.clamp(v, 0, std.math.maxInt(u16)));
+}
+
+export fn prism_web_abi() u32 {
+    return core.abi_version;
+}
+
+/// 1 on success, 0 on failure (no session, an extent over 65535, or out of memory).
+export fn prism_web_resize(w: u32, h: u32, dpr_milli: u32) u32 {
+    const a = instance() orelse return 0;
+    if (w > std.math.maxInt(u16) or h > std.math.maxInt(u16)) return 0;
+    a.resize(@intCast(w), @intCast(h), dpr_milli) catch return 0;
+    return 1;
+}
+
+export fn prism_web_frame(now_ms: f64) u32 {
+    const a = instance() orelse return 0;
+    const flags = a.frame(now_ms);
+    if (flags.quit) quit();
+    return @bitCast(flags);
+}
+
+/// -> `{ ptr, w, h }` of the RGBA8888 present buffer.
+export fn prism_web_pixels() u32 {
+    const a = instance() orelse return 0;
+    const v = a.pixels();
+    scratch = .{ @intFromPtr(v.ptr), v.w, v.h, 0 };
+    return @intFromPtr(&scratch);
+}
+
+/// kind: 0 move, 1 down, 2 up, 3 leave. Coordinates are surface pixels.
+export fn prism_web_pointer(kind: u32, x: i32, y: i32) u32 {
+    const a = instance() orelse return 0;
+    const k = std.enums.fromInt(core.PointerKind, kind) orelse return 0;
+    return @bitCast(a.pointer(k, clampCoord(x), clampCoord(y)));
+}
+
+/// action: 0 down, 1 repeat, 2 up; mods: bit 0 shift, 1 ctrl, 2 alt, 3 meta.
+export fn prism_web_key(key_ordinal: u32, action: u32, mods: u32) u32 {
+    const a = instance() orelse return 0;
+    return @bitCast(a.key(key_ordinal, action, mods));
+}
+
+export fn prism_web_translated(scalar: u32) u32 {
+    const a = instance() orelse return 0;
+    return @intFromEnum(a.translated(scalar));
+}
+
+/// The address of the 4 KiB staging buffer `prism_web_text` reads.
+export fn prism_web_text_buf() u32 {
+    const a = instance() orelse return 0;
+    return @intFromPtr(a.textBuf().ptr);
+}
+
+export fn prism_web_text(len: u32) u32 {
+    const a = instance() orelse return 0;
+    return a.text(len);
+}
+
+/// -> `{ x, y, w, h }` in surface pixels.
+export fn prism_web_text_anchor() u32 {
+    const a = instance() orelse return 0;
+    const r = a.textAnchor();
+    scratch = .{ r.x, r.y, r.w, r.h };
+    return @intFromPtr(&scratch);
+}
+
+export fn prism_web_focus(focused: u32) void {
+    const a = instance() orelse return;
+    a.focus(focused != 0);
+}
+
+/// -> `{ ptr, len }` of the DOM `code` string for a `Key` ordinal; `len` 0 when out of range.
+export fn prism_web_key_code(ordinal: u32) u32 {
+    const s = core.keyCode(ordinal);
+    scratch = .{ @intFromPtr(s.ptr), @intCast(s.len), 0, 0 };
+    return @intFromPtr(&scratch);
+}
+
+/// -> `{ ptr, len }` of the `SemanticWire` bytes.
+export fn prism_web_semantic() u32 {
+    const a = instance() orelse return 0;
+    const s = a.semantic();
+    scratch = .{ @intFromPtr(s.ptr), @intCast(s.len), 0, 0 };
+    return @intFromPtr(&scratch);
+}
