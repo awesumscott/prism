@@ -350,9 +350,7 @@ pub fn main() !void {
                 @memset(front.cells, .{});
                 force_full = false;
             }
-            var delta = prism.AnsiBuf{};
-            prism.diffToAnsi(&front, &back, &delta);
-            term.present(delta.slice());
+            prism.diffPresent(&front, &back, &term, terminal.Terminal.present);
             const tmp = front;
             front = back;
             back = tmp;

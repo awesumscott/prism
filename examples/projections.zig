@@ -46,7 +46,7 @@ pub fn main() !void {
     a.status.set("status: 3 windows · 1 agent attached"); // changing the bound signal invalidates v_status
     const painted = sched.frame(&back, area);
     var delta = prism.AnsiBuf{};
-    prism.diffToAnsi(&front, &back, &delta);
+    std.debug.assert(prism.diffToAnsi(&front, &back, &delta)); // a status-line change fits one buffer
     std.debug.print("\nstatus signal changed → painted={}, minimal delta ({d} cells, {d} bytes):\n", .{ painted, delta.changed, delta.slice().len });
     printEscaped(delta.slice());
     std.debug.print("next frame with no change → scheduler paints? {} (idle ⇒ skipped)\n", .{sched.frame(&back, area)});

@@ -10,6 +10,15 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-01
 
+- **Terminal: a frame bigger than `AnsiBuf` is presented whole, never truncated** (01M8SDVNT, found by trk-gui in a
+  ~120-column console: the first full repaint stopped mid-border and the rest never appeared). `AnsiBuf` is a fixed 8 KiB
+  buffer that clamped on overflow, and each host swapped front/back as if the whole frame had landed, so the dropped cells
+  counted as on-screen forever. `diffChunk` is now resumable (a `DiffCursor`; a cell is emitted whole or not at all) and
+  `diffPresent` loops it, writing each chunk through a sink; `diffToAnsi` returns false when the frame did not fit. Still
+  allocator-free (one stack buffer), so the shared compositor stays freestanding-safe. Every user was moved to
+  `diffPresent`: `terminal.zig` run loop and modal, `enix_term.presentDiff`, and the live_gallery example (projections
+  keeps the single buffer, asserting its tiny delta fits). Test: a blank 120x30 front against a full back (over 8 KiB)
+  emits every cell across several chunks; `diffToAnsi` reports the overflow.
 - **Win32: UTF-16 conversions are sized before they write; long text no longer panics** (01M8SDAEJ, found by trk-gui:
   a TextBlock over 512 UTF-16 units panicked in `gdiTextWidth` during measure). `std.unicode.utf8ToUtf16Le` never checks
   the destination length (a panic in Debug/ReleaseSafe, an overwrite in ReleaseFast), so its `catch` fallbacks never fired,

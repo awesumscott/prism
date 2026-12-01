@@ -20,8 +20,6 @@ const pointer = @import("../input/pointer.zig");
 const Control = core.Control;
 const Surface = core.Surface;
 const layout = core.layout;
-const AnsiBuf = render.AnsiBuf;
-const diffToAnsi = render.diffToAnsi;
 
 /// Neutral key codes the decoder yields. Printable bytes pass through as their ASCII value (< 0x100);
 /// the arrow keys map to the private-use codes prism's controls already understand (see
@@ -394,9 +392,14 @@ pub fn presentDiff(io: Io, front: *Surface, back: *Surface, force_full: *bool) v
         force_full.* = false;
     }
 
-    var delta = AnsiBuf{};
-    diffToAnsi(front, back, &delta);
-    io.write(io.ctx, delta.slice());
+    // Chunked (a frame can exceed one AnsiBuf): every changed cell is written before the swap below.
+    const Sink = struct {
+        io: Io,
+        fn write(self: @This(), bytes: []const u8) void {
+            self.io.write(self.io.ctx, bytes);
+        }
+    };
+    render.diffPresent(front, back, Sink{ .io = io }, Sink.write);
 
     // Swap the cell backing so `front` now holds what we just presented (the next diff's baseline).
     const tmp = front.cells;

@@ -183,9 +183,8 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
                 @memset(front.cells, .{}); // diff against a blank front ⇒ everything repaints
                 force_full = false;
             }
-            var delta = prism.AnsiBuf{};
-            prism.diffToAnsi(&front, &back, &delta);
-            term.present(delta.slice());
+            // Chunked: a frame bigger than one AnsiBuf is presented whole, so the swap below is honest.
+            prism.diffPresent(&front, &back, &term, Terminal.present);
 
             const tmp = front; // swap (the just-presented frame becomes the new baseline)
             front = back;
@@ -314,9 +313,7 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.m
         @memset(surf.cells, .{});
         _ = mb.renderModal(&surf, req, focused);
 
-        var delta = prism.AnsiBuf{};
-        prism.diffToAnsi(&prev, &surf, &delta);
-        term.present(delta.slice());
+        prism.diffPresent(&prev, &surf, term, Terminal.present);
 
         // swap so next diff is against the frame we just presented
         const tmp = surf;
