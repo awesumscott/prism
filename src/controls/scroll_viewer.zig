@@ -337,8 +337,8 @@ pub const ScrollViewer = struct {
             KS.down, 'j' => self.scrollBy(0, stride), // Down
             KS.left => self.scrollBy(-stride, 0), // Left
             KS.right => self.scrollBy(stride, 0), // Right
-            0x21 => self.scrollBy(0, -@as(i32, page)), // PageUp
-            0x22 => self.scrollBy(0, @as(i32, page)), // PageDown
+            KS.pgup => self.scrollBy(0, -@as(i32, page)), // PageUp
+            KS.pgdn => self.scrollBy(0, @as(i32, page)), // PageDown
             else => return false,
         }
         return true;
@@ -1522,4 +1522,24 @@ test "ScrollViewer native paint: a wheeled viewer paints differently from an unw
     pixel_surface.paintSurface(&sv.control, &after, &sv_native_theme, &adapter);
     try testing.expect(std.mem.eql(Rgba, before.pixels, again.pixels)); // painting is deterministic
     try testing.expect(!std.mem.eql(Rgba, before.pixels, after.pixels)); // and the wheel moved it
+}
+
+test "ScrollViewer: '\"' is declined, real PgDn/PgUp page" {
+    var b0 = BandStub.init(.red);
+    var b1 = BandStub.init(.green);
+    var b2 = BandStub.init(.blue);
+    var b3 = BandStub.init(.cyan);
+    var kids = [_]*Control{ &b0.control, &b1.control, &b2.control, &b3.control };
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 });
+    try testing.expect(!sv.control.on_key.?(&sv.control, '"'));
+    try testing.expect(!sv.control.on_key.?(&sv.control, '!'));
+    try testing.expectEqual(@as(u16, 0), sv.scroll_y);
+    try testing.expect(sv.control.on_key.?(&sv.control, KS.pgdn));
+    try testing.expect(sv.scroll_y > 0);
+    try testing.expect(sv.control.on_key.?(&sv.control, KS.pgup));
+    try testing.expectEqual(@as(u16, 0), sv.scroll_y);
 }

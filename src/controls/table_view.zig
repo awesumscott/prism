@@ -152,6 +152,10 @@ pub const TableView = struct {
     /// The cursor and viewport the follow last ran for: an arrange pass re-follows only when either
     /// changed, so a wheeled view is not snapped back to the cursor by the next layout.
     follow: scroll_cursor.Follow = .{},
+    /// The display rows `[win_lo, win_hi)` currently arranged at a real rect (see `layoutRows`); every other
+    /// row's rect is empty, so a row scrolled out never wins a hit-test over the row now shown there.
+    win_lo: usize = 0,
+    win_hi: usize = 0,
     /// The wheel's remainder, in 120ths of a row.
     wheel_acc: pointer.WheelAccum = .{},
 
@@ -245,6 +249,8 @@ pub const TableView = struct {
         self.items = built.items;
         self.kids = built.kids;
         self.col_descs = built.col_descs;
+        self.win_lo = 0; // the fresh rows are unarranged
+        self.win_hi = 0;
         self.perm = null;
         self.perm_rows = null;
         self.sort_col = null;
@@ -303,6 +309,7 @@ pub const TableView = struct {
     /// (`perm = perm_rows = null`) if sort_col is null, the table is empty, or either allocation fails
     /// (OOM falls back to unsorted, matching the pre-existing `perm`-only OOM behavior — no crash).
     fn rebuildPerm(self: *TableView) void {
+        self.clearWindow(); // the display -> data mapping is about to change
         const n = self.rows.len;
         if (n == 0) {
             self.perm = null;
@@ -433,7 +440,7 @@ pub const TableView = struct {
     /// Data rows visible in the viewport, in the active layout unit. CELL mode: `rect.h - 1` (the header
     /// occupies one cell line). NATIVE pixel mode (geometry captured by `measureFn`): the inner field
     /// height (rect.h minus the frame inset on both sides) divided by the bevel-inclusive row height, less
-    /// the header band — matching exactly how many data rows `paintFn`/`arrangeNative` fit before breaking.
+    /// the header band — matching exactly how many data rows `paintFn`/`layoutNative` fit before breaking.
     /// At least 1 either way.
     fn dataViewportRows(self: *const TableView) usize {
         const h: u32 = self.control.rect.h;
@@ -455,6 +462,7 @@ pub const TableView = struct {
         var top = self.scroll_top.index();
         self.follow.apply(&top, self.row_cursor.index(), self.dataViewportRows());
         self.scroll_top = .at(top);
+        self.layoutRows(self.control.rect);
     }
 
     /// The arrange pass's follow: only when the cursor or the viewport changed since the last one. A wheel
@@ -474,6 +482,7 @@ pub const TableView = struct {
         const px: i32 = if (self.nat_row_h > 0) self.nat_row_h else 1;
         if (!scroll_cursor.wheelRows(&top, &self.wheel_acc, ev, self.rows.len, self.dataViewportRows(), px)) return false;
         self.scroll_top = .at(top);
+        self.layoutRows(self.control.rect);
         self.control.invalidate(.visual);
         return true;
     }
@@ -566,24 +575,55 @@ pub const TableView = struct {
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *TableView = @fieldParentPtr("control", c);
-        if (self.nat_row_h > 0) return self.arrangeNative(final);
-        // CELL arrange (legacy, unchanged). Data rows start one line below the header. Each listitem spans
-        // the table width on its row. Virtualization: start from scroll_top (skip rows above the viewport).
         self.followIfChanged(); // re-sync scroll offset to a changed cursor or rect height
+        self.layoutRows(final);
+    }
+
+    /// Arrange the visible window of data rows and give every other row an EMPTY rect. Re-run on every arrange
+    /// AND whenever `scroll_top` moves between arranges (wheel, cursor-follow) and before a sort reorders the
+    /// display (`clearWindow`), so a row scrolled out never keeps a stale rect that wins hit-test (later in
+    /// the child list) over the row now shown there. Only the old and new windows are touched (O(window)).
+    /// `di` is a DISPLAY index and `ri = sortedRow(di)` the data row shown there, the mapping `renderFn` and
+    /// `paintFn` draw with (01M28J533: placing by data order put a click on the wrong record's cell button).
+    fn layoutRows(self: *TableView, final: Rect) void {
+        const lo = @min(self.scroll_top.index(), self.items.len);
+        const hi = if (self.nat_row_h > 0) self.layoutNative(final, lo) else self.layoutCell(final, lo);
+        var d = self.win_lo;
+        while (d < self.win_hi and d < self.items.len) : (d += 1) {
+            if (d < lo or d >= hi) self.arrangeRowEmpty(self.sortedRow(.at(d)));
+        }
+        self.win_lo = lo;
+        self.win_hi = hi;
+    }
+
+    /// Empty the old window's rects BEFORE the display order changes (the mapping `layoutRows` clears with
+    /// is the current `sortedRow`), and forget the window so the next arrange lays out from scratch.
+    fn clearWindow(self: *TableView) void {
+        var d = self.win_lo;
+        while (d < self.win_hi and d < self.items.len) : (d += 1) self.arrangeRowEmpty(self.sortedRow(.at(d)));
+        self.win_lo = 0;
+        self.win_hi = 0;
+    }
+
+    fn arrangeRowEmpty(self: *TableView, ri: DataRow) void {
+        const empty = Rect{ .x = self.control.rect.x, .y = self.control.rect.y, .w = 0, .h = 0 };
+        self.items[ri.index()].control.arrange(empty);
+        for (self.columns, 0..) |_, ci| {
+            if (self.cellButton(ri, ci)) |cell| cell.arrange(empty);
+        }
+    }
+
+    /// CELL layout: data rows start one line below the header, each listitem spans the table width on its
+    /// row, control-column cell buttons sit in their column sub-rect (text cells keep a zero rect). Returns
+    /// the end of the arranged display window.
+    fn layoutCell(self: *TableView, final: Rect, lo: usize) usize {
         var y = final.y +| 1; // header occupies final.y
         const bottom = final.y +| final.h;
-        // `di` is a DISPLAY index and `ri = sortedRow(di)` the data row shown there — the same mapping
-        // `renderFn` paints with and `arrangeNative` already arranges with. Iterating `items` in DATA
-        // order instead (what this loop did) placed row `di`'s RECT on the screen line where row
-        // `sortedRow(di)`'s TEXT is painted, so under an active sort a click hit-tested onto a different
-        // record's cell button than the one under the pointer (01M28J533).
-        var di = self.scroll_top.index();
+        var di = lo;
         while (di < self.items.len) : (di += 1) {
             if (y >= bottom) break;
             const ri = self.sortedRow(.at(di));
             self.items[ri.index()].control.arrange(.{ .x = final.x, .y = y, .w = final.w, .h = 1 });
-            // Arrange any CONTROL-column cell buttons to their column sub-rect so hit-testing reaches them
-            // (text cells keep a zero rect — a click on them lands on the row, the prior behavior).
             for (self.columns, 0..) |col, ci| {
                 if (self.cellButton(ri, ci)) |cell| {
                     const cx = final.x +| self.colStart(ci);
@@ -592,18 +632,15 @@ pub const TableView = struct {
             }
             y +|= 1;
         }
+        return di;
     }
 
-    /// NATIVE pixel arrange — lay each RowItem + control-column cell button at the SAME pixel rect the
-    /// native `paintFn` draws it, so a click on a painted button hit-tests onto it (the arranged-rect ==
-    /// painted-rect invariant; the metal "buttons don't activate" bug). Mirrors `paintFn`'s geometry: a
-    /// header band at `final.y + pad`, then display row `di` (≥ scroll_top) at
-    /// `hdr_y + (di - scroll_top + 1)×row_h`, columns at `x0 + colStart(ci)×cw`. VIRTUALIZED: only the
-    /// scroll window [scroll_top, …] is laid out (the native paint draws the same window, so arrange
-    /// matches — the arranged-rect == painted-rect invariant). Display index `di` maps to data row
-    /// `ri = sortedRow(di)` exactly as the paint does.
-    fn arrangeNative(self: *TableView, final: Rect) void {
-        self.followIfChanged(); // re-sync the scroll offset to a changed cursor or rect height
+    /// NATIVE pixel layout: each RowItem + control-column cell button at the SAME pixel rect the native
+    /// `paintFn` draws it, so a click on a painted button hit-tests onto it (the arranged-rect ==
+    /// painted-rect invariant; the metal "buttons don't activate" bug). Header band at `final.y + pad`, then
+    /// display row `di` (>= scroll_top) at `hdr_y + (di - scroll_top + 1)*row_h`, columns at
+    /// `x0 + colStart(ci)*cw`. Returns the end of the arranged display window.
+    fn layoutNative(self: *TableView, final: Rect, lo: usize) usize {
         const u16max = std.math.maxInt(u16);
         const pad: u32 = self.nat_pad;
         const cw: u32 = self.nat_cw;
@@ -612,10 +649,9 @@ pub const TableView = struct {
         const inner_right: u32 = @as(u32, final.x) +| @as(u32, final.w) -| pad;
         const inner_bottom: u32 = @as(u32, final.y) +| @as(u32, final.h) -| pad;
         const hdr_y: u32 = @as(u32, final.y) + pad;
-        const top = self.scroll_top.index();
-        var di: usize = top;
+        var di: usize = lo;
         while (di < self.items.len) : (di += 1) {
-            const rel: u32 = @intCast(di - top);
+            const rel: u32 = @intCast(di - lo);
             const ty: u32 = hdr_y + rh + rel *| rh;
             if (ty +| rh > inner_bottom) break; // past the field bottom (paint breaks identically)
             const ri = self.sortedRow(.at(di));
@@ -637,6 +673,7 @@ pub const TableView = struct {
                 }
             }
         }
+        return di;
     }
 
     /// Extra display rows attempted beyond the strict viewport top/bottom for render continuity.
@@ -2193,4 +2230,86 @@ test "TableView: setRows that shrinks the rows after a wheel leaves the cursor i
     tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 6 });
     const top = tbl.scroll_top.index();
     try testing.expect(tbl.row_cursor.index() >= top and tbl.row_cursor.index() < top + 5);
+}
+
+// ── review of 0b01886..f997edd: rows scrolled out of the window keep NO rect ─────────────────────
+
+fn scrollTable(a: std.mem.Allocator, rows_buf: *[20][1][]const u8, ptrs: *[20][]const []const u8, labels: *[20][4]u8) !*TableView {
+    for (rows_buf, 0..) |*rd, i| {
+        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        rd[0] = &labels[i];
+        ptrs[i] = rd;
+    }
+    const cols = [_]Column{.{ .title = "Name", .width = 6 }};
+    const cols_p = try a.dupe(Column, &cols);
+    const tbl = try a.create(TableView);
+    tbl.* = try TableView.init(a, cols_p, ptrs);
+    return tbl;
+}
+
+test "TableView: a wheel down then up leaves no stale rect on a row scrolled out (cell mode)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var rb: [20][1][]const u8 = undefined;
+    var ptrs: [20][]const []const u8 = undefined;
+    var labels: [20][4]u8 = undefined;
+    const tbl = try scrollTable(a, &rb, &ptrs, &labels);
+    _ = tbl.control.measure(.{ .w = 10, .h = 6 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 6 });
+    try testing.expect(tbl.control.on_wheel.?(&tbl.control, .{ .dy = 360 }));
+    tbl.control.needs_arrange = true;
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 6 });
+    try testing.expect(tbl.control.on_wheel.?(&tbl.control, .{ .dy = -360 }));
+    // Before the next arrange the wheel itself has re-windowed: y=3 is row 2, never row 5.
+    try testing.expectEqual(@as(?*Control, &tbl.items[2].control), hit_test.hitTest(&tbl.control, 1, 3));
+    tbl.control.needs_arrange = true;
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 6 });
+    try testing.expectEqual(@as(?*Control, &tbl.items[2].control), hit_test.hitTest(&tbl.control, 1, 3));
+    // Rows outside the window cover nothing.
+    try testing.expectEqual(@as(u16, 0), tbl.items[5].control.rect.w);
+    try testing.expectEqual(@as(u16, 0), tbl.items[19].control.rect.w);
+}
+
+test "TableView: a wheel down then up leaves no stale rect (native pixel mode)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var rb: [20][1][]const u8 = undefined;
+    var ptrs: [20][]const []const u8 = undefined;
+    var labels: [20][4]u8 = undefined;
+    const tbl = try scrollTable(a, &rb, &ptrs, &labels);
+    _ = tbl.control.measure(.{ .w = 100, .h = 112 }, nativeCtx());
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 100, .h = 112 });
+    const rh = tbl.nat_row_h;
+    try testing.expect(tbl.control.on_wheel.?(&tbl.control, .{ .dy = 120 * 3 }));
+    tbl.control.needs_arrange = true;
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 100, .h = 112 });
+    try testing.expect(tbl.control.on_wheel.?(&tbl.control, .{ .dy = -120 * 3 }));
+    // Data row 2 sits at hdr_y + rh + 2*rh; probe its middle.
+    const y: u16 = tbl.nat_pad + rh + 2 * rh + rh / 2;
+    try testing.expectEqual(@as(?*Control, &tbl.items[2].control), hit_test.hitTest(&tbl.control, 20, y));
+}
+
+test "TableView: a sort after scrolling leaves no stale rect on the rows the old order showed" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var rb: [20][1][]const u8 = undefined;
+    var ptrs: [20][]const []const u8 = undefined;
+    var labels: [20][4]u8 = undefined;
+    const tbl = try scrollTable(a, &rb, &ptrs, &labels);
+    _ = tbl.control.measure(.{ .w = 10, .h = 6 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 6 });
+    tbl.clickHeader(0); // ascending: identity order here
+    tbl.clickHeader(0); // descending: display di shows data row 19 - di
+    tbl.control.needs_arrange = true;
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 6 });
+    // Display rows 0..4 (data 19..15) are on screen; data rows 0..4 (the previous ascending window) must be gone.
+    try testing.expectEqual(@as(?*Control, &tbl.items[17].control), hit_test.hitTest(&tbl.control, 1, 3));
+    try testing.expectEqual(@as(u16, 0), tbl.items[2].control.rect.w);
+    // Wheel down 3 then up 3 under the sort: still the sorted row at y=3.
+    try testing.expect(tbl.control.on_wheel.?(&tbl.control, .{ .dy = 360 }));
+    try testing.expect(tbl.control.on_wheel.?(&tbl.control, .{ .dy = -360 }));
+    try testing.expectEqual(@as(?*Control, &tbl.items[17].control), hit_test.hitTest(&tbl.control, 1, 3));
 }

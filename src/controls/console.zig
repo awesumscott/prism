@@ -351,11 +351,11 @@ pub fn ConsoleTyped(
                     self.scrollDown(1);
                     break :blk true;
                 }, // Down
-                0x21 => blk: {
+                KS.pgup => blk: {
                     self.scrollUp(10);
                     break :blk true;
                 }, // PageUp
-                0x22 => blk: {
+                KS.pgdn => blk: {
                     self.scrollDown(10);
                     break :blk true;
                 }, // PageDown
@@ -1047,4 +1047,17 @@ test "Console wheel: scrolls the scrollback by lines (up holds it), down returns
     try testing.expect(wheel(&c.control, .{ .dy = -120000 }));
     try testing.expectEqual(@as(usize, 7), c.scroll_up); // the oldest line is the top
     try testing.expect(!wheel(&c.control, .{ .dy = -120 }));
+}
+
+test "Console: '!' and '\"' are typed text, real PgUp/PgDn page the scrollback" {
+    var c = Console.init();
+    for (0..40) |_| c.appendLine("line");
+    try testing.expect(c.control.on_key.?(&c.control, '!'));
+    try testing.expect(c.control.on_key.?(&c.control, '"'));
+    try testing.expectEqualStrings("!\"", c.inputSlice());
+    try testing.expectEqual(@as(usize, 0), c.scroll_up);
+    try testing.expect(c.control.on_key.?(&c.control, KS.pgup));
+    try testing.expectEqual(@as(usize, 10), c.scroll_up);
+    try testing.expect(c.control.on_key.?(&c.control, KS.pgdn));
+    try testing.expectEqual(@as(usize, 0), c.scroll_up);
 }

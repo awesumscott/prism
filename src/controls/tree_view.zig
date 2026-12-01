@@ -77,6 +77,10 @@ pub const TreeView = struct {
     /// First visible row index (the scroll offset, in rows). Kept in sync with `cursor` so the cursor
     /// is always within the rendered viewport window. 0 = scrolled to top.
     scroll_top: usize = 0,
+    /// The rows `[win_lo, win_hi)` currently arranged at a real rect (see `layoutRows`); every other row's rect
+    /// is empty, so a row scrolled out never wins a hit-test over the row now shown there.
+    win_lo: usize = 0,
+    win_hi: usize = 0,
     /// Indentation per depth level, in the layout unit (cells). The marker + a space precede the label.
     indent: u16 = 2,
     /// NATIVE pixel geometry captured by `measureFn` (mirrors `List.nat_lh` / `List.nat_pad`).
@@ -196,6 +200,8 @@ pub const TreeView = struct {
         self.items = items;
         self.kids = kids;
         self.node_descs = descs;
+        self.win_lo = 0; // the fresh rows are unarranged
+        self.win_hi = 0;
         self.refreshItemState();
     }
 
@@ -208,6 +214,8 @@ pub const TreeView = struct {
         self.items = &.{};
         self.kids = &.{};
         self.node_descs = &.{};
+        self.win_lo = 0;
+        self.win_hi = 0;
     }
 
     /// Count the visible (= reachable without crossing a collapsed node) nodes in the forest.
@@ -264,6 +272,7 @@ pub const TreeView = struct {
     fn scrollToCursor(self: *TreeView) void {
         if (self.control.rect.h == 0) return; // not yet laid out — defer to arrangeFn
         self.follow.apply(&self.scroll_top, self.cursor, self.viewportRows());
+        self.layoutRows(self.control.rect);
     }
 
     /// The arrange pass's follow: only when the cursor or the viewport changed since the last one. A wheel
@@ -279,6 +288,7 @@ pub const TreeView = struct {
         if (self.control.rect.h == 0) return false;
         const px: i32 = if (self.nat_lh > 0) self.nat_lh else 1;
         if (!scroll_cursor.wheelRows(&self.scroll_top, &self.wheel_acc, ev, self.rows.len, self.viewportRows(), px)) return false;
+        self.layoutRows(self.control.rect);
         self.control.invalidate(.visual);
         return true;
     }
@@ -429,19 +439,34 @@ pub const TreeView = struct {
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *TreeView = @fieldParentPtr("control", c);
-        // Each listitem occupies one row of the view, indented by its depth. The visible cap is the rect.
-        // Start from scroll_top (virtualization): skip rows above the viewport entirely.
         self.followIfChanged(); // re-sync scroll offset to a changed cursor or rect height
+        self.layoutRows(final);
+    }
+
+    /// Each listitem occupies one row of the view, indented by its depth; only the window from `scroll_top`
+    /// down is arranged (virtualization) and every row that left the window gets an EMPTY rect, so a row
+    /// scrolled out never keeps a stale rect that wins hit-test over the row now shown there. Re-run on every
+    /// arrange and whenever `scroll_top` moves between arranges (wheel, cursor-follow).
+    fn layoutRows(self: *TreeView, final: Rect) void {
         var y = final.y;
         const bottom = final.y +| final.h;
-        const start = self.scroll_top;
-        for (self.rows[start..], start..) |row, k| {
+        const lo = @min(self.scroll_top, self.rows.len);
+        var k = lo;
+        while (k < self.rows.len) : (k += 1) {
             if (y >= bottom) break;
+            const row = self.rows[k];
             const x = final.x +| (self.indent *| row.depth);
             const iw = if (final.w > (self.indent *| row.depth)) final.w - (self.indent *| row.depth) else 0;
             self.items[k].control.arrange(.{ .x = x, .y = y, .w = iw, .h = 1 });
             y +|= 1;
         }
+        const hi = k;
+        var d = self.win_lo;
+        while (d < self.win_hi and d < self.items.len) : (d += 1) {
+            if (d < lo or d >= hi) self.items[d].control.arrange(.{ .x = final.x, .y = final.y, .w = 0, .h = 0 });
+        }
+        self.win_lo = lo;
+        self.win_hi = hi;
     }
 
     fn markerGlyph(branch: bool, expanded: bool) []const u8 {
@@ -1316,4 +1341,27 @@ test "TreeView wheel: scrolls the rows and never the cursor; a layout pass keeps
     try testing.expect(!wheel(&tv.control, .{ .dy = 120 }));
     _ = tv.control.on_key.?(&tv.control, KS.down); // Down: the cursor moves to row 1 and the view follows it
     try testing.expectEqual(@as(usize, 1), tv.scroll_top);
+}
+
+test "TreeView: a wheel down then up leaves no stale rect on a row scrolled out" {
+    const hit = @import("../input/hit_test.zig");
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var roots: [20]TreeNode = undefined;
+    for (&roots) |*n| n.* = .{ .label = "r" };
+    var tv = try TreeView.init(a, &roots);
+    defer tv.deinit();
+    _ = tv.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    try testing.expect(tv.control.on_wheel.?(&tv.control, .{ .dy = 360 }));
+    tv.control.needs_arrange = true;
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    try testing.expect(tv.control.on_wheel.?(&tv.control, .{ .dy = -360 }));
+    // Re-windowed by the wheel itself: y=3 is row 3 (scroll_top 0), never row 6.
+    try testing.expectEqual(@as(?*Control, &tv.items[3].control), hit.hitTest(&tv.control, 1, 3));
+    tv.control.needs_arrange = true;
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    try testing.expectEqual(@as(?*Control, &tv.items[3].control), hit.hitTest(&tv.control, 1, 3));
+    try testing.expectEqual(@as(u16, 0), tv.items[6].control.rect.w);
 }

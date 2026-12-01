@@ -362,10 +362,10 @@ pub fn routeLoopKey(overlay: ?*OverlayLayer, host: ?HostKeyHook, ring: *FocusRin
 /// backend-free — run_app.zig's tests pin the two equal).
 pub const LoopKeys = struct {
     pub const esc: u21 = 0x1B;
-    pub const up: u21 = 0xF002;
-    pub const down: u21 = 0xF003;
-    pub const left: u21 = 0xF004;
-    pub const right: u21 = 0xF005;
+    pub const up: u21 = core.KeySentinel.up;
+    pub const down: u21 = core.KeySentinel.down;
+    pub const left: u21 = core.KeySentinel.left;
+    pub const right: u21 = core.KeySentinel.right;
 };
 
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
