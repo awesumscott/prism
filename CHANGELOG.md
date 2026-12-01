@@ -1,12 +1,12 @@
 # prism — Changelog
 
-The record of completed, verified work in the prism UI toolkit (`annex/prism`). prism is a
+The record of completed, verified work in the prism UI toolkit. prism is a
 standalone host-tested library, so its gate is **`zig build test` (host unit tests) + the
 `-Dtarget=x86_64-windows-gnu` cross-build**, not the Enix QEMU boot suite. Forward-looking work is
 in `docs/TODO.md` (beside this file); design rationale in `docs/{rendering-projections,views}.md` +
 `semantic-ui.md`. The Enix-side *adoption* of prism (DM4 M0: the `prismdemo`/
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
-`../../docs/CHANGELOG.md` — and cross-noted here as entry (16).
+the Enix repository's `docs/CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
