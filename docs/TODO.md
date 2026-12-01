@@ -28,13 +28,10 @@
   Scott, 2026-11-30: "yes, file task for desktop pixel window."
 - [ ] `01M8QEP4KZ` TextArea paged-up log anchor STAYS PUT under arrivals (ruled: 'just like Claude Code'): anchor to a monotonic line seq with an eviction clamp, both cell + pixel faces, PgDn-to-tail re-pins; positive stay-put test is the revert-proof #metal #prism
   Measured on the 1000HA 2026-08-14 (M3 metal-verify lane, -D1000ha -Dringflip -Dkbdinject), driving commlink -w's log with 'enixnet chord…
-- [ ] <a id="01M8QEP4BB1S2YTX3ENQ27AWV8"></a>`01M8QEP4B` prism: key edges — a physical `Key` vocabulary, `KeyEdge` down/repeat/up, `Control.on_key_edge`, a pairing table that guarantees every consumed down its up; and the translated stream carries any Unicode scalar #prism
-  Design: rendering-projections.md "Pixel hosts" items 4 and 5 (lands with 01M8NKCEJ). Raised by 01M8NEY91 brief item 6.
 
 ## prism C ABI + C# bindings — author prism programs from C# over a shared library built from the Zig tree  (01M8QEP47)
 Design: c-abi.md; contract: include/prism_c.h. Slice 1 = five controls end to end (TextBlock, Button, Checkbox, StackPanel, Border) + four…
 
-- [ ] [`01M8QEP4B`](#01M8QEP4BB1S2YTX3ENQ27AWV8) prism: key edges — a physical `Key` vocabulary, `KeyEdge` down/repeat/up, `Control.on_key_edge`, a pairing table that guarantees every consumed down its up; and the translated stream carries any Unicode scalar
 - [ ] `01M8QEP4DQ` prism C ABI: cross key edges and Image pixels over the host-embed pixel seam (prism_tree_key_edge, prism_image_set_pixels) — additive minor bump #prism #cabi
   Carrier for the C ABI face of two library additions made for the browser host (design: rendering-projections.md "Pixel hosts" items 4 and…
 - [ ] `01M8QEP4HG` prism semantic face: should a floating layer's record carry its ANCHOR relation ("context menu for row 7"), or stay model-only as built in 01M28TCAF? #prism #semantic
@@ -49,7 +46,6 @@ Design: c-abi.md; contract: include/prism_c.h. Slice 1 = five controls end to en
 ## prism win32 native-widget backend (Projection 3) — cross-platform host, off the Enix path  (01M8QEP48)
 ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Control = view-model, the HWND = view. Off the Enix critical…
 
-- [ ] [`01M8QEP4B`](#01M8QEP4BB1S2YTX3ENQ27AWV8) prism: key edges — a physical `Key` vocabulary, `KeyEdge` down/repeat/up, `Control.on_key_edge`, a pairing table that guarantees every consumed down its up; and the translated stream carries any Unicode scalar
 - [ ] `01M8QEP4D` prism win32 native: deliver key edges (WM_KEYDOWN/WM_KEYUP -> KeyEdge through the pairing table) and show an Image's pixel source in its owner-draw island #prism #win32
   Carrier for the win32 face of two library additions made for the browser host (design: rendering-projections.md "Pixel hosts" items 4 and…
 - [ ] `01M8QEP4K` prism win32: real-Windows validation session — the cross-build proves ABI/link only #prism #scott-testing #win32
