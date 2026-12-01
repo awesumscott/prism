@@ -311,7 +311,7 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    calls: the pixel buffer and cell grid, the `FrameGate` on the matching `LayoutContext`, theme, font
    and box metrics, the hover target, the press target, the key-edge table (item 4), and whether the
    host holds focus (`PixelSurface.host_focused`). Its verbs are `resize`, `frame`, `pixels`, `damage`,
-   `pointer`, `click`, `keyEdge`, `key`, `text` and `hostFocus`; every coordinate it takes is a surface pixel.
+   `pointer`, `click`, `keyEdge`, `key` and `hostFocus` (`text` lives on `WebApp`); every coordinate it takes is a surface pixel.
    `frame(now)` runs the app's tick, checks the quit flag, runs the gate, paints and composites the
    overlay, and returns `idle`, `painted` or `quit`. It takes an allocator for its two buffers, so an
    allocator-free program hands it a fixed buffer.

@@ -25,7 +25,9 @@
 //! not exit, the page drives the frames through the module's exports. `Options.mode` defaults to the
 //! target's interactive projection (`default_mode`: `.window` on wasm, `.terminal` elsewhere); on wasm
 //! `.terminal` and `.native` are `error.Unsupported` and `.semantic` writes the projection through the
-//! page's `log`. `prism_terminal` is not imported on wasm.
+//! page's `log`. `prism_terminal` is not imported on wasm. Because `runApp` returns while the session lives
+//! on, every pointer `Options` borrows (`ring`, `overlay`, `quit_requested`, `focus_items`/`focus_from`'s
+//! slice, `theme`/`look` data) must have static or heap lifetime on wasm, never `main`'s stack.
 //!
 //! See rendering-projections.md and TODO.md §"Multi-projection entry point".
 
@@ -114,7 +116,8 @@ pub const Options = struct {
     /// `buildTree` just allocated). When set, it takes precedence over `focus_items`. The returned slice
     /// must outlive the loop (it points into the tree).
     focus_from: ?*const fn (*prism.Control) []const *prism.Control = null,
-    /// Share the caller's OWN `FocusRing` (`.terminal`/`.native` only) instead of building a fresh local
+    /// Share the caller's OWN `FocusRing` (`.terminal`/`.native`; `.window` on wasm keeps the pointer, so it
+    /// must outlive `runApp`) instead of building a fresh local
     /// one from `focus_items`/`focus_from` (BUG-2/BUG-5, cabi review 01M1SQ5S3P) — forwarded to
     /// `terminal.RunOptions.ring`; `.native` uses it directly in place of its own local ring. `null`
     /// (default): unchanged historical behavior.
@@ -128,8 +131,8 @@ pub const Options = struct {
     /// the layer into owned native surfaces — one per entry, realized by kind (an OS menu, the
     /// non-activating completion shell, the tracking tooltip, an owner-draw shell) — with the layer as
     /// the one source of open-state in both directions, including every view-originated close
-    /// (rendering-projections.md §3a; `win32.Window.setOverlay`). Only `.window` ignores it, since it
-    /// does not render interactively at all. (01M28K3PP: previously `prism_tree_run` had no field to
+    /// (rendering-projections.md §3a; `win32.Window.setOverlay`). `.window` on wasm hands it to the page's session (static or heap lifetime); other `.window`
+    /// hosts ignore it, since they do not render interactively at all. (01M28K3PP: previously `prism_tree_run` had no field to
     /// forward an overlay through at all, so a C ABI caller's `prism_tree_overlay_push` rendered only in
     /// the headless seam, never in a real terminal run.)
     overlay: ?*prism.OverlayLayer = null,
@@ -163,7 +166,7 @@ pub const Options = struct {
     /// Caller-owned "please end the loop" flag (the C ABI's `prism_tree_request_quit` — c-abi.md
     /// §10a): forwarded to `terminal.RunOptions.quit_requested` for `.terminal` mode; `.native` mode
     /// wraps `on_tick` to poll it and close the window when set. `null` (default) = no external quit
-    /// path, unchanged behavior.
+    /// path, unchanged behavior. On wasm the pointer outlives `runApp`: static or heap, not `main`'s stack.
     quit_requested: ?*const bool = null,
     /// `terminal` mode on freestanding Enix (see the module doc comment and `EnixTerminal`). Required
     /// when `mode == .terminal` resolves on a freestanding target — `runApp` returns
@@ -458,10 +461,18 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
                         // Mid-escape: pull the continuation bytes until the decoder yields a key (or
                         // resolves a lone Escape on idle) — same read-ahead shape `prismtui.runInPlace`
                         // used.
+                        var utf8_idles: u32 = 0;
                         while (true) {
                             switch (et_opts.io.readByte(et_opts.io.ctx)) {
                                 .quit => return, // hard stop mid-escape: unconditional, same as above
                                 .idle => {
+                                    // A UTF-8 lead guarantees continuations, so an idle read inside one is only a
+                                    // slow link: keep waiting, but a truncated sequence followed by silence must
+                                    // not hold the loop forever, so `utf8_idle_flush` idle reads flush it.
+                                    if (dec.state == .utf8) {
+                                        utf8_idles += 1;
+                                        if (utf8_idles < utf8_idle_flush) continue;
+                                    }
                                     if (dec.flush()) |k| if (!enixRouteKey(&ring, k, opts.enix_raw_arrows, opts.overlay)) return;
                                     break;
                                 },
@@ -483,6 +494,10 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
         }
     }
 }
+
+/// How many consecutive idle reads `runEnixTerminal` waits out inside a UTF-8 sequence before flushing it
+/// to U+FFFD (a lone Escape still flushes on the first idle read).
+const utf8_idle_flush: u32 = 8;
 
 /// Route one decoded key through `prism.routeLoopKey` — the ONE rule the hosted `terminal.zig` loop,
 /// this loop and `prism_tree_key` share, so the arms cannot drift: an open overlay's key owner first
@@ -1896,6 +1911,50 @@ test "runEnixTerminal: a tick that dirties a control is painted on the same iter
         if (at == 1) saw_second = true;
     }
     try testing.expect(saw_second);
+}
+
+/// Like `typeIntoEnix`, but the input is an outcome plan that may hold `.idle` reads (the plan ends in `.quit`).
+fn typeIntoEnixPlan(plan: []const prism.enix_term.ReadOutcome, out: *prism.TextInput) !void {
+    var kids = [_]*prism.Control{&out.control};
+    var panel = prism.StackPanel.init(&kids);
+    var front = try prism.Surface.init(testing.allocator, 10, 3);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, 10, 3);
+    defer back.deinit(testing.allocator);
+    var io_state = ScriptedIo{ .plan = plan };
+    var force_full: bool = true;
+    try runEnixTerminal(&panel.control, .{
+        .width = 10,
+        .height = 3,
+        .focus_items = &kids,
+        .enix_terminal = .{
+            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte, .now = zeroNow },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    });
+}
+
+test "runEnixTerminal: a UTF-8 sequence split across an idle read assembles; a truncated one flushes after a bounded wait" {
+    var t = prism.TextInput.init();
+    try typeIntoEnixPlan(&.{ .{ .byte = 0xC3 }, .idle, .{ .byte = 0xA9 }, .quit }, &t);
+    try testing.expectEqualStrings("é", t.slice());
+    var u = prism.TextInput.init();
+    try typeIntoEnixPlan(&.{ .{ .byte = 0xE3 }, .idle, .idle, .{ .byte = 0x81 }, .idle, .{ .byte = 0x82 }, .quit }, &u);
+    try testing.expectEqualStrings("あ", u.slice());
+    // Truncated, then the next byte arrives: U+FFFD, and that byte still lands.
+    var v = prism.TextInput.init();
+    try typeIntoEnixPlan(&.{ .{ .byte = 0xC3 }, .idle, .{ .byte = 'x' }, .quit }, &v);
+    try testing.expectEqualStrings("\u{FFFD}x", v.slice());
+    // Truncated, then silence: the wait is bounded, so the sequence flushes to U+FFFD.
+    var w = prism.TextInput.init();
+    var plan: [utf8_idle_flush + 2]prism.enix_term.ReadOutcome = undefined;
+    plan[0] = .{ .byte = 0xC3 };
+    for (plan[1 .. 1 + utf8_idle_flush]) |*o| o.* = .idle;
+    plan[1 + utf8_idle_flush] = .quit;
+    try typeIntoEnixPlan(&plan, &w);
+    try testing.expectEqualStrings("\u{FFFD}", w.slice());
 }
 
 /// Type `script` into a focused TextInput through `runEnixTerminal` (the script ends in `.quit`); the

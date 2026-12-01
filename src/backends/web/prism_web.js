@@ -279,9 +279,13 @@ export function mount(canvas, app, { onlog = null } = {}) {
   const applySize = (w, h, dpr) => {
     w = Math.max(1, Math.round(w));
     h = Math.max(1, Math.round(h));
+    // The module first: setting canvas.width/height clears the canvas, so a refused resize must leave it be.
+    if (!app.resize(w, h, Math.round(dpr * 1000))) {
+      (onlog || console.warn)("warn", `prism: resize ${w}x${h} refused`);
+      return;
+    }
     canvas.width = w;
     canvas.height = h;
-    if (!app.resize(w, h, Math.round(dpr * 1000))) (onlog || console.warn)("warn", `prism: resize ${w}x${h} refused`);
   };
   const ro = new ResizeObserver((entries) => {
     const e = entries[entries.length - 1];
@@ -374,7 +378,9 @@ export function mount(canvas, app, { onlog = null } = {}) {
   // arrives through `input`), and a press during a composition belongs to the IME.
   const modsOf = (e) => (e.shiftKey ? MODS.SHIFT : 0) | (e.ctrlKey ? MODS.CTRL : 0) | (e.altKey ? MODS.ALT : 0) | (e.metaKey ? MODS.META : 0);
   const onKey = (down) => (e) => {
-    if (e.isComposing || composing) return;
+    // A composition belongs to the IME, so its downs are skipped; its ups are still forwarded (they never
+    // translate), else a key whose down was consumed before the composition would stay held.
+    if (down && (e.isComposing || composing)) return;
     const ordinal = keyMap.get(e.code);
     if (ordinal === undefined) return;
     const action = !down ? KEY_ACTION.UP : e.repeat ? KEY_ACTION.REPEAT : KEY_ACTION.DOWN;

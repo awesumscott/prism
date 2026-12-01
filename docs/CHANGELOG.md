@@ -10,6 +10,19 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **Review fixes, review of 434e50c..1e9eb83.** `WebApp.resize` no longer traps on a huge page-supplied
+  `dpr_milli` (the scale rounding is done in u64 and clamped; a test resizes with `maxInt(u32)`).
+  `runEnixTerminal` keeps waiting for a UTF-8 sequence's continuations across idle reads (`C3, idle, A9` is
+  "é"); after `utf8_idle_flush` (8) consecutive idle reads a truncated sequence flushes to U+FFFD, and a
+  lone Escape still flushes on the first idle. `messageBoxModal` re-feeds the decoder's redo byte, so an
+  Enter/Esc right after a broken sequence is no longer lost. `prism_web.js`: a keyup during a composition is
+  still forwarded (downs stay skipped), and `applySize` asks the module first and resizes the canvas only on
+  acceptance (a refused resize no longer blanks it). `run_app.zig` documents that on wasm every borrowed
+  `Options` pointer must have static or heap lifetime (`runApp` returns while the session lives on) and
+  that `ring`/`overlay` reach the wasm session; `rendering-projections.md` no longer lists `text` among the
+  `PixelSession` verbs (it is on `WebApp`). Proofs, each red before its fix: the u32 dpr test, the idle-split
+  UTF-8 test (both bounded-flush arms), and two Node harness tests (composition keyup, refused resize).
+
 - **Browser host checked in a real browser** (01M8QEP4E). `scripts/web-shot.sh` serves the demo page, shoots it in
   headless Chromium (swiftshader; Linux, no Windows interop) and asserts from the PNG: the requested size and a
   centred 160x120 block of chromatic pixels (the plasma is animated, so chroma, not one colour), and no such
@@ -41,7 +54,7 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
   presents it with the dirty-rect `putImageData`, and the ABI version is 2 (a page that presents the rect
   needs the export; `ABI_VERSION` in `prism_web.js`, `abi_version` in `web_core.zig`, the harness refusal test
   follow). `rendering-projections.md` "Pixel hosts" item 2a is new; item 8 "Present" no longer claims a
-  whole frame fits. Win32 and the C ABI seams never read the damage and still paint whole.
+  whole frame fits. The C ABI pixel seam is a PixelSession (`prism_tree_frame_px` paints damage-clipped into a buffer that stays complete, and does not expose the damage rect); only Win32 paints whole.
   Proofs, each reddened by its sabotage: a clipped paint equals a whole paint inside the clip and leaves
   every pixel outside it (clip ignored); a second session forced whole after every step matches the clipped
   one through Image frames, hover, focus, host focus, a relayout, and the overlay opening, hovering and

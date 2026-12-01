@@ -148,7 +148,7 @@ pub const WebApp = struct {
         // dpr 0 is "unknown": the reference 96 dpi and scale 1.
         const dpi: u16 = if (dpr_milli == 0) 0 else @intCast(@min(@as(u64, dpr_milli) * 96 / 1000, std.math.maxInt(u16)));
         if (self.scale_bitmap) {
-            const k: u8 = @intCast(std.math.clamp((dpr_milli + 500) / 1000, 1, ps.max_font_scale));
+            const k: u8 = @intCast(std.math.clamp((@as(u64, dpr_milli) + 500) / 1000, 1, ps.max_font_scale));
             self.session.setMetrics(ps.scaledBitmapMetrics(ps.font8x16_metrics, k));
         }
         try self.session.resize(w, h, dpi);
@@ -661,4 +661,12 @@ test "damage: only the damaged rect is converted, and after hover, focus and Ima
     try Check.full(app);
     // An idle frame reports nothing painted and leaves the damage as it was.
     try testing.expect(!app.frame(6).painted);
+}
+
+test "resize: a huge page-supplied dpr is clamped, never a trap" {
+    var root = prism.TextBlock.init("x");
+    const app = try WebApp.init(testing.allocator, &root.control, .{});
+    defer app.deinit();
+    try app.resize(16, 16, std.math.maxInt(u32));
+    try testing.expectEqual(ps.max_font_scale * ps.font8x16_metrics.line_height, app.session.metrics.line_height);
 }

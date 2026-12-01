@@ -271,6 +271,7 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.m
 
     term.querySize();
     var focused: usize = 0;
+    var redo: ?u8 = null;
 
     // Full surface for the modal render.
     var surf = try prism.Surface.init(alloc, term.w, term.h);
@@ -299,8 +300,11 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.m
         // synchronous read-ahead structure the hand-rolled version used, so timing is unchanged); a
         // fresh decoder per key since state never needs to persist across `readByte` calls that return
         // null here (unlike `run()`, this loop always blocks-via-`continue` until a byte arrives).
-        const raw = term.readByte() orelse continue;
+        // A byte that broke a UTF-8 sequence (the decoder's redo) is the first byte of the next key.
+        const raw = redo orelse (term.readByte() orelse continue);
+        redo = null;
         var dec: prism.enix_term.Decoder = .{};
+        defer redo = dec.takeRedo();
         const key: u21 = blk: {
             switch (dec.feed(raw)) {
                 .key => |k| break :blk k, // ground-state pass-through (raw != ESC)

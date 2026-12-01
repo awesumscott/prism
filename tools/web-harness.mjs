@@ -137,13 +137,14 @@ function fakeDom(app, ctx) {
   set("ImageData", RecordedImage);
   set("requestAnimationFrame", (fn) => { pending = fn; return 1; });
   set("cancelAnimationFrame", () => { pending = null; });
+  const observers = [];
   set("ResizeObserver", class {
-    constructor(cb) { this.cb = cb; }
+    constructor(cb) { this.cb = cb; observers.push(this); }
     observe() { this.cb([{ contentRect: { width: canvas.width, height: canvas.height } }]); }
     disconnect() {}
   });
   return {
-    doc, canvas,
+    doc, canvas, observers,
     step(now) { const fn = pending; pending = null; assert.ok(fn, "a frame callback is pending"); fn(now); },
     restore() {
       for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(g, k, d); else delete g[k]; }
@@ -466,6 +467,30 @@ for (const tag of TAGS) {
     assert.equal(flagged.defaultPrevented, false);
     m.ta.fire("compositionend", { data: "x" });
     assert.equal(inputValue(m.app), "x");
+  });
+
+  await mountedTest("dom: during a composition a keyup still reaches the module (ups never translate); a keydown does not", async (m) => {
+    const seen = [];
+    const real = m.app.key.bind(m.app);
+    m.app.key = (ordinal, action, mods) => { seen.push(action); return real(ordinal, action, mods); };
+    m.ta.fire("compositionstart", {});
+    m.ta.fire("keydown", { code: "KeyA", key: "a" });
+    assert.deepEqual(seen, [], "the down belongs to the IME");
+    m.ta.fire("keyup", { code: "KeyA", key: "a" });
+    assert.equal(seen.length, 1, "the up is forwarded so no key stays held in the pairing table");
+    m.ta.fire("compositionend", { data: "" });
+  });
+
+  await mountedTest("dom: a resize the module refuses leaves the canvas at its old size", async (m) => {
+    const w = m.canvas.width, h = m.canvas.height;
+    const real = m.app.resize.bind(m.app);
+    m.app.resize = () => false;
+    m.dom.observers[0].cb([{ contentRect: { width: w + 100, height: h + 100 } }]);
+    assert.equal(m.canvas.width, w, "the canvas is not resized (and so not cleared) for a refused resize");
+    assert.equal(m.canvas.height, h);
+    m.app.resize = real;
+    m.dom.observers[0].cb([{ contentRect: { width: w + 100, height: h + 100 } }]);
+    assert.equal(m.canvas.width, w + 100, "an accepted resize sizes the canvas");
   });
 
   await mountedTest("dom: printable keys keep their default with the element focused, so text enters once; command keys translate", async (m) => {
