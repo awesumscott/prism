@@ -223,6 +223,13 @@ pub const Options = struct {
     /// contention. Independent of (belt-and-suspenders to) the `.quit`-on-exhaustion fix a well-formed
     /// `FakeIo` fixture should make anyway — this bound exists for the NEXT test that doesn't.
     max_idle_reads: ?u32 = null,
+    /// Opt-in mouse for the `.terminal` mode, hosted and Enix alike: the loop turns on button-event
+    /// reporting in SGR encoding (DECSET 1002 and 1006), decodes the reports into a `PointerRouter` over
+    /// the tree (press, drag, release, one line per wheel detent) and turns reporting off on every exit.
+    /// Off by default because reporting takes the terminal's own text selection. `caps` is the cap-set a
+    /// pointer hook is handed. The Enix arm writes the enable bytes through its `Io`, so set it only for a
+    /// console that reports a mouse.
+    mouse: bool = false,
 };
 
 /// I/O + storage `runApp`'s freestanding `.terminal` arm drives `prism.enix_term.present` through. This
@@ -310,6 +317,8 @@ pub fn runRoot(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !v
                     .quit_requested = opts.quit_requested,
                     .ring = opts.ring, // BUG-2/BUG-5: share the caller's ring when given one
                     .overlay = opts.overlay, // 01M28K3PP: composite + route keys through the overlay stack
+                    .mouse = opts.mouse,
+                    .caps = opts.caps,
                 });
             },
             .window => try runWindow(alloc, root, opts),
@@ -397,7 +406,10 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
     const et = prism.enix_term;
     const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
     var ring = prism.FocusRing.init(focus);
-    var dec = et.Decoder{};
+    var dec = et.Decoder{ .mouse = opts.mouse };
+    var router = prism.PointerRouter{};
+    if (opts.mouse) et_opts.io.write(et_opts.io.ctx, et.mouse_on);
+    defer if (opts.mouse) et_opts.io.write(et_opts.io.ctx, et.mouse_off);
     // RISK-1: a dirty-flag scheduler gates the expensive measure/arrange/render pass — an idle prompt
     // (nothing invalidated since the last frame) skips it entirely instead of redoing it at whatever
     // rate the outer loop turns. `et_opts.force_full` (caller-owned, see `EnixTerminal.force_full`'s
@@ -457,6 +469,7 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
                 idle_reads = 0;
                 switch (dec.feed(raw)) {
                     .key => |k| if (!enixRouteKey(&ring, k, opts.enix_raw_arrows, opts.overlay)) return,
+                    .pointer => |p| _ = router.input(.{ .root = root, .overlay = opts.overlay, .ring = &ring, .caps = opts.caps }, p),
                     .pending => {
                         // Mid-escape: pull the continuation bytes until the decoder yields a key (or
                         // resolves a lone Escape on idle) — same read-ahead shape `prismtui.runInPlace`
@@ -483,7 +496,11 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
                                             if (!keep_going) return;
                                             break;
                                         },
-                                        .pending => {},
+                                        .pointer => |p| {
+                                            _ = router.input(.{ .root = root, .overlay = opts.overlay, .ring = &ring, .caps = opts.caps }, p);
+                                            break;
+                                        },
+                                        .pending => if (dec.redo != null) break,
                                     }
                                 },
                             }
@@ -1994,4 +2011,186 @@ test "runEnixTerminal: UTF-8 typed text is assembled into scalars before routing
     var w = prism.TextInput.init();
     try typeIntoEnix(&.{ 0xC3, 'x' }, &w); // a broken sequence re-feeds the breaking byte
     try testing.expectEqualStrings("\u{FFFD}x", w.slice());
+}
+
+// ── opt-in mouse (01M8QSBE8) ────────────────────────────────────────────────────────────────────────
+
+var mouse_clicks: u32 = 0;
+
+/// `FakeIo`'s script reader, keeping only the first and the last write (a frame's delta outgrows a
+/// whole-output buffer).
+const MouseIo = struct {
+    script: []const u8,
+    idx: usize = 0,
+    first: [64]u8 = undefined,
+    first_len: usize = 0,
+    last: [64]u8 = undefined,
+    last_len: usize = 0,
+    writes: u32 = 0,
+
+    fn readByte(ctx: ?*anyopaque) prism.enix_term.ReadOutcome {
+        const self: *MouseIo = @ptrCast(@alignCast(ctx.?));
+        if (self.idx >= self.script.len) return .quit;
+        self.idx += 1;
+        return .{ .byte = self.script[self.idx - 1] };
+    }
+    fn write(ctx: ?*anyopaque, bytes: []const u8) void {
+        const self: *MouseIo = @ptrCast(@alignCast(ctx.?));
+        const n = @min(bytes.len, 64);
+        if (self.writes == 0) {
+            @memcpy(self.first[0..n], bytes[0..n]);
+            self.first_len = n;
+        }
+        self.writes += 1;
+        @memcpy(self.last[0..n], bytes[0..n]);
+        self.last_len = n;
+    }
+};
+fn countClick(_: *prism.Control, _: ?*anyopaque) void {
+    mouse_clicks += 1;
+}
+
+test "runEnixTerminal (mouse): a scripted session wheel-scrolls a ScrollViewer and clicks a Button on release; reporting is on for the run and off at the end" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const rows = try arena.allocator().alloc(prism.TextBlock, 20);
+    const row_kids = try arena.allocator().alloc(*prism.Control, 20);
+    for (rows, row_kids, 0..) |*r, *k, i| {
+        r.* = prism.TextBlock.init(if (i % 2 == 0) "even" else "odd");
+        k.* = &r.control;
+    }
+    var col = prism.StackPanel.init(row_kids);
+    var sv = prism.ScrollViewer.init(testing.allocator, &col.control);
+    defer sv.deinit();
+    mouse_clicks = 0;
+    var btn = prism.Button.init("Go", &.{.{ .verb = .invoke, .handler = countClick }});
+    var kids = [_]*prism.Control{ &btn.control, &sv.control };
+    var panel = prism.StackPanel.init(&kids);
+
+    const w: u16 = 12;
+    const h: u16 = 6;
+    var front = try prism.Surface.init(testing.allocator, w, h);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, w, h);
+    defer back.deinit(testing.allocator);
+
+    // Two wheel-down detents over the viewer (row 3), then a press and a release on the button (row 0).
+    var io_state = MouseIo{ .script = "\x1b[<65;2;4M\x1b[<65;2;4M\x1b[<0;2;1M\x1b[<0;2;1m" };
+    var force_full: bool = true;
+    try runEnixTerminal(&panel.control, .{
+        .width = w,
+        .height = h,
+        .mouse = true,
+        .enix_terminal = .{
+            .io = .{ .ctx = &io_state, .write = MouseIo.write, .readByte = MouseIo.readByte, .now = zeroNow },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    });
+    try testing.expectEqual(@as(u16, 2), sv.scroll_y);
+    try testing.expectEqual(@as(u32, 1), mouse_clicks);
+    try testing.expectEqualStrings(prism.enix_term.mouse_on, io_state.first[0..io_state.first_len]);
+    try testing.expectEqualStrings(prism.enix_term.mouse_off, io_state.last[0..io_state.last_len]);
+}
+
+test "runEnixTerminal (mouse): a press with no release does not click" {
+    mouse_clicks = 0;
+    var btn = prism.Button.init("Go", &.{.{ .verb = .invoke, .handler = countClick }});
+    const w: u16 = 12;
+    const h: u16 = 2;
+    var front = try prism.Surface.init(testing.allocator, w, h);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, w, h);
+    defer back.deinit(testing.allocator);
+    var io_state = FakeIo{ .script = "\x1b[<0;2;1M" };
+    var force_full: bool = true;
+    try runEnixTerminal(&btn.control, .{
+        .width = w,
+        .height = h,
+        .mouse = true,
+        .enix_terminal = .{
+            .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte, .now = zeroNow },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    });
+    try testing.expectEqual(@as(u32, 0), mouse_clicks);
+}
+
+test "runEnixTerminal (mouse off): the enable bytes are never written, and a report is swallowed without a pointer or a key" {
+    var a = prism.TextBlock.init("a");
+    a.control.on_key = routeKeyHandler;
+    var other = prism.TextBlock.init("x");
+    var kids = [_]*prism.Control{ &a.control, &other.control };
+    var panel = prism.StackPanel.init(&kids);
+    const w: u16 = 12;
+    const h: u16 = 3;
+    var front = try prism.Surface.init(testing.allocator, w, h);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, w, h);
+    defer back.deinit(testing.allocator);
+    route_key_hits = 0;
+    var io_state = FakeIo{ .script = "\x1b[<65;2;1M\x1b[<0;2;1M" };
+    var force_full: bool = true;
+    try runEnixTerminal(&panel.control, .{
+        .width = w,
+        .height = h,
+        .focus_items = &kids,
+        .enix_terminal = .{
+            .io = .{ .ctx = &io_state, .write = FakeIo.write, .readByte = FakeIo.readByte, .now = zeroNow },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    });
+    try testing.expect(std.mem.indexOf(u8, io_state.sink(), "\x1b[?1002") == null);
+    try testing.expect(std.mem.indexOf(u8, io_state.sink(), "\x1b[?1006") == null);
+    try testing.expectEqual(@as(u32, 0), route_key_hits); // no stray '6', '5', 'M' keys
+}
+
+test "runEnixTerminal (mouse): a malformed report yields no pointer and no stray keys; Escape, Alt-key and arrows keep their meaning" {
+    var a = prism.TextBlock.init("a");
+    var b = prism.TextBlock.init("b");
+    a.control.on_key = routeKeyHandler;
+    b.control.on_key = routeKeyHandler;
+    var kids = [_]*prism.Control{ &a.control, &b.control };
+    var panel = prism.StackPanel.init(&kids);
+    const w: u16 = 12;
+    const h: u16 = 3;
+    var front = try prism.Surface.init(testing.allocator, w, h);
+    defer front.deinit(testing.allocator);
+    var back = try prism.Surface.init(testing.allocator, w, h);
+    defer back.deinit(testing.allocator);
+    route_key_hits = 0;
+    const O = prism.enix_term.ReadOutcome;
+    // A malformed report (a non-numeric parameter byte) and one missing a field, then 'a'; an Up arrow with
+    // mouse on; a report cut off by an Up arrow; and last Alt-x, which resolves to an unclaimed Escape and
+    // quits, exactly as with mouse off.
+    const plan = [_]O{
+        .{ .byte = 0x1b }, .{ .byte = '[' }, .{ .byte = '<' }, .{ .byte = '6' }, .{ .byte = ':' }, .{ .byte = ';' }, .{ .byte = '1' }, .{ .byte = ';' }, .{ .byte = '1' }, .{ .byte = 'M' },
+        .{ .byte = 0x1b }, .{ .byte = '[' }, .{ .byte = '<' }, .{ .byte = '6' }, .{ .byte = ';' }, .{ .byte = '1' }, .{ .byte = 'M' },
+        .{ .byte = 'a' },
+        .{ .byte = 0x1b }, .{ .byte = '[' }, .{ .byte = 'A' },
+        .{ .byte = 0x1b }, .{ .byte = '[' }, .{ .byte = '<' }, .{ .byte = '6' }, .{ .byte = 0x1b }, .{ .byte = '[' }, .{ .byte = 'A' },
+        .{ .byte = 0x1b }, .{ .byte = 'x' },
+    };
+    var io_state = ScriptedIo{ .plan = &plan };
+    var force_full: bool = true;
+    try runEnixTerminal(&panel.control, .{
+        .width = w,
+        .height = h,
+        .focus_items = &kids,
+        .mouse = true,
+        .enix_terminal = .{
+            .io = .{ .ctx = &io_state, .write = ScriptedIo.write, .readByte = ScriptedIo.readByte, .now = zeroNow },
+            .front = &front,
+            .back = &back,
+            .force_full = &force_full,
+        },
+    });
+    try testing.expectEqual(plan.len, io_state.idx); // nothing before the Alt-x quit early
+    try testing.expectEqual(@as(u32, 2), route_key_hits); // the plain 'a', then the Alt-x's Escape (offered to the focused control first)
+    try testing.expect(a.control.focused); // two Up arrows on a two-item ring: back where it began
 }

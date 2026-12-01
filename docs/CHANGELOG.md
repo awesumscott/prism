@@ -10,6 +10,17 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **The hosted terminal takes the mouse, opt-in** (01M8QSBE8, `pointer-model.md` item 8).
+  `enix_term.Decoder{ .mouse = true }` decodes SGR 1006 reports (`CSI < b ; x ; y M|m`) into a `.pointer`
+  result: press, drag (the motion bit), release, the four wheel buttons as one line each, modifier bits as
+  `Mods`; a malformed or unmodeled report is swallowed with no pointer and no key. `RunOptions.mouse` /
+  `run_app.Options.mouse` enable DECSET 1002 and 1006 and disable them in a `defer` on every return, and the
+  hosted `runOpts` and the Enix `runEnixTerminal` each route through a `PointerRouter` (the hosted one
+  released on resize). Also: `enix_term`'s own tests had never been part of `zig build test`; `prism.zig`'s
+  test block now pulls them in. Proofs: the decoder cases, a scripted `runEnixTerminal` session that wheels a
+  ScrollViewer and clicks a Button on release (a bare press does not), and no enable bytes with mouse off.
+  Not observable here: a real terminal emulator and the Windows console, and the hosted `runOpts` loop
+  itself (no TTY).
 - **The browser host takes buttons, capture and the wheel** (01M8QSBE4, `pointer-model.md` item 8).
   `prism_web_pointer(kind, x, y, button, buttons, mods)` (signed pixels; `cancel` kind; answers `consumed`
   and `captured`) and `prism_web_wheel(x, y, dx, dy, unit, mods)`, ABI 3, with check-converted tags. The

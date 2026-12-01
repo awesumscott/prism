@@ -90,6 +90,14 @@ pub const RunOptions = struct {
     ///     AHEAD of `on_key` above and the ring, so an open menu never leaks a key and Escape never
     ///     reaches the quit path while it is up (RISK 9; the rule `prism_tree_key` applies).
     overlay: ?*prism.OverlayLayer = null,
+    /// Opt-in mouse: enable button-event reporting in SGR encoding (DECSET 1002 and 1006) for the life of
+    /// the loop, decode the reports into a `PointerRouter` over the tree (press, drag, release; one line
+    /// per wheel detent) and disable reporting on every exit path. Off by default: reporting takes the
+    /// terminal's own text selection, and nothing is written to the terminal for it. A terminal sends no
+    /// motion without a button, so there is no hover.
+    mouse: bool = false,
+    /// The cap-set a pointer hook is handed (`mouse`).
+    caps: prism.CapSet = .{},
 };
 
 /// Drive an interactive app to quit. Owns the terminal (raw mode + alt-screen), then loops:
@@ -108,6 +116,9 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
     const alloc = std.heap.page_allocator;
     var term = try Terminal.init();
     defer term.deinit();
+    // Declared after `term`'s defer so it runs first: reporting is off before the main screen returns.
+    if (opts.mouse) term.present(prism.enix_term.mouse_on);
+    defer if (opts.mouse) term.present(prism.enix_term.mouse_off);
 
     var local_ring: prism.FocusRing = undefined;
     const ring: *prism.FocusRing = if (opts.ring) |r| r else blk: {
@@ -127,6 +138,7 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
     var last_w = term.w;
     var last_h = term.h;
     var redo: ?u8 = null;
+    var router = prism.PointerRouter{};
     const host_hook: ?prism.HostKeyHook = if (opts.on_key) |f| .{ .f = f, .ctx = opts.key_ctx } else null;
 
     while (true) {
@@ -145,6 +157,8 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
             last_w = term.w;
             last_h = term.h;
             force_full = true;
+            // A resize ends a held gesture (pointer-model.md item 5): cells moved under the pointer.
+            router.release(.{ .root = root, .overlay = opts.overlay, .ring = ring, .caps = opts.caps });
         }
 
         // The gate publishes the live size as the overlay's bounds, folds an overlay change (01M28K3PP: an
@@ -184,8 +198,9 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
             // keeps the exact same SYNCHRONOUS read-ahead timing the hand-rolled version had — draining
             // the whole VT sequence within this one iteration rather than waiting a full render tick per
             // byte (which would add up to ~400ms of input latency to arrows/Escape).
-            var dec: prism.enix_term.Decoder = .{};
+            var dec: prism.enix_term.Decoder = .{ .mouse = opts.mouse };
             switch (dec.feed(k)) {
+                .pointer => unreachable, // a pointer report needs `ESC [ <`, so never the first byte
                 .key => |key| {
                     // Ground-state pass-through (k != ESC), routed by the one shared rule
                     // (`prism.routeLoopKey`: overlay key owner, app hook, ring). A consumed key
@@ -201,7 +216,7 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
                             break;
                         };
                         switch (dec.feed(b)) {
-                            .pending => {},
+                            .pending, .pointer => {}, // a UTF-8 lead cannot open a pointer report
                             .key => |key| {
                                 _ = prism.routeLoopKey(opts.overlay, host_hook, ring, key, false);
                                 redo = dec.takeRedo();
@@ -225,6 +240,7 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
                         }
                     };
                     switch (dec.feed(k2)) {
+                        .pointer => unreachable,
                         .key => {}, // ESC + a non-CSI byte (e.g. an Alt-combo): consumed and ignored.
                         .pending => { // CSI/SS3 opened — drain params + final.
                             while (true) {
@@ -235,8 +251,15 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
                                         // waiting on param bytes AND once it has silently resolved an
                                         // unmodeled final (Home/End/F-keys) back to `.ground` — the two
                                         // are distinguished by `dec.state`, not the `Result` alone.
-                                        if (dec.state != .csi) break; // unmodeled final: consumed, ignored
+                                        if (!dec.inSequence()) { // unmodeled final: consumed, ignored
+                                            redo = dec.takeRedo(); // a cut-off report's breaking byte is next
+                                            break;
+                                        }
                                         continue; // skip params (e.g. 1;5)
+                                    },
+                                    .pointer => |p| {
+                                        _ = router.input(.{ .root = root, .overlay = opts.overlay, .ring = ring, .caps = opts.caps }, p);
+                                        break;
                                     },
                                     .key => |key| {
                                         // An arrow or a PgUp/PgDn: the shared rule again (an open menu's
@@ -308,6 +331,7 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.m
         const key: u21 = blk: {
             switch (dec.feed(raw)) {
                 .key => |k| break :blk k, // ground-state pass-through (raw != ESC)
+                .pointer => break :blk 0, // unreachable: this decoder has `mouse` off
                 .pending => if (dec.state == .utf8) {
                     // A UTF-8 lead: assemble the scalar (a modal has no use for it, but its
                     // continuation bytes must not read as keys). Starved or broken ⇒ ignore.
@@ -315,6 +339,7 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.m
                         const b = term.readByte() orelse break :blk 0;
                         switch (dec.feed(b)) {
                             .pending => {},
+                            .pointer => break :blk 0,
                             .key => |k| break :blk k,
                         }
                     }
@@ -323,6 +348,7 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.m
             const k2 = term.readByte() orelse break :blk prism.enix_term.Key.esc;
             switch (dec.feed(k2)) {
                 .key => break :blk prism.enix_term.Key.esc, // ESC + non-CSI byte ⇒ treat as lone ESC
+                .pointer => break :blk 0,
                 .pending => {}, // CSI/SS3 opened ('[' or 'O') — drain params + final below
             }
             while (true) {
@@ -335,6 +361,7 @@ pub fn messageBoxModal(term: *Terminal, req: prism.message_box.Request) !prism.m
                         if (dec.state != .csi) break :blk 0; // unmodeled final ⇒ ignore, same as original
                         continue; // skip params/intermediates
                     },
+                    .pointer => break :blk 0,
                     .key => |k| break :blk k, // an arrow — the only `.key` this state yields
                 }
             }

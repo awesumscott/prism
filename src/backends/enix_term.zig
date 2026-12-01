@@ -15,6 +15,7 @@
 
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
+const pointer = @import("../input/pointer.zig");
 
 const Control = core.Control;
 const Surface = core.Surface;
@@ -76,8 +77,22 @@ pub const ReadOutcome = union(enum) {
 /// A lone ESC only resolves to Escape on the NEXT non-continuation byte (or an explicit `flush`), since
 /// we can't tell "ESC then nothing" from "ESC then [" without the following byte — the standard VT
 /// ambiguity. `flush` resolves a dangling ESC to Escape when input is known idle.
+///
+/// With `mouse` set the decoder also reads an SGR 1006 report, `ESC [ < b ; x ; y M|m`, into a `.pointer`
+/// result (cells, zero-based): a press (`M`), a release (`m`), a drag (the motion bit) and the four wheel
+/// buttons, each wheel report one line (`+-120`, the unit `WheelEvent` calls a line). A report that does
+/// not parse, or that names a button or shape the router has no input for, is swallowed whole: no
+/// pointer and no key. With `mouse` clear, `ESC [ <` is an unmodeled CSI, swallowed as before.
 pub const Decoder = struct {
-    state: enum { ground, esc, csi, utf8 } = .ground,
+    state: enum { ground, esc, csi, mouse, utf8 } = .ground,
+    /// Decode SGR mouse reports (the consumer turned reporting on).
+    mouse: bool = false,
+    /// `ESC [` has not yet seen a parameter byte: a `<` now opens a mouse report.
+    mouse_ok: bool = false,
+    mouse_vals: [3]u32 = .{ 0, 0, 0 },
+    mouse_idx: u8 = 0,
+    mouse_digits: bool = false,
+    mouse_bad: bool = false,
     /// UTF-8 assembly (`.utf8` state): continuation bytes still owed, the scalar so far, and the
     /// smallest scalar the sequence length may encode (rejects overlong forms).
     utf8_need: u8 = 0,
@@ -94,7 +109,14 @@ pub const Decoder = struct {
     pub const Result = union(enum) {
         key: u21,
         pending: void,
+        pointer: pointer.PointerInput,
     };
+
+    /// True while the decoder is inside a CSI or SGR mouse sequence that more bytes will extend (the
+    /// `.pending` a consumer drains until it is false).
+    pub fn inSequence(self: *const Decoder) bool {
+        return self.state == .csi or self.state == .mouse;
+    }
 
     /// Feed one input byte. See the type doc for the state contract.
     pub fn feed(self: *Decoder, b: u8) Result {
@@ -138,6 +160,7 @@ pub const Decoder = struct {
                 if (b == '[' or b == 'O') {
                     self.state = .csi;
                     self.csi_param = 0;
+                    self.mouse_ok = self.mouse and b == '[';
                     return .pending;
                 }
                 // ESC followed by an ordinary byte: a lone Escape, and `b` is a fresh ground byte. We can
@@ -147,10 +170,20 @@ pub const Decoder = struct {
                 self.state = .ground;
                 return .{ .key = Key.esc };
             },
+            .mouse => return self.feedMouse(b),
             .csi => {
                 // Accumulate CSI parameter bytes (digits; ';'/'<'/etc. invalidate) until the final
                 // byte (0x40..0x7e).
                 if (b >= 0x30 and b <= 0x3f) {
+                    if (b == '<' and self.mouse_ok) {
+                        self.state = .mouse;
+                        self.mouse_vals = .{ 0, 0, 0 };
+                        self.mouse_idx = 0;
+                        self.mouse_digits = false;
+                        self.mouse_bad = false;
+                        return .pending;
+                    }
+                    self.mouse_ok = false;
                     if (self.csi_param) |v| {
                         self.csi_param = if (b >= '0' and b <= '9') v *| 10 +| (b - '0') else null;
                     }
@@ -175,6 +208,38 @@ pub const Decoder = struct {
         }
     }
 
+    fn feedMouse(self: *Decoder, b: u8) Result {
+        if (b >= '0' and b <= '9') {
+            self.mouse_digits = true;
+            const v = &self.mouse_vals[@min(self.mouse_idx, 2)];
+            v.* = @min(v.* *| 10 +| (b - '0'), 1 << 20);
+            return .pending;
+        }
+        if (b == ';') {
+            if (!self.mouse_digits or self.mouse_idx >= 2) self.mouse_bad = true else self.mouse_idx += 1;
+            self.mouse_digits = false;
+            return .pending;
+        }
+        if (b >= 0x30 and b <= 0x3f) { // another parameter byte: not a report we model
+            self.mouse_bad = true;
+            return .pending;
+        }
+        if (b < 0x40 or b > 0x7e) {
+            // A control byte (an ESC opening the next sequence) cuts the report off: drop it, and hand the
+            // byte back to be fed fresh.
+            self.state = .ground;
+            self.redo = b;
+            return .pending;
+        }
+        self.state = .ground;
+        if (self.mouse_bad or !self.mouse_digits or self.mouse_idx != 2) return .pending;
+        const x = self.mouse_vals[1];
+        const y = self.mouse_vals[2];
+        if (x == 0 or y == 0) return .pending; // cells are one-based
+        const in = mouseInput(self.mouse_vals[0], @intCast(x - 1), @intCast(y - 1), b) orelse return .pending;
+        return .{ .pointer = in };
+    }
+
     /// The byte that broke a UTF-8 sequence, once, or null. Call after handling each `feed` result.
     pub fn takeRedo(self: *Decoder) ?u8 {
         const b = self.redo;
@@ -197,6 +262,35 @@ pub const Decoder = struct {
         return null;
     }
 };
+
+/// The router input an SGR report means, or null for one with none (an extra button, a wheel release,
+/// button 3 with no motion, a release that moves).
+fn mouseInput(code: u32, x: i32, y: i32, final: u8) ?pointer.PointerInput {
+    if (code >= 128 or (final != 'M' and final != 'm')) return null;
+    const mods = pointer.Mods{ .shift = code & 4 != 0, .alt = code & 8 != 0, .ctrl = code & 16 != 0 };
+    const motion = code & 32 != 0;
+    const low: u2 = @intCast(code & 3);
+    if (code & 64 != 0) {
+        if (final != 'M' or motion) return null;
+        const d: i32 = if (low & 1 == 0) -120 else 120;
+        return .{ .wheel = .{ .x = x, .y = y, .dx = if (low >= 2) d else 0, .dy = if (low < 2) d else 0, .unit = .line, .mods = mods } };
+    }
+    const button: pointer.Button = switch (low) {
+        0 => .primary,
+        1 => .middle,
+        2 => .secondary,
+        3 => .primary,
+    };
+    const s = pointer.Sample{ .x = x, .y = y, .button = button, .mods = mods };
+    if (motion) return if (final == 'M') .{ .move = s } else null;
+    if (low == 3) return null;
+    return if (final == 'M') .{ .down = s } else .{ .up = s };
+}
+
+/// Turn mouse reporting on / off: button-event tracking (1002: press, release, drag) in SGR encoding
+/// (1006). Off is the reverse order, so every exit path leaves the terminal as it was found.
+pub const mouse_on = "\x1b[?1002h\x1b[?1006h";
+pub const mouse_off = "\x1b[?1006l\x1b[?1002l";
 
 /// U+FFFD, what a malformed UTF-8 sequence decodes to.
 pub const replacement: u21 = 0xFFFD;
@@ -397,4 +491,81 @@ test "Decoder: UTF-8 sequences assemble to one scalar; malformed input is U+FFFD
     _ = d.feed(0xF0);
     try testing.expectEqual(@as(?u21, replacement), d.flush());
     try testing.expectEqual(Decoder.Result{ .key = 'z' }, d.feed('z'));
+}
+
+fn feedAll(d: *Decoder, bytes: []const u8) Decoder.Result {
+    var last: Decoder.Result = .pending;
+    for (bytes) |b| last = d.feed(b);
+    return last;
+}
+
+test "Decoder (mouse): press, drag, release and wheel each decode to one pointer input in zero-based cells (01M8QSBE8)" {
+    var d = Decoder{ .mouse = true };
+    const press = feedAll(&d, "\x1b[<0;10;5M").pointer.down;
+    try testing.expectEqual(@as(i32, 9), press.x);
+    try testing.expectEqual(@as(i32, 4), press.y);
+    try testing.expectEqual(pointer.Button.primary, press.button);
+    const drag = feedAll(&d, "\x1b[<32;11;5M").pointer.move;
+    try testing.expectEqual(@as(i32, 10), drag.x);
+    const rel = feedAll(&d, "\x1b[<0;11;5m").pointer.up;
+    try testing.expectEqual(pointer.Button.primary, rel.button);
+    try testing.expectEqual(pointer.Button.middle, feedAll(&d, "\x1b[<1;1;1M").pointer.down.button);
+    try testing.expectEqual(pointer.Button.secondary, feedAll(&d, "\x1b[<2;1;1m").pointer.up.button);
+    const up = feedAll(&d, "\x1b[<64;3;4M").pointer.wheel;
+    try testing.expectEqual(@as(i32, -120), up.dy);
+    try testing.expectEqual(pointer.WheelUnit.line, up.unit);
+    try testing.expectEqual(@as(i32, 120), feedAll(&d, "\x1b[<65;3;4M").pointer.wheel.dy);
+    try testing.expectEqual(@as(i32, -120), feedAll(&d, "\x1b[<66;3;4M").pointer.wheel.dx);
+    try testing.expectEqual(@as(i32, 120), feedAll(&d, "\x1b[<67;3;4M").pointer.wheel.dx);
+    // Modifiers: shift 4, alt 8, ctrl 16.
+    const m = feedAll(&d, "\x1b[<28;1;1M").pointer.down.mods;
+    try testing.expect(m.shift and m.alt and m.ctrl);
+    // Large coordinates survive.
+    try testing.expectEqual(@as(i32, 299), feedAll(&d, "\x1b[<0;300;1M").pointer.down.x);
+    try testing.expect(d.state == .ground);
+}
+
+test "Decoder (mouse): a malformed report yields no pointer and no key, and the decoder is back in ground" {
+    var d = Decoder{ .mouse = true };
+    const bad = [_][]const u8{
+        "\x1b[<0;10M", // two fields
+        "\x1b[<0;1;2;3M", // four fields
+        "\x1b[<0:1;1;1M", // a non-digit parameter byte
+        "\x1b[<;1;1M", // empty field
+        "\x1b[<0;0;1M", // columns are one-based
+        "\x1b[<128;1;1M", // an extra-button report
+        "\x1b[<65;1;1m", // a wheel release
+        "\x1b[<3;1;1M", // button 3 press
+        "\x1b[<0;1;1X", // unknown final
+    };
+    for (bad) |seq| {
+        try testing.expect(feedAll(&d, seq) == .pending);
+        try testing.expect(d.state == .ground);
+        try testing.expectEqual(@as(?u8, null), d.takeRedo());
+    }
+    try testing.expectEqual(Decoder.Result{ .key = 'x' }, d.feed('x'));
+    // A report cut off by ESC: dropped, the ESC handed back to be fed, then it opens the next sequence.
+    _ = feedAll(&d, "\x1b[<6");
+    try testing.expect(d.feed(0x1b) == .pending);
+    try testing.expectEqual(@as(?u8, 0x1b), d.takeRedo());
+    try testing.expectEqual(Key.up, feedAll(&d, "\x1b[A").key);
+}
+
+test "Decoder (mouse): lone Escape, Alt-key and arrows keep their meaning with mouse on; mouse off swallows a report whole" {
+    var d = Decoder{ .mouse = true };
+    try testing.expect(d.feed(0x1b) == .pending);
+    try testing.expectEqual(Key.esc, d.flush().?);
+    try testing.expectEqual(Key.esc, feedAll(&d, "\x1bx").key); // Alt-x: the existing Escape-and-drop
+    try testing.expectEqual(Key.up, feedAll(&d, "\x1b[A").key);
+    try testing.expectEqual(Key.pgup, feedAll(&d, "\x1b[5~").key);
+    try testing.expectEqual(Key.up, feedAll(&d, "\x1b[1;5A").key);
+    try testing.expectEqual(Key.up, feedAll(&d, "\x1bOA").key);
+    // `<` after a parameter, or after SS3, is not a mouse report.
+    try testing.expect(feedAll(&d, "\x1b[1<0;1;1M") == .pending);
+    try testing.expect(feedAll(&d, "\x1bO<0;1;1M") == .pending);
+    // Mouse off: the same report is an unmodeled CSI, no pointer and no key.
+    var off = Decoder{};
+    try testing.expect(feedAll(&off, "\x1b[<0;1;1M") == .pending);
+    try testing.expect(off.state == .ground);
+    try testing.expectEqual(Decoder.Result{ .key = 'y' }, off.feed('y'));
 }

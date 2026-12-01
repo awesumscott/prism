@@ -315,4 +315,5 @@ test {
     _ = @import("scheduling/scheduling.zig");
     _ = semantic;
     _ = gallery; // the GalleryScene host tests
+    _ = enix_term; // the decoder + present host tests (they were never run before this line)
 }

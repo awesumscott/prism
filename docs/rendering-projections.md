@@ -800,7 +800,7 @@ the embedded asset, and kerned proportional advance are built (CHANGELOG 2026-07
   `on_pointer_event` with capture and the key edges' pairing rule, and a wheel with its unit to
   `on_wheel` ("Pixel hosts" item 6); ScrollViewer, List, TableView, TreeView, TextArea, Console, Slider,
   ScrollBar and SplitView take them (`pointer-model.md` item 7). Designed and not built (`pointer-model.md`):
-  C ABI stream, Win32, terminal-mouse and desktop-window crossings (the C ABI still sends only move, down, up and leave with no buttons or wheel). The browser crosses it (ABI 3, "Pixel hosts" item 8).
+  C ABI stream, Win32 and desktop-window crossings (the C ABI still sends only move, down, up and leave with no buttons or wheel). The browser (ABI 3) and the hosted terminal (opt-in `RunOptions.mouse`) cross it ("Pixel hosts" item 8).
 - **Time reaches a program only on the tick** ("Pixel hosts" item 3). `FrameClock` counts ticks, so a
   transition's wall duration follows its host's tick cadence.
 - **Multi-window / multi-surface** — the stack assumes one root/`Surface`; Enix display-server + "agents

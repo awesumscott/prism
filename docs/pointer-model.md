@@ -1,7 +1,7 @@
 # prism pointer model — wheel, capture, and pointer events to a control
 
-`[built]` for the router, the controls and the browser host (a Slider is dragged and a ScrollViewer
-wheel-scrolled under it); the C ABI, Win32, terminal and desktop crossings (item 8) are candidates. Completes `rendering-projections.md` "Pixel hosts" item 6, which stops at hover and the click
+`[built]` for the router, the controls, the browser host and the hosted terminal (a Slider is dragged and a
+ScrollViewer wheel-scrolled under it); the C ABI, Win32 and desktop crossings (item 8) are candidates. Completes `rendering-projections.md` "Pixel hosts" item 6, which stops at hover and the click
 gesture. Its shown-geometry primitive (item 1) is also what `desktop-host.md` and `accessibility-web.md`
 place things with.
 
@@ -167,13 +167,22 @@ per-instance hooks on `Control`.**
      Points pass through `win32_coords.zig`'s spaces. Native child widgets keep the OS's mouse, as they
      keep its focus.
    - *Desktop window* (`desktop-host.md`). Its shell's button, motion and wheel events, one to one.
-   - *Hosted terminal.* Opt-in (`RunOptions.mouse`), because mouse reporting takes the terminal's own text
-     selection: DECSET 1002 and 1006, `enix_term.Decoder` parsing `CSI < b ; x ; y M|m` into
-     `PointerInput` in cells, wheel buttons as one line-detent each. A terminal reports no motion without a
-     button, so there is no hover.
+   - *Hosted terminal* `[built]` (01M8QSBE8). Opt-in (`RunOptions.mouse`), because mouse reporting takes the terminal's own text
+     selection: DECSET 1002 and 1006, `enix_term.Decoder` (its `mouse` flag) parsing `CSI < b ; x ; y M|m`
+     into a `.pointer` result in zero-based cells, wheel buttons as one line-detent each (`dy` or `dx` of
+     120 in `line` units), the SGR modifier bits as `Mods`. A report that does not parse, or has no router
+     input (an extra button, a wheel release), is swallowed whole: no pointer, no stray keys; one cut off
+     by an ESC is dropped and the ESC fed fresh, and a lone Escape, an Alt-key and the arrows decode as
+     with mouse off. `terminal.RunOptions.mouse` (and `run_app.Options.mouse`, with `caps`) writes the enable
+     bytes after raw mode and the disable bytes in a `defer` that runs before the terminal is restored, so
+     every return, error included, turns reporting off; with it off nothing is written. The loop owns a
+     `PointerRouter` over the tree, overlay and ring, and `release`s it on a resize. A terminal reports no
+     motion without a button, so there is no hover. A report split across the 100 ms read window mid-sequence
+     is lost in the hosted loop (its decoder is per key), as a split CSI always was.
      ([xterm control sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html))
-   - *Enix.* The freestanding terminal arm shares the decoder and gains nothing until its console reports a
-     mouse. The windowed presenter (Enix repository) feeds a `PointerRouter` through `sample`, sends
+   - *Enix.* The freestanding terminal arm shares the decoder and the routing (`Options.mouse`, covered by
+     host tests with a scripted `Io`); it writes the same enable and disable bytes through its `Io`, so a
+     program sets it only for a console that reports a mouse. The windowed presenter (Enix repository) feeds a `PointerRouter` through `sample`, sends
      `cancel` on focus loss and on `WIN_EV_DROPPED`, and drops its `*prism.Control` instantiation of the
      gesture; the generic `ClickGestureFor` stays for programs with no prism tree. Enix's window wire has no
      wheel event; adding one is Enix's.
