@@ -27,6 +27,7 @@ const win32_tooltip = @import("win32_tooltip.zig");
 // The native projection's coordinate spaces (host px / island px / island cells) and the click and
 // owner-draw island layout math, typed per space (same extraction reason).
 const coords = @import("win32_coords.zig");
+const wide_mod = @import("win32_wide.zig");
 const keys = @import("win32_keys.zig"); // WM_KEYDOWN/UP -> `Key` edges: the platform-free half
 const ptr = @import("win32_pointer.zig"); // mouse messages -> `PointerInput`, the capture decision: the platform-free half
 const activation = @import("win32_activation.zig"); // what caps a control presents on user activation
@@ -229,8 +230,8 @@ const EM_SCROLL: UINT = 0x00B5; // EDIT: scroll vertically without moving the ca
 const EM_SCROLLCARET: UINT = 0x00B7; // EDIT: scroll the caret into view (the follow-tail pin)
 const EM_SETREADONLY: UINT = 0x00CF; // EDIT: set/clear ES_READONLY at runtime (the log stance)
 // The `.textarea` sync push scratch: a chat-log TextArea is thousands of bytes CRLF-joined, far past
-// the 512-unit stack idiom every other text push uses. Module-level is safe — sync runs only on the
-// UI/message-loop thread.
+// the 512-unit stack idiom every other text push uses, so this saves an allocation per push; a longer log
+// allocates (`wide_mod.Wide`). Module-level is safe — sync runs only on the UI/message-loop thread.
 var textarea_wide_buf: [16384]u16 = undefined;
 const PBM_SETRANGE32: UINT = 0x0406; // commctrl: set the progress range as two i32s (wParam=low, lParam=high)
 const PBM_SETPOS: UINT = 0x0402; // commctrl: set the progress position (wParam=pos)
@@ -1063,12 +1064,20 @@ fn gdiTextWidth(ctx: ?*const anyopaque, s: []const u8) u16 {
     defer _ = ReleaseDC(null, dc);
     const prev = SelectObject(dc, mc.font);
     defer _ = SelectObject(dc, prev); // restore the DC's original font
-    var buf: [512]u16 = undefined;
-    const n = std.unicode.utf8ToUtf16Le(buf[0..], s) catch return prism.unicode.displayWidth(s) *| FALLBACK_CHAR_W;
-    if (n == 0) return 0;
-    var sz: SIZE = undefined;
-    if (GetTextExtentPoint32W(dc, &buf, @intCast(n), &sz) == 0) return prism.unicode.displayWidth(s) *| FALLBACK_CHAR_W;
-    return @intCast(@max(0, sz.cx));
+    // GetTextExtentPoint32W measures one line and would count a newline as a glyph: the widest line.
+    var widest: u16 = 0;
+    var lines = std.mem.splitScalar(u8, s, '\n');
+    while (lines.next()) |raw| {
+        const ln = std.mem.trimEnd(u8, raw, "\r");
+        if (ln.len == 0) continue;
+        var stack: [512]u16 = undefined;
+        const w = wide_mod.Wide.init(&stack, ln, std.heap.page_allocator) catch return prism.unicode.displayWidth(s) *| FALLBACK_CHAR_W;
+        defer w.deinit(std.heap.page_allocator);
+        var sz: SIZE = undefined;
+        if (GetTextExtentPoint32W(dc, w.z.ptr, @intCast(w.z.len), &sz) == 0) return prism.unicode.displayWidth(s) *| FALLBACK_CHAR_W;
+        widest = @max(widest, @as(u16, @intCast(std.math.clamp(sz.cx, 0, std.math.maxInt(u16)))));
+    }
+    return widest;
 }
 
 // The win32 projection is the native/pixel projection, so its `LayoutContext` carries `PixelMetrics`: each control's `measure` sizes its OWN
@@ -1836,10 +1845,11 @@ pub fn messageBox(owner: ?*Window, req: mb.Request) mb.Result {
     var title_buf: [256]u16 = undefined;
     var text_buf: [1024]u16 = undefined;
     const title = toWide(&title_buf, req.title) catch return .closed;
-    const text = toWide(&text_buf, req.text) catch return .closed;
+    const text = wide_mod.Wide.init(&text_buf, req.text, std.heap.page_allocator) catch return .closed; // a body is not truncated
+    defer text.deinit(std.heap.page_allocator);
     const flags = mbButtonFlag(req.buttons) | mbIconFlag(req.icon);
     const hwnd: HWND = if (owner) |w| w.hwnd else null;
-    return mbResult(MessageBoxW(hwnd, text, title, flags));
+    return mbResult(MessageBoxW(hwnd, text.z.ptr, title, flags));
 }
 
 /// The baseline WndProc: the only message we handle is WM_DESTROY (window closed) → post WM_QUIT so the
@@ -2071,18 +2081,16 @@ fn windowFromHwnd(hwnd: HWND) ?*Window {
     return @ptrFromInt(@as(usize, @bitCast(p)));
 }
 
-/// A UTF-8 → null-terminated UTF-16 conversion into a caller buffer (Win32 `W` APIs take LPCWSTR).
+/// A UTF-8 → null-terminated UTF-16 conversion into a caller buffer (Win32 `W` APIs take LPCWSTR),
+/// TRUNCATED at a code-point boundary to fit: for bounded strings (menu, tab, tree, list, status text).
+/// Unbounded text (a control's window text, a message box) goes through `wide_mod.Wide` instead.
 fn toWide(buf: []u16, s: []const u8) ![*:0]const u16 {
-    const n = try std.unicode.utf8ToUtf16Le(buf[0 .. buf.len - 1], s);
-    buf[n] = 0;
-    return buf[0..n :0].ptr;
+    return (try wide_mod.toWide(buf, s)).ptr;
 }
 
 /// Same as `toWide` but returns a MUTABLE `[*:0]u16` (TCITEMW.pszText is non-const in the header).
 fn toWideMut(buf: []u16, s: []const u8) ![*:0]u16 {
-    const n = try std.unicode.utf8ToUtf16Le(buf[0 .. buf.len - 1], s);
-    buf[n] = 0;
-    return buf[0..n :0].ptr;
+    return (try wide_mod.toWide(buf, s)).ptr;
 }
 
 /// Append each string in `items` to a list-bearing control via `add_msg` (CB_ADDSTRING for a combo,
@@ -2621,8 +2629,7 @@ fn populateToolbar(hwnd: HWND, labels: []const []const u8, base_id: i32) usize {
     const cap = @min(labels.len, MAX_TB_REALIZE_BUTTONS);
     for (labels[0..cap]) |label| {
         if (label.len == 0) continue; // skip blanks (composite children with no widget text)
-        const nb = std.unicode.utf8ToUtf16Le(label_bufs[n][0..255], label) catch continue;
-        label_bufs[n][nb] = 0; // null-terminate
+        _ = wide_mod.toWide(&label_bufs[n], label) catch continue; // truncated to fit, NUL-terminated
         btns[n] = TBBUTTON{
             .idCommand = base_id + @as(i32, @intCast(n)),
             .iString = @bitCast(@intFromPtr(&label_bufs[n])), // cast *u16 → isize for iString
@@ -3146,11 +3153,13 @@ pub const Window = struct {
             } else if (self.prev_radio) {
                 style |= WS_GROUP; // first control after a radio run closes the group
             }
+            // A control's text has no natural length limit (a wrapped label, a log): whole, on the heap past the stack buffer.
+            const text_w = try wide_mod.Wide.init(&buf, spec.text, std.heap.page_allocator);
+            defer text_w.deinit(std.heap.page_allocator);
             const child = CreateWindowExW(
                 0,
                 mapped[0],
-                // A label or log can run past the 512-unit stack idiom (a wrapped body): the large scratch.
-                try toWide(if (spec.kind == .label or spec.kind == .textarea) &textarea_wide_buf else &buf, spec.text),
+                text_w.z.ptr,
                 style,
                 @intCast(r.x),
                 @intCast(r.y),
@@ -3655,8 +3664,9 @@ pub const Window = struct {
                         const want = labelStyle(cur, spec.wrap);
                         if (want != cur) _ = SetWindowLongPtrW(e.hwnd, GWL_STYLE, @bitCast(@as(usize, want)));
                     }
-                    if (toWide(if (e.kind == .label) &textarea_wide_buf else &buf, spec.text)) |wide| {
-                        _ = SetWindowTextW(e.hwnd, wide);
+                    if (wide_mod.Wide.init(&buf, spec.text, std.heap.page_allocator)) |w| {
+                        defer w.deinit(std.heap.page_allocator);
+                        _ = SetWindowTextW(e.hwnd, w.z.ptr);
                     } else |_| {}
                 },
                 .textarea => {
@@ -3668,8 +3678,9 @@ pub const Window = struct {
                         si.nPos + @as(i32, @intCast(si.nPage)) >= si.nMax
                     else
                         true;
-                    if (toWide(&textarea_wide_buf, spec.text)) |wide| {
-                        _ = SetWindowTextW(e.hwnd, wide);
+                    if (wide_mod.Wide.init(&textarea_wide_buf, spec.text, std.heap.page_allocator)) |w| {
+                        defer w.deinit(std.heap.page_allocator);
+                        _ = SetWindowTextW(e.hwnd, w.z.ptr);
                         if (spec.follow_tail and was_at_bottom) {
                             // The LOG stance: pin the view to the end (caret to the text end, then scroll it into view) ONLY when the
                             // reader was already at the bottom; a paged-up reader must not be yanked down by every arriving message.

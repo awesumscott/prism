@@ -334,6 +334,14 @@ pub fn build(b: *std.Build) void {
     });
     const win32_coords_unit = b.addTest(.{ .root_module = win32_coords_mod, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(win32_coords_unit).step);
+    // UTF-8 -> UTF-16 for the W APIs, sized before any write (01M8SDAEJ). Pure; same extraction reason.
+    const win32_wide_mod = b.createModule(.{
+        .root_source_file = b.path("src/backends/win32_wide.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const win32_wide_unit = b.addTest(.{ .root_module = win32_wide_mod, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(win32_wide_unit).step);
     // The native projection's overlay reconcile — its DECISION half (realization by kind, cascade-child
     // subsumption by lineage, which surfaces activate; rendering-projections.md §3a, 01M28MT3F). Same
     // extraction reason as win32_theme above, and the one §3a names explicitly: "Native has no

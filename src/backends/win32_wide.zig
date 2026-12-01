@@ -1,0 +1,118 @@
+//! UTF-8 → NUL-terminated UTF-16 for the Win32 `W` APIs, sized before any write.
+//!
+//! `std.unicode.utf8ToUtf16Le` never checks the destination length (a safety panic in Debug and
+//! ReleaseSafe, a memory overwrite in ReleaseFast), and `calcUtf16LeLen` slices past the end of a
+//! truncated final sequence. So every conversion here counts first with `utf16Len`, which checks
+//! bounds and validity, and never converts into a buffer that might be short:
+//!   - `toWide` truncates at a code-point boundary to fit its buffer: for bounded strings (menu,
+//!     tab, tree, list-cell and status text) where a cut-off label is acceptable.
+//!   - `Wide.init` uses the caller's stack buffer when the text fits and allocates when it does not:
+//!     for unbounded text (control window text, message boxes, GDI measurement).
+//!
+//! Pure (no externs), so `build.zig` runs these tests on any host, like `win32_coords.zig`.
+
+const std = @import("std");
+
+pub const Error = error{InvalidUtf8};
+
+/// The UTF-16 length of `s`, and the byte length of its longest prefix (ending on a code-point
+/// boundary) that fits `cap` units.
+pub const Fit = struct { units: usize, bytes: usize };
+
+pub fn fit(s: []const u8, cap: usize) Error!Fit {
+    var i: usize = 0;
+    var units: usize = 0;
+    while (i < s.len) {
+        const n = std.unicode.utf8ByteSequenceLength(s[i]) catch return error.InvalidUtf8;
+        if (i + n > s.len) return error.InvalidUtf8; // a sequence cut off by the end of the string
+        const cp = std.unicode.utf8Decode(s[i .. i + n]) catch return error.InvalidUtf8;
+        const u: usize = if (cp < 0x10000) 1 else 2;
+        if (units + u > cap) break;
+        units += u;
+        i += n;
+    }
+    return .{ .units = units, .bytes = i };
+}
+
+/// UTF-16 length of the whole of `s`.
+pub fn utf16Len(s: []const u8) Error!usize {
+    return (try fit(s, std.math.maxInt(usize))).units;
+}
+
+/// Convert `s` into `buf`, truncated at a code-point boundary to fit (one unit is kept for the NUL).
+pub fn toWide(buf: []u16, s: []const u8) Error![:0]u16 {
+    std.debug.assert(buf.len > 0);
+    const f = try fit(s, buf.len - 1);
+    const n = std.unicode.utf8ToUtf16Le(buf[0..f.units], s[0..f.bytes]) catch return error.InvalidUtf8;
+    buf[n] = 0;
+    return buf[0..n :0];
+}
+
+/// The whole of `s` as UTF-16: in `stack` when it fits, else in an allocation `deinit` frees.
+pub const Wide = struct {
+    z: [:0]u16,
+    heap: ?[]u16 = null,
+
+    pub fn init(stack: []u16, s: []const u8, gpa: std.mem.Allocator) (Error || error{OutOfMemory})!Wide {
+        const need = try utf16Len(s);
+        const dst: []u16, const heap: ?[]u16 = if (need < stack.len) .{ stack, null } else blk: {
+            const h = try gpa.alloc(u16, need + 1);
+            break :blk .{ h, h };
+        };
+        const n = std.unicode.utf8ToUtf16Le(dst[0..need], s) catch unreachable; // validated by utf16Len
+        dst[n] = 0;
+        return .{ .z = dst[0..n :0], .heap = heap };
+    }
+
+    pub fn deinit(self: Wide, gpa: std.mem.Allocator) void {
+        if (self.heap) |h| gpa.free(h);
+    }
+};
+
+// ── tests ───────────────────────────────────────────────────────────────────────────────────────
+const testing = std.testing;
+
+test "toWide: text longer than the buffer truncates at a code-point boundary, never overruns" {
+    var buf: [4]u16 = undefined; // room for 3 units + NUL
+    try testing.expectEqualSlices(u16, &.{ 'a', 'b', 'c' }, try toWide(&buf, "abcdef"));
+    // a surrogate pair (2 units) that would straddle the end is dropped whole
+    const z = try toWide(&buf, "ab\u{1F600}");
+    try testing.expectEqualSlices(u16, &.{ 'a', 'b' }, z);
+    try testing.expectEqual(@as(u16, 0), buf[2]);
+    try testing.expectEqualSlices(u16, &.{ 'x', 0xD83D, 0xDE00 }, try toWide(&buf, "x\u{1F600}"));
+    var one: [1]u16 = undefined;
+    try testing.expectEqual(@as(usize, 0), (try toWide(&one, "abc")).len); // only the NUL fits
+}
+
+test "toWide: a 600-unit string into a 512 buffer keeps 511 units" {
+    var buf: [512]u16 = undefined;
+    const long = "x" ** 600;
+    try testing.expectEqual(@as(usize, 511), (try toWide(&buf, long)).len);
+}
+
+test "invalid UTF-8 is an error, including a sequence cut off at the end" {
+    var buf: [16]u16 = undefined;
+    try testing.expectError(error.InvalidUtf8, toWide(&buf, "a\xff"));
+    try testing.expectError(error.InvalidUtf8, toWide(&buf, "a\xe6\x97")); // 3-byte lead, 2 bytes left
+    try testing.expectError(error.InvalidUtf8, utf16Len("\xe6"));
+}
+
+test "Wide: fits on the stack, else allocates the whole text (no truncation)" {
+    var stack: [8]u16 = undefined;
+    const short = try Wide.init(&stack, "hi", testing.allocator);
+    defer short.deinit(testing.allocator);
+    try testing.expect(short.heap == null);
+    try testing.expectEqualSlices(u16, &.{ 'h', 'i' }, short.z);
+
+    const long = "日本" ** 300; // 600 units, past any stack buffer here
+    const w = try Wide.init(&stack, long, testing.allocator);
+    defer w.deinit(testing.allocator);
+    try testing.expect(w.heap != null);
+    try testing.expectEqual(@as(usize, 600), w.z.len);
+    try testing.expectEqual(@as(u16, 0), w.z.ptr[600]);
+
+    var exact: [3]u16 = undefined; // 3 units need 4 with the NUL: heap
+    const e = try Wide.init(&exact, "abc", testing.allocator);
+    defer e.deinit(testing.allocator);
+    try testing.expect(e.heap != null);
+}

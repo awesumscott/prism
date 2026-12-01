@@ -41,6 +41,6 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
 
 ## Arc-less
 
-- [ ] `01M8SDAEJ` win32: fixed-size UTF-16 buffers panic (or overflow in ReleaseFast) on long text #prism #win32
-  Repro: trk-gui (~/dev/zig/trk/gui, prism 48b9d73) --mode native with a TextBlock over 512 UTF-16 units panics: 'index out of bounds: index…
+- [ ] `01M8SDEFG` C ABI + C#: expose TextBlock/RichText word wrap (set_wrap) #prism #cabi
+  01M8SCYGT added `wrap` to TextBlock and RichText (Zig only). Add `prism_textblock_set_wrap(PrismControl*, bool)` and…
 

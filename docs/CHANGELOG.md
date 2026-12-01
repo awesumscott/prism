@@ -10,6 +10,15 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-01
 
+- **Win32: UTF-16 conversions are sized before they write; long text no longer panics** (01M8SDAEJ, found by trk-gui:
+  a TextBlock over 512 UTF-16 units panicked in `gdiTextWidth` during measure). `std.unicode.utf8ToUtf16Le` never checks
+  the destination length (a panic in Debug/ReleaseSafe, an overwrite in ReleaseFast), so its `catch` fallbacks never fired,
+  and `calcUtf16LeLen` slices past a sequence cut off at the end. `win32_wide.zig` (pure, host-tested) counts first with a
+  bounds-checked walk. Bounded strings (menu, tab, tree, list-cell, status, toolbar, rebar, title text) truncate at a
+  code-point boundary to fit their buffer. Unbounded text goes on the heap when it outgrows the stack buffer and is never
+  truncated: a control's window text at create and sync, the TextArea log push, a message-box body and GDI measurement.
+  `gdiTextWidth` now measures the widest line, so a newline is no longer counted as a glyph.
+
 - **TextBlock and RichText: opt-in word wrap to the arranged width** (01M8SCYGT, asked for by trk-gui). `wrap = true` (or
   `setWrap`, which invalidates measure) breaks the text with `text.wrap`: a greedy breaker over grapheme clusters that
   prefers whitespace (trimmed at the break), hard-breaks a word wider than the line, always breaks at explicit newlines, and
