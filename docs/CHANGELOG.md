@@ -10,6 +10,33 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **Measured: a whole-surface repaint + RGBA conversion per frame in the browser host** (01M8QEP4F).
+  `tools/web-bench.mjs` (not a gate leg) drives `zig build web-bench-build`'s eight `examples/web_bench.zig`
+  builds (ReleaseFast and ReleaseSmall, the web_demo tree with and without the 49-control `GalleryScene`,
+  with and without the RGBA conversion; `web_core.zig`'s `toRgba` returns early only when the program's
+  root declares `prism_web_bench_stub_rgba`) under Node v20 on WSL2 x86_64: 600 frames per cell after 120
+  warmup, the Image invalidated every frame, `frame()` and `frame()` + `frameImage()`. ReleaseFast, ms,
+  median / p99 of `frame()`; paint = the conversion-stubbed build's `frame()` (it includes the app tick's
+  160x120 plasma); conversion = the median difference. Two runs, the second in parentheses where it differs
+  by more than noise:
+
+  | tree | size | frame | paint | conversion |
+  |---|---|---|---|---|
+  | demo | 640x480 | 1.08 / 4.3 | 0.82 / 3.8 | 0.25 (23%) |
+  | demo | 1280x720 | 3.4 / 7.8 | 2.5 / 6.7 | 0.9 (26%) |
+  | demo | 1920x1080 | 8.5 / 14.8 | 6.2 / 12.6 | 2.1-2.4 (28%) |
+  | gallery | 640x480 | 1.5 / 5.4 | 1.2 / 4.5 | 0.25 (17%) |
+  | gallery | 1280x720 | 4.1 / 8.1 (7.4 / 28.6) | 3.3 / 7.2 | 0.8 (20%) |
+  | gallery | 1920x1080 | 9.6 / 15.2 (10.2 / 22.3) | 8.0 / 21.1 (9.1 / 23.5) | 1.1-1.6 (17%) |
+
+  ReleaseSmall is within noise of ReleaseFast (largest cell: gallery 1920x1080 frame 10.0-10.5 / 18-26.5,
+  paint 7.8-8.1, conversion 2.2-2.4). `frame()` + the view read is within noise of `frame()` alone (the view
+  is a typed-array header, no copy). Cost scales with pixel count (about 4 ns per pixel, paint about 3x the
+  conversion); the largest cell's p99 is 15-26 ms against the ~4 ms bar, so whole-frame present does not
+  stand at 1920x1080 and paint, not conversion, dominates: the damage-clipped pixel paint design is filed.
+  Caveats: Node, not a browser (no `putImageData`, no compositor); WSL2, so p99 carries scheduler noise;
+  it measures the wasm half only.
+
 - **Text entry and IME in the browser host** (01M8QEP4CK). `VTable.text_caret` (the caret's rect in the
   active layout unit, read from the unit the control was last measured in) on every `accepts_text` control:
   TextInput (the first line's width before the caret, through the same grapheme walk both faces paint),

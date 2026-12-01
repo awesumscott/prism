@@ -177,6 +177,8 @@ pub const WebApp = struct {
     }
 
     fn toRgba(self: *WebApp) void {
+        // `tools/web-bench.mjs` times a build without the conversion: its root declares this to skip it.
+        if (comptime @hasDecl(@import("root"), "prism_web_bench_stub_rgba") and @import("root").prism_web_bench_stub_rgba) return;
         const src = self.session.pixels();
         const n = @min(src.len, self.rgba.len / 4);
         for (src[0..n], 0..) |px, i| {

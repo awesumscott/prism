@@ -536,6 +536,51 @@ pub fn build(b: *std.Build) void {
     harness.has_side_effects = true;
     harness.step.dependOn(web_install);
     web_test.dependOn(&harness.step);
+    // `web-bench-build`: the per-frame cost measurement's builds (`tools/web-bench.mjs`; not a gate leg).
+    // `examples/web_bench.zig` for wasm32-freestanding at ReleaseFast and ReleaseSmall, with and without
+    // the GalleryScene, with and without the RGBA conversion (`stub_rgba`), under `zig-out/web-bench/`.
+    const web_bench_build = b.step("web-bench-build", "Build the web_bench variants (ReleaseFast/ReleaseSmall x demo/gallery x conversion/stubbed) into zig-out/web-bench/");
+    for ([_]std.builtin.OptimizeMode{ .ReleaseFast, .ReleaseSmall }) |bo| {
+        for ([_]bool{ false, true }) |gallery| {
+            for ([_]bool{ false, true }) |stub| {
+                const wtarget = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
+                const opts = b.addOptions();
+                opts.addOption(bool, "gallery", gallery);
+                opts.addOption(bool, "stub_rgba", stub);
+                const bp = b.createModule(.{ .root_source_file = b.path("src/prism.zig"), .target = wtarget, .optimize = bo });
+                bp.addImport("prism_canary", disarmedCanary(b));
+                const bw = b.createModule(.{
+                    .root_source_file = b.path("src/backends/web.zig"),
+                    .target = wtarget,
+                    .optimize = bo,
+                    .imports = &.{.{ .name = "prism", .module = bp }},
+                });
+                const ba = b.createModule(.{
+                    .root_source_file = b.path("src/backends/run_app.zig"),
+                    .target = wtarget,
+                    .optimize = bo,
+                    .imports = &.{ .{ .name = "prism", .module = bp }, .{ .name = "prism_web", .module = bw } },
+                });
+                const bm = b.createModule(.{
+                    .root_source_file = b.path("examples/web_bench.zig"),
+                    .target = wtarget,
+                    .optimize = bo,
+                    .imports = &.{
+                        .{ .name = "prism", .module = bp },
+                        .{ .name = "prism_app", .module = ba },
+                        .{ .name = "prism_web", .module = bw },
+                        .{ .name = "bench_options", .module = opts.createModule() },
+                    },
+                });
+                const exe = b.addExecutable(.{
+                    .name = b.fmt("web_bench_{s}_{s}_{s}", .{ @tagName(bo), if (gallery) "gallery" else "demo", if (stub) "stub" else "conv" }),
+                    .root_module = bm,
+                });
+                exe.rdynamic = true;
+                web_bench_build.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "web-bench" } } }).step);
+            }
+        }
+    }
     // The refusals. Each probe is a standalone root importing a `prism_web` built for the refused target. The
     // expected text is the END of the compiler's error line (`expect_errors` matches by line suffix).
     const web_refusals = [_]struct { name: []const u8, query: std.Target.Query, expect: []const u8 }{
