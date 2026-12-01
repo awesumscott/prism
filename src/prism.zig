@@ -103,6 +103,7 @@ pub const ttf = render.ttf; // TrueType runtime rasterizer (prism.ttf.TtfFont / 
 pub const glyph_atlas = render.glyph_atlas; // per-codepoint glyph atlas: GlyphAtlas / fromTtf / drawTextPixelAtlas
 pub const font = render.font; // embedded default proportional font (Lato, OFL 1.1) + AtlasCache (prism.font.defaultAtlas)
 // The overlay/z-layer primitive: float a control subtree ABOVE the main tree, hit-tested first (popups, tooltips).
+pub const PixelSession = render.PixelSession; // the stepped pixel host core: buffer, gate, both looks, the pointer gesture
 pub const OverlayLayer = render.OverlayLayer;
 pub const OverlayEntry = render.OverlayEntry; // { control: *Control, rect: Rect } — one floating entry
 pub const MAX_OVERLAYS = render.MAX_OVERLAYS; // the fixed overlay-stack depth cap
@@ -248,6 +249,7 @@ pub const hitTest = @import("input/input.zig").hitTest; // pointer → topmost c
 pub const pointerDown = @import("input/input.zig").pointerDown; // hit-test + cap-checked .invoke route (click)
 pub const pointerMove = @import("input/input.zig").pointerMove; // hit-test + hover transition (returns hovered)
 pub const Scheduler = @import("scheduling/scheduling.zig").Scheduler;
+pub const FrameGate = @import("scheduling/scheduling.zig").FrameGate; // the frame half every run loop shares (publish bounds, fold overlay/force into invalidateAll, dirty passes)
 // ── frame clock (animation ticks for hover/press/focus transitions) ────────────────────────────
 const scheduling = @import("scheduling/scheduling.zig");
 pub const FrameClock = scheduling.FrameClock; // tick-driven animation clock; quiesces when idle

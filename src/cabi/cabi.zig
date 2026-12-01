@@ -914,9 +914,11 @@ pub const Tree = struct {
     node_list: std.ArrayListUnmanaged(*generated.Node) = .empty,
     signal_list: std.ArrayListUnmanaged(*SignalNode) = .empty,
     /// The headless cell Surface (c-abi.md §9) — allocated on first `prism_tree_layout`, reallocated
-    /// on a size change. `scheduler`/`area` are set alongside it.
+    /// on a size change. `gate`/`area` are set alongside it.
     surface: ?prism.Surface = null,
-    scheduler: ?prism.Scheduler = null,
+    /// The cell seam's `FrameGate` (scheduler + this seam's OWN view of `overlay`'s generation — a running
+    /// loop keeps its own, so neither can consume a change the other still has to draw, 01M28T85G RISK 10).
+    gate: ?prism.FrameGate = null,
     area: prism.Rect = .{},
     /// The tree-owned copy of the last `prism_tree_set_focus` array (general-allocator, replaced in
     /// place on re-set) and the `FocusRing` `prism_tree_key` routes through.
@@ -928,60 +930,17 @@ pub const Tree = struct {
     /// over `surface` at the end of `prism_tree_layout`/`prism_tree_frame`; `prism_tree_key` consults its
     /// top entry before the `FocusRing`.
     overlay: prism.OverlayLayer = .{},
-    /// The headless seam's own view of `overlay`'s generation (`OverlayLayer.changedSince`) — a running
-    /// loop keeps its own, so neither can consume a change the other still has to draw (01M28T85G RISK 10).
-    overlay_seen: u32 = 0,
     /// ── the host-embed pixel seam (c-abi.md §9c) ────────────────────────────────────────────────
-    /// The tree-owned truecolor RGBA buffer (`0x00RRGGBB`, `px_w` pixels per row) a host blits into a
-    /// window IT owns. General-allocator, allocated on the first `prism_tree_layout_px` and REALLOCATED
-    /// on a size change (which is why `prism_tree_pixels`' borrow is documented as valid only until the
-    /// next `_layout_px` — §3's borrow rule, one seam further out). Empty until the first layout.
-    px_pixels: []u32 = &.{},
-    px_w: u32 = 0,
-    px_h: u32 = 0,
-    /// The `CellAdapter`'s cell buffer — the fallback rasterizer's target for a node with no `paint`
-    /// body. Deliberately never RENDERED into: the pixel seam arranges on the PIXEL `LayoutContext`, so
-    /// a cell render would write at pixel-indexed cell coordinates (the mispositioned-cell bug the Enix
-    /// native path was fixed for; `user/lib/prism_windowed.zig`'s `arrange`). Kept CLEARED, so a paintless
-    /// region resolves to the theme background rather than to garbage.
-    px_cells: ?prism.Surface = null,
-    /// The pixel seam's own scheduler + arranged area (PIXEL units) and root handle. Separate from the
-    /// cell seam's `scheduler`/`area`/`surface` rather than shared: one tree has ONE arranged geometry,
-    /// so the two seams differ in the unit their rects are in, and mixing them within one field would
-    /// make `prism_control_rect`'s unit depend on which export ran last *inside* the same seam.
-    px_scheduler: ?prism.Scheduler = null,
-    px_area: prism.Rect = .{},
-    px_root: ?*prism.Control = null,
-    /// The resolved themes for the pixel seam: `px_theme` is the cell/semantic token set a `paint` body
-    /// reads (always carrying `PixelMetrics`, see `prism_tree_layout_px`), `px_ptheme` its truecolor twin
-    /// (`pixel_surface.pixelThemeFrom`). Stored on the tree because `PixelSurface.theme` is a POINTER and
-    /// the surface value is rebuilt per call — a stack-local theme would dangle the moment it returned.
-    px_theme: prism.Theme = prism.theme.native,
-    px_ptheme: prism.pixel_surface.PixelTheme = prism.pixel_surface.default_pixel_theme,
-    /// A caller-supplied palette's backing store (`PRISM_PIXEL_OPT_COLORS`, §9d). `PixelTheme.palette`
-    /// is a POINTER, so the eight values have to outlive the options struct the caller passed in and
-    /// the `PixelSurface` value rebuilt per call — the tree is the only thing here with that lifetime.
-    /// Unused (and `px_ptheme.palette` left null, i.e. the dim-ANSI default) when the flag is clear.
-    px_palette: [8]u32 = .{0} ** 8,
-    /// The face this seam measures and rasterizes with (`PrismPixelOptions.font`/`font_scale`, §9d).
-    /// Stored for the same reason the themes are: `PixelSurface.metrics` is rebuilt per call from it,
-    /// and the pixel `LayoutContext` must MEASURE with the same face the paint DRAWS with or every
-    /// label is laid out for a size it isn't rendered at.
-    px_metrics: prism.pixel_surface.FontMetrics = prism.pixel_surface.font8x16_metrics,
-    /// The control currently flagged `hovered` by `prism_tree_pointer_move` (§9d), and its handle.
-    /// The `prev` of `hit_test.pointerMove` lives HERE rather than on the host because the host has
-    /// nowhere sensible to keep an opaque control identity between two mouse messages, and this seam
-    /// already owns the per-tree state the pointer route needs (`px_root`, `px_area`). The handle is
-    /// cached beside the pointer so the no-transition path — the common one in a move stream — costs no
-    /// `controlToHandle` scan at all. Both are cleared by `prism_tree_layout_px_opts`: a relayout moves
-    /// every rect, and this seam holds no pointer POSITION to re-resolve the hover against.
-    px_hover: ?*prism.Control = null,
-    px_hover_handle: ?*PrismControl = null,
-    /// The PIXEL seam's OWN view of `overlay`'s generation — separate from `overlay_seen` for the reason
-    /// that field's comment gives: a consumer that observes a change must not hide it from another
-    /// (01M28T85G RISK 10). A host polling `prism_tree_frame_px` and a cell caller polling
-    /// `prism_tree_frame` each see every open/close.
-    px_overlay_seen: u32 = 0,
+    /// The seam is one `PixelSession` (`render/pixel_session.zig`): the tree-owned truecolor buffer a host
+    /// blits into a window IT owns, the cell grid, the scheduler on the pixel `LayoutContext`, the resolved
+    /// themes, the face, the hover target and this seam's own overlay generation all live there. Created
+    /// by the first `prism_tree_layout_px` and REPLACED by every later one (which is why
+    /// `prism_tree_pixels`' borrow is documented as valid only until the next `_layout_px` — §3's borrow
+    /// rule, one seam further out). Null until the first layout.
+    px: ?*prism.PixelSession = null,
+    /// The handle of the control the session reports hovered, cached beside it so the no-transition path —
+    /// the common one in a move stream — costs no `controlToHandle` scan at all. Cleared with the session.
+    hover_handle: ?*PrismControl = null,
     /// Re-entry guard for `prism_tree_run` (`PRISM_ERR_STATE` on re-entry OR from a callback).
     running: bool = false,
     /// Depth counter incremented around every C callback invocation (the trampolines above);
@@ -1039,10 +998,9 @@ pub const Tree = struct {
         self.signal_list.deinit(self.galloc);
         if (self.focus_items.len > 0) self.galloc.free(@constCast(self.focus_items));
         if (self.surface) |*s| s.deinit(self.galloc);
-        // The host-embed pixel seam's two general-allocator buffers (c-abi.md §9c). Both are optional —
-        // a tree that never called `prism_tree_layout_px` owns neither.
-        if (self.px_pixels.len > 0) self.galloc.free(self.px_pixels);
-        if (self.px_cells) |*s| s.deinit(self.galloc);
+        // The host-embed pixel seam's session (c-abi.md §9c) — absent on a tree that never called
+        // `prism_tree_layout_px`.
+        if (self.px) |sess| sess.deinit();
         self.arena.deinit();
     }
 };
@@ -1491,28 +1449,40 @@ pub export fn prism_tree_layout(t: ?*PrismTree, root: ?*PrismControl, w: u16, h:
         if (tree.surface) |*s| s.deinit(tree.galloc);
         tree.surface = prism.Surface.init(tree.galloc, w, h) catch return PRISM_ERR_OOM;
     }
-    tree.scheduler = prism.Scheduler.init(node.control());
-    // Force a full measure/arrange/render regardless of dirty state — a per-subtree memo would
-    // otherwise leave a freshly (re)allocated Surface blank (prism_c.h `prism_tree_layout`).
-    tree.scheduler.?.invalidateAll();
+    tree.gate = prism.FrameGate.init(node.control(), &tree.overlay);
     tree.area = .{ .x = 0, .y = 0, .w = w, .h = h };
-    // The overlay's bounds are the LIVE projection's: while `prism_tree_run` runs, its loop publishes the
-    // terminal's size every frame and a headless layout must not overwrite it (01M28T85G RISK 10).
-    if (!tree.running) tree.overlay.bounds = .{ .w = w, .h = h };
-    _ = tree.scheduler.?.frame(&tree.surface.?, tree.area); // clears the surface, then renders
-    // 01M1TT62Z: composite the overlay stack (if any) over the freshly-rendered base tree — the SAME
-    // "main tree, then overlays on top" order `OverlayLayer.render`'s own doc comment mandates. Always
-    // unconditional here (this whole export already forces a full repaint); the seam just records that it
+    // Force a full measure/arrange/render regardless of dirty state — a per-subtree memo would
+    // otherwise leave a freshly (re)allocated Surface blank (prism_c.h `prism_tree_layout`). The gate also
+    // publishes the surface size as the overlay's bounds (see `gateBegin`) and records that this seam
     // has now seen the layer's current generation.
-    _ = tree.overlay.changedSince(&tree.overlay_seen);
-    tree.overlay.render(&tree.surface.?, tree.scheduler.?.ctx);
+    _ = gateBegin(tree, &tree.gate.?, tree.area, true);
+    cellPaint(tree);
     return PRISM_OK;
+}
+
+/// `FrameGate.begin` on one of the tree's gates. The overlay's bounds are the LIVE projection's: while
+/// `prism_tree_run` runs, its loop publishes the terminal's size every frame and a host-embed seam's call
+/// must not overwrite it (01M28T85G RISK 10), so a running tree gets its bounds back.
+fn gateBegin(tree: *Tree, gate: *prism.FrameGate, area: prism.Rect, force: bool) bool {
+    const live = tree.overlay.bounds;
+    const painted = gate.begin(area, force);
+    if (tree.running) tree.overlay.bounds = live;
+    return painted;
+}
+
+/// The cell seam's rasterizer: clear, render the tree, composite the overlay stack (01M1TT62Z) over it —
+/// the "main tree, then overlays on top" order `OverlayLayer.render`'s own doc comment mandates.
+fn cellPaint(tree: *Tree) void {
+    const surf = &tree.surface.?;
+    @memset(surf.cells, .{});
+    tree.gate.?.sched.root.render(surf);
+    tree.overlay.render(surf, tree.gate.?.sched.ctx);
 }
 pub export fn prism_tree_frame(t: ?*PrismTree, out_painted: ?*u8) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
-    if (tree.scheduler == null or tree.surface == null) return PRISM_ERR_STATE;
-    // `Scheduler.frame` already implements exactly the contract this export documents: measure iff
-    // measure-dirty, arrange iff arrange-dirty, clear+render iff visual-dirty, no-op if clean.
+    if (tree.gate == null or tree.surface == null) return PRISM_ERR_STATE;
+    // The gate implements exactly the contract this export documents: measure iff measure-dirty, arrange
+    // iff arrange-dirty, paint iff visual-dirty, no-op if clean.
     // R9/R10 (cabi review 01M1SQ5S3P): no control's measure/arrange/render invokes a C callback today
     // (none of the five slice-1 or 14 new controls' vtable fns call `on_change`/an action), and
     // `SubscriberList.notify` (reactivity/subscriber_list.zig) only ever calls `Control.invalidate` —
@@ -1522,18 +1492,16 @@ pub export fn prism_tree_frame(t: ?*PrismTree, out_painted: ?*u8) callconv(.c) i
     // trampolines above use, and R16 (SubscriberList.notify's swap-remove-during-iterate hazard when a
     // subscriber's own callback unsubscribes) becomes live at that point — see `c-abi.md`.
     //
-    // 01M1TT62Z: `Scheduler.frame` only re-`@memset`s + re-renders `surface` when the ROOT is
-    // visual-dirty (the incremental contract above) — a popup opened/closed since the last frame, or an
-    // entry's own repaint (a moved menu highlight), does NOT dirty the root, so left alone it would leave
-    // STALE overlay pixels baked into `surface` (open: never painted; close: never erased; highlight:
-    // never moved). Forcing `invalidateAll` folds that into the SAME incremental contract instead of a
-    // second repaint path: the `frame()` below sees the root dirty, runs its normal full clear+render,
-    // and `painted` comes back true — so the composite always fires exactly when it needs to. The seam
-    // asks with its OWN generation (`overlay_seen`), so a frame polled while `prism_tree_run` is up can't
-    // consume a change the running loop still has to draw (01M28T85G RISK 10/11).
-    if (tree.overlay.changedSince(&tree.overlay_seen)) tree.scheduler.?.invalidateAll();
-    const painted = tree.scheduler.?.frame(&tree.surface.?, tree.area);
-    if (painted) tree.overlay.render(&tree.surface.?, tree.scheduler.?.ctx);
+    // 01M1TT62Z: the root is only re-cleared + re-rendered when it is visual-dirty (the incremental
+    // contract above) — a popup opened/closed since the last frame, or an entry's own repaint (a moved
+    // menu highlight), does NOT dirty the root, so left alone it would leave STALE overlay pixels baked
+    // into `surface` (open: never painted; close: never erased; highlight: never moved). The gate folds
+    // that into the SAME incremental contract (`invalidateAll` on an overlay change) instead of a second
+    // repaint path, so `painted` comes back true exactly when the composite has to fire. It asks with
+    // this seam's OWN generation, so a frame polled while `prism_tree_run` is up can't consume a change
+    // the running loop still has to draw (01M28T85G RISK 10/11).
+    const painted = gateBegin(tree, &tree.gate.?, tree.area, false);
+    if (painted) cellPaint(tree);
     if (out_painted) |op| op.* = @intFromBool(painted);
     return PRISM_OK;
 }
@@ -1692,13 +1660,14 @@ comptime {
     );
 }
 
-/// Apply a VALIDATED options struct to `tree`. Order: the preset, then the caller's palette, then the
-/// caller's box metrics, then the DPI rescale, then the face.
-fn applyPixelConfig(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) void {
+/// Build the `PixelSession` configuration a VALIDATED options struct asks for. Order: the preset, then
+/// the caller's palette, then the caller's box metrics, then (in the session) the DPI rescale, then the
+/// face.
+fn pixelConfigOf(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) prism.PixelSession.Config {
     var t, var pt = resolveThemes(v.tag);
+    var cfg = prism.PixelSession.Config{ .theme = t, .overlay = &tree.overlay, .dpi = o.dpi };
     if (o.flags & PRISM_PIXEL_OPT_COLORS != 0) {
-        tree.px_palette = o.colors;
-        pt.palette = &tree.px_palette;
+        cfg.palette = o.colors; // the session keeps the eight values `PixelTheme.palette` points at
         inline for (@typeInfo(prism.ColorToken).@"enum".fields, 0..) |f, i| {
             @field(pt, f.name) = o.colors[i]; // the `.default` half + the surface clear
             @field(t, f.name) = role_cell[i]; // the token -> palette-slot remap (see above)
@@ -1722,51 +1691,24 @@ fn applyPixelConfig(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) void
             // would be a request nothing here can honor. It keeps its default.
         };
     }
-    if (o.dpi != 0 and o.dpi != prism.PixelMetrics.reference_dpi) t.pixel = t.pixel.?.scaledFor(o.dpi);
-
     // `scaledBitmapMetrics` takes its base COMPTIME (it monomorphizes `textWidth` on the scaled cell
     // width), so the face selection is a switch over two comptime constants, not a runtime value fed in.
-    tree.px_metrics = switch (v.face) {
+    cfg.metrics = switch (v.face) {
         .font_8x16 => prism.pixel_surface.scaledBitmapMetrics(prism.pixel_surface.font8x16_metrics, o.font_scale),
         .font_8x8 => prism.pixel_surface.scaledBitmapMetrics(prism.pixel_surface.font8x8_metrics, o.font_scale),
     };
-    tree.px_theme = t;
-    tree.px_ptheme = pt;
+    cfg.theme = t;
+    cfg.ptheme = pt;
+    return cfg;
 }
 
-/// Build the `PixelSurface` value over the tree's own buffer. Rebuilt per call rather than stored,
-/// because it carries a `*const PixelTheme` back into the tree (`px_ptheme`) and a stored copy would
-/// duplicate the theme every host would then have to keep in sync.
-fn pxSurfaceOf(tree: *Tree) prism.pixel_surface.PixelSurface {
-    return .{
-        .pixels = tree.px_pixels,
-        .width = tree.px_w,
-        .height = tree.px_h,
-        .pitch = tree.px_w,
-        .theme = &tree.px_ptheme,
-        .metrics = tree.px_metrics,
-    };
-}
-
-/// Paint the arranged tree into `tree.px_pixels`. The caller has already measured/arranged (either the
-/// full `_layout_px` pass or `Scheduler.frame`'s incremental one).
-fn pxPaint(tree: *Tree) void {
-    var ps = pxSurfaceOf(tree);
-    // Clear to the theme background FIRST: a native present repaints only the widgets it draws, so any
-    // pixel no node paints would otherwise retain the previous frame (the stale-layer ghost —
-    // `prism_windowed.zig`'s `presentNative` step 0, found on metal).
-    @memset(ps.pixels, tree.px_ptheme.bg);
-    var adapter = prism.pixel_surface.CellAdapter{ .ps = &ps, .surface = tree.px_cells.? };
-    prism.pixel_surface.paintSurface(tree.px_root.?, &ps, &tree.px_theme, &adapter);
-    // Composite the overlay stack OVER the freshly-painted base tree — the same "main tree, then
-    // overlays on top" order the cell seam uses (§9a), through `OverlayLayer.paintPixels` (the pixel twin
-    // of the `render` that seam calls). Each entry is opted into the native branch here rather than at
-    // layout time: an entry may be pushed BETWEEN layouts, and `setNativePaintAll` is idempotent.
-    // Unconditional, like the cell seam's — every caller of this function has already decided to repaint.
-    var i: usize = 0;
-    while (i < tree.overlay.count) : (i += 1) prism.setNativePaintAll(tree.overlay.entries[i].control);
-    _ = tree.overlay.changedSince(&tree.px_overlay_seen);
-    tree.overlay.paintPixels(&ps, &tree.px_theme, &adapter, tree.px_scheduler.?.ctx);
+/// One pixel-seam frame on the session. A running `prism_tree_run` loop owns the overlay's bounds (see
+/// `gateBegin`), so they are put back when the tree is running.
+fn pxFrame(tree: *Tree, sess: *prism.PixelSession) prism.PixelSession.FrameResult {
+    const live = tree.overlay.bounds;
+    const r = sess.frame(0);
+    if (tree.running) tree.overlay.bounds = live;
+    return r;
 }
 
 /// Measure + arrange `root` at `w × h` PIXELS and paint it into a tree-owned truecolor surface.
@@ -1804,54 +1746,25 @@ pub export fn prism_tree_layout_px_opts(
     if (node.tree != tree) return PRISM_ERR_ARG;
     if (w == 0 or h == 0) return PRISM_ERR_ARG;
     const checked = validatePixelOptions(opts) orelse return PRISM_ERR_ARG;
-    applyPixelConfig(tree, opts, checked);
+    // Stage the new session BEFORE releasing the old one, so an OOM leaves the tree with the surface the
+    // caller already holds a borrow on rather than a freed one (`replaceBuf`'s rule, §3).
+    const sess = prism.PixelSession.init(tree.galloc, node.control(), pixelConfigOf(tree, opts, checked)) catch return PRISM_ERR_OOM;
+    sess.resize(w, h, opts.dpi) catch {
+        sess.deinit();
+        return PRISM_ERR_OOM;
+    };
     // A relayout DROPS the routed hover (§9d): every rect just moved, and this seam keeps no pointer
     // POSITION to re-resolve against, so the alternative is a `hovered` flag claiming a control is under
-    // a pointer that may now be over something else. The host's next move re-establishes it. The FLAG is
-    // cleared, not merely the pointer — a stale `hovered = true` would otherwise survive on a control
-    // nothing points at and show up in the semantic projection as a lie.
-    if (tree.px_hover) |p| p.sem_state.hovered = false;
-    tree.px_hover = null;
-    tree.px_hover_handle = null;
-
-    const npix = @as(usize, w) * @as(usize, h);
-    if (tree.px_pixels.len != npix) {
-        // Stage the new buffer BEFORE releasing the old one, so an OOM leaves the tree with the surface
-        // the caller already holds a borrow on rather than a freed one (`replaceBuf`'s rule, §3).
-        const fresh = tree.galloc.alloc(u32, npix) catch return PRISM_ERR_OOM;
-        if (tree.px_pixels.len > 0) tree.galloc.free(tree.px_pixels);
-        tree.px_pixels = fresh;
-    }
-    tree.px_w = w;
-    tree.px_h = h;
-
-    // The CellAdapter's cell grid tiles the pixel surface at the present font's cell size; `init` does
-    // that sizing (ceiling division) from the surface itself, so it is rebuilt whenever the size moves.
-    var ps = pxSurfaceOf(tree);
-    if (tree.px_cells) |*s| s.deinit(tree.galloc);
-    tree.px_cells = null;
-    const adapter = prism.pixel_surface.CellAdapter.init(tree.galloc, &ps) catch return PRISM_ERR_OOM;
-    @memset(adapter.surface.cells, .{}); // stays blank — see the section comment
-    tree.px_cells = adapter.surface;
-
-    // Opt the whole tree into the native-paint branch, then lay out on the PIXEL context.
-    prism.setNativePaintAll(node.control());
-    tree.px_root = node.control();
-    tree.px_scheduler = prism.Scheduler.init(node.control());
-    tree.px_scheduler.?.ctx = prism.pixel_surface.layoutContextNative(
-        tree.px_metrics, // the SAME face `pxSurfaceOf` draws with — measure and paint must agree
-        &tree.px_theme.pixel.?,
-    );
-    tree.px_scheduler.?.invalidateAll();
-    tree.px_area = .{ .x = 0, .y = 0, .w = w, .h = h };
-    // Publish the surface a control that OPENS an entry sizes and clamps against (`ContextMenu.rectFor`,
-    // the Repl's popup) — in PIXELS here, the unit this projection lays out in (§9b). A running
-    // `prism_tree_run` loop publishes its own every frame and must not be overwritten (01M28T85G RISK 10).
-    if (!tree.running) tree.overlay.bounds = .{ .w = w, .h = h };
-    // `frameLayout`, not `frame`: the dirty measure/arrange passes with NO cell render, because
-    // `paintSurface` below is this projection's only rasterizer (`Scheduler.frameLayout`'s doc comment).
-    _ = tree.px_scheduler.?.frameLayout(tree.px_area);
-    pxPaint(tree);
+    // a pointer that may now be over something else. The host's next move re-establishes it. The old
+    // session clears the FLAG, not merely the pointer, as it goes — a stale `hovered = true` would
+    // otherwise survive on a control nothing points at and show up in the semantic projection as a lie.
+    if (tree.px) |old| old.deinit();
+    tree.px = sess;
+    tree.hover_handle = null;
+    // The session opts the whole tree into the native-paint branch, publishes the surface the overlay
+    // sizes and clamps against (in PIXELS here, the unit this projection lays out in, §9b) and paints in
+    // full: a new session is a forced frame.
+    _ = pxFrame(tree, sess);
     return PRISM_OK;
 }
 
@@ -1861,18 +1774,16 @@ pub export fn prism_tree_layout_px_opts(
 /// anything repainted. `PRISM_ERR_STATE` before the first `_layout_px`.
 pub export fn prism_tree_frame_px(t: ?*PrismTree, out_painted: ?*u8) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
-    if (tree.px_scheduler == null or tree.px_cells == null or tree.px_root == null) return PRISM_ERR_STATE;
+    const sess = tree.px orelse return PRISM_ERR_STATE;
     // Same re-entrancy reasoning as `prism_tree_frame`: no control's measure/arrange/render invokes a C
     // callback, so this needs no `in_callback` bracket (and a callback MAY repaint its own tree — item 5
     // withholds only `destroy`/`run`).
     //
     // An overlay change does not dirty the ROOT (an entry is a root of its own), so left alone a popup
     // opened since the last frame would never be drawn and a closed one never erased — exactly the case
-    // `prism_tree_frame` forces `invalidateAll` for. Folding it into the SAME incremental contract keeps
-    // one repaint path instead of two; the seam asks with its OWN generation (§9a's per-consumer rule).
-    if (tree.overlay.changedSince(&tree.px_overlay_seen)) tree.px_scheduler.?.invalidateAll();
-    const painted = tree.px_scheduler.?.frameLayout(tree.px_area);
-    if (painted) pxPaint(tree);
+    // `prism_tree_frame` needs the gate for. The session's gate folds it into the SAME incremental
+    // contract, asking with the seam's OWN generation (§9a's per-consumer rule).
+    const painted = pxFrame(tree, sess) == .painted;
     if (out_painted) |op| op.* = @intFromBool(painted);
     return PRISM_OK;
 }
@@ -1897,11 +1808,11 @@ pub export fn prism_tree_pixels(
     const ow = out_w orelse return PRISM_ERR_NULL;
     const oh = out_h orelse return PRISM_ERR_NULL;
     const opitch = out_pitch orelse return PRISM_ERR_NULL;
-    if (tree.px_pixels.len == 0) return PRISM_ERR_STATE;
-    op.* = tree.px_pixels.ptr;
-    ow.* = tree.px_w;
-    oh.* = tree.px_h;
-    opitch.* = tree.px_w;
+    const sess = tree.px orelse return PRISM_ERR_STATE;
+    op.* = sess.pixels().ptr;
+    ow.* = sess.w;
+    oh.* = sess.h;
+    opitch.* = sess.w;
     return PRISM_OK;
 }
 
@@ -1927,13 +1838,9 @@ pub export fn prism_tree_pointer(
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
     const out = out_hit orelse return PRISM_ERR_NULL;
     if (n > 0 and caps == null) return PRISM_ERR_NULL;
-    const root = tree.px_root orelse return PRISM_ERR_STATE;
-    const cs = capSetOf(caps, n);
-    if (tree.overlay.pointerDown(x, y, cs)) |hit| {
-        out.* = controlToHandle(tree, hit);
-        return PRISM_OK;
-    }
-    const hit = prism.pointerDown(root, x, y, cs) orelse {
+    const sess = tree.px orelse return PRISM_ERR_STATE;
+    // The session's immediate cap-checked route: overlays top-down, then the root.
+    const hit = sess.click(x, y, capSetOf(caps, n)) orelse {
         out.* = null;
         return PRISM_OK;
     };
@@ -1978,18 +1885,16 @@ pub export fn prism_tree_pointer_move(
     out_changed: ?*u8,
 ) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
-    const root = tree.px_root orelse return PRISM_ERR_STATE;
-    const prev = tree.px_hover;
-    const hit = tree.overlay.pointerMove(root, x, y, prev);
-    const changed = hit != prev;
+    const sess = tree.px orelse return PRISM_ERR_STATE;
+    const moved = sess.pointer(.{ .move = .{ .x = x, .y = y } });
+    const changed = moved.hover_changed;
     if (changed) {
-        tree.px_hover = hit;
         // Resolve the handle ONLY on a transition — the scan is `controlToHandle`'s linear walk of
         // `node_list`, and a move stream's common case is no transition at all (§9a's "not hot" claim
         // about that scan is what this preserves now that a pointer event can arrive per mouse message).
-        tree.px_hover_handle = if (hit) |h| controlToHandle(tree, h) else null;
+        tree.hover_handle = if (moved.hit) |h| controlToHandle(tree, h) else null;
     }
-    if (out_hit) |oh| oh.* = tree.px_hover_handle;
+    if (out_hit) |oh| oh.* = tree.hover_handle;
     if (out_changed) |oc| oc.* = @intFromBool(changed);
     return PRISM_OK;
 }

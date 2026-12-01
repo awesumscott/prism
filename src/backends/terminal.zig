@@ -112,14 +112,13 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
     defer front.deinit(alloc);
     defer back.deinit(alloc);
     var force_full = true;
-    var sched = prism.Scheduler.init(root);
+    // The frame half every loop shares: this loop's scheduler, the overlay layer and ITS OWN view of the
+    // layer's generation (never a flag another consumer of the layer can clear first).
+    var gate = prism.FrameGate.init(root, opts.overlay);
     // The last size we laid out for — compare against THIS so a change is caught no matter where it was
     // applied (the POSIX poll at the top, or a Windows resize record in readByte at the bottom).
     var last_w = term.w;
     var last_h = term.h;
-    // This loop's own view of the overlay's generation (`OverlayLayer.changedSince`) — never a flag it
-    // shares with another consumer of the same layer.
-    var overlay_seen: u32 = 0;
     const host_hook: ?prism.HostKeyHook = if (opts.on_key) |f| .{ .f = f, .ctx = opts.key_ctx } else null;
 
     while (true) {
@@ -137,28 +136,22 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
             back = try prism.Surface.init(alloc, term.w, term.h);
             last_w = term.w;
             last_h = term.h;
-            sched.invalidateAll(); // resize ⇒ full relayout next frame
             force_full = true;
         }
 
-        // 01M28K3PP: an overlay change since the last frame does NOT dirty the main tree (an entry isn't
-        // one of `root`'s children), so left alone it would leave STALE overlay pixels in `back` (open:
-        // never painted; close: never erased; a moved highlight: never redrawn) — fold it into the SAME
-        // dirty-frame contract instead of a second repaint path, as `cabi.zig`'s `prism_tree_frame` does
-        // for the headless seam. The loop also publishes its live size as the layer's bounds (RISK 10).
-        if (opts.overlay) |layer| {
-            layer.bounds = .{ .w = term.w, .h = term.h };
-            if (layer.changedSince(&overlay_seen)) sched.invalidateAll();
+        // The gate publishes the live size as the overlay's bounds, folds an overlay change (01M28K3PP: an
+        // entry is not one of `root`'s children, so it does not dirty the tree) and `force_full` (a resize
+        // or the first frame ⇒ full relayout) into `invalidateAll`, and runs the dirty passes. An idle
+        // tick paints nothing and we skip the diff + present entirely.
+        const area = prism.Rect{ .x = 0, .y = 0, .w = term.w, .h = term.h };
+        const painted = gate.begin(area, force_full);
+        if (painted) {
+            @memset(back.cells, .{});
+            root.render(&back);
+            // Composite the overlay stack over the freshly-rendered base — the SAME "main tree, then
+            // overlays on top" order `OverlayLayer.render`'s own doc comment mandates.
+            if (opts.overlay) |layer| layer.render(&back, gate.sched.ctx);
         }
-
-        // The scheduler renders into `back` only if something's dirty; an idle tick paints nothing and
-        // we skip the diff + present entirely (no per-tick relayout when the UI is quiescent).
-        const painted = sched.frame(&back, .{ .x = 0, .y = 0, .w = term.w, .h = term.h });
-        // Composite the overlay stack (if any) over the freshly-rendered base — the SAME "main tree,
-        // then overlays on top" order `OverlayLayer.render`'s own doc comment mandates, and only when
-        // `back` was actually just (re)rendered (a `force_full`-without-`painted` present below reuses
-        // whatever `back` already held from the LAST successful frame, overlay pixels included).
-        if (painted) if (opts.overlay) |layer| layer.render(&back, sched.ctx);
         if (painted or force_full) {
             if (force_full) {
                 term.present("\x1b[2J");

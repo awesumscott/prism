@@ -10,6 +10,23 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **`FrameGate` + `PixelSession`: one stepped pixel host core** (01M8QEP49). `FrameGate` (`scheduling/
+  frame_gate.zig`, `prism.FrameGate`) is the frame half every loop shares: `begin(bounds, force)` publishes
+  the surface as the overlay's bounds, folds an overlay change or a forced repaint into `invalidateAll`,
+  runs the dirty passes and says whether to rasterize. The hosted terminal loop, `runEnixTerminal` and the
+  C ABI cell seam (`prism_tree_layout`/`_frame`) now compose it instead of four hand-copied sequences.
+  `PixelSession` (`render/pixel_session.zig`, `prism.PixelSession`) owns the pixel buffer, cell grid, gate,
+  themes, face, hover/press targets and host focus behind `resize`, `frame(now) -> idle|painted|quit`,
+  `pixels`, `pointer` (move/down/up/leave; the click is a gesture: `down` records the target and focuses a
+  ring member, `up` over the same target runs `click`), `click`, `key`, `hostFocus` and `setPolicy`. Both
+  looks live in it (native pixel paint; cell render flushed through `CellAdapter`), chosen by
+  `BackendPolicy.resolve(theme)` and switchable at runtime; in the cell look it divides pointer pixels
+  into cells itself. `FocusRing.focus(*Control) bool`. The C ABI pixel seam (`prism_tree_layout_px(_opts)`,
+  `_frame_px`, `_pixels`, `_pointer`, `_pointer_move`) is now this session: no `px_*` field is left on
+  `Tree`; no ABI or header change (`cabi-check` clean). Proofs: painted vs idle, overlay generation, two
+  looks differ and the cell look equals `renderToPixelSurface`, cell-look pointer, click gesture, focus on
+  click, quit-in-tick, each sabotage-checked.
+
 - **wasm targets: clear terminal-backend error, `zig build -Dtarget=wasm32-wasi` path** (01M8NEWYS).
   `prism_terminal` now `@compileError`s on wasi/emscripten/wasm freestanding naming the target and
   pointing at the `prism` module (previously failed in `term_posix` termios); `prism_app` reaches it

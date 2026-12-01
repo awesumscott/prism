@@ -33,6 +33,24 @@ pub const FocusRing = struct {
         self.items[self.idx].focused = true;
         self.items[self.idx].invalidate(.visual);
     }
+    /// Focus `c` if it is a ring member (repainting the control losing and the one gaining the cue).
+    /// False, and nothing changed, when it is not a member.
+    pub fn focus(self: *FocusRing, c: *Control) bool {
+        for (self.items, 0..) |it, i| {
+            if (it != c) continue;
+            if (i != self.idx) {
+                if (self.idx < self.items.len) {
+                    self.items[self.idx].focused = false;
+                    self.items[self.idx].invalidate(.visual);
+                }
+                self.idx = i;
+            }
+            c.focused = true;
+            c.invalidate(.visual);
+            return true;
+        }
+        return false;
+    }
     /// Clear the focus cue on the current item — the step BEFORE an external rebuild replaces the
     /// ring's controls (a page switch, a scene rebuild). Without it the old item keeps a stale
     /// `focused` flag into the next projection/paint. (The unlight/relight pair replaces the
@@ -104,6 +122,19 @@ test "FocusRing: tab cycles focus + routes other keys to the focused control" {
     try testing.expect(b.control.focused);
     try testing.expect(ring.handleKey(0x19)); // Shift-Tab → back to a (wraps)
     try testing.expect(a.control.focused);
+}
+
+test "FocusRing.focus: a member takes focus, a non-member changes nothing" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var out = TextBlock.init("out");
+    const items = [_]*Control{ &a.control, &b.control };
+    var ring = FocusRing.init(&items);
+    try testing.expect(ring.focus(&b.control));
+    try testing.expect(b.control.focused and !a.control.focused);
+    try testing.expect(ring.focused().? == &b.control);
+    try testing.expect(!ring.focus(&out.control));
+    try testing.expect(ring.focused().? == &b.control and b.control.focused and !out.control.focused);
 }
 
 test "FocusRing: Tab/Shift-Tab on an EMPTY ring is NOT consumed (nothing to move focus to)" {

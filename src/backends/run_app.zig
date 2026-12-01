@@ -304,18 +304,17 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
     // rate the outer loop turns. `et_opts.force_full` (caller-owned, see `EnixTerminal.force_full`'s
     // doc) is the override: set true initially (by the caller) and again by BUG-3's repaint seam, it
     // forces a full paint EVEN WHEN the scheduler is otherwise idle — which means it must also force the
-    // scheduler to actually render `back` first (see the `invalidateAll` call in the loop below,
+    // scheduler to actually render `back` first (see the `gate.begin` force in the loop below,
     // review batch 2 / 01M0VHVAT): `presentDiff` assumes `back` already holds a freshly rendered frame,
-    // an assumption only the dirty-gated `sched.frame` normally guarantees.
-    var sched = prism.Scheduler.init(root);
+    // an assumption only the dirty-gated frame gate normally guarantees.
+    var gate = prism.FrameGate.init(root, opts.overlay);
     const area = prism.Rect{ .x = 0, .y = 0, .w = et_opts.back.w, .h = et_opts.back.h };
     var idle_reads: u32 = 0;
-    var overlay_seen: u32 = 0;
 
     while (true) {
         if (opts.on_tick) |tick| tick(opts.tick_ctx);
         // RISK-1 (review batch 2, 01M0VHVAT): `presentDiff` requires `back` to already hold a fully
-        // rendered frame (enix_term.zig's own doc on `presentDiff`) — but `sched.frame` only
+        // rendered frame (enix_term.zig's own doc on `presentDiff`) — but the gate only
         // memsets+renders `back` when the tree is DIRTY; on an idle frame it returns false and leaves
         // `back` holding whatever the PREVIOUS swap left there. A `force_full` re-arm (BUG-3's repaint
         // seam) with the tree otherwise clean would then call `presentDiff` anyway (the `or` below) with
@@ -325,23 +324,20 @@ fn runEnixTerminal(root: *prism.Control, opts: Options) !void {
         // before `presentDiff` reads it. On the already-dirty path this is a no-op-ish extra dirty-flag
         // walk (the tree's already flagged); the cost lands only on the force_full-while-idle case this
         // fix targets.
-        // 01M28K3PP: an overlay change since the last frame does NOT dirty `root` (an entry isn't one of
-        // its children), so left alone it would leave STALE overlay pixels in `back` — fold it into the
-        // SAME force_full-style "make sched.frame actually repaint" contract above, as the C ABI
-        // headless seam does (`cabi.zig`'s `prism_tree_frame`). This loop reads the layer's generation
-        // with its OWN `overlay_seen` (never a bit another consumer can clear first — 01M28T85G RISK 10)
-        // and publishes its surface size as the layer's bounds.
-        if (opts.overlay) |layer| {
-            layer.bounds = .{ .w = area.w, .h = area.h };
-            if (layer.changedSince(&overlay_seen)) sched.invalidateAll();
+        // The gate (`prism.FrameGate`) is the frame half every loop shares: it publishes the surface size
+        // as the overlay's bounds, folds an overlay change (01M28K3PP: an entry is not one of `root`'s
+        // children, so it does not dirty the tree — this loop reads the layer's generation with its OWN
+        // `overlay_seen`, RISK 10) and `force_full` (see the RISK-1 note above) into `invalidateAll`, and
+        // runs the dirty passes.
+        const dirty = gate.begin(area, et_opts.force_full.*);
+        if (dirty) {
+            @memset(et_opts.back.cells, .{});
+            root.render(et_opts.back);
+            // Composite the overlay stack over the freshly-rendered base — the SAME "main tree, then
+            // overlays on top" order `OverlayLayer.render`'s doc comment mandates — only when `back` was
+            // actually just (re)rendered; an idle frame's `back` already carries last frame's composite.
+            if (opts.overlay) |layer| layer.render(et_opts.back, gate.sched.ctx);
         }
-        if (et_opts.force_full.*) sched.invalidateAll();
-        const dirty = sched.frame(et_opts.back, area);
-        // Composite the overlay stack over the freshly-rendered base — the SAME "main tree, then
-        // overlays on top" order `OverlayLayer.render`'s doc comment mandates — only when `back` was
-        // actually just (re)rendered (`dirty`); an idle frame's `back` already carries last frame's
-        // composite, nothing to redo.
-        if (dirty) if (opts.overlay) |layer| layer.render(et_opts.back, sched.ctx);
         if (dirty or et_opts.force_full.*) et.presentDiff(et_opts.io, et_opts.front, et_opts.back, et_opts.force_full);
 
         switch (et_opts.io.readByte(et_opts.io.ctx)) {
@@ -702,6 +698,27 @@ test "renderToPixelSurface: cell render rasterizes into a truecolor pixel buffer
         }
     }
     try testing.expect(any_border);
+}
+
+test "renderToPixelSurface: PixelSession's cell look is byte-identical to it for the same tree" {
+    const a = try buildSmallTree(testing.allocator);
+    defer destroySmallTree(testing.allocator, a);
+    const b = try buildSmallTree(testing.allocator);
+    defer destroySmallTree(testing.allocator, b);
+    prism.glyphs.force(.unicode);
+    defer prism.glyphs.mode = .auto;
+    var want = try renderToPixelSurface(testing.allocator, a, 10, 3);
+    defer want.deinit(testing.allocator);
+    const psx = prism.pixel_surface;
+    const sess = try prism.PixelSession.init(testing.allocator, b, .{
+        .theme = prism.theme.default, // a cell theme: the policy resolves the cell look
+        .ptheme = psx.default_pixel_theme,
+        .metrics = psx.font8x8_metrics,
+    });
+    defer sess.deinit();
+    try sess.resize(80, 24, 0);
+    try testing.expectEqual(prism.PixelSession.FrameResult.painted, sess.frame(0));
+    try testing.expectEqualSlices(u32, want.pixels, sess.pixels());
 }
 
 test "semantic mode projects the tree under a cap-set (smoke)" {
