@@ -20,8 +20,6 @@
   The hands-on list at the end of accessibility-web.md, each item recorded seen / not seen (fits beside 01M8QEP4E). Two items decide a named…
 - [?] `01M8QSBZJ` Which shell does prism's first desktop window host use: SDL3 (an opt-in C dependency) or no C at all (X11 wire protocol in Zig first, then AppKit, Wayland last)? #prism #scott-decision
   Raised by the desktop-host design (desktop-host.md, commit 5427b6f).
-- [?] `01M8QSBZK` Which platform does the desktop host prove first, and is a Mac available for the macOS half? #prism #scott-decision
-  Raised by the desktop-host design (desktop-host.md, commit 5427b6f).
 
 ## prism C ABI + C# bindings — author prism programs from C# over a shared library built from the Zig tree  (01M8QEP47)
 Design: c-abi.md; contract: include/prism_c.h. Slice 1 = five controls end to end (TextBlock, Button, Checkbox, StackPanel, Border) + four…

@@ -171,3 +171,6 @@
 {"op":"setState","id":"01M8QEP4D7BMEBCBNWP9PDDJRG","state":"done","ts":1796101001013}
 {"op":"setState","id":"01M8QSBE5F8J71KCZRWQCMQENC","state":"done","ts":1796101461980}
 {"op":"setState","id":"01M8QSBE6ZP53KP8F4NYBH1MF2","state":"done","ts":1796102041247}
+{"op":"appendBody","id":"01M8QSBZKYHZ9SBBH78W2HB1QB","text":"RULED (Scott, 2026-12-01): no Mac available now. Linux is proven first (WSLg X11 + Wayland here, Xvfb for the gate); Windows through the same shell if the first-shell decision allows it. The macOS half of the hands-on validation (01M8QSBEB) is deferred until a Mac is available — do not attempt it, and do not block the Linux/Windows items on it.","ts":1796103975784}
+{"op":"setRuling","id":"01M8QSBZKYHZ9SBBH78W2HB1QB","by":"scott","cites":[],"ts":1796103975792}
+{"op":"setState","id":"01M8QSBZKYHZ9SBBH78W2HB1QB","state":"done","ts":1796103975797}
