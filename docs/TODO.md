@@ -8,8 +8,6 @@
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
-- [ ] `01M8QEP4AV` prism: the tick carries frame time — `on_tick(ctx, Tick)` with an opaque monotonic `Instant`, on every host (terminal, freestanding terminal, win32, session), call sites migrated #prism
-  Design: rendering-projections.md "Pixel hosts" item 3 (lands with 01M8NKCEJ). Raised by 01M8NEY91 brief item 8.
 - [ ] `01M8QEP4BQ` prism: the browser host, Zig half — `prism_web` module (web_core.zig + web.zig exports), `runApp`'s wasm arm with `Mode.window` as the target default, a web_demo example built for wasm32-freestanding and wasm32-wasi (reactor), and a `check-web` gate leg #prism #wasm
   Design: rendering-projections.md "Pixel hosts" item 8 (lands with 01M8NKCEJ). Raised by 01M8NEY91.
 - [ ] `01M8QEP4C` prism: the browser host, page half — prism_web.js (DOM-free core + DOM layer), the example page, and a Node harness that asserts on the built .wasm of both OS tags as a prism-gate leg #prism #wasm
