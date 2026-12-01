@@ -115,18 +115,24 @@ per-instance hooks on `Control`.**
    offset, a split ratio) is unchecked, as its keys already are. The click stays the one route through
    `invokeAction`.
 
-7. **What the controls do.**
+7. **What the controls do** `[built]` (01M8QSBE2).
    - `ScrollViewer`: `on_wheel` scrolls by lines times `line_h`, by pixels in the native look, by the
-     viewport less one line per page; the gutter thumb becomes draggable through `on_pointer_event`.
-   - `List`, `TableView`, `TreeView` (native look): `on_wheel` moves `scroll_top` by rows and never the
-     selection. Cursor-follow runs when the selection moves, not on every arrange (`List.arrangeFn`
-     re-follows today, which would snap a wheeled view back). In the cell look a List has no window of its
-     own and declines, so the enclosing ScrollViewer scrolls.
-   - `TextArea`, `Console`: `on_wheel` moves the scrollback by lines through the same anchor PgUp uses.
-   - `Slider`, `ScrollBar`: `down` sets the value from the position, `move` drags it.
-   - `SplitView`: its three public pointer methods become its `on_pointer_event`.
+     viewport less one line per page; the gutter becomes draggable through `on_pointer_event` in both looks
+     (a press on the thumb grabs it where it was pressed, one on the track takes it by its middle, the end
+     arrows step a line).
+   - `List`, `TableView`, `TreeView`: `on_wheel` moves `scroll_top` by rows and never the selection.
+     `TableView` and `TreeView` own a row window in the cell look too and wheel in both looks. Cursor-follow
+     runs when the selection or the viewport changed (`scroll_cursor.Follow`: the move itself, the first
+     layout, a resize, a bound signal), not on every arrange, which would snap a wheeled view back. In the
+     cell look a List has no window of its own and declines, so the enclosing ScrollViewer scrolls.
+   - `TextArea` (the `follow_tail` log; the editor face declines), `Console`: `on_wheel` moves the scrollback
+     by lines through the same anchor PgUp uses (`TextArea.scrollLines`, `Console.scrollUp`/`scrollDown`).
+   - `Slider`, `ScrollBar`: `down` sets the value from the position (a ScrollBar's arrows step), `move` drags
+     it. A control that offers `set_value` in its `actions` needs that cap held (`Control.verbHeld`); one
+     that does not offer it has nothing to gate.
+   - `SplitView`: its three public pointer methods became its `on_pointer_event` and left the public API.
    - `Image`: none built in. A program sets the hooks on its instance and maps a local point to a source
-     pixel with `Image.sourcePoint` (the inverse of the centred integer-scale blit).
+     pixel with `Image.sourcePoint` (the inverse of the centred integer-scale blit; null in the letterbox).
 
 8. **Crossing each host.**
    - *`PixelSession`* `[built]` (01M8QSBE0). `pointer` takes `PointerInput` in signed surface pixels and divides into cells in the

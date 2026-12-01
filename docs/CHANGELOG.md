@@ -10,6 +10,24 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **Controls take the wheel and the drag** (01M8QSBE2, `pointer-model.md` item 7). `ScrollViewer.on_wheel`
+  scrolls by `line_h` per line (one notch is three lines in the cell and the native look), by pixels in the
+  native look, by the viewport less a line per page, and declines at its limit; its gutter drags in both
+  looks through `on_pointer_event` (thumb grab, a press on the track takes the thumb by its middle, the end
+  arrows step a line), the thumb's proportions now one `thumbMetrics` shared by both paints and the hook.
+  `List` (native look), `TableView` and `TreeView` (both looks) wheel `scroll_top` by rows and never the
+  selection; cursor-follow runs through `scroll_cursor.Follow` when the selection or the viewport changed, no
+  longer on every arrange, so a wheeled view stays put (a cell-look `List` has no window and declines, so the
+  enclosing `ScrollViewer` scrolls). `TextArea` (`follow_tail`) wheels through the paged anchor
+  (`scrollLines`, re-pinning at the tail), `Console` through `scrollUp`/`scrollDown`. `Slider` and
+  `ScrollBar` take a primary press (the value from the position, a ScrollBar's arrows step) and drag it
+  wherever the pointer goes; a control that offers `set_value` needs that cap held (`Control.verbHeld`).
+  `SplitView`'s `onPointerDown/Move/Up` left the public API and became its `on_pointer_event`.
+  `Image.sourcePoint(x, y) ?Image.Point` is the inverse of the centred integer-scale blit, null in the
+  letterbox. Proofs: each notch/limit/drag/cap case above, a wheeled `List` keeping its view across an
+  arrange pass (red when the arrange follows again), a cell `List` in a `ScrollViewer` through the router,
+  and a wheeled `ScrollViewer`'s native pixels differing from an unwheeled one's.
+
 - **`PointerRouter`: pointer events to a control, capture, a wheel with its unit; `PixelSession.pointer` on
   it** (01M8QSBE0, `pointer-model.md` items 2-6 and the `PixelSession` bullet of 8). `input/pointer.zig`:
   `PointerEvent { phase: enter|move|down|up|leave, x, y, button, buttons, mods, synthetic }` (signed, relative

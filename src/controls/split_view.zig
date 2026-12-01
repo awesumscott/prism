@@ -11,16 +11,15 @@
 //! **Keys**: Left/Right (horizontal) or Up/Down (vertical) nudge the ratio by `step` (default 0.05)
 //! and invalidate at `.arrange`.
 //!
-//! **Pointer drag**: call `onPointerDown(x, y)` on every pointer-down event; it returns `true` if
-//! the point lands on the divider cell and enters drag mode. While dragging, call `onPointerMove(x, y)`
-//! to update the ratio in real time; call `onPointerUp()` to end the drag. The host (compositor /
-//! backend) drives these — `SplitView` just manages the drag state and calls `setRatio`.
+//! **Pointer drag**: its `on_pointer_event` takes a primary press on the divider (capture), follows the
+//! pointer along the main axis through `setRatio` (clamped to `min_ratio`), and ends on the release.
 //!
 //! **Composite layout** — `widget = null`, both children always in `children()`.
 //! **role = .group**. Divider is drawn with `theme.color(.border)`.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const pointer = @import("../input/pointer.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -77,6 +76,7 @@ pub const SplitView = struct {
                 .vtable = &vtable,
                 .role = .group,
                 .on_key = onKey,
+                .on_pointer_event = onPointer,
             },
             .first = first,
             .second = second,
@@ -92,62 +92,43 @@ pub const SplitView = struct {
         self.control.invalidate(.arrange);
     }
 
-    /// Hit-test a pointer-down at `(x, y)` (absolute screen coordinates). Returns `true` and enters
-    /// drag mode if the point lands exactly on the 1-cell divider; returns `false` (and stays idle)
-    /// if the point misses the divider. Requires a completed `arrange` pass (so `control.rect` is set).
-    pub fn onPointerDown(self: *SplitView, x: u16, y: u16) bool {
+    /// The pointer on the divider (`Control.on_pointer_event`; `x`, `y` count from the split's own origin).
+    /// A primary `down` on the sash (`divider` units wide on the main axis; a `divider == 0` split has an
+    /// empty sash and is never draggable) takes capture and starts a drag. Each `move` then sets the ratio
+    /// from the pointer's position along the main axis over the pool (extent less the divider), wherever the
+    /// pointer is, through `setRatio`, which clamps to the minimum pane sizes; a relayout in between does not
+    /// end it. The `up` (a synthetic one when the gesture was taken away) ends it.
+    fn onPointer(c: *Control, ev: pointer.PointerEvent, caps: core.CapSet) bool {
+        _ = caps; // a split ratio is view state, as its keys already are
+        const self: *SplitView = @fieldParentPtr("control", c);
         const r = self.control.rect;
-        if (!r.contains(x, y)) return false;
-        // The sash occupies [div, div+divider) on the main axis; a `divider == 0` split has an EMPTY
-        // sash range so it is never draggable (adjacent panes). divider == 1 reduces to `== div` (unchanged).
-        const on_divider = switch (self.orientation) {
-            .horizontal => blk: {
-                const first_w = firstExtent(r.w, self.clampRatio(self.ratio), self.divider);
-                const div_x = r.x +| first_w;
-                break :blk x >= div_x and x < div_x +| self.divider;
+        switch (ev.phase) {
+            .down => {
+                if (ev.button != .primary) return false;
+                if (ev.x < 0 or ev.y < 0 or ev.x >= r.w or ev.y >= r.h) return false;
+                const ext = if (self.orientation == .horizontal) r.w else r.h;
+                const first = firstExtent(ext, self.clampRatio(self.ratio), self.divider);
+                const at: i32 = if (self.orientation == .horizontal) ev.x else ev.y;
+                if (at < first or at >= @as(i32, first) + self.divider) return false;
+                self.drag_active = true;
+                return true;
             },
-            .vertical => blk: {
-                const first_h = firstExtent(r.h, self.clampRatio(self.ratio), self.divider);
-                const div_y = r.y +| first_h;
-                break :blk y >= div_y and y < div_y +| self.divider;
-            },
-        };
-        if (on_divider) {
-            self.drag_active = true;
-            return true;
-        }
-        return false;
-    }
-
-    /// Update the split ratio from a pointer move at `(x, y)` (absolute screen coordinates). Only
-    /// acts while `drag_active` is true (call `onPointerDown` first). The new ratio is derived from
-    /// the pointer's position along the main axis relative to the pane origin, divided by the pool
-    /// (extent − 1). Clamped via `setRatio` so min/max pane sizes are respected.
-    pub fn onPointerMove(self: *SplitView, x: u16, y: u16) void {
-        if (!self.drag_active) return;
-        const r = self.control.rect;
-        switch (self.orientation) {
-            .horizontal => {
-                if (r.w <= self.divider) return;
-                const pool: f32 = @floatFromInt(r.w -| self.divider);
-                // Clamp x to [r.x, r.x + r.w) before computing offset to avoid underflow.
-                const px: u16 = std.math.clamp(x, r.x, r.x +| r.w -| 1);
-                const offset: f32 = @floatFromInt(px - r.x);
+            .move => {
+                if (!self.drag_active) return false;
+                const ext = if (self.orientation == .horizontal) r.w else r.h;
+                if (ext <= self.divider) return false;
+                const pool: f32 = @floatFromInt(ext - self.divider);
+                const at: i32 = if (self.orientation == .horizontal) ev.x else ev.y;
+                const offset: f32 = @floatFromInt(std.math.clamp(at, 0, @as(i32, ext) - 1));
                 self.setRatio(offset / pool);
+                return true;
             },
-            .vertical => {
-                if (r.h <= self.divider) return;
-                const pool: f32 = @floatFromInt(r.h -| self.divider);
-                const py: u16 = std.math.clamp(y, r.y, r.y +| r.h -| 1);
-                const offset: f32 = @floatFromInt(py - r.y);
-                self.setRatio(offset / pool);
+            .up => {
+                self.drag_active = false;
+                return false;
             },
+            .enter, .leave => return false,
         }
-    }
-
-    /// End a pointer drag (pointer-up or pointer-cancel). Clears `drag_active`.
-    pub fn onPointerUp(self: *SplitView) void {
-        self.drag_active = false;
     }
 
     fn clampRatio(self: *const SplitView, r: f32) f32 {
@@ -403,6 +384,19 @@ pub const SplitView = struct {
 const testing = std.testing;
 const TextBlock = @import("text_block.zig").TextBlock;
 
+fn pEvent(sv: *SplitView, phase: pointer.Phase, x: i32, y: i32) bool {
+    return sv.control.on_pointer_event.?(&sv.control, .{ .phase = phase, .x = x, .y = y }, .{});
+}
+fn pDown(sv: *SplitView, x: i32, y: i32) bool {
+    return pEvent(sv, .down, x, y);
+}
+fn pMove(sv: *SplitView, x: i32, y: i32) void {
+    _ = pEvent(sv, .move, x, y);
+}
+fn pUp(sv: *SplitView) void {
+    _ = pEvent(sv, .up, 0, 0);
+}
+
 // ── ratio split geometry ─────────────────────────────────────────────────────────────────────────
 
 test "SplitView(horizontal): ratio=0.5 in 20 cols → first=9, divider=1, second=10" {
@@ -438,7 +432,7 @@ test "SplitView(horizontal): divider=0 → ADJACENT panes, no gap (the gapless-t
     // Full coverage, no gap: first.x .. second.x+second.w spans the whole 20.
     try testing.expectEqual(@as(u16, 20), b.control.rect.x + b.control.rect.w);
     // A divider=0 split is not draggable (empty sash range).
-    try testing.expect(!sv.onPointerDown(10, 2));
+    try testing.expect(!pDown(&sv, 10, 2));
 }
 
 test "SplitView(horizontal): divider=2 → a 2-cell gap between panes" {
@@ -454,12 +448,12 @@ test "SplitView(horizontal): divider=2 → a 2-cell gap between panes" {
     try testing.expectEqual(@as(u16, 11), b.control.rect.x); // 9 + 2-cell divider
     try testing.expectEqual(@as(u16, 9), b.control.rect.w);
     // The wider sash is draggable across its whole 2-cell span (x=9 and x=10), not off it (x=8, x=11).
-    try testing.expect(sv.onPointerDown(9, 2));
-    sv.onPointerUp();
-    try testing.expect(sv.onPointerDown(10, 2));
-    sv.onPointerUp();
-    try testing.expect(!sv.onPointerDown(8, 2));
-    try testing.expect(!sv.onPointerDown(11, 2));
+    try testing.expect(pDown(&sv, 9, 2));
+    pUp(&sv);
+    try testing.expect(pDown(&sv, 10, 2));
+    pUp(&sv);
+    try testing.expect(!pDown(&sv, 8, 2));
+    try testing.expect(!pDown(&sv, 11, 2));
 }
 
 test "SplitView(horizontal): ratio=0.0 → clamped to min_ratio=0.1" {
@@ -732,14 +726,14 @@ test "SplitView(horizontal): pointer-down on divider enters drag, updates ratio 
     _ = sv.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     // Divider is at absolute x=9. Down on it.
-    try testing.expect(sv.onPointerDown(9, 2));
+    try testing.expect(pDown(&sv, 9, 2));
     try testing.expect(sv.drag_active);
     // Move to x=4: ratio = 4/19 ≈ 0.21 → clamped to min_ratio 0.1 if below, but 0.21 > 0.1.
-    sv.onPointerMove(4, 2);
+    pMove(&sv, 4, 2);
     const expected_ratio = 4.0 / 19.0;
     try testing.expectApproxEqAbs(expected_ratio, sv.ratio, 1e-4);
     // Up ends drag.
-    sv.onPointerUp();
+    pUp(&sv);
     try testing.expect(!sv.drag_active);
 }
 
@@ -751,11 +745,11 @@ test "SplitView(vertical): pointer-down on divider enters drag, updates ratio on
     sv.ratio = 0.5; // pool=9 (10 rows), first=floor(0.5*9)=4, divider at y=4
     _ = sv.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 10 });
-    try testing.expect(sv.onPointerDown(5, 4));
+    try testing.expect(pDown(&sv, 5, 4));
     try testing.expect(sv.drag_active);
-    sv.onPointerMove(5, 2); // ratio = 2/9 ≈ 0.222
+    pMove(&sv, 5, 2); // ratio = 2/9 ≈ 0.222
     try testing.expectApproxEqAbs(2.0 / 9.0, sv.ratio, 1e-4);
-    sv.onPointerUp();
+    pUp(&sv);
     try testing.expect(!sv.drag_active);
 }
 
@@ -767,10 +761,10 @@ test "SplitView: pointer-down off the divider does NOT start drag" {
     _ = sv.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     // Down in the first pane (x=3, not the divider at x=9).
-    try testing.expect(!sv.onPointerDown(3, 2));
+    try testing.expect(!pDown(&sv, 3, 2));
     try testing.expect(!sv.drag_active);
     // Down in the second pane (x=14).
-    try testing.expect(!sv.onPointerDown(14, 2));
+    try testing.expect(!pDown(&sv, 14, 2));
     try testing.expect(!sv.drag_active);
 }
 
@@ -782,13 +776,13 @@ test "SplitView: drag clamps ratio to min/max pane sizes" {
     sv.min_ratio = 0.2;
     _ = sv.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
-    // Manually enter drag (as if onPointerDown had fired on the divider).
+    // Manually enter drag (as if a press had landed on the divider).
     sv.drag_active = true;
     // Move to x=0: raw ratio=0/19=0 → clamped to min_ratio=0.2.
-    sv.onPointerMove(0, 2);
+    pMove(&sv, 0, 2);
     try testing.expectApproxEqAbs(@as(f32, 0.2), sv.ratio, 1e-5);
     // Move to x=19 (far right): raw ratio=19/19=1.0 → clamped to 1-min_ratio=0.8.
-    sv.onPointerMove(19, 2);
+    pMove(&sv, 19, 2);
     try testing.expectApproxEqAbs(@as(f32, 0.8), sv.ratio, 1e-5);
 }
 
@@ -799,7 +793,7 @@ test "SplitView: pointerMove while NOT dragging is a no-op" {
     sv.ratio = 0.5;
     _ = sv.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
-    sv.onPointerMove(3, 2); // no drag_active → no change
+    pMove(&sv, 3, 2); // no drag_active → no change
     try testing.expectApproxEqAbs(@as(f32, 0.5), sv.ratio, 1e-5);
 }
 
@@ -933,4 +927,36 @@ test "SplitView native paint: the CELL render is UNCHANGED by the paint slot (du
     // firstExtent(20, 0.5) = floor(0.5*19) = 9 ⇒ divider at x=9, drawn as U+2502 in the border token.
     try testing.expect(std.mem.eql(u8, s.at(9, 0).glyph(), "\xe2\x94\x82")); // divider unchanged (cell)
     try testing.expectEqual(core.default_theme.color(.border), s.at(9, 0).fg); // inks the default border token
+}
+
+test "SplitView pointer: a drag from the divider through the router changes the ratio, clamps at both ends and survives relayouts" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.ratio = 0.5; // pool 19, first 9, divider at x = 9
+    _ = sv.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    var router = pointer.PointerRouter{};
+    const scene = pointer.Scene{ .root = &sv.control };
+    try testing.expect(!router.input(scene, .{ .down = .{ .x = 3, .y = 2 } }).captured); // a pane, not the sash
+    _ = router.input(scene, .{ .up = .{ .x = 3, .y = 2 } });
+    const down = router.input(scene, .{ .down = .{ .x = 9, .y = 2 } });
+    try testing.expect(down.consumed and down.captured and sv.drag_active);
+    _ = router.input(scene, .{ .move = .{ .x = 4, .y = 2 } });
+    try testing.expectApproxEqAbs(@as(f32, 4.0 / 19.0), sv.ratio, 1e-4);
+    // The ratio change relays out; the capture and the drag stay.
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    _ = router.input(scene, .{ .move = .{ .x = 12, .y = 2 } });
+    try testing.expectApproxEqAbs(@as(f32, 12.0 / 19.0), sv.ratio, 1e-4);
+    _ = router.input(scene, .{ .move = .{ .x = -8, .y = 2 } });
+    try testing.expectApproxEqAbs(@as(f32, 0.1), sv.ratio, 1e-5); // min_ratio
+    _ = router.input(scene, .{ .move = .{ .x = 70, .y = 2 } });
+    try testing.expectApproxEqAbs(@as(f32, 0.9), sv.ratio, 1e-5); // 1 - min_ratio
+    _ = router.input(scene, .{ .up = .{ .x = 70, .y = 2 } });
+    try testing.expect(!sv.drag_active);
+    // A taken-away gesture (a synthetic up) ends the drag too.
+    _ = router.input(scene, .{ .down = .{ .x = 17, .y = 2 } });
+    try testing.expect(sv.drag_active);
+    router.release(scene);
+    try testing.expect(!sv.drag_active);
 }

@@ -38,7 +38,8 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Button = @import("button.zig").Button;
-const followCursor = @import("scroll_cursor.zig").followCursor;
+const scroll_cursor = @import("scroll_cursor.zig");
+const pointer = @import("../input/pointer.zig");
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -147,6 +148,11 @@ pub const TableView = struct {
     nat_row_h: u16 = 0,
     nat_pad: u16 = 0,
     nat_cw: u16 = 0,
+    /// The cursor and viewport the follow last ran for: an arrange pass re-follows only when either
+    /// changed, so a wheeled view is not snapped back to the cursor by the next layout.
+    follow: scroll_cursor.Follow = .{},
+    /// The wheel's remainder, in 120ths of a row.
+    wheel_acc: pointer.WheelAccum = .{},
 
     // `paints_subtree = true`: the native paintFn draws the WHOLE grid itself — header, every data row,
     // the selection highlight, and each control-column cell button (via the embedded Button's own paint).
@@ -173,7 +179,7 @@ pub const TableView = struct {
     pub fn init(alloc: std.mem.Allocator, columns: []const Column, rows: []const []const []const u8) !TableView {
         const built = try buildRows(alloc, columns, rows);
         var self = TableView{
-            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey },
+            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey, .on_wheel = onWheel },
             .columns = columns,
             .rows = rows,
             .alloc = alloc,
@@ -439,8 +445,29 @@ pub const TableView = struct {
     fn scrollToCursor(self: *TableView) void {
         if (self.control.rect.h == 0) return; // not yet laid out — defer to arrangeFn
         var top = self.scroll_top.index();
-        followCursor(&top, self.row_cursor.index(), self.dataViewportRows());
+        self.follow.apply(&top, self.row_cursor.index(), self.dataViewportRows());
         self.scroll_top = .at(top);
+    }
+
+    /// The arrange pass's follow: only when the cursor or the viewport changed since the last one. A wheel
+    /// moves `scroll_top` without the cursor, and the layout that follows must leave it there.
+    fn followIfChanged(self: *TableView) void {
+        if (self.control.rect.h == 0) return;
+        var top = self.scroll_top.index();
+        self.follow.applyIfChanged(&top, self.row_cursor.index(), self.dataViewportRows());
+        self.scroll_top = .at(top);
+    }
+
+    /// The wheel scrolls the data rows (the header stays) in both looks, never the cursor.
+    fn onWheel(c: *Control, ev: pointer.WheelEvent) bool {
+        const self: *TableView = @fieldParentPtr("control", c);
+        if (self.control.rect.h == 0) return false;
+        var top = self.scroll_top.index();
+        const px: i32 = if (self.nat_row_h > 0) self.nat_row_h else 1;
+        if (!scroll_cursor.wheelRows(&top, &self.wheel_acc, ev, self.rows.len, self.dataViewportRows(), px)) return false;
+        self.scroll_top = .at(top);
+        self.control.invalidate(.visual);
+        return true;
     }
 
     fn onKey(c: *Control, key: u21) bool {
@@ -534,7 +561,7 @@ pub const TableView = struct {
         if (self.nat_row_h > 0) return self.arrangeNative(final);
         // CELL arrange (legacy, unchanged). Data rows start one line below the header. Each listitem spans
         // the table width on its row. Virtualization: start from scroll_top (skip rows above the viewport).
-        self.scrollToCursor(); // re-sync scroll offset to the latest rect height
+        self.followIfChanged(); // re-sync scroll offset to a changed cursor or rect height
         var y = final.y +| 1; // header occupies final.y
         const bottom = final.y +| final.h;
         // `di` is a DISPLAY index and `ri = sortedRow(di)` the data row shown there — the same mapping
@@ -568,7 +595,7 @@ pub const TableView = struct {
     /// matches — the arranged-rect == painted-rect invariant). Display index `di` maps to data row
     /// `ri = sortedRow(di)` exactly as the paint does.
     fn arrangeNative(self: *TableView, final: Rect) void {
-        self.scrollToCursor(); // re-sync the scroll offset to keep row_cursor in the native viewport
+        self.followIfChanged(); // re-sync the scroll offset to a changed cursor or rect height
         const u16max = std.math.maxInt(u16);
         const pad: u32 = self.nat_pad;
         const cw: u32 = self.nat_cw;
@@ -2095,4 +2122,43 @@ test "TableView: setRows replaces rows+schema in place, preserving cursors (clam
     try std.testing.expect(tv.perm == null);
     try std.testing.expectEqual(@as(usize, 2), tv.items.len); // fresh listitem rows
     try std.testing.expectEqualStrings("y", tv.items[1].control.name);
+}
+
+test "TableView wheel: scrolls the data rows (header stays) and never the cursor; a layout pass keeps the view; a cursor move follows" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var row_data: [20][1][]const u8 = undefined;
+    var labels: [20][4]u8 = undefined;
+    var row_ptrs: [20][]const []const u8 = undefined;
+    for (&row_data, 0..) |*rd, i| {
+        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        rd[0] = &labels[i];
+        row_ptrs[i] = rd;
+    }
+    const cols = [_]Column{.{ .title = "Name", .width = 6 }};
+    var tbl = try TableView.init(a, &cols, &row_ptrs);
+    _ = tbl.control.measure(.{ .w = 10, .h = 6 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 6 }); // header + 5 data rows
+    const wheel = tbl.control.on_wheel.?;
+    try testing.expect(wheel(&tbl.control, .{ .dy = 360 }));
+    try testing.expectEqual(DisplayRow.at(3), tbl.scroll_top);
+    try testing.expectEqual(DisplayRow.at(0), tbl.row_cursor);
+    tbl.control.needs_arrange = true;
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 6 });
+    try testing.expectEqual(DisplayRow.at(3), tbl.scroll_top); // not snapped back to the cursor
+    try testing.expect(wheel(&tbl.control, .{ .dy = 12000 }));
+    try testing.expectEqual(DisplayRow.at(15), tbl.scroll_top); // 20 rows less the 5 shown
+    try testing.expect(!wheel(&tbl.control, .{ .dy = 120 }));
+    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down: the cursor moves to row 1 and the view follows it
+    try testing.expectEqual(DisplayRow.at(1), tbl.scroll_top);
+    // The native look scrolls by its bevel-inclusive row pitch.
+    var nat = try TableView.init(a, &cols, &row_ptrs);
+    _ = nat.control.measure(.{ .w = 100, .h = 112 }, nativeCtx());
+    nat.control.arrange(.{ .x = 0, .y = 0, .w = 100, .h = 112 });
+    try testing.expect(nat.nat_row_h > 0);
+    try testing.expect(nat.control.on_wheel.?(&nat.control, .{ .dy = 120 }));
+    try testing.expectEqual(DisplayRow.at(1), nat.scroll_top);
+    try testing.expect(nat.control.on_wheel.?(&nat.control, .{ .dy = @as(i32, nat.nat_row_h) * 2, .unit = .pixel }));
+    try testing.expectEqual(DisplayRow.at(3), nat.scroll_top);
 }

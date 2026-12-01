@@ -23,6 +23,7 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
+const pointer = @import("../input/pointer.zig");
 const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
 const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
 const Control = core.Control;
@@ -48,6 +49,8 @@ pub const Slider = struct {
     fg: Color = .default,
     /// Optional callback fired on value change. Receives `(*Control, new_value, ctx)`.
     on_change: ?*const fn (*Control, value: f32, ctx: ?*anyopaque) void = null,
+    /// A pointer drag of the thumb is in progress.
+    dragging: bool = false,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -71,6 +74,7 @@ pub const Slider = struct {
                 .vtable = &vtable,
                 .role = .field,
                 .on_key = onKey,
+                .on_pointer_event = onPointer,
             },
             .min = min,
             .max = max,
@@ -87,6 +91,7 @@ pub const Slider = struct {
                 .role = .field,
                 .name = name,
                 .on_key = onKey,
+                .on_pointer_event = onPointer,
             },
             .min = min,
             .max = max,
@@ -174,6 +179,50 @@ pub const Slider = struct {
             '\t', 0x1B => false, // Tab / Escape: pass through
             else => false,
         };
+    }
+
+    /// The value a pointer at local column `x` (relative to the slider's shown origin) names: the thumb's
+    /// centre follows the pointer along the same track `renderFn`/`paintFn` place it on, and a pointer past
+    /// either end names that end.
+    fn valueAt(self: *const Slider, x: i32) f32 {
+        const w: u32 = self.control.rect.w;
+        var track_w: u32 = if (w >= 3) w - 2 else 1; // cell look: "[" track "]"
+        var lead: i32 = 1; // columns before the track
+        if (self.control.last_ctx) |lc| if (lc.pixel) |m| {
+            const bw: u32 = m.bevel_width;
+            const thumb_w: u32 = @min(@max(4 *| bw, 6), w);
+            track_w = if (w > thumb_w) w - thumb_w else 1;
+            lead = @intCast(thumb_w / 2); // the thumb's centre sits half its width in
+        };
+        if (track_w <= 1) return self.min;
+        const col: i32 = std.math.clamp(x - lead, 0, @as(i32, @intCast(track_w - 1)));
+        const norm: f32 = @as(f32, @floatFromInt(col)) / @as(f32, @floatFromInt(track_w - 1));
+        return self.min + norm * (self.max - self.min);
+    }
+
+    /// A primary press takes the thumb to the pointer and holds capture; moves drag it, wherever the pointer
+    /// goes. Setting the value is what `set_value` does, so a slider that offers that verb needs its cap
+    /// held (a press without it takes nothing and the click gesture runs as before).
+    fn onPointer(c: *Control, ev: pointer.PointerEvent, caps: core.CapSet) bool {
+        const self: *Slider = @fieldParentPtr("control", c);
+        switch (ev.phase) {
+            .down => {
+                if (ev.button != .primary or !c.verbHeld(.set_value, caps)) return false;
+                self.dragging = true;
+                self.setValue(self.valueAt(ev.x));
+                return true;
+            },
+            .move => {
+                if (!self.dragging or !c.verbHeld(.set_value, caps)) return false;
+                self.setValue(self.valueAt(ev.x));
+                return true;
+            },
+            .up => {
+                self.dragging = false;
+                return false;
+            },
+            .enter, .leave => return false,
+        }
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
@@ -540,4 +589,70 @@ test "Slider native paint: the CELL render is UNCHANGED (dual-mode invariant)" {
     try testing.expectEqualStrings("[", s.at(0, 0).glyph()); // chrome unchanged
     try testing.expectEqualStrings("|", s.at(1, 0).glyph()); // thumb at position 0
     try testing.expectEqualStrings("]", s.at(11, 0).glyph()); // closing bracket
+}
+
+// ── the pointer (pointer-model.md item 7) ───────────────────────────────────────────────────────
+
+const PointerRouter = pointer.PointerRouter;
+
+test "Slider pointer: a press at 75% of the track sets about 0.75, a drag follows outside the surface too, and no click runs" {
+    var sl = Slider.init(0, 1, 0.1, 0);
+    _ = sl.control.measure(.{ .w = 22, .h = 1 }, core.layout.cell);
+    sl.control.arrange(.{ .x = 0, .y = 0, .w = 22, .h = 1 }); // "[" + 20 track cells + "]"
+    var router = PointerRouter{};
+    const scene = pointer.Scene{ .root = &sl.control };
+    const down = router.input(scene, .{ .down = .{ .x = 15, .y = 0 } }); // track column 14 of 0..19
+    try testing.expect(down.consumed and down.captured);
+    try testing.expectApproxEqAbs(@as(f32, 0.75), sl.currentValue(), 0.04);
+    _ = router.input(scene, .{ .move = .{ .x = 8, .y = 0 } });
+    try testing.expectApproxEqAbs(@as(f32, 7.0 / 19.0), sl.currentValue(), 1e-4);
+    _ = router.input(scene, .{ .move = .{ .x = -6, .y = 40 } }); // left of the surface
+    try testing.expectEqual(@as(f32, 0), sl.currentValue());
+    _ = router.input(scene, .{ .move = .{ .x = 90, .y = 0 } }); // right of it
+    try testing.expectEqual(@as(f32, 1), sl.currentValue());
+    const up = router.input(scene, .{ .up = .{ .x = 90, .y = 0 } });
+    try testing.expect(up.consumed and !up.captured);
+    _ = router.input(scene, .{ .move = .{ .x = 3, .y = 0 } });
+    try testing.expectEqual(@as(f32, 1), sl.currentValue()); // released: a move drags nothing
+}
+
+test "Slider pointer: with its set_value cap unheld a press changes nothing; held, it does" {
+    const ADMIN: core.Cap = 7;
+    var sl = Slider.init(0, 1, 0.1, 0.5);
+    sl.control.actions = &.{.{ .verb = .set_value, .cap = ADMIN }};
+    _ = sl.control.measure(.{ .w = 22, .h = 1 }, core.layout.cell);
+    sl.control.arrange(.{ .x = 0, .y = 0, .w = 22, .h = 1 });
+    var router = PointerRouter{};
+    const denied = router.input(.{ .root = &sl.control }, .{ .down = .{ .x = 20, .y = 0 } });
+    try testing.expect(!denied.consumed and !denied.captured);
+    _ = router.input(.{ .root = &sl.control }, .{ .move = .{ .x = 20, .y = 0 } });
+    _ = router.input(.{ .root = &sl.control }, .{ .up = .{ .x = 20, .y = 0 } });
+    try testing.expectEqual(@as(f32, 0.5), sl.currentValue());
+    const held = [_]core.Cap{ADMIN};
+    const scene = pointer.Scene{ .root = &sl.control, .caps = .{ .held = &held } };
+    const taken = router.input(scene, .{ .down = .{ .x = 20, .y = 0 } });
+    try testing.expect(taken.consumed and taken.captured);
+    try testing.expect(sl.currentValue() > 0.9);
+    _ = router.input(scene, .{ .up = .{ .x = 20, .y = 0 } });
+    // A cap lost mid-drag stops the drag from setting the value.
+    _ = router.input(scene, .{ .down = .{ .x = 1, .y = 0 } });
+    try testing.expectEqual(@as(f32, 0), sl.currentValue());
+    const lost = pointer.Scene{ .root = &sl.control };
+    _ = router.input(lost, .{ .move = .{ .x = 20, .y = 0 } });
+    try testing.expectEqual(@as(f32, 0), sl.currentValue());
+}
+
+test "Slider pointer, native look: the thumb's centre follows the pointer along the painted track" {
+    var sl = Slider.init(0, 1, 0.1, 0);
+    const pm = core.PixelMetrics{};
+    const ctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    _ = sl.control.measure(.{ .w = 106, .h = 40 }, ctx);
+    sl.control.arrange(.{ .x = 0, .y = 0, .w = 106, .h = 20 });
+    // thumb_w = max(4 * bevel 2, 6) = 8; the thumb's left edge travels 0..97 (track 98), centre 4 in.
+    var router = PointerRouter{};
+    const scene = pointer.Scene{ .root = &sl.control };
+    _ = router.input(scene, .{ .down = .{ .x = 4 + 49, .y = 10 } });
+    try testing.expectApproxEqAbs(@as(f32, 49.0 / 97.0), sl.currentValue(), 1e-4);
+    _ = router.input(scene, .{ .move = .{ .x = 200, .y = 10 } });
+    try testing.expectEqual(@as(f32, 1), sl.currentValue());
 }

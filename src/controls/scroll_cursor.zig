@@ -14,6 +14,11 @@
 //! `ScrollViewer.ensureVisible`, which follows a continuous pixel/cell RANGE rather than a discrete
 //! row cursor — a different algorithm, not a copy of this one.
 
+const std = @import("std");
+const pointer = @import("../input/pointer.zig");
+const WheelAccum = pointer.WheelAccum;
+const WheelEvent = pointer.WheelEvent;
+
 /// Shift `scroll_top` so `cursor` stays within a `viewport`-row-tall visible window: scrolls down
 /// (forward) the minimum amount if the cursor fell below the window, up (back) if it fell above.
 /// Callers own their own "not yet laid out" / "no selection" guards and their own viewport-row
@@ -23,8 +28,51 @@ pub fn followCursor(scroll_top: *usize, cursor: usize, viewport: usize) void {
     if (cursor < scroll_top.*) scroll_top.* = cursor;
 }
 
+/// What `followCursor` last saw: the cursor and the viewport height. A control re-follows its cursor in
+/// `arrange` only when one of them changed, so a wheel that moved `scroll_top` away from the cursor is not
+/// snapped back by the next layout pass; a cursor move re-follows at the move.
+pub const Follow = struct {
+    cursor: ?usize = null,
+    rows: usize = 0,
+
+    /// Follow now (a cursor move, a click), and remember what was followed.
+    pub fn apply(self: *Follow, scroll_top: *usize, cursor: usize, viewport: usize) void {
+        followCursor(scroll_top, cursor, viewport);
+        self.cursor = cursor;
+        self.rows = viewport;
+    }
+
+    /// Follow only when the cursor or the viewport differs from the last follow (an arrange pass: the first
+    /// layout, a resized viewport, a cursor a signal moved).
+    pub fn applyIfChanged(self: *Follow, scroll_top: *usize, cursor: usize, viewport: usize) void {
+        if (self.cursor == cursor and self.rows == viewport) return;
+        self.apply(scroll_top, cursor, viewport);
+    }
+};
+
+/// A wheel over a row window: move `top` by the whole rows `ev.dy` comes to (a line is one row, a page the
+/// viewport less a row, a pixel `px_per_row` of them), clamped to `[0, total - viewport]`. True when `top`
+/// moved; at either limit it is false (and the remainder dropped) so the wheel passes outward. Never
+/// touches a selection.
+pub fn wheelRows(top: *usize, accum: *WheelAccum, ev: WheelEvent, total: usize, viewport: usize, px_per_row: i32) bool {
+    const max_top = total -| viewport;
+    const rows = accum.take(ev.dy, ev.unit, .{
+        .per_line = 1,
+        .per_page = @intCast(@max(viewport, 2) - 1),
+        .px_per_unit = px_per_row,
+    });
+    if (rows == 0) return false; // a fraction of a row: kept for the next delta
+    const cur: i64 = @intCast(@min(top.*, std.math.maxInt(i32)));
+    const next: usize = @intCast(std.math.clamp(cur + rows, 0, @as(i64, @intCast(@min(max_top, std.math.maxInt(i32))))));
+    if (next == top.*) {
+        accum.reset();
+        return false;
+    }
+    top.* = next;
+    return true;
+}
+
 // ── tests ───────────────────────────────────────────────────────────────────────────────────────
-const std = @import("std");
 const testing = std.testing;
 
 test "followCursor: cursor inside the window ⇒ no change" {

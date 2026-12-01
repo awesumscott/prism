@@ -23,7 +23,8 @@ const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
 const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
 const TextBlock = @import("text_block.zig").TextBlock;
 const ScrollViewer = @import("scroll_viewer.zig").ScrollViewer;
-const followCursor = @import("scroll_cursor.zig").followCursor;
+const scroll_cursor = @import("scroll_cursor.zig");
+const pointer = @import("../input/pointer.zig");
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -60,6 +61,11 @@ pub const List = struct {
     /// when wrapping a long List in a `ScrollViewer` for cell-mode scrolling — native mode has its own
     /// `scrollToSelected` / `paintFn` virtualization and does not use this link.
     follow_sv: ?*ScrollViewer = null,
+    /// The cursor and viewport the native follow last ran for: an arrange pass re-follows only when either
+    /// changed, so a wheeled view is not snapped back to the selection by the next layout.
+    follow: scroll_cursor.Follow = .{},
+    /// The wheel's remainder, in 120ths of a row.
+    wheel_acc: pointer.WheelAccum = .{},
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -82,7 +88,7 @@ pub const List = struct {
     pub fn init(alloc: std.mem.Allocator, items: []const []const u8) !List {
         const built = try makeRows(alloc, items);
         return .{
-            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey, .on_invalidate = onInvalidate },
+            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey, .on_invalidate = onInvalidate, .on_wheel = onWheel },
             .rows = built.rows,
             .kids = built.kids,
             .items = items,
@@ -116,6 +122,7 @@ pub const List = struct {
         self.rows = built.rows;
         self.kids = built.kids;
         self.items = items;
+        self.follow = .{}; // the next arrange re-follows the (clamped) selection
         if (self.selected) |s| self.selected = if (items.len == 0) null else @min(s, items.len - 1);
         if (items.len == 0) {
             self.scroll_top = 0;
@@ -257,7 +264,26 @@ pub const List = struct {
     fn scrollToSelected(self: *List) void {
         if (self.nat_lh == 0 or self.control.rect.h == 0) return;
         const sel = self.selectedIndex() orelse return;
-        followCursor(&self.scroll_top, sel, self.viewportRows());
+        self.follow.apply(&self.scroll_top, sel, self.viewportRows());
+    }
+
+    /// The arrange pass's follow: only when the selection or the viewport changed since the last one (the
+    /// first layout, a resize, a selection a bound signal moved). A wheel moves `scroll_top` without the
+    /// selection, and the layout that follows must leave it there.
+    fn followIfChanged(self: *List) void {
+        if (self.nat_lh == 0 or self.control.rect.h == 0) return;
+        const sel = self.selectedIndex() orelse return;
+        self.follow.applyIfChanged(&self.scroll_top, sel, self.viewportRows());
+    }
+
+    /// The wheel scrolls the native window by rows and never the selection. In the cell look a List has no
+    /// window of its own (it paints every row), so it declines and the enclosing ScrollViewer takes it.
+    fn onWheel(c: *Control, ev: pointer.WheelEvent) bool {
+        const self: *List = @fieldParentPtr("control", c);
+        if (self.nat_lh == 0 or self.control.rect.h == 0) return false;
+        if (!scroll_cursor.wheelRows(&self.scroll_top, &self.wheel_acc, ev, self.rows.len, self.viewportRows(), self.nat_lh)) return false;
+        self.control.invalidate(.visual);
+        return true;
     }
 
     /// Write `sem_state.selected` on every row from `selectedIndex()` — the ONE place this happens,
@@ -305,7 +331,7 @@ pub const List = struct {
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *List = @fieldParentPtr("control", c);
-        self.scrollToSelected(); // native: re-sync the scroll offset to the latest rect height
+        self.followIfChanged(); // native: re-sync the scroll offset to a changed selection or rect height
         var y = final.y;
         const bottom = final.y +| final.h;
         for (self.kids) |child| {
@@ -1015,4 +1041,60 @@ test "List.follow_sv: arrow-up at list bottom moves selection within viewport be
     _ = list.control.on_key.?(&list.control, 0xF002);
     try testing.expectEqual(@as(?usize, 6), list.selectedIndex());
     try testing.expectEqual(@as(u16, 6), sv.scroll_y); // now [6,7,8]
+}
+
+// ── the wheel (pointer-model.md item 7) ─────────────────────────────────────────────────────────
+
+test "List native wheel: scroll_top moves by rows, never the selection, and a layout pass leaves a wheeled view where it is" {
+    var buf: [8192]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "i0", "i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8", "i9" };
+    var list = try List.init(fba.allocator(), &items);
+    _ = list.control.measure(.{ .w = 200, .h = 40 }, nativeCtx()); // 3 rows visible
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 40 });
+    list.setSelected(0, false);
+    const wheel = list.control.on_wheel.?;
+    try testing.expect(wheel(&list.control, .{ .dy = 360 })); // one detent: three rows
+    try testing.expectEqual(@as(usize, 3), list.scroll_top);
+    try testing.expectEqual(@as(?usize, 0), list.selectedIndex()); // a wheel never moves the selection
+    // An arrange pass with the selection unchanged keeps the wheeled view (it used to snap back to row 0).
+    list.control.needs_arrange = true;
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 40 });
+    try testing.expectEqual(@as(usize, 3), list.scroll_top);
+    // A selection change follows at the change.
+    list.setSelected(9, false);
+    try testing.expectEqual(@as(usize, 7), list.scroll_top);
+    try testing.expect(wheel(&list.control, .{ .dy = -120 }));
+    try testing.expectEqual(@as(usize, 6), list.scroll_top);
+    // The limits decline, so the wheel passes outward.
+    try testing.expect(wheel(&list.control, .{ .dy = 1200 }));
+    try testing.expectEqual(@as(usize, 7), list.scroll_top);
+    try testing.expect(!wheel(&list.control, .{ .dy = 120 }));
+    list.scroll_top = 0;
+    try testing.expect(!wheel(&list.control, .{ .dy = -120 }));
+    // A pixel delta is divided by the row pitch (8 px), a remainder kept.
+    try testing.expect(!wheel(&list.control, .{ .dy = 4, .unit = .pixel }));
+    try testing.expect(wheel(&list.control, .{ .dy = 4, .unit = .pixel }));
+    try testing.expectEqual(@as(usize, 1), list.scroll_top);
+}
+
+test "List cell look: the wheel is declined, so an enclosing ScrollViewer scrolls (through the router)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const items = [_][]const u8{
+        "i00", "i01", "i02", "i03", "i04", "i05", "i06", "i07", "i08", "i09",
+        "i10", "i11", "i12", "i13", "i14", "i15", "i16", "i17", "i18", "i19",
+    };
+    var list = try List.init(a, &items);
+    var sv = ScrollViewer.init(testing.allocator, &list.control);
+    defer sv.deinit();
+    _ = sv.control.measure(.{ .w = 8, .h = 5 }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 8, .h = 5 });
+    try testing.expect(!list.control.on_wheel.?(&list.control, .{ .dy = 360 })); // no window of its own
+    var router = pointer.PointerRouter{};
+    const r = router.input(.{ .root = &sv.control }, .{ .wheel = .{ .x = 1, .y = 1, .dy = 360 } });
+    try testing.expect(r.consumed);
+    try testing.expectEqual(@as(u16, 3), sv.scroll_y);
+    try testing.expectEqual(@as(usize, 0), list.scroll_top);
 }

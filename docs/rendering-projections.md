@@ -793,14 +793,14 @@ the embedded asset, and kerned proportional advance are built (CHANGELOG 2026-07
 
 ## Known omissions (called out so they're not surprises)
 
-- **Pointer input: the router exists; the controls and most hosts do not use it yet.**
+- **Pointer input: the router and the built-in controls' wheel and drag exist; most hosts do not cross it yet.**
   `input/hit_test.zig` has last-painted-wins hit-testing through shown geometry, cap-checked click routing
   (`pointerDown` → `invokeAction`) and hover; `render/overlay.zig` extends both over the z-stack;
   `PointerRouter` and `PixelSession.pointer` deliver enter/move/down/up/leave to a control's
   `on_pointer_event` with capture and the key edges' pairing rule, and a wheel with its unit to
-  `on_wheel` ("Pixel hosts" item 6). Designed and not built (`pointer-model.md`): the built-in controls'
-  `on_wheel` and drag hooks, the browser (ABI 3), C ABI stream, Win32, terminal-mouse and desktop-window
-  crossings (the browser and C ABI still send only move, down, up and leave with no buttons or wheel).
+  `on_wheel` ("Pixel hosts" item 6); ScrollViewer, List, TableView, TreeView, TextArea, Console, Slider,
+  ScrollBar and SplitView take them (`pointer-model.md` item 7). Designed and not built (`pointer-model.md`):
+  the browser (ABI 3), C ABI stream, Win32, terminal-mouse and desktop-window crossings (the browser and C ABI still send only move, down, up and leave with no buttons or wheel).
 - **Time reaches a program only on the tick** ("Pixel hosts" item 3). `FrameClock` counts ticks, so a
   transition's wall duration follows its host's tick cadence.
 - **Multi-window / multi-surface** — the stack assumes one root/`Surface`; Enix display-server + "agents

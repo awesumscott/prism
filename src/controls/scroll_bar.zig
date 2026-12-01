@@ -31,6 +31,7 @@ const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
+const pointer = @import("../input/pointer.zig");
 const bindOptional = @import("../reactivity/reactivity.zig").bindOptional;
 const unbindOptional = @import("../reactivity/reactivity.zig").unbindOptional;
 const Control = core.Control;
@@ -57,6 +58,9 @@ pub const ScrollBar = struct {
     step: f32 = 0.05,
     /// Optional callback fired on value change. Receives `(*Control, new_value, ctx)`.
     on_change: ?*const fn (*Control, value: f32, ctx: ?*anyopaque) void = null,
+    /// A thumb drag is in progress, and how far past the thumb's start the pointer took hold of it.
+    dragging: bool = false,
+    drag_grab: u32 = 0,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -80,7 +84,7 @@ pub const ScrollBar = struct {
     /// Initialise a scrollbar on the given axis.
     pub fn init(orientation: Orientation) ScrollBar {
         return .{
-            .control = .{ .vtable = &vtable, .role = .field, .on_key = onKey },
+            .control = .{ .vtable = &vtable, .role = .field, .on_key = onKey, .on_pointer_event = onPointer },
             .orientation = orientation,
         };
     }
@@ -88,7 +92,7 @@ pub const ScrollBar = struct {
     /// Initialise with a semantic name (for the semantic projection to identify it).
     pub fn initNamed(name: []const u8, orientation: Orientation) ScrollBar {
         return .{
-            .control = .{ .vtable = &vtable, .role = .field, .name = name, .on_key = onKey },
+            .control = .{ .vtable = &vtable, .role = .field, .name = name, .on_key = onKey, .on_pointer_event = onPointer },
             .orientation = orientation,
         };
     }
@@ -180,6 +184,86 @@ pub const ScrollBar = struct {
             else => {},
         }
         return false;
+    }
+
+    /// The bar's proportions along its axis, in the unit it was arranged in: an arrow zone `arrow` long at
+    /// each end (one cell, or the pixel look's `scrollbar_thick`, halved on a short bar), the track
+    /// between them, the thumb on it and the room it travels. The same split `renderFn` and `paintFn` draw.
+    const Track = struct { along: u32, arrow: u32, track: u32, thumb: u32, travel: u32 };
+
+    fn trackGeom(self: *const ScrollBar) Track {
+        const r = self.control.rect;
+        const along: u32 = if (self.orientation == .vertical) r.h else r.w;
+        var arrow: u32 = 1;
+        if (self.control.last_ctx) |lc| if (lc.pixel) |m| {
+            arrow = @min(@as(u32, m.scrollbar_thick), along / 2);
+        };
+        const track: u32 = along -| 2 *| arrow;
+        var thumb: u32 = 0;
+        if (track > 0) {
+            thumb = @intFromFloat(@max(1.0, @round(self.thumbRatio() * @as(f32, @floatFromInt(track)))));
+            thumb = @min(thumb, track);
+        }
+        return .{ .along = along, .arrow = arrow, .track = track, .thumb = thumb, .travel = track - thumb };
+    }
+
+    fn thumbStart(self: *const ScrollBar, g: Track) u32 {
+        return @intFromFloat(@round(std.math.clamp(self.currentValue(), 0.0, 1.0) * @as(f32, @floatFromInt(g.travel))));
+    }
+
+    /// Put the thumb's start at `start` within the track (clamped to its travel).
+    fn setThumbStart(self: *ScrollBar, g: Track, start: i64) void {
+        if (g.travel == 0) return self.setValue(0);
+        const t: f32 = @floatFromInt(std.math.clamp(start, 0, @as(i64, g.travel)));
+        self.setValue(t / @as(f32, @floatFromInt(g.travel)));
+    }
+
+    /// The pointer on the bar: an end arrow steps by `step`, a press on the thumb grabs it where it was
+    /// pressed, one on the track takes hold of the thumb by its middle and moves it there; moves then
+    /// drag it, wherever the pointer goes. Moving the value is what `set_value` does, so a bar that
+    /// offers that verb needs its cap held.
+    fn onPointer(c: *Control, ev: pointer.PointerEvent, caps: core.CapSet) bool {
+        const self: *ScrollBar = @fieldParentPtr("control", c);
+        const pos: i32 = if (self.orientation == .vertical) ev.y else ev.x;
+        switch (ev.phase) {
+            .down => {
+                if (ev.button != .primary or !c.verbHeld(.set_value, caps)) return false;
+                const g = self.trackGeom();
+                if (pos < 0 or pos >= g.along) return false;
+                const p: u32 = @intCast(pos);
+                if (g.track == 0) {
+                    self.adjust(if (p < g.along / 2) -self.step else self.step);
+                    return true;
+                }
+                if (p < g.arrow) {
+                    self.adjust(-self.step);
+                    return true;
+                }
+                if (p >= g.along - g.arrow) {
+                    self.adjust(self.step);
+                    return true;
+                }
+                const start = g.arrow + self.thumbStart(g);
+                self.dragging = true;
+                if (p >= start and p < start + g.thumb) {
+                    self.drag_grab = p - start;
+                } else {
+                    self.drag_grab = g.thumb / 2;
+                    self.setThumbStart(g, @as(i64, p) - g.arrow - self.drag_grab);
+                }
+                return true;
+            },
+            .move => {
+                if (!self.dragging or !c.verbHeld(.set_value, caps)) return false;
+                self.setThumbStart(self.trackGeom(), @as(i64, pos) - self.trackGeom().arrow - self.drag_grab);
+                return true;
+            },
+            .up => {
+                self.dragging = false;
+                return false;
+            },
+            .enter, .leave => return false,
+        }
     }
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
@@ -614,4 +698,57 @@ test "ScrollBar native paint: the CELL render is UNCHANGED (dual-mode invariant)
     var s = try Surface.init(testing.allocator, 1, 12);
     defer s.deinit(testing.allocator);
     sb.control.render(&s); // unchanged cell render path, no crash
+}
+
+// ── the pointer (pointer-model.md item 7) ───────────────────────────────────────────────────────
+
+fn sbPtr(sb: *ScrollBar, phase: pointer.Phase, x: i32, y: i32, caps: core.CapSet) bool {
+    return sb.control.on_pointer_event.?(&sb.control, .{ .phase = phase, .x = x, .y = y }, caps);
+}
+
+test "ScrollBar pointer: the arrows step, a press on the track takes the thumb by its middle, a drag follows past the ends" {
+    var sb = ScrollBar.init(.vertical);
+    sb.thumb_ratio = 0.25;
+    _ = sb.control.measure(.{ .w = 1, .h = 12 }, core.layout.cell);
+    sb.control.arrange(.{ .x = 0, .y = 0, .w = 1, .h = 12 }); // arrows at 0 and 11, track 10, thumb 3, travel 7
+    try testing.expect(sbPtr(&sb, .down, 0, 11, .{}));
+    try testing.expectApproxEqAbs(@as(f32, 0.05), sb.currentValue(), 1e-5);
+    _ = sbPtr(&sb, .up, 0, 11, .{});
+    try testing.expect(sbPtr(&sb, .down, 0, 0, .{}));
+    try testing.expectEqual(@as(f32, 0), sb.currentValue());
+    _ = sbPtr(&sb, .up, 0, 0, .{});
+    // Press the track below the thumb (y = 9): grab its middle, start = 9 - 1 - 1 = 7 of travel 7.
+    try testing.expect(sbPtr(&sb, .down, 0, 9, .{}));
+    try testing.expectEqual(@as(f32, 1), sb.currentValue());
+    try testing.expect(sbPtr(&sb, .move, 3, 4, .{})); // start = 4 - 1 - 1 = 2 of 7
+    try testing.expectApproxEqAbs(@as(f32, 2.0 / 7.0), sb.currentValue(), 1e-5);
+    try testing.expect(sbPtr(&sb, .move, 0, -30, .{}));
+    try testing.expectEqual(@as(f32, 0), sb.currentValue());
+    _ = sbPtr(&sb, .up, 0, -30, .{});
+    try testing.expect(!sbPtr(&sb, .move, 0, 8, .{}));
+    // A press on the thumb grabs it where it was pressed: thumb at the top (y 1..3), press y = 3 (offset 2).
+    try testing.expect(sbPtr(&sb, .down, 0, 3, .{}));
+    try testing.expectEqual(@as(f32, 0), sb.currentValue());
+    _ = sbPtr(&sb, .move, 0, 6, .{}); // start = 6 - 1 - 2 = 3 of 7
+    try testing.expectApproxEqAbs(@as(f32, 3.0 / 7.0), sb.currentValue(), 1e-5);
+    _ = sbPtr(&sb, .up, 0, 6, .{});
+}
+
+test "ScrollBar pointer: horizontal follows x; with its set_value cap unheld nothing moves" {
+    const ADMIN: core.Cap = 3;
+    var sb = ScrollBar.init(.horizontal);
+    sb.thumb_ratio = 0.5;
+    sb.control.actions = &.{.{ .verb = .set_value, .cap = ADMIN }};
+    _ = sb.control.measure(.{ .w = 12, .h = 1 }, core.layout.cell);
+    sb.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 1 }); // track 10, thumb 5, travel 5
+    try testing.expect(!sbPtr(&sb, .down, 8, 0, .{}));
+    try testing.expectEqual(@as(f32, 0), sb.currentValue());
+    const held = [_]core.Cap{ADMIN};
+    const caps = core.CapSet{ .held = &held };
+    try testing.expect(sbPtr(&sb, .down, 8, 0, caps)); // middle of a 5-wide thumb: start = 8 - 1 - 2 = 5
+    try testing.expectEqual(@as(f32, 1), sb.currentValue());
+    _ = sbPtr(&sb, .move, 4, 0, caps); // start = 4 - 1 - 2 = 1 of 5
+    try testing.expectApproxEqAbs(@as(f32, 0.2), sb.currentValue(), 1e-5);
+    _ = sbPtr(&sb, .move, 9, 0, .{}); // the cap lost mid-drag: no change
+    try testing.expectApproxEqAbs(@as(f32, 0.2), sb.currentValue(), 1e-5);
 }

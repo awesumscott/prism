@@ -542,6 +542,15 @@ pub const Control = struct {
     pub fn render(self: *const Control, s: *Surface) void {
         self.vtable.render(self, s);
     }
+    /// May a pointer hook do what `verb` does? A control that offers `verb` in `actions` needs that
+    /// action's cap held in `caps`; one that does not offer it has nothing to gate (`invokeAction` would say
+    /// `ActionNotFound`), so the hook is public. The check a hook makes before it does what a verb does.
+    pub fn verbHeld(self: *const Control, verb: Verb, caps: CapSet) bool {
+        for (self.actions) |a| {
+            if (a.verb == verb) return caps.has(a.cap);
+        }
+        return true;
+    }
     /// Does this control implement the optional pixel-paint vtable (Projection 2)? The pixel backend
     /// dispatches on this: true ⇒ call `paint`; false ⇒ fall back to `CellAdapter` cell-rasterization.
     pub fn hasPaint(self: *const Control) bool {

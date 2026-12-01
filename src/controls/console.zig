@@ -24,6 +24,7 @@ const std = @import("std");
 const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const unicode = @import("../text/unicode.zig");
+const pointer = @import("../input/pointer.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
@@ -94,6 +95,8 @@ pub fn ConsoleTyped(
         scroll_up: usize = 0,
         /// True after the user scrolls up manually; cleared by scrollDown-to-zero.
         scroll_held: bool = false,
+        /// The wheel's remainder, in 120ths of a line.
+        wheel_acc: pointer.WheelAccum = .{},
 
         // ── appearance ───────────────────────────────────────────────────────────────────────────────
 
@@ -119,6 +122,7 @@ pub fn ConsoleTyped(
                     .vtable = &vtable,
                     .role = .region,
                     .on_key = onKey,
+                    .on_wheel = onWheel,
                     .accepts_text = true,
                 },
             };
@@ -247,6 +251,27 @@ pub fn ConsoleTyped(
                 self.scroll_up -= n;
             }
             self.control.invalidate(.visual);
+        }
+
+        /// The wheel moves the scrollback by lines through `scrollUp`/`scrollDown` (positive toward the
+        /// newest). False at either end, so the wheel passes outward.
+        fn onWheel(c: *Control, ev: pointer.WheelEvent) bool {
+            const self: *Self = @fieldParentPtr("control", c);
+            const px: i32 = if (c.last_ctx) |lc| (if (lc.pixel != null) @max(lc.line_height, 1) else 1) else 1;
+            const rows: usize = if (c.last_ctx) |lc| @max(c.rect.h / @max(lc.line_height, 1), 3) else 3;
+            const d = self.wheel_acc.take(ev.dy, ev.unit, .{
+                .per_line = 1,
+                .per_page = @intCast(rows - 2),
+                .px_per_unit = px,
+            });
+            if (d == 0) return false;
+            const before = self.scroll_up;
+            if (d < 0) self.scrollUp(@intCast(-d)) else if (d > 0) self.scrollDown(@intCast(d));
+            if (self.scroll_up == before) {
+                self.wheel_acc.reset();
+                return false;
+            }
+            return true;
         }
 
         /// Current input buffer as a const slice.
@@ -1002,4 +1027,23 @@ test "Console native scroll: the painted top scrollback row follows scroll_up (m
             try testing.expectEqual(ref.get(x, y), ps.get(x, y));
         }
     }
+}
+
+test "Console wheel: scrolls the scrollback by lines (up holds it), down returns to follow, declines at the ends" {
+    var c = ConsoleTyped(16, 8, 8).init();
+    for ([_][]const u8{ "a", "b", "c", "d", "e", "f", "g", "h" }) |l| c.appendLine(l);
+    c.control.rect = .{ .x = 0, .y = 0, .w = 8, .h = 5 };
+    const wheel = c.control.on_wheel.?;
+    try testing.expect(!wheel(&c.control, .{ .dy = 360 })); // already at the newest
+    try testing.expect(wheel(&c.control, .{ .dy = -360 })); // a detent up: three lines
+    try testing.expectEqual(@as(usize, 3), c.scroll_up);
+    try testing.expect(c.scroll_held);
+    try testing.expect(wheel(&c.control, .{ .dy = 120 }));
+    try testing.expectEqual(@as(usize, 2), c.scroll_up);
+    try testing.expect(wheel(&c.control, .{ .dy = 1200 }));
+    try testing.expectEqual(@as(usize, 0), c.scroll_up);
+    try testing.expect(!c.scroll_held);
+    try testing.expect(wheel(&c.control, .{ .dy = -120000 }));
+    try testing.expectEqual(@as(usize, 7), c.scroll_up); // the oldest line is the top
+    try testing.expect(!wheel(&c.control, .{ .dy = -120 }));
 }

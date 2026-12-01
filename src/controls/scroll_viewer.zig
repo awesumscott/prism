@@ -50,8 +50,8 @@
 //! SCROLLBAR GUTTER — set `show_scrollbar = true` to reveal a 1-cell-wide proportional vertical gutter
 //! at the right edge of the viewer's rect. The gutter renders a thumb sized to `viewport_h / child_h`
 //! using the same glyphs as `ScrollBar` (▲/▼ arrows, █ thumb, ` ` track — or ascii7 equivalents). The
-//! child viewport is narrowed by 1 cell. The gutter is decorative (it does not accept focus or input;
-//! the ScrollViewer's own arrow keys scroll the content). When `child_h <= viewport_h` (no overflow),
+//! child viewport is narrowed by 1 cell. The gutter takes no focus; the pointer drags it (`on_pointer_event`:
+//! the thumb, a press on the track, the end arrows) and the wheel scrolls the content (`on_wheel`). When `child_h <= viewport_h` (no overflow),
 //! the gutter still renders but the thumb fills the full track (ratio = 1.0), signalling no scroll needed.
 
 const std = @import("std");
@@ -59,6 +59,7 @@ const core = @import("../core/core.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
+const pointer = @import("../input/pointer.zig");
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -88,7 +89,7 @@ pub const ScrollViewer = struct {
     /// cell-unit step into a pixel stride.
     line_h: u16 = 1,
     /// When true, a 1-cell-wide vertical scrollbar gutter is rendered at the right edge of the viewer.
-    /// The child viewport is narrowed by 1 column to make room. The gutter is decorative (no focus/input).
+    /// The child viewport is narrowed by 1 column to make room. The gutter takes no focus; it is dragged by the pointer.
     show_scrollbar: bool = false,
     // Reusable scratch surface for the off-screen child render.
     // Sized to (child_w × viewport_h) — a row-band covering only what will be blitted — not the full
@@ -111,6 +112,12 @@ pub const ScrollViewer = struct {
     /// only makes the miss loud. A consumer (e.g. Enix's udiag) polls this after paint and logs/counts it
     /// at the debug tier.
     child_composite_oom: u64 = 0,
+    /// The wheel's remainders, per axis, in 120ths of a unit (a cell, or a pixel in the native look).
+    wheel_x: pointer.WheelAccum = .{},
+    wheel_y: pointer.WheelAccum = .{},
+    /// A gutter drag is in progress, and how far below the thumb's top the pointer took hold of it.
+    dragging: bool = false,
+    drag_grab: u32 = 0,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -133,7 +140,7 @@ pub const ScrollViewer = struct {
     };
 
     pub fn init(alloc: std.mem.Allocator, child: *Control) ScrollViewer {
-        return .{ .control = .{ .vtable = &vtable, .role = .region, .on_key = onKey }, .child = child, .alloc = alloc };
+        return .{ .control = .{ .vtable = &vtable, .role = .region, .on_key = onKey, .on_pointer_event = onPointer, .on_wheel = onWheel }, .child = child, .alloc = alloc };
     }
 
     /// The native-widget projection (win32 P3): `.scrollviewer`, carrying the child's full measured
@@ -161,6 +168,128 @@ pub const ScrollViewer = struct {
             .dy = @as(i32, r.y) - self.scroll_y,
             .clip = .{ .x = r.x, .y = r.y, .w = r.w -| gutter, .h = r.h },
         };
+    }
+
+    /// The gutter's geometry in the viewer's own coordinates (its unclipped shown origin, where a pointer
+    /// event's `x`, `y` count from), in the unit the tree was arranged in: a column `w` wide at `x`, an
+    /// arrow zone of `arrow` at each end (one cell, or a text line in the native look), and between them a
+    /// track whose thumb is `thumb_h` long and travels `travel`. Null when there is no gutter. The cell
+    /// and the pixel paint place the thumb by `thumbMetrics`, as this does.
+    const Gutter = struct { x: u32, w: u32, arrow: u32, track_h: u32, thumb_h: u32, travel: u32, max_scroll: u32 };
+
+    fn gutterGeom(self: *const ScrollViewer) ?Gutter {
+        const r = self.control.rect;
+        var w: u32 = self.gutterW();
+        var arrow: u32 = 1;
+        if (self.control.last_ctx) |lc| if (lc.pixel != null) {
+            const cw = lc.textWidth(" ");
+            w = if (self.show_scrollbar and r.w >= 2 *| cw) cw else 0;
+            arrow = @max(lc.line_height, 1);
+        };
+        if (w == 0 or r.h == 0) return null;
+        var g = Gutter{ .x = r.w - w, .w = w, .arrow = arrow, .track_h = 0, .thumb_h = 0, .travel = 0, .max_scroll = 0 };
+        if (r.h > 2 * arrow) {
+            const m = thumbMetrics(self.child_h, r.h, r.h - 2 * arrow);
+            g.track_h = r.h - 2 * arrow;
+            g.thumb_h = m.thumb_h;
+            g.travel = m.travel;
+            g.max_scroll = m.max_scroll;
+        }
+        return g;
+    }
+
+    /// The thumb of a `view_h`-tall viewport over `child_h` of content on a `track_h` track: its length is
+    /// the visible fraction of the track (at least 1), `travel` the room it moves in, `max_scroll` the
+    /// offset at its far end. The one place the gutter's proportions are decided.
+    fn thumbMetrics(child_h: u32, view_h: u32, track_h: u32) struct { thumb_h: u32, travel: u32, max_scroll: u32 } {
+        const child_h_f: f32 = @floatFromInt(@max(child_h, 1));
+        const ratio: f32 = std.math.clamp(@as(f32, @floatFromInt(view_h)) / child_h_f, 0.0, 1.0);
+        const raw_len: u32 = @intFromFloat(@max(1.0, @round(ratio * @as(f32, @floatFromInt(track_h)))));
+        const thumb_h = @min(raw_len, track_h);
+        return .{ .thumb_h = thumb_h, .travel = track_h - thumb_h, .max_scroll = if (child_h > view_h) child_h - view_h else 0 };
+    }
+
+    /// The thumb's top within the track for the current offset.
+    fn thumbTop(self: *const ScrollViewer, travel: u32, max_scroll: u32) u32 {
+        if (max_scroll == 0) return 0;
+        const frac: f32 = @as(f32, @floatFromInt(self.scroll_y)) / @as(f32, @floatFromInt(max_scroll));
+        return @intFromFloat(@round(frac * @as(f32, @floatFromInt(travel))));
+    }
+
+    /// Scroll so the thumb's top sits at `top` within the track (clamped to its travel).
+    fn scrollToThumb(self: *ScrollViewer, g: Gutter, top: i64) void {
+        const t: u32 = @intCast(std.math.clamp(top, 0, @as(i64, g.travel)));
+        const y: u32 = if (g.travel == 0) 0 else @intFromFloat(@round(@as(f32, @floatFromInt(t)) / @as(f32, @floatFromInt(g.travel)) * @as(f32, @floatFromInt(g.max_scroll))));
+        self.setScroll(self.scroll_x, @intCast(@min(y, std.math.maxInt(u16))));
+    }
+
+    /// The gutter under the pointer, in both looks: the end arrows scroll a line, a press on the thumb
+    /// grabs it where it was pressed, a press on the track beside it takes hold of the thumb by its middle
+    /// and moves it there; moves then drag it. Scrolling is view state, so no cap gates it.
+    fn onPointer(c: *Control, ev: pointer.PointerEvent, caps: core.CapSet) bool {
+        _ = caps;
+        const self: *ScrollViewer = @fieldParentPtr("control", c);
+        switch (ev.phase) {
+            .down => {
+                if (ev.button != .primary) return false;
+                const g = self.gutterGeom() orelse return false;
+                const r = self.control.rect;
+                if (ev.x < g.x or ev.x >= g.x + g.w or ev.y < 0 or ev.y >= r.h) return false;
+                const y: u32 = @intCast(ev.y);
+                const stride: i32 = @as(i32, self.step *| self.line_h);
+                if (g.track_h == 0) {
+                    self.scrollBy(0, if (y < r.h / 2) -stride else stride);
+                    return true;
+                }
+                if (y < g.arrow) {
+                    self.scrollBy(0, -stride);
+                    return true;
+                }
+                if (y >= r.h - g.arrow) {
+                    self.scrollBy(0, stride);
+                    return true;
+                }
+                const top = g.arrow + self.thumbTop(g.travel, g.max_scroll);
+                self.dragging = true;
+                if (y >= top and y < top + g.thumb_h) {
+                    self.drag_grab = y - top;
+                } else {
+                    self.drag_grab = g.thumb_h / 2;
+                    self.scrollToThumb(g, @as(i64, y) - g.arrow - self.drag_grab);
+                }
+                return true;
+            },
+            .move => {
+                if (!self.dragging) return false;
+                const g = self.gutterGeom() orelse return false;
+                self.scrollToThumb(g, @as(i64, ev.y) - g.arrow - self.drag_grab);
+                return true;
+            },
+            .up => {
+                self.dragging = false;
+                return false;
+            },
+            .enter, .leave => return false,
+        }
+    }
+
+    /// The wheel scrolls the content: a line is `line_h` (a cell, or the font's line in pixels), a page the
+    /// viewport less a line, a pixel one unit of the native look. False when neither offset moved, so a
+    /// scroller at its limit hands the wheel to the one around it.
+    fn onWheel(c: *Control, ev: pointer.WheelEvent) bool {
+        const self: *ScrollViewer = @fieldParentPtr("control", c);
+        const vp = self.viewport();
+        const lh: i32 = @max(self.line_h, 1);
+        const dy = self.wheel_y.take(ev.dy, ev.unit, .{ .per_line = lh, .per_page = @max(@as(i32, vp.h) - lh, 1) });
+        const dx = self.wheel_x.take(ev.dx, ev.unit, .{ .per_line = lh, .per_page = @max(@as(i32, vp.w) - lh, 1) });
+        if (dx == 0 and dy == 0) return false;
+        const ox = self.scroll_x;
+        const oy = self.scroll_y;
+        self.scrollBy(dx, dy);
+        if (self.scroll_x != ox or self.scroll_y != oy) return true;
+        self.wheel_x.reset();
+        self.wheel_y.reset();
+        return false;
     }
 
     pub fn deinit(self: *ScrollViewer) void {
@@ -368,22 +497,9 @@ pub const ScrollViewer = struct {
 
         if (vp_h >= 3) {
             const track_h: u16 = vp_h - 2;
-            // thumb_ratio = min(viewport_h, child_h) / max(child_h, 1)
-            const child_h_f: f32 = @floatFromInt(@max(self.child_h, 1));
-            const view_h_f: f32 = @floatFromInt(vp_h);
-            const ratio: f32 = std.math.clamp(view_h_f / child_h_f, 0.0, 1.0);
-            // Thumb length: round(ratio * track_h), minimum 1, at most track_h.
-            const raw_len: u16 = @intFromFloat(@max(1.0, @round(ratio * @as(f32, @floatFromInt(track_h)))));
-            const thumb_h: u16 = @min(raw_len, track_h);
-            const travel: u16 = track_h - thumb_h;
-            // Position the thumb based on scroll_y / max_scroll_y.
-            const vp = self.viewport();
-            const max_scroll: u16 = if (self.child_h > vp.h) self.child_h - vp.h else 0;
-            const scroll_frac: f32 = if (max_scroll > 0)
-                @as(f32, @floatFromInt(self.scroll_y)) / @as(f32, @floatFromInt(max_scroll))
-            else
-                0.0;
-            const start: u16 = @intFromFloat(@round(scroll_frac * @as(f32, @floatFromInt(travel))));
+            const m = thumbMetrics(self.child_h, vp_h, track_h);
+            const thumb_h: u16 = @intCast(m.thumb_h);
+            const start: u16 = @intCast(self.thumbTop(m.travel, m.max_scroll));
             var row: u16 = 0;
             while (row < track_h) : (row += 1) {
                 const gy = r.y + 1 + row;
@@ -547,18 +663,9 @@ pub const ScrollViewer = struct {
         if (r.h > 2 *| ch) {
             const track_top = r.y +| ch;
             const track_h = r.h - 2 *| ch;
-            const child_h_f: f32 = @floatFromInt(@max(self.child_h, 1));
-            const view_h_f: f32 = @floatFromInt(r.h);
-            const ratio: f32 = std.math.clamp(view_h_f / child_h_f, 0.0, 1.0);
-            const raw_len: u32 = @intFromFloat(@max(1.0, @round(ratio * @as(f32, @floatFromInt(track_h)))));
-            const thumb_h: u32 = @min(raw_len, track_h);
-            const travel: u32 = track_h - thumb_h;
-            const max_scroll: u32 = if (self.child_h > r.h) self.child_h - r.h else 0;
-            const scroll_frac: f32 = if (max_scroll > 0)
-                @as(f32, @floatFromInt(self.scroll_y)) / @as(f32, @floatFromInt(max_scroll))
-            else
-                0.0;
-            const start: u32 = @intFromFloat(@round(scroll_frac * @as(f32, @floatFromInt(travel))));
+            const m = thumbMetrics(self.child_h, r.h, track_h);
+            const thumb_h: u32 = m.thumb_h;
+            const start: u32 = self.thumbTop(m.travel, m.max_scroll);
             painter.fillRect(.{ .x = gx, .y = track_top +| start, .w = gutter_px, .h = thumb_h }, accent);
         }
     }
@@ -1261,4 +1368,157 @@ test "ScrollViewer paintFn: a HEALTHY allocator never increments child_composite
 
     sv.control.paint(&painter, sv.control.rect, &sv_native_theme);
     try testing.expectEqual(@as(u64, 0), sv.child_composite_oom);
+}
+
+// ── wheel and gutter drag (pointer-model.md item 7) ─────────────────────────────────────────────
+
+fn wheelOf(c: *Control, dy: i32, unit: pointer.WheelUnit) bool {
+    return c.on_wheel.?(c, .{ .dy = dy, .unit = unit });
+}
+
+fn ptr(c: *Control, phase: pointer.Phase, x: i32, y: i32) bool {
+    return c.on_pointer_event.?(c, .{ .phase = phase, .x = x, .y = y }, .{});
+}
+
+test "ScrollViewer wheel: one notch scrolls 3 lines in the cell look and in the native look; at the limit it declines" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var built = try tallStack(arena.allocator(), &.{ "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t" });
+    var sv = ScrollViewer.init(testing.allocator, &built.sp.control);
+    defer sv.deinit();
+    _ = sv.control.measure(.{ .w = 4, .h = 5 }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 5 });
+    // 20 rows in a 5-row viewport: 3 lines per 360 (one detent of a three-line wheel).
+    try testing.expect(wheelOf(&sv.control, 360, .line));
+    try testing.expectEqual(@as(u16, 3), sv.scroll_y);
+    try testing.expect(wheelOf(&sv.control, -120, .line));
+    try testing.expectEqual(@as(u16, 2), sv.scroll_y);
+    // A page is the viewport less a line.
+    try testing.expect(wheelOf(&sv.control, 120, .page));
+    try testing.expectEqual(@as(u16, 6), sv.scroll_y);
+    sv.setScroll(0, 15); // the limit (20 - 5)
+    try testing.expect(!wheelOf(&sv.control, 360, .line));
+    try testing.expectEqual(@as(u16, 15), sv.scroll_y);
+    sv.setScroll(0, 0);
+    try testing.expect(!wheelOf(&sv.control, -360, .line));
+
+    // Native look: the line is the font's 8 px, so one detent is 24 px; a pixel delta is itself.
+    var bands: [8]BandStub = undefined;
+    var kids: [8]*Control = undefined;
+    for (&bands, 0..) |*b, i| {
+        b.* = BandStub.init(.red);
+        kids[i] = &b.control;
+    }
+    var sp = StackPanel.init(&kids);
+    var nv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer nv.deinit();
+    const pm = core.PixelMetrics{};
+    const pctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    _ = nv.control.measure(.{ .w = 16, .h = 16 }, pctx);
+    nv.control.arrange(.{ .x = 0, .y = 0, .w = 16, .h = 16 });
+    try testing.expectEqual(@as(u16, 64), nv.child_h);
+    try testing.expect(wheelOf(&nv.control, 360, .line));
+    try testing.expectEqual(@as(u16, 24), nv.scroll_y);
+    try testing.expect(wheelOf(&nv.control, 5, .pixel));
+    try testing.expectEqual(@as(u16, 29), nv.scroll_y);
+    nv.setScroll(0, 48);
+    try testing.expect(!wheelOf(&nv.control, 360, .line));
+    try testing.expectEqual(@as(u16, 48), nv.scroll_y);
+}
+
+test "ScrollViewer gutter drag, cell look: the thumb follows the pointer, a press on the track takes the thumb by its middle, the arrows step a line" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var built = try tallStack(arena.allocator(), &.{ "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t" });
+    var sv = ScrollViewer.init(testing.allocator, &built.sp.control);
+    defer sv.deinit();
+    sv.show_scrollbar = true;
+    _ = sv.control.measure(.{ .w = 5, .h = 10 }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 5, .h = 10 });
+    // Gutter at x = 4; arrows at y = 0 and 9; track 8 rows, thumb 4 (10 of 20), travel 4, max scroll 10.
+    try testing.expect(!ptr(&sv.control, .down, 2, 3)); // content is not the gutter's
+    try testing.expect(ptr(&sv.control, .down, 4, 9)); // down arrow
+    try testing.expectEqual(@as(u16, 1), sv.scroll_y);
+    _ = ptr(&sv.control, .up, 4, 9);
+    try testing.expect(ptr(&sv.control, .down, 4, 0)); // up arrow
+    try testing.expectEqual(@as(u16, 0), sv.scroll_y);
+    _ = ptr(&sv.control, .up, 4, 0);
+    // Grab the thumb at its first row (track row 0 = y 1), drag two rows down: thumb top 2 of travel 4.
+    try testing.expect(ptr(&sv.control, .down, 4, 1));
+    try testing.expect(ptr(&sv.control, .move, 0, 3)); // x is not the pointer's business while dragging
+    try testing.expectEqual(@as(u16, 5), sv.scroll_y);
+    try testing.expect(ptr(&sv.control, .move, 4, 40)); // past the end: the far limit
+    try testing.expectEqual(@as(u16, 10), sv.scroll_y);
+    try testing.expect(ptr(&sv.control, .move, 4, -9)); // past the start
+    try testing.expectEqual(@as(u16, 0), sv.scroll_y);
+    _ = ptr(&sv.control, .up, 4, -9);
+    try testing.expect(!ptr(&sv.control, .move, 4, 5)); // a move after the release drags nothing
+    try testing.expectEqual(@as(u16, 0), sv.scroll_y);
+    // A press on the track below the thumb (y = 8, track row 7): the thumb's middle goes there.
+    try testing.expect(ptr(&sv.control, .down, 4, 8));
+    try testing.expectEqual(@as(u16, 10), sv.scroll_y);
+}
+
+test "ScrollViewer gutter drag, native look: the pixel thumb follows the pointer" {
+    var bands: [8]BandStub = undefined;
+    var kids: [8]*Control = undefined;
+    for (&bands, 0..) |*b, i| {
+        b.* = BandStub.init(.red);
+        kids[i] = &b.control;
+    }
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    sv.show_scrollbar = true;
+    const pm = core.PixelMetrics{};
+    const pctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    _ = sv.control.measure(.{ .w = 24, .h = 40 }, pctx);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 24, .h = 40 });
+    try testing.expectEqual(@as(u16, 64), sv.child_h);
+    // Gutter 8 px wide at x = 16; arrow zones 8 px; track 24 px; thumb round(40/64 * 24) = 15; travel 9.
+    try testing.expect(!ptr(&sv.control, .down, 10, 20));
+    try testing.expect(ptr(&sv.control, .down, 20, 8)); // the thumb's top row
+    try testing.expect(ptr(&sv.control, .move, 20, 8 + 9));
+    try testing.expectEqual(@as(u16, 24), sv.scroll_y); // the far end: child less viewport
+    try testing.expect(ptr(&sv.control, .move, 20, 8 + 4)); // 4 of 9 px of travel: round(4/9 * 24) = 11
+    try testing.expectEqual(@as(u16, 11), sv.scroll_y);
+    _ = ptr(&sv.control, .up, 20, 12);
+    // A pointer-pressed arrow steps a text line (8 px).
+    sv.setScroll(0, 0);
+    try testing.expect(ptr(&sv.control, .down, 20, 39));
+    try testing.expectEqual(@as(u16, 8), sv.scroll_y);
+}
+
+test "ScrollViewer native paint: a wheeled viewer paints differently from an unwheeled one" {
+    var b0 = BandStub.init(.red);
+    var b1 = BandStub.init(.green);
+    var b2 = BandStub.init(.blue);
+    var b3 = BandStub.init(.cyan);
+    var kids = [_]*Control{ &b0.control, &b1.control, &b2.control, &b3.control };
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    core.setNativePaintAll(&sv.control);
+    const pm = core.PixelMetrics{};
+    const pctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    _ = sv.control.measure(.{ .w = 16, .h = 16 }, pctx);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 16, .h = 16 });
+
+    var before = try PixelSurface.init(testing.allocator, 16, 16);
+    defer before.deinit(testing.allocator);
+    var after = try PixelSurface.init(testing.allocator, 16, 16);
+    defer after.deinit(testing.allocator);
+    var again = try PixelSurface.init(testing.allocator, 16, 16);
+    defer again.deinit(testing.allocator);
+    var adapter = try CellAdapter.init(testing.allocator, &before);
+    defer adapter.deinit(testing.allocator);
+
+    sv.control.render(&adapter.surface);
+    pixel_surface.paintSurface(&sv.control, &before, &sv_native_theme, &adapter);
+    pixel_surface.paintSurface(&sv.control, &again, &sv_native_theme, &adapter);
+    try testing.expect(wheelOf(&sv.control, 120, .line)); // one line = 8 px
+    sv.control.render(&adapter.surface);
+    pixel_surface.paintSurface(&sv.control, &after, &sv_native_theme, &adapter);
+    try testing.expect(std.mem.eql(Rgba, before.pixels, again.pixels)); // painting is deterministic
+    try testing.expect(!std.mem.eql(Rgba, before.pixels, after.pixels)); // and the wheel moved it
 }

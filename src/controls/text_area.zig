@@ -34,6 +34,7 @@ const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
 const unicode = @import("../text/unicode.zig");
+const pointer = @import("../input/pointer.zig");
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -95,6 +96,8 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         /// PgDn stride means. Written by renderFn/paintFn (scratch-state mutation through *const,
         /// the widgetFn/ScrollViewer precedent); 0 until the first pass (pageUp strides ≥1 anyway).
         last_view_rows: usize = 0,
+        /// The wheel's remainder, in 120ths of a line.
+        wheel_acc: pointer.WheelAccum = .{},
         /// Optional callback fired on every edit. Receives the control and its opaque ctx.
         on_change: ?*const fn (*Control, ctx: ?*anyopaque) void = null,
         /// Optional outbound signal. Every edit serialises all lines (joined by `\n`) into `sig_buf`
@@ -243,6 +246,39 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             self.control.invalidate(.visual);
         }
 
+        /// Scroll the log viewport by `delta` lines (positive toward the tail), through the same anchor
+        /// `pageUp`/`pageDown` set: reaching the tail re-pins it. True when the first visible line moved,
+        /// false at either end or when nothing overflows the viewport (or before the first render, when
+        /// the viewport height is not yet known).
+        pub fn scrollLines(self: *Self, delta: i32) bool {
+            const rows = self.last_view_rows;
+            if (rows == 0 or self.num_lines <= rows) return false;
+            const max_first: i64 = @intCast(self.num_lines - rows);
+            const first: i64 = @intCast(self.firstVisible(rows));
+            const target = std.math.clamp(first + delta, 0, max_first);
+            if (target == first) return false;
+            self.anchor_seq = if (target >= max_first) null else self.oldestSeq() + @as(u64, @intCast(target));
+            self.control.invalidate(.visual);
+            return true;
+        }
+
+        /// The wheel pages the log (`follow_tail`) by lines; the editor face has no viewport scrolling and
+        /// declines. A line is one row (one pixel line in the native look), a page the viewport less a line.
+        fn onWheel(c: *Control, ev: pointer.WheelEvent) bool {
+            const self: *Self = @fieldParentPtr("control", c);
+            if (!self.follow_tail) return false;
+            const px: i32 = if (c.last_ctx) |lc| (if (lc.pixel != null) @max(lc.line_height, 1) else 1) else 1;
+            const d = self.wheel_acc.take(ev.dy, ev.unit, .{
+                .per_line = 1,
+                .per_page = @intCast(@max(self.last_view_rows, 2) - 1),
+                .px_per_unit = px,
+            });
+            if (d == 0) return false;
+            if (self.scrollLines(d)) return true;
+            self.wheel_acc.reset();
+            return false;
+        }
+
         /// Initialise with one empty line.
         ///
         /// BY VALUE — costs ~2·`@sizeOf(Self)` of stack in an unoptimised build (the named local plus
@@ -269,6 +305,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
                     .vtable = &vtable,
                     .role = .field,
                     .on_key = onKey,
+                    .on_wheel = onWheel,
                     .accepts_text = true,
                 },
             };
@@ -1206,4 +1243,40 @@ test "TextArea native paint: the CELL render is UNCHANGED (dual-mode invariant)"
     ta.control.render(&s);
     try testing.expectEqualStrings("H", s.at(0, 0).glyph());
     try testing.expectEqualStrings("i", s.at(1, 0).glyph());
+}
+
+test "TextArea wheel: a log pages by lines through the anchor, re-pins at the tail, declines at the ends; the editor face declines" {
+    var ta = TextAreaTyped(16, 8).init();
+    ta.follow_tail = true;
+    var names: [10][2]u8 = undefined;
+    for (&names, 0..) |*n, i| {
+        n.* = .{ 'l', '0' + @as(u8, @intCast(i)) };
+        ta.appendLine(n);
+    }
+    var s = try Surface.init(testing.allocator, 4, 3);
+    defer s.deinit(testing.allocator);
+    ta.control.rect = .{ .x = 0, .y = 0, .w = 4, .h = 3 };
+    ta.control.render(&s); // pinned: l7..l9; primes the viewport height (3)
+    const wheel = ta.control.on_wheel.?;
+    try testing.expect(!wheel(&ta.control, .{ .dy = 360 })); // at the tail: nothing later to show
+    try testing.expectEqual(@as(?u64, null), ta.anchor_seq);
+    try testing.expect(wheel(&ta.control, .{ .dy = -360 })); // one detent up: three lines, l4..l6
+    ta.control.render(&s);
+    try testing.expectEqualStrings("4", s.at(1, 0).glyph());
+    try testing.expect(ta.anchor_seq != null);
+    try testing.expect(wheel(&ta.control, .{ .dy = 120 })); // one line down
+    ta.control.render(&s);
+    try testing.expectEqualStrings("5", s.at(1, 0).glyph());
+    ta.appendLine("l10"); // an arrival does not move a paged-up reader
+    ta.control.render(&s);
+    try testing.expectEqualStrings("5", s.at(1, 0).glyph());
+    try testing.expect(wheel(&ta.control, .{ .dy = 1200 })); // to the tail: re-pinned
+    try testing.expectEqual(@as(?u64, null), ta.anchor_seq);
+    try testing.expect(wheel(&ta.control, .{ .dy = -12000 })); // to the first line
+    ta.control.render(&s);
+    try testing.expectEqualStrings("0", s.at(1, 0).glyph());
+    try testing.expect(!wheel(&ta.control, .{ .dy = -120 }));
+    // The editor face has no viewport scrolling.
+    ta.follow_tail = false;
+    try testing.expect(!wheel(&ta.control, .{ .dy = 360 }));
 }

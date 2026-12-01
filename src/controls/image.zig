@@ -90,6 +90,31 @@ pub const Image = struct {
         self.control.invalidate(.measure);
     }
 
+    /// A source pixel.
+    pub const Point = struct { x: u16, y: u16 };
+
+    /// The source pixel shown at local `(x, y)` (a pointer event's coordinates, in the native look's
+    /// pixels, relative to the image's shown origin): the inverse of `paintFn`'s blit, the largest integer
+    /// scale that fits, centred. Null in the letterbox around it, outside the control, or with no source.
+    /// For a program that sets `on_pointer_event` on its instance to make the image an emulated device's
+    /// screen (a mouse, a light pen, a touch panel).
+    pub fn sourcePoint(self: *const Image, x: i32, y: i32) ?Point {
+        if (self.src_w == 0 or x < 0 or y < 0) return null;
+        const r = self.control.rect;
+        const sw: u32 = self.src_w;
+        const sh: u32 = self.src_h;
+        const scale = @max(1, @min(r.w / sw, r.h / sh));
+        const ox = pixel_surface.centerOffset(r.w, sw * scale);
+        const oy = pixel_surface.centerOffset(r.h, sh * scale);
+        const ux: u32 = @intCast(x);
+        const uy: u32 = @intCast(y);
+        if (ux < ox or uy < oy or ux >= r.w or uy >= r.h) return null;
+        const px = (ux - ox) / scale;
+        const py = (uy - oy) / scale;
+        if (px >= sw or py >= sh) return null;
+        return .{ .x = @intCast(px), .y = @intCast(py) };
+    }
+
     /// Drop the pixel source; the control returns to the placeholder. Invalidates `.measure`.
     pub fn clearPixels(self: *Image) void {
         self.src_pixels = &.{};
@@ -618,4 +643,53 @@ test "Image pixels: measure under a pixel context is the source extent clamped t
     const cd = img.control.measure(.{ .w = 30, .h = 20 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 30), cd.w);
     try testing.expectEqual(@as(u16, 8), cd.h);
+}
+
+test "Image.sourcePoint: the blit centre is the source centre, the letterbox is null, a scale maps blocks back" {
+    var src5 = [_]u32{0} ** 25;
+    var img = Image.init("");
+    img.control.rect = .{ .x = 0, .y = 0, .w = 15, .h = 15 }; // 5x5 at scale 3 fills it
+    try testing.expectEqual(@as(?Image.Point, null), img.sourcePoint(7, 7)); // no source bound
+    img.bindPixels(5, 5, &src5);
+    try testing.expectEqual(Image.Point{ .x = 2, .y = 2 }, img.sourcePoint(7, 7).?);
+    try testing.expectEqual(Image.Point{ .x = 0, .y = 0 }, img.sourcePoint(0, 0).?);
+    try testing.expectEqual(Image.Point{ .x = 4, .y = 4 }, img.sourcePoint(14, 14).?);
+    try testing.expectEqual(Image.Point{ .x = 1, .y = 0 }, img.sourcePoint(3, 2).?);
+    try testing.expectEqual(@as(?Image.Point, null), img.sourcePoint(15, 7)); // outside
+    try testing.expectEqual(@as(?Image.Point, null), img.sourcePoint(-1, 7)); // a drag past the edge
+
+    // 4x2 in 20x10: scale 5, 20x10 blit, no letterbox on y, none on x; make it letterboxed: 4x4 in 20x10.
+    var src44 = [_]u32{0} ** 16;
+    var lb = Image.init("");
+    lb.control.rect = .{ .x = 3, .y = 5, .w = 20, .h = 10 }; // arranged position is not the origin of local coordinates
+    lb.bindPixels(4, 4, &src44); // scale 2 (10 / 4), an 8x8 blit centred: x from 6, y from 1
+    try testing.expectEqual(@as(?Image.Point, null), lb.sourcePoint(5, 4)); // left letterbox
+    try testing.expectEqual(@as(?Image.Point, null), lb.sourcePoint(14, 4)); // right letterbox
+    try testing.expectEqual(@as(?Image.Point, null), lb.sourcePoint(8, 0)); // above the blit
+    try testing.expectEqual(@as(?Image.Point, null), lb.sourcePoint(8, 9)); // below it
+    try testing.expectEqual(Image.Point{ .x = 0, .y = 0 }, lb.sourcePoint(6, 1).?);
+    try testing.expectEqual(Image.Point{ .x = 3, .y = 3 }, lb.sourcePoint(13, 8).?);
+    try testing.expectEqual(Image.Point{ .x = 2, .y = 1 }, lb.sourcePoint(10, 3).?);
+}
+
+test "Image.sourcePoint agrees with where the blit paints each source pixel" {
+    const src = [_]u32{ 0x00AA0000, 0x0000BB00, 0x000000CC, 0x00DDDD00 };
+    var img = Image.init("");
+    img.control.native_paint = true;
+    img.control.rect = .{ .x = 0, .y = 0, .w = 7, .h = 5 }; // 2x2 at scale 2, centred: x from 1, y from 0 (5 - 4 = 1 / 2)
+    img.bindPixels(2, 2, &src);
+    var buf = [_]Rgba{0} ** 35;
+    var ps = testSurface(&buf, 7, 5);
+    paintImage(&img, &ps, .{ .x = 0, .y = 0, .w = 7, .h = 5 });
+    var y: i32 = 0;
+    while (y < 5) : (y += 1) {
+        var x: i32 = 0;
+        while (x < 7) : (x += 1) {
+            if (img.sourcePoint(x, y)) |p| {
+                try testing.expectEqual(@as(Rgba, src[@as(usize, p.y) * 2 + p.x]), ps.get(@intCast(x), @intCast(y)));
+            }
+        }
+    }
+    try testing.expect(img.sourcePoint(3, 2) != null);
+    try testing.expect(img.sourcePoint(0, 2) == null);
 }

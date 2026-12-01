@@ -29,7 +29,8 @@ const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
 const PixelRect = pixel_surface.PixelRect;
-const followCursor = @import("scroll_cursor.zig").followCursor;
+const scroll_cursor = @import("scroll_cursor.zig");
+const pointer = @import("../input/pointer.zig");
 const Control = core.Control;
 const Size = core.Size;
 const Rect = core.Rect;
@@ -83,6 +84,11 @@ pub const TreeView = struct {
     /// the frame inset (bevel_width + control_pad) used to offset into the row region.
     nat_lh: u16 = 0,
     nat_pad: u16 = 0,
+    /// The cursor and viewport the follow last ran for: an arrange pass re-follows only when either
+    /// changed, so a wheeled view is not snapped back to the cursor by the next layout.
+    follow: scroll_cursor.Follow = .{},
+    /// The wheel's remainder, in 120ths of a row.
+    wheel_acc: pointer.WheelAccum = .{},
     /// Optional prism `Theme` override for the native owner-draw path (mirrors `Button.theme`). When
     /// non-null, the win32 backend themes the SysTreeView32 rows via NM_CUSTOMDRAW (item text/bg colors
     /// from this theme's tokens) instead of the OS system colors. `null` ⇒ OS visual style (the default).
@@ -106,7 +112,7 @@ pub const TreeView = struct {
     /// like `List.init`.
     pub fn init(alloc: std.mem.Allocator, roots: []TreeNode) !TreeView {
         var self = TreeView{
-            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey },
+            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey, .on_wheel = onWheel },
             .roots = roots,
             .alloc = alloc,
             .scratch = std.heap.ArenaAllocator.init(alloc),
@@ -248,7 +254,24 @@ pub const TreeView = struct {
     /// the scroll adjustment to the next arrange pass — avoids premature update before first layout.
     fn scrollToCursor(self: *TreeView) void {
         if (self.control.rect.h == 0) return; // not yet laid out — defer to arrangeFn
-        followCursor(&self.scroll_top, self.cursor, self.viewportRows());
+        self.follow.apply(&self.scroll_top, self.cursor, self.viewportRows());
+    }
+
+    /// The arrange pass's follow: only when the cursor or the viewport changed since the last one. A wheel
+    /// moves `scroll_top` without the cursor, and the layout that follows must leave it there.
+    fn followIfChanged(self: *TreeView) void {
+        if (self.control.rect.h == 0) return;
+        self.follow.applyIfChanged(&self.scroll_top, self.cursor, self.viewportRows());
+    }
+
+    /// The wheel scrolls the rows in both looks, never the cursor.
+    fn onWheel(c: *Control, ev: pointer.WheelEvent) bool {
+        const self: *TreeView = @fieldParentPtr("control", c);
+        if (self.control.rect.h == 0) return false;
+        const px: i32 = if (self.nat_lh > 0) self.nat_lh else 1;
+        if (!scroll_cursor.wheelRows(&self.scroll_top, &self.wheel_acc, ev, self.rows.len, self.viewportRows(), px)) return false;
+        self.control.invalidate(.visual);
+        return true;
     }
 
     fn setExpanded(self: *TreeView, node: *TreeNode, want: bool) void {
@@ -399,7 +422,7 @@ pub const TreeView = struct {
         const self: *TreeView = @fieldParentPtr("control", c);
         // Each listitem occupies one row of the view, indented by its depth. The visible cap is the rect.
         // Start from scroll_top (virtualization): skip rows above the viewport entirely.
-        self.scrollToCursor(); // re-sync scroll offset to the latest rect height
+        self.followIfChanged(); // re-sync scroll offset to a changed cursor or rect height
         var y = final.y;
         const bottom = final.y +| final.h;
         const start = self.scroll_top;
@@ -1208,4 +1231,31 @@ test "TreeView native paint: the CELL render is UNCHANGED (dual-mode invariant)"
     // cursor on row 0 → accent; row 1 → fg (the cell contract the existing tests pin)
     try testing.expectEqual(core.Color.yellow, s.at(2, 0).fg); // "one" selected → accent (cell path)
     try testing.expectEqual(core.Color.green, s.at(2, 1).fg); // "two" not selected → fg
+}
+
+test "TreeView wheel: scrolls the rows and never the cursor; a layout pass keeps the view; a cursor move follows" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var roots: [20]TreeNode = undefined;
+    var labels: [20][4]u8 = undefined;
+    for (&roots, 0..) |*n, i| {
+        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        n.* = .{ .label = &labels[i] };
+    }
+    var tv = try TreeView.init(a, &roots);
+    _ = tv.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    const wheel = tv.control.on_wheel.?;
+    try testing.expect(wheel(&tv.control, .{ .dy = 360 }));
+    try testing.expectEqual(@as(usize, 3), tv.scroll_top);
+    try testing.expectEqual(@as(usize, 0), tv.cursor);
+    tv.control.needs_arrange = true;
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
+    try testing.expectEqual(@as(usize, 3), tv.scroll_top); // not snapped back to the cursor
+    try testing.expect(wheel(&tv.control, .{ .dy = 12000 }));
+    try testing.expectEqual(@as(usize, 15), tv.scroll_top);
+    try testing.expect(!wheel(&tv.control, .{ .dy = 120 }));
+    _ = tv.control.on_key.?(&tv.control, 0xF003); // Down: the cursor moves to row 1 and the view follows it
+    try testing.expectEqual(@as(usize, 1), tv.scroll_top);
 }
