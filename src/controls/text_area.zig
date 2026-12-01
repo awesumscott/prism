@@ -117,9 +117,30 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             .render = renderFn,
             .children = core.noopChildren,
             .paint = paintFn,
+            .text_caret = caretFn,
             .widget = widgetFn, // win32 P3 01KXK2Q77 — WidgetKind.textarea (see the file-header doc comment)
             .owner_draw = true,
         };
+
+        /// The caret's rect in the unit last measured in: the active row's width before `caret_col`,
+        /// the row's offset within the window both faces draw (the follow_tail tail window included).
+        fn caretFn(c: *const Control) Rect {
+            const self: *const Self = @fieldParentPtr("control", c);
+            const ctx = c.last_ctx orelse return .{};
+            const pad: u16 = if (ctx.pixel) |m| m.bevel_width +| m.control_pad else 0;
+            const lh: u16 = @max(1, ctx.line_height);
+            const rows: usize = @max(1, (c.rect.h -| pad -| pad) / lh);
+            const first: usize = if (self.follow_tail) self.firstVisible(rows) else 0;
+            const line = self.lineSlice(self.caret_row);
+            const before = line[0..@min(self.caret_col, line.len)];
+            const vis: u16 = @intCast(@min(self.caret_row -| first, std.math.maxInt(u16)));
+            return .{
+                .x = c.rect.x +| pad +| ctx.textWidth(before),
+                .y = c.rect.y +| pad +| vis *| lh,
+                .w = ctx.textWidth("|"),
+                .h = ctx.line_height,
+            };
+        }
 
         /// The native-widget projection (win32 P3): `.textarea`, carrying all active lines CRLF-joined
         /// into `native_buf` (see its doc comment for why CRLF, not the outbound Signal's `\n`).
@@ -607,6 +628,21 @@ pub const TextArea = TextAreaTyped(16, 128);
 
 // ── tests ─────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+
+test "TextArea: accepts_text comes with text_caret, on the active row after the text before the caret" {
+    var ta = TextAreaTyped(4, 8).init();
+    try Control.expectTextCaret(&ta.control);
+    try testing.expect(ta.control.accepts_text);
+    ta.appendLine("ab");
+    ta.appendLine("cde");
+    ta.caret_row = 1;
+    ta.caret_col = 2;
+    ta.control.rect = .{ .x = 3, .y = 5, .w = 10, .h = 4 };
+    ta.control.last_ctx = core.layout.cell;
+    const r = ta.control.vtable.text_caret.?(&ta.control);
+    try testing.expectEqual(@as(u16, 5), r.x); // 3 + "cd"
+    try testing.expectEqual(@as(u16, 6), r.y); // row 1
+}
 
 test "TextArea: appendLine fills the fresh line, grows, then drops the oldest at capacity" {
     var ta = TextAreaTyped(3, 8).init();

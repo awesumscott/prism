@@ -253,10 +253,19 @@ pub const WebApp = struct {
         return n;
     }
 
-    /// The focused control's rect in surface pixels (the caret-precise rect arrives with the caret
-    /// query); zero-sized when nothing is focused.
+    /// The focused text control's caret rect in surface pixels, where the page places its input element;
+    /// zero-sized when the focused control takes no text.
     pub fn textAnchor(self: *WebApp) Anchor {
         if (!self.enter("textAnchor")) return .{};
+        defer self.leave();
+        const r = self.session.textAnchor() orelse return .{};
+        return .{ .x = clamp16(r.x), .y = clamp16(r.y), .w = clamp16(r.w), .h = clamp16(r.h) };
+    }
+
+    /// The focused control's whole rect in surface pixels, whatever it is; zero-sized when nothing is
+    /// focused. What a test or an accessibility mirror aims a pointer or a highlight at.
+    pub fn focusRect(self: *WebApp) Anchor {
+        if (!self.enter("focusRect")) return .{};
         defer self.leave();
         const ring = self.session.cfg.ring orelse return .{};
         const f = ring.focused() orelse return .{};
@@ -498,6 +507,21 @@ test "text_focus: set with the TextInput focused, clear with the Image focused" 
     try testing.expect(fx.app.frame(0).text_focus);
     _ = fx.ring.focus(&fx.img.control);
     try testing.expect(!fx.app.frame(1).text_focus);
+}
+
+test "textAnchor: the caret rect for a TextInput, zero-sized for the Image, whose whole rect focusRect still gives" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    _ = fx.app.frame(0);
+    _ = fx.ring.focus(&fx.ti.control);
+    const a = fx.app.textAnchor();
+    try testing.expect(a.w > 0 and a.h > 0);
+    _ = fx.ring.focus(&fx.img.control);
+    const z = fx.app.textAnchor();
+    try testing.expectEqual(@as(u32, 0), @as(u32, z.w) + z.h);
+    const f = fx.app.focusRect();
+    try testing.expect(f.w > 0 and f.h > 0);
 }
 
 test "registration: a second is AlreadyRunning and the first stays" {

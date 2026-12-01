@@ -153,6 +153,7 @@ pub fn ReplTyped(
             .render = renderFn,
             .children = childrenFn,
             .paint = paintFn,
+            .text_caret = caretFn,
             // widget = null — cell-composite only
             .owner_draw = true,
         };
@@ -484,6 +485,12 @@ pub fn ReplTyped(
             self.console.control.render(s);
         }
 
+        /// The embedded Console owns the input line, so the caret is its.
+        fn caretFn(c: *const Control) Rect {
+            const self: *const Self = @fieldParentPtr("control", c);
+            return self.console.control.vtable.text_caret.?(&self.console.control);
+        }
+
         fn childrenFn(c: *const Control) []const *Control {
             _ = c;
             return &.{}; // the Console is embedded — not a separate tree node
@@ -516,6 +523,19 @@ const testing = std.testing;
 
 // Convenience type for most tests.
 const TestRepl = ReplTyped(16, 64, 64, 8, 64);
+
+test "Repl: accepts_text comes with text_caret, the embedded Console's" {
+    var r = TestRepl.init();
+    try Control.expectTextCaret(&r.control);
+    try testing.expect(r.control.accepts_text);
+    r.console.prompt = "% ";
+    _ = r.control.on_key.?(&r.control, 'x');
+    _ = r.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
+    r.control.arrange(.{ .x = 1, .y = 0, .w = 20, .h = 5 });
+    const c = r.control.vtable.text_caret.?(&r.control);
+    try testing.expectEqual(@as(u16, 4), c.x); // 1 + "% " + "x"
+    try testing.expectEqual(@as(u16, 4), c.y);
+}
 
 test "Repl: init — empty scrollback, no history, no input" {
     var r = TestRepl.init();

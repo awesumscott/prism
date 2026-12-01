@@ -455,7 +455,20 @@ pub const Control = struct {
         /// exactly like an agent's verb). DEFAULT NULL ⇒ existing controls (Button etc. on `.invoke`) are
         /// unaffected.
         on_pointer: ?*const fn (*Control, x: u16, y: u16, caps: CapSet) bool = null,
+        /// The text caret's rect in the ACTIVE layout unit (cells in the cell look, pixels in the native
+        /// look), absolute like `rect`, read from the unit the control was last measured in
+        /// (`last_ctx`). A pixel host places its platform input element at it so an IME's candidate
+        /// window opens beside the caret. REQUIRED on every control that sets `accepts_text` (checked
+        /// by `expectTextCaret` in that control's own test block); null on every other control. A
+        /// control never measured returns the empty rect.
+        text_caret: ?*const fn (*const Control) Rect = null,
     };
+
+    /// Comptime-checked contract for a control's own test block: a control that sets `accepts_text`
+    /// must supply `VTable.text_caret`.
+    pub fn expectTextCaret(c: *const Control) !void {
+        if (c.accepts_text) try std.testing.expect(c.vtable.text_caret != null);
+    }
 
     pub fn measure(self: *Control, avail: Size, ctx: LayoutContext) Size {
         // Incremental memo: a clean node (not measure-dirty) re-measured with the SAME avail + ctx

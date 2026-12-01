@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import {
   instantiate, pumpFrame, translateKey, ABI_VERSION,
-  FRAME, KEY, POINTER_KIND, KEY_ACTION, TRANSLATED,
+  FRAME, KEY, POINTER_KIND, KEY_ACTION, TRANSLATED, mount,
 } from "../src/backends/web/prism_web.js";
 
 process.removeAllListeners("warning"); // node:wasi's ExperimentalWarning is noise in TAP
@@ -61,10 +61,117 @@ async function boot(tag, { onlog } = {}) {
     held: () => counters(app).held,
     clicks: () => counters(app).clicks,
     paused: () => counters(app).paused,
-    center() { const a = app.textAnchor(); return [a.x + (a.w >> 1), a.y + (a.h >> 1)]; },
+    center() { const a = app.focusRect(); return [a.x + (a.w >> 1), a.y + (a.h >> 1)]; },
     click(x, y) { app.pointer(POINTER_KIND.DOWN, x, y); app.pointer(POINTER_KIND.UP, x, y); },
   };
   return h;
+}
+
+/** A minimal DOM element: listeners, focus bookkeeping through a shared document, no layout. */
+class FakeEl {
+  constructor(doc, tag) {
+    this.doc = doc;
+    this.tagName = tag;
+    this.listeners = new Map();
+    this.style = {};
+    this.attrs = {};
+    this.children = [];
+    this.parentNode = null;
+    this.tabIndex = -1;
+    this.value = "";
+    this.width = 320;
+    this.height = 240;
+  }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
+  remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this); this.parentNode = null; }
+  addEventListener(type, fn) { if (!this.listeners.has(type)) this.listeners.set(type, new Set()); this.listeners.get(type).add(fn); }
+  removeEventListener(type, fn) { this.listeners.get(type)?.delete(fn); }
+  getBoundingClientRect() { return { left: 0, top: 0, width: this.width, height: this.height }; }
+  getContext() { return this.ctx; }
+  setPointerCapture() {}
+  releasePointerCapture() {}
+  focus() {
+    const prev = this.doc.activeElement;
+    if (prev === this) return;
+    this.doc.activeElement = this;
+    if (prev) prev.fire("blur", { relatedTarget: this });
+    this.fire("focus", { relatedTarget: prev });
+  }
+  blur() {
+    if (this.doc.activeElement !== this) return;
+    this.doc.activeElement = this.doc.body;
+    this.fire("blur", { relatedTarget: null });
+  }
+  /** Dispatch a synthetic event; returns it (with `defaultPrevented`). */
+  fire(type, props = {}) {
+    const ev = {
+      type, target: this, currentTarget: this, defaultPrevented: false, isComposing: false, repeat: false,
+      preventDefault() { this.defaultPrevented = true; }, ...props,
+    };
+    for (const fn of [...(this.listeners.get(type) ?? [])]) fn(ev);
+    return ev;
+  }
+}
+
+/**
+ * The page globals `mount` reaches for, over a fake document, with a manual frame pump: `step(now)` runs
+ * the one pending animation frame callback. `restore()` removes the globals.
+ */
+function fakeDom(app, ctx) {
+  const doc = new FakeEl(null, "document");
+  doc.doc = doc;
+  doc.body = new FakeEl(doc, "body");
+  doc.activeElement = doc.body;
+  doc.hidden = false;
+  doc.createElement = (tag) => new FakeEl(doc, tag);
+  const canvas = new FakeEl(doc, "canvas");
+  canvas.ctx = ctx;
+  doc.body.appendChild(canvas);
+  let pending = null;
+  const g = globalThis;
+  const saved = {};
+  const set = (k, v) => { saved[k] = Object.getOwnPropertyDescriptor(g, k); Object.defineProperty(g, k, { value: v, configurable: true, writable: true }); };
+  set("document", doc);
+  set("window", { devicePixelRatio: 1 });
+  set("ImageData", RecordedImage);
+  set("requestAnimationFrame", (fn) => { pending = fn; return 1; });
+  set("cancelAnimationFrame", () => { pending = null; });
+  set("ResizeObserver", class {
+    constructor(cb) { this.cb = cb; }
+    observe() { this.cb([{ contentRect: { width: canvas.width, height: canvas.height } }]); }
+    disconnect() {}
+  });
+  return {
+    doc, canvas,
+    step(now) { const fn = pending; pending = null; assert.ok(fn, "a frame callback is pending"); fn(now); },
+    restore() {
+      for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(g, k, d); else delete g[k]; }
+    },
+  };
+}
+
+/** A mounted demo: boot + fake DOM + `mount`, one frame run, the canvas focused. */
+async function bootMounted(tag) {
+  const h = await boot(tag);
+  const dom = fakeDom(h.app, h.ctx);
+  const running = mount(dom.canvas, h.app);
+  dom.canvas.focus();
+  dom.step(1000);
+  const ta = dom.doc.body.children.find((c) => c.tagName === "textarea");
+  assert.ok(ta, "mount owns a textarea");
+  dom.step(1016);
+  return { ...h, dom, ta, running, canvas: dom.canvas, doc: dom.doc };
+}
+
+/** The demo TextInput's value, read from the semantic bytes: its `field` node (depth 1, role 4) is a length-prefixed UTF-8 string. */
+function inputValue(app) {
+  const b = app.semantic();
+  const marker = [0x01, 0x04, 0x01, 0x00, 0x00];
+  let at = -1;
+  for (let i = 0; i + marker.length < b.length && at < 0; i += 1) if (marker.every((m, j) => b[i + j] === m)) at = i + marker.length;
+  assert.ok(at >= 0, "the field node is in the semantic bytes");
+  return new TextDecoder("utf-8").decode(b.slice(at + 1, at + 1 + b[at]));
 }
 
 /** The demo's counters, read from the semantic bytes (its status line is a labelled node). */
@@ -84,7 +191,7 @@ function plasma(nowMs, x, y) {
 /** The colour at the middle of the focused Image's rect, expected for `nowMs`: integer scale, centered. */
 function expectedCentre(app, nowMs) {
   const IMG_W = 160, IMG_H = 120;
-  const r = app.textAnchor();
+  const r = app.focusRect();
   const s = Math.max(1, Math.min(Math.floor(r.w / IMG_W), Math.floor(r.h / IMG_H)));
   const ox = r.x + ((r.w - IMG_W * s) >> 1);
   const oy = r.y + ((r.h - IMG_H * s) >> 1);
@@ -135,7 +242,7 @@ for (const tag of TAGS) {
     assert.equal(first.data.length, 320 * 240 * 4);
 
     h.tabTo(3); // input -> Button -> Pause -> Image
-    assert.equal(h.app.textAnchor().h, 120, "the Image holds focus");
+    assert.equal(h.app.focusRect().h, 120, "the Image holds focus");
     const a = expectedCentre(h.app, 1000);
     const got1 = pixel(first, ...a.at);
     assert.deepEqual(got1.slice(0, 3), a.rgb, "centre colour at now=1000");
@@ -207,7 +314,7 @@ for (const tag of TAGS) {
     h.app.resize(320, 240, 1000);
     h.pump(1000);
     h.tabTo(1); // the Button
-    const r = h.app.textAnchor();
+    const r = h.app.focusRect();
     assert.ok(r.w > 0 && r.h > 0, "the Button has a rect");
     const [cx, cy] = h.center();
     assert.equal(h.clicks(), 0);
@@ -252,6 +359,113 @@ for (const tag of TAGS) {
     assert.equal(translateKey({ key: "F5" }), 0);
     assert.equal(h.app.translated(0xd800), TRANSLATED.REJECTED, "a surrogate is not a scalar");
     assert.equal(h.app.translated(0x41), TRANSLATED.HANDLED);
+  });
+
+  await T("text anchor: the caret rect of the TextInput moves right as text is committed; zero-sized for the Image", async () => {
+    const h = await boot(tag);
+    h.app.resize(320, 240, 1000);
+    h.pump(1000);
+    const a0 = h.app.textAnchor();
+    assert.ok(a0.w > 0 && a0.h > 0, "the focused TextInput has a caret rect");
+    h.app.text("ab");
+    h.pump(1016);
+    const a2 = h.app.textAnchor();
+    assert.ok(a2.x > a0.x, "the caret moved right");
+    assert.equal(a2.y, a0.y);
+    h.tabTo(3);
+    const z = h.app.textAnchor();
+    assert.equal(z.w + z.h, 0, "the Image takes no text");
+  });
+
+  const mountedTest = (name, fn) => T(name, async () => {
+    const m = await bootMounted(tag);
+    try { await fn(m); } finally { m.running.stop(); m.dom.restore(); }
+  });
+
+  await mountedTest("dom: an `input` carrying \"é\" commits it to the TextInput", async (m) => {
+    assert.equal(m.doc.activeElement, m.ta, "the element holds focus while the TextInput does");
+    assert.equal(inputValue(m.app), "");
+    m.ta.value = "é";
+    m.ta.fire("input", { data: "é", inputType: "insertText" });
+    assert.equal(inputValue(m.app), "é");
+    assert.equal(m.ta.value, "", "the element is cleared");
+  });
+
+  await mountedTest("dom: a composition commits only its final string; the interim never enters", async (m) => {
+    m.ta.fire("compositionstart", {});
+    m.ta.value = "に";
+    m.ta.fire("input", { data: "に", inputType: "insertCompositionText", isComposing: true });
+    assert.equal(inputValue(m.app), "", "the interim string stays in the element");
+    m.ta.fire("compositionend", { data: "日本" });
+    assert.equal(inputValue(m.app), "日本");
+    m.ta.fire("input", { data: "日本", inputType: "insertText" }); // a trailing input repeating the commit
+    assert.equal(inputValue(m.app), "日本", "the same commit is not entered twice");
+  });
+
+  await mountedTest("dom: keys during a composition forward nothing", async (m) => {
+    m.ta.fire("compositionstart", {});
+    const enter = m.ta.fire("keydown", { code: "Enter", key: "Enter", isComposing: true });
+    assert.equal(enter.defaultPrevented, false, "the IME owns the key");
+    const flagged = m.ta.fire("keydown", { code: "Backspace", key: "Backspace" }); // no isComposing: the composing state alone
+    assert.equal(flagged.defaultPrevented, false);
+    m.ta.fire("compositionend", { data: "x" });
+    assert.equal(inputValue(m.app), "x");
+  });
+
+  await mountedTest("dom: printable keys keep their default with the element focused, so text enters once; command keys translate", async (m) => {
+    const a = m.ta.fire("keydown", { code: "KeyA", key: "a" });
+    assert.equal(a.defaultPrevented, false, "the element produces the text");
+    assert.equal(inputValue(m.app), "", "no translated copy of the key");
+    m.ta.value = "a";
+    m.ta.fire("input", { data: "a", inputType: "insertText" });
+    m.ta.fire("keyup", { code: "KeyA", key: "a" });
+    assert.equal(inputValue(m.app), "a", "entered once");
+    const bs = m.ta.fire("keydown", { code: "Backspace", key: "Backspace" });
+    assert.equal(bs.defaultPrevented, true, "a command key is translated and its default prevented");
+    assert.equal(inputValue(m.app), "");
+    m.ta.fire("keyup", { code: "Backspace", key: "Backspace" });
+    const bi = m.ta.fire("beforeinput", { inputType: "deleteContentBackward" }); // a soft keyboard's Backspace
+    assert.equal(bi.defaultPrevented, true);
+  });
+
+  await mountedTest("dom: the element is placed at the caret rect and follows it", async (m) => {
+    const a0 = m.app.textAnchor();
+    assert.equal(m.ta.style.left, `${a0.x}px`);
+    assert.equal(m.ta.style.top, `${a0.y}px`);
+    assert.equal(m.ta.style.height, `${a0.h}px`);
+    m.ta.fire("input", { data: "ab" });
+    m.dom.step(1032);
+    const a1 = m.app.textAnchor();
+    assert.ok(a1.x > a0.x);
+    assert.equal(m.ta.style.left, `${a1.x}px`);
+  });
+
+  await mountedTest("dom: focus follows the focused control: the Image takes it back to the canvas, the TextInput to the element", async (m) => {
+    assert.equal(m.doc.activeElement, m.ta, "TextInput focused: the element holds DOM focus");
+    m.ta.fire("keydown", { code: "Tab", key: "Tab" });
+    m.ta.fire("keydown", { code: "Tab", key: "Tab" });
+    m.ta.fire("keydown", { code: "Tab", key: "Tab" }); // input -> Button -> Pause -> Image
+    m.dom.step(1032);
+    assert.equal(m.app.textAnchor().w + m.app.textAnchor().h, 0, "the Image holds focus");
+    assert.equal(m.doc.activeElement, m.canvas, "the canvas holds DOM focus");
+    m.canvas.fire("pointerdown", { clientX: 4, clientY: 4, pointerId: 1 }); // a click on the TextInput row (the Image keeps Tab)
+    m.canvas.fire("pointerup", { clientX: 4, clientY: 4, pointerId: 1 });
+    m.dom.step(1048);
+    assert.equal(m.doc.activeElement, m.ta, "back on the TextInput: the element holds DOM focus");
+  });
+
+  await mountedTest("dom: the hand-off between canvas and element is not the host losing the keyboard", async (m) => {
+    const calls = [];
+    const real = m.app.focus.bind(m.app);
+    m.app.focus = (f) => { calls.push(f); real(f); };
+    m.canvas.focus(); // the pointer-down path: the element blurs towards the canvas
+    m.dom.step(1032); // and the next frame hands focus back to the element
+    assert.equal(m.doc.activeElement, m.ta);
+    assert.ok(!calls.includes(false), "no focus(false) during the hand-offs");
+    m.ta.blur(); // focus leaves the host entirely
+    assert.deepEqual(calls.slice(-1), [false]);
+    m.dom.step(1048);
+    assert.equal(m.doc.activeElement, m.doc.body, "the page does not take the keyboard back");
   });
 
   await T("no error was logged through the page's log import", async () => {

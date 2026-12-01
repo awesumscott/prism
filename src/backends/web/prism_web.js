@@ -132,9 +132,15 @@ class PrismApp {
     this.x.prism_web_focus(focused ? 1 : 0);
   }
 
-  /** The focused control's rect in surface pixels: { x, y, w, h }. */
+  /** The focused text control's caret rect in surface pixels: { x, y, w, h }; zero-sized when the focused control takes no text. */
   textAnchor() {
     const d = this.desc(this.x.prism_web_text_anchor(), 4);
+    return { x: d[0], y: d[1], w: d[2], h: d[3] };
+  }
+
+  /** The focused control's whole rect in surface pixels: { x, y, w, h }. */
+  focusRect() {
+    const d = this.desc(this.x.prism_web_focus_rect(), 4);
     return { x: d[0], y: d[1], w: d[2], h: d[3] };
   }
 
@@ -215,10 +221,21 @@ export function translateKey(ev) {
   return cps[0].codePointAt(0);
 }
 
+/** A translated scalar that is text (the input element produces it), not a command key. */
+export function isPrintable(scalar) {
+  return scalar >= 0x20 && scalar !== 0x7f && scalar < 0xf000;
+}
+
 /**
  * Drive `app` from `canvas`. Returns { exited, stop }: `exited` resolves when the program quits or
- * `stop()` is called. Text entry and IME are not here yet: printable keys reach a text control as
- * translated keys until the page's input element lands.
+ * `stop()` is called.
+ *
+ * Text: one transparent <textarea>, owned here, is placed at the focused text control's caret rect each
+ * frame. While the module reports `text_focus` it holds DOM focus (the canvas holds it otherwise, so a
+ * touch device raises its keyboard only for a text control). Printable keys keep their default so the
+ * element produces the text; its `input` events and a finished composition's committed string go to the
+ * module through `text`. Between `compositionstart` and `compositionend` nothing is forwarded, keys
+ * included: the IME owns them. Command keys still go as translated keys with their default prevented.
  */
 export function mount(canvas, app, { onlog = null } = {}) {
   const ctx = canvas.getContext("2d");
@@ -286,10 +303,65 @@ export function mount(canvas, app, { onlog = null } = {}) {
   listen(canvas, "pointercancel", () => app.pointer(POINTER_KIND.LEAVE, 0, 0));
   listen(canvas, "pointerleave", () => app.pointer(POINTER_KIND.LEAVE, 0, 0));
 
+  // The text element: the platform's input surface for a focused text control (see the doc comment).
+  const ta = document.createElement("textarea");
+  ta.setAttribute("aria-hidden", "true");
+  ta.setAttribute("autocomplete", "off");
+  ta.setAttribute("autocapitalize", "off");
+  ta.setAttribute("autocorrect", "off");
+  ta.spellcheck = false;
+  ta.rows = 1;
+  Object.assign(ta.style, {
+    position: "fixed", left: "0px", top: "0px", width: "1px", height: "1px", margin: "0", padding: "0",
+    border: "0", outline: "none", resize: "none", overflow: "hidden", whiteSpace: "pre",
+    background: "transparent", color: "transparent", caretColor: "transparent", opacity: "0.01",
+    zIndex: "-1", pointerEvents: "none",
+  });
+  (canvas.parentNode || document.body).appendChild(ta);
+  cleanups.push(() => ta.remove());
+  const ours = (t) => t === canvas || t === ta;
+  let textFocus = false; // the last frame's `text_focus`
+  let composing = false;
+  let justCommitted = null; // a composition's string, until the end of its task: Safari's trailing `input` repeats it
+  let moving = false; // a focus hand-off between the canvas and the element is not the host losing the keyboard
+  let placed = "";
+
+  const place = () => {
+    const a = app.textAnchor();
+    const r = canvas.getBoundingClientRect();
+    const sx = r.width / (canvas.width || 1);
+    const sy = r.height / (canvas.height || 1);
+    const css = {
+      left: `${r.left + a.x * sx}px`, top: `${r.top + a.y * sy}px`,
+      width: `${Math.max(1, a.w * sx)}px`, height: `${Math.max(1, a.h * sy)}px`, fontSize: `${Math.max(1, a.h * sy)}px`,
+    };
+    const key = JSON.stringify(css);
+    if (key === placed) return;
+    placed = key;
+    Object.assign(ta.style, css);
+  };
+  const handOff = (to) => {
+    moving = true;
+    try { to.focus(); } finally { moving = false; }
+  };
+  const syncText = (flags) => {
+    textFocus = !!(flags & FRAME.TEXT_FOCUS);
+    if (textFocus) place();
+    const active = document.activeElement;
+    if (textFocus && active === canvas) handOff(ta);
+    else if (!textFocus && active === ta) handOff(canvas);
+  };
+  const release = () => {
+    const a = document.activeElement;
+    if (ours(a)) a.blur();
+  };
+
   // Keys: edges by physical `code`; the default is prevented exactly when the wasm side took or translated it.
+  // With the element focused a printable press keeps its default (the element produces the text, which
+  // arrives through `input`), and a press during a composition belongs to the IME.
   const modsOf = (e) => (e.shiftKey ? MODS.SHIFT : 0) | (e.ctrlKey ? MODS.CTRL : 0) | (e.altKey ? MODS.ALT : 0) | (e.metaKey ? MODS.META : 0);
   const onKey = (down) => (e) => {
-    if (e.isComposing) return;
+    if (e.isComposing || composing) return;
     const ordinal = keyMap.get(e.code);
     if (ordinal === undefined) return;
     const action = !down ? KEY_ACTION.UP : e.repeat ? KEY_ACTION.REPEAT : KEY_ACTION.DOWN;
@@ -298,27 +370,65 @@ export function mount(canvas, app, { onlog = null } = {}) {
       e.preventDefault();
     } else if (flags & KEY.TRANSLATED) {
       const scalar = translateKey(e);
-      if (scalar) {
-        e.preventDefault();
-        if (app.translated(scalar) === TRANSLATED.UNCLAIMED) canvas.blur();
-      }
+      if (!scalar) return;
+      if (e.currentTarget === ta && isPrintable(scalar)) return;
+      e.preventDefault();
+      if (app.translated(scalar) === TRANSLATED.UNCLAIMED) release();
     }
   };
-  listen(canvas, "keydown", onKey(true));
-  listen(canvas, "keyup", onKey(false));
+  for (const el of [canvas, ta]) {
+    listen(el, "keydown", onKey(true));
+    listen(el, "keyup", onKey(false));
+  }
 
-  // Focus: a canvas that loses the keyboard or a tab that hides releases every held key.
-  listen(canvas, "focus", () => app.focus(true));
-  listen(canvas, "blur", () => app.focus(false));
+  // Text: the element's committed input, and a finished composition's string, as scalars.
+  const commit = (s) => {
+    if (typeof s === "string" && s !== "") app.text(s);
+  };
+  listen(ta, "compositionstart", () => { composing = true; });
+  listen(ta, "compositionend", (e) => {
+    composing = false;
+    const s = typeof e.data === "string" ? e.data : ta.value;
+    ta.value = "";
+    if (!s) return;
+    justCommitted = s;
+    setTimeout(() => { justCommitted = null; }, 0);
+    commit(s);
+  });
+  listen(ta, "input", (e) => {
+    if (composing || e.isComposing) return;
+    const s = typeof e.data === "string" ? e.data : ta.value;
+    ta.value = "";
+    if (s === justCommitted) return;
+    commit(s);
+  });
+  // A soft keyboard may deliver Backspace and Enter only as edits to the element, not as key events.
+  listen(ta, "beforeinput", (e) => {
+    if (composing || e.isComposing) return;
+    const scalar = e.inputType === "deleteContentBackward" ? 0x7f : e.inputType === "insertLineBreak" ? 0x0d : 0;
+    if (!scalar) return;
+    e.preventDefault();
+    app.translated(scalar);
+  });
+
+  // Focus: the host holds the keyboard while the canvas or the element does. Losing it, or the tab
+  // hiding, releases every held key.
+  const onFocus = () => { if (!moving) app.focus(true); };
+  const onBlur = (e) => { if (!moving && !ours(e.relatedTarget)) app.focus(false); };
+  for (const el of [canvas, ta]) {
+    listen(el, "focus", onFocus);
+    listen(el, "blur", onBlur);
+  }
   listen(document, "visibilitychange", () => {
     if (document.hidden) app.focus(false);
-    else app.focus(document.activeElement === canvas);
+    else app.focus(ours(document.activeElement));
   });
-  app.focus(document.activeElement === canvas);
+  app.focus(ours(document.activeElement));
 
   const loop = (now) => {
     if (!running) return;
     const flags = pumpFrame(app, ctx, now);
+    syncText(flags);
     if (flags & FRAME.QUIT) finish();
     else raf = requestAnimationFrame(loop);
   };

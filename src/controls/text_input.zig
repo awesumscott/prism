@@ -141,7 +141,26 @@ pub fn TextInputTyped(comptime cap: usize) type {
             .children = core.noopChildren,
             .widget = widgetFn,
             .paint = paintFn,
+            .text_caret = caretFn,
         };
+
+        /// The caret's rect in the unit last measured in: the first line's width before the caret
+        /// (the same grapheme walk both faces paint), inset by the frame in the native look.
+        fn caretFn(c: *const Control) Rect {
+            const self: *const Self = @fieldParentPtr("control", c);
+            const ctx = c.last_ctx orelse return .{};
+            const pad: u16 = if (ctx.pixel) |m| m.bevel_width +| m.control_pad else 0;
+            const buf = self.slice();
+            var line_end: usize = 0;
+            while (line_end < buf.len and buf[line_end] != '\n') line_end += 1;
+            const before = self.displayOf(buf[0..@min(self.caret, line_end)]);
+            return .{
+                .x = c.rect.x +| pad +| ctx.textWidth(before),
+                .y = c.rect.y +| pad,
+                .w = ctx.textWidth("|"),
+                .h = ctx.line_height,
+            };
+        }
 
         fn widgetFn(c: *const Control) core.NativeWidget {
             const self: *const Self = @fieldParentPtr("control", c);
@@ -798,6 +817,12 @@ pub const TextInput = TextInputTyped(256);
 
 // ── tests ────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+
+test "TextInput: accepts_text comes with text_caret" {
+    var ti = TextInput.init();
+    try Control.expectTextCaret(&ti.control);
+    try testing.expect(ti.control.accepts_text);
+}
 
 test "TextInput: maps to WidgetKind.edit" {
     var ti = TextInput.init();

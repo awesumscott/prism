@@ -106,6 +106,7 @@ pub fn ConsoleTyped(
             .render = renderFn,
             .children = core.noopChildren,
             .paint = paintFn,
+            .text_caret = caretFn,
             // widget = null — cell-composite only
             .owner_draw = true,
         };
@@ -378,6 +379,24 @@ pub fn ConsoleTyped(
             };
         }
 
+        /// The caret's rect in the unit last measured in: on the input row pinned to the bottom band
+        /// of the field, after the prompt and the input text before the caret.
+        fn caretFn(c: *const Control) Rect {
+            const self: *const Self = @fieldParentPtr("control", c);
+            const ctx = c.last_ctx orelse return .{};
+            const r = c.rect;
+            const pad: u16 = if (ctx.pixel) |m| m.bevel_width +| m.control_pad else 0;
+            const lh: u16 = @max(1, ctx.line_height);
+            const inner_h = r.h -| pad -| pad;
+            const sb_rows: u16 = (inner_h / lh) -| 1;
+            return .{
+                .x = r.x +| pad +| ctx.textWidth(self.prompt) +| ctx.textWidth(self.input[0..self.input_caret]),
+                .y = r.y +| pad +| sb_rows *| lh,
+                .w = ctx.textWidth("|"),
+                .h = ctx.line_height,
+            };
+        }
+
         fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
             _ = c;
             _ = ctx;
@@ -507,6 +526,19 @@ pub const ConsoleConfig = struct {
 
 // ── tests ──────────────────────────────────────────────────────────────────────────────────────────
 const testing = std.testing;
+
+test "Console: accepts_text comes with text_caret, on the bottom input row after the prompt and text" {
+    var c = Console.init();
+    try Control.expectTextCaret(&c.control);
+    try testing.expect(c.control.accepts_text);
+    c.prompt = "> ";
+    for ("hi") |ch| _ = c.control.on_key.?(&c.control, ch);
+    c.control.rect = .{ .x = 2, .y = 1, .w = 20, .h = 6 };
+    c.control.last_ctx = core.layout.cell;
+    const r = c.control.vtable.text_caret.?(&c.control);
+    try testing.expectEqual(@as(u16, 6), r.x); // 2 + "> " + "hi"
+    try testing.expectEqual(@as(u16, 6), r.y); // the last of 6 rows from y=1
+}
 
 test "Console: init — empty ring, no input, no scroll" {
     const c = Console.init();

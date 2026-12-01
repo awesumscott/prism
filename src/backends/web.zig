@@ -4,7 +4,7 @@
 //!
 //! The ABI is scalars. A result bigger than a scalar is a small descriptor in this module's linear memory:
 //! the export returns its address, and the descriptor is valid until the next export. The page reads it
-//! as `u32`s: `pixels` -> `{ ptr, w, h }`, `text_anchor` -> `{ x, y, w, h }`, `key_code` and `semantic`
+//! as `u32`s: `pixels` -> `{ ptr, w, h }`, `text_anchor` and `focus_rect` -> `{ x, y, w, h }`, `key_code` and `semantic`
 //! -> `{ ptr, len }`. The page re-derives every view whenever `memory.buffer` changes identity.
 //!
 //! Entry: the program's ordinary `main` calls `runApp`, which builds the tree and registers the session
@@ -148,10 +148,19 @@ export fn prism_web_text(len: u32) u32 {
     return a.text(len);
 }
 
-/// -> `{ x, y, w, h }` in surface pixels.
+/// -> `{ x, y, w, h }` in surface pixels: the focused text control's caret rect, zero-sized when the
+/// focused control takes no text.
 export fn prism_web_text_anchor() u32 {
     const a = instance() orelse return 0;
     const r = a.textAnchor();
+    scratch = .{ r.x, r.y, r.w, r.h };
+    return @intFromPtr(&scratch);
+}
+
+/// -> `{ x, y, w, h }` in surface pixels: the focused control's whole rect.
+export fn prism_web_focus_rect() u32 {
+    const a = instance() orelse return 0;
+    const r = a.focusRect();
     scratch = .{ r.x, r.y, r.w, r.h };
     return @intFromPtr(&scratch);
 }

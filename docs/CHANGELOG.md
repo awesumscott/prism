@@ -10,6 +10,21 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **Text entry and IME in the browser host** (01M8QEP4CK). `VTable.text_caret` (the caret's rect in the
+  active layout unit, read from the unit the control was last measured in) on every `accepts_text` control:
+  TextInput (the first line's width before the caret, through the same grapheme walk both faces paint),
+  TextArea (the active row in its follow_tail window), Console and Repl (the input row after the prompt);
+  `Control.expectTextCaret` is the check each control's test block runs. `PixelSession.textAnchor()` is the
+  focused text control's caret rect in surface pixels (cell look multiplied by the cell size), null for any
+  other control; `WebApp.textAnchor` and `prism_web_text_anchor` read it, and the old whole-control rect
+  is now `focusRect` / `prism_web_focus_rect`. `prism_web.js` `mount` owns one transparent `<textarea>`
+  placed at the anchor each frame; it holds DOM focus while `text_focus` is set and the canvas otherwise;
+  `input` outside a composition and `compositionend`'s string go through `text` (a repeated commit after
+  `compositionend` is dropped); nothing is forwarded between `compositionstart` and `compositionend`,
+  keydown included; printable keys are no longer translated with the element focused, so text enters once;
+  a soft keyboard's `beforeinput` Backspace and line break are translated. The harness gained a fake DOM
+  and ten proofs (input, composition, keys, placement, focus hand-off), `# SKIP` for what needs a real IME
+  or touch keyboard (01M8NKJ0Q, 01M8QEP4E).
 - **The browser host, page half** (01M8QEP4C). `src/backends/web/prism_web.js`: a DOM-free core
   (`instantiate` merges the caller's imports with `prism_web.log/quit`, runs `_initialize` else `_start`,
   refuses an unknown ABI version; `resize`, `frame`, `pointer`, `key`, `translated`, `text` in

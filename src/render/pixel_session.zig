@@ -173,6 +173,25 @@ pub const PixelSession = struct {
         self.applyLook();
     }
 
+    /// The focused text control's caret rect in surface pixels (the cell look multiplied out by the cell
+    /// size), where a host places its platform input element. Null when nothing is focused, the focused
+    /// control takes no text, or it has not been measured.
+    pub fn textAnchor(self: *const PixelSession) ?ps_mod.PixelRect {
+        const ring = self.cfg.ring orelse return null;
+        const f = ring.focused() orelse return null;
+        if (!f.accepts_text) return null;
+        const caret = f.vtable.text_caret orelse return null;
+        const r = caret(f);
+        if (r.w == 0 and r.h == 0) return null;
+        return switch (self.look) {
+            .native => .{ .x = r.x, .y = r.y, .w = r.w, .h = r.h },
+            .cell => blk: {
+                const c = self.cellSize();
+                break :blk .{ .x = @as(u32, r.x) * c.w, .y = @as(u32, r.y) * c.h, .w = @as(u32, r.w) * c.w, .h = @as(u32, r.h) * c.h };
+            },
+        };
+    }
+
     pub fn hostFocus(self: *PixelSession, focused: bool) void {
         // A host that lost focus will never see the matching key-ups.
         if (!focused) self.keys.releaseAll();
@@ -775,6 +794,78 @@ test "accepts_text: true on a TextInput, false on a Button" {
     const btn = Button.init("b", &.{});
     try testing.expect(ti.control.accepts_text);
     try testing.expect(!btn.control.accepts_text);
+}
+
+/// A TextInput holding "abc" with a Button beside it, in a panel that lives as long as the test.
+const TextRow = struct {
+    ti: controls.TextInput = undefined,
+    btn: Button = undefined,
+    kids: [2]*Control = undefined,
+    panel: StackPanel = undefined,
+    items: [2]*Control = undefined,
+    ring: FocusRing = undefined,
+    fn init(self: *TextRow) void {
+        self.ti = controls.TextInput.init();
+        self.ti.setText("abc");
+        self.btn = Button.init("b", &.{});
+        self.kids = .{ &self.ti.control, &self.btn.control };
+        self.panel = StackPanel.init(&self.kids);
+        self.items = self.kids;
+        self.ring = FocusRing.init(&self.items);
+    }
+};
+
+test "text_caret: caret at 1 and at 3 differ by exactly two glyph advances, in both looks" {
+    inline for (.{ ps_mod.Backend.native, ps_mod.Backend.cell }) |look| {
+        var row: TextRow = undefined;
+        row.init();
+        var sess = try PixelSession.init(testing.allocator, &row.panel.control, .{ .ring = &row.ring, .policy = .{ .override = look } });
+        defer sess.deinit();
+        try sess.resize(320, 96, 0);
+        _ = sess.frame(core.Instant.fromMicros(0));
+        const caret = row.ti.control.vtable.text_caret.?;
+        row.ti.caret = 1;
+        const x1 = caret(&row.ti.control).x;
+        row.ti.caret = 3;
+        const x3 = caret(&row.ti.control).x;
+        const advance: u16 = switch (look) {
+            .native => @intCast(sess.metrics.textWidth(null, "a")),
+            .cell => 1,
+        };
+        try testing.expect(advance > 0);
+        try testing.expectEqual(2 * advance, x3 - x1);
+    }
+}
+
+test "textAnchor: in the cell look it is the caret's cell rect times the cell size" {
+    var row: TextRow = undefined;
+    row.init();
+    var sess = try PixelSession.init(testing.allocator, &row.panel.control, .{ .ring = &row.ring, .policy = .{ .override = .cell } });
+    defer sess.deinit();
+    try sess.resize(320, 96, 0);
+    _ = sess.frame(core.Instant.fromMicros(0));
+    _ = row.ring.focus(&row.ti.control);
+    const c = row.ti.control.vtable.text_caret.?(&row.ti.control); // cells
+    try testing.expect(c.w > 0 and c.h > 0);
+    const cs = sess.cellSize();
+    const a = sess.textAnchor().?;
+    try testing.expectEqual(@as(u32, c.x) * cs.w, a.x);
+    try testing.expectEqual(@as(u32, c.y) * cs.h, a.y);
+    try testing.expectEqual(@as(u32, c.w) * cs.w, a.w);
+    try testing.expectEqual(@as(u32, c.h) * cs.h, a.h);
+}
+
+test "textAnchor: null with a Button focused, non-null with a TextInput focused" {
+    var row: TextRow = undefined;
+    row.init();
+    var sess = try PixelSession.init(testing.allocator, &row.panel.control, .{ .ring = &row.ring });
+    defer sess.deinit();
+    try sess.resize(320, 96, 0);
+    _ = sess.frame(core.Instant.fromMicros(0));
+    _ = row.ring.focus(&row.btn.control);
+    try testing.expect(sess.textAnchor() == null);
+    _ = row.ring.focus(&row.ti.control);
+    try testing.expect(sess.textAnchor() != null);
 }
 
 test "routeLoopKey: a scalar above U+00FF reaches a focused TextInput; an unmodeled sentinel is declined" {

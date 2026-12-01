@@ -387,13 +387,13 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      `error.Unsupported` and `.semantic` writes the projection through `log`.
    - *The ABI is scalars.* `prism_web_abi`, `_resize(w, h, dpr_milli)`, `_frame(now_ms) flags`,
      `_pixels`, `_pointer(kind, x, y)`, `_key(key, action, mods) flags`, `_translated(u21)`,
-     `_text_buf`/`_text(len)`, `_text_anchor`, `_focus(bool)`, `_key_code(i)` and `_semantic`.
+     `_text_buf`/`_text(len)`, `_text_anchor`, `_focus_rect`, `_focus(bool)`, `_key_code(i)` and `_semantic`.
      `_key_code` hands the page the DOM `code` string of each `Key` from a table that cannot compile
      with a key missing, so the page builds its map from the module it loaded and no second list exists
      to drift. `_semantic` hands out the `SemanticWire` bytes, so a page-side reader (a test, an agent,
      an accessibility mirror) reads the structured projection. No export may be entered while another
      is on the stack. A result wider than a scalar is a descriptor of `u32`s in the module's memory, valid
-     until the next export (`_pixels` `{ ptr, w, h }`, `_text_anchor` `{ x, y, w, h }`, `_key_code` and
+     until the next export (`_pixels` `{ ptr, w, h }`, `_text_anchor` and `_focus_rect` `{ x, y, w, h }`, `_key_code` and
      `_semantic` `{ ptr, len }`).
    - *Present.* A painted frame is converted once, in wasm, into a session-owned RGBA8888 buffer with
      opaque alpha, and the page hands a view of it to `putImageData`. Whole frame, only on `painted`: the
@@ -409,9 +409,13 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      integer scale.
    - *Keys.* With the canvas focused, each `keydown`/`keyup` is an edge by `code`; an unconsumed press
      translates from the event's `key`. With a text control focused, DOM focus sits on the host's input
-     element, command keys still translate, and printable input arrives through the element's input and
-     composition events. A consumed or translated key has its default prevented; any other keeps the
-     browser's. The clipboard chords map to the in-toolkit slot, as on every host.
+     element (one transparent `<textarea>`, one line, placed at `_text_anchor`'s caret rect each frame),
+     command keys still translate, and printable keys are not translated, so text enters once: it arrives
+     through the element's `input` events and, for a composition, as the one string `compositionend`
+     commits. Between `compositionstart` and `compositionend` the page forwards nothing, keys included.
+     A consumed or translated key has its default prevented; any other keeps the browser's. The clipboard
+     chords map to the in-toolkit slot, as on every host. The canvas holds DOM focus whenever the focused
+     control takes no text, so a touch device raises its keyboard only for a text control.
    - *Leaving.* A browser window is not quit by a key. An Escape nothing claims releases DOM focus from
      the canvas, which is also what keeps the wrapping ring from trapping a keyboard user. The quit flag
      ends the session: frames stop and the page is told through `quit`.
