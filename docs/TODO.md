@@ -4,7 +4,7 @@
 > mutate via `trk add`/`dep`/`in`/`edit`/`state` and regenerate.
 > Brief form: a title and a one-line summary per arc and task; read a body with `trk show <id>`.
 
-> Arc-less drift: 4 remaining task(s) belong to no arc (`trk list --no-arc`).
+> Arc-less drift: 5 remaining task(s) belong to no arc (`trk list --no-arc`).
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
@@ -47,6 +47,8 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
   From trk-gui (~/dev/zig/trk/gui, prism a88399a): its filter TextInputs refresh on on_change, which works in --mode terminal, but --mode…
 - [ ] `01M8SF097` win32: a table/list row cursor moved by the app isn't pushed to the native ListView selection #prism #win32
   From trk-gui: after a data refresh it calls setRows and puts the TableView's row cursor back on the same task (by id) at a new index.…
-- [ ] `01M8SSJT9` win32: a List/ListBox's items are filled only at realize; setItems never reaches the native LISTBOX #prism #win32
-  From trk-gui's detail pane (~/dev/zig/trk/gui, prism f5fd610), found in review (not yet run on Windows): the edges List's items change per…
+- [ ] `01M8SX6ET` win32: a List inside a ScrollViewer realizes as a scroll host around a full-height LISTBOX; keyboard selection can leave view #prism #win32
+  Split from 01M8SSJT9 (trk-gui detail pane, prism f5fd610, from source review, not run on Windows). A List inside a ScrollViewer becomes…
+- [ ] `01M8SXDGK` win32: a List with no selection shows row 0 selected natively #prism #win32
+  Found reviewing 01M8SSJT9. List.widgetFn projects `selected = selectedIndex() orelse 0`, and Window.sync pushes LB_SETCURSEL(selected) on…
 
