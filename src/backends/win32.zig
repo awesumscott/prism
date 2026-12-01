@@ -37,6 +37,7 @@ const activation = @import("win32_activation.zig"); // what caps a control prese
 const overlay_plan = @import("win32_overlay.zig");
 const realize_plan = @import("win32_realize.zig");
 const combo_plan = @import("win32_combo.zig");
+const list_plan = @import("win32_list.zig"); // native LISTBOX/COMBOBOX refill-on-change + selection/echo decisions
 const tree_plan = @import("win32_tree.zig"); // native TreeView expand routing, rebuild expansion/selection, echo suppression
 
 comptime {
@@ -324,6 +325,7 @@ const WS_GROUP: DWORD = 0x00020000; // starts a new control group — bounds an 
 const CBS_DROPDOWNLIST: DWORD = 0x0003; // a non-editable dropdown (pick from the list, no free text)
 const WS_VSCROLL: DWORD = 0x00200000; // vertical scrollbar (the combo's dropdown list scrolls)
 const CB_ADDSTRING: UINT = 0x0143; // append an item; returns its index
+const CB_RESETCONTENT: UINT = 0x014B; // remove all items (sync refill after the model's items changed)
 const CB_SETCURSEL: UINT = 0x014E; // select item wParam (−1 clears selection)
 const CB_GETCURSEL: UINT = 0x0147; // returns the selected index (CB_ERR = -1 if none)
 const CB_GETCOUNT: UINT = 0x0146; // number of list items
@@ -1016,6 +1018,9 @@ const WidgetEntry = struct {
     /// lower `n_widgets` index, cascade-destroying every child HWND), so `destroyEntry` skips a SECOND
     /// `DestroyWindow` on these (already-dead) handles and only frees their own heap data, if any.
     scroll_child: bool = false,
+    /// For a `.listbox` / `.combo`: what the native rows were last filled from (`win32_list.Seen`); `sync` refills when the model's
+    /// `items_gen`/slice moved on.
+    items_seen: list_plan.Seen = .{},
 };
 
 // A menu leaf's recorded command: the action to run + its opaque ctx. The id it lives at is its index in
@@ -2437,6 +2442,7 @@ const TVGN_CARET: WPARAM = 0x0009; // the selected item (TVM_SELECTITEM's wParam
 const TVM_EXPAND: UINT = TV_FIRST + 2; // 0x1102 — expand/collapse an item (wParam = TVE_*, lParam = hItem)
 const TVM_SELECTITEM: UINT = TV_FIRST + 11; // 0x110B — select an item (wParam = TVGN_*, lParam = hItem)
 const TVIF_HANDLE: UINT = 0x0010; // mask bit: hItem identifies the target item for GET/SET
+var g_list_echo: tree_plan.EchoGuard = .{}; // marks the notifications `sync`'s own LB_/CB_ refill + SETCURSEL pushes could raise
 var g_tree_echo: tree_plan.EchoGuard = .{}; // marks the notifications our own TVM_DELETEITEM/EXPAND/SELECTITEM pushes raise
 const TREE_SYNC_MAX = 512; // pre-order item cap for the in-place diff; over it → full rebuild fallback
 
@@ -3483,6 +3489,7 @@ pub const Window = struct {
                             .theme_ptr = if (is_themed_button or is_themed_customdraw) spec.theme else null,
                             .tab_page = self.realize_tab_page,
                             .header_hwnd = table_header_hwnd, // non-null only for a themed `.table`
+                            .items_seen = list_plan.Seen.of(spec.items_gen, spec.items),
                         };
                         self.n_widgets += 1;
                     }
@@ -3709,7 +3716,7 @@ pub const Window = struct {
             layer.bounds = .{ .w = client.w, .h = client.h };
             if (layer.changedSince(&self.overlay_seen)) self.reconcileOverlay();
         }
-        for (self.widgets[0..self.n_widgets]) |e| {
+        for (self.widgets[0..self.n_widgets]) |*e| {
             // An owner-draw composite re-rasterizes on a model change ANYWHERE in its subtree: a `.visual` invalidate marks only the
             // touched node, and a composite's dirty node is usually a CHILD (a Repl keystroke dirties its Console, never the root),
             // so gating on the root's flag missed keystrokes. Its WM_PAINT re-renders the whole Surface; flags clear here.
@@ -3766,11 +3773,27 @@ pub const Window = struct {
                 .slider => {
                     _ = SendMessageW(e.hwnd, TBM_SETPOS, 1, trackbarPos(spec.value));
                 },
-                .combo => {
-                    _ = SendMessageW(e.hwnd, CB_SETCURSEL, spec.selected, 0);
-                },
-                .listbox => {
-                    _ = SendMessageW(e.hwnd, LB_SETCURSEL, spec.selected, 0);
+                // The strings were pushed once at realize; refill when the model's items moved on (`List.setItems`), else just the
+                // selection. Either push runs under `g_list_echo` so no notification it raises reads as a user's pick.
+                .combo, .listbox => {
+                    const is_combo = e.kind == .combo;
+                    g_list_echo.enter();
+                    defer g_list_echo.leave();
+                    if (list_plan.needsRefill(e.items_seen, spec.items_gen, spec.items)) {
+                        const old_len = e.items_seen.len;
+                        e.items_seen = list_plan.Seen.of(spec.items_gen, spec.items);
+                        _ = SendMessageW(e.hwnd, WM_SETREDRAW, 0, 0);
+                        _ = SendMessageW(e.hwnd, if (is_combo) CB_RESETCONTENT else LB_RESETCONTENT, 0, 0);
+                        populateStrings(e.hwnd, if (is_combo) CB_ADDSTRING else LB_ADDSTRING, spec.items);
+                        _ = SendMessageW(e.hwnd, WM_SETREDRAW, 1, 0);
+                        // The combo's HWND height counts its list rows (`comboHwndHeight`); the layout rect is unchanged.
+                        if (is_combo and list_plan.comboNeedsResize(old_len, spec.items.len)) {
+                            _ = SetWindowPos(e.hwnd, null, 0, 0, @intCast(e.control.rect.w), comboHwndHeight(e.hwnd, e.control.rect.h, self.dpi), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        }
+                        _ = InvalidateRect(e.hwnd, null, 1);
+                    }
+                    const sel: usize = @bitCast(list_plan.selectionToPush(spec.selected, spec.items.len));
+                    _ = SendMessageW(e.hwnd, if (is_combo) CB_SETCURSEL else LB_SETCURSEL, sel, 0);
                 },
                 // The tab strip's selected page is OS-driven; `TCN_SELCHANGE` swaps the page content, so there is no sync push.
                 .tab => {},
@@ -4092,10 +4115,9 @@ pub const Window = struct {
             .combo => {
                 // CBN_SELCHANGE: the user picked a new item. Read the native selection, drive the ComboBox.
                 if (notify == CBN_SELCHANGE) {
-                    const sel = SendMessageW(e.hwnd, CB_GETCURSEL, 0, 0);
-                    if (sel != CB_ERR) {
+                    if (list_plan.userSelection(g_list_echo.active(), SendMessageW(e.hwnd, CB_GETCURSEL, 0, 0))) |sel| {
                         const cb: *prism.ComboBox = @fieldParentPtr("control", e.control);
-                        cb.setIndex(@intCast(sel)); // reactive: writes the bound Signal + fires on_change
+                        cb.setIndex(sel); // reactive: writes the bound Signal + fires on_change
                     }
                 }
             },
@@ -4104,11 +4126,10 @@ pub const Window = struct {
                 // (reactive: writes the bound Signal(usize) if one is set, fires on_change, invalidates).
                 // LBN_DBLCLK: the user double-clicked a row — treat as a confirmed selection (on_confirm fires).
                 if (notify == LBN_SELCHANGE or notify == LBN_DBLCLK) {
-                    const sel = SendMessageW(e.hwnd, LB_GETCURSEL, 0, 0);
-                    if (sel != CB_ERR) { // CB_ERR == LB_ERR (-1) — no selection
+                    if (list_plan.userSelection(g_list_echo.active(), SendMessageW(e.hwnd, LB_GETCURSEL, 0, 0))) |sel| {
                         const lst: *prism.List = @fieldParentPtr("control", e.control);
                         const confirm = (notify == LBN_DBLCLK); // double-click fires on_confirm; single-select does not
-                        lst.setSelected(@intCast(sel), confirm);
+                        lst.setSelected(sel, confirm);
                     }
                 }
             },

@@ -10,6 +10,16 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-01
 
+- **win32: a List's / ComboBox's items reach the native control after `setItems`; `prism.wrap` exported** (01M8SSJT9, from
+  trk-gui's detail pane). A LISTBOX/COMBOBOX was filled once at realize and `sync` pushed only the selection, so after
+  `List.setItems` the native rows stayed stale and a double-click acted on a different item than the one shown. `List` and
+  `ComboBox` now carry an `items_gen` counter bumped by every mutator (new `ComboBox.setItems`), published as
+  `NativeWidget.items_gen`; `sync` compares it (plus slice pointer/length, for a direct `items =` write) to the entry's last
+  push (`win32_list.zig`: `needsRefill`) and refills (`*_RESETCONTENT` + `*_ADDSTRING` inside `WM_SETREDRAW`), re-sizes a
+  combo whose row count moved (`comboHwndHeight`), then re-pushes the clamped selection (-1 when empty). The pushes run under
+  an echo guard and the `LBN_`/`CBN_SELCHANGE` handlers go through `win32_list.userSelection`, so a refill never reads as a
+  user's pick. Proven by the pure module's host tests plus the control-side generation tests; the Win32 glue itself only
+  cross-builds (no Windows here). `text/wrap.zig` is exported as `prism.wrap` (`forEachLine`) for a scrollable body.
 - **win32: native TreeView expansion reaches the model; a rebuild keeps selection and expansion; terminal Shift-Tab reverses focus**
   (01M8SVY7H, from trk-gui's arc view). (1) A SysTreeView32 holds only the projected visible rows, so a native `+` opened
   nothing and a lazy-loading app never heard of it. `TVN_ITEMEXPANDINGW` now routes to the new `TreeView.setRowExpanded`

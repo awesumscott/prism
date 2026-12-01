@@ -37,6 +37,8 @@ pub const ComboBox = struct {
     control: Control,
     /// The list of selectable items (caller-owned; must outlive the control).
     items: []const []const u8,
+    /// Bumped by every mutator of `items` (`setItems`); the native backend compares it to refill its COMBOBOX.
+    items_gen: u64 = 0,
     /// Local selected index. Used when no signal is bound.
     index: usize = 0,
     /// Optional bound signal. When set, `selectedIndex()` reads through it.
@@ -57,7 +59,7 @@ pub const ComboBox = struct {
 
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const ComboBox = @fieldParentPtr("control", c);
-        return .{ .kind = .combo, .text = self.selectedText(), .items = self.items, .selected = self.selectedIndex() };
+        return .{ .kind = .combo, .text = self.selectedText(), .items = self.items, .items_gen = self.items_gen, .selected = self.selectedIndex() };
     }
 
     /// Initialise with a named label (sets `control.name` so the semantic projection identifies it).
@@ -88,6 +90,14 @@ pub const ComboBox = struct {
     pub fn selectedText(self: *const ComboBox) []const u8 {
         if (self.items.len == 0) return "";
         return self.items[self.selectedIndex()];
+    }
+
+    /// Replace the item set (caller-owned; must outlive the control). The selection index is kept and reads clamped
+    /// (`selectedIndex`); the native COMBOBOX is refilled on the next sync.
+    pub fn setItems(self: *ComboBox, items: []const []const u8) void {
+        self.items = items;
+        self.items_gen +%= 1;
+        self.control.invalidate(.measure);
     }
 
     /// Set the selected index directly (no signal). Clamps to valid range. Invalidates + fires callback.
@@ -267,6 +277,18 @@ test "ComboBox: setIndex changes selection, clamps to valid range" {
     try testing.expectEqualStrings("Cherry", cb.selectedText());
     cb.setIndex(99); // clamps to len-1
     try testing.expectEqual(@as(usize, 2), cb.selectedIndex());
+}
+
+test "ComboBox: setItems bumps items_gen, clamps the selection and reaches the descriptor" {
+    var cb = ComboBox.initNamed("Fruit", &test_items);
+    cb.setIndex(2);
+    const g0 = cb.control.vtable.widget.?(&cb.control).items_gen;
+    const fewer = [_][]const u8{ "Fig", "Kiwi" };
+    cb.setItems(&fewer);
+    const w = cb.control.vtable.widget.?(&cb.control);
+    try testing.expect(w.items_gen != g0);
+    try testing.expectEqual(@as(usize, 2), w.items.len);
+    try testing.expectEqual(@as(usize, 1), w.selected); // 2 clamped to the new last row
 }
 
 test "ComboBox: Down arrow cycles forward through items (wrapping)" {

@@ -94,6 +94,7 @@ pub const TwoWay = @import("reactivity/reactivity.zig").TwoWay;
 
 // ── text: the unicode width/segmentation seam + CP437 encoding (for a VGA-text backend) ────────────
 pub const unicode = @import("text/unicode.zig");
+pub const wrap = @import("text/wrap.zig"); // `wrap.forEachLine`: the width-bounded line breaker a scrollable body can reuse
 pub const cp437 = @import("text/cp437.zig");
 
 // ── render (paint + present) ──────────────────────────────────────────────────────────────────────
@@ -326,4 +327,17 @@ test {
     _ = semantic;
     _ = gallery; // the GalleryScene host tests
     _ = enix_term; // the decoder + present host tests (they were never run before this line)
+}
+
+test "wrap is exported: a consumer breaks a body to a width through prism.wrap.forEachLine" {
+    const Count = struct {
+        n: usize = 0,
+        pub fn line(self: *@This(), _: wrap.Line) bool {
+            self.n += 1;
+            return true;
+        }
+    };
+    var c: Count = .{};
+    wrap.forEachLine(&[_][]const u8{"alpha beta gamma"}, 6, wrap.Columns{}, &c);
+    try @import("std").testing.expectEqual(@as(usize, 3), c.n);
 }

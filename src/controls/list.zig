@@ -38,6 +38,8 @@ pub const List = struct {
     rows: []TextBlock, // one per item, allocated (stable addresses for the kid pointers)
     kids: []*Control, // parallel pointers into `rows`, for the tree walk / layout
     items: []const []const u8, // the source item strings (caller-owned; for the native LISTBOX descriptor)
+    /// Bumped by every mutator of `items` (`setItems`); the native backend compares it to refill its LISTBOX.
+    items_gen: u64 = 0,
     alloc: std.mem.Allocator, // captured by init so `setItems` reallocates from the same (arena) allocator
     /// The currently highlighted row index, or `null` if nothing is selected.
     selected: ?usize = null,
@@ -127,6 +129,7 @@ pub const List = struct {
         self.rows = built.rows;
         self.kids = built.kids;
         self.items = items;
+        self.items_gen +%= 1;
         self.follow = .{}; // the next arrange re-follows the (clamped) selection
         self.win_lo = 0; // the fresh rows are unarranged
         self.win_hi = 0;
@@ -225,7 +228,7 @@ pub const List = struct {
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const List = @fieldParentPtr("control", c);
         const sel = self.selectedIndex() orelse 0;
-        return .{ .kind = .listbox, .items = self.items, .selected = sel };
+        return .{ .kind = .listbox, .items = self.items, .items_gen = self.items_gen, .selected = sel };
     }
 
     // Vertical stack over the dynamic child set (the StackPanel algebra, unit-polymorphic via `ctx`).
@@ -589,6 +592,19 @@ test "List: setItems replaces rows in place, preserving selection (clamped) + ha
     try testing.expectEqualStrings("y", list.rows[1].control.name); // fresh named listitem rows
     list.setSelected(0, true); // confirm still reaches the SAME handler through the SAME ctx
     try testing.expectEqual(@as(usize, 0), confirmed);
+}
+
+test "List: setItems bumps items_gen (also for the same buffer) and the descriptor carries it" {
+    var arena_buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&arena_buf);
+    var buf = [_][]const u8{ "a", "b" };
+    var list = try List.init(fba.allocator(), &buf);
+    const g0 = list.control.vtable.widget.?(&list.control).items_gen;
+    buf[0] = "changed"; // same buffer, new contents
+    try list.setItems(&buf);
+    const w1 = list.control.vtable.widget.?(&list.control);
+    try testing.expect(w1.items_gen != g0);
+    try testing.expectEqualStrings("changed", w1.items[0]);
 }
 
 test "List: Enter key fires on_confirm with selected index" {

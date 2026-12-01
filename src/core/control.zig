@@ -193,6 +193,9 @@ pub const NativeWidget = struct {
     /// native backend populates the control's items from this slice (it must outlive the realize pass —
     /// the controls hold caller-owned/arena-backed item storage).
     items: []const []const u8 = &.{},
+    /// Bumped by the control on every change to `items`' contents or identity (`List.setItems`, `ComboBox.setItems`), so a native
+    /// backend that filled its control from `items` once can tell a later push is stale even when the slice is the same buffer.
+    items_gen: u64 = 0,
     /// The selected/active index into `items` (ComboBox selection, TabControl active page). 0 default.
     selected: usize = 0,
     /// A `.tree` kind's flattened (pre-order, depth-tagged) projected node forest. Empty for non-tree
