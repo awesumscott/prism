@@ -152,7 +152,9 @@ per-instance hooks on `Control`.**
      nothing and answers 0. Coordinates are signed and clamped to a 24-bit magnitude. `buttons` is the DOM's
      mask (1, 2, 4), and it is used: a `move` or `down` whose mask lacks a button the router still holds
      is the `up` the page missed (a release outside the window, a capture lost unreported), and the router
-     is given that `up` at the new position first. The page forwards only primary pointers and the three
+     is given that `up` at the new position first, marked `missed`: it ends the gesture and releases a
+     capture (the control's `up` is `synthetic`) but completes no click, since the user never released over
+     the control. The page forwards only primary pointers and the three
      buttons, calls `setPointerCapture` on every down, maps `pointercancel` and a `lostpointercapture` that
      arrives while a gesture is held to `cancel` (the one after its own `up` is not), turns a button
      pressed while another is held (the DOM sends it as a `pointermove` with a wider mask) into a `down`,

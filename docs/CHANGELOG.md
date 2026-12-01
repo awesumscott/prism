@@ -10,6 +10,20 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **Fixes from the review of 1e9eb83..0b01886 (web, mirror, keys).** (1) The mirror's generation is retired by
+  input that may have run a handler (a successful non-focus `act`, a consumed pointer/wheel/key edge, a handled
+  translated key, committed text): `act` answers stale until the next painted frame rebuilds the stream under a
+  new generation, so a handler that rebuilds a control in place cannot have its successor run by a second act
+  on the generation the user was shown. (2) The mirror stream is version 2: flag bit 2 is a scroll bar's
+  horizontal axis; the page emits `aria-orientation` and a vertical bar's range input sends Down and Up (it
+  declines Left and Right, which moved focus). A page built for version 1 fails closed. (3) `KeyEdges.route`
+  offers Tab and Shift-Tab only to a focused control that `wants_tab`, so an edge consumer (the web demo's
+  Image) cannot trap focus; `translateKey` maps Shift-Tab to the back-tab code (it sent Tab). (4) A
+  `Sample.missed` up (the page's recovered release) ends a gesture without completing a click. (5) In the
+  browser host a text control that declines Left or Right stays focused (the arrow no longer moves focus at the
+  caret's edge). (6) `core.KeySentinel` (also `prism.KeySentinel`) names the `0xF002..0xF00D` stream codes;
+  every control and test now matches the names, and Up/Down, swapped in Slider, NumericUpDown, TimePicker,
+  Calendar and SplitView (vertical), are corrected. No tracker task; review of 1e9eb83..0b01886.
 - **Fixes from the review of 1e9eb83..0b01886 (pointer, hit test, terminal).** (1) `hit_test.Hit` carries the
   click point in the `activate_at` handler's own space (`handler_x`, `handler_y`: after every enclosing
   `content_view` shift), and `pointerDown` (so the router's click) passes it: a TreeView in a scrolled

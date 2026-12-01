@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const semantic = @import("../semantic/semantic.zig");
 const draw = @import("../render/draw.zig");
 const render = @import("../render/render.zig");
@@ -941,7 +942,7 @@ test "wantsInvokeOnKey: Enter asks for INVOKE only when the node offers it; any 
     try testing.expect(wantsInvokeOnKey('\n', &invokable));
     try testing.expect(!wantsInvokeOnKey('\r', &textOnly)); // no .invoke verb ⇒ Enter stays a raw KEY
     try testing.expect(!wantsInvokeOnKey('a', &invokable)); // a printed char is never an invoke, even if offered
-    try testing.expect(!wantsInvokeOnKey(0xF004, &invokable)); // an arrow sentinel stays a KEY forward
+    try testing.expect(!wantsInvokeOnKey(KS.left, &invokable)); // an arrow sentinel stays a KEY forward
 }
 
 test "remote_pane S4: hitOrdinal maps a window-relative click to the row's projection-stable ordinal" {

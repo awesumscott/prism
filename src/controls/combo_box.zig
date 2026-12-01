@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -116,14 +117,14 @@ pub const ComboBox = struct {
         if (self.items.len == 0) return false;
         return switch (key) {
             // Up arrow (0xF002) or 'k': cycle backward
-            0xF002 => blk: {
+            KS.up => blk: {
                 const cur = self.selectedIndex();
                 const next = if (cur == 0) self.items.len - 1 else cur - 1;
                 self.setIndex(next);
                 break :blk true;
             },
             // Down arrow (0xF003) or 'j': cycle forward
-            0xF003 => blk: {
+            KS.down => blk: {
                 const cur = self.selectedIndex();
                 const next = (cur + 1) % self.items.len;
                 self.setIndex(next);
@@ -270,19 +271,19 @@ test "ComboBox: setIndex changes selection, clamps to valid range" {
 
 test "ComboBox: Down arrow cycles forward through items (wrapping)" {
     var cb = ComboBox.initNamed("Fruit", &test_items);
-    try testing.expect(cb.control.on_key.?(&cb.control, 0xF003)); // Down: 0→1
+    try testing.expect(cb.control.on_key.?(&cb.control, KS.down)); // Down: 0→1
     try testing.expectEqual(@as(usize, 1), cb.selectedIndex());
-    try testing.expect(cb.control.on_key.?(&cb.control, 0xF003)); // Down: 1→2
+    try testing.expect(cb.control.on_key.?(&cb.control, KS.down)); // Down: 1→2
     try testing.expectEqual(@as(usize, 2), cb.selectedIndex());
-    try testing.expect(cb.control.on_key.?(&cb.control, 0xF003)); // Down: 2→0 (wrap)
+    try testing.expect(cb.control.on_key.?(&cb.control, KS.down)); // Down: 2→0 (wrap)
     try testing.expectEqual(@as(usize, 0), cb.selectedIndex());
 }
 
 test "ComboBox: Up arrow cycles backward through items (wrapping)" {
     var cb = ComboBox.initNamed("Fruit", &test_items);
-    try testing.expect(cb.control.on_key.?(&cb.control, 0xF002)); // Up: 0→2 (wrap)
+    try testing.expect(cb.control.on_key.?(&cb.control, KS.up)); // Up: 0→2 (wrap)
     try testing.expectEqual(@as(usize, 2), cb.selectedIndex());
-    try testing.expect(cb.control.on_key.?(&cb.control, 0xF002)); // Up: 2→1
+    try testing.expect(cb.control.on_key.?(&cb.control, KS.up)); // Up: 2→1
     try testing.expectEqual(@as(usize, 1), cb.selectedIndex());
 }
 

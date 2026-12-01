@@ -361,7 +361,9 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    US-layout legend at its position (the W3C `code` set, which is the USB HID keyboard page respelled).
    A `KeyEdge` is `{ key, action: down | repeat | up, mods, synthetic }`. A control takes edges through
    `on_key_edge`; a host hook may take them first. Routing mirrors `routeLoopKey`: while an overlay
-   entry owns the keyboard no edge is delivered; otherwise the host hook, then the focused control.
+   entry owns the keyboard no edge is delivered; otherwise the host hook, then the focused control. Tab and
+   Shift-Tab reach the focused control only when it `wants_tab` (the gate `FocusRing.handleKey` applies to the
+   translated Tab), so an edge consumer that takes every key cannot trap keyboard focus.
    - *Pairing.* The session records which recipient consumed each `down`. That recipient receives
      exactly one `up` for it: on release, or synthesized (`synthetic`) when the host loses focus, the
      page hides, the root or ring is replaced, or the same key goes down again unreleased. Focus moving
@@ -464,7 +466,8 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      A consumed or translated key has its default prevented; any other keeps the browser's. The clipboard
      chords map to the in-toolkit slot, as on every host. An arrow key is offered to the focused control
      first (a Slider steps, a TextInput moves its caret) and moves the ring only when the control declines
-     it (`PixelSession.Config.arrows_to_control`, on here, off in the terminal loops). The canvas holds DOM focus whenever the focused
+     it (`PixelSession.Config.arrows_to_control`, on here, off in the terminal loops); a text control that
+     declines Left or Right is at its edge, and the arrow stays in the field. Shift-Tab is the back-tab code. The canvas holds DOM focus whenever the focused
      control takes no text, so a touch device raises its keyboard only for a text control. With the
      accessibility mirror on, DOM focus sits on the mirror element of the focused control instead and the
      canvas is `aria-hidden`.

@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const overlay_mod = @import("../render/overlay.zig");
 const Control = core.Control;
 const Verb = core.Verb;
@@ -758,7 +759,7 @@ test "forest: the highlighted menu row carries the highlight — selected + focu
     try testing.expect(!stateOf(s, "Copy").?.selected and !stateOf(s, "Copy").?.focused);
 
     // Down, through the ONE key rule every projection shares: the menu owns the keyboard.
-    try testing.expectEqual(@as(?bool, true), f.layer.routeKey(0xF003));
+    try testing.expectEqual(@as(?bool, true), f.layer.routeKey(KS.down));
     s = try f.wire(f.view(.{}, true), &buf);
     try testing.expect(!stateOf(s, "Cut").?.selected and !stateOf(s, "Cut").?.focused);
     try testing.expect(stateOf(s, "Copy").?.selected and stateOf(s, "Copy").?.focused);
@@ -858,7 +859,7 @@ test "forest: a key-transparent entry over the open menu does not hand the keys 
     try testing.expectEqual(@as(usize, 2), layerCounts(s).layers);
     try testing.expectEqual(@as(usize, 1), layerCounts(s).keys);
     // …and the routing agrees: Down reaches the menu under the tooltip.
-    try testing.expectEqual(@as(?bool, true), f.layer.routeKey(0xF003));
+    try testing.expectEqual(@as(?bool, true), f.layer.routeKey(KS.down));
     try testing.expectEqual(@as(usize, 1), f.menu.highlight);
 }
 

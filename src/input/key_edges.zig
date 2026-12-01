@@ -3,7 +3,7 @@
 //! Per `Key` it records the recipient that consumed the `down`. That recipient gets every `repeat` and
 //! exactly one `up`: the real one, or a synthetic one when the table releases it (`releaseAll`, or the
 //! same key going down again unreleased). Focus moving mid-hold never redirects an `up`; an `up` with no
-//! record is dropped. A held-key consumer therefore keeps a correct set from edges alone.
+//! record is dropped. Tab is offered to the focused control only when it `wants_tab`. A held-key consumer therefore keeps a correct set from edges alone.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -60,6 +60,10 @@ pub const KeyEdges = struct {
                     }
                 }
                 if (ring) |rg| if (rg.focused()) |f| {
+                    // Tab (either direction) is focus movement: a control is offered it only when it asked
+                    // for it (`wants_tab`), the gate `FocusRing.handleKey` applies to the translated Tab.
+                    // Without it an edge consumer that takes every key would trap focus (WCAG 2.1.2).
+                    if (edge.key == .tab and !f.wants_tab) return false;
                     const r = Recipient{ .control = f };
                     if (r.deliver(edge)) {
                         s.* = r;

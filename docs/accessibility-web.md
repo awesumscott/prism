@@ -51,7 +51,8 @@ DOM focus follows it.**
    unbounded. Per `open`: a key, `Role`, the `WidgetKind` tag (or none), state without `hovered`, flags
    (ring member, accepts text), the shown rect in surface pixels (`core.shownRect`, multiplied out in the
    cell look; empty when clipped or unarranged), the attenuated verbs as a bitset, name, live value, the
-   typed value, and the normalized numeric value for a slider, scrollbar or progress bar. `tomb`, `close`
+   typed value, the normalized numeric value for a slider, scrollbar or progress bar, and a scroll bar's axis
+   (a flag; stream version 2). `tomb`, `close`
    and `layer` as on the wire. It does not apply the automation-id gate: that rule protects a cross-process
    address, and the mirror's address is the key. The stream opens with its version and a generation.
 
@@ -86,8 +87,15 @@ DOM focus follows it.**
    when it sends no pointer) calls `prism_web_act(key, verb, generation)`. A generation that is not the
    current one is refused and the page re-syncs. Otherwise the key resolves through `resolveByKey` and the
    verb runs through `invokeAction` under the session's human-input caps, the same enforcement a pointer
-   click gets. The verb is `toggle` when the node offers it, else `invoke`. A range input's change becomes
-   focus on its node and one translated arrow key (Home or End at an end), so the control's own key path moves the value; the browser
+   click gets. Input that may have run a handler retires the generation: a successful `act` (other than
+   `focus`), a consumed pointer press, release or drag, a consumed wheel, a consumed key edge, a handled
+   translated key and committed text each mark the stream retired and repaint, so `act` answers stale
+   until the next painted frame has rebuilt the stream under a new generation (a handler can rebuild a
+   control in place under the same key, so a second act on the old generation could run what the user was
+   never shown). A hover or a leave does not retire it. A range input's change becomes
+   focus on its node (skipped when it already holds it) and one translated arrow key, so the control's own key
+   path moves the value: Right or Left, Up or Down for a vertical scroll bar (the stream names the axis;
+   its value grows downward and it declines Left and Right, which would move focus), Home or End at an end. The browser
    host offers an arrow key to the focused control before the ring does (`PixelSession.Config.arrows_to_control`).
    `set_value`, `scroll` and `text` have no assistive-technology event and are reached through focus and
    keys.
@@ -129,7 +137,7 @@ DOM focus follows it.**
 | `label` | a bare element whose text is the name |
 | `button` | `button` |
 | `toggle` | `checkbox`, or `radio` for the `radio` kind, with `aria-checked` |
-| `field` | `edit`: `textbox`; `textarea`: `textbox` with `aria-multiline`; `slider`, `scrollbar`: native `<input type=range>`; `numericupdown`: `spinbutton`; no kind: `group` whose text is the value |
+| `field` | `edit`: `textbox`; `textarea`: `textbox` with `aria-multiline`; `slider`, `scrollbar`: native `<input type=range>` (a scroll bar adds `aria-orientation`); `numericupdown`: `spinbutton`; no kind: `group` whose text is the value |
 | `list` | `listbox`, `completion_list`: `listbox`; `combo`: `combobox`; `tree`: `tree`; `table`: `table`; `context_menu`: `menu`; else `list` |
 | `listitem` | by its parent: `option`, `treeitem`, `row` or `listitem`, with `aria-selected` where the role takes it |
 | `menuitem` | `menuitem` under a `menu`, else `button` |
@@ -183,7 +191,8 @@ through `activate_at` (a TreeView row) offers no verb, so a reader operates it b
 - Host: two frames with only an Image invalidated, or only a hover moved, keep the generation; a changed
   label, a moved focus and an opened overlay each bump it once. Sabotage: hash a constant.
 - Host: `act` with a held cap runs the handler once; without it the handler count is unchanged; a stale
-  generation or an unknown key runs nothing. Sabotage: skip the generation check; dereference the key.
+  generation or an unknown key runs nothing. Sabotage: skip the generation check; dereference the key. A second act within one generation after a handler
+  ran answers stale (sabotage: do not retire on a successful act).
 - Host: a node behind an unheld `observe_cap` contributes no byte of its name. Sabotage: project with all
   caps.
 - Harness (fake DOM, both wasm tags): the demo's Pause button is an element with `role=button`, its name,

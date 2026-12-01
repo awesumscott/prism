@@ -19,6 +19,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const pointer = @import("../input/pointer.zig");
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
@@ -335,25 +336,25 @@ pub const SplitView = struct {
         const self: *SplitView = @fieldParentPtr("control", c);
         switch (self.orientation) {
             .horizontal => switch (key) {
-                0xF004 => {
+                KS.left => {
                     self.setRatio(self.ratio - self.step);
                     return true;
                 }, // Left
-                0xF005 => {
+                KS.right => {
                     self.setRatio(self.ratio + self.step);
                     return true;
                 }, // Right
                 else => {},
             },
             .vertical => switch (key) {
-                0xF003 => {
+                KS.up => {
                     self.setRatio(self.ratio - self.step);
                     return true;
-                }, // Up
-                0xF002 => {
+                }, // Up: the divider moves up
+                KS.down => {
                     self.setRatio(self.ratio + self.step);
                     return true;
-                }, // Down
+                }, // Down: the divider moves down
                 else => {},
             },
         }
@@ -528,9 +529,9 @@ test "SplitView(horizontal): Left/Right nudge ratio by step" {
     var sv = SplitView.init(&a.control, &b.control);
     sv.ratio = 0.5;
     sv.step = 0.1;
-    try testing.expect(sv.control.on_key.?(&sv.control, 0xF005)); // Right → 0.6
+    try testing.expect(sv.control.on_key.?(&sv.control, KS.right)); // Right → 0.6
     try testing.expectApproxEqAbs(@as(f32, 0.6), sv.ratio, 1e-5);
-    try testing.expect(sv.control.on_key.?(&sv.control, 0xF004)); // Left → 0.5
+    try testing.expect(sv.control.on_key.?(&sv.control, KS.left)); // Left → 0.5
     try testing.expectApproxEqAbs(@as(f32, 0.5), sv.ratio, 1e-5);
 }
 
@@ -538,8 +539,8 @@ test "SplitView(horizontal): Up/Down are NOT consumed" {
     var a = TextBlock.init("a");
     var b = TextBlock.init("b");
     var sv = SplitView.init(&a.control, &b.control);
-    try testing.expect(!sv.control.on_key.?(&sv.control, 0xF002)); // Down — not consumed
-    try testing.expect(!sv.control.on_key.?(&sv.control, 0xF003)); // Up — not consumed
+    try testing.expect(!sv.control.on_key.?(&sv.control, KS.up)); // Up — not consumed
+    try testing.expect(!sv.control.on_key.?(&sv.control, KS.down)); // Down — not consumed
 }
 
 test "SplitView(vertical): Up/Down nudge ratio by step" {
@@ -549,9 +550,9 @@ test "SplitView(vertical): Up/Down nudge ratio by step" {
     sv.orientation = .vertical;
     sv.ratio = 0.5;
     sv.step = 0.1;
-    try testing.expect(sv.control.on_key.?(&sv.control, 0xF002)); // Down → 0.6
+    try testing.expect(sv.control.on_key.?(&sv.control, KS.down)); // Down → 0.6
     try testing.expectApproxEqAbs(@as(f32, 0.6), sv.ratio, 1e-5);
-    try testing.expect(sv.control.on_key.?(&sv.control, 0xF003)); // Up → 0.5
+    try testing.expect(sv.control.on_key.?(&sv.control, KS.up)); // Up → 0.5
     try testing.expectApproxEqAbs(@as(f32, 0.5), sv.ratio, 1e-5);
 }
 
@@ -560,8 +561,8 @@ test "SplitView(vertical): Left/Right are NOT consumed" {
     var b = TextBlock.init("b");
     var sv = SplitView.init(&a.control, &b.control);
     sv.orientation = .vertical;
-    try testing.expect(!sv.control.on_key.?(&sv.control, 0xF004)); // Left — not consumed
-    try testing.expect(!sv.control.on_key.?(&sv.control, 0xF005)); // Right — not consumed
+    try testing.expect(!sv.control.on_key.?(&sv.control, KS.left)); // Left — not consumed
+    try testing.expect(!sv.control.on_key.?(&sv.control, KS.right)); // Right — not consumed
 }
 
 test "SplitView: keyboard nudge clamps ratio at min_ratio" {
@@ -571,7 +572,7 @@ test "SplitView: keyboard nudge clamps ratio at min_ratio" {
     sv.ratio = 0.15;
     sv.step = 0.1;
     // Left nudge: 0.15 - 0.1 = 0.05 → clamped to min_ratio=0.1
-    _ = sv.control.on_key.?(&sv.control, 0xF004);
+    _ = sv.control.on_key.?(&sv.control, KS.left);
     try testing.expectApproxEqAbs(@as(f32, 0.1), sv.ratio, 1e-5);
 }
 

@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const ps_mod = @import("pixel_surface.zig");
 const overlay_mod = @import("overlay.zig");
 const hit_test = @import("../input/hit_test.zig");
@@ -319,7 +320,12 @@ pub const PixelSession = struct {
         if (self.cfg.arrows_to_control and k >= overlay_mod.LoopKeys.up and k <= overlay_mod.LoopKeys.right) {
             // An open popup that owns the keyboard still gets the key first; otherwise the focused control.
             const owned = if (self.cfg.overlay) |l| l.keyOwner() != null else false;
-            if (!owned) if (self.cfg.ring) |r| if (r.focused()) |f| if (f.on_key) |h| if (h(f, k)) return .handled;
+            if (!owned) if (self.cfg.ring) |r| if (r.focused()) |f| {
+                if (f.on_key) |h| if (h(f, k)) return .handled;
+                // A text control that declined Left or Right is at its edge: the arrow stays in the field
+                // rather than moving focus away, as in every native text field.
+                if (f.accepts_text and (k == overlay_mod.LoopKeys.left or k == overlay_mod.LoopKeys.right)) return .handled;
+            };
         }
         return overlay_mod.routeLoopKey(self.cfg.overlay, null, self.cfg.ring orelse &none, k, false);
     }
@@ -841,6 +847,26 @@ test "key edges: one channel — a consumed down returns true, a declined one fa
     try testing.expectEqual(@as(usize, 1), sess.keys.heldCount());
 }
 
+test "key edges: Tab and Shift-Tab reach only a control that wants_tab, so an edge consumer cannot trap focus" {
+    var a: Rec = undefined;
+    a.init();
+    const items = [_]*Control{a.ctl()};
+    var ring = FocusRing.init(&items);
+    var root = TextBlock.init("r");
+    var sess = try PixelSession.init(testing.allocator, &root.control, .{ .ring = &ring });
+    defer sess.deinit();
+    // The consumer takes every down it is offered, yet Tab is not offered: the translated Tab moves focus.
+    try testing.expect(!sess.keyEdge(kev(.tab, .down)));
+    try testing.expect(!sess.keyEdge(.{ .key = .tab, .action = .down, .mods = .{ .shift = true } }));
+    try testing.expectEqual(@as(u32, 0), a.downs);
+    try testing.expectEqual(@as(usize, 0), sess.keys.heldCount());
+    try testing.expect(sess.keyEdge(kev(.q, .down))); // any other key still reaches it
+    // A control that asks for Tab (a Repl) is offered it, as `FocusRing.handleKey` offers the translated one.
+    a.ctl().wants_tab = true;
+    try testing.expect(sess.keyEdge(kev(.tab, .down)));
+    try testing.expectEqual(@as(u32, 2), a.downs);
+}
+
 var host_ups: u32 = 0;
 fn hostHook(_: ?*anyopaque, e: KeyEdge) bool {
     switch (e.action) {
@@ -1070,7 +1096,7 @@ test "routeLoopKey: a scalar above U+00FF reaches a focused TextInput; an unmode
     var ring = FocusRing.init(&items);
     try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, 0x3042, false));
     try testing.expectEqualStrings("\xE3\x81\x82", ti.slice());
-    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, 0xF00C, false));
+    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, KS.pgup, false));
     try testing.expectEqualStrings("\xE3\x81\x82", ti.slice());
     try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, 0x20AC, false));
     try testing.expectEqualStrings("\xE3\x81\x82\xE2\x82\xAC", ti.slice());

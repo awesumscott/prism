@@ -56,6 +56,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const Signal = @import("../reactivity/reactivity.zig").Signal;
@@ -332,10 +333,10 @@ pub const ScrollViewer = struct {
         // large step/line_h combination clamps instead of wrapping.
         const stride: i32 = @as(i32, self.step *| self.line_h);
         switch (key) {
-            0xF002, 'k' => self.scrollBy(0, -stride), // Up
-            0xF003, 'j' => self.scrollBy(0, stride), // Down
-            0xF004 => self.scrollBy(-stride, 0), // Left
-            0xF005 => self.scrollBy(stride, 0), // Right
+            KS.up, 'k' => self.scrollBy(0, -stride), // Up
+            KS.down, 'j' => self.scrollBy(0, stride), // Down
+            KS.left => self.scrollBy(-stride, 0), // Left
+            KS.right => self.scrollBy(stride, 0), // Right
             0x21 => self.scrollBy(0, -@as(i32, page)), // PageUp
             0x22 => self.scrollBy(0, @as(i32, page)), // PageDown
             else => return false,
@@ -725,8 +726,8 @@ test "ScrollViewer: scrolling the offset moves the visible content" {
     _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 });
     // scroll down two rows: now C/D are visible at the top of the viewport
-    _ = sv.control.on_key.?(&sv.control, 0xF003); // Down
-    _ = sv.control.on_key.?(&sv.control, 0xF003); // Down
+    _ = sv.control.on_key.?(&sv.control, KS.down); // Down
+    _ = sv.control.on_key.?(&sv.control, KS.down); // Down
     try testing.expectEqual(@as(u16, 2), sv.scroll_y);
     var s = try Surface.init(testing.allocator, 10, 10);
     defer s.deinit(testing.allocator);
@@ -745,10 +746,10 @@ test "ScrollViewer: the offset clamps to child_extent − viewport (no over-scro
     _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 }); // viewport 2 tall
     // hammer Down far past the end: max scroll = 5 - 2 = 3
-    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, 0xF003);
+    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, KS.down);
     try testing.expectEqual(@as(u16, 3), sv.scroll_y); // clamped at 3, not 17
     // Up past the top clamps at 0
-    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, 0xF002);
+    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, KS.up);
     try testing.expectEqual(@as(u16, 0), sv.scroll_y);
 }
 
@@ -771,11 +772,11 @@ test "ScrollViewer: pixel-mode arrow key scrolls by line_h, not 1px" {
     sv.control.arrange(.{ .x = 0, .y = 0, .w = W, .h = H });
 
     // One Down press advances a WHOLE line (8px) — before this fix it advanced 1px regardless of mode.
-    _ = sv.control.on_key.?(&sv.control, 0xF003);
+    _ = sv.control.on_key.?(&sv.control, KS.down);
     try testing.expectEqual(@as(u16, 8), sv.scroll_y);
 
     // Hammering Down still clamps at child_h(32) − viewport_h(16) = 16, not a runaway overshoot.
-    for (0..10) |_| _ = sv.control.on_key.?(&sv.control, 0xF003);
+    for (0..10) |_| _ = sv.control.on_key.?(&sv.control, KS.down);
     try testing.expectEqual(@as(u16, 16), sv.scroll_y);
 }
 
@@ -789,7 +790,7 @@ test "ScrollViewer: cell-mode arrow-key stride is unaffected by the pixel-mode s
     _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 1), sv.line_h); // cell ctx ⇒ line_height 1 ⇒ stride unchanged
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 });
-    _ = sv.control.on_key.?(&sv.control, 0xF003); // Down: still a single cell row
+    _ = sv.control.on_key.?(&sv.control, KS.down); // Down: still a single cell row
     try testing.expectEqual(@as(u16, 1), sv.scroll_y);
 }
 
@@ -799,7 +800,7 @@ test "ScrollViewer: maps to WidgetKind.scrollviewer, carrying content extent + s
     defer sv.deinit();
     _ = sv.control.measure(.{ .w = 4, .h = 2 }, core.layout.cell);
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 2 });
-    _ = sv.control.on_key.?(&sv.control, 0xF003); // Down: scroll_y becomes nonzero (clamped by content)
+    _ = sv.control.on_key.?(&sv.control, KS.down); // Down: scroll_y becomes nonzero (clamped by content)
     const wgt = sv.control.vtable.widget.?(&sv.control);
     try testing.expectEqual(core.WidgetKind.scrollviewer, wgt.kind);
     try testing.expectEqual(sv.child_w, wgt.content_w);
@@ -908,7 +909,7 @@ test "ScrollViewer: gutter thumb moves down when scrolled to the bottom" {
     sv.control.arrange(.{ .x = 0, .y = 0, .w = 4, .h = 5 });
     // scroll to the bottom (max_scroll = 10 - 4 = 6, since show_scrollbar reduces child viewport by 1 col
     // but NOT height — height is still 5; actual vp_h = 5)
-    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, 0xF003); // scroll past end
+    for (0..20) |_| _ = sv.control.on_key.?(&sv.control, KS.down); // scroll past end
     var s = try Surface.init(testing.allocator, 5, 6);
     defer s.deinit(testing.allocator);
     sv.control.render(&s);
@@ -970,7 +971,7 @@ test "ScrollViewer: row-band scratch — huge child does not allocate a full-ext
 
     // Scroll down 3 rows and verify band content shifts.
     // labels[i] = A(i%3==0), B(i%3==1), C(i%3==2); rows 3..7 = A, B, C, A, B.
-    for (0..3) |_| _ = sv.control.on_key.?(&sv.control, 0xF003);
+    for (0..3) |_| _ = sv.control.on_key.?(&sv.control, KS.down);
     @memset(s.cells, .{});
     sv.control.render(&s);
     try testing.expectEqualStrings("A", s.at(0, 0).glyph()); // row 3 (3%3==0 → A) → viewport row 0

@@ -72,6 +72,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -576,11 +577,11 @@ pub const ContextMenu = struct {
     /// 0xF004, right 0xF005) — what every run loop's decoder delivers.
     pub fn onKey(self: *ContextMenu, key: u21, caps: CapSet) bool {
         switch (key) {
-            0xF002 => {
+            KS.up => {
                 self.move(-1);
                 return false;
             }, // Up
-            0xF003 => {
+            KS.down => {
                 self.move(1);
                 return false;
             }, // Down
@@ -611,19 +612,19 @@ pub const ContextMenu = struct {
         bounds: Size,
     ) bool {
         switch (key) {
-            0xF002 => {
+            KS.up => {
                 self.move(-1);
                 return false;
             }, // Up
-            0xF003 => {
+            KS.down => {
                 self.move(1);
                 return false;
             }, // Down
-            0xF005 => { // Right-arrow: open submenu on a branch
+            KS.right => { // Right-arrow: open submenu on a branch
                 _ = self.openSubmenu(child, child_items_buf, layer, parent_rect, bounds, caps);
                 return false;
             },
-            0xF004 => { // Left-arrow: close child submenu (return focus to parent)
+            KS.left => { // Left-arrow: close child submenu (return focus to parent)
                 closeSubmenu(child, layer);
                 return false;
             },
@@ -646,12 +647,12 @@ pub const ContextMenu = struct {
     fn onKeyFn(c: *Control, key: u21) bool {
         const self: *ContextMenu = @fieldParentPtr("control", c);
         switch (key) {
-            0xF002 => self.move(-1), // Up
-            0xF003 => self.move(1), // Down
-            0xF005 => { // Right: enter a branch
+            KS.up => self.move(-1), // Up
+            KS.down => self.move(1), // Down
+            KS.right => { // Right: enter a branch
                 _ = self.openFromKeyboard();
             },
-            0xF004 => { // Left: back out of a cascade child (a root has nowhere to go back to)
+            KS.left => { // Left: back out of a cascade child (a root has nowhere to go back to)
                 if (self.parent_menu == null or self.layer == null) return false;
                 self.close();
             },
@@ -889,9 +890,9 @@ test "ContextMenu: onKey routes arrows to move, Enter to activate" {
     const items = sampleItems();
     var cm = ContextMenu.init(&items);
     cm_fired = 0;
-    try testing.expect(!cm.onKey(0xF003, .{})); // Down → 1 (no fire)
+    try testing.expect(!cm.onKey(KS.down, .{})); // Down → 1 (no fire)
     try testing.expectEqual(@as(usize, 1), cm.highlight);
-    try testing.expect(!cm.onKey(0xF002, .{})); // Up → 0
+    try testing.expect(!cm.onKey(KS.up, .{})); // Up → 0
     try testing.expectEqual(@as(usize, 0), cm.highlight);
     try testing.expect(cm.onKey('\r', .{})); // Enter → fire "Cut"
     try testing.expectEqual(@as(u32, 1), cm_fired);
@@ -1247,12 +1248,12 @@ test "ContextMenu submenu: onKeyInOverlay Right-arrow opens branch, Left-arrow c
     var child_buf: [MAX_SUB_ITEMS]Item = undefined;
 
     // Right-arrow: opens the submenu.
-    _ = cm.onKeyInOverlay(0xF005, .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
+    _ = cm.onKeyInOverlay(KS.right, .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
     try testing.expectEqual(@as(usize, 2), layer.count);
     try testing.expectEqual(&child_cm.control, layer.top().?);
 
     // Left-arrow: closes the child.
-    _ = cm.onKeyInOverlay(0xF004, .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
+    _ = cm.onKeyInOverlay(KS.left, .{}, &child_cm, &child_buf, &layer, parent_rect, bounds);
     try testing.expectEqual(@as(usize, 1), layer.count);
     try testing.expectEqual(&cm.control, layer.top().?);
 }

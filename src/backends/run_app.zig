@@ -1509,6 +1509,14 @@ test "routeLoopKey's key codes are the decoder's (the core mirror of enix_term.K
     try testing.expectEqual(et.Key.down, ov.down);
     try testing.expectEqual(et.Key.left, ov.left);
     try testing.expectEqual(et.Key.right, ov.right);
+    // The control layer's names (`core.KeySentinel`) are the same codes.
+    const ks = prism.KeySentinel;
+    try testing.expectEqual(et.Key.up, ks.up);
+    try testing.expectEqual(et.Key.down, ks.down);
+    try testing.expectEqual(et.Key.left, ks.left);
+    try testing.expectEqual(et.Key.right, ks.right);
+    try testing.expectEqual(et.Key.pgup, ks.pgup);
+    try testing.expectEqual(et.Key.pgdn, ks.pgdn);
 }
 
 test "runEnixTerminal: Escape with a ContextMenu open CLOSES THE MENU and the app keeps running" {

@@ -16,6 +16,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -258,12 +259,12 @@ pub const Pagination = struct {
     fn onKey(c: *Control, key: u21) bool {
         const self: *Pagination = @fieldParentPtr("control", c);
         switch (key) {
-            0xF004 => { // Left arrow — previous page
+            KS.left => { // Left arrow — previous page
                 const cur = self.currentPage();
                 if (cur > 0) self.setPage(cur - 1);
                 return true;
             },
-            0xF005 => { // Right arrow — next page
+            KS.right => { // Right arrow — next page
                 const cur = self.currentPage();
                 if (cur + 1 < self.page_count) self.setPage(cur + 1);
                 return true;
@@ -319,16 +320,16 @@ test "Pagination: Left/Right key changes page; clamped at boundaries" {
     var pg = Pagination.init(3, 1); // start at page 1 (middle)
     try testing.expectEqual(@as(usize, 1), pg.currentPage());
 
-    try testing.expect(pg.control.on_key.?(&pg.control, 0xF004)); // Left → 0
+    try testing.expect(pg.control.on_key.?(&pg.control, KS.left)); // Left → 0
     try testing.expectEqual(@as(usize, 0), pg.currentPage());
-    try testing.expect(pg.control.on_key.?(&pg.control, 0xF004)); // Left at boundary — no change, consumed
+    try testing.expect(pg.control.on_key.?(&pg.control, KS.left)); // Left at boundary — no change, consumed
     try testing.expectEqual(@as(usize, 0), pg.currentPage());
 
-    try testing.expect(pg.control.on_key.?(&pg.control, 0xF005)); // Right → 1
+    try testing.expect(pg.control.on_key.?(&pg.control, KS.right)); // Right → 1
     try testing.expectEqual(@as(usize, 1), pg.currentPage());
-    try testing.expect(pg.control.on_key.?(&pg.control, 0xF005)); // Right → 2
+    try testing.expect(pg.control.on_key.?(&pg.control, KS.right)); // Right → 2
     try testing.expectEqual(@as(usize, 2), pg.currentPage());
-    try testing.expect(pg.control.on_key.?(&pg.control, 0xF005)); // Right at last — no change
+    try testing.expect(pg.control.on_key.?(&pg.control, KS.right)); // Right at last — no change
     try testing.expectEqual(@as(usize, 2), pg.currentPage());
 }
 

@@ -28,6 +28,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -528,16 +529,16 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
                     self.splitLine();
                     break :blk true;
                 },
-                0xF002 => self.caretUp(), // Up arrow
-                0xF003 => self.caretDown(), // Down arrow
-                0xF004 => self.caretLeft(), // Left arrow
-                0xF005 => self.caretRight(), // Right arrow
-                0xF006 => blk: { // Home
+                KS.up => self.caretUp(), // Up arrow
+                KS.down => self.caretDown(), // Down arrow
+                KS.left => self.caretLeft(), // Left arrow
+                KS.right => self.caretRight(), // Right arrow
+                KS.home => blk: { // Home
                     self.caret_col = 0;
                     self.control.invalidate(.visual);
                     break :blk true;
                 },
-                0xF007 => blk: { // End
+                KS.end => blk: { // End
                     self.caret_col = self.line_len[self.caret_row];
                     self.control.invalidate(.visual);
                     break :blk true;
@@ -876,7 +877,7 @@ test "TextArea: Enter splits the line at caret" {
     var ta = TextArea.init();
     _ = ta.control.on_key.?(&ta.control, 'A');
     _ = ta.control.on_key.?(&ta.control, 'B');
-    _ = ta.control.on_key.?(&ta.control, 0xF004); // Left: caret_col = 1
+    _ = ta.control.on_key.?(&ta.control, KS.left); // Left: caret_col = 1
     _ = ta.control.on_key.?(&ta.control, '\r'); // split: line 0 = "A", line 1 = "B"
     try testing.expectEqual(@as(usize, 2), ta.num_lines);
     try testing.expectEqualStrings("A", ta.lineSlice(0));
@@ -910,21 +911,21 @@ test "TextArea: Left/Right navigate within a line" {
     var ta = TextArea.init();
     _ = ta.control.on_key.?(&ta.control, 'X');
     _ = ta.control.on_key.?(&ta.control, 'Y');
-    try testing.expect(ta.control.on_key.?(&ta.control, 0xF004)); // Left → col 1
+    try testing.expect(ta.control.on_key.?(&ta.control, KS.left)); // Left → col 1
     try testing.expectEqual(@as(usize, 1), ta.caret_col);
-    try testing.expect(ta.control.on_key.?(&ta.control, 0xF005)); // Right → col 2
+    try testing.expect(ta.control.on_key.?(&ta.control, KS.right)); // Right → col 2
     try testing.expectEqual(@as(usize, 2), ta.caret_col);
 }
 
 test "TextArea: Left at document start returns false (not consumed)" {
     var ta = TextArea.init();
-    try testing.expect(!ta.control.on_key.?(&ta.control, 0xF004));
+    try testing.expect(!ta.control.on_key.?(&ta.control, KS.left));
 }
 
 test "TextArea: Right at document end returns false (not consumed)" {
     var ta = TextArea.init();
     _ = ta.control.on_key.?(&ta.control, 'Z');
-    try testing.expect(!ta.control.on_key.?(&ta.control, 0xF005));
+    try testing.expect(!ta.control.on_key.?(&ta.control, KS.right));
 }
 
 test "TextArea: Up/Down navigate rows with column clamping" {
@@ -934,29 +935,29 @@ test "TextArea: Up/Down navigate rows with column clamping" {
     _ = ta.control.on_key.?(&ta.control, 'C');
     _ = ta.control.on_key.?(&ta.control, '\r'); // line 0: "ABC", line 1: ""
     // caret is at row 1, col 0; go up
-    try testing.expect(ta.control.on_key.?(&ta.control, 0xF002)); // Up → row 0
+    try testing.expect(ta.control.on_key.?(&ta.control, KS.up)); // Up → row 0
     try testing.expectEqual(@as(usize, 0), ta.caret_row);
     try testing.expectEqual(@as(usize, 0), ta.caret_col); // desired 0, valid in "ABC"
     // Move to End of line 0 then Down
-    _ = ta.control.on_key.?(&ta.control, 0xF007); // End → col 3
-    try testing.expect(ta.control.on_key.?(&ta.control, 0xF003)); // Down → row 1
+    _ = ta.control.on_key.?(&ta.control, KS.end); // End → col 3
+    try testing.expect(ta.control.on_key.?(&ta.control, KS.down)); // Down → row 1
     try testing.expectEqual(@as(usize, 1), ta.caret_row);
     try testing.expectEqual(@as(usize, 0), ta.caret_col); // line 1 empty, clamped to 0
 }
 
 test "TextArea: Up at top returns false, Down at bottom returns false" {
     var ta = TextArea.init();
-    try testing.expect(!ta.control.on_key.?(&ta.control, 0xF002)); // Up at row 0
-    try testing.expect(!ta.control.on_key.?(&ta.control, 0xF003)); // Down (1 line)
+    try testing.expect(!ta.control.on_key.?(&ta.control, KS.up)); // Up at row 0
+    try testing.expect(!ta.control.on_key.?(&ta.control, KS.down)); // Down (1 line)
 }
 
 test "TextArea: Home/End jump to line bounds" {
     var ta = TextArea.init();
     _ = ta.control.on_key.?(&ta.control, 'A');
     _ = ta.control.on_key.?(&ta.control, 'B');
-    _ = ta.control.on_key.?(&ta.control, 0xF006); // Home → col 0
+    _ = ta.control.on_key.?(&ta.control, KS.home); // Home → col 0
     try testing.expectEqual(@as(usize, 0), ta.caret_col);
-    _ = ta.control.on_key.?(&ta.control, 0xF007); // End → col 2
+    _ = ta.control.on_key.?(&ta.control, KS.end); // End → col 2
     try testing.expectEqual(@as(usize, 2), ta.caret_col);
 }
 

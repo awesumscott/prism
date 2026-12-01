@@ -117,6 +117,7 @@ pub const routeLoopKey = render.routeLoopKey; // the one run-loop key-routing ru
 pub const LoopKey = render.LoopKey;
 pub const HostKeyHook = render.HostKeyHook;
 pub const LoopKeys = render.LoopKeys;
+pub const KeySentinel = core.KeySentinel; // the translated stream's arrow / Home / End / PgUp / PgDn codes: match these names, never the raw 0xF0xx
 
 // ── controls (leaves + panels/ + decorators/) ─────────────────────────────────────────────────────
 const controls = @import("controls/controls.zig");

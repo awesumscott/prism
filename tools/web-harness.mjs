@@ -581,7 +581,7 @@ for (const tag of TAGS) {
     m.dom.step(1032);
     assert.equal(m.app.textAnchor().w + m.app.textAnchor().h, 0, "the Image holds focus");
     assert.equal(m.doc.activeElement, m.canvas, "the canvas holds DOM focus");
-    m.canvas.fire("pointerdown", { clientX: 4, clientY: 4, pointerId: 1, button: 0, buttons: 1 }); // a click on the TextInput row (the Image keeps Tab)
+    m.canvas.fire("pointerdown", { clientX: 4, clientY: 4, pointerId: 1, button: 0, buttons: 1 }); // a click on the TextInput row
     m.canvas.fire("pointerup", { clientX: 4, clientY: 4, pointerId: 1, button: 0, buttons: 0 });
     m.dom.step(1048);
     assert.equal(m.doc.activeElement, m.ta, "back on the TextInput: the element holds DOM focus");
@@ -603,22 +603,21 @@ for (const tag of TAGS) {
 
 
   // ── buttons, capture and the wheel ───────────────────────────────────────────────────────────────
-  // The Image keeps Tab, so the Slider and the ScrollViewer below it are reached the way a user does: a
-  // press just under the control above takes focus (the ring member at or above the hit), and its rect is
-  // then the focus rect. The surface is 320x340: the ScrollViewer shows about half of its ten rows.
+  // The Slider and the ScrollViewer below the Image are reached by Tab, as a keyboard user does (the Image's
+  // edge handler consumes every key it is offered, yet Tab moves past it), and the focus rect is then the
+  // control's rect. The surface is 320x340: the ScrollViewer shows about half of its ten rows.
 
-  /** Focus the control under (x, y) with a click, and answer its rect. */
-  const clickFocus = (h, x, y) => {
-    h.app.pointer(POINTER_KIND.DOWN, x, y, POINTER_BUTTON.PRIMARY, BUTTONS.PRIMARY);
-    h.app.pointer(POINTER_KIND.UP, x, y);
+  /** Tab to the next ring member and answer its rect. */
+  const tabFocus = (h) => {
+    h.tap("Tab");
     return h.app.focusRect();
   };
   /** The Slider's and the ScrollViewer's rects (surface pixels) in an already-framed demo. */
   const findRects = (h) => {
     h.tabTo(3);
     const img = h.app.focusRect();
-    const slider = clickFocus(h, 4, img.y + img.h + 2);
-    const viewer = clickFocus(h, 4, slider.y + slider.h + 2);
+    const slider = tabFocus(h);
+    const viewer = tabFocus(h);
     assert.ok(slider.w > 0 && slider.h > 0 && viewer.w > 0 && viewer.h > 0, "the Slider and the ScrollViewer have rects");
     assert.ok(viewer.y > slider.y && slider.y >= img.y + img.h, "they sit below the Image, in order");
     assert.ok(viewer.h < 10 * 14, `the viewer shows fewer rows than it holds (${viewer.h}px)`);
@@ -633,6 +632,27 @@ for (const tag of TAGS) {
     h.pump(1000);
     return { h, ...findRects(h), mid };
   };
+
+  await T("tab: Tab passes through the Image, whose edge handler takes every key, to the Slider and the ScrollViewer, and Shift-Tab returns", async () => {
+    const h = await boot(tag);
+    h.app.resize(320, 340, 1000);
+    h.pump(1000);
+    h.tabTo(3);
+    const img = h.app.focusRect();
+    const heldBefore = h.held();
+    const slider = tabFocus(h);
+    assert.ok(slider.y >= img.y + img.h, "Tab left the Image for the Slider below it");
+    assert.equal(h.held(), heldBefore, "the Image was not offered the Tab edge");
+    const viewer = tabFocus(h);
+    assert.ok(viewer.y > slider.y, "and on to the ScrollViewer");
+    assert.equal(translateKey({ key: "Tab", shiftKey: true }), 0x19, "Shift-Tab is the back-tab code, not Tab again");
+    h.tap("Tab", 1); // Shift-Tab
+    assert.deepEqual(h.app.focusRect(), slider);
+    h.tap("Tab", 1);
+    assert.deepEqual(h.app.focusRect(), img, "Shift-Tab re-enters the Image");
+    h.tap("Tab", 1);
+    assert.notDeepEqual(h.app.focusRect(), img, "and leaves it again");
+  });
 
   await T("slider: a down, a move outside the canvas and an up: the value follows, the click counter does not move", async () => {
     const { h, slider, mid } = await pointerRig();
@@ -991,15 +1011,21 @@ function diffRig() {
   const saved = globalThis.document;
   globalThis.document = doc;
   const acts = [];
-  const app = { act: (...a) => { acts.push(a); return ACT.DONE; }, mirror: () => h.model, key: () => 0, translated: () => 0 };
-  const mirror = createMirror({ canvas, app, label: "t", listen: (el, t, fn) => el.addEventListener(t, fn), keyMap: new Map(), isMoving: () => false, handOff: (el) => el.focus() });
+  const sent = []; // the codes of the physical keys the page sent, by the ordinal `keyMap` gives them
+  const keyMap = new Map(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].map((c, i) => [c, i + 1]));
+  const names = [...keyMap.keys()];
+  const app = {
+    act: (...a) => { acts.push(a); return ACT.DONE; }, mirror: () => h.model,
+    key: (ordinal, action) => { if (action === KEY_ACTION.DOWN) sent.push(names[ordinal - 1]); return 0; }, translated: () => 0,
+  };
+  const mirror = createMirror({ canvas, app, label: "t", listen: (el, t, fn) => el.addEventListener(t, fn), keyMap, isMoving: () => false, handOff: (el) => el.focus() });
   let gen = 0;
   const node = (key, role, name, children = [], extra = {}) => ({
     key, tomb: false, layer: false, role, kind: null, state: { focused: false, disabled: false, checked: false, selected: false },
     ring: false, text: false, verbs: 0, num: null, rect: { x: 0, y: 0, w: 0, h: 0 }, name, value: "", typed: null, children, ...extra,
   });
   return {
-    doc, mirror, acts, node,
+    doc, mirror, acts, sent, node,
     show(roots) { h.model = { generation: (gen += 1), roots }; mirror.apply(h.model); },
     restore() { globalThis.document = saved; },
   };
@@ -1093,6 +1119,25 @@ await test("mirror diff: an empty rect stays at one pixel; boxes are relative to
     assert.deepEqual([clipped.style.left, clipped.style.top, clipped.style.width, clipped.style.height], ["0px", "0px", "1px", "1px"], "empty: present, one pixel");
     assert.equal(popup.attrs["aria-label"], "popup");
     assert.deepEqual([popup.style.left, popup.style.top], ["5px", "6px"], "a layer's box is against the surface");
+  } finally { r.restore(); }
+});
+
+await test("mirror diff: a range input's step is the arrow the control's own axis takes (a vertical scroll bar: Down raises, Up lowers; a horizontal one and a slider: Right and Left)", async () => {
+  const r = diffRig();
+  try {
+    const bar = (key, kind, horizontal) => r.node(key, "field", `n${key}`, [], { kind, horizontal, ring: true, num: 0.5, rect: { x: 0, y: 0, w: 10, h: 40 } });
+    r.show([r.node(1, "group", "g", [bar(2, "scrollbar", false), bar(3, "scrollbar", true), bar(4, "slider", false)])]);
+    const [vert, horiz, slider] = r.mirror.root.children[0].children;
+    assert.equal(vert.attrs["aria-orientation"], "vertical");
+    assert.equal(horiz.attrs["aria-orientation"], "horizontal");
+    assert.equal(slider.attrs["aria-orientation"], undefined, "only a scroll bar names an axis");
+    const step = (el, to) => { el.value = String(to); el.fire("input"); };
+    step(vert, 700);
+    step(vert, 300);
+    step(horiz, 700);
+    step(horiz, 300);
+    step(slider, 700);
+    assert.deepEqual(r.sent, ["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "ArrowRight"]);
   } finally { r.restore(); }
 });
 

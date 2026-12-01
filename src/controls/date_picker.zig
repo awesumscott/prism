@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -227,7 +228,7 @@ pub const DatePicker = struct {
                 self.advanceMonth(1);
                 return true;
             },
-            0xF002, 0xF003, 0xF004, 0xF005 => {
+            KS.up, KS.down, KS.left, KS.right => {
                 return self.calendar.control.on_key.?(&self.calendar.control, key);
             },
             else => return false,
@@ -307,7 +308,7 @@ test "DatePicker: bracket keys navigate months; arrow keys delegate to calendar"
     try testing.expectEqual(@as(u8, 6), dp.getMonth());
     // Arrow key (Right) delegated to calendar
     const old_day = dp.getDay();
-    try testing.expect(dp.control.on_key.?(&dp.control, 0xF005)); // Right → next day
+    try testing.expect(dp.control.on_key.?(&dp.control, KS.right)); // Right → next day
     try testing.expectEqual(old_day + 1, dp.getDay());
     // Other keys not consumed
     try testing.expect(!dp.control.on_key.?(&dp.control, 'z'));

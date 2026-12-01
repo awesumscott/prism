@@ -4,7 +4,7 @@
 //! `Signal(f32)` (call `bindValue`) or direct `setValue`. Both paths clamp to `[min, max]`, fire
 //! the optional `on_change` callback, and invalidate visually.
 //!
-//! **Keys**: Left (0xF004) / Down (0xF002) decrease by `step`; Right (0xF005) / Up (0xF003)
+//! **Keys**: Left / Down decrease by `step`; Right / Up (`core.KeySentinel`)
 //! increase by `step`; Home (0xF006) → min; End (0xF007) → max. Tab/Escape NOT consumed.
 //!
 //! **Semantic face**: `role = .field`, focusable, `Verb.set_value` (public action for agent control
@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -160,19 +161,19 @@ pub const Slider = struct {
     fn onKey(c: *Control, key: u21) bool {
         const self: *Slider = @fieldParentPtr("control", c);
         return switch (key) {
-            0xF004, 0xF002 => blk: { // Left / Down: decrease
+            KS.left, KS.down => blk: { // Left / Down: decrease
                 self.adjust(-1);
                 break :blk true;
             },
-            0xF005, 0xF003 => blk: { // Right / Up: increase
+            KS.right, KS.up => blk: { // Right / Up: increase
                 self.adjust(1);
                 break :blk true;
             },
-            0xF006 => blk: { // Home: min
+            KS.home => blk: { // Home: min
                 self.setValue(self.min);
                 break :blk true;
             },
-            0xF007 => blk: { // End: max
+            KS.end => blk: { // End: max
                 self.setValue(self.max);
                 break :blk true;
             },
@@ -361,21 +362,21 @@ test "Slider: adjust increases/decreases by step, clamps at bounds" {
 
 test "Slider: Right/Up key increases, Left/Down decreases" {
     var sl = Slider.init(0, 10, 1, 5);
-    try testing.expect(sl.control.on_key.?(&sl.control, 0xF005)); // Right
+    try testing.expect(sl.control.on_key.?(&sl.control, KS.right)); // Right
     try testing.expectApproxEqAbs(@as(f32, 6), sl.currentValue(), 1e-5);
-    try testing.expect(sl.control.on_key.?(&sl.control, 0xF004)); // Left
+    try testing.expect(sl.control.on_key.?(&sl.control, KS.left)); // Left
     try testing.expectApproxEqAbs(@as(f32, 5), sl.currentValue(), 1e-5);
-    try testing.expect(sl.control.on_key.?(&sl.control, 0xF003)); // Up
+    try testing.expect(sl.control.on_key.?(&sl.control, KS.up)); // Up
     try testing.expectApproxEqAbs(@as(f32, 6), sl.currentValue(), 1e-5);
-    try testing.expect(sl.control.on_key.?(&sl.control, 0xF002)); // Down
+    try testing.expect(sl.control.on_key.?(&sl.control, KS.down)); // Down
     try testing.expectApproxEqAbs(@as(f32, 5), sl.currentValue(), 1e-5);
 }
 
 test "Slider: Home/End jump to min/max" {
     var sl = Slider.init(0, 10, 1, 5);
-    try testing.expect(sl.control.on_key.?(&sl.control, 0xF007)); // End
+    try testing.expect(sl.control.on_key.?(&sl.control, KS.end)); // End
     try testing.expectApproxEqAbs(@as(f32, 10), sl.currentValue(), 1e-5);
-    try testing.expect(sl.control.on_key.?(&sl.control, 0xF006)); // Home
+    try testing.expect(sl.control.on_key.?(&sl.control, KS.home)); // Home
     try testing.expectApproxEqAbs(@as(f32, 0), sl.currentValue(), 1e-5);
 }
 

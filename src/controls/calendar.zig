@@ -16,6 +16,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -261,28 +262,28 @@ pub const Calendar = struct {
         const cur = self.currentDay();
         const max = daysInMonth(self.year, self.month);
         switch (key) {
-            0xF005 => { // Right → next day
+            KS.right => { // Right → next day
                 if (cur < max) {
                     self.setDay(cur + 1);
                     return true;
                 }
                 return false;
             },
-            0xF004 => { // Left → prev day
+            KS.left => { // Left → prev day
                 if (cur > 1) {
                     self.setDay(cur - 1);
                     return true;
                 }
                 return false;
             },
-            0xF002 => { // Down → next week
+            KS.down => { // Down → next week
                 if (cur + 7 <= max) {
                     self.setDay(cur + 7);
                     return true;
                 }
                 return false;
             },
-            0xF003 => { // Up → prev week
+            KS.up => { // Up → prev week
                 if (cur > 7) {
                     self.setDay(cur - 7);
                     return true;
@@ -359,19 +360,19 @@ test "Calendar: setDay clamps to daysInMonth; 0 is a valid no-selection value" {
 test "Calendar: arrow keys move selection; boundary returns false (no wrap)" {
     var cal = Calendar.init(2026, 1); // January 2026 = 31 days
     cal.setDay(5);
-    try testing.expect(cal.control.on_key.?(&cal.control, 0xF005)); // Right → 6
+    try testing.expect(cal.control.on_key.?(&cal.control, KS.right)); // Right → 6
     try testing.expectEqual(@as(u8, 6), cal.currentDay());
-    try testing.expect(cal.control.on_key.?(&cal.control, 0xF004)); // Left → 5
+    try testing.expect(cal.control.on_key.?(&cal.control, KS.left)); // Left → 5
     try testing.expectEqual(@as(u8, 5), cal.currentDay());
-    try testing.expect(cal.control.on_key.?(&cal.control, 0xF002)); // Down → 12
+    try testing.expect(cal.control.on_key.?(&cal.control, KS.down)); // Down → 12
     try testing.expectEqual(@as(u8, 12), cal.currentDay());
-    try testing.expect(cal.control.on_key.?(&cal.control, 0xF003)); // Up → 5
+    try testing.expect(cal.control.on_key.?(&cal.control, KS.up)); // Up → 5
     try testing.expectEqual(@as(u8, 5), cal.currentDay());
     // boundary cases
     cal.setDay(1);
-    try testing.expect(!cal.control.on_key.?(&cal.control, 0xF004)); // Left at day 1 = false
+    try testing.expect(!cal.control.on_key.?(&cal.control, KS.left)); // Left at day 1 = false
     cal.setDay(31);
-    try testing.expect(!cal.control.on_key.?(&cal.control, 0xF005)); // Right at day 31 = false
+    try testing.expect(!cal.control.on_key.?(&cal.control, KS.right)); // Right at day 31 = false
     // other keys not consumed
     try testing.expect(!cal.control.on_key.?(&cal.control, 'x'));
 }

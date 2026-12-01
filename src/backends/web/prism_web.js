@@ -237,7 +237,7 @@ class PrismApp {
   }
 }
 
-const MIRROR_VERSION = 1;
+const MIRROR_VERSION = 2;
 const ROLES = ["group", "region", "label", "button", "field", "toggle", "list", "listitem", "menuitem"];
 const KINDS = {
   1: "label", 2: "button", 3: "checkbox", 4: "edit", 5: "progress", 6: "radio", 7: "combo", 8: "slider", 9: "group",
@@ -247,8 +247,8 @@ const KINDS = {
 
 /**
  * Decode a mirror stream (src/semantic/mirror_sink.zig) into `{ generation, roots }`. A node is
- * `{ key, tomb, role, kind, state: { focused, disabled, checked, selected }, ring, text, verbs, num, rect,
- * name, value, typed, layer, children }`; `key` is the control's address (opaque: matched, never used as
+ * `{ key, tomb, role, kind, state: { focused, disabled, checked, selected }, ring, text, horizontal, verbs, num,
+ * rect, name, value, typed, layer, children }`; `horizontal` is a scroll bar's axis (false for a vertical bar and every other node); `key` is the control's address (opaque: matched, never used as
  * anything else), `rect` is in surface pixels (zero width or height = empty), `num` is the normalized value
  * of a slider, scrollbar or progress bar (the raw value of a numeric up-down) or null, and `layer` is true on
  * the first top-level node of each floating entry. Returns null for a stream that does not decode whole.
@@ -280,7 +280,7 @@ export function decodeMirror(bytes) {
         if (tag === 2) {
           node.role = ROLES[u8()];
           node.rect = rect();
-          Object.assign(node, { kind: null, state: { focused: false, disabled: true, checked: false, selected: false }, ring: false, text: false, verbs: 0, num: null, name: "", value: "", typed: null });
+          Object.assign(node, { kind: null, state: { focused: false, disabled: true, checked: false, selected: false }, ring: false, text: false, horizontal: false, verbs: 0, num: null, name: "", value: "", typed: null });
         } else {
           node.role = ROLES[u8()];
           const kind = u8();
@@ -295,6 +295,7 @@ export function decodeMirror(bytes) {
           node.state = { focused: !!(st & 1), disabled: !!(st & 2), checked: !!(st & 4), selected: !!(st & 8) };
           node.ring = !!(fl & 1);
           node.text = !!(fl & 2);
+          node.horizontal = !!(fl & 4);
           node.num = hasNum ? num : null;
           node.name = str();
           node.value = str();
@@ -353,6 +354,7 @@ const SHIFTED_KEYS = { ArrowLeft: 0xf008, ArrowRight: 0xf009, Home: 0xf00a, End:
 export function translateKey(ev) {
   const key = ev.key;
   if (typeof key !== "string" || key === "") return 0;
+  if (ev.shiftKey && key === "Tab") return 0x19; // the back-tab code `FocusRing.handleKey` takes
   if (ev.shiftKey && SHIFTED_KEYS[key]) return SHIFTED_KEYS[key];
   if (NAMED_KEYS[key] !== undefined) return NAMED_KEYS[key];
   const cps = Array.from(key);
@@ -493,7 +495,10 @@ export function createMirror(env) {
   const write = (en, n, spec, origin) => {
     const want = {};
     if (spec.role) want.role = spec.role;
-    if (spec.range) { want.type = "range"; want.min = "0"; want.max = "1000"; want.step = "1"; }
+    if (spec.range) {
+      want.type = "range"; want.min = "0"; want.max = "1000"; want.step = "1";
+      if (n.kind === "scrollbar") want["aria-orientation"] = n.horizontal ? "horizontal" : "vertical";
+    }
     const leaf = n.children.length === 0;
     const standing = n.state.focused && n.text; // the page's input element stands for it
     let text = "";
@@ -670,8 +675,8 @@ export function createMirror(env) {
     if (app.act(n.key, verb, generation) !== ACT.DONE) me.resync();
   });
 
-  // A range input's change becomes focus on its node and one translated arrow key (Home or End at an end), so
-  // the control's own key path moves the value; the element then shows what the module says.
+  // A range input's change becomes focus on its node and one translated arrow key (Home or End at an end; Up or
+  // Down for a vertical scroll bar), so the control's own key path moves the value; the element then shows what the module says.
   const press = (code) => {
     const ordinal = keyMap.get(code);
     if (ordinal === undefined) return;
@@ -688,9 +693,15 @@ export function createMirror(env) {
     const old = en.rangeValue;
     en.el.value = String(old); // until the module speaks
     if (!(v !== old)) return;
-    const r = app.act(en.node.key, VERB.FOCUS, generation);
-    if (r !== ACT.DONE) { me.resync(); return; }
-    press(v >= 1000 ? "End" : v <= 0 ? "Home" : v > old ? "ArrowRight" : "ArrowLeft");
+    // Already the focused control: no act, so a second step before the next frame is not refused as stale.
+    if (!en.node.state.focused) {
+      const r = app.act(en.node.key, VERB.FOCUS, generation);
+      if (r !== ACT.DONE) { me.resync(); return; }
+    }
+    // The key that raises the value is the one the control's own axis takes: a vertical scroll bar's
+    // value grows downward, and it declines Left and Right (which would move focus instead).
+    const vertical = en.node.kind === "scrollbar" && !en.node.horizontal;
+    press(v >= 1000 ? "End" : v <= 0 ? "Home" : v > old ? (vertical ? "ArrowDown" : "ArrowRight") : vertical ? "ArrowUp" : "ArrowLeft");
   });
 
   me.destroy = () => {

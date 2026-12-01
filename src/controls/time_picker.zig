@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -275,19 +276,19 @@ pub const TimePicker = struct {
                 }
                 return false; // pass to FocusRing
             },
-            0xF003, 0xF005 => { // Up / Right → increment
+            KS.up, KS.right => { // Up / Right → increment
                 self.adjustActive(1);
                 return true;
             },
-            0xF002, 0xF004 => { // Down / Left → decrement
+            KS.down, KS.left => { // Down / Left → decrement
                 self.adjustActive(-1);
                 return true;
             },
-            0xF006 => { // Home → zero the active field
+            KS.home => { // Home → zero the active field
                 if (self.active == .hour) self.setHour(0) else self.setMinute(0);
                 return true;
             },
-            0xF007 => { // End → max the active field
+            KS.end => { // End → max the active field
                 if (self.active == .hour) self.setHour(23) else self.setMinute(59);
                 return true;
             },
@@ -356,17 +357,17 @@ test "TimePicker: adjustActive wraps at both ends (minute field)" {
 test "TimePicker: Up/Down/Left/Right keys adjust active field; Home=0, End=max" {
     var tp = TimePicker.init(12, 30);
     tp.active = .hour;
-    try testing.expect(tp.control.on_key.?(&tp.control, 0xF003)); // Up → 13
+    try testing.expect(tp.control.on_key.?(&tp.control, KS.up)); // Up → 13
     try testing.expectEqual(@as(u8, 13), tp.currentHour());
-    try testing.expect(tp.control.on_key.?(&tp.control, 0xF002)); // Down → 12
+    try testing.expect(tp.control.on_key.?(&tp.control, KS.down)); // Down → 12
     try testing.expectEqual(@as(u8, 12), tp.currentHour());
-    try testing.expect(tp.control.on_key.?(&tp.control, 0xF006)); // Home → 0
+    try testing.expect(tp.control.on_key.?(&tp.control, KS.home)); // Home → 0
     try testing.expectEqual(@as(u8, 0), tp.currentHour());
-    try testing.expect(tp.control.on_key.?(&tp.control, 0xF007)); // End → 23
+    try testing.expect(tp.control.on_key.?(&tp.control, KS.end)); // End → 23
     try testing.expectEqual(@as(u8, 23), tp.currentHour());
     // switch to minute
     tp.active = .minute;
-    try testing.expect(tp.control.on_key.?(&tp.control, 0xF007)); // End → 59
+    try testing.expect(tp.control.on_key.?(&tp.control, KS.end)); // End → 59
     try testing.expectEqual(@as(u8, 59), tp.currentMinute());
 }
 

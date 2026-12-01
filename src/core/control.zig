@@ -666,16 +666,35 @@ pub fn setNativePaintAll(root: *Control) void {
     for (root.vtable.children(root)) |child| setNativePaintAll(child);
 }
 
-/// Shared `VTable.arrange` body for a leaf control (nothing to position — it has no children and its
-/// own rect is already set by the caller). Point a leaf's vtable at this instead of hand-writing
-/// `fn arrangeFn(_: *Control, _: Rect) void {}` per file (reuse-sweep 2026-08-03, Enix's prism-controls.md
-/// finding 3 / Enix's followups-2026-08-11-user-prism.md item 9).
+/// The translated key stream's command sentinels (the `0xF000..0xF00F` block): what a terminal decoder, the
+/// web host and the pixel session deliver for arrows, Home/End, the Shift-selection variants and PgUp/PgDn.
+/// A control matches these names, never the raw literals (the review of 1e9eb83..0b01886 found Up and Down
+/// swapped in four controls because each spelled the numbers by hand). Up is 0xF002 and Down 0xF003.
+pub const KeySentinel = struct {
+    pub const up: u21 = 0xF002;
+    pub const down: u21 = 0xF003;
+    pub const left: u21 = 0xF004;
+    pub const right: u21 = 0xF005;
+    pub const home: u21 = 0xF006;
+    pub const end: u21 = 0xF007;
+    pub const shift_left: u21 = 0xF008;
+    pub const shift_right: u21 = 0xF009;
+    pub const shift_home: u21 = 0xF00A;
+    pub const shift_end: u21 = 0xF00B;
+    pub const pgup: u21 = 0xF00C;
+    pub const pgdn: u21 = 0xF00D;
+};
+
 /// True for a translated-stream code that is a command sentinel (arrows, Home/End, PgUp/PgDn: the
 /// `0xF000..0xF00F` block), never a scalar to insert. A control that inserts text declines these.
 pub fn isKeySentinel(key: u21) bool {
     return key >= 0xF000 and key <= 0xF00F;
 }
 
+/// Shared `VTable.arrange` body for a leaf control (nothing to position — it has no children and its
+/// own rect is already set by the caller). Point a leaf's vtable at this instead of hand-writing
+/// `fn arrangeFn(_: *Control, _: Rect) void {}` per file (reuse-sweep 2026-08-03, Enix's prism-controls.md
+/// finding 3 / Enix's followups-2026-08-11-user-prism.md item 9).
 pub fn noopArrange(_: *Control, _: Rect) void {}
 
 /// Shared `VTable.children` body for a leaf control (no children). Point a leaf's vtable at this

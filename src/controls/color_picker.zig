@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -207,20 +208,20 @@ pub const ColorPicker = struct {
     fn onKey(c: *Control, key: u21) bool {
         const self: *ColorPicker = @fieldParentPtr("control", c);
         switch (key) {
-            0xF005, 0xF003 => {
+            KS.right, KS.down => {
                 self.adjustSelection(1);
                 return true;
-            }, // Right/Up → next
-            0xF004, 0xF002 => {
+            }, // Right/Down → next
+            KS.left, KS.up => {
                 self.adjustSelection(-1);
                 return true;
-            }, // Left/Down → prev
-            0xF006 => {
+            }, // Left/Up → prev
+            KS.home => {
                 self.selected = PALETTE[0];
                 self.control.invalidate(.visual);
                 return true;
             }, // Home
-            0xF007 => {
+            KS.end => {
                 self.selected = PALETTE[PALETTE.len - 1];
                 self.control.invalidate(.visual);
                 return true;
@@ -294,13 +295,13 @@ test "ColorPicker: setSelected changes color; same color is no-op (callback not 
 
 test "ColorPicker: Right/Left/Home/End keys navigate; unknown keys not consumed" {
     var cp = ColorPicker.init(.black);
-    try testing.expect(cp.control.on_key.?(&cp.control, 0xF005)); // Right → red
+    try testing.expect(cp.control.on_key.?(&cp.control, KS.right)); // Right → red
     try testing.expectEqual(Color.red, cp.selected);
-    try testing.expect(cp.control.on_key.?(&cp.control, 0xF004)); // Left → black
+    try testing.expect(cp.control.on_key.?(&cp.control, KS.left)); // Left → black
     try testing.expectEqual(Color.black, cp.selected);
-    try testing.expect(cp.control.on_key.?(&cp.control, 0xF007)); // End → white
+    try testing.expect(cp.control.on_key.?(&cp.control, KS.end)); // End → white
     try testing.expectEqual(Color.white, cp.selected);
-    try testing.expect(cp.control.on_key.?(&cp.control, 0xF006)); // Home → black
+    try testing.expect(cp.control.on_key.?(&cp.control, KS.home)); // Home → black
     try testing.expectEqual(Color.black, cp.selected);
     try testing.expect(!cp.control.on_key.?(&cp.control, 'x'));
 }
@@ -361,7 +362,7 @@ test "ColorPicker: on_change fires on navigation" {
         }
     }.f;
     cp.control.ctx = &last;
-    _ = cp.control.on_key.?(&cp.control, 0xF005); // Right → red
+    _ = cp.control.on_key.?(&cp.control, KS.right); // Right → red
     try testing.expectEqual(Color.red, last);
 }
 

@@ -22,6 +22,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const unicode = @import("../text/unicode.zig");
 const pointer = @import("../input/pointer.zig");
@@ -342,11 +343,11 @@ pub fn ConsoleTyped(
         fn onKey(c: *Control, key: u21) bool {
             const self: *Self = @fieldParentPtr("control", c);
             return switch (key) {
-                0xF002 => blk: {
+                KS.up => blk: {
                     self.scrollUp(1);
                     break :blk true;
                 }, // Up
-                0xF003 => blk: {
+                KS.down => blk: {
                     self.scrollDown(1);
                     break :blk true;
                 }, // Down
@@ -366,26 +367,26 @@ pub fn ConsoleTyped(
                     self.inputSubmit();
                     break :blk true;
                 }, // Enter
-                0xF004 => blk: { // Left
+                KS.left => blk: { // Left
                     if (self.input_caret > 0) {
                         self.input_caret = prevScalar(&self.input, self.input_caret);
                         self.control.invalidate(.visual);
                     }
                     break :blk true;
                 },
-                0xF005 => blk: { // Right
+                KS.right => blk: { // Right
                     if (self.input_caret < self.input_len) {
                         self.input_caret = nextScalar(&self.input, self.input_caret, self.input_len);
                         self.control.invalidate(.visual);
                     }
                     break :blk true;
                 },
-                0xF006 => blk: { // Home
+                KS.home => blk: { // Home
                     self.input_caret = 0;
                     self.control.invalidate(.visual);
                     break :blk true;
                 },
-                0xF007 => blk: { // End
+                KS.end => blk: { // End
                     self.input_caret = self.input_len;
                     self.control.invalidate(.visual);
                     break :blk true;
@@ -699,13 +700,13 @@ test "Console: input Left/Right/Home/End navigate caret" {
     var c = Console.init();
     _ = c.control.on_key.?(&c.control, 'X');
     _ = c.control.on_key.?(&c.control, 'Y');
-    _ = c.control.on_key.?(&c.control, 0xF004); // Left → 1
+    _ = c.control.on_key.?(&c.control, KS.left); // Left → 1
     try testing.expectEqual(@as(usize, 1), c.input_caret);
-    _ = c.control.on_key.?(&c.control, 0xF005); // Right → 2
+    _ = c.control.on_key.?(&c.control, KS.right); // Right → 2
     try testing.expectEqual(@as(usize, 2), c.input_caret);
-    _ = c.control.on_key.?(&c.control, 0xF006); // Home → 0
+    _ = c.control.on_key.?(&c.control, KS.home); // Home → 0
     try testing.expectEqual(@as(usize, 0), c.input_caret);
-    _ = c.control.on_key.?(&c.control, 0xF007); // End → 2
+    _ = c.control.on_key.?(&c.control, KS.end); // End → 2
     try testing.expectEqual(@as(usize, 2), c.input_caret);
 }
 
@@ -743,10 +744,10 @@ test "Console: scroll_held — manual scroll up prevents auto-follow" {
 test "Console: Up/Down arrow keys scroll the viewport" {
     var c = ConsoleTyped(8, 32, 32).init();
     for (0..5) |_| c.appendLine("line");
-    _ = c.control.on_key.?(&c.control, 0xF002); // Up
-    _ = c.control.on_key.?(&c.control, 0xF002); // Up
+    _ = c.control.on_key.?(&c.control, KS.up); // Up
+    _ = c.control.on_key.?(&c.control, KS.up); // Up
     try testing.expectEqual(@as(usize, 2), c.scroll_up);
-    _ = c.control.on_key.?(&c.control, 0xF003); // Down
+    _ = c.control.on_key.?(&c.control, KS.down); // Down
     try testing.expectEqual(@as(usize, 1), c.scroll_up);
 }
 

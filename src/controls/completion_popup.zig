@@ -57,6 +57,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -214,11 +215,11 @@ pub const CompletionPopup = struct {
     /// Returns false for navigation (cursor moved, no dismiss) or unrecognised keys.
     pub fn onKey(self: *CompletionPopup, key: u21) bool {
         switch (key) {
-            0xF002 => {
+            KS.up => {
                 self.move(-1);
                 return false;
             }, // Up
-            0xF003 => {
+            KS.down => {
                 self.move(1);
                 return false;
             }, // Down
@@ -477,11 +478,11 @@ test "CompletionPopup: onKey Up/Down navigate, Enter accepts" {
     cp.show();
     cp_accept_count = 0;
 
-    try testing.expect(!cp.onKey(0xF003)); // Down → selected 1, no accept
+    try testing.expect(!cp.onKey(KS.down)); // Down → selected 1, no accept
     try testing.expectEqual(@as(usize, 1), cp.selected);
-    try testing.expect(!cp.onKey(0xF002)); // Up → selected 0
+    try testing.expect(!cp.onKey(KS.up)); // Up → selected 0
     try testing.expectEqual(@as(usize, 0), cp.selected);
-    try testing.expect(!cp.onKey(0xF003)); // Down → 1
+    try testing.expect(!cp.onKey(KS.down)); // Down → 1
     try testing.expect(cp.onKey('\r')); // Enter → accept "beta", returns true
     try testing.expect(cp.accepted);
     try testing.expectEqual(@as(u32, 1), cp_accept_count);

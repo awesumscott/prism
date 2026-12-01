@@ -123,6 +123,10 @@ pub const Sample = struct {
     /// The button a `down` or `up` is for; ignored on a `move`.
     button: Button = .primary,
     mods: Mods = .{},
+    /// An `up` the host recovered rather than saw (the page missed the release: it happened outside the
+    /// window or a capture was lost). It ends the gesture and releases a capture, but completes no click:
+    /// the user never released over the control. The capture's `up` is delivered `synthetic`.
+    missed: bool = false,
 };
 
 pub const WheelSample = struct {
@@ -408,7 +412,7 @@ pub const PointerRouter = struct {
         if (self.capture) |c| {
             if (!self.capture_buttons.has(b)) return .{ .hit = c, .captured = true };
             self.capture_buttons = self.capture_buttons.with(b, false);
-            _ = self.deliver(scene, c, .up, b, false);
+            _ = self.deliver(scene, c, .up, b, s.missed);
             var r = Result{ .hit = c, .consumed = true, .captured = true };
             if (!self.capture_buttons.any()) {
                 self.capture = null;
@@ -421,7 +425,7 @@ pub const PointerRouter = struct {
         if (b != .primary) return .{ .hit = target };
         const pressed = self.press;
         self.press = null;
-        if (pressed != null and pressed == target) return .{ .hit = clickAt(scene, s.x, s.y) };
+        if (!s.missed and pressed != null and pressed == target) return .{ .hit = clickAt(scene, s.x, s.y) };
         return .{ .hit = target };
     }
 

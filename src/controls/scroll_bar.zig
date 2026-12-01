@@ -26,6 +26,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -140,43 +141,43 @@ pub const ScrollBar = struct {
         const step = self.step;
         const page = self.thumbRatio();
         switch (key) {
-            0xF002 => { // Up (the decoder's `Key.up`)
+            KS.up => { // Up (the decoder's `Key.up`)
                 if (is_vert) {
                     self.adjust(-step);
                     return true;
                 }
             },
-            0xF003 => { // Down (`Key.down`)
+            KS.down => { // Down (`Key.down`)
                 if (is_vert) {
                     self.adjust(step);
                     return true;
                 }
             },
-            0xF004 => { // Left
+            KS.left => { // Left
                 if (!is_vert) {
                     self.adjust(-step);
                     return true;
                 }
             },
-            0xF005 => { // Right
+            KS.right => { // Right
                 if (!is_vert) {
                     self.adjust(step);
                     return true;
                 }
             },
-            0xF006 => {
+            KS.home => {
                 self.setValue(0.0);
                 return true;
             }, // Home
-            0xF007 => {
+            KS.end => {
                 self.setValue(1.0);
                 return true;
             }, // End
-            0xF00C => { // PageUp (`Key.pgup`)
+            KS.pgup => { // PageUp (`Key.pgup`)
                 self.adjust(-page);
                 return true;
             },
-            0xF00D => { // PageDown (`Key.pgdn`)
+            KS.pgdn => { // PageDown (`Key.pgdn`)
                 self.adjust(page);
                 return true;
             },
@@ -522,9 +523,9 @@ test "ScrollBar: on_change fires on value change only (not on clamp-to-same)" {
 test "ScrollBar: horizontal — Right/Left keys adjust" {
     var sb = ScrollBar.init(.horizontal);
     sb.step = 0.1;
-    _ = sb.control.on_key.?(&sb.control, 0xF005); // Right → forward
+    _ = sb.control.on_key.?(&sb.control, KS.right); // Right → forward
     try testing.expectApproxEqAbs(@as(f32, 0.1), sb.currentValue(), 1e-5);
-    _ = sb.control.on_key.?(&sb.control, 0xF004); // Left → backward
+    _ = sb.control.on_key.?(&sb.control, KS.left); // Left → backward
     try testing.expectApproxEqAbs(@as(f32, 0.0), sb.currentValue(), 1e-5);
 }
 
@@ -541,9 +542,9 @@ test "ScrollBar: vertical — Down/Up keys adjust" {
 test "ScrollBar: Home/End jump to 0/1" {
     var sb = ScrollBar.init(.vertical);
     sb.setValue(0.5);
-    _ = sb.control.on_key.?(&sb.control, 0xF006); // Home
+    _ = sb.control.on_key.?(&sb.control, KS.home); // Home
     try testing.expectApproxEqAbs(@as(f32, 0.0), sb.currentValue(), 1e-5);
-    _ = sb.control.on_key.?(&sb.control, 0xF007); // End
+    _ = sb.control.on_key.?(&sb.control, KS.end); // End
     try testing.expectApproxEqAbs(@as(f32, 1.0), sb.currentValue(), 1e-5);
 }
 

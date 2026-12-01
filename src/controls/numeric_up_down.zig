@@ -5,7 +5,7 @@
 //! `bindValue` (reads through the signal; `sig.set()` drives the control). An `on_change`
 //! callback fires on every value change. Both may coexist (same model as Slider).
 //!
-//! **Keys**: Up (0xF003) / Right (0xF005) increase by `step`; Down (0xF002) / Left (0xF004)
+//! **Keys**: Up / Right (`core.KeySentinel`) increase by `step`; Down / Left
 //! decrease. Home → min, End → max. Tab/Escape NOT consumed (FocusRing acts on them).
 //!
 //! **Semantic face**: `role = .field`, focusable, value agent-readable via `NativeWidget.value`
@@ -16,6 +16,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -176,19 +177,19 @@ pub const NumericUpDown = struct {
     fn onKey(c: *Control, key: u21) bool {
         const self: *NumericUpDown = @fieldParentPtr("control", c);
         return switch (key) {
-            0xF003, 0xF005 => blk: { // Up / Right: increase
+            KS.up, KS.right => blk: { // Up / Right: increase
                 self.adjust(1);
                 break :blk true;
             },
-            0xF002, 0xF004 => blk: { // Down / Left: decrease
+            KS.down, KS.left => blk: { // Down / Left: decrease
                 self.adjust(-1);
                 break :blk true;
             },
-            0xF006 => blk: { // Home: jump to min
+            KS.home => blk: { // Home: jump to min
                 self.setValue(self.min);
                 break :blk true;
             },
-            0xF007 => blk: { // End: jump to max
+            KS.end => blk: { // End: jump to max
                 self.setValue(self.max);
                 break :blk true;
             },
@@ -377,17 +378,17 @@ test "NumericUpDown: adjust changes value by step, clamps at bounds" {
 
 test "NumericUpDown: Up/Down/Left/Right keys adjust; Home→min, End→max; Tab/Escape pass through" {
     var nud = NumericUpDown.init(0, 10, 1, 5);
-    try testing.expect(nud.control.on_key.?(&nud.control, 0xF003)); // Up
+    try testing.expect(nud.control.on_key.?(&nud.control, KS.up)); // Up
     try testing.expectApproxEqAbs(@as(f32, 6), nud.currentValue(), 1e-5);
-    try testing.expect(nud.control.on_key.?(&nud.control, 0xF002)); // Down
+    try testing.expect(nud.control.on_key.?(&nud.control, KS.down)); // Down
     try testing.expectApproxEqAbs(@as(f32, 5), nud.currentValue(), 1e-5);
-    try testing.expect(nud.control.on_key.?(&nud.control, 0xF005)); // Right
+    try testing.expect(nud.control.on_key.?(&nud.control, KS.right)); // Right
     try testing.expectApproxEqAbs(@as(f32, 6), nud.currentValue(), 1e-5);
-    try testing.expect(nud.control.on_key.?(&nud.control, 0xF004)); // Left
+    try testing.expect(nud.control.on_key.?(&nud.control, KS.left)); // Left
     try testing.expectApproxEqAbs(@as(f32, 5), nud.currentValue(), 1e-5);
-    try testing.expect(nud.control.on_key.?(&nud.control, 0xF006)); // Home → min
+    try testing.expect(nud.control.on_key.?(&nud.control, KS.home)); // Home → min
     try testing.expectApproxEqAbs(@as(f32, 0), nud.currentValue(), 1e-5);
-    try testing.expect(nud.control.on_key.?(&nud.control, 0xF007)); // End → max
+    try testing.expect(nud.control.on_key.?(&nud.control, KS.end)); // End → max
     try testing.expectApproxEqAbs(@as(f32, 10), nud.currentValue(), 1e-5);
     try testing.expect(!nud.control.on_key.?(&nud.control, '\t'));
     try testing.expect(!nud.control.on_key.?(&nud.control, 0x1B));

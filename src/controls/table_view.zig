@@ -33,6 +33,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -481,17 +482,17 @@ pub const TableView = struct {
         const self: *TableView = @fieldParentPtr("control", c);
         if (self.rows.len == 0) return false;
         switch (key) {
-            0xF002, 'k' => { // Up — previous row
+            KS.up, 'k' => { // Up — previous row
                 const d = self.row_cursor.index();
                 if (d > 0) self.moveRow(.at(d - 1));
                 return true;
             },
-            0xF003, 'j' => { // Down — next row
+            KS.down, 'j' => { // Down — next row
                 const d = self.row_cursor.index();
                 if (d + 1 < self.rows.len) self.moveRow(.at(d + 1));
                 return true;
             },
-            0xF004, 'h' => { // Left — previous column
+            KS.left, 'h' => { // Left — previous column
                 if (self.col_cursor > 0) {
                     self.col_cursor -= 1;
                     self.refreshCellFocus(); // 01M0DSSXS: recompute at the cursor-move edge, not at render
@@ -499,7 +500,7 @@ pub const TableView = struct {
                 }
                 return true;
             },
-            0xF005, 'l' => { // Right — next column
+            KS.right, 'l' => { // Right — next column
                 if (self.col_cursor + 1 < self.columns.len) {
                     self.col_cursor += 1;
                     self.refreshCellFocus(); // 01M0DSSXS: recompute at the cursor-move edge, not at render
@@ -937,12 +938,12 @@ test "TableView: arrow Up/Down move the row selection; the selected row inks the
     const cols = [_]Column{.{ .title = "T", .width = 8 }};
     var tbl = try TableView.init(a, &cols, &rows);
     try testing.expectEqual(DisplayRow.at(0), tbl.row_cursor);
-    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down → row 1
+    _ = tbl.control.on_key.?(&tbl.control, KS.down); // Down → row 1
     try testing.expectEqual(DisplayRow.at(1), tbl.row_cursor);
-    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down → row 2
-    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down at last: clamped
+    _ = tbl.control.on_key.?(&tbl.control, KS.down); // Down → row 2
+    _ = tbl.control.on_key.?(&tbl.control, KS.down); // Down at last: clamped
     try testing.expectEqual(DisplayRow.at(2), tbl.row_cursor);
-    _ = tbl.control.on_key.?(&tbl.control, 0xF002); // Up → row 1
+    _ = tbl.control.on_key.?(&tbl.control, KS.up); // Up → row 1
     try testing.expectEqual(DisplayRow.at(1), tbl.row_cursor);
     var s = try layoutAndRender(&tbl, testing.allocator, 12, 6);
     defer s.deinit(testing.allocator);
@@ -959,13 +960,13 @@ test "TableView: Left/Right move the cell-column cursor (clamped)" {
     const cols = [_]Column{ .{ .title = "A", .width = 2 }, .{ .title = "B", .width = 2 }, .{ .title = "C", .width = 2 } };
     var tbl = try TableView.init(a, &cols, &rows);
     try testing.expectEqual(@as(usize, 0), tbl.col_cursor);
-    _ = tbl.control.on_key.?(&tbl.control, 0xF004); // Left at col 0: clamped
+    _ = tbl.control.on_key.?(&tbl.control, KS.left); // Left at col 0: clamped
     try testing.expectEqual(@as(usize, 0), tbl.col_cursor);
-    _ = tbl.control.on_key.?(&tbl.control, 0xF005); // Right → 1
-    _ = tbl.control.on_key.?(&tbl.control, 0xF005); // Right → 2
-    _ = tbl.control.on_key.?(&tbl.control, 0xF005); // Right at last: clamped
+    _ = tbl.control.on_key.?(&tbl.control, KS.right); // Right → 1
+    _ = tbl.control.on_key.?(&tbl.control, KS.right); // Right → 2
+    _ = tbl.control.on_key.?(&tbl.control, KS.right); // Right at last: clamped
     try testing.expectEqual(@as(usize, 2), tbl.col_cursor);
-    _ = tbl.control.on_key.?(&tbl.control, 0xF004); // Left → 1
+    _ = tbl.control.on_key.?(&tbl.control, KS.left); // Left → 1
     try testing.expectEqual(@as(usize, 1), tbl.col_cursor);
 }
 
@@ -982,7 +983,7 @@ test "TableView: one `.listitem` per DATA row (header is not an item); selected 
     try testing.expectEqualStrings("beta", kids[1].name);
     try testing.expect(kids[0].sem_state.selected); // row 0 selected by default
     try testing.expect(!kids[1].sem_state.selected);
-    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down → row 1
+    _ = tbl.control.on_key.?(&tbl.control, KS.down); // Down → row 1
     try testing.expect(!kids[0].sem_state.selected);
     try testing.expect(kids[1].sem_state.selected);
 }
@@ -995,7 +996,7 @@ test "TableView: an empty row set is a header-only, child-free control" {
     const d = tbl.control.measure(.{ .w = 30, .h = 10 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 1), d.h); // just the header line
     try testing.expectEqual(@as(usize, 0), tbl.control.vtable.children(&tbl.control).len);
-    try testing.expect(!tbl.control.on_key.?(&tbl.control, 0xF003)); // no rows ⇒ a key is not consumed
+    try testing.expect(!tbl.control.on_key.?(&tbl.control, KS.down)); // no rows ⇒ a key is not consumed
 }
 
 test "TableView: maps to WidgetKind.table with a column schema + data rows descriptor" {
@@ -1004,7 +1005,7 @@ test "TableView: maps to WidgetKind.table with a column schema + data rows descr
     const a = arena.allocator();
     const rows = [_][]const []const u8{ &.{ "a.txt", "12" }, &.{ "b.zig", "340" } };
     var tbl = try TableView.init(a, &sample_cols, &rows);
-    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down → row 1 selected
+    _ = tbl.control.on_key.?(&tbl.control, KS.down); // Down → row 1 selected
     const wgt = tbl.control.vtable.widget.?(&tbl.control);
     try testing.expectEqual(core.WidgetKind.table, wgt.kind);
     try testing.expectEqual(@as(usize, 2), wgt.columns.len);
@@ -1046,7 +1047,7 @@ test "TableView: widgetFn hands the native descriptor rows in DISPLAY order unde
     try testing.expectEqualStrings(tbl.rows[tbl.sortedRow(tbl.row_cursor).index()][0], wgt.table_rows[wgt.selected][0]);
     // Move the cursor to display row 1 ("bob") and re-derive the descriptor — the agreement must hold
     // there too, not just at the default cursor position.
-    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down → row_cursor 1 (display)
+    _ = tbl.control.on_key.?(&tbl.control, KS.down); // Down → row_cursor 1 (display)
     const wgt2 = tbl.control.vtable.widget.?(&tbl.control);
     try testing.expectEqual(@as(usize, 1), wgt2.selected);
     try testing.expectEqualStrings("bob", wgt2.table_rows[wgt2.selected][0]);
@@ -1250,8 +1251,8 @@ test "TableView: refreshItemState maps `selected` through sortedRow, not raw row
     try testing.expectEqual(DataRow.at(0), tbl.sortedRow(.at(2)));
     // Drive the cursor to display row 2 via the real key path (moveRow → refreshItemState), same as a
     // Processes-pane user would.
-    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down → row_cursor 1 (display)
-    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down → row_cursor 2 (display)
+    _ = tbl.control.on_key.?(&tbl.control, KS.down); // Down → row_cursor 1 (display)
+    _ = tbl.control.on_key.?(&tbl.control, KS.down); // Down → row_cursor 2 (display)
     try testing.expectEqual(DisplayRow.at(2), tbl.row_cursor);
     // Display row_cursor=2 maps to DATA row 0 ("charlie") — selected must land there, not on data index 2
     // ("bob"), which is exactly what a raw `i == row_cursor` comparison would mark.
@@ -1314,7 +1315,7 @@ test "TableView virt: scrolling shifts the rendered window correctly" {
     _ = tbl.control.measure(.{ .w = 10, .h = 6 }, core.layout.cell);
     tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 6 });
     // Navigate to row 8.
-    for (0..8) |_| _ = tbl.control.on_key.?(&tbl.control, 0xF003);
+    for (0..8) |_| _ = tbl.control.on_key.?(&tbl.control, KS.down);
     try testing.expectEqual(DisplayRow.at(8), tbl.row_cursor);
     // scroll_top must keep cursor in [scroll_top, scroll_top+5).
     try testing.expect(tbl.scroll_top.index() <= tbl.row_cursor.index());
@@ -1367,11 +1368,11 @@ test "TableView virt: edge case — cursor scrolled to the bottom" {
     var tbl = try TableView.init(a, &cols, &row_ptrs);
     _ = tbl.control.measure(.{ .w = 10, .h = 5 }, core.layout.cell);
     tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 5 });
-    for (0..9) |_| _ = tbl.control.on_key.?(&tbl.control, 0xF003);
+    for (0..9) |_| _ = tbl.control.on_key.?(&tbl.control, KS.down);
     try testing.expectEqual(DisplayRow.at(9), tbl.row_cursor);
     try testing.expectEqual(DisplayRow.at(6), tbl.scroll_top);
     // Down at the last row: clamped, scroll_top unchanged.
-    _ = tbl.control.on_key.?(&tbl.control, 0xF003);
+    _ = tbl.control.on_key.?(&tbl.control, KS.down);
     try testing.expectEqual(DisplayRow.at(9), tbl.row_cursor);
     try testing.expectEqual(DisplayRow.at(6), tbl.scroll_top);
     // Render: cursor row at y = 1 + (9-6) = 4.
@@ -1399,8 +1400,8 @@ test "TableView virt: edge case — cursor at the top after navigating back up" 
     _ = tbl.control.measure(.{ .w = 10, .h = 4 }, core.layout.cell);
     tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 4 });
     // Navigate to row 7, then all the way back up to row 0.
-    for (0..7) |_| _ = tbl.control.on_key.?(&tbl.control, 0xF003);
-    for (0..7) |_| _ = tbl.control.on_key.?(&tbl.control, 0xF002);
+    for (0..7) |_| _ = tbl.control.on_key.?(&tbl.control, KS.down);
+    for (0..7) |_| _ = tbl.control.on_key.?(&tbl.control, KS.up);
     try testing.expectEqual(DisplayRow.at(0), tbl.row_cursor);
     try testing.expectEqual(DisplayRow.at(0), tbl.scroll_top);
 }
@@ -1505,7 +1506,7 @@ test "TableView native paint: a sunken grid frame + raised header + an accent se
     const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Size", .width = 5 } };
     const rows = [_][]const []const u8{ &.{ "alpha", "12" }, &.{ "beta", "34" } };
     var tbl = try TableView.init(a, &cols, &rows);
-    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down → row 1 selected (cursor)
+    _ = tbl.control.on_key.?(&tbl.control, KS.down); // Down → row 1 selected (cursor)
     tbl.control.native_paint = true;
     tbl.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 96 };
 
@@ -1569,7 +1570,7 @@ test "TableView native paint: the CELL render is UNCHANGED (dual-mode invariant)
     const rows = [_][]const []const u8{ &.{"one"}, &.{"two"} };
     const cols = [_]Column{.{ .title = "T", .width = 8 }};
     var tbl = try TableView.init(a, &cols, &rows); // native_paint = false (default)
-    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down → row 1 selected
+    _ = tbl.control.on_key.?(&tbl.control, KS.down); // Down → row 1 selected
     var s = try layoutAndRender(&tbl, testing.allocator, 12, 6);
     defer s.deinit(testing.allocator);
     // header inks accent; selected row 1 ("two", y=2) inks accent; unselected row 0 inks fg — cell contract.
@@ -1646,8 +1647,8 @@ test "TableView control column: cell focus updates at cursor-move with NO render
     var tbl = try TableView.init(a, &cols, &rows);
     // Row cursor via the real onKey path (Down), column cursor via the real onKey path (Right) — the exact
     // edges a Processes-pane user drives, never a bare field write.
-    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down → row_cursor 1
-    _ = tbl.control.on_key.?(&tbl.control, 0xF005); // Right → col_cursor 1
+    _ = tbl.control.on_key.?(&tbl.control, KS.down); // Down → row_cursor 1
+    _ = tbl.control.on_key.?(&tbl.control, KS.right); // Right → col_cursor 1
     try testing.expect(tbl.cellButton(.at(1), 1).?.focused); // the cursor's cell — lit with no render ever run
     try testing.expect(!tbl.cellButton(.at(0), 1).?.focused); // every other cell in the button column — never lit
 }
@@ -1784,12 +1785,12 @@ test "TableView control column: Enter on the focused cell activates that cell's 
     try testing.expect(!tbl.control.on_key.?(&tbl.control, '\r'));
     try testing.expectEqual(@as(usize, 999), fired);
     // Move the cell cursor to the button column; Enter fires row 0's action (row_cursor = 0).
-    _ = tbl.control.on_key.?(&tbl.control, 0xF005); // Right → col_cursor 1
+    _ = tbl.control.on_key.?(&tbl.control, KS.right); // Right → col_cursor 1
     fired = 999;
     try testing.expect(tbl.control.on_key.?(&tbl.control, '\r'));
     try testing.expectEqual(@as(usize, 0), fired);
     // Down → row 1, Enter fires row 1's action.
-    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down → row_cursor 1
+    _ = tbl.control.on_key.?(&tbl.control, KS.down); // Down → row_cursor 1
     fired = 999;
     _ = tbl.control.on_key.?(&tbl.control, '\r');
     try testing.expectEqual(@as(usize, 1), fired);
@@ -1826,8 +1827,8 @@ test "TableView control column: Enter fires the cell the CURSOR LIGHTS, under an
     var fired: usize = 999;
     var fx = try SortedFixture.init(a, &fired);
     const tbl = &fx.tbl;
-    _ = tbl.control.on_key.?(&tbl.control, 0xF005); // Right → the control column
-    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down → display row 1
+    _ = tbl.control.on_key.?(&tbl.control, KS.right); // Right → the control column
+    _ = tbl.control.on_key.?(&tbl.control, KS.down); // Down → display row 1
 
     // UNSORTED (the paired positive): display 1 IS data 1 — an implementation that ignores the
     // permutation passes here, which is exactly why this half cannot stand alone.
@@ -2067,7 +2068,7 @@ test "TableView native virt: cursor-follow scrolls the window; the cursor row pa
     tbl.control.arrange(.{ .x = 0, .y = 0, .w = 400, .h = 100 });
     try testing.expectEqual(@as(usize, 3), tbl.dataViewportRows());
     // Navigate to the LAST row: scroll_top must follow so the cursor stays visible (the bug = it didn't).
-    for (0..9) |_| _ = tbl.control.on_key.?(&tbl.control, 0xF003);
+    for (0..9) |_| _ = tbl.control.on_key.?(&tbl.control, KS.down);
     try testing.expectEqual(DisplayRow.at(9), tbl.row_cursor);
     try testing.expectEqual(DisplayRow.at(7), tbl.scroll_top); // window [7,8,9] keeps row 9 at the bottom
     tbl.control.arrange(.{ .x = 0, .y = 0, .w = 400, .h = 100 }); // re-layout the frame (post-navigation)
@@ -2104,7 +2105,7 @@ test "TableView native virt: a dataset smaller than the viewport never scrolls (
     var tbl = try TableView.init(a, &cols, &rows);
     _ = tbl.control.measure(.{ .w = 400, .h = 200 }, nativeCtx()); // plenty of room
     tbl.control.arrange(.{ .x = 0, .y = 0, .w = 400, .h = 200 });
-    for (0..5) |_| _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down past the end (clamps at row 1)
+    for (0..5) |_| _ = tbl.control.on_key.?(&tbl.control, KS.down); // Down past the end (clamps at row 1)
     try testing.expectEqual(DisplayRow.at(1), tbl.row_cursor);
     try testing.expectEqual(DisplayRow.at(0), tbl.scroll_top); // small dataset: no scroll
 }
@@ -2157,7 +2158,7 @@ test "TableView wheel: scrolls the data rows (header stays) and never the cursor
     try testing.expect(wheel(&tbl.control, .{ .dy = 12000 }));
     try testing.expectEqual(DisplayRow.at(15), tbl.scroll_top); // 20 rows less the 5 shown
     try testing.expect(!wheel(&tbl.control, .{ .dy = 120 }));
-    _ = tbl.control.on_key.?(&tbl.control, 0xF003); // Down: the cursor moves to row 1 and the view follows it
+    _ = tbl.control.on_key.?(&tbl.control, KS.down); // Down: the cursor moves to row 1 and the view follows it
     try testing.expectEqual(DisplayRow.at(1), tbl.scroll_top);
     // The native look scrolls by its bevel-inclusive row pitch.
     var nat = try TableView.init(a, &cols, &row_ptrs);

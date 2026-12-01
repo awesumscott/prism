@@ -33,6 +33,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const console_mod = @import("console.zig");
 const completion_popup_mod = @import("completion_popup.zig");
@@ -385,11 +386,11 @@ pub fn ReplTyped(
 
             // Intercept Up/Down for history navigation (before Console sees them as scroll).
             switch (key) {
-                0xF002 => { // Up — older history
+                KS.up => { // Up — older history
                     self.histNavigate(1);
                     return true;
                 },
-                0xF003 => { // Down — newer history (or back to live)
+                KS.down => { // Down — newer history (or back to live)
                     self.histNavigate(-1);
                     return true;
                 },
@@ -612,10 +613,10 @@ test "Repl: history Up recalls previous commands" {
     _ = r.control.on_key.?(&r.control, '\r');
     try testing.expectEqual(@as(usize, 2), r.histCount());
     // Up once → newest = "bbb"
-    _ = r.control.on_key.?(&r.control, 0xF002);
+    _ = r.control.on_key.?(&r.control, KS.up);
     try testing.expectEqualStrings("bbb", r.console.inputSlice());
     // Up again → older = "aaa"
-    _ = r.control.on_key.?(&r.control, 0xF002);
+    _ = r.control.on_key.?(&r.control, KS.up);
     try testing.expectEqualStrings("aaa", r.console.inputSlice());
 }
 
@@ -626,10 +627,10 @@ test "Repl: history Down returns to live buffer" {
     // Type new input
     inline for ("new") |ch| _ = r.control.on_key.?(&r.control, ch);
     // Up → recall "cmd" (live "new" is saved)
-    _ = r.control.on_key.?(&r.control, 0xF002);
+    _ = r.control.on_key.?(&r.control, KS.up);
     try testing.expectEqualStrings("cmd", r.console.inputSlice());
     // Down → restore "new"
-    _ = r.control.on_key.?(&r.control, 0xF003);
+    _ = r.control.on_key.?(&r.control, KS.down);
     try testing.expectEqualStrings("new", r.console.inputSlice());
 }
 
@@ -872,7 +873,7 @@ test "Repl popup seam: keys routed to popup while open; Enter accepts + replaces
     try testing.expectEqual(@as(usize, 0), popup.selected); // "alpha" is first
 
     // Down-arrow: move to "beta" (index 1).
-    _ = r.control.on_key.?(&r.control, 0xF003);
+    _ = r.control.on_key.?(&r.control, KS.down);
     try testing.expectEqual(@as(usize, 1), popup.selected);
 
     // Enter: accept "beta" — input becomes "beta", popup closes, removed from layer.

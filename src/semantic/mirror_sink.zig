@@ -21,7 +21,11 @@
 //!   layer:  u8 4, u8 keys
 //!   str:    u32 len, bytes;  typed payload: date u16 year, u8 month, u8 day | index u32 index, u32 count,
 //!           str label | text str
-//!   state bits: 0 focused, 1 disabled, 2 checked, 3 selected. flags: 0 ring member, 1 accepts text.
+//!   state bits: 0 focused, 1 disabled, 2 checked, 3 selected. flags: 0 ring member, 1 accepts text, 2 horizontal
+//!   (a scroll bar's axis; a vertical bar and every other node leave it clear).
+//!
+//!   version 2 added flag bit 2. A reader fails closed on a version it does not know, so a page built for
+//!   version 1 reads nothing from a version 2 stream rather than a vertical bar's arrows as horizontal ones.
 //!   verbs: bit i is `Verb` ordinal i. A rect of zero width or height is empty (clipped or unarranged).
 
 const std = @import("std");
@@ -35,7 +39,7 @@ const SemanticValue = core.SemanticValue;
 const WidgetKind = core.WidgetKind;
 const Verb = core.Verb;
 
-pub const version: u32 = 1;
+pub const version: u32 = 2;
 pub const header_len = 16;
 pub const no_kind: u8 = 255;
 
@@ -67,6 +71,7 @@ pub const state_checked: u8 = 4;
 pub const state_selected: u8 = 8;
 pub const flag_ring: u8 = 1;
 pub const flag_text: u8 = 2;
+pub const flag_horizontal: u8 = 4;
 
 pub const SemanticMirror = struct {
     alloc: std.mem.Allocator,
@@ -184,9 +189,11 @@ pub const SemanticMirror = struct {
         var kind: u8 = no_kind;
         var num: f32 = 0;
         var has_num: u8 = 0;
+        var horizontal = false;
         if (n.vtable.widget) |w| {
             const wgt = w(n);
             kind = kindCode(wgt.kind);
+            horizontal = wgt.kind == .scrollbar and wgt.horizontal;
             switch (wgt.kind) {
                 .slider, .scrollbar, .progress, .numericupdown => {
                     num = if (std.math.isFinite(wgt.value)) wgt.value else 0;
@@ -210,6 +217,7 @@ pub const SemanticMirror = struct {
             break;
         };
         if (n.accepts_text) fl |= flag_text;
+        if (horizontal) fl |= flag_horizontal;
         self.p8(fl);
         var verbs: u8 = 0;
         for (actions) |a| if (caps.has(a.cap)) {
@@ -283,6 +291,8 @@ pub const Open = struct {
     state: State,
     ring: bool,
     accepts_text: bool,
+    /// A scroll bar laid out left to right; false for a vertical bar and for every other node.
+    horizontal: bool,
     verbs: u8,
     num: ?f32,
     rect: Rect32,
@@ -428,6 +438,7 @@ pub const Reader = struct {
                     },
                     .ring = fl & flag_ring != 0,
                     .accepts_text = fl & flag_text != 0,
+                    .horizontal = fl & flag_horizontal != 0,
                     .verbs = verbs,
                     .num = if (has_num != 0) num else null,
                     .rect = rect,
@@ -509,4 +520,24 @@ test "mirror: a node carries its key, kind, verbs under caps, name and value; ho
     projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
     _ = m.finish(2);
     try testing.expectEqual(h0, m.hash()); // generation 2 vs 1 and a hover: the same body
+}
+
+test "mirror: a scroll bar carries its axis, so a page can send the arrow that moves it" {
+    var v = controls.ScrollBar.initNamed("v", .vertical);
+    var h = controls.ScrollBar.initNamed("h", .horizontal);
+    var kids = [_]*Control{ &v.control, &h.control };
+    var root = controls.StackPanel.init(&kids);
+    var m = SemanticMirror.init(testing.allocator);
+    defer m.deinit();
+    m.begin();
+    projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
+    try testing.expect(m.finish(1));
+    var rd = Reader.init(m.slice()).?;
+    _ = rd.next(); // the panel
+    const a = rd.next().?.open;
+    _ = rd.next(); // close
+    const b = rd.next().?.open;
+    try testing.expectEqual(@as(?WidgetKind, .scrollbar), a.kind);
+    try testing.expect(!a.horizontal);
+    try testing.expect(b.horizontal);
 }

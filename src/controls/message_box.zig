@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const unicode = @import("../text/unicode.zig");
 const Surface = core.Surface;
@@ -177,8 +178,8 @@ pub fn classifyKey(key: u21) ModalAction {
         0x1B => .cancel, // Esc: close without pressing a button
         '\t' => .{ .move = 1 }, // Tab: next button
         0x19 => .{ .move = -1 }, // Shift-Tab / back-tab code
-        0xF005, 0xF003 => .{ .move = 1 }, // Right / Down arrow (prism virtual)
-        0xF004, 0xF002 => .{ .move = -1 }, // Left / Up arrow (prism virtual)
+        KS.right, KS.down => .{ .move = 1 }, // Right / Down arrow (prism virtual)
+        KS.left, KS.up => .{ .move = -1 }, // Left / Up arrow (prism virtual)
         else => .ignore,
     };
 }
@@ -341,19 +342,19 @@ test "classifyKey: Tab moves +1, Shift-Tab moves -1" {
 }
 
 test "classifyKey: arrow virtual keys move focus (Left/Up back, Right/Down forward)" {
-    switch (classifyKey(0xF005)) { // Right
+    switch (classifyKey(KS.right)) { // Right
         .move => |d| try testing.expectEqual(@as(isize, 1), d),
         else => return error.WrongVariant,
     }
-    switch (classifyKey(0xF004)) { // Left
+    switch (classifyKey(KS.left)) { // Left
         .move => |d| try testing.expectEqual(@as(isize, -1), d),
         else => return error.WrongVariant,
     }
-    switch (classifyKey(0xF003)) { // Down
+    switch (classifyKey(KS.down)) { // Down
         .move => |d| try testing.expectEqual(@as(isize, 1), d),
         else => return error.WrongVariant,
     }
-    switch (classifyKey(0xF002)) { // Up
+    switch (classifyKey(KS.up)) { // Up
         .move => |d| try testing.expectEqual(@as(isize, -1), d),
         else => return error.WrongVariant,
     }
@@ -443,7 +444,7 @@ test "ModalState: after done, further step calls return .closed (idempotent)" {
 test "ModalState: Space confirms; arrow keys move focus (virtual keys)" {
     var ms = ModalState.init(.{ .title = "Q", .text = "?", .buttons = .ok_cancel });
     // Right arrow (0xF005) → move +1 → Cancel (index 1)
-    try testing.expect(ms.step(0xF005) == null);
+    try testing.expect(ms.step(KS.right) == null);
     try testing.expectEqual(@as(usize, 1), ms.focused);
     // Space confirms
     const r = ms.step(' ');

@@ -131,6 +131,9 @@ pub const WebApp = struct {
     mirror_on: bool,
     mirror_gen: u32 = 0,
     mirror_hash: ?u64 = null,
+    /// Input ran that may have run a handler since the last stream was built: the generation the page holds
+    /// names a tree the user may not have been shown, so `act` answers stale until `syncMirror` has run.
+    mirror_retired: bool = false,
 
     pub fn init(alloc: std.mem.Allocator, root: *prism.Control, cfg: Config) !*WebApp {
         const self = try alloc.create(WebApp);
@@ -279,6 +282,7 @@ pub const WebApp = struct {
                 if (self.session.router.buttons.has(b) and !buttons.has(b) and !(kind == .down and b == button)) {
                     var u = s;
                     u.button = b;
+                    u.missed = true;
                     const r = self.session.pointer(.{ .up = u });
                     owed.consumed = owed.consumed or r.consumed;
                     owed.hover_changed = owed.hover_changed or r.hover_changed;
@@ -294,6 +298,9 @@ pub const WebApp = struct {
         });
         r.consumed = r.consumed or owed.consumed;
         r.hover_changed = r.hover_changed or owed.hover_changed;
+        // A move that only hovered, or a leave, runs no handler; a press, a release or a drag that a
+        // control took may.
+        if (r.consumed or (r.hit != null and (kind == .down or kind == .up))) self.retire();
         return flagsOf(r);
     }
 
@@ -311,6 +318,7 @@ pub const WebApp = struct {
             .unit = unit,
             .mods = mods,
         } });
+        if (r.consumed) self.retire();
         return flagsOf(r);
     }
 
@@ -327,6 +335,7 @@ pub const WebApp = struct {
         const a = std.enums.fromInt(KeyAction, action) orelse return .{};
         const m: prism.Mods = @bitCast(@as(u8, @truncate(mods & 0x0F)));
         const consumed = self.session.keyEdge(.{ .key = k, .action = a, .mods = m });
+        if (consumed) self.retire();
         return .{ .consumed = consumed, .translated = !consumed and a != .up };
     }
 
@@ -336,7 +345,10 @@ pub const WebApp = struct {
         defer self.leave();
         if (scalar > 0x10FFFF or (scalar >= 0xD800 and scalar <= 0xDFFF)) return .rejected;
         return switch (self.session.key(@intCast(scalar))) {
-            .handled => .handled,
+            .handled => blk: {
+                self.retire();
+                break :blk .handled;
+            },
             .quit => .unclaimed,
         };
     }
@@ -363,6 +375,7 @@ pub const WebApp = struct {
             _ = self.session.key(cp);
             n += 1;
         }
+        if (n > 0) self.retire();
         return n;
     }
 
@@ -455,11 +468,25 @@ pub const WebApp = struct {
             return false;
         }
         const h = m.hash();
-        if (self.mirror_hash) |old| if (old == h) return false;
+        // Retired by input: announce even a byte-identical stream under a new generation, the one the
+        // page may now act on.
+        const retired = self.mirror_retired;
+        self.mirror_retired = false;
+        if (!retired) if (self.mirror_hash) |old| if (old == h) return false;
         self.mirror_hash = h;
         self.mirror_gen +%= 1;
         m.setGeneration(self.mirror_gen);
         return true;
+    }
+
+    /// Input that may have run an app handler: the generation the page holds no longer names a tree it was
+    /// shown (a handler can rebuild a control in place under the same key), so `act` answers stale until
+    /// the next painted frame has rebuilt the stream and moved the generation. The repaint makes that frame
+    /// certain.
+    fn retire(self: *WebApp) void {
+        if (!self.mirror_on) return;
+        self.mirror_retired = true;
+        self.session.repaintAll();
     }
 
     /// Switch the mirror. Turning it on repaints the surface, so the next painted frame builds and
@@ -470,6 +497,7 @@ pub const WebApp = struct {
         if (on == self.mirror_on) return;
         self.mirror_on = on;
         self.mirror_hash = null;
+        self.mirror_retired = false;
         if (on) {
             self.session.repaintAll();
         } else {
@@ -500,7 +528,7 @@ pub const WebApp = struct {
         if (!self.enter("act")) return .refused;
         defer self.leave();
         if (!self.mirror_on) return .off;
-        if (gen != self.mirror_gen) return .stale;
+        if (gen != self.mirror_gen or self.mirror_retired) return .stale;
         const v = std.enums.fromInt(prism.Verb, verb) orelse return .refused;
         if (node_key > std.math.maxInt(usize)) return .unknown;
         const node = prism.resolveByKey(self.session.root, self.session.cfg.overlay, self.session.cfg.caps, @intCast(node_key)) orelse return .unknown;
@@ -509,6 +537,7 @@ pub const WebApp = struct {
             return if (ring.focus(node)) .done else .refused;
         }
         prism.invokeAction(node, v, self.session.cfg.caps) catch return .refused;
+        self.retire(); // the handler ran: a second act within this generation could run what it installed
         return .done;
     }
 
@@ -1024,14 +1053,17 @@ test "act: a held cap runs the handler once; an unheld one, a stale generation a
     act_runs = 0;
     try testing.expectEqual(ActResult.done, a.act(key, @intFromEnum(prism.Verb.invoke), g));
     try testing.expectEqual(@as(u32, 1), act_runs);
+    // The handler ran, so the generation is retired; the next frame moves it.
+    _ = a.frame(1);
+    const g2 = a.generation();
     // A stale generation, an unknown key (never dereferenced: wild addresses), a bad verb.
-    try testing.expectEqual(ActResult.stale, a.act(key, @intFromEnum(prism.Verb.invoke), g -% 1));
-    try testing.expectEqual(ActResult.unknown, a.act(0xDEAD_BEEF, @intFromEnum(prism.Verb.invoke), g));
-    try testing.expectEqual(ActResult.unknown, a.act(std.math.maxInt(u64), @intFromEnum(prism.Verb.invoke), g));
-    try testing.expectEqual(ActResult.refused, a.act(key, 99, g));
+    try testing.expectEqual(ActResult.stale, a.act(key, @intFromEnum(prism.Verb.invoke), g2 -% 1));
+    try testing.expectEqual(ActResult.unknown, a.act(0xDEAD_BEEF, @intFromEnum(prism.Verb.invoke), g2));
+    try testing.expectEqual(ActResult.unknown, a.act(std.math.maxInt(u64), @intFromEnum(prism.Verb.invoke), g2));
+    try testing.expectEqual(ActResult.refused, a.act(key, 99, g2));
     try testing.expectEqual(@as(u32, 1), act_runs);
     // A verb the node does not offer.
-    try testing.expectEqual(ActResult.refused, a.act(key, @intFromEnum(prism.Verb.toggle), g));
+    try testing.expectEqual(ActResult.refused, a.act(key, @intFromEnum(prism.Verb.toggle), g2));
 
     // Does not hold it: the verb is not in the mirror and `act` is refused however the page got the key.
     var ring2 = prism.FocusRing.init(&kids);
@@ -1042,6 +1074,138 @@ test "act: a held cap runs the handler once; an unheld one, a stale generation a
     try testing.expect(!mirrorNode(b.mirror(), key).?.has(.invoke));
     try testing.expectEqual(ActResult.refused, b.act(key, @intFromEnum(prism.Verb.invoke), b.generation()));
     try testing.expectEqual(@as(u32, 1), act_runs);
+}
+
+test "act: a handler that ran retires the generation, so a second act answers stale until a frame re-syncs (the user was never shown the rebuilt tree)" {
+    var btn = prism.Button.init("go", &.{.{ .verb = .invoke, .handler = actHandler }});
+    var kids = [_]*prism.Control{&btn.control};
+    var root = prism.StackPanel.init(&kids);
+    var ring = prism.FocusRing.init(&kids);
+    const key: u64 = @intFromPtr(&btn.control);
+    const a = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring } });
+    defer a.deinit();
+    try a.resize(160, 120, 1000);
+    _ = a.frame(0);
+    const inv: u32 = @intFromEnum(prism.Verb.invoke);
+    const g = a.generation();
+    act_runs = 0;
+    try testing.expectEqual(ActResult.done, a.act(key, inv, g));
+    // The handler may have replaced this control's handler under the same key: until a frame has been
+    // built and sent, the page's generation names a tree the user has not seen.
+    try testing.expectEqual(ActResult.stale, a.act(key, inv, g));
+    try testing.expectEqual(ActResult.stale, a.act(key, inv, a.generation()));
+    try testing.expectEqual(@as(u32, 1), act_runs);
+    // The next frame announces the new stream under a new generation, and an act on it runs.
+    try testing.expect(a.frame(1).semantic);
+    try testing.expect(a.generation() != g);
+    try testing.expectEqual(ActResult.done, a.act(key, inv, a.generation()));
+    try testing.expectEqual(@as(u32, 2), act_runs);
+}
+
+test "act: a click or a key the module consumed retires the generation too; a hover does not" {
+    var btn = prism.Button.init("go", &.{.{ .verb = .invoke, .handler = actHandler }});
+    var kids = [_]*prism.Control{&btn.control};
+    var root = prism.StackPanel.init(&kids);
+    var ring = prism.FocusRing.init(&kids);
+    const key: u64 = @intFromPtr(&btn.control);
+    const a = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring } });
+    defer a.deinit();
+    try a.resize(160, 120, 1000);
+    _ = a.frame(0);
+    const inv: u32 = @intFromEnum(prism.Verb.invoke);
+    var g = a.generation();
+    const r = btn.control.rect;
+    // A hover runs no handler: the generation stays good.
+    _ = a.pointer(.move, r.x + 2, r.y + 2, .primary, .{}, .{});
+    try testing.expect(a.act(key, @intFromEnum(prism.Verb.focus), g) == .done);
+    _ = a.frame(1);
+    g = a.generation();
+    // A click runs one.
+    act_runs = 0;
+    _ = a.pointer(.down, r.x + 2, r.y + 2, .primary, .{ .primary = true }, .{});
+    _ = a.pointer(.up, r.x + 2, r.y + 2, .primary, .{}, .{});
+    try testing.expectEqual(@as(u32, 1), act_runs);
+    try testing.expectEqual(ActResult.stale, a.act(key, inv, g));
+    _ = a.frame(2);
+    g = a.generation();
+    // A translated key a control handled.
+    _ = ring.focus(&btn.control);
+    _ = a.frame(3);
+    g = a.generation();
+    try testing.expectEqual(Translated.handled, a.translated('\r'));
+    try testing.expectEqual(ActResult.stale, a.act(key, inv, g));
+}
+
+test "translated: a vertical ScrollBar takes Down and Up (what the mirror's range input sends) and declines Right, which would move focus" {
+    var bar = prism.ScrollBar.initNamed("pos", .vertical);
+    var btn = prism.Button.init("go", &.{});
+    var items = [_]*prism.Control{ &bar.control, &btn.control };
+    var root = prism.StackPanel.init(&items);
+    var ring = prism.FocusRing.init(&items);
+    const app = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring } });
+    defer app.deinit();
+    try app.resize(160, 120, 1000);
+    _ = app.frame(0);
+    _ = ring.focus(&bar.control);
+    const KS = prism.KeySentinel;
+    try testing.expectEqual(Translated.handled, app.translated(KS.down));
+    try testing.expect(bar.value > 0);
+    try testing.expect(ring.focused().? == &bar.control);
+    try testing.expectEqual(Translated.handled, app.translated(KS.up));
+    try testing.expectEqual(@as(f32, 0), bar.value);
+    // The page therefore never sends Right for a vertical bar: the bar declines it and focus moves on.
+    try testing.expectEqual(Translated.handled, app.translated(KS.right));
+    try testing.expect(ring.focused().? == &btn.control);
+}
+
+test "pointer: a missed up the page recovers ends the gesture and clicks nothing; a real up still clicks" {
+    var btn = prism.Button.init("go", &.{.{ .verb = .invoke, .handler = actHandler }});
+    var kids = [_]*prism.Control{&btn.control};
+    var root = prism.StackPanel.init(&kids);
+    var ring = prism.FocusRing.init(&kids);
+    const a = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring } });
+    defer a.deinit();
+    try a.resize(160, 120, 1000);
+    _ = a.frame(0);
+    const r = btn.control.rect;
+    const x = r.x + 2;
+    const y = r.y + 2;
+    act_runs = 0;
+    // Press on the Button, release outside the window (no up reaches the page), then the pointer comes
+    // back over the Button with the mask empty: the router is owed the up, and no click completes.
+    _ = a.pointer(.down, x, y, .primary, .{ .primary = true }, .{});
+    _ = a.pointer(.move, x, y, .primary, .{}, .{});
+    try testing.expectEqual(@as(u32, 0), act_runs);
+    try testing.expect(!a.session.router.buttons.any());
+    // The press is gone: a later up with no down in between clicks nothing either.
+    _ = a.pointer(.up, x, y, .primary, .{}, .{});
+    try testing.expectEqual(@as(u32, 0), act_runs);
+    // The ordinary gesture is unchanged.
+    _ = a.pointer(.down, x, y, .primary, .{ .primary = true }, .{});
+    _ = a.pointer(.up, x, y, .primary, .{}, .{});
+    try testing.expectEqual(@as(u32, 1), act_runs);
+}
+
+test "translated: Left and Right at a text field's edge stay in the field (the arrow is not a focus move there); Up still leaves a single-line field" {
+    var ti = prism.TextInput.init();
+    var btn = prism.Button.init("go", &.{});
+    var items = [_]*prism.Control{ &ti.control, &btn.control };
+    var root = prism.StackPanel.init(&items);
+    var ring = prism.FocusRing.init(&items);
+    const app = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring } });
+    defer app.deinit();
+    try app.resize(160, 120, 1000);
+    _ = app.frame(0);
+    const KS = prism.KeySentinel;
+    _ = ring.focus(&ti.control);
+    // Empty: the caret is at both edges. The field declines, and the host must not move focus for it.
+    try testing.expectEqual(Translated.handled, app.translated(KS.left));
+    try testing.expect(ring.focused().? == &ti.control);
+    try testing.expectEqual(Translated.handled, app.translated(KS.right));
+    try testing.expect(ring.focused().? == &ti.control);
+    // A single-line field has no Up or Down of its own: those still move focus.
+    try testing.expectEqual(Translated.handled, app.translated(KS.down));
+    try testing.expect(ring.focused().? == &btn.control);
 }
 
 test "act: focus moves the ring to a member and refuses a non-member; with the mirror off nothing is acted" {
@@ -1116,11 +1280,11 @@ test "translated: an arrow steps the focused Slider; one a Button declines still
     defer app.deinit();
     try app.resize(160, 120, 1000);
     _ = app.frame(0);
-    try testing.expectEqual(Translated.handled, app.translated(0xF005)); // Right
+    try testing.expectEqual(Translated.handled, app.translated(prism.KeySentinel.right)); // Right
     try testing.expectEqual(@as(f32, 5), sl.value);
     try testing.expect(ring.focused().? == &sl.control);
     _ = ring.focus(&btn.control);
-    try testing.expectEqual(Translated.handled, app.translated(0xF005));
+    try testing.expectEqual(Translated.handled, app.translated(prism.KeySentinel.right));
     try testing.expect(ring.focused().? == &sl.control); // the Button declined: focus moved on (wrapped)
     try testing.expectEqual(@as(f32, 5), sl.value);
 }

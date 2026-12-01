@@ -16,6 +16,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -264,12 +265,12 @@ pub const Stepper = struct {
     fn onKey(c: *Control, key: u21) bool {
         const self: *Stepper = @fieldParentPtr("control", c);
         switch (key) {
-            0xF004 => { // Left — previous step
+            KS.left => { // Left — previous step
                 const cur = self.currentStep();
                 if (cur > 0) self.setCurrent(cur - 1);
                 return true;
             },
-            0xF005 => { // Right — next step
+            KS.right => { // Right — next step
                 const cur = self.currentStep();
                 if (cur + 1 < self.step_count) self.setCurrent(cur + 1);
                 return true;
@@ -319,16 +320,16 @@ test "Stepper: setCurrent clamps, fires callback on change only" {
 test "Stepper: Left/Right key; clamped at boundaries" {
     var st = Stepper.init(3, 1);
 
-    try testing.expect(st.control.on_key.?(&st.control, 0xF004)); // Left → 0
+    try testing.expect(st.control.on_key.?(&st.control, KS.left)); // Left → 0
     try testing.expectEqual(@as(usize, 0), st.currentStep());
-    try testing.expect(st.control.on_key.?(&st.control, 0xF004)); // Left at 0 — stays, consumed
+    try testing.expect(st.control.on_key.?(&st.control, KS.left)); // Left at 0 — stays, consumed
     try testing.expectEqual(@as(usize, 0), st.currentStep());
 
-    try testing.expect(st.control.on_key.?(&st.control, 0xF005)); // Right → 1
+    try testing.expect(st.control.on_key.?(&st.control, KS.right)); // Right → 1
     try testing.expectEqual(@as(usize, 1), st.currentStep());
-    try testing.expect(st.control.on_key.?(&st.control, 0xF005)); // Right → 2
+    try testing.expect(st.control.on_key.?(&st.control, KS.right)); // Right → 2
     try testing.expectEqual(@as(usize, 2), st.currentStep());
-    try testing.expect(st.control.on_key.?(&st.control, 0xF005)); // Right at last — stays
+    try testing.expect(st.control.on_key.?(&st.control, KS.right)); // Right at last — stays
     try testing.expectEqual(@as(usize, 2), st.currentStep());
 }
 

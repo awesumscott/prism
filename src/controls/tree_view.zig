@@ -25,6 +25,7 @@
 
 const std = @import("std");
 const core = @import("../core/core.zig");
+const KS = core.KeySentinel;
 const render = @import("../render/render.zig");
 const pixel_surface = render.pixel_surface;
 const PixelPainter = pixel_surface.PixelPainter;
@@ -297,17 +298,17 @@ pub const TreeView = struct {
         const node = self.rows[self.cursor].node;
         switch (key) {
             // Up / 'k' — previous visible row (clamped, no wrap)
-            0xF002, 'k' => {
+            KS.up, 'k' => {
                 if (self.cursor > 0) self.moveCursor(self.cursor - 1);
                 return true;
             },
             // Down / 'j' — next visible row
-            0xF003, 'j' => {
+            KS.down, 'j' => {
                 if (self.cursor + 1 < self.rows.len) self.moveCursor(self.cursor + 1);
                 return true;
             },
             // Right / 'l' — expand a collapsed branch; if already expanded, step into the first child
-            0xF005, 'l' => {
+            KS.right, 'l' => {
                 if (node.isBranch() and !node.expanded) {
                     self.setExpanded(node, true);
                 } else if (self.cursor + 1 < self.rows.len) {
@@ -316,7 +317,7 @@ pub const TreeView = struct {
                 return true;
             },
             // Left / 'h' — collapse an expanded branch; if already collapsed (or a leaf), step to parent
-            0xF004, 'h' => {
+            KS.left, 'h' => {
                 if (node.isBranch() and node.expanded) {
                     self.setExpanded(node, false);
                 } else self.moveToParent();
@@ -730,12 +731,12 @@ test "TreeView: expand/collapse toggles the visible row count" {
     _ = tv.control.measure(.{ .w = 20, .h = 10 }, core.layout.cell);
     try testing.expectEqual(@as(usize, 1), tv.rows.len); // collapsed: just "src"
     // cursor on "src"; Right expands ⇒ 3 rows
-    try testing.expect(tv.control.on_key.?(&tv.control, 0xF005));
+    try testing.expect(tv.control.on_key.?(&tv.control, KS.right));
     try testing.expectEqual(@as(usize, 3), tv.rows.len);
     try testing.expect(roots[0].expanded);
     // Left on the (still-selected) "src" collapses ⇒ back to 1 row
     try testing.expectEqual(@as(usize, 0), tv.cursor); // expand kept the cursor on src
-    try testing.expect(tv.control.on_key.?(&tv.control, 0xF004));
+    try testing.expect(tv.control.on_key.?(&tv.control, KS.left));
     try testing.expectEqual(@as(usize, 1), tv.rows.len);
     try testing.expect(!roots[0].expanded);
 }
@@ -877,7 +878,7 @@ test "TreeView: collapsed children are NOT in children() (the ruling); expanding
     try testing.expectEqual(core.Role.listitem, kids0[0].role);
     try testing.expectEqualStrings("src", kids0[0].name);
     // expand ⇒ the two children become visible listitems (now reachable to the semantic projection)
-    _ = tv.control.on_key.?(&tv.control, 0xF005);
+    _ = tv.control.on_key.?(&tv.control, KS.right);
     const kids1 = tv.control.vtable.children(&tv.control);
     try testing.expectEqual(@as(usize, 3), kids1.len);
     try testing.expectEqualStrings("a", kids1[1].name);
@@ -891,13 +892,13 @@ test "TreeView: arrow Up/Down move the selection cursor; the selected row inks t
     var roots = [_]TreeNode{ .{ .label = "one" }, .{ .label = "two" }, .{ .label = "three" } };
     var tv = try TreeView.init(a, &roots);
     try testing.expectEqual(@as(usize, 0), tv.cursor);
-    _ = tv.control.on_key.?(&tv.control, 0xF003); // Down → row 1
+    _ = tv.control.on_key.?(&tv.control, KS.down); // Down → row 1
     try testing.expectEqual(@as(usize, 1), tv.cursor);
-    _ = tv.control.on_key.?(&tv.control, 0xF003); // Down → row 2
+    _ = tv.control.on_key.?(&tv.control, KS.down); // Down → row 2
     try testing.expectEqual(@as(usize, 2), tv.cursor);
-    _ = tv.control.on_key.?(&tv.control, 0xF003); // Down at the last row: clamped
+    _ = tv.control.on_key.?(&tv.control, KS.down); // Down at the last row: clamped
     try testing.expectEqual(@as(usize, 2), tv.cursor);
-    _ = tv.control.on_key.?(&tv.control, 0xF002); // Up → row 1
+    _ = tv.control.on_key.?(&tv.control, KS.up); // Up → row 1
     try testing.expectEqual(@as(usize, 1), tv.cursor);
     // render: the selected row (row 1, "two", a leaf at col 1) inks the accent (yellow); row 0 inks fg
     var s = try layoutAndRender(&tv, testing.allocator, 12, 6);
@@ -942,7 +943,7 @@ test "TreeView: an empty forest is a zero-size, child-free control" {
     const d = tv.control.measure(.{ .w = 10, .h = 10 }, core.layout.cell);
     try testing.expectEqual(@as(u16, 0), d.h);
     try testing.expectEqual(@as(usize, 0), tv.control.vtable.children(&tv.control).len);
-    try testing.expect(!tv.control.on_key.?(&tv.control, 0xF003)); // a key on an empty tree is not consumed
+    try testing.expect(!tv.control.on_key.?(&tv.control, KS.down)); // a key on an empty tree is not consumed
 }
 
 test "TreeView: maps to WidgetKind.tree with a flattened depth-tagged node descriptor" {
@@ -1021,7 +1022,7 @@ test "TreeView virt: scrolling shifts the rendered window correctly" {
     _ = tv.control.measure(.{ .w = 20, .h = 5 }, core.layout.cell);
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 5 });
     // Move cursor to row 7 via 7 × Down keypresses.
-    for (0..7) |_| _ = tv.control.on_key.?(&tv.control, 0xF003);
+    for (0..7) |_| _ = tv.control.on_key.?(&tv.control, KS.down);
     try testing.expectEqual(@as(usize, 7), tv.cursor);
     // scroll_top must have advanced so cursor (7) is within [scroll_top, scroll_top+5).
     try testing.expect(tv.scroll_top <= tv.cursor);
@@ -1083,7 +1084,7 @@ test "TreeView virt: edge case — cursor at the top, scroll_top = 0" {
     try testing.expectEqual(@as(usize, 0), tv.cursor);
     try testing.expectEqual(@as(usize, 0), tv.scroll_top);
     // Press Up at the top: clamped, scroll_top stays 0.
-    _ = tv.control.on_key.?(&tv.control, 0xF002);
+    _ = tv.control.on_key.?(&tv.control, KS.up);
     try testing.expectEqual(@as(usize, 0), tv.cursor);
     try testing.expectEqual(@as(usize, 0), tv.scroll_top);
 }
@@ -1103,12 +1104,12 @@ test "TreeView virt: edge case — cursor scrolled to the bottom" {
     _ = tv.control.measure(.{ .w = 20, .h = 4 }, core.layout.cell);
     tv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 4 });
     // Navigate to the last row (row 9) via 9 × Down.
-    for (0..9) |_| _ = tv.control.on_key.?(&tv.control, 0xF003);
+    for (0..9) |_| _ = tv.control.on_key.?(&tv.control, KS.down);
     try testing.expectEqual(@as(usize, 9), tv.cursor);
     // scroll_top = 9 - 4 + 1 = 6 (last 4 rows: 6,7,8,9 are visible)
     try testing.expectEqual(@as(usize, 6), tv.scroll_top);
     // Press Down at the last row: clamped, scroll_top unchanged.
-    _ = tv.control.on_key.?(&tv.control, 0xF003);
+    _ = tv.control.on_key.?(&tv.control, KS.down);
     try testing.expectEqual(@as(usize, 9), tv.cursor);
     try testing.expectEqual(@as(usize, 6), tv.scroll_top);
     // Render: the cursor row "r09" must appear at y = cursor - scroll_top = 9 - 6 = 3.
@@ -1176,7 +1177,7 @@ test "TreeView: .field children survive expand/collapse (re-flatten re-seats poi
     }
 
     // Expand "root" → 3 visible rows: root, child_a, child_b
-    _ = tv.control.on_key.?(&tv.control, 0xF005); // Right expands
+    _ = tv.control.on_key.?(&tv.control, KS.right); // Right expands
     try testing.expectEqual(@as(usize, 3), tv.rows.len);
     {
         const visible = tv.control.vtable.children(&tv.control);
@@ -1313,6 +1314,6 @@ test "TreeView wheel: scrolls the rows and never the cursor; a layout pass keeps
     try testing.expect(wheel(&tv.control, .{ .dy = 12000 }));
     try testing.expectEqual(@as(usize, 15), tv.scroll_top);
     try testing.expect(!wheel(&tv.control, .{ .dy = 120 }));
-    _ = tv.control.on_key.?(&tv.control, 0xF003); // Down: the cursor moves to row 1 and the view follows it
+    _ = tv.control.on_key.?(&tv.control, KS.down); // Down: the cursor moves to row 1 and the view follows it
     try testing.expectEqual(@as(usize, 1), tv.scroll_top);
 }
