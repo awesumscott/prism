@@ -310,16 +310,42 @@ calls it. The browser host is that session behind a dozen wasm exports.**
 2. **`PixelSession`, the stepped pixel host core.** It owns what a pixel presenter must remember between
    calls: the pixel buffer and cell grid, the `FrameGate` on the matching `LayoutContext`, theme, font
    and box metrics, the hover target, the press target, the key-edge table (item 4), and whether the
-   host holds focus (`PixelSurface.host_focused`). Its verbs are `resize`, `frame`, `pixels`, `pointer`,
-   `click`, `keyEdge`, `key`, `text` and `hostFocus`; every coordinate it takes is a surface pixel.
+   host holds focus (`PixelSurface.host_focused`). Its verbs are `resize`, `frame`, `pixels`, `damage`,
+   `pointer`, `click`, `keyEdge`, `key`, `text` and `hostFocus`; every coordinate it takes is a surface pixel.
    `frame(now)` runs the app's tick, checks the quit flag, runs the gate, paints and composites the
    overlay, and returns `idle`, `painted` or `quit`. It takes an allocator for its two buffers, so an
    allocator-free program hands it a fixed buffer.
+   A painted frame rewrites only its *damage* (item 2a), and `damage()` says which rect.
    The session carries both looks of the dual-mode arc: native paint arranged in pixels with the cell
    grid blank, or the cell render arranged in cells and flushed whole through the `CellAdapter`,
    selected by theme and `BackendPolicy` and switchable while running. In the cell look it divides a
    pointer coordinate into cells itself, so a host passes pixels in both.
    The C ABI seam is this session crossed (`c-abi.md` §9c); `runApp` reaches it through `Mode.window`.
+
+   **2a. Damage-clipped repaint.** A frame-rate `Image` invalidates one control per tick, and repainting the
+   whole surface for it was the cost (measured, 1920x1080 under Node: `frame()` median 8-10 ms, p99 15-26 ms,
+   paint 6-9 ms of it). So the paint is clipped to the region that changed.
+   - *Where it is read.* `Control.invalidate(.visual)` marks the invalidated control itself (`damaged`, which
+     does not bubble; `needs_render` does). `Scheduler.frameLayout` reads those marks before its passes clear
+     the flags and keeps `Scheduler.damage`: the union of the marked controls' rects (one rect; a list only if
+     measured worth it), or the whole surface. A rect that moved leaves stale pixels at its old place, so any
+     measure or arrange pass, a resize, a look or policy switch, a tree replacement and any overlay change
+     (the gate folds them into `invalidateAll`) make the damage the whole surface, as does the cell look.
+     A control that draws its own subtree (`paints_subtree`: a scroll viewer, a list) is damaged whole when
+     anything under it is, because its descendants' arranged rects are not where it puts their pixels; a
+     dirty control with no marked descendant (it was dirtied through a child `children()` hides) is damaged
+     whole too. A program that changed what a control shows without invalidating it calls
+     `PixelSession.repaintAll`.
+   - *How it is painted.* The session snaps the damage outward to the cell grid, clears just that rect to the
+     background and paints with `paintSurfaceClipped`: the clip is the recursion's starting clip, so a node
+     outside it is skipped and every draw is cut to it; the overlay entries paint through the same clip. Inside
+     the clip the pixels equal a whole repaint's, outside it none is touched. A fixed-cell text run that
+     starts before the clip's left or top edge is drawn glyph by glyph through a scratch and copied in
+     (`PixelSurface.drawTextPixelLead`); a proportional atlas run cannot start mid-glyph, so it sets
+     `PixelSurface.clip_unsafe` and the session repaints the whole surface for that frame.
+   - *What it does not do.* It does not find a stale pixel a control left by changing without invalidating,
+     and a tree edit (a child added, removed or hidden) must invalidate `.measure` as layout already requires:
+     that is the whole-surface case.
 
 3. **The tick carries the frame's time.** `on_tick` takes a `Tick` whose `now` is an opaque monotonic
    `Instant`; a program subtracts two to get a duration. Each host supplies its own clock: the browser's
@@ -386,20 +412,24 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      projection (`.window` on wasm, `.terminal` elsewhere). On wasm `.terminal` and `.native` are
      `error.Unsupported` and `.semantic` writes the projection through `log`.
    - *The ABI is scalars.* `prism_web_abi`, `_resize(w, h, dpr_milli)`, `_frame(now_ms) flags`,
-     `_pixels`, `_pointer(kind, x, y)`, `_key(key, action, mods) flags`, `_translated(u21)`,
+     `_pixels`, `_damage`, `_pointer(kind, x, y)`, `_key(key, action, mods) flags`, `_translated(u21)`,
      `_text_buf`/`_text(len)`, `_text_anchor`, `_focus_rect`, `_focus(bool)`, `_key_code(i)` and `_semantic`.
      `_key_code` hands the page the DOM `code` string of each `Key` from a table that cannot compile
      with a key missing, so the page builds its map from the module it loaded and no second list exists
      to drift. `_semantic` hands out the `SemanticWire` bytes, so a page-side reader (a test, an agent,
      an accessibility mirror) reads the structured projection. No export may be entered while another
      is on the stack. A result wider than a scalar is a descriptor of `u32`s in the module's memory, valid
-     until the next export (`_pixels` `{ ptr, w, h }`, `_text_anchor` and `_focus_rect` `{ x, y, w, h }`, `_key_code` and
+     until the next export (`_pixels` `{ ptr, w, h }`, `_text_anchor`, `_focus_rect` and `_damage` `{ x, y, w, h }`, `_key_code` and
      `_semantic` `{ ptr, len }`).
-   - *Present.* A painted frame is converted once, in wasm, into a session-owned RGBA8888 buffer with
-     opaque alpha, and the page hands a view of it to `putImageData`. Whole frame, only on `painted`: the
-     pixel paint clears and repaints the whole surface, so a painted frame has no undamaged region to
-     skip. The page re-derives its view whenever `memory.buffer` changes identity, because growing wasm
-     memory detaches every view.
+   - *Present.* A painted frame is converted in wasm into a session-owned RGBA8888 buffer with opaque
+     alpha, only inside the frame's damage; the rest of the buffer already holds the frame before. `_damage`
+     reports that rect and the page hands the buffer's view to `putImageData(img, 0, 0, dx, dy, dw, dh)`,
+     so neither the conversion nor the upload is whole-frame. The buffer is always complete, so a page may
+     present all of it. A resize clears the canvas, and the first frame after it is a whole-surface damage.
+     Whole-frame present was the first cut, on the reasoning that it fits 16.6 ms; the measurement above
+     (paint dominates, conversion is 20-28%) overturned it. The page re-derives its view whenever
+     `memory.buffer` changes identity, because growing wasm memory detaches every view. The ABI version is 2:
+     a page that presents the damage rect needs the export.
    - *Fonts are prism's.* The bitmap face at an integer scale, or an atlas baked from the embedded face
      or the program's own TTF. Never browser text: measure and draw must read the same metrics, and the
      buffer is the one thing presented. A script the surface's face lacks does not render, so a program

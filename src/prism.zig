@@ -258,6 +258,7 @@ pub const hitTest = @import("input/input.zig").hitTest; // pointer → topmost c
 pub const pointerDown = @import("input/input.zig").pointerDown; // hit-test + cap-checked .invoke route (click)
 pub const pointerMove = @import("input/input.zig").pointerMove; // hit-test + hover transition (returns hovered)
 pub const Scheduler = @import("scheduling/scheduling.zig").Scheduler;
+pub const Damage = @import("scheduling/scheduling.zig").Damage; // the rect a frame's passes found changed (a clipped pixel repaint reads it)
 pub const FrameGate = @import("scheduling/scheduling.zig").FrameGate; // the frame half every run loop shares (publish bounds, fold overlay/force into invalidateAll, dirty passes)
 // ── frame clock (animation ticks for hover/press/focus transitions) ────────────────────────────
 const scheduling = @import("scheduling/scheduling.zig");

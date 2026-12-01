@@ -2,6 +2,7 @@
 //! Grows here: animation ticks, timers.
 
 pub const Scheduler = @import("scheduler.zig").Scheduler;
+pub const Damage = @import("scheduler.zig").Damage;
 pub const FrameGate = @import("frame_gate.zig").FrameGate; // the frame half every run loop shares
 // ── animation frame clock ──────────────────────────────────────────────────────────────────────
 const frame_clock = @import("frame_clock.zig");

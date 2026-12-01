@@ -228,13 +228,26 @@ pub const OverlayLayer = struct {
         adapter: *pixel_surface.CellAdapter,
         ctx: core.LayoutContext,
     ) void {
+        self.paintPixelsClipped(ps, theme, adapter, ctx, null);
+    }
+
+    /// `paintPixels` confined to `clip` (surface pixels; null = whole surface): an entry is still measured
+    /// and arranged, but only the part of it inside `clip` is drawn, and an entry outside it draws nothing.
+    pub fn paintPixelsClipped(
+        self: *const OverlayLayer,
+        ps: *pixel_surface.PixelSurface,
+        theme: *const core.Theme,
+        adapter: *pixel_surface.CellAdapter,
+        ctx: core.LayoutContext,
+        clip: ?pixel_surface.PixelRect,
+    ) void {
         var i: usize = 0;
         while (i < self.count) : (i += 1) {
             const e = self.entries[i];
             if (e.rect.w == 0 or e.rect.h == 0) continue;
             _ = e.control.measure(.{ .w = e.rect.w, .h = e.rect.h }, ctx);
             e.control.arrange(e.rect);
-            pixel_surface.paintSurface(e.control, ps, theme, adapter);
+            if (clip) |c| pixel_surface.paintSurfaceClipped(e.control, ps, theme, adapter, c) else pixel_surface.paintSurface(e.control, ps, theme, adapter);
         }
     }
 

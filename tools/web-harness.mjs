@@ -34,7 +34,7 @@ class RecordedImage {
 
 function recordingCtx() {
   const calls = [];
-  return { calls, putImageData(img, x, y) { calls.push({ img, x, y }); } };
+  return { calls, putImageData(img, x, y, dx, dy, dw, dh) { calls.push({ img, x, y, dx, dy, dw, dh }); } };
 }
 
 async function boot(tag, { onlog } = {}) {
@@ -254,6 +254,62 @@ for (const tag of TAGS) {
     const got2 = pixel(second, ...b.at);
     assert.deepEqual(got2.slice(0, 3), b.rgb, "centre colour at now=2000");
     assert.notDeepEqual(got1, got2, "two distinct colours");
+  });
+
+  await T("damage: the first frame and a resize damage the whole surface; an Image-only frame damages just the Image's region", async () => {
+    const h = await boot(tag);
+    h.app.resize(320, 240, 1000);
+    h.pump(1000);
+    assert.deepEqual(h.app.damage(), { x: 0, y: 0, w: 320, h: 240 }, "first frame: everything");
+    let c = h.ctx.calls[h.ctx.calls.length - 1];
+    assert.deepEqual([c.dx, c.dy, c.dw, c.dh], [0, 0, 320, 240], "presented as the dirty-rect form over the whole surface");
+    h.tabTo(3); // the Image takes focus
+    for (let i = 0; i < 3; i += 1) h.pump(1016 + 16 * i); // focus and hover repaints settle
+    const before = h.ctx.calls.length;
+    assert.ok(h.pump(1100) & FRAME.PAINTED, "the animation paints");
+    assert.equal(h.ctx.calls.length, before + 1);
+    const img = h.app.focusRect();
+    const d = h.app.damage();
+    assert.ok(d.x <= img.x && d.y <= img.y && d.x + d.w >= img.x + img.w && d.y + d.h >= img.y + img.h, `damage ${JSON.stringify(d)} covers the Image ${JSON.stringify(img)}`);
+    assert.ok(d.h < 240 && d.w * d.h < (320 * 240) * 0.75, "and is a fraction of the surface");
+    assert.ok(d.w - img.w < 32 && d.h - img.h < 64, "snapped by less than a cell either side");
+    c = h.ctx.calls[h.ctx.calls.length - 1];
+    assert.deepEqual([c.dx, c.dy, c.dw, c.dh], [d.x, d.y, d.w, d.h], "putImageData got exactly the reported rect");
+    // A resize repaints whole again.
+    h.app.resize(400, 300, 1000);
+    h.pump(1200);
+    assert.deepEqual(h.app.damage(), { x: 0, y: 0, w: 400, h: 300 }, "after a resize: everything");
+  });
+
+  await T("damage: a canvas fed only the dirty rects equals the full present buffer through hover, focus, clicks and a pause", async () => {
+    const h = await boot(tag);
+    h.app.resize(320, 240, 1000);
+    let canvas = new Uint8ClampedArray(320 * 240 * 4);
+    let now = 1000;
+    const settle = () => {
+      const n = h.ctx.calls.length;
+      h.pump((now += 16));
+      for (const c of h.ctx.calls.slice(n)) {
+        for (let y = c.dy; y < c.dy + c.dh; y += 1) {
+          const o = (y * c.img.width + c.dx) * 4;
+          canvas.set(c.img.data.subarray(o, o + c.dw * 4), o);
+        }
+      }
+      assert.deepEqual(Array.from(canvas), Array.from(h.app.frameImage().data), "the canvas shows the whole buffer");
+    };
+    settle();
+    const move = (x, y) => { h.app.pointer(POINTER_KIND.MOVE, x, y); settle(); };
+    h.tabTo(1); settle(); // the text input
+    h.tabTo(1); settle(); // the button
+    const btn = h.center();
+    move(...btn);
+    move(10, 230);
+    h.tabTo(1); settle();
+    move(...h.center());
+    h.click(...btn); settle();
+    h.tabTo(1); settle();
+    for (let i = 0; i < 4; i += 1) settle();
+    h.app.pointer(POINTER_KIND.LEAVE, 0, 0); settle();
   });
 
   await T("idle: with the animation paused a frame returns 0 and presents nothing", async () => {
@@ -477,7 +533,7 @@ for (const tag of TAGS) {
 }
 
 await test("ABI refusal: a module reporting version+1 is rejected; version itself is accepted", async () => {
-  await assert.rejects(instantiate(stubModule(ABI_VERSION + 1)), /ABI version 2/);
+  await assert.rejects(instantiate(stubModule(ABI_VERSION + 1)), /ABI version 3/);
   const ok = await instantiate(stubModule(ABI_VERSION));
   assert.ok(ok, "the matching version loads");
 });

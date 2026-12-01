@@ -10,6 +10,45 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **Damage-clipped pixel repaint** (01M8QNGP6). A frame-rate `Image` no longer repaints the whole surface.
+  `Control.invalidate(.visual)` marks the control itself (`Control.damaged`, not bubbled);
+  `Scheduler.frameLayout` reads the marks before its passes clear the flags into `Scheduler.damage` (a
+  `Damage`: one union rect, or `full`). Any measure or arrange pass, resize, look or policy switch, tree
+  replacement or overlay change is `full`; a `paints_subtree` control (scroll viewer, list) is damaged whole
+  when anything under it is; a dirty control no marked child explains is damaged whole.
+  `PixelSession.frame` snaps the damage to the cell grid, clears only it and paints through
+  `paintSurfaceClipped` (`OverlayLayer.paintPixelsClipped` for the entries); `damage()` reports the rect and
+  `repaintAll()` forces a whole one. A fixed-cell text run starting before the clip's leading edge is cut
+  through a scratch (`PixelSurface.drawTextPixelLead`; the old `PixelPainter.drawText` dropped the whole run
+  there, which the differential test caught as a stale button label); an atlas run cannot start mid-glyph, so
+  it sets `PixelSurface.clip_unsafe` and the session repaints whole for that frame. Web host: `toRgba`
+  converts only the damage, `prism_web_damage` / `WebApp.damage` / `PrismApp.damage()` report it, `pumpFrame`
+  presents it with the dirty-rect `putImageData`, and the ABI version is 2 (a page that presents the rect
+  needs the export; `ABI_VERSION` in `prism_web.js`, `abi_version` in `web_core.zig`, the harness refusal test
+  follow). `rendering-projections.md` "Pixel hosts" item 2a is new; item 8 "Present" no longer claims a
+  whole frame fits. Win32 and the C ABI seams never read the damage and still paint whole.
+  Proofs, each reddened by its sabotage: a clipped paint equals a whole paint inside the clip and leaves
+  every pixel outside it (clip ignored); a second session forced whole after every step matches the clipped
+  one through Image frames, hover, focus, host focus, a relayout, and the overlay opening, hovering and
+  closing over the Image, and with a scroll viewer scrolled and a child inside it changed (the
+  paints_subtree rule removed reddens that and its scheduler test); the accumulator unions and resets per
+  frame (union replaced by overwrite), and a dirty control no marked child explains is damaged whole (that
+  rule removed reddens its scheduler test only); resize, look switch, layout change and overlay change are whole-surface (the layout
+  rule removed reddens the C ABI seam tests too); a leading-edge text cut equals the whole draw (the cut
+  removed); an atlas run falls back whole (the fallback removed); the Node harness asserts the reported rect
+  for an Image-only frame, the whole rect after a resize, that `putImageData` got exactly it, and that a
+  canvas fed only dirty rects equals the full buffer (the export made inexact).
+  Measured (`tools/web-bench.mjs`, Image invalidated every frame, Node v20 on WSL2, ReleaseFast, `frame()`
+  median / p99 ms, before in parentheses from the entry below): demo 640x480 0.33 / 5.6 (1.1 / 4.3), 1280x720
+  0.63 / 3.1 (3.4 / 7.8), 1920x1080 0.97 / 3.7 (8.5 / 14.8); gallery 1920x1080 0.94 / 4.0 (9.6 / 15.2).
+  ReleaseSmall 1920x1080: 0.96 / 4.8 (demo), 0.96 / 4.7 (gallery). The damage is the Image control's rect,
+  which the demo and bench stacks stretch to the full surface width (full width x about 128 rows), not the
+  160x120 picture, so cost still grows with width (about 0.3 / 0.63 / 0.97 ms across the three sizes). The
+  ~4 ms p99 bar holds at 1920x1080 under ReleaseFast and is just over under ReleaseSmall; p99 is scheduler
+  noise on WSL2 (the 640x480 p99 exceeds the 1080p one), one run per cell. Not measured: a browser.
+  A pre-existing limit found on the way: `Button` and `Image` paint through `metrics.textWidth(null, ...)`,
+  which dereferences a null context under an atlas session; not changed here.
+
 - **Measured: a whole-surface repaint + RGBA conversion per frame in the browser host** (01M8QEP4F).
   `tools/web-bench.mjs` (not a gate leg) drives `zig build web-bench-build`'s eight `examples/web_bench.zig`
   builds (ReleaseFast and ReleaseSmall, the web_demo tree with and without the 49-control `GalleryScene`,

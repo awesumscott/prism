@@ -541,6 +541,10 @@ pub const PixelSurface = struct {
     /// is skipped whole (the bitmap `glyphDraw` can't start mid-glyph); the ScrollViewer's cell-aligned
     /// origin makes this a no-op for line-based content — fills/shapes/blits fold per-pixel regardless.
     origin_y: u32 = 0,
+    /// Set by a clipped paint (`paintSurfaceClipped`) that met a draw it cannot cut to the clip: text from
+    /// a proportional atlas whose origin lies before the clip's leading edge. The draw is skipped and the
+    /// caller must repaint the whole surface, because the clip would otherwise be missing ink.
+    clip_unsafe: bool = false,
     /// The pixel twin of `core.Surface.host_focused` (focus-model.md; tracker 01KZTV4VN/01KZTV1BY): does
     /// the window presenting this surface currently hold the keyboard? A native-paint focus-ring ink site
     /// reads `control.focused and painter.ps.host_focused`, never the raw bit, so a backgrounded window
@@ -685,6 +689,52 @@ pub const PixelSurface = struct {
         }
     }
 
+    /// The most pixels one cell block may hold for `drawTextPixelLead` to cut it (a stack scratch).
+    pub const lead_scratch_px = 64 * 128;
+
+    /// `drawTextPixel` for a run whose origin `(x, y)` lies before `clip`'s leading (left or top) edge, so
+    /// a glyph block straddles it. A fixed-cell glyph cannot start mid-row, so each block is drawn whole
+    /// into a scratch and only the part inside `clip` (and the surface) is copied. The right and bottom
+    /// edges clip as in `drawTextPixel`: `clip`'s far edges. A proportional atlas cannot be cut this way:
+    /// the run is skipped and `clip_unsafe` is set. Needs `origin_y == 0` and a block within
+    /// `lead_scratch_px`, else the same.
+    pub fn drawTextPixelLead(self: *PixelSurface, x: u32, y: u32, clip: PixelRect, str: []const u8, fg: Rgba, bg: Rgba) void {
+        const cw = @as(u32, self.metrics.font.cell_w);
+        const ch = @as(u32, self.metrics.line_height);
+        if (self.atlas != null or self.origin_y != 0 or cw * ch > lead_scratch_px) {
+            self.clip_unsafe = true;
+            return;
+        }
+        const clip_x1 = @min(clip.x +| clip.w, self.width);
+        const clip_y1 = @min(clip.y +| clip.h, self.height);
+        if (y >= clip_y1 or ch == 0 or cw == 0) return;
+        const bh = @min(ch, clip_y1 - y);
+        var scratch: [lead_scratch_px]u32 = undefined;
+        var cx = x;
+        var i: usize = 0;
+        while (i < str.len) {
+            if (cx >= clip_x1) break;
+            const seq_len = std.unicode.utf8ByteSequenceLength(str[i]) catch 1;
+            const end = @min(i + seq_len, str.len);
+            const cp = std.unicode.utf8Decode(str[i..end]) catch '?';
+            i += seq_len;
+            const bw = @min(cw, clip_x1 - cx);
+            defer cx +|= cw;
+            // The block's visible part: inside the clip on every side.
+            const vx0 = @max(cx, clip.x);
+            const vy0 = @max(y, clip.y);
+            const vx1 = cx + bw;
+            const vy1 = y + bh;
+            if (vx0 >= vx1 or vy0 >= vy1) continue;
+            self.metrics.glyphDraw(&scratch, bw, 0, 0, bw, bh, cp, fg, bg, self.metrics.font);
+            var py = vy0;
+            while (py < vy1) : (py += 1) {
+                const src = scratch[(py - y) * bw + (vx0 - cx) ..][0 .. vx1 - vx0];
+                @memcpy(self.pixels[py * self.pitch + vx0 ..][0..src.len], src);
+            }
+        }
+    }
+
     /// Draw a UTF-8 string using a `GlyphAtlas` for proportional, multi-row-safe rendering.
     /// This is the preferred path for atlas text — it uses `glyph_atlas.drawTextPixelAtlas`
     /// directly, honouring each glyph's `v_start` (multi-row atlas) and variable `advance`.
@@ -732,10 +782,20 @@ pub const PixelPainter = struct {
     /// The control's arranged pixel rect — every draw is clipped to this (a control may not paint
     /// outside its own bounds). Surface-absolute coordinates.
     clip: PixelRect,
+    /// The clip before a repaint region cut it: where a text run's origin must lie to be drawn at all (a
+    /// run that starts left of or above it was scrolled away). Equal to `clip` unless `clip` was cut by a
+    /// damage region, in which case a run may begin before `clip` and still show inside it.
+    text_clip: PixelRect,
 
     /// Wrap a `PixelSurface` + the control's arranged pixel `clip` rect.
     pub fn init(ps: *PixelSurface, clip: PixelRect) PixelPainter {
-        return .{ .ps = ps, .clip = clip };
+        return .{ .ps = ps, .clip = clip, .text_clip = clip };
+    }
+
+    /// `init` for a paint cut to a damage region: `clip` is what may be written, `text_clip` the clip
+    /// without the cut.
+    pub fn initCut(ps: *PixelSurface, clip: PixelRect, text_clip: PixelRect) PixelPainter {
+        return .{ .ps = ps, .clip = clip, .text_clip = text_clip };
     }
 
     /// Restore a `*PixelPainter` from the `*anyopaque` the `Control.paint` vtable is handed (the
@@ -796,7 +856,8 @@ pub const PixelPainter = struct {
     pub fn drawText(self: *PixelPainter,x: u32, y: u32, str: []const u8, fg: Rgba, bg: Rgba) void {
         const clip_x1 = self.clip.x +| self.clip.w;
         const clip_y1 = self.clip.y +| self.clip.h;
-        if (x < self.clip.x or y < self.clip.y) return;
+        if (x < self.text_clip.x or y < self.text_clip.y) return;
+        if (x < self.clip.x or y < self.clip.y) return self.ps.drawTextPixelLead(x, y, self.clip, str, fg, bg);
         self.ps.drawTextPixel(x, y, clip_x1, clip_y1, str, fg, bg);
     }
 
@@ -1196,7 +1257,11 @@ pub const PixelPainter = struct {
         fg: Rgba,
         bg: Rgba,
     ) void {
-        if (x < self.clip.x or y < self.clip.y) return;
+        if (x < self.text_clip.x or y < self.text_clip.y) return;
+        if (x < self.clip.x or y < self.clip.y) {
+            self.ps.clip_unsafe = true; // an atlas run cannot start mid-glyph
+            return;
+        }
         const clip_x1 = self.clip.x +| self.clip.w;
         const clip_y1 = self.clip.y +| self.clip.h;
         self.ps.drawTextAtlas(atlas, x, y, clip_x1, clip_y1, str, fg, bg);
@@ -1394,7 +1459,7 @@ pub fn paintControl(
         // policy entirely (S1 contract: dispatch on `hasPaint()` alone, no theme.pixel gate), so the walk
         // runs in `.pure` mode — each node paints iff it `hasPaint()`, else its cells rasterize per-region.
         // The root's own rect is the initial clip.
-        paintNode(root, ps, theme, adapter, .pure, pixelRectOf(root.rect), false);
+        paintNode(root, ps, theme, adapter, .pure, pixelRectOf(root.rect), pixelRectOf(root.rect), false);
     } else {
         // Fallback: the control rendered its cells into `adapter.surface`; rasterize them to pixels.
         // Whole-surface flush — byte-identical to the pre-recursion behaviour (the dual-mode invariant).
@@ -1448,15 +1513,17 @@ fn paintNode(
     adapter: *CellAdapter,
     dispatch: Dispatch,
     clip: PixelRect,
+    outer: PixelRect,
     ancestor_flushed: bool,
 ) void {
     const node_clip = intersectRect(clip, pixelRectOf(node.rect));
     if (node_clip.w == 0 or node_clip.h == 0) return; // fully clipped away — nothing of this node shows
+    const node_outer = intersectRect(outer, pixelRectOf(node.rect));
 
     if (dispatch.paintsNative(node, theme)) {
         // Native node: paint its OWN frame clipped to its rect, then descend. It painted no child cells,
         // so children start with ancestor_flushed = false (they rasterize/paint themselves).
-        var painter = PixelPainter.init(ps, node_clip);
+        var painter = PixelPainter.initCut(ps, node_clip, node_outer);
         node.paint(&painter, node.rect, theme);
         // A CONTENT-OWNING paint leaf (List/TableView) drew its ENTIRE subtree itself — every row + the
         // selection/cursor feedback. Do NOT recurse into its children, or each row would be painted a
@@ -1464,7 +1531,7 @@ fn paintNode(
         // bug). The children remain real controls for hit-test/semantics; only the paint recursion stops.
         if (node.paintsSubtree()) return;
         for (node.vtable.children(node)) |child| {
-            paintNode(child, ps, theme, adapter, dispatch, node_clip, false);
+            paintNode(child, ps, theme, adapter, dispatch, node_clip, node_outer, false);
         }
     } else {
         // Cell node/subtree. Its cell `render` already painted this whole subtree's cells into
@@ -1472,7 +1539,7 @@ fn paintNode(
         // already covered it — then recurse so any NATIVE descendant can overpaint its pixels.
         if (!ancestor_flushed) adapter.flushRegion(node_clip);
         for (node.vtable.children(node)) |child| {
-            paintNode(child, ps, theme, adapter, dispatch, node_clip, true);
+            paintNode(child, ps, theme, adapter, dispatch, node_clip, node_outer, true);
         }
     }
 }
@@ -1513,16 +1580,35 @@ pub fn paintControlPolicy(
     adapter: *CellAdapter,
     policy: BackendPolicy,
 ) void {
+    paintControlPolicyClipped(root, ps, theme, adapter, policy, null);
+}
+
+/// `paintControlPolicy` confined to `clip` (surface pixels; null = unclipped). The clip is the starting
+/// clip of the recursion: a node outside it is skipped, every draw is cut to it, and a cell flush emits
+/// only the cells overlapping it — so a caller that cleared `clip` to the background first and passes it
+/// here gets, inside `clip`, the pixels a whole-surface paint would, and leaves every pixel outside it
+/// untouched. That holds only when `clip` lies on the cell grid (`PixelSession` snaps its damage to it): a cell flush
+/// emits whole cells, and one straddling the clip's edge would write outside it.
+pub fn paintControlPolicyClipped(
+    root: *const core.Control,
+    ps: *PixelSurface,
+    theme: *const core.Theme,
+    adapter: *CellAdapter,
+    policy: BackendPolicy,
+    clip: ?PixelRect,
+) void {
     const backend = policy.resolve(theme);
     if (backend == .cell) {
         // Force-cell surface / cell theme: EVERY node resolves cell (the policy is per-surface), so the
         // whole tree is one cell flush — byte-identical to the legacy flat path (the dual-mode invariant).
-        adapter.flush();
+        if (clip) |c| adapter.flushRegion(c) else adapter.flush();
         return;
     }
-    // `.native` backend: recurse the MIXED subtree under the policy. The root's rect is the initial clip;
-    // nothing above has flushed it yet (ancestor_flushed = false).
-    paintNode(root, ps, theme, adapter, .{ .policy = policy }, pixelRectOf(root.rect), false);
+    // `.native` backend: recurse the MIXED subtree under the policy. The root's rect (cut to the clip) is
+    // the initial clip; nothing above has flushed it yet (ancestor_flushed = false).
+    const whole = pixelRectOf(root.rect);
+    const start = if (clip) |c| intersectRect(whole, c) else whole;
+    paintNode(root, ps, theme, adapter, .{ .policy = policy }, start, whole, false);
 }
 
 /// `paintControlPolicy` driving the SURFACE's own `backend_policy` field — the ergonomic entry point for a
@@ -1535,6 +1621,17 @@ pub fn paintSurface(
     adapter: *CellAdapter,
 ) void {
     paintControlPolicy(root, ps, theme, adapter, ps.backend_policy);
+}
+
+/// `paintSurface` confined to `clip` (see `paintControlPolicyClipped`).
+pub fn paintSurfaceClipped(
+    root: *const core.Control,
+    ps: *PixelSurface,
+    theme: *const core.Theme,
+    adapter: *CellAdapter,
+    clip: PixelRect,
+) void {
+    paintControlPolicyClipped(root, ps, theme, adapter, ps.backend_policy, clip);
 }
 
 // ── CellAdapter ─────────────────────────────────────────────────────────────────────────────────
@@ -4040,4 +4137,68 @@ test "PixelPainter.blitScaled: nearest blocks, cropped by dst, and a scrolled ba
     try testing.expectEqual(@as(Rgba, 4), ps.get(2, 10));
     try testing.expectEqual(@as(Rgba, 4), ps.get(3, 11));
     try testing.expectEqual(@as(Rgba, 0), ps.get(0, 12)); // dst.h cropped the image at row 11
+}
+
+test "drawText: a run starting before a damage cut still shows inside it, glyph for glyph, and nothing outside" {
+    const str = "HELLO wide";
+    var full = try PixelSurface.init(testing.allocator, 96, 40);
+    defer full.deinit(testing.allocator);
+    var whole = PixelPainter.init(&full, .{ .x = 0, .y = 0, .w = 96, .h = 40 });
+    whole.drawText(3, 5, str, 0xFFFFFF, 0x102030);
+
+    // Cuts through the middle of a glyph on the left and of the line from above, and short of the right.
+    const cuts = [_]PixelRect{
+        .{ .x = 10, .y = 8, .w = 40, .h = 30 },
+        .{ .x = 0, .y = 9, .w = 96, .h = 31 },
+        .{ .x = 14, .y = 0, .w = 30, .h = 40 },
+    };
+    for (cuts) |cut| {
+        var part = try PixelSurface.init(testing.allocator, 96, 40);
+        defer part.deinit(testing.allocator);
+        @memset(part.pixels, 0x00A5A5A5);
+        // The node's own clip is the whole surface; the damage cut is `cut`.
+        var painter = PixelPainter.initCut(&part, cut, .{ .x = 0, .y = 0, .w = 96, .h = 40 });
+        painter.drawText(3, 5, str, 0xFFFFFF, 0x102030);
+        try testing.expect(!part.clip_unsafe);
+        var y: u32 = 0;
+        while (y < 40) : (y += 1) {
+            var x: u32 = 0;
+            while (x < 96) : (x += 1) {
+                const got = part.get(x, y);
+                if (cut.contains(x, y)) {
+                    // Inside the cut: the same pixel the whole draw wrote (the clear is the caller's, so
+                    // only pixels the run covers are compared).
+                    if (full.get(x, y) != 0) try testing.expectEqual(full.get(x, y), got);
+                } else try testing.expectEqual(@as(Rgba, 0x00A5A5A5), got);
+            }
+        }
+    }
+}
+
+test "drawText: a run the cut starts before is drawn; a run that starts before the node's own clip still is not" {
+    var ps = try PixelSurface.init(testing.allocator, 64, 32);
+    defer ps.deinit(testing.allocator);
+    // The node's clip starts at x=20: an origin at x=4 was scrolled away and draws nothing at all.
+    var painter = PixelPainter.initCut(&ps, .{ .x = 24, .y = 0, .w = 40, .h = 32 }, .{ .x = 20, .y = 0, .w = 44, .h = 32 });
+    painter.drawText(4, 0, "WWWWWWWW", 0xFFFFFF, 0x000000);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+    // An origin inside the node's clip but left of the cut draws its visible part.
+    painter.drawText(20, 0, "WWWWWWWW", 0xFFFFFF, 0x000000);
+    try testing.expect(ps.get(24, 0) != 0 or ps.get(25, 1) != 0 or ps.get(30, 3) != 0);
+}
+
+test "drawTextProportional: an atlas run that starts before a damage cut is skipped and flags the surface unsafe" {
+    var ps = try PixelSurface.init(testing.allocator, 13, 8);
+    defer ps.deinit(testing.allocator);
+    var painter = PixelPainter.initCut(&ps, .{ .x = 3, .y = 0, .w = 10, .h = 8 }, .{ .x = 0, .y = 0, .w = 13, .h = 8 });
+    painter.drawTextProportional(&ga.test_atlas, 0, 0, "iW", 0xFFFFFF, 0x000000);
+    try testing.expect(ps.clip_unsafe);
+    for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
+    // A run wholly inside the cut draws and leaves the flag alone.
+    var ps2 = try PixelSurface.init(testing.allocator, 13, 8);
+    defer ps2.deinit(testing.allocator);
+    var p2 = PixelPainter.initCut(&ps2, .{ .x = 0, .y = 0, .w = 13, .h = 8 }, .{ .x = 0, .y = 0, .w = 13, .h = 8 });
+    p2.drawTextProportional(&ga.test_atlas, 0, 0, "iW", 0xFFFFFF, 0x000000);
+    try testing.expect(!ps2.clip_unsafe);
+    try testing.expectEqual(@as(Rgba, 0xFFFFFF), ps2.get(2, 2));
 }

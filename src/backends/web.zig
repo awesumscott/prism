@@ -4,7 +4,7 @@
 //!
 //! The ABI is scalars. A result bigger than a scalar is a small descriptor in this module's linear memory:
 //! the export returns its address, and the descriptor is valid until the next export. The page reads it
-//! as `u32`s: `pixels` -> `{ ptr, w, h }`, `text_anchor` and `focus_rect` -> `{ x, y, w, h }`, `key_code` and `semantic`
+//! as `u32`s: `pixels` -> `{ ptr, w, h }`, `text_anchor`, `focus_rect` and `damage` -> `{ x, y, w, h }`, `key_code` and `semantic`
 //! -> `{ ptr, len }`. The page re-derives every view whenever `memory.buffer` changes identity.
 //!
 //! Entry: the program's ordinary `main` calls `runApp`, which builds the tree and registers the session
@@ -116,6 +116,16 @@ export fn prism_web_pixels() u32 {
     const a = instance() orelse return 0;
     const v = a.pixels();
     scratch = .{ @intFromPtr(v.ptr), v.w, v.h, 0 };
+    return @intFromPtr(&scratch);
+}
+
+/// -> `{ x, y, w, h }` in surface pixels: the rect the last painted frame rewrote in the RGBA buffer
+/// (the whole surface after a resize, a layout or overlay change; zero-sized when nothing shows changed).
+/// A page presents just this rect, or the whole buffer, which is always complete.
+export fn prism_web_damage() u32 {
+    const a = instance() orelse return 0;
+    const r = a.damage();
+    scratch = .{ r.x, r.y, r.w, r.h };
     return @intFromPtr(&scratch);
 }
 

@@ -5,7 +5,7 @@
 // ABI (src/backends/web.zig): scalars, plus descriptors of u32s in module memory valid until the next
 // export. Every view over module memory is re-derived on use, because growing memory detaches them all.
 
-export const ABI_VERSION = 1;
+export const ABI_VERSION = 2;
 
 /** `frame` result bits. */
 export const FRAME = Object.freeze({ PAINTED: 1, QUIT: 2, TEXT_FOCUS: 4 });
@@ -144,6 +144,16 @@ class PrismApp {
     return { x: d[0], y: d[1], w: d[2], h: d[3] };
   }
 
+  /**
+   * The rect the last painted frame rewrote in the present buffer, in surface pixels: { x, y, w, h }. The
+   * whole surface after a resize, a layout or overlay change; zero-sized when nothing that shows changed.
+   * Everything outside it is as the frame before left it, so presenting just this rect is exact.
+   */
+  damage() {
+    const d = this.desc(this.x.prism_web_damage(), 4);
+    return { x: d[0], y: d[1], w: d[2], h: d[3] };
+  }
+
   /** DOM `KeyboardEvent.code` -> Key ordinal, built once from the module's own table. */
   keyMap() {
     if (this.codes) return this.codes;
@@ -182,14 +192,17 @@ class PrismApp {
 }
 
 /**
- * One display frame against a 2D context: run `frame(now)` and present the RGBA buffer with
- * `putImageData` only when the frame painted. Returns the FRAME bits.
+ * One display frame against a 2D context: run `frame(now)` and, only when the frame painted, present the
+ * damaged rect of the RGBA buffer with the dirty-rect form of `putImageData`. The canvas keeps every
+ * pixel outside the rect from the frame before; a resize clears it, and the first frame after one is a
+ * whole-surface damage. Returns the FRAME bits.
  */
 export function pumpFrame(app, ctx, now, ImageDataCtor = globalThis.ImageData) {
   const flags = app.frame(now);
   if (flags & FRAME.PAINTED) {
     const img = app.frameImage();
-    if (img) ctx.putImageData(new ImageDataCtor(img.data, img.width, img.height), 0, 0);
+    const d = app.damage();
+    if (img && d.w > 0 && d.h > 0) ctx.putImageData(new ImageDataCtor(img.data, img.width, img.height), 0, 0, d.x, d.y, d.w, d.h);
   }
   return flags;
 }

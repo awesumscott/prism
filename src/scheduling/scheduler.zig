@@ -43,8 +43,76 @@ fn markMeasureDirty(c: *Control) void {
     for (c.vtable.children(c)) |child| markMeasureDirty(child);
 }
 
+/// The region one frame's passes found changed, in the units the tree is arranged in: one union rect
+/// (a rect list only if measured worth it) or the whole surface. `Scheduler.frameLayout` rebuilds it
+/// every call, so a consumer reads it right after the frame that returned true and never resets it.
+pub const Damage = struct {
+    /// Everything: a layout pass ran, or the scheduler cannot say which rect changed.
+    full: bool = false,
+    /// The union of the damaged rects; meaningful only when `!full` and non-empty.
+    rect: Rect = .{},
+
+    pub fn isEmpty(self: Damage) bool {
+        return !self.full and (self.rect.w == 0 or self.rect.h == 0);
+    }
+
+    /// Union `r` in; an empty rect adds nothing.
+    pub fn add(self: *Damage, r: Rect) void {
+        if (r.w == 0 or r.h == 0) return;
+        if (self.rect.w == 0 or self.rect.h == 0) {
+            self.rect = r;
+            return;
+        }
+        const x0 = @min(self.rect.x, r.x);
+        const y0 = @min(self.rect.y, r.y);
+        const x1 = @max(self.rect.x +| self.rect.w, r.x +| r.w);
+        const y1 = @max(self.rect.y +| self.rect.h, r.y +| r.h);
+        self.rect = .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
+    }
+
+    /// The damaged region clipped to `bounds` (the whole of it when `full`): empty when nothing shows.
+    pub fn within(self: Damage, bounds: Rect) Rect {
+        if (self.full) return bounds;
+        const x0 = @max(self.rect.x, bounds.x);
+        const y0 = @max(self.rect.y, bounds.y);
+        const x1 = @min(self.rect.x +| self.rect.w, bounds.x +| bounds.w);
+        const y1 = @min(self.rect.y +| self.rect.h, bounds.y +| bounds.h);
+        if (x0 >= x1 or y0 >= y1) return .{};
+        return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
+    }
+};
+
+/// Read and clear the self-damage marks under `c`, adding the rects that changed. A control that draws
+/// its own subtree (`paintsSubtree`) is damaged as a whole when anything under it is, because its
+/// descendants' arranged rects are not where it puts their pixels (a scroll viewer offsets them). A
+/// control that is dirty with no marked descendant and no mark of its own was dirtied through a child
+/// `children()` hides (an embedded composite), so its own rect is the damage.
+fn collectDamage(c: *Control, d: *Damage) void {
+    const own = c.damaged;
+    c.damaged = false;
+    if (c.paintsSubtree()) {
+        if (own or anyDirty(c, .visual)) d.add(c.rect);
+        clearDamaged(c);
+        return;
+    }
+    if (own) d.add(c.rect);
+    var child_dirty = false;
+    for (c.vtable.children(c)) |child| {
+        if (child.needs_render) child_dirty = true;
+        collectDamage(child, d);
+    }
+    if (c.needs_render and !own and !child_dirty) d.add(c.rect);
+}
+fn clearDamaged(c: *Control) void {
+    c.damaged = false;
+    for (c.vtable.children(c)) |child| clearDamaged(child);
+}
+
 pub const Scheduler = struct {
     root: *Control,
+    /// What the last `frameLayout` that returned true found changed. Only a pixel painter that clips to
+    /// it reads this; every other consumer repaints whole and ignores it.
+    damage: Damage = .{ .full = true },
     /// The projection's layout metrics, passed into every measure pass. Default = character cells; a
     /// pixel/native driver sets this to a font/native context.
     ctx: core.LayoutContext = core.layout.cell,
@@ -75,6 +143,16 @@ pub const Scheduler = struct {
     /// output guarded by a clip, at O(w·h) cost per panel per frame.
     pub fn frameLayout(self: *Scheduler, area: Rect) bool {
         if (!anyDirty(self.root, .visual)) return false;
+        // Damage is read before the passes clear the flags. A measure or arrange pass may move or resize
+        // any control, and a rect that moved leaves stale pixels at its old place, so a layout change is
+        // the whole surface: only a frame that is visual-dirty and nothing else gets a partial region.
+        self.damage = .{};
+        if (anyDirty(self.root, .measure) or anyDirty(self.root, .arrange)) {
+            self.damage.full = true;
+            clearDamaged(self.root);
+        } else {
+            collectDamage(self.root, &self.damage);
+        }
         if (anyDirty(self.root, .measure)) {
             _ = self.root.measure(.{ .w = area.w, .h = area.h }, self.ctx);
             clearDirty(self.root, .measure);
@@ -122,4 +200,112 @@ test "Scheduler: paints when dirty, skips an idle frame, repaints on a real chan
     try testing.expect(sched.frame(&s, area));
     try testing.expect(std.mem.eql(u8, s.at(0, 0).glyph(), "b"));
     try testing.expect(!sched.frame(&s, area)); // and idle again afterwards
+}
+
+// ── damage accumulator ──────────────────────────────────────────────────────────────────────────
+
+/// Three labels in a panel, laid out and with every dirty flag cleared by a first frame.
+const DamageRig = struct {
+    a: TextBlock = TextBlock.init("aaaa"),
+    b: TextBlock = TextBlock.init("bbbb"),
+    c: TextBlock = TextBlock.init("cccc"),
+    kids: [3]*Control = undefined,
+    panel: StackPanel = undefined,
+    sched: Scheduler = undefined,
+    const area = Rect{ .x = 0, .y = 0, .w = 20, .h = 6 };
+
+    fn init(self: *DamageRig) void {
+        self.a = TextBlock.init("aaaa");
+        self.b = TextBlock.init("bbbb");
+        self.c = TextBlock.init("cccc");
+        self.kids = .{ &self.a.control, &self.b.control, &self.c.control };
+        self.panel = StackPanel.init(&self.kids);
+        self.sched = Scheduler.init(&self.panel.control);
+        _ = self.sched.frameLayout(area);
+    }
+};
+
+test "Damage: the rects of the controls invalidated since the last frame are unioned, and the next frame starts clean" {
+    var r: DamageRig = undefined;
+    r.init();
+    try testing.expect(r.sched.damage.full); // the first frame laid everything out
+    try testing.expect(!r.sched.frameLayout(DamageRig.area)); // idle: nothing to read
+
+    r.a.control.invalidate(.visual);
+    r.c.control.invalidate(.visual);
+    try testing.expect(r.sched.frameLayout(DamageRig.area));
+    const d = r.sched.damage;
+    try testing.expect(!d.full);
+    const ra = r.a.control.rect;
+    const rc = r.c.control.rect;
+    try testing.expect(rc.y > ra.y + ra.h - 1); // two distinct rects with the middle one between them
+    try testing.expectEqual(ra.y, d.rect.y);
+    try testing.expectEqual(rc.y + rc.h, d.rect.y + d.rect.h);
+    try testing.expectEqual(@min(ra.x, rc.x), d.rect.x);
+    try testing.expectEqual(@max(ra.x + ra.w, rc.x + rc.w), d.rect.x + d.rect.w);
+
+    // The next frame is not the union of both: it holds only what was invalidated since.
+    r.b.control.invalidate(.visual);
+    try testing.expect(r.sched.frameLayout(DamageRig.area));
+    try testing.expect(!r.sched.damage.full);
+    try testing.expectEqual(r.b.control.rect, r.sched.damage.rect);
+}
+
+test "Damage: a measure or arrange invalidation, however small, damages everything" {
+    var r: DamageRig = undefined;
+    r.init();
+    _ = r.sched.frameLayout(DamageRig.area);
+    r.b.control.invalidate(.measure);
+    try testing.expect(r.sched.frameLayout(DamageRig.area));
+    try testing.expect(r.sched.damage.full);
+    r.b.control.invalidate(.arrange);
+    try testing.expect(r.sched.frameLayout(DamageRig.area));
+    try testing.expect(r.sched.damage.full);
+    // And a visual-only frame after them is partial again.
+    r.b.control.invalidate(.visual);
+    try testing.expect(r.sched.frameLayout(DamageRig.area));
+    try testing.expect(!r.sched.damage.full);
+}
+
+test "Damage: a dirty control no marked child explains is damaged as a whole (a child its parent hides)" {
+    var r: DamageRig = undefined;
+    r.init();
+    _ = r.sched.frameLayout(DamageRig.area);
+    // What an embedded composite's hidden child leaves: the parent dirty by bubbling, no mark anywhere
+    // `children()` reaches.
+    r.panel.control.needs_render = true;
+    try testing.expect(r.sched.frameLayout(DamageRig.area));
+    try testing.expect(!r.sched.damage.full);
+    try testing.expectEqual(r.panel.control.rect, r.sched.damage.rect);
+}
+
+test "Damage: a control that draws its own subtree is damaged whole when a descendant is" {
+    const sv_mod = controls.ScrollViewer;
+    var inner = TextBlock.init("inside");
+    var kids = [_]*Control{&inner.control};
+    var content = StackPanel.init(&kids);
+    var sv = sv_mod.init(testing.allocator, &content.control);
+    defer sv.deinit();
+    var sched = Scheduler.init(&sv.control);
+    const area = Rect{ .x = 0, .y = 0, .w = 20, .h = 6 };
+    _ = sched.frameLayout(area);
+    inner.control.invalidate(.visual);
+    try testing.expect(sched.frameLayout(area));
+    try testing.expect(!sched.damage.full);
+    // The descendant's own rect is not where the viewer shows it: the viewer's rect is the damage.
+    try testing.expectEqual(sv.control.rect, sched.damage.rect);
+}
+
+test "Damage: add unions, an empty rect adds nothing, within clips to the bounds" {
+    var d = Damage{};
+    try testing.expect(d.isEmpty());
+    d.add(.{ .x = 10, .y = 10, .w = 0, .h = 5 });
+    try testing.expect(d.isEmpty());
+    d.add(.{ .x = 10, .y = 10, .w = 5, .h = 5 });
+    d.add(.{ .x = 30, .y = 2, .w = 4, .h = 4 });
+    try testing.expectEqual(Rect{ .x = 10, .y = 2, .w = 24, .h = 13 }, d.rect);
+    try testing.expectEqual(Rect{ .x = 10, .y = 2, .w = 10, .h = 13 }, d.within(.{ .w = 20, .h = 20 }));
+    try testing.expectEqual(Rect{}, d.within(.{ .x = 100, .y = 100, .w = 5, .h = 5 }));
+    d.full = true;
+    try testing.expectEqual(Rect{ .w = 20, .h = 20 }, d.within(.{ .w = 20, .h = 20 }));
 }

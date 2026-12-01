@@ -94,6 +94,9 @@ pub const PixelSession = struct {
     /// Which recipient consumed each held key's `down` (the pairing table).
     keys: key_edges.KeyEdges = .{},
     force: bool = true,
+    /// The surface pixels the last painted frame wrote: the whole surface, or the damaged rect snapped
+    /// outward to the cell grid. Empty (`w == 0`) when the painted frame changed nothing that shows.
+    painted: ps_mod.PixelRect = .{},
 
     pub fn init(alloc: std.mem.Allocator, root: *Control, cfg: Config) !*PixelSession {
         const self = try alloc.create(PixelSession);
@@ -220,6 +223,21 @@ pub const PixelSession = struct {
         return self.buf;
     }
 
+    /// The region the last `frame` that returned `painted` rewrote, in surface pixels; every pixel outside
+    /// it is as the frame before left it. A host that presents a partial region (a canvas
+    /// `putImageData` dirty rect, a window's invalid rect) presents this; one that presents the whole
+    /// buffer may ignore it. It is the whole surface after a resize, a look or policy switch, a tree or
+    /// overlay change, any layout pass, and always in the cell look.
+    pub fn damage(self: *const PixelSession) ps_mod.PixelRect {
+        return self.painted;
+    }
+
+    /// Force the next `frame` to repaint the whole surface. For a program that changed what a control
+    /// shows without invalidating it, which a clipped repaint would otherwise leave stale.
+    pub fn repaintAll(self: *PixelSession) void {
+        self.force = true;
+    }
+
     /// One frame: the app's tick, the quit check, the gate, the paint. `now` is the host's monotonic
     /// frame time, handed to the tick.
     pub fn frame(self: *PixelSession, now: core.Instant) FrameResult {
@@ -229,8 +247,14 @@ pub const PixelSession = struct {
         if (!self.gate.begin(self.area(), self.force)) return .idle;
         self.force = false;
         switch (self.look) {
-            .native => self.paintNative(),
-            .cell => self.paintCell(),
+            .native => {
+                self.painted = self.snapToCells(self.gate.sched.damage.within(self.area()));
+                self.paintNative();
+            },
+            .cell => {
+                self.painted = .{ .w = self.w, .h = self.h };
+                self.paintCell();
+            },
         }
         return .painted;
     }
@@ -371,18 +395,48 @@ pub const PixelSession = struct {
         };
     }
 
+    /// A pixel-arranged rect widened outward to whole cells and cut to the surface. The cell adapter
+    /// emits whole cells, so a clip that cuts one would let a flush write outside it.
+    fn snapToCells(self: *const PixelSession, r: core.Rect) ps_mod.PixelRect {
+        if (r.w == 0 or r.h == 0) return .{};
+        const c = self.cellSize();
+        const x0 = @as(u32, r.x) / c.w * c.w;
+        const y0 = @as(u32, r.y) / c.h * c.h;
+        const x1 = @min((@as(u32, r.x) + r.w + c.w - 1) / c.w * c.w, self.w);
+        const y1 = @min((@as(u32, r.y) + r.h + c.h - 1) / c.h * c.h, self.h);
+        if (x0 >= x1 or y0 >= y1) return .{};
+        return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
+    }
+
     fn paintNative(self: *PixelSession) void {
+        if (self.painted.w == 0 or self.painted.h == 0) return; // nothing that shows changed
+        const whole = ps_mod.PixelRect{ .w = self.w, .h = self.h };
+        if (self.paintRegion(self.painted)) return;
+        // A draw the clip cannot cut (an atlas run starting before it) was skipped: the region is missing
+        // ink, so the whole surface is repainted instead.
+        self.painted = whole;
+        _ = self.paintRegion(whole);
+    }
+
+    /// Clear `region` to the theme background and paint the tree and the overlay entries into it; pixels
+    /// outside it are not touched. False when a draw could not be cut to it (`PixelSurface.clip_unsafe`).
+    fn paintRegion(self: *PixelSession, region: ps_mod.PixelRect) bool {
         var ps = self.surface();
-        // Clear to the theme background first: a native paint draws only the widgets, so any pixel no
-        // node paints would otherwise keep the previous frame.
-        @memset(ps.pixels, self.ptheme.bg);
+        // A native paint draws only the widgets, so any pixel no node paints would otherwise keep the
+        // previous frame.
+        var y = region.y;
+        while (y < region.y + region.h) : (y += 1) {
+            const row = @as(usize, y) * self.w;
+            @memset(self.buf[row + region.x ..][0..region.w], self.ptheme.bg);
+        }
         var adapter = ps_mod.CellAdapter{ .ps = &ps, .surface = self.cells.? };
-        ps_mod.paintSurface(self.root, &ps, &self.theme, &adapter);
+        ps_mod.paintSurfaceClipped(self.root, &ps, &self.theme, &adapter, region);
         if (self.cfg.overlay) |layer| {
             // An entry may be pushed between frames; the opt-in is idempotent.
             for (layer.entries[0..layer.count]) |e| core.setNativePaintAll(e.control);
-            layer.paintPixels(&ps, &self.theme, &adapter, self.gate.sched.ctx);
+            layer.paintPixelsClipped(&ps, &self.theme, &adapter, self.gate.sched.ctx, region);
         }
+        return !ps.clip_unsafe;
     }
 
     fn paintCell(self: *PixelSession) void {
@@ -878,4 +932,308 @@ test "routeLoopKey: a scalar above U+00FF reaches a focused TextInput; an unmode
     try testing.expectEqualStrings("\xE3\x81\x82", ti.slice());
     try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, 0x20AC, false));
     try testing.expectEqualStrings("\xE3\x81\x82\xE2\x82\xAC", ti.slice());
+}
+
+// ── damage-clipped repaint ──────────────────────────────────────────────────────────────────────
+
+/// A panel of a button, a bound-pixel `Image`, a label and a second button, a focus ring over the two
+/// buttons and an overlay layer: one tree twice (clipped and reference) to compare, step by step.
+const Rig = struct {
+    const img_w = 80;
+    const img_h = 60;
+    btn: Button = undefined,
+    img: controls.Image = undefined,
+    tb: TextBlock = undefined,
+    btn2: Button = undefined,
+    kids: [4]*Control = undefined,
+    panel: StackPanel = undefined,
+    items: [2]*Control = undefined,
+    ring: FocusRing = undefined,
+    layer: OverlayLayer = .{},
+    pop: Button = undefined,
+    pix: [img_w * img_h]u32 = undefined,
+    sess: *PixelSession = undefined,
+
+    fn init(self: *Rig, atlas: ?*const ps_mod.GlyphAtlas) !void {
+        self.btn = Button.init("One", &.{});
+        self.img = controls.Image.initSized("screen", img_w, img_h);
+        self.tb = TextBlock.init("label");
+        self.btn2 = Button.init("Two", &.{});
+        self.pop = Button.init("POP", &.{});
+        self.layer = .{};
+        self.kids = .{ &self.btn.control, &self.img.control, &self.tb.control, &self.btn2.control };
+        self.panel = StackPanel.init(&self.kids);
+        self.items = .{ &self.btn.control, &self.btn2.control };
+        self.ring = FocusRing.init(&self.items);
+        for (&self.pix, 0..) |*p, i| p.* = @as(u32, @truncate(i)) *% 0x010203;
+        self.img.bindPixels(img_w, img_h, &self.pix);
+        self.sess = try PixelSession.init(testing.allocator, &self.panel.control, .{ .ring = &self.ring, .overlay = &self.layer, .atlas = atlas });
+        try self.sess.resize(320, 240, 0);
+    }
+
+    fn deinit(self: *Rig) void {
+        self.sess.deinit();
+    }
+
+    fn center(c: *const Control) PixelSession.Point {
+        return .{ .x = c.rect.x + c.rect.w / 2, .y = c.rect.y + c.rect.h / 2 };
+    }
+};
+
+const Step = enum { image_frame, hover_btn, hover_img, hover_leave, focus_btn2, blur_host, label_longer, popup_open, popup_close, popup_hover };
+
+fn apply(r: *Rig, step: Step, n: u32) void {
+    switch (step) {
+        .image_frame => {
+            for (&r.pix, 0..) |*p, i| p.* = @as(u32, @truncate(i)) *% 0x010203 +% n *% 0x070707;
+            r.img.control.invalidate(.visual);
+        },
+        .hover_btn => _ = r.sess.pointer(.{ .move = Rig.center(&r.btn.control) }),
+        .hover_img => _ = r.sess.pointer(.{ .move = Rig.center(&r.img.control) }),
+        .hover_leave => _ = r.sess.pointer(.leave),
+        .focus_btn2 => _ = r.ring.focus(&r.btn2.control),
+        .blur_host => r.sess.hostFocus(n % 2 == 0),
+        .label_longer => {
+            r.tb.text = if (n % 2 == 0) "label" else "a much longer label than before";
+            r.tb.control.invalidate(.measure);
+        },
+        .popup_open => _ = r.layer.push(&r.pop.control, .{ .x = r.img.control.rect.x + 20, .y = r.img.control.rect.y + 10, .w = 64, .h = 32 }, null) catch unreachable,
+        .popup_close => _ = r.layer.remove(&r.pop.control),
+        .popup_hover => _ = r.sess.pointer(.{ .move = .{ .x = r.img.control.rect.x + 30, .y = r.img.control.rect.y + 20 } }),
+    }
+}
+
+/// Run `steps` on a clipped session and on one forced to repaint whole after every step: the pixels must
+/// match after each, whatever the clipped one decided to skip.
+fn expectSameAsFull(steps: []const Step, atlas: ?*const ps_mod.GlyphAtlas) !void {
+    var a: Rig = undefined;
+    var b: Rig = undefined;
+    try a.init(atlas);
+    defer a.deinit();
+    try b.init(atlas);
+    defer b.deinit();
+    var t: u64 = 0;
+    _ = a.sess.frame(core.Instant.fromMicros(t));
+    _ = b.sess.frame(core.Instant.fromMicros(t));
+    try testing.expectEqualSlices(u32, b.sess.pixels(), a.sess.pixels());
+    for (steps, 0..) |s, i| {
+        t += 1;
+        apply(&a, s, @intCast(i));
+        apply(&b, s, @intCast(i));
+        _ = a.sess.frame(core.Instant.fromMicros(t));
+        b.sess.repaintAll();
+        _ = b.sess.frame(core.Instant.fromMicros(t));
+        testing.expectEqualSlices(u32, b.sess.pixels(), a.sess.pixels()) catch |e| {
+            std.debug.print("stale pixels after step {d} ({s})\n", .{ i, @tagName(s) });
+            return e;
+        };
+    }
+}
+
+test "damage: an Image-only invalidation repaints just the Image's cells and equals a full repaint" {
+    var a: Rig = undefined;
+    try a.init(null);
+    defer a.deinit();
+    try testing.expectEqual(PixelSession.FrameResult.painted, a.sess.frame(core.Instant.fromMicros(0)));
+    const first = a.sess.damage();
+    try testing.expectEqual(@as(u32, 320), first.w); // a first frame is the whole surface
+    try testing.expectEqual(@as(u32, 240), first.h);
+    apply(&a, .image_frame, 1);
+    try testing.expectEqual(PixelSession.FrameResult.painted, a.sess.frame(core.Instant.fromMicros(1)));
+    const d = a.sess.damage();
+    const r = a.img.control.rect;
+    const cs = a.sess.cellSize();
+    // Covers the image, is cell aligned, and is nothing like the surface.
+    try testing.expect(d.x <= r.x and d.y <= r.y and d.x + d.w >= r.x + r.w and d.y + d.h >= r.y + r.h);
+    try testing.expect(d.x % cs.w == 0 and d.y % cs.h == 0);
+    try testing.expect(d.x + d.w - (r.x + r.w) < cs.w and d.y + d.h - (r.y + r.h) < cs.h);
+    try testing.expect(d.w * d.h < 320 * 240 / 2);
+    try expectSameAsFull(&.{ .image_frame, .image_frame, .image_frame }, null);
+}
+
+const all_steps = [_]Step{
+    .hover_btn,   .hover_img,    .hover_leave,  .focus_btn2,   .blur_host,
+    .blur_host,   .label_longer, .image_frame,  .label_longer, .image_frame,
+    .popup_open,  .image_frame,  .popup_hover,  .hover_leave,  .image_frame,
+    .popup_close, .image_frame,  .hover_btn,    .popup_open,   .popup_close,
+};
+
+test "damage: hover, focus, host focus, a label change and the overlay open and close never leave stale pixels" {
+    try expectSameAsFull(&all_steps, null);
+}
+
+test "damage: an atlas run that starts before the clip falls back to a whole repaint, never missing ink" {
+    const atlas = &@import("glyph_atlas.zig").test_atlas;
+    const Tree = struct {
+        spacer: controls.Image = controls.Image.initSized("s", 4, 5),
+        label: TextBlock = TextBlock.init("iWiW"),
+        live: controls.Image = controls.Image.initSized("v", 40, 20),
+        pix_s: [4 * 5]u32 = .{0x00112233} ** 20,
+        pix_l: [40 * 20]u32 = .{0x00445566} ** 800,
+        kids: [3]*Control = undefined,
+        panel: StackPanel = undefined,
+        sess: *PixelSession = undefined,
+        fn init(self: *@This()) !void {
+            self.* = .{};
+            self.spacer.bindPixels(4, 5, &self.pix_s); // a placeholder Image measures text through a null context
+            self.live.bindPixels(40, 20, &self.pix_l);
+            self.kids = .{ &self.spacer.control, &self.label.control, &self.live.control };
+            self.panel = StackPanel.init(&self.kids);
+            self.sess = try PixelSession.init(testing.allocator, &self.panel.control, .{ .atlas = atlas });
+            try self.sess.resize(64, 48, 0);
+        }
+    };
+    var a: Tree = undefined;
+    var b: Tree = undefined;
+    try a.init();
+    defer a.sess.deinit();
+    try b.init();
+    defer b.sess.deinit();
+    _ = a.sess.frame(core.Instant.fromMicros(0));
+    _ = b.sess.frame(core.Instant.fromMicros(0));
+    // The label sits across a cell boundary, so the live view's snapped clip begins inside its text line.
+    const cs = a.sess.cellSize();
+    try testing.expect(a.label.control.rect.y % cs.h != 0);
+    try testing.expect(a.live.control.rect.y > a.label.control.rect.y);
+    a.live.control.invalidate(.visual);
+    b.live.control.invalidate(.visual);
+    _ = a.sess.frame(core.Instant.fromMicros(1));
+    b.sess.repaintAll();
+    _ = b.sess.frame(core.Instant.fromMicros(1));
+    try testing.expectEqualSlices(u32, b.sess.pixels(), a.sess.pixels());
+    try testing.expectEqual(@as(u32, 48), a.sess.damage().h); // widened to the whole surface by the fallback
+    try testing.expectEqual(@as(u32, 64), a.sess.damage().w);
+}
+
+test "damage: a clipped paint equals the full paint inside the clip and leaves every pixel outside it alone" {
+    var a: Rig = undefined;
+    try a.init(null);
+    defer a.deinit();
+    _ = a.sess.frame(core.Instant.fromMicros(0));
+    const s = a.sess;
+    const full = try testing.allocator.dupe(u32, s.pixels());
+    defer testing.allocator.free(full);
+    // A clip that cuts the image, the label and a button: cell aligned, not the whole surface.
+    const clip = ps_mod.PixelRect{ .x = 16, .y = 32, .w = 96, .h = 112 };
+    const sentinel: u32 = 0x00A5A5A5;
+    @memset(s.buf, sentinel);
+    var y = clip.y;
+    while (y < clip.y + clip.h) : (y += 1) @memset(s.buf[y * s.w + clip.x ..][0..clip.w], s.ptheme.bg);
+    var ps = s.surface();
+    var adapter = ps_mod.CellAdapter{ .ps = &ps, .surface = s.cells.? };
+    ps_mod.paintSurfaceClipped(s.root, &ps, &s.theme, &adapter, clip);
+    var inside_ink = false;
+    for (s.pixels(), 0..) |px, i| {
+        const x: u32 = @intCast(i % s.w);
+        const yy: u32 = @intCast(i / s.w);
+        if (clip.contains(x, yy)) {
+            try testing.expectEqual(full[i], px);
+            if (px != s.ptheme.bg) inside_ink = true;
+        } else try testing.expectEqual(sentinel, px);
+    }
+    try testing.expect(inside_ink);
+}
+
+test "damage: a resize, a look switch, a layout change and an overlay change each damage the whole surface" {
+    var a: Rig = undefined;
+    try a.init(null);
+    defer a.deinit();
+    _ = a.sess.frame(core.Instant.fromMicros(0));
+    apply(&a, .image_frame, 1);
+    _ = a.sess.frame(core.Instant.fromMicros(1));
+    try testing.expect(a.sess.damage().h < 240);
+    // Layout change: the label grows.
+    apply(&a, .label_longer, 1);
+    _ = a.sess.frame(core.Instant.fromMicros(2));
+    try testing.expectEqual(@as(u32, 320), a.sess.damage().w);
+    try testing.expectEqual(@as(u32, 240), a.sess.damage().h);
+    apply(&a, .image_frame, 2);
+    _ = a.sess.frame(core.Instant.fromMicros(3));
+    try testing.expect(a.sess.damage().h < 240);
+    // Resize.
+    try a.sess.resize(200, 160, 0);
+    _ = a.sess.frame(core.Instant.fromMicros(4));
+    try testing.expectEqual(@as(u32, 200), a.sess.damage().w);
+    try testing.expectEqual(@as(u32, 160), a.sess.damage().h);
+    apply(&a, .image_frame, 3);
+    _ = a.sess.frame(core.Instant.fromMicros(5));
+    try testing.expect(a.sess.damage().h < 160);
+    // Look switch.
+    a.sess.setPolicy(.{ .override = .cell });
+    _ = a.sess.frame(core.Instant.fromMicros(6));
+    try testing.expectEqual(@as(u32, 200), a.sess.damage().w);
+    // The cell look is whole-surface every frame.
+    a.img.control.invalidate(.visual);
+    _ = a.sess.frame(core.Instant.fromMicros(7));
+    try testing.expectEqual(@as(u32, 200), a.sess.damage().w);
+    try testing.expectEqual(@as(u32, 160), a.sess.damage().h);
+    // An overlay change: the entry sits over the image, whose damage alone would not cover it.
+    a.sess.setPolicy(.{});
+    _ = a.sess.frame(core.Instant.fromMicros(8));
+    apply(&a, .popup_open, 0);
+    _ = a.sess.frame(core.Instant.fromMicros(9));
+    try testing.expectEqual(@as(u32, 200), a.sess.damage().w);
+}
+
+test "damage: scrolling and a repaint of a control inside a scroll viewer match a full repaint" {
+    const Sv = struct {
+        labels: [14]TextBlock = undefined,
+        kids: [14]*Control = undefined,
+        content: StackPanel = undefined,
+        sv: controls.ScrollViewer = undefined,
+        img: controls.Image = undefined,
+        top: [2]*Control = undefined,
+        root: StackPanel = undefined,
+        sess: *PixelSession = undefined,
+        fn init(self: *@This()) !void {
+            for (&self.labels, 0..) |*l, i| {
+                l.* = TextBlock.init(if (i % 2 == 0) "even row of text" else "odd row of more text");
+                self.kids[i] = &l.control;
+            }
+            self.content = StackPanel.init(&self.kids);
+            self.sv = controls.ScrollViewer.init(testing.allocator, &self.content.control);
+            self.img = controls.Image.initSized("x", 8, 8);
+            self.top = .{ &self.img.control, &self.sv.control };
+            self.root = StackPanel.init(&self.top);
+            self.sess = try PixelSession.init(testing.allocator, &self.root.control, .{});
+            try self.sess.resize(200, 120, 0);
+        }
+        fn deinit(self: *@This()) void {
+            self.sess.deinit();
+            self.sv.deinit();
+        }
+    };
+    var a: Sv = undefined;
+    var b: Sv = undefined;
+    try a.init();
+    defer a.deinit();
+    try b.init();
+    defer b.deinit();
+    _ = a.sess.frame(core.Instant.fromMicros(0));
+    _ = b.sess.frame(core.Instant.fromMicros(0));
+    try testing.expectEqualSlices(u32, b.sess.pixels(), a.sess.pixels());
+    var t: u64 = 0;
+    const scrolls = [_]u16{ 7, 16, 23, 40, 0, 31 };
+    for (scrolls) |sy| {
+        t += 1;
+        inline for (.{ &a, &b }) |r| {
+            r.sv.setScroll(0, sy);
+            r.labels[3].control.invalidate(.visual);
+        }
+        _ = a.sess.frame(core.Instant.fromMicros(t));
+        b.sess.repaintAll();
+        _ = b.sess.frame(core.Instant.fromMicros(t));
+        try testing.expectEqualSlices(u32, b.sess.pixels(), a.sess.pixels());
+        // A lone repaint of a label in the viewer: the viewer's rect, never the label's unscrolled rect.
+        t += 1;
+        inline for (.{ &a, &b }) |r| {
+            // Same width, different ink: a visual change that needs no relayout.
+            r.labels[5].text = if (sy % 2 == 0) "even row of text" else "EVEN ROW OF TEXT";
+            r.labels[5].control.invalidate(.visual);
+        }
+        _ = a.sess.frame(core.Instant.fromMicros(t));
+        b.sess.repaintAll();
+        _ = b.sess.frame(core.Instant.fromMicros(t));
+        try testing.expectEqualSlices(u32, b.sess.pixels(), a.sess.pixels());
+    }
 }

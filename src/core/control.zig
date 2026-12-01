@@ -288,6 +288,10 @@ pub const Control = struct {
     needs_measure: bool = true,
     needs_arrange: bool = true,
     needs_render: bool = true,
+    /// Set by `invalidate(.visual)` on the invalidated control ITSELF and never on the spine above it
+    /// (`needs_render` bubbles; this does not), so the scheduler can tell which rects changed. A damage
+    /// consumer reads and clears it (`Scheduler.frameLayout`); nothing else may.
+    damaged: bool = false,
     // ── per-subtree incremental-measure memo ──────────────────────────────────────────────────────
     // `measure` caches each node's last measured inputs so a CLEAN subtree (not measure-dirty,
     // measured against the SAME avail + ctx) is returned from cache instead of re-walked every
@@ -580,6 +584,7 @@ pub const Control = struct {
             },
             .visual => {
                 self.needs_render = true;
+                self.damaged = true;
                 // Propagate UP the spine (mirrors `.measure`/`.arrange`, 01KZZ6HWJ): a `children()`-hiding
                 // composite (Repl's embedded Console — "not a separate tree node") has NO downward path from
                 // its root to the dirtied child, so `subtreeNeedsRender`'s walk (win32.zig's owner-draw sync)

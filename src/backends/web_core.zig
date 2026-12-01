@@ -17,13 +17,14 @@ const KeyAction = prism.KeyAction;
 const ps = prism.pixel_surface;
 
 /// Bumped when an export's signature or meaning changes; the page checks it before driving.
-pub const abi_version: u32 = 1;
+/// 2: `damage` (the rect a painted frame rewrote); a page that presents it may skip the rest of the frame.
+pub const abi_version: u32 = 2;
 
 /// Bytes the page may stage for `text` (committed UTF-8).
 pub const text_cap = 4096;
 
 pub const FrameFlags = packed struct(u32) {
-    /// The RGBA buffer holds a new frame: present it.
+    /// The RGBA buffer holds a new frame: present it, or just the `damage` rect of it.
     painted: bool = false,
     /// The program asked to end: frames stop and the page is told.
     quit: bool = false,
@@ -158,7 +159,8 @@ pub const WebApp = struct {
     }
 
     /// One display frame. `now_ms` is the page's frame timestamp (`requestAnimationFrame`), the tick's
-    /// `Instant`. Converts the painted surface (`0x00RRGGBB`) to RGBA bytes only on a painted frame.
+    /// `Instant`. Converts the damaged part of the painted surface (`0x00RRGGBB`) to RGBA bytes, only on a
+    /// painted frame; the rest of the buffer already holds the previous frame's.
     pub fn frame(self: *WebApp, now_ms: f64) FrameFlags {
         if (!self.enter("frame")) return .{};
         defer self.leave();
@@ -180,14 +182,29 @@ pub const WebApp = struct {
         // `tools/web-bench.mjs` times a build without the conversion: its root declares this to skip it.
         if (comptime @hasDecl(@import("root"), "prism_web_bench_stub_rgba") and @import("root").prism_web_bench_stub_rgba) return;
         const src = self.session.pixels();
-        const n = @min(src.len, self.rgba.len / 4);
-        for (src[0..n], 0..) |px, i| {
-            const o = self.rgba[i * 4 ..][0..4];
-            o[0] = @truncate(px >> 16);
-            o[1] = @truncate(px >> 8);
-            o[2] = @truncate(px);
-            o[3] = 0xFF;
+        const d = self.session.damage();
+        // The session's surface and this buffer are resized together; a mismatch converts nothing.
+        if (d.w == 0 or d.h == 0 or src.len != self.rgba.len / 4 or self.session.w != self.w) return;
+        const stride: usize = self.w;
+        var y: usize = d.y;
+        while (y < d.y + d.h) : (y += 1) {
+            const row = y * stride;
+            for (src[row + d.x ..][0..d.w], row + d.x..) |px, i| {
+                const o = self.rgba[i * 4 ..][0..4];
+                o[0] = @truncate(px >> 16);
+                o[1] = @truncate(px >> 8);
+                o[2] = @truncate(px);
+                o[3] = 0xFF;
+            }
         }
+    }
+
+    /// The rect the last painted frame rewrote in the present buffer, in surface pixels; the whole surface
+    /// after a resize, a layout change, an overlay change or a look switch. Zero-sized when that frame
+    /// changed nothing that shows. Valid until the next `frame`.
+    pub fn damage(self: *const WebApp) Anchor {
+        const d = self.session.damage();
+        return .{ .x = clamp16(d.x), .y = clamp16(d.y), .w = clamp16(d.w), .h = clamp16(d.h) };
     }
 
     pub fn pixels(self: *const WebApp) PixelView {
@@ -598,4 +615,50 @@ test "semantic: the wire bytes decode and name the tree" {
     const bytes = fx.app.semantic();
     try testing.expect(bytes.len > 2);
     try testing.expect(prism.streamWellFormed(bytes));
+}
+
+test "damage: only the damaged rect is converted, and after hover, focus and Image frames the buffer is the whole surface's conversion" {
+    var fx: Fixture = undefined;
+    try fx.setup(.{});
+    defer fx.deinit();
+    const app = fx.app;
+    try testing.expect(app.frame(0).painted);
+    try testing.expectEqual(Anchor{ .w = 160, .h = 120 }, app.damage()); // a first frame is the whole surface
+    const Check = struct {
+        fn full(a: *WebApp) !void {
+            const src = a.session.pixels();
+            for (src, 0..) |px, i| {
+                const o = a.rgba[i * 4 ..][0..4];
+                try testing.expectEqualSlices(u8, &.{ @truncate(px >> 16), @truncate(px >> 8), @truncate(px), 0xFF }, o);
+            }
+        }
+    };
+    try Check.full(app);
+
+    // A repaint of the Image alone: poison a byte outside the damage and one inside, then frame.
+    fx.img.control.invalidate(.visual);
+    app.rgba[0] = 0x5A; // pixel (0,0): the text input's, outside any Image damage
+    try testing.expect(app.frame(1).painted);
+    const d = app.damage();
+    try testing.expect(d.w > 0 and d.h > 0 and d.h < 120);
+    const img = fx.img.control.rect;
+    try testing.expect(d.x <= img.x and d.y <= img.y and d.x + d.w >= img.x + img.w and d.y + d.h >= img.y + img.h);
+    try testing.expectEqual(@as(u8, 0x5A), app.rgba[0]); // not converted: outside the damage
+    app.rgba[0] = 0xFF & @as(u8, @truncate(app.session.pixels()[0] >> 16)); // restore what the full conversion holds
+
+    // Hover and focus transitions, then compare the whole buffer with a full conversion.
+    _ = app.pointer(.move, 10, 10);
+    _ = app.frame(2);
+    try Check.full(app);
+    _ = app.pointer(.move, 10, 100);
+    _ = app.frame(3);
+    try Check.full(app);
+    fx.img.control.invalidate(.visual);
+    _ = app.frame(4);
+    try Check.full(app);
+    _ = app.pointer(.leave, 0, 0);
+    _ = app.frame(5);
+    try Check.full(app);
+    // An idle frame reports nothing painted and leaves the damage as it was.
+    try testing.expect(!app.frame(6).painted);
 }
