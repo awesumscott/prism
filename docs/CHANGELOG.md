@@ -10,6 +10,15 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-11-30
 
+- **`Image` shows an app-owned pixel buffer** (01M8QEP4A). `Image.bindPixels(comptime w, comptime h,
+  *const [w*h]u32)` makes a mis-sized buffer a compile error (zero extent is a `@compileError`);
+  `bindPixelSlice` returns `error.BadGeometry`; `clearPixels` restores the placeholder. Pixel paint
+  fills the theme background and blits via the new `PixelPainter.blitScaled` (nearest, painter clip,
+  `origin_y`) at the largest integer scale that fits, centred; pixel measure asks for the source extent
+  clamped to avail. Cell and semantic faces unchanged. Repaint is the caller's `invalidate(.visual)`.
+  `zig build probe-image-bind` (part of `test`) compiles `probes/*.zig` expecting the two misuse
+  diagnostics and the positive form. README control list updated.
+
 - **`FrameGate` + `PixelSession`: one stepped pixel host core** (01M8QEP49). `FrameGate` (`scheduling/
   frame_gate.zig`, `prism.FrameGate`) is the frame half every loop shares: `begin(bounds, force)` publishes
   the surface as the overlay's bounds, folds an overlay change or a forced repaint into `invalidateAll`,

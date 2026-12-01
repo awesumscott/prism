@@ -25,7 +25,7 @@ reactivity/   signal — explicit-deps Signal(T)
 text/         unicode — grapheme segmentation + display width (regen via tools/gen-unicode.py) · cp437 (VGA-text encoding)
 render/       draw (paint) · compositor (ANSI diff) · vga_text (CP437 text-mode) · framebuffer (cell→pixels)
 controls/     leaves — text_block · button · checkbox · list · text_input · progress_bar · radio_button ·
-                combo_box · slider · numeric_up_down · separator · image · scroll_bar; composites —
+                combo_box · slider · numeric_up_down · separator · image (alt-text box; an app-owned pixel buffer in pixel hosts) · scroll_bar; composites —
                 group_box · tab_control · scroll_viewer · expander · tool_bar · tree_view · table_view ·
                 status_bar; value APIs — message_box · menu  (a neutral concept + per-backend mapping each)
   panels/       stack_panel · grid · canvas · dock_panel · wrap_panel · uniform_grid   …layout containers

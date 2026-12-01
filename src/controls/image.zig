@@ -5,8 +5,10 @@
 //! text (or a ▦ symbol if `alt` is empty). Theme: `border` color for the box frame, `fg` for the
 //! interior text.
 //!
-//! A pixel-Surface backend would later draw actual pixel data here — this is the cell-projection
-//! face. role = `.region`. Not focusable. No native widget mapping (`widget = null`).
+//! **Pixels**: an optional borrowed source (`bindPixels` / `bindPixelSlice`: `0x00RRGGBB` words, the
+//! surface's own format) is shown by the pixel paint at the largest integer scale that fits, centred
+//! (`PixelPainter.blitScaled`). A cell cannot show a pixel, so the cell face stays this box. A new frame
+//! written into the bound buffer is the caller's `control.invalidate(.visual)`. role = `.region`. Not focusable. No native widget mapping (`widget = null`).
 //!
 //! **Alt text**: carried on the semantic face (`name` field) so an agent / AT can read it.
 
@@ -34,6 +36,10 @@ pub const Image = struct {
     alt: []const u8 = "",
     /// Per-instance foreground override for the interior marker. `.default` ⇒ theme fg.
     fg: Color = .default,
+    /// Borrowed pixel source (`0x00RRGGBB`, row-major, `src_w * src_h` words); empty ⇒ the placeholder.
+    src_pixels: []const u32 = &.{},
+    src_w: u16 = 0,
+    src_h: u16 = 0,
 
     const vtable = Control.VTable{
         .measure = measureFn,
@@ -62,8 +68,44 @@ pub const Image = struct {
         };
     }
 
+    /// Show the app-owned `w` x `h` buffer. The extent is comptime so a mis-sized buffer is a compile error.
+    /// The buffer is borrowed: it must outlive the binding. Invalidates `.measure`; a new frame written into
+    /// the same buffer is the caller's `control.invalidate(.visual)`.
+    pub fn bindPixels(self: *Image, comptime w: u16, comptime h: u16, buf: *const [@as(usize, w) * h]u32) void {
+        if (w == 0 or h == 0) @compileError("Image.bindPixels: zero extent");
+        self.src_pixels = buf;
+        self.src_w = w;
+        self.src_h = h;
+        self.control.invalidate(.measure);
+    }
+
+    /// Runtime form of `bindPixels`: rejects a zero extent or `buf.len < w * h`, leaving the previous source.
+    pub fn bindPixelSlice(self: *Image, w: u16, h: u16, buf: []const u32) error{BadGeometry}!void {
+        if (w == 0 or h == 0) return error.BadGeometry;
+        const n = @as(usize, w) * h;
+        if (buf.len < n) return error.BadGeometry;
+        self.src_pixels = buf[0..n];
+        self.src_w = w;
+        self.src_h = h;
+        self.control.invalidate(.measure);
+    }
+
+    /// Drop the pixel source; the control returns to the placeholder. Invalidates `.measure`.
+    pub fn clearPixels(self: *Image) void {
+        self.src_pixels = &.{};
+        self.src_w = 0;
+        self.src_h = 0;
+        self.control.invalidate(.measure);
+    }
+
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Image = @fieldParentPtr("control", c);
+        if (ctx.pixel != null and self.src_w != 0) {
+            // A pixel source: its own extent unless the app named one, clamped to what is offered.
+            const pw: u16 = if (self.desired_w > 0) self.desired_w else self.src_w;
+            const ph: u16 = if (self.desired_h > 0) self.desired_h else self.src_h;
+            return .{ .w = @min(pw, avail.w), .h = @min(ph, avail.h) };
+        }
         const w: u16 = if (self.desired_w > 0) @min(self.desired_w, avail.w) else avail.w;
         // Minimum sensible height: 3 rows (top border, content, bottom border).
         const min_h: u16 = 3 * ctx.line_height;
@@ -167,6 +209,24 @@ pub const Image = struct {
         // 1) Fill background first so the border frame has a clean surface.
         const bg = painter.resolveColor(.default, true);
         painter.fillRect(r, bg);
+
+        // A pixel source replaces the placeholder: the largest integer scale that fits (at least 1,
+        // clipped when the rect is smaller than the source), centred.
+        if (self.src_w != 0) {
+            const sw: u32 = self.src_w;
+            const sh: u32 = self.src_h;
+            const scale = @max(1, @min(r.w / sw, r.h / sh));
+            const dw = sw * scale;
+            const dh = sh * scale;
+            const dst = PixelRect{
+                .x = r.x +| pixel_surface.centerOffset(r.w, dw),
+                .y = r.y +| pixel_surface.centerOffset(r.h, dh),
+                .w = @min(dw, r.w),
+                .h = @min(dh, r.h),
+            };
+            painter.blitScaled(dst, self.src_pixels, sw, sh, scale);
+            return;
+        }
 
         // 2) Etched frame — the pixel-mode border box (mirrors the cell border-drawing chars).
         //    Uses the raised bevel pair so the groove reads naturally on any theme background.
@@ -418,4 +478,144 @@ test "Image: hasPaint() is true (paint vtable present — paintNode takes the na
     try testing.expect(img.control.hasPaint());
     // owner_draw must also remain set (win32 backend still needs it).
     try testing.expect(img.control.vtable.owner_draw);
+}
+
+// ── pixel source (rendering-projections.md "Pixel hosts" item 7) ──────────────────────────────────
+
+fn testSurface(pixels: []Rgba, w: u32, h: u32) PixelSurface {
+    return .{
+        .pixels = pixels,
+        .width = w,
+        .height = h,
+        .pitch = w,
+        .theme = &pixel_surface.default_pixel_theme,
+        .metrics = pixel_surface.font8x8_metrics,
+    };
+}
+
+fn paintImage(img: *Image, ps: *PixelSurface, clip: PixelRect) void {
+    var painter = PixelPainter.init(ps, clip);
+    img.control.paint(&painter, img.control.rect, &native_test_theme);
+}
+
+test "Image pixels: a source paints differently from none, and its centre is the source color exactly" {
+    var fb: [320 * 240]u32 = undefined;
+    @memset(&fb, 0x00123456);
+    var img = Image.init("fb");
+    img.control.native_paint = true;
+    img.control.rect = .{ .x = 0, .y = 0, .w = 320, .h = 240 };
+
+    var with_buf = [_]Rgba{0} ** (320 * 240);
+    var without_buf = [_]Rgba{0} ** (320 * 240);
+    var ps_without = testSurface(&without_buf, 320, 240);
+    paintImage(&img, &ps_without, .{ .x = 0, .y = 0, .w = 320, .h = 240 });
+
+    img.bindPixels(320, 240, &fb);
+    var ps_with = testSurface(&with_buf, 320, 240);
+    paintImage(&img, &ps_with, .{ .x = 0, .y = 0, .w = 320, .h = 240 });
+
+    try testing.expect(!std.mem.eql(Rgba, &with_buf, &without_buf));
+    try testing.expectEqual(@as(Rgba, 0x00123456), ps_with.get(160, 120));
+}
+
+test "Image pixels: an integer scale covers each source pixel with exactly its block" {
+    const src = [_]u32{ 0x00AA0000, 0x0000BB00, 0x000000CC, 0x00DDDD00 };
+    var img = Image.init("");
+    img.control.native_paint = true;
+    img.control.rect = .{ .x = 0, .y = 0, .w = 4, .h = 4 };
+    img.bindPixels(2, 2, &src);
+    var buf = [_]Rgba{0} ** 16;
+    var ps = testSurface(&buf, 4, 4);
+    paintImage(&img, &ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
+    var y: u32 = 0;
+    while (y < 4) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 4) : (x += 1) {
+            try testing.expectEqual(@as(Rgba, src[(y / 2) * 2 + x / 2]), ps.get(x, y));
+        }
+    }
+}
+
+test "Image pixels: nothing is written outside the painter clip, something inside" {
+    const canary: Rgba = 0x00FEDCBA;
+    const src = [_]u32{0x00112233} ** 16;
+    var img = Image.init("");
+    img.control.native_paint = true;
+    img.control.rect = .{ .x = 4, .y = 4, .w = 8, .h = 8 };
+    img.bindPixels(4, 4, &src);
+    var buf = [_]Rgba{canary} ** 256;
+    var ps = testSurface(&buf, 16, 16);
+    const clip = PixelRect{ .x = 6, .y = 6, .w = 3, .h = 3 };
+    paintImage(&img, &ps, clip);
+    var inside_changed = false;
+    var y: u32 = 0;
+    while (y < 16) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 16) : (x += 1) {
+            if (clip.contains(x, y)) {
+                if (ps.get(x, y) != canary) inside_changed = true;
+            } else try testing.expectEqual(canary, ps.get(x, y));
+        }
+    }
+    try testing.expect(inside_changed);
+}
+
+test "Image pixels: bindPixelSlice rejects a short buffer and keeps the previous source" {
+    var buf = [_]u32{0x00010203} ** 16;
+    var other = [_]u32{0x00FFFFFF} ** 4;
+    var img = Image.init("");
+    try img.bindPixelSlice(2, 2, &other);
+    try testing.expectError(error.BadGeometry, img.bindPixelSlice(4, 4, buf[0..15]));
+    try testing.expectEqual(@as(u16, 2), img.src_w);
+    try testing.expectEqual(@as(u32, 0x00FFFFFF), img.src_pixels[0]);
+    try testing.expectError(error.BadGeometry, img.bindPixelSlice(0, 4, buf[0..16]));
+    try img.bindPixelSlice(4, 4, buf[0..16]);
+    try testing.expectEqual(@as(u16, 4), img.src_w);
+    img.clearPixels();
+    try testing.expectEqual(@as(u16, 0), img.src_w);
+}
+
+test "Image pixels: a new frame in the bound buffer shows only after invalidate(.visual)" {
+    const Scheduler = @import("../scheduling/scheduling.zig").Scheduler;
+    var fb = [_]u32{0x00111111} ** 16;
+    var img = Image.init("");
+    img.control.native_paint = true;
+    img.bindPixels(4, 4, &fb);
+    const m = core.PixelMetrics{};
+    var sched = Scheduler.init(&img.control);
+    sched.ctx = .{ .textWidthFn = core.layout.cell.textWidthFn, .line_height = 8, .pixel = &m };
+    const area = Rect{ .x = 0, .y = 0, .w = 4, .h = 4 };
+    var buf = [_]Rgba{0} ** 16;
+    var ps = testSurface(&buf, 4, 4);
+    const clip = PixelRect{ .x = 0, .y = 0, .w = 4, .h = 4 };
+
+    try testing.expect(sched.frameLayout(area));
+    paintImage(&img, &ps, clip);
+    try testing.expectEqual(@as(Rgba, 0x00111111), ps.get(1, 1));
+
+    fb[5] = 0x00222222; // pixel (1,1): written, not yet announced
+    try testing.expect(!sched.frameLayout(area)); // idle
+    img.control.invalidate(.visual);
+    try testing.expect(sched.frameLayout(area));
+    paintImage(&img, &ps, clip);
+    try testing.expectEqual(@as(Rgba, 0x00222222), ps.get(1, 1));
+}
+
+test "Image pixels: measure under a pixel context is the source extent clamped to avail; cell ctx unchanged" {
+    var fb = [_]u32{0} ** 12;
+    var img = Image.init("x");
+    img.bindPixels(4, 3, &fb);
+    const m = core.PixelMetrics{};
+    const pctx: core.LayoutContext = .{ .textWidthFn = core.layout.cell.textWidthFn, .line_height = 8, .pixel = &m };
+    const d = img.control.measure(.{ .w = 100, .h = 100 }, pctx);
+    try testing.expectEqual(@as(u16, 4), d.w);
+    try testing.expectEqual(@as(u16, 3), d.h);
+    img.control.invalidate(.measure);
+    const clamped = img.control.measure(.{ .w = 2, .h = 100 }, pctx);
+    try testing.expectEqual(@as(u16, 2), clamped.w);
+    // The cell measure ignores the source: default 8-row placeholder.
+    img.control.invalidate(.measure);
+    const cd = img.control.measure(.{ .w = 30, .h = 20 }, core.layout.cell);
+    try testing.expectEqual(@as(u16, 30), cd.w);
+    try testing.expectEqual(@as(u16, 8), cd.h);
 }

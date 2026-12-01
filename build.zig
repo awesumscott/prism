@@ -261,6 +261,26 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run prism unit tests");
     const unit = b.addTest(.{ .root_module = prism, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(unit).step);
+    // Inviolability probe for `Image.bindPixels`: the two misuses must FAIL to compile with the named
+    // text (`expect_errors`), the right-sized form must compile. Compiler diagnostics, never `nm`.
+    const probe_step = b.step("probe-image-bind", "Image.bindPixels compile-fail probes (mis-sized buffer, zero extent) + positive probe");
+    const probes = [_]struct { file: []const u8, expect: ?[]const u8 }{
+        .{ .file = "probes/image_bind_short.zig", .expect = "expected type '*const [76800]u32', found '*[100]u32'" },
+        .{ .file = "probes/image_bind_zero.zig", .expect = "Image.bindPixels: zero extent" },
+        .{ .file = "probes/image_bind_ok.zig", .expect = null },
+    };
+    for (probes) |p| {
+        const probe_mod = b.createModule(.{
+            .root_source_file = b.path(p.file),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "prism", .module = prism }},
+        });
+        const probe_obj = b.addObject(.{ .name = "probe-image-bind", .root_module = probe_mod });
+        if (p.expect) |text| probe_obj.expect_errors = .{ .contains = text };
+        probe_step.dependOn(&probe_obj.step);
+    }
+    test_step.dependOn(probe_step);
     test_step.dependOn(cabi_check_step); // c-abi.md §12: generated.zig/prism_c.h/NativeMethods.Generated.cs must match spec.zig
     // The platform-free win32 theme helpers (colorToGdiRgb / themedButtonColors / themedItemColors).
     // Extracted from win32.zig (which is @compileError-guarded Windows-only) so their host-unit

@@ -361,8 +361,8 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    was. A host whose own toolkit already made the gesture calls `click` directly.
 
 7. **`Image` shows pixels.** An `Image` holds an optional borrowed source: `0x00RRGGBB` words, the
-   surface's own format, so the paint is a row copy. `bindPixels(comptime w, comptime h, *const [w * h]u32)`
-   makes a mis-sized buffer a compile error; the slice form checks and returns an error. The paint body
+   surface's own format, so no conversion is needed. `bindPixels(comptime w, comptime h, *const [w * h]u32)`
+   makes a mis-sized buffer a compile error (probes/, `zig build probe-image-bind`); the slice form checks and returns `error.BadGeometry`. Under a pixel measure it asks for the source extent clamped to what is offered. The paint body
    scales by an integer factor (nearest, the largest that fits, centered) through
    `PixelPainter.blitScaled`, inside the painter's clip. The program repaints by `invalidate(.visual)`
    after writing a frame. The cell face keeps the bordered alt-text box, because a cell cannot show a

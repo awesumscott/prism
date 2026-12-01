@@ -766,8 +766,34 @@ pub const PixelPainter = struct {
         self.ps.put(x, y, color);
     }
 
+    /// Blit a `src_w` x `src_h` source (`0x00RRGGBB` words, row-major, no padding) with its top-left at
+    /// `(dst.x, dst.y)`, each source pixel a `scale` x `scale` block (nearest). `dst.w`/`dst.h` bound the
+    /// region written (a smaller rect crops the scaled image); writes are further clipped to the painter's
+    /// clip and the surface, and honour `origin_y` like every other primitive. A zero extent or scale, or a
+    /// `src` shorter than `src_w * src_h`, draws nothing.
+    pub fn blitScaled(self: *PixelPainter, dst: PixelRect, src: []const u32, src_w: u32, src_h: u32, scale: u32) void {
+        if (src_w == 0 or src_h == 0 or scale == 0) return;
+        if (src.len < @as(u64, src_w) * src_h) return;
+        const full_w = @as(u64, src_w) * scale;
+        const full_h = @as(u64, src_h) * scale;
+        const ps = self.ps;
+        // The drawn region: dst ∩ the scaled image ∩ painter clip ∩ the surface band.
+        const x0 = @max(dst.x, self.clip.x);
+        const x1: u32 = @intCast(@min(@min(@as(u64, dst.x) + dst.w, @as(u64, dst.x) + full_w), @min(@as(u64, self.clip.x) + self.clip.w, ps.width)));
+        const y0 = @max(@max(dst.y, self.clip.y), ps.origin_y);
+        const y1: u32 = @intCast(@min(@min(@as(u64, dst.y) + dst.h, @as(u64, dst.y) + full_h), @min(@as(u64, self.clip.y) + self.clip.h, @as(u64, ps.origin_y) + ps.height)));
+        if (x0 >= x1 or y0 >= y1) return;
+        var y = y0;
+        while (y < y1) : (y += 1) {
+            const src_row = src[((y - dst.y) / scale) * src_w ..][0..src_w];
+            const drow = ps.pixels[(y - ps.origin_y) * ps.pitch ..];
+            var x = x0;
+            while (x < x1) : (x += 1) drow[x] = src_row[(x - dst.x) / scale];
+        }
+    }
+
     /// Draw a UTF-8 string at `(x, y)`, right/bottom-clipped to the painter's clip rect (and surface).
-    pub fn drawText(self: *PixelPainter, x: u32, y: u32, str: []const u8, fg: Rgba, bg: Rgba) void {
+    pub fn drawText(self: *PixelPainter,x: u32, y: u32, str: []const u8, fg: Rgba, bg: Rgba) void {
         const clip_x1 = self.clip.x +| self.clip.w;
         const clip_y1 = self.clip.y +| self.clip.h;
         if (x < self.clip.x or y < self.clip.y) return;
@@ -3991,4 +4017,27 @@ test "paintControl: a paints_subtree container is a paint LEAF — its child's p
     paintControl(&container, &ps, &theme, &adapter);
     try testing.expectEqual(@as(u32, 1), subtree_counters.container_paints);
     try testing.expectEqual(@as(u32, 1), subtree_counters.child_paints); // recursion reaches the child
+}
+
+test "PixelPainter.blitScaled: nearest blocks, cropped by dst, and a scrolled band shows the right source rows" {
+    const src = [_]u32{ 1, 2, 3, 4 };
+    var buf = [_]Rgba{0} ** 16; // a 4-wide, 4-row band whose top is absolute row 10
+    var ps = PixelSurface{
+        .pixels = &buf,
+        .width = 4,
+        .height = 4,
+        .pitch = 4,
+        .theme = &default_pixel_theme,
+        .metrics = font8x8_metrics,
+        .origin_y = 10,
+    };
+    var p = PixelPainter.init(&ps, .{ .x = 0, .y = 8, .w = 4, .h = 8 });
+    // Image at absolute (0, 8), scale 2: rows 8-9 src row 0, rows 10-11 src row 0 (band rows 0-1)...
+    p.blitScaled(.{ .x = 0, .y = 8, .w = 4, .h = 4 }, &src, 2, 2, 2);
+    // Absolute rows 10 and 11 are the scaled image's rows 2 and 3 = source row 1.
+    try testing.expectEqual(@as(Rgba, 3), ps.get(0, 10));
+    try testing.expectEqual(@as(Rgba, 3), ps.get(1, 11));
+    try testing.expectEqual(@as(Rgba, 4), ps.get(2, 10));
+    try testing.expectEqual(@as(Rgba, 4), ps.get(3, 11));
+    try testing.expectEqual(@as(Rgba, 0), ps.get(0, 12)); // dst.h cropped the image at row 11
 }
