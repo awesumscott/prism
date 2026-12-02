@@ -39,6 +39,7 @@ const realize_plan = @import("win32_realize.zig");
 const combo_plan = @import("win32_combo.zig");
 const list_scroll = @import("win32_listscroll.zig"); // a LISTBOX under a ScrollViewer host: who scrolls, child placement, row reveal
 const list_plan = @import("win32_list.zig"); // native LISTBOX/COMBOBOX refill-on-change + selection/echo decisions
+const edit_plan = @import("win32_edit.zig"); // native EDIT typing readback: echo vs user edit, push-skip, UTF-16 readback sizing
 const tree_plan = @import("win32_tree.zig"); // native TreeView expand routing, rebuild expansion/selection, echo suppression
 
 comptime {
@@ -143,6 +144,7 @@ extern "user32" fn DispatchMessageW(*const MSG) callconv(.winapi) LRESULT;
 extern "user32" fn PostQuitMessage(i32) callconv(.winapi) void;
 extern "user32" fn LoadCursorW(HINSTANCE, LPCWSTR) callconv(.winapi) HCURSOR;
 extern "user32" fn SetWindowTextW(HWND, [*:0]const u16) callconv(.winapi) BOOL;
+extern "user32" fn GetWindowTextLengthW(HWND) callconv(.winapi) i32;
 extern "user32" fn GetWindowTextW(HWND, [*]u16, i32) callconv(.winapi) i32;
 extern "user32" fn GetClientRect(HWND, *RECT) callconv(.winapi) BOOL;
 extern "user32" fn GetWindowRect(HWND, *RECT) callconv(.winapi) BOOL;
@@ -331,6 +333,7 @@ const CB_SETCURSEL: UINT = 0x014E; // select item wParam (−1 clears selection)
 const CB_GETCURSEL: UINT = 0x0147; // returns the selected index (CB_ERR = -1 if none)
 const CB_GETCOUNT: UINT = 0x0146; // number of list items
 const CB_GETITEMHEIGHT: UINT = 0x0154; // wParam -1: the selection field's height; 0: one list row's height
+const EN_CHANGE: u16 = 0x0300; // WM_COMMAND HIWORD notify: an EDIT's text changed (typing OR a SetWindowTextW push)
 const CBN_SELCHANGE: u16 = 1; // WM_COMMAND HIWORD notify: the combo's selection changed (user-driven)
 const CBN_DROPDOWN: u16 = 7; // WM_COMMAND HIWORD notify: the combo's list is about to drop down
 // A combo HWND's height is its selection field PLUS its dropped list (`comboHwndHeight`, win32_combo.zig), on every comctl32
@@ -2450,6 +2453,7 @@ const TVM_EXPAND: UINT = TV_FIRST + 2; // 0x1102 — expand/collapse an item (wP
 const TVM_SELECTITEM: UINT = TV_FIRST + 11; // 0x110B — select an item (wParam = TVGN_*, lParam = hItem)
 const TVIF_HANDLE: UINT = 0x0010; // mask bit: hItem identifies the target item for GET/SET
 var g_list_echo: tree_plan.EchoGuard = .{}; // marks the notifications `sync`'s own LB_/CB_ refill + SETCURSEL pushes could raise
+var g_edit_echo: tree_plan.EchoGuard = .{}; // marks the EN_CHANGE a `SetWindowTextW` push into a TextInput/TextArea EDIT raises synchronously
 var g_tree_echo: tree_plan.EchoGuard = .{}; // marks the notifications our own TVM_DELETEITEM/EXPAND/SELECTITEM pushes raise
 const TREE_SYNC_MAX = 512; // pre-order item cap for the in-place diff; over it → full rebuild fallback
 
@@ -2743,6 +2747,30 @@ fn populateRebar(hwnd: HWND, toolbars: []const HWND, captions: []const []const u
         // Append (wParam = 0xFFFFFFFF = append at end).
         _ = SendMessageW(hwnd, RB_INSERTBAND_W, 0xFFFFFFFF, @bitCast(@intFromPtr(&band)));
     }
+}
+
+/// The EDIT's live text as UTF-8, sized from `GetWindowTextLengthW` (a stack buffer when it fits, an allocation when not; the
+/// caller `deinit`s with `page_allocator`). null when the read fails or the text is not valid UTF-16.
+fn readEditText(hwnd: HWND, wstack: []u16, ustack: []u8) ?edit_plan.Narrow {
+    const len = GetWindowTextLengthW(hwnd);
+    if (len < 0) return null;
+    const units: usize = @intCast(len);
+    const gpa = std.heap.page_allocator;
+    const heap: ?[]u16 = if (units + 1 > wstack.len) gpa.alloc(u16, units + 1) catch return null else null;
+    defer if (heap) |h| gpa.free(h);
+    const buf: []u16 = heap orelse wstack;
+    const got = GetWindowTextW(hwnd, buf.ptr, @intCast(buf.len)); // copies at most `units` (the text may have shrunk since)
+    if (got < 0) return null;
+    return edit_plan.Narrow.init(ustack, buf[0..@intCast(got)], gpa) catch null;
+}
+
+/// True when the EDIT's text differs from `shown` (the model's push): a read failure counts as "push".
+fn editNeedsPush(hwnd: HWND, shown: []const u8) bool {
+    var wbuf: [512]u16 = undefined;
+    var ubuf: [1536]u8 = undefined;
+    const text = readEditText(hwnd, &wbuf, &ubuf) orelse return true;
+    defer text.deinit(std.heap.page_allocator);
+    return edit_plan.needsPush(text.s, shown);
 }
 
 /// Map a `WidgetKind` to its USER32 window class + style. A `switch` with NO `else` arm: this is the
@@ -3789,8 +3817,12 @@ pub const Window = struct {
                         const want = labelStyle(cur, spec.wrap);
                         if (want != cur) _ = SetWindowLongPtrW(e.hwnd, GWL_STYLE, @bitCast(@as(usize, want)));
                     }
-                    if (wide_mod.Wide.init(&buf, spec.text, std.heap.page_allocator)) |w| {
+                    // An EDIT that already holds the model's text (the user just typed it) is left alone: a push resets its caret.
+                    const push = e.kind != .edit or editNeedsPush(e.hwnd, spec.text);
+                    if (!push) {} else if (wide_mod.Wide.init(&buf, spec.text, std.heap.page_allocator)) |w| {
                         defer w.deinit(std.heap.page_allocator);
+                        g_edit_echo.enter(); // SetWindowTextW sends EN_CHANGE synchronously: our push, not the user's edit
+                        defer g_edit_echo.leave();
                         _ = SetWindowTextW(e.hwnd, w.z.ptr);
                     } else |_| {}
                 },
@@ -3798,13 +3830,16 @@ pub const Window = struct {
                     // Same push as `.edit` (`spec.text` is CRLF-joined by `TextArea.widgetFn`) but through the LARGE module scratch: a chat-log
                     // TextArea is thousands of bytes, and a 512-unit stack buffer makes toWide FAIL so the push would vanish. Read the scroll
                     // state BEFORE the push resets it: at-bottom iff nPos + nPage >= nMax (inclusive); a scrollbar-less log reads pinned.
+                    const push = editNeedsPush(e.hwnd, spec.text); // the user's typing is already in the EDIT: a push resets its caret
                     var si = SCROLLINFO{ .fMask = SIF_ALL };
                     const was_at_bottom = if (spec.follow_tail and GetScrollInfo(e.hwnd, SB_VERT, &si) != 0)
                         si.nPos + @as(i32, @intCast(si.nPage)) >= si.nMax
                     else
                         true;
-                    if (wide_mod.Wide.init(&textarea_wide_buf, spec.text, std.heap.page_allocator)) |w| {
+                    if (!push) {} else if (wide_mod.Wide.init(&textarea_wide_buf, spec.text, std.heap.page_allocator)) |w| {
                         defer w.deinit(std.heap.page_allocator);
+                        g_edit_echo.enter(); // see `.edit` above
+                        defer g_edit_echo.leave();
                         _ = SetWindowTextW(e.hwnd, w.z.ptr);
                         if (spec.follow_tail and was_at_bottom) {
                             // The LOG stance: pin the view to the end (caret to the text end, then scroll it into view) ONLY when the
@@ -4194,16 +4229,29 @@ pub const Window = struct {
             .toolbar => prism.invokeAction(e.control, .invoke, .{}) catch {},
             // label/edit/progress/group aren't verb-activated leaves; slider+scrollbar are WM_HSCROLL/WM_VSCROLL (not WM_COMMAND); tab is
             // WM_NOTIFY; statusbar is display-only; tree/table selection is OS-driven via WM_NOTIFY (TVN_*/LVN_*), handled in wndProc.
-            .label, .edit, .progress, .group, .slider, .scrollbar, .tab, .statusbar, .tree, .table, .rebar => {},
+            // A TextInput's EDIT: EN_CHANGE is the user's typing coming back (or the echo of our own push, `g_edit_echo`).
+            .edit => if (notify == EN_CHANGE) self.onEditChange(e),
+            .label, .progress, .group, .slider, .scrollbar, .tab, .statusbar, .tree, .table, .rebar => {},
             // A scroll host's frame scrollbar is WM_HSCROLL/WM_VSCROLL sent directly to ITS OWN WndProc
             // (`scrollHostProc`), never WM_COMMAND to the top-level window — same reasoning as slider/scrollbar.
             .scrollviewer => {},
-            // Same one-way push as `.edit` (see the file-header note in text_area.zig): the win32 backend
-            // does not read EN_CHANGE keystrokes back out of a multiline EDIT into the model today.
-            .textarea => {},
+            // Same readback as `.edit`; a read-only log's only EN_CHANGEs are echoes of our own pushes.
+            .textarea => if (notify == EN_CHANGE) self.onEditChange(e),
             // Popup-family kinds + Tooltip never produce a WidgetEntry (see `sync()`'s matching arm above).
             .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
         }
+    }
+
+    /// EN_CHANGE on a TextInput/TextArea EDIT: read the whole text back and let `win32_edit.applyEnChange` decide whether it is
+    /// the user's edit (loaded through the control's typed-edit path, firing `on_change`) or an echo. The model changed, so
+    /// sync; the EDIT already holds the text, so the push is skipped (`editNeedsPush`).
+    fn onEditChange(self: *Window, e: WidgetEntry) void {
+        if (g_edit_echo.active()) return; // our own push: skip the readback entirely
+        var wbuf: [512]u16 = undefined;
+        var ubuf: [1536]u8 = undefined;
+        const text = readEditText(e.hwnd, &wbuf, &ubuf) orelse return;
+        defer text.deinit(std.heap.page_allocator);
+        if (edit_plan.applyEnChange(g_edit_echo.active(), e.control, text.s)) self.sync();
     }
 
     /// The tab strip fired TCN_SELCHANGE (the user clicked a tab). Find the TabControl that owns this HWND,
@@ -5172,11 +5220,12 @@ pub const Window = struct {
                 if (self.widgetByHwnd(msg.hwnd)) |e| {
                     if (e.kind == .edit) {
                         if (e.control.set_text) |st| {
-                            var wbuf: [1024]u16 = undefined;
-                            const n = GetWindowTextW(msg.hwnd, &wbuf, wbuf.len);
-                            var u8buf: [3072]u8 = undefined; // 1024 UTF-16 units ⇒ ≤ 3072 UTF-8 bytes
-                            const len = std.unicode.utf16LeToUtf8(&u8buf, wbuf[0..@intCast(@max(0, n))]) catch 0;
-                            st(e.control, u8buf[0..len]);
+                            var wbuf: [512]u16 = undefined;
+                            var u8buf: [1536]u8 = undefined;
+                            if (readEditText(msg.hwnd, &wbuf, &u8buf)) |text| {
+                                defer text.deinit(std.heap.page_allocator);
+                                st(e.control, text.s);
+                            }
                         }
                         if (e.control.on_key) |h| {
                             if (h(e.control, '\r')) {

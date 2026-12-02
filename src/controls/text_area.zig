@@ -19,10 +19,9 @@
 //! **Semantic face**: `role = .field`, focusable. Maps to `WidgetKind.textarea` (win32 P3 01KXK2Q77,
 //! mirroring `TextInput`'s single-line `.edit` mapping): `widgetFn` serializes the active lines CRLF-
 //! joined into `native_buf` (a scratch field distinct from the `\n`-joined `sig_buf` the outbound Signal
-//! uses). As with `TextInput`, this is a ONE-WAY push (model → native `SetWindowTextW`) — the win32
-//! backend does not read keystrokes back out of the real EDIT HWND for `.edit` OR `.textarea` today (a
-//! native EDIT owns its own text entirely once realized; the model only re-syncs when a Signal/host
-//! mutation dirties the control).
+//! uses). The push is model → native `SetWindowTextW`; the user's typing comes back on EN_CHANGE through
+//! `Control.native_edit` (`on_change` / `out_sig` fire, as `TextInput`'s do), and the next sync skips a push
+//! of text the EDIT already holds.
 //!
 //! **Keys not consumed**: Tab, Escape (so a FocusRing can act on them).
 
@@ -313,10 +312,34 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
                     .on_key = onKey,
                     .on_wheel = onWheel,
                     .accepts_text = true,
+                    .native_edit = nativeEditHook,
                 },
             };
             // zero-init the first line
             self.lines[0] = [_]u8{0} ** line_cap;
+        }
+
+        /// `Control.native_edit` adapter: the native multiline EDIT's user-typed text (CRLF or LF line
+        /// breaks) replaces every line through the typed-edit path (`on_change` + `out_sig` fire). Lines
+        /// beyond `max_lines` are dropped and each line is cut to `line_cap` at a scalar boundary, like
+        /// every other write into the fixed store. The caret goes to the end of the last line.
+        fn nativeEditHook(c: *Control, txt: []const u8) void {
+            const self: *Self = @fieldParentPtr("control", c);
+            var n: usize = 0;
+            var it = std.mem.splitScalar(u8, txt, '\n');
+            while (it.next()) |raw| {
+                if (n == max_lines) break;
+                const line = std.mem.trimEnd(u8, raw, "\r");
+                var take = @min(line.len, line_cap);
+                while (take > 0 and take < line.len and (line[take] & 0xC0) == 0x80) take -= 1;
+                @memcpy(self.lines[n][0..take], line[0..take]);
+                self.line_len[n] = take;
+                n += 1;
+            }
+            self.num_lines = @max(n, 1);
+            self.caret_row = self.num_lines - 1;
+            self.caret_col = self.line_len[self.caret_row];
+            self.notifyChange();
         }
 
         /// Byte slice for line `row` (read-only).

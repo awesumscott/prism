@@ -10,6 +10,16 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-02
 
+- **win32: a TextInput's / TextArea's EDIT reports typing back** (01M8SF096). `onCommand` ignored `EN_CHANGE` for an EDIT, so an app's
+  `on_change` was dead in native mode (and `Enter`'s readback silently cut text at 1024 units). `EN_CHANGE` now reads the whole text
+  (`GetWindowTextLengthW`-sized, UTF-16 to UTF-8 via `win32_edit.Narrow`: stack when it fits, allocation when not) and
+  `win32_edit.applyEnChange` loads it through the new `Control.native_edit` hook (`TextInput`: `setText` + `notifyChange`; `TextArea`:
+  CRLF split into lines + `notifyChange`), so `on_change` / `out_sig` fire exactly as for a typed key. Our own `SetWindowTextW` push
+  sends `EN_CHANGE` synchronously, so it runs under `g_edit_echo`; and `sync` skips a push when the EDIT already holds the model's text
+  (`needsPush`), which would otherwise reset the caret under the user. A masked TextInput is never read back (its EDIT shows the stars).
+  Host-tested in `win32_edit.zig` with the echo guard, the equal-text check and the `Narrow` sizing each sabotaged and reddened; the
+  Windows cross-build compiles the glue (not run on a real window).
+
 - **win32: a List sharing a ScrollViewer reveals its selected row on every selection push** (01M8W8AAQ, residual of 01M8SX6ET). Only
   `LBN_SELCHANGE` revealed the row, so a selection the app moved (`List.setSelected`, a bound `Signal(usize)` set) reached the
   LISTBOX via `LB_SETCURSEL` but never scrolled into the host's viewport. `sync`'s `.listbox` arm now reveals the row

@@ -184,8 +184,21 @@ pub fn TextInputTyped(comptime cap: usize) type {
                     .on_key = onKey,
                     .accepts_text = true,
                     .set_text = setTextHook,
+                    .native_edit = nativeEditHook,
                 },
             };
+        }
+
+        /// `Control.native_edit` adapter: the native EDIT's user-typed text becomes the model's through
+        /// the typed-edit path (`on_change` + `out_sig` fire, caret to the end, selection cleared). A
+        /// masked field is skipped: its EDIT shows the star display text, which must never be read back
+        /// over the real secret.
+        fn nativeEditHook(c: *Control, txt: []const u8) void {
+            const self: *Self = @fieldParentPtr("control", c);
+            if (self.mask) return;
+            if (std.mem.eql(u8, self.slice(), txt)) return;
+            self.setText(txt);
+            self.notifyChange();
         }
 
         /// `Control.set_text` adapter — the native-backend readback seam (a win32 EDIT owns its

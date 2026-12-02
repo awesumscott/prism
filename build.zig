@@ -411,6 +411,15 @@ pub fn build(b: *std.Build) void {
     });
     const win32_listscroll_unit = b.addTest(.{ .root_module = win32_listscroll_mod, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(win32_listscroll_unit).step);
+    // Native EDIT typing readback: echo vs user edit, push-skip, UTF-16 readback sizing (01M8SF096).
+    const win32_edit_mod = b.createModule(.{
+        .root_source_file = b.path("src/backends/win32_edit.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = prism }},
+    });
+    const win32_edit_unit = b.addTest(.{ .root_module = win32_edit_mod, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(win32_edit_unit).step);
     // Native LISTBOX/COMBOBOX refill + selection decisions (01M8SSJT9).
     const win32_list_mod = b.createModule(.{
         .root_source_file = b.path("src/backends/win32_list.zig"),
