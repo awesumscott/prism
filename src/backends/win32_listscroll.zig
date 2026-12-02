@@ -78,6 +78,13 @@ pub fn revealRow(shape: Shape, sv: *prism.ScrollViewer, list_top: u16, item_top:
     return true;
 }
 
+/// Whether a selection `sync` is pushing into a LISTBOX should also scroll the host to its row: only when the host is the scroller,
+/// the pushed selection (-1 = none) is a row, and it differs from the one last pushed — an unchanged one must not fight the
+/// user's manual scroll of the host.
+pub fn revealOnPush(shape: Shape, last_pushed: isize, pushed: isize) bool {
+    return shape == .host_scrolls and pushed >= 0 and pushed != last_pushed;
+}
+
 const testing = std.testing;
 
 const Fixture = struct {
@@ -177,4 +184,12 @@ test "revealRow: a self-scrolling host is never scrolled" {
     f.sv.child_h = 1000;
     try testing.expect(!revealRow(.self_scrolling, &f.sv, 0, 900, 16));
     try testing.expectEqual(@as(u16, 0), f.sv.scroll_y);
+}
+
+test "revealOnPush: reveals exactly when the host scrolls, the selection is a row, and it changed" {
+    try testing.expect(revealOnPush(.host_scrolls, 2, 5));
+    try testing.expect(revealOnPush(.host_scrolls, -1, 0));
+    try testing.expect(!revealOnPush(.host_scrolls, 5, 5)); // unchanged: leave the user's manual scroll alone
+    try testing.expect(!revealOnPush(.host_scrolls, 5, -1)); // cleared: nothing to reveal
+    try testing.expect(!revealOnPush(.self_scrolling, 2, 5)); // the LISTBOX scrolls itself
 }

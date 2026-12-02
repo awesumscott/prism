@@ -10,6 +10,15 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-02
 
+- **win32: a List sharing a ScrollViewer reveals its selected row on every selection push** (01M8W8AAQ, residual of 01M8SX6ET). Only
+  `LBN_SELCHANGE` revealed the row, so a selection the app moved (`List.setSelected`, a bound `Signal(usize)` set) reached the
+  LISTBOX via `LB_SETCURSEL` but never scrolled into the host's viewport. `sync`'s `.listbox` arm now reveals the row
+  (`LB_GETITEMRECT`) when the pushed selection differs from the last one pushed (`WidgetEntry.sel_pushed`), is a row (not
+  cleared), and the host is the scroller; an unchanged selection leaves a manual host scroll alone. The decision is
+  `win32_listscroll.revealOnPush`, host-tested with each of its three conditions sabotaged and reddened. The host's own sync arm
+  precedes its children and has already run, so the reveal now pushes the host's range and child positions itself
+  (`pushScrollHost`, shared with `relayout` and the host arm). The Win32 glue only cross-builds.
+
 - **win32: a List inside a ScrollViewer scrolls itself, or the host follows its selection** (01M8SX6ET, split from 01M8SSJT9).
   `List.measureFn` reports every row's height, so a List under a ScrollViewer realized as a scroll host around a LISTBOX as
   tall as its item count: the LISTBOX's own scrollbar never engaged, keyboard selection (arrows, PgDn, End) moved inside a
@@ -24,7 +33,7 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
   placed them (it now skips the move for `scroll_child` entries, which `repositionScrollChildren` owns; a nested host still refreshes its own range). Proven by the pure module's host
   tests (shape for lone/shared/non-list content, range/offset, placement, wheel ownership, reveal scroll targets), each
   sabotaged and reddened; the Win32 glue only cross-builds. Residual: a shared-content List still gets the full-height LISTBOX
-  (a very long list there remains bounded by the window extent), and a selection a signal moves is not revealed.
+  (a very long list there remains bounded by the window extent).
 
 - **win32: a List with no selection shows no row selected natively** (01M8SXDGK, found reviewing 01M8SSJT9). `List.widgetFn`
   projected `selected = selectedIndex() orelse 0`, so `realize` and every `sync` pushed `LB_SETCURSEL(0)` for a List whose model

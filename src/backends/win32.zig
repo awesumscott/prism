@@ -1023,6 +1023,8 @@ const WidgetEntry = struct {
     /// For a `.listbox` / `.combo`: what the native rows were last filled from (`win32_list.Seen`); `sync` refills when the model's
     /// `items_gen`/slice moved on.
     items_seen: list_plan.Seen = .{},
+    /// For a `.listbox`: the native selection last pushed (`LB_SETCURSEL` index, -1 none); `sync` reveals the row only when it moves.
+    sel_pushed: isize = -1,
 };
 
 // A menu leaf's recorded command: the action to run + its opaque ctx. The id it lives at is its index in
@@ -3499,6 +3501,7 @@ pub const Window = struct {
                             .tab_page = self.realize_tab_page,
                             .header_hwnd = table_header_hwnd, // non-null only for a themed `.table`
                             .items_seen = list_plan.Seen.of(spec.items_gen, spec.items),
+                            .sel_pushed = list_plan.selectionToPush(if (spec.has_selection) spec.selected else null, spec.items.len),
                         };
                         self.n_widgets += 1;
                     }
@@ -3677,17 +3680,22 @@ pub const Window = struct {
             // max scroll position shifts with it) and re-derive child positions from the re-clamped offset. `scroll_child`
             // entries need no special handling above (their MoveWindow is relative to the host, their ACTUAL win32 parent).
             if (e.kind == .scrollviewer) {
-                if (e.control.vtable.widget) |wfn| {
-                    const spec = wfn(e.control);
-                    const shape = list_scroll.shapeOf(e.control);
-                    const hinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_w, r.w), r.w, list_scroll.hostOffset(shape, spec.scroll_x));
-                    const vinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_h, r.h), r.h, list_scroll.hostOffset(shape, spec.scroll_y));
-                    _ = SetScrollInfo(e.hwnd, SB_HORZ, &hinfo, 1);
-                    _ = SetScrollInfo(e.hwnd, SB_VERT, &vinfo, 1);
-                    self.repositionScrollChildren(e.hwnd, spec.scroll_x, spec.scroll_y);
-                }
+                self.pushScrollHost(&e);
             }
         }
+    }
+
+    /// Push a `.scrollviewer` entry's model state natively: both axes' range/page/pos, then its children's positions.
+    fn pushScrollHost(self: *Window, e: *const WidgetEntry) void {
+        const wfn = e.control.vtable.widget orelse return;
+        const spec = wfn(e.control);
+        const vp = e.control.rect;
+        const shape = list_scroll.shapeOf(e.control);
+        const hinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_w, vp.w), vp.w, list_scroll.hostOffset(shape, spec.scroll_x));
+        const vinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_h, vp.h), vp.h, list_scroll.hostOffset(shape, spec.scroll_y));
+        _ = SetScrollInfo(e.hwnd, SB_HORZ, &hinfo, 1);
+        _ = SetScrollInfo(e.hwnd, SB_VERT, &vinfo, 1);
+        self.repositionScrollChildren(e.hwnd, spec.scroll_x, spec.scroll_y);
     }
 
     /// Reposition every realized widget whose immediate native parent is `host` (a `.scrollviewer` scroll
@@ -3723,7 +3731,11 @@ pub const Window = struct {
         var item: RECT = undefined;
         if (SendMessageW(e.hwnd, LB_GETITEMRECT, sel, @bitCast(@intFromPtr(&item))) < 0) return;
         const sv: *prism.ScrollViewer = @fieldParentPtr("control", he.control);
-        _ = list_scroll.revealRow(list_scroll.shapeOf(he.control), sv, e.control.rect.y, item.top, item.bottom - item.top);
+        if (!list_scroll.revealRow(list_scroll.shapeOf(he.control), sv, e.control.rect.y, item.top, item.bottom - item.top)) return;
+        // The host's own sync arm precedes its children in `widgets`, so under `sync` it already ran this pass with the old offset:
+        // push the moved offset's range and child positions now (and mark the host clean, as that arm would).
+        self.pushScrollHost(he);
+        he.control.needs_render = false;
     }
 
     /// The `.scrollviewer` entry whose HWND is `host`, or null.
@@ -3830,6 +3842,13 @@ pub const Window = struct {
                     }
                     const sel: usize = @bitCast(list_plan.selectionToPush(if (spec.has_selection) spec.selected else null, spec.items.len));
                     _ = SendMessageW(e.hwnd, if (is_combo) CB_SETCURSEL else LB_SETCURSEL, sel, 0);
+                    // A selection the app moved (setSelected, a bound Signal) is revealed in a host that scrolls; an unchanged one is not.
+                    if (!is_combo) {
+                        const pushed: isize = @bitCast(sel);
+                        const shape: list_scroll.Shape = if (e.scroll_child) (if (self.scrollHostEntry(GetParent(e.hwnd))) |h| list_scroll.shapeOf(h.control) else .self_scrolling) else .self_scrolling;
+                        if (list_scroll.revealOnPush(shape, e.sel_pushed, pushed)) self.revealListRow(e.*, sel);
+                        e.sel_pushed = pushed;
+                    }
                 },
                 // The tab strip's selected page is OS-driven; `TCN_SELCHANGE` swaps the page content, so there is no sync push.
                 .tab => {},
@@ -3862,15 +3881,7 @@ pub const Window = struct {
                 // A model-driven scroll change (e.g. `ensureVisible`, or a Signal that resized the child
                 // content) — re-push both axes' range/page/pos and reposition the realized children to
                 // match, converging with a native scrollbar-drag's own immediate push (`scrollHostProc`).
-                .scrollviewer => {
-                    const vp = e.control.rect;
-                    const shape = list_scroll.shapeOf(e.control);
-                    const hinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_w, vp.w), vp.w, list_scroll.hostOffset(shape, spec.scroll_x));
-                    const vinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_h, vp.h), vp.h, list_scroll.hostOffset(shape, spec.scroll_y));
-                    _ = SetScrollInfo(e.hwnd, SB_HORZ, &hinfo, 1);
-                    _ = SetScrollInfo(e.hwnd, SB_VERT, &vinfo, 1);
-                    self.repositionScrollChildren(e.hwnd, spec.scroll_x, spec.scroll_y);
-                },
+                .scrollviewer => self.pushScrollHost(e),
                 // Popup-family kinds + Tooltip never produce a WidgetEntry (`realize()` returns before
                 // pushing one for them — see there), so `e.kind` can never actually be one of these.
                 .context_menu, .flyout_popup, .completion_list, .tooltip => unreachable,
