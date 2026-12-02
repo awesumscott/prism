@@ -227,8 +227,8 @@ pub const List = struct {
     /// are routed from the backend's `onCommand` pump (win32.zig) — wired, no action needed here.
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const List = @fieldParentPtr("control", c);
-        const sel = self.selectedIndex() orelse 0;
-        return .{ .kind = .listbox, .items = self.items, .items_gen = self.items_gen, .selected = sel };
+        const sel = self.selectedIndex();
+        return .{ .kind = .listbox, .items = self.items, .items_gen = self.items_gen, .selected = sel orelse 0, .has_selection = sel != null };
     }
 
     // Vertical stack over the dynamic child set (the StackPanel algebra, unit-polymorphic via `ctx`).
@@ -781,6 +781,17 @@ test "List: widget descriptor carries selected index" {
     list.setSelected(2, false);
     const wgt = list.control.vtable.widget.?(&list.control);
     try testing.expectEqual(@as(usize, 2), wgt.selected);
+    try testing.expect(wgt.has_selection);
+}
+
+test "List: widget descriptor reports NO selection (not row 0) when the model selection is null" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "one", "two" };
+    var list = try List.init(fba.allocator(), &items);
+    try testing.expect(!list.control.vtable.widget.?(&list.control).has_selection);
+    list.setSelected(0, false);
+    try testing.expect(list.control.vtable.widget.?(&list.control).has_selection);
 }
 
 // ── S5: native pixel paint — List (USER32 LISTBOX: sunken frame + rows + selection highlight) ───────

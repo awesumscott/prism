@@ -3279,7 +3279,9 @@ pub const Window = struct {
                     },
                     .listbox => {
                         populateStrings(child, LB_ADDSTRING, spec.items);
-                        if (spec.items.len > 0) _ = SendMessageW(child, LB_SETCURSEL, @min(spec.selected, spec.items.len - 1), 0);
+                        // A List with no selection must not pre-select row 0 (-1 clears).
+                        const lb_sel: usize = @bitCast(list_plan.selectionToPush(if (spec.has_selection) spec.selected else null, spec.items.len));
+                        _ = SendMessageW(child, LB_SETCURSEL, lb_sel, 0);
                     },
                     .tab => {
                         insertTabs(child, spec.items);
@@ -3792,7 +3794,7 @@ pub const Window = struct {
                         }
                         _ = InvalidateRect(e.hwnd, null, 1);
                     }
-                    const sel: usize = @bitCast(list_plan.selectionToPush(spec.selected, spec.items.len));
+                    const sel: usize = @bitCast(list_plan.selectionToPush(if (spec.has_selection) spec.selected else null, spec.items.len));
                     _ = SendMessageW(e.hwnd, if (is_combo) CB_SETCURSEL else LB_SETCURSEL, sel, 0);
                 },
                 // The tab strip's selected page is OS-driven; `TCN_SELCHANGE` swaps the page content, so there is no sync push.

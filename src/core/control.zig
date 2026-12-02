@@ -198,6 +198,9 @@ pub const NativeWidget = struct {
     items_gen: u64 = 0,
     /// The selected/active index into `items` (ComboBox selection, TabControl active page). 0 default.
     selected: usize = 0,
+    /// False when the control has NO selection (a `List` whose `selectedIndex()` is null); `selected` is then 0 and must be
+    /// ignored. True (default) for every other kind, so existing descriptors keep their meaning.
+    has_selection: bool = true,
     /// A `.tree` kind's flattened (pre-order, depth-tagged) projected node forest. Empty for non-tree
     /// kinds. Caller/arena-backed; must outlive the realize pass (the native backend reads it once to build
     /// the node tree). The backend reconstructs parent/child from `depth` (a child has `depth = parent+1`).

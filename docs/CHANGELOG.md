@@ -8,6 +8,16 @@ Enix's `semantic-ui.md`. The Enix-side *adoption* of prism (DM4 M0: the `prismde
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
+## 2026-12-02
+
+- **win32: a List with no selection shows no row selected natively** (01M8SXDGK, found reviewing 01M8SSJT9). `List.widgetFn`
+  projected `selected = selectedIndex() orelse 0`, so `realize` and every `sync` pushed `LB_SETCURSEL(0)` for a List whose model
+  selection was null, and a later `LBN_DBLCLK` confirmed a row the model never selected. `NativeWidget` gains an additive
+  `has_selection` (default true; `selected` keeps its type, so combo/tab/table/tree are untouched); `List` reports it false when
+  `selectedIndex()` is null, and `win32_list.selectionToPush` now takes `?usize` and returns -1 for null, used by both the
+  LISTBOX realize and `sync`. Tests: `selectionToPush` null/empty cases (host) and `List: widget descriptor reports NO selection`,
+  each sabotaged (null treated as 0; `has_selection` forced true) and reddened.
+
 ## 2026-12-01
 
 - **win32: a List's / ComboBox's items reach the native control after `setItems`; `prism.wrap` exported** (01M8SSJT9, from

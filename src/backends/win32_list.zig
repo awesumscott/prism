@@ -27,9 +27,11 @@ pub fn needsRefill(seen: Seen, gen: u64, items: []const []const u8) bool {
 }
 
 /// The index to hand LB_SETCURSEL/CB_SETCURSEL for `n` rows: the model's selection clamped to the rows, or -1
-/// (clear) when there are none. (-1 is the documented "no selection" wParam for both messages.)
-pub fn selectionToPush(selected: usize, n: usize) isize {
-    return if (n == 0) -1 else @intCast(@min(selected, n - 1));
+/// (clear) when the model has no selection (null) or there are no rows. (-1 is the documented "no selection" wParam
+/// for both messages.)
+pub fn selectionToPush(selected: ?usize, n: usize) isize {
+    const s = selected orelse return -1;
+    return if (n == 0) -1 else @intCast(@min(s, n - 1));
 }
 
 /// WM_COMMAND LBN_SELCHANGE/LBN_DBLCLK and CBN_SELCHANGE: the index the model should take, or null when the
@@ -68,6 +70,11 @@ test "selectionToPush clamps into the rows and clears on empty" {
     try testing.expectEqual(@as(isize, 1), selectionToPush(5, 2));
     try testing.expectEqual(@as(isize, 0), selectionToPush(0, 3));
     try testing.expectEqual(@as(isize, -1), selectionToPush(0, 0));
+}
+
+test "selectionToPush clears for a null model selection instead of showing row 0" {
+    try testing.expectEqual(@as(isize, -1), selectionToPush(null, 3));
+    try testing.expectEqual(@as(isize, -1), selectionToPush(null, 0));
 }
 
 test "userSelection drops echoes and no-selection reports" {
