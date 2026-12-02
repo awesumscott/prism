@@ -235,3 +235,4 @@
 {"op":"setPriority","id":"01M8WC0MATB0HKFCCVJWJY7QE2","priority":150,"ts":1796248457578}
 {"op":"add","id":"01M8WC0MFF1FR13HWGH7APGSX5","title":"gate: add a zig fmt --check leg","body":"1342074 (01M8WBF7Z) landed `const sash_plan =@import(...)` in src/backends/win32.zig and passed all six gate legs; review caught it by hand (fixed b5e5c26). Add a `fmt` leg to scripts/gate.sh running `zig fmt --check` over src/, build.zig, examples/ and tools/ (whatever the repo formats), reporting the offending files on failure, and fix anything it finds today.","tags":["prism","gate"],"short":"01M8WC0MF","ts":1796248457711}
 {"op":"setPriority","id":"01M8WC0MFF1FR13HWGH7APGSX5","priority":50,"ts":1796248457724}
+{"op":"setState","id":"01M8WC0MATB0HKFCCVJWJY7QE2","state":"done","ts":1796248723081}
