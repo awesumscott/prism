@@ -238,6 +238,7 @@ const ES_LEFT: DWORD = 0x0000;
 const ES_AUTOHSCROLL: DWORD = 0x0080;
 const ES_PASSWORD: DWORD = 0x0020; // a masked EDIT: the OS draws the mask, GetWindowTextW still returns the real text
 const EM_SETPASSWORDCHAR: UINT = 0x00CC; // EDIT: set the mask char (0 clears ES_PASSWORD) at runtime
+const EM_GETPASSWORDCHAR: UINT = 0x00D2; // EDIT: the mask char (0 when not masked)
 // ── EDIT styles for `.textarea` (TextArea's multi-line mapping — winuser.h). ─────────────────────────
 const ES_MULTILINE: DWORD = 0x0004; // a multi-line edit (Enter inserts a newline instead of the default action)
 const ES_AUTOVSCROLL: DWORD = 0x0040; // auto-scroll vertically past the visible bottom as the caret advances
@@ -2627,6 +2628,7 @@ const TVM_EXPAND: UINT = TV_FIRST + 2; // 0x1102 — expand/collapse an item (wP
 const TVM_SELECTITEM: UINT = TV_FIRST + 11; // 0x110B — select an item (wParam = TVGN_*, lParam = hItem)
 const TVIF_HANDLE: UINT = 0x0010; // mask bit: hItem identifies the target item for GET/SET
 var g_list_echo: tree_plan.EchoGuard = .{}; // marks the notifications `sync`'s own LB_/CB_ refill + SETCURSEL pushes could raise
+var g_mask_char: u16 = 0; // the process's default ES_PASSWORD glyph (`maskChar`), 0 until first probed
 var g_edit_echo: tree_plan.EchoGuard = .{}; // marks the EN_CHANGE a `SetWindowTextW` push into a TextInput/TextArea EDIT raises synchronously
 var g_table_echo: tree_plan.EchoGuard = .{}; // marks the LVN_ITEMCHANGED a cursor push (LVM_SETITEMSTATE) raises synchronously
 var g_tree_echo: tree_plan.EchoGuard = .{}; // marks the notifications our own TVM_DELETEITEM/EXPAND/SELECTITEM pushes raise
@@ -2976,6 +2978,20 @@ fn editNeedsPush(hwnd: HWND, shown: []const u8) bool {
 /// COMPILE error on the Windows cross-build (the only gate on this path), never a silent blank widget. The
 /// realize-time population switch (checked/value/items/tree_nodes/…) is likewise else-less for the same
 /// reason. Returns `{ class_name, style_dword }`.
+/// The glyph a created-ES_PASSWORD EDIT draws in this process, probed once with a hidden masked EDIT under `parent` (a field
+/// created unmasked has no mask char to read, and the comctl32 manifest, hence v5 '*' vs v6 bullet, is per process).
+fn maskChar(parent: HWND, hinst: HINSTANCE) u16 {
+    if (g_mask_char != 0) return g_mask_char;
+    var reply: usize = 0;
+    const probe = CreateWindowExW(0, cls_edit, std.unicode.utf8ToUtf16LeStringLiteral("").ptr, WS_CHILD | ES_PASSWORD, 0, 0, 0, 0, parent, null, hinst, null);
+    if (probe != null) {
+        reply = @bitCast(SendMessageW(probe, EM_GETPASSWORDCHAR, 0, 0));
+        _ = DestroyWindow(probe);
+    }
+    g_mask_char = edit_plan.defaultMaskChar(reply);
+    return g_mask_char;
+}
+
 fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
     return switch (kind) {
         .label => .{ cls_static, WS_CHILD | WS_VISIBLE | SS_LEFT },
@@ -4126,7 +4142,7 @@ pub const Window = struct {
                     // An EDIT that already holds the model's text (the user just typed it) is left alone: a push resets its caret.
                     if (e.kind == .edit) { // the mask may have toggled since realize
                         const cur: DWORD = @truncate(@as(usize, @bitCast(GetWindowLongPtrW(e.hwnd, GWL_STYLE))));
-                        if (edit_plan.passwordCharChange(cur & ES_PASSWORD != 0, spec.password)) |ch| {
+                        if (edit_plan.passwordCharChange(cur & ES_PASSWORD != 0, spec.password, if (cur & ES_PASSWORD != 0 or !spec.password) 0 else maskChar(self.hwnd, self.hinst))) |ch| {
                             _ = SendMessageW(e.hwnd, EM_SETPASSWORDCHAR, ch, 0);
                             _ = InvalidateRect(e.hwnd, null, 1);
                         }

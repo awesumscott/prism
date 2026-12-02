@@ -31,12 +31,20 @@ pub fn applyEnChange(echo_active: bool, ctl: *prism.Control, native: []const u8)
     return hook(ctl, native);
 }
 
+/// The mask glyph the OS draws for a created-ES_PASSWORD EDIT in this process, from the `EM_GETPASSWORDCHAR` reply of a
+/// probe EDIT (0 if the probe could not be made): v6 comctl32 (manifest) draws U+25CF, v5 draws '*', so it is read, not
+/// assumed. '*' is only the last-resort fallback for a failed probe.
+pub fn defaultMaskChar(probe_reply: usize) u16 {
+    const c: u16 = @truncate(probe_reply);
+    return if (c == 0) '*' else c;
+}
+
 /// EM_SETPASSWORDCHAR wParam to send so an EDIT whose ES_PASSWORD state is `has` matches the descriptor's `want`
-/// (`password`), or null when it already does. `'*'` turns the mask on, 0 clears it; the caller follows a change
-/// with InvalidateRect (the EDIT does not repaint its glyphs on its own).
-pub fn passwordCharChange(has: bool, want: bool) ?u16 {
+/// (`password`), or null when it already does. `mask_char` (the process's `defaultMaskChar`) turns the mask on, 0 clears it,
+/// so a toggled field draws the same glyph as one created masked; the caller follows a change with InvalidateRect.
+pub fn passwordCharChange(has: bool, want: bool, mask_char: u16) ?u16 {
     if (has == want) return null;
-    return if (want) '*' else 0;
+    return if (want) mask_char else 0;
 }
 
 /// The EDIT's UTF-16 text as UTF-8, in `stack` when it fits and in an allocation otherwise.
@@ -161,11 +169,18 @@ test "a masked widget descriptor carries the secret only in native_text; text st
     try testing.expectEqualStrings("", plain.native_text);
 }
 
-test "passwordCharChange: a runtime mask toggle sends EM_SETPASSWORDCHAR only on a change" {
-    try testing.expectEqual(@as(?u16, '*'), passwordCharChange(false, true));
-    try testing.expectEqual(@as(?u16, 0), passwordCharChange(true, false));
-    try testing.expectEqual(@as(?u16, null), passwordCharChange(true, true));
-    try testing.expectEqual(@as(?u16, null), passwordCharChange(false, false));
+test "passwordCharChange: a runtime mask toggle sends EM_SETPASSWORDCHAR only on a change, with the control's own glyph" {
+    try testing.expectEqual(@as(?u16, 0x25CF), passwordCharChange(false, true, 0x25CF));
+    try testing.expectEqual(@as(?u16, '*'), passwordCharChange(false, true, '*'));
+    try testing.expectEqual(@as(?u16, 0), passwordCharChange(true, false, 0x25CF));
+    try testing.expectEqual(@as(?u16, null), passwordCharChange(true, true, 0x25CF));
+    try testing.expectEqual(@as(?u16, null), passwordCharChange(false, false, 0x25CF));
+}
+
+test "defaultMaskChar: the probe's glyph (v6 bullet or v5 star) is used, '*' only when the probe read nothing" {
+    try testing.expectEqual(@as(u16, 0x25CF), defaultMaskChar(0x25CF));
+    try testing.expectEqual(@as(u16, '*'), defaultMaskChar('*'));
+    try testing.expectEqual(@as(u16, '*'), defaultMaskChar(0));
 }
 
 test "TextArea: CRLF text splits into lines and fires on_change once" {
