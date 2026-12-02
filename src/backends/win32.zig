@@ -3657,12 +3657,14 @@ pub const Window = struct {
             // Rebar child toolbars: the rebar manages its band geometry internally — skip MoveWindow for
             // any entry flagged as a rebar child (the rebar HWND entry is NOT flagged, so it gets moved).
             if (e.rebar_child) continue;
-            // A scroll host's children are placed by `repositionScrollChildren` (scroll offset, self-scrolling viewport fill), driven
-            // from the host's own entry above them; a flat MoveWindow to the model rect here would undo that.
-            if (e.scroll_child) continue;
             const r = e.control.rect;
-            const hwnd_h: i32 = if (e.kind == .combo) comboHwndHeight(e.hwnd, r.h, self.dpi) else @intCast(r.h);
-            _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), hwnd_h, 1);
+            // A scroll host's children are placed by `repositionScrollChildren` (scroll offset, self-scrolling viewport fill), driven
+            // from the host's own entry above them; a flat MoveWindow to the model rect here would undo that. Only the move is
+            // skipped: a nested ScrollViewer entry still refreshes its own range and children below, a spinner still re-links.
+            if (!e.scroll_child) {
+                const hwnd_h: i32 = if (e.kind == .combo) comboHwndHeight(e.hwnd, r.h, self.dpi) else @intCast(r.h);
+                _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), hwnd_h, 1);
+            }
             // For a numericupdown, re-issue UDM_SETBUDDY so the spinner auto-repositions alongside the
             // newly moved EDIT (UDS_ALIGNRIGHT positions it on initial link; a re-link re-positions it).
             if (e.kind == .numericupdown) {

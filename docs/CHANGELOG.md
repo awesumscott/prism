@@ -21,7 +21,7 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
   scroller and `LBN_SELCHANGE` reveals the row (`LB_GETITEMRECT` into `ScrollViewer.ensureVisible`, the model's own tested
   path; `sync` pushes it). The cell and pixel projections are untouched: only win32 realize/relayout/sync/wheel consult the
   shape. Also fixed on the way: `relayout` flat-moved scroll-host children to their unscrolled model rects after the host had
-  placed them (it now skips `scroll_child` entries; `repositionScrollChildren` owns them). Proven by the pure module's host
+  placed them (it now skips the move for `scroll_child` entries, which `repositionScrollChildren` owns; a nested host still refreshes its own range). Proven by the pure module's host
   tests (shape for lone/shared/non-list content, range/offset, placement, wheel ownership, reveal scroll targets), each
   sabotaged and reddened; the Win32 glue only cross-builds. Residual: a shared-content List still gets the full-height LISTBOX
   (a very long list there remains bounded by the window extent), and a selection a signal moves is not revealed.
