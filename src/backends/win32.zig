@@ -3731,7 +3731,10 @@ pub const Window = struct {
         var item: RECT = undefined;
         if (SendMessageW(e.hwnd, LB_GETITEMRECT, sel, @bitCast(@intFromPtr(&item))) < 0) return;
         const sv: *prism.ScrollViewer = @fieldParentPtr("control", he.control);
+        const before = .{ sv.scroll_x, sv.scroll_y };
         if (!list_scroll.revealRow(list_scroll.shapeOf(he.control), sv, e.control.rect.y, item.top, item.bottom - item.top)) return;
+        // Already in view (the usual case on the sync after a user click, whose LBN_SELCHANGE revealed it): nothing to push.
+        if (before[0] == sv.scroll_x and before[1] == sv.scroll_y) return;
         // The host's own sync arm precedes its children in `widgets`, so under `sync` it already ran this pass with the old offset:
         // push the moved offset's range and child positions now (and mark the host clean, as that arm would).
         self.pushScrollHost(he);
