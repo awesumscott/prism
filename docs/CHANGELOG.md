@@ -9,6 +9,7 @@ Enix's `semantic-ui.md`. The Enix-side *adoption* of prism (DM4 M0: the `prismde
 the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-02
+- **win32: a masked TextInput's typing reaches the model (ES_PASSWORD EDIT)** (01M8WBF80). A masked field realized as a plain EDIT holding prism's stars and was never read back, so typing a password never reached `on_change`/`on_submit`, and Enter's `set_text` readback would have loaded the stars as the secret. `NativeWidget` gains `password` + `native_text` (read only through `editText()`); `TextInput.widgetFn` sets them while `text` stays the star string, so the semantic tree, wire, remote pane, C ABI and agent surfaces see exactly what they did (the only consumer of `editText()` is the win32 EDIT push/readback). The EDIT is created with `ES_PASSWORD`, holds the real text, and reads back through `native_edit` like any field (`nativeEditHook` no longer refuses a masked field). A runtime `mask` toggle is applied in `sync` by `EM_SETPASSWORDCHAR` + `InvalidateRect` (`passwordCharChange`, host-tested).
 - **win32: the scroll host forwards the whole child-to-parent notification family, not only `WM_COMMAND`** (01M8WBF7Z). A TreeView, ListView, owner-draw
   button, trackbar, spinner or tab strip inside a ScrollViewer reports to its immediate parent, the `PrismScrollHost`, which dropped everything but
   `WM_COMMAND`: no `TVN_*`/`LVN_*`/`TCN_*`/`UDN_DELTAPOS`, no themed `NM_CUSTOMDRAW`, no `WM_DRAWITEM`, a slider never moved its model. `scrollHostProc`

@@ -21,14 +21,22 @@ pub fn needsPush(native: []const u8, shown: []const u8) bool {
 /// An EN_CHANGE arrived for `ctl`'s EDIT, now holding `native` (UTF-8). Returns true when it was the user's
 /// edit and the control took it (`on_change` fired), the one case the caller syncs. False when it is an echo
 /// (`echo_active`: a push of ours is on the stack), the EDIT already shows what the model would push, the
-/// control has no typed-edit hook, or the hook declined it (a masked field: syncing then would push the stars
-/// back over the user's keystroke and reset the caret, so the field could never be typed into).
+/// control has no typed-edit hook, or the hook declined it. A masked field compares against its real text (its
+/// EDIT is ES_PASSWORD and holds the secret), never the star display string.
 pub fn applyEnChange(echo_active: bool, ctl: *prism.Control, native: []const u8) bool {
     if (echo_active) return false;
     const hook = ctl.native_edit orelse return false;
     const w = ctl.vtable.widget orelse return false;
-    if (!needsPush(native, w(ctl).text)) return false;
+    if (!needsPush(native, w(ctl).editText())) return false;
     return hook(ctl, native);
+}
+
+/// EM_SETPASSWORDCHAR wParam to send so an EDIT whose ES_PASSWORD state is `has` matches the descriptor's `want`
+/// (`password`), or null when it already does. `'*'` turns the mask on, 0 clears it; the caller follows a change
+/// with InvalidateRect (the EDIT does not repaint its glyphs on its own).
+pub fn passwordCharChange(has: bool, want: bool) ?u16 {
+    if (has == want) return null;
+    return if (want) '*' else 0;
 }
 
 /// The EDIT's UTF-16 text as UTF-8, in `stack` when it fits and in an allocation otherwise.
@@ -120,14 +128,44 @@ test "after a readback the sync push has nothing to do, so the caret is not rese
     try testing.expect(needsPush("abx", shown)); // a model-side change still pushes
 }
 
-test "a masked TextInput never takes its star display text back as the secret" {
+test "a masked TextInput reads its real typed text back (ES_PASSWORD EDIT holds the secret)" {
+    var n = Counter{};
+    var ti = prism.TextInput.init();
+    ti.mask = true;
+    ti.on_change = Counter.onChange;
+    ti.control.ctx = &n;
+    ti.setText("hunter2");
+    const w = ti.control.vtable.widget.?(&ti.control);
+    try testing.expect(w.password);
+    try testing.expectEqualStrings("hunter2", w.editText());
+    try testing.expect(!applyEnChange(false, &ti.control, "hunter2")); // the EDIT already holds the secret
+    try testing.expect(applyEnChange(false, &ti.control, "hunter2x"));
+    try testing.expectEqualStrings("hunter2x", ti.slice());
+    try testing.expectEqual(@as(usize, 1), n.calls);
+    // the model's push now equals the EDIT: no caret reset
+    try testing.expect(!needsPush("hunter2x", ti.control.vtable.widget.?(&ti.control).editText()));
+}
+
+test "a masked widget descriptor carries the secret only in native_text; text stays the stars" {
     var ti = prism.TextInput.init();
     ti.mask = true;
     ti.setText("hunter2");
-    // the EDIT shows stars; an EN_CHANGE whose text differs from them must not overwrite the secret, and is
-    // not reported as taken: a sync after it would push the stars back and erase the keystroke
-    try testing.expect(!applyEnChange(false, &ti.control, "*******x"));
-    try testing.expectEqualStrings("hunter2", ti.slice());
+    const w = ti.control.vtable.widget.?(&ti.control);
+    try testing.expectEqualStrings("*******", w.text);
+    try testing.expect(std.mem.indexOf(u8, w.text, "hunter2") == null);
+    try testing.expectEqualStrings("hunter2", w.native_text);
+    ti.mask = false;
+    const plain = ti.control.vtable.widget.?(&ti.control);
+    try testing.expect(!plain.password);
+    try testing.expectEqualStrings("hunter2", plain.editText());
+    try testing.expectEqualStrings("", plain.native_text);
+}
+
+test "passwordCharChange: a runtime mask toggle sends EM_SETPASSWORDCHAR only on a change" {
+    try testing.expectEqual(@as(?u16, '*'), passwordCharChange(false, true));
+    try testing.expectEqual(@as(?u16, 0), passwordCharChange(true, false));
+    try testing.expectEqual(@as(?u16, null), passwordCharChange(true, true));
+    try testing.expectEqual(@as(?u16, null), passwordCharChange(false, false));
 }
 
 test "TextArea: CRLF text splits into lines and fires on_change once" {

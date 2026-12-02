@@ -167,8 +167,21 @@ pub const ColumnDesc = struct {
     width: u16,
 };
 pub const NativeWidget = struct {
+    /// The text the native EDIT holds: the real secret for a `password` edit, `text` for everything else. NATIVE
+    /// BACKENDS' EDIT PUSH/READBACK ONLY; any other surface must read `text`.
+    pub fn editText(self: NativeWidget) []const u8 {
+        return if (self.password) self.native_text else self.text;
+    }
+
     kind: WidgetKind,
     text: []const u8 = "",
+    /// A masked `.edit` (`TextInput.mask`): the native EDIT is realized with ES_PASSWORD and holds the REAL text, so the
+    /// OS draws the mask and typing reads back through `Control.native_edit`. `text` stays the star display string for
+    /// every other consumer (semantic tree, wire, C ABI, agent surfaces); the secret travels ONLY in `native_text`, which
+    /// only the native EDIT push/readback reads, through `editText()`. False for every other kind.
+    password: bool = false,
+    /// The real text of a `password` edit (valid only when `password`); caller-owned, must outlive the call.
+    native_text: []const u8 = "",
     checked: bool = false,
     /// LOG stance for a text-bearing kind (01KZYVNE8, the chat-log contract — TextArea sets both
     /// from its own fields): `follow_tail` keeps the view pinned to the END after every content

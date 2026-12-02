@@ -38,6 +38,8 @@
 //! `widget()` projection (a masked field must not leak its secret into a published projection either).
 //! Editing semantics are unchanged (the buffer holds the real text; `slice()` still returns it — the
 //! CALLER is trusted, the screen/projection is not). Caret and selection render over the stars.
+//! The win32 native EDIT is the one exception: `widget()` carries the real text in `NativeWidget.native_text` (`password`
+//! set, `text` stays the stars) so the EDIT is realized with ES_PASSWORD, draws the mask itself and reads typing back.
 
 const std = @import("std");
 const core = @import("../core/core.zig");
@@ -172,7 +174,8 @@ pub fn TextInputTyped(comptime cap: usize) type {
         fn widgetFn(c: *const Control) core.NativeWidget {
             const self: *const Self = @fieldParentPtr("control", c);
             // Masked field ⇒ masked projection: a published semantic tree must not carry the secret.
-            return .{ .kind = .edit, .text = self.displayOf(self.slice()) };
+            // `text` is the stars; the real text rides `native_text` for the native EDIT alone (ES_PASSWORD draws the mask).
+            return .{ .kind = .edit, .text = self.displayOf(self.slice()), .password = self.mask, .native_text = if (self.mask) self.slice() else "" };
         }
 
         /// Initialise with an empty buffer.
@@ -191,11 +194,10 @@ pub fn TextInputTyped(comptime cap: usize) type {
 
         /// `Control.native_edit` adapter: the native EDIT's user-typed text becomes the model's through
         /// the typed-edit path (`on_change` + `out_sig` fire, caret to the end, selection cleared). A
-        /// masked field is skipped: its EDIT shows the star display text, which must never be read back
-        /// over the real secret. Returns false when nothing was taken (masked, or unchanged).
+        /// masked field's EDIT is realized with ES_PASSWORD and holds the REAL text (the OS draws the
+        /// mask), so it reads back like any field. Returns false when nothing was taken (unchanged).
         fn nativeEditHook(c: *Control, txt: []const u8) bool {
             const self: *Self = @fieldParentPtr("control", c);
-            if (self.mask) return false;
             if (std.mem.eql(u8, self.slice(), txt)) return false;
             self.setText(txt);
             self.notifyChange();

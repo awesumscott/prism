@@ -236,6 +236,8 @@ const BS_AUTOCHECKBOX: DWORD = 0x0003;
 const WS_BORDER: DWORD = 0x00800000;
 const ES_LEFT: DWORD = 0x0000;
 const ES_AUTOHSCROLL: DWORD = 0x0080;
+const ES_PASSWORD: DWORD = 0x0020; // a masked EDIT: the OS draws the mask, GetWindowTextW still returns the real text
+const EM_SETPASSWORDCHAR: UINT = 0x00CC; // EDIT: set the mask char (0 clears ES_PASSWORD) at runtime
 // ── EDIT styles for `.textarea` (TextArea's multi-line mapping — winuser.h). ─────────────────────────
 const ES_MULTILINE: DWORD = 0x0004; // a multi-line edit (Enter inserts a newline instead of the default action)
 const ES_AUTOVSCROLL: DWORD = 0x0040; // auto-scroll vertically past the visible bottom as the caret advances
@@ -3430,6 +3432,7 @@ pub const Window = struct {
                 style |= if (spec.horizontal) SBS_HORZ else SBS_VERT;
             }
             if (spec.kind == .label) style = labelStyle(style, spec.wrap);
+            if (spec.kind == .edit and spec.password) style |= ES_PASSWORD;
             // Themed owner-draw: when a button carries a prism Theme override, replace the default
             // BS_PUSHBUTTON style with BS_OWNERDRAW so the parent window handles all painting via
             // WM_DRAWITEM. Only the `.button` kind is owner-drawn here.
@@ -3451,7 +3454,7 @@ pub const Window = struct {
                 style |= WS_GROUP; // first control after a radio run closes the group
             }
             // A control's text has no natural length limit (a wrapped label, a log): whole, on the heap past the stack buffer.
-            const text_w = try wide_mod.Wide.init(&buf, spec.text, std.heap.page_allocator);
+            const text_w = try wide_mod.Wide.init(&buf, spec.editText(), std.heap.page_allocator);
             defer text_w.deinit(std.heap.page_allocator);
             const child = CreateWindowExW(
                 0,
@@ -4121,8 +4124,15 @@ pub const Window = struct {
                         if (want != cur) _ = SetWindowLongPtrW(e.hwnd, GWL_STYLE, @bitCast(@as(usize, want)));
                     }
                     // An EDIT that already holds the model's text (the user just typed it) is left alone: a push resets its caret.
-                    const push = e.kind != .edit or editNeedsPush(e.hwnd, spec.text);
-                    if (!push) {} else if (wide_mod.Wide.init(&buf, spec.text, std.heap.page_allocator)) |w| {
+                    if (e.kind == .edit) { // the mask may have toggled since realize
+                        const cur: DWORD = @truncate(@as(usize, @bitCast(GetWindowLongPtrW(e.hwnd, GWL_STYLE))));
+                        if (edit_plan.passwordCharChange(cur & ES_PASSWORD != 0, spec.password)) |ch| {
+                            _ = SendMessageW(e.hwnd, EM_SETPASSWORDCHAR, ch, 0);
+                            _ = InvalidateRect(e.hwnd, null, 1);
+                        }
+                    }
+                    const push = e.kind != .edit or editNeedsPush(e.hwnd, spec.editText());
+                    if (!push) {} else if (wide_mod.Wide.init(&buf, spec.editText(), std.heap.page_allocator)) |w| {
                         defer w.deinit(std.heap.page_allocator);
                         g_edit_echo.enter(); // SetWindowTextW sends EN_CHANGE synchronously: our push, not the user's edit
                         defer g_edit_echo.leave();
