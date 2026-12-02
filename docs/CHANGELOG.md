@@ -10,6 +10,22 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-02
 
+- **win32: a List inside a ScrollViewer scrolls itself, or the host follows its selection** (01M8SX6ET, split from 01M8SSJT9).
+  `List.measureFn` reports every row's height, so a List under a ScrollViewer realized as a scroll host around a LISTBOX as
+  tall as its item count: the LISTBOX's own scrollbar never engaged, keyboard selection (arrows, PgDn, End) moved inside a
+  window the host never scrolled, PgDn jumped by the whole list, and a long list overran the 16-bit window extent. Neither
+  offered design is right alone, so the shape follows what the ScrollViewer holds (`win32_listscroll.shapeOf`). (a) A List that
+  is the ScrollViewer's only content realizes as a LISTBOX sized to the viewport; the host's range is its viewport (no bar, no
+  offset) and the wheel is left to the LISTBOX, so native keyboard, paging, type-ahead and wheel all work. (b) With other content
+  beside the List, shrinking it would leave a gap in the model's arrangement and the host's extent, so the host stays the
+  scroller and `LBN_SELCHANGE` reveals the row (`LB_GETITEMRECT` into `ScrollViewer.ensureVisible`, the model's own tested
+  path; `sync` pushes it). The cell and pixel projections are untouched: only win32 realize/relayout/sync/wheel consult the
+  shape. Also fixed on the way: `relayout` flat-moved scroll-host children to their unscrolled model rects after the host had
+  placed them (it now skips `scroll_child` entries; `repositionScrollChildren` owns them). Proven by the pure module's host
+  tests (shape for lone/shared/non-list content, range/offset, placement, wheel ownership, reveal scroll targets), each
+  sabotaged and reddened; the Win32 glue only cross-builds. Residual: a shared-content List still gets the full-height LISTBOX
+  (a very long list there remains bounded by the window extent), and a selection a signal moves is not revealed.
+
 - **win32: a List with no selection shows no row selected natively** (01M8SXDGK, found reviewing 01M8SSJT9). `List.widgetFn`
   projected `selected = selectedIndex() orelse 0`, so `realize` and every `sync` pushed `LB_SETCURSEL(0)` for a List whose model
   selection was null, and a later `LBN_DBLCLK` confirmed a row the model never selected. `NativeWidget` gains an additive

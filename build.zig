@@ -402,6 +402,15 @@ pub fn build(b: *std.Build) void {
     });
     const win32_tree_unit = b.addTest(.{ .root_module = win32_tree_mod, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(win32_tree_unit).step);
+    // A LISTBOX under a ScrollViewer host: who scrolls, and where the child goes (01M8SX6ET).
+    const win32_listscroll_mod = b.createModule(.{
+        .root_source_file = b.path("src/backends/win32_listscroll.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = prism }},
+    });
+    const win32_listscroll_unit = b.addTest(.{ .root_module = win32_listscroll_mod, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(win32_listscroll_unit).step);
     // Native LISTBOX/COMBOBOX refill + selection decisions (01M8SSJT9).
     const win32_list_mod = b.createModule(.{
         .root_source_file = b.path("src/backends/win32_list.zig"),

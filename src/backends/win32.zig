@@ -37,6 +37,7 @@ const activation = @import("win32_activation.zig"); // what caps a control prese
 const overlay_plan = @import("win32_overlay.zig");
 const realize_plan = @import("win32_realize.zig");
 const combo_plan = @import("win32_combo.zig");
+const list_scroll = @import("win32_listscroll.zig"); // a LISTBOX under a ScrollViewer host: who scrolls, child placement, row reveal
 const list_plan = @import("win32_list.zig"); // native LISTBOX/COMBOBOX refill-on-change + selection/echo decisions
 const tree_plan = @import("win32_tree.zig"); // native TreeView expand routing, rebuild expansion/selection, echo suppression
 
@@ -349,6 +350,7 @@ const LB_ADDSTRING: UINT = 0x0180; // append an item; returns its index
 const LB_RESETCONTENT: UINT = 0x0184; // remove all items (CompletionPopup shell: repopulate on re-show)
 const LB_SETCURSEL: UINT = 0x0186; // select item wParam (−1 clears)
 const LB_GETCURSEL: UINT = 0x0188; // returns the selected index (LB_ERR = -1 if none)
+const LB_GETITEMRECT: UINT = 0x0198; // lParam = *RECT, wParam = index: the row's rectangle in the listbox client area (LB_ERR if out of range)
 const LBN_SELCHANGE: u16 = 1; // WM_COMMAND HIWORD notify: the listbox's selection changed (user-driven)
 const LBN_DBLCLK: u16 = 2; // WM_COMMAND HIWORD notify: the user double-clicked a row (confirm path)
 const CB_ERR: isize = -1; // CB_GETCURSEL / LB_GETCURSEL "no selection" sentinel (== LB_ERR)
@@ -2324,7 +2326,10 @@ fn scrollHostProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
             // re-derived here. A moved offset is committed to both native bars and the children repositioned, as a bar drag does.
             const d = scrollHostDataFrom(hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
             const sv: *prism.ScrollViewer = @fieldParentPtr("control", d.control);
-            if (ptr.decode(.host_px, msg, wparam, lparam, Window.pointerCtx(hwnd, msg))) |in| {
+            // A self-scrolling host (a lone List) has no range to scroll: its LISTBOX owns the wheel, and a wheel that reaches the
+            // host is the LISTBOX at a limit, which goes to the host's parent.
+            const takes = list_scroll.hostTakesWheel(list_scroll.shapeOf(d.control));
+            if (takes) if (ptr.decode(.host_px, msg, wparam, lparam, Window.pointerCtx(hwnd, msg))) |in| {
                 if (d.control.on_wheel) |on_wheel| {
                     if (on_wheel(d.control, ptr.wheelEvent(in.wheel))) {
                         var vert = SCROLLINFO{ .fMask = SIF_POS, .nPos = sv.scroll_y };
@@ -2335,7 +2340,7 @@ fn scrollHostProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
                         return 0;
                     }
                 }
-            }
+            };
             // Not moved (at a limit, or a fraction of a row so far): the parent has its turn, and the top level must not retry this host.
             d.window.wheel_bubbling = true;
             defer d.window.wheel_bubbling = false;
@@ -3448,8 +3453,9 @@ pub const Window = struct {
                     // A ScrollViewer: `child` is the PrismScrollHost at the viewport's arranged rect. Set its frame-scrollbar range/page/position
                     // per axis, record the entry, then realize the single child subtree AS A CHILD OF THIS HOST (the Rebar branch's swapped-`self.hwnd`
                     // recursion). `ScrollViewer.arrangeFn` arranges its child at (0,0), so every descendant's `c.rect` is already host-local.
-                    const hinfo = scrollHostRangeInfo(spec.content_w, r.w, spec.scroll_x);
-                    const vinfo = scrollHostRangeInfo(spec.content_h, r.h, spec.scroll_y);
+                    const shape = list_scroll.shapeOf(c);
+                    const hinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_w, r.w), r.w, list_scroll.hostOffset(shape, spec.scroll_x));
+                    const vinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_h, r.h), r.h, list_scroll.hostOffset(shape, spec.scroll_y));
                     _ = SetScrollInfo(child, SB_HORZ, &hinfo, 1);
                     _ = SetScrollInfo(child, SB_VERT, &vinfo, 1);
                     const sh_data = std.heap.page_allocator.create(ScrollHostData) catch null;
@@ -3475,7 +3481,8 @@ pub const Window = struct {
                     }
                     // Honor a nonzero INITIAL scroll offset (rare, but correctness-complete): children were
                     // just created at their UNSCROLLED local position.
-                    if (spec.scroll_x != 0 or spec.scroll_y != 0) {
+                    // A self-scrolling host's LISTBOX was created at the model's full-height rect: size it to the viewport now.
+                    if (spec.scroll_x != 0 or spec.scroll_y != 0 or shape == .self_scrolling) {
                         self.repositionScrollChildren(child, spec.scroll_x, spec.scroll_y);
                     }
                     self.prev_radio = false;
@@ -3650,6 +3657,9 @@ pub const Window = struct {
             // Rebar child toolbars: the rebar manages its band geometry internally — skip MoveWindow for
             // any entry flagged as a rebar child (the rebar HWND entry is NOT flagged, so it gets moved).
             if (e.rebar_child) continue;
+            // A scroll host's children are placed by `repositionScrollChildren` (scroll offset, self-scrolling viewport fill), driven
+            // from the host's own entry above them; a flat MoveWindow to the model rect here would undo that.
+            if (e.scroll_child) continue;
             const r = e.control.rect;
             const hwnd_h: i32 = if (e.kind == .combo) comboHwndHeight(e.hwnd, r.h, self.dpi) else @intCast(r.h);
             _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), hwnd_h, 1);
@@ -3667,8 +3677,9 @@ pub const Window = struct {
             if (e.kind == .scrollviewer) {
                 if (e.control.vtable.widget) |wfn| {
                     const spec = wfn(e.control);
-                    const hinfo = scrollHostRangeInfo(spec.content_w, r.w, spec.scroll_x);
-                    const vinfo = scrollHostRangeInfo(spec.content_h, r.h, spec.scroll_y);
+                    const shape = list_scroll.shapeOf(e.control);
+                    const hinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_w, r.w), r.w, list_scroll.hostOffset(shape, spec.scroll_x));
+                    const vinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_h, r.h), r.h, list_scroll.hostOffset(shape, spec.scroll_y));
                     _ = SetScrollInfo(e.hwnd, SB_HORZ, &hinfo, 1);
                     _ = SetScrollInfo(e.hwnd, SB_VERT, &vinfo, 1);
                     self.repositionScrollChildren(e.hwnd, spec.scroll_x, spec.scroll_y);
@@ -3690,14 +3701,35 @@ pub const Window = struct {
     /// `.scrollviewer` push, `relayout`'s viewport-resize refresh above), so a Signal-driven `ensureVisible`
     /// and a mouse-dragged native thumb converge on the same visual result.
     fn repositionScrollChildren(self: *Window, host: HWND, scroll_x: u16, scroll_y: u16) void {
+        const he = self.scrollHostEntry(host);
+        const shape: list_scroll.Shape = if (he) |h| list_scroll.shapeOf(h.control) else .host_scrolls;
+        const vp = if (he) |h| h.control.rect else prism.Rect{};
         for (self.widgets[0..self.n_widgets]) |we| {
             if (GetParent(we.hwnd) != host) continue;
             const rc = we.control.rect;
-            const x: i32 = @as(i32, rc.x) - @as(i32, scroll_x);
-            const y: i32 = @as(i32, rc.y) - @as(i32, scroll_y);
-            const hwnd_h: i32 = if (we.kind == .combo) comboHwndHeight(we.hwnd, rc.h, self.dpi) else @intCast(rc.h);
-            _ = MoveWindow(we.hwnd, x, y, @intCast(rc.w), hwnd_h, 1);
+            const pl = list_scroll.placement(shape, rc, scroll_x, scroll_y, vp.w, vp.h);
+            const hwnd_h: i32 = if (we.kind == .combo) comboHwndHeight(we.hwnd, pl.h, self.dpi) else @intCast(pl.h);
+            _ = MoveWindow(we.hwnd, pl.x, pl.y, @intCast(pl.w), hwnd_h, 1);
         }
+    }
+
+    /// A list the user just moved a selection in, inside a scroll host that does the scrolling (other content shares the
+    /// ScrollViewer): bring the row into the host's viewport. A self-scrolling LISTBOX already scrolled itself (`win32_listscroll`).
+    fn revealListRow(self: *Window, e: WidgetEntry, sel: usize) void {
+        if (!e.scroll_child) return;
+        const he = self.scrollHostEntry(GetParent(e.hwnd)) orelse return;
+        var item: RECT = undefined;
+        if (SendMessageW(e.hwnd, LB_GETITEMRECT, sel, @bitCast(@intFromPtr(&item))) < 0) return;
+        const sv: *prism.ScrollViewer = @fieldParentPtr("control", he.control);
+        _ = list_scroll.revealRow(list_scroll.shapeOf(he.control), sv, e.control.rect.y, item.top, item.bottom - item.top);
+    }
+
+    /// The `.scrollviewer` entry whose HWND is `host`, or null.
+    fn scrollHostEntry(self: *Window, host: HWND) ?*const WidgetEntry {
+        for (self.widgets[0..self.n_widgets]) |*we| {
+            if (we.kind == .scrollviewer and we.hwnd == host) return we;
+        }
+        return null;
     }
 
     /// Push reactive model changes to the native widgets — the MVVM loop's native half. A bound `Signal` change updates the
@@ -3830,8 +3862,9 @@ pub const Window = struct {
                 // match, converging with a native scrollbar-drag's own immediate push (`scrollHostProc`).
                 .scrollviewer => {
                     const vp = e.control.rect;
-                    const hinfo = scrollHostRangeInfo(spec.content_w, vp.w, spec.scroll_x);
-                    const vinfo = scrollHostRangeInfo(spec.content_h, vp.h, spec.scroll_y);
+                    const shape = list_scroll.shapeOf(e.control);
+                    const hinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_w, vp.w), vp.w, list_scroll.hostOffset(shape, spec.scroll_x));
+                    const vinfo = scrollHostRangeInfo(list_scroll.hostContent(shape, spec.content_h, vp.h), vp.h, list_scroll.hostOffset(shape, spec.scroll_y));
                     _ = SetScrollInfo(e.hwnd, SB_HORZ, &hinfo, 1);
                     _ = SetScrollInfo(e.hwnd, SB_VERT, &vinfo, 1);
                     self.repositionScrollChildren(e.hwnd, spec.scroll_x, spec.scroll_y);
@@ -4132,6 +4165,7 @@ pub const Window = struct {
                         const lst: *prism.List = @fieldParentPtr("control", e.control);
                         const confirm = (notify == LBN_DBLCLK); // double-click fires on_confirm; single-select does not
                         lst.setSelected(sel, confirm);
+                        self.revealListRow(e, sel);
                     }
                 }
             },
