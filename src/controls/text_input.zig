@@ -109,7 +109,8 @@ pub fn TextInputTyped(comptime cap: usize) type {
         /// Home/End in multiline mode move to the current line's start/end (not the buffer's bounds).
         multiline: bool = false,
         /// Mask mode: display one `*` per grapheme cluster on every face (cell render, pixel paint,
-        /// semantic projection). The buffer keeps the real text; `slice()` is the trusted read.
+        /// semantic projection). The buffer keeps the real text; `slice()` is the trusted read. Change it at
+        /// runtime with `setMask`, which marks the control so the native EDIT's ES_PASSWORD follows on the next sync.
         mask: bool = false,
 
         /// In-toolkit clipboard: a static slot shared across all `TextInputTyped(cap)` instances.
@@ -217,6 +218,14 @@ pub fn TextInputTyped(comptime cap: usize) type {
         }
 
         /// Replace the whole text (silent load — no callbacks fired). Clamps to `cap`. Caret → end.
+        /// Turn mask mode on or off. The display width changes (one `*` per cluster vs the real text), so this
+        /// re-measures; it also dirties the control, which is what makes a native sync re-style its EDIT.
+        pub fn setMask(self: *Self, on: bool) void {
+            if (self.mask == on) return;
+            self.mask = on;
+            self.control.invalidate(.measure);
+        }
+
         pub fn setText(self: *Self, txt: []const u8) void {
             self.len = @min(txt.len, cap);
             @memcpy(self.buf[0..self.len], txt[0..self.len]);
@@ -870,6 +879,20 @@ test "TextInput mask: cell render shows one star per cluster, never the secret; 
     ti.control.render(&s);
     for (0..7) |x| try testing.expectEqualStrings("*", s.at(@intCast(x), 0).glyph());
     try testing.expectEqualStrings("|", s.at(7, 0).glyph());
+}
+
+test "TextInput.setMask dirties the control (a runtime toggle reaches the native sync) and the projection follows" {
+    var ti = TextInput.init();
+    ti.setText("hunter2");
+    ti.control.needs_render = false;
+    ti.setMask(true);
+    try testing.expect(ti.control.needs_render);
+    const w = ti.control.vtable.widget.?(&ti.control);
+    try testing.expect(w.password);
+    try testing.expectEqualStrings("*******", w.text);
+    ti.control.needs_render = false;
+    ti.setMask(true); // no change: stays clean
+    try testing.expect(!ti.control.needs_render);
 }
 
 test "TextInput mask: a multi-byte cluster masks to ONE star (cluster count, not byte count)" {
