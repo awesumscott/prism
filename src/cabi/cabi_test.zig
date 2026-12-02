@@ -3318,6 +3318,27 @@ test "StatusBar.initWidths — a second ctor variant with explicit per-pane widt
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 20, 1));
 }
 
+test "StatusBar.initWidths — widths are layout units; PRISM_PANE_FIT (0xFFFF) sizes a pane to its text" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const panes = [_][]const u8{ "abc", "B", "C" };
+    var ptrs: [3]?[*]const u8 = undefined;
+    var lens: [3]usize = undefined;
+    for (panes, 0..) |p, i| {
+        ptrs[i] = p.ptr;
+        lens[i] = p.len;
+    }
+    const widths = [_]u16{ cabi.PRISM_PANE_FIT, 4 };
+    const h = cabi.prism_statusbar_new_widths(t, &ptrs, &lens, panes.len, &widths, widths.len).?;
+    const sb = &cabi.nodeOf(h).?.body.statusbar;
+    var edges: [3]u16 = undefined;
+    _ = sb.paneEdges(40, &edges);
+    try testing.expectEqual(@as(u16, 4), edges[0]); // "abc" fit: 3 cols + 1 gap (cell projection)
+    try testing.expectEqual(@as(u16, 8), edges[1]); // units 4 (cells: unit_w 1) after the fit pane
+    try testing.expectEqual(@as(u16, 40), edges[2]);
+}
+
 test "PropertyGrid.set_selected + on_commit fires with (row, new_value)" {
     var tree = newTestTree();
     defer tree.deinit();

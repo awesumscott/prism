@@ -1384,8 +1384,14 @@ pub export fn prism_completionpopup_on_accept(c: ?*PrismControl, fn_: ?PrismStrF
 
 /// StatusBar's second ctor variant — `initWidths(panes, widths)` — a distinct `ctor_fn` the table's
 /// one-ctor-per-spec shape can't express alongside the plain `init(panes)` already tabled (same
-/// constraint as Image's omitted `initSized`). `widths` may be shorter than `panes` (StatusBar.paneEdges
-/// falls back to equal-share for the unspecified tail) or empty (equal-share throughout).
+/// constraint as Image's omitted `initSized`). `widths` are ABSTRACT LAYOUT UNITS (scaled by the layout
+/// context's `unit_w` like `Grid.Track.fixed`: columns in a terminal, average-char widths natively) — NOT
+/// pixels — except `PRISM_PANE_FIT` (0xFFFF), which sizes that pane to its current text. `widths` may be
+/// shorter than `panes` (StatusBar.paneEdges falls back to equal-share for the unspecified tail) or empty
+/// (equal-share throughout). The last pane always fills the remainder.
+/// A `prism_statusbar_new_widths` width entry meaning "fit this pane to its text" (`StatusBar.PaneWidth.fit`).
+pub const PRISM_PANE_FIT: u16 = 0xFFFF;
+
 pub export fn prism_statusbar_new_widths(
     t: ?*PrismTree,
     panes_ptrs: ?[*]const ?[*]const u8,
@@ -1407,16 +1413,19 @@ pub export fn prism_statusbar_new_widths(
         tree.last_error = PRISM_ERR_OOM;
         return null;
     };
-    const w = tree.arena.allocator().alloc(u16, widths_n) catch {
+    const w = tree.arena.allocator().alloc(prism.StatusBar.PaneWidth, widths_n) catch {
         tree.last_error = PRISM_ERR_OOM;
         return null;
     };
-    if (widths_n > 0) @memcpy(w, widths.?[0..widths_n]);
+    for (w, 0..) |*slot, i| {
+        const v = widths.?[i];
+        slot.* = if (v == PRISM_PANE_FIT) .fit else .{ .units = v };
+    }
     const node = tree.arena.allocator().create(generated.Node) catch {
         tree.last_error = PRISM_ERR_OOM;
         return null;
     };
-    node.* = .{ .kind = .statusbar, .tree = tree, .body = .{ .statusbar = prism.StatusBar.initWidths(panes, w) } };
+    node.* = .{ .kind = .statusbar, .tree = tree, .body = .{ .statusbar = prism.StatusBar.initSized(panes, w) } };
     seedBuiltins(node);
     node.control().ctx = node;
     tree.node_list.append(tree.galloc, node) catch {

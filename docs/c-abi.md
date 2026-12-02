@@ -1037,7 +1037,7 @@ tree-owned scratch buffer (`PRISM_EVAL_OUT_CAP` = 4096 bytes) the trampoline sup
 written (mirrors `prism_tree_row_text`'s "needed vs fit" split rather than allocating across the
 boundary). CompletionPopup's `on_accept` (ctx-first, no `*Control` — unlike every other shape here)
 reuses `prism_str_fn`'s wire type via a dedicated ctx-first trampoline rather than inventing a new
-typedef for one consumer. StatusBar's `initWidths` and PropertyGrid's `selected`/`on_commit` (the latter
+typedef for one consumer. StatusBar's `initWidths` (`prism_statusbar_new_widths`; its widths are abstract layout units scaled like `Grid.Track.fixed`, not pixels, and `PRISM_PANE_FIT` = 0xFFFF fits a pane to its text — 01M8W93NC) and PropertyGrid's `selected`/`on_commit` (the latter
 via the new `prism_index_str_fn`) landed as hand exports beside their already-mechanical entries, exactly
 like `Tag.initClosable`. **A second, SEPARATE dangling-self-pointer bug surfaced building ContextMenu**:
 its own `buildSemNodes` populates `sem_nodes`/`sem_kids`/`sem_actions`/`sem_names` entirely

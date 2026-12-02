@@ -24,6 +24,8 @@ const win32_theme = @import("win32_theme.zig");
 // Platform-free Tooltip TTM_*/TOOLINFOW helpers (same extraction reason — see its module doc for the
 // TRACK-mode scope-fence rationale).
 const win32_tooltip = @import("win32_tooltip.zig");
+// Native StatusBar decisions (part chrome from SB_GETBORDERS, tooltip text per part) — platform-free, host-tested.
+const win32_statusbar = @import("win32_statusbar.zig");
 // The native projection's coordinate spaces (host px / island px / island cells) and the click and
 // owner-draw island layout math, typed per space (same extraction reason).
 const coords = @import("win32_coords.zig");
@@ -446,6 +448,7 @@ const TCITEMW = extern struct {
 };
 
 // ── STATUSBAR (msctls_statusbar32) styles + messages (commctrl.h). ───────────────────────────────────
+const SBARS_TOOLTIPS: DWORD = win32_statusbar.SBARS_TOOLTIPS; // per-part tooltips (SB_SETTIPTEXTW) — a creation-time style
 const SBARS_SIZEGRIP: DWORD = 0x0100; // a sizing grip at the bottom-right (matches an overlapped window)
 const CCS_BOTTOM: DWORD = 0x00000003; // auto-dock to the parent's bottom edge (the status-bar default)
 const SB_SETPARTS: UINT = 0x0404; // WM_USER+4 — set the part boundaries: wParam = nParts, lParam = *i32[nParts]
@@ -2152,29 +2155,41 @@ fn insertTabs(hwnd: HWND, titles: []const []const u8) void {
     }
 }
 
-/// Set a status bar's parts + each part's text from the prism `StatusBar`. `SB_SETPARTS` takes an array of
-/// right-edge x-coordinates (the last = -1 means "extend to the bar's right edge"). The boundaries come
-/// from `StatusBar.paneEdges` (honouring per-pane `widths`, else equal-share) against the bar's CURRENT
-/// client width — so a `WM_SIZE` that re-runs this re-divides the panes. Then `SB_SETTEXTW` sets each
-/// part's text. Panes beyond STATUS_MAX_PARTS are dropped (rare).
-fn setStatusParts(hwnd: HWND, sb: *const prism.StatusBar) void {
+/// Set a status bar's parts, each part's text, and the tooltip of each truncated part from the prism `StatusBar`.
+/// `SB_SETPARTS` takes right-edge x-coordinates (the last = -1 means "extend to the bar's right edge"); they come
+/// from `StatusBar.paneEdgesIn` against the bar's CURRENT client width with the window's layout context, so
+/// `widths` are abstract units x `unit_w` (the font's average char width, like `Grid.Track.fixed`) and `.fit`
+/// panes size to their current text (`textWidth` + the part chrome from the bar's own `SB_GETBORDERS` and the
+/// theme padding). Re-run on every sync and every `WM_SIZE`, so a changed pane text re-fits. A part whose text does
+/// not fit gets its full text via `SB_SETTIPTEXTW` (the bar is created `SBARS_TOOLTIPS`); every other part's tip
+/// is cleared. Panes beyond STATUS_MAX_PARTS are dropped (rare).
+fn setStatusParts(hwnd: HWND, sb: *const prism.StatusBar, lx: prism.LayoutContext) void {
     const panes = sb.panes;
     const n = @min(panes.len, STATUS_MAX_PARTS);
     if (n == 0) return;
     var rc: RECT = undefined;
     _ = GetClientRect(hwnd, &rc);
-    const total: u16 = @intCast(@max(0, rc.right - rc.left));
+    const total: u16 = @intCast(@min(@max(0, rc.right - rc.left), 0xFFFF));
+    var raw_borders = [3]i32{ 0, 0, 0 };
+    _ = SendMessageW(hwnd, win32_statusbar.SB_GETBORDERS, 0, @bitCast(@intFromPtr(&raw_borders)));
+    const pad: u16 = if (lx.pixel) |pm| pm.control_pad else 0;
+    const chrome = win32_statusbar.partChrome(win32_statusbar.bordersFromRaw(raw_borders), pad);
     var pane_edges: [STATUS_MAX_PARTS]u16 = undefined;
-    const m = sb.paneEdges(total, pane_edges[0..n]); // per-pane right edges (last == total)
+    const m = sb.paneEdgesIn(total, lx, chrome, pane_edges[0..n]); // per-pane right edges (last == total)
     var edges: [STATUS_MAX_PARTS]i32 = undefined;
     for (0..m) |i| {
         edges[i] = if (i + 1 == m) -1 else @intCast(pane_edges[i]); // last part fills to the edge (-1)
     }
     _ = SendMessageW(hwnd, SB_SETPARTS, m, @bitCast(@intFromPtr(&edges)));
+    var cut: [STATUS_MAX_PARTS]bool = undefined;
+    _ = sb.truncatedIn(total, lx, chrome, cut[0..m]);
     var buf: [512]u16 = undefined;
     for (panes[0..m], 0..) |pane, i| {
         if (toWide(&buf, pane)) |wide| {
             _ = SendMessageW(hwnd, SB_SETTEXTW, i, @bitCast(@intFromPtr(wide)));
+        } else |_| {}
+        if (toWide(&buf, win32_statusbar.tipFor(cut[i], pane))) |tip| {
+            _ = SendMessageW(hwnd, win32_statusbar.SB_SETTIPTEXTW, i, @bitCast(@intFromPtr(tip)));
         } else |_| {}
     }
 }
@@ -2830,7 +2845,7 @@ fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
         // A bottom-docked status strip; parts + per-part text set after create (SB_SETPARTS/SETTEXTW).
         // CCS_BOTTOM auto-docks it to the window's bottom (the OS sizes it across the width), so its
         // arranged rect is advisory — the status bar ignores it and docks itself.
-        .statusbar => .{ cls_status, WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP | CCS_BOTTOM },
+        .statusbar => .{ cls_status, WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP | SBARS_TOOLTIPS | CCS_BOTTOM },
         // A hierarchical node forest; the projected node tree is inserted after create (TVM_INSERTITEMW).
         .tree => .{ cls_treeview, WS_CHILD | WS_VISIBLE | WS_BORDER | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT },
         // A columned data grid in report mode; columns + rows inserted after create (LVM_INSERT*).
@@ -3353,7 +3368,7 @@ pub const Window = struct {
                     },
                     .statusbar => {
                         const sb: *const prism.StatusBar = @fieldParentPtr("control", c);
-                        setStatusParts(child, sb);
+                        setStatusParts(child, sb, layoutPx(&self.measure_ctx, &self.pixel_metrics));
                     },
                     .tree => populateTree(child, spec.tree_nodes, spec.selected),
                     .table => {
@@ -3705,7 +3720,7 @@ pub const Window = struct {
             if (e.kind == .statusbar) {
                 _ = SendMessageW(e.hwnd, WM_SIZE, 0, 0); // let the auto-docked bar re-stretch to the new width
                 const sb: *const prism.StatusBar = @fieldParentPtr("control", e.control);
-                setStatusParts(e.hwnd, sb); // re-divide the parts against the new bar width
+                setStatusParts(e.hwnd, sb, layoutPx(&self.measure_ctx, &self.pixel_metrics)); // re-divide the parts against the new bar width
                 continue;
             }
             // Toolbar per-button entries share the toolbar HWND but `control` = the child Button, whose rect is toolbar-relative, so
@@ -3924,7 +3939,7 @@ pub const Window = struct {
                 // Re-push the pane texts (a bound pane Signal changed) — re-divides parts + sets each text.
                 .statusbar => {
                     const sb: *const prism.StatusBar = @fieldParentPtr("control", e.control);
-                    setStatusParts(e.hwnd, sb);
+                    setStatusParts(e.hwnd, sb, layoutPx(&self.measure_ctx, &self.pixel_metrics));
                 },
                 // A native tree/table content change is reconciled incrementally (changed cells/labels, trailing rows) so the OS-owned
                 // selection and a tree's expand/collapse survive; a structural tree change falls back to clear+repopulate in `syncTree`.

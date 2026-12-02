@@ -10,6 +10,19 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-02
 
+- **StatusBar: pane widths are layout units, `.fit` panes, and truncated native parts get a tooltip** (01M8W93NC). `widths` used to be "the context's
+  unit" — cells in a terminal but raw pixels natively (`paneEdges` fed `SB_SETPARTS` directly), so one list could not serve both (trk-gui's
+  `initWidths(&panes, &.{ 24, 28 })` made 24 px / 28 px parts). They are now abstract units scaled by `LayoutContext.unit_w` exactly like
+  `Grid.Track.fixed`, in every projection (cell render, software-pixel paint via the context `measure` remembers, win32 `SB_SETPARTS`, C ABI).
+  `initWidths` is source-compatible; the new `initSized(panes, &.{ .{ .units = 6 }, .fit })` takes a `PaneWidth` union whose `.fit` sizes a pane to its
+  current text (`textWidth` + `fitChrome`: gap/divider in cells, bevel+pad+divider in pixels, the live `SB_GETBORDERS` + theme pad natively),
+  re-applied at every edge computation (every layout, `WM_SIZE` and sync), the last pane still filling. win32 bars are created `SBARS_TOOLTIPS`
+  and `setStatusParts` sets `SB_SETTIPTEXTW` to the full text for a part measured as truncated (`StatusBar.truncatedIn`) and clears it for the rest,
+  so the outcome does not depend on whether Windows shows tips for all parts or only truncated ones (MSDN describes the latter; not runtime-verified).
+  C ABI: `prism_statusbar_new_widths` widths are now units (a Windows C host that passed pixels must divide by the font's average char width), and
+  `PRISM_PANE_FIT` (0xFFFF) selects fit. Decisions are host-tested in `status_bar.zig` and the new `win32_statusbar.zig` (constants, border-derived
+  chrome, tip text), each sabotaged and reddened; the Windows cross-build compiles the glue (not run on a real window).
+
 - **win32: a cursor the app moves reaches the native TableView / TreeView selection** (01M8SF097). `syncTable` and the same-shape `syncTree`
   left selection OS-driven, so after `setRows` + `setRowCursor` (a master/detail refresh) the SysListView32 kept highlighting the old row while the
   control's cursor named another. `sync` now pushes the model cursor when it differs from the row last pushed (`WidgetEntry.sel_pushed`, now also

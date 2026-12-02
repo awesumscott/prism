@@ -9,8 +9,10 @@ namespace Prism.Controls;
 // 01M1SZMYSK as the hand export `prism_statusbar_new_widths` beside the mechanical entry.
 public sealed partial class StatusBar
 {
-    /// <summary>Explicit per-pane widths (a widths entry shorter than `panes`, or an empty array, falls
-    /// back to equal-share for the unspecified tail).</summary>
+    /// <summary>Explicit per-pane widths in abstract layout units (columns in a terminal, average-character widths
+    /// in a native window; NOT pixels). 0xFFFF (`PRISM_PANE_FIT`) sizes that pane to its current text. A widths entry
+    /// shorter than `panes`, or an empty array, falls back to equal-share for the unspecified tail; the last pane
+    /// always fills the remainder.</summary>
     public unsafe StatusBar(PrismTree tree, string[] panes, ushort[] widths) : base(tree, CreateWidths(tree, panes, widths))
     {
     }

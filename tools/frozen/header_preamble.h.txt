@@ -382,8 +382,12 @@ int32_t prism_control_rect(PrismControl* c, uint16_t* x, uint16_t* y, uint16_t* 
  * (c-abi.md §9b). */
 int32_t       prism_completionpopup_on_accept(PrismControl* c, prism_str_fn fn);
 /* StatusBar's SECOND ctor variant — initWidths(panes, widths) — a distinct ctor_fn the table's
- * one-ctor-per-spec shape can't express alongside the plain init(panes) already tabled. `widths` may be
- * shorter than `panes` (equal-share for the unspecified tail) or empty (equal-share throughout). */
+ * one-ctor-per-spec shape can't express alongside the plain init(panes) already tabled. `widths` are in
+ * ABSTRACT LAYOUT UNITS (scaled by the layout context's unit width like Grid.Track.fixed: columns in a terminal,
+ * average-character widths in a native window -- not pixels); PRISM_PANE_FIT (0xFFFF) sizes that pane to its
+ * current text instead. The last pane always fills the remainder. `widths` may be shorter than `panes`
+ * (equal-share for the unspecified tail) or empty (equal-share throughout). */
+#define PRISM_PANE_FIT 0xFFFFu
 PrismControl* prism_statusbar_new_widths(PrismTree* t, const uint8_t* const* panes_ptrs, const size_t* panes_lens,
                                           size_t panes_n, const uint16_t* widths, size_t widths_n);
 /* PropertyGrid's `selected` is a plain ?usize FIELD (no setSelected method) — set directly; has_value = 0
