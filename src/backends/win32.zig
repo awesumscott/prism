@@ -539,6 +539,7 @@ const LVM_GETHEADER: UINT = LVM_FIRST + 31; // 0x101F — returns the listview's
 const LVM_SETITEMSTATE: UINT = LVM_FIRST + 43; // 0x102B — set an item's state (we select the cursor row)
 const LVIS_SELECTED: UINT = 0x0002;
 const LVIS_FOCUSED: UINT = 0x0001;
+const LVM_ENSUREVISIBLE: UINT = LVM_FIRST + 19; // 0x1013 — scroll an item into view (wParam row, lParam fPartialOK)
 
 // ── WM_NOTIFY selection-change notifications for tree + list (commctrl.h) ─────────────────────────
 
@@ -1026,7 +1027,8 @@ const WidgetEntry = struct {
     /// For a `.listbox` / `.combo`: what the native rows were last filled from (`win32_list.Seen`); `sync` refills when the model's
     /// `items_gen`/slice moved on.
     items_seen: list_plan.Seen = .{},
-    /// For a `.listbox`: the native selection last pushed (`LB_SETCURSEL` index, -1 none); `sync` reveals the row only when it moves.
+    /// For a `.listbox`: the native selection last pushed (`LB_SETCURSEL` index, -1 none); `sync` reveals the row only when it moves. For a
+    /// `.tree` / `.table`: the row last selected natively, so `sync` pushes the model cursor only when the app moved it (01M8SF097).
     sel_pushed: isize = -1,
 };
 
@@ -2454,6 +2456,7 @@ const TVM_SELECTITEM: UINT = TV_FIRST + 11; // 0x110B — select an item (wParam
 const TVIF_HANDLE: UINT = 0x0010; // mask bit: hItem identifies the target item for GET/SET
 var g_list_echo: tree_plan.EchoGuard = .{}; // marks the notifications `sync`'s own LB_/CB_ refill + SETCURSEL pushes could raise
 var g_edit_echo: tree_plan.EchoGuard = .{}; // marks the EN_CHANGE a `SetWindowTextW` push into a TextInput/TextArea EDIT raises synchronously
+var g_table_echo: tree_plan.EchoGuard = .{}; // marks the LVN_ITEMCHANGED a cursor push (LVM_SETITEMSTATE) raises synchronously
 var g_tree_echo: tree_plan.EchoGuard = .{}; // marks the notifications our own TVM_DELETEITEM/EXPAND/SELECTITEM pushes raise
 const TREE_SYNC_MAX = 512; // pre-order item cap for the in-place diff; over it → full rebuild fallback
 
@@ -2574,6 +2577,12 @@ fn rebuildTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize) v
     populateTree(hwnd, nodes, selected); // re-opens the expanded branches and re-selects the model cursor, echo-suppressed
 }
 
+/// `rebuildTree`, then record the row it selected as the last-pushed cursor (`WidgetEntry.sel_pushed`).
+fn rebuildTracked(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize, pushed: *isize) void {
+    rebuildTree(hwnd, nodes, selected);
+    pushed.* = if (tree_plan.selectionAfterRebuild(selected, nodes.len)) |r| @intCast(r) else -1;
+}
+
 /// Incrementally reconcile a realized SysTreeView32 with the model's flattened `nodes` (the `sync()` diff).
 /// A native tree carries OS-owned state we must NOT clobber on a content tick — the selection, the focus,
 /// and each branch's expand/collapse. So when the STRUCTURE is unchanged (same pre-order count + identical
@@ -2581,8 +2590,8 @@ fn rebuildTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize) v
 /// expansion survive untouched, and an unchanged label costs no redraw. A structural change (count or depth
 /// differs, or the tree exceeds `TREE_SYNC_MAX`) falls back to `rebuildTree` (the prior clear+repopulate),
 /// which is correct if heavier, and re-opens the expanded branches and re-selects the model cursor (`selected`) without echoing the
-/// selection change back as a user event (01M8SVY7H). An unchanged shape leaves selection OS-driven.
-fn syncTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize) void {
+/// selection change back as a user event (01M8SVY7H). An unchanged shape pushes the cursor only when the app moved it off what was last pushed (01M8SF097).
+fn syncTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize, pushed: *isize) void {
     // Collect the live items in pre-order with their depth (a child has depth = parent+1), via TVGN_*.
     var items: [TREE_SYNC_MAX]HTREEITEM = undefined;
     var depths: [TREE_SYNC_MAX]u16 = undefined;
@@ -2590,7 +2599,7 @@ fn syncTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize) void
     var cur: HTREEITEM = nextTreeItem(hwnd, TVGN_ROOT, null);
     var depth: u16 = 0;
     while (cur != null) {
-        if (n >= TREE_SYNC_MAX) return rebuildTree(hwnd, nodes, selected); // too large for the in-place path
+        if (n >= TREE_SYNC_MAX) return rebuildTracked(hwnd, nodes, selected, pushed); // too large for the in-place path
         items[n] = cur;
         depths[n] = depth;
         n += 1;
@@ -2614,9 +2623,9 @@ fn syncTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize) void
         }
     }
     // Structural match? Count + every depth must agree (depth clamped the same way `populateTree` clamps).
-    if (n != nodes.len) return rebuildTree(hwnd, nodes, selected);
+    if (n != nodes.len) return rebuildTracked(hwnd, nodes, selected, pushed);
     for (nodes, 0..) |node, i| {
-        if (depths[i] != @min(node.depth, TREE_MAX_DEPTH - 1)) return rebuildTree(hwnd, nodes, selected);
+        if (depths[i] != @min(node.depth, TREE_MAX_DEPTH - 1)) return rebuildTracked(hwnd, nodes, selected, pushed);
     }
     // Same shape: update only the labels that changed, preserving selection + expansion.
     var buf: [512]u16 = undefined;
@@ -2628,6 +2637,13 @@ fn syncTree(hwnd: HWND, nodes: []const prism.TreeNodeDesc, selected: usize) void
         if (utf16EqlZ(get.pszText, wide)) continue; // unchanged ⇒ no redraw
         var set = TVITEMW{ .mask = TVIF_TEXT | TVIF_HANDLE, .hItem = items[i], .pszText = wide };
         _ = SendMessageW(hwnd, TVM_SETITEMW, 0, @bitCast(@intFromPtr(&set)));
+    }
+    // The cursor the APP moved (`setCursor`, a bound Signal) reaches the native selection; one unchanged since the last push is left alone.
+    if (tree_plan.cursorToPush(selected, nodes.len, pushed.*)) |row| {
+        g_tree_echo.enter(); // TVN_SELCHANGED (and any TVN_ITEMEXPANDING a reveal raises) is ours, not the user's
+        defer g_tree_echo.leave();
+        _ = SendMessageW(hwnd, TVM_SELECTITEM, TVGN_CARET, @bitCast(@intFromPtr(items[row])));
+        pushed.* = @intCast(row);
     }
 }
 
@@ -2644,8 +2660,9 @@ fn nextTreeItem(hwnd: HWND, rel: WPARAM, from: HTREEITEM) HTREEITEM {
 /// cell-by-cell (read each cell with LVM_GETITEMTEXTW, push only the ones that changed), INSERT the new
 /// trailing rows (mirrors `populateTable`'s row loop), and DELETE the removed trailing rows from the end.
 /// Columns are set once at realize and not re-diffed here (a column-schema change needs a structural rebuild).
-/// Selection is left OS-driven: we never send LVM_SETITEMSTATE on a content tick.
-fn syncTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const []const u8) void {
+/// The row cursor the APP moved (`setRowCursor`, a bound Signal) is pushed (LVIS_SELECTED|FOCUSED + LVM_ENSUREVISIBLE) under `g_table_echo`;
+/// one unchanged since the last push (`pushed`) is left to the OS, so a user's own click is never fought (01M8SF097).
+fn syncTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const []const u8, selected: usize, pushed: *isize) void {
     const raw = SendMessageW(hwnd, LVM_GETITEMCOUNT, 0, 0);
     const old_count: usize = if (raw > 0) @intCast(raw) else 0;
     const new_count = rows.len;
@@ -2686,6 +2703,15 @@ fn syncTable(hwnd: HWND, cols: []const prism.ColumnDesc, rows: []const []const [
     var k = old_count;
     while (k > new_count) : (k -= 1) {
         _ = SendMessageW(hwnd, LVM_DELETEITEM, k - 1, 0);
+    }
+    pushed.* = tree_plan.pushedAfterRows(pushed.*, new_count); // a deleted selected row is no longer selected natively
+    if (tree_plan.cursorToPush(selected, new_count, pushed.*)) |row| {
+        g_table_echo.enter(); // the LVN_ITEMCHANGEDs (old row deselected, new one selected) are ours, not the user's
+        defer g_table_echo.leave();
+        var st = LVITEMW{ .state = LVIS_SELECTED | LVIS_FOCUSED, .stateMask = LVIS_SELECTED | LVIS_FOCUSED };
+        _ = SendMessageW(hwnd, LVM_SETITEMSTATE, row, @bitCast(@intFromPtr(&st)));
+        _ = SendMessageW(hwnd, LVM_ENSUREVISIBLE, row, 0);
+        pushed.* = @intCast(row);
     }
 }
 
@@ -3529,7 +3555,12 @@ pub const Window = struct {
                             .tab_page = self.realize_tab_page,
                             .header_hwnd = table_header_hwnd, // non-null only for a themed `.table`
                             .items_seen = list_plan.Seen.of(spec.items_gen, spec.items),
-                            .sel_pushed = list_plan.selectionToPush(if (spec.has_selection) spec.selected else null, spec.items.len),
+                            .sel_pushed = switch (spec.kind) {
+                                // populateTree/populateTable selected the cursor's row (when it names one).
+                                .tree => if (tree_plan.selectionAfterRebuild(spec.selected, spec.tree_nodes.len)) |sel_row| @as(isize, @intCast(sel_row)) else -1,
+                                .table => if (tree_plan.selectionAfterRebuild(spec.selected, spec.table_rows.len)) |sel_row| @as(isize, @intCast(sel_row)) else -1,
+                                else => list_plan.selectionToPush(if (spec.has_selection) spec.selected else null, spec.items.len),
+                            },
                         };
                         self.n_widgets += 1;
                     }
@@ -3897,9 +3928,9 @@ pub const Window = struct {
                 },
                 // A native tree/table content change is reconciled incrementally (changed cells/labels, trailing rows) so the OS-owned
                 // selection and a tree's expand/collapse survive; a structural tree change falls back to clear+repopulate in `syncTree`.
-                // Selection stays OS-driven (no SETITEMSTATE here).
-                .tree => syncTree(e.hwnd, spec.tree_nodes, spec.selected),
-                .table => syncTable(e.hwnd, spec.columns, spec.table_rows),
+                // The cursor is pushed only when the app moved it off `sel_pushed` (01M8SF097), echo-guarded.
+                .tree => syncTree(e.hwnd, spec.tree_nodes, spec.selected, &e.sel_pushed),
+                .table => syncTable(e.hwnd, spec.columns, spec.table_rows, spec.selected, &e.sel_pushed),
                 .scrollbar => {
                     // Model value or thumb_ratio changed: update the native scrollbar's pos/page/range.
                     const si = scrollbarInfo(spec.value, spec.thumb_ratio);
@@ -4512,13 +4543,11 @@ pub const Window = struct {
     fn onListItemChange(self: *Window, lp: LPARAM) void {
         const nmlv: *const NMLISTVIEW = @ptrFromInt(@as(usize, @bitCast(lp)));
         // Only act when LVIS_SELECTED is newly set (avoid spurious fires on deselect of the old row).
-        if ((nmlv.uChanged & LVIF_STATE) == 0) return;
-        if ((nmlv.uNewState & LVIS_SELECTED) == 0) return;
-        if (nmlv.iItem < 0) return;
+        const row = tree_plan.userTableRow(g_table_echo.active(), (nmlv.uChanged & LVIF_STATE) != 0, (nmlv.uNewState & LVIS_SELECTED) != 0, nmlv.iItem) orelse return;
         const e = self.widgetByHwnd(nmlv.hdr.hwndFrom) orelse return;
         if (e.kind != .table) return;
         const tv = prism.TableView.fromControl(e.control) orelse return;
-        tv.setRowCursor(.at(@intCast(nmlv.iItem))); // iItem indexes the display-ordered table_rows
+        tv.setRowCursor(.at(row)); // iItem indexes the display-ordered table_rows
     }
 
     /// Destroy a realized widget entry's HWND and free its owner-draw heap data (if any). Used by teardown +

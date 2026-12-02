@@ -10,6 +10,15 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-02
 
+- **win32: a cursor the app moves reaches the native TableView / TreeView selection** (01M8SF097). `syncTable` and the same-shape `syncTree`
+  left selection OS-driven, so after `setRows` + `setRowCursor` (a master/detail refresh) the SysListView32 kept highlighting the old row while the
+  control's cursor named another. `sync` now pushes the model cursor when it differs from the row last pushed (`WidgetEntry.sel_pushed`, now also
+  kept for tree/table; a rebuild and realize record theirs): `LVM_SETITEMSTATE` LVIS_SELECTED|FOCUSED + `LVM_ENSUREVISIBLE` for the table, `TVM_SELECTITEM`
+  for the tree. A cursor equal to the last push (a user's click the model already absorbed) is left alone; a selected row deleted by a shrinking
+  table forgets its push so the clamped cursor lands. The resulting `LVN_ITEMCHANGED` runs under the new `g_table_echo` (the tree's under `g_tree_echo`)
+  and never reaches the model. The TableView has no "no selection" state (its cursor is always clamped), so a cursor past the rows pushes nothing.
+  Decisions are host-tested in `win32_tree.zig` (`cursorToPush`, `pushedAfterRows`, `userTableRow`), each sabotaged and reddened.
+
 - **win32: a TextInput's / TextArea's EDIT reports typing back** (01M8SF096). `onCommand` ignored `EN_CHANGE` for an EDIT, so an app's
   `on_change` was dead in native mode (and `Enter`'s readback silently cut text at 1024 units). `EN_CHANGE` now reads the whole text
   (`GetWindowTextLengthW`-sized, UTF-16 to UTF-8 via `win32_edit.Narrow`: stack when it fits, allocation when not) and
@@ -2608,7 +2617,7 @@ Prism gate (`zig build test` + the `-Dtarget=x86_64-windows-gnu` cross-build) gr
   trailing rows from the end); `syncTree` walks the live forest in pre-order (TVM_GETNEXTITEM / TVGN_*) and,
   when the structure matches (same count + per-node depth), updates only changed labels in place
   (TVM_SETITEMW) so the OS-owned selection + expand/collapse survive — a structural change falls back to
-  clear+repopulate (`rebuildTree`). Selection stays OS-driven (no SETITEMSTATE on a content tick). The new
+  clear+repopulate (`rebuildTree`). (Selection push on an unchanged shape: 01M8SF097.) The new
   commctrl.h message/flag literals are win32-only (verified on real Windows).
 
 ## prism — win32 NM_CUSTOMDRAW: per-subitem rows + trackbar/toolbar/header theming (2026-06-30, `main`)
