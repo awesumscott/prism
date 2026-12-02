@@ -55,8 +55,9 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
   left selection OS-driven, so after `setRows` + `setRowCursor` (a master/detail refresh) the SysListView32 kept highlighting the old row while the
   control's cursor named another. `sync` now pushes the model cursor when it differs from the row last pushed (`WidgetEntry.sel_pushed`, now also
   kept for tree/table; a rebuild and realize record theirs): `LVM_SETITEMSTATE` LVIS_SELECTED|FOCUSED + `LVM_ENSUREVISIBLE` for the table, `TVM_SELECTITEM`
-  for the tree. A cursor equal to the last push (a user's click the model already absorbed) is left alone; a selected row deleted by a shrinking
-  table forgets its push so the clamped cursor lands. The resulting `LVN_ITEMCHANGED` runs under the new `g_table_echo` (the tree's under `g_tree_echo`)
+  for the tree. `sel_pushed` is the native selection: a user's pick records it as its notification arrives, before the model hears it, so a
+  cursor equal to it (the click the model absorbed) is left alone and one the app's handler sent elsewhere (a veto) is pushed; a selected row
+  deleted by a shrinking table forgets its push so the clamped cursor lands. The resulting `LVN_ITEMCHANGED` runs under the new `g_table_echo` (the tree's under `g_tree_echo`)
   and never reaches the model. The TableView has no "no selection" state (its cursor is always clamped), so a cursor past the rows pushes nothing.
   Decisions are host-tested in `win32_tree.zig` (`cursorToPush`, `pushedAfterRows`, `userTableRow`), each sabotaged and reddened.
 
@@ -66,7 +67,8 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
   `win32_edit.applyEnChange` loads it through the new `Control.native_edit` hook (`TextInput`: `setText` + `notifyChange`; `TextArea`:
   CRLF split into lines + `notifyChange`), so `on_change` / `out_sig` fire exactly as for a typed key. Our own `SetWindowTextW` push
   sends `EN_CHANGE` synchronously, so it runs under `g_edit_echo`; and `sync` skips a push when the EDIT already holds the model's text
-  (`needsPush`), which would otherwise reset the caret under the user. A masked TextInput is never read back (its EDIT shows the stars).
+  (`needsPush`), which would otherwise reset the caret under the user. A masked TextInput is never read back (its EDIT shows the stars), and
+  `native_edit` returns whether the model took the text, so the declined keystroke triggers no sync that would push the stars back over it.
   Host-tested in `win32_edit.zig` with the echo guard, the equal-text check and the `Narrow` sizing each sabotaged and reddened; the
   Windows cross-build compiles the glue (not run on a real window).
 

@@ -19,15 +19,16 @@ pub fn needsPush(native: []const u8, shown: []const u8) bool {
 }
 
 /// An EN_CHANGE arrived for `ctl`'s EDIT, now holding `native` (UTF-8). Returns true when it was the user's
-/// edit and the control took it (`on_change` fired). False when it is an echo (`echo_active`: a push of ours
-/// is on the stack), the EDIT already shows what the model would push, or the control has no typed-edit hook.
+/// edit and the control took it (`on_change` fired), the one case the caller syncs. False when it is an echo
+/// (`echo_active`: a push of ours is on the stack), the EDIT already shows what the model would push, the
+/// control has no typed-edit hook, or the hook declined it (a masked field: syncing then would push the stars
+/// back over the user's keystroke and reset the caret, so the field could never be typed into).
 pub fn applyEnChange(echo_active: bool, ctl: *prism.Control, native: []const u8) bool {
     if (echo_active) return false;
     const hook = ctl.native_edit orelse return false;
     const w = ctl.vtable.widget orelse return false;
     if (!needsPush(native, w(ctl).text)) return false;
-    hook(ctl, native);
-    return true;
+    return hook(ctl, native);
 }
 
 /// The EDIT's UTF-16 text as UTF-8, in `stack` when it fits and in an allocation otherwise.
@@ -123,8 +124,9 @@ test "a masked TextInput never takes its star display text back as the secret" {
     var ti = prism.TextInput.init();
     ti.mask = true;
     ti.setText("hunter2");
-    // the EDIT shows stars; an EN_CHANGE whose text differs from them must not overwrite the secret
-    try testing.expect(applyEnChange(false, &ti.control, "*******x"));
+    // the EDIT shows stars; an EN_CHANGE whose text differs from them must not overwrite the secret, and is
+    // not reported as taken: a sync after it would push the stars back and erase the keystroke
+    try testing.expect(!applyEnChange(false, &ti.control, "*******x"));
     try testing.expectEqualStrings("hunter2", ti.slice());
 }
 

@@ -323,7 +323,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         /// breaks) replaces every line through the typed-edit path (`on_change` + `out_sig` fire). Lines
         /// beyond `max_lines` are dropped and each line is cut to `line_cap` at a scalar boundary, like
         /// every other write into the fixed store. The caret goes to the end of the last line.
-        fn nativeEditHook(c: *Control, txt: []const u8) void {
+        fn nativeEditHook(c: *Control, txt: []const u8) bool {
             const self: *Self = @fieldParentPtr("control", c);
             var n: usize = 0;
             var it = std.mem.splitScalar(u8, txt, '\n');
@@ -340,6 +340,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             self.caret_row = self.num_lines - 1;
             self.caret_col = self.line_len[self.caret_row];
             self.notifyChange();
+            return true;
         }
 
         /// Byte slice for line `row` (read-only).

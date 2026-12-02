@@ -1048,7 +1048,8 @@ const WidgetEntry = struct {
     /// `items_gen`/slice moved on.
     items_seen: list_plan.Seen = .{},
     /// For a `.listbox`: the native selection last pushed (`LB_SETCURSEL` index, -1 none); `sync` reveals the row only when it moves. For a
-    /// `.tree` / `.table`: the row last selected natively, so `sync` pushes the model cursor only when the app moved it (01M8SF097).
+    /// `.tree` / `.table`: the row last selected natively (our push, or the user's pick as its notification arrives), so `sync` pushes the
+    /// model cursor only when it differs from the native one: an app-moved cursor, including one its change handler vetoed (01M8SF097).
     sel_pushed: isize = -1,
     /// For a `.listbox`: the heap `ListHook` of its PgUp/PgDn subclass (freed on teardown).
     lb_hook: ?*ListHook = null,
@@ -4673,6 +4674,14 @@ pub const Window = struct {
         return null;
     }
 
+    /// `widgetByHwnd`, but the entry itself (to update its bookkeeping, e.g. `sel_pushed`).
+    fn entryByHwnd(self: *Window, hwnd: HWND) ?*WidgetEntry {
+        for (self.widgets[0..self.n_widgets]) |*e| {
+            if (e.hwnd == hwnd) return e;
+        }
+        return null;
+    }
+
     /// The theme of the realized `.table` whose embedded SysHeader32 is `from`, or null. Used by the
     /// NM_CUSTOMDRAW handler to theme a column-header notification (its `hwndFrom` is the header, NOT the
     /// listview, so `widgetByHwnd` won't match it — we scan the recorded `header_hwnd` instead).
@@ -4784,6 +4793,9 @@ pub const Window = struct {
         const tv = prism.TreeView.fromControl(e.control) orelse return;
         // Our own rebuild/select pushes, and a selection naming no item, are not the user's (`win32_tree.userSelection`).
         const row = tree_plan.userSelection(g_tree_echo.active(), nmtv.itemNew.hItem != null, nmtv.itemNew.lParam, tv.rowCount()) orelse return;
+        // The native selection is now `row`: record it BEFORE the model hears it, so a cursor the app's handler moves elsewhere
+        // (a veto, a redirect) differs from it and is pushed at the next sync (`tree_plan.cursorToPush`).
+        if (self.entryByHwnd(nmtv.hdr.hwndFrom)) |we| we.sel_pushed = @intCast(row);
         tv.setCursor(row);
     }
 
@@ -4816,6 +4828,7 @@ pub const Window = struct {
         const e = self.widgetByHwnd(nmlv.hdr.hwndFrom) orelse return;
         if (e.kind != .table) return;
         const tv = prism.TableView.fromControl(e.control) orelse return;
+        if (self.entryByHwnd(nmlv.hdr.hwndFrom)) |we| we.sel_pushed = @intCast(row); // the native selection, as in `onTreeSelChange`
         tv.setRowCursor(.at(row)); // iItem indexes the display-ordered table_rows
     }
 
@@ -5563,10 +5576,12 @@ pub const Window = struct {
             _ = DestroyMenu(m);
             self.hmenu = null;
         }
-        // Free owner-draw + scroll-host heap data (the parent window's destruction reaps the child HWNDs).
+        // Free owner-draw, scroll-host, sash and LISTBOX-hook heap data (the parent window's destruction reaps the child HWNDs).
         for (self.widgets[0..self.n_widgets]) |e| {
             if (e.od_data) |d| std.heap.page_allocator.destroy(d);
             if (e.sh_data) |d| std.heap.page_allocator.destroy(d);
+            if (e.sash_data) |d| std.heap.page_allocator.destroy(d);
+            if (e.lb_hook) |h| std.heap.page_allocator.destroy(h);
         }
         self.n_widgets = 0;
         for (self.popup_shells[0..self.n_popup_shells]) |e| {

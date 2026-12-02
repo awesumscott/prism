@@ -188,3 +188,11 @@ test "userTableRow: only a user's newly-selected row reaches the model" {
     try std.testing.expectEqual(@as(?usize, null), userTableRow(false, true, false, 2)); // deselect of the old row
     try std.testing.expectEqual(@as(?usize, null), userTableRow(false, true, true, -1));
 }
+
+test "cursorToPush: a user's pick the app vetoes (cursor sent back) is pushed, because `pushed` records the native pick" {
+    // The user selects row 5 natively; the notification records pushed = 5 before the model hears it.
+    // The app's handler sends the cursor back to row 2: the native highlight must follow it.
+    try std.testing.expectEqual(@as(?usize, 2), cursorToPush(2, 10, 5));
+    // The app accepts the pick: nothing to push (no ENSUREVISIBLE/SELECTITEM churn after every click).
+    try std.testing.expectEqual(@as(?usize, null), cursorToPush(5, 10, 5));
+}
