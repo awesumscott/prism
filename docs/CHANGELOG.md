@@ -9,6 +9,13 @@ Enix's `semantic-ui.md`. The Enix-side *adoption* of prism (DM4 M0: the `prismde
 the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-02
+- **win32: the scroll host forwards the whole child-to-parent notification family, not only `WM_COMMAND`** (01M8WBF7Z). A TreeView, ListView, owner-draw
+  button, trackbar, spinner or tab strip inside a ScrollViewer reports to its immediate parent, the `PrismScrollHost`, which dropped everything but
+  `WM_COMMAND`: no `TVN_*`/`LVN_*`/`TCN_*`/`UDN_DELTAPOS`, no themed `NM_CUSTOMDRAW`, no `WM_DRAWITEM`, a slider never moved its model. `scrollHostProc`
+  now sends `WM_NOTIFY`, `WM_NOTIFYFORMAT`, `WM_DRAWITEM`/`MEASUREITEM`/`DELETEITEM`/`COMPAREITEM`, `WM_VKEYTOITEM`/`CHARTOITEM`, `WM_CTLCOLOR*` and a
+  child's `WM_HSCROLL`/`WM_VSCROLL` to its parent and returns that LRESULT (a `TVN_ITEMEXPANDING` veto, `CDRF_*` flags, a brush). The host's own
+  frame-bar scroll (lParam 0) stays local. The decision is the host-tested `win32_notify.zig` (`forwardsToParent`); a nested ScrollViewer forwards
+  twice through the same path. The `PrismSash` strip has no children, so it has no gap.
 
 - **win32: PgUp/PgDn in a List sharing a ScrollViewer pages by the viewport** (01M8W8AAR, residual of 01M8SX6ET). In the `.host_scrolls`
   shape the LISTBOX is as tall as every row, so its native page (client height / row height) was the whole list and PgDn landed on the

@@ -436,6 +436,14 @@ pub fn build(b: *std.Build) void {
     });
     const win32_list_unit = b.addTest(.{ .root_module = win32_list_mod, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(win32_list_unit).step);
+    // Which child-to-parent notifications a ScrollViewer host forwards to its parent (01M8WBF7Z).
+    const win32_notify_mod = b.createModule(.{
+        .root_source_file = b.path("src/backends/win32_notify.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const win32_notify_unit = b.addTest(.{ .root_module = win32_notify_mod, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(win32_notify_unit).step);
     // The native SplitView sash: sash-window point -> split space, cursor, arrow keys, grab thickness, move test (01M8W93NCZ).
     const win32_sash_mod = b.createModule(.{
         .root_source_file = b.path("src/backends/win32_sash.zig"),

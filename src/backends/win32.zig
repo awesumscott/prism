@@ -40,7 +40,8 @@ const overlay_plan = @import("win32_overlay.zig");
 const realize_plan = @import("win32_realize.zig");
 const combo_plan = @import("win32_combo.zig");
 const list_scroll = @import("win32_listscroll.zig"); // a LISTBOX under a ScrollViewer host: who scrolls, child placement, row reveal
-const sash_plan = @import("win32_sash.zig"); // the SplitView sash window: point translation, cursor, arrow keys, grab thickness, move test
+const notify_fwd = @import("win32_notify.zig"); // which child-to-parent notifications a ScrollViewer host hands up to its parent
+const sash_plan =@import("win32_sash.zig"); // the SplitView sash window: point translation, cursor, arrow keys, grab thickness, move test
 const list_plan = @import("win32_list.zig"); // native LISTBOX/COMBOBOX refill-on-change + selection/echo decisions
 const edit_plan = @import("win32_edit.zig"); // native EDIT typing readback: echo vs user edit, push-skip, UTF-16 readback sizing
 const tree_plan = @import("win32_tree.zig"); // native TreeView expand routing, rebuild expansion/selection, echo suppression
@@ -2463,6 +2464,10 @@ fn ensureScrollHostClass(hinst: HINSTANCE) void {
 /// Unverified on real Windows (win32-only, no host test): the scroll-code arithmetic (LINEUP/DOWN/PAGEUP/DOWN/TOP/BOTTOM -> new nPos)
 /// is transcribed from `onScrollBarScroll`'s math for the standalone `.scrollbar` kind.
 fn scrollHostProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
+    // A native child's notification (LBN_SELCHANGE, a click, TVN_*/NM_CUSTOMDRAW, WM_DRAWITEM, a trackbar's WM_HSCROLL, WM_CTLCOLOR*) goes to
+    // its immediate parent: this host. A plain window drops it, so hand it up (to the top level, or an outer host that forwards again) and
+    // return ITS result: a veto, CDRF_* flags and a brush travel in it. The host's own frame-bar WM_HSCROLL/WM_VSCROLL (lParam 0) stay here.
+    if (notify_fwd.forwardsToParent(msg, lparam)) return SendMessageW(GetParent(hwnd), msg, wparam, lparam);
     switch (msg) {
         WM_HSCROLL, WM_VSCROLL => {
             const d = scrollHostDataFrom(hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -2492,9 +2497,6 @@ fn scrollHostProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
             d.window.repositionScrollChildren(hwnd, sv.scroll_x, sv.scroll_y);
             return 0;
         },
-        // A native child's notification (LBN_SELCHANGE of a hosted LISTBOX, a hosted button's click) goes to its immediate parent: this
-        // host. A plain window drops it, so hand it up to the top level, where `onCommand` routes by control id.
-        WM_COMMAND => return SendMessageW(GetParent(hwnd), msg, wparam, lparam),
         ptr.WM_MOUSEWHEEL, ptr.WM_MOUSEHWHEEL => {
             // The wheel over a `.scrollviewer` host (or a native child of it that did not take it) scrolls the bound ScrollViewer through
             // its own `on_wheel`: the lines-per-detent setting, the page sentinel and the fractional remainder are the model's, not
