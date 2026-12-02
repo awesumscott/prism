@@ -2973,11 +2973,6 @@ fn editNeedsPush(hwnd: HWND, shown: []const u8) bool {
     return edit_plan.needsPush(text.s, shown);
 }
 
-/// Map a `WidgetKind` to its USER32 window class + style. A `switch` with NO `else` arm: this is the
-/// native projection's exhaustiveness guard — a future `WidgetKind` variant that nobody maps here is a
-/// COMPILE error on the Windows cross-build (the only gate on this path), never a silent blank widget. The
-/// realize-time population switch (checked/value/items/tree_nodes/…) is likewise else-less for the same
-/// reason. Returns `{ class_name, style_dword }`.
 /// The glyph a created-ES_PASSWORD EDIT draws in this process, probed once with a hidden masked EDIT under `parent` (a field
 /// created unmasked has no mask char to read, and the comctl32 manifest, hence v5 '*' vs v6 bullet, is per process).
 fn maskChar(parent: HWND, hinst: HINSTANCE) u16 {
@@ -2992,6 +2987,11 @@ fn maskChar(parent: HWND, hinst: HINSTANCE) u16 {
     return g_mask_char;
 }
 
+/// Map a `WidgetKind` to its USER32 window class + style. A `switch` with NO `else` arm: this is the
+/// native projection's exhaustiveness guard — a future `WidgetKind` variant that nobody maps here is a
+/// COMPILE error on the Windows cross-build (the only gate on this path), never a silent blank widget. The
+/// realize-time population switch (checked/value/items/tree_nodes/…) is likewise else-less for the same
+/// reason. Returns `{ class_name, style_dword }`.
 fn mappedClass(kind: prism.WidgetKind) struct { [*:0]const u16, DWORD } {
     return switch (kind) {
         .label => .{ cls_static, WS_CHILD | WS_VISIBLE | SS_LEFT },
