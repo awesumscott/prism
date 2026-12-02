@@ -980,7 +980,7 @@ const ACCEL = extern struct {
 const MAX_ACCELS = 32; // cap on accelerator entries (one per top-level menu mnemonic; plenty)
 
 const MENU_ID_BASE: u16 = 0x8000; // menu command ids live at 0x8000+ — ABOVE the child-control id range
-//   (child ids = widget index + 1, ≤ MAX_WIDGETS = 128), so menu + widget command ids never collide.
+//   (child ids = widget index + 1, ≤ MAX_WIDGETS = 512), so menu + widget command ids never collide.
 const MAX_MENU_COMMANDS = 256; // the menu-id table size (command leaves we can route); excess leaves drop
 
 const SYNC_TIMER_ID: UINT_PTR = 1; // our reactive-sync tick (Window.startSync installs it)
@@ -991,7 +991,7 @@ const IDC_ARROW: usize = 32512;
 const DEFAULT_GUI_FONT: i32 = 17;
 const GWLP_USERDATA: i32 = -21;
 const GWLP_WNDPROC: i32 = -4;
-const MAX_WIDGETS = 128;
+const MAX_WIDGETS = 512; // every tab page is realized up front (the show/hide cache), so a dense multi-page window (win32_gallery: 13 pages) needs room; ids stay far below MENU_ID_BASE
 
 /// Pack two i16 range endpoints into the LPARAM TBM_SETRANGE expects (MAKELONG(min, max)).
 fn makeLong(low: i32, high: i32) LPARAM {
