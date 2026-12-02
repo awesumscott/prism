@@ -4,7 +4,7 @@
 > mutate via `trk add`/`dep`/`in`/`edit`/`state` and regenerate.
 > Brief form: a title and a one-line summary per arc and task; read a body with `trk show <id>`.
 
-> Arc-less drift: 3 remaining task(s) belong to no arc (`trk list --no-arc`).
+> Arc-less drift: 4 remaining task(s) belong to no arc (`trk list --no-arc`).
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
@@ -47,4 +47,6 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
   From trk-gui (~/dev/zig/trk/gui, prism a88399a): its filter TextInputs refresh on on_change, which works in --mode terminal, but --mode…
 - [ ] `01M8SF097` win32: a table/list row cursor moved by the app isn't pushed to the native ListView selection #prism #win32
   From trk-gui: after a data refresh it calls setRows and puts the TableView's row cursor back on the same task (by id) at a new index.…
+- [ ] `01M8W8AAR` win32: PgDn in a List sharing a ScrollViewer jumps to the last row (full-height LISTBOX pages by the whole list) #prism #win32
+  Residual of 01M8SX6ET. In the `.host_scrolls` shape (a List beside other content in one ScrollViewer) the native LISTBOX is as tall as all…
 
