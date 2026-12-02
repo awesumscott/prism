@@ -211,3 +211,5 @@
 {"op":"setState","id":"01M8SSJT9405M6F76MCSTZ69M5","state":"done","ts":1796166042171}
 {"op":"add","id":"01M8SXDGK1XPHCXFJX4TNGHWKG","title":"win32: a List with no selection shows row 0 selected natively","body":"Found reviewing 01M8SSJT9. List.widgetFn projects `selected = selectedIndex() orelse 0`, and Window.sync pushes LB_SETCURSEL(selected) on every sync of a .listbox, so a List whose model selection is null shows row 0 highlighted in the native LISTBOX. A later LBN_DBLCLK on that row then confirms an item the model never selected. Fix: carry \"no selection\" in NativeWidget (e.g. an optional or a sentinel) and push LB_SETCURSEL -1 for it (win32_list.selectionToPush already returns -1 for an empty list). Test: pure-module decision for a null selection, plus List.widgetFn reporting it.","tags":["prism","win32"],"short":"01M8SXDGK","ts":1796166042209}
 {"op":"setPriority","id":"01M8SXDGK1XPHCXFJX4TNGHWKG","priority":20,"ts":1796166042218}
+{"op":"setState","id":"01M8SXDGK1XPHCXFJX4TNGHWKG","state":"done","ts":1796233303170}
+{"op":"setState","id":"01M8SX6ET3WN52896CD4W5PQC3","state":"done","ts":1796233303170}
