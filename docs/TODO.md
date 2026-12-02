@@ -4,7 +4,7 @@
 > mutate via `trk add`/`dep`/`in`/`edit`/`state` and regenerate.
 > Brief form: a title and a one-line summary per arc and task; read a body with `trk show <id>`.
 
-> Arc-less drift: 4 remaining task(s) belong to no arc (`trk list --no-arc`).
+> Arc-less drift: 3 remaining task(s) belong to no arc (`trk list --no-arc`).
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
@@ -43,10 +43,8 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
 
 - [ ] `01M8SDEFG` C ABI + C#: expose TextBlock/RichText word wrap (set_wrap) #prism #cabi
   01M8SCYGT added `wrap` to TextBlock and RichText (Zig only). Add `prism_textblock_set_wrap(PrismControl*, bool)` and…
-- [ ] `01M8SF096` win32: a TextInput's EDIT never reports typing back (no EN_CHANGE → on_change) #prism #win32
-  From trk-gui (~/dev/zig/trk/gui, prism a88399a): its filter TextInputs refresh on on_change, which works in --mode terminal, but --mode…
-- [ ] `01M8SF097` win32: a table/list row cursor moved by the app isn't pushed to the native ListView selection #prism #win32
-  From trk-gui: after a data refresh it calls setRows and puts the TableView's row cursor back on the same task (by id) at a new index.…
-- [ ] `01M8W8AAR` win32: PgDn in a List sharing a ScrollViewer jumps to the last row (full-height LISTBOX pages by the whole list) #prism #win32
-  Residual of 01M8SX6ET. In the `.host_scrolls` shape (a List beside other content in one ScrollViewer) the native LISTBOX is as tall as all…
+- [ ] `01M8WBF7Z` win32: scroll host forwards only WM_COMMAND; a TreeView/ListView inside a ScrollViewer gets no WM_NOTIFY, an owner-draw child no WM_DRAWITEM #prism #win32
+  Found in the batch review of bfde284 (01M8W8AAR added WM_COMMAND forwarding to scrollHostProc). Native children of a PrismScrollHost send…
+- [ ] `01M8WBF80` win32: a masked TextInput's typing never reaches the model (EDIT shows prism's stars, no ES_PASSWORD) #prism #win32
+  Found in the batch review of 4a34dd0 (01M8SF096). A masked TextInput realizes as a plain EDIT whose text is prism's star display string, so…
 
