@@ -85,6 +85,40 @@ pub fn revealOnPush(shape: Shape, last_pushed: isize, pushed: isize) bool {
     return shape == .host_scrolls and pushed >= 0 and pushed != last_pushed;
 }
 
+pub const PageDir = enum { up, down };
+
+/// Whether the LISTBOX's own PgUp/PgDn is replaced by a host-viewport page. Only the `.host_scrolls` shape: its LISTBOX is as tall
+/// as every row, so the native page (client height / row height) is the whole list and PgDn lands on the last row. A
+/// `.self_scrolling` LISTBOX is viewport-sized and its native paging is already right.
+pub fn pagesByHost(shape: Shape) bool {
+    return shape == .host_scrolls;
+}
+
+/// The height of the list's model rect (`list_top`, `list_h`, host-content space) that lies inside the host's viewport
+/// (`scroll_y`, `viewport_h`): the part of the list the user actually sees, which a page must not exceed.
+pub fn visibleSliceH(list_top: u16, list_h: u16, scroll_y: u16, viewport_h: u16) u16 {
+    const top: u32 = @max(list_top, scroll_y);
+    const bottom: u32 = @min(@as(u32, list_top) + list_h, @as(u32, scroll_y) + viewport_h);
+    return if (bottom > top) @intCast(bottom - top) else 0;
+}
+
+/// Rows in one page: whole rows that fit in the visible slice, never fewer than one (a sliver still moves a row).
+pub fn pageRows(slice_h: u16, item_h: u16) usize {
+    if (item_h == 0) return 1;
+    return @max(1, @as(usize, slice_h) / item_h);
+}
+
+/// The row a PgUp/PgDn selects, from the current selection `cur` (-1 = none) in a list of `count` rows, clamped to the list.
+/// Null when there is nothing to select. From no selection the page starts at the first row.
+pub fn pageTarget(dir: PageDir, cur: isize, count: usize, rows: usize) ?usize {
+    if (count == 0) return null;
+    const from: usize = if (cur < 0) 0 else @min(@as(usize, @intCast(cur)), count - 1);
+    return switch (dir) {
+        .down => @min(from +| rows, count - 1),
+        .up => from -| rows,
+    };
+}
+
 const testing = std.testing;
 
 const Fixture = struct {
@@ -192,4 +226,32 @@ test "revealOnPush: reveals exactly when the host scrolls, the selection is a ro
     try testing.expect(!revealOnPush(.host_scrolls, 5, 5)); // unchanged: leave the user's manual scroll alone
     try testing.expect(!revealOnPush(.host_scrolls, 5, -1)); // cleared: nothing to reveal
     try testing.expect(!revealOnPush(.self_scrolling, 2, 5)); // the LISTBOX scrolls itself
+}
+
+test "visibleSliceH: the part of the list inside the host viewport" {
+    try testing.expectEqual(@as(u16, 80), visibleSliceH(20, 4000, 0, 100)); // header takes the top 20 of a 100px viewport
+    try testing.expectEqual(@as(u16, 100), visibleSliceH(20, 4000, 500, 100)); // scrolled well into the list: the whole viewport
+    try testing.expectEqual(@as(u16, 60), visibleSliceH(20, 4000, 3960, 100)); // the list's own bottom ends inside the viewport
+    try testing.expectEqual(@as(u16, 0), visibleSliceH(20, 40, 200, 100)); // the list is scrolled out of view
+}
+
+test "pageRows: whole rows in the slice, at least one" {
+    try testing.expectEqual(@as(usize, 6), pageRows(100, 16));
+    try testing.expectEqual(@as(usize, 1), pageRows(10, 16));
+    try testing.expectEqual(@as(usize, 1), pageRows(0, 16));
+    try testing.expectEqual(@as(usize, 1), pageRows(100, 0));
+}
+
+test "pageTarget: PgDn/PgUp move a viewport page and clamp at the ends, not the whole list" {
+    try testing.expectEqual(@as(?usize, 16), pageTarget(.down, 10, 1000, 6));
+    try testing.expectEqual(@as(?usize, 4), pageTarget(.up, 10, 1000, 6));
+    try testing.expectEqual(@as(?usize, 999), pageTarget(.down, 997, 1000, 6));
+    try testing.expectEqual(@as(?usize, 0), pageTarget(.up, 2, 1000, 6));
+    try testing.expectEqual(@as(?usize, 6), pageTarget(.down, -1, 1000, 6)); // no selection: the page starts at row 0
+    try testing.expectEqual(@as(?usize, null), pageTarget(.down, -1, 0, 6));
+}
+
+test "pagesByHost: only a host-scrolled list is paged by the host" {
+    try testing.expect(pagesByHost(.host_scrolls));
+    try testing.expect(!pagesByHost(.self_scrolling));
 }

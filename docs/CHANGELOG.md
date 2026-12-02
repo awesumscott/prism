@@ -10,6 +10,20 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-02
 
+- **win32: PgUp/PgDn in a List sharing a ScrollViewer pages by the viewport** (01M8W8AAR, residual of 01M8SX6ET). In the `.host_scrolls`
+  shape the LISTBOX is as tall as every row, so its native page (client height / row height) was the whole list and PgDn landed on the
+  last row. Chosen over the filed direction (size the LISTBOX to its visible slice, keep `LB_SETTOPINDEX` in step with the host, and
+  mirror a keyboard self-scroll back into the host): that couples two scrollers with no scroll notification to hear the LISTBOX
+  with, re-sizes and re-tops it on every host scroll tick, and leaves its own scrollbar and integral-height snapping showing inside
+  the clip, while the existing model (full-height child, host scrolls, `revealListRow` follows the selection) is already right for
+  arrows, Home/End, clicks and the wheel. Only paging was wrong, so the LISTBOX is subclassed (`listHookProc`) for VK_PRIOR/VK_NEXT:
+  the row a page away is `pageTarget(dir, cur, count, pageRows(visibleSliceH(..), row_h))`, the page being the whole rows of the
+  list's part inside the host viewport, and it selects through `onCommand` exactly as a click does (`setSelected`, then the host
+  reveal). A self-scrolling LISTBOX, and Ctrl/Alt chords, keep native paging (`pagesByHost`). The decisions are host-tested in
+  `win32_listscroll.zig`. Also fixed: the scroll host forwards `WM_COMMAND` from its native children to its parent (a plain window
+  dropped it, so a hosted LISTBOX's `LBN_SELCHANGE`, and a hosted button's click, never reached `onCommand`). The Win32 glue only
+  cross-builds.
+
 - **win32: SplitView is a native container with a sash window; `min_pane` floors every projection** (01M8W93NCZ). `SplitView` was an owner-draw island, so
   a native list/table/edit inside it was rasterized into a bitmap. It now carries `VTable.sash` (a `core.Sash`: the divider strip and its axis) instead of
   `owner_draw`: `realize` creates one `PrismSash` child window at the strip and descends into both panes, which realize as themselves (a nested split,

@@ -159,6 +159,7 @@ extern "user32" fn MoveWindow(HWND, i32, i32, i32, i32, BOOL) callconv(.winapi) 
 extern "user32" fn SetWindowPos(HWND, HWND, i32, i32, i32, i32, UINT) callconv(.winapi) BOOL;
 extern "user32" fn SetWindowLongPtrW(HWND, i32, isize) callconv(.winapi) isize;
 extern "user32" fn GetWindowLongPtrW(HWND, i32) callconv(.winapi) isize;
+extern "user32" fn CallWindowProcW(isize, HWND, UINT, WPARAM, LPARAM) callconv(.winapi) LRESULT; // the LISTBOX page hook forwards what it does not take
 extern "gdi32" fn GetStockObject(i32) callconv(.winapi) ?*anyopaque;
 extern "user32" fn GetDC(HWND) callconv(.winapi) HDC;
 extern "user32" fn ReleaseDC(HWND, HDC) callconv(.winapi) i32;
@@ -359,6 +360,8 @@ const LB_ADDSTRING: UINT = 0x0180; // append an item; returns its index
 const LB_RESETCONTENT: UINT = 0x0184; // remove all items (CompletionPopup shell: repopulate on re-show)
 const LB_SETCURSEL: UINT = 0x0186; // select item wParam (−1 clears)
 const LB_GETCURSEL: UINT = 0x0188; // returns the selected index (LB_ERR = -1 if none)
+const LB_GETCOUNT: UINT = 0x018B; // the number of rows
+const LB_GETITEMHEIGHT: UINT = 0x01A1; // wParam = index: a row's height in pixels (LB_ERR on failure)
 const LB_GETITEMRECT: UINT = 0x0198; // lParam = *RECT, wParam = index: the row's rectangle in the listbox client area (LB_ERR if out of range)
 const LBN_SELCHANGE: u16 = 1; // WM_COMMAND HIWORD notify: the listbox's selection changed (user-driven)
 const LBN_DBLCLK: u16 = 2; // WM_COMMAND HIWORD notify: the user double-clicked a row (confirm path)
@@ -983,6 +986,7 @@ const COLOR_BTNFACE: usize = 15; // 3D face / dialog + panel background — the 
 const IDC_ARROW: usize = 32512;
 const DEFAULT_GUI_FONT: i32 = 17;
 const GWLP_USERDATA: i32 = -21;
+const GWLP_WNDPROC: i32 = -4;
 const MAX_WIDGETS = 128;
 
 /// Pack two i16 range endpoints into the LPARAM TBM_SETRANGE expects (MAKELONG(min, max)).
@@ -1046,6 +1050,8 @@ const WidgetEntry = struct {
     /// For a `.listbox`: the native selection last pushed (`LB_SETCURSEL` index, -1 none); `sync` reveals the row only when it moves. For a
     /// `.tree` / `.table`: the row last selected natively, so `sync` pushes the model cursor only when the app moved it (01M8SF097).
     sel_pushed: isize = -1,
+    /// For a `.listbox`: the heap `ListHook` of its PgUp/PgDn subclass (freed on teardown).
+    lb_hook: ?*ListHook = null,
 };
 
 // A menu leaf's recorded command: the action to run + its opaque ctx. The id it lives at is its index in
@@ -2406,6 +2412,22 @@ fn sashProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.win
 // and re-parents the ScrollViewer's child subtree under it (`Window.realize`'s `.scrollviewer` branch reuses the Rebar swapped-`self.hwnd`
 // recursion). Descendants are real children, so Windows clips them for free and scrolling is `repositionScrollChildren`.
 
+/// A realized LISTBOX's PgUp/PgDn subclass: the proc it replaced and the owning `Window`. In a ScrollViewer shared with other content the
+/// LISTBOX is as tall as all its rows, so its native page is the whole list; the hook pages by the host viewport instead
+/// (`list_scroll.pageTarget`) and lets every other message, and every list that pages natively, through untouched.
+const ListHook = struct { orig: isize, window: *Window };
+
+fn listHookProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
+    const p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (p == 0) return DefWindowProcW(hwnd, msg, wparam, lparam);
+    const d: *ListHook = @ptrFromInt(@as(usize, @bitCast(p)));
+    if (msg == WM_KEYDOWN and (wparam == VK_PRIOR or wparam == VK_NEXT)) {
+        const mods = Window.currentMods();
+        if (!mods.ctrl and !mods.alt and d.window.pageList(hwnd, if (wparam == VK_NEXT) .down else .up)) return 0;
+    }
+    return CallWindowProcW(d.orig, hwnd, msg, wparam, lparam);
+}
+
 /// GWLP_USERDATA payload for a `.scrollviewer` scroll host: the bound ScrollViewer control (recovered via
 /// `@fieldParentPtr` in `scrollHostProc`) plus a back-pointer to the owning `Window` — the WndProc is a
 /// free function with only the HWND, unlike a `Window` method, so it needs this to reach `self.widgets[]`
@@ -2469,6 +2491,9 @@ fn scrollHostProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
             d.window.repositionScrollChildren(hwnd, sv.scroll_x, sv.scroll_y);
             return 0;
         },
+        // A native child's notification (LBN_SELCHANGE of a hosted LISTBOX, a hosted button's click) goes to its immediate parent: this
+        // host. A plain window drops it, so hand it up to the top level, where `onCommand` routes by control id.
+        WM_COMMAND => return SendMessageW(GetParent(hwnd), msg, wparam, lparam),
         ptr.WM_MOUSEWHEEL, ptr.WM_MOUSEHWHEEL => {
             // The wheel over a `.scrollviewer` host (or a native child of it that did not take it) scrolls the bound ScrollViewer through
             // its own `on_wheel`: the lines-per-detent setting, the page sentinel and the fractional remainder are the model's, not
@@ -3706,6 +3731,7 @@ pub const Window = struct {
                         };
                         self.n_widgets += 1;
                     }
+                    if (spec.kind == .listbox) self.hookListPaging(child);
                     self.prev_radio = (spec.kind == .radio); // track for the next widget's WS_GROUP decision
                     // A TabControl: pre-realize ALL page subtrees (not just the selected page `children()` exposes) so the per-page
                     // HWND show/hide cache is populated; widgets are tagged with their page index (`realize_tab_page`) and
@@ -3988,6 +4014,39 @@ pub const Window = struct {
             const hwnd_h: i32 = if (we.kind == .combo) comboHwndHeight(we.hwnd, pl.h, self.dpi) else @intCast(pl.h);
             _ = MoveWindow(we.hwnd, pl.x, pl.y, @intCast(pl.w), hwnd_h, 1);
         }
+    }
+
+    /// PgUp/PgDn in the LISTBOX `hwnd` (`listHookProc`). True when handled: a list in a scroll host that does the scrolling selects the
+    /// row a viewport's worth of rows away and goes through the same path a click does (`onCommand` -> `setSelected` -> `revealListRow`).
+    fn pageList(self: *Window, hwnd: HWND, dir: list_scroll.PageDir) bool {
+        for (self.widgets[0..self.n_widgets], 0..) |e, i| {
+            if (e.hwnd != hwnd) continue;
+            if (e.kind != .listbox or !e.scroll_child) return false;
+            const he = self.scrollHostEntry(GetParent(hwnd)) orelse return false;
+            if (!list_scroll.pagesByHost(list_scroll.shapeOf(he.control))) return false;
+            const sv: *prism.ScrollViewer = @fieldParentPtr("control", he.control);
+            const item_h: isize = SendMessageW(hwnd, LB_GETITEMHEIGHT, 0, 0);
+            const slice = list_scroll.visibleSliceH(e.control.rect.y, e.control.rect.h, sv.scroll_y, he.control.rect.h);
+            const rows = list_scroll.pageRows(slice, @intCast(std.math.clamp(item_h, 0, std.math.maxInt(u16))));
+            const count: usize = @intCast(@max(0, SendMessageW(hwnd, LB_GETCOUNT, 0, 0)));
+            const target = list_scroll.pageTarget(dir, SendMessageW(hwnd, LB_GETCURSEL, 0, 0), count, rows) orelse return true;
+            _ = SendMessageW(hwnd, LB_SETCURSEL, target, 0);
+            self.onCommand(@intCast(i + 1), LBN_SELCHANGE);
+            return true;
+        }
+        return false;
+    }
+
+    /// Subclass the just-registered LISTBOX entry (the last one) for `pageList`; a failure leaves it paging natively.
+    fn hookListPaging(self: *Window, hwnd: HWND) void {
+        if (self.n_widgets == 0) return;
+        const e = &self.widgets[self.n_widgets - 1];
+        if (e.hwnd != hwnd) return;
+        const hook = std.heap.page_allocator.create(ListHook) catch return;
+        hook.* = .{ .orig = GetWindowLongPtrW(hwnd, GWLP_WNDPROC), .window = self };
+        _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, @bitCast(@intFromPtr(hook)));
+        _ = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, @bitCast(@intFromPtr(&listHookProc)));
+        e.lb_hook = hook;
     }
 
     /// A list the user just moved a selection in, inside a scroll host that does the scrolling (other content shares the
@@ -4791,9 +4850,11 @@ pub const Window = struct {
         // Skip a second DestroyWindow on these (already-dead) handles; just free any heap data.
         if (e.scroll_child) {
             if (e.od_data) |d| std.heap.page_allocator.destroy(d);
+            if (e.lb_hook) |h| std.heap.page_allocator.destroy(h);
             return;
         }
         _ = DestroyWindow(e.hwnd);
+        if (e.lb_hook) |h| std.heap.page_allocator.destroy(h);
         if (e.od_data) |d| std.heap.page_allocator.destroy(d);
         if (e.sh_data) |d| std.heap.page_allocator.destroy(d);
     }
