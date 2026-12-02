@@ -1,6 +1,7 @@
 //! The prism CONTROL GALLERY as a platform-free **scene** (`prism.gallery.GalleryScene`).
 //!
-//! All 49 prism controls (accordion … tree_view) on 8 labeled TabControl pages, wired ONCE into a
+//! All 49 prism controls (accordion … tree_view) on 8 labeled TabControl pages (a host may append more
+//! after them with `addPage`; `win32_gallery` adds its real-Windows check pages), wired ONCE into a
 //! projection-agnostic Control tree that renders to ANY backend: the Enix DualMode windowed present
 //! (`user/win/prismdemo.zig`), the native win32 widgets (`examples/win32_gallery.zig`), or a headless cell
 //! Surface (host tests). It imports ONLY prism (via the barrel, relative path — the library's own
@@ -26,6 +27,10 @@ const std = @import("std");
 const prism = @import("../prism.zig"); // the flat public barrel (relative self-reference — the library's own way in)
 
 pub const NUM_PAGES = 8;
+
+/// How many HOST pages `GalleryScene.addPage` can append after the 8 built-in ones (the Win32 checks
+/// pages of `examples/win32_gallery.zig` ride this; the Enix host adds none).
+pub const MAX_EXTRA_PAGES = 8;
 
 // ── static item data (rodata — comptime-constant, no self-pointers, safe at file scope) ───────────
 
@@ -242,6 +247,10 @@ pub const GalleryScene = struct {
 
     // === TabControl + outer Border ===
     tab_pages: [NUM_PAGES]prism.TabPage = undefined,
+    /// The strip's actual page list: `tab_pages` followed by up to `MAX_EXTRA_PAGES` host-added pages
+    /// (`addPage`). `tab_ctl.pages` is `tab_all[0..NUM_PAGES + extra_pages]`.
+    tab_all: [NUM_PAGES + MAX_EXTRA_PAGES]prism.TabPage = undefined,
+    extra_pages: usize = 0,
     tab_ctl: prism.TabControl = undefined,
     outer: prism.Border = undefined,
     root_ctrl: *prism.Control = undefined,
@@ -464,11 +473,28 @@ pub const GalleryScene = struct {
             .{ .title = "Nav", .content = &self.p6_panel.control },
             .{ .title = "Misc", .content = &self.p7_panel.control },
         };
-        self.tab_ctl = prism.TabControl.init(&self.tab_pages);
+        self.extra_pages = 0;
+        @memcpy(self.tab_all[0..NUM_PAGES], &self.tab_pages);
+        self.tab_ctl = prism.TabControl.init(self.tab_all[0..NUM_PAGES]);
         self.tab_ctl.selectTab(self.current_page);
 
         self.outer = prism.Border.init(&self.tab_ctl.control);
         self.root_ctrl = &self.outer.control;
+    }
+
+    /// Append a HOST page to the tab strip after the built-in 8 (`error.TooManyPages` past `MAX_EXTRA_PAGES`).
+    /// Call after `init`, before the tree is presented; `content` must outlive the scene. The built-in
+    /// `page`/`NUM_PAGES`/`pageFocusItems` contract is unchanged: an extra page has no scene focus items.
+    pub fn addPage(self: *GalleryScene, title: []const u8, content: *prism.Control) error{TooManyPages}!void {
+        if (self.extra_pages >= MAX_EXTRA_PAGES) return error.TooManyPages;
+        self.tab_all[NUM_PAGES + self.extra_pages] = .{ .title = title, .content = content };
+        self.extra_pages += 1;
+        self.tab_ctl.pages = self.tab_all[0 .. NUM_PAGES + self.extra_pages];
+    }
+
+    /// Total pages on the strip (`NUM_PAGES` + host-added).
+    pub fn pageCount(self: *const GalleryScene) usize {
+        return NUM_PAGES + self.extra_pages;
     }
 
     /// The scene's Control tree root (the outer Border), present()-able by any projection.
@@ -483,19 +509,19 @@ pub const GalleryScene = struct {
 
     /// Switch the visible TabControl page. The host re-arranges + rebuilds its focus ring after.
     pub fn selectPage(self: *GalleryScene, p: usize) void {
-        self.current_page = p % NUM_PAGES;
+        self.current_page = p % self.pageCount();
         self.tab_ctl.selectTab(self.current_page);
     }
 
     /// Advance to the next page (wraps). Returns the new page index.
     pub fn nextPage(self: *GalleryScene) usize {
-        self.selectPage((self.current_page + 1) % NUM_PAGES);
+        self.selectPage((self.current_page + 1) % self.pageCount());
         return self.current_page;
     }
 
     /// Retreat to the previous page (wraps). Returns the new page index.
     pub fn prevPage(self: *GalleryScene) usize {
-        self.selectPage(if (self.current_page > 0) self.current_page - 1 else NUM_PAGES - 1);
+        self.selectPage(if (self.current_page > 0) self.current_page - 1 else self.pageCount() - 1);
         return self.current_page;
     }
 
@@ -679,4 +705,26 @@ test "GalleryScene: Page 4 long list — ScrollViewer wrapper + follow_sv wired 
     var items: [8]*prism.Control = undefined;
     try testing.expectEqual(@as(usize, 4), scene.pageFocusItems(4, &items));
     try testing.expect(items[0] == &scene.p4_lst.control); // List gets focus (not the SV)
+}
+
+test "GalleryScene: addPage appends host pages to the strip; navigation wraps over all of them" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var scene: GalleryScene = undefined;
+    try scene.init(arena.allocator());
+    var extra = prism.TextBlock.init("host page");
+    try testing.expectEqual(@as(usize, NUM_PAGES), scene.pageCount());
+    try scene.addPage("Host", &extra.control);
+    try testing.expectEqual(@as(usize, NUM_PAGES + 1), scene.pageCount());
+    try testing.expectEqual(@as(usize, NUM_PAGES + 1), scene.tab_ctl.pages.len);
+    try testing.expect(scene.tab_ctl.pages[NUM_PAGES].content == &extra.control);
+    scene.selectPage(NUM_PAGES);
+    try testing.expectEqual(@as(usize, NUM_PAGES), scene.page());
+    try testing.expectEqual(@as(usize, 0), scene.nextPage()); // wraps over the extra page too
+    try testing.expectEqual(@as(usize, NUM_PAGES), scene.prevPage());
+    var items: [8]*prism.Control = undefined;
+    try testing.expectEqual(@as(usize, 0), scene.pageFocusItems(NUM_PAGES, &items)); // no scene focus items
+    var i: usize = 1;
+    while (i < MAX_EXTRA_PAGES) : (i += 1) try scene.addPage("x", &extra.control);
+    try testing.expectError(error.TooManyPages, scene.addPage("x", &extra.control));
 }

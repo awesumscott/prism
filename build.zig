@@ -274,6 +274,26 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // The gallery WITHOUT the comctl32-v6 manifest (checklist item 17 of 01M8QEP4K: native combos must open with and
+    // without it): same root file, same links, no `addManifest`. Windows targets only.
+    if (is_windows) {
+        const nm_mod = b.createModule(.{
+            .root_source_file = b.path("examples/win32_gallery.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "prism", .module = prism },
+                .{ .name = "prism_win32", .module = prism_win32 },
+            },
+        });
+        nm_mod.linkSystemLibrary("user32", .{});
+        nm_mod.linkSystemLibrary("gdi32", .{});
+        nm_mod.linkSystemLibrary("comctl32", .{});
+        const nm_exe = b.addExecutable(.{ .name = "prism-win32_gallery_nomanifest", .root_module = nm_mod });
+        nm_exe.subsystem = if (win32console) .Console else .Windows;
+        b.installArtifact(nm_exe);
+    }
+
     // Bisection aid (01M0TM9H8): filter test names by substring within a single `zig build test`
     // invocation, e.g. `zig build test -Dtest-filter=runEnixTerminal` to isolate one test binary's
     // hang without editing source. Applies to every test binary below (Zig's own `TestOptions.filters`,
@@ -529,6 +549,18 @@ pub fn build(b: *std.Build) void {
     });
     const gallery_view_unit = b.addTest(.{ .root_module = gallery_view_mod, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(gallery_view_unit).step);
+
+    // The "Win32 checks" pages (`examples/win32_checks_view.zig`, tracker 01M8QEP4K): projection-agnostic like
+    // gallery_view, so the page's handlers (menu fire counters, cap toggle, timer close, setItems swaps, cursor
+    // moves, lazy tree) are host-tested here; `win32_gallery` adds the pages to its tab strip.
+    const win32_checks_view_mod = b.createModule(.{
+        .root_source_file = b.path("examples/win32_checks_view.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = prism }},
+    });
+    const win32_checks_view_unit = b.addTest(.{ .root_module = win32_checks_view_mod, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(win32_checks_view_unit).step);
 
     // The win32_window View+VM (`examples/win32_window_view.zig`) is also projection-agnostic, so its
     // host tests run anywhere. Separate test root for the same reason as gallery_view.

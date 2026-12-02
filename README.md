@@ -133,7 +133,9 @@ is still `Denied`. Handlers write `Signal`s, so a verb produces a reactive updat
 source map above — the VB6/WPF/Avalonia/GTK/Cocoa parity set. Each is a *neutral prism concept* with a cell
 render + semantic face, and (where it's a native widget) a `WidgetKind` the win32 backend maps to a real
 USER32/commctrl control. `src/gallery/gallery.zig`'s `GalleryScene` (49 controls, static/non-VM by
-design) composes the breadth of them in one tree — hosted natively by `examples/win32_gallery.zig` and
+design) composes the breadth of them in one tree — hosted natively by `examples/win32_gallery.zig` (which also appends five
+"W32 …" real-Windows check pages from `examples/win32_checks_view.zig`, with an on-screen event log, via `GalleryScene.addPage`;
+`prism-win32_gallery_nomanifest` is the same program without the manifest) and
 by Enix's `user/win/prismdemo.zig`. `examples/gallery_view.zig`'s `GalleryVM`/`GalleryView` is the MVVM
 sibling (a smaller, reactive control set), hosted by `examples/cell_gallery.zig`/`fb_gallery.zig`
 (headless) and imported by `examples/live_gallery.zig` (`run-live_gallery`, interactive terminal).
