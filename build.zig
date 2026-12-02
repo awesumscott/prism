@@ -436,6 +436,15 @@ pub fn build(b: *std.Build) void {
     });
     const win32_list_unit = b.addTest(.{ .root_module = win32_list_mod, .filters = test_filters });
     test_step.dependOn(&b.addRunArtifact(win32_list_unit).step);
+    // The native SplitView sash: sash-window point -> split space, cursor, arrow keys, grab thickness, move test (01M8W93NCZ).
+    const win32_sash_mod = b.createModule(.{
+        .root_source_file = b.path("src/backends/win32_sash.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = prism }},
+    });
+    const win32_sash_unit = b.addTest(.{ .root_module = win32_sash_mod, .filters = test_filters });
+    test_step.dependOn(&b.addRunArtifact(win32_sash_unit).step);
     // What caps a control PRESENTS on user activation (01M2EZYZ1S). Same extraction reason as
     // win32_overlay above, and the same §3a force: the WM_COMMAND route had no host-testable gate, so
     // a mouse click presenting an empty CapSet while the keyboard presented the control's own survived

@@ -149,3 +149,35 @@ test "realize walk: a GroupBox still realizes its child (the one kind that desce
     countWidgets(&gb.control, &got, &n);
     try testing.expectEqual(@as(usize, 2), n);
 }
+
+test "realize walk: a SplitView is a native container, so both panes (native leaves) are realized, not rasterized into an island" {
+    const lbl_vt = Control.VTable{ .measure = undefined, .arrange = undefined, .render = undefined, .children = struct {
+        fn kids(_: *const Control) []const *Control {
+            return &.{};
+        }
+    }.kids, .widget = struct {
+        fn w(_: *const Control) prism.NativeWidget {
+            return .{ .kind = .listbox, .text = "x" };
+        }
+    }.w };
+    var left: Control = .{ .vtable = &lbl_vt };
+    var right: Control = .{ .vtable = &lbl_vt };
+    var sv = prism.SplitView.init(&left, &right);
+    // Not an island (`realize`'s `owner_draw` branch returns before descending), and it carries the sash seam instead.
+    try testing.expect(!sv.control.vtable.owner_draw);
+    try testing.expect(sv.control.vtable.widget == null);
+    try testing.expect(sv.control.vtable.sash != null);
+    var got: [4]*Control = undefined;
+    var n: usize = 0;
+    countWidgets(&sv.control, &got, &n);
+    try testing.expectEqual(@as(usize, 2), n);
+    try testing.expectEqual(&left, got[0]);
+    try testing.expectEqual(&right, got[1]);
+    // A nested split descends the same way.
+    var inner = prism.SplitView.init(&left, &right);
+    var outer_tail: Control = .{ .vtable = &lbl_vt };
+    var outer = prism.SplitView.init(&inner.control, &outer_tail);
+    n = 0;
+    countWidgets(&outer.control, &got, &n);
+    try testing.expectEqual(@as(usize, 3), n);
+}

@@ -10,6 +10,20 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-02
 
+- **win32: SplitView is a native container with a sash window; `min_pane` floors every projection** (01M8W93NCZ). `SplitView` was an owner-draw island, so
+  a native list/table/edit inside it was rasterized into a bitmap. It now carries `VTable.sash` (a `core.Sash`: the divider strip and its axis) instead of
+  `owner_draw`: `realize` creates one `PrismSash` child window at the strip and descends into both panes, which realize as themselves (a nested split,
+  a scroll host, a LISTBOX/ListView/EDIT). A sash WINDOW, not parent hit-testing, because it owns its `WM_SETCURSOR` (`IDC_SIZEWE`/`IDC_SIZENS`), its
+  capture and its focus without entering the top-level pointer routing, and it parents correctly under a scroll host (`repositionScrollChildren` places it
+  via `entryRect`). It holds no drag arithmetic: it forwards its pointer to the control's own `on_pointer_event` and its arrows to `on_key`, so keyboard
+  resizing is parity (Left/Right for side by side, Up/Down for stacked, a focus rectangle on the strip; click-to-focus, no Tab stop reachable because the
+  pump has no `IsDialogMessage`), and the clamp is the one the cell projection uses. A moved ratio (drag, key, or the app's `setRatio`) goes through
+  `Window.settleSashes` -> the existing `relayout`. New `LayoutContext.sash_px` (win32 sets it from the DPI-scaled bevel, floor 4 px) makes the divider a grab
+  strip natively; `0` elsewhere, so cell and pixel layouts are unchanged. New `SplitView.min_pane` (layout units, scaled by `unit_w`/`unit_h`, default 0)
+  floors each pane beside `min_ratio` in every projection through one `geometry` (arrange, measure, render, pixel paint, sash, drag, keys; panes split evenly
+  when the extent cannot honor both floors). A drag now keeps the grab offset on a wide sash. The decisions are host-tested in `split_view.zig` and the
+  new `win32_sash.zig` (point translation, cursor, key map, strip move test) and `win32_realize.zig` (the split descends), each sabotaged and reddened; the
+  Windows cross-build compiles the glue (not run on a real window).
 - **StatusBar: pane widths are layout units, `.fit` panes, and truncated native parts get a tooltip** (01M8W93NC). `widths` used to be "the context's
   unit" — cells in a terminal but raw pixels natively (`paneEdges` fed `SB_SETPARTS` directly), so one list could not serve both (trk-gui's
   `initWidths(&panes, &.{ 24, 28 })` made 24 px / 28 px parts). They are now abstract units scaled by `LayoutContext.unit_w` exactly like

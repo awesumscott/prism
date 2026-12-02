@@ -40,6 +40,7 @@ const overlay_plan = @import("win32_overlay.zig");
 const realize_plan = @import("win32_realize.zig");
 const combo_plan = @import("win32_combo.zig");
 const list_scroll = @import("win32_listscroll.zig"); // a LISTBOX under a ScrollViewer host: who scrolls, child placement, row reveal
+const sash_plan = @import("win32_sash.zig"); // the SplitView sash window: point translation, cursor, arrow keys, grab thickness, move test
 const list_plan = @import("win32_list.zig"); // native LISTBOX/COMBOBOX refill-on-change + selection/echo decisions
 const edit_plan = @import("win32_edit.zig"); // native EDIT typing readback: echo vs user edit, push-skip, UTF-16 readback sizing
 const tree_plan = @import("win32_tree.zig"); // native TreeView expand routing, rebuild expansion/selection, echo suppression
@@ -133,6 +134,9 @@ extern "user32" fn GetMessageW(*MSG, HWND, UINT, UINT) callconv(.winapi) i32;
 extern "user32" fn GetKeyState(i32) callconv(.winapi) i16; // high bit = down (the state as of the message being handled)
 extern "user32" fn SetCapture(HWND) callconv(.winapi) HWND; // mouse capture: the release outside the client still arrives
 extern "user32" fn ReleaseCapture() callconv(.winapi) BOOL;
+extern "user32" fn SetFocus(HWND) callconv(.winapi) HWND; // a click on the sash takes the keyboard so its arrows work
+extern "user32" fn GetFocus() callconv(.winapi) HWND;
+extern "user32" fn SetCursor(HCURSOR) callconv(.winapi) HCURSOR;
 extern "user32" fn GetCapture() callconv(.winapi) HWND;
 extern "user32" fn ScreenToClient(HWND, *POINT) callconv(.winapi) BOOL; // a WM_MOUSEWHEEL point is in SCREEN coordinates
 extern "user32" fn TrackMouseEvent(*TRACKMOUSEEVENT) callconv(.winapi) BOOL; // one-shot WM_MOUSELEAVE
@@ -801,6 +805,8 @@ fn ensureCommonControls() void {
 }
 const cls_ownerdraw: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("PrismOwnerDraw");
 const cls_scrollhost: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("PrismScrollHost");
+const cls_sash: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("PrismSash");
+var sash_class_registered = false;
 var ownerdraw_class_registered = false;
 var scrollhost_class_registered = false;
 const cls_treeview: [*:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("SysTreeView32"); // WC_TREEVIEW
@@ -1022,6 +1028,13 @@ const WidgetEntry = struct {
     /// Heap `ScrollHostData` for a `.scrollviewer` entry's GWLP_USERDATA (freed on teardown, mirroring
     /// `od_data`). `null` for every other kind.
     sh_data: ?*ScrollHostData = null,
+    /// A SplitView's divider: this entry's HWND is the `PrismSash` strip window, NOT the control's own (`control` is the
+    /// SplitView, whose `rect` is the whole split; the window lives at `Sash.rect`). `kind` is a `.label` placeholder; it
+    /// routes no WM_COMMAND and has no sync push. `sash_data` is its heap `SashData` (freed on teardown) and `sash_applied`
+    /// the strip the window was last put at, so `sync` relays out when the model's ratio moved it.
+    sash: bool = false,
+    sash_data: ?*SashData = null,
+    sash_applied: prism.Rect = .{},
     /// True when this widget entry's HWND is a child of a `.scrollviewer` scroll host (not the top-level
     /// window) — the ScrollViewer analog of `rebar_child`. Its OWN scroll-host entry destroys first (a
     /// lower `n_widgets` index, cascade-destroying every child HWND), so `destroyEntry` skips a SECOND
@@ -1223,6 +1236,7 @@ fn layoutPx(mc: *const WinMeasureCtx, pm: *const prism.PixelMetrics) prism.Layou
         .unit_w = mc.char_w,
         .unit_h = mc.line_h,
         .pixel = pm, // native projection → per-control bevel/pad chrome in measure, SCALED to this window's DPI
+        .sash_px = sash_plan.sashPx(pm.bevel_width), // a SplitView divider is a grab strip window, wider than a one-cell bar
         .statusbar_is_chrome = true, // CCS_BOTTOM status bars dock OUTSIDE the laid-out area: the in-tree slot collapses and layoutTree() shrinks the client rect by the LIVE bar height
     };
 }
@@ -2271,6 +2285,119 @@ fn islandClientSize(hwnd: HWND) coords.Size(.island_px) {
     var rc: RECT = undefined;
     _ = GetClientRect(hwnd, &rc);
     return coords.sizeFromExtent(.island_px, rc.right - rc.left, rc.bottom - rc.top);
+}
+
+// ── SplitView native mapping — the sash window ──────────────────────────────────────────────────────────
+
+// A SplitView maps to no widget and is not an island: `realize` creates this one child at the control's `VTable.sash` strip and then
+// descends into both panes, which realize as whatever they are (LISTBOX, ListView, EDIT, a nested split, a scroll host). The strip is
+// a plain window of its own class so it owns its cursor, its capture and its focus without touching the top-level routing. It holds
+// no drag arithmetic: pointer and arrow keys go to the control's own `on_pointer_event` / `on_key` (the clamp to min_ratio/min_pane
+// is the one every projection uses), and a ratio that moved is applied with the same `relayout` a resize runs. Point translation,
+// the cursor, the key map and the move test are `win32_sash.zig`.
+
+const WM_SETCURSOR: UINT = 0x0020;
+const WM_GETDLGCODE: UINT = 0x0087;
+const WM_SETFOCUS: UINT = 0x0007;
+const DLGC_WANTARROWS: LRESULT = 0x0001;
+const HTCLIENT: usize = 1;
+const WS_TABSTOP: DWORD = 0x00010000;
+
+/// GWLP_USERDATA payload of a sash window: the SplitView, the owning `Window` (a free WndProc has only the HWND), and whether a
+/// drag holds the mouse.
+const SashData = struct { control: *prism.Control, window: *Window, dragging: bool = false };
+
+fn ensureSashClass(hinst: HINSTANCE) void {
+    if (sash_class_registered) return;
+    const wc = WNDCLASSEXW{
+        .cbSize = @sizeOf(WNDCLASSEXW),
+        .lpfnWndProc = sashProc,
+        .hInstance = hinst,
+        .hCursor = null, // WM_SETCURSOR picks the resize cursor for the strip's axis
+        .hbrBackground = @ptrFromInt(COLOR_BTNFACE + 1), // the panel face: a plain strip, as the OS's own splitters are
+        .lpszClassName = cls_sash,
+    };
+    if (RegisterClassExW(&wc) != 0) sash_class_registered = true;
+}
+
+fn sashDataFrom(hwnd: HWND) ?*SashData {
+    const p = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (p == 0) return null;
+    return @ptrFromInt(@as(usize, @bitCast(p)));
+}
+
+/// One pointer phase to the SplitView, the sash window's `lparam` point (signed client pixels) translated into the split's space.
+fn sashForward(d: *SashData, phase: prism.PointerPhase, lparam: LPARAM) bool {
+    const sf = d.control.vtable.sash orelse return false;
+    const h = d.control.on_pointer_event orelse return false;
+    const x: i32 = @as(i16, @truncate(@as(isize, lparam)));
+    const y: i32 = @as(i16, @truncate(@as(isize, lparam) >> 16));
+    const p = sash_plan.splitPoint(d.control.rect, sf(d.control).rect, x, y);
+    return h(d.control, .{ .phase = phase, .x = p.x, .y = p.y }, .{});
+}
+
+fn sashProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.winapi) LRESULT {
+    const d = sashDataFrom(hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+    switch (msg) {
+        WM_SETCURSOR => {
+            if ((@as(usize, @bitCast(lparam)) & 0xFFFF) != HTCLIENT) return DefWindowProcW(hwnd, msg, wparam, lparam);
+            const sf = d.control.vtable.sash orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+            _ = SetCursor(LoadCursorW(null, @ptrFromInt(sash_plan.cursorId(sf(d.control).vertical_bar))));
+            return 1;
+        },
+        ptr.WM_LBUTTONDOWN => {
+            _ = SetFocus(hwnd);
+            if (sashForward(d, .down, lparam)) {
+                d.dragging = true;
+                _ = SetCapture(hwnd); // the release outside the strip (or the window) still arrives
+            }
+            return 0;
+        },
+        ptr.WM_MOUSEMOVE => {
+            if (d.dragging and sashForward(d, .move, lparam)) d.window.settleSashes();
+            return 0;
+        },
+        ptr.WM_LBUTTONUP => {
+            if (d.dragging) {
+                d.dragging = false; // first: ReleaseCapture's WM_CAPTURECHANGED must not read as a taken-away gesture
+                _ = sashForward(d, .up, lparam);
+                _ = ReleaseCapture();
+            }
+            return 0;
+        },
+        ptr.WM_CAPTURECHANGED => {
+            // The mouse was taken from a live drag (another window grabbed it, a modal loop opened): the control is owed its `up`.
+            if (d.dragging) {
+                d.dragging = false;
+                _ = sashForward(d, .up, 0);
+            }
+            return 0;
+        },
+        WM_GETDLGCODE => return DLGC_WANTARROWS,
+        WM_KEYDOWN => {
+            const k = sash_plan.keyFor(wparam) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+            const h = d.control.on_key orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
+            if (!h(d.control, k)) return DefWindowProcW(hwnd, msg, wparam, lparam); // the other axis's arrows are not ours
+            d.window.settleSashes();
+            return 0;
+        },
+        WM_SETFOCUS, WM_KILLFOCUS => {
+            _ = InvalidateRect(hwnd, null, 1); // the focus rectangle comes and goes
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
+        WM_PAINT => {
+            var ps: PAINTSTRUCT = .{};
+            const hdc = BeginPaint(hwnd, &ps);
+            defer _ = EndPaint(hwnd, &ps);
+            if (GetFocus() == hwnd) {
+                var rc: RECT = undefined;
+                _ = GetClientRect(hwnd, &rc);
+                _ = DrawFocusRect(hdc, &rc);
+            }
+            return 0;
+        },
+        else => return DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
 }
 
 // ── ScrollViewer native mapping (`.scrollviewer`) — a scroll-host child window ──────────────────────────
@@ -3589,6 +3716,10 @@ pub const Window = struct {
                     }
                 }
             }
+        } else if (c.vtable.sash) |sashFn| {
+            // A split container (SplitView): its divider is one small window of its own, and BOTH panes realize as themselves in the
+            // trailing recursion below (an island would rasterize a native pane into a bitmap).
+            self.realizeSash(c, sashFn(c));
         } else if (c.vtable.owner_draw) {
             // A COMPOSITE control with no native widget: owner-draw it (its cell render rasterized to pixels
             // into a PrismOwnerDraw child). The whole subtree is painted by that child, so we do NOT recurse
@@ -3650,6 +3781,59 @@ pub const Window = struct {
             }
         }
         self.realize_tab_page = -1;
+    }
+
+    /// Create the sash window for a split container at its strip (a child of `self.hwnd`: the top-level window, or the scroll host whose
+    /// subtree this is) and record it as an entry. On any failure there is no strip and the split simply cannot be dragged.
+    fn realizeSash(self: *Window, c: *prism.Control, sash: prism.Sash) void {
+        ensureSashClass(self.hinst);
+        const r = sash.rect;
+        const child = CreateWindowExW(
+            0,
+            cls_sash,
+            std.unicode.utf8ToUtf16LeStringLiteral(""),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            @intCast(r.x),
+            @intCast(r.y),
+            @intCast(r.w),
+            @intCast(r.h),
+            self.hwnd,
+            null,
+            self.hinst,
+            null,
+        );
+        if (child == null) return;
+        const data = std.heap.page_allocator.create(SashData) catch {
+            _ = DestroyWindow(child);
+            return;
+        };
+        data.* = .{ .control = c, .window = self };
+        _ = SetWindowLongPtrW(child, GWLP_USERDATA, @bitCast(@intFromPtr(data)));
+        if (self.n_widgets < self.widgets.len) {
+            self.widgets[self.n_widgets] = .{ .control = c, .hwnd = child, .kind = .label, .sash = true, .sash_data = data, .sash_applied = r, .tab_page = self.realize_tab_page };
+            self.n_widgets += 1;
+        } else {
+            std.heap.page_allocator.destroy(data);
+            _ = DestroyWindow(child);
+        }
+    }
+
+    /// The strip a realized widget entry's HWND occupies in its parent's space: the sash strip for a split's sash window, else the
+    /// control's own rect.
+    fn entryRect(e: WidgetEntry) prism.Rect {
+        if (e.sash) if (e.control.vtable.sash) |sf| return sf(e.control).rect;
+        return e.control.rect;
+    }
+
+    /// A split's ratio moved (a drag, an arrow key, or the app's own `setRatio`): if any sash window is no longer where its model puts
+    /// the strip, re-lay-out, which moves every pane and the strip itself (the same path a window resize takes).
+    fn settleSashes(self: *Window) void {
+        for (self.widgets[0..self.n_widgets]) |e| {
+            if (e.sash and sash_plan.needsMove(e.sash_applied, entryRect(e))) {
+                self.relayout();
+                return;
+            }
+        }
     }
 
     /// Create a `PrismOwnerDraw` child for a composite control at its arranged rect, store its `*Control` in
@@ -3734,6 +3918,7 @@ pub const Window = struct {
             // Rebar child toolbars: the rebar manages its band geometry internally — skip MoveWindow for
             // any entry flagged as a rebar child (the rebar HWND entry is NOT flagged, so it gets moved).
             if (e.rebar_child) continue;
+            if (e.sash) continue; // the strip is placed below, once every pane has moved
             const r = e.control.rect;
             // A scroll host's children are placed by `repositionScrollChildren` (scroll offset, self-scrolling viewport fill), driven
             // from the host's own entry above them; a flat MoveWindow to the model rect here would undo that. Only the move is
@@ -3756,6 +3941,14 @@ pub const Window = struct {
             if (e.kind == .scrollviewer) {
                 self.pushScrollHost(&e);
             }
+        }
+        // Each split's sash window follows its strip. Under a scroll host the host's own reposition (above, via `entryRect`) already
+        // placed it with the scroll offset, so only the bookkeeping applies.
+        for (self.widgets[0..self.n_widgets]) |*e| {
+            if (!e.sash) continue;
+            const r = entryRect(e.*);
+            if (!e.scroll_child) _ = MoveWindow(e.hwnd, @intCast(r.x), @intCast(r.y), @intCast(r.w), @intCast(r.h), 1);
+            e.sash_applied = r;
         }
     }
 
@@ -3790,7 +3983,7 @@ pub const Window = struct {
         const vp = if (he) |h| h.control.rect else prism.Rect{};
         for (self.widgets[0..self.n_widgets]) |we| {
             if (GetParent(we.hwnd) != host) continue;
-            const rc = we.control.rect;
+            const rc = entryRect(we);
             const pl = list_scroll.placement(shape, rc, scroll_x, scroll_y, vp.w, vp.h);
             const hwnd_h: i32 = if (we.kind == .combo) comboHwndHeight(we.hwnd, pl.h, self.dpi) else @intCast(pl.h);
             _ = MoveWindow(we.hwnd, pl.x, pl.y, @intCast(pl.w), hwnd_h, 1);
@@ -3841,7 +4034,9 @@ pub const Window = struct {
             layer.bounds = .{ .w = client.w, .h = client.h };
             if (layer.changedSince(&self.overlay_seen)) self.reconcileOverlay();
         }
+        self.settleSashes(); // a model-driven ratio (an app's `setRatio`, a Signal) moves the strip: lay out before the pushes below
         for (self.widgets[0..self.n_widgets]) |*e| {
+            if (e.sash) continue; // the strip carries no model state of its own; `settleSashes` above is its whole sync
             // An owner-draw composite re-rasterizes on a model change ANYWHERE in its subtree: a `.visual` invalidate marks only the
             // touched node, and a composite's dirty node is usually a CHILD (a Repl keystroke dirties its Console, never the root),
             // so gating on the root's flag missed keystrokes. Its WM_PAINT re-renders the whole Surface; flags clear here.
@@ -4568,6 +4763,8 @@ pub const Window = struct {
     /// Destroy a realized widget entry's HWND and free its owner-draw heap data (if any). Used by teardown +
     /// rebuild so an owner-draw composite's `OwnerDrawData` never leaks across a tab swap / window close.
     fn destroyEntry(e: WidgetEntry) void {
+        // A sash window's `SashData` outlives its DestroyWindow (WM_CAPTURECHANGED reads it while the window dies), so free it last.
+        defer if (e.sash_data) |d| std.heap.page_allocator.destroy(d);
         // For a `.numericupdown`, `buddy_hwnd` is the updown spinner; destroy it first so it's
         // unlinked before the buddy EDIT goes away (avoids a stale-buddy notification on teardown).
         if (e.buddy_hwnd) |bh| _ = DestroyWindow(bh);

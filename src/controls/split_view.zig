@@ -8,6 +8,17 @@
 //! `floor(ratio * (extent - 1))` cells, the 1-cell divider follows, `second` takes the rest.
 //! Ratio is clamped to [min_ratio, 1 - min_ratio] (default 0.1) so neither pane vanishes.
 //!
+//! **Minimum pane** (`min_pane`, layout units, default 0 = none) is a second floor under each pane, scaled by the
+//! projection's unit on the main axis like `Grid.Track.fixed`, so a 3-row list keeps 3 rows on a short window whatever
+//! the ratio says. `arrange`, `measure`, the pixel paint, a drag and the keys all resolve through the one `geometry`;
+//! when the extent cannot honor both floors the panes split evenly.
+//!
+//! **Native projection** (win32): the control maps to no widget but is not an island either; both children are
+//! realized as whatever they are, and `sash` (the `VTable.sash` seam) hands the backend the divider strip, which the
+//! backend hosts as a small child window. That window's pointer and arrow keys are forwarded to `on_pointer_event` /
+//! `on_key` below, so the drag arithmetic is this module's. The strip is `divider * LayoutContext.sash_px` pixels
+//! thick there (the OS sash is wider than a one-cell bar).
+//!
 //! **Keys**: Left/Right (horizontal) or Up/Down (vertical) nudge the ratio by `step` (default 0.05)
 //! and invalidate at `.arrange`.
 //!
@@ -48,6 +59,10 @@ pub const SplitView = struct {
     ratio: f32 = 0.5,
     /// Minimum fraction for each pane (clamped to keep them both visible).
     min_ratio: f32 = 0.1,
+    /// Minimum size of each pane along the main axis, in layout units (scaled by the projection's `unit_w` /
+    /// `unit_h` like `Grid.Track.fixed`; one cell on the cell projection). `0` = no floor beyond `min_ratio`; the
+    /// stricter of the two wins.
+    min_pane: u16 = 0,
     /// Main-axis extent reserved for the divider/sash between the two panes, in layout units. The
     /// DEFAULT `1` is the 1-cell draggable divider (unchanged for every existing consumer). `0` makes the
     /// panes **adjacent** (no gap, no drawn divider, not draggable) — `first` gets `floor(ratio·extent)`,
@@ -58,6 +73,12 @@ pub const SplitView = struct {
     step: f32 = 0.05,
     /// True while a pointer-drag of the divider is in progress.
     drag_active: bool = false,
+    /// Where on the sash a drag took hold, from its leading edge, so a wide sash does not jump to the pointer.
+    _grab: u16 = 0,
+    /// Main-axis size of one layout unit and the thickness of one divider unit, in this projection's measure units,
+    /// as of the last `measure` (`arrange` and the pointer have no context of their own). Cell defaults.
+    _unit: u16 = 1,
+    _sash_px: u16 = 1,
     /// Cached child list — always both children.
     _children_buf: [2]*Control = undefined,
 
@@ -67,8 +88,9 @@ pub const SplitView = struct {
         .render = renderFn,
         .children = childrenFn,
         .paint = paintFn,
-        // widget = null — composite layout; no direct native mapping
-        .owner_draw = true,
+        // widget = null — composite layout. NOT owner_draw: on the native projection both children are realized as
+        // themselves (an island would rasterize native children into a bitmap) and the divider is the `sash` strip.
+        .sash = sashFn,
     };
 
     pub fn init(first: *Control, second: *Control) SplitView {
@@ -84,44 +106,61 @@ pub const SplitView = struct {
         };
     }
 
-    /// Set the split ratio directly. Clamps to [min_ratio, 1 - min_ratio] and invalidates at
-    /// `.arrange` (geometry changes; no measure cascade needed because the total size is fixed).
+    /// Set the split ratio directly. Clamps to [min_ratio, 1 - min_ratio] and, once laid out, to the minimum pane
+    /// sizes at the current extent (so a key past the floor is not a dead press), then invalidates at `.arrange`
+    /// (geometry changes; no measure cascade needed because the total size is fixed).
     pub fn setRatio(self: *SplitView, r: f32) void {
-        const clamped = self.clampRatio(r);
+        const clamped = self.clampRatioFor(r, self.mainExtent(self.control.rect));
         if (clamped == self.ratio) return;
         self.ratio = clamped;
         self.control.invalidate(.arrange);
     }
 
+    /// The divider strip in the control's own coordinate space (`Control.rect`'s): empty for a `divider == 0` split.
+    /// The native backend hosts a window here.
+    pub fn sashRect(self: *const SplitView) Rect {
+        const r = self.control.rect;
+        const g = self.geometry(self.mainExtent(r));
+        if (g.divider == 0) return .{ .x = r.x, .y = r.y };
+        return switch (self.orientation) {
+            .horizontal => .{ .x = r.x +| g.first, .y = r.y, .w = g.divider, .h = r.h },
+            .vertical => .{ .x = r.x, .y = r.y +| g.first, .w = r.w, .h = g.divider },
+        };
+    }
+
+    fn sashFn(c: *const Control) core.Sash {
+        const self: *const SplitView = @fieldParentPtr("control", c);
+        return .{ .rect = self.sashRect(), .vertical_bar = self.orientation == .horizontal };
+    }
+
     /// The pointer on the divider (`Control.on_pointer_event`; `x`, `y` count from the split's own origin).
-    /// A primary `down` on the sash (`divider` units wide on the main axis; a `divider == 0` split has an
-    /// empty sash and is never draggable) takes capture and starts a drag. Each `move` then sets the ratio
-    /// from the pointer's position along the main axis over the pool (extent less the divider), wherever the
-    /// pointer is, through `setRatio`, which clamps to the minimum pane sizes; a relayout in between does not
-    /// end it. The `up` (a synthetic one when the gesture was taken away) ends it.
+    /// A primary `down` on the sash (the divider's width on the main axis; a `divider == 0` split has an
+    /// empty sash and is never draggable) takes capture and starts a drag. Each `move` then puts the sash's
+    /// leading edge under the pointer (less where on the sash it was grabbed) over the pool (extent less the
+    /// divider), wherever the pointer is, through `setRatio`, which clamps to the minimum pane sizes; a relayout
+    /// in between does not end it. The `up` (a synthetic one when the gesture was taken away) ends it.
     fn onPointer(c: *Control, ev: pointer.PointerEvent, caps: core.CapSet) bool {
         _ = caps; // a split ratio is view state, as its keys already are
         const self: *SplitView = @fieldParentPtr("control", c);
         const r = self.control.rect;
+        const ext = self.mainExtent(r);
         switch (ev.phase) {
             .down => {
                 if (ev.button != .primary) return false;
                 if (ev.x < 0 or ev.y < 0 or ev.x >= r.w or ev.y >= r.h) return false;
-                const ext = if (self.orientation == .horizontal) r.w else r.h;
-                const first = firstExtent(ext, self.clampRatio(self.ratio), self.divider);
+                const g = self.geometry(ext);
                 const at: i32 = if (self.orientation == .horizontal) ev.x else ev.y;
-                if (at < first or at >= @as(i32, first) + self.divider) return false;
+                if (at < g.first or at >= @as(i32, g.first) + g.divider) return false;
+                self._grab = @intCast(at - g.first);
                 self.drag_active = true;
                 return true;
             },
             .move => {
                 if (!self.drag_active) return false;
-                const ext = if (self.orientation == .horizontal) r.w else r.h;
-                if (ext <= self.divider) return false;
-                const pool: f32 = @floatFromInt(ext - self.divider);
+                const g = self.geometry(ext);
+                if (ext <= g.divider) return false;
                 const at: i32 = if (self.orientation == .horizontal) ev.x else ev.y;
-                const offset: f32 = @floatFromInt(std.math.clamp(at, 0, @as(i32, ext) - 1));
-                self.setRatio(offset / pool);
+                self.setRatio(dragRatio(at, self._grab, ext, g.divider));
                 return true;
             },
             .up => {
@@ -132,6 +171,35 @@ pub const SplitView = struct {
         }
     }
 
+    /// The ratio that puts the sash's leading edge under the pointer at `at` (main-axis offset from the split's
+    /// origin) having grabbed it `grab` in. Unclamped: `setRatio` clamps. The pool is the extent less the divider.
+    fn dragRatio(at: i32, grab: u16, extent: u16, divider: u16) f32 {
+        const pool: f32 = @floatFromInt(extent -| divider);
+        if (pool <= 0) return 0.5;
+        const edge: i32 = std.math.clamp(at - @as(i32, grab), 0, @as(i32, extent) - 1);
+        return @as(f32, @floatFromInt(edge)) / pool;
+    }
+
+    fn mainExtent(self: *const SplitView, r: Rect) u16 {
+        return if (self.orientation == .horizontal) r.w else r.h;
+    }
+
+    /// The resolved main-axis split of `extent`. THE one place the ratio, the ratio floor, the pane floor and the
+    /// divider thickness meet; `measure`, `arrange`, `render`, the pixel paint, the sash and the pointer all read it.
+    const Geometry = struct { first: u16, divider: u16, second: u16 };
+
+    fn geometry(self: *const SplitView, extent: u16) Geometry {
+        if (extent == 0) return .{ .first = 0, .divider = 0, .second = 0 };
+        const div: u16 = if (self.divider == 0) 0 else @min(self.divider *| self._sash_px, extent);
+        const pool: u16 = extent - div;
+        const lo = self.min_pane *| self._unit;
+        // The epsilon keeps a ratio that was derived FROM a cell count (a drag, a floor) from flooring one cell short on float error.
+        const raw: u16 = @min(@as(u16, @intFromFloat(@floor(self.clampRatio(self.ratio) * @as(f32, @floatFromInt(pool)) + 1e-3))), pool);
+        // The pane floor, when both panes can have it; otherwise an even split (the floor is a promise to both panes).
+        const first: u16 = if (@as(u32, lo) * 2 <= pool) std.math.clamp(raw, lo, pool - lo) else pool / 2;
+        return .{ .first = first, .divider = div, .second = pool - first };
+    }
+
     fn clampRatio(self: *const SplitView, r: f32) f32 {
         const lo = self.min_ratio;
         const hi = 1.0 - self.min_ratio;
@@ -140,30 +208,42 @@ pub const SplitView = struct {
         return std.math.clamp(r, lo, hi);
     }
 
+    /// `clampRatio` plus the pane floor at `extent` (0 = not laid out yet: the ratio floor alone).
+    fn clampRatioFor(self: *const SplitView, r: f32, extent: u16) f32 {
+        const base = self.clampRatio(r);
+        const g = self.geometry(extent);
+        const pool: f32 = @floatFromInt(g.first +| g.second);
+        const floor_px: f32 = @floatFromInt(self.min_pane *| self._unit);
+        if (extent == 0 or pool <= 0 or floor_px * 2 > pool) return base;
+        const lo = @max(self.min_ratio, floor_px / pool);
+        const hi = @min(1.0 - self.min_ratio, 1.0 - floor_px / pool);
+        if (lo >= hi) return 0.5;
+        return std.math.clamp(r, lo, hi);
+    }
+
     // ── measure ─────────────────────────────────────────────────────────────────────────────────────
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *SplitView = @fieldParentPtr("control", c);
+        // The projection's main-axis unit and divider thickness, kept for `arrange` and the pointer (no context there).
+        self._unit = @max(1, if (self.orientation == .horizontal) ctx.unit_w else ctx.unit_h);
+        self._sash_px = if (ctx.sash_px > 0) ctx.sash_px else 1;
         if (avail.w == 0 or avail.h == 0) return .{ .w = 0, .h = 0 };
 
         switch (self.orientation) {
             .horizontal => {
-                // Main axis = width; divider takes `self.divider` columns.
-                const first_w = firstExtent(avail.w, self.clampRatio(self.ratio), self.divider);
-                const second_w = secondExtent(avail.w, first_w, self.divider);
-                const first_size = self.first.measure(.{ .w = first_w, .h = avail.h }, ctx);
-                const second_size = self.second.measure(.{ .w = second_w, .h = avail.h }, ctx);
+                const g = self.geometry(avail.w);
+                const first_size = self.first.measure(.{ .w = g.first, .h = avail.h }, ctx);
+                const second_size = self.second.measure(.{ .w = g.second, .h = avail.h }, ctx);
                 return .{
                     .w = avail.w,
                     .h = @max(first_size.h, second_size.h),
                 };
             },
             .vertical => {
-                // Main axis = height; divider takes `self.divider` rows.
-                const first_h = firstExtent(avail.h, self.clampRatio(self.ratio), self.divider);
-                const second_h = secondExtent(avail.h, first_h, self.divider);
-                const first_size = self.first.measure(.{ .w = avail.w, .h = first_h }, ctx);
-                const second_size = self.second.measure(.{ .w = avail.w, .h = second_h }, ctx);
+                const g = self.geometry(avail.h);
+                const first_size = self.first.measure(.{ .w = avail.w, .h = g.first }, ctx);
+                const second_size = self.second.measure(.{ .w = avail.w, .h = g.second }, ctx);
                 return .{
                     .w = @max(first_size.w, second_size.w),
                     .h = avail.h,
@@ -179,49 +259,15 @@ pub const SplitView = struct {
 
         switch (self.orientation) {
             .horizontal => {
-                if (final.w == 0) {
-                    self.first.arrange(.{ .x = final.x, .y = final.y, .w = 0, .h = final.h });
-                    self.second.arrange(.{ .x = final.x, .y = final.y, .w = 0, .h = final.h });
-                    return;
-                }
-                const first_w = firstExtent(final.w, self.clampRatio(self.ratio), self.divider);
-                const second_w = secondExtent(final.w, first_w, self.divider);
-                // divider occupies `self.divider` cells at x = final.x + first_w (drawn in render; 0 = none)
-                self.first.arrange(.{
-                    .x = final.x,
-                    .y = final.y,
-                    .w = first_w,
-                    .h = final.h,
-                });
-                const second_x = final.x +| first_w +| self.divider; // skip the divider cells
-                self.second.arrange(.{
-                    .x = second_x,
-                    .y = final.y,
-                    .w = second_w,
-                    .h = final.h,
-                });
+                const g = self.geometry(final.w);
+                // first, the divider (`g.divider` columns; drawn in render, 0 = none), then second
+                self.first.arrange(.{ .x = final.x, .y = final.y, .w = g.first, .h = final.h });
+                self.second.arrange(.{ .x = final.x +| g.first +| g.divider, .y = final.y, .w = g.second, .h = final.h });
             },
             .vertical => {
-                if (final.h == 0) {
-                    self.first.arrange(.{ .x = final.x, .y = final.y, .w = final.w, .h = 0 });
-                    self.second.arrange(.{ .x = final.x, .y = final.y, .w = final.w, .h = 0 });
-                    return;
-                }
-                const first_h = firstExtent(final.h, self.clampRatio(self.ratio), self.divider);
-                const second_h = secondExtent(final.h, first_h, self.divider);
-                self.first.arrange(.{
-                    .x = final.x,
-                    .y = final.y,
-                    .w = final.w,
-                    .h = first_h,
-                });
-                const second_y = final.y +| first_h +| self.divider; // skip the divider rows
-                self.second.arrange(.{
-                    .x = final.x,
-                    .y = second_y,
-                    .w = final.w,
-                    .h = second_h,
-                });
+                const g = self.geometry(final.h);
+                self.first.arrange(.{ .x = final.x, .y = final.y, .w = final.w, .h = g.first });
+                self.second.arrange(.{ .x = final.x, .y = final.y +| g.first +| g.divider, .w = final.w, .h = g.second });
             },
         }
     }
@@ -238,9 +284,8 @@ pub const SplitView = struct {
 
         switch (self.orientation) {
             .horizontal => {
-                // Vertical divider bar: `self.divider` columns, full height (none when divider == 0).
-                const first_w = firstExtent(r.w, self.clampRatio(self.ratio), self.divider);
-                const div_x = r.x +| first_w;
+                // Vertical divider bar: `divider` columns, full height (none when divider == 0).
+                const div_x = r.x +| self.geometry(r.w).first;
                 if (self.divider > 0 and div_x < r.x +| r.w) {
                     const glyph: []const u8 = switch (tier) {
                         .ascii7 => "|",
@@ -254,9 +299,8 @@ pub const SplitView = struct {
                 }
             },
             .vertical => {
-                // Horizontal divider bar: `self.divider` rows, full width (none when divider == 0).
-                const first_h = firstExtent(r.h, self.clampRatio(self.ratio), self.divider);
-                const div_y = r.y +| first_h;
+                // Horizontal divider bar: `divider` rows, full width (none when divider == 0).
+                const div_y = r.y +| self.geometry(r.h).first;
                 if (self.divider > 0 and div_y < r.y +| r.h) {
                     const glyph: []const u8 = switch (tier) {
                         .ascii7 => "-",
@@ -313,7 +357,7 @@ pub const SplitView = struct {
         switch (self.orientation) {
             .horizontal => {
                 // Vertical sash: a grip-wide column, full height, centered on the divider line.
-                const first_w = firstExtent(rect.w, self.clampRatio(self.ratio), self.divider);
+                const first_w = self.geometry(rect.w).first;
                 const div_x = @as(u32, rect.x) +| @as(u32, first_w);
                 const sash = PixelRect{ .x = div_x, .y = rect.y, .w = grip, .h = rect.h };
                 painter.fillRect(sash, face);
@@ -321,7 +365,7 @@ pub const SplitView = struct {
             },
             .vertical => {
                 // Horizontal sash: a grip-tall row, full width, centered on the divider line.
-                const first_h = firstExtent(rect.h, self.clampRatio(self.ratio), self.divider);
+                const first_h = self.geometry(rect.h).first;
                 const div_y = @as(u32, rect.y) +| @as(u32, first_h);
                 const sash = PixelRect{ .x = rect.x, .y = div_y, .w = rect.w, .h = grip };
                 painter.fillRect(sash, face);
@@ -362,23 +406,6 @@ pub const SplitView = struct {
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────
-
-    /// The cells given to `first` along the main axis, given total `extent`, clamped `ratio`, and the
-    /// `divider` width reserved between the panes. At least 0; at most `extent - divider`.
-    fn firstExtent(extent: u16, ratio: f32, divider: u16) u16 {
-        if (extent == 0) return 0;
-        // Reserve `divider` cells for the sash (0 = adjacent panes); distribute the rest by ratio.
-        const pool: u16 = extent -| divider;
-        const raw: u16 = @intFromFloat(@floor(ratio * @as(f32, @floatFromInt(pool))));
-        return @min(raw, pool);
-    }
-
-    /// The cells given to `second`: everything after `first` and the `divider`-wide sash.
-    fn secondExtent(extent: u16, first: u16, divider: u16) u16 {
-        // extent = first + divider + second  →  second = extent - first - divider
-        if (extent <= first +| divider) return 0;
-        return extent - first - divider;
-    }
 };
 
 // ── tests ──────────────────────────────────────────────────────────────────────────────────────────
@@ -863,7 +890,7 @@ test "SplitView native paint(horizontal): a beveled SASH is drawn at the divider
     var ps = try PixelSurface.init(testing.allocator, 40, 24);
     defer ps.deinit(testing.allocator);
     paintSplitNative(&sv, &ps, 40, 24);
-    // ratio 0.5 over 40px: firstExtent(40, 0.5) = floor(0.5*39) = 19 ⇒ sash starts at x=19.
+    // ratio 0.5 over 40px: geometry(40).first = floor(0.5*39) = 19 ⇒ sash starts at x=19.
     const div_x: u32 = 19;
     const grip: u32 = 4; // @max(bevel_width*2, 4) at default bevel_width=2
     // The sash is a raised bevel grip: lit (cyan) on its left edge, shadow (red) on its right edge.
@@ -882,7 +909,7 @@ test "SplitView native paint(vertical): a horizontal sash row is drawn at the di
     var ps = try PixelSurface.init(testing.allocator, 24, 40);
     defer ps.deinit(testing.allocator);
     paintSplitNative(&sv, &ps, 24, 40);
-    const div_y: u32 = 19; // firstExtent(40, 0.5) = 19
+    const div_y: u32 = 19; // geometry(40).first = 19
     const grip: u32 = 4;
     try testing.expectEqual(rgbaOf(.cyan), ps.get(12, div_y)); // sash top edge = lit bevel
     try testing.expectEqual(pixel_surface.shade(rgbaOf(.cyan), pixel_surface.bevel_shadow_pct), ps.get(12, div_y + grip - 1)); // sash bottom edge = calculated shadow
@@ -925,7 +952,7 @@ test "SplitView native paint: the CELL render is UNCHANGED by the paint slot (du
     var s = try Surface.init(testing.allocator, 20, 4);
     defer s.deinit(testing.allocator);
     sv.control.render(&s);
-    // firstExtent(20, 0.5) = floor(0.5*19) = 9 ⇒ divider at x=9, drawn as U+2502 in the border token.
+    // geometry(20).first = floor(0.5*19) = 9 ⇒ divider at x=9, drawn as U+2502 in the border token.
     try testing.expect(std.mem.eql(u8, s.at(9, 0).glyph(), "\xe2\x94\x82")); // divider unchanged (cell)
     try testing.expectEqual(core.default_theme.color(.border), s.at(9, 0).fg); // inks the default border token
 }
@@ -960,4 +987,169 @@ test "SplitView pointer: a drag from the divider through the router changes the 
     try testing.expect(sv.drag_active);
     router.release(scene);
     try testing.expect(!sv.drag_active);
+}
+
+// ── minimum pane + the native sash seam ─────────────────────────────────────────────────────────
+
+/// A native-shaped context: pixels, 8 wide / 16 tall layout units, a 6px sash per divider unit.
+fn nativeCtx() core.LayoutContext {
+    var c = core.layout.cell;
+    c.unit_w = 8;
+    c.unit_h = 16;
+    c.sash_px = 6;
+    return c;
+}
+
+fn laidOut(sv: *SplitView, w: u16, h: u16, ctx: core.LayoutContext) void {
+    _ = sv.control.measure(.{ .w = w, .h = h }, ctx);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = w, .h = h });
+}
+
+test "SplitView min_pane: a vertical split keeps its bottom pane at 3 rows whatever the ratio says" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.orientation = .vertical;
+    sv.min_ratio = 0.0;
+    sv.min_pane = 3;
+    sv.ratio = 0.99;
+    laidOut(&sv, 20, 10, core.layout.cell); // pool 9: second floored at 3 => first 6
+    try testing.expectEqual(@as(u16, 6), a.control.rect.h);
+    try testing.expectEqual(@as(u16, 3), b.control.rect.h);
+    try testing.expectEqual(@as(u16, 7), b.control.rect.y);
+    sv.ratio = 0.0;
+    sv.control.invalidate(.arrange);
+    laidOut(&sv, 20, 10, core.layout.cell);
+    try testing.expectEqual(@as(u16, 3), a.control.rect.h);
+    try testing.expectEqual(@as(u16, 6), b.control.rect.h);
+}
+
+test "SplitView min_pane: a pane floor the extent cannot honor for both panes splits evenly" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.min_pane = 5;
+    sv.ratio = 0.9;
+    laidOut(&sv, 10, 3, core.layout.cell); // pool 9 < 2*5
+    try testing.expectEqual(@as(u16, 4), a.control.rect.w);
+    try testing.expectEqual(@as(u16, 5), b.control.rect.w);
+}
+
+test "SplitView min_pane: layout units scale by the projection's main-axis unit (pixel context)" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.orientation = .vertical;
+    sv.min_ratio = 0.0;
+    sv.min_pane = 3; // 3 * unit_h 16 = 48 px
+    sv.ratio = 0.99;
+    laidOut(&sv, 100, 200, nativeCtx()); // divider 1 * 6 = 6px; pool 194; second floored at 48
+    try testing.expectEqual(@as(u16, 146), a.control.rect.h);
+    try testing.expectEqual(@as(u16, 152), b.control.rect.y);
+    try testing.expectEqual(@as(u16, 48), b.control.rect.h);
+    // The same split side by side scales by unit_w instead: 3 * 8 = 24 px.
+    sv.orientation = .horizontal;
+    sv.ratio = 0.0;
+    sv.control.invalidate(.measure);
+    laidOut(&sv, 200, 100, nativeCtx());
+    try testing.expectEqual(@as(u16, 24), a.control.rect.w);
+}
+
+test "SplitView min_pane: a drag stops at the floor, and a key past it is not a dead press" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.orientation = .vertical;
+    sv.min_ratio = 0.0;
+    sv.min_pane = 3;
+    sv.ratio = 0.5;
+    laidOut(&sv, 20, 10, core.layout.cell); // pool 9, first 4, divider row 4
+    try testing.expect(pDown(&sv, 5, 4));
+    pMove(&sv, 5, 9); // past the bottom floor
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 10 });
+    try testing.expectEqual(@as(u16, 3), b.control.rect.h);
+    pMove(&sv, 5, 0); // past the top floor
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 10 });
+    try testing.expectEqual(@as(u16, 3), a.control.rect.h);
+    pUp(&sv);
+    // The stored ratio is the floor itself, so one step back moves the divider at once.
+    const before = sv.ratio;
+    try testing.expect(sv.control.on_key.?(&sv.control, KS.down));
+    try testing.expect(sv.ratio > before);
+}
+
+test "SplitView min_pane: default 0 leaves the cell geometry as it was" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.ratio = 0.5;
+    laidOut(&sv, 20, 5, core.layout.cell);
+    try testing.expectEqual(@as(u16, 9), a.control.rect.w);
+    try testing.expectEqual(@as(u16, 10), b.control.rect.x);
+}
+
+test "SplitView sash: the native seam names the divider strip and which cursor it takes" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    try testing.expect(sv.control.vtable.sash != null);
+    try testing.expect(!sv.control.vtable.owner_draw); // not an island: the children are realized as themselves
+    sv.ratio = 0.5;
+    laidOut(&sv, 200, 100, nativeCtx()); // divider 6px; pool 194; first 97
+    var sash = sv.control.vtable.sash.?(&sv.control);
+    try testing.expectEqual(Rect{ .x = 97, .y = 0, .w = 6, .h = 100 }, sash.rect);
+    try testing.expect(sash.vertical_bar);
+    try testing.expectEqual(@as(u16, 103), b.control.rect.x); // the second pane starts where the strip ends
+    sv.orientation = .vertical;
+    sv.control.invalidate(.measure);
+    laidOut(&sv, 200, 100, nativeCtx());
+    sash = sv.control.vtable.sash.?(&sv.control);
+    try testing.expect(!sash.vertical_bar);
+    try testing.expectEqual(@as(u16, 200), sash.rect.w);
+    try testing.expectEqual(@as(u16, 6), sash.rect.h);
+    // No divider, no strip.
+    sv.divider = 0;
+    laidOut(&sv, 200, 100, nativeCtx());
+    try testing.expectEqual(@as(u16, 0), sv.sashRect().h);
+}
+
+test "SplitView sash: the strip follows the ratio and the split's origin" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.ratio = 0.25;
+    _ = sv.control.measure(.{ .w = 200, .h = 80 }, nativeCtx());
+    sv.control.arrange(.{ .x = 10, .y = 20, .w = 200, .h = 80 });
+    try testing.expectEqual(Rect{ .x = 10 + 48, .y = 20, .w = 6, .h = 80 }, sv.sashRect()); // floor(0.25 * 194) = 48
+    sv.setRatio(0.5);
+    sv.control.arrange(.{ .x = 10, .y = 20, .w = 200, .h = 80 });
+    try testing.expectEqual(@as(u16, 10 + 97), sv.sashRect().x);
+}
+
+test "SplitView sash: a wide strip is dragged by where it was grabbed, not jumped to the pointer" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.ratio = 0.5;
+    laidOut(&sv, 200, 100, nativeCtx()); // strip x 97..103
+    try testing.expect(!pDown(&sv, 96, 50)); // a pane
+    try testing.expect(!pDown(&sv, 103, 50));
+    try testing.expect(pDown(&sv, 100, 50)); // grabbed 3 in
+    pMove(&sv, 100, 50); // not moved: the ratio holds
+    try testing.expectApproxEqAbs(@as(f32, 97.0 / 194.0), sv.ratio, 1e-4);
+    pMove(&sv, 70, 50); // the strip's leading edge goes to 67
+    try testing.expectApproxEqAbs(@as(f32, 67.0 / 194.0), sv.ratio, 1e-4);
+    pUp(&sv);
+}
+
+test "SplitView sash: the arrow keys the sash forwards move the strip the way the cell keys do" {
+    var a = TextBlock.init("a");
+    var b = TextBlock.init("b");
+    var sv = SplitView.init(&a.control, &b.control);
+    sv.ratio = 0.5;
+    laidOut(&sv, 200, 100, nativeCtx());
+    const x0 = sv.sashRect().x;
+    try testing.expect(sv.control.on_key.?(&sv.control, KS.right));
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 100 });
+    try testing.expect(sv.sashRect().x > x0);
 }

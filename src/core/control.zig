@@ -291,6 +291,15 @@ pub const CapSet = struct {
 /// paint-only. Most data changes are `visual` → re-paint one node's cells.
 pub const Invalidation = enum { measure, arrange, visual };
 
+/// The draggable strip of a split container (`VTable.sash`): where it is, and which way it divides.
+pub const Sash = struct {
+    /// The strip, in the control's own coordinate space (the same as `Control.rect`). Empty when there is no strip
+    /// (a zero `divider`, or no room).
+    rect: Rect = .{},
+    /// True when the strip is a vertical bar (panes side by side, dragged left/right): the east-west resize cursor.
+    vertical_bar: bool = true,
+};
+
 pub const Control = struct {
     // `align(8)` keeps Control at least as aligned as any parent control struct (which may hold 8-byte
     // fields), so `@fieldParentPtr` from a `*Control` is valid where pointers are 4 bytes (wasm32).
@@ -424,6 +433,13 @@ pub const Control = struct {
         /// (a panel/decorator that only positions its children — no widget of its own). Default null, so
         /// existing layout controls need no change; leaf controls set it.
         widget: ?*const fn (*const Control) NativeWidget = null,
+        /// OPTIONAL native CONTAINER seam (`SplitView`): the control maps to no OS widget of its own and its children are
+        /// real controls the backend realizes as such, but it owns ONE draggable strip between two of them. The native
+        /// backend creates a small child window at the returned `Sash.rect` (its arranged strip, in the same space as
+        /// `Control.rect`), gives it the resize cursor for `Sash.vertical_bar`, and forwards its pointer and arrow keys to the
+        /// control's own `on_pointer_event` / `on_key`, so the drag arithmetic is the control's, not the backend's. Read
+        /// live: the rect follows the model's ratio. Default null (no strip).
+        sash: ?*const fn (*const Control) Sash = null,
         /// The control's own DECLARED current value as a typed semantic property (`SemanticValue`
         /// above), read live at every projection walk — NEVER cached on `Control` (the same "no stored
         /// copy to go stale" shape `sem_state.focused`'s conjunction uses): a control that reads through

@@ -54,6 +54,10 @@ pub const LayoutContext = struct {
     /// eyeball). Distinct from `pixel != null` on purpose: the software-pixel projections (the Enix
     /// windowed face) carry PixelMetrics but DRAW their bar in-tree, so they leave this false.
     statusbar_is_chrome: bool = false,
+    /// Pixel thickness of ONE `SplitView.divider` unit when the projection's divider is an OS-drawn sash window (win32: a
+    /// DPI-scaled grab strip). `0` (default) = a divider unit is one measure unit, the cell/pixel behavior, so no other
+    /// projection changes. Nonzero makes `divider * sash_px` the reserved gap.
+    sash_px: u16 = 0,
 
     /// Natural display width of `str` in this projection's unit. Delegates to `textWidthFn` with
     /// the per-projection `text_ctx` opaque — callers use this method and are insulated from the

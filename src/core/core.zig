@@ -63,6 +63,7 @@ pub const noopArrange = control.noopArrange;
 pub const noopChildren = control.noopChildren;
 pub const WidgetKind = control.WidgetKind;
 pub const NativeWidget = control.NativeWidget;
+pub const Sash = control.Sash;
 pub const TreeNodeDesc = control.TreeNodeDesc;
 pub const ColumnDesc = control.ColumnDesc;
 

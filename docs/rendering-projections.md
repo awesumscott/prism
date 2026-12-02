@@ -91,7 +91,13 @@ controls mapped onto real HWND classes (button/edit/tree/table/tab/toolbar/rebar
 `win32_window`/`win32_gallery` examples, gated by the `x86_64-windows-gnu` cross-build. A control that
 is composite, transparent, or layout-only returns no `widget` **by design** — the unmapped set is a
 property of the control's role, not a backlog; read the per-control `widget` slot for the current truth.
-A composite with `owner_draw = true` appears as its cell render DIB-blitted into a pixel child window,
+A **split container** is neither: `SplitView` has no widget and no `owner_draw`, but carries `VTable.sash`. `realize` creates one
+`PrismSash` child window at the divider strip (`core.Sash`: its rect and axis) and then realizes BOTH panes as themselves (a LISTBOX, a
+ListView, an EDIT, a nested split, a scroll host), so a native pane is never rasterized into a bitmap. The strip is a window rather than a
+parent hit-test because it owns its cursor (`IDC_SIZEWE`/`IDC_SIZENS`), capture and focus, and nests under a scroll host. It holds no drag
+arithmetic: its pointer and arrow keys go to the control's own `on_pointer_event` / `on_key` (the clamp to `min_ratio` and the layout-unit
+`min_pane` is the one the cell projection runs), and a moved ratio relays out through the same `relayout` a resize does. The divider is
+`divider * LayoutContext.sash_px` pixels there. Decisions: `win32_sash.zig`. A composite with `owner_draw = true` appears as its cell render DIB-blitted into a pixel child window,
 with sub-cell click hit-testing — and, since the commlink win face (2026-08-13), with **keyboard**: the
 top-level window routes WM_CHAR (+ arrow VKs, mapped to the `enix_term.Key` codes) through an app-installed
 `FocusRing` (`Window.setFocusRing`) — the terminal loop's exact dispatch, so a Repl/Console composite is

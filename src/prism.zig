@@ -55,6 +55,7 @@ pub const shownRect = core.shownRect; // where a control is SHOWN on the surface
 pub const shownRectOf = core.shownRectOf; // the same for a rect in the control's own space (a caret)
 pub const setNativePaintAll = core.setNativePaintAll; // flip a whole tree into the native-paint projection
 pub const WidgetKind = core.WidgetKind; // native-widget projection: the neutral widget kind…
+pub const Sash = core.Sash; // a split container's draggable strip (`VTable.sash`)
 pub const NativeWidget = core.NativeWidget; // …and its descriptor (caption + toggle state)
 pub const TreeNodeDesc = core.TreeNodeDesc; // a `.tree` descriptor's flattened depth-tagged node
 pub const ColumnDesc = core.ColumnDesc; // a `.table` descriptor's column (title + width)
