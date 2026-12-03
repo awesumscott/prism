@@ -22,14 +22,12 @@
 ## prism: upgrade the Zig pin from 0.16 to 0.17.1, so prism can depend on wgz (and share the ecosystem's toolchain)  (01M8R43NS)
 Why: ruled 2026-12-01 (01M8QSBZJ) that prism's desktop window host is a wgz shell, and wgz pins Zig 0.17.0 (`minimum_zig_version`), so…
 
-- [ ] `01M8X7WWS` (seq 32) std/language renames: tools, examples, probes, bindings, src/cabi #zig-0.17
-  GOAL: these use only the 0.17 spellings.
 - [ ] `01M8X7WWV` (seq 40) Every gate leg green on 0.17.1 (host, windows cross, wasm32, web, web-test, cite) + csharp test + web-shot #zig-0.17
   GOAL: `sh scripts/gate.sh` passes all legs on 0.17.1, plus `sh bindings/csharp/test.sh` and `sh scripts/web-shot.sh`.
 - [ ] `01M8X7WWZ` (seq 60) Adoption + zero-deprecation sweep #zig-0.17
   GOAL: zero deprecated names left anywhere, and every 0.17 NEW-CAPABILITY that fits prism adopted.
-- [ ] `01M8X7WX0` (seq 80) Docs, pin sites, CHANGELOG, verification matrix #zig-0.17
-  GOAL: no doc claims 0.16; the CHANGELOG records the upgrade; references/verification.md matrix green.
+- [ ] `01M8X7WX0` (seq 80) Docs, pin sites, CHANGELOG, skill verification matrix #zig-0.17
+  GOAL: no doc claims 0.16; the CHANGELOG records the upgrade; the skill's verification matrix green.
 
 ## prism C ABI + C# bindings — author prism programs from C# over a shared library built from the Zig tree  (01M8QEP47)
 Design: c-abi.md; contract: include/prism_c.h. Slice 1 = five controls end to end (TextBlock, Button, Checkbox, StackPanel, Border) + four…
