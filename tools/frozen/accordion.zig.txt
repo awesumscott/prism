@@ -30,7 +30,7 @@ pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const Prism
     // alone doesn't catch that (neither occurrence is parented yet at PASS-0 time), so the commit loop
     // below used to strand the FIRST section's content parented forever when a SECOND section repeated
     // it (the same failure shape TabControl's mechanical items_struct pages had).
-    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    var _seen0: std.ArrayList(?*cabi.PrismControl) = .empty;
     defer _seen0.deinit(tree.galloc);
     var i: usize = 0;
     while (i < sections_n) : (i += 1) {

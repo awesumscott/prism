@@ -386,8 +386,8 @@ pub fn copyToArena(tree: *Tree, bytes: []const u8) ![]const u8 {
 /// AFTER the copy is made — safe even when `items` ALIASES the buffer being replaced
 /// (`set_text(c, get_text(c))`; c-abi.md §3). A `clearRetainingCapacity` + `appendSlice` in place would
 /// self-alias against the exact same memory, which is UB for a strict memcpy.
-pub fn replaceBuf(comptime T: type, alloc: std.mem.Allocator, buf: *std.ArrayListUnmanaged(T), items: []const T) !void {
-    var new_buf: std.ArrayListUnmanaged(T) = .empty;
+pub fn replaceBuf(comptime T: type, alloc: std.mem.Allocator, buf: *std.ArrayList(T), items: []const T) !void {
+    var new_buf: std.ArrayList(T) = .empty;
     errdefer new_buf.deinit(alloc);
     try new_buf.appendSlice(alloc, items);
     var old_buf = buf.*;
@@ -470,7 +470,7 @@ pub fn checkChildrenAll(tree: *Tree, children: []const ?*PrismControl) !void {
 /// child-bearing ctor arg in declared order — individual `.child`/`.child_opt` args, EVERY element of a
 /// `.children` array, and EVERY `.child` desc field of an `items_struct` array — so a duplicate anywhere
 /// in the whole ctor is caught here, before ANY of them commits `parented = true`.
-pub fn checkChildSeen(tree: *Tree, seen: *std.ArrayListUnmanaged(?*PrismControl), child_h: ?*PrismControl) !void {
+pub fn checkChildSeen(tree: *Tree, seen: *std.ArrayList(?*PrismControl), child_h: ?*PrismControl) !void {
     try checkChild(tree, child_h);
     for (seen.items) |s| {
         if (s == child_h) return error.Arg;
@@ -704,13 +704,13 @@ pub const StrSinkNode = struct {
     /// like a 0 return, per §4a "all or nothing".
     failed: bool = false,
     /// Every pushed string's bytes this generation, reused/grown across calls.
-    bytes: std.ArrayListUnmanaged(u8) = .empty,
+    bytes: std.ArrayList(u8) = .empty,
     /// (offset, len) into `bytes` for each pushed string, in push order.
-    spans: std.ArrayListUnmanaged([2]usize) = .empty,
+    spans: std.ArrayList([2]usize) = .empty,
     /// The `[]const u8` slices formed AFTER a successful commit (§4a: "formed after the callback commits
     /// — never while a push can still grow the byte buffer under earlier slices") — this is what a
     /// consumer (CompletionPopup.candidates) borrows until the next call reopens this sink.
-    items_buf: std.ArrayListUnmanaged([]const u8) = .empty,
+    items_buf: std.ArrayList([]const u8) = .empty,
 
     /// Reset for a fresh call (clears retained capacity — no reallocation on the common repeat-size case)
     /// and mark the sink open. The caller (a consumer's trampoline) has already checked `!open` first —
@@ -901,7 +901,7 @@ pub const SignalNode = struct {
     tree: *Tree,
     /// Growable general-allocator buffer backing a str signal's owned value (c-abi.md §3). Unused for
     /// u8/u32/f32 signals.
-    str_buf: std.ArrayListUnmanaged(u8) = .empty,
+    str_buf: std.ArrayList(u8) = .empty,
     body: union(SigKind) {
         str: prism.Signal([]const u8),
         u8: prism.Signal(u8),
@@ -920,8 +920,8 @@ pub const Tree = struct {
     arena: std.heap.ArenaAllocator,
     /// Every `Node`/`SignalNode` this tree has created, so `prism_tree_destroy` can free each one's
     /// general-allocator buffers (the record itself lives in the arena; its buffers do not).
-    node_list: std.ArrayListUnmanaged(*generated.Node) = .empty,
-    signal_list: std.ArrayListUnmanaged(*SignalNode) = .empty,
+    node_list: std.ArrayList(*generated.Node) = .empty,
+    signal_list: std.ArrayList(*SignalNode) = .empty,
     /// The headless cell Surface (c-abi.md §9) — allocated on first `prism_tree_layout`, reallocated
     /// on a size change. `gate`/`area` are set alongside it.
     surface: ?prism.Surface = null,

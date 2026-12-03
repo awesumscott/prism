@@ -75,7 +75,7 @@ pub const flag_horizontal: u8 = 4;
 
 pub const SemanticMirror = struct {
     alloc: std.mem.Allocator,
-    bytes: std.ArrayListUnmanaged(u8) = .empty,
+    bytes: std.ArrayList(u8) = .empty,
     /// The focus ring's members (`FocusRing.items`): a node in it is flagged focusable.
     ring: []const *Control = &.{},
     /// What a control's cell rect is multiplied by to reach surface pixels (1, 1 in the native look).

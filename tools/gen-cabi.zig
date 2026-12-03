@@ -147,7 +147,7 @@ fn descFieldsEqual(a: []const spec.DescField, b: []const spec.DescField) bool {
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
 // ── tiny string-building helpers ──────────────────────────────────────────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
-const Buf = std.ArrayListUnmanaged(u8);
+const Buf = std.ArrayList(u8);
 
 fn w(alloc: std.mem.Allocator, buf: *Buf, comptime fmt: []const u8, args: anytype) !void {
     const s = try alloc.print(fmt, args);
@@ -508,7 +508,7 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
         }
     }
     if (has_child_arg) {
-        try raw(alloc, buf, "    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;\n    defer _seen0.deinit(tree.galloc);\n");
+        try raw(alloc, buf, "    var _seen0: std.ArrayList(?*cabi.PrismControl) = .empty;\n    defer _seen0.deinit(tree.galloc);\n");
     }
     for (s.ctor) |a| {
         switch (a.kind) {
@@ -549,7 +549,7 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     }
 
     // Ctor-arg validation/prep, in declared order.
-    var ctor_call = std.ArrayListUnmanaged(u8).empty;
+    var ctor_call = std.ArrayList(u8).empty;
     defer ctor_call.deinit(alloc);
     var first = true;
     for (s.ctor) |a| {
@@ -899,10 +899,10 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    // it (PRISM_ERR_STATE) the way the doc requires.
         \\    cm_children: []?*Node = &.{},
         \\    cm_is_cascade_child: bool = false,
-        \\    str_buf: std.ArrayListUnmanaged(u8) = .empty,
-        \\    name_buf: std.ArrayListUnmanaged(u8) = .empty,
-        \\    id_buf: std.ArrayListUnmanaged(u8) = .empty,
-        \\    invoke_caps_buf: std.ArrayListUnmanaged(u16) = .empty,
+        \\    str_buf: std.ArrayList(u8) = .empty,
+        \\    name_buf: std.ArrayList(u8) = .empty,
+        \\    id_buf: std.ArrayList(u8) = .empty,
+        \\    invoke_caps_buf: std.ArrayList(u16) = .empty,
         \\    body: union(Kind) {
         \\
     );
@@ -1396,7 +1396,7 @@ fn csClassName(comptime T: type) []const u8 {
 }
 
 fn csPascalFromSnake(alloc: std.mem.Allocator, s: []const u8) ![]u8 {
-    var out = std.ArrayListUnmanaged(u8).empty;
+    var out = std.ArrayList(u8).empty;
     var cap_next = true;
     for (s) |c| {
         if (c == '_') {
@@ -1581,7 +1581,7 @@ fn emitCsCtorAndCreate(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
 
     var params = Buf.empty;
     defer params.deinit(alloc);
-    var arg_names = std.ArrayListUnmanaged([]const u8).empty;
+    var arg_names = std.ArrayList([]const u8).empty;
     defer arg_names.deinit(alloc);
     for (s.ctor, 0..) |a, i| {
         const camel = try csCamelFromSnake(alloc, a.name);
@@ -1608,7 +1608,7 @@ fn emitCsCtorAndCreate(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
     defer pre.deinit(alloc);
     var body = Buf.empty; // every other kind's prep, in ctor order
     defer body.deinit(alloc);
-    var fixed_clauses = std.ArrayListUnmanaged([]const u8).empty;
+    var fixed_clauses = std.ArrayList([]const u8).empty;
     defer fixed_clauses.deinit(alloc);
     var call_args = Buf.empty;
     defer call_args.deinit(alloc);
@@ -2112,7 +2112,7 @@ fn writeCsPointer(alloc: std.mem.Allocator) ![]u8 {
 }
 
 fn writeCsControlFiles(alloc: std.mem.Allocator) ![]ControlFile {
-    var out = std.ArrayListUnmanaged(ControlFile).empty;
+    var out = std.ArrayList(ControlFile).empty;
     inline for (specs) |s| {
         const content = try writeCsControlFile(alloc, s);
         const class_name = if (s.frozen) frozenClassName(s.name) else csClassName(s.Type);
@@ -2836,7 +2836,7 @@ pub fn main(init: std.process.Init) !void {
         };
         try std.Io.Dir.cwd().createDirPath(io, cs_controls_dir);
         for (cs_control_files) |f| {
-            const p = try std.fs.path.join(alloc, &.{ cs_controls_dir, f.name });
+            const p = try std.Io.Dir.path.join(alloc, &.{ cs_controls_dir, f.name });
             try writeFile(io, p, f.content);
         }
         return;
@@ -2849,15 +2849,15 @@ pub fn main(init: std.process.Init) !void {
         const cs_controls_dir_real = args.next() orelse return error.MissingArg;
 
         try std.Io.Dir.cwd().createDirPath(io, tmp_dir);
-        const tmp_gen_zig = try std.fs.path.join(alloc, &.{ tmp_dir, "generated.zig" });
+        const tmp_gen_zig = try std.Io.Dir.path.join(alloc, &.{ tmp_dir, "generated.zig" });
         defer alloc.free(tmp_gen_zig);
-        const tmp_header = try std.fs.path.join(alloc, &.{ tmp_dir, "prism_c.h" });
+        const tmp_header = try std.Io.Dir.path.join(alloc, &.{ tmp_dir, "prism_c.h" });
         defer alloc.free(tmp_header);
-        const tmp_native_methods = try std.fs.path.join(alloc, &.{ tmp_dir, "NativeMethods.Generated.cs" });
+        const tmp_native_methods = try std.Io.Dir.path.join(alloc, &.{ tmp_dir, "NativeMethods.Generated.cs" });
         defer alloc.free(tmp_native_methods);
-        const tmp_gen_test_zig = try std.fs.path.join(alloc, &.{ tmp_dir, "generated_test.zig" });
+        const tmp_gen_test_zig = try std.Io.Dir.path.join(alloc, &.{ tmp_dir, "generated_test.zig" });
         defer alloc.free(tmp_gen_test_zig);
-        const tmp_controls_dir = try std.fs.path.join(alloc, &.{ tmp_dir, "Controls" });
+        const tmp_controls_dir = try std.Io.Dir.path.join(alloc, &.{ tmp_dir, "Controls" });
         defer alloc.free(tmp_controls_dir);
         try writeFile(io, tmp_gen_zig, gen_zig);
         try writeFile(io, tmp_header, header);
@@ -2865,7 +2865,7 @@ pub fn main(init: std.process.Init) !void {
         try writeFile(io, tmp_gen_test_zig, gen_test_zig);
         try std.Io.Dir.cwd().createDirPath(io, tmp_controls_dir);
         for (cs_control_files) |f| {
-            const p = try std.fs.path.join(alloc, &.{ tmp_controls_dir, f.name });
+            const p = try std.Io.Dir.path.join(alloc, &.{ tmp_controls_dir, f.name });
             try writeFile(io, p, f.content);
         }
 
@@ -2891,8 +2891,8 @@ pub fn main(init: std.process.Init) !void {
         // must carry no EXTRA file the fresh generation didn't produce (a control removed from spec.zig
         // whose stale wrapper nobody deleted).
         for (cs_control_files) |f| {
-            const real_p = try std.fs.path.join(alloc, &.{ cs_controls_dir_real, f.name });
-            const tmp_p = try std.fs.path.join(alloc, &.{ tmp_controls_dir, f.name });
+            const real_p = try std.Io.Dir.path.join(alloc, &.{ cs_controls_dir_real, f.name });
+            const tmp_p = try std.Io.Dir.path.join(alloc, &.{ tmp_controls_dir, f.name });
             if (try filesDiffer(io, tmp_p, real_p, alloc)) {
                 std.debug.print("cabi-check: DRIFT in {s}\n", .{real_p});
                 any_diff = true;
