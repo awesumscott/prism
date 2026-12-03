@@ -1285,10 +1285,10 @@ test "damage: an Image-only invalidation repaints just the Image's cells and equ
 }
 
 const all_steps = [_]Step{
-    .hover_btn,   .hover_img,    .hover_leave,  .focus_btn2,   .blur_host,
-    .blur_host,   .label_longer, .image_frame,  .label_longer, .image_frame,
-    .popup_open,  .image_frame,  .popup_hover,  .hover_leave,  .image_frame,
-    .popup_close, .image_frame,  .hover_btn,    .popup_open,   .popup_close,
+    .hover_btn,   .hover_img,    .hover_leave, .focus_btn2,   .blur_host,
+    .blur_host,   .label_longer, .image_frame, .label_longer, .image_frame,
+    .popup_open,  .image_frame,  .popup_hover, .hover_leave,  .image_frame,
+    .popup_close, .image_frame,  .hover_btn,   .popup_open,   .popup_close,
 };
 
 test "damage: hover, focus, host focus, a label change and the overlay open and close never leave stale pixels" {

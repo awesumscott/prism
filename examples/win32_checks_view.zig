@@ -294,7 +294,7 @@ pub const ChecksView = struct {
     }
 
     fn tagFor(self: *ChecksView, r: Row) *RowTag {
-        return &self.row_tags[@intFromEnum(r)];
+        return &self.row_tags[@backingInt(r)];
     }
 
     /// Build every page in place. `alloc` backs the List/TreeView/TableView/ScrollViewer internals (an
@@ -346,7 +346,7 @@ pub const ChecksView = struct {
 
     fn initMenus(self: *ChecksView) !void {
         // The menu: leaf, cap-gated leaf, separator, branch with two children. Every action carries its row tag.
-        for (&self.row_tags, 0..) |*t, i| t.* = .{ .view = self, .row = @enumFromInt(i) };
+        for (&self.row_tags, 0..) |*t, i| t.* = .{ .view = self, .row = @fromBackingInt(@intCast(i)) };
         self.sub_items = .{
             .{ .menu_item = .{ .label = "Child &1", .action = menuFire, .ctx = self.tagFor(.child1) } },
             .{ .menu_item = .{ .label = "Child &2", .action = menuFire, .ctx = self.tagFor(.child2) } },
@@ -573,7 +573,7 @@ pub const ChecksView = struct {
     fn menuFire(ctx: ?*anyopaque) void {
         const tag: *RowTag = @ptrCast(@alignCast(ctx.?));
         const v = tag.view;
-        const i = @intFromEnum(tag.row);
+        const i = @backingInt(tag.row);
         v.fires[i] += 1;
         v.logf("menu: '{s}' fired (count {d})", .{ row_names[i], v.fires[i] });
     }
@@ -792,13 +792,13 @@ pub const ChecksView = struct {
 
         if (self.close_armed) {
             if (self.close_at) |at| {
-                if (@intFromEnum(now) >= @intFromEnum(at)) {
+                if (@backingInt(now) >= @backingInt(at)) {
                     self.close_armed = false;
                     self.close_at = null;
                     self.closeMenuFromCode();
                 }
             } else {
-                self.close_at = prism.Instant.fromMicros(@intFromEnum(now) + 3_000_000);
+                self.close_at = prism.Instant.fromMicros(@backingInt(now) + 3_000_000);
             }
         }
 
@@ -874,23 +874,23 @@ test "menu rows: a chosen row fires exactly once; the gated row is inert until t
     const v = try newView(&arena);
     v.menu.highlight = 0;
     try testing.expect(v.menu.activate(v.menu.invoke_caps));
-    try testing.expectEqual(@as(u32, 1), v.fires[@intFromEnum(Row.leaf)]);
+    try testing.expectEqual(@as(u32, 1), v.fires[@backingInt(Row.leaf)]);
     try testing.expect(std.mem.indexOf(u8, v.lastLog(), "'Leaf' fired (count 1)") != null);
     v.menu.highlight = 1; // gated, cap not held
     try testing.expect(!v.menu.activate(v.menu.invoke_caps));
-    try testing.expectEqual(@as(u32, 0), v.fires[@intFromEnum(Row.gated)]);
+    try testing.expectEqual(@as(u32, 0), v.fires[@backingInt(Row.gated)]);
     // the checkbox grants the cap through its on_change (the real wire)
     v.cap_chk.set(true);
     try testing.expect(v.cap_granted);
     try testing.expect(v.menu.activate(v.menu.invoke_caps));
-    try testing.expectEqual(@as(u32, 1), v.fires[@intFromEnum(Row.gated)]);
+    try testing.expectEqual(@as(u32, 1), v.fires[@backingInt(Row.gated)]);
     v.cap_chk.set(false);
     try testing.expect(!v.menu.activate(v.menu.invoke_caps)); // revoked again
-    try testing.expectEqual(@as(u32, 1), v.fires[@intFromEnum(Row.gated)]);
+    try testing.expectEqual(@as(u32, 1), v.fires[@backingInt(Row.gated)]);
     // the branch children carry their own counters
     try testing.expectEqual(@as(usize, 2), v.menu_items[3].sub_items.len);
     v.menu_items[3].sub_items[1].menu_item.action.?(v.menu_items[3].sub_items[1].menu_item.ctx);
-    try testing.expectEqual(@as(u32, 1), v.fires[@intFromEnum(Row.child2)]);
+    try testing.expectEqual(@as(u32, 1), v.fires[@backingInt(Row.child2)]);
 }
 
 test "ChecksView: Open + close in 3 s opens the menu, then the tick hook closes it from code" {

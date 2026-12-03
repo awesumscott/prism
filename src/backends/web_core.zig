@@ -523,29 +523,108 @@ fn msToMicros(ms: f64) u64 {
 /// The DOM `KeyboardEvent.code` string of each `Key`. Every field is named: a `Key` added without a
 /// string does not compile.
 pub const key_codes = std.enums.EnumArray(Key, []const u8).init(.{
-    .a = "KeyA", .b = "KeyB", .c = "KeyC", .d = "KeyD", .e = "KeyE", .f = "KeyF", .g = "KeyG",
-    .h = "KeyH", .i = "KeyI", .j = "KeyJ", .k = "KeyK", .l = "KeyL", .m = "KeyM", .n = "KeyN",
-    .o = "KeyO", .p = "KeyP", .q = "KeyQ", .r = "KeyR", .s = "KeyS", .t = "KeyT", .u = "KeyU",
-    .v = "KeyV", .w = "KeyW", .x = "KeyX", .y = "KeyY", .z = "KeyZ",
-    .digit0 = "Digit0", .digit1 = "Digit1", .digit2 = "Digit2", .digit3 = "Digit3", .digit4 = "Digit4",
-    .digit5 = "Digit5", .digit6 = "Digit6", .digit7 = "Digit7", .digit8 = "Digit8", .digit9 = "Digit9",
-    .backquote = "Backquote", .minus = "Minus", .equal = "Equal", .bracket_left = "BracketLeft",
-    .bracket_right = "BracketRight", .backslash = "Backslash", .semicolon = "Semicolon", .quote = "Quote",
-    .comma = "Comma", .period = "Period", .slash = "Slash",
-    .space = "Space", .enter = "Enter", .tab = "Tab", .backspace = "Backspace", .escape = "Escape",
-    .f1 = "F1", .f2 = "F2", .f3 = "F3", .f4 = "F4", .f5 = "F5", .f6 = "F6",
-    .f7 = "F7", .f8 = "F8", .f9 = "F9", .f10 = "F10", .f11 = "F11", .f12 = "F12",
-    .arrow_up = "ArrowUp", .arrow_down = "ArrowDown", .arrow_left = "ArrowLeft", .arrow_right = "ArrowRight",
-    .insert = "Insert", .delete = "Delete", .home = "Home", .end = "End", .page_up = "PageUp", .page_down = "PageDown",
-    .shift_left = "ShiftLeft", .shift_right = "ShiftRight", .control_left = "ControlLeft",
-    .control_right = "ControlRight", .alt_left = "AltLeft", .alt_right = "AltRight",
-    .meta_left = "MetaLeft", .meta_right = "MetaRight", .caps_lock = "CapsLock",
-    .numpad0 = "Numpad0", .numpad1 = "Numpad1", .numpad2 = "Numpad2", .numpad3 = "Numpad3", .numpad4 = "Numpad4",
-    .numpad5 = "Numpad5", .numpad6 = "Numpad6", .numpad7 = "Numpad7", .numpad8 = "Numpad8", .numpad9 = "Numpad9",
-    .numpad_add = "NumpadAdd", .numpad_subtract = "NumpadSubtract", .numpad_multiply = "NumpadMultiply",
-    .numpad_divide = "NumpadDivide", .numpad_decimal = "NumpadDecimal", .numpad_enter = "NumpadEnter",
+    .a = "KeyA",
+    .b = "KeyB",
+    .c = "KeyC",
+    .d = "KeyD",
+    .e = "KeyE",
+    .f = "KeyF",
+    .g = "KeyG",
+    .h = "KeyH",
+    .i = "KeyI",
+    .j = "KeyJ",
+    .k = "KeyK",
+    .l = "KeyL",
+    .m = "KeyM",
+    .n = "KeyN",
+    .o = "KeyO",
+    .p = "KeyP",
+    .q = "KeyQ",
+    .r = "KeyR",
+    .s = "KeyS",
+    .t = "KeyT",
+    .u = "KeyU",
+    .v = "KeyV",
+    .w = "KeyW",
+    .x = "KeyX",
+    .y = "KeyY",
+    .z = "KeyZ",
+    .digit0 = "Digit0",
+    .digit1 = "Digit1",
+    .digit2 = "Digit2",
+    .digit3 = "Digit3",
+    .digit4 = "Digit4",
+    .digit5 = "Digit5",
+    .digit6 = "Digit6",
+    .digit7 = "Digit7",
+    .digit8 = "Digit8",
+    .digit9 = "Digit9",
+    .backquote = "Backquote",
+    .minus = "Minus",
+    .equal = "Equal",
+    .bracket_left = "BracketLeft",
+    .bracket_right = "BracketRight",
+    .backslash = "Backslash",
+    .semicolon = "Semicolon",
+    .quote = "Quote",
+    .comma = "Comma",
+    .period = "Period",
+    .slash = "Slash",
+    .space = "Space",
+    .enter = "Enter",
+    .tab = "Tab",
+    .backspace = "Backspace",
+    .escape = "Escape",
+    .f1 = "F1",
+    .f2 = "F2",
+    .f3 = "F3",
+    .f4 = "F4",
+    .f5 = "F5",
+    .f6 = "F6",
+    .f7 = "F7",
+    .f8 = "F8",
+    .f9 = "F9",
+    .f10 = "F10",
+    .f11 = "F11",
+    .f12 = "F12",
+    .arrow_up = "ArrowUp",
+    .arrow_down = "ArrowDown",
+    .arrow_left = "ArrowLeft",
+    .arrow_right = "ArrowRight",
+    .insert = "Insert",
+    .delete = "Delete",
+    .home = "Home",
+    .end = "End",
+    .page_up = "PageUp",
+    .page_down = "PageDown",
+    .shift_left = "ShiftLeft",
+    .shift_right = "ShiftRight",
+    .control_left = "ControlLeft",
+    .control_right = "ControlRight",
+    .alt_left = "AltLeft",
+    .alt_right = "AltRight",
+    .meta_left = "MetaLeft",
+    .meta_right = "MetaRight",
+    .caps_lock = "CapsLock",
+    .numpad0 = "Numpad0",
+    .numpad1 = "Numpad1",
+    .numpad2 = "Numpad2",
+    .numpad3 = "Numpad3",
+    .numpad4 = "Numpad4",
+    .numpad5 = "Numpad5",
+    .numpad6 = "Numpad6",
+    .numpad7 = "Numpad7",
+    .numpad8 = "Numpad8",
+    .numpad9 = "Numpad9",
+    .numpad_add = "NumpadAdd",
+    .numpad_subtract = "NumpadSubtract",
+    .numpad_multiply = "NumpadMultiply",
+    .numpad_divide = "NumpadDivide",
+    .numpad_decimal = "NumpadDecimal",
+    .numpad_enter = "NumpadEnter",
     .numpad_equal = "NumpadEqual",
-    .intl_backslash = "IntlBackslash", .intl_ro = "IntlRo",
+    .intl_backslash = "IntlBackslash",
+    .intl_ro = "IntlRo",
 });
 
 /// The `code` string for a page-supplied ordinal; empty when out of range.
@@ -674,18 +753,18 @@ test "key: arrow_left down reaches the control's on_key_edge; ordinal 255 and a 
     defer fx.deinit();
     _ = fx.app.frame(0);
     _ = fx.ring.focus(&fx.img.control);
-    const k = fx.app.key(@intFromEnum(Key.arrow_left), 0, 0);
+    const k = fx.app.key(@backingInt(Key.arrow_left), 0, 0);
     try testing.expect(k.consumed and !k.translated);
     try testing.expectEqual(@as(u32, 1), edge_downs);
     const bad = fx.app.key(255, 0, 0);
     try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(bad)));
-    const bad_action = fx.app.key(@intFromEnum(Key.arrow_left), 9, 0);
+    const bad_action = fx.app.key(@backingInt(Key.arrow_left), 9, 0);
     try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(bad_action)));
     try testing.expectEqual(@as(u32, 1), edge_downs);
     // An unconsumed down owes a translated key; an unconsumed up does not.
     _ = fx.ring.focus(&fx.btn.control);
-    try testing.expect(fx.app.key(@intFromEnum(Key.a), 0, 0).translated);
-    try testing.expect(!fx.app.key(@intFromEnum(Key.a), 2, 0).translated);
+    try testing.expect(fx.app.key(@backingInt(Key.a), 0, 0).translated);
+    try testing.expect(!fx.app.key(@backingInt(Key.a), 2, 0).translated);
 }
 
 test "text_focus: set with the TextInput focused, clear with the Image focused" {
@@ -773,7 +852,7 @@ test "keyCode: every Key has a distinct non-empty string; out of range is empty"
         _ = try seen.fetchPut(s, {});
     }
     try testing.expectEqual(@as(u32, Key.count), seen.count());
-    try testing.expectEqualStrings("ArrowLeft", keyCode(@intFromEnum(Key.arrow_left)));
+    try testing.expectEqualStrings("ArrowLeft", keyCode(@backingInt(Key.arrow_left)));
     try testing.expectEqualStrings("", keyCode(255));
 }
 
@@ -1011,19 +1090,19 @@ test "act: a held cap runs the handler once; an unheld one, a stale generation a
     _ = a.frame(0);
     const g = a.generation();
     act_runs = 0;
-    try testing.expectEqual(ActResult.done, a.act(key, @intFromEnum(prism.Verb.invoke), g));
+    try testing.expectEqual(ActResult.done, a.act(key, @backingInt(prism.Verb.invoke), g));
     try testing.expectEqual(@as(u32, 1), act_runs);
     // The handler ran, so the generation is retired; the next frame moves it.
     _ = a.frame(1);
     const g2 = a.generation();
     // A stale generation, an unknown key (never dereferenced: wild addresses), a bad verb.
-    try testing.expectEqual(ActResult.stale, a.act(key, @intFromEnum(prism.Verb.invoke), g2 -% 1));
-    try testing.expectEqual(ActResult.unknown, a.act(0xDEAD_BEEF, @intFromEnum(prism.Verb.invoke), g2));
-    try testing.expectEqual(ActResult.unknown, a.act(std.math.maxInt(u64), @intFromEnum(prism.Verb.invoke), g2));
+    try testing.expectEqual(ActResult.stale, a.act(key, @backingInt(prism.Verb.invoke), g2 -% 1));
+    try testing.expectEqual(ActResult.unknown, a.act(0xDEAD_BEEF, @backingInt(prism.Verb.invoke), g2));
+    try testing.expectEqual(ActResult.unknown, a.act(std.math.maxInt(u64), @backingInt(prism.Verb.invoke), g2));
     try testing.expectEqual(ActResult.refused, a.act(key, 99, g2));
     try testing.expectEqual(@as(u32, 1), act_runs);
     // A verb the node does not offer.
-    try testing.expectEqual(ActResult.refused, a.act(key, @intFromEnum(prism.Verb.toggle), g2));
+    try testing.expectEqual(ActResult.refused, a.act(key, @backingInt(prism.Verb.toggle), g2));
 
     // Does not hold it: the verb is not in the mirror and `act` is refused however the page got the key.
     var ring2 = prism.FocusRing.init(&kids);
@@ -1032,7 +1111,7 @@ test "act: a held cap runs the handler once; an unheld one, a stale generation a
     try b.resize(160, 120, 1000);
     _ = b.frame(0);
     try testing.expect(!mirrorNode(b.mirror(), key).?.has(.invoke));
-    try testing.expectEqual(ActResult.refused, b.act(key, @intFromEnum(prism.Verb.invoke), b.generation()));
+    try testing.expectEqual(ActResult.refused, b.act(key, @backingInt(prism.Verb.invoke), b.generation()));
     try testing.expectEqual(@as(u32, 1), act_runs);
 }
 
@@ -1046,7 +1125,7 @@ test "act: a handler that ran retires the generation, so a second act answers st
     defer a.deinit();
     try a.resize(160, 120, 1000);
     _ = a.frame(0);
-    const inv: u32 = @intFromEnum(prism.Verb.invoke);
+    const inv: u32 = @backingInt(prism.Verb.invoke);
     const g = a.generation();
     act_runs = 0;
     try testing.expectEqual(ActResult.done, a.act(key, inv, g));
@@ -1072,12 +1151,12 @@ test "act: a click or a key the module consumed retires the generation too; a ho
     defer a.deinit();
     try a.resize(160, 120, 1000);
     _ = a.frame(0);
-    const inv: u32 = @intFromEnum(prism.Verb.invoke);
+    const inv: u32 = @backingInt(prism.Verb.invoke);
     var g = a.generation();
     const r = btn.control.rect;
     // A hover runs no handler: the generation stays good.
     _ = a.pointer(.move, r.x + 2, r.y + 2, .primary, .{}, .{});
-    try testing.expect(a.act(key, @intFromEnum(prism.Verb.focus), g) == .done);
+    try testing.expect(a.act(key, @backingInt(prism.Verb.focus), g) == .done);
     _ = a.frame(1);
     g = a.generation();
     // A click runs one.
@@ -1175,7 +1254,7 @@ test "act: focus moves the ring to a member and refuses a non-member; with the m
     const app = fx.app;
     _ = app.frame(0);
     const g = app.generation();
-    const focus: u32 = @intFromEnum(prism.Verb.focus);
+    const focus: u32 = @backingInt(prism.Verb.focus);
     try testing.expectEqual(ActResult.done, app.act(@intFromPtr(&fx.btn.control), focus, g));
     try testing.expect(fx.ring.focused().? == &fx.btn.control);
     try testing.expectEqual(ActResult.refused, app.act(@intFromPtr(&fx.stack.control), focus, g)); // not a member

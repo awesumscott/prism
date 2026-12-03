@@ -47,7 +47,7 @@ pub fn isRunning() bool {
 
 /// Hand `msg` to the page's log.
 pub fn logSlice(level: Level, msg: []const u8) void {
-    log(msg.ptr, @intCast(msg.len), @intFromEnum(level));
+    log(msg.ptr, @intCast(msg.len), @backingInt(level));
 }
 
 fn sinkLog(_: ?*anyopaque, level: Level, msg: []const u8) void {
@@ -159,7 +159,7 @@ export fn prism_web_key(key_ordinal: u32, action: u32, mods: u32) u32 {
 
 export fn prism_web_translated(scalar: u32) u32 {
     const a = instance() orelse return 0;
-    return @intFromEnum(a.translated(scalar));
+    return @backingInt(a.translated(scalar));
 }
 
 /// The address of the 4 KiB staging buffer `prism_web_text` reads.
@@ -225,7 +225,7 @@ export fn prism_web_mirror() u32 {
 /// 3 focus, 4 scroll, 5 text). -> 0 done, 1 stale generation, 2 unknown key, 3 refused, 4 mirror off.
 export fn prism_web_act(key: u32, verb: u32, generation: u32) u32 {
     const a = instance() orelse return 4;
-    return @intFromEnum(a.act(key, verb, generation));
+    return @backingInt(a.act(key, verb, generation));
 }
 
 /// Switch the mirror: nonzero on, 0 off. -> 1 when it is on afterwards.

@@ -2180,12 +2180,9 @@ test "runEnixTerminal (mouse): a malformed report yields no pointer and no stray
     // mouse on; a report cut off by an Up arrow; and last Alt-x, which resolves to an unclaimed Escape and
     // quits, exactly as with mouse off.
     const plan = [_]O{
-        .{ .byte = 0x1b }, .{ .byte = '[' }, .{ .byte = '<' }, .{ .byte = '6' }, .{ .byte = ':' }, .{ .byte = ';' }, .{ .byte = '1' }, .{ .byte = ';' }, .{ .byte = '1' }, .{ .byte = 'M' },
-        .{ .byte = 0x1b }, .{ .byte = '[' }, .{ .byte = '<' }, .{ .byte = '6' }, .{ .byte = ';' }, .{ .byte = '1' }, .{ .byte = 'M' },
-        .{ .byte = 'a' },
-        .{ .byte = 0x1b }, .{ .byte = '[' }, .{ .byte = 'A' },
-        .{ .byte = 0x1b }, .{ .byte = '[' }, .{ .byte = '<' }, .{ .byte = '6' }, .{ .byte = 0x1b }, .{ .byte = '[' }, .{ .byte = 'A' },
-        .{ .byte = 0x1b }, .{ .byte = 'x' },
+        .{ .byte = 0x1b }, .{ .byte = '[' },  .{ .byte = '<' }, .{ .byte = '6' }, .{ .byte = ':' }, .{ .byte = ';' },  .{ .byte = '1' }, .{ .byte = ';' }, .{ .byte = '1' },  .{ .byte = 'M' },
+        .{ .byte = 0x1b }, .{ .byte = '[' },  .{ .byte = '<' }, .{ .byte = '6' }, .{ .byte = ';' }, .{ .byte = '1' },  .{ .byte = 'M' }, .{ .byte = 'a' }, .{ .byte = 0x1b }, .{ .byte = '[' },
+        .{ .byte = 'A' },  .{ .byte = 0x1b }, .{ .byte = '[' }, .{ .byte = '<' }, .{ .byte = '6' }, .{ .byte = 0x1b }, .{ .byte = '[' }, .{ .byte = 'A' }, .{ .byte = 0x1b }, .{ .byte = 'x' },
     };
     var io_state = ScriptedIo{ .plan = &plan };
     var force_full: bool = true;

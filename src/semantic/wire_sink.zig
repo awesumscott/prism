@@ -72,7 +72,7 @@ pub const ValueTag = enum(u8) { none = 0, date = 1, index = 2, text = 3 };
 /// Wire-encoded verb id: the `Verb` enum's integer tag, stable on the wire. Kept as a distinct u8 so
 /// a serializer never leaks the prism in-process enum layout assumption to a reader on the other side.
 pub fn verbId(v: Verb) u8 {
-    return @intFromEnum(v);
+    return @backingInt(v);
 }
 pub fn verbFromId(id: u8) ?Verb {
     return checkedEnum(Verb, id);
@@ -83,7 +83,7 @@ pub fn verbFromId(id: u8) ?Verb {
 /// never `@enumFromInt`s into illegal-behavior territory.
 fn checkedEnum(comptime E: type, v: u8) ?E {
     inline for (@typeInfo(E).@"enum".fields) |f| {
-        if (f.value == v) return @enumFromInt(v);
+        if (f.value == v) return @fromBackingInt(@intCast(v));
     }
     return null;
 }
@@ -311,12 +311,12 @@ pub const SemanticWire = struct {
         put(out, &w, 0); // flags byte placeholder — finalized at out[0] once `trunc` is known
         put(out, &w, VERSION_BYTE);
         for (self.events[0..self.n]) |e| {
-            put(out, &w, @intFromEnum(e.kind));
+            put(out, &w, @backingInt(e.kind));
             if (e.kind == .layer) {
                 put(out, &w, if (e.keys) LAYER_KEYS else 0);
                 continue;
             }
-            put(out, &w, @intFromEnum(e.role));
+            put(out, &w, @backingInt(e.role));
             put(out, &w, stateByte(e.state));
             const nl: u8 = @intCast(@min(e.name.len, 255));
             if (nl < e.name.len) trunc = true; // serialize clamps this name — surface the drop
@@ -333,16 +333,16 @@ pub const SemanticWire = struct {
             put(out, &w, @intCast(e.verbs.len));
             for (e.verbs) |v| put(out, &w, verbId(v));
             switch (e.typed) {
-                .none => put(out, &w, @intFromEnum(ValueTag.none)),
+                .none => put(out, &w, @backingInt(ValueTag.none)),
                 .date => |d| {
-                    put(out, &w, @intFromEnum(ValueTag.date));
+                    put(out, &w, @backingInt(ValueTag.date));
                     put(out, &w, @truncate(d.year));
                     put(out, &w, @truncate(d.year >> 8));
                     put(out, &w, d.month);
                     put(out, &w, d.day);
                 },
                 .index => |ix| {
-                    put(out, &w, @intFromEnum(ValueTag.index));
+                    put(out, &w, @backingInt(ValueTag.index));
                     put(out, &w, @truncate(ix.index));
                     put(out, &w, @truncate(ix.index >> 8));
                     put(out, &w, @truncate(ix.index >> 16));
@@ -358,7 +358,7 @@ pub const SemanticWire = struct {
                     while (li < ll) : (li += 1) put(out, &w, ix.label[li]);
                 },
                 .text => |t| {
-                    put(out, &w, @intFromEnum(ValueTag.text));
+                    put(out, &w, @backingInt(ValueTag.text));
                     const tl: u8 = @intCast(@min(t.len, 255));
                     if (tl < t.len) trunc = true; // serialize clamps this text — surface the drop
                     put(out, &w, tl);
@@ -934,8 +934,8 @@ test "SemanticWire id gate: an oversize id is dropped whole (never truncated) an
     var crafted: [16]u8 = @splat(0);
     crafted[0] = 0; // flags
     crafted[1] = SemanticWire.VERSION_BYTE; // a CURRENT stream — so the id bound, not the version, is what fails
-    crafted[2] = @intFromEnum(EventKind.open);
-    crafted[3] = @intFromEnum(Role.button);
+    crafted[2] = @backingInt(EventKind.open);
+    crafted[3] = @backingInt(Role.button);
     crafted[4] = 0; // state
     crafted[5] = 0; // name_len
     crafted[6] = ID_MAX + 1; // id_len over the bound ⇒ malformed
@@ -1223,13 +1223,13 @@ test "streamWellFormed: an unclosed open, a stray close, a role-mismatched close
     // (3) the close names ANOTHER node's role.
     var mism: [64]u8 = undefined;
     @memcpy(mism[0..n], base[0..n]);
-    mism[HDR + LEAF_OPEN_LEN + 1] = @intFromEnum(Role.field);
+    mism[HDR + LEAF_OPEN_LEN + 1] = @backingInt(Role.field);
     try testing.expect(!streamWellFormed(mism[0..n]));
 
     // (4) a close carrying a name (tomb/close record only a role).
     var named: [64]u8 = undefined;
     @memcpy(named[0 .. HDR + LEAF_OPEN_LEN], base[0 .. HDR + LEAF_OPEN_LEN]);
-    const close_named = [_]u8{ @intFromEnum(EventKind.close), @intFromEnum(Role.button), 0, 1, 'x', 0, 0, 0, 0 };
+    const close_named = [_]u8{ @backingInt(EventKind.close), @backingInt(Role.button), 0, 1, 'x', 0, 0, 0, 0 };
     @memcpy(named[HDR + LEAF_OPEN_LEN ..][0..close_named.len], &close_named);
     const nn = HDR + LEAF_OPEN_LEN + close_named.len;
     try testing.expect(!streamWellFormed(named[0..nn]));
@@ -1237,7 +1237,7 @@ test "streamWellFormed: an unclosed open, a stray close, a role-mismatched close
     // (5) one trailing byte past a complete stream.
     var trail: [64]u8 = undefined;
     @memcpy(trail[0..n], base[0..n]);
-    trail[n] = @intFromEnum(EventKind.open);
+    trail[n] = @backingInt(EventKind.open);
     try testing.expect(!streamWellFormed(trail[0 .. n + 1]));
 }
 
@@ -1286,9 +1286,9 @@ test "streamWellFormed: the forest grammar — a layer only at the top level, af
     const ev = leaf[HDR..ln]; // one whole subtree: the Run button's open + close
     const open_only = leaf[HDR .. HDR + LEAF_OPEN_LEN];
     const close_only = leaf[HDR + LEAF_OPEN_LEN .. ln];
-    const LK = [_]u8{ @intFromEnum(EventKind.layer), SemanticWire.LAYER_KEYS };
-    const L = [_]u8{ @intFromEnum(EventKind.layer), 0 };
-    const tomb = [_]u8{ @intFromEnum(EventKind.tomb), @intFromEnum(Role.field), 0, 0, 0, 0, 0, 0 };
+    const LK = [_]u8{ @backingInt(EventKind.layer), SemanticWire.LAYER_KEYS };
+    const L = [_]u8{ @backingInt(EventKind.layer), 0 };
+    const tomb = [_]u8{ @backingInt(EventKind.tomb), @backingInt(Role.field), 0, 0, 0, 0, 0, 0 };
     const Case = struct { parts: []const []const u8, ok: bool, why: []const u8 };
     const cases = [_]Case{
         .{ .parts = &.{ hdr, ev, &LK, ev }, .ok = true, .why = "base + one keys layer" },
@@ -1301,8 +1301,8 @@ test "streamWellFormed: the forest grammar — a layer only at the top level, af
         .{ .parts = &.{ hdr, &tomb, &L, ev }, .ok = false, .why = "a layer after a sealed base" },
         .{ .parts = &.{ hdr, &L, ev }, .ok = false, .why = "a layer before any root" },
         .{ .parts = &.{ hdr, ev, &L, &L, ev }, .ok = false, .why = "a layer directly after a layer" },
-        .{ .parts = &.{ hdr, ev, &[_]u8{ @intFromEnum(EventKind.layer), 0x02 }, ev }, .ok = false, .why = "an undefined layer flag" },
-        .{ .parts = &.{ hdr, ev, &[_]u8{@intFromEnum(EventKind.layer)} }, .ok = false, .why = "a cut-off layer record" },
+        .{ .parts = &.{ hdr, ev, &[_]u8{ @backingInt(EventKind.layer), 0x02 }, ev }, .ok = false, .why = "an undefined layer flag" },
+        .{ .parts = &.{ hdr, ev, &[_]u8{@backingInt(EventKind.layer)} }, .ok = false, .why = "a cut-off layer record" },
     };
     for (cases) |c| {
         var buf: [256]u8 = undefined;

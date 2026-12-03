@@ -111,7 +111,7 @@ test "cabi: a button callback sets a bound str signal; tree_frame reflects it" {
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, panel, 40, 4));
     try testing.expect(rowsContain(t, 4, "before"));
 
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(btn, @intFromEnum(prism.Verb.invoke), null, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(btn, @backingInt(prism.Verb.invoke), null, 0));
     var painted: u8 = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
@@ -204,17 +204,17 @@ test "cabi: invoke enforces cap gating (DENIED) and reports a missing verb (NOT_
     defer tree.deinit();
     const t = asTreePtr(&tree);
     const btn = generated.prism_button_new(t, "S", 1).?;
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(btn, @intFromEnum(prism.Verb.invoke), 7, countingCb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(btn, @backingInt(prism.Verb.invoke), 7, countingCb));
 
     g_invoke_hits = 0;
-    try testing.expectEqual(PRISM_ERR_DENIED, cabi.prism_control_invoke(btn, @intFromEnum(prism.Verb.invoke), null, 0));
+    try testing.expectEqual(PRISM_ERR_DENIED, cabi.prism_control_invoke(btn, @backingInt(prism.Verb.invoke), null, 0));
     try testing.expectEqual(@as(u32, 0), g_invoke_hits);
 
     var caps = [_]u16{7};
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(btn, @intFromEnum(prism.Verb.invoke), &caps, 1));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(btn, @backingInt(prism.Verb.invoke), &caps, 1));
     try testing.expectEqual(@as(u32, 1), g_invoke_hits);
 
-    try testing.expectEqual(PRISM_ERR_NOT_FOUND, cabi.prism_control_invoke(btn, @intFromEnum(prism.Verb.toggle), null, 0));
+    try testing.expectEqual(PRISM_ERR_NOT_FOUND, cabi.prism_control_invoke(btn, @backingInt(prism.Verb.toggle), null, 0));
 }
 
 test "cabi: invoke_caps lets Enter fire a cap-gated action; without it Enter is a silent no-op" {
@@ -222,7 +222,7 @@ test "cabi: invoke_caps lets Enter fire a cap-gated action; without it Enter is 
     defer tree.deinit();
     const t = asTreePtr(&tree);
     const btn = generated.prism_button_new(t, "S", 1).?;
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(btn, @intFromEnum(prism.Verb.invoke), 5, countingCb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(btn, @backingInt(prism.Verb.invoke), 5, countingCb));
     var items = [_]?*PrismControl{btn};
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &items, 1));
 
@@ -243,8 +243,8 @@ test "cabi: re-registering a Checkbox's built-in .toggle verb is PRISM_ERR_ARG; 
     defer tree.deinit();
     const t = asTreePtr(&tree);
     const cb = generated.prism_checkbox_new(t, "opt", 3, 0).?;
-    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_control_add_action(cb, @intFromEnum(prism.Verb.toggle), 0, countingCb));
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(cb, @intFromEnum(prism.Verb.toggle), null, 0));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_control_add_action(cb, @backingInt(prism.Verb.toggle), 0, countingCb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(cb, @backingInt(prism.Verb.toggle), null, 0));
     var out: u8 = 0;
     try testing.expectEqual(PRISM_OK, generated.prism_checkbox_get_checked(cb, &out));
     try testing.expectEqual(@as(u8, 1), out);
@@ -376,7 +376,7 @@ test "cabi: semantic projection round-trips through SemWireReader and redacts by
     defer tree.deinit();
     const t = asTreePtr(&tree);
     const btn = generated.prism_button_new(t, "Run", 3).?;
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_role(btn, @intFromEnum(prism.Role.button)));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_set_role(btn, @backingInt(prism.Role.button)));
     try testing.expectEqual(PRISM_OK, cabi.prism_control_set_id(btn, "run", 3));
     try testing.expectEqual(PRISM_OK, generated.prism_button_on_click(btn, countingCb));
 
@@ -547,7 +547,7 @@ test "cabi: destroy refuses (PRISM_ERR_STATE, frees nothing) while a callback is
         }
     };
     try testing.expectEqual(PRISM_OK, generated.prism_button_on_click(btn, Impl.cb));
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(btn, @intFromEnum(prism.Verb.invoke), null, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(btn, @backingInt(prism.Verb.invoke), null, 0));
     // The callback returned (in_callback back to 0) ⇒ destroy now succeeds normally.
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_destroy(t));
 }
@@ -772,11 +772,11 @@ test "cabi: prism_textblock_set_fg / prism_border_set_fg accept a valid Color, r
     defer tree.deinit();
     const t = asTreePtr(&tree);
     const tb = generated.prism_textblock_new(t, "x", 1).?;
-    try testing.expectEqual(PRISM_OK, generated.prism_textblock_set_fg(tb, @intFromEnum(prism.Color.red)));
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_set_fg(tb, @backingInt(prism.Color.red)));
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textblock_set_fg(tb, 250)); // not a valid Color ordinal
     const child = generated.prism_textblock_new(t, "y", 1).?;
     const border = generated.prism_border_new(t, child).?;
-    try testing.expectEqual(PRISM_OK, generated.prism_border_set_fg(border, @intFromEnum(prism.Color.blue)));
+    try testing.expectEqual(PRISM_OK, generated.prism_border_set_fg(border, @backingInt(prism.Color.blue)));
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_border_set_fg(border, 250));
 }
 
@@ -1047,7 +1047,7 @@ test "cabi: textinput set_mask/set_fg accept valid input; set_fg rejects a garba
     const ti = generated.prism_textinput_new(t).?;
     try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_text(ti, "hi", 2));
     try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_mask(ti, 1));
-    try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_fg(ti, @intFromEnum(prism.Color.red)));
+    try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_fg(ti, @backingInt(prism.Color.red)));
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textinput_set_fg(ti, 250));
 }
 
@@ -1397,7 +1397,7 @@ test "cabi: prism_tag_new_closable -- prism_control_invoke (agent path) fires th
     const t = asTreePtr(&tree);
     const tag = cabi.prism_tag_new_closable(t, "zig", 3, 0, onTagClose).?;
     g_tag_close_hits = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(tag, @intFromEnum(prism.Verb.invoke), null, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(tag, @backingInt(prism.Verb.invoke), null, 0));
     try testing.expectEqual(@as(u32, 1), g_tag_close_hits);
 }
 
@@ -1407,10 +1407,10 @@ test "cabi: prism_tag_new_closable cap-gates the agent-invoke path (DENIED witho
     const t = asTreePtr(&tree);
     const tag = cabi.prism_tag_new_closable(t, "zig", 3, 7, onTagClose).?; // cap=7 required
     g_tag_close_hits = 0;
-    try testing.expectEqual(PRISM_ERR_DENIED, cabi.prism_control_invoke(tag, @intFromEnum(prism.Verb.invoke), null, 0));
+    try testing.expectEqual(PRISM_ERR_DENIED, cabi.prism_control_invoke(tag, @backingInt(prism.Verb.invoke), null, 0));
     try testing.expectEqual(@as(u32, 0), g_tag_close_hits);
     const caps = [_]u16{7};
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(tag, @intFromEnum(prism.Verb.invoke), &caps, 1));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(tag, @backingInt(prism.Verb.invoke), &caps, 1));
     try testing.expectEqual(@as(u32, 1), g_tag_close_hits);
 }
 
@@ -1499,7 +1499,7 @@ test "cabi: re-registering a stricter cap on a closable Tag denies BOTH the keyb
     defer tree.deinit();
     const t = asTreePtr(&tree);
     const tag = cabi.prism_tag_new_closable(t, "zig", 3, 0, onTagClose).?; // cap=0 (PUBLIC) at construction
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(tag, @intFromEnum(prism.Verb.invoke), 7, onTagClose)); // re-register: cap=7 required now
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(tag, @backingInt(prism.Verb.invoke), 7, onTagClose)); // re-register: cap=7 required now
 
     g_tag_close_hits = 0;
     var items = [_]?*PrismControl{tag};
@@ -1509,7 +1509,7 @@ test "cabi: re-registering a stricter cap on a closable Tag denies BOTH the keyb
     try testing.expectEqual(@as(u8, 1), consumed); // Tag.onKey consumes Enter regardless of the cap outcome
     try testing.expectEqual(@as(u32, 0), g_tag_close_hits); // DENIED — the stricter cap is not held
 
-    try testing.expectEqual(PRISM_ERR_DENIED, cabi.prism_control_invoke(tag, @intFromEnum(prism.Verb.invoke), null, 0)); // invoke path, no caps
+    try testing.expectEqual(PRISM_ERR_DENIED, cabi.prism_control_invoke(tag, @backingInt(prism.Verb.invoke), null, 0)); // invoke path, no caps
     try testing.expectEqual(@as(u32, 0), g_tag_close_hits); // DENIED too — consistent with the keyboard path
 }
 
@@ -2754,7 +2754,7 @@ test "ContextMenu cascade: a REOPENED child keeps its Node-owned control fields 
     const child = generated.prism_contextmenu_open_submenu(root, null, 0).?;
     // A binding adopts the child once (c-abi.md §9b): a name, a user pointer, a caller action.
     try testing.expectEqual(PRISM_OK, cabi.prism_control_set_name(child, "Sub", 3));
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(child, @intFromEnum(prism.Verb.invoke), 0, countingCb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(child, @backingInt(prism.Verb.invoke), 0, countingCb));
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_move(child, 1)); // highlight "Redo"
     try testing.expectEqual(PRISM_OK, generated.prism_contextmenu_close_submenu(root));
 
@@ -2767,7 +2767,7 @@ test "ContextMenu cascade: a REOPENED child keeps its Node-owned control fields 
     try testing.expectEqualStrings("Sub", node.control().name);
     try testing.expectEqual(@as(usize, 1), node.control().actions.len);
     g_invoke_hits = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(again, @intFromEnum(prism.Verb.invoke), null, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_invoke(again, @backingInt(prism.Verb.invoke), null, 0));
     try testing.expectEqual(@as(u32, 1), g_invoke_hits);
     // What a reopen DOES reset: the highlight is back on the first row, as for a fresh open.
     var hi: u32 = 99;
@@ -2872,7 +2872,7 @@ test "ContextMenu owns the keyboard as the top overlay entry: Down/Right/Enter/E
     defer tree.deinit();
     const t = asTreePtr(&tree);
     const base_btn = generated.prism_button_new(t, "Base", 4).?;
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(base_btn, @intFromEnum(prism.Verb.invoke), 0, countingCb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(base_btn, @backingInt(prism.Verb.invoke), 0, countingCb));
     var focus_items = [_]?*PrismControl{base_btn};
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_focus(t, &focus_items, 1));
     // 0 Open(leaf) 1 More(branch, cap 7) -> 2 Deep(leaf, cap 7)
@@ -3496,7 +3496,7 @@ test "OverlayLayer: prism_tree_key routes to the topmost overlay's on_key BEFORE
 
     // Base: a focused Button wired to bump g_invoke_hits, living in the FocusRing.
     const base_btn = generated.prism_button_new(t, "Base", 4).?;
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(base_btn, @intFromEnum(prism.Verb.invoke), 5, countingCb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(base_btn, @backingInt(prism.Verb.invoke), 5, countingCb));
     var caps = [_]u16{5};
     try testing.expectEqual(PRISM_OK, generated.prism_control_set_invoke_caps(base_btn, &caps, 1));
     var focus_items = [_]?*PrismControl{base_btn};
@@ -3504,7 +3504,7 @@ test "OverlayLayer: prism_tree_key routes to the topmost overlay's on_key BEFORE
 
     // Overlay: a SECOND Button, pushed but never added to the focus ring, wired to bump g_overlay_hits.
     const overlay_btn = generated.prism_button_new(t, "Pop", 3).?;
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(overlay_btn, @intFromEnum(prism.Verb.invoke), 5, overlayCountingCb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(overlay_btn, @backingInt(prism.Verb.invoke), 5, overlayCountingCb));
     try testing.expectEqual(PRISM_OK, generated.prism_control_set_invoke_caps(overlay_btn, &caps, 1));
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_overlay_push(t, overlay_btn, 0, 0, 3, 1));
 
@@ -3770,7 +3770,7 @@ test "pixel seam: a host click is cap-checked by the SAME invokeAction an agent'
 
     const ADMIN: u16 = 7;
     const btn = generated.prism_button_new(t, "Danger", 6).?;
-    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(btn, @intFromEnum(prism.Verb.invoke), ADMIN, pxGatedCb));
+    try testing.expectEqual(PRISM_OK, cabi.prism_control_add_action(btn, @backingInt(prism.Verb.invoke), ADMIN, pxGatedCb));
     const kids = [_]?*PrismControl{btn};
     const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 200, 80, PRISM_THEME_NATIVE));
@@ -4484,9 +4484,9 @@ test "key edge: a known key reaches the focused control's handler; an unknown ta
     var tree = newTestTree();
     defer tree.deinit();
     const f = try edgeFixture(&tree);
-    const A: u8 = @intFromEnum(prism.Key.a);
-    const DOWN: u8 = @intFromEnum(prism.KeyAction.down);
-    const UP: u8 = @intFromEnum(prism.KeyAction.up);
+    const A: u8 = @backingInt(prism.Key.a);
+    const DOWN: u8 = @backingInt(prism.KeyAction.down);
+    const UP: u8 = @backingInt(prism.KeyAction.up);
     var consumed: u8 = 0;
 
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_key_edge(f.t, A, DOWN, 0, &consumed));
@@ -4520,7 +4520,7 @@ test "host_focus(0) after a consumed down delivers exactly one synthetic up; foc
     defer tree.deinit();
     const f = try edgeFixture(&tree);
     var consumed: u8 = 0;
-    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key_edge(f.t, @intFromEnum(prism.Key.a), @intFromEnum(prism.KeyAction.down), 0, &consumed));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_key_edge(f.t, @backingInt(prism.Key.a), @backingInt(prism.KeyAction.down), 0, &consumed));
     try testing.expectEqual(@as(u8, 1), consumed);
 
     // NEGATIVE half: gaining focus releases nothing.
@@ -4597,11 +4597,11 @@ test "image pixels: bad arguments are refused and the previous source keeps show
 // a bad tag delivers nothing AND the same call with good tags does; a wheel is consumed over a scroller AND
 // not over a label; release_input ends a capture AND the late real up delivers nothing.
 
-const PK_MOVE: u8 = @intFromEnum(prism.PointerKind.move);
-const PK_DOWN: u8 = @intFromEnum(prism.PointerKind.down);
-const PK_UP: u8 = @intFromEnum(prism.PointerKind.up);
-const PK_LEAVE: u8 = @intFromEnum(prism.PointerKind.leave);
-const BTN_PRIMARY: u8 = @intFromEnum(prism.MouseButton.primary);
+const PK_MOVE: u8 = @backingInt(prism.PointerKind.move);
+const PK_DOWN: u8 = @backingInt(prism.PointerKind.down);
+const PK_UP: u8 = @backingInt(prism.PointerKind.up);
+const PK_LEAVE: u8 = @backingInt(prism.PointerKind.leave);
+const BTN_PRIMARY: u8 = @backingInt(prism.MouseButton.primary);
 const MASK_PRIMARY: u8 = 0x01;
 
 var g_slider_value: f32 = -1;
@@ -4806,7 +4806,7 @@ test "pointer stream: a wheel is consumed over a scroller and not over a label; 
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, panel, 200, 100, PRISM_THEME_NATIVE));
     const rl = try ctrlRect(label);
     const rs = try ctrlRect(sv);
-    const LINE: u8 = @intFromEnum(prism.WheelUnit.line);
+    const LINE: u8 = @backingInt(prism.WheelUnit.line);
     var consumed: u8 = 9;
 
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_wheel(t, rs.x + rs.w / 2, rs.y + rs.h / 2, 0, 360, LINE, 0, &consumed));

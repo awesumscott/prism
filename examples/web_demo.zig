@@ -82,7 +82,7 @@ fn onPause(_: *prism.Control, ctx: ?*anyopaque) void {
 
 fn onEdge(_: *prism.Control, edge: prism.KeyEdge) bool {
     if (edge.key == .tab) return false; // Tab is focus movement: a control that takes every key must still let it pass
-    const i = @intFromEnum(edge.key);
+    const i = @backingInt(edge.key);
     switch (edge.action) {
         .down => if (!app.held[i]) {
             app.held[i] = true;

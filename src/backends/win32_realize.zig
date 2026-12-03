@@ -58,7 +58,7 @@ const testing = std.testing;
 test "descendsIntoChildren: only a group walks its children in the trailing recursion" {
     try testing.expect(descendsIntoChildren(.group));
     inline for (@typeInfo(WidgetKind).@"enum".fields) |f| {
-        const k: WidgetKind = @enumFromInt(f.value);
+        const k: WidgetKind = @fromBackingInt(@intCast(f.value));
         if (k != .group) try testing.expect(!descendsIntoChildren(k));
     }
 }

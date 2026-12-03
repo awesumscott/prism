@@ -227,7 +227,7 @@ comptime {
 // per-control ctors call this with their own type).
 pub fn checkedEnum(comptime E: type, v: anytype) ?E {
     inline for (@typeInfo(E).@"enum".fields) |f| {
-        if (f.value == v) return @enumFromInt(v);
+        if (f.value == v) return @fromBackingInt(@intCast(v));
     }
     return null;
 }
@@ -640,7 +640,7 @@ pub fn onU8EnumChangeTrampoline(_: *prism.Control, value: prism.Color, ctx: ?*an
     const cb = node.u8enum_cb orelse return;
     node.tree.in_callback += 1;
     defer node.tree.in_callback -= 1;
-    cb(@ptrCast(node), @intFromEnum(value), node.user);
+    cb(@ptrCast(node), @backingInt(value), node.user);
 }
 
 /// The str-valued trampoline for a control's PRIMARY str hook (TextInput's on_change, the only current
@@ -1353,7 +1353,7 @@ pub export fn prism_tag_new_closable(t: ?*PrismTree, ptr: ?[*]const u8, len: usi
     // now runs the same seeding step, and the addAction call right below still lands the close action
     // in slot 0 exactly as before.
     seedBuiltins(node);
-    _ = addAction(node, @intFromEnum(prism.Verb.invoke), cap, fn_);
+    _ = addAction(node, @backingInt(prism.Verb.invoke), cap, fn_);
     tree.node_list.append(tree.galloc, node) catch {
         tree.last_error = PRISM_ERR_OOM;
         return null;

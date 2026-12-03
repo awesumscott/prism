@@ -862,7 +862,7 @@ pub const PixelPainter = struct {
     }
 
     /// Draw a UTF-8 string at `(x, y)`, right/bottom-clipped to the painter's clip rect (and surface).
-    pub fn drawText(self: *PixelPainter,x: u32, y: u32, str: []const u8, fg: Rgba, bg: Rgba) void {
+    pub fn drawText(self: *PixelPainter, x: u32, y: u32, str: []const u8, fg: Rgba, bg: Rgba) void {
         const clip_x1 = self.clip.x +| self.clip.w;
         const clip_y1 = self.clip.y +| self.clip.h;
         if (x < self.text_clip.x or y < self.text_clip.y) return;

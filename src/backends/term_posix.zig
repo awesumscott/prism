@@ -80,8 +80,8 @@ pub const Terminal = struct {
         raw.iflag.IXON = false;
         raw.iflag.ICRNL = false;
         // read() returns after up to VTIME tenths of a second with whatever's there (the loop tick).
-        raw.cc[@intFromEnum(posix.V.MIN)] = 0;
-        raw.cc[@intFromEnum(posix.V.TIME)] = 1;
+        raw.cc[@backingInt(posix.V.MIN)] = 0;
+        raw.cc[@backingInt(posix.V.TIME)] = 1;
         try posix.tcsetattr(in, .FLUSH, raw);
         // Tell the library what this terminal can render, so `.auto` glyph controls downgrade to ASCII
         // on a non-UTF-8 terminal with no app code (an ANSI terminal is UTF-8 or 7-bit here).
