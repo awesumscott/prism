@@ -310,6 +310,10 @@ test "DatePicker: bracket keys navigate months; arrow keys delegate to calendar"
     const old_day = dp.getDay();
     try testing.expect(dp.control.on_key.?(&dp.control, KS.right)); // Right → next day
     try testing.expectEqual(old_day + 1, dp.getDay());
+    // The month's last day: the Calendar keeps the arrow, so the DatePicker does too
+    dp.calendar.setDay(30);
+    try testing.expect(dp.control.on_key.?(&dp.control, KS.right));
+    try testing.expectEqual(@as(u8, 30), dp.getDay());
     // Other keys not consumed
     try testing.expect(!dp.control.on_key.?(&dp.control, 'z'));
 }
