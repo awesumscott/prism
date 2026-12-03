@@ -1038,10 +1038,10 @@ ScrollViewer (`01M8Y1HC7`, a6ded86); Calendar and DatePicker (`01M8Y1HC9`, 6c83a
 
 Deviations from the plan below. `terminal.RunOptions.raw_arrows` and its pass-through to `routeLoopKey` landed with
 step 5 (709070a), not step 4: `prism_tree_run` needed it, and step 4 added only the scripted `ESC [ B` test (the
-`pumpInput` raw_arrows test is step 5's). `prism_tree_run`'s wiring (`tree.raw_arrows` into `run_app.Options.raw_arrows`
-into `RunOptions.raw_arrows`) is compile-checked only: no test drives `prism_tree_run` with `raw_arrows` set, so the
-"`prism_tree_run` passing `false`" sabotage in the proofs below has no red test. The terminal-level `raw_arrows` test
-covers the loop it feeds. The `grep` proof reads: `arrows_to_control` survives in `CHANGELOG.md` history and in the
+`pumpInput` raw_arrows test is step 5's). No test starts `prism_tree_run`'s loop (it needs a terminal); each link of
+its wiring is a function a test reads instead: `cabi.runOptionsOf` (`tree.raw_arrows` into `run_app.Options`),
+`run_app.terminalOptions` (into `terminal.RunOptions`) and `terminal.inputHost` (into `pumpInput`), each red when it
+passes `false` (review of 709070a). The `grep` proof reads: `arrows_to_control` survives in `CHANGELOG.md` history and in the
 Problem paragraph below, which describes the code before this change.
 
 **Problem** (as designed, before the change). Four hosts answer "who gets an arrow" four ways. The terminal loops never offer it to the focused

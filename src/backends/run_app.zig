@@ -294,6 +294,24 @@ pub fn runApp(buildTree: *const fn (std.mem.Allocator) anyerror!*prism.Control, 
     try runRoot(alloc, root, opts);
 }
 
+/// The hosted `.terminal` arm's `terminal.RunOptions`, each field forwarded from `opts` (a test reads the mapping
+/// without a TTY).
+fn terminalOptions(opts: Options) terminal.RunOptions {
+    return .{
+        .on_tick = opts.on_tick,
+        .tick_ctx = opts.tick_ctx,
+        .quit_keys = opts.quit_keys, // RISK-1: forwarded, not silently defaulted — see Options.quit_keys
+        .on_key = opts.on_key,
+        .key_ctx = opts.key_ctx,
+        .raw_arrows = opts.raw_arrows,
+        .quit_requested = opts.quit_requested,
+        .ring = opts.ring, // BUG-2/BUG-5: share the caller's ring when given one
+        .overlay = opts.overlay, // 01M28K3PP: composite + route keys through the overlay stack
+        .mouse = opts.mouse,
+        .caps = opts.caps,
+    };
+}
+
 /// Drive an ALREADY-BUILT root through the chosen projection — the c-abi.md §1 extraction: `runApp` is
 /// now just `buildTree` + this. A prebuilt root is exactly what the C ABI (`cabi.zig`'s `prism_tree_run`)
 /// hands in: its tree is built incrementally through the C surface, never through a `buildTree` callback,
@@ -327,19 +345,7 @@ pub fn runRoot(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !v
         switch (mode) {
             .terminal => {
                 const focus = if (opts.focus_from) |f| f(root) else opts.focus_items;
-                try terminal.runOpts(root, focus, .{
-                    .on_tick = opts.on_tick,
-                    .tick_ctx = opts.tick_ctx,
-                    .quit_keys = opts.quit_keys, // RISK-1: forwarded, not silently defaulted — see Options.quit_keys
-                    .on_key = opts.on_key,
-                    .key_ctx = opts.key_ctx,
-                    .raw_arrows = opts.raw_arrows,
-                    .quit_requested = opts.quit_requested,
-                    .ring = opts.ring, // BUG-2/BUG-5: share the caller's ring when given one
-                    .overlay = opts.overlay, // 01M28K3PP: composite + route keys through the overlay stack
-                    .mouse = opts.mouse,
-                    .caps = opts.caps,
-                });
+                try terminal.runOpts(root, focus, terminalOptions(opts));
             },
             .window => try runWindow(alloc, root, opts),
             .native => try runNative(root, opts),
@@ -2336,4 +2342,9 @@ test "runEnixTerminal (mouse): an Escape directly before a mouse report types no
         },
     });
     try testing.expectEqual(@as(u32, 1), claimed_keys);
+}
+
+test "terminalOptions: the hosted terminal arm forwards raw_arrows, both ways (01M8Y1HC6)" {
+    try testing.expect(terminalOptions(.{ .raw_arrows = true }).raw_arrows);
+    try testing.expect(!terminalOptions(.{ .raw_arrows = false }).raw_arrows);
 }
