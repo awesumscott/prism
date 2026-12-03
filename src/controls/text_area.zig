@@ -301,7 +301,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         /// Assigning the aggregate literal through the pointer makes `self.*` the result location, so
         /// nothing `Self`-sized is materialised on the stack at all; `init`'s by-value shape puts two
         /// copies in its own frame and a third in its caller's. Measured 2026-09-16 on `commlink`'s
-        /// `TextAreaTyped(200, 256)` (~155 KiB) in a `-Doptimize=Debug` build: `init` 310,340 B and its
+        /// `TextAreaTyped(200, 256)` (~155 KiB) in a `-Doptimize=debug` build: `init` 310,340 B and its
         /// caller `buildTree` 158,204 B, a 468 KiB chain against Enix's 256 KiB ring-3 stack ceiling
         /// (`STACK_MAX`, `wire/pm.zig`) — the process could not have started. `initInPlace` is 0 B.
         pub fn initInPlace(self: *Self) void {

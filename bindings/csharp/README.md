@@ -54,7 +54,7 @@ The version is `PRISM_ABI_MAJOR.PRISM_ABI_MINOR.<patch>`, read out of `include/p
 so a consumer's version range is an ABI range.
 
 ```sh
-./pack.sh            # builds both natives (ReleaseSafe) from the Zig tree, then packs
+./pack.sh            # builds both natives (`-Doptimize=safe`) from the Zig tree, then packs
 ./pack-test.sh       # pack.sh + inspect the nupkg's entries + restore/run Prism.PackConsumer
 ```
 
