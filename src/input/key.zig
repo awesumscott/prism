@@ -120,7 +120,7 @@ pub const Key = enum(u8) {
     intl_backslash,
     intl_ro,
 
-    pub const count = @typeInfo(Key).@"enum".fields.len;
+    pub const count = @typeInfo(Key).@"enum".field_names.len;
 };
 
 /// Modifier state at the edge.

@@ -616,7 +616,7 @@ fn surfaceHas(surface: *const Surface, needle: []const u8) bool {
             row[nlen] = if (g.len == 1) g[0] else ' ';
             nlen += 1;
         }
-        if (std.mem.indexOf(u8, row[0..nlen], needle) != null) return true;
+        if (std.mem.find(u8, row[0..nlen], needle) != null) return true;
     }
     return false;
 }

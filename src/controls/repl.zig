@@ -1162,7 +1162,7 @@ test "Repl native scroll: the painted scrollback window follows the Console's sc
     var r = TestRepl.init();
     var buf: [8]u8 = undefined;
     for (0..10) |i| {
-        const sl = std.fmt.bufPrint(&buf, "line{d}", .{i}) catch unreachable;
+        const sl = std.mem.print(&buf, "line{d}", .{i}) catch unreachable;
         r.appendLine(sl);
     }
     r.control.native_paint = true;

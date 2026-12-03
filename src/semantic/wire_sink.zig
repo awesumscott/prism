@@ -82,8 +82,8 @@ pub fn verbFromId(id: u8) ?Verb {
 /// `std.meta.intToEnum`). A reader validates every byte off the wire through this — a garbage tag
 /// never `@enumFromInt`s into illegal-behavior territory.
 fn checkedEnum(comptime E: type, v: u8) ?E {
-    inline for (@typeInfo(E).@"enum".fields) |f| {
-        if (f.value == v) return @fromBackingInt(@intCast(v));
+    inline for (@typeInfo(E).@"enum".field_values) |fv| {
+        if (fv == v) return @fromBackingInt(@intCast(v));
     }
     return null;
 }
@@ -112,9 +112,9 @@ pub const NAME_CAP = 1024;
 /// DISCOVERY surface — if it clamped below cardinality, a viewer could fail to SEE a verb the invoke path
 /// (which honors all of them) still ENFORCES. The comptime assert below makes that under-report unrepresentable
 /// (A4): grow this constant when a `Verb` is added, or the build fails here rather than silently truncating.
-pub const MAX_VERBS = @typeInfo(Verb).@"enum".fields.len;
+pub const MAX_VERBS = @typeInfo(Verb).@"enum".field_names.len;
 comptime {
-    if (MAX_VERBS < @typeInfo(Verb).@"enum".fields.len)
+    if (MAX_VERBS < @typeInfo(Verb).@"enum".field_names.len)
         @compileError("MAX_VERBS must be >= the Verb enum cardinality so the wire can disclose every verb a node offers");
 }
 
@@ -694,9 +694,9 @@ test "SemanticWire: redaction BEFORE serialize — a PUBLIC-only viewer's bytes 
     // is the load-bearing property for crossing the wire: redaction is structural, not a post-filter.
     var buf: [512]u8 = undefined;
     const n = sink.serialize(&buf);
-    try testing.expect(std.mem.indexOf(u8, buf[0..n], "API key") == null);
+    try testing.expect(std.mem.find(u8, buf[0..n], "API key") == null);
     // The public button's name + invoke verb DID make it onto the wire.
-    try testing.expect(std.mem.indexOf(u8, buf[0..n], "Run") != null);
+    try testing.expect(std.mem.find(u8, buf[0..n], "Run") != null);
 
     // REVERT-PROOF (the omit-before-serialize guard): projecting the SAME tree with the SECRET cap puts
     // "API key" into the stream — so a green redaction test isn't a vacuous "the name was never there."
@@ -704,7 +704,7 @@ test "SemanticWire: redaction BEFORE serialize — a PUBLIC-only viewer's bytes 
     semanticView(&form.control, .{ .caps = .{ .held = &.{SECRET} }, .host_focused = true, .overlay = null }, &full);
     var fbuf: [512]u8 = undefined;
     const fn_ = full.serialize(&fbuf);
-    try testing.expect(std.mem.indexOf(u8, fbuf[0..fn_], "API key") != null);
+    try testing.expect(std.mem.find(u8, fbuf[0..fn_], "API key") != null);
 }
 
 test "SemanticWire: an attenuated verb is omitted from the wire (a hidden action can't be replayed)" {
@@ -746,14 +746,14 @@ test "SemanticWire: a tombstoned redacted node emits a sealed marker (role only,
     // The seal carries no name — the secret stays hidden even while its existence is disclosed.
     var buf: [128]u8 = undefined;
     const n = sink.serialize(&buf);
-    try testing.expect(std.mem.indexOf(u8, buf[0..n], "password") == null);
+    try testing.expect(std.mem.find(u8, buf[0..n], "password") == null);
 }
 
 test "SemanticWire A4: MAX_VERBS covers the full Verb cardinality (no verb under-reported on the wire)" {
     // The comptime invariant in source guarantees the build fails if MAX_VERBS < cardinality; this pins the
     // RUNTIME consequence: a node offering EVERY verb (each cap-held) discloses all of them on the wire —
     // discovery never under-reports a verb the invoke path would still enforce.
-    comptime try testing.expect(MAX_VERBS >= @typeInfo(Verb).@"enum".fields.len);
+    comptime try testing.expect(MAX_VERBS >= @typeInfo(Verb).@"enum".field_names.len);
 
     const ALLCAP: Cap = 1;
     var btn = TextBlock.init("All");
@@ -774,7 +774,7 @@ test "SemanticWire A4: MAX_VERBS covers the full Verb cardinality (no verb under
     var sink = SemanticWire{};
     semanticView(&btn.control, .{ .caps = .{ .held = &.{ALLCAP} }, .host_focused = true, .overlay = null }, &sink);
     try testing.expect(!sink.overflowed); // every verb fit — no silent clamp
-    try testing.expectEqual(@typeInfo(Verb).@"enum".fields.len, sink.events[0].verbs.len); // ALL verbs disclosed
+    try testing.expectEqual(@typeInfo(Verb).@"enum".field_names.len, sink.events[0].verbs.len); // ALL verbs disclosed
 }
 
 test "SemanticWire A4: truncation is SURFACED across the wire (FLAG_TRUNCATED ⇒ Reader.truncated)" {
@@ -978,7 +978,7 @@ test "SemanticWire version byte: a reader FAILS CLOSED on any layout it doesn't 
 
     // …and a reader that PREDATES the version byte reads byte 1 as an event kind: no EventKind has the
     // high bit, so its very first decode fails closed on a current stream.
-    inline for (@typeInfo(EventKind).@"enum".fields) |f| comptime std.debug.assert(f.value & 0x80 == 0);
+    inline for (@typeInfo(EventKind).@"enum".field_values) |fv| comptime std.debug.assert(fv & 0x80 == 0);
     try testing.expect(checkedEnum(EventKind, SemanticWire.VERSION_BYTE) == null);
 }
 

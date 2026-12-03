@@ -363,18 +363,18 @@ test "semanticView: redaction-default + opt-in tombstone + per-action attenuatio
     // Viewer with no caps: Save{invoke} shown; Delete visible but its invoke attenuated; field SEALED.
     var v1 = SemanticText{};
     semanticView(&form.control, .{ .host_focused = true, .overlay = null }, &v1);
-    try testing.expect(std.mem.indexOf(u8, v1.slice(), "button \"Save\" {invoke}") != null);
-    try testing.expect(std.mem.indexOf(u8, v1.slice(), "button \"Delete\"") != null);
-    try testing.expect(std.mem.indexOf(u8, v1.slice(), "Delete\" {invoke}") == null); // attenuated away
-    try testing.expect(std.mem.indexOf(u8, v1.slice(), "<sealed: field>") != null);
-    try testing.expect(std.mem.indexOf(u8, v1.slice(), "API key") == null); // sealed ⇒ name hidden
+    try testing.expect(std.mem.find(u8, v1.slice(), "button \"Save\" {invoke}") != null);
+    try testing.expect(std.mem.find(u8, v1.slice(), "button \"Delete\"") != null);
+    try testing.expect(std.mem.find(u8, v1.slice(), "Delete\" {invoke}") == null); // attenuated away
+    try testing.expect(std.mem.find(u8, v1.slice(), "<sealed: field>") != null);
+    try testing.expect(std.mem.find(u8, v1.slice(), "API key") == null); // sealed ⇒ name hidden
 
     // Viewer holding both caps: Delete's invoke appears; the field is fully visible (no seal).
     var v2 = SemanticText{};
     semanticView(&form.control, .{ .caps = .{ .held = &.{ ADMIN, SECRET } }, .host_focused = true, .overlay = null }, &v2);
-    try testing.expect(std.mem.indexOf(u8, v2.slice(), "Delete\" {invoke}") != null);
-    try testing.expect(std.mem.indexOf(u8, v2.slice(), "field \"API key\"") != null);
-    try testing.expect(std.mem.indexOf(u8, v2.slice(), "sealed") == null);
+    try testing.expect(std.mem.find(u8, v2.slice(), "Delete\" {invoke}") != null);
+    try testing.expect(std.mem.find(u8, v2.slice(), "field \"API key\"") != null);
+    try testing.expect(std.mem.find(u8, v2.slice(), "sealed") == null);
 }
 
 test "semanticView: a redacted (non-tombstoned) node is omitted with its whole subtree" {
@@ -391,9 +391,9 @@ test "semanticView: a redacted (non-tombstoned) node is omitted with its whole s
 
     var v = SemanticText{};
     semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &v);
-    try testing.expect(std.mem.indexOf(u8, v.slice(), "shown") != null);
-    try testing.expect(std.mem.indexOf(u8, v.slice(), "inner-secret") == null); // subtree gone, not walked
-    try testing.expect(std.mem.indexOf(u8, v.slice(), "sealed") == null); // not tombstoned ⇒ silent
+    try testing.expect(std.mem.find(u8, v.slice(), "shown") != null);
+    try testing.expect(std.mem.find(u8, v.slice(), "inner-secret") == null); // subtree gone, not walked
+    try testing.expect(std.mem.find(u8, v.slice(), "sealed") == null); // not tombstoned ⇒ silent
 }
 
 // A projection sink that records each emitted node's POINTER in pre-order — the same order/predicate the
@@ -561,7 +561,7 @@ test "invokeAction enforces the cap the projection hides: a guessed hidden verb 
     // a capless viewer's projection hides the action entirely (discovery)…
     var v = SemanticText{};
     semanticView(&btn.control, .{ .host_focused = true, .overlay = null }, &v);
-    try testing.expect(std.mem.indexOf(u8, v.slice(), "{invoke}") == null);
+    try testing.expect(std.mem.find(u8, v.slice(), "{invoke}") == null);
     // …and even if the agent guesses the verb anyway, the invoke is Denied (enforcement, not just hiding)
     test_invoke_count = 0;
     try testing.expectError(error.Denied, invokeAction(&btn.control, .invoke, .{}));
@@ -600,12 +600,12 @@ test "semanticView: the host_focused gate is control-agnostic — a FocusRing-li
     // bit above is true.
     var neg = SemanticText{};
     semanticView(&btn.control, .{ .host_focused = false, .overlay = null }, &neg);
-    try testing.expect(std.mem.indexOf(u8, neg.slice(), "*focused") == null);
+    try testing.expect(std.mem.find(u8, neg.slice(), "*focused") == null);
 
     // PAIRED POSITIVE: host_focused = true — the button's own event carries `*focused`.
     var pos = SemanticText{};
     semanticView(&btn.control, .{ .host_focused = true, .overlay = null }, &pos);
-    try testing.expect(std.mem.indexOf(u8, pos.slice(), "*focused") != null);
+    try testing.expect(std.mem.find(u8, pos.slice(), "*focused") != null);
 
     // REVERT-PROOF (documented): delete `and view.host_focused` from the Adapter and the negative leg
     // above finds `*focused` present despite host_focused=false, failing this test.
@@ -764,8 +764,8 @@ test "forest: the highlighted menu row carries the highlight — selected + focu
     try testing.expect(!stateOf(s, "Cut").?.selected and !stateOf(s, "Cut").?.focused);
     try testing.expect(stateOf(s, "Copy").?.selected and stateOf(s, "Copy").?.focused);
     const t = f.text(f.view(.{}, true));
-    try testing.expect(std.mem.indexOf(u8, t.slice(), "    menuitem \"Copy\" *focused {invoke}\n") != null);
-    try testing.expect(std.mem.indexOf(u8, t.slice(), "    menuitem \"Cut\" {invoke}\n") != null);
+    try testing.expect(std.mem.find(u8, t.slice(), "    menuitem \"Copy\" *focused {invoke}\n") != null);
+    try testing.expect(std.mem.find(u8, t.slice(), "    menuitem \"Cut\" {invoke}\n") != null);
 
     // A background window: the row is still the menu's current row (selected), but the keyboard is not
     // there — `focused` is the conjunction, `selected` is not.
@@ -875,13 +875,13 @@ test "forest: a PUBLIC projection of an owner-only menu redacts it WHOLE — ite
     try testing.expectEqualStrings("group\n  button \"Go\"\n", pub_text.slice());
     var buf: [512]u8 = undefined;
     const ps = try f.wire(f.view(.{}, true), &buf);
-    for ([_][]const u8{ "Cut", "Copy", "Paste" }) |secret| try testing.expect(std.mem.indexOf(u8, ps, secret) == null);
+    for ([_][]const u8{ "Cut", "Copy", "Paste" }) |secret| try testing.expect(std.mem.find(u8, ps, secret) == null);
     try testing.expectEqual(@as(usize, 0), layerCounts(ps).layers);
 
     // PAIRED POSITIVE: the OWNER class sees the whole menu, keys and all.
     const own = CapSet{ .held = &.{OWNER_CAP} };
     const own_text = f.text(f.view(own, true));
-    try testing.expect(std.mem.indexOf(u8, own_text.slice(), "overlay *keys\n  list\n    menuitem \"Cut\" *focused {invoke}\n") != null);
+    try testing.expect(std.mem.find(u8, own_text.slice(), "overlay *keys\n  list\n    menuitem \"Cut\" *focused {invoke}\n") != null);
     var obuf: [512]u8 = undefined;
     const os = try f.wire(f.view(own, true), &obuf);
     try testing.expect(stateOf(os, "Cut").?.focused);
@@ -892,7 +892,7 @@ test "forest: a PUBLIC projection of an owner-only menu redacts it WHOLE — ite
     const tomb_text = f.text(f.view(.{}, true));
     try testing.expectEqualStrings("group\n  button \"Go\"\noverlay *keys\n  <sealed: list>\n", tomb_text.slice());
     const ts = try f.wire(f.view(.{}, true), &buf);
-    for ([_][]const u8{ "Cut", "Copy", "Paste" }) |secret| try testing.expect(std.mem.indexOf(u8, ts, secret) == null);
+    for ([_][]const u8{ "Cut", "Copy", "Paste" }) |secret| try testing.expect(std.mem.find(u8, ts, secret) == null);
 }
 
 test "forest: an entry is never more visible than its anchor — a PUBLIC popup floating from an owner-only control is redacted with it" {
@@ -915,19 +915,19 @@ test "forest: an entry is never more visible than its anchor — a PUBLIC popup 
     const own = CapSet{ .held = &.{OWNER_CAP} };
     var pub_t = SemanticText{};
     semanticView(&root.control, .{ .host_focused = true, .overlay = &layer }, &pub_t);
-    try testing.expect(std.mem.indexOf(u8, pub_t.slice(), "suggestions") == null);
-    try testing.expect(std.mem.indexOf(u8, pub_t.slice(), "overlay") == null);
+    try testing.expect(std.mem.find(u8, pub_t.slice(), "suggestions") == null);
+    try testing.expect(std.mem.find(u8, pub_t.slice(), "overlay") == null);
     try testing.expect(resolveById(&root.control, &layer, .{}, "sugg") == null);
     var own_t = SemanticText{};
     semanticView(&root.control, .{ .caps = own, .host_focused = true, .overlay = &layer }, &own_t);
-    try testing.expect(std.mem.indexOf(u8, own_t.slice(), "overlay\n  label \"suggestions\"\n") != null);
+    try testing.expect(std.mem.find(u8, own_t.slice(), "overlay\n  label \"suggestions\"\n") != null);
     try testing.expectEqual(&popup.control, resolveById(&root.control, &layer, own, "sugg").?);
 
     // The gate discriminates by ANCHOR: the same popup floating from the public title is public.
     layer.entries[0].anchor = &title.control;
     var pub2 = SemanticText{};
     semanticView(&root.control, .{ .host_focused = true, .overlay = &layer }, &pub2);
-    try testing.expect(std.mem.indexOf(u8, pub2.slice(), "overlay\n  label \"suggestions\"\n") != null);
+    try testing.expect(std.mem.find(u8, pub2.slice(), "overlay\n  label \"suggestions\"\n") != null);
 }
 
 test "forest: READ and INVOKE address the same forest — every emitted ordinal resolves to its node, menu rows included; base ordinals do not move" {
@@ -958,15 +958,15 @@ test "semanticView: a Tooltip's emitted name is `vtable.semanticName`'s LIVE `.t
     var tip = Tooltip.init("first target");
     var t1 = SemanticText{};
     semanticView(&tip.control, .{ .host_focused = true, .overlay = null }, &t1);
-    try testing.expect(std.mem.indexOf(u8, t1.slice(), "first target") != null);
+    try testing.expect(std.mem.find(u8, t1.slice(), "first target") != null);
 
     // The only mutation path Tooltip has: a public field, no setter (the file doc's rejected
     // alternative). The NEXT walk must see it with no render pass or re-construction in between.
     tip.text = "second target";
     var t2 = SemanticText{};
     semanticView(&tip.control, .{ .host_focused = true, .overlay = null }, &t2);
-    try testing.expect(std.mem.indexOf(u8, t2.slice(), "second target") != null);
-    try testing.expect(std.mem.indexOf(u8, t2.slice(), "first target") == null);
+    try testing.expect(std.mem.find(u8, t2.slice(), "second target") != null);
+    try testing.expect(std.mem.find(u8, t2.slice(), "first target") == null);
 }
 
 test "resolveByKey: an address resolves under the caps that show the node, and never otherwise" {

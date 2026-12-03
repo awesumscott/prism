@@ -310,7 +310,7 @@ pub fn ConsoleTyped(
             const col = self.input_caret;
             if (col < self.input_len) {
                 const tail = self.input_len - col;
-                std.mem.copyBackwards(u8, self.input[col + encoded.len ..][0..tail], self.input[col..][0..tail]);
+                @memmove(self.input[col + encoded.len ..][0..tail], self.input[col..][0..tail]);
             }
             @memcpy(self.input[col..][0..encoded.len], encoded);
             self.input_len += encoded.len;
@@ -324,7 +324,7 @@ pub fn ConsoleTyped(
             const seq_len = self.input_caret - new_caret;
             const tail = self.input_len - self.input_caret;
             if (tail > 0) {
-                std.mem.copyForwards(u8, self.input[new_caret..][0..tail], self.input[self.input_caret..][0..tail]);
+                @memmove(self.input[new_caret..][0..tail], self.input[self.input_caret..][0..tail]);
             }
             self.input_len -= seq_len;
             self.input_caret = new_caret;
@@ -655,7 +655,7 @@ test "Console: ring wrap — many lines stabilise at max_lines" {
     var c = ConsoleTyped(4, 8, 8).init();
     for (0..10) |i| {
         var buf: [4]u8 = undefined;
-        const sl = std.fmt.bufPrint(&buf, "L{d}", .{i}) catch unreachable;
+        const sl = std.mem.print(&buf, "L{d}", .{i}) catch unreachable;
         c.appendLine(sl);
     }
     try testing.expectEqual(@as(usize, 4), c.lineCount());
@@ -993,7 +993,7 @@ test "Console native scroll: the painted top scrollback row follows scroll_up (m
     var c = ConsoleTyped(32, 32, 32).init();
     var buf: [8]u8 = undefined;
     for (0..10) |i| {
-        const sl = std.fmt.bufPrint(&buf, "line{d}", .{i}) catch unreachable;
+        const sl = std.mem.print(&buf, "line{d}", .{i}) catch unreachable;
         c.appendLine(sl);
     }
     c.control.native_paint = true;

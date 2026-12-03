@@ -163,19 +163,19 @@ pub const PixelTheme = struct {
 // actual field of that name, of the right value type. A role added to one side and not the other is
 // now a `@compileError` here, not a silent gap.
 comptime {
-    for (@typeInfo(core.ColorToken).@"enum".fields) |tok| {
-        if (!@hasField(PixelTheme, tok.name)) @compileError(
-            "core.ColorToken." ++ tok.name ++ " has no matching PixelTheme field — add `" ++
-                tok.name ++ ": Rgba` to PixelTheme (pixel_surface.zig)",
+    for (@typeInfo(core.ColorToken).@"enum".field_names) |tok_name| {
+        if (!@hasField(PixelTheme, tok_name)) @compileError(
+            "core.ColorToken." ++ tok_name ++ " has no matching PixelTheme field — add `" ++
+                tok_name ++ ": Rgba` to PixelTheme (pixel_surface.zig)",
         );
-        if (@FieldType(PixelTheme, tok.name) != Rgba) @compileError(
-            "PixelTheme." ++ tok.name ++ " must be Rgba (u32), like every other role field",
+        if (@FieldType(PixelTheme, tok_name) != Rgba) @compileError(
+            "PixelTheme." ++ tok_name ++ " must be Rgba (u32), like every other role field",
         );
-        if (!@hasField(core.Theme, tok.name)) @compileError(
-            "core.ColorToken." ++ tok.name ++ " has no matching core.Theme field — the cell-mode Theme is missing a role too",
+        if (!@hasField(core.Theme, tok_name)) @compileError(
+            "core.ColorToken." ++ tok_name ++ " has no matching core.Theme field — the cell-mode Theme is missing a role too",
         );
-        if (@FieldType(core.Theme, tok.name) != core.Color) @compileError(
-            "core.Theme." ++ tok.name ++ " must be Color, like every other role field",
+        if (@FieldType(core.Theme, tok_name) != core.Color) @compileError(
+            "core.Theme." ++ tok_name ++ " must be Color, like every other role field",
         );
     }
 }
@@ -204,9 +204,9 @@ pub fn pixelThemeFrom(t: *const core.Theme) PixelTheme {
     // a field of the right type on BOTH structs, so a role added to the vocabulary is carried here with
     // no edit, and one that is not is a compile error there rather than a silently unthemed color.
     var out: PixelTheme = default_pixel_theme;
-    inline for (@typeInfo(core.ColorToken).@"enum".fields) |tok| {
-        const is_bg = comptime std.mem.eql(u8, tok.name, "bg");
-        @field(out, tok.name) = default_palette[paletteIndex(@field(t, tok.name), is_bg)];
+    inline for (@typeInfo(core.ColorToken).@"enum".field_names) |tok_name| {
+        const is_bg = comptime std.mem.eql(u8, tok_name, "bg");
+        @field(out, tok_name) = default_palette[paletteIndex(@field(t, tok_name), is_bg)];
     }
     return out;
 }
