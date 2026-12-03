@@ -1555,6 +1555,27 @@ test "ScrollViewer: arrows are declined on an axis with no range, kept at the li
     try testing.expectEqual(@as(u16, 0), sv.scroll_y);
 }
 
+test "ScrollViewer: content that overflows only horizontally keeps Left/Right (at the limit too) and declines Up/Down" {
+    var b0 = BandStub.init(.red);
+    var kids = [_]*Control{&b0.control};
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    _ = sv.control.measure(.{ .w = 10, .h = 8 }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 8 });
+    try testing.expect(sv.child_w > sv.viewport().w);
+    try testing.expect(sv.child_h <= sv.viewport().h);
+    try testing.expect(!sv.control.on_key.?(&sv.control, KS.up));
+    try testing.expect(!sv.control.on_key.?(&sv.control, KS.down));
+    for (0..20) |_| try testing.expect(sv.control.on_key.?(&sv.control, KS.right));
+    const right = sv.scroll_x;
+    try testing.expect(right > 0);
+    try testing.expect(sv.control.on_key.?(&sv.control, KS.right)); // at the limit, still kept
+    try testing.expectEqual(right, sv.scroll_x);
+    for (0..20) |_| try testing.expect(sv.control.on_key.?(&sv.control, KS.left));
+    try testing.expectEqual(@as(u16, 0), sv.scroll_x);
+}
+
 test "ScrollViewer: content that fits declines all four arrows" {
     var b0 = BandStub.init(.red);
     var kids = [_]*Control{&b0.control};

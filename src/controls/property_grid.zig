@@ -132,6 +132,10 @@ pub const PropertyGrid = struct {
                     // All other keys go to the text input (including Backspace, arrows, etc.)
                     const consumed = self.edit_field.control.on_key.?(&self.edit_field.control, key);
                     if (consumed) self.control.invalidate(.visual);
+                    // A caret at the field's edge keeps Left/Right, as every text field does (the arrow rule's
+                    // `accepts_text` clause, which reads the grid and not its inline field): focus must not
+                    // leave mid-edit on the arrow that walks the value.
+                    if (key == core.KeySentinel.left or key == core.KeySentinel.right) return true;
                     return consumed;
                 },
             }

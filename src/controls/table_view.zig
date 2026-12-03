@@ -1681,7 +1681,7 @@ test "TableView native paint: a sunken grid frame + raised header + an accent se
 }
 
 /// Paint a 3-row table (cursor on row 1) in the native look, focused or not, into a fresh surface.
-fn focusPaint(a: std.mem.Allocator, focused: bool) !PixelSurface {
+fn focusPaint(a: std.mem.Allocator, focused: bool, host_focused: bool) !PixelSurface {
     const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Size", .width = 5 } };
     const rows = [_][]const []const u8{ &.{ "alpha", "12" }, &.{ "beta", "34" }, &.{ "gamma", "56" } };
     var tbl = try TableView.init(a, &cols, &rows);
@@ -1690,6 +1690,7 @@ fn focusPaint(a: std.mem.Allocator, focused: bool) !PixelSurface {
     tbl.control.native_paint = true;
     tbl.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 120 };
     var ps = try PixelSurface.init(testing.allocator, 160, 120);
+    ps.host_focused = host_focused;
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 120 });
     tbl.control.paint(&painter, tbl.control.rect, &native_test_theme);
     return ps;
@@ -1707,9 +1708,9 @@ fn bandHas(ps: *const PixelSurface, y0: u32, y1: u32, want: Rgba) bool {
 test "TableView native paint: focus cue — focused vs unfocused differ on the cursor row ONLY; an unfocused selection still shows (01M8Y11TZ)" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    var on = try focusPaint(arena.allocator(), true);
+    var on = try focusPaint(arena.allocator(), true, true);
     defer on.deinit(testing.allocator);
-    var off = try focusPaint(arena.allocator(), false);
+    var off = try focusPaint(arena.allocator(), false, true);
     defer off.deinit(testing.allocator);
     const pad: u32 = 2 + 4;
     const row_h: u32 = 8 + 2 * pad;
@@ -2570,4 +2571,33 @@ test "TableView context request: a Menu key on a wheeled-away cursor scrolls it 
     try testing.expect(tbl.control.on_context_request.?(&tbl.control, .{ .x = 0, .y = 3, .source = .keyboard }));
     try testing.expectEqual(DisplayRow.at(0), tbl.scroll_top);
     try testing.expectEqual(@as(u16, 2), ctx_y); // row 0 shows at y 1, its bottom edge is 2
+}
+
+test "TableView focus cue reads the conjunction: focused in a backgrounded window (host_focused = false) paints and renders as unfocused" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    // Native look.
+    var bg = try focusPaint(arena.allocator(), true, false);
+    defer bg.deinit(testing.allocator);
+    var off = try focusPaint(arena.allocator(), false, true);
+    defer off.deinit(testing.allocator);
+    const d = bg.bandDiff(&off, 0, 120);
+    try testing.expectEqual(@as(usize, 0), d.inside + d.outside);
+    // Cell look.
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Size", .width = 5 } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "12" }, &.{ "beta", "34" }, &.{ "gamma", "56" } };
+    var tbl = try TableView.init(arena.allocator(), &cols, &rows);
+    _ = tbl.control.on_key.?(&tbl.control, KS.down);
+    _ = tbl.control.measure(.{ .w = 11, .h = 4 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 11, .h = 4 });
+    var s_bg = try Surface.init(testing.allocator, 11, 4);
+    defer s_bg.deinit(testing.allocator);
+    var s_off = try Surface.init(testing.allocator, 11, 4);
+    defer s_off.deinit(testing.allocator);
+    s_bg.host_focused = false;
+    tbl.control.focused = true;
+    tbl.control.render(&s_bg);
+    tbl.control.focused = false;
+    tbl.control.render(&s_off);
+    for (s_bg.cells, s_off.cells) |x, y| try testing.expect(std.meta.eql(x, y));
 }

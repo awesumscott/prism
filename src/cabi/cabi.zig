@@ -2266,6 +2266,41 @@ pub export fn prism_tree_semantic(
     return PRISM_OK;
 }
 
+/// `prism_tree_run`'s loop options, from the tree's state (`raw_arrows`, ring, overlay, quit flag, set just before)
+/// and the caller's `PrismRunOptions`: the one place each run option reaches `run_app`, so a test can read the
+/// mapping without starting a loop.
+pub fn runOptionsOf(tree: *Tree, mode: prism_app.Mode, opts: *const PrismRunOptions, title: []const u8, quit_keys: []const u8) prism_app.Options {
+    return .{
+        .mode = mode,
+        .width = opts.width,
+        .height = opts.height,
+        .title = title,
+        .quit_keys = quit_keys,
+        .focus_items = tree.focus_items,
+        // BUG-2/BUG-5 (cabi review 01M1SQ5S3P): share `tree.ring` — the SAME FocusRing
+        // `prism_tree_key`/`prism_tree_set_focus` operate on — instead of letting the loop build its
+        // own independent one from `focus_items`. Two rings could desync (a `SendKey(Tab)` from
+        // outside the loop moved one, not the other) and, worse, a `set_focus` mid-run (now refused
+        // by `prism_tree_set_focus`, but the sharing is the real fix) would have freed the array the loop's OWN local ring
+        // still pointed at.
+        .ring = &tree.ring,
+        // 01M28K3PP: forward the SAME overlay the headless seam composites (`prism_tree_layout`/
+        // `_frame` above) so a `prism_tree_overlay_push`'d popup renders in a real terminal run too,
+        // not only through the headless `prism_tree_frame` polling seam. 01M28MT3F: `.native` takes it
+        // as well — it does not COMPOSITE the layer but RECONCILES it into owned native surfaces, one
+        // per entry (an OS menu, the non-activating completion shell, the tracking tooltip, an
+        // owner-draw shell), with the layer as the one source of open-state in both directions
+        // (rendering-projections.md §3a; c-abi.md §9b). Its ABI consequence: a native run publishes the
+        // window's CLIENT PIXELS as `OverlayLayer.bounds`, so `prism_contextmenu_open` sizes against the
+        // screen the user is actually looking at.
+        .overlay = &tree.overlay,
+        .on_tick = if (opts.on_tick != null) tickTrampoline else null,
+        .tick_ctx = tree,
+        .raw_arrows = tree.raw_arrows, // an arrow never moves focus (terminal.RunOptions.raw_arrows)
+        .quit_requested = &tree.quit_requested,
+    };
+}
+
 // ── the run loop ────────────────────────────────────────────────────────────────────────────────────
 pub export fn prism_tree_run(t: ?*PrismTree, root: ?*PrismControl, opts_ptr: ?*const PrismRunOptions) callconv(.c) i32 {
     const tree = treeOf(t) orelse return PRISM_ERR_NULL;
@@ -2299,35 +2334,7 @@ pub export fn prism_tree_run(t: ?*PrismTree, root: ?*PrismControl, opts_ptr: ?*c
     tree.running = true;
     defer tree.running = false;
 
-    prism_app.runRoot(tree.galloc, node.control(), .{
-        .mode = mode,
-        .width = opts.width,
-        .height = opts.height,
-        .title = title,
-        .quit_keys = quit_keys,
-        .focus_items = tree.focus_items,
-        // BUG-2/BUG-5 (cabi review 01M1SQ5S3P): share `tree.ring` — the SAME FocusRing
-        // `prism_tree_key`/`prism_tree_set_focus` operate on — instead of letting the loop build its
-        // own independent one from `focus_items`. Two rings could desync (a `SendKey(Tab)` from
-        // outside the loop moved one, not the other) and, worse, a `set_focus` mid-run (now refused
-        // above, but the sharing is the real fix) would have freed the array the loop's OWN local ring
-        // still pointed at.
-        .ring = &tree.ring,
-        // 01M28K3PP: forward the SAME overlay the headless seam composites (`prism_tree_layout`/
-        // `_frame` above) so a `prism_tree_overlay_push`'d popup renders in a real terminal run too,
-        // not only through the headless `prism_tree_frame` polling seam. 01M28MT3F: `.native` takes it
-        // as well — it does not COMPOSITE the layer but RECONCILES it into owned native surfaces, one
-        // per entry (an OS menu, the non-activating completion shell, the tracking tooltip, an
-        // owner-draw shell), with the layer as the one source of open-state in both directions
-        // (rendering-projections.md §3a; c-abi.md §9b). Its ABI consequence: a native run publishes the
-        // window's CLIENT PIXELS as `OverlayLayer.bounds`, so `prism_contextmenu_open` sizes against the
-        // screen the user is actually looking at.
-        .overlay = &tree.overlay,
-        .on_tick = if (opts.on_tick != null) tickTrampoline else null,
-        .tick_ctx = tree,
-        .raw_arrows = tree.raw_arrows, // an arrow never moves focus (terminal.RunOptions.raw_arrows)
-        .quit_requested = &tree.quit_requested,
-    }) catch |err| {
+    prism_app.runRoot(tree.galloc, node.control(), runOptionsOf(tree, mode, opts, title, quit_keys)) catch |err| {
         // BUG-4 (cabi review 01M1SQ5S3P): every backend error used to collapse to PRISM_ERR_IO. A
         // recognized-but-unavailable mode (native on non-Windows) is PRISM_ERR_UNSUPPORTED, not an I/O
         // failure. `runRoot`'s error set is INFERRED and target-dependent (e.g. `error.Unsupported` is

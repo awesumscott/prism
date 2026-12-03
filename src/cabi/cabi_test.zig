@@ -804,6 +804,16 @@ test "cabi: prism_tree_run hands PrismRunOptions.raw_arrows to the loop through 
     try testing.expect(!tree.raw_arrows);
 }
 
+test "cabi: prism_tree_run's loop options carry raw_arrows to run_app, both ways (01M8Y1HC6)" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const opts = std.mem.zeroInit(cabi.PrismRunOptions, .{ .struct_size = @sizeOf(cabi.PrismRunOptions) });
+    tree.raw_arrows = true;
+    try testing.expect(cabi.runOptionsOf(&tree, .terminal, &opts, "", &.{}).raw_arrows);
+    tree.raw_arrows = false;
+    try testing.expect(!cabi.runOptionsOf(&tree, .terminal, &opts, "", &.{}).raw_arrows);
+}
+
 test "cabi: frame reports painted=0 on an already-clean tree (second frame, nothing changed)" {
     var tree = newTestTree();
     defer tree.deinit();

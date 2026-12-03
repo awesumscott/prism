@@ -52,13 +52,13 @@ pub const RunOptions = struct {
     /// this struct's own `q`/Ctrl-C default, unaffected.
     quit_keys: []const u8 = &.{ 'q', 3 },
     /// App key hook, tried for every decoded key (ground bytes AND resolved VT sequences) BEFORE the
-    /// loop's default routing (ring.handleKey / the arrows→focus-move mapping) — and after an open
+    /// loop's default routing (ring.handleKey / the arrow rule, `FocusRing.handleArrow`) — and after an open
     /// overlay's key owner, which gets keys exclusively while it floats (`prism.routeLoopKey`). Return
     /// true = consumed. This is how an app claims keys the defaults would mis-route for its shape —
     /// commlink (01KZZ6HWB): PgUp/PgDn page its read-only log (which is outside the focus ring, so
-    /// no default path can ever reach it), and Left/Right go to the focused input's CARET instead
-    /// of the focus-move default (a one-focusable chat has nothing to move focus to; arrows-edit
-    /// is the chat ruling, 2026-08-14). Null = the historical behavior, untouched.
+    /// no default path can ever reach it); its Left/Right-to-the-caret claim (the chat ruling, 2026-08-14)
+    /// predates the arrow rule, which now gives a focused text field its caret arrows by default.
+    /// Null = the default routing alone.
     on_key: ?*const fn (ctx: ?*anyopaque, key: u21) bool = null,
     key_ctx: ?*anyopaque = null,
     /// An arrow never moves focus: it goes to the focused control's `on_key` like any other key and a
@@ -150,7 +150,6 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
     var input = InputState{ .dec = .{ .mouse = opts.mouse } };
     // A terminal reports no motion without a button, so the router sends the hover `leave` itself.
     var router = prism.PointerRouter{ .buttonless_motion = false };
-    const host_hook: ?prism.HostKeyHook = if (opts.on_key) |f| .{ .f = f, .ctx = opts.key_ctx } else null;
 
     while (true) {
         // NIT (cabi review 01M1SQ5S3P): quit_requested is checked AFTER on_tick (native's arm already had
@@ -199,16 +198,7 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
             back = tmp;
         }
 
-        if (pumpInput(&term, &input, .{
-            .quit_keys = opts.quit_keys,
-            .overlay = opts.overlay,
-            .hook = host_hook,
-            .ring = ring,
-            .router = &router,
-            .root = root,
-            .caps = opts.caps,
-            .raw_arrows = opts.raw_arrows,
-        }) == .quit) break;
+        if (pumpInput(&term, &input, inputHost(opts, ring, &router, root)) == .quit) break;
     }
 }
 
@@ -230,6 +220,20 @@ const InputHost = struct {
     caps: prism.CapSet,
     raw_arrows: bool = false,
 };
+
+/// The loop's `InputHost`, each option forwarded from `opts` (a test reads the mapping without a TTY).
+fn inputHost(opts: RunOptions, ring: *prism.FocusRing, router: *prism.PointerRouter, root: *prism.Control) InputHost {
+    return .{
+        .quit_keys = opts.quit_keys,
+        .overlay = opts.overlay,
+        .hook = if (opts.on_key) |f| .{ .f = f, .ctx = opts.key_ctx } else null,
+        .ring = ring,
+        .router = router,
+        .root = root,
+        .caps = opts.caps,
+        .raw_arrows = opts.raw_arrows,
+    };
+}
 
 /// The input half of the loop's state: ONE decoder for the whole run, so a mouse report split across two
 /// reads continues instead of its tail being typed as text, and the byte that broke a sequence.
@@ -565,4 +569,13 @@ test "pumpInput: Shift-Tab (ESC [ Z) moves focus back through the ring (01M8SVY7
     try testing.expectEqual(@as(usize, 0), ring.idx);
     _ = pumpInput(&t, &st, h); // Shift-Tab wraps
     try testing.expectEqual(@as(usize, 2), ring.idx);
+}
+
+test "inputHost: the loop hands RunOptions.raw_arrows to pumpInput, both ways (01M8Y1HC6)" {
+    var a = prism.Button.init("A", &.{});
+    const kids = [_]*prism.Control{&a.control};
+    var ring = prism.FocusRing.init(&kids);
+    var router: prism.PointerRouter = .{ .buttonless_motion = false };
+    try testing.expect(inputHost(.{ .raw_arrows = true }, &ring, &router, &a.control).raw_arrows);
+    try testing.expect(!inputHost(.{ .raw_arrows = false }, &ring, &router, &a.control).raw_arrows);
 }
