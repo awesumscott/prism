@@ -36,6 +36,23 @@ pub fn descendsIntoChildren(kind: WidgetKind) bool {
     };
 }
 
+/// Whether the OS control must be created `WS_CLIPSIBLINGS`. A control whose client rect is OVERLAPPED by
+/// sibling widgets (prism parents every widget to the one top-level HWND) repaints over them unless it
+/// excludes the siblings stacked above it. A `.tab`'s page widgets sit in its body rect as siblings
+/// (`realizeTabPages`), and SysTabControl32 fills its whole client on first paint and on every hot-track
+/// hover, so without the flag the labels vanish until each is hovered (01M8X8EN2). Pages are created
+/// after the tab, so they are above it in z-order, which is what makes the clip exclude them. A group
+/// box's children likewise overlay its rect. The switch has NO `else`: a new kind forces the decision.
+pub fn clipsSiblings(kind: WidgetKind) bool {
+    return switch (kind) {
+        .tab, .group => true,
+        .table, .tree, .listbox, .combo, .statusbar, .completion_list => false,
+        .label, .button, .checkbox, .edit, .textarea, .progress, .radio, .slider, .scrollbar, .numericupdown => false,
+        .scrollviewer, .rebar, .toolbar => false,
+        .context_menu, .flyout_popup, .tooltip => false,
+    };
+}
+
 /// The children `Window.realize` recurses into for `c` after handling `c` itself.
 pub fn childrenToRealize(c: *Control) []const *Control {
     if (c.vtable.widget) |widgetFn| {
@@ -54,6 +71,15 @@ fn countWidgets(c: *Control, out: []*Control, n: *usize) void {
 }
 
 const testing = std.testing;
+
+test "clipsSiblings: exactly the kinds whose rect is overlapped by sibling widgets" {
+    try testing.expect(clipsSiblings(.tab));
+    try testing.expect(clipsSiblings(.group));
+    inline for (@typeInfo(WidgetKind).@"enum".field_values) |v| {
+        const k: WidgetKind = @fromBackingInt(@intCast(v));
+        if (k != .tab and k != .group) try testing.expect(!clipsSiblings(k));
+    }
+}
 
 test "descendsIntoChildren: only a group walks its children in the trailing recursion" {
     try testing.expect(descendsIntoChildren(.group));
