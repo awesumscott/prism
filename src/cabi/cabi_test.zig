@@ -3081,6 +3081,14 @@ test "cabi: include/prism_c.h's PRISM_ABI_MAJOR/MINOR agree with prism_abi_versi
     try testing.expectEqual(cabi.PRISM_SEM_WIRE_VERSION, try headerDefine(header, "PRISM_SEM_WIRE_VERSION"));
 }
 
+test "cabi: include/prism_c.h ends with its extern \"C\" and include-guard close, so every declaration is inside both" {
+    // The pointer stream's three exports once followed `#endif /* PRISM_C_H */`: outside the guard, and
+    // outside `extern "C"`, so a C++ host compiled them with C++ linkage and could not link them.
+    const header = @embedFile("prism_c_h");
+    try testing.expect(std.mem.endsWith(u8, header, "#ifdef __cplusplus\n}\n#endif\n#endif /* PRISM_C_H */\n"));
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, header, "#endif /* PRISM_C_H */"));
+}
+
 /// Parse `public const uint AbiMajor = <digits>u;` out of the C# binding's hand-written NativeMethods.cs.
 fn csAbiMajor(src: []const u8) !u32 {
     const key = "public const uint AbiMajor = ";

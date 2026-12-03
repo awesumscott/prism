@@ -200,11 +200,6 @@ int32_t prism_tree_request_quit(PrismTree* t);
  * PRISM_ERR_NULL: text NULL with len > 0. A terminal that ignores OSC 52 still answers PRISM_OK. */
 int32_t prism_clipboard_set_text(const uint8_t* text, size_t len);
 
-#ifdef __cplusplus
-}
-#endif
-#endif /* PRISM_C_H */
-
 /* ── the pointer stream over the pixel seam (c-abi.md §9d, 01M8QSBE5) ────────────────────────────── *
  * Additive at PRISM_ABI_MINOR 4: an ABI-4.3 caller links and runs against this library unchanged. */
 /* One event of the host's pointer DEVICE, for a host that owns a mouse with buttons and a wheel and would
@@ -238,3 +233,8 @@ int32_t prism_tree_pointer_wheel(PrismTree* t, int32_t x, int32_t y, int32_t dx,
  * when the window loses a capture it never reported. Idempotent. PRISM_ERR_STATE before
  * prism_tree_layout_px. */
 int32_t prism_tree_release_input(PrismTree* t);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* PRISM_C_H */
