@@ -329,10 +329,9 @@ through `activate_at` (a TreeView row) offers no verb, so a reader operates it b
   element's default action, a DOM `click`, with no pointer), so Flutter's pointer-taking elements are not needed for
   Windows UIA clients. Known mismatch, printed and not failed: `SelectionItemPattern.Select` on an unselected row
   also arrives as a `click` on the row element, and a table row offers no verb, so the module's selection does not
-  move (`activate_at` only; see "Not designed here"). Sabotage planned and NOT yet run (the Windows session was locked
-  for every attempt, so no assertion here has been seen red): skip `act` in the click listener, a range max of 100,
-  End and Home dropped, the table left a `table`, `aria-selected` dropped, the status text emptied, a row left a
-  `listitem`. The client passes `--force-renderer-accessibility`: launched through interop it did not reliably count
+  move (`activate_at` only; see "Not designed here"). Sabotaged, each red: skip `act` in the click listener, a range max of
+  1000, End dropped, Home dropped, the table left a `table`, `aria-selected` dropped, the status text emptied, a row
+  left a `listitem` (the two grid ones end in an exception after their failed row count, exit 2). The client passes `--force-renderer-accessibility`: launched through interop it did not reliably count
   as an assistive technology to Chromium. A locked Windows session hides the page and Edge exposes no web tree, so the
   program refuses to run then (exit 2).
 - Bench: `frame()` with the mirror on against off, the number in the changelog.
