@@ -307,7 +307,8 @@ cheap in managed code and free in the native layer).
 `prism_tree_layout(tree, root, w, h)` measures + arranges the root into a tree-owned cell `Surface`
 of that size and renders it; `prism_tree_row_text(tree, y, buf, cap, &len)` reads a row back as
 UTF-8 (continuation cells skipped, as `Surface.dumpPlain` does); `prism_tree_key(tree, key)` routes
-a key through a `FocusRing` over `prism_tree_set_focus(tree, controls, n)`;
+a key through a `FocusRing` over `prism_tree_set_focus(tree, controls, n)` (an arrow by `handleArrow`, as a real
+run does: the focused control first, then the ring, 1.x minor 9);
 `prism_control_invoke(control, verb, caps, n)` drives a verb the way an agent would. Together they let
 a C# test build a tree, assert the rendered text, click a button, and assert the bound text changed —
 on Linux, with no TTY, in milliseconds. The SHAPE is what an embedding host needs — host-driven,

@@ -1031,9 +1031,20 @@ calling the program, which opens a menu by pushing it.**
 
 ## Arrow keys: the focused control first, then the ring
 
-`[candidate]` (01M8Y11V0) — designed, not built.
+`[built]` (01M8Y11V0), in eight steps: `FocusRing.handleArrow` (`01M8Y1HBY`, be2f2a5); `routeLoopKey`'s arrow arm
+(`01M8Y1HC0`, 8c8afc7); `PixelSession.Config.arrows_to_control` deleted (`01M8Y1HC3`, f9ddd8e); the scripted terminal
+test (`01M8Y1HC4`, 43398cc); `prism_tree_key` and `rawArrowsOnKey`, `PRISM_ABI_MINOR` 9 (`01M8Y1HC6`, 709070a);
+ScrollViewer (`01M8Y1HC7`, a6ded86); Calendar and DatePicker (`01M8Y1HC9`, 6c83a3e); docs (`01M8Y1HCB`).
 
-**Problem.** Four hosts answer "who gets an arrow" four ways. The terminal loops never offer it to the focused
+Deviations from the plan below. `terminal.RunOptions.raw_arrows` and its pass-through to `routeLoopKey` landed with
+step 5 (709070a), not step 4: `prism_tree_run` needed it, and step 4 added only the scripted `ESC [ B` test (the
+`pumpInput` raw_arrows test is step 5's). `prism_tree_run`'s wiring (`tree.raw_arrows` into `run_app.Options.raw_arrows`
+into `RunOptions.raw_arrows`) is compile-checked only: no test drives `prism_tree_run` with `raw_arrows` set, so the
+"`prism_tree_run` passing `false`" sabotage in the proofs below has no red test. The terminal-level `raw_arrows` test
+covers the loop it feeds. The `grep` proof reads: `arrows_to_control` survives in `CHANGELOG.md` history and in the
+Problem paragraph below, which describes the code before this change.
+
+**Problem** (as designed, before the change). Four hosts answer "who gets an arrow" four ways. The terminal loops never offer it to the focused
 control (`routeLoopKey` turns it into `ring.move`), so a focused List, TableView, TreeView or Slider is inert under
 the arrows and a TextInput's caret cannot move; `raw_arrows` is the only way out and it is per program, all or
 nothing. The browser and desktop hosts offer it to the control first and move the ring on a decline
@@ -1045,7 +1056,7 @@ Repl's history turned out unreachable (91706bb).
 
 **Decision.** One rule, in the core, for every host that routes translated keys: an arrow is offered to the focused
 control's `on_key`; what the handler returns is the claim; an arrow nobody keeps moves the ring (Up and Left back,
-Down and Right forward). `arrows_to_control` becomes the rule and the option is deleted. No `wants_arrows` field.
+Down and Right forward). The pixel hosts' option becomes the rule and is deleted. No `wants_arrows` field.
 
 1. **The claim is `on_key`'s return, per key and per state.** A control keeps exactly the arrows it has a use for
    right now, and the rule reads nothing else. A static flag cannot say what the table below says (an empty
@@ -1104,7 +1115,7 @@ Down and Right forward). `arrows_to_control` becomes the rule and the option is 
 5. **Each host.**
    - *Terminal loops* (`terminal.zig`, `run_app.zig`): the rule, by `routeLoopKey`. `terminal.RunOptions` gains
      `raw_arrows`, the twin of `run_app`'s `enix_raw_arrows`, and passes it through.
-   - *Browser and desktop hosts*: unchanged in behavior; they stop setting `arrows_to_control`. The mirror's range
+   - *Browser and desktop hosts*: unchanged in behavior; they stop setting the option. The mirror's range
      input still sends one translated arrow, and a vertical ScrollBar still declines Left and Right.
    - *C ABI*: `prism_tree_key` calls `handleArrow` for an arrow, so a headless host, an embedding host and a real
      run agree key for key (`c-abi.md` §9 says they do, and for arrows they did not). `*consumed` is 1 for a
@@ -1154,8 +1165,8 @@ and keeps them; it should decline what it does not use. A `raw_arrows` program (
   answers 1 and `prism_tree_semantic` shows focus on the next control; on an empty ring it answers 0; the
   header's minor equals the library's. Sabotage: arrows routed by `handleKey` again.
 - Browser and desktop: the existing arrow tests (a Slider steps, a Button's declined arrow moves focus, the
-  text-edge pair) pass unchanged with `arrows_to_control` gone; they are the regression net for the move.
-- `grep -rn arrows_to_control src docs` and `grep -rn rawArrowsOnKey src` find nothing.
+  text-edge pair) pass unchanged with the option gone; they are the regression net for the move.
+- `grep -rn arrows_to_control src` and `grep -rn rawArrowsOnKey src` find nothing; in `docs` only history remains.
 
 ## Known omissions (called out so they're not surprises)
 

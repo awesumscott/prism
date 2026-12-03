@@ -10,6 +10,7 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-03
 
+- **Arrows 8/8: docs** (`01M8Y1HCB`, closes arc `01M8Y11V0`; `docs/rendering-projections.md`, `docs/c-abi.md`). The "Arrow keys: the focused control first, then the ring" section is `[built]`, citing steps 1-7 (be2f2a5, 8c8afc7, f9ddd8e, 43398cc, 709070a, a6ded86, 6c83a3e). Deviations recorded: `terminal.RunOptions.raw_arrows` landed with step 5, and `prism_tree_run`'s `raw_arrows` wiring is compile-checked only (no red test). The "Pixel hosts" Keys paragraph and `accessibility-web.md` already described `handleArrow`; `c-abi.md` §9 now says `prism_tree_key` routes an arrow by it. `arrows_to_control` survives only in changelog history and the design's marked problem statement.
 - **Arrows 4/8 (`01M8Y1HC4`).** A scripted `pumpInput` test: `ESC [ B` on a focused List selects the next row and
   focus stays; the `raw_arrows` plumbing and its Button case landed with 5/8.
 - **Arrows 3/8 (`01M8Y1HC3`).** `PixelSession.Config.arrows_to_control` and its `web_core`/`desktop_core` setters
