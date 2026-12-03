@@ -517,3 +517,5 @@
 {"op":"setState","id":"01M8Y4A1DZDMN9DZ6CD0VSPYAC","state":"done","ts":1796308228028}
 {"op":"appendBody","id":"01M8XYSE6KRJE1WET1073ATNSY","text":"2026-12-03: NOT reproduced in 40 runs x both exes under 4-6x CPU starvation (80 gallery sessions, 40 no-manifest); 0 flat item-17 captures (the 600ms wait in 0c7ce3e/7f9a257 holds). Audited: cross-process TCM_GETITEMW via remote alloc, WM_NOTIFY reads (NMHDR only; TCN_SELCHANGE/UDN_DELTAPOS/NM_CUSTOMDRAW same on v5/v6), pumpUntilClosed, TB_BUTTONSTRUCTSIZE, InitCommonControlsEx. Lead if it recurs: b93a757's onTabSelChange calls RedrawWindow(RDW_UPDATENOW|RDW_ALLCHILDREN) re-entrantly inside the tab control's own WM_KEYDOWN (a synchronous WM_PAINT of the tab mid-comctl32-handler). For a recurrence: WER LocalDumps is HKLM-only (ask the owner) or add a vectored exception handler in the gallery. Closed as not reproducible.","ts":1796310374190}
 {"op":"setState","id":"01M8XYSE6KRJE1WET1073ATNSY","state":"done","ts":1796310374213}
+{"op":"setState","id":"01M8XZMZHYPG25X9EXZD152FA6","state":"done","ts":1796324474445}
+{"op":"setState","id":"01M8XZMZPYGNR9CGP845XT55C7","state":"done","ts":1796324474445}
