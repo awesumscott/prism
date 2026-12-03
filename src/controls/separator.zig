@@ -40,6 +40,13 @@ pub const Separator = struct {
         return .{ .control = .{ .vtable = &vtable, .role = .region } };
     }
 
+    /// The `Separator` a control is, or null for any other kind (the native owner-draw island draws a rule itself, in the OS
+    /// colours, instead of rasterizing this control's cell render onto the cell theme's background).
+    pub fn fromControl(c: *const Control) ?*const Separator {
+        if (c.vtable != &vtable) return null;
+        return @fieldParentPtr("control", c);
+    }
+
     pub fn initOriented(o: Orientation) Separator {
         return .{ .control = .{ .vtable = &vtable, .role = .region }, .orientation = o };
     }

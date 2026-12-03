@@ -1045,6 +1045,8 @@ const MAX_MENU_COMMANDS = 256; // the menu-id table size (command leaves we can 
 const SYNC_TIMER_ID: UINT_PTR = 1; // our reactive-sync tick (Window.startSync installs it)
 const SYNC_TIMER_MS: UINT = 50; // ~20 Hz: cheap, and sync only touches controls flagged dirty
 const COLOR_WINDOW: usize = 5; // window client-area background (white) — standard-control default
+const COLOR_BTNSHADOW: usize = 16; // 3D shadow (the dark edge of an etched rule)
+const COLOR_BTNHIGHLIGHT: usize = 20; // 3D highlight (the lit edge of an etched rule)
 const COLOR_BTNFACE: usize = 15; // 3D face / dialog + panel background — the correct panel default
 const IDC_ARROW: usize = 32512;
 const DEFAULT_GUI_FONT: i32 = 17;
@@ -1063,6 +1065,13 @@ fn makeLong(low: i32, high: i32) LPARAM {
 // DIB-blit fallback (no native widget): `kind` is a `.label` placeholder, it reflows by MoveWindow + InvalidateRect, routes no WM_COMMAND, and `od_data` is its
 // heap `OwnerDrawData` (freed on teardown). For `.numericupdown`, `hwnd` is the buddy EDIT and `buddy_hwnd` the updown spinner (positioned by UDM_SETBUDDY).
 const WidgetEntry = struct {
+    /// Show or hide the entry's windows: its own HWND AND its companion. A NumericUpDown's spinner is a sibling of the buddy EDIT, not
+    /// its child, so hiding the EDIT alone leaves the spinner floating over whichever page is showing.
+    fn showWindows(self: WidgetEntry, cmd: i32) void {
+        _ = ShowWindow(self.hwnd, cmd);
+        if (self.buddy_hwnd) |b| _ = ShowWindow(b, cmd);
+    }
+
     control: *prism.Control,
     hwnd: HWND,
     kind: prism.WidgetKind,
@@ -2624,6 +2633,28 @@ fn scrollHostRangeInfo(content: u16, viewport: u16, pos: u16) SCROLLINFO {
     };
 }
 
+/// An etched rule through the middle of `rc` (already cleared to the window colour): a shadow line with a highlight line beside it,
+/// each `dpi / 96` pixels thick (at least 1), across the width (horizontal) or down the height (vertical).
+fn paintEtchedRule(hdc: HDC, rc: RECT, vertical: bool, dpi: u32) void {
+    const t: i32 = @intCast(@max(1, (dpi + 48) / 96));
+    const sides = [2]struct { color: usize, off: i32 }{ .{ .color = COLOR_BTNSHADOW, .off = -t }, .{ .color = COLOR_BTNHIGHLIGHT, .off = 0 } };
+    for (sides) |s| {
+        const brush = CreateSolidBrush(GetSysColor(@intCast(s.color))) orelse continue;
+        defer _ = DeleteObject(brush);
+        var bar = rc;
+        if (vertical) {
+            const mid = rc.left + @divTrunc(rc.right - rc.left, 2);
+            bar.left = mid + s.off;
+            bar.right = bar.left + t;
+        } else {
+            const mid = rc.top + @divTrunc(rc.bottom - rc.top, 2);
+            bar.top = mid + s.off;
+            bar.bottom = bar.top + t;
+        }
+        _ = FillRect(hdc, &bar, brush);
+    }
+}
+
 /// Paint `control`'s cell render into `hdc` (the child's client DC). Lays the control's subtree out in island
 /// cells sized to the client area (px / cell), renders it into a transient cell Surface, rasterizes to a
 /// top-down 32bpp DIB, and blits. Transient buffers come from `page_allocator` (Windows-only path) and are
@@ -2641,6 +2672,10 @@ fn paintOwnerDraw(hwnd: HWND, hdc: HDC, control: *prism.Control) void {
         _ = DeleteObject(brush);
     }
     if (w_px == 0 or h_px == 0 or @as(usize, w_px) * @as(usize, h_px) > OD_MAX_PX) return;
+
+    // A Separator is a rule, not a cell picture: its cell render would paint the terminal theme's black behind a one-glyph line. Draw the
+    // OS's etched rule on the window colour instead.
+    if (prism.Separator.fromControl(control)) |sep| return paintEtchedRule(hdc, rc, sep.orientation == .vertical, dpiForWindow(hwnd));
 
     const alloc = std.heap.page_allocator;
 
@@ -3926,9 +3961,7 @@ pub const Window = struct {
             self.realize(pg) catch {}; // errors (e.g. InvalidUtf8 in label text) silently skipped — consistent with the normal realize path
             // Hide every HWND created for non-selected pages (the selected page's HWNDs stay visible).
             if (i != sel) {
-                for (self.widgets[n_before..self.n_widgets]) |e| {
-                    _ = ShowWindow(e.hwnd, SW_HIDE);
-                }
+                for (self.widgets[n_before..self.n_widgets]) |e| e.showWindows(SW_HIDE);
             }
         }
         self.realize_tab_page = -1;
@@ -4082,7 +4115,12 @@ pub const Window = struct {
             // For a numericupdown, re-issue UDM_SETBUDDY so the spinner auto-repositions alongside the
             // newly moved EDIT (UDS_ALIGNRIGHT positions it on initial link; a re-link re-positions it).
             if (e.kind == .numericupdown) {
-                if (e.buddy_hwnd) |sp| _ = SendMessageW(sp, UDM_SETBUDDY, @intFromPtr(e.hwnd), 0);
+                if (e.buddy_hwnd) |sp| {
+                    _ = SendMessageW(sp, UDM_SETBUDDY, @intFromPtr(e.hwnd), 0);
+                    // The re-link shows the spinner, whatever page its buddy is on: it follows the buddy's own visibility.
+                    const buddy_shown = (@as(u64, @bitCast(GetWindowLongPtrW(e.hwnd, GWL_STYLE))) & WS_VISIBLE) != 0;
+                    _ = ShowWindow(sp, if (buddy_shown) SW_SHOW else SW_HIDE);
+                }
             }
             // An owner-draw child must re-rasterize at the new size: MoveWindow + the class's CS_HREDRAW|
             // CS_VREDRAW already invalidate it, but force a repaint so the cell grid re-tiles cleanly.
@@ -4809,11 +4847,7 @@ pub const Window = struct {
             _ = SendMessageW(self.hwnd, WM_SETREDRAW, 0, 0);
             for (self.widgets[0..self.n_widgets]) |we| {
                 if (we.tab_page < 0) continue; // non-page widget (the tab strip itself etc.)
-                if (we.tab_page == new_page) {
-                    _ = ShowWindow(we.hwnd, SW_SHOW);
-                } else {
-                    _ = ShowWindow(we.hwnd, SW_HIDE);
-                }
+                we.showWindows(if (we.tab_page == new_page) SW_SHOW else SW_HIDE);
             }
             _ = SendMessageW(self.hwnd, WM_SETREDRAW, 1, 0);
             _ = RedrawWindow(self.hwnd, null, null, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
@@ -6302,6 +6336,50 @@ test "z-order: a realized tab sits BELOW its page widgets, so its WS_CLIPSIBLING
     try testing.expect(verifyAbove(w.hwnd, label_h, tab_h));
 }
 
+fn verifyStyleVisible(h: HWND) bool {
+    return (@as(u64, @bitCast(GetWindowLongPtrW(h, GWL_STYLE))) & WS_VISIBLE) != 0;
+}
+
+test "tab pages: a NumericUpDown's spinner follows its buddy EDIT's page, hidden and shown with it (win32 gallery fault 2, 01M8XW22X)" {
+    var tb = prism.TextBlock.init("page one");
+    var nud = prism.NumericUpDown.init(0, 10, 1, 3);
+    const pages = [_]prism.TabPage{ .{ .title = "One", .content = &tb.control }, .{ .title = "Two", .content = &nud.control } };
+    var tc = prism.TabControl.init(&pages);
+    var w = try Window.open("verify nud page", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tc.control);
+    var tab_h: HWND = null;
+    var edit_h: HWND = null;
+    var spin_h: HWND = null;
+    for (w.widgets[0..w.n_widgets]) |e| switch (e.kind) {
+        .tab => tab_h = e.hwnd,
+        .numericupdown => {
+            edit_h = e.hwnd;
+            spin_h = e.buddy_hwnd;
+        },
+        else => {},
+    };
+    try testing.expect(tab_h != null and edit_h != null and spin_h != null);
+    // Page one is showing: the page-two EDIT is hidden and so must its spinner be.
+    try testing.expect(!verifyStyleVisible(edit_h));
+    try testing.expect(!verifyStyleVisible(spin_h));
+    // A relayout re-links the spinner to its buddy (UDM_SETBUDDY), which must not bring a hidden page's spinner back.
+    w.relayout();
+    try testing.expect(!verifyStyleVisible(spin_h));
+    // Switch to page two: both show. Back to page one: both hide again.
+    _ = SendMessageW(tab_h, TCM_SETCURSEL, 1, 0);
+    w.onTabSelChange(tab_h);
+    try testing.expect(verifyStyleVisible(edit_h));
+    try testing.expect(verifyStyleVisible(spin_h));
+    _ = SendMessageW(tab_h, TCM_SETCURSEL, 0, 0);
+    w.onTabSelChange(tab_h);
+    try testing.expect(!verifyStyleVisible(edit_h));
+    try testing.expect(!verifyStyleVisible(spin_h));
+}
+
 test "TCM_ADJUSTRECT: a presented TabControl's strip and frame are the real tab's display inset, and its page sits inside (01M8X8EN3)" {
     var tb = prism.TextBlock.init("page label");
     const pages = [_]prism.TabPage{.{ .title = "One", .content = &tb.control }};
@@ -7577,6 +7655,60 @@ fn vInkSpan(h: HWND, area: RECT) !?struct { min_x: i32, max_x: i32 } {
     }
     if (max_x < 0) return null;
     return .{ .min_x = min_x, .max_x = max_x };
+}
+
+/// An island's paint (`paintOwnerDraw`, into a memory DC: no dependence on the window being shown), `0x00RRGGBB` per pixel, top-down, `alloc`-owned.
+fn vPrintClient(alloc: std.mem.Allocator, h: HWND, control: *prism.Control, w_out: *i32, h_out: *i32) ![]u32 {
+    var cr: RECT = undefined;
+    _ = GetClientRect(h, &cr);
+    const cw = cr.right - cr.left;
+    const ch = cr.bottom - cr.top;
+    if (cw <= 0 or ch <= 0) return error.EmptyClient;
+    const screen = GetDC(null);
+    defer _ = ReleaseDC(null, screen);
+    const mem = CreateCompatibleDC(screen);
+    defer _ = DeleteDC(mem);
+    var bmi = BITMAPINFO{ .bmiHeader = .{ .biWidth = cw, .biHeight = -ch } };
+    var bits: ?*anyopaque = null;
+    const bmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &bits, null, 0);
+    if (bmp == null or bits == null) return error.NoBitmap;
+    defer _ = DeleteObject(bmp);
+    const old = SelectObject(mem, bmp);
+    defer _ = SelectObject(mem, old);
+    paintOwnerDraw(h, mem, control);
+    const src: [*]const u32 = @ptrCast(@alignCast(bits.?));
+    w_out.* = cw;
+    h_out.* = ch;
+    return alloc.dupe(u32, src[0..@intCast(cw * ch)]);
+}
+
+test "Separator island: its slot is the window colour with a rule drawn across it, not the terminal theme's black (win32 gallery fault 1, 01M8XW22X)" {
+    var sep = prism.Separator.initOriented(.horizontal);
+    var w = try Window.open("verify separator", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&sep.control);
+    const isl = vOwnerDraw(&w) orelse return error.TestUnexpectedResult;
+    var pw: i32 = 0;
+    var ph: i32 = 0;
+    const px = try vPrintClient(testing.allocator, isl.hwnd, isl.control, &pw, &ph);
+    defer testing.allocator.free(px);
+    const face_c = GetSysColor(@intCast(COLOR_BTNFACE)); // 0x00BBGGRR
+    const face: u32 = ((face_c & 0xFF) << 16) | (face_c & 0xFF00) | ((face_c >> 16) & 0xFF);
+    // The slot's own corners are the window colour: the island must not fill its whole slot with the cell theme's background.
+    try testing.expectEqual(face, px[0] & 0xFFFFFF);
+    try testing.expectEqual(face, px[@intCast(pw * ph - 1)] & 0xFFFFFF);
+    // And the rule itself is there: some pixel on the centre row is not the face colour.
+    var ink = false;
+    const mid: usize = @intCast(@divTrunc(ph, 2));
+    for (px[mid * @as(usize, @intCast(pw)) ..][0..@intCast(pw)]) |p| {
+        if (p & 0xFFFFFF != face) ink = true;
+    }
+    try testing.expect(ink);
+    // No pixel of the slot is the cell theme's black.
+    for (px) |p| try testing.expect(p & 0xFFFFFF != 0);
 }
 
 test "StatusBar: the bar draws with the font the layout measured with, and a .fit part holds its text without clipping it (01M8QEP4K item 10)" {

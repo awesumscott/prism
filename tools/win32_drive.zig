@@ -28,6 +28,7 @@ const HWND = *anyopaque;
 const HDC = *anyopaque;
 const BOOL = i32;
 const RECT = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
+const POINT = extern struct { x: i32, y: i32 };
 const WNDENUMPROC = *const fn (?HWND, isize) callconv(.winapi) BOOL;
 
 const STARTUPINFOW = extern struct {
@@ -121,6 +122,7 @@ extern "user32" fn IsWindow(HWND) callconv(.winapi) BOOL;
 extern "user32" fn GetParent(HWND) callconv(.winapi) ?HWND;
 extern "user32" fn GetDlgCtrlID(HWND) callconv(.winapi) i32;
 extern "user32" fn GetWindowRect(HWND, *RECT) callconv(.winapi) BOOL;
+extern "user32" fn ClientToScreen(HWND, *POINT) callconv(.winapi) BOOL;
 extern "user32" fn SendMessageTimeoutW(HWND, u32, usize, isize, u32, u32, *usize) callconv(.winapi) isize;
 extern "user32" fn PostMessageW(HWND, u32, usize, isize) callconv(.winapi) BOOL;
 extern "user32" fn PrintWindow(HWND, HDC, u32) callconv(.winapi) BOOL;
@@ -457,28 +459,48 @@ fn writeFile(alloc: Allocator, path: []const u8, bytes: []const u8) bool {
     return true;
 }
 
+/// A capture kept in memory: RGB rows, and where the window rect sits on the screen (to map child rects into it).
+const Shot = struct {
+    rgb: []const u8,
+    w: u32,
+    h: u32,
+    left: i32,
+    top: i32,
+
+    fn at(self: Shot, x: i32, y: i32) ?[3]u8 {
+        if (x < 0 or y < 0 or x >= @as(i32, @intCast(self.w)) or y >= @as(i32, @intCast(self.h))) return null;
+        const i = (@as(usize, @intCast(y)) * self.w + @as(usize, @intCast(x))) * 3;
+        return self.rgb[i..][0..3].*;
+    }
+};
+
+fn fail(comptime fmt: []const u8, args: anytype) ?Shot {
+    check(false, fmt, args);
+    return null;
+}
+
 /// PrintWindow(PW_RENDERFULLCONTENT) of `hwnd` into `path`. Also asserts the capture is not one flat colour.
-fn capturePng(alloc: Allocator, hwnd: HWND, path: []const u8) void {
+fn capturePng(alloc: Allocator, hwnd: HWND, path: []const u8) ?Shot {
     var r: RECT = undefined;
-    if (GetWindowRect(hwnd, &r) == 0) return check(false, "capture {s}: GetWindowRect failed", .{path});
+    if (GetWindowRect(hwnd, &r) == 0) return fail("capture {s}: GetWindowRect failed", .{path});
     const w: u32 = @intCast(@max(r.right - r.left, 0));
     const h: u32 = @intCast(@max(r.bottom - r.top, 0));
-    if (w == 0 or h == 0) return check(false, "capture {s}: empty window rect {d}x{d}", .{ path, w, h });
-    const wdc = GetWindowDC(hwnd) orelse return check(false, "capture {s}: GetWindowDC failed", .{path});
+    if (w == 0 or h == 0) return fail("capture {s}: empty window rect {d}x{d}", .{ path, w, h });
+    const wdc = GetWindowDC(hwnd) orelse return fail("capture {s}: GetWindowDC failed", .{path});
     defer _ = ReleaseDC(hwnd, wdc);
-    const mem = CreateCompatibleDC(wdc) orelse return check(false, "capture {s}: CreateCompatibleDC failed", .{path});
+    const mem = CreateCompatibleDC(wdc) orelse return fail("capture {s}: CreateCompatibleDC failed", .{path});
     defer _ = DeleteDC(mem);
-    const bmp = CreateCompatibleBitmap(wdc, @intCast(w), @intCast(h)) orelse return check(false, "capture {s}: CreateCompatibleBitmap failed", .{path});
+    const bmp = CreateCompatibleBitmap(wdc, @intCast(w), @intCast(h)) orelse return fail("capture {s}: CreateCompatibleBitmap failed", .{path});
     defer _ = DeleteObject(bmp);
     const old = SelectObject(mem, bmp);
     defer if (old) |o| {
         _ = SelectObject(mem, o);
     };
-    if (PrintWindow(hwnd, mem, PW_RENDERFULLCONTENT) == 0) return check(false, "capture {s}: PrintWindow failed", .{path});
-    const px = alloc.alloc(u8, @as(usize, w) * h * 4) catch return check(false, "capture {s}: out of memory", .{path});
+    if (PrintWindow(hwnd, mem, PW_RENDERFULLCONTENT) == 0) return fail("capture {s}: PrintWindow failed", .{path});
+    const px = alloc.alloc(u8, @as(usize, w) * h * 4) catch return fail("capture {s}: out of memory", .{path});
     var bi: BITMAPINFOHEADER = .{ .width = @intCast(w), .height = -@as(i32, @intCast(h)) };
-    if (GetDIBits(mem, bmp, 0, h, px.ptr, &bi, 0) != @as(i32, @intCast(h))) return check(false, "capture {s}: GetDIBits failed", .{path});
-    const rgb = alloc.alloc(u8, @as(usize, w) * h * 3) catch return check(false, "capture {s}: out of memory", .{path});
+    if (GetDIBits(mem, bmp, 0, h, px.ptr, &bi, 0) != @as(i32, @intCast(h))) return fail("capture {s}: GetDIBits failed", .{path});
+    const rgb = alloc.alloc(u8, @as(usize, w) * h * 3) catch return fail("capture {s}: out of memory", .{path});
     var flat = true;
     var i: usize = 0;
     while (i < @as(usize, w) * h) : (i += 1) {
@@ -487,9 +509,106 @@ fn capturePng(alloc: Allocator, hwnd: HWND, path: []const u8) void {
         rgb[i * 3 + 2] = px[i * 4 + 0];
         if (flat and !std.mem.eql(u8, px[i * 4 ..][0..3], px[0..3])) flat = false;
     }
-    const png = encodePng(alloc, rgb, w, h) catch return check(false, "capture {s}: PNG encode failed", .{path});
-    if (!writeFile(alloc, path, png)) return check(false, "capture {s}: could not write the file", .{path});
+    const png = encodePng(alloc, rgb, w, h) catch return fail("capture {s}: PNG encode failed", .{path});
+    if (!writeFile(alloc, path, png)) return fail("capture {s}: could not write the file", .{path});
     check(!flat, "capture {s} ({d}x{d}, {d} bytes){s}", .{ path, w, h, png.len, if (flat) " is ONE FLAT COLOUR" else "" });
+    return .{ .rgb = rgb, .w = w, .h = h, .left = r.left, .top = r.top };
+}
+
+/// One visible child of the gallery window, as its page shows it: class and the rect in the top-level client's pixels.
+const Child = struct { class: [64]u8, class_len: usize, top_level: bool, l: i32, t: i32, r: i32, b: i32 };
+
+fn visibleChildren(alloc: Allocator, win: HWND) []Child {
+    var list: std.ArrayList(Child) = .empty;
+    var org: POINT = .{ .x = 0, .y = 0 };
+    _ = ClientToScreen(win, &org);
+    for (descendants(alloc, win)) |h| {
+        if (IsWindowVisible(h) == 0) continue;
+        var rc: RECT = undefined;
+        if (GetWindowRect(h, &rc) == 0) continue;
+        var cb: [64]u8 = undefined;
+        const n = classOf(h, &cb).len;
+        list.append(alloc, .{
+            .class = cb,
+            .class_len = n,
+            .top_level = if (GetParent(h)) |p| p == win else false,
+            .l = rc.left - org.x,
+            .t = rc.top - org.y,
+            .r = rc.right - org.x,
+            .b = rc.bottom - org.y,
+        }) catch break;
+    }
+    return list.items;
+}
+
+/// The layout readback of the current page: one line per visible child, saved beside the page's PNG.
+fn layoutText(alloc: Allocator, kids: []const Child) []const u8 {
+    var aw: std.Io.Writer.Allocating = .init(alloc);
+    for (kids) |k| aw.writer.print("{s:<24} ({d},{d})-({d},{d}) {d}x{d}\n", .{ k.class[0..k.class_len], k.l, k.t, k.r, k.b, k.r - k.l, k.b - k.t }) catch break;
+    return aw.written();
+}
+
+const SPINNER = "msctls_updown32";
+
+fn isClass(k: Child, name: []const u8) bool {
+    return std.mem.eql(u8, k.class[0..k.class_len], name);
+}
+
+/// What the page must look like, read back from the live child windows (and the capture): win32 gallery faults 1-3 (01M8XW22X).
+///  - no owner-draw island overlaps another top-level child (the Repl against the caption above it; controls nested in a group box,
+///    a scroll host or a tab strip overlap their container by design, so only an island's slot is held to this);
+///  - a visible spinner has an EDIT beside it that it is aligned with (a spinner left showing from another page floats alone);
+///  - a one-row owner-draw island (a Separator rule) shows the window colour at its corner, not the cell theme's black.
+fn checkPageLayout(tag: []const u8, page: []const u8, kids: []const Child, shot: ?Shot, win: HWND) void {
+    var overlaps: usize = 0;
+    var first: [2]usize = .{ 0, 0 };
+    for (kids, 0..) |a, i| {
+        if (!a.top_level or isClass(a, "SysTabControl32") or isClass(a, SPINNER)) continue;
+        for (kids[i + 1 ..], i + 1..) |b, j| {
+            if (!b.top_level or isClass(b, "SysTabControl32") or isClass(b, SPINNER) or !(isClass(a, "PrismOwnerDraw") or isClass(b, "PrismOwnerDraw"))) continue;
+            if (a.l < b.r and b.l < a.r and a.t < b.b and b.t < a.b) {
+                if (overlaps == 0) first = .{ i, j };
+                overlaps += 1;
+            }
+        }
+    }
+    if (overlaps == 0) {
+        check(true, "{s}: page '{s}': no owner-draw island overlaps a sibling", .{ tag, page });
+    } else {
+        const a = kids[first[0]];
+        const b = kids[first[1]];
+        check(false, "{s}: page '{s}': {d} overlapping child pair(s), first {s} ({d},{d})-({d},{d}) over {s} ({d},{d})-({d},{d})", .{ tag, page, overlaps, a.class[0..a.class_len], a.l, a.t, a.r, a.b, b.class[0..b.class_len], b.l, b.t, b.r, b.b });
+    }
+
+    var stray: usize = 0;
+    for (kids) |k| {
+        if (!isClass(k, SPINNER)) continue;
+        var has_buddy = false;
+        for (kids) |e| {
+            if (isClass(e, "Edit") and e.l < k.r and k.l < e.r and e.t < k.b and k.t < e.b) has_buddy = true;
+        }
+        if (!has_buddy) stray += 1;
+    }
+    check(stray == 0, "{s}: page '{s}': {d} spinner(s) showing without their EDIT beside them", .{ tag, page, stray });
+
+    const sh = shot orelse return;
+    var org: POINT = .{ .x = 0, .y = 0 };
+    _ = ClientToScreen(win, &org);
+    // The scene pages (Text, Values, Cntnrs ...) carry cell composites that are black by design; the rules live on Basic and the Win32 pages.
+    if (!std.mem.eql(u8, page, "Basic") and !std.mem.startsWith(u8, page, "W32 ")) return;
+    var rules: usize = 0;
+    var black: usize = 0;
+    for (kids) |k| {
+        // A rule is a full-width, one-row island (the Separators); other short composites (a Badge, a Tag) are cell pictures by design.
+        if (!isClass(k, "PrismOwnerDraw") or k.b - k.t > 64 or k.r - k.l < 20 * (k.b - k.t)) continue;
+        rules += 1;
+        const px = sh.at(org.x - sh.left + k.l + 2, org.y - sh.top + k.t + 2) orelse continue;
+        if (px[0] < 32 and px[1] < 32 and px[2] < 32) {
+            black += 1;
+            out("     black rule island ({d},{d})-({d},{d})\n", .{ k.l, k.t, k.r, k.b });
+        }
+    }
+    if (rules > 0) check(black == 0, "{s}: page '{s}': {d} of {d} one-row islands (rules) are black at their corner", .{ tag, page, black, rules });
 }
 
 // ── the gallery's event log ──────────────────────────────────────────────────────────────────────────
@@ -585,7 +704,7 @@ fn item17(alloc: Allocator, p: *const Proc, win: HWND, tag: []const u8, dir: []c
         out("     {s} list rect ({d},{d})-({d},{d}) {d}x{d}; combo {d} wide; row height {d}\n", .{ tag, lr.left, lr.top, lr.right, lr.bottom, lw, lh, cw, item_h });
         check(item_h > 0 and lh >= @as(i32, @intCast(item_h)) * 4, "{s} item 17: the list is tall enough for its 4 rows ({d} >= 4 x {d})", .{ tag, lh, item_h });
         check(lw >= cw - @divTrunc(cw, 10), "{s} item 17: the list is as wide as the combo ({d} >= {d})", .{ tag, lw, cw });
-        capturePng(alloc, l, outPath(alloc, dir, "{s}-17-dropdown-list.png", .{tag}));
+        _ = capturePng(alloc, l, outPath(alloc, dir, "{s}-17-dropdown-list.png", .{tag}));
     }
     _ = send(cb, CB_SHOWDROPDOWN, 0, 0);
     Sleep(200);
@@ -650,7 +769,10 @@ fn driveGallery(alloc: Allocator, tag: []const u8, exe: []const u8, dir: []const
         const vis = visibleSet(alloc, win);
         check(vis.n > 3 and vis.sig != prev_sig, "{s}: page {d} '{s}' is showing: {d} visible child windows, a different set from the previous page", .{ tag, i, t, vis.n });
         prev_sig = vis.sig;
-        capturePng(alloc, win, outPath(alloc, dir, "{s}-{d:0>2}-{s}.png", .{ tag, i, slug(alloc, t) }));
+        const shot = capturePng(alloc, win, outPath(alloc, dir, "{s}-{d:0>2}-{s}.png", .{ tag, i, slug(alloc, t) }));
+        const kids = visibleChildren(alloc, win);
+        checkPageLayout(tag, t, kids, shot, win);
+        _ = writeFile(alloc, outPath(alloc, dir, "{s}-{d:0>2}-{s}-layout.txt", .{ tag, i, slug(alloc, t) }), layoutText(alloc, kids));
         if (std.mem.eql(u8, t, "W32 Cursor")) cursor_page = i;
     }
     check(p.exitCode() == null, "{s}: still alive after the page walk", .{tag});
@@ -688,7 +810,7 @@ fn driveTrkGui(alloc: Allocator, exe: []const u8, args: []const u8, cwd: ?[]cons
     const t = table orelse return check(false, "trk-gui item 19: no SysListView32 with rows within 10 s", .{});
     const rows = send(t, LVM_GETITEMCOUNT, 0, 0) orelse 0;
     check(rows > 1, "trk-gui item 19: the table holds {d} rows", .{rows});
-    capturePng(alloc, win, outPath(alloc, dir, "trkgui-00-table.png", .{}));
+    _ = capturePng(alloc, win, outPath(alloc, dir, "trkgui-00-table.png", .{}));
 
     // Drive the table with key messages (posted, so no focus is needed): down, page, end, home, down.
     const keys = [_]usize{ VK_DOWN, VK_DOWN, VK_DOWN, VK_NEXT, VK_END, VK_HOME, VK_DOWN };
@@ -704,14 +826,14 @@ fn driveTrkGui(alloc: Allocator, exe: []const u8, args: []const u8, cwd: ?[]cons
     const sel1 = send(t, LVM_GETNEXTITEM, @bitCast(@as(isize, -1)), 2) orelse -1;
     check(alive and p.exitCode() == null, "trk-gui item 19: alive after {d} key messages into the table (selection {d} -> {d})", .{ keys.len, sel0, sel1 });
     check(sel1 >= 0, "trk-gui item 19: the table has a selection after the walk ({d})", .{sel1});
-    capturePng(alloc, win, outPath(alloc, dir, "trkgui-01-after-keys.png", .{}));
+    _ = capturePng(alloc, win, outPath(alloc, dir, "trkgui-01-after-keys.png", .{}));
 
     // The arc tree tab, then back: the other native widget set of the same window.
     if (findTabs(alloc, &p, win)) |tabs| {
         for ([_]usize{ 1, 0 }) |i| {
             if (i >= tabs.titles.len) continue;
             if (selectPage(tabs, i)) {
-                capturePng(alloc, win, outPath(alloc, dir, "trkgui-02-tab{d}.png", .{i}));
+                _ = capturePng(alloc, win, outPath(alloc, dir, "trkgui-02-tab{d}.png", .{i}));
             } else check(false, "trk-gui item 19: tab {d} did not select", .{i});
         }
         check(p.exitCode() == null, "trk-gui item 19: alive after switching tabs", .{});
