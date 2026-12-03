@@ -24,8 +24,6 @@ const pointer = @import("../input/pointer.zig");
 const LayoutContext = @import("layout.zig").LayoutContext;
 const Theme = @import("theme.zig").Theme;
 
-/// See `Control.VTable.content_view`. `dx`/`dy` may be negative (a scrolled child is shown above and left of
-/// where it was arranged).
 /// A request for the context menu of what the user pointed at or has focused (`Control.on_context_request`).
 /// `x`, `y` are a point in the root's layout space, shown geometry applied, that an overlay push takes
 /// unchanged. `hit` is the deepest control under the point for a pointer, null for the keyboard.
@@ -37,6 +35,8 @@ pub const ContextRequest = struct {
     hit: ?*Control = null,
 };
 
+/// See `Control.VTable.content_view`. `dx`/`dy` may be negative (a scrolled child is shown above and left of
+/// where it was arranged).
 pub const ContentView = struct { dx: i32, dy: i32, clip: Rect };
 
 // ── the capability-shaped semantic face (data; the consuming functions live in semantic/) ────────────
