@@ -45,7 +45,7 @@ pub fn main() !void {
     // ── Structural assertion: "API key" bytes must not appear in the capless transcript ────────────
     // This mirrors the load-bearing unit test, as a runtime demonstration.
     const arena_capless = capless.names.buf[0..capless.names.len];
-    const leaked = std.mem.indexOf(u8, arena_capless, "API key") != null;
+    const leaked = std.mem.find(u8, arena_capless, "API key") != null;
     if (leaked) {
         std.debug.print("ERROR: 'API key' bytes found in capless name arena — redaction FAILED\n", .{});
         std.process.exit(1);

@@ -16,7 +16,7 @@ const builtin = @import("builtin");
 const prism = @import("prism");
 const app_module = @import("prism_app");
 
-const is_wasm = builtin.cpu.arch.isWasm();
+const is_wasm = builtin.target.cpu.arch.isWasm();
 const web = if (is_wasm) @import("prism_web") else void;
 
 // A wasm program has no stderr: its log and panic go to the page.
@@ -57,7 +57,7 @@ const row_n = 10;
 var app: *App = undefined;
 
 fn showHeld(a: *App) void {
-    const msg = std.fmt.bufPrint(&a.held_buf, "keys held: {d}  clicks: {d}  paused: {d}  slider: {d}  scroll: {d}", .{ a.held_n, a.clicks, @intFromBool(a.paused), a.slider_val, a.scroll_y }) catch "keys held";
+    const msg = std.mem.print(&a.held_buf, "keys held: {d}  clicks: {d}  paused: {d}  slider: {d}  scroll: {d}", .{ a.held_n, a.clicks, @intFromBool(a.paused), a.slider_val, a.scroll_y }) catch "keys held";
     a.held_sig.set(msg);
     a.held_text.control.name = msg; // the semantic face names the counters too, so a page-side reader sees them
 }
@@ -139,7 +139,7 @@ fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
     a.slider.on_change = onSlide;
     a.slider.control.ctx = a;
     for (&a.rows, 0..) |*r, i| {
-        const name = std.fmt.bufPrint(&a.row_names[i], "row {d}", .{i}) catch "row";
+        const name = std.mem.print(&a.row_names[i], "row {d}", .{i}) catch "row";
         r.* = prism.TextBlock.init(name);
         r.control.role = .label; // the semantic face names what a reader is to hear
         r.control.name = name;

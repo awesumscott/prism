@@ -67,7 +67,7 @@ fn rowsContain(t: ?*PrismTree, h: u16, needle: []const u8) bool {
             total += row_len;
         }
     }
-    return std.mem.indexOf(u8, buf[0..total], needle) != null;
+    return std.mem.find(u8, buf[0..total], needle) != null;
 }
 
 test "cabi: layout renders a Border(StackPanel(TextBlock bound to signal, Button)) tree" {
@@ -1216,7 +1216,7 @@ test "cabi: console scroll_up/scroll_down return PRISM_OK and don't crash" {
     const con = generated.prism_console_new(t).?;
     for (0..5) |i| {
         var buf: [8]u8 = undefined;
-        const s = std.fmt.bufPrint(&buf, "L{d}", .{i}) catch unreachable;
+        const s = std.mem.print(&buf, "L{d}", .{i}) catch unreachable;
         try testing.expectEqual(PRISM_OK, generated.prism_console_appendline(con, s.ptr, s.len));
     }
     try testing.expectEqual(PRISM_OK, generated.prism_console_scroll_up(con, 2));
@@ -1319,8 +1319,8 @@ test "cabi: radiobutton group selection swaps the rendered mark through a shared
     var row1_len: usize = 0;
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_row_text(t, 0, &row0, row0.len, &row0_len));
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_row_text(t, 1, &row1, row1.len, &row1_len));
-    try testing.expect(std.mem.indexOf(u8, row0[0..row0_len], "\xE2\x80\xA2") != null); // Alpha (index 0) selected
-    try testing.expect(std.mem.indexOf(u8, row1[0..row1_len], "\xE2\x80\xA2") == null);
+    try testing.expect(std.mem.find(u8, row0[0..row0_len], "\xE2\x80\xA2") != null); // Alpha (index 0) selected
+    try testing.expect(std.mem.find(u8, row1[0..row1_len], "\xE2\x80\xA2") == null);
 
     // Select Beta (index 1) through the SHARED signal -- both radios must swap (bindGroup subscribed both).
     try testing.expectEqual(PRISM_OK, cabi.prism_signal_u32_set(group, 1));
@@ -1329,8 +1329,8 @@ test "cabi: radiobutton group selection swaps the rendered mark through a shared
     try testing.expectEqual(@as(u8, 1), painted);
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_row_text(t, 0, &row0, row0.len, &row0_len));
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_row_text(t, 1, &row1, row1.len, &row1_len));
-    try testing.expect(std.mem.indexOf(u8, row0[0..row0_len], "\xE2\x80\xA2") == null);
-    try testing.expect(std.mem.indexOf(u8, row1[0..row1_len], "\xE2\x80\xA2") != null); // Beta now selected
+    try testing.expect(std.mem.find(u8, row0[0..row0_len], "\xE2\x80\xA2") == null);
+    try testing.expect(std.mem.find(u8, row1[0..row1_len], "\xE2\x80\xA2") != null); // Beta now selected
 }
 
 var g_radio_hits: u32 = 0;
@@ -1983,10 +1983,10 @@ test "TreeView: built from a flattened pre-order+depth desc renders the expected
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, h, 20, 10));
     var row0: [64]u8 = undefined;
     const r0len = readRow(t, 0, &row0);
-    try testing.expect(std.mem.indexOf(u8, row0[0..r0len], "src") != null);
+    try testing.expect(std.mem.find(u8, row0[0..r0len], "src") != null);
     var row1: [64]u8 = undefined;
     const r1len = readRow(t, 1, &row1);
-    try testing.expect(std.mem.indexOf(u8, row1[0..r1len], "a") != null);
+    try testing.expect(std.mem.find(u8, row1[0..r1len], "a") != null);
 }
 
 test "TreeView: prism_treeview_key drives real expand/collapse + cursor nav through the control's own on_key" {
@@ -2637,7 +2637,7 @@ test "prism_tree_semantic projects tree.overlay: an open menu and its cascade fl
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_semantic(t, btn, null, 0, &buf, buf.len, &len));
     s = try scan(buf[0..len]);
     try testing.expectEqual(@as(usize, 0), s.layers);
-    try testing.expect(std.mem.indexOf(u8, buf[0..len], "Open") == null);
+    try testing.expect(std.mem.find(u8, buf[0..len], "Open") == null);
     const held = [_]u16{9};
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_semantic(t, btn, &held, held.len, &buf, buf.len, &len));
     s = try scan(buf[0..len]);
@@ -3026,7 +3026,7 @@ test "Repl popup: a generic prism_tree_overlay_pop is a complete close -- the ne
 /// Parse `#define <name> <digits>u` out of the committed header text.
 fn headerDefine(header: []const u8, comptime name: []const u8) !u32 {
     const key = "#define " ++ name ++ " ";
-    const at = std.mem.indexOf(u8, header, key) orelse return error.MissingDefine;
+    const at = std.mem.find(u8, header, key) orelse return error.MissingDefine;
     var p = at + key.len;
     while (p < header.len and header[p] == ' ') p += 1;
     const start = p;
@@ -3047,7 +3047,7 @@ test "cabi: include/prism_c.h's PRISM_ABI_MAJOR/MINOR agree with prism_abi_versi
 /// Parse `public const uint AbiMajor = <digits>u;` out of the C# binding's hand-written NativeMethods.cs.
 fn csAbiMajor(src: []const u8) !u32 {
     const key = "public const uint AbiMajor = ";
-    const at = std.mem.indexOf(u8, src, key) orelse return error.MissingConst;
+    const at = std.mem.find(u8, src, key) orelse return error.MissingConst;
     var p = at + key.len;
     const start = p;
     while (p < src.len and std.ascii.isDigit(src[p])) p += 1;
@@ -3081,7 +3081,7 @@ test "cabi: prism_abi_stamp is the marker the NuGet pack step reads out of the n
     const prefix = "PRISM_ABI_STAMP=";
     try testing.expect(std.mem.startsWith(u8, s, prefix));
     const rest = s[prefix.len..];
-    const dot = std.mem.indexOfScalar(u8, rest, '.') orelse return error.MalformedStamp;
+    const dot = std.mem.findScalar(u8, rest, '.') orelse return error.MalformedStamp;
     try testing.expectEqual(cabi.PRISM_ABI_MAJOR, try std.fmt.parseInt(u32, rest[0..dot], 10));
     try testing.expectEqual(cabi.PRISM_ABI_MINOR, try std.fmt.parseInt(u32, rest[dot + 1 ..], 10));
     // The paired positive for the pack step's search: the marker is a PREFIXED key, so a binary carrying
@@ -3090,7 +3090,7 @@ test "cabi: prism_abi_stamp is the marker the NuGet pack step reads out of the n
     // still parses, and parses to 3.
     const other = "PRISM_ABI_STAMP=3.7";
     const orest = other[prefix.len..];
-    const odot = std.mem.indexOfScalar(u8, orest, '.').?;
+    const odot = std.mem.findScalar(u8, orest, '.').?;
     try testing.expectEqual(@as(u32, 3), try std.fmt.parseInt(u32, orest[0..odot], 10));
     try testing.expectEqual(@as(u32, 7), try std.fmt.parseInt(u32, orest[odot + 1 ..], 10));
 }
@@ -4442,7 +4442,7 @@ test "cabi: PrismPixelOptions' layout is the one prism_c.h documents" {
     // The header's own `sizeof(PrismPixelOptions) == 72` claim, read out of the committed header rather
     // than restated here (the same embed the ABI-version agreement test reads).
     const header = @embedFile("prism_c_h");
-    try testing.expect(std.mem.indexOf(u8, header, "its sizeof, 72) is the same on 32- and 64-bit targets") != null);
+    try testing.expect(std.mem.find(u8, header, "its sizeof, 72) is the same on 32- and 64-bit targets") != null);
     try testing.expectEqual(@as(u32, prism.pixel_surface.max_font_scale), try headerDefine(header, "PRISM_MAX_FONT_SCALE"));
 }
 

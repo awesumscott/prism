@@ -81,7 +81,7 @@ pub const GalleryVM = struct {
     }
 
     fn refreshCount(self: *GalleryVM) void {
-        const t = std.fmt.bufPrint(&self.count_buf[self.count_bi], "counter: {d}", .{self.count}) catch "counter";
+        const t = std.mem.print(&self.count_buf[self.count_bi], "counter: {d}", .{self.count}) catch "counter";
         self.count_sig.set(t);
         self.count_bi ^= 1;
     }
@@ -108,14 +108,14 @@ pub const GalleryVM = struct {
         self.radio_sel = idx;
         const labels = [_][]const u8{ "Left", "Centre", "Right" };
         const lbl = if (idx < labels.len) labels[idx] else "?";
-        const t = std.fmt.bufPrint(&self.radio_label_buf[self.radio_label_bi], "align: {s}", .{lbl}) catch "align";
+        const t = std.mem.print(&self.radio_label_buf[self.radio_label_bi], "align: {s}", .{lbl}) catch "align";
         self.radio_label_sig.set(t);
         self.radio_label_bi ^= 1;
     }
 
     pub fn setCombo(self: *GalleryVM, idx: usize, items: []const []const u8) void {
         const lbl = if (idx < items.len) items[idx] else "?";
-        const t = std.fmt.bufPrint(&self.combo_label_buf[self.combo_label_bi], "fruit: {s}", .{lbl}) catch "fruit";
+        const t = std.mem.print(&self.combo_label_buf[self.combo_label_bi], "fruit: {s}", .{lbl}) catch "fruit";
         self.combo_label_sig.set(t);
         self.combo_label_bi ^= 1;
     }
