@@ -4844,10 +4844,18 @@ pub const Window = struct {
         if (has_cache) {
             // Show/hide pass: hide all entries NOT on new_page, show all on new_page.
             // Suppress painting across the whole show/hide batch so the window updates atomically.
+            // Two phases: hide the old page and let the tab body repaint where it stood BEFORE the new page is shown. A group box
+            // paints only its frame and caption and the parent's clip excludes its rect, so whatever sat under it when it appeared
+            // (the old page's list rows) would stay on screen inside it.
             _ = SendMessageW(self.hwnd, WM_SETREDRAW, 0, 0);
             for (self.widgets[0..self.n_widgets]) |we| {
-                if (we.tab_page < 0) continue; // non-page widget (the tab strip itself etc.)
-                we.showWindows(if (we.tab_page == new_page) SW_SHOW else SW_HIDE);
+                if (we.tab_page >= 0 and we.tab_page != new_page) we.showWindows(SW_HIDE);
+            }
+            _ = SendMessageW(self.hwnd, WM_SETREDRAW, 1, 0);
+            _ = RedrawWindow(self.hwnd, null, null, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+            _ = SendMessageW(self.hwnd, WM_SETREDRAW, 0, 0);
+            for (self.widgets[0..self.n_widgets]) |we| {
+                if (we.tab_page == new_page) we.showWindows(SW_SHOW);
             }
             _ = SendMessageW(self.hwnd, WM_SETREDRAW, 1, 0);
             _ = RedrawWindow(self.hwnd, null, null, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
