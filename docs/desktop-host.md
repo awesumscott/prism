@@ -1,6 +1,6 @@
 # prism desktop window host — a pixel window over a wgz shell
 
-`[candidate]` — promotes to `[built]` when `web_demo` runs in a desktop window on Windows through the wgz shell. The core (`backends/desktop_core.zig`, 01M8XMCPK) is built and host-tested, and the build wiring (`-Ddesktop=wgz`, lazy `../wgz`, `prism_desktop`) is in; the shell is not.
+`[candidate]` — promotes to `[built]` when `web_demo` runs in a desktop window on Windows through the wgz shell. The core (`backends/desktop_core.zig`, 01M8XMCPK) is built and host-tested, the build wiring (`-Ddesktop=wgz`, lazy `../wgz`, `prism_desktop`) is in, and so are the wgz adapters (`backends/desktop_wgz.zig`, 01M8XMCPM: keys, mods, pointer, wheel, metrics); the shell is not.
 A Projection 2 pixel host over `PixelSession` (`rendering-projections.md` "Pixel hosts"), not native widgets
 (Projection 3, §3 there). The shell was ruled 2026-12-01 (01M8QSBZJ): wgz, the ecosystem's GPU and
 platform-window layer, and no per-OS window code in prism. Windows first; Linux and macOS follow wgz's windows.
@@ -110,8 +110,8 @@ called `runApp`.**
    nothing here prevents and nothing here designs.
 
 10. **Two vocabularies, one adapter.** prism's `Key`, `Mods` and pointer types stay prism's; wgz's stay wgz's.
-    `desktop_wgz.zig` maps wgz's `Key` to prism's by tag name at comptime, with a test that every prism key
-    has a source, so neither table can drift from the other unnoticed and no third list exists. `Key` gains
+    `desktop_wgz.zig` maps wgz's `Key` to prism's by tag name at comptime, with a comptime check and a test that every prism key
+    has a source (the one exception, `intl_ro`, which wgz has no key for, is named), so neither table can drift from the other unnoticed and no third list exists. `Key` gains
     `context_menu` (appended). The library cannot import wgz (the purity rule, wasm, Enix), and both ordinal
     orders are other ABIs' contracts, so a shared enum would have to be a third package every prism build
     depends on. What the ruling removes is the third copy of the platform decoders: the desktop host has none.
@@ -173,7 +173,7 @@ called `runApp`.**
 - The frame is tick, quit check, gate, raster, present, in that order; a present happens only for a painted
   frame or one the surface is owed, and an owed one repaints nothing.
 - Text enters once: as committed scalars while a text control is focused, as translated keys otherwise.
-- prism's `Key` and wgz's name the same keys by the same names; the mapping is derived, never listed.
+- prism's `Key` and wgz's name the same keys by the same names; the mapping is derived, never listed (`intl_ro`, which wgz lacks, is the one named exception).
 
 **What each tier can prove.**
 - *Host tests, core against a recording fake `Shell`* (every platform, no dependency). A first frame presents
@@ -185,8 +185,10 @@ called `runApp`.**
   the next frame `quit`. With no `on_tick` an idle frame answers idle, with one it answers poll. Focus loss
   after a `down` delivers one `up`. A button change reported as a move becomes that button's edge. Sabotages:
   present unconditionally; translate while text is focused; skip the release.
-- *The adapter, at comptime and in a host test.* Every prism `Key` has a wgz key of the same name; a wgz key
-  prism lacks maps to nothing.
+- *The adapter, at comptime and in a host test.* Every prism `Key` has a wgz key of the same name (except the named `intl_ro`,
+  which wgz does not have, so nothing maps to it); a wgz key prism lacks maps to nothing. One test per adapter
+  function (key, mods, key event, the first-contact filter, a button change as a move, the wheel, metrics),
+  run by `zig build test -Ddesktop=wgz` and by a gate leg that skips when `../wgz` does not exist.
 - *The shell, on Windows from WSL* (`zig build desktop-verify`: a cross-built test exe run through interop, as
   `build-win32-verify` and wgz's `test-windows` are). Key, character and mouse messages posted to the child
   HWND reach the session (posted, not `SendInput`: a process started through interop does not get the

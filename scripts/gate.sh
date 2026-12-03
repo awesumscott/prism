@@ -1,7 +1,8 @@
 #!/bin/sh
 # gate.sh -- prism's gate: the host unit tests (cabi-check included), the x86_64-windows-gnu cross-build, the
 # wasm32-freestanding library check, the browser host build (web_demo for both wasm targets + the prism_web
-# compile-fail probes), the browser host's page half (the Node harness over both built wasm tags; needs `node`),
+# compile-fail probes), the browser host's page half (the Node harness over both built wasm tags; needs `node`), the desktop host's wgz adapters
+# (`zig build test -Ddesktop=wgz`; SKIP when ../wgz does not exist),
 # the doc citation check and a zig fmt --check over the formatted tree, each leg a PASS/FAIL line; exit 0 only when every leg passes.
 # Caches are Zig's defaults unless ZIG_LOCAL_CACHE_DIR / ZIG_GLOBAL_CACHE_DIR are set by the caller.
 set -u
@@ -73,6 +74,27 @@ else
     echo "FAIL gate web-test: zig build web-test exit $rc (or no TAP plan line / a not ok)"
     cat "$LOGDIR/webtest.log"
     fail=$((fail + 1))
+fi
+
+# The desktop host's wgz adapters (desktop_wgz.zig, docs/desktop-host.md) build only under -Ddesktop=wgz, which needs
+# the sibling ../wgz checkout (the path build.zig.zon's lazy dependency names, resolved from this checkout). No
+# checkout is not a failure: the leg SKIPs and the default build is unaffected.
+if [ -d "$ROOT/../wgz" ]; then
+    "$ZIG" build test -Ddesktop=wgz -Dtest-rerun --summary all >"$LOGDIR/desktop.log" 2>&1
+    rc=$?
+    count=$(grep -Eo '[0-9]+/[0-9]+ tests passed' "$LOGDIR/desktop.log" | tail -n 1)
+    passed=${count%%/*}
+    total=$(echo "$count" | sed -E 's|[0-9]+/([0-9]+) .*|\1|')
+    if [ "$rc" -eq 0 ] && [ -n "$count" ] && [ "$passed" = "$total" ] && [ "$passed" -gt 0 ]; then
+        echo "PASS gate desktop: $count (zig build test -Ddesktop=wgz, the wgz adapters included)"
+        pass=$((pass + 1))
+    else
+        echo "FAIL gate desktop: zig build test -Ddesktop=wgz exit $rc, count ${count:-none}"
+        cat "$LOGDIR/desktop.log"
+        fail=$((fail + 1))
+    fi
+else
+    echo "SKIP gate desktop: no ../wgz checkout beside this one (zig build test -Ddesktop=wgz not run)"
 fi
 
 sh "$ROOT/scripts/doc-cite-check.sh" >"$LOGDIR/cite.log" 2>&1

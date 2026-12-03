@@ -115,12 +115,27 @@ pub fn build(b: *std.Build) !void {
         .optimize = optimize,
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
+    var desktop_wgz_mod: ?*std.Build.Module = null;
     if (desktop_wgz) {
         const wgz_dep = if (gpu_impl) |impl|
             b.lazyDependency("wgz", .{ .target = target, .optimize = optimize, .@"gpu-impl" = impl })
         else
             b.lazyDependency("wgz", .{ .target = target, .optimize = optimize });
-        if (wgz_dep) |d| prism_desktop.addImport("wgz", d.module("wgz"));
+        if (wgz_dep) |d| {
+            prism_desktop.addImport("wgz", d.module("wgz"));
+            // The adapters from wgz's events to the core's `ShellEvent`s (`desktop_wgz.zig`), tested here and later
+            // imported by the shell; pure functions, so it is a test target before it is anything else.
+            desktop_wgz_mod = b.createModule(.{
+                .root_source_file = b.path("src/backends/desktop_wgz.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{
+                    .{ .name = "prism", .module = prism },
+                    .{ .name = "prism_desktop", .module = prism_desktop },
+                    .{ .name = "wgz", .module = d.module("wgz") },
+                },
+            });
+        }
     }
     const build_options = desktopOptions(b, desktop_wgz);
     const app_imports_all = std.mem.concat(b.allocator, std.Build.Module.Import, &.{
@@ -609,6 +624,10 @@ pub fn build(b: *std.Build) !void {
     });
     const desktop_core_unit = b.addTest(.{ .root_module = desktop_core_mod, .filters = test_filters });
     test_step.dependOn(testRun(b, desktop_core_unit, test_rerun));
+    if (desktop_wgz_mod) |m| {
+        const desktop_wgz_unit = b.addTest(.{ .root_module = m, .filters = test_filters });
+        test_step.dependOn(testRun(b, desktop_wgz_unit, test_rerun));
+    }
 
     // The C ABI's host-unit tests (cabi.zig calls its own `export fn`s directly as Zig functions over a
     // `std.testing.allocator`-backed tree — a leak fails the test).
