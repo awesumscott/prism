@@ -599,9 +599,11 @@ fn checkPageLayout(tag: []const u8, page: []const u8, kids: []const Child, shot:
     var body: ?[3]u8 = null;
     for (kids) |k| {
         if (!isClass(k, "SysTabControl32")) continue;
-        const px = sh.at(org.x - sh.left + k.l + 10, org.y - sh.top + k.b - 10) orelse break;
-        body = px;
+        body = sh.at(org.x - sh.left + k.l + 10, org.y - sh.top + k.b - 10);
+        break;
     }
+    // A missing sample must not switch the check off unnoticed: no tab control, or its corner outside the capture, is a failure.
+    if (body == null) check(false, "{s}: page '{s}': could not sample the tab body colour (no SysTabControl32 child, or its corner is outside the capture)", .{ tag, page });
     if (body) |want| {
         var boxes: usize = 0;
         var stale: usize = 0;
@@ -615,6 +617,8 @@ fn checkPageLayout(tag: []const u8, page: []const u8, kids: []const Child, shot:
                 out("     group box ({d},{d})-({d},{d}) corner is {d},{d},{d}, the tab body is {d},{d},{d}\n", .{ k.l, k.t, k.r, k.b, px[0], px[1], px[2], want[0], want[1], want[2] });
             }
         }
+        // The gallery's Cntnrs page carries the Alignment group box; finding none there means the layout moved, not that the check is moot.
+        if (boxes == 0 and std.mem.eql(u8, page, "Cntnrs")) check(false, "{s}: page '{s}': could not locate a group box (a top-level Button >= 400x60) to check", .{ tag, page });
         if (boxes > 0) check(stale == 0, "{s}: page '{s}': {d} of {d} group boxes show another page's pixels inside", .{ tag, page, stale, boxes });
     }
     // The scene pages (Text, Values, Cntnrs ...) carry cell composites that are black by design; the rules live on Basic and the Win32 pages.
