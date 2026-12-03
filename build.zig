@@ -308,10 +308,14 @@ pub fn build(b: *std.Build) !void {
     // OR'd substring match) — a plain `zig build test` (no filter) runs everything, unchanged.
     const test_filter = b.option([]const u8, "test-filter", "Filter test names by substring (all test binaries)");
     const test_filters: []const []const u8 = if (test_filter) |f| &.{f} else &.{};
+    // 0.17 caches a passed test run: with no input change, `zig build test` executes nothing and its summary carries
+    // no test count. `-Dtest-rerun` re-executes every test binary (nothing recompiles: the option reaches no module),
+    // so the summary always reports the full "N/N tests passed" (scripts/gate.sh's host leg).
+    const test_rerun = b.option(bool, "test-rerun", "Re-execute every test binary even when its passed run is cached (the count is always reported)") orelse false;
 
     const test_step = b.step("test", "Run prism unit tests");
     const unit = b.addTest(.{ .root_module = prism, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(unit).step);
+    test_step.dependOn(testRun(b, unit, test_rerun));
     // Inviolability probe for `Image.bindPixels`: the two misuses must FAIL to compile with the named
     // text (`expect_errors`), the right-sized form must compile. Compiler diagnostics, never `nm`.
     const probe_step = b.step("probe-image-bind", "Image.bindPixels compile-fail probes (mis-sized buffer, zero extent) + positive probe");
@@ -364,7 +368,7 @@ pub fn build(b: *std.Build) !void {
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
     const win32_theme_unit = b.addTest(.{ .root_module = win32_theme_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_theme_unit).step);
+    test_step.dependOn(testRun(b, win32_theme_unit, test_rerun));
     // The platform-free win32 Tooltip TTM_*/TOOLINFOW helpers (tracker 01KXK2Q75). Same extraction
     // reason as win32_theme above; no `prism` import needed (pure struct/constant logic only).
     const win32_tooltip_mod = b.createModule(.{
@@ -373,7 +377,7 @@ pub fn build(b: *std.Build) !void {
         .optimize = optimize,
     });
     const win32_tooltip_unit = b.addTest(.{ .root_module = win32_tooltip_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_tooltip_unit).step);
+    test_step.dependOn(testRun(b, win32_tooltip_unit, test_rerun));
     // The native projection's coordinate spaces (host px / island px / island cells) + the click and
     // owner-draw island layout math (01M28TC8H). Same extraction reason as win32_theme above.
     const win32_coords_mod = b.createModule(.{
@@ -383,7 +387,7 @@ pub fn build(b: *std.Build) !void {
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
     const win32_coords_unit = b.addTest(.{ .root_module = win32_coords_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_coords_unit).step);
+    test_step.dependOn(testRun(b, win32_coords_unit, test_rerun));
     // UTF-8 -> UTF-16 for the W APIs, sized before any write (01M8SDAEJ). Pure; same extraction reason.
     const win32_wide_mod = b.createModule(.{
         .root_source_file = b.path("src/backends/win32_wide.zig"),
@@ -391,7 +395,7 @@ pub fn build(b: *std.Build) !void {
         .optimize = optimize,
     });
     const win32_wide_unit = b.addTest(.{ .root_module = win32_wide_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_wide_unit).step);
+    test_step.dependOn(testRun(b, win32_wide_unit, test_rerun));
     // The native projection's overlay reconcile — its DECISION half (realization by kind, cascade-child
     // subsumption by lineage, which surfaces activate; rendering-projections.md §3a, 01M28MT3F). Same
     // extraction reason as win32_theme above, and the one §3a names explicitly: "Native has no
@@ -403,7 +407,7 @@ pub fn build(b: *std.Build) !void {
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
     const win32_overlay_unit = b.addTest(.{ .root_module = win32_overlay_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_overlay_unit).step);
+    test_step.dependOn(testRun(b, win32_overlay_unit, test_rerun));
     // Whether `Window.realize` descends into a mapped control's semantic children (01M8SGNB1). Same
     // extraction reason as win32_overlay above.
     const win32_realize_mod = b.createModule(.{
@@ -413,7 +417,7 @@ pub fn build(b: *std.Build) !void {
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
     const win32_realize_unit = b.addTest(.{ .root_module = win32_realize_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_realize_unit).step);
+    test_step.dependOn(testRun(b, win32_realize_unit, test_rerun));
     // The HWND height a native combo is given: field + dropped list, never the bare cell height (01M8SGNB3).
     const win32_combo_mod = b.createModule(.{
         .root_source_file = b.path("src/backends/win32_combo.zig"),
@@ -421,7 +425,7 @@ pub fn build(b: *std.Build) !void {
         .optimize = optimize,
     });
     const win32_combo_unit = b.addTest(.{ .root_module = win32_combo_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_combo_unit).step);
+    test_step.dependOn(testRun(b, win32_combo_unit, test_rerun));
     // Native StatusBar decisions: SB_GETBORDERS-derived part chrome + which parts carry a tooltip (01M8W93NC).
     const win32_statusbar_mod = b.createModule(.{
         .root_source_file = b.path("src/backends/win32_statusbar.zig"),
@@ -429,7 +433,7 @@ pub fn build(b: *std.Build) !void {
         .optimize = optimize,
     });
     const win32_statusbar_unit = b.addTest(.{ .root_module = win32_statusbar_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_statusbar_unit).step);
+    test_step.dependOn(testRun(b, win32_statusbar_unit, test_rerun));
     // Native TreeView decisions: expand/collapse routing, which items a rebuild opens, echo suppression (01M8SVY7H).
     const win32_tree_mod = b.createModule(.{
         .root_source_file = b.path("src/backends/win32_tree.zig"),
@@ -437,7 +441,7 @@ pub fn build(b: *std.Build) !void {
         .optimize = optimize,
     });
     const win32_tree_unit = b.addTest(.{ .root_module = win32_tree_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_tree_unit).step);
+    test_step.dependOn(testRun(b, win32_tree_unit, test_rerun));
     // A LISTBOX under a ScrollViewer host: who scrolls, and where the child goes (01M8SX6ET).
     const win32_listscroll_mod = b.createModule(.{
         .root_source_file = b.path("src/backends/win32_listscroll.zig"),
@@ -446,7 +450,7 @@ pub fn build(b: *std.Build) !void {
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
     const win32_listscroll_unit = b.addTest(.{ .root_module = win32_listscroll_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_listscroll_unit).step);
+    test_step.dependOn(testRun(b, win32_listscroll_unit, test_rerun));
     // Native EDIT typing readback: echo vs user edit, push-skip, UTF-16 readback sizing (01M8SF096).
     const win32_edit_mod = b.createModule(.{
         .root_source_file = b.path("src/backends/win32_edit.zig"),
@@ -455,7 +459,7 @@ pub fn build(b: *std.Build) !void {
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
     const win32_edit_unit = b.addTest(.{ .root_module = win32_edit_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_edit_unit).step);
+    test_step.dependOn(testRun(b, win32_edit_unit, test_rerun));
     // Native LISTBOX/COMBOBOX refill + selection decisions (01M8SSJT9).
     const win32_list_mod = b.createModule(.{
         .root_source_file = b.path("src/backends/win32_list.zig"),
@@ -463,7 +467,7 @@ pub fn build(b: *std.Build) !void {
         .optimize = optimize,
     });
     const win32_list_unit = b.addTest(.{ .root_module = win32_list_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_list_unit).step);
+    test_step.dependOn(testRun(b, win32_list_unit, test_rerun));
     // Which child-to-parent notifications a ScrollViewer host forwards to its parent (01M8WBF7Z).
     const win32_notify_mod = b.createModule(.{
         .root_source_file = b.path("src/backends/win32_notify.zig"),
@@ -471,7 +475,7 @@ pub fn build(b: *std.Build) !void {
         .optimize = optimize,
     });
     const win32_notify_unit = b.addTest(.{ .root_module = win32_notify_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_notify_unit).step);
+    test_step.dependOn(testRun(b, win32_notify_unit, test_rerun));
     // The native SplitView sash: sash-window point -> split space, cursor, arrow keys, grab thickness, move test (01M8W93NCZ).
     const win32_sash_mod = b.createModule(.{
         .root_source_file = b.path("src/backends/win32_sash.zig"),
@@ -480,7 +484,7 @@ pub fn build(b: *std.Build) !void {
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
     const win32_sash_unit = b.addTest(.{ .root_module = win32_sash_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_sash_unit).step);
+    test_step.dependOn(testRun(b, win32_sash_unit, test_rerun));
     // What caps a control PRESENTS on user activation (01M2EZYZ1S). Same extraction reason as
     // win32_overlay above, and the same §3a force: the WM_COMMAND route had no host-testable gate, so
     // a mouse click presenting an empty CapSet while the keyboard presented the control's own survived
@@ -492,7 +496,7 @@ pub fn build(b: *std.Build) !void {
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
     const win32_activation_unit = b.addTest(.{ .root_module = win32_activation_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_activation_unit).step);
+    test_step.dependOn(testRun(b, win32_activation_unit, test_rerun));
     // What a WM_KEYDOWN/WM_KEYUP means: scancode -> `Key`, the repeat bit, whether a consumed edge
     // still translates (01M8QEP4D). Same extraction reason as win32_activation above.
     const win32_keys_mod = b.createModule(.{
@@ -502,7 +506,7 @@ pub fn build(b: *std.Build) !void {
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
     const win32_keys_unit = b.addTest(.{ .root_module = win32_keys_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_keys_unit).step);
+    test_step.dependOn(testRun(b, win32_keys_unit, test_rerun));
     // What a mouse message means: message -> `PointerInput` (signed client points, wheel units and the
     // lines setting), the leave tracker, the capture decision (01M8QSBE6). Imports win32_coords.zig.
     const win32_pointer_mod = b.createModule(.{
@@ -512,14 +516,14 @@ pub fn build(b: *std.Build) !void {
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
     const win32_pointer_unit = b.addTest(.{ .root_module = win32_pointer_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_pointer_unit).step);
+    test_step.dependOn(testRun(b, win32_pointer_unit, test_rerun));
     // The `runApp` dispatcher's host-testable half (mode parse + cell→framebuffer render-to-buffer +
     // the semantic projection smoke). A separate test root since it pulls the backend modules.
     const app_unit = b.addTest(.{ .root_module = prism_app, .filters = test_filters }); // inherits prism_app's user32/gdi32 link on Windows
-    test_step.dependOn(&b.addRunArtifact(app_unit).step);
+    test_step.dependOn(testRun(b, app_unit, test_rerun));
     // The hosted-terminal loop's input half (`pumpInput`), over a scripted terminal.
     const terminal_unit = b.addTest(.{ .root_module = prism_terminal, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(terminal_unit).step);
+    test_step.dependOn(testRun(b, terminal_unit, test_rerun));
 
     // The browser host's export bodies (`web_core.zig`): plain functions over a `PixelSession`, so their
     // tests run on the host. `web.zig` (the wasm shell over them) is built only for wasm, below.
@@ -530,12 +534,12 @@ pub fn build(b: *std.Build) !void {
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
     const web_core_unit = b.addTest(.{ .root_module = web_core_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(web_core_unit).step);
+    test_step.dependOn(testRun(b, web_core_unit, test_rerun));
 
     // The C ABI's host-unit tests (cabi.zig calls its own `export fn`s directly as Zig functions over a
     // `std.testing.allocator`-backed tree — a leak fails the test).
     const cabi_unit = b.addTest(.{ .root_module = prism_c, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(cabi_unit).step);
+    test_step.dependOn(testRun(b, cabi_unit, test_rerun));
 
     // The generator's OWN mechanical-rendering tests (01M28T65K): gen-cabi.zig's `.usize`/`.signal`/
     // `.caps` ArgKind rendering has no MECHANICAL consumer in `spec.zig`'s `specs` today (RadioButton/
@@ -544,7 +548,7 @@ pub fn build(b: *std.Build) !void {
     // gen-cabi.zig itself, never added to `specs`) so a regression in that rendering still fails a build
     // instead of reading as untested coverage.
     const gen_cabi_unit = b.addTest(.{ .root_module = gen_cabi_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(gen_cabi_unit).step);
+    test_step.dependOn(testRun(b, gen_cabi_unit, test_rerun));
 
     // The gallery's View+VM (`examples/gallery_view.zig`) is projection-agnostic (imports only `prism`),
     // so its View+VM unit tests run on the host — the win32 example is a thin host over it. A separate
@@ -556,7 +560,7 @@ pub fn build(b: *std.Build) !void {
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
     const gallery_view_unit = b.addTest(.{ .root_module = gallery_view_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(gallery_view_unit).step);
+    test_step.dependOn(testRun(b, gallery_view_unit, test_rerun));
 
     // The "Win32 checks" pages (`examples/win32_checks_view.zig`, tracker 01M8QEP4K): projection-agnostic like
     // gallery_view, so the page's handlers (menu fire counters, cap toggle, timer close, setItems swaps, cursor
@@ -568,7 +572,7 @@ pub fn build(b: *std.Build) !void {
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
     const win32_checks_view_unit = b.addTest(.{ .root_module = win32_checks_view_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_checks_view_unit).step);
+    test_step.dependOn(testRun(b, win32_checks_view_unit, test_rerun));
 
     // The win32_window View+VM (`examples/win32_window_view.zig`) is also projection-agnostic, so its
     // host tests run anywhere. Separate test root for the same reason as gallery_view.
@@ -579,7 +583,7 @@ pub fn build(b: *std.Build) !void {
         .imports = &.{.{ .name = "prism", .module = prism }},
     });
     const win32_window_view_unit = b.addTest(.{ .root_module = win32_window_view_mod, .filters = test_filters });
-    test_step.dependOn(&b.addRunArtifact(win32_window_view_unit).step);
+    test_step.dependOn(testRun(b, win32_window_view_unit, test_rerun));
 
     // ── real-Windows GUESS-LIST verify probe (tracker 01KXK2Q7B) ────────────────────────────────────
     // A test binary FIXED to x86_64-windows-gnu regardless of `-Dtarget` (win32.zig is Windows-only, so
@@ -809,6 +813,13 @@ fn addDirectoryFileInputs(b: *std.Build, run: *std.Build.Step.Run, sub_path: []c
         }
     }.lessThan);
     for (names.items) |name| run.addFileInput(b.path(b.fmt("{s}/{s}", .{ sub_path, name })));
+}
+
+/// The run step of one test binary; `rerun` makes it execute on every invocation (see `-Dtest-rerun`).
+fn testRun(b: *std.Build, unit: *std.Build.Step.Compile, rerun: bool) *std.Build.Step {
+    const run = b.addRunArtifact(unit);
+    run.has_side_effects = rerun;
+    return &run.step;
 }
 
 /// The `prism_canary` options every src/prism.zig-rooted module needs, disarmed (see `prism` above).
