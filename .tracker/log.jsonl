@@ -287,3 +287,4 @@
 {"op":"setState","id":"01M8X7WX0G63QZ13F767T31J13","state":"done","ts":1796280244049}
 {"op":"appendBody","id":"01M8R43NS6YE9N9YENBVH96N9Y","text":"LANDED 2026-12-03: zig-0171 merged to main. Every gate leg green on 0.17.1 (host 2101/2101, same as 0.16), csharp 89/89, web-shot PASS. Review 3ff4981 fixed a cached cabi-check that missed Generated/Controls drift (addDirectoryArg2 hashes the path only), made gate's host leg always report the full count (-Dtest-rerun), and swept ArrayListUnmanaged/std.fs.path. Open: decision 01M8X9JZW (addWin32ResourceFile vs ziglang/rc); follow-up 01M8XAANS1MB01NGYZY0H7F6FV (utf8Decode).","ts":1796280244085}
 {"op":"setState","id":"01M8R43NS6YE9N9YENBVH96N9Y","state":"done","ts":1796280244101}
+{"op":"setState","id":"01M8WC0MFF1FR13HWGH7APGSX5","state":"done","ts":1796280423713}
