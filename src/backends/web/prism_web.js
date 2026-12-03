@@ -500,10 +500,11 @@ function valueText(t) {
 /**
  * The mirror's DOM: a positioned container beside the canvas of nested keyed elements, one per node of the
  * module's mirror stream, applied by comparison with what is there. `env`: `canvas`, `app`, `label` (the
- * container's name), `listen`, `keyMap`, `isMoving()` (the page is moving focus itself), `handOff(el)`.
+ * container's name), `labels` (`{ scrollArea }`: the fallback name of a ScrollViewer with none of its own), `listen`, `keyMap`, `isMoving()` (the page is moving focus itself), `handOff(el)`.
  */
 export function createMirror(env) {
   const { canvas, app, label, listen, keyMap, isMoving, handOff } = env;
+  const scrollArea = (env.labels && env.labels.scrollArea) || "Scrollable area"; // the page's words for an unnamed ScrollViewer
   const root = document.createElement("div");
   root.setAttribute("role", "group");
   root.setAttribute("aria-label", label);
@@ -582,7 +583,7 @@ export function createMirror(env) {
       want["aria-disabled"] = "true";
     } else {
       if (n.name && !(n.role === "label" && leaf)) want["aria-label"] = n.name;
-      else if (n.kind === "scrollviewer") want["aria-label"] = "Scrollable area";
+      else if (n.kind === "scrollviewer") want["aria-label"] = scrollArea;
       if (n.state.disabled) want["aria-disabled"] = "true";
       if (spec.role === "checkbox" || spec.role === "radio") want["aria-checked"] = String(n.state.checked);
       if (SELECTABLE.has(spec.role)) want["aria-selected"] = String(n.state.selected);
@@ -825,7 +826,7 @@ export function createMirror(env) {
  * module through `text`. Between `compositionstart` and `compositionend` nothing is forwarded, keys
  * included: the IME owns them. Command keys still go as translated keys with their default prevented.
  *
- * The accessibility mirror (`a11y`, on unless `"off"`; `{ label }` names its container): a positioned
+ * The accessibility mirror (`a11y`, on unless `"off"`; `{ label }` names its container, `{ labels: { scrollArea } }` the fallback name of an unnamed ScrollViewer (English default)): a positioned
  * container beside the canvas of keyed elements that mirror the semantic tree (docs/accessibility-web.md).
  * The canvas is then `aria-hidden` and the mirror's ring members take DOM focus in its place; the key
  * listeners sit on the container, a `click` on an element is `act`, and the element for the focused text
@@ -1060,7 +1061,7 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
   };
 
   if (wantMirror) {
-    mirror = createMirror({ canvas, app, label: mirrorLabel, listen, keyMap, isMoving: () => moving, handOff });
+    mirror = createMirror({ canvas, app, label: mirrorLabel, labels: a11y && a11y.labels, listen, keyMap, isMoving: () => moving, handOff });
     canvas.setAttribute("aria-hidden", "true"); // the mirror speaks for it; `aria-hidden` may not sit on a focusable element
     canvas.tabIndex = -1;
     app.a11y(true);
