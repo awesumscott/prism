@@ -862,7 +862,7 @@ test "List native paint: a sunken frame + an accent-filled selection-highlight r
     try testing.expect(found); // the selection highlight is present on the selected row
 }
 
-fn focusPaint(buf: []u8, focused: bool) !PixelSurface {
+fn focusPaint(buf: []u8, focused: bool, host_focused: bool) !PixelSurface {
     var fba = std.heap.FixedBufferAllocator.init(buf);
     const items = [_][]const u8{ "alpha", "beta", "gamma" };
     var list = try List.init(fba.allocator(), &items);
@@ -871,6 +871,7 @@ fn focusPaint(buf: []u8, focused: bool) !PixelSurface {
     list.control.native_paint = true;
     list.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
     var ps = try PixelSurface.init(testing.allocator, 120, 64);
+    ps.host_focused = host_focused;
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 64 });
     list.control.paint(&painter, list.control.rect, &native_test_theme);
     return ps;
@@ -879,9 +880,9 @@ fn focusPaint(buf: []u8, focused: bool) !PixelSurface {
 test "List native paint: focus cue — focused vs unfocused differ on the selected row ONLY; an unfocused selection still shows (01M8Y11TZ)" {
     var b1: [4096]u8 = undefined;
     var b2: [4096]u8 = undefined;
-    var on = try focusPaint(&b1, true);
+    var on = try focusPaint(&b1, true, true);
     defer on.deinit(testing.allocator);
-    var off = try focusPaint(&b2, false);
+    var off = try focusPaint(&b2, false, true);
     defer off.deinit(testing.allocator);
     const pad: u32 = 2 + 4;
     const lh: u32 = 8;
@@ -1254,4 +1255,34 @@ test "List native: a 10000-row list still hit-tests the rows shown past the u16 
     // A wheel re-windows the arranged rows.
     try testing.expect(list.control.on_wheel.?(&list.control, .{ .dy = -120 }));
     try testing.expectEqual(@as(?*Control, list.kids[8997]), hit_test.hitTest(&list.control, 10, 7));
+}
+
+test "List focus cue reads the conjunction: focused in a backgrounded window (host_focused = false) paints and renders as unfocused" {
+    // Native look.
+    var b1: [4096]u8 = undefined;
+    var b2: [4096]u8 = undefined;
+    var bg = try focusPaint(&b1, true, false);
+    defer bg.deinit(testing.allocator);
+    var off = try focusPaint(&b2, false, true);
+    defer off.deinit(testing.allocator);
+    const d = bg.bandDiff(&off, 0, 64);
+    try testing.expectEqual(@as(usize, 0), d.inside + d.outside);
+    // Cell look.
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "AA", "BB", "CC" };
+    var list = try List.init(fba.allocator(), &items);
+    list.setSelected(1, false);
+    _ = list.control.measure(.{ .w = 10, .h = 3 }, core.layout.cell);
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 3 });
+    var s_bg = try Surface.init(testing.allocator, 10, 3);
+    defer s_bg.deinit(testing.allocator);
+    var s_off = try Surface.init(testing.allocator, 10, 3);
+    defer s_off.deinit(testing.allocator);
+    s_bg.host_focused = false;
+    list.control.focused = true;
+    list.control.render(&s_bg);
+    list.control.focused = false;
+    list.control.render(&s_off);
+    for (s_bg.cells, s_off.cells) |x, y| try testing.expect(std.meta.eql(x, y));
 }

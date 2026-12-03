@@ -1311,7 +1311,7 @@ test "TreeView native paint: a sunken frame + a branch marker + the cursor selec
     _ = lh;
 }
 
-fn focusPaint(a: std.mem.Allocator, focused: bool) !PixelSurface {
+fn focusPaint(a: std.mem.Allocator, focused: bool, host_focused: bool) !PixelSurface {
     var roots = [_]TreeNode{ .{ .label = "one" }, .{ .label = "two" }, .{ .label = "three" } };
     var tv = try TreeView.init(a, &roots);
     _ = tv.control.on_key.?(&tv.control, KS.down); // cursor → row 1
@@ -1319,6 +1319,7 @@ fn focusPaint(a: std.mem.Allocator, focused: bool) !PixelSurface {
     tv.control.native_paint = true;
     tv.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 96 };
     var ps = try PixelSurface.init(testing.allocator, 160, 96);
+    ps.host_focused = host_focused;
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 96 });
     tv.control.paint(&painter, tv.control.rect, &native_test_theme);
     return ps;
@@ -1327,9 +1328,9 @@ fn focusPaint(a: std.mem.Allocator, focused: bool) !PixelSurface {
 test "TreeView native paint: focus cue — focused vs unfocused differ on the cursor row ONLY; an unfocused selection still shows (01M8Y11TZ)" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    var on = try focusPaint(arena.allocator(), true);
+    var on = try focusPaint(arena.allocator(), true, true);
     defer on.deinit(testing.allocator);
-    var off = try focusPaint(arena.allocator(), false);
+    var off = try focusPaint(arena.allocator(), false, true);
     defer off.deinit(testing.allocator);
     const pad: u32 = 2 + 4;
     const lh: u32 = 8;
@@ -1496,4 +1497,32 @@ test "TreeView.setRowExpanded: the native expand route fires on_expand before re
     tv.setRowExpanded(0, false);
     try testing.expectEqual(@as(usize, 2), tv.rowCount());
     tv.setRowExpanded(99, true); // out of range: ignored
+}
+
+test "TreeView focus cue reads the conjunction: focused in a backgrounded window (host_focused = false) paints and renders as unfocused" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    // Native look.
+    var bg = try focusPaint(arena.allocator(), true, false);
+    defer bg.deinit(testing.allocator);
+    var off = try focusPaint(arena.allocator(), false, true);
+    defer off.deinit(testing.allocator);
+    const d = bg.bandDiff(&off, 0, 96);
+    try testing.expectEqual(@as(usize, 0), d.inside + d.outside);
+    // Cell look.
+    var roots = [_]TreeNode{ .{ .label = "one" }, .{ .label = "two" }, .{ .label = "three" } };
+    var tv = try TreeView.init(arena.allocator(), &roots);
+    _ = tv.control.on_key.?(&tv.control, KS.down);
+    _ = tv.control.measure(.{ .w = 12, .h = 3 }, core.layout.cell);
+    tv.control.arrange(.{ .x = 0, .y = 0, .w = 12, .h = 3 });
+    var s_bg = try Surface.init(testing.allocator, 12, 3);
+    defer s_bg.deinit(testing.allocator);
+    var s_off = try Surface.init(testing.allocator, 12, 3);
+    defer s_off.deinit(testing.allocator);
+    s_bg.host_focused = false;
+    tv.control.focused = true;
+    tv.control.render(&s_bg);
+    tv.control.focused = false;
+    tv.control.render(&s_off);
+    for (s_bg.cells, s_off.cells) |x, y| try testing.expect(std.meta.eql(x, y));
 }
