@@ -81,7 +81,7 @@ pub const Column = struct { title: []const u8, width: u16, buttons: ?[]const Cel
 /// hand-written "this is a DISPLAY index" comments had already drifted before the types existed.
 pub const DisplayRow = enum(usize) {
     _,
-    pub const first: DisplayRow = @fromBackingInt(@intCast(0));
+    pub const first: DisplayRow = @fromBackingInt(0);
     pub fn at(i: usize) DisplayRow {
         return @fromBackingInt(@intCast(i));
     }
