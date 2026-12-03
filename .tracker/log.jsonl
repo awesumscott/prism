@@ -293,3 +293,5 @@
 {"op":"setState","id":"01M8X8EN3TTX8RXHMF43YWEKE5","state":"done","ts":1796280744471}
 {"op":"setState","id":"01M8SDEFGFPR39DPCKRBWAMCAF","state":"done","ts":1796280900530}
 {"op":"setState","id":"01M8X8EN4JZS1CJV9G8H9NHP02","state":"done","ts":1796280984597}
+{"op":"appendBody","id":"01M8QEP4KZ974Z1GKH5T3CNEH4","text":"2026-12-03 re-check (prism lane, HEAD 42bbc3a): the build is already in prism (anchor_seq/next_seq, one firstVisible shared by renderFn, paintFn and the native widget path); the stay-put, eviction-clamp and face-agreement tests each go red under the tail-relative sabotage; gate 7/7 on Zig 0.17.1. Nothing left to build here. What stays open is the metal re-verify on the 1000HA (commlink -w paged up under live arrivals), which needs the Enix tree and the hardware: tagged #scott-testing.","ts":1796281051637}
+{"op":"tag","id":"01M8QEP4KZ974Z1GKH5T3CNEH4","tag":"scott-testing","ts":1796281051647}
