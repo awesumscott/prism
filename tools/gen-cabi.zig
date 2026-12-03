@@ -872,6 +872,9 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    // than by a single index -- each cell's own `cabi.CellCtx` carries that pair and
         \\    // `cabi.cellButtonTrampoline` forwards it here.
         \\    cell_cb: ?cabi.PrismCellFn = null,
+        \\    // New in ABI minor 7 (01M8XMBKFP): TableView's context hook (`prism_tableview_on_context`); the
+        \\    // library's `on_context` is `cabi.tableContextTrampoline`, which reads this slot at fire time.
+        \\    row_context_cb: ?cabi.PrismRowContextFn = null,
         \\    eval_cb: ?cabi.PrismEvalFn = null,
         \\    // N4 (01M1TAHM6C): a plain [PRISM_EVAL_OUT_CAP]u8 (4096 bytes) here sat on EVERY Node
         \\    // regardless of kind -- only `.repl` ever uses it. An optional arena-allocated slice costs

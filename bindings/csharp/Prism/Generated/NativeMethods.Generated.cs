@@ -500,6 +500,9 @@ internal static unsafe partial class NativeMethods
     public static partial int prism_tableview_on_cell_invoke(nint c, delegate* unmanaged[Cdecl]<nint, uint, uint, nint, void> fn);
 
     [LibraryImport(LibraryName)]
+    public static partial int prism_tableview_on_context(nint c, delegate* unmanaged[Cdecl]<nint, uint, ushort, ushort, nint, void> fn);
+
+    [LibraryImport(LibraryName)]
     public static partial int prism_tableview_set_row_cursor(nint c, uint rowIndex);
 
     [LibraryImport(LibraryName)]

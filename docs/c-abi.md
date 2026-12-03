@@ -1188,6 +1188,18 @@ or pixel seam); `PRISM_ERR_ARG` (not UTF-8); `PRISM_ERR_IO` (the host has one an
 owns the clipboard. Pinned by `cabi_test.zig` (a fake host: each status, arguments checked before the host) and
 `Prism.Tests/ClipboardTests.cs` (no host: `Unsupported`, not an exception).
 
+### 9h. The context request (01M8XMBKFP)
+
+`PRISM_ABI_MINOR` 6 → 7, additive: `prism_tableview_on_context(c, fn)` with `prism_row_context_fn(control, row, x, y,
+user)` and `PRISM_ROW_NONE` (`UINT32_MAX`). `row` is the data row (as `prism_cell_fn`'s) or `PRISM_ROW_NONE` for the
+header, the blank area below the rows or an empty table; the table has moved its row cursor to the row first. `x`, `y`
+are a point in the root's layout space, which `prism_contextmenu_open` takes unchanged. A NULL `fn` clears the hook, and
+with none set the request is not taken. Two existing inputs became valid at this minor with no symbol of their own:
+`prism_tree_pointer_event` kind 5 (`PRISM_POINTER_KIND_CONTEXT`, for a host that forwards its toolkit's context event
+instead of the secondary button; a host that forwards the button sends nothing more) and key `0xF00E` through
+`prism_tree_key` (declined by the ring, it is a keyboard request at the focused control's bottom-left). C#:
+`TableView.Context` (`row` an `int?`).
+
 ## Rejected
 
 - **Expose raw `*Control` as the handle.** Cheaper by one tag compare; makes every wrong-typed call

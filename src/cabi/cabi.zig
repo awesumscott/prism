@@ -69,7 +69,11 @@ pub const PRISM_ABI_MAJOR: u32 = 4; // 01M28J533: `prism_tableview_new` gains a 
 // rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
 // `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
-pub const PRISM_ABI_MINOR: u32 = 6; // major 4, minor 6 (01M8X8EN5): the OS clipboard, additive (c-abi.md §9g) --
+pub const PRISM_ABI_MINOR: u32 = 7; // major 4, minor 7 (01M8XMBKFP): the context request, additive (c-abi.md §9h) --
+// `prism_tableview_on_context(c, fn)` with `prism_row_context_fn` and `PRISM_ROW_NONE`; and two existing inputs became
+// valid with no symbol of their own: `prism_tree_pointer_event` kind 5 (`context`, 01M8XMBKD) and key 0xF00E
+// (`Key.context_menu`, 01M8XMBKDK / 6f8c77c) through `prism_tree_key`.
+// (previous: major 4, minor 6 (01M8X8EN5): the OS clipboard, additive (c-abi.md §9g) --
 // `prism_clipboard_set_text(text, len)`: one new symbol, nothing existing touched.
 // (previous: major 4, minor 5 (01M8SDEFG): word wrap, additive (c-abi.md §9f) --
 // `prism_textblock_set_wrap` / `prism_richtext_set_wrap` (a `uint8_t` flag through the controls' `setWrap`, which
@@ -182,6 +186,11 @@ pub const PrismIndexStrFn = *const fn (?*PrismControl, u32, ?[*]const u8, usize,
 /// word would make every consumer un-pack a convention the header would then have to define and every
 /// binding re-implement). One callback registered per CONTROL, exactly like `PrismIndexFn`; `row` is the
 /// DATA row the caller supplied (invariant under the table's own sort), `col` the column index.
+/// New in ABI minor 7 (01M8XMBKFP): TableView's context request. `row` is the DATA row or `PRISM_ROW_NONE`; `x`, `y` a
+/// point in the root's layout space that `prism_contextmenu_open` takes unchanged.
+pub const PrismRowContextFn = *const fn (?*PrismControl, u32, u16, u16, ?*anyopaque) callconv(.c) void;
+/// `row` of a `PrismRowContextFn` when no row was asked about (the header, below the rows, an empty table).
+pub const PRISM_ROW_NONE: u32 = 0xFFFF_FFFF;
 pub const PrismCellFn = *const fn (?*PrismControl, u32, u32, ?*anyopaque) callconv(.c) void;
 /// New in ABI minor 5: Repl's `on_eval` — the one callback in this ABI that RETURNS data. `in`/`in_len`
 /// carry the submitted command; the callback writes its result (if any) into the caller-provided
@@ -774,6 +783,17 @@ pub fn cellButtonTrampoline(_: *prism.Control, ctx: ?*anyopaque) void {
     cc.node.tree.in_callback += 1;
     defer cc.node.tree.in_callback -= 1;
     cb(@ptrCast(cc.node), cc.row, cc.col, cc.node.user);
+}
+
+/// `TableView.on_context`'s shape (`fn(*Control, ?DataRow, x, y, ctx) void`, `ctx` the node) — the library hook the
+/// C ABI's `prism_tableview_on_context` installs; forwards to the registered `row_context_cb`. New in ABI minor 7.
+pub fn tableContextTrampoline(_: *prism.Control, row: ?prism.DataRow, x: u16, y: u16, ctx: ?*anyopaque) void {
+    const node: *generated.Node = @ptrCast(@alignCast(ctx.?));
+    const cb = node.row_context_cb orelse return;
+    node.tree.in_callback += 1;
+    defer node.tree.in_callback -= 1;
+    const r: u32 = if (row) |d| std.math.cast(u32, d.index()) orelse PRISM_ROW_NONE else PRISM_ROW_NONE;
+    cb(@ptrCast(node), r, x, y, node.user);
 }
 
 /// `List.on_confirm`'s shape (`fn(*Control, index: usize, ctx) void`) — new in ABI minor 5.
@@ -1617,7 +1637,11 @@ pub export fn prism_tree_key(t: ?*PrismTree, key: u32, out_consumed: ?*u8) callc
         out.* = @intFromBool(consumed);
         return PRISM_OK;
     }
-    out.* = @intFromBool(tree.ring.handleKey(k));
+    // `KeySentinel.context` (0xF00E, the Menu key / Shift+F10): the ring first, as `routeLoopKey` does; declined,
+    // it is a keyboard context request at the focused control's shown bottom-left (c-abi.md §9h).
+    var consumed = tree.ring.handleKey(k);
+    if (!consumed and k == prism.KeySentinel.context) consumed = prism.keyboardContextRequest(&tree.ring);
+    out.* = @intFromBool(consumed);
     return PRISM_OK;
 }
 

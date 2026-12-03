@@ -237,6 +237,14 @@ typedef void (*prism_index_str_fn)(PrismControl* control, uint32_t index, const 
  * own sort -- and `col` the column index. `control` is the TABLEVIEW's handle: the embedded cell Button
  * is internal to the control and has no handle in this ABI. */
 typedef void (*prism_cell_fn)(PrismControl* control, uint32_t row, uint32_t col, void* user);
+/* ABI minor 7 (01M8XMBKFP): TableView's context request -- a secondary press (right-click) or the Menu key on
+ * the table. `row` is the DATA row asked about (invariant under the table's sort, as prism_cell_fn's), or
+ * PRISM_ROW_NONE for the header, the blank area below the rows, or an empty table; `x`, `y` are a point in the
+ * root's layout space (cells, surface pixels, or window client pixels natively) that prism_contextmenu_open
+ * takes as it is. The callback opens its menu by pushing one; the table has already moved its row cursor to the
+ * row. `control` is the TABLEVIEW's handle. */
+typedef void (*prism_row_context_fn)(PrismControl* control, uint32_t row, uint16_t x, uint16_t y, void* user);
+#define PRISM_ROW_NONE 0xFFFFFFFFu  /* prism_row_context_fn's `row` when no row was asked about */
 /* ABI minor 5: Repl's on_eval -- the ONE callback in this ABI that RETURNS data. `in`/`in_len` carry the
  * submitted command; the callback writes its result (if any) into the caller-provided `out`/`out_cap`
  * (a tree-owned scratch buffer, PRISM_EVAL_OUT_CAP bytes) and sets `*out_len` to the bytes written
@@ -280,7 +288,12 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 6u  /* major 4: (6, this bump, 01M8X8EN5) the OS clipboard -- prism_clipboard_set_text(text, len),
+#define PRISM_ABI_MINOR 7u  /* major 4: (7, this bump, 01M8XMBKFP) the context request -- prism_tableview_on_context(c, fn)
+                                with prism_row_context_fn and PRISM_ROW_NONE (c-abi.md §9h). One new symbol; and two
+                                existing inputs became valid with no symbol of their own: prism_tree_pointer_event
+                                kind PRISM_POINTER_KIND_CONTEXT (5) and prism_tree_key's key 0xF00E (the Menu key and
+                                Shift+F10; enum prism_key's PRISM_KEYCODE_CONTEXT_MENU is the key-edge form). An ABI-4.6 caller links and runs unchanged.
+                                (6, 01M8X8EN5) the OS clipboard -- prism_clipboard_set_text(text, len),
                                 process-wide, valid while a loop runs (c-abi.md §9g). One new symbol, nothing existing
                                 touched, so an ABI-4.5 caller links and runs unchanged.
                                 (5, 01M8SDEFG) word wrap -- prism_textblock_set_wrap and
@@ -751,6 +764,10 @@ PrismControl* prism_tableview_new(PrismTree* t, const PrismTableColumnDesc* cols
  * registering replaces. Registering AFTER construction is the normal case -- every cell's trampoline is
  * installed at construction and reads this slot when it fires. */
 int32_t       prism_tableview_on_cell_invoke(PrismControl* c, prism_cell_fn fn);
+/* The context-request hook (prism_row_context_fn, ABI minor 7): fires on a right-click or the Menu key on the
+ * table with the DATA row (or PRISM_ROW_NONE) and a point a menu can open at. One per control; registering
+ * replaces, NULL clears it (the request then continues outward and the platform keeps its default). */
+int32_t       prism_tableview_on_context(PrismControl* c, prism_row_context_fn fn);
 int32_t       prism_tableview_set_row_cursor(PrismControl* c, uint32_t row_index);   /* a DISPLAY position (sorted order), not a data row; no-op if out of range */
 int32_t       prism_tableview_click_header(PrismControl* c, uint32_t col_index);     /* toggle/activate sort on that column */
 /* Route one key through the control's own on_key: Up/Down move the row cursor, Left/Right the column

@@ -33,6 +33,7 @@ pub const OverlayLayer = overlay.OverlayLayer;
 pub const OverlayEntry = overlay.Entry;
 pub const MAX_OVERLAYS = overlay.MAX_OVERLAYS;
 pub const routeLoopKey = overlay.routeLoopKey;
+pub const keyboardContextRequest = overlay.keyboardContextRequest;
 pub const LoopKey = overlay.LoopKey;
 pub const HostKeyHook = overlay.HostKeyHook;
 pub const LoopKeys = overlay.LoopKeys;

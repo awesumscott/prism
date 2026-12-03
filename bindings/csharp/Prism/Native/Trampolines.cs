@@ -311,6 +311,32 @@ internal static unsafe class Trampolines
 
     public static delegate* unmanaged[Cdecl]<nint, uint, uint, nint, void> CellFn => &CellInvoked;
 
+    /// <summary>`prism_row_context_fn` (ABI minor 7, 01M8XMBKFP) — TableView's context request. `row` is the data
+    /// row or `PRISM_ROW_NONE` (0xFFFFFFFF), which reaches the handler as null.</summary>
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void RowContext(nint control, uint row, ushort x, ushort y, nint user)
+    {
+        Control? ctrl = null;
+        try
+        {
+            var target = GCHandle.FromIntPtr(user).Target;
+            ctrl = target as Control;
+            (target as IRowContext)?.RaiseContext(row == uint.MaxValue ? null : (int)row, x, y);
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                ctrl?.Tree.Park(ex);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    public static delegate* unmanaged[Cdecl]<nint, uint, ushort, ushort, nint, void> RowContextFn => &RowContext;
+
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void IndexStrChanged(nint control, uint index, byte* ptr, nuint len, nint user)
     {
@@ -527,6 +553,13 @@ internal interface IIndexInvoked
 internal interface ICellInvoked
 {
     void RaiseCellInvoked(uint row, uint col);
+}
+
+/// <summary>Implemented by a wrapper control that answers a context request (TableView) —
+/// `Trampolines.RowContext` dispatches to this with the data row (null for none) and the request point.</summary>
+internal interface IRowContext
+{
+    void RaiseContext(int? row, ushort x, ushort y);
 }
 
 /// <summary>Implemented by a wrapper control whose per-item hook ALSO carries a str payload keyed by

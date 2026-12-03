@@ -121,6 +121,7 @@ pub const OverlayLayer = render.OverlayLayer;
 pub const OverlayEntry = render.OverlayEntry; // { control: *Control, rect: Rect } — one floating entry
 pub const MAX_OVERLAYS = render.MAX_OVERLAYS; // the fixed overlay-stack depth cap
 pub const routeLoopKey = render.routeLoopKey; // the one run-loop key-routing rule (overlay owner → app hook → focus ring)
+pub const keyboardContextRequest = render.keyboardContextRequest; // `KeySentinel.context` declined by the ring: the focused control's keyboard ContextRequest
 pub const LoopKey = render.LoopKey;
 pub const HostKeyHook = render.HostKeyHook;
 pub const LoopKeys = render.LoopKeys;

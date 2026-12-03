@@ -846,8 +846,8 @@ reached from a menu row: "Context requests" below.
 ## Context requests: the secondary press and the Menu key
 
 `[candidate]` (01M8XBS4N) — promotes when a right-click and the Menu key each open a TableView row's menu in the
-terminal, the browser and on a real Windows session. Built so far (01M8XMBKD, 01M8XMBKDK, 01M8XMBKE, 01M8XMBKEP: steps 1 to 4 of 7): items 1 and 2, `core.ContextRequest`,
-`Control.on_context_request`, `pointer.Kind.context`, `PointerInput.context` and the router's synthesis; item 3, `KeySentinel.context`, the `routeLoopKey` fall-through (the point is `x`, `y + h` of the focused control's shown rect) and the terminal decoders; item 4, TableView's `on_context`, `requestContext` and `onContextRequest` (cell and pixel looks); item 5, the Win32 `WM_CONTEXTMENU` face (`win32_context.zig`, the scroll host's forward, synthesis off, the "Copy ID" table in `win32_checks_view`); the rest follows the arc.
+terminal, the browser and on a real Windows session. Built so far (01M8XMBKD, 01M8XMBKDK, 01M8XMBKE, 01M8XMBKEP, 01M8XMBKFP: steps 1 to 4 and 6 of 7): items 1 and 2, `core.ContextRequest`,
+`Control.on_context_request`, `pointer.Kind.context`, `PointerInput.context` and the router's synthesis; item 3, `KeySentinel.context`, the `routeLoopKey` fall-through (the point is `x`, `y + h` of the focused control's shown rect) and the terminal decoders; item 4, TableView's `on_context`, `requestContext` and `onContextRequest` (cell and pixel looks); item 5, the Win32 `WM_CONTEXTMENU` face (`win32_context.zig`, the scroll host's forward, synthesis off, the "Copy ID" table in `win32_checks_view`); item 7, `prism_tableview_on_context` and C# `TableView.Context` (ABI minor 7; `prism_tree_key` makes the keyboard request for `0xF00E`); the rest follows the arc.
 
 **Problem.** No projection tells a control that the user asked for its context menu. `PointerRouter` delivers a
 secondary press only to a per-instance `on_pointer_event`, which a TableView leaves to the program; the native

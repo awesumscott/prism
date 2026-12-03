@@ -128,11 +128,41 @@ internal static class Program
             catch (PrismException e) { status.Value = $"status: popup push failed ({e.Status})"; }
         };
 
-        var stack = new StackPanel(tree, Orientation.Vertical, title, statusValue, save, delete, wrap, menuBtn, popupBtn);
+        // ── the row menu (01M8XMBKFP) ───────────────────────────────────────────────────────────────
+        // A right-click or the Menu key / Shift+F10 on a table row arrives as TableView.Context with the DATA row
+        // and a point ContextMenu.Open takes as it is, in either mode's unit. The table has already selected the
+        // row. "Copy ID" writes the row's ID to the OS clipboard (c-abi.md §9g): a menu is a shortcut, so Enter on
+        // the row still does whatever it did.
+        var ids = new[] { "01M8XMBKFP", "01M8XMBKG6", "01M8XMBKEP" };
+        var table = new TableView(tree,
+            new[] { new Column("ID", 12), new Column("Name", 10) },
+            new[] { new[] { ids[0], "alpha" }, new[] { ids[1], "beta" }, new[] { ids[2], "gamma" } });
+        table.Id = "table";
+        var rowMenu = new ContextMenu(tree, new[] { new MenuItem("Copy ID", Id: "cm-copy-id") });
+        int? menuRow = null;
+        rowMenu.Invoked += (_, index) =>
+        {
+            if (index != 0 || menuRow is not int r) return;
+            status.Value = tree.SetClipboardText(ids[r]) switch
+            {
+                ClipboardResult.Ok => $"status: copied {ids[r]}",
+                ClipboardResult.Unsupported => "status: no clipboard here",
+                _ => "status: clipboard write failed",
+            };
+        };
+        table.Context += (_, row, x, y) =>
+        {
+            if (row is null) return; // the header or the blank area: no row menu
+            menuRow = row;
+            try { rowMenu.Open(x, y); }
+            catch (PrismException e) { status.Value = $"status: row menu failed ({e.Status})"; }
+        };
+
+        var stack = new StackPanel(tree, Orientation.Vertical, title, statusValue, save, delete, wrap, menuBtn, popupBtn, table);
         var border = new Border(tree, stack);
 
         tree.Root = border;
-        tree.SetFocus(save, delete, wrap, menuBtn, popupBtn);
+        tree.SetFocus(save, delete, wrap, menuBtn, popupBtn, table);
 
         if (printRows)
         {
@@ -154,7 +184,7 @@ internal static class Program
             // the LAST two controls a 0x0 rect — they realize as real HWNDs, WS_VISIBLE, and paint
             // nothing, so an overflowing tree looks like a backend that dropped them rather than like a
             // window that is too small. Sized with headroom deliberately.
-            Height = 16,
+            Height = 22,
             Title = "prism csharp sample",
             OnTick = exitAfterTicks is int n
                 ? () =>
