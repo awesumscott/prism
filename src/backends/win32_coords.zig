@@ -199,6 +199,15 @@ pub fn renderIsland(composite: *Control, grid: IslandGrid, surface: *prism.Surfa
     composite.render(surface);
 }
 
+/// Run `body(ctx)` inside the island's layout scope: the composite's subtree in island cells (its `rect` the island bounds), which
+/// is the space a control's own key handling pushes overlay entries in (a Repl's completion popup, anchored at its input row).
+/// Outside the scope the composite's `rect` is its host slot in pixels, and a rect computed from it would be read as cells.
+pub fn inIslandScope(composite: *Control, font: BitmapFont, ctx: anytype, comptime body: anytype) void {
+    const isl = Island.enter(composite, islandGrid(islandPxSize(hostSlot(composite)), font));
+    defer isl.leave();
+    body(ctx);
+}
+
 /// The control an island click lands on: the deepest node whose island rect covers `p`, else the
 /// composite itself. Lays the island out first, so it never depends on a paint having run since the
 /// last host layout pass.
