@@ -332,11 +332,15 @@ pub const ScrollViewer = struct {
         // height in pixel mode ⇒ a whole-line pixel stride instead of a 1px crawl). Saturating so a
         // large step/line_h combination clamps instead of wrapping.
         const stride: i32 = @as(i32, self.step *| self.line_h);
+        // An arrow on an axis with no scroll range is declined (the ring may move); on an axis that has
+        // one it is kept even at the limit, so a held arrow does not run on into the next control.
+        const can_x = self.child_w > vp.w;
+        const can_y = self.child_h > vp.h;
         switch (key) {
-            KS.up, 'k' => self.scrollBy(0, -stride), // Up
-            KS.down, 'j' => self.scrollBy(0, stride), // Down
-            KS.left => self.scrollBy(-stride, 0), // Left
-            KS.right => self.scrollBy(stride, 0), // Right
+            KS.up, 'k' => if (can_y) self.scrollBy(0, -stride) else return false, // Up
+            KS.down, 'j' => if (can_y) self.scrollBy(0, stride) else return false, // Down
+            KS.left => if (can_x) self.scrollBy(-stride, 0) else return false, // Left
+            KS.right => if (can_x) self.scrollBy(stride, 0) else return false, // Right
             KS.pgup => self.scrollBy(0, -@as(i32, page)), // PageUp
             KS.pgdn => self.scrollBy(0, @as(i32, page)), // PageDown
             else => return false,
@@ -1522,6 +1526,46 @@ test "ScrollViewer native paint: a wheeled viewer paints differently from an unw
     pixel_surface.paintSurface(&sv.control, &after, &sv_native_theme, &adapter);
     try testing.expect(std.mem.eql(Rgba, before.pixels, again.pixels)); // painting is deterministic
     try testing.expect(!std.mem.eql(Rgba, before.pixels, after.pixels)); // and the wheel moved it
+}
+
+test "ScrollViewer: arrows are declined on an axis with no range, kept at the limit of one that has" {
+    var b0 = BandStub.init(.red);
+    var b1 = BandStub.init(.green);
+    var b2 = BandStub.init(.blue);
+    var b3 = BandStub.init(.cyan);
+    var kids = [_]*Control{ &b0.control, &b1.control, &b2.control, &b3.control };
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    // Overflows vertically only (four rows in a two-row viewport; content 16 wide in a 19-wide viewport).
+    _ = sv.control.measure(.{ .w = 20, .h = 2 }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 2 });
+    try testing.expect(sv.child_h > sv.viewport().h);
+    try testing.expect(sv.child_w <= sv.viewport().w);
+    try testing.expect(!sv.control.on_key.?(&sv.control, KS.right));
+    try testing.expect(!sv.control.on_key.?(&sv.control, KS.left));
+    for (0..10) |_| try testing.expect(sv.control.on_key.?(&sv.control, KS.down));
+    const bottom = sv.scroll_y;
+    try testing.expect(bottom > 0);
+    // At the limit Down is still kept, and nothing moves.
+    try testing.expect(sv.control.on_key.?(&sv.control, KS.down));
+    try testing.expectEqual(bottom, sv.scroll_y);
+    for (0..10) |_| try testing.expect(sv.control.on_key.?(&sv.control, KS.up));
+    try testing.expect(sv.control.on_key.?(&sv.control, KS.up)); // top limit, still kept
+    try testing.expectEqual(@as(u16, 0), sv.scroll_y);
+}
+
+test "ScrollViewer: content that fits declines all four arrows" {
+    var b0 = BandStub.init(.red);
+    var kids = [_]*Control{&b0.control};
+    var sp = StackPanel.init(&kids);
+    var sv = ScrollViewer.init(testing.allocator, &sp.control);
+    defer sv.deinit();
+    _ = sv.control.measure(.{ .w = 20, .h = 8 }, core.layout.cell);
+    sv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 8 });
+    try testing.expect(sv.child_h <= sv.viewport().h and sv.child_w <= sv.viewport().w);
+    for ([_]u21{ KS.up, KS.down, KS.left, KS.right }) |k|
+        try testing.expect(!sv.control.on_key.?(&sv.control, k));
 }
 
 test "ScrollViewer: '\"' is declined, real PgDn/PgUp page" {
