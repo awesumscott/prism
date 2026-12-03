@@ -61,6 +61,10 @@ pub const RunOptions = struct {
     /// is the chat ruling, 2026-08-14). Null = the historical behavior, untouched.
     on_key: ?*const fn (ctx: ?*anyopaque, key: u21) bool = null,
     key_ctx: ?*anyopaque = null,
+    /// An arrow never moves focus: it goes to the focused control's `on_key` like any other key and a
+    /// decline is dropped (a lone Repl whose history recall owns the arrows). `false`: an arrow the
+    /// focused control declines moves the ring. The twin of `run_app.Options.enix_raw_arrows`.
+    raw_arrows: bool = false,
     /// Caller-owned "please end the loop" flag, checked at the TOP of every iteration (before the
     /// next `readByte`, which otherwise blocks until a keystroke). `null` (default) = no external
     /// quit path — unchanged behavior. Lets a program's own command (a "Exit" action, invoked from a
@@ -203,6 +207,7 @@ pub fn runOpts(root: *prism.Control, focus_items: []const *prism.Control, opts: 
             .router = &router,
             .root = root,
             .caps = opts.caps,
+            .raw_arrows = opts.raw_arrows,
         }) == .quit) break;
     }
 }
@@ -223,6 +228,7 @@ const InputHost = struct {
     router: *prism.PointerRouter,
     root: *prism.Control,
     caps: prism.CapSet,
+    raw_arrows: bool = false,
 };
 
 /// The input half of the loop's state: ONE decoder for the whole run, so a mouse report split across two
@@ -261,7 +267,7 @@ fn pumpInput(term: anytype, st: *InputState, h: InputHost) enum { more, quit } {
                 if (alt_combo) return .more;
                 // A key goes through the one shared rule (overlay key owner, app hook, ring). An Escape
                 // nobody claims quits.
-                return switch (prism.routeLoopKey(h.overlay, h.hook, h.ring, key, false)) {
+                return switch (prism.routeLoopKey(h.overlay, h.hook, h.ring, key, h.raw_arrows)) {
                     .handled => .more,
                     .quit => .quit,
                 };
@@ -279,7 +285,7 @@ fn pumpInput(term: anytype, st: *InputState, h: InputHost) enum { more, quit } {
                 const b = term.readByte() orelse {
                     // The poll window passed mid-sequence.
                     if (dec.flush()) |key| { // a lone ESC, or a truncated UTF-8 scalar
-                        return switch (prism.routeLoopKey(h.overlay, h.hook, h.ring, key, false)) {
+                        return switch (prism.routeLoopKey(h.overlay, h.hook, h.ring, key, h.raw_arrows)) {
                             .handled => .more,
                             .quit => .quit,
                         };
@@ -493,6 +499,25 @@ test "pumpInput: a lone Escape quits unclaimed, quit keys quit at the top level 
     var t4 = ScriptTerm{ .plan = &.{ 0x1b, 'x' } };
     try testing.expectEqual(.more, pumpInput(&t4, &f.st, f.host()));
     try testing.expectEqual(@as(u32, 0), keys_claimed);
+}
+
+test "pumpInput: raw_arrows keeps a declined arrow from moving focus; without it the arrow moves the ring (01M8Y1HC6)" {
+    var a = prism.Button.init("A", &.{});
+    var b = prism.Button.init("B", &.{});
+    const kids = [_]*prism.Control{ &a.control, &b.control };
+    var panel = prism.StackPanel.init(&kids);
+    var ring = prism.FocusRing.init(&kids);
+    var router: prism.PointerRouter = .{ .buttonless_motion = false };
+    var st: InputState = .{ .dec = .{} };
+    var h: InputHost = .{ .quit_keys = &.{}, .overlay = null, .hook = null, .ring = &ring, .router = &router, .root = &panel.control, .caps = .{} };
+    const plan = bytesPlan("\x1b[B\x1b[B");
+    var t = ScriptTerm{ .plan = &plan };
+    h.raw_arrows = true;
+    _ = pumpInput(&t, &st, h); // Down, declined by the Button, never moves focus
+    try testing.expectEqual(@as(usize, 0), ring.idx);
+    h.raw_arrows = false;
+    _ = pumpInput(&t, &st, h);
+    try testing.expectEqual(@as(usize, 1), ring.idx);
 }
 
 test "pumpInput: Shift-Tab (ESC [ Z) moves focus back through the ring (01M8SVY7H)" {
