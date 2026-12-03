@@ -4,7 +4,7 @@
 native-widget dual-mode arc (Projection 2) are shipped; native OS-hosted widgets (Projection 3) are built
 for win32 (`src/backends/win32.zig` — USER32/comctl32; AppKit/GTK unexplored), with the remaining
 control-mapping gaps tracked under Enix arc 01KW18; the native projection's overlay contract (§3a) is
-`[candidate]`. The pixel hosts section (the stepped session and the browser host) is `[candidate]`; its
+`[candidate]`, as is the context request ("Context requests", 01M8XBS4N: designed, not built). The pixel hosts section (the stepped session and the browser host) is `[candidate]`; its
 continuations are `pointer-model.md` (wheel, capture, pointer events to a control), `desktop-host.md` (a
 desktop window host) and `accessibility-web.md` (the semantic face's browser binding). Companion to the toolkit thesis in
 Enix's `semantic-ui.md`. Red-teamed 2026-06-19 (record at the end); the body below is the
@@ -840,10 +840,169 @@ an unmodified Ctrl+C to a focused `.table`'s `on_key` as ETX (3), the byte the t
 swallows it when the handler takes it (`win32_keys.dispatchChildChord`). One `on_key` that copies the selected row
 serves both projections, and the browser's (Ctrl+letter is its control code there too). In the terminal the byte reaches
 `on_key` only when it is not a quit key: `runApp`'s default `quit_keys` is empty, but a direct `terminal.runOpts` caller
-keeps `RunOptions`' `q`/Ctrl-C default and must narrow it. A TableView row context menu ("Copy") needs a right-click route the toolkit does not have:
-neither projection carries a secondary press to a TableView (`on_pointer_event` is unset, the native `NM_RCLICK` is
-not handled) and a ContextMenu is opened by the app into the overlay layer, so the missing piece is a TableView
-`on_context(row, x, y)` hook in both projections. Not built.
+keeps `RunOptions`' `q`/Ctrl-C default and must narrow it. A row context menu ("Copy ID") is the same copy
+reached from a menu row: "Context requests" below.
+
+## Context requests: the secondary press and the Menu key
+
+`[candidate]` (01M8XBS4N) — promotes when a right-click and the Menu key each open a TableView row's menu in the
+terminal, the browser and on a real Windows session.
+
+**Problem.** No projection tells a control that the user asked for its context menu. `PointerRouter` delivers a
+secondary press only to a per-instance `on_pointer_event`, which a TableView leaves to the program; the native
+ListView's right-click and the Menu key reach nothing; the translated key stream has no code for the request. A
+program can open a `ContextMenu` (it pushes it into the overlay) but has no event to open it from and no row to
+open it for.
+
+**Forces.**
+- The request is the platform's gesture, not a button edge. Windows sends `WM_CONTEXTMENU` after the right
+  button's release and for Shift+F10 and the Menu key, to the window it happened in, bubbling to the parent, with
+  the screen point or -1 for the keyboard. The DOM fires `contextmenu` on press on macOS and Linux, on release on
+  Windows, after a touch long-press and for the Menu key. A terminal, Enix's samples and an embedding host that
+  forwards raw buttons have only the buttons.
+  ([WM_CONTEXTMENU](https://learn.microsoft.com/windows/win32/menurc/wm-contextmenu),
+  [contextmenu](https://developer.mozilla.org/en-US/docs/Web/API/Element/contextmenu_event))
+- A native ListView handles the right button itself: it selects the row, sends `NM_RCLICK` (whose `iItem` is
+  valid only over the first column) and lets `WM_CONTEXTMENU` bubble to the parent with its own HWND in `wParam`.
+  ([NM_RCLICK](https://learn.microsoft.com/windows/win32/controls/nm-rclick-list-view))
+- The native projection already shows a pushed `ContextMenu` as `TrackPopupMenuEx`, entered from a posted message
+  (§3a items 2 and 5), and every other projection shows a pushed one too. Opening is solved; asking is not.
+- A row has two indices (`DisplayRow`, `DataRow`). A program's records are data rows, and `prism_cell_fn` already
+  reports those.
+- A point a program can open a menu at is a point in the root's layout space (cells, surface pixels, or window
+  client pixels natively: `c-abi.md` §9c). A control inside a ScrollViewer or an owner-draw island is not arranged
+  where it is shown (`pointer-model.md` item 1).
+- `on_pointer_event` is the program's slot on an instance. A control type that took it for its own menu would
+  take it from an emulator `Image` or any program that set it.
+- A visible marker carries every affordance and nothing is revealed only by probing (Enix's `theming.md`,
+  "Legible affordances"): a context menu is a shortcut to actions that have another route, never the only one.
+
+**Chosen shape: one request, `Control.on_context_request`, that every host delivers from its platform's own
+gesture or the router synthesizes from the buttons; a control answers it by resolving what was asked about and
+calling the program, which opens a menu by pushing it.**
+
+1. **The request.** `core.ContextRequest = { x: u16, y: u16, source: pointer | keyboard, hit: ?*Control }`: a point
+   in the root's layout space, shown geometry applied, that an overlay push takes unchanged, and for a pointer the
+   deepest control under it. `Control.on_context_request: ?*const fn (*Control, ContextRequest) bool` is set by a
+   control type, as `on_key` and `on_wheel` are, or per instance by a program on a control that has none. It
+   takes no `CapSet`: it opens a view, and each menu row is cap-checked when it runs.
+
+2. **Pointer.** `PointerInput` and `pointer.Kind` gain `context` (appended; the kind crosses the web and C ABIs).
+   `PointerRouter` routes it like a wheel: the hit at the point, focus to the nearest ring member at or above it
+   (what a `down` does, so the keyboard then acts on what was right-clicked), then outward through `parent` to the
+   first `on_context_request` that returns true, which sets `consumed`. It is dropped while a capture is held.
+   Where the platform has no such event the router makes it: a secondary `down` that nothing consumed, released
+   (not `missed`, not synthetic) over the control it hit, is one `context` at the release point
+   (`PointerRouter.synth_context`, default true: the click gesture's pairing on the other button). A host whose
+   platform reports the request turns synthesis off, so each gesture is one request: the browser and Win32. A
+   secondary `down` that an `on_pointer_event` took is that control's gesture and makes no request.
+
+3. **Keyboard.** `KeySentinel.context` (`0xF00E`, inside the block `isKeySentinel` already declines for text) is
+   the translated key for "the context menu of what has focus". `routeLoopKey` offers it as any key (the overlay's
+   key owner, the host hook, the focused control's `on_key`); declined, it becomes a request with
+   `source = .keyboard`, `hit = null` and the bottom-left of the focused control's shown rect, offered from the
+   focused control outward. Sources: the terminal decoders (`CSI 29 ~` and `CSI 21 ; 2 ~`, xterm's Menu and
+   Shift+F10; `VK_APPS` and Shift+`VK_F10` on the Windows console), the browser page, the desktop shell
+   (`desktop-host.md`), `WM_CONTEXTMENU` with -1 aimed at the window or an island, `prism_tree_key`, an agent.
+
+4. **TableView.** It sets `on_context_request` and exposes the program's hook,
+   `on_context: ?*const fn (*Control, row: ?DataRow, x: u16, y: u16, ctx: ?*anyopaque) void`. One model step,
+   `requestContext(row: ?DisplayRow, x, y) bool`, serves every projection: it moves the row cursor to the row (a
+   right-clicked row is selected, as the OS ListView selects it), maps it through `sortedRow`, calls the hook and
+   answers whether one is set, so with none the request continues outward and the platform keeps its default. The
+   cell and pixel faces resolve the arguments from the request: for a pointer the `RowItem` at or above `hit`
+   (the header or the blank area below the rows is a null row, cursor unmoved) and the request point; for the
+   keyboard the cursor row, scrolled into view, and the bottom-left of its shown rect.
+
+5. **The native face.** `wndProc` handles `WM_CONTEXTMENU`, which reaches it through `DefWindowProc` from any
+   child, scroll host or island; no router on Win32 synthesizes. By `wParam`:
+   - a `.table` child: the row is `LVM_SUBITEMHITTEST` at the point (any column), or for -1 the focused item
+     (`LVM_GETNEXTITEM`) with the bottom-left of its `LVM_GETITEMRECT`; the point is mapped to the top-level's
+     client pixels and handed to `TableView.requestContext`. The backend runs no copy of the model step;
+   - the window itself or an owner-draw island: a pointer origin is a `context` input to that surface's router in
+     its own space (`win32_coords.zig`); -1 is `routeKey(KeySentinel.context)`;
+   - anything else, or a request nothing took: `DefWindowProcW`, so an EDIT keeps the OS's own menu.
+
+   The decisions (origin from `lParam`, row from the hit item and the focused item, anchor from an item rect) are
+   `win32_context.zig`, host-tested with no extern, as `win32_keys.zig` is. The menu needs nothing new: the
+   program's push is realized by the overlay reconcile as `TrackPopupMenuEx` from its posted message, which is
+   also what makes pushing from inside the `WM_CONTEXTMENU` handler safe.
+
+6. **Browser.** The page listens for `contextmenu` on the canvas and the mirror container. One from a pointer is
+   `prism_web_pointer` with kind `context`; one from the keyboard is `prism_web_translated(0xF00E)`, after an
+   `act` of `focus` when it came from a mirror element. The default is prevented only when the answer says a
+   control took it, so the browser's own menu stays wherever no control wants one. The session's router does not
+   synthesize. Web ABI 6.
+
+7. **C ABI and C#.** `prism_tableview_on_context(c, fn)` with
+   `prism_row_context_fn(control, row, x, y, user)`: `row` is the data row or `PRISM_ROW_NONE` (`UINT32_MAX`), and
+   `x`, `y` go to `prism_contextmenu_open` as they are. `PRISM_POINTER_KIND_CONTEXT` is generated for a host that
+   forwards its toolkit's context event instead of the secondary button; a host that forwards the button sends
+   nothing more. `prism_tree_key` carries `0xF00E`. Minor 7, additive. C#: `TableView.Context`
+   (`row` an `int?`), beside `ContextMenu.Open(x, y)`.
+
+8. **With the clipboard.** "Copy ID" is a menu row whose action calls `prism.clipboard.setText` with the row the
+   hook stored. It runs on the loop's thread while the host's clipboard is installed (natively inside the pump,
+   on the menu's return), and in a browser inside the click or key that chose the row, the user gesture
+   `navigator.clipboard` requires. Under the embed seam the answer is `.unsupported` and the host uses its own.
+
+9. **The semantic face.** The request is human input and adds no verb. The opened menu projects as a layer, as
+   any pushed entry does; the program passes the table as the entry's anchor, which gates who sees it. An agent
+   reaches a row action through whatever other route the program gives it.
+
+**Rejected.**
+- **The TableView takes `on_pointer_event` for the secondary button.** No new hook; but it spends the program's
+  per-instance slot, covers no keyboard, and the native ListView never calls it, so the two projections would
+  still differ.
+- **Open on the secondary press.** macOS's and GTK's timing, and simpler (no pairing). Windows opens on release.
+  Where the platform reports the request its timing is used; the synthesized one follows the click's rule, on
+  release over what was pressed, so dragging off cancels it.
+- **Handle `NM_RCLICK`.** It names the item, but only over the first column, never fires for the keyboard, and
+  suppressing its default processing takes away the `WM_CONTEXTMENU` every other child relies on.
+- **A native-only popup (`TrackPopupMenu` called by the backend on an HMENU the program supplies).** The
+  host-imperative shape §3a rejected: a second opening API, open-state outside the overlay, and nothing for the
+  other projections.
+- **`on_context(display_row)`.** The cursor is a display row, but a program holds records; it would map through
+  `sortedRow` itself and get it wrong under a sort, the fault the two row types exist to prevent.
+- **A `menu` verb on the semantic face** (UIA's `ShowContextMenu`). No consumer acts on it, and a menu is not the
+  only route to its actions; it comes when a consumer does, with the anchor relation (01M8QEP4HG).
+
+**Invariants.**
+- One gesture is one request: the platform's where it reports one, the router's otherwise, never both.
+- A consumed secondary press makes no request; a request during a capture is dropped.
+- The program's hook gets the data row and a root-space point in every projection, from the pointer and the
+  keyboard alike.
+- A projection never opens a menu; the program pushes it and the projection shows the push.
+- The native backend calls the control's model step and holds no copy of it.
+
+**Paired proofs a build needs.**
+- Router: secondary down and up over a control with the hook is one request carrying the release point and the
+  hit; a release elsewhere, a `missed` up, a consumed down and a held capture make none; with synthesis off the
+  buttons make none and a `context` input makes one; the first hook to answer true stops the walk, and the ring's
+  focus is on the nearest member. Sabotage: synthesize on the down (the release-elsewhere case fails).
+- Keys: `0xF00E` to a focused control with the hook is a keyboard request at the bottom-left of its shown rect,
+  inside a scrolled ScrollViewer too; with an overlay key owner none is made; a focused TextInput declines it and
+  an ancestor's hook gets it. `CSI 29 ~` and `CSI 21 ; 2 ~` decode to it and `CSI 21 ~` (plain F10) does not.
+- TableView, cell and pixel looks: a right-click on display row 2 under a descending sort moves the cursor to 2
+  and reports `sortedRow(2)`; the header reports a null row and leaves the cursor; the Menu key reports the
+  cursor's record at that row's shown bottom-left; with no `on_context` the request is not consumed. Sabotage:
+  report the display index; skip the cursor move.
+- `win32_context.zig`: -1 is the keyboard and (-1, 5) is a point; a point on a monitor left of the primary
+  decodes negative; a hit item of -1 is a null row; no focused item anchors at the control's origin.
+- `build-win32-verify`, run on Windows: `WM_CONTEXTMENU` sent to the top-level with the ListView as `wParam` and
+  the screen point of row 1's second column reports row 1 and a client point inside it; with -1 after selecting
+  row 2 it reports row 2 at its bottom-left; a real ListView answers `LVM_GETITEMRECT` and
+  `LVM_SUBITEMHITTEST` with the constants the backend declares.
+- Harness (both wasm tags; `web_demo` gains a TableView with the hook): a `contextmenu` over the table calls
+  `prism_web_pointer` with kind 5 and its default is prevented; over the Image it is not prevented; a keyboard
+  one arrives as `0xF00E`.
+- C ABI and C#: the callback gets the data row, `PRISM_ROW_NONE` on the header, and a point
+  `prism_contextmenu_open` accepts; an unknown kind is still `PRISM_ERR_ARG`; the C# event fires once per
+  request, and a menu row's handler that calls `SetClipboardText` answers `Unsupported` under the headless seam.
+- Hands-on, each recorded seen or not seen: a right-click and the Menu key on a row of the gallery's "W32" table
+  and of `trk-gui` open the OS menu at the row, and "Copy ID" puts the id on the clipboard; Shift+F10 does the
+  same; the same in a terminal with `RunOptions.mouse` and in a browser; a right-click on the browser's Image
+  still shows the browser's menu.
 
 ## Known omissions (called out so they're not surprises)
 
