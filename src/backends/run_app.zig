@@ -51,6 +51,14 @@ const web = if (builtin.target.cpu.arch.isWasm()) @import("prism_web") else void
 // `void` on non-Windows ⇒ the `native` arm below is a stub there.
 const win32 = if (builtin.target.os.tag == .windows) @import("prism_win32") else void;
 
+// The desktop window host (docs/desktop-host.md): the build imports `prism_desktop` into this module only
+// under `-Ddesktop=wgz`, and `prism_build_options` says so, so the default build never names it (or wgz).
+const desktop_wgz = @import("prism_build_options").desktop_wgz;
+const desktop = if (desktop_wgz) @import("prism_desktop") else void;
+comptime {
+    if (desktop_wgz) _ = desktop; // referenced so `-Ddesktop=wgz` really analyzes the import
+}
+
 /// The presentation projection to drive the one tree through. The *render* modes (`terminal`/`window`)
 /// rasterize the SAME cell `Surface` two ways; `native` delegates to the OS widgets; `semantic` is the
 /// cap-gated agent projection that rides alongside any of them (it's offered as a standalone mode here so

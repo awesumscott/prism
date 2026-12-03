@@ -3,7 +3,10 @@
     .version = "0.1.0",
     .fingerprint = 0x8ed1b8ba72663d29,
     .minimum_zig_version = "0.17.1",
-    .dependencies = .{},
+    .dependencies = .{
+        // Fetched only under -Ddesktop=wgz (docs/desktop-host.md); a build that never asks for it never resolves the path.
+        .wgz = .{ .path = "../wgz", .lazy = true },
+    },
     .paths = .{
         "build.zig",
         "build.zig.zon",
