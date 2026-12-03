@@ -81,3 +81,5 @@ self-contained publish, not through the package.
 serves `examples/web/` from WSL, starts headed Edge on it and drives the accessibility mirror through UI Automation
 (`accessibility-web.md`). It needs Windows with Edge, the .NET desktop runtime and an unlocked desktop; exit 0 held,
 1 an assertion failed, 2 could not run.
+
+`win-embed-check.sh` (program `Prism.Sample.Embed`, a framework-dependent `net10.0-windows` WinForms publish; `net10.0` because `Prism.csproj` is) is the third, also out of `test.sh` and the gate: a panel blitting the pixel seam with `Bitmap.LockBits` `Format32bppRgb`, the mouse through the pointer stream (context synthesis off, `WM_CONTEXTMENU` forwarded as kind 5), resize relayouting the tree. `--self-test` PrintWindows the panel and compares the demo Image's pixel with the tree's, then posts a left press and release at the point `prism_control_rect` reports for a button (plus the panel's offset in the form) and asserts its action ran. Exit 0 held, 1 failed, 2 PrintWindow read black in a locked session. PrintWindow uses flag 0 (the plain `WM_PRINT` route): `PW_RENDERFULLCONTENT` read black in most runs while the session was locked.
