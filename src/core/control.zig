@@ -749,9 +749,12 @@ pub const KeySentinel = struct {
     pub const shift_end: u21 = 0xF00B;
     pub const pgup: u21 = 0xF00C;
     pub const pgdn: u21 = 0xF00D;
+    /// "The context menu of what has focus" (the Menu key, Shift+F10): `routeLoopKey` offers it as any key, then
+    /// makes a keyboard `ContextRequest` of it. Never a scalar to insert.
+    pub const context: u21 = 0xF00E;
 };
 
-/// True for a translated-stream code that is a command sentinel (arrows, Home/End, PgUp/PgDn: the
+/// True for a translated-stream code that is a command sentinel (arrows, Home/End, PgUp/PgDn, context: the
 /// `0xF000..0xF00F` block), never a scalar to insert. A control that inserts text declines these.
 pub fn isKeySentinel(key: u21) bool {
     return key >= 0xF000 and key <= 0xF00F;

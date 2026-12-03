@@ -1517,6 +1517,7 @@ test "routeLoopKey's key codes are the decoder's (the core mirror of enix_term.K
     try testing.expectEqual(et.Key.right, ks.right);
     try testing.expectEqual(et.Key.pgup, ks.pgup);
     try testing.expectEqual(et.Key.pgdn, ks.pgdn);
+    try testing.expectEqual(et.Key.context, ks.context);
 }
 
 test "runEnixTerminal: Escape with a ContextMenu open CLOSES THE MENU and the app keeps running" {

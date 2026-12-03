@@ -333,7 +333,10 @@ pub const HostKeyHook = struct {
 ///   3. Escape → the focus ring; unconsumed ⇒ `.quit` (a control with its own use for Escape — a Repl
 ///      closing its completion popup — keeps the loop alive, RISK-2/01M0VHVAX);
 ///   4. an arrow → focus movement, or (`raw_arrows`) the focused control's `on_key`;
-///   5. any other key → the ring (Tab cycles focus, the rest reach the focused control); no router
+///   5. `KeySentinel.context` → the ring like any key; declined, a keyboard `ContextRequest` at the bottom-left of
+///      the focused control's shown rect (the cell below its first column), offered from the focused control
+///      outward through `parent` to the first `on_context_request` that answers true;
+///   6. any other key → the ring (Tab cycles focus, the rest reach the focused control); no router
 ///      filters by code point, so the focused control drops what it does not take (an unmodeled
 ///      sentinel such as PgUp/PgDn, a scalar it cannot hold).
 pub fn routeLoopKey(overlay: ?*OverlayLayer, host: ?HostKeyHook, ring: *FocusRing, key: u21, raw_arrows: bool) LoopKey {
@@ -351,11 +354,35 @@ pub fn routeLoopKey(overlay: ?*OverlayLayer, host: ?HostKeyHook, ring: *FocusRin
                 ring.move(1);
             }
         },
+        core.KeySentinel.context => {
+            if (!ring.handleKey(key)) _ = keyboardContextRequest(ring);
+        },
         // Every other key, whatever its value: a scalar above U+00FF (CJK, the euro sign) must reach a
         // focused text control, and a command sentinel a control does not model is declined by it.
         else => _ = ring.handleKey(key),
     }
     return .handled;
+}
+
+/// The keyboard form of a context request: the focused control's shown bottom-left (`x`, `y + h`, saturated
+/// to the layout space: where a menu opened for it can sit without covering it), offered outward from the
+/// focused control. False when nothing is focused or shown, or no control on the path took it.
+fn keyboardContextRequest(ring: *FocusRing) bool {
+    const f = ring.focused() orelse return false;
+    const r = core.shownRect(f) orelse return false;
+    const sat = std.math.maxInt(u16);
+    const req = core.ContextRequest{
+        .x = @intCast(@min(@as(i32, r.x), sat)),
+        .y = @intCast(@min(@as(i32, r.y) + r.h, sat)),
+        .source = .keyboard,
+        .hit = null,
+    };
+    var c: ?*Control = f;
+    while (c) |n| : (c = n.parent) {
+        const h = n.on_context_request orelse continue;
+        if (h(n, req)) return true;
+    }
+    return false;
 }
 
 /// The decoder's key codes (`enix_term.Key` lives in the backend layer; mirrored here so the core stays

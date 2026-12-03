@@ -31,13 +31,27 @@ pub const Key = struct {
     pub const right: u21 = 0xF005;
     // 0xF006..0xF00B are TextInput's Home/End/Shift-nav block (text_input.zig header) — the next
     // free sentinels in prism's 0xF000..0xF00F block are 0xF00C/0xF00D, the same codes the
-    // wire (wire/display.zig WIN_SEM lockstep mapping) uses for PgUp/PgDn.
+    // wire (wire/display.zig WIN_SEM lockstep mapping) uses for PgUp/PgDn; 0xF00E is `context`.
     pub const pgup: u21 = 0xF00C;
     pub const pgdn: u21 = 0xF00D;
+    /// The Menu key (`CSI 29 ~`) and Shift+F10 (`CSI 21 ; 2 ~`): `core.KeySentinel.context`.
+    pub const context: u21 = 0xF00E;
     pub const esc: u21 = 0x1B;
     /// Shift-Tab (`ESC [ Z`): the back-tab code `FocusRing.handleKey` reverses focus on (the same 0x19 the message box decodes).
     pub const back_tab: u21 = 0x19;
 };
+
+/// The Windows console's context-request keys as the VT sequences the `Decoder` reads: `VK_APPS` (the Menu
+/// key) is `ESC [ 29 ~`; Shift+`VK_F10` (`dwControlKeyState` bit `SHIFT_PRESSED`) is `ESC [ 21 ; 2 ~`. Null for
+/// any other key, plain F10 included. Pure, so the mapping is host-tested; `term_windows.zig` queues the bytes.
+pub fn winContextKeySeq(vk: u16, ctrl_state: u32) ?[]const u8 {
+    const vk_apps: u16 = 0x5D;
+    const vk_f10: u16 = 0x79;
+    const shift_pressed: u32 = 0x10;
+    if (vk == vk_apps) return "\x1b[29~";
+    if (vk == vk_f10 and ctrl_state & shift_pressed != 0) return "\x1b[21;2~";
+    return null;
+}
 
 /// The injected I/O surface. `ctx` is an opaque consumer pointer (e.g. nothing on Enix — fds are
 /// global — or a *Buffers in a host test). `write` emits all bytes (the ANSI delta); `readByte`
@@ -105,6 +119,9 @@ pub const Decoder = struct {
     /// (F5) ends in '5' and must never read as PgUp (`ESC[5~`). `null` after a ';' or non-digit
     /// param byte: a multi-param / modifier sequence is not one we model — swallow it whole.
     csi_param: ?u16 = 0,
+    /// The value before the one `;` of `CSI a ; b ~` (null: no `;` yet, or a second one poisoned it). Only
+    /// `21 ; 2 ~` (Shift+F10) is modeled; any other two-parameter `~` is swallowed.
+    csi_first: ?u16 = null,
 
     pub const Result = union(enum) {
         key: u21,
@@ -160,6 +177,7 @@ pub const Decoder = struct {
                 if (b == '[' or b == 'O') {
                     self.state = .csi;
                     self.csi_param = 0;
+                    self.csi_first = null;
                     self.mouse_ok = self.mouse and b == '[';
                     return .pending;
                 }
@@ -186,7 +204,10 @@ pub const Decoder = struct {
                         return .pending;
                     }
                     self.mouse_ok = false;
-                    if (self.csi_param) |v| {
+                    if (b == ';' and self.csi_first == null and self.csi_param != null) {
+                        self.csi_first = self.csi_param;
+                        self.csi_param = 0;
+                    } else if (self.csi_param) |v| {
                         self.csi_param = if (b >= '0' and b <= '9') v *| 10 +| (b - '0') else null;
                     }
                     return .pending; // params/intermediates — keep waiting
@@ -200,9 +221,13 @@ pub const Decoder = struct {
                     'Z' => .{ .key = Key.back_tab }, // CBT: the terminal's Shift-Tab
                     // The `~`-terminated family (the kernel's own emissions — src/kernel/drivers/input/input.zig):
                     // PgUp = `ESC[5~`, PgDn = `ESC[6~`. Matched by parameter VALUE (see csi_param).
-                    '~' => switch (self.csi_param orelse 0) {
+                    '~' => if (self.csi_first) |first| (if (first == 21 and self.csi_param == 2)
+                        Result{ .key = Key.context } // Shift+F10 (`CSI 21 ; 2 ~`); plain F10 is `CSI 21 ~`, unmodeled
+                    else
+                        Result.pending) else switch (self.csi_param orelse 0) {
                         5 => .{ .key = Key.pgup },
                         6 => .{ .key = Key.pgdn },
+                        29 => .{ .key = Key.context }, // the Menu key
                         else => .pending, // Home/End/Del/F-keys: consumed, yields nothing (unmodeled)
                     },
                     else => .pending, // an unmodeled final: consumed, yields nothing
@@ -434,6 +459,38 @@ test "Decoder: printable bytes pass through; arrows decode from ESC [ <final>" {
     _ = d.feed(0x1b);
     _ = d.feed('[');
     try testing.expectEqual(Key.left, d.feed('D').key);
+}
+
+test "Decoder: the Menu key (CSI 29 ~) and Shift+F10 (CSI 21 ; 2 ~) are the context sentinel; plain F10 (CSI 21 ~) and other 21 ; n forms are not" {
+    var d = Decoder{};
+    const cases = [_]struct { seq: []const u8, want: ?u21 }{
+        .{ .seq = "\x1b[29~", .want = Key.context },
+        .{ .seq = "\x1b[21;2~", .want = Key.context },
+        .{ .seq = "\x1b[21~", .want = null },
+        .{ .seq = "\x1b[21;5~", .want = null },
+        .{ .seq = "\x1b[29;2~", .want = null },
+        .{ .seq = "\x1b[21;2;3~", .want = null },
+        .{ .seq = "\x1b[5;2~", .want = null },
+    };
+    for (cases) |c| {
+        var got: ?u21 = null;
+        for (c.seq) |b| switch (d.feed(b)) {
+            .key => |k| got = k,
+            else => {},
+        };
+        try testing.expectEqual(c.want, got);
+    }
+    // The Windows console's mapping yields sequences the decoder reads as the sentinel.
+    for ([_]?[]const u8{ winContextKeySeq(0x5D, 0), winContextKeySeq(0x79, 0x10) }) |seq| {
+        var got: ?u21 = null;
+        for (seq.?) |b| switch (d.feed(b)) {
+            .key => |k| got = k,
+            else => {},
+        };
+        try testing.expectEqual(@as(?u21, Key.context), got);
+    }
+    try testing.expect(winContextKeySeq(0x79, 0) == null);
+    try testing.expect(winContextKeySeq(0x41, 0x10) == null);
 }
 
 test "Decoder: ESC [ Z (Shift-Tab) decodes to back-tab" {

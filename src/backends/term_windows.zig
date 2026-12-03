@@ -199,6 +199,12 @@ pub const Terminal = struct {
                     VK_LEFT => 'D',
                     else => null,
                 };
+                if (prism.enix_term.winContextKeySeq(ke.wVirtualKeyCode, ke.dwControlKeyState)) |seq| {
+                    @memcpy(self.pending[0 .. seq.len - 1], seq[1..]); // the first byte (ESC) is returned now
+                    self.pend_len = @intCast(seq.len - 1);
+                    self.pend_pos = 0;
+                    return seq[0];
+                }
                 if (arrow) |fin| { // emit ESC [ <fin>: the shared loop's escape handler routes it
                     self.pending[0] = '[';
                     self.pending[1] = fin;

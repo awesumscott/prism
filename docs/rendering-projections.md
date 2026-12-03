@@ -846,8 +846,8 @@ reached from a menu row: "Context requests" below.
 ## Context requests: the secondary press and the Menu key
 
 `[candidate]` (01M8XBS4N) — promotes when a right-click and the Menu key each open a TableView row's menu in the
-terminal, the browser and on a real Windows session. Built so far (01M8XMBKD, step 1 of 7): items 1 and 2, `core.ContextRequest`,
-`Control.on_context_request`, `pointer.Kind.context`, `PointerInput.context` and the router's synthesis; the rest follows the arc.
+terminal, the browser and on a real Windows session. Built so far (01M8XMBKD, 01M8XMBKDK: steps 1 and 2 of 7): items 1 and 2, `core.ContextRequest`,
+`Control.on_context_request`, `pointer.Kind.context`, `PointerInput.context` and the router's synthesis; item 3, `KeySentinel.context`, the `routeLoopKey` fall-through (the point is `x`, `y + h` of the focused control's shown rect) and the terminal decoders; the rest follows the arc.
 
 **Problem.** No projection tells a control that the user asked for its context menu. `PointerRouter` delivers a
 secondary press only to a per-instance `on_pointer_event`, which a TableView leaves to the program; the native

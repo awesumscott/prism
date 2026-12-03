@@ -1169,6 +1169,69 @@ test "routeLoopKey: a scalar above U+00FF reaches a focused TextInput; an unmode
     try testing.expectEqualStrings("\xE3\x81\x82\xE2\x82\xAC", ti.slice());
 }
 
+var ctx_calls: u32 = 0;
+var ctx_last: core.ContextRequest = .{ .x = 0, .y = 0 };
+var ctx_answer: bool = true;
+fn ctxHook(_: *Control, req: core.ContextRequest) bool {
+    ctx_calls += 1;
+    ctx_last = req;
+    return ctx_answer;
+}
+fn declineKey(_: *Control, _: u21) bool {
+    return false;
+}
+
+test "routeLoopKey: KeySentinel.context is a keyboard request at the focused control's shown bottom-left, hooks walking outward" {
+    ctx_calls = 0;
+    ctx_answer = true;
+    // A focused control with the hook: the request is at the bottom-left of its rect, no hit, keyboard source.
+    var tb = controls.TextBlock.init("row");
+    tb.control.rect = .{ .x = 2, .y = 3, .w = 5, .h = 2 };
+    tb.control.on_context_request = ctxHook;
+    const own = [_]*Control{&tb.control};
+    var own_ring = FocusRing.init(&own);
+    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &own_ring, KS.context, false));
+    try testing.expectEqual(@as(u32, 1), ctx_calls);
+    try testing.expectEqual(@as(u16, 2), ctx_last.x);
+    try testing.expectEqual(@as(u16, 5), ctx_last.y);
+    try testing.expectEqual(core.ContextRequest.Source.keyboard, ctx_last.source);
+    try testing.expect(ctx_last.hit == null);
+
+    // An overlay key owner takes the key exclusively: no request.
+    var owner = controls.TextBlock.init("menu");
+    owner.control.on_key = declineKey;
+    var layer = overlay_mod.OverlayLayer{};
+    _ = try layer.push(&owner.control, .{ .x = 0, .y = 0, .w = 4, .h = 1 }, null);
+    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(&layer, null, &own_ring, KS.context, false));
+    try testing.expectEqual(@as(u32, 1), ctx_calls);
+
+    // A focused TextInput declines the sentinel (nothing inserted); an ancestor's hook gets it, at the
+    // input's SHOWN bottom-left inside a scrolled viewer, not its arranged one.
+    var f: ScrolledInput = undefined;
+    f.init();
+    defer f.sv.deinit();
+    f.inner.control.on_context_request = ctxHook;
+    var sess = try PixelSession.init(testing.allocator, &f.root.control, .{ .ring = &f.ring, .policy = .{ .override = .cell } });
+    defer sess.deinit();
+    const cs = sess.cellSize();
+    try sess.resize(@intCast(20 * cs.w), @intCast(8 * cs.h), 0);
+    _ = sess.frame(core.Instant.fromMicros(0));
+    f.sv.setScroll(0, 8);
+    _ = sess.frame(core.Instant.fromMicros(1));
+    const shown = core.shownRect(&f.ti.control).?;
+    try testing.expect(f.ti.control.rect.y != shown.y);
+    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &f.ring, KS.context, false));
+    try testing.expectEqual(@as(u32, 2), ctx_calls);
+    try testing.expectEqual(shown.x, ctx_last.x);
+    try testing.expectEqual(shown.y + shown.h, ctx_last.y);
+    try testing.expectEqualStrings("WWW", f.ti.slice());
+
+    // Nothing answers: still handled, no crash, one more offer.
+    ctx_answer = false;
+    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &f.ring, KS.context, false));
+    try testing.expectEqual(@as(u32, 3), ctx_calls);
+}
+
 // ── damage-clipped repaint ──────────────────────────────────────────────────────────────────────
 
 /// A panel of a button, a bound-pixel `Image`, a label and a second button, a focus ring over the two
