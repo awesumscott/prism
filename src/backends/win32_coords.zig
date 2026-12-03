@@ -119,7 +119,7 @@ pub fn islandInput(in: prism.PointerInput, font: BitmapFont) prism.PointerInput 
     const ch: i32 = @max(1, font.cell_h);
     var out = in;
     switch (out) {
-        .move, .down, .up => |*s| {
+        .move, .down, .up, .context => |*s| {
             s.x = @divFloor(s.x, cw);
             s.y = @divFloor(s.y, ch);
         },

@@ -787,7 +787,7 @@ stream beside those two exports (`pointer-model.md` item 8).
 
 `prism_tree_pointer_event(t, kind, x, y, button, buttons, mods, caps, n, &flags, &hit)` is
 `PixelSession.pointerReported`, the same entry the browser host uses. `kind` is `enum prism_pointer_kind`
-(move, down, up, leave, cancel), `button` `enum prism_pointer_button` (the one a down or up is for),
+(move, down, up, leave, cancel, context: the platform's own request at a point), `button` `enum prism_pointer_button` (the one a down or up is for),
 `buttons` the `PRISM_BUTTONS_*` mask the host says is held after the event, `mods` `PRISM_MOD_*`.
 Coordinates are `int32_t` pixels in the `prism_tree_layout_px` space, negative or past the surface while a
 control holds capture, clamped to a 24-bit magnitude. A `move` or `down` whose mask lacks a button the

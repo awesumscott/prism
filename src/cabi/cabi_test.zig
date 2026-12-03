@@ -4731,7 +4731,7 @@ test "pointer stream: an out-of-range kind, button, buttons bit or mods bit is E
     var flags: u32 = 0xFFFF;
     var hit: ?*PrismControl = null;
 
-    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, 5, cx, cy, BTN_PRIMARY, MASK_PRIMARY, 0, null, 0, &flags, &hit));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, 6, cx, cy, BTN_PRIMARY, MASK_PRIMARY, 0, null, 0, &flags, &hit));
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, 255, cx, cy, BTN_PRIMARY, MASK_PRIMARY, 0, null, 0, &flags, &hit));
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, PK_DOWN, cx, cy, 3, MASK_PRIMARY, 0, null, 0, &flags, &hit));
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_pointer_event(f.t, PK_DOWN, cx, cy, BTN_PRIMARY, 0x08, 0, null, 0, &flags, &hit));

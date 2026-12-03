@@ -1997,7 +1997,7 @@ fn syncHover(tree: *Tree, sess: *prism.PixelSession) void {
 
 /// One event of the host's pointer DEVICE (c-abi.md §9d): the stream form, for a host that owns a mouse
 /// with buttons and a wheel and would otherwise send only a finished click (`prism_tree_pointer`) and a
-/// hover (`prism_tree_pointer_move`). `kind` is a `prism_pointer_kind` (move, down, up, leave, cancel),
+/// hover (`prism_tree_pointer_move`). `kind` is a `prism_pointer_kind` (move, down, up, leave, cancel, context),
 /// `button` a `prism_pointer_button` (the one a down/up is for; ignored otherwise), `buttons` the mask of
 /// `PRISM_BUTTONS_*` the host says is held AFTER this event, `mods` a bit set of `PRISM_MOD_*`.
 /// `x`, `y` are signed pixels in the `prism_tree_layout_px` space, and may be negative or past the

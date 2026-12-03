@@ -58,6 +58,7 @@ pub const Invalidation = control.Invalidation;
 pub const Control = control.Control;
 pub const setNativePaintAll = control.setNativePaintAll;
 pub const ContentView = control.ContentView;
+pub const ContextRequest = control.ContextRequest;
 pub const shownRect = control.shownRect;
 pub const shownRectOf = control.shownRectOf;
 pub const noopArrange = control.noopArrange;

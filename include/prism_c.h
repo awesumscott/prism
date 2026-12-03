@@ -910,6 +910,7 @@ enum prism_pointer_kind {
     PRISM_POINTER_KIND_UP = 2,
     PRISM_POINTER_KIND_LEAVE = 3,
     PRISM_POINTER_KIND_CANCEL = 4,
+    PRISM_POINTER_KIND_CONTEXT = 5,
 };
 /* prism_tree_pointer_event's `button`: the one a down or up is for. */
 enum prism_pointer_button {

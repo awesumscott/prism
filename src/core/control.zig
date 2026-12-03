@@ -26,6 +26,17 @@ const Theme = @import("theme.zig").Theme;
 
 /// See `Control.VTable.content_view`. `dx`/`dy` may be negative (a scrolled child is shown above and left of
 /// where it was arranged).
+/// A request for the context menu of what the user pointed at or has focused (`Control.on_context_request`).
+/// `x`, `y` are a point in the root's layout space, shown geometry applied, that an overlay push takes
+/// unchanged. `hit` is the deepest control under the point for a pointer, null for the keyboard.
+pub const ContextRequest = struct {
+    pub const Source = enum { pointer, keyboard };
+    x: u16,
+    y: u16,
+    source: Source = .pointer,
+    hit: ?*Control = null,
+};
+
 pub const ContentView = struct { dx: i32, dy: i32, clip: Rect };
 
 // ── the capability-shaped semantic face (data; the consuming functions live in semantic/) ────────────
@@ -394,6 +405,12 @@ pub const Control = struct {
     /// nothing moved (a scroller at its limit), so the wheel passes to the control around it and finally
     /// to the host. Never changes a selection. null = takes no wheel.
     on_wheel: ?*const fn (*Control, pointer.WheelEvent) bool = null,
+    /// The context menu was asked for (a secondary press, the Menu key), offered from the control under the
+    /// point outward through `parent`; the first to return true takes it. Set by a control type, as `on_key`
+    /// and `on_wheel` are, or per instance by a program on a control that has none; it takes no `CapSet`
+    /// because it only opens a view (the program pushes the menu; each row is cap-checked when it runs).
+    /// null = takes no context request.
+    on_context_request: ?*const fn (*Control, ContextRequest) bool = null,
     /// True for a control whose `on_key` inserts scalars into a text buffer. A pixel host routes platform
     /// text input (IME commits, the OS keyboard) to the focused control only when this is set.
     accepts_text: bool = false,

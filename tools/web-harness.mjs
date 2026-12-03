@@ -738,7 +738,7 @@ for (const tag of TAGS) {
   await T("out of range: a kind, a button or a wheel unit past the table reaches nothing", async () => {
     const { h, slider, viewer, mid } = await pointerRig();
     const [cx, cy] = mid(slider);
-    assert.equal(h.app.x.prism_web_pointer(5, cx, cy, 0, 1, 0), 0, "kind 5");
+    assert.equal(h.app.x.prism_web_pointer(6, cx, cy, 0, 1, 0), 0, "kind 6");
     assert.equal(h.app.x.prism_web_pointer(0xffffffff, cx, cy, 0, 1, 0), 0, "kind -1");
     assert.equal(h.app.x.prism_web_pointer(POINTER_KIND.DOWN, cx, cy, 3, 1, 0), 0, "button 3");
     assert.equal(h.app.x.prism_web_pointer(POINTER_KIND.DOWN, cx, cy, 0xffffffff, 1, 0), 0, "button -1");

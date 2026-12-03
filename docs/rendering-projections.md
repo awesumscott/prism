@@ -4,7 +4,7 @@
 native-widget dual-mode arc (Projection 2) are shipped; native OS-hosted widgets (Projection 3) are built
 for win32 (`src/backends/win32.zig` — USER32/comctl32; AppKit/GTK unexplored), with the remaining
 control-mapping gaps tracked under Enix arc 01KW18; the native projection's overlay contract (§3a) is
-`[candidate]`, as is the context request ("Context requests", 01M8XBS4N: designed, not built). The pixel hosts section (the stepped session and the browser host) is `[candidate]`; its
+`[candidate]`, as is the context request ("Context requests", 01M8XBS4N: designed; the core and router are built, the hosts and TableView are not). The pixel hosts section (the stepped session and the browser host) is `[candidate]`; its
 continuations are `pointer-model.md` (wheel, capture, pointer events to a control), `desktop-host.md` (a
 desktop window host) and `accessibility-web.md` (the semantic face's browser binding). Companion to the toolkit thesis in
 Enix's `semantic-ui.md`. Red-teamed 2026-06-19 (record at the end); the body below is the
@@ -400,7 +400,7 @@ calls it. The browser host is that session behind a dozen wasm exports.**
    key presses itself.
 
 6. **Pointer: a router the session composes; the click is its fallback gesture.** `pointer` takes a
-   `PointerInput` (`move`, `down`, `up`, `wheel`, `leave`, `cancel`) in signed surface pixels, floor-divided
+   `PointerInput` (`move`, `down`, `up`, `wheel`, `context`, `leave`, `cancel`) in signed surface pixels, floor-divided
    into cells in the cell look, and returns `{ hit, hover_changed, consumed, captured }`. The session holds
    a `PointerRouter` (`input/pointer.zig`, `pointer-model.md`) the way it holds `KeyEdges`. A move is the
    hover transition (the hit is the overlay stack top-down, then the root, through shown geometry); the
@@ -846,7 +846,8 @@ reached from a menu row: "Context requests" below.
 ## Context requests: the secondary press and the Menu key
 
 `[candidate]` (01M8XBS4N) — promotes when a right-click and the Menu key each open a TableView row's menu in the
-terminal, the browser and on a real Windows session.
+terminal, the browser and on a real Windows session. Built so far (01M8XMBKD, step 1 of 7): items 1 and 2, `core.ContextRequest`,
+`Control.on_context_request`, `pointer.Kind.context`, `PointerInput.context` and the router's synthesis; the rest follows the arc.
 
 **Problem.** No projection tells a control that the user asked for its context menu. `PointerRouter` delivers a
 secondary press only to a per-instance `on_pointer_event`, which a TableView leaves to the program; the native

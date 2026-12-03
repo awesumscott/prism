@@ -147,7 +147,7 @@ per-instance hooks on `Control`.**
      the gesture; `pointerSample` feeds a button-mask sample through `PointerRouter.sample`.
    - *Browser* `[built]` (01M8QSBE4). `prism_web_pointer(kind, x, y, button, buttons, mods)` and
      `prism_web_wheel(x, y, dx, dy, unit, mods)`, ABI version 3; both answer `hit`, `hover_changed`,
-     `consumed` and `captured`. Kind (move, down, up, leave, cancel), button (primary, secondary, middle; the
+     `consumed` and `captured`. Kind (move, down, up, leave, cancel, context), button (primary, secondary, middle; the
      DOM's 0, 2, 1 map to it in the page) and wheel unit are check-converted: an out-of-range one reaches
      nothing and answers 0. Coordinates are signed and clamped to a 24-bit magnitude. `buttons` is the DOM's
      mask (1, 2, 4), and it is used: a `move` or `down` whose mask lacks a button the router still holds

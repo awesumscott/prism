@@ -9,6 +9,7 @@ public enum PrismPointerKind : byte
     Up = 2,
     Leave = 3,
     Cancel = 4,
+    Context = 5,
 }
 
 /// <summary>GENERATED. The button a pointer down or up is for.</summary>

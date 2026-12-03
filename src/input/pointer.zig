@@ -57,7 +57,7 @@ pub const Phase = enum { enter, move, down, up, leave };
 /// The kinds of pointer event a host that reports a device (the browser page, the C ABI) sends. `cancel`
 /// is a gesture taken away (`pointercancel`, a lost capture): held buttons are released. Ordinals are
 /// append-only: the C header's `enum prism_pointer_kind` is generated from this.
-pub const Kind = enum(u8) { move, down, up, leave, cancel };
+pub const Kind = enum(u8) { move, down, up, leave, cancel, context };
 
 /// The magnitude a reported coordinate or wheel delta is clamped to, so no sum a control forms can overflow.
 pub const coord_limit: i32 = 1 << 24;
@@ -172,6 +172,10 @@ pub const PointerInput = union(enum) {
     leave,
     /// The gesture was taken away (a lost capture, a cancelled touch): held buttons are released.
     cancel,
+    /// The platform's own context-menu request at a point (`WM_CONTEXTMENU`, the DOM's `contextmenu`): routed
+    /// like a wheel, outward from the hit to the first `on_context_request` that answers true. Only `x`, `y`
+    /// and `mods` are read.
+    context: Sample,
 };
 
 /// What a host gets back. `consumed` tells it to suppress its platform default (page scroll, text
@@ -246,6 +250,12 @@ pub const PointerRouter = struct {
     /// wheel turn or the last button's release is routed it sends the `leave` the device never will, so
     /// a control does not keep its hover look after the click. Default true (a mouse, a browser).
     buttonless_motion: bool = true,
+    /// Make the `context` request from the buttons where the platform reports none: an unconsumed secondary
+    /// `down` released (not `missed`) over the control it hit is one request at the release point. A host
+    /// whose platform reports the request (the browser, Win32) turns this off, so each gesture is one request.
+    synth_context: bool = true,
+    /// The secondary press's target (an unconsumed secondary `down`), as `press` is the primary's.
+    secondary_press: ?*Control = null,
 
     fn hitAt(scene: Scene, x: i32, y: i32) ?*Control {
         if (scene.overlay) |layer| return layer.hitTestAtCombined(scene.root, x, y);
@@ -299,6 +309,7 @@ pub const PointerRouter = struct {
             .down => |s| return self.onDown(scene, s),
             .up => |s| return self.onUp(scene, s),
             .wheel => |w| return self.onWheel(scene, w),
+            .context => |s| return self.settleHover(scene, self.onContext(scene, s.x, s.y, s.mods)),
             .leave => return self.onLeave(scene),
             .cancel => {
                 self.releaseCapture(scene);
@@ -349,6 +360,7 @@ pub const PointerRouter = struct {
         self.capture = null;
         self.capture_buttons = .{};
         self.press = null;
+        self.secondary_press = null;
         self.buttons = .{};
         self.sampled = .{};
         const ctl = c orelse return;
@@ -414,6 +426,7 @@ pub const PointerRouter = struct {
         }
         // Nothing took it: the click gesture, unchanged (primary only).
         if (b == .primary) self.press = hit;
+        if (b == .secondary) self.secondary_press = hit;
         return .{ .hit = hit, .hover_changed = changed };
     }
 
@@ -435,6 +448,7 @@ pub const PointerRouter = struct {
         const b = s.button;
         self.buttons = self.buttons.with(b, false);
         if (self.capture) |c| {
+            if (b == .secondary) self.secondary_press = null;
             if (!self.capture_buttons.has(b)) return .{ .hit = c, .captured = true };
             self.capture_buttons = self.capture_buttons.with(b, false);
             _ = self.deliver(scene, c, .up, b, s.missed);
@@ -447,6 +461,15 @@ pub const PointerRouter = struct {
             return r;
         }
         const target = hitAt(scene, s.x, s.y);
+        if (b == .secondary) {
+            const pressed = self.secondary_press;
+            self.secondary_press = null;
+            if (self.synth_context and !s.missed and pressed != null and pressed == target) {
+                var r = self.onContext(scene, s.x, s.y, s.mods);
+                r.hit = target;
+                return r;
+            }
+        }
         if (b != .primary) return .{ .hit = target };
         const pressed = self.press;
         self.press = null;
@@ -479,6 +502,31 @@ pub const PointerRouter = struct {
         // Content moved under a still pointer: the hover follows it.
         if (consumed) r.hover_changed = self.reresolve(scene);
         return r;
+    }
+
+    /// One context request at (x, y): the hit, focus to the nearest ring member at or above it (what a
+    /// `down` does), then outward through `parent` to the first `on_context_request` that answers true.
+    /// Dropped while a capture is held, and for a point outside the `u16` layout space.
+    fn onContext(self: *PointerRouter, scene: Scene, x: i32, y: i32, mods: Mods) Result {
+        if (self.capture != null) return .{ .captured = true };
+        self.at(x, y, mods);
+        const hit = hitAt(scene, x, y);
+        if (x < 0 or y < 0 or x > std.math.maxInt(u16) or y > std.math.maxInt(u16)) return .{ .hit = hit };
+        if (hit) |h| if (scene.ring) |ring| {
+            var c: ?*Control = h;
+            while (c) |n| : (c = n.parent) if (ring.focus(n)) break;
+        };
+        const req = core.ContextRequest{ .x = @intCast(x), .y = @intCast(y), .source = .pointer, .hit = hit };
+        var consumed = false;
+        var c = hit;
+        while (c) |n| : (c = n.parent) {
+            const f = n.on_context_request orelse continue;
+            if (f(n, req)) {
+                consumed = true;
+                break;
+            }
+        }
+        return .{ .hit = hit, .consumed = consumed };
     }
 
     fn onLeave(self: *PointerRouter, scene: Scene) Result {
@@ -816,4 +864,147 @@ test "router: without buttonless motion the hover is dropped after the last up a
     _ = keep.input(sc, .{ .down = .{ .x = 1, .y = 1 } });
     _ = keep.input(sc, .{ .up = .{ .x = 1, .y = 1 } });
     try testing.expect(rec.control.sem_state.hovered); // a mouse keeps it
+}
+
+/// Records the context requests it is offered; answers `answer`.
+const CtxProbe = struct {
+    rec: Recorder = Recorder.init(),
+    answer: bool = true,
+    calls: u32 = 0,
+    last: core.ContextRequest = .{ .x = 0, .y = 0 },
+
+    fn hook(c: *Control, req: core.ContextRequest) bool {
+        const self: *CtxProbe = @fieldParentPtr("rec", @as(*Recorder, @fieldParentPtr("control", c)));
+        self.calls += 1;
+        self.last = req;
+        return self.answer;
+    }
+    fn init(want: core.Size) CtxProbe {
+        var p = CtxProbe{};
+        p.rec.want = want;
+        p.rec.take_down = false;
+        p.rec.control.on_context_request = hook;
+        return p;
+    }
+};
+
+fn secondary(x: i32, y: i32) Sample {
+    return .{ .x = x, .y = y, .button = .secondary };
+}
+
+test "router: a secondary down and up over a control with the hook is one request at the release point, carrying the hit" {
+    var a = CtxProbe.init(.{ .w = 10, .h = 4 });
+    var kids = [_]*Control{&a.rec.control};
+    var root = Recorder.init();
+    root.kids = &kids;
+    root.control.on_pointer_event = null;
+    layout(&root.control, 20, 10);
+    var r = PointerRouter{};
+    const sc = Scene{ .root = &root.control };
+    const d = r.input(sc, .{ .down = secondary(3, 1) });
+    try testing.expect(!d.consumed);
+    try testing.expectEqual(@as(u32, 0), a.calls); // not on the down
+    const u = r.input(sc, .{ .up = secondary(5, 2) });
+    try testing.expectEqual(@as(u32, 1), a.calls);
+    try testing.expect(u.consumed and u.hit == &a.rec.control);
+    try testing.expectEqual(@as(u16, 5), a.last.x);
+    try testing.expectEqual(@as(u16, 2), a.last.y);
+    try testing.expect(a.last.source == .pointer and a.last.hit == &a.rec.control);
+    // The press is spent: a second up makes none.
+    _ = r.input(sc, .{ .up = secondary(5, 2) });
+    try testing.expectEqual(@as(u32, 1), a.calls);
+}
+
+test "router: a release elsewhere, a missed up, a consumed down and a held capture make no request" {
+    var a = CtxProbe.init(.{ .w = 10, .h = 4 });
+    var b = CtxProbe.init(.{ .w = 10, .h = 4 });
+    var kids = [_]*Control{ &a.rec.control, &b.rec.control };
+    var root = Recorder.init();
+    root.kids = &kids;
+    root.control.on_pointer_event = null;
+    layout(&root.control, 20, 10);
+    var r = PointerRouter{};
+    const sc = Scene{ .root = &root.control };
+    // Pressed on a, released on b.
+    _ = r.input(sc, .{ .down = secondary(2, 1) });
+    _ = r.input(sc, .{ .up = secondary(2, 5) });
+    // A missed up.
+    _ = r.input(sc, .{ .down = secondary(2, 1) });
+    var m = secondary(2, 1);
+    m.missed = true;
+    _ = r.input(sc, .{ .up = m });
+    // A down an on_pointer_event took is that control's gesture.
+    a.rec.take_down = true;
+    a.rec.control.on_pointer_event = Recorder.onPointer;
+    _ = r.input(sc, .{ .down = secondary(2, 1) });
+    _ = r.input(sc, .{ .up = secondary(2, 1) });
+    a.rec.take_down = false;
+    a.rec.control.on_pointer_event = null;
+    // A capture held by the primary button: the secondary press and release go to it and request nothing.
+    var cap = CtxProbe.init(.{ .w = 10, .h = 4 });
+    cap.rec.take_down = true;
+    var ckids = [_]*Control{&cap.rec.control};
+    var croot = Recorder.init();
+    croot.kids = &ckids;
+    croot.control.on_pointer_event = null;
+    layout(&croot.control, 20, 10);
+    var r2 = PointerRouter{};
+    const sc2 = Scene{ .root = &croot.control };
+    _ = r2.input(sc2, .{ .down = .{ .x = 1, .y = 1 } });
+    try testing.expect(r2.capture != null);
+    _ = r2.input(sc2, .{ .down = secondary(1, 1) });
+    _ = r2.input(sc2, .{ .up = secondary(1, 1) });
+    _ = r2.input(sc2, .{ .context = .{ .x = 1, .y = 1 } });
+    try testing.expectEqual(@as(u32, 0), a.calls + b.calls);
+    try testing.expectEqual(@as(u32, 0), cap.calls);
+}
+
+test "router: with synthesis off the buttons make no request and a context input makes one" {
+    var a = CtxProbe.init(.{ .w = 10, .h = 4 });
+    var kids = [_]*Control{&a.rec.control};
+    var root = Recorder.init();
+    root.kids = &kids;
+    root.control.on_pointer_event = null;
+    layout(&root.control, 20, 10);
+    var r = PointerRouter{ .synth_context = false };
+    const sc = Scene{ .root = &root.control };
+    _ = r.input(sc, .{ .down = secondary(2, 1) });
+    _ = r.input(sc, .{ .up = secondary(2, 1) });
+    try testing.expectEqual(@as(u32, 0), a.calls);
+    const c = r.input(sc, .{ .context = .{ .x = 4, .y = 3 } });
+    try testing.expect(c.consumed and c.hit == &a.rec.control);
+    try testing.expectEqual(@as(u32, 1), a.calls);
+    try testing.expectEqual(@as(u16, 4), a.last.x);
+    try testing.expectEqual(@as(u16, 3), a.last.y);
+    // A point outside the layout space reaches no hook.
+    try testing.expect(!r.input(sc, .{ .context = .{ .x = -3, .y = 3 } }).consumed);
+    try testing.expectEqual(@as(u32, 1), a.calls);
+}
+
+test "router: the first hook to answer true stops the walk, and focus lands on the nearest ring member" {
+    var inner = CtxProbe.init(.{ .w = 8, .h = 4 });
+    inner.answer = false;
+    var kids = [_]*Control{&inner.rec.control};
+    var outer = CtxProbe.init(.{});
+    outer.rec.kids = &kids;
+    outer.rec.inset = 2;
+    var top = CtxProbe.init(.{});
+    top.rec.kids = &.{&outer.rec.control};
+    layout(&top.rec.control, 14, 8);
+    var members = [_]*Control{ &top.rec.control, &outer.rec.control };
+    var ring = FocusRing.init(&members);
+    var r = PointerRouter{};
+    const sc = Scene{ .root = &top.rec.control, .ring = &ring };
+    // `inner` declines, `outer` takes it, `top` is never asked; focus lands on the ring member at or above the hit.
+    const res = r.input(sc, .{ .context = .{ .x = 5, .y = 1 } });
+    try testing.expect(res.consumed and res.hit == &inner.rec.control);
+    try testing.expectEqual(@as(u32, 1), inner.calls);
+    try testing.expectEqual(@as(u32, 1), outer.calls);
+    try testing.expectEqual(@as(u32, 0), top.calls);
+    try testing.expect(ring.focused() == &outer.rec.control);
+    // Nobody answering is not consumed.
+    outer.answer = false;
+    top.answer = false;
+    try testing.expect(!r.input(sc, .{ .context = .{ .x = 5, .y = 1 } }).consumed);
+    try testing.expectEqual(@as(u32, 1), top.calls);
 }

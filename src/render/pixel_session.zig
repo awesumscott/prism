@@ -290,6 +290,7 @@ pub const PixelSession = struct {
             .move => |s| .{ .move = self.sampleToArea(s) },
             .down => |s| .{ .down = self.sampleToArea(s) },
             .up => |s| .{ .up = self.sampleToArea(s) },
+            .context => |s| .{ .context = self.sampleToArea(s) },
             .wheel => |w| self.wheelToArea(w),
             .leave => .leave,
             .cancel => .cancel,
@@ -328,6 +329,7 @@ pub const PixelSession = struct {
             .move => .{ .move = s },
             .down => .{ .down = s },
             .up => .{ .up = s },
+            .context => .{ .context = s },
             .leave => .leave,
             .cancel => .cancel,
         });
