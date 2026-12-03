@@ -22,8 +22,6 @@
 ## prism: upgrade the Zig pin from 0.16 to 0.17.1, so prism can depend on wgz (and share the ecosystem's toolchain)  (01M8R43NS)
 Why: ruled 2026-12-01 (01M8QSBZJ) that prism's desktop window host is a wgz shell, and wgz pins Zig 0.17.0 (`minimum_zig_version`), so…
 
-- [ ] `01M8X7WWV` (seq 40) Every gate leg green on 0.17.1 (host, windows cross, wasm32, web, web-test, cite) + csharp test + web-shot #zig-0.17
-  GOAL: `sh scripts/gate.sh` passes all legs on 0.17.1, plus `sh bindings/csharp/test.sh` and `sh scripts/web-shot.sh`.
 - [ ] `01M8X7WWZ` (seq 60) Adoption + zero-deprecation sweep #zig-0.17
   GOAL: zero deprecated names left anywhere, and every 0.17 NEW-CAPABILITY that fits prism adopted.
 - [ ] `01M8X7WX0` (seq 80) Docs, pin sites, CHANGELOG, skill verification matrix #zig-0.17
