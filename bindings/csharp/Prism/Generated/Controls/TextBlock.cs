@@ -36,6 +36,12 @@ public sealed class TextBlock : Control
         set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_textblock_set_fg(Handle, (byte)value)); }
     }
 
+    /// <summary>prism_textblock_set_wrap: word-wrap to the arranged width (off: one row, clipped).</summary>
+    public bool Wrap
+    {
+        set { Tree.CheckThread(); PrismException.ThrowIfError(NativeMethods.prism_textblock_set_wrap(Handle, value ? (byte)1 : (byte)0)); }
+    }
+
     /// <summary>Getter copies the borrowed native (ptr, len) to a managed string immediately (c-abi.md
     /// §3: an "out" string is valid only until the next mutation of the same owner).</summary>
     public unsafe string Text

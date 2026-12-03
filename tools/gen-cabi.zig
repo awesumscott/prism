@@ -719,7 +719,7 @@ fn emitZigSetter(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, st: s
     const arg_ty = switch (st.kind) {
         .f32 => "f32",
         .u32_as_usize => "u32",
-        .color => "u8",
+        .color, .flag => "u8",
         .child_opt => "?*cabi.PrismControl",
     };
     try w(alloc, buf, "pub export fn prism_{s}_set_{s}(c: ?*cabi.PrismControl, v: {s}) callconv(.c) i32 {{\n", .{ s.name, st.suffix, arg_ty });
@@ -729,6 +729,7 @@ fn emitZigSetter(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, st: s
     }
     switch (st.kind) {
         .f32, .color => try w(alloc, buf, "    b.{s}(v);\n", .{st.method}),
+        .flag => try w(alloc, buf, "    b.{s}(v != 0);\n", .{st.method}),
         .u32_as_usize => try w(alloc, buf, "    b.{s}(@as(usize, v));\n", .{st.method}),
         .child_opt => {
             try w(alloc, buf,
@@ -1077,7 +1078,7 @@ fn emitHeaderProto(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !vo
         const c_ty = switch (st.kind) {
             .f32 => "float",
             .u32_as_usize => "uint32_t",
-            .color => "uint8_t",
+            .color, .flag => "uint8_t",
             .child_opt => "PrismControl*",
         };
         try w(alloc, buf, "int32_t prism_{s}_set_{s}(PrismControl* c, {s} v);\n", .{ s.name, st.suffix, c_ty });
@@ -1289,7 +1290,7 @@ fn emitNativeMethodsDecl(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpe
         const cs_ty = switch (st.kind) {
             .f32 => "float",
             .u32_as_usize => "uint",
-            .color => "byte",
+            .color, .flag => "byte",
             .child_opt => "nint",
         };
         try w(alloc, buf, "    [LibraryImport(LibraryName)]\n    public static partial int prism_{s}_set_{s}(nint c, {s} v);\n\n", .{ s.name, st.suffix, cs_ty });
@@ -1775,12 +1776,24 @@ fn emitCsSetter(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, st: sp
                 \\
             , .{ pascal, camel, s.name, st.suffix, camel });
         },
+        .flag => try w(alloc, buf,
+            \\    public bool {s}
+            \\    {{
+            \\        set
+            \\        {{
+            \\            Tree.CheckThread();
+            \\            PrismException.ThrowIfError(NativeMethods.prism_{s}_set_{s}(Handle, value ? (byte)1 : (byte)0));
+            \\        }}
+            \\    }}
+            \\
+            \\
+        , .{ pascal, s.name, st.suffix }),
         .f32, .u32_as_usize, .color => {
             const ty: []const u8 = switch (st.kind) {
                 .f32 => "float",
                 .u32_as_usize => "uint",
                 .color => "byte",
-                .child_opt => unreachable,
+                .child_opt, .flag => unreachable,
             };
             try w(alloc, buf,
                 \\    public {s} {s}
@@ -2163,7 +2176,7 @@ fn setterArgTy(k: spec.SetterKind) []const u8 {
     return switch (k) {
         .f32 => "f32",
         .u32_as_usize => "u32",
-        .color => "u8",
+        .color, .flag => "u8",
         .child_opt => "?*cabi.PrismControl",
     };
 }
@@ -2171,7 +2184,7 @@ fn setterArgTy(k: spec.SetterKind) []const u8 {
 /// `node.kind` before it does anything else with this argument, so its actual value never matters.
 fn setterPlaceholder(k: spec.SetterKind) []const u8 {
     return switch (k) {
-        .f32, .u32_as_usize, .color => "0",
+        .f32, .u32_as_usize, .color, .flag => "0",
         .child_opt => "null",
     };
 }
@@ -2186,6 +2199,7 @@ fn setterChangedLiteral(s: spec.ControlSpec, k: spec.SetterKind) []const u8 {
         // (emitSetterRoundTrip) degrades to the painted-only assertion, and its callback test still
         // fires for real (emitCallbackTest's `compatible` switch maps
         // `.u8_u8` callbacks to a `.color` setter)
+        .flag => "1",
         .child_opt => unreachable, // child_opt supplies its OWN handle variable — see emitSetterRoundTrip
     };
 }
@@ -2553,8 +2567,8 @@ fn emitSetterRoundTrip(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
         try raw(alloc, buf, "    _ = blen; // color-only change -- row_text can't see it; the semantic read-back below is the rendered-value check\n");
         if (st.kind != .u32_as_usize) std.debug.panic("emitSetterRoundTrip: '{s}' observes a non-glyph value through a non-u32 setter -- extend emitRenderedValueCheck", .{s.name});
         try emitRenderedValueCheck(alloc, buf, s, setterChangedLiteral(s, st.kind));
-    } else if (st.kind == .color) {
-        try raw(alloc, buf, "    _ = blen; // raw-u8 .color setter -- no glyph-observable round trip; painted=1 above is the assertion\n");
+    } else if (st.kind == .color or st.kind == .flag) {
+        try raw(alloc, buf, "    _ = blen; // raw-u8 .color / .flag setter -- no glyph-observable round trip; painted=1 above is the assertion\n");
     } else {
         try w(alloc, buf, "    var after: [512]u8 = undefined;\n    const alen = snapshotRows(t, {d}, &after);\n    try testing.expect(!std.mem.eql(u8, before[0..blen], after[0..alen]));\n", .{TEST_LAYOUT_H});
     }

@@ -1162,6 +1162,16 @@ Rewriting it in place does not repaint; calling `set` again with the same pointe
 BindPixels(uint[], w, h)` pins the array and returns a `PinnedPixels` whose `Dispose` unbinds and unpins
 (and is safe after the tree is disposed); a later bind or `ClearPixels` releases the earlier pin itself, and the tree's `Dispose` releases every pin still held.
 
+### 9f. Word wrap (01M8SDEFG)
+
+`PRISM_ABI_MINOR` 4 → 5, additive: `prism_textblock_set_wrap(c, on)` and `prism_richtext_set_wrap(c, on)`, nothing
+existing touched. `on` is a `uint8_t` (0 = one clipped row, the default; nonzero = word-wrap to the arranged
+width); both go through the control's `setWrap`, so a change invalidates measure and the next layout sees the
+new height. RichText's is a mechanical entry (a new `SetterKind.flag`, which the generated round trip checks as
+painted-only because a layout flag changes no glyph on its own); TextBlock's is hand-written in its frozen
+template. C#: write-only `TextBlock.Wrap` / `RichText.Wrap` (`bool`). Pinned by `cabi_test.zig` (rows rendered
+before, with and after wrap) and `Prism.Tests/WrapTests.cs`.
+
 ## Rejected
 
 - **Expose raw `*Control` as the handle.** Cheaper by one tag compare; makes every wrong-typed call

@@ -27,6 +27,9 @@ internal static unsafe partial class NativeMethods
     public static partial int prism_textblock_set_fg(nint c, byte color);
 
     [LibraryImport(LibraryName)]
+    public static partial int prism_textblock_set_wrap(nint c, byte on);
+
+    [LibraryImport(LibraryName)]
     public static partial nint prism_button_new(nint t, byte* ptr, nuint len);
 
     [LibraryImport(LibraryName)]
@@ -277,6 +280,9 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName)]
     public static partial nint prism_richtext_new(nint t, PrismRichTextRun* runs, nuint runsN);
+
+    [LibraryImport(LibraryName)]
+    public static partial int prism_richtext_set_wrap(nint c, byte v);
 
     [LibraryImport(LibraryName)]
     public static partial nint prism_tabcontrol_new(nint t, PrismTabPage* pages, nuint pagesN);

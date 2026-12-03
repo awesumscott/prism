@@ -437,6 +437,12 @@ pub export fn prism_textblock_set_fg(c: ?*cabi.PrismControl, color: u8) callconv
     return cabi.PRISM_OK;
 }
 
+pub export fn prism_textblock_set_wrap(c: ?*cabi.PrismControl, on: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    const b = node.bodyOf(.textblock) orelse return cabi.PRISM_ERR_KIND;
+    b.setWrap(on != 0); // invalidates measure on a change (the height depends on the width)
+    return cabi.PRISM_OK;
+}
 // ── Button ──────────────────────────────────────────────────────────────────────────────────────────
 pub export fn prism_button_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
@@ -2077,6 +2083,12 @@ pub export fn prism_richtext_new(t: ?*cabi.PrismTree, runs_ptr: ?[*]const PrismR
     };
     tree.last_error = cabi.PRISM_OK;
     return @ptrCast(node);
+}
+pub export fn prism_richtext_set_wrap(c: ?*cabi.PrismControl, v: u8) callconv(.c) i32 {
+    const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
+    const b = node.bodyOf(.richtext) orelse return cabi.PRISM_ERR_KIND;
+    b.setWrap(v != 0);
+    return cabi.PRISM_OK;
 }
 
 // ── tabcontrol ──
