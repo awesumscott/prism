@@ -40,9 +40,11 @@ pub fn descendsIntoChildren(kind: WidgetKind) bool {
 /// sibling widgets (prism parents every widget to the one top-level HWND) repaints over them unless it
 /// excludes the siblings stacked above it. A `.tab`'s page widgets sit in its body rect as siblings
 /// (`realizeTabPages`), and SysTabControl32 fills its whole client on first paint and on every hot-track
-/// hover, so without the flag the labels vanish until each is hovered (01M8X8EN2). Pages are created
-/// after the tab, so they are above it in z-order, which is what makes the clip exclude them. A group
-/// box's children likewise overlay its rect. The switch has NO `else`: a new kind forces the decision.
+/// hover, so without the flag the labels vanish until each is hovered (01M8X8EN2). The clip excludes only
+/// siblings ABOVE it in z-order, and a later-created child is created BELOW the earlier ones, so the flag
+/// alone does nothing for pages created after their tab: `Window.realize` also sinks every kind this
+/// answers true for to the bottom once its subtree exists (`sinkBelowSiblings`). A group box's children
+/// likewise overlay its rect. The switch has NO `else`: a new kind forces the decision.
 pub fn clipsSiblings(kind: WidgetKind) bool {
     return switch (kind) {
         .tab, .group => true,

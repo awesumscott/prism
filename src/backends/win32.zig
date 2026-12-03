@@ -406,6 +406,7 @@ const CBN_DROPDOWN: u16 = 7; // WM_COMMAND HIWORD notify: the combo's list is ab
 // A pre-v6 list is still a child of the combo's parent, so SetWindowPos raises the combo on drop-down to paint it OVER
 // later-created siblings (a GroupBox below it); a v6 floating list needs no raise, and the raise is harmless there.
 const HWND_TOP: HWND = null; // (HWND)0 — top of the z-order (HWND is already nullable: ?*anyopaque)
+const HWND_BOTTOM: HWND = @ptrFromInt(1); // (HWND)1 — bottom of the z-order
 const SWP_NOSIZE: UINT = 0x0001;
 const SWP_NOMOVE: UINT = 0x0002;
 const SWP_NOACTIVATE: UINT = 0x0010;
@@ -3473,6 +3474,9 @@ pub const Window = struct {
     }
 
     fn realize(self: *Window, c: *prism.Control) !void {
+        // A control whose rect its sibling widgets overlay (`realize_plan.clipsSiblings`: a tab's pages, a group's children),
+        // sunk below them once they exist. See `sinkBelowSiblings`.
+        var sink_after: HWND = null;
         if (c.vtable.widget) |widgetFn| {
             const spec = widgetFn(c);
             // Popup-family kinds and Tooltip are OWNED surfaces the OVERLAY RECONCILE creates for a pushed entry (`reconcileOverlay` ->
@@ -3816,8 +3820,10 @@ pub const Window = struct {
                     // A TabControl: pre-realize ALL page subtrees (not just the selected page `children()` exposes) so the per-page
                     // HWND show/hide cache is populated; widgets are tagged with their page index (`realize_tab_page`) and
                     // non-selected pages are hidden. `onTabSelChange` then shows/hides instead of rebuilding.
+                    if (realize_plan.clipsSiblings(spec.kind)) sink_after = child;
                     if (spec.kind == .tab) {
                         self.realizeTabPages(c);
+                        sinkBelowSiblings(child);
                         return; // skip the standard children() recursion — realizeTabPages handled it
                     }
                 }
@@ -3837,6 +3843,17 @@ pub const Window = struct {
         // are NOT widgets — the OS control is filled from the descriptor, and a stale `widgets[]` entry on an arena-freed cell crashed `sync`.
         // `win32_realize.zig` decides per kind (only a group descends here).
         for (realize_plan.childrenToRealize(c)) |child| try self.realize(child);
+        if (sink_after != null) sinkBelowSiblings(sink_after);
+    }
+
+    /// Put `hwnd` at the bottom of its parent's z-order. A later-created child is created BELOW the earlier ones (verified on
+    /// Windows 2026-12-03: the first-created child is `GetWindow(parent, GW_CHILD)`), so a tab or group box realized before
+    /// its page widgets sits ABOVE them, and its `WS_CLIPSIBLINGS` (which clips only siblings above it) excluded nothing: its
+    /// paint, and every hot-track repaint of a tab, covered them. Called once its subtree is realized, so the widgets inside
+    /// its rect are above it and its own paint is clipped around them. Z-order is paint order only here; prism's focus
+    /// order is the FocusRing, not the window list.
+    fn sinkBelowSiblings(hwnd: HWND) void {
+        _ = SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
     /// Pre-realize all tab pages for the per-page HWND show/hide cache. Called right after the `.tab` HWND is created in
@@ -6116,4 +6133,39 @@ test "DRAWITEMSTRUCT: real WM_DRAWITEM dispatch for an owner-draw BS_OWNERDRAW b
     try testing.expectEqual(btn, g_drawitem_hwnditem);
     try testing.expect(g_drawitem_hdc != null);
     try testing.expect((g_drawitem_itemaction & ODA_DRAWENTIRE) != 0);
+}
+
+extern "user32" fn GetWindow(HWND, UINT) callconv(.winapi) HWND; // verify-only: walk a parent's children in z-order
+const GW_HWNDNEXT: UINT = 2;
+const GW_CHILD: UINT = 5; // the TOPMOST child
+
+/// Whether `above` comes before `below` in `parent`'s z-order (top-down).
+fn verifyAbove(parent: HWND, above: HWND, below: HWND) bool {
+    var h = GetWindow(parent, GW_CHILD);
+    while (h != null) : (h = GetWindow(h, GW_HWNDNEXT)) {
+        if (h == above) return true;
+        if (h == below) return false;
+    }
+    return false;
+}
+
+test "z-order: a realized tab sits BELOW its page widgets, so its WS_CLIPSIBLINGS paint excludes them (01M8X8EN2)" {
+    var tb = prism.TextBlock.init("page label");
+    const pages = [_]prism.TabPage{.{ .title = "One", .content = &tb.control }};
+    var tc = prism.TabControl.init(&pages);
+    var w = try Window.open("verify z-order", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tc.control);
+    var tab_h: HWND = null;
+    var label_h: HWND = null;
+    for (w.widgets[0..w.n_widgets]) |e| switch (e.kind) {
+        .tab => tab_h = e.hwnd,
+        .label => label_h = e.hwnd,
+        else => {},
+    };
+    try testing.expect(tab_h != null and label_h != null);
+    try testing.expect(verifyAbove(w.hwnd, label_h, tab_h));
 }
