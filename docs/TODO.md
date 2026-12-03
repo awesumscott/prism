@@ -22,10 +22,6 @@
 ## prism: upgrade the Zig pin from 0.16 to 0.17.1, so prism can depend on wgz (and share the ecosystem's toolchain)  (01M8R43NS)
 Why: ruled 2026-12-01 (01M8QSBZJ) that prism's desktop window host is a wgz shell, and wgz pins Zig 0.17.0 (`minimum_zig_version`), so…
 
-- [ ] `01M8X7WWM` (seq 30) std/language renames: src/backends #zig-0.17
-  GOAL: src/backends uses only the 0.17 spellings (zero deprecated or removed names).
-- [ ] `01M8X7WWQ` (seq 31) std/language renames: src/ except backends and cabi (controls, semantic, render, core, input, text, scheduling, reactivity, gallery, prism.zig) #zig-0.17
-  GOAL: these directories use only the 0.17 spellings.
 - [ ] `01M8X7WWS` (seq 32) std/language renames: tools, examples, probes, bindings, src/cabi #zig-0.17
   GOAL: these use only the 0.17 spellings.
 - [ ] `01M8X7WWV` (seq 40) Every gate leg green on 0.17.1 (host, windows cross, wasm32, web, web-test, cite) + csharp test + web-shot #zig-0.17

@@ -270,3 +270,5 @@
 {"op":"setState","id":"01M8X7WWJK79M6VA7DKDSK1NYV","state":"done","ts":1796278447553}
 {"op":"appendBody","id":"01M8X7WWZ29SARX4X3DVY53GDY","text":"From T1 (bd1d267): build.zig:33 and :605 still call addWin32ResourceFile, deprecated in 0.17 (moves to the codeberg.org/ziglang/rc package in 0.18). Port it or report it for a decision; do not leave it silently. T1 also renamed the web-bench exes to web_bench_fast_*/web_bench_small_* (@tagName of std.lang.Optimize).","ts":1796278447569}
 {"op":"appendBody","id":"01M8X7WWVYG30JB562JJ7ECV9J","text":"From T1: cabi-check now uses addOutputDirectoryArg2 + addFileArg2/addDirectoryArg2 inputs, and web-test passes the install dir as an install_prefix-relative addDirectoryArg2. These have never run (the tree did not compile at T1): confirm cabi-check passes with zero drift (the 0.17 zig fmt re-laid-out src/cabi/generated.zig, which gen-cabi's formatZig should reproduce) and web-test finds the wasm.","ts":1796278447582}
+{"op":"setState","id":"01M8X7WWMNFB57VVS98PEB89BM","state":"done","ts":1796278665524}
+{"op":"setState","id":"01M8X7WWQ0PC106YFAPE0D7T8Z","state":"done","ts":1796278665535}
