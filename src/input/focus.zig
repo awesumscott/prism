@@ -285,3 +285,23 @@ test "FocusRing.handleArrow: an empty ring is not consumed" {
     try testing.expect(!ring.handleArrow(KSa.down));
     try testing.expect(!ring.handleArrow(KSa.left));
 }
+
+test "FocusRing.handleArrow: a PropertyGrid editing a value keeps Left/Right at the caret's edge, as a text field does" {
+    const rows = [_]controls_mod.PropertyRow{.{ .name = "Width", .value = "100" }};
+    var pg = controls_mod.PropertyGrid.init(&rows);
+    var btn = controls_mod.Button.init("b", &.{});
+    const items = [_]*Control{ &pg.control, &btn.control };
+    var ring = FocusRing.init(&items);
+    pg.selected = 0;
+    try testing.expect(ring.handleKey('\r')); // edit, the caret at the end of "100"
+    try testing.expect(pg.editing);
+    try testing.expect(ring.handleArrow(KSa.right)); // at the end: kept
+    try testing.expect(ring.focused().? == &pg.control);
+    for (0..3) |_| try testing.expect(ring.handleArrow(KSa.left));
+    try testing.expect(ring.handleArrow(KSa.left)); // at the start: kept
+    try testing.expect(ring.focused().? == &pg.control);
+    try testing.expect(pg.editing);
+    // Up and Down are a single-line field's to decline: the ring moves (the paired positive: a ring that can).
+    try testing.expect(ring.handleArrow(KSa.down));
+    try testing.expect(ring.focused().? == &btn.control);
+}
