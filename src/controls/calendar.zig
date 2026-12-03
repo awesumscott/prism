@@ -165,7 +165,7 @@ pub const Calendar = struct {
                 const cell_x: u16 = r.x +| (@as(u16, col) * 3);
                 if (cell_x + 2 > end_x) break; // not enough room
                 var buf: [2]u8 = undefined;
-                const day_str = std.fmt.bufPrint(&buf, "{d:>2}", .{day}) catch "??";
+                const day_str = std.mem.print(&buf, "{d:>2}", .{day}) catch "??";
                 const color: Color = if (sel != 0 and day == sel) accent else base;
                 _ = render.drawText(s, cell_x, r.y +| grid_row, cell_x + 2, day_str, color);
                 col += 1;
@@ -228,7 +228,7 @@ pub const Calendar = struct {
             while (col < 7 and day <= days) {
                 const cx = x0 +| @as(u32, col) *| col_w;
                 var buf: [2]u8 = undefined;
-                const day_str = std.fmt.bufPrint(&buf, "{d:>2}", .{day}) catch "??";
+                const day_str = std.mem.print(&buf, "{d:>2}", .{day}) catch "??";
                 if (sel != 0 and day == sel) {
                     // Accent-filled highlight cell behind the day number.
                     painter.fillRect(.{ .x = cx, .y = cy, .w = col_w, .h = lh }, accent_rgba);

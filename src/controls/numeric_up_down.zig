@@ -166,9 +166,9 @@ pub const NumericUpDown = struct {
         const v = self.currentValue();
         if (self.decimals == 0) {
             const iv: i64 = @intFromFloat(@round(v));
-            return std.fmt.bufPrint(buf, "{d}", .{iv}) catch buf[0..0];
+            return std.mem.print(buf, "{d}", .{iv}) catch buf[0..0];
         } else {
-            return std.fmt.bufPrint(buf, "{d:.2}", .{v}) catch buf[0..0];
+            return std.mem.print(buf, "{d:.2}", .{v}) catch buf[0..0];
         }
     }
 

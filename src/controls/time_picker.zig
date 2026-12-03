@@ -183,7 +183,7 @@ pub const TimePicker = struct {
         const m_col: Color = if (focused and self.active == .minute) accent else base;
 
         var buf: [5]u8 = undefined;
-        const time_str = std.fmt.bufPrint(&buf, "{d:0>2}:{d:0>2}", .{
+        const time_str = std.mem.print(&buf, "{d:0>2}:{d:0>2}", .{
             self.currentHour(),
             self.currentMinute(),
         }) catch "??:??";
@@ -256,7 +256,7 @@ pub const TimePicker = struct {
         const m_col: Color = if (focused and self.active == .minute) accent else base;
         const border_rgba = painter.resolveColor(theme.color(.border), false);
         var buf: [5]u8 = undefined;
-        const time_str = std.fmt.bufPrint(&buf, "{d:0>2}:{d:0>2}", .{ self.currentHour(), self.currentMinute() }) catch "??:??";
+        const time_str = std.mem.print(&buf, "{d:0>2}:{d:0>2}", .{ self.currentHour(), self.currentMinute() }) catch "??:??";
         const tx = r.x +| pad;
         const ty = r.y +| pad;
         const adv = @as(u32, painter.ps.metrics.textWidth("0"));

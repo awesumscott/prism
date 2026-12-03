@@ -1033,7 +1033,7 @@ test "TreeView virt: only the visible window of rows is rendered for a large dat
     var roots: [20]TreeNode = undefined;
     var labels: [20][4]u8 = undefined;
     for (&roots, 0..) |*n, i| {
-        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        _ = std.mem.print(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
         n.* = .{ .label = &labels[i] };
     }
     var tv = try TreeView.init(a, &roots);
@@ -1065,7 +1065,7 @@ test "TreeView virt: scrolling shifts the rendered window correctly" {
     var roots: [20]TreeNode = undefined;
     var labels: [20][4]u8 = undefined;
     for (&roots, 0..) |*n, i| {
-        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        _ = std.mem.print(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
         n.* = .{ .label = &labels[i] };
     }
     var tv = try TreeView.init(a, &roots);
@@ -1124,7 +1124,7 @@ test "TreeView virt: edge case — cursor at the top, scroll_top = 0" {
     var roots: [10]TreeNode = undefined;
     var labels: [10][4]u8 = undefined;
     for (&roots, 0..) |*n, i| {
-        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        _ = std.mem.print(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
         n.* = .{ .label = &labels[i] };
     }
     var tv = try TreeView.init(a, &roots);
@@ -1147,7 +1147,7 @@ test "TreeView virt: edge case — cursor scrolled to the bottom" {
     var roots: [10]TreeNode = undefined;
     var labels: [10][4]u8 = undefined;
     for (&roots, 0..) |*n, i| {
-        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        _ = std.mem.print(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
         n.* = .{ .label = &labels[i] };
     }
     var tv = try TreeView.init(a, &roots);
@@ -1348,7 +1348,7 @@ test "TreeView wheel: scrolls the rows and never the cursor; a layout pass keeps
     var roots: [20]TreeNode = undefined;
     var labels: [20][4]u8 = undefined;
     for (&roots, 0..) |*n, i| {
-        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        _ = std.mem.print(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
         n.* = .{ .label = &labels[i] };
     }
     var tv = try TreeView.init(a, &roots);

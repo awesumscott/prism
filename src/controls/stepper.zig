@@ -61,7 +61,7 @@ fn stepGlyph(n: usize, buf: []u8) []const u8 {
         return circled_digits[one_based - 1];
     }
     // ascii7 / cp437 / large step: "(N)"
-    return std.fmt.bufPrint(buf, "({d})", .{one_based}) catch "(??)";
+    return std.mem.print(buf, "({d})", .{one_based}) catch "(??)";
 }
 
 pub const Stepper = struct {

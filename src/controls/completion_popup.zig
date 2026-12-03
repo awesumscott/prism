@@ -905,7 +905,7 @@ test "CompletionPopup a11y: a candidate list past MAX_SEM_ITEMS is bounded -- th
     const n = MAX_SEM_ITEMS + 10;
     var buf: [n][]const u8 = undefined;
     var storage: [n][8]u8 = undefined;
-    for (0..n) |i| buf[i] = try std.fmt.bufPrint(&storage[i], "c{d}", .{i});
+    for (0..n) |i| buf[i] = try std.mem.print(&storage[i], "c{d}", .{i});
 
     var cp = CompletionPopup.init(&buf);
     const kids = cp.control.vtable.children(&cp.control);

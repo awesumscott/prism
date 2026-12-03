@@ -1311,7 +1311,7 @@ test "TableView virt: only the visible window of rows is rendered for a large da
     var labels: [20][4]u8 = undefined;
     var row_ptrs: [20][]const []const u8 = undefined;
     for (&row_data, 0..) |*rd, i| {
-        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        _ = std.mem.print(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
         rd[0] = &labels[i];
         row_ptrs[i] = rd;
     }
@@ -1343,7 +1343,7 @@ test "TableView virt: scrolling shifts the rendered window correctly" {
     var labels: [20][4]u8 = undefined;
     var row_ptrs: [20][]const []const u8 = undefined;
     for (&row_data, 0..) |*rd, i| {
-        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        _ = std.mem.print(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
         rd[0] = &labels[i];
         row_ptrs[i] = rd;
     }
@@ -1397,7 +1397,7 @@ test "TableView virt: edge case — cursor scrolled to the bottom" {
     var labels: [10][4]u8 = undefined;
     var row_ptrs: [10][]const []const u8 = undefined;
     for (&row_data, 0..) |*rd, i| {
-        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        _ = std.mem.print(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
         rd[0] = &labels[i];
         row_ptrs[i] = rd;
     }
@@ -1428,7 +1428,7 @@ test "TableView virt: edge case — cursor at the top after navigating back up" 
     var labels: [8][4]u8 = undefined;
     var row_ptrs: [8][]const []const u8 = undefined;
     for (&row_data, 0..) |*rd, i| {
-        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        _ = std.mem.print(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
         rd[0] = &labels[i];
         row_ptrs[i] = rd;
     }
@@ -1930,7 +1930,7 @@ test "TableView control column: the cell projects as an actionable .button child
     // And it surfaces in the semantic projection as an actionable button.
     var sink = semantic.SemanticText{};
     semantic.semanticView(&tbl.control, .{ .host_focused = true, .overlay = null }, &sink);
-    try testing.expect(std.mem.indexOf(u8, sink.slice(), "button \"Run\" {invoke}") != null);
+    try testing.expect(std.mem.find(u8, sink.slice(), "button \"Run\" {invoke}") != null);
 }
 
 test "TableView control column native paint: the embedded Button paints a beveled cell (reused, no new mechanism)" {
@@ -2094,7 +2094,7 @@ test "TableView native virt: cursor-follow scrolls the window; the cursor row pa
     var labels: [10][4]u8 = undefined;
     var row_ptrs: [10][]const []const u8 = undefined;
     for (&row_data, 0..) |*rd, i| {
-        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        _ = std.mem.print(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
         rd[0] = &labels[i];
         row_ptrs[i] = rd;
     }
@@ -2177,7 +2177,7 @@ test "TableView wheel: scrolls the data rows (header stays) and never the cursor
     var labels: [20][4]u8 = undefined;
     var row_ptrs: [20][]const []const u8 = undefined;
     for (&row_data, 0..) |*rd, i| {
-        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        _ = std.mem.print(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
         rd[0] = &labels[i];
         row_ptrs[i] = rd;
     }
@@ -2236,7 +2236,7 @@ test "TableView: setRows that shrinks the rows after a wheel leaves the cursor i
 
 fn scrollTable(a: std.mem.Allocator, rows_buf: *[20][1][]const u8, ptrs: *[20][]const []const u8, labels: *[20][4]u8) !*TableView {
     for (rows_buf, 0..) |*rd, i| {
-        _ = std.fmt.bufPrint(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
+        _ = std.mem.print(&labels[i], "r{d:0>2}", .{i}) catch unreachable;
         rd[0] = &labels[i];
         ptrs[i] = rd;
     }

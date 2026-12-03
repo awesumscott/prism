@@ -1003,14 +1003,14 @@ test "ContextMenu a11y: semantic projection emits one menuitem per non-separator
     semantic.semanticView(&cm.control, .{ .caps = .{ .held = &.{5} }, .host_focused = true, .overlay = null }, &v);
     const out = v.slice();
     // The list root appears first, then 3 menuitem children indented.
-    try testing.expect(std.mem.indexOf(u8, out, "list") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "menuitem \"Cut\"") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "menuitem \"Copy\"") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "menuitem \"Paste\"") != null);
+    try testing.expect(std.mem.find(u8, out, "list") != null);
+    try testing.expect(std.mem.find(u8, out, "menuitem \"Cut\"") != null);
+    try testing.expect(std.mem.find(u8, out, "menuitem \"Copy\"") != null);
+    try testing.expect(std.mem.find(u8, out, "menuitem \"Paste\"") != null);
     // With cap 5 held, "Paste"'s invoke action is visible.
-    try testing.expect(std.mem.indexOf(u8, out, "\"Paste\" {invoke}") != null);
+    try testing.expect(std.mem.find(u8, out, "\"Paste\" {invoke}") != null);
     // Separator is excluded entirely.
-    try testing.expect(std.mem.indexOf(u8, out, "separator") == null);
+    try testing.expect(std.mem.find(u8, out, "separator") == null);
 }
 
 test "ContextMenu a11y: revert-proof — without the stubs, no menuitem nodes appear" {
@@ -1025,7 +1025,7 @@ test "ContextMenu a11y: revert-proof — without the stubs, no menuitem nodes ap
     // We can't un-init, so just confirm the item-level role appears in the actual output.
     var v = semantic.SemanticText{};
     semantic.semanticView(&cm.control, .{ .host_focused = true, .overlay = null }, &v);
-    try testing.expect(std.mem.indexOf(u8, v.slice(), "menuitem") != null);
+    try testing.expect(std.mem.find(u8, v.slice(), "menuitem") != null);
 }
 
 // ── automation id tests (01M296ERP) ─────────────────────────────────────────────────────────────

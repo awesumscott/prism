@@ -39,9 +39,9 @@ pub const MAX_ENTRIES = 64;
 /// offer every verb (each gated by a cap the viewer holds), and the A11y transcript is a DISCOVERY
 /// surface — clamping below cardinality silently under-reports verbs the invoke path still enforces.
 /// The comptime assert below makes that under-report unrepresentable (mirrors `wire_sink.zig` A4).
-pub const MAX_ENTRY_VERBS = @typeInfo(Verb).@"enum".fields.len;
+pub const MAX_ENTRY_VERBS = @typeInfo(Verb).@"enum".field_names.len;
 comptime {
-    if (MAX_ENTRY_VERBS < @typeInfo(Verb).@"enum".fields.len)
+    if (MAX_ENTRY_VERBS < @typeInfo(Verb).@"enum".field_names.len)
         @compileError("MAX_ENTRY_VERBS must be >= the Verb enum cardinality so A11yReader can surface every verb a node offers");
 }
 /// Maximum total name bytes (sum across all entries; fixed-budget arena).
@@ -358,14 +358,14 @@ test "A11yReader LOAD-BEARING: redacted subtree name NEVER enters the transcript
     // 1. Check the Entry slice — no entry has "API key" as name.
     for (capless.slice()) |e| {
         try testing.expect(!std.mem.eql(u8, e.name, "API key"));
-        try testing.expect(std.mem.indexOf(u8, e.name, "API") == null);
+        try testing.expect(std.mem.find(u8, e.name, "API") == null);
     }
 
     // 2. Check the raw name ARENA bytes — the secret name bytes must not exist there at all.
     //    This is the structural guarantee: the arena only receives what `open()` was called with,
     //    and `open()` is only called for observable nodes. The name was never handed over.
     const arena_bytes = capless.names.buf[0..capless.names.len];
-    try testing.expect(std.mem.indexOf(u8, arena_bytes, "API key") == null);
+    try testing.expect(std.mem.find(u8, arena_bytes, "API key") == null);
 
     // 3. Verify the public sibling IS present (the transcript isn't vacuously empty).
     var found_public = false;
@@ -388,7 +388,7 @@ test "A11yReader LOAD-BEARING: redacted subtree name NEVER enters the transcript
     }
     try testing.expect(found_key); // "API key" is reachable from the tree; the redaction is active
     const holder_arena = holder.names.buf[0..holder.names.len];
-    try testing.expect(std.mem.indexOf(u8, holder_arena, "API key") != null);
+    try testing.expect(std.mem.find(u8, holder_arena, "API key") != null);
 }
 
 test "A11yReader: tombstoned (sealed) node appears as a sealed entry with empty name" {
@@ -409,7 +409,7 @@ test "A11yReader: tombstoned (sealed) node appears as a sealed entry with empty 
     try testing.expectEqualSlices(u8, "", entries[0].name); // sealed ⇒ name hidden
     // Confirm "password" is not in the name arena either (structural, not filtered).
     const arena = reader.names.buf[0..reader.names.len];
-    try testing.expect(std.mem.indexOf(u8, arena, "password") == null);
+    try testing.expect(std.mem.find(u8, arena, "password") == null);
 }
 
 test "A11yReader: state fields (focused, checked, disabled) are preserved in the entry" {
@@ -467,11 +467,11 @@ test "A11yReader: narrate() produces human-readable AT output, sealed nodes show
     var buf: [1024]u8 = undefined;
     const narration = reader.narrate(&buf);
 
-    try testing.expect(std.mem.indexOf(u8, narration, "label \"Status\"") != null);
-    try testing.expect(std.mem.indexOf(u8, narration, "button \"Submit\"") != null);
-    try testing.expect(std.mem.indexOf(u8, narration, "[invoke]") != null);
-    try testing.expect(std.mem.indexOf(u8, narration, "sealed field") != null);
-    try testing.expect(std.mem.indexOf(u8, narration, "Password") == null); // name hidden
+    try testing.expect(std.mem.find(u8, narration, "label \"Status\"") != null);
+    try testing.expect(std.mem.find(u8, narration, "button \"Submit\"") != null);
+    try testing.expect(std.mem.find(u8, narration, "[invoke]") != null);
+    try testing.expect(std.mem.find(u8, narration, "sealed field") != null);
+    try testing.expect(std.mem.find(u8, narration, "Password") == null); // name hidden
 }
 
 // ── typed-value narration (01M28T85G BUG 2 / RISK 15) ────────────────────────────────────────────
@@ -492,14 +492,14 @@ test "typed narration: a Calendar's date and a Stepper's step reach BOTH sinks i
     semanticView(&panel.control, .{ .host_focused = true, .overlay = null }, &reader);
     var buf: [1024]u8 = undefined;
     const narration = reader.narrate(&buf);
-    try testing.expect(std.mem.indexOf(u8, narration, " value 2026-09-11") != null);
-    try testing.expect(std.mem.indexOf(u8, narration, " value 4 of 5") != null); // 0-based index 3 ⇒ "4 of 5"
-    try testing.expect(std.mem.indexOf(u8, narration, "<date>") == null);
+    try testing.expect(std.mem.find(u8, narration, " value 2026-09-11") != null);
+    try testing.expect(std.mem.find(u8, narration, " value 4 of 5") != null); // 0-based index 3 ⇒ "4 of 5"
+    try testing.expect(std.mem.find(u8, narration, "<date>") == null);
 
     var outline = SemanticText{};
     semanticView(&panel.control, .{ .host_focused = true, .overlay = null }, &outline);
-    try testing.expect(std.mem.indexOf(u8, outline.slice(), " @2026-09-11") != null);
-    try testing.expect(std.mem.indexOf(u8, outline.slice(), " @4/5") != null);
+    try testing.expect(std.mem.find(u8, outline.slice(), " @2026-09-11") != null);
+    try testing.expect(std.mem.find(u8, outline.slice(), " @4/5") != null);
 }
 
 /// A leaf whose declared typed value is whatever `typed_fixture` holds — the shapes no shipping
@@ -527,14 +527,14 @@ test "typed narration: a long index label, an index at maxInt(u32) and free text
     @memset(&label_src, 'Z');
     var buf: [1024]u8 = undefined;
     const narration = reader.narrate(&buf);
-    try testing.expect(std.mem.indexOf(u8, narration, " value 4294967296 of 4294967295") != null);
-    try testing.expect(std.mem.indexOf(u8, narration, "the forty-eight byte step label nobody clamps!!!") != null);
-    try testing.expect(std.mem.indexOf(u8, outline.slice(), " @4294967296/4294967295 \"the forty-eight byte step label nobody clamps!!!\"") != null);
+    try testing.expect(std.mem.find(u8, narration, " value 4294967296 of 4294967295") != null);
+    try testing.expect(std.mem.find(u8, narration, "the forty-eight byte step label nobody clamps!!!") != null);
+    try testing.expect(std.mem.find(u8, outline.slice(), " @4294967296/4294967295 \"the forty-eight byte step label nobody clamps!!!\"") != null);
 
     typed_fixture = .{ .text = "free text" };
     var r2 = A11yReader{};
     semanticView(&tb.control, .{ .host_focused = true, .overlay = null }, &r2);
-    try testing.expect(std.mem.indexOf(u8, r2.narrate(&buf), " value \"free text\"") != null);
+    try testing.expect(std.mem.find(u8, r2.narrate(&buf), " value \"free text\"") != null);
     typed_fixture = .none;
 }
 
@@ -542,7 +542,7 @@ test "A11yReader A4: MAX_ENTRY_VERBS covers the full Verb cardinality (no verb u
     // The comptime invariant guarantees the build fails if MAX_ENTRY_VERBS < cardinality; this pins
     // the RUNTIME consequence: a node offering every verb (each cap-held) discloses all of them in
     // the transcript — the AT reader never silently under-reports a verb the invoke path enforces.
-    comptime try testing.expect(MAX_ENTRY_VERBS >= @typeInfo(Verb).@"enum".fields.len);
+    comptime try testing.expect(MAX_ENTRY_VERBS >= @typeInfo(Verb).@"enum".field_names.len);
 
     const ALLCAP: Cap = 1;
     const all_acts = [_]Action{
@@ -561,5 +561,5 @@ test "A11yReader A4: MAX_ENTRY_VERBS covers the full Verb cardinality (no verb u
     try testing.expect(!reader.overflowed); // every verb fit — no silent clamp
     const entries = reader.slice();
     try testing.expectEqual(@as(usize, 1), entries.len);
-    try testing.expectEqual(@typeInfo(Verb).@"enum".fields.len, entries[0].verbs.len); // ALL verbs disclosed
+    try testing.expectEqual(@typeInfo(Verb).@"enum".field_names.len, entries[0].verbs.len); // ALL verbs disclosed
 }

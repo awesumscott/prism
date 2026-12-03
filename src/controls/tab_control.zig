@@ -723,13 +723,13 @@ test "TabControl a11y: semantic projection emits tab titles + page content (reve
     semantic_tc.semanticView(&tc.control, .{ .host_focused = true, .overlay = null }, &v);
     const out = v.slice();
     // Both tab title stubs appear in the projection
-    try testing.expect(std.mem.indexOf(u8, out, "button \"Home\"") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "button \"Settings\"") != null);
+    try testing.expect(std.mem.find(u8, out, "button \"Home\"") != null);
+    try testing.expect(std.mem.find(u8, out, "button \"Settings\"") != null);
     // The scroll verb appears for both (cap=PUBLIC, so visible even without caps)
     const scroll_count = blk: {
         var cnt: usize = 0;
         var pos: usize = 0;
-        while (std.mem.indexOf(u8, out[pos..], "{scroll}")) |off| {
+        while (std.mem.find(u8, out[pos..], "{scroll}")) |off| {
             cnt += 1;
             pos += off + 1;
         }

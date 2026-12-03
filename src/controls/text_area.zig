@@ -372,7 +372,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             // shift tail right
             if (col < cur_len) {
                 const tail = cur_len - col;
-                std.mem.copyBackwards(u8, self.lines[row][col + encoded.len ..][0..tail], self.lines[row][col..][0..tail]);
+                @memmove(self.lines[row][col + encoded.len ..][0..tail], self.lines[row][col..][0..tail]);
             }
             @memcpy(self.lines[row][col..][0..encoded.len], encoded);
             self.line_len[row] += encoded.len;
@@ -410,7 +410,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
                 const seq_len = col - new_col;
                 const tail = self.line_len[row] - col;
                 if (tail > 0)
-                    std.mem.copyForwards(u8, self.lines[row][new_col..][0..tail], self.lines[row][col..][0..tail]);
+                    @memmove(self.lines[row][new_col..][0..tail], self.lines[row][col..][0..tail]);
                 self.line_len[row] -= seq_len;
                 self.caret_col = new_col;
             }

@@ -138,7 +138,7 @@ pub const Pagination = struct {
         if (digits == 0) digits = 1;
         // In cell context, textWidth of a digit is 1. Use ctx for correctness.
         var buf: [20]u8 = undefined;
-        const s = std.fmt.bufPrint(&buf, "{d}", .{page_count}) catch "9";
+        const s = std.mem.print(&buf, "{d}", .{page_count}) catch "9";
         return ctx.textWidth(s);
     }
 
@@ -184,7 +184,7 @@ pub const Pagination = struct {
         var buf: [32]u8 = undefined;
         for (0..self.page_count) |i| {
             if (x >= end) break;
-            const label = std.fmt.bufPrint(&buf, "{d}", .{i + 1}) catch "?";
+            const label = std.mem.print(&buf, "{d}", .{i + 1}) catch "?";
             if (i == cur) {
                 x = render.drawText(s, x, r.y, end, "[", accent);
                 x = render.drawText(s, x, r.y, end, label, accent);
@@ -237,7 +237,7 @@ pub const Pagination = struct {
         var buf: [32]u8 = undefined;
         for (0..self.page_count) |i| {
             if (x +| 3 *| adv > r.x +| r.w) break;
-            const label = std.fmt.bufPrint(&buf, "{d}", .{i + 1}) catch "?";
+            const label = std.mem.print(&buf, "{d}", .{i + 1}) catch "?";
             const lw = @as(u32, painter.ps.metrics.textWidth(label));
             if (i == cur) {
                 // Raised accent button under the current page.
