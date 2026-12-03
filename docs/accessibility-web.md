@@ -151,7 +151,7 @@ DOM focus follows it.**
 No ARIA equivalent, and dropped: `hovered`; the `keys` bit of a layer beyond where focus sits; a tombstone's
 sealed-ness beyond `aria-disabled`.
 
-**Slider value text** `[designed; stream and page mapping built (steps 3-4), listener and `ax-values` built (steps 5-6); UIA proof not]` (tracker 01M8XV7SS). The page writes a Slider as a native range
+**Slider value text** `[designed; stream and page mapping built (steps 3-4), listener and `ax-values` built (steps 5-6); UIA probe and main run built (steps 1, 7)]` (tracker 01M8XV7SS). The page writes a Slider as a native range
 scaled 0..1000 with an `aria-valuetext` of "n%" it makes up from the normalized value, and `ax-values` saw both
 engines report the raw number.
 
@@ -163,7 +163,7 @@ still had one attribute holding the text, which is why older write-ups show CDP 
 it on the implicit slider role since 63 (`LocalAccessible::Value` tries the attribute first), and Playwright's
 `ariaSnapshot` is not Firefox's tree. WebKit returns it as the value description of any range control, and iOS
 speaks that in place of the number. So on a native range the text is spoken, by source in all three engines; it
-was not measured here (the Windows session was locked when this was designed), and build step 1 measures it.
+was measured by build step 1 (`Prism.UiaCheck --probe` on `examples/web/range-probe.html`, Edge 158.0.4370.45 on Windows): UIA `Value` reads "low" for a range with `aria-valuetext="low"`, "3" for one without the attribute, and "low" for a `div role=slider` with it, `RangeValue` 3 for each, so Edge's UIA provider speaks the text where there is one, as the source says. Firefox is not installed on that machine and was not run.
 ([`ax_node.cc`](https://github.com/chromium/chromium/blob/158.0.8127.0/ui/accessibility/ax_node.cc),
 [`ax_platform_node_win.cc`](https://github.com/chromium/chromium/blob/158.0.8127.0/ui/accessibility/platform/ax_platform_node_win.cc),
 [`inspector_type_builder_helper.cc`](https://github.com/chromium/chromium/blob/158.0.8127.0/third_party/blink/renderer/modules/accessibility/inspector_type_builder_helper.cc),
