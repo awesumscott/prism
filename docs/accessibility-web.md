@@ -51,8 +51,8 @@ DOM focus follows it.**
    unbounded. Per `open`: a key, `Role`, the `WidgetKind` tag (or none), state without `hovered`, flags
    (ring member, accepts text), the shown rect in surface pixels (`core.shownRect`, multiplied out in the
    cell look; empty when clipped or unarranged), the attenuated verbs as a bitset, name, live value, the
-   typed value, the normalized numeric value for a slider, scrollbar or progress bar, and a scroll bar's axis
-   (a flag; stream version 2). `tomb`, `close`
+   typed value, the numeric value (normalized for a scroll bar or progress bar; in the control's units with min, max and step for a slider or numeric up-down), and a scroll bar's axis
+   (a flag; stream version 3). `tomb`, `close`
    and `layer` as on the wire. It does not apply the automation-id gate: that rule protects a cross-process
    address, and the mirror's address is the key. The stream opens with its version and a generation.
 
@@ -150,7 +150,7 @@ DOM focus follows it.**
 No ARIA equivalent, and dropped: `hovered`; the `keys` bit of a layer beyond where focus sits; a tombstone's
 sealed-ness beyond `aria-disabled`.
 
-**Slider value text** `[designed, not built]` (tracker 01M8XV7SS). The page writes a Slider as a native range
+**Slider value text** `[designed; stream and page mapping built (steps 3-4), listener and browser proofs not]` (tracker 01M8XV7SS). The page writes a Slider as a native range
 scaled 0..1000 with an `aria-valuetext` of "n%" it makes up from the normalized value, and `ax-values` saw both
 engines report the raw number.
 

@@ -13,7 +13,7 @@ import path from "node:path";
 import {
   instantiate, pumpFrame, translateKey, ABI_VERSION, CLIPBOARD,
   FRAME, KEY, POINTER, POINTER_KIND, POINTER_BUTTON, BUTTONS, WHEEL_UNIT, KEY_ACTION, TRANSLATED, mount,
-  VERB, ACT, createMirror, decodeMirror,
+  VERB, ACT, createMirror, decodeMirror, rangeAttrs,
 } from "../src/backends/web/prism_web.js";
 
 process.removeAllListeners("warning"); // node:wasi's ExperimentalWarning is noise in TAP
@@ -957,7 +957,10 @@ for (const tag of TAGS) {
     range.fire("input");
     m.next();
     assert.equal(m.slider(), 5, "one arrow key, the control's own step");
-    assert.equal(range.value, "50", "the input shows the control's value, not the page's");
+    assert.equal(range.value, "5", "the input shows the control's value, in the control's own units, not the page's");
+    assert.equal(range.attrs.min, "0");
+    assert.equal(range.attrs.max, "100");
+    assert.equal(range.attrs["aria-valuetext"], "5", "the text is the same number");
     assert.equal(m.doc.activeElement, range);
     range.value = "0";
     range.fire("input");
@@ -1280,19 +1283,59 @@ await test("mirror diff: an empty rect stays at one pixel; boxes are relative to
 await test("mirror diff: a range input's step is the arrow the control's own axis takes (a vertical scroll bar: Down raises, Up lowers; a horizontal one and a slider: Right and Left)", async () => {
   const r = diffRig();
   try {
-    const bar = (key, kind, horizontal) => r.node(key, "field", `n${key}`, [], { kind, horizontal, ring: true, num: 0.5, rect: { x: 0, y: 0, w: 10, h: 40 } });
+    const bar = (key, kind, horizontal) => r.node(key, "field", `n${key}`, [], { kind, horizontal, ring: true, num: kind === "slider" ? 500 : 0.5, min: 0, max: kind === "slider" ? 1000 : 0, step: 1, rect: { x: 0, y: 0, w: 10, h: 40 } });
     r.show([r.node(1, "group", "g", [bar(2, "scrollbar", false), bar(3, "scrollbar", true), bar(4, "slider", false)])]);
     const [vert, horiz, slider] = r.mirror.root.children[0].children;
     assert.equal(vert.attrs["aria-orientation"], "vertical");
     assert.equal(horiz.attrs["aria-orientation"], "horizontal");
     assert.equal(slider.attrs["aria-orientation"], undefined, "only a scroll bar names an axis");
     const step = (el, to) => { el.value = String(to); el.fire("input"); };
-    step(vert, 700);
-    step(vert, 300);
-    step(horiz, 700);
-    step(horiz, 300);
+    step(vert, 70);
+    step(vert, 30);
+    step(horiz, 70);
+    step(horiz, 30);
     step(slider, 700);
     assert.deepEqual(r.sent, ["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "ArrowRight"]);
+  } finally { r.restore(); }
+});
+
+await test("range mapping: a slider is in the control's units on a display grid; the value and text are one number; an end is only written at the end", () => {
+  const sl = (num, min, max, step, extra = {}) => ({ kind: "slider", num: Math.fround(num), min: Math.fround(min), max: Math.fround(max), step: Math.fround(step), typed: null, ...extra });
+  assert.deepEqual(rangeAttrs(sl(64.93506, 0, 100, 5)), { min: "0", max: "100", step: "0.05", value: "64.95", text: "64.95" });
+  assert.equal(rangeAttrs(sl(99.99, 0, 100, 5)).value, "99.95", "rounded up to max but the control is short of it: one grid short");
+  assert.equal(rangeAttrs(sl(99.99, 0, 100, 5)).text, "99.95");
+  assert.equal(rangeAttrs(sl(0.01, 0, 100, 5)).value, "0.05", "and the same at the minimum end");
+  assert.equal(rangeAttrs(sl(100, 0, 100, 5)).value, "100", "at the end it is the end");
+  assert.equal(rangeAttrs(sl(0, 0, 100, 5)).value, "0");
+  const z = rangeAttrs(sl(37, 0, 100, 0));
+  assert.equal(z.step, "0.1", "a step of 0 is a thousandth of the range");
+  assert.equal(z.value, "37");
+  assert.equal(rangeAttrs(sl(3, 0, 10, 0.0001)).step, "0.0001", "never finer than a hundred-thousandth of the range");
+  assert.deepEqual(rangeAttrs(sl(0.4, 0, 1, 0.05)), { min: "0", max: "1", step: "0.0005", value: "0.4", text: "0.4" });
+  assert.equal(rangeAttrs(sl(5, 0, 10, 1, { typed: { type: "text", text: "medium" } })).text, "medium", "a typed value's text wins");
+  assert.equal(rangeAttrs(sl(5, 0, 10, 1, { typed: { type: "text", text: "medium" } })).value, "5");
+  const bar = (num) => rangeAttrs({ kind: "scrollbar", num: Math.fround(num), typed: null });
+  assert.deepEqual(bar(0.5), { min: "0", max: "100", step: "1", value: "50", text: "50%" });
+  assert.equal(bar(0.999).value, "99", "a scroll bar short of the end is not 100");
+  assert.equal(bar(0.001).value, "1");
+  assert.equal(bar(1).text, "100%");
+  assert.equal(bar(0).text, "0%");
+  assert.equal(rangeAttrs({ kind: "button", num: null }), null);
+});
+
+await test("mirror diff: a slider, a scroll bar and a spin button write their range in the control's units", async () => {
+  const r = diffRig();
+  try {
+    const f = Math.fround;
+    r.show([r.node(1, "group", "g", [
+      r.node(2, "field", "level", [], { kind: "slider", num: f(64.93506), min: 0, max: 100, step: 5, ring: true, rect: { x: 0, y: 0, w: 10, h: 40 } }),
+      r.node(3, "field", "pos", [], { kind: "scrollbar", num: f(0.25), ring: true, rect: { x: 0, y: 0, w: 10, h: 40 } }),
+      r.node(4, "field", "count", [], { kind: "numericupdown", num: 3, min: 0, max: 10, step: 1, ring: true, rect: { x: 0, y: 0, w: 10, h: 40 } }),
+    ])]);
+    const [slider, bar, spin] = r.mirror.root.children[0].children;
+    assert.deepEqual([slider.attrs.min, slider.attrs.max, slider.attrs.step, slider.value, slider.attrs["aria-valuetext"]], ["0", "100", "0.05", "64.95", "64.95"]);
+    assert.deepEqual([bar.attrs.min, bar.attrs.max, bar.attrs.step, bar.value, bar.attrs["aria-valuetext"]], ["0", "100", "1", "25", "25%"]);
+    assert.deepEqual([spin.attrs["aria-valuenow"], spin.attrs["aria-valuemin"], spin.attrs["aria-valuemax"]], ["3", "0", "10"]);
   } finally { r.restore(); }
 });
 

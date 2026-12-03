@@ -261,7 +261,7 @@ class PrismApp {
   }
 }
 
-const MIRROR_VERSION = 2;
+const MIRROR_VERSION = 3;
 const ROLES = ["group", "region", "label", "button", "field", "toggle", "list", "listitem", "menuitem"];
 const KINDS = {
   1: "label", 2: "button", 3: "checkbox", 4: "edit", 5: "progress", 6: "radio", 7: "combo", 8: "slider", 9: "group",
@@ -272,9 +272,9 @@ const KINDS = {
 /**
  * Decode a mirror stream (src/semantic/mirror_sink.zig) into `{ generation, roots }`. A node is
  * `{ key, tomb, role, kind, state: { focused, disabled, checked, selected }, ring, text, horizontal, verbs, num,
- * rect, name, value, typed, layer, children }`; `horizontal` is a scroll bar's axis (false for a vertical bar and every other node); `key` is the control's address (opaque: matched, never used as
+ * rect, name, value, typed, layer, children }` (plus `min`, `max`, `step`, zero unless the node is ranged); `horizontal` is a scroll bar's axis (false for a vertical bar and every other node); `key` is the control's address (opaque: matched, never used as
  * anything else), `rect` is in surface pixels (zero width or height = empty), `num` is the normalized value
- * of a slider, scrollbar or progress bar (the raw value of a numeric up-down) or null, and `layer` is true on
+ * of a scroll bar or progress bar, the value in the control's own units of a slider or numeric up-down, or null, and `layer` is true on
  * the first top-level node of each floating entry. Returns null for a stream that does not decode whole.
  */
 export function decodeMirror(bytes) {
@@ -304,23 +304,27 @@ export function decodeMirror(bytes) {
         if (tag === 2) {
           node.role = ROLES[u8()];
           node.rect = rect();
-          Object.assign(node, { kind: null, state: { focused: false, disabled: true, checked: false, selected: false }, ring: false, text: false, horizontal: false, verbs: 0, num: null, name: "", value: "", typed: null });
+          Object.assign(node, { kind: null, state: { focused: false, disabled: true, checked: false, selected: false }, ring: false, text: false, horizontal: false, verbs: 0, num: null, min: 0, max: 0, step: 0, name: "", value: "", typed: null });
         } else {
           node.role = ROLES[u8()];
           const kind = u8();
           const st = u8();
           const fl = u8();
           node.verbs = u8();
-          const hasNum = u8();
+          const numKind = u8();
+          if (numKind > 2) return null;
           const typedTag = u8();
           node.rect = rect();
           const num = f32();
+          node.min = f32();
+          node.max = f32();
+          node.step = f32();
           node.kind = kind === 255 ? null : (KINDS[kind] ?? "other");
           node.state = { focused: !!(st & 1), disabled: !!(st & 2), checked: !!(st & 4), selected: !!(st & 8) };
           node.ring = !!(fl & 1);
           node.text = !!(fl & 2);
           node.horizontal = !!(fl & 4);
-          node.num = hasNum ? num : null;
+          node.num = numKind ? num : null;
           node.name = str();
           node.value = str();
           node.typed = null;
@@ -406,6 +410,44 @@ const STYLE_BASE = {
   position: "absolute", margin: "0", padding: "0", border: "0", boxSizing: "border-box", overflow: "visible",
   pointerEvents: "none", whiteSpace: "pre", color: "transparent", background: "transparent", font: "1px sans-serif",
 };
+
+/** An `f32` from the stream as its shortest seven-digit decimal (an f32 carries about seven), as a number. */
+const dec7 = (x) => Number(Number.isFinite(x) ? x.toPrecision(7) : 0);
+const str7 = (x) => String(dec7(x));
+
+/**
+ * The range input's attributes for a slider or scroll bar node (accessibility-web.md "Slider value text"), as strings:
+ * `{ min, max, step, value, text }`, or null for any other node. A slider keeps the control's own units; its `step` is
+ * a display grid (a hundredth of the control's step, never finer than a hundred-thousandth of the range, a
+ * thousandth of the range when the control's step is not positive), the value is the control's rounded to that grid
+ * and never an end the control is not at (one grid short instead), and the text is the typed value's text else that
+ * same number. A scroll bar is 0..100 step 1 with the rounded percentage under the same end rule, text "n%".
+ */
+export function rangeAttrs(n) {
+  const num = n.num ?? 0;
+  if (n.kind === "scrollbar") {
+    let pct = Math.round(num * 100);
+    if (pct >= 100 && num < 1) pct = 99;
+    else if (pct <= 0 && num > 0) pct = 1;
+    pct = Math.min(100, Math.max(0, pct));
+    return { min: "0", max: "100", step: "1", value: String(pct), text: `${pct}%` };
+  }
+  if (n.kind !== "slider") return null;
+  const min = dec7(n.min);
+  const max = dec7(n.max);
+  const span = max - min;
+  const step = dec7(n.step);
+  let grid = 1;
+  if (span > 0) grid = step > 0 ? Math.max(step / 100, span / 100000) : span / 1000;
+  grid = dec7(grid);
+  const v = dec7(num);
+  let at = grid > 0 && span > 0 ? min + Math.round((v - min) / grid) * grid : min;
+  if (at >= max && v < max) at = max - grid;
+  else if (at <= min && v > min) at = min + grid;
+  at = Math.min(max, Math.max(min, at));
+  const value = str7(at);
+  return { min: str7(min), max: str7(max), step: String(grid), value, text: valueText(n.typed) ?? value };
+}
 
 /** The DOM role a node maps to, given its parent's: { tag, role, range } (accessibility-web.md "Role mapping"). */
 function domSpec(n, parentRole) {
@@ -525,7 +567,8 @@ export function createMirror(env) {
     const want = {};
     if (spec.role) want.role = spec.role;
     if (spec.range) {
-      want.type = "range"; want.min = "0"; want.max = "1000"; want.step = "1";
+      const ra = rangeAttrs(n);
+      want.type = "range"; want.min = ra.min; want.max = ra.max; want.step = ra.step;
       if (n.kind === "scrollbar") want["aria-orientation"] = n.horizontal ? "horizontal" : "vertical";
     }
     const leaf = n.children.length === 0;
@@ -543,9 +586,10 @@ export function createMirror(env) {
       if (spec.role === "progressbar") {
         want["aria-valuemin"] = "0"; want["aria-valuemax"] = "100"; want["aria-valuenow"] = String(Math.round((n.num ?? 0) * 100));
       } else if (spec.role === "spinbutton" && n.num !== null) {
-        want["aria-valuenow"] = String(n.num);
+        want["aria-valuenow"] = str7(n.num);
+        want["aria-valuemin"] = str7(n.min); want["aria-valuemax"] = str7(n.max);
       }
-      const vt = valueText(n.typed) ?? (spec.range ? `${Math.round((n.num ?? 0) * 100)}%` : null);
+      const vt = spec.range ? rangeAttrs(n).text : valueText(n.typed);
       if (vt) want["aria-valuetext"] = vt;
       if (n.role === "label" && leaf) text = n.name;
       else if (leaf && (spec.role === "textbox" || spec.role === "gridcell" || (n.role === "field" && spec.role === "group"))) text = n.value;
@@ -556,7 +600,7 @@ export function createMirror(env) {
     setAttrs(en, want);
     if (en.text !== text) { en.el.textContent = text; en.text = text; }
     if (spec.range) {
-      const v = String(Math.round((n.num ?? 0) * 1000));
+      const v = rangeAttrs(n).value;
       if (en.el.value !== v) en.el.value = v;
       en.rangeValue = Number(v);
     }

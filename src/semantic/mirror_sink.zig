@@ -14,8 +14,8 @@
 //! is the one thing the header carries that the body does not, so a rebuilt-identical stream hashes equal):
 //!
 //!   header: u32 version, u32 generation, u32 body_len, u32 node_count
-//!   open:   u8 1, u64 key, u8 role, u8 kind (`kind_codes`; 255 none, 0 other), u8 state, u8 flags, u8 verbs, u8 has_num,
-//!           u8 typed_tag, u32 x, y, w, h, f32 num, str name, str value, typed payload
+//!   open:   u8 1, u64 key, u8 role, u8 kind (`kind_codes`; 255 none, 0 other), u8 state, u8 flags, u8 verbs, u8 num_kind,
+//!           u8 typed_tag, u32 x, y, w, h, f32 num, f32 min, f32 max, f32 step, str name, str value, typed payload
 //!   tomb:   u8 2, u64 key, u8 role, u32 x, y, w, h
 //!   close:  u8 3
 //!   layer:  u8 4, u8 keys
@@ -26,6 +26,8 @@
 //!
 //!   version 2 added flag bit 2. A reader fails closed on a version it does not know, so a page built for
 //!   version 1 reads nothing from a version 2 stream rather than a vertical bar's arrows as horizontal ones.
+//!   version 3 replaced has_num with `num_kind` (0 none; 1 a fraction, `num` in 0..1: scroll bar, progress bar; 2 ranged,
+//!   `num` in the control's units: Slider, NumericUpDown) and added `min`, `max`, `step` after `num`, zero unless ranged.
 //!   verbs: bit i is `Verb` ordinal i. A rect of zero width or height is empty (clipped or unarranged).
 
 const std = @import("std");
@@ -39,9 +41,16 @@ const SemanticValue = core.SemanticValue;
 const WidgetKind = core.WidgetKind;
 const Verb = core.Verb;
 
-pub const version: u32 = 2;
+pub const version: u32 = 3;
 pub const header_len = 16;
 pub const no_kind: u8 = 255;
+pub const num_none: u8 = 0;
+pub const num_fraction: u8 = 1;
+pub const num_ranged: u8 = 2;
+
+fn finite(f: f32) f32 {
+    return if (std.math.isFinite(f)) f else 0;
+}
 
 /// The wire's code for each `WidgetKind` a page maps to a DOM role; every other kind with a descriptor
 /// is `kind_other`. Fixed here so the page's table does not depend on the enum's declaration order.
@@ -189,16 +198,22 @@ pub const SemanticMirror = struct {
         self.p8(@backingInt(role));
         var kind: u8 = no_kind;
         var num: f32 = 0;
-        var has_num: u8 = 0;
+        var num_kind: u8 = num_none;
+        var range = [3]f32{ 0, 0, 0 };
         var horizontal = false;
         if (n.vtable.widget) |w| {
             const wgt = w(n);
             kind = kindCode(wgt.kind);
             horizontal = wgt.kind == .scrollbar and wgt.horizontal;
             switch (wgt.kind) {
-                .slider, .scrollbar, .progress, .numericupdown => {
+                .scrollbar, .progress => {
                     num = if (std.math.isFinite(wgt.value)) wgt.value else 0;
-                    has_num = 1;
+                    num_kind = num_fraction;
+                },
+                .slider, .numericupdown => {
+                    num = if (std.math.isFinite(wgt.range_value)) wgt.range_value else 0;
+                    num_kind = num_ranged;
+                    range = .{ finite(wgt.range_min), finite(wgt.range_max), finite(wgt.range_step) };
                 },
                 else => {},
             }
@@ -225,7 +240,7 @@ pub const SemanticMirror = struct {
             verbs |= @as(u8, 1) << @intCast(@backingInt(a.verb));
         };
         self.p8(verbs);
-        self.p8(has_num);
+        self.p8(num_kind);
         self.p8(switch (typed) {
             .none => 0,
             .date => 1,
@@ -234,6 +249,7 @@ pub const SemanticMirror = struct {
         });
         self.prect(n);
         self.p32(@bitCast(num));
+        for (range) |f| self.p32(@bitCast(f));
         self.pstr(name);
         self.pstr(value);
         switch (typed) {
@@ -295,7 +311,13 @@ pub const Open = struct {
     /// A scroll bar laid out left to right; false for a vertical bar and for every other node.
     horizontal: bool,
     verbs: u8,
+    /// `num_none`, `num_fraction` (`num` in 0..1) or `num_ranged` (`num` in the control's units, with `min`, `max`, `step`).
+    num_kind: u8,
     num: ?f32,
+    /// A ranged node's bounds and step; zero otherwise.
+    min: f32,
+    max: f32,
+    step: f32,
     rect: Rect32,
     name: []const u8,
     value: []const u8,
@@ -401,10 +423,17 @@ pub const Reader = struct {
                 const st = self.g8() orelse return null;
                 const fl = self.g8() orelse return null;
                 const verbs = self.g8() orelse return null;
-                const has_num = self.g8() orelse return null;
+                const num_kind = self.g8() orelse return null;
+                if (num_kind > num_ranged) {
+                    self.ok = false;
+                    return null;
+                }
                 const typed_tag = self.g8() orelse return null;
                 const rect = self.grect() orelse return null;
                 const num: f32 = @bitCast(self.g32() orelse return null);
+                const rmin: f32 = @bitCast(self.g32() orelse return null);
+                const rmax: f32 = @bitCast(self.g32() orelse return null);
+                const rstep: f32 = @bitCast(self.g32() orelse return null);
                 const name = self.gstr() orelse return null;
                 const value = self.gstr() orelse return null;
                 const typed: Typed = switch (typed_tag) {
@@ -441,7 +470,11 @@ pub const Reader = struct {
                     .accepts_text = fl & flag_text != 0,
                     .horizontal = fl & flag_horizontal != 0,
                     .verbs = verbs,
-                    .num = if (has_num != 0) num else null,
+                    .num_kind = num_kind,
+                    .num = if (num_kind != num_none) num else null,
+                    .min = rmin,
+                    .max = rmax,
+                    .step = rstep,
                     .rect = rect,
                     .name = name,
                     .value = value,
@@ -541,4 +574,31 @@ test "mirror: a scroll bar carries its axis, so a page can send the arrow that m
     try testing.expectEqual(@as(?WidgetKind, .scrollbar), a.kind);
     try testing.expect(!a.horizontal);
     try testing.expect(b.horizontal);
+}
+
+test "mirror: a ranged node carries its units, a fraction its normalized value, and the header says 3" {
+    var sl = controls.Slider.init(0, 10, 1, 5);
+    var sb = controls.ScrollBar.initNamed("v", .vertical);
+    var kids = [_]*Control{ &sl.control, &sb.control };
+    var root = controls.StackPanel.init(&kids);
+    var m = SemanticMirror.init(testing.allocator);
+    defer m.deinit();
+    m.begin();
+    projection.semanticView(&root.control, .{ .host_focused = true, .overlay = null }, &m);
+    try testing.expect(m.finish(1));
+    try testing.expectEqual(@as(u32, 3), std.mem.readInt(u32, m.slice()[0..4], .little));
+    var rd = Reader.init(m.slice()).?;
+    _ = rd.next(); // the panel
+    const a = rd.next().?.open;
+    _ = rd.next(); // close
+    const b = rd.next().?.open;
+    try testing.expectEqual(num_ranged, a.num_kind);
+    try testing.expectEqual(@as(?f32, 5), a.num);
+    try testing.expectEqual(@as(f32, 0), a.min);
+    try testing.expectEqual(@as(f32, 10), a.max);
+    try testing.expectEqual(@as(f32, 1), a.step);
+    try testing.expectEqual(num_fraction, b.num_kind);
+    try testing.expectEqual(@as(f32, 0), b.min);
+    try testing.expectEqual(@as(f32, 0), b.max);
+    try testing.expectEqual(@as(f32, 0), b.step);
 }
