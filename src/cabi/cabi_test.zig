@@ -577,7 +577,7 @@ test "cabi: BUG-1 -- an equal-LENGTH, different-content str signal set twice rea
     // (per the review) a spurious "equal" on some allocators leaves `sig.value` dangling forever with
     // the notify skipped. The fix bypasses `Signal.set`'s compare entirely once THIS export's own
     // (correct, pre-free) compare has already proven the bytes differ. NOTE: verified NOT to be one of
-    // this file's two revert-checks -- `std.testing.allocator` (Zig 0.16's `DebugAllocator`) does not
+    // this file's two revert-checks -- `std.testing.allocator` (measured on Zig 0.16's testing allocator, since replaced by `SafeAllocator`, which 0x55-fills freed bytes; NOT re-measured on 0.17) did not
     // scribble freed content, so the freed slot still holds its untouched OLD bytes, which (by the
     // pre-free guard already having proven old != new) can never coincidentally equal the new bytes;
     // reverting to `sig.set(bytes)` here still passes under THIS allocator. Kept as a real regression
@@ -811,7 +811,7 @@ test "cabi: prism_signal_str_new's signal_list.append OOM frees str_buf and repo
     // change adds or removes a `galloc` call earlier in this path and the induced OOM ends up hitting a
     // DIFFERENT allocation than the one this test's own comment claims. NOTE: the task body's suggested
     // field name (`failing.index`) does not exist on this Zig version's `std.testing.FailingAllocator`
-    // (0.16.0) -- the real field is `alloc_index`, incremented only on a SUCCESSFUL alloc, so its value
+    // (0.17.1) -- the real field is `alloc_index`, incremented only on a SUCCESSFUL alloc, so its value
     // after the induced failure is the count of allocations that succeeded before it (1, matching
     // fail_index's own doc: "the number of successful allocations you can expect").
     try testing.expectEqual(@as(usize, 1), failing.alloc_index);

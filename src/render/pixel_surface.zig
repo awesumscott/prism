@@ -1679,8 +1679,8 @@ pub const CellAdapter = struct {
         const cw = @as(u32, ps.metrics.font.cell_w);
         const ch = @as(u32, ps.metrics.line_height);
         // Ceiling division: a partial last cell still needs a cell slot.
-        const cols: u16 = @intCast(@min((ps.width + cw - 1) / cw, std.math.maxInt(u16)));
-        const rows: u16 = @intCast(@min((ps.height + ch - 1) / ch, std.math.maxInt(u16)));
+        const cols: u16 = @intCast(@min(@divCeil(ps.width, cw), std.math.maxInt(u16)));
+        const rows: u16 = @intCast(@min(@divCeil(ps.height, ch), std.math.maxInt(u16)));
         const s = try core.Surface.init(alloc, cols, rows);
         return .{ .ps = ps, .surface = s };
     }
@@ -1741,8 +1741,8 @@ pub const CellAdapter = struct {
         const reg_y1 = region.y +| region.h;
         const cx_lo: u16 = @intCast(@min(region.x / cw, std.math.maxInt(u16)));
         const cy_lo: u16 = @intCast(@min(@max(region.y / ch_px, band_cy_lo), std.math.maxInt(u16)));
-        const cx_hi: u16 = @intCast(@min((rx1 + cw - 1) / cw, self.surface.w));
-        const cy_hi: u16 = @intCast(@min((ry1 + ch_px - 1) / ch_px, band_cy_hi));
+        const cx_hi: u16 = @intCast(@min(@divCeil(rx1, cw), self.surface.w));
+        const cy_hi: u16 = @intCast(@min(@divCeil(ry1, ch_px), band_cy_hi));
         var cy: u16 = cy_lo;
         while (cy < cy_hi) : (cy += 1) {
             const py = @as(u32, cy) * ch_px; // absolute pixel row of this cell's top

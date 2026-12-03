@@ -510,8 +510,8 @@ pub const PixelSession = struct {
         const c = self.cellSize();
         const x0 = @as(u32, r.x) / c.w * c.w;
         const y0 = @as(u32, r.y) / c.h * c.h;
-        const x1 = @min((@as(u32, r.x) + r.w + c.w - 1) / c.w * c.w, self.w);
-        const y1 = @min((@as(u32, r.y) + r.h + c.h - 1) / c.h * c.h, self.h);
+        const x1 = @min(@divCeil(@as(u32, r.x) + r.w, c.w) * c.w, self.w);
+        const y1 = @min(@divCeil(@as(u32, r.y) + r.h, c.h) * c.h, self.h);
         if (x0 >= x1 or y0 >= y1) return .{};
         return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
     }
