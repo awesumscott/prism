@@ -23,8 +23,7 @@
 //            the engine's computed tree against docs/accessibility-web.md's role table: roles and accessible names of
 //            the demo's controls, the Slider as a range whose value follows the module, focus in the tree following
 //            Tab, the selected row, and the opened context menu (role menu, one menuitem, focus inside it, gone on
-//            Escape). A mismatch no engine honours (aria-valuetext on a range, aria-selected on a table row in
-//            Chromium) is printed as a note, not failed.
+//            Escape). A mismatch no engine honours (aria-valuetext on a range) is printed as a note, not failed.
 // Usage: node scripts/web-check.cjs [chromium] [firefox] [webkit]     (default: every browser that launches)
 // Playwright: $PRISM_PLAYWRIGHT (a playwright-core package directory), else playwright-core resolvable from here,
 // else the checkout of wgz that prism's desktop host already needs ($WGZ, default ../wgz next to the repository):
@@ -269,7 +268,7 @@ check('context', 'a right-click, the Menu key and Shift+F10 each make exactly on
 			});
 		});
 		const tb = await rectOf(page, 'table') ?? await page.evaluate(() => {
-			const r = document.querySelector('[role=table]').getBoundingClientRect();
+			const r = document.querySelector('[role=grid]').getBoundingClientRect();
 			return { x: r.x, y: r.y, w: r.width, h: r.height };
 		});
 		const row = [tb.x + 30, tb.y + (on === 'row' ? 16 * 2 + 8 : 8)]; // the header line, then data row 1
@@ -296,7 +295,7 @@ check('context', 'a browser contextmenu event that follows the Menu key (after i
 	// on keydown; Windows: on keyup) are replayed by dispatching the event by hand at the point a platform would.
 	for (const when of ['after keydown', 'after keyup']) {
 		const { page } = await t.open({ viewport: { width: 800, height: 600 } });
-		const tb = await page.evaluate(() => { const r = document.querySelector('[role=table]').getBoundingClientRect(); return { x: r.x, y: r.y }; });
+		const tb = await page.evaluate(() => { const r = document.querySelector('[role=grid]').getBoundingClientRect(); return { x: r.x, y: r.y }; });
 		await page.mouse.click(tb.x + 30, tb.y + 40);
 		await sleep(200);
 		const base = await statusOf(page);
@@ -375,7 +374,7 @@ const axSkip = (t) => { if (t.browser === 'chromium' || t.browser === 'firefox')
 check('ax-roles', 'the computed tree carries each control with the role and accessible name the mirror promises, and not the canvas', async (t) => {
 	if (axSkip(t)) return;
 	const { page, ctx } = await t.open({ viewport: { width: 800, height: 600 } });
-	const tree = await axUntil(t, page, ctx, (tr) => axFind(tr, 'table').length === 1 && axFind(tr, 'row').length === 3);
+	const tree = await axUntil(t, page, ctx, (tr) => axFind(tr, 'grid').length === 1 && axFind(tr, 'row').length === 3);
 	const one = (role, name) => {
 		const f = axFind(tree, role, name);
 		t.expect(f.length === 1, `${role} "${name ?? ''}": ${f.length} in the tree, wanted 1\n     ${tree.map(axDesc).join('\n     ')}`);
@@ -386,9 +385,9 @@ check('ax-roles', 'the computed tree carries each control with the role and acce
 	one('button', 'Pause');
 	one('region', 'a frame-rate picture');
 	one('slider', 'level');
-	one('table');
+	one('grid');
 	for (const r of ['A-101', 'B-202', 'C-303']) one('row', r);
-	t.expect(axFind(tree, 'textbox', 'ID').length === 3 && axFind(tree, 'textbox', 'Name').length === 3, 'the table cells are not three ID and three Name textboxes');
+	t.expect(axFind(tree, 'gridcell', 'ID').length === 3 && axFind(tree, 'gridcell', 'Name').length === 3, 'the table cells are not three ID and three Name gridcells');
 	t.expect(tree.some((n) => n.role === 'text' && /^keys held: /.test(n.name)), 'the status line is not in the tree as text');
 	// the canvas is aria-hidden: nothing of the tree is its (a second "prism web demo" would be the canvas read through)
 	t.expect(!tree.some((n) => /^(canvas|image|img)$/.test(n.role)), 'the canvas is in the tree');
@@ -411,9 +410,9 @@ check('ax-values', 'the Slider is a range in the tree and its value follows the 
 	t.expect(Math.abs(v / 10 - s.slider) <= 0.6, `the tree's slider value ${sd[0].value}, the module's ${s.slider} (wanted ${s.slider * 10} +-6 of 1000)`);
 	if (t.browser === 'chromium') {
 		t.expect(sd[0].valuemin === 0 && sd[0].valuemax === 1000, `range ${sd[0].valuemin}..${sd[0].valuemax}, wanted 0..1000`);
-		// the table's cells carry their text as their value
-		const cell = axFind(tree, 'textbox', 'Name').map((n) => n.value);
-		t.expect(cell.join() === 'alpha,beta,gamma', `Name cells hold ${cell.join()}`);
+		// the table's cells carry their text as the gridcell's text
+		const txt = tree.filter((n) => n.role === 'text').map((n) => n.name);
+		t.expect(['alpha', 'beta', 'gamma'].every((w) => txt.includes(w)), `the Name cells' text is not in the tree: ${txt.join()}`);
 	}
 	// KNOWN MISMATCH (product finding): the mirror writes aria-valuetext "n%", and neither engine's tree has it for a
 	// native range input: the value a reader speaks is the raw 0..1000 number. Recorded, not failed.
@@ -437,11 +436,9 @@ check('ax-states', 'focus follows Tab in the tree; the selected row is selected;
 	tree = await axUntil(t, page, ctx, (tr) => focusedOf(tr).some((n) => n.name === 'Pause'));
 	f = focusedOf(tree);
 	t.expect(f.length === 1 && f[0].role === 'button' && f[0].name === 'Pause', `focused after three Tabs: ${f.map(axDesc).join('; ') || 'nothing'}`);
-	// selected: the table's current row. Chromium's tree drops aria-selected on a row of a role=table (ARIA 1.2 grants it to
-	// rows of a grid or treegrid only): recorded as a mismatch. Firefox's carries it.
+	// selected: the table's current row (a row of a role=grid, where ARIA 1.2 grants it aria-selected: both engines carry it)
 	const sel = tree.filter((n) => n.st.has('selected'));
-	if (t.browser === 'firefox') t.expect(sel.length === 1 && sel[0].role === 'row' && sel[0].name === 'A-101', `selected: ${sel.map(axDesc).join('; ') || 'nothing'}, wanted row A-101`);
-	else t.note(sel.length ? `selected: ${sel.map(axDesc).join('; ')}` : 'mismatch: the mirror sets aria-selected on row A-101 and the chromium tree reports no selected node');
+	t.expect(sel.length === 1 && sel[0].role === 'row' && sel[0].name === 'A-101', `selected: ${sel.map(axDesc).join('; ') || 'nothing'}, wanted row A-101`);
 	const domSel = await page.evaluate(() => [...document.querySelectorAll('[aria-selected]')].map((e) => e.getAttribute('aria-label') + '=' + e.getAttribute('aria-selected')).join());
 	t.expect(domSel === 'A-101=true,B-202=false,C-303=false', `the mirror's aria-selected: ${domSel}`);
 	// the demo has no checkbox, disabled node or disclosure: none may claim those states
@@ -452,7 +449,7 @@ check('ax-states', 'focus follows Tab in the tree; the selected row is selected;
 check('ax-menu', 'the context menu is a menu of menuitems with focus inside it, and leaves the tree on Escape', async (t) => {
 	if (axSkip(t)) return;
 	const { page, ctx } = await t.open({ viewport: { width: 800, height: 600 } });
-	const tb = await page.evaluate(() => { const r = document.querySelector('[role=table]').getBoundingClientRect(); return { x: r.x, y: r.y }; });
+	const tb = await page.evaluate(() => { const r = document.querySelector('[role=grid]').getBoundingClientRect(); return { x: r.x, y: r.y }; });
 	t.expect(axFind(await axTree(t, page, ctx), 'menu').length === 0, 'a menu is in the tree before one is opened');
 	await page.mouse.click(tb.x + 30, tb.y + 40, { button: 'right' });
 	const tree = await axUntil(t, page, ctx, (tr) => axFind(tr, 'menuitem').length > 0 && tr.some((n) => n.st.has('focused') && n.role === 'menuitem'));

@@ -421,7 +421,7 @@ function domSpec(n, parentRole) {
     case "button": return div("button");
     case "toggle": return div(k === "radio" ? "radio" : "checkbox");
     case "field":
-      if (k === "edit") return div("textbox");
+      if (k === "edit") return div(parentRole === "row" ? "gridcell" : "textbox"); // a cell of a grid row
       if (k === "textarea") return div("textbox");
       if (k === "slider" || k === "scrollbar") return { tag: "input", role: null, range: true };
       if (k === "numericupdown") return div("spinbutton");
@@ -430,13 +430,13 @@ function domSpec(n, parentRole) {
       if (k === "listbox" || k === "completion_list") return div("listbox");
       if (k === "combo") return div("combobox");
       if (k === "tree") return div("tree");
-      if (k === "table") return div("table");
+      if (k === "table") return div("grid");
       if (k === "context_menu") return div("menu");
       return div("list");
     case "listitem":
       if (parentRole === "listbox") return div("option");
       if (parentRole === "tree") return div("treeitem");
-      if (parentRole === "table") return div("row");
+      if (parentRole === "grid") return div("row");
       return div("listitem");
     case "menuitem": return div(parentRole === "menu" ? "menuitem" : "button");
     default: return div(null);
@@ -546,7 +546,7 @@ export function createMirror(env) {
       const vt = valueText(n.typed) ?? (spec.range ? `${Math.round((n.num ?? 0) * 100)}%` : null);
       if (vt) want["aria-valuetext"] = vt;
       if (n.role === "label" && leaf) text = n.name;
-      else if (leaf && (spec.role === "textbox" || (n.role === "field" && spec.role === "group"))) text = n.value;
+      else if (leaf && (spec.role === "textbox" || spec.role === "gridcell" || (n.role === "field" && spec.role === "group"))) text = n.value;
     }
     // a ring member, or the node the projection says holds focus (a menu row: the menu owns the keys, not the ring)
     if ((n.ring || n.state.focused) && !n.tomb) { if (!standing) want.tabindex = "-1"; }

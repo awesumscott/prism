@@ -139,9 +139,10 @@ DOM focus follows it.**
 | `button` | `button` |
 | `toggle` | `checkbox`, or `radio` for the `radio` kind, with `aria-checked` |
 | `field` | `edit`: `textbox`; `textarea`: `textbox` with `aria-multiline`; `slider`, `scrollbar`: native `<input type=range>` (a scroll bar adds `aria-orientation`); `numericupdown`: `spinbutton`; no kind: `group` whose text is the value |
-| `list` | `listbox`, `completion_list`: `listbox`; `combo`: `combobox`; `tree`: `tree`; `table`: `table`; `context_menu`: `menu`; else `list` |
-| `listitem` | by its parent: `option`, `treeitem`, `row` or `listitem`, with `aria-selected` where the role takes it |
+| `list` | `listbox`, `completion_list`: `listbox`; `combo`: `combobox`; `tree`: `tree`; `table`: `grid`; `context_menu`: `menu`; else `list` |
+| `listitem` | by its parent: `option`, `treeitem`, `row` (a `grid`'s) or `listitem`, with `aria-selected` where the role takes it |
 | `menuitem` | `menuitem` under a `menu`, else `button` |
+| a `field` of kind `edit` in a `row` | `gridcell`, named by the column, its text the cell's value (a table cell is read-only; ARIA wants a cell inside a row) |
 | `disabled`, `checked`, `selected` | `aria-disabled`, `aria-checked`, `aria-selected` |
 | typed value | `aria-valuetext` (a date as ISO 8601, an index as "n of m" with its label) |
 
@@ -208,8 +209,8 @@ through `activate_at` (a TreeView row) offers no verb, so a reader operates it b
   module; focus in the tree following Tab; the opened context menu a `menu` of `menuitem`s with focus inside it.
   Sabotage: a wrong role, a dropped name, a wrong range scale, no focus hand-off, a menu left a `list`, a menu row
   that cannot take focus. Known mismatches, printed and not failed: neither engine uses `aria-valuetext` on a native
-  range input (the tree speaks the raw 0..1000 value, not "n%"), and Chromium drops `aria-selected` on a row of a
-  `role=table` (ARIA 1.2 allows it on grid rows). The demo has no checkbox, disabled node or disclosure, so
+  range input (the tree speaks the raw 0..1000 value, not "n%"), The table is a `grid` because ARIA 1.2 allows `aria-selected` on
+  a row only inside a `grid` or `treegrid`: Chromium dropped it on a `role=table` row and now reports the selected row. The demo has no checkbox, disabled node or disclosure, so
   `checked`, `disabled` and `expanded` are asserted absent and not yet present.
 - Bench: `frame()` with the mirror on against off, the number in the changelog.
 - Hands-on, each recorded seen or not seen: NVDA with Firefox and Chrome, VoiceOver with Safari, TalkBack
