@@ -414,7 +414,7 @@ internal unsafe struct PrismRunOptions
 
 /// <summary>Mirrors prism_c.h's PrismPixelOptions exactly (c-abi.md §9d): field order and types as
 /// declared, natural alignment reproducing the header's offsets (struct_size@0 flags@4 theme@8 font@9
-/// font_scale@10 dpi@12 colors@16 control_pad@48 bevel_depth@68, sizeof 72). It holds no pointer and no
+/// font_scale@10 dpi@12 colors@16 control_pad@48 bevel_depth@68 hover_mix@69, sizeof 72). It holds no pointer and no
 /// size_t, so that layout is the same on every target — Prism.Tests asserts sizeof == 72 so a silent
 /// alignment divergence fails loud. Zero the struct, then set StructSize = (uint)sizeof(PrismPixelOptions);
 /// the library rejects an unrecognized size with PRISM_ERR_ARG, which is what makes a later field
@@ -442,7 +442,6 @@ internal unsafe struct PrismPixelOptions
     public ushort CheckboxBoxPx;
     public ushort ScrollbarThick;
     public byte BevelDepth;      // a MODE (0 = solid, 1 = gradient), never rescaled by Dpi
+    public byte HoverMix;        // over 255; 0 = no hover face
     public byte Pad2A;
-    public byte Pad2B;
-    public byte Pad2C;
 }

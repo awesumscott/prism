@@ -134,8 +134,10 @@ pub const Button = struct {
         //    a top→bottom gradient from the bg's lit edge toward bg gives the classic convex sheen; pressed
         //    flips the ramp so the face reads concave. Drawn first so the bevel + label sit on top.
         const bg_rgba = painter.fill(theme, .bg);
-        const face_top = if (pressed) bg_rgba else light;
-        const face_bot = if (pressed) light else bg_rgba;
+        // Hover tints the LIT stop (the face's bright end) toward the theme's `hover` role; pressed wins.
+        const lit_stop = pixel_surface.hoverFace(c, painter, theme, m, light, pressed);
+        const face_top = if (pressed) bg_rgba else lit_stop;
+        const face_bot = if (pressed) lit_stop else bg_rgba;
         painter.gradientFill(r, face_top, face_bot, .vertical);
 
         // 2) The bevel frame at the theme's bevel_width. `bevelFrame` places arg1 (lit) on top/left, arg2
@@ -563,4 +565,122 @@ test "Button native paint: the CELL render is UNCHANGED by the paint slot (dual-
     try testing.expectEqual(core.Color.white, s.at(5, 0).fg); // ']' bevelCell (uniform)
     try testing.expect(std.mem.eql(u8, s.at(2, 0).glyph(), "G")); // label glyph
     try testing.expectEqual(core.Color.green, s.at(2, 0).fg); // label inks theme fg
+}
+
+// ── hover face (01M8QEP4J): the lit gradient stop mixes toward the theme's `hover` role ───────────
+
+const hover_w: u16 = 48;
+const hover_h: u16 = 24;
+
+// Paint into a 64x32 surface whose painter clip is the WHOLE surface, the button in its 48x24 corner, so
+// "byte-equal outside the rect" is a real check on bleed and not a clip artifact.
+fn paintHoverFixture(b: *Button, theme: *const Theme) !PixelSurface {
+    var ps = try PixelSurface.init(testing.allocator, 64, 32);
+    b.control.native_paint = true;
+    b.control.rect = .{ .x = 0, .y = 0, .w = hover_w, .h = hover_h };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 64, .h = 32 });
+    b.control.paint(&painter, b.control.rect, theme);
+    return ps;
+}
+
+fn hoverTheme(mix: u8) core.Theme {
+    var t = native_test_theme;
+    t.pixel = .{ .hover_mix = mix };
+    return t;
+}
+
+fn expectSame(a: PixelSurface, b: PixelSurface) !void {
+    try testing.expectEqualSlices(u32, a.pixels, b.pixels);
+}
+
+test "Button hover face: hovered differs inside the rect, the lit stop is mixed toward `hover`, outside is untouched" {
+    var th = hoverTheme(64);
+    th.hover = .red; // distinct from bevel_light, so the mix is not a no-op
+    var plain = Button.init("Go", &.{});
+    var hov = Button.init("Go", &.{});
+    hov.control.sem_state.hovered = true;
+    var ps_plain = try paintHoverFixture(&plain, &th);
+    defer ps_plain.deinit(testing.allocator);
+    var ps_hov = try paintHoverFixture(&hov, &th);
+    defer ps_hov.deinit(testing.allocator);
+
+    try testing.expect(!std.mem.eql(u32, ps_plain.pixels, ps_hov.pixels));
+    // The probe is a bare face pixel (inside the 2 px bevel, left of the label), row 2 of a 24-row ramp.
+    const bg = rgbaOf(.black);
+    const light = rgbaOf(.cyan); // bevel_light
+    const mixed = pixel_surface.lerpRgba(light, rgbaOf(.red), 64, 256);
+    try testing.expect(mixed != light);
+    try testing.expectEqual(pixel_surface.lerpRgba(mixed, bg, 2, hover_h), ps_hov.get(4, 2));
+    try testing.expectEqual(pixel_surface.lerpRgba(light, bg, 2, hover_h), ps_plain.get(4, 2));
+    // Outside the 48x24 rect: byte-equal.
+    var y: u32 = 0;
+    while (y < 32) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 64) : (x += 1) {
+            if (x >= hover_w or y >= hover_h) try testing.expectEqual(ps_plain.get(x, y), ps_hov.get(x, y));
+        }
+    }
+}
+
+test "Button hover face: hover_mix 0, pressed, and disabled all paint exactly their un-hovered pixels" {
+    var th = hoverTheme(64);
+    th.hover = .red; // distinct from bevel_light, so a tint would show
+    var th0 = hoverTheme(0);
+    th0.hover = .red;
+
+    var plain = Button.init("Go", &.{});
+    var hov = Button.init("Go", &.{});
+    hov.control.sem_state.hovered = true;
+    var a = try paintHoverFixture(&plain, &th0);
+    defer a.deinit(testing.allocator);
+    var b = try paintHoverFixture(&hov, &th0);
+    defer b.deinit(testing.allocator);
+    try expectSame(a, b); // mix 0 = no hover face
+
+    var pressed = Button.init("Go", &.{});
+    pressed.control.sem_state.checked = true;
+    var pressed_hov = Button.init("Go", &.{});
+    pressed_hov.control.sem_state.checked = true;
+    pressed_hov.control.sem_state.hovered = true;
+    var c = try paintHoverFixture(&pressed, &th);
+    defer c.deinit(testing.allocator);
+    var d = try paintHoverFixture(&pressed_hov, &th);
+    defer d.deinit(testing.allocator);
+    try expectSame(c, d); // pressed > hovered
+
+    var dis = Button.init("Go", &.{});
+    dis.control.sem_state.disabled = true;
+    var dis_hov = Button.init("Go", &.{});
+    dis_hov.control.sem_state.disabled = true;
+    dis_hov.control.sem_state.hovered = true;
+    var e = try paintHoverFixture(&dis, &th);
+    defer e.deinit(testing.allocator);
+    var f = try paintHoverFixture(&dis_hov, &th);
+    defer f.deinit(testing.allocator);
+    try expectSame(e, f); // disabled shows no hover face
+}
+
+test "Button hover face: focused + hovered keeps the focus ring AND the tinted face" {
+    var th = hoverTheme(64);
+    th.hover = .red;
+    var foc = Button.init("Go", &.{});
+    foc.control.focused = true;
+    var both = Button.init("Go", &.{});
+    both.control.focused = true;
+    both.control.sem_state.hovered = true;
+    var a = try paintHoverFixture(&foc, &th);
+    defer a.deinit(testing.allocator);
+    var b = try paintHoverFixture(&both, &th);
+    defer b.deinit(testing.allocator);
+    const accent = rgbaOf(.yellow);
+    var ring = false;
+    var x: u32 = 1;
+    while (x <= 46) : (x += 1) {
+        try testing.expectEqual(a.get(x, 1), b.get(x, 1)); // ring row identical to the focused-only paint
+        if (b.get(x, 1) == accent) ring = true;
+    }
+    try testing.expect(ring);
+    try testing.expect(a.get(4, 3) != b.get(4, 3)); // face tinted
+    const mixed = pixel_surface.lerpRgba(rgbaOf(.cyan), rgbaOf(.red), 64, 256);
+    try testing.expectEqual(pixel_surface.lerpRgba(mixed, rgbaOf(.black), 3, hover_h), b.get(4, 3));
 }

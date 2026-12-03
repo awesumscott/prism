@@ -4475,6 +4475,7 @@ test "cabi: PrismPixelOptions' layout is the one prism_c.h documents" {
     try testing.expectEqual(@as(usize, 16), @offsetOf(P, "colors"));
     try testing.expectEqual(@as(usize, 48), @offsetOf(P, "control_pad"));
     try testing.expectEqual(@as(usize, 68), @offsetOf(P, "bevel_depth"));
+    try testing.expectEqual(@as(usize, 69), @offsetOf(P, "hover_mix"));
 
     // The header's own `sizeof(PrismPixelOptions) == 72` claim, read out of the committed header rather
     // than restated here (the same embed the ABI-version agreement test reads).
@@ -5026,4 +5027,49 @@ test "cabi: prism_richtext_set_wrap word-wraps across runs and re-measures" {
     const other = generated.prism_button_new(t, "B", 1).?;
     try testing.expectEqual(PRISM_ERR_KIND, generated.prism_richtext_set_wrap(other, 1));
     try testing.expectEqual(PRISM_ERR_NULL, generated.prism_richtext_set_wrap(null, 1));
+}
+
+// ── PrismPixelOptions.hover_mix (01M8QEP4J): the caller's value reaches the paint ───────────────────
+
+/// A hovered Button repaints different pixels than the unhovered one when `hover_mix` is nonzero, and the
+/// SAME pixels when it is 0, so the field is read from the caller's struct (a seam that dropped it would
+/// take the 64 default in both legs, and the zero leg would differ).
+fn hoverMixRepaintDiffers(mix: u8) !bool {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const a = generated.prism_button_new(t, "Alpha", 5).?;
+    const kids = [_]?*PrismControl{a};
+    const panel = generated.prism_stackpanel_new(t, 0, &kids, 1).?;
+    var o = pxOpts(PRISM_THEME_NATIVE);
+    o.flags = cabi.PRISM_PIXEL_OPT_METRICS;
+    o.control_pad = 4;
+    o.control_gap = 4;
+    o.bevel_width = 2;
+    o.button_pad_h = 8;
+    o.button_pad_v = 4;
+    o.checkbox_box_px = 13;
+    o.scrollbar_thick = 16;
+    o.focus_ring_inset = 1;
+    o.focus_ring_width = 2;
+    o.hover_mix = mix;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px_opts(t, panel, 240, 80, &o));
+    const v = try pxView(t);
+    const n: usize = @as(usize, v.pitch) * v.h;
+    const before = try testing.allocator.dupe(u32, v.pixels[0..n]);
+    defer testing.allocator.free(before);
+    const ra = try ctrlRect(a);
+    var changed: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, ra.x + ra.w / 2, ra.y + ra.h / 2, null, &changed));
+    try testing.expectEqual(@as(u8, 1), changed);
+    var painted: u8 = 0;
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_frame_px(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    const after = try pxView(t);
+    return !std.mem.eql(u32, before, after.pixels[0..n]);
+}
+
+test "pixel seam: hover_mix is read from the caller's metrics - nonzero repaints a hover face, 0 repaints the same pixels" {
+    try testing.expect(try hoverMixRepaintDiffers(64));
+    try testing.expect(!(try hoverMixRepaintDiffers(0)));
 }

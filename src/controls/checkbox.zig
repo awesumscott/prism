@@ -169,7 +169,7 @@ pub const Checkbox = struct {
         const box_y = r.y +| (r.h -| box) / 2;
         const box_rect = PixelRect{ .x = r.x, .y = box_y, .w = box, .h = box };
         // Sunken white-ish field for the box interior so the check reads against it.
-        painter.fillRect(box_rect, bg_rgba);
+        painter.fillRect(box_rect, pixel_surface.hoverFace(c, painter, theme, m, bg_rgba, false));
         const bevel = painter.bevelPairPx(theme, .raised);
         const light = bevel.light;
         const dark = bevel.dark; // calculated shadow
@@ -530,4 +530,92 @@ test "Checkbox: native measure avail_h=0 returns zero height" {
     var cb = Checkbox.init("Opt", false);
     const d = cb.control.measure(.{ .w = 100, .h = 0 }, ctx);
     try testing.expectEqual(@as(u16, 0), d.h);
+}
+
+// ── hover face (01M8QEP4J): the indicator box fill mixes toward the theme's `hover` role ──────────
+
+fn hoverCbTheme(mix: u8) core.Theme {
+    var t = native_test_theme;
+    t.hover = .red; // distinct from bg, so the mix is not a no-op
+    t.pixel = .{ .hover_mix = mix };
+    return t;
+}
+
+// 96x24 surface with the painter clipped to all of it and the control in its 80x16 corner, so "byte-equal
+// outside the rect" checks bleed rather than a clip artifact.
+fn paintCbHover(cb: *Checkbox, th: *const core.Theme) !PixelSurface {
+    var ps = try PixelSurface.init(testing.allocator, 96, 24);
+    cb.control.native_paint = true;
+    cb.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
+    cb.control.paint(&painter, cb.control.rect, th);
+    return ps;
+}
+
+test "Checkbox hover face: the indicator box fill is mixed toward `hover`; the rest, and outside the rect, is not" {
+    const th = hoverCbTheme(64);
+    var plain = Checkbox.init("On", false);
+    var hov = Checkbox.init("On", false);
+    hov.control.sem_state.hovered = true;
+    var a = try paintCbHover(&plain, &th);
+    defer a.deinit(testing.allocator);
+    var b = try paintCbHover(&hov, &th);
+    defer b.deinit(testing.allocator);
+
+    const bg = rgbaOf(.black);
+    const mixed = pixel_surface.lerpRgba(bg, rgbaOf(.red), 64, 256);
+    try testing.expect(mixed != bg);
+    try testing.expectEqual(bg, a.get(8, 6)); // interior of the box (bevel 2 px, glyph absent: unchecked)
+    try testing.expectEqual(mixed, b.get(8, 6));
+    var y: u32 = 0;
+    while (y < 24) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 96) : (x += 1) {
+            const in_box = x < 13 and y >= 1 and y < 14;
+            if (!in_box) try testing.expectEqual(a.get(x, y), b.get(x, y)); // label, edges, outside: unchanged
+        }
+    }
+}
+
+test "Checkbox hover face: hover_mix 0 and disabled paint their un-hovered pixels; focus ring stays beside the tinted face" {
+    var hov = Checkbox.init("On", true);
+    hov.control.sem_state.hovered = true;
+    var plain = Checkbox.init("On", true);
+    const th0 = hoverCbTheme(0);
+    var a = try paintCbHover(&plain, &th0);
+    defer a.deinit(testing.allocator);
+    var b = try paintCbHover(&hov, &th0);
+    defer b.deinit(testing.allocator);
+    try testing.expectEqualSlices(u32, a.pixels, b.pixels);
+
+    const th = hoverCbTheme(64);
+    var dis = Checkbox.init("On", true);
+    dis.control.sem_state.disabled = true;
+    var dis_hov = Checkbox.init("On", true);
+    dis_hov.control.sem_state.disabled = true;
+    dis_hov.control.sem_state.hovered = true;
+    var c = try paintCbHover(&dis, &th);
+    defer c.deinit(testing.allocator);
+    var d = try paintCbHover(&dis_hov, &th);
+    defer d.deinit(testing.allocator);
+    try testing.expectEqualSlices(u32, c.pixels, d.pixels);
+
+    var foc = Checkbox.init("On", false);
+    foc.control.focused = true;
+    var foc_hov = Checkbox.init("On", false);
+    foc_hov.control.focused = true;
+    foc_hov.control.sem_state.hovered = true;
+    var e = try paintCbHover(&foc, &th);
+    defer e.deinit(testing.allocator);
+    var f = try paintCbHover(&foc_hov, &th);
+    defer f.deinit(testing.allocator);
+    const accent = rgbaOf(.yellow);
+    var ring = false;
+    var x: u32 = 1;
+    while (x <= 78) : (x += 1) {
+        try testing.expectEqual(e.get(x, 1), f.get(x, 1));
+        if (f.get(x, 1) == accent) ring = true;
+    }
+    try testing.expect(ring);
+    try testing.expect(e.get(8, 6) != f.get(8, 6)); // face tinted
 }

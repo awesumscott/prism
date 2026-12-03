@@ -139,6 +139,10 @@ public sealed class PixelMetrics
     public ushort ButtonPadV { get; init; } = 4;
     public ushort CheckboxBoxPx { get; init; } = 13;
     public ushort ScrollbarThick { get; init; } = 16;
+
+    /// <summary>How far a hovered Button/Checkbox/RadioButton face mixes toward the theme's hover color, over 255;
+    /// 0 = no hover face. Prism's own default is 64.</summary>
+    public byte HoverMix { get; init; } = 64;
 }
 
 /// <summary>Key codes for PrismTree.SendKey: a Unicode scalar (&lt;= 0x1FFFFF, else PRISM_ERR_ARG), or

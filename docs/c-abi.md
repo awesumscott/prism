@@ -729,9 +729,13 @@ cell.
 
 **What hover MOVES and what reads it.** The flag is `sem_state.hovered` — carried by the semantic
 projection (so an agent/AT reader and a C# `SemanticResult` see it), read by `Tooltip`'s show/hide rule,
-and read by the CELL render of `Button`. The pixel `paint` bodies do NOT vary on it yet, so under this
-seam a hover today produces a repaint whose output is identical; making a pixel widget show a hover
-affordance is `01M2MVMPJ`.
+and read by the CELL render of `Button`. The pixel `paint` bodies of `Button` (and so TableView's cell
+buttons), `Checkbox` and `RadioButton` vary on it: the face's lit stop (the indicator fill for the two
+toggles) is mixed toward the theme's `hover` role by `PixelMetrics.hover_mix` (over 255; 64 in the presets;
+`PrismPixelOptions.hover_mix` with `PRISM_PIXEL_OPT_METRICS`, 0 = off), pressed winning over hovered and a
+disabled control showing none, so a hover transition's repaint (`painted = 1`) now changes pixels for those
+controls. Other pixel bodies (list/tree/table rows, thumbs, text fields, menu rows) still repaint
+identically (01M8QEP4J).
 
 **`PrismPixelOptions` is versioned because it is a descriptor, not because it is big.** `struct_size`
 first, `PrismRunOptions`' treatment (§10a): the library rejects a size it does not recognize, which is

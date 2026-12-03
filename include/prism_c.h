@@ -159,7 +159,10 @@ typedef struct prism_pixel_options {
     uint16_t checkbox_box_px;  /* checkbox/radio indicator square side */
     uint16_t scrollbar_thick;  /* scrollbar track width/height */
     uint8_t  bevel_depth;      /* a MODE (0 = solid edge, 1 = gradient), not a length -- never rescaled */
-    uint8_t  _pad2[3];
+    uint8_t  hover_mix;        /* how far a hovered Button/Checkbox/RadioButton face mixes toward the `hover` role,
+                                  over 255; 0 = no hover face. Took the first pad byte (size unchanged; a zeroed
+                                  older caller gets 0 = the face it always had). The presets use 64. */
+    uint8_t  _pad2[2];
 } PrismPixelOptions;
 /* PrismPixelOptions.colors' index order -- core/theme.zig's ColorToken, which PixelTheme.color switches
  * on; prism's build asserts the two stay in step. */

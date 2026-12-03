@@ -1306,6 +1306,15 @@ pub fn beginPaint(
     return .{ .painter = PixelPainter.from(painter_opaque), .r = r, .m = theme.pixel.? };
 }
 
+/// The face color a hover-aware control paints: `base` mixed toward the theme's `hover` role by
+/// `m.hover_mix` (over 255) when the control is hovered, enabled, and not `suppress`ed (the caller's
+/// stronger face, e.g. Button's pressed look: precedence is pressed > hovered > rest). Otherwise `base`
+/// unchanged. Shared by Button (lit gradient stop), Checkbox and RadioButton (indicator fill).
+pub fn hoverFace(c: *const core.Control, painter: *const PixelPainter, theme: *const core.Theme, m: core.PixelMetrics, base: Rgba, suppress: bool) Rgba {
+    if (suppress or m.hover_mix == 0 or !c.sem_state.hovered or c.sem_state.disabled) return base;
+    return lerpRgba(base, painter.ink(theme, .hover), m.hover_mix, 256);
+}
+
 /// Centre an `inner` extent within an `outer` extent: the offset positioning an `inner`-wide (or -tall)
 /// item in the middle of `outer`, `0` when it doesn't fit. The bevel-inclusive text centring Button (both
 /// axes) and TableView (the row's vertical text inset) both compute by hand.

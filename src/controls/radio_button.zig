@@ -192,7 +192,7 @@ pub const RadioButton = struct {
         const cx = r.x +| r_outer;
         const cy = r.y +| (r.h -| box) / 2 +| r_outer;
         // Fill the disc in bg (clear the indicator interior).
-        painter.fillCircle(cx, cy, r_outer, bg_rgba);
+        painter.fillCircle(cx, cy, r_outer, pixel_surface.hoverFace(c, painter, theme, m, bg_rgba, false));
         // Sunken ring: draw the dark arc over the inner top-left (approximated via strokeCircle in dark).
         const dark = painter.bevelPairPx(theme, .raised).dark; // calculated sunken-ring shadow (was bevel_dark)
         painter.strokeCircle(cx, cy, r_outer, dark);
@@ -524,4 +524,92 @@ test "RadioButton: native measure avail_h=0 returns zero height" {
     var ra = RadioButton.init("A", 0, &group);
     const d = ra.control.measure(.{ .w = 100, .h = 0 }, ctx);
     try testing.expectEqual(@as(u16, 0), d.h);
+}
+
+// ── hover face (01M8QEP4J): the indicator disc fill mixes toward the theme's `hover` role ─────────
+
+fn hoverRbTheme(mix: u8) core.Theme {
+    var t = native_test_theme;
+    t.hover = .red; // distinct from bg, so the mix is not a no-op
+    t.pixel = .{ .hover_mix = mix };
+    return t;
+}
+
+// 96x24 surface, painter clipped to all of it, the control in its 80x16 corner.
+fn paintRbHover(rb: *RadioButton, th: *const core.Theme) !PixelSurface {
+    var ps = try PixelSurface.init(testing.allocator, 96, 24);
+    rb.control.native_paint = true;
+    rb.control.rect = .{ .x = 0, .y = 0, .w = 80, .h = 16 };
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 96, .h = 24 });
+    rb.control.paint(&painter, rb.control.rect, th);
+    return ps;
+}
+
+test "RadioButton hover face: the disc fill is mixed toward `hover`; label and outside the rect are not" {
+    var group = Signal(usize).init(1); // this radio (index 0) unselected: no center dot
+    const th = hoverRbTheme(64);
+    var plain = RadioButton.init("A", 0, &group);
+    var hov = RadioButton.init("A", 0, &group);
+    hov.control.sem_state.hovered = true;
+    var a = try paintRbHover(&plain, &th);
+    defer a.deinit(testing.allocator);
+    var b = try paintRbHover(&hov, &th);
+    defer b.deinit(testing.allocator);
+
+    const bg = rgbaOf(.black);
+    const mixed = pixel_surface.lerpRgba(bg, rgbaOf(.red), 64, 256);
+    try testing.expect(mixed != bg);
+    try testing.expectEqual(bg, a.get(6, 7)); // disc centre (box 13 at y 1: centre (6, 7))
+    try testing.expectEqual(mixed, b.get(6, 7));
+    var y: u32 = 0;
+    while (y < 24) : (y += 1) {
+        var x: u32 = 0;
+        while (x < 96) : (x += 1) {
+            if (x >= 13) try testing.expectEqual(a.get(x, y), b.get(x, y)); // label + outside unchanged
+        }
+    }
+}
+
+test "RadioButton hover face: hover_mix 0 and disabled paint their un-hovered pixels; focus ring stays beside the tinted face" {
+    var group = Signal(usize).init(1);
+    var plain = RadioButton.init("A", 0, &group);
+    var hov = RadioButton.init("A", 0, &group);
+    hov.control.sem_state.hovered = true;
+    const th0 = hoverRbTheme(0);
+    var a = try paintRbHover(&plain, &th0);
+    defer a.deinit(testing.allocator);
+    var b = try paintRbHover(&hov, &th0);
+    defer b.deinit(testing.allocator);
+    try testing.expectEqualSlices(u32, a.pixels, b.pixels);
+
+    const th = hoverRbTheme(64);
+    var dis = RadioButton.init("A", 0, &group);
+    dis.control.sem_state.disabled = true;
+    var dis_hov = RadioButton.init("A", 0, &group);
+    dis_hov.control.sem_state.disabled = true;
+    dis_hov.control.sem_state.hovered = true;
+    var c = try paintRbHover(&dis, &th);
+    defer c.deinit(testing.allocator);
+    var d = try paintRbHover(&dis_hov, &th);
+    defer d.deinit(testing.allocator);
+    try testing.expectEqualSlices(u32, c.pixels, d.pixels);
+
+    var foc = RadioButton.init("A", 0, &group);
+    foc.control.focused = true;
+    var foc_hov = RadioButton.init("A", 0, &group);
+    foc_hov.control.focused = true;
+    foc_hov.control.sem_state.hovered = true;
+    var e = try paintRbHover(&foc, &th);
+    defer e.deinit(testing.allocator);
+    var f = try paintRbHover(&foc_hov, &th);
+    defer f.deinit(testing.allocator);
+    const accent = rgbaOf(.yellow);
+    var ring = false;
+    var x: u32 = 1;
+    while (x <= 78) : (x += 1) {
+        try testing.expectEqual(e.get(x, 1), f.get(x, 1));
+        if (f.get(x, 1) == accent) ring = true;
+    }
+    try testing.expect(ring);
+    try testing.expect(e.get(6, 7) != f.get(6, 7));
 }

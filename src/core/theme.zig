@@ -243,6 +243,12 @@ pub const PixelMetrics = struct {
     /// `line_height + control_pad` and a 3 px frame.
     tab_display_inset: ?TabDisplayInset = null,
 
+    // ── hover face ─────────────────────────────────────────────────────────────────────────────
+    /// How far a hovered Button / Checkbox / RadioButton's face (the lit gradient stop; the indicator box
+    /// fill for the toggles) is mixed toward the theme's `hover` role, over 255. 0 = no hover face. A MODE
+    /// weight, not a length, so `scaledFor` leaves it alone. See `pixel_surface.hoverFace`.
+    hover_mix: u8 = 64,
+
     // ── font reference ─────────────────────────────────────────────────────────────────────────
     font: FontRef = .{},
 
@@ -260,7 +266,8 @@ pub const PixelMetrics = struct {
     /// Rounds to nearest rather than truncating, and never lets a NONZERO length round away to 0: a
     /// 1 px focus-ring inset that vanishes is a control with no inset, not a control with a small
     /// one. `bevel_depth` is a MODE (0=solid, 1=gradient), not a length, so it is carried through
-    /// unscaled — scaling an enum is how a gradient silently becomes something else.
+    /// unscaled — scaling an enum is how a gradient silently becomes something else. `hover_mix` is a
+    /// weight, likewise carried through.
     pub fn scaledFor(self: PixelMetrics, dpi: u16) PixelMetrics {
         if (dpi == reference_dpi) return self;
         var out = self;
@@ -759,4 +766,10 @@ test "PixelMetrics.scaledFor: scales every length, leaves the reference DPI alon
     try testing.expectEqual(@as(u8, 1), gradient.scaledFor(48).bevel_depth);
     gradient.bevel_depth = 0;
     try testing.expectEqual(@as(u8, 0), gradient.scaledFor(216).bevel_depth);
+}
+
+test "PixelMetrics.hover_mix: defaults to 64 (the presets' hover face) and scaledFor leaves it alone" {
+    try testing.expectEqual(@as(u8, 64), (PixelMetrics{}).hover_mix);
+    try testing.expectEqual(@as(u8, 64), (PixelMetrics{}).scaledFor(240).hover_mix);
+    try testing.expectEqual(@as(u8, 0), (PixelMetrics{ .hover_mix = 0 }).scaledFor(240).hover_mix);
 }
