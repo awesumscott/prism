@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>range probe</title>
+</head>
+<body>
+<!-- Fixture for `Prism.UiaCheck --probe` (docs/accessibility-web.md "Slider value text", Proofs): what a browser's UI
+     Automation tree reports for a range input with and without aria-valuetext, and for a div role=slider. -->
+<input type="range" id="with-text" aria-label="with text" min="0" max="10" step="1" value="3" aria-valuetext="low">
+<input type="range" id="without-text" aria-label="without text" min="0" max="10" step="1" value="3">
+<div role="slider" id="div-slider" tabindex="0" aria-label="div slider" aria-valuemin="0" aria-valuemax="10" aria-valuenow="3" aria-valuetext="low"></div>
+</body>
+</html>

@@ -1,7 +1,9 @@
 // Windows UI Automation client for the browser host's accessibility mirror (docs/accessibility-web.md, tracker
 // 01M8XMDMM). Starts headed Edge on the served web_demo page with a throwaway profile, then drives the mirror the
 // way a Windows screen reader's activate does: through UIA patterns, never SendInput or a screen read.
-//   prism-uia-check.exe <url> [--dump]
+//   prism-uia-check.exe <url> [--dump] [--probe]
+// --probe: the url is examples/web/range-probe.html; asserts what UIA reports for a range input with and without
+// aria-valuetext and for a div role=slider (the engine premise of "Slider value text"), and nothing of the web demo.
 // Exit 0: every assertion held; 1: an assertion failed; 2: could not run (no Edge, no window, UIA denied).
 using System.Diagnostics;
 using System.IO;
@@ -141,7 +143,7 @@ static class UiaCheck
         if (Locked()) { Console.WriteLine("CANNOT RUN: the Windows session is locked (LockApp is in the foreground); Edge hides the page and exposes no web tree"); return 2; }
         var url = args.Length > 0 ? args[0] : null;
         var dump = args.Contains("--dump");
-        if (url is null) { Console.WriteLine("usage: prism-uia-check.exe <url> [--dump]"); return 2; }
+        if (url is null) { Console.WriteLine("usage: prism-uia-check.exe <url> [--dump] [--probe]"); return 2; }
         var edge = EdgePath();
         if (edge is null) { Console.WriteLine("CANNOT RUN: msedge.exe not found under Program Files"); return 2; }
         if (!JoinKillOnCloseJob()) { Console.WriteLine("CANNOT RUN: could not join a kill-on-close job object, so an interrupted run would leave Edge behind"); return 2; }
@@ -158,7 +160,7 @@ static class UiaCheck
             { UseShellExecute = false });
             if (proc is null) { Console.WriteLine("CANNOT RUN: Edge did not start"); return 2; }
             Console.WriteLine($"edge pid {proc.Id}, profile {profile}");
-            return Run(proc, dump);
+            return args.Contains("--probe") ? Probe(proc, dump) : Run(proc, dump);
         }
         catch (Exception e)
         {
@@ -180,6 +182,38 @@ static class UiaCheck
             Thread.Sleep(500);
             try { Directory.Delete(profile, true); } catch { }
         }
+    }
+
+    static string? ValueOf(AutomationElement e) =>
+        e.TryGetCurrentPattern(ValuePattern.Pattern, out var p) ? ((ValuePattern)p).Current.Value : null;
+
+    // The engine premise: Value reads the text where there is one and the number where there is not; RangeValue is the number.
+    static int Probe(Process proc, bool dump)
+    {
+        var win = Until(() =>
+        {
+            foreach (AutomationElement w in AutomationElement.RootElement.FindAll(TreeScope.Children, Condition.TrueCondition))
+                if (w.Current.ProcessId == proc.Id && w.Current.ControlType == ControlType.Window && w.Current.BoundingRectangle.Width > 0) return w;
+            return null;
+        });
+        if (win is null) { Console.WriteLine("CANNOT RUN: no Edge window visible to UIA"); return 2; }
+        Console.WriteLine($"window \"{win.Current.Name}\"");
+        var first = Until(() => Find(win, ControlType.Slider, "with text"), 30000);
+        if (dump) Dump(win, 0);
+        if (first is null) { Console.WriteLine("CANNOT RUN: no Slider named \"with text\" in Edge's UIA tree"); return 2; }
+        foreach (var (name, want) in new[] { ("with text", "low"), ("without text", "3"), ("div slider", "low") })
+        {
+            var e = Find(win, ControlType.Slider, name);
+            Ok(e is not null, $"a Slider named \"{name}\" is in the UIA tree");
+            if (e is null) continue;
+            var v = ValueOf(e);
+            var rv = (RangeValuePattern)e.GetCurrentPattern(RangeValuePattern.Pattern);
+            Console.WriteLine($"probe {name}: Value \"{v}\" RangeValue {rv.Current.Value} range {rv.Current.Minimum}..{rv.Current.Maximum}");
+            Ok(v == want, $"{name}: Value reads \"{v}\" (wanted \"{want}\")");
+            Ok(rv.Current.Value == 3, $"{name}: RangeValue reads {rv.Current.Value} (wanted 3)");
+        }
+        Console.WriteLine($"{passes} ok, {fails} failed");
+        return fails == 0 ? 0 : 1;
     }
 
     static int Run(Process proc, bool dump)
@@ -221,22 +255,29 @@ static class UiaCheck
         if (slider is not null)
         {
             var rv = (RangeValuePattern)slider.GetCurrentPattern(RangeValuePattern.Pattern);
-            Ok(rv.Current.Minimum == 0 && rv.Current.Maximum == 1000, $"the range is {rv.Current.Minimum}..{rv.Current.Maximum}, wanted 0..1000");
+            // Own units (accessibility-web.md "Slider value text"): the demo's "level" is 0..100 step 5, the range is that
+            // and not a scale the page made up, and Value (the aria-valuetext) is the same number as text.
+            Ok(rv.Current.Minimum == 0 && rv.Current.Maximum == 100, $"the range is {rv.Current.Minimum}..{rv.Current.Maximum}, wanted 0..100");
+            string? ValueText() => ValueOf(slider);
             // The page turns a range input's change into focus plus the key that moves the value, so the module takes a
-            // step, End or Home and the element then shows what the module says: 1000 and 0 are set exactly.
-            rv.SetValue(1000);
+            // step, End or Home and the element then shows what the module says: 100 and 0 are set exactly.
+            rv.SetValue(100);
             var s1 = StatusWhere(win, s => s["slider"] == 100);
-            Ok(s1 is not null && s1["slider"] == 100, $"SetValue(1000) moves the module's slider to {s1?["slider"]} (wanted 100)");
-            Ok(Until(() => Math.Abs(RangeNow(slider) - 1000) < 0.5 ? slider : null, 5000) is not null, $"RangeValue reads back 1000 (read {RangeNow(slider)})");
+            Ok(s1 is not null && s1["slider"] == 100, $"SetValue(100) moves the module's slider to {s1?["slider"]} (wanted 100)");
+            Ok(Until(() => Math.Abs(RangeNow(slider) - 100) < 0.5 ? slider : null, 5000) is not null, $"RangeValue reads back 100 (read {RangeNow(slider)})");
+            Ok(Until(() => ValueText() == "100" ? slider : null, 5000) is not null, $"Value reads \"100\" (read \"{ValueText()}\")");
             rv.SetValue(0);
             var s2 = StatusWhere(win, s => s["slider"] == 0);
             Ok(s2 is not null && s2["slider"] == 0, $"SetValue(0) moves the module's slider to {s2?["slider"]} (wanted 0)");
             Ok(Until(() => Math.Abs(RangeNow(slider)) < 0.5 ? slider : null, 5000) is not null, $"RangeValue reads back 0 (read {RangeNow(slider)})");
-            rv.SetValue(500);
+            Ok(Until(() => ValueText() == "0" ? slider : null, 5000) is not null, $"Value reads \"0\" (read \"{ValueText()}\")");
+            rv.SetValue(50);
             var s3 = StatusWhere(win, s => s["slider"] > 0);
-            Ok(s3 is not null && s3["slider"] > 0 && s3["slider"] < 100, $"SetValue(500) from 0 is one step up: module slider {s3?["slider"]}");
-            Ok(Until(() => Math.Abs(RangeNow(slider) / 10 - s3!["slider"]) <= 0.6 ? slider : null, 5000) is not null,
-                $"RangeValue follows the module (read {RangeNow(slider)}, module {s3?["slider"]})");
+            Ok(s3 is not null && s3["slider"] == 5, $"SetValue(50) from 0 is one step up: module slider {s3?["slider"]} (wanted 5)");
+            Ok(Until(() => s3 is not null && Math.Abs(RangeNow(slider) - s3["slider"]) < 0.5 ? slider : null, 5000) is not null,
+                $"RangeValue equals the module's number (read {RangeNow(slider)}, module {s3?["slider"]})");
+            Ok(Until(() => s3 is not null && ValueText() == s3["slider"].ToString() ? slider : null, 5000) is not null,
+                $"Value equals that number as text (read \"{ValueText()}\", module {s3?["slider"]})");
         }
 
         // --- Table: GridPattern and SelectionItemPattern --------------------------------------------------------------

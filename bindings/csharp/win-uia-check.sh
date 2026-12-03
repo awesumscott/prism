@@ -5,7 +5,9 @@
 # selects table rows through UIA patterns, and ends Edge. Out of the gate like win-validate.sh: it needs Windows
 # with Edge, the .NET desktop runtime and a desktop session. Run BARE so the real exit code survives:
 # 0 every assertion held, 1 one failed, 2 could not run.
-# Usage: win-uia-check.sh [--dump]     (--dump prints Edge's UIA tree of the page)
+# Usage: win-uia-check.sh [--dump] [--probe]   (--dump prints Edge's UIA tree of the page; --probe checks
+# examples/web/range-probe.html instead of the demo: what UIA reports for a range input with and without
+# aria-valuetext, and for a div role=slider)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -41,6 +43,8 @@ trap 'kill ${SERVER_PID} 2>/dev/null || true; cat "${SERVER_LOG}"; rm -f "${SERV
 for _ in $(seq 50); do grep -q listening "${SERVER_LOG}" && break; sleep 0.1; done
 grep -q listening "${SERVER_LOG}" || { cat "${SERVER_LOG}"; echo "server did not start"; exit 2; }
 
-URL="http://127.0.0.1:${PORT}/examples/web/index.html"
+PAGE=index.html
+for a in "$@"; do [ "$a" = "--probe" ] && PAGE=range-probe.html; done
+URL="http://127.0.0.1:${PORT}/examples/web/${PAGE}"
 echo "== running prism-uia-check against ${URL} =="
 "${DOTNET_WIN}" "$(wslpath -w "${PUBLISH_DIR}/prism-uia-check.dll")" "${URL}" "$@"
