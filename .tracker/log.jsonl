@@ -523,3 +523,4 @@
 {"op":"setState","id":"01M8XV7SSBYPPTVCJNH1KSYG19","state":"done","ts":1796324599366}
 {"op":"appendBody","id":"01M8XMDMM9F5YNYN5FYAK0MZSK","text":"2026-12-03 (unlocked): sabotages run on main after the own-units change (B/C/G rewritten for it: `want.max = ra.max` -> \"1000\"; End/Home branches on `hi`/`lo` dropped). Baseline 20 ok / 0 failed. Every mutation red: A 2 failed (Invoke doesn't toggle pause); B 4 failed; C 3; G 4; E 1; F status line unreadable; D and H 'grid has 0 rows' then CANNOT RUN (System.ArgumentException from the grid-cell lookup, exit 2: red, but via an unhandled exception rather than a counted FAIL). prism_web.js restored, tree clean. Done.","ts":1796324620593}
 {"op":"setState","id":"01M8XMDMM9F5YNYN5FYAK0MZSK","state":"done","ts":1796324620775}
+{"op":"setState","id":"01M8XMDMMPSBRQ20ZZGEATCZAF","state":"done","ts":1796327483743}
