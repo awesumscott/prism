@@ -551,6 +551,7 @@ const LVITEMW = extern struct {
     cColumns: UINT = 0,
     puColumns: ?*anyopaque = null,
 };
+const LVM_SETEXTENDEDLISTVIEWSTYLE: UINT = LVM_FIRST + 54; // 0x1036 — wParam mask (0 = all), lParam the LVS_EX_* bits
 const LVM_GETHEADER: UINT = LVM_FIRST + 31; // 0x101F — returns the listview's embedded SysHeader32 HWND
 const LVM_SETITEMSTATE: UINT = LVM_FIRST + 43; // 0x102B — set an item's state (we select the cursor row)
 const LVIS_SELECTED: UINT = 0x0002;
@@ -3549,6 +3550,9 @@ pub const Window = struct {
                     },
                     .tree => populateTree(child, spec.tree_nodes, spec.selected),
                     .table => {
+                        // Whole-row hit target + double buffering, before any row exists (01M8X8EN4); mask 0 = set exactly these.
+                        const lv_ex = realize_plan.listViewExStyles(spec.kind);
+                        if (lv_ex != 0) _ = SendMessageW(child, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, lv_ex);
                         populateTable(child, spec.columns, spec.table_rows, spec.selected);
                         // The header is the listview's own child; record its HWND so a header NM_CUSTOMDRAW
                         // (if forwarded to us) themes via `themeForHeaderHwnd`. LVM_GETHEADER → HWND.
