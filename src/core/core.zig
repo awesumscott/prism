@@ -27,6 +27,7 @@ pub const Density = theme.Density;
 pub const Elevation = theme.Elevation;
 pub const Bevel = theme.Bevel;
 pub const PixelMetrics = theme.PixelMetrics;
+pub const TabDisplayInset = theme.TabDisplayInset;
 /// The built-in default theme (the ruled black/green hacker identity); `Surface.theme` defaults to it.
 pub const default_theme = &theme.default;
 /// Chrome geometry — the authoritative pixel dimensions of a compositor title bar (bar_h + glyph pad).

@@ -72,8 +72,9 @@ pub const TabControl = struct {
     strip_h: u16 = 1,
     /// Bottom/side inset reserved for a native tab control's FRAME border so the page content sits inside
     /// the frame, not lapping its left/right/bottom edge. Zero in the cell render (no frame); a few px in a pixel
-    /// projection. Resolved in measure from the layout context (like `strip_h`); read by `arrangeFn` AND
-    /// `paintFn` (both via `pageRect`).
+    /// projection: the widest side of the host's measured display inset (`PixelMetrics.tab_display_inset`, win32's
+    /// `TCM_ADJUSTRECT`) when it has one, else a 3 px estimate. Resolved in measure from the layout context (like
+    /// `strip_h`, which the same inset's `top` replaces); read by `arrangeFn` AND `paintFn` (both via `pageRect`).
     frame_pad: u16 = 0,
     /// Breathing room between the native frame and the page content, on all four sides of the page. The
     /// theme's `PixelMetrics.tab_page_pad` under the same `unit_h > 1` gate as `frame_pad`, else 0, so the
@@ -239,6 +240,13 @@ pub const TabControl = struct {
         // content sits inside it. Zero in the cell render (unit_h == 1 ⇒ no frame).
         self.frame_pad = if (ctx.unit_h > 1) 3 else 0;
         self.page_pad = if (ctx.unit_h > 1) (if (ctx.pixel) |m| m.tab_page_pad else 0) else 0;
+        // A native host that measured the real control (`PixelMetrics.tab_display_inset`, win32's `TCM_ADJUSTRECT`) replaces
+        // both estimates: the strip is the display rect's top inset and the frame its widest other side (one value, as
+        // `pageRect` insets left/right/bottom alike). The estimates stay for the drawn projections, whose strip `paintFn` draws.
+        if (ctx.unit_h > 1) if (ctx.pixel) |m| if (m.tab_display_inset) |d| {
+            self.strip_h = d.top;
+            self.frame_pad = @max(d.left, @max(d.right, d.bottom));
+        };
         // GEOMETRY REACH — the control's own MEASURED height (`reserve_h +| page_h` below) grows by
         // `control_pad` (via `strip_h`, above) under ANY pixel context, not just win32: Enix's own
         // native-look projection (`pixel_surface.layoutContextNative`, used by prism_windowed.zig /
@@ -1011,6 +1019,30 @@ test "TabControl: tabAt reaches the bottom control_pad band under a pixel contex
     try testing.expectEqual(@as(usize, 0), tc.tabAt(1, 11).?); // row 11 — the strip's true last row
     // Just outside the (fixed, taller) strip: the page area, not a tab hit.
     try testing.expectEqual(@as(?usize, null), tc.tabAt(1, 12));
+}
+
+test "TabControl: a host-measured display inset (TCM_ADJUSTRECT) replaces the strip and frame estimates" {
+    var a = TextBlock.init("a");
+    var tc = TabControl.init(&.{.{ .title = "One", .content = &a.control }});
+    var pm = native_test_theme.pixel.?; // control_pad 4, tab_page_pad 4
+    // What a v5 SysTabControl32 reported at 96 dpi on Windows (2026-12-03): 4 px frame, 22 px down to the display rect,
+    // where the estimate is line_height(8) + control_pad(4) = 12 and a 3 px frame.
+    pm.tab_display_inset = .{ .left = 4, .top = 22, .right = 4, .bottom = 4 };
+    var nctx = pixel_surface.layoutContextNative(pixel_surface.font8x8_metrics, &pm);
+    nctx.unit_w = 8; // a win32-shaped context: the frame gate is unit_h > 1
+    nctx.unit_h = 8;
+    const d = tc.control.measure(.{ .w = 100, .h = 100 }, nctx);
+    try testing.expectEqual(@as(u16, 22), tc.strip_h);
+    try testing.expectEqual(@as(u16, 4), tc.frame_pad);
+    tc.control.arrange(.{ .x = 0, .y = 0, .w = 100, .h = 100 });
+    // The page sits inside the OS display rect {4, 22, 96, 96} by page_pad on every side.
+    try testing.expectEqual(Rect{ .x = 8, .y = 26, .w = 84, .h = 66 }, a.control.rect);
+    // Measure reserves the same chrome: the desired height is the page's plus strip, frame and both pads.
+    try testing.expectEqual(@as(u16, 22 + 4 + 4 + 4) + a.control.desired.h, d.h);
+    // An asymmetric inset takes the widest side as the one frame value.
+    pm.tab_display_inset = .{ .left = 2, .top = 20, .right = 5, .bottom = 3 };
+    _ = tc.control.measure(.{ .w = 100, .h = 100 }, nctx);
+    try testing.expectEqual(@as(u16, 5), tc.frame_pad);
 }
 
 test "TabControl: tabAt mirrors the narrow-strip guard (selected tab alone at the strip start)" {

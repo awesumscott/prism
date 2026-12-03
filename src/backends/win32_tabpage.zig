@@ -1,5 +1,5 @@
-//! Where a native tab control's page content sits: the TCM_ADJUSTRECT-equivalent display rect plus page padding
-//! (01M8X8EN3). Pure integers, so `build.zig` runs these tests on any host, like `win32_coords.zig`.
+//! Where a native tab control's page content sits: the TCM_ADJUSTRECT display rect plus page padding (01M8X8EN3),
+//! and the decoding of the probe reply that supplies it (`insetFromAdjusted`). Pure integers, so `build.zig` runs these tests on any host, like `win32_coords.zig`.
 //!
 //! SysTabControl32 draws the strip across the top and a frame (a border band) around the page area on the left, right
 //! and bottom. A page widget placed flush at `x = r.x` laps that frame. `TabControl.arrangeFn` lays the SELECTED page
@@ -27,7 +27,35 @@ pub fn pageRect(outer: Rect, strip_h: u16, frame_pad: u16, page_pad: u16) Rect {
     };
 }
 
+/// The probe tab's size for `TCM_ADJUSTRECT`: large enough that one tab never wraps or clips, so the reply is the strip
+/// and frame alone.
+pub const probe_w: i32 = 1000;
+pub const probe_h: i32 = 1000;
+
+/// The display-rect inset from a `TCM_ADJUSTRECT(FALSE)` reply for a `probe_w` x `probe_h` window rect. Null when the reply
+/// is not a rect inside the probe with a strip above it (the call failed or left the rect untouched), so the caller keeps
+/// `TabControl`'s estimate.
+pub fn insetFromAdjusted(left: i32, top: i32, right: i32, bottom: i32) ?prism.TabDisplayInset {
+    if (left < 0 or top <= 0 or right > probe_w or bottom > probe_h) return null; // top 0: no strip was subtracted
+    if (left >= right or top >= bottom) return null;
+    const max_inset = 200; // a strip or frame past this is not a reply about one row of tabs
+    const r = probe_w - right;
+    const b = probe_h - bottom;
+    if (left > max_inset or top > max_inset or r > max_inset or b > max_inset) return null;
+    return .{ .left = @intCast(left), .top = @intCast(top), .right = @intCast(r), .bottom = @intCast(b) };
+}
+
 const testing = std.testing;
+
+test "insetFromAdjusted: a real reply becomes the four insets; an untouched or nonsense rect is null" {
+    // v5 SysTabControl32, 96 dpi, DEFAULT_GUI_FONT, measured on Windows 2026-12-03.
+    try testing.expectEqual(prism.TabDisplayInset{ .left = 4, .top = 22, .right = 4, .bottom = 4 }, insetFromAdjusted(4, 22, 996, 996).?);
+    try testing.expect(insetFromAdjusted(0, 0, probe_w, probe_h) == null); // the call did nothing
+    try testing.expect(insetFromAdjusted(-1, 22, 996, 996) == null);
+    try testing.expect(insetFromAdjusted(4, 22, 1001, 996) == null);
+    try testing.expect(insetFromAdjusted(4, 996, 996, 22) == null); // inverted
+    try testing.expect(insetFromAdjusted(4, 500, 996, 996) == null); // a strip half the probe tall
+}
 
 test "pageRect: zero frame and pad (cell projection) is everything below the strip, full width" {
     const r = pageRect(.{ .x = 2, .y = 1, .w = 30, .h = 10 }, 1, 0, 0);

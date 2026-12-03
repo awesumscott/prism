@@ -3042,6 +3042,25 @@ fn maskChar(parent: HWND, hinst: HINSTANCE) u16 {
     return g_mask_char;
 }
 
+const TCM_ADJUSTRECT: UINT = TCM_FIRST + 40; // 0x1328: wParam FALSE = window rect -> display rect, in place
+
+/// The display-rect inset a `.tab` realized under `parent` with `font` will have (`TCM_ADJUSTRECT` on a hidden one-tab probe of
+/// the same class and style, destroyed before returning), or null when the probe fails, which keeps `TabControl`'s estimate. The
+/// inset is a function of the comctl32 version, the theme, the font and the DPI, none of which the static `PixelMetrics` know:
+/// measured on Windows 2026-12-03 it was 4/22/4/4 at 96 dpi (the estimate: 3 px frame, 17 px strip) and 4/38/4/4 at 216 dpi.
+fn tabDisplayInset(parent: HWND, hinst: HINSTANCE, font: HFONT) ?prism.TabDisplayInset {
+    const probe = CreateWindowExW(0, cls_tab, std.unicode.utf8ToUtf16LeStringLiteral(""), mappedClass(.tab)[1] & ~WS_VISIBLE, 0, 0, tab_page.probe_w, tab_page.probe_h, parent, null, hinst, null);
+    if (probe == null) return null;
+    defer _ = DestroyWindow(probe);
+    if (font) |f| _ = SendMessageW(probe, WM_SETFONT, @intFromPtr(f), 0);
+    var title = [_:0]u16{ 'A', 'g' };
+    var item = TCITEMW{ .mask = TCIF_TEXT, .pszText = &title };
+    if (SendMessageW(probe, TCM_INSERTITEMW, 0, @bitCast(@intFromPtr(&item))) < 0) return null;
+    var rc = RECT{ .left = 0, .top = 0, .right = tab_page.probe_w, .bottom = tab_page.probe_h };
+    _ = SendMessageW(probe, TCM_ADJUSTRECT, 0, @bitCast(@intFromPtr(&rc)));
+    return tab_page.insetFromAdjusted(rc.left, rc.top, rc.right, rc.bottom);
+}
+
 /// Map a `WidgetKind` to its USER32 window class + style. A `switch` with NO `else` arm: this is the
 /// native projection's exhaustiveness guard — a future `WidgetKind` variant that nobody maps here is a
 /// COMPILE error on the Windows cross-build (the only gate on this path), never a silent blank widget. The
@@ -3426,6 +3445,7 @@ pub const Window = struct {
         self.dpi = dpiForWindow(self.hwnd);
         self.pixel_metrics = win32_pixel_metrics.scaledFor(self.dpi);
         self.measure_ctx = primeMeasureFont(self.hwnd);
+        self.pixel_metrics.tab_display_inset = tabDisplayInset(self.hwnd, self.hinst, self.measure_ctx.font); // after the font: the strip height is the font's
         self.layoutTree();
         try self.realize(root);
         // First-present correction for the status-bar chrome: the pre-realize layoutTree had no bar HWND to measure
@@ -3862,13 +3882,10 @@ pub const Window = struct {
     /// `realize_tab_page = i`). After this, `onTabSelChange` shows/hides page widget groups instead of destroy+recreate.
     ///
     /// The body rect derives from the TabControl's arranged `c.rect` with `arrangeFn`'s geometry (`strip_h` rows for the
-    /// tab bar, `frame_pad` + `page_pad` inset, via `win32_tabpage.pageRect`), without touching `selected`. `tc.strip_h` is `line_height + control_pad`
-    /// (tab_control.zig's `measureFn`): prism's OWN estimate of the real SysTabControl32 strip height, used only to size
-    /// page HWNDs beneath the native strip (which Windows draws; `paintFn`'s bevel simulation never runs for a `.tab`).
-    /// A bare `line_height` under-estimates the strip, and `control_pad` is the same Win9x chrome budget every bevel
-    /// control here adds. `frame_pad` is the static stand-in for the `TCM_ADJUSTRECT` display-rect inset (a live query would be exact but
-    /// make this the one control sized by query rather than static `PixelMetrics` literals); `page_pad` is the theme's
-    /// breathing room inside it.
+    /// tab bar, `frame_pad` + `page_pad` inset, via `win32_tabpage.pageRect`), without touching `selected`. `tc.strip_h` and
+    /// `tc.frame_pad` are the real control's `TCM_ADJUSTRECT` display-rect inset, probed per present and DPI change
+    /// (`tabDisplayInset` -> `PixelMetrics.tab_display_inset`, read by tab_control.zig's `measureFn`); only if that probe failed
+    /// are they prism's estimate (`line_height + control_pad`, a 3 px frame). `page_pad` is the theme's breathing room inside.
     fn realizeTabPages(self: *Window, c: *prism.Control) void {
         const tc: *prism.TabControl = @fieldParentPtr("control", c);
         const n = tc.pages.len;
@@ -4004,6 +4021,7 @@ pub const Window = struct {
         self.dpi = new_dpi;
         self.pixel_metrics = win32_pixel_metrics.scaledFor(new_dpi);
         self.measure_ctx = primeMeasureFont(self.hwnd);
+        self.pixel_metrics.tab_display_inset = tabDisplayInset(self.hwnd, self.hinst, self.measure_ctx.font); // after the font: the strip height is the font's
         if (self.measure_ctx.font) |font| {
             for (self.widgets[0..self.n_widgets]) |e| {
                 if (e.hwnd != null) _ = SendMessageW(e.hwnd, WM_SETFONT, @intFromPtr(font), 1);
@@ -6168,4 +6186,40 @@ test "z-order: a realized tab sits BELOW its page widgets, so its WS_CLIPSIBLING
     };
     try testing.expect(tab_h != null and label_h != null);
     try testing.expect(verifyAbove(w.hwnd, label_h, tab_h));
+}
+
+test "TCM_ADJUSTRECT: a presented TabControl's strip and frame are the real tab's display inset, and its page sits inside (01M8X8EN3)" {
+    var tb = prism.TextBlock.init("page label");
+    const pages = [_]prism.TabPage{.{ .title = "One", .content = &tb.control }};
+    var tc = prism.TabControl.init(&pages);
+    var w = try Window.open("verify tab inset", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tc.control);
+    var tab_h: HWND = null;
+    var label_h: HWND = null;
+    for (w.widgets[0..w.n_widgets]) |e| switch (e.kind) {
+        .tab => tab_h = e.hwnd,
+        .label => label_h = e.hwnd,
+        else => {},
+    };
+    try testing.expect(tab_h != null and label_h != null);
+    // The live tab's own display rect, in its client space (= its window rect at the origin).
+    var tr: RECT = undefined;
+    _ = GetClientRect(tab_h, &tr);
+    var disp = tr;
+    _ = SendMessageW(tab_h, TCM_ADJUSTRECT, 0, @bitCast(@intFromPtr(&disp)));
+    try testing.expect(disp.top > 0);
+    try testing.expectEqual(@as(u16, @intCast(disp.top)), tc.strip_h);
+    const frame: i32 = @max(disp.left, @max(tr.right - disp.right, tr.bottom - disp.bottom));
+    try testing.expectEqual(@as(u16, @intCast(frame)), tc.frame_pad);
+    // The page label, in the tab's client space, lies inside the display rect.
+    var lr: RECT = undefined;
+    _ = GetWindowRect(label_h, &lr);
+    var tw: RECT = undefined;
+    _ = GetWindowRect(tab_h, &tw);
+    try testing.expect(lr.left - tw.left >= disp.left and lr.top - tw.top >= disp.top);
+    try testing.expect(lr.right - tw.left <= disp.right and lr.bottom - tw.top <= disp.bottom);
 }

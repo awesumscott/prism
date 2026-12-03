@@ -211,6 +211,9 @@ pub const Bevel = struct { light: Color, dark: Color };
 ///                       this: face name + size_px drive the atlas lookup / TTF rasterization. Default
 ///                       is the prism built-in "Sans" at 14 px (readable at 1024×600). A theme may
 ///                       name a different face (e.g. "AtkinsonHyperlegible" for accessibility).
+/// See `PixelMetrics.tab_display_inset`.
+pub const TabDisplayInset = struct { left: u16, top: u16, right: u16, bottom: u16 };
+
 pub const PixelMetrics = struct {
     // ── box model ──────────────────────────────────────────────────────────────────────────────
     control_pad: u16 = 4, // interior padding per side (px) — keeps label text off the border edge
@@ -234,6 +237,11 @@ pub const PixelMetrics = struct {
     checkbox_box_px: u16 = 13, // checkbox/radio indicator square side (px); Win9x literal at 96 dpi
     scrollbar_thick: u16 = 16, // scrollbar track width/height (px); Win9x literal
     tab_page_pad: u16 = 4, // breathing room (px) between a native tab control's frame and its page content, per side
+    /// A native tab control's display-rect inset as the OS reports it (win32: `TCM_ADJUSTRECT` on a probe tab with the
+    /// window's font), in DEVICE px, so `scaledFor` leaves it alone: the host sets it after scaling. `top` is the strip
+    /// plus the frame's top edge. Null (the default, and every drawn projection) = `TabControl` estimates it from
+    /// `line_height + control_pad` and a 3 px frame.
+    tab_display_inset: ?TabDisplayInset = null,
 
     // ── font reference ─────────────────────────────────────────────────────────────────────────
     font: FontRef = .{},
