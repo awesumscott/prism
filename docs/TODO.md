@@ -4,7 +4,7 @@
 > mutate via `trk add`/`dep`/`in`/`edit`/`state` and regenerate.
 > Brief form: a title and a one-line summary per arc and task; read a body with `trk show <id>`.
 
-> Arc-less drift: 5 remaining task(s) belong to no arc (`trk list --no-arc`).
+> Arc-less drift: 4 remaining task(s) belong to no arc (`trk list --no-arc`).
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
@@ -49,8 +49,6 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
 
 - [ ] `01M8SDEFG` C ABI + C#: expose TextBlock/RichText word wrap (set_wrap) #prism #cabi
   01M8SCYGT added `wrap` to TextBlock and RichText (Zig only). Add `prism_textblock_set_wrap(PrismControl*, bool)` and…
-- [ ] `01M8X8EN2` win32: SysTabControl32 paints over its page widgets — labels invisible until hovered, and hovering a tab overdraws the body #prism #win32
-  Seen in trk-gui (`~/dev/zig/trk/gui`, `--mode native`) on real Windows, 2026-12-03:
 - [ ] `01M8X8EN3` win32: tab pages sit flush against the SysTabControl32 frame (no TCM_ADJUSTRECT inset); DockPanel margins are unscaled in arrange #prism #win32
   trk-gui's tab bodies (`--mode native`, real Windows 2026-12-03) touch the tab control's frame on the left/right/bottom. `realizeTabPages`…
 - [ ] `01M8X8EN4` win32: TableView's ListView selects a row only by clicking its first column — no LVS_EX_FULLROWSELECT #prism #win32
