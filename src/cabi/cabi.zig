@@ -71,7 +71,7 @@ pub const PRISM_ABI_MAJOR: u32 = 4; // 01M28J533: `prism_tableview_new` gains a 
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
 pub const PRISM_ABI_MINOR: u32 = 6; // major 4, minor 6 (01M8X8EN5): the OS clipboard, additive (c-abi.md §9g) --
 // `prism_clipboard_set_text(text, len)`: one new symbol, nothing existing touched.
-// (previous: major 4, minor 5 (01M8SDEFG): word wrap, additive (c-abi.md §12) --
+// (previous: major 4, minor 5 (01M8SDEFG): word wrap, additive (c-abi.md §9f) --
 // `prism_textblock_set_wrap` / `prism_richtext_set_wrap` (a `uint8_t` flag through the controls' `setWrap`, which
 // invalidates measure). Two new symbols, nothing existing touched.)
 // (previous: major 4, minor 4 (01M8QSBE5): the pointer stream over the pixel seam, additive
