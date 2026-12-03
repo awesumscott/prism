@@ -8,9 +8,12 @@
 #
 # Run 1 (output): --exit-after-ticks 20 --print-rows: alt-screen enter before leave (ESC[?1049h ... ESC[?1049l),
 #   the printed rows, exit 0 -- the PRISM_ERR_IO a console-less interop launch gets must not happen.
-# Run 2 (input, term_windows.zig readByte): a long tick budget, then four Tabs, Down, the Menu key (VK_APPS) and a lone
-#   Esc written into the pseudo console. Tab must move focus (Context menu is repainted), and the sample can only exit 0 inside the timeout if
-#   Esc reached the console record reader and quit the loop. (Down/Menu are sent but not asserted: the Menu key only acts on a focused table row, and Tab never lands on the table here.)
+# Run 2 (input, term_windows.zig readByte): a long tick budget, then five Tab bytes (focus starts on Save; the fifth
+#   lands on the table, which draws no focus cue of its own), the Menu key, Enter and Esc. ConPTY turns a bare ESC[29~
+#   into F16, not VK_APPS, and once it has read a win32-input-mode sequence it no longer flushes a bare ESC, so the Menu
+#   key, Enter and Esc go in as win32-input-mode records (ESC[Vk;Sc;Uc;Kd;Cs;Rc_, the mode ConPTY asks for with
+#   ESC[?9001h). The Menu key must open the row menu ("Copy ID", through term_windows.zig's winContextKeySeq), Enter
+#   must run it (the row's ID in the status line and as OSC 52), and Esc must then quit inside the timeout.
 # Every process started is killed on every exit path (conpty-run's job object, then taskkill.exe for stragglers).
 set -u
 ZIG=${ZIG:-zig}
@@ -82,11 +85,22 @@ fi
 grep -aq "PRISM_ERR_IO\|ERR_IO" "$vt" "$OUT/output.log" && bad "PRISM_ERR_IO seen" || ok "no PRISM_ERR_IO"
 
 echo "== run 2: input through term_windows.zig =="
-# 09 = Tab (x4: focus walks to "Context menu", which repaints its label), 1b5b42 = Down, 1b5b32397e = Menu key (VK_APPS), 1b = Esc
-run input 30000 --in-hex 09,09,09,09,1b5b42,1b5b32397e,1b --in-delay-ms 2500 --in-gap-ms 400 -- --exit-after-ticks 100000
+# one key as a win32-input-mode press and release, in hex: w32key VK SCAN CHAR CTRLSTATE
+w32key() {
+    printf '\033[%s;%s;%s;1;%s;1_\033[%s;%s;%s;0;%s;1_' "$1" "$2" "$3" "$4" "$1" "$2" "$3" "$4" | od -An -tx1 | tr -d ' \n'
+}
+MENU=$(w32key 93 93 0 0)
+ENTER=$(w32key 13 28 13 0)
+ESCK=$(w32key 27 1 27 0)
+run input 30000 --in-hex "09,09,09,09,09,$MENU,$ENTER,$ESCK" --in-delay-ms 2500 --in-gap-ms 400 -- --exit-after-ticks 100000
 code=$?
+vt=$OUT/input.vt
 [ "$code" -eq 0 ] && ok "input: exit code 0 (Esc quit the loop before the timeout)" || bad "input: exit code $code (0 expected; 124 = the keys never quit it)"
-grep -aq "${ESC}\[[0-9]*;[0-9]*HContext menu" "$OUT/input.vt" && ok "input: four Tabs moved focus to Context menu (its label was repainted)" || bad "input: no focus repaint of Context menu, the Tab keys did not reach the sample"
+grep -aq "Copy ID" "$vt" && ok "input: five Tabs reached the table and the Menu key opened its row menu (Copy ID)" ||
+    bad "input: no Copy ID row menu (the Tabs did not reach the table, or the Menu key did not reach winContextKeySeq)"
+grep -aq "copied 01M8XMBKFP" "$vt" && ok "input: Enter ran Copy ID (status: copied 01M8XMBKFP)" || bad "input: Copy ID did not run"
+# the terminal's clipboard is OSC 52; MDFNOFhNQktGUA== is 01M8XMBKFP in base64
+grep -aq "]52;c;MDFNOFhNQktGUA==" "$vt" && ok "input: the row's ID went out as OSC 52" || bad "input: no OSC 52 write of the row's ID"
 
 echo "== conpty-check: $fails failed =="
 [ "$fails" -eq 0 ]
