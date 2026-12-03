@@ -44,9 +44,13 @@ pub const StackPanel = struct {
     /// flow through without setting `spacing` explicitly. The surface's own theme governs colors;
     /// this field only governs the layout gap seeding.
     theme: *const core.Theme = core.default_theme,
-    /// Resolved spacing in abstract units, set once per `measureFn` call. `arrangeFn` reads it
-    /// (Arrange has no ctx, and the cell-context unit scale is 1 so no scaling is needed there).
+    /// Resolved spacing in abstract units, set once per `measureFn` call. `arrangeFn` reads it and scales it by
+    /// `unit_w`/`unit_h` (Arrange has no ctx).
     spacing_resolved: u16 = 0,
+    /// The layout unit scale the last `measureFn` resolved; `arrangeFn` scales spacing and margins by it so the two
+    /// passes reserve the same extent in a pixel projection. 1 until measured (cell).
+    unit_w: u16 = 1,
+    unit_h: u16 = 1,
     /// Per-child layout attributes, parallel to `children`. Entries past `.len` use defaults.
     child_attrs: []const ChildAttrs = &.{},
 
@@ -60,6 +64,13 @@ pub const StackPanel = struct {
         return panel_attrs.attrsAt(ChildAttrs, self.child_attrs, i);
     }
 
+    /// Child `i`'s attributes with its margin in measure units (the abstract `Thickness` times the resolved scale).
+    fn scaledAttrsAt(self: *const StackPanel, i: usize) ChildAttrs {
+        var a = self.attrsAt(i);
+        a.margin = .{ .left = a.margin.left *| self.unit_w, .right = a.margin.right *| self.unit_w, .top = a.margin.top *| self.unit_h, .bottom = a.margin.bottom *| self.unit_h };
+        return a;
+    }
+
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *StackPanel = @fieldParentPtr("control", c);
         // Resolve spacing: explicit value wins; null falls back to the density gap from `self.theme`.
@@ -67,6 +78,8 @@ pub const StackPanel = struct {
         // The zero default theme has density 0/0, so existing tests with no theme set are unaffected.
         const sp_abs: u16 = self.spacing orelse self.theme.density.gap;
         self.spacing_resolved = sp_abs;
+        self.unit_w = ctx.unit_w;
+        self.unit_h = ctx.unit_h;
         const gap = switch (self.orientation) {
             .vertical => sp_abs *| ctx.unit_h,
             .horizontal => sp_abs *| ctx.unit_w,
@@ -118,18 +131,19 @@ pub const StackPanel = struct {
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *StackPanel = @fieldParentPtr("control", c);
-        // NOTE: LayoutContext is not threaded to Arrange in this protocol. For the cell context
-        // (unit_w = unit_h = 1) the spacing value in abstract units equals the pixel count, which
-        // is correct. A pixel-projection adoption that threads ctx to Arrange can scale here.
-        // We use `spacing_resolved` (set by measureFn) so explicit + density-seeded agree.
-        const sp = self.spacing_resolved;
+        // Arrange has no LayoutContext: the spacing and the unit scale measureFn resolved (`spacing_resolved`, `unit_w`/
+        // `unit_h`) scale the gap and every margin here, so both passes reserve the same extent in cell and pixel units.
+        const sp = self.spacing_resolved *| switch (self.orientation) {
+            .vertical => self.unit_h,
+            .horizontal => self.unit_w,
+        };
         switch (self.orientation) {
             .vertical => {
                 var y = final.y;
                 const bottom = final.y +| final.h;
                 for (self.children, 0..) |child, i| {
                     if (y >= bottom) break;
-                    const attrs = self.attrsAt(i);
+                    const attrs = self.scaledAttrsAt(i);
                     if (i > 0) y +|= sp;
                     if (y >= bottom) break;
                     y +|= attrs.margin.top;
@@ -153,7 +167,7 @@ pub const StackPanel = struct {
                 const right = final.x +| final.w;
                 for (self.children, 0..) |child, i| {
                     if (x >= right) break;
-                    const attrs = self.attrsAt(i);
+                    const attrs = self.scaledAttrsAt(i);
                     if (i > 0) x +|= sp;
                     if (x >= right) break;
                     x +|= attrs.margin.left;
@@ -516,4 +530,28 @@ test "StackPanel: no fillBackground when rect is zero (zero-size guard)" {
     s.theme = &sp_blue_theme;
     panel.control.render(&s); // must not panic or write
     try testing.expectEqual(core.Color.default, s.at(0, 0).bg); // untouched
+}
+
+// ── units: arrange scales spacing and margins as measure does (01M8X8EN3 review) ──────────────────
+test "StackPanel: spacing and margins reserve the same extent in measure and arrange (cell and pixel unit)" {
+    const units = [_][2]u16{ .{ 1, 1 }, .{ 8, 16 } };
+    for (units) |u| {
+        var a = TextBlock.init("A");
+        var b = TextBlock.init("B");
+        const attrs = [_]ChildAttrs{ .{ .margin = .{ .left = 2, .top = 1, .bottom = 1 } }, .{ .margin = .{ .top = 1, .bottom = 2 } } };
+        var panel = StackPanel.init(&.{ &a.control, &b.control });
+        panel.spacing = 1;
+        panel.child_attrs = &attrs;
+        var ctx = core.layout.cell;
+        ctx.unit_w = u[0];
+        ctx.unit_h = u[1];
+        const d = panel.control.measure(.{ .w = 400, .h = 400 }, ctx);
+        panel.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+        try testing.expectEqual(2 * u[0], a.control.rect.x);
+        try testing.expectEqual(1 * u[1], a.control.rect.y);
+        // a's bottom margin, the gap and b's top margin, all scaled
+        try testing.expectEqual(a.control.rect.y + a.control.rect.h + 3 * u[1], b.control.rect.y);
+        // b's outer extent ends exactly where measure said the panel does
+        try testing.expectEqual(d.h, b.control.rect.y + b.control.rect.h + 2 * u[1]);
+    }
 }

@@ -43,6 +43,10 @@ pub const Grid = struct {
     /// Resolved gaps (set once per measureFn; arrangeFn reads these since Arrange has no ctx).
     spacing_col_resolved: u16 = 0,
     spacing_row_resolved: u16 = 0,
+    /// The layout unit scale the last `measureFn` resolved; `arrangeFn` scales the gaps and margins by it so the two
+    /// passes agree in a pixel projection. 1 until measured (cell).
+    unit_w: u16 = 1,
+    unit_h: u16 = 1,
     /// Theme pointer for density resolution when spacing fields are null. Defaults to the built-in
     /// default theme (density 0/0). Set to `s.theme` before measure for density to flow through.
     theme: *const core.Theme = core.default_theme,
@@ -82,6 +86,8 @@ pub const Grid = struct {
         const sr_abs: u16 = self.spacing_row orelse self.theme.density.gap;
         self.spacing_col_resolved = sc_abs;
         self.spacing_row_resolved = sr_abs;
+        self.unit_w = ctx.unit_w;
+        self.unit_h = ctx.unit_h;
         const gap_col = sc_abs *| ctx.unit_w;
         const gap_row = sr_abs *| ctx.unit_h;
         var w: u16 = 0;
@@ -143,11 +149,10 @@ pub const Grid = struct {
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *Grid = @fieldParentPtr("control", c);
-        // NOTE: LayoutContext not threaded to Arrange; spacing_col/row is stored in abstract units
-        // and equals measure-units directly for the cell context (unit=1). See StackPanel note.
-        // Use the resolved values (set by measureFn) so explicit + density-seeded agree.
-        const gap_col = self.spacing_col_resolved;
-        const gap_row = self.spacing_row_resolved;
+        // Arrange has no LayoutContext: the gaps (`spacing_*_resolved`, abstract units) and margins are scaled by the unit
+        // measureFn resolved, as measure scaled them, so the tracks and gaps tile the same extent in both passes.
+        const gap_col = self.spacing_col_resolved *| self.unit_w;
+        const gap_row = self.spacing_row_resolved *| self.unit_h;
         resolveStars(self.cols, self.col_px[0..self.cols.len], final.w, gap_col);
         resolveStars(self.rows, self.row_px[0..self.rows.len], final.h, gap_row);
         for (self.children, self.placement, 0..) |child, p, i| {
@@ -161,10 +166,10 @@ pub const Grid = struct {
             while (ri < p.row) : (ri += 1) y +|= self.row_px[ri] +| gap_row;
             // Apply per-child margin inside the cell.
             const attrs = self.attrsAt(i);
-            const mx = attrs.margin.left;
-            const my = attrs.margin.top;
-            const mw = attrs.margin.horiz();
-            const mh = attrs.margin.vert();
+            const mx = attrs.margin.left *| self.unit_w;
+            const my = attrs.margin.top *| self.unit_h;
+            const mw = attrs.margin.horiz() *| self.unit_w;
+            const mh = attrs.margin.vert() *| self.unit_h;
             const cw = self.col_px[p.col];
             const ch = self.row_px[p.row];
             child.arrange(.{
@@ -398,4 +403,32 @@ test "Grid: render fills background with surface theme.bg before children" {
     // Row 1 is background (text only at row 0, col 0); should carry bg = .blue
     try testing.expectEqual(core.Color.blue, s.at(1, 1).bg);
     try testing.expectEqual(core.Color.blue, s.at(4, 2).bg);
+}
+
+// ── units: arrange scales gaps and margins as measure does (01M8X8EN3 review) ─────────────────────
+test "Grid: the column gap and a child margin are scaled in arrange as in measure (cell and pixel unit)" {
+    const units = [_][2]u16{ .{ 1, 1 }, .{ 8, 16 } };
+    for (units) |u| {
+        var a = TextBlock.init("AA");
+        var b = TextBlock.init("B");
+        const cols = [_]Track{ .auto, .auto };
+        const rows = [_]Track{.auto};
+        const kids = [_]*Control{ &a.control, &b.control };
+        const place = [_]GridPos{ .{ .col = 0 }, .{ .col = 1 } };
+        const attrs = [_]GridChildAttrs{ .{}, .{ .margin = .{ .left = 1, .top = 1 } } };
+        var g = Grid.init(&cols, &rows, &kids, &place);
+        g.spacing_col = 1;
+        g.spacing_row = 0;
+        g.child_attrs = &attrs;
+        var ctx = core.layout.cell;
+        ctx.unit_w = u[0];
+        ctx.unit_h = u[1];
+        const d = g.control.measure(.{ .w = 400, .h = 400 }, ctx);
+        g.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+        // col 1 starts after col 0 and one scaled gap; b sits one scaled margin inside it
+        try testing.expectEqual(a.control.rect.w + 1 * u[0] + 1 * u[0], b.control.rect.x);
+        try testing.expectEqual(1 * u[1], b.control.rect.y);
+        // b's cell ends at the grid's measured right edge
+        try testing.expectEqual(d.w, b.control.rect.x + b.control.rect.w);
+    }
 }

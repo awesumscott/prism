@@ -357,15 +357,16 @@ const Fixture = struct {
 test "windowClick: a main-window click hit-tests host pixels, never pixels divided into cells" {
     var a = prism.Button.init("A", &invoke);
     var b = prism.Button.init("B", &invoke);
-    // Pixel positions chosen so px/8 on B lands on A: the spurious invoke the /8 mapping produced.
-    const positions = [_]prism.CanvasPos{ .{ .x = 10, .y = 5 }, .{ .x = 80, .y = 40 } };
+    // Positions (abstract units, x8 / x16 here: A at px (8, 0), B at px (80, 48)) chosen so px/8 on B lands on A: the
+    // spurious invoke the /8 mapping produced.
+    const positions = [_]prism.CanvasPos{ .{ .x = 1, .y = 0 }, .{ .x = 10, .y = 3 } };
     var cv = prism.Canvas.init(&.{ &a.control, &b.control });
     cv.positions = &positions;
     layoutHost(&cv.control, 320, 200);
-    try testing.expectEqual(prism.Rect{ .x = 80, .y = 40, .w = 40, .h = 16 }, b.control.rect);
+    try testing.expectEqual(prism.Rect{ .x = 80, .y = 48, .w = 40, .h = 16 }, b.control.rect);
 
     resetInvokes();
-    _ = windowClick(&cv.control, pointFromLParam(.host_px, lparamAt(82, 41)), .{});
+    _ = windowClick(&cv.control, pointFromLParam(.host_px, lparamAt(82, 49)), .{});
     try testing.expectEqual(@as(?*Control, &b.control), last_invoked);
     try testing.expectEqual(@as(u32, 1), invoke_count);
 

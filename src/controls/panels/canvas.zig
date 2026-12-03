@@ -33,6 +33,10 @@ pub const Canvas = struct {
     positions: []const CanvasPos = &.{},
     /// Per-child margin attributes, parallel to `children`. Missing entries use zero margin.
     child_attrs: []const CanvasChildAttrs = &.{},
+    /// The layout unit scale the last `measureFn` resolved; `arrangeFn` scales positions and margins by it so a child
+    /// lands where measure's bounding box put it in a pixel projection. 1 until measured (cell).
+    unit_w: u16 = 1,
+    unit_h: u16 = 1,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
 
@@ -50,6 +54,8 @@ pub const Canvas = struct {
 
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *Canvas = @fieldParentPtr("control", c);
+        self.unit_w = ctx.unit_w;
+        self.unit_h = ctx.unit_h;
         var right: u16 = 0;
         var bottom: u16 = 0;
         for (self.children, 0..) |child, i| {
@@ -69,17 +75,18 @@ pub const Canvas = struct {
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *Canvas = @fieldParentPtr("control", c);
         for (self.children, 0..) |child, i| {
-            const pos = self.posAt(i);
-            const attrs = self.attrsAt(i);
-            // NOTE: LayoutContext not threaded to Arrange; positions + margins are in abstract
-            // units equal to measure-units for the cell context (unit=1). See StackPanel note.
-            const cx = final.x +| pos.x +| attrs.margin.left;
-            const cy = final.y +| pos.y +| attrs.margin.top;
+            const p = self.posAt(i);
+            const a = self.attrsAt(i).margin;
+            // Arrange has no LayoutContext: positions and margins are abstract units, scaled by the unit measureFn resolved.
+            const pos = CanvasPos{ .x = p.x *| self.unit_w, .y = p.y *| self.unit_h };
+            const m = Thickness{ .left = a.left *| self.unit_w, .right = a.right *| self.unit_w, .top = a.top *| self.unit_h, .bottom = a.bottom *| self.unit_h };
+            const cx = final.x +| pos.x +| m.left;
+            const cy = final.y +| pos.y +| m.top;
             // Clip to panel bounds.
-            const max_w: u16 = if (final.w > pos.x +| attrs.margin.left) final.w - pos.x -| attrs.margin.left else 0;
-            const max_h: u16 = if (final.h > pos.y +| attrs.margin.top) final.h - pos.y -| attrs.margin.top else 0;
-            const cw = @min(child.desired.w, if (max_w > attrs.margin.right) max_w - attrs.margin.right else 0);
-            const ch = @min(child.desired.h, if (max_h > attrs.margin.bottom) max_h - attrs.margin.bottom else 0);
+            const max_w: u16 = if (final.w > pos.x +| m.left) final.w - pos.x -| m.left else 0;
+            const max_h: u16 = if (final.h > pos.y +| m.top) final.h - pos.y -| m.top else 0;
+            const cw = @min(child.desired.w, if (max_w > m.right) max_w - m.right else 0);
+            const ch = @min(child.desired.h, if (max_h > m.bottom) max_h - m.bottom else 0);
             child.arrange(.{ .x = cx, .y = cy, .w = cw, .h = ch });
         }
     }
@@ -150,4 +157,26 @@ test "Canvas: margin offsets child within its position" {
     cv.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 20 });
     try testing.expectEqual(@as(u16, 3), a.control.rect.x); // pos.x=2 + margin.left=1
     try testing.expectEqual(@as(u16, 3), a.control.rect.y); // pos.y=1 + margin.top=2
+}
+
+// ── units: arrange scales positions and margins as measure does (01M8X8EN3 review) ────────────────
+test "Canvas: a child's position and margin are scaled in arrange as in measure (cell and pixel unit)" {
+    const units = [_][2]u16{ .{ 1, 1 }, .{ 8, 16 } };
+    for (units) |u| {
+        var a = TextBlock.init("A");
+        const pos = [_]CanvasPos{.{ .x = 2, .y = 1 }};
+        const attrs = [_]CanvasChildAttrs{.{ .margin = .{ .left = 1, .top = 2 } }};
+        var cv = Canvas.init(&.{&a.control});
+        cv.positions = &pos;
+        cv.child_attrs = &attrs;
+        var ctx = core.layout.cell;
+        ctx.unit_w = u[0];
+        ctx.unit_h = u[1];
+        const d = cv.control.measure(.{ .w = 400, .h = 400 }, ctx);
+        cv.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+        try testing.expectEqual(3 * u[0], a.control.rect.x);
+        try testing.expectEqual(3 * u[1], a.control.rect.y);
+        try testing.expectEqual(d.w, a.control.rect.x + a.control.rect.w); // measure's bounding box is where it lands
+        try testing.expectEqual(d.h, a.control.rect.y + a.control.rect.h);
+    }
 }

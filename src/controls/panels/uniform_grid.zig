@@ -28,6 +28,10 @@ pub const UniformGrid = struct {
     spacing_col: u16 = 0,
     /// Gap between rows in abstract layout units.
     spacing_row: u16 = 0,
+    /// The layout unit scale the last `measureFn` resolved; `arrangeFn` scales the gaps and margins by it so the two
+    /// passes agree in a pixel projection. 1 until measured (cell).
+    unit_w: u16 = 1,
+    unit_h: u16 = 1,
     /// Per-child margin attributes, parallel to `children`. Missing entries use zero margin.
     child_attrs: []const UniformGridChildAttrs = &.{},
 
@@ -64,6 +68,8 @@ pub const UniformGrid = struct {
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *UniformGrid = @fieldParentPtr("control", c);
         const g = self.effectiveGrid();
+        self.unit_w = ctx.unit_w;
+        self.unit_h = ctx.unit_h;
         const gap_col = self.spacing_col *| ctx.unit_w;
         const gap_row = self.spacing_row *| ctx.unit_h;
         const total_gap_col: u16 = if (g.cols > 1) gap_col *| (g.cols - 1) else 0;
@@ -89,10 +95,10 @@ pub const UniformGrid = struct {
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *UniformGrid = @fieldParentPtr("control", c);
-        // NOTE: LayoutContext not threaded to Arrange; gaps are in abstract units = cell units.
+        // Arrange has no LayoutContext: gaps and margins are abstract units, scaled by the unit measureFn resolved.
         const g = self.effectiveGrid();
-        const gap_col: u16 = self.spacing_col;
-        const gap_row: u16 = self.spacing_row;
+        const gap_col: u16 = self.spacing_col *| self.unit_w;
+        const gap_row: u16 = self.spacing_row *| self.unit_h;
         const total_gap_col: u16 = if (g.cols > 1) gap_col *| (g.cols - 1) else 0;
         const total_gap_row: u16 = if (g.rows > 1) gap_row *| (g.rows - 1) else 0;
         const cell_w: u16 = if (final.w > total_gap_col) (final.w - total_gap_col) / g.cols else 0;
@@ -104,10 +110,10 @@ pub const UniformGrid = struct {
             const attrs = self.attrsAt(i);
             const cell_x = final.x +| col *| (cell_w +| gap_col);
             const cell_y = final.y +| row *| (cell_h +| gap_row);
-            const mx = attrs.margin.left;
-            const my = attrs.margin.top;
-            const mw = attrs.margin.horiz();
-            const mh = attrs.margin.vert();
+            const mx = attrs.margin.left *| self.unit_w;
+            const my = attrs.margin.top *| self.unit_h;
+            const mw = attrs.margin.horiz() *| self.unit_w;
+            const mh = attrs.margin.vert() *| self.unit_h;
             child.arrange(.{
                 .x = cell_x +| mx,
                 .y = cell_y +| my,
@@ -224,4 +230,29 @@ test "UniformGrid: both rows and cols zero → auto square-ish grid" {
     const g = ug.effectiveGrid();
     try testing.expectEqual(@as(u16, 2), g.rows);
     try testing.expectEqual(@as(u16, 2), g.cols);
+}
+
+// ── units: arrange scales gaps and margins as measure does (01M8X8EN3 review) ─────────────────────
+test "UniformGrid: the gap and a child margin are scaled in arrange as in measure (cell and pixel unit)" {
+    const units = [_][2]u16{ .{ 1, 1 }, .{ 8, 16 } };
+    for (units) |u| {
+        var a = TextBlock.init("A");
+        var b = TextBlock.init("B");
+        const attrs = [_]UniformGridChildAttrs{ .{}, .{ .margin = .{ .left = 1, .top = 1 } } };
+        var ug = UniformGrid.init(&.{ &a.control, &b.control });
+        ug.cols = 2;
+        ug.rows = 1;
+        ug.spacing_col = 1;
+        ug.child_attrs = &attrs;
+        var ctx = core.layout.cell;
+        ctx.unit_w = u[0];
+        ctx.unit_h = u[1];
+        const avail_w: u16 = 41 * u[0];
+        const d = ug.control.measure(.{ .w = avail_w, .h = 10 * u[1] }, ctx);
+        ug.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+        const cell_w = (avail_w - 1 * u[0]) / 2; // measure's cell: the scaled gap taken out first
+        try testing.expectEqual(cell_w, a.control.rect.w);
+        try testing.expectEqual(cell_w + 1 * u[0] + 1 * u[0], b.control.rect.x); // cell 1 + scaled gap + scaled margin
+        try testing.expectEqual(1 * u[1], b.control.rect.y);
+    }
 }

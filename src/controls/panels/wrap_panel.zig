@@ -29,6 +29,10 @@ pub const WrapPanel = struct {
     line_spacing: u16 = 0,
     /// Per-child margin attributes, parallel to `children`. Missing entries use zero margin.
     child_attrs: []const WrapChildAttrs = &.{},
+    /// The layout unit scale the last `measureFn` resolved; `arrangeFn` scales spacing and margins by it so its line
+    /// breaks and positions match measure's in a pixel projection. 1 until measured (cell).
+    unit_w: u16 = 1,
+    unit_h: u16 = 1,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
 
@@ -40,8 +44,17 @@ pub const WrapPanel = struct {
         return panel_attrs.attrsAt(WrapChildAttrs, self.child_attrs, i);
     }
 
+    /// Child `i`'s attributes with its margin in measure units (the abstract `Thickness` times the resolved scale).
+    fn scaledAttrsAt(self: *const WrapPanel, i: usize) WrapChildAttrs {
+        var a = self.attrsAt(i);
+        a.margin = .{ .left = a.margin.left *| self.unit_w, .right = a.margin.right *| self.unit_w, .top = a.margin.top *| self.unit_h, .bottom = a.margin.bottom *| self.unit_h };
+        return a;
+    }
+
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *WrapPanel = @fieldParentPtr("control", c);
+        self.unit_w = ctx.unit_w;
+        self.unit_h = ctx.unit_h;
         const gap: u16 = switch (self.orientation) {
             .horizontal => self.spacing *| ctx.unit_w,
             .vertical => self.spacing *| ctx.unit_h,
@@ -105,9 +118,16 @@ pub const WrapPanel = struct {
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *WrapPanel = @fieldParentPtr("control", c);
-        // NOTE: LayoutContext not threaded to Arrange; units equal measure-units for cell context.
-        const gap: u16 = self.spacing;
-        const line_gap: u16 = self.line_spacing;
+        // Arrange has no LayoutContext: spacing and margins are abstract units, scaled by the unit measureFn resolved (as
+        // measure scaled them), so both passes break lines at the same children.
+        const gap: u16 = switch (self.orientation) {
+            .horizontal => self.spacing *| self.unit_w,
+            .vertical => self.spacing *| self.unit_h,
+        };
+        const line_gap: u16 = switch (self.orientation) {
+            .horizontal => self.line_spacing *| self.unit_h,
+            .vertical => self.line_spacing *| self.unit_w,
+        };
         const main_limit: u16 = switch (self.orientation) {
             .horizontal => final.w,
             .vertical => final.h,
@@ -136,7 +156,7 @@ pub const WrapPanel = struct {
 
         // Pass 1: determine line breaks using cached desired sizes.
         for (self.children, 0..) |child, i| {
-            const attrs = self.attrsAt(i);
+            const attrs = self.scaledAttrsAt(i);
             const mw = attrs.margin.horiz();
             const mh = attrs.margin.vert();
             const outer_main: u16 = switch (self.orientation) {
@@ -196,7 +216,7 @@ pub const WrapPanel = struct {
 
             while (child_idx < next_line_start) : (child_idx += 1) {
                 const child = self.children[child_idx];
-                const attrs = self.attrsAt(child_idx);
+                const attrs = self.scaledAttrsAt(child_idx);
                 if (!first) main_cursor +|= gap;
                 first = false;
 
@@ -357,5 +377,27 @@ test "WrapPanel: >256 children on a SINGLE line (wide viewport) — no wrap, no 
     for (&blocks, 0..) |*b, i| {
         try testing.expectEqual(@as(u16, @intCast(i)), b.control.rect.x);
         try testing.expectEqual(@as(u16, 0), b.control.rect.y);
+    }
+}
+
+// ── units: arrange scales spacing and margins as measure does (01M8X8EN3 review) ──────────────────
+test "WrapPanel: spacing and margins are scaled in arrange as in measure (cell and pixel unit)" {
+    const units = [_][2]u16{ .{ 1, 1 }, .{ 8, 16 } };
+    for (units) |u| {
+        var a = TextBlock.init("A");
+        var b = TextBlock.init("B");
+        const attrs = [_]WrapChildAttrs{ .{ .margin = .{ .left = 1 } }, .{ .margin = .{ .left = 1, .top = 1 } } };
+        var wp = WrapPanel.init(&.{ &a.control, &b.control });
+        wp.spacing = 1;
+        wp.child_attrs = &attrs;
+        var ctx = core.layout.cell;
+        ctx.unit_w = u[0];
+        ctx.unit_h = u[1];
+        const d = wp.control.measure(.{ .w = 400, .h = 400 }, ctx);
+        wp.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+        try testing.expectEqual(1 * u[0], a.control.rect.x);
+        try testing.expectEqual(a.control.rect.x + a.control.rect.w + 1 * u[0] + 1 * u[0], b.control.rect.x); // gap + margin
+        try testing.expectEqual(1 * u[1], b.control.rect.y);
+        try testing.expectEqual(d.w, b.control.rect.x + b.control.rect.w); // one line, ending at measure's width
     }
 }
