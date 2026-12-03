@@ -6,5 +6,6 @@ int32_t       prism_textblock_get_text(PrismControl* c, const uint8_t** out_ptr,
 int32_t       prism_textblock_bind_text(PrismControl* c, PrismSignal* str_sig);   /* PRISM_ERR_KIND if not a str signal; PRISM_ERR_FULL at PRISM_MAX_SUBS */
 int32_t       prism_textblock_unbind_text(PrismControl* c);
 int32_t       prism_textblock_set_fg(PrismControl* c, uint8_t color);
+int32_t       prism_textblock_set_wrap(PrismControl* c, uint8_t on);   /* 0 = one clipped row (default), nonzero = word-wrap to the arranged width; re-measures */
 
 

@@ -277,7 +277,11 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 4u  /* major 4: (4, this bump, 01M8QSBE5) the pointer stream over the pixel seam
+#define PRISM_ABI_MINOR 5u  /* major 4: (5, this bump, 01M8SDEFG) word wrap -- prism_textblock_set_wrap and
+                                prism_richtext_set_wrap (uint8_t flag, 0 = one clipped row), through the
+                                controls' setWrap so measure invalidates. Two new symbols, nothing existing
+                                touched, so an ABI-4.4 caller links and runs unchanged.
+                                (4, 01M8QSBE5) the pointer stream over the pixel seam
                                 (c-abi.md §9d) -- prism_tree_pointer_event carries kind, button, a held-buttons
                                 mask and mods (the missed-up recovery a browser page has), prism_tree_pointer_wheel
                                 a wheel with its unit, prism_tree_release_input the release a host owes before

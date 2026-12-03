@@ -69,7 +69,10 @@ pub const PRISM_ABI_MAJOR: u32 = 4; // 01M28J533: `prism_tableview_new` gains a 
 // rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
 // `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
-pub const PRISM_ABI_MINOR: u32 = 4; // major 4, minor 4 (01M8QSBE5): the pointer stream over the pixel seam, additive
+pub const PRISM_ABI_MINOR: u32 = 5; // major 4, minor 5 (01M8SDEFG): word wrap, additive (c-abi.md §12) --
+// `prism_textblock_set_wrap` / `prism_richtext_set_wrap` (a `uint8_t` flag through the controls' `setWrap`, which
+// invalidates measure). Two new symbols, nothing existing touched.
+// (previous: major 4, minor 4 (01M8QSBE5): the pointer stream over the pixel seam, additive
 // (c-abi.md §9d) — `prism_tree_pointer_event` (kind, button, buttons mask, mods, caps; flags and hit out),
 // `prism_tree_pointer_wheel` and `prism_tree_release_input`; `enum prism_pointer_kind`/`prism_pointer_button`/
 // `prism_wheel_unit` and the `PRISM_BUTTONS_*`/`PRISM_POINTER_*` bits are generated from the prism types.

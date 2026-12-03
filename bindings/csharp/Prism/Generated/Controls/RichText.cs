@@ -42,4 +42,13 @@ public sealed class RichText : Control
         }
     }
 
+    public bool Wrap
+    {
+        set
+        {
+            Tree.CheckThread();
+            PrismException.ThrowIfError(NativeMethods.prism_richtext_set_wrap(Handle, value ? (byte)1 : (byte)0));
+        }
+    }
+
 }

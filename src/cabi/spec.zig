@@ -216,7 +216,11 @@ pub const Callback = struct {
 /// setter takes an actual enum (e.g. `ColorPicker.setSelected(Color)`) does not fit any kind here and
 /// is left out (no `SetterKind.u8_enum` exists; adding one is a vocabulary widening out of scope for
 /// this table's generator task).
-pub const SetterKind = enum { f32, u32_as_usize, color, child_opt };
+///
+/// `flag`: a bool crossing as `uint8_t` (0 = false, nonzero = true), `v != 0` into the method; C# surfaces
+/// it as a `bool` property. A layout flag (word wrap) has no glyph-observable round trip on its own, so
+/// the generated round-trip test degrades to the painted-only assertion, like `color`.
+pub const SetterKind = enum { f32, u32_as_usize, color, flag, child_opt };
 pub const Setter = struct {
     /// `prism_<ctrl>_set_<suffix>`.
     suffix: []const u8,
@@ -530,6 +534,8 @@ pub const specs = [_]ControlSpec{
             .{ .name = "fg", .kind = .u8_enum, .enum_name = "prism.Color" },
             .{ .name = "bg", .kind = .u8_enum, .enum_name = "prism.Color" },
         } },
+    }, .setters = &.{
+        .{ .suffix = "wrap", .method = "setWrap", .kind = .flag },
     } },
     // TabControl: modeled as ONE `items_struct` (`PrismTabPage{title,content}`, `content` a `.child`
     // field parented per-item) rather than the task hypothesis's parallel titles/children arrays —

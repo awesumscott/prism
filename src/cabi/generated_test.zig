@@ -1014,7 +1014,7 @@ test "generated: prism_timepicker_set_hour round trip (rendered output changes)"
     var painted: u8 = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
-    _ = blen; // raw-u8 .color setter -- no glyph-observable round trip; painted=1 above is the assertion
+    _ = blen; // raw-u8 .color / .flag setter -- no glyph-observable round trip; painted=1 above is the assertion
 }
 
 test "generated: prism_timepicker_set_minute round trip (rendered output changes)" {
@@ -1029,7 +1029,7 @@ test "generated: prism_timepicker_set_minute round trip (rendered output changes
     var painted: u8 = 0;
     try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
     try testing.expectEqual(@as(u8, 1), painted);
-    _ = blen; // raw-u8 .color setter -- no glyph-observable round trip; painted=1 above is the assertion
+    _ = blen; // raw-u8 .color / .flag setter -- no glyph-observable round trip; painted=1 above is the assertion
 }
 
 test "generated: prism_timepicker_bind_hour then a signal set repaints" {
@@ -1316,6 +1316,33 @@ test "generated: prism_richtext_new returns non-NULL" {
     };
     const ctrl = generated.prism_richtext_new(t, &runs_items, runs_items.len).?;
     _ = ctrl;
+}
+
+test "generated: richtext's typed exports return PRISM_ERR_KIND on a wrong-kind handle" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const other = generated.prism_avatar_new(t, "Z", 1).?;
+    try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_richtext_set_wrap(other, 0));
+}
+
+test "generated: prism_richtext_set_wrap round trip (rendered output changes)" {
+    var tree = newTree();
+    defer tree.deinit();
+    const t = treePtr(&tree);
+    const runs_items = [_]generated.PrismRichTextRun{
+        .{ .text_ptr = "hi", .text_len = 2, .fg = 0, .bg = 0 },
+        .{ .text_ptr = "yo", .text_len = 2, .fg = 1, .bg = 0 },
+    };
+    const ctrl = generated.prism_richtext_new(t, &runs_items, runs_items.len).?;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_layout(t, ctrl, 24, 12));
+    var before: [512]u8 = undefined;
+    const blen = snapshotRows(t, 12, &before);
+    try testing.expectEqual(cabi.PRISM_OK, generated.prism_richtext_set_wrap(ctrl, 1));
+    var painted: u8 = 0;
+    try testing.expectEqual(cabi.PRISM_OK, cabi.prism_tree_frame(t, &painted));
+    try testing.expectEqual(@as(u8, 1), painted);
+    _ = blen; // raw-u8 .color / .flag setter -- no glyph-observable round trip; painted=1 above is the assertion
 }
 
 test "generated: prism_tabcontrol_new returns non-NULL" {

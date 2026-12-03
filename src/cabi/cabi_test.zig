@@ -4921,3 +4921,72 @@ test "pointer stream: caps are per call; a call after a held-caps one with caps=
     try testing.expectEqual(PRISM_OK, cabi.prism_tree_pointer_move(t, @intCast(r.x + r.w - 2), @intCast(cy), null, null));
     try testing.expectEqual(@as(u32, 0), g_slider_changes);
 }
+
+// ── word wrap (01M8SDEFG): prism_textblock_set_wrap / prism_richtext_set_wrap ────────────────────────
+// Each probe pairs the "wrap on" check with the opposite ones: off by default (one clipped row), back to
+// one row when cleared, nonzero means on, and a wrong-kind handle / NULL is refused.
+
+/// How many of the rows `[0, h)` render any text.
+fn nonEmptyRows(t: ?*PrismTree, h: u16) u16 {
+    var n: u16 = 0;
+    var y: u16 = 0;
+    while (y < h) : (y += 1) {
+        var row: [256]u8 = undefined;
+        var row_len: usize = 0;
+        if (cabi.prism_tree_row_text(t, y, &row, row.len, &row_len) != PRISM_OK) continue;
+        if (std.mem.trim(u8, row[0..row_len], " ").len > 0) n += 1;
+    }
+    return n;
+}
+
+test "cabi: prism_textblock_set_wrap word-wraps to the arranged width and re-measures" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const tb = generated.prism_textblock_new(t, "aaa bbb ccc ddd", 15).?;
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 8, 6));
+    try testing.expectEqual(@as(u16, 1), nonEmptyRows(t, 6)); // default: one clipped row
+
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_set_wrap(tb, 1));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 8, 6));
+    try testing.expect(nonEmptyRows(t, 6) > 1); // wrapped: measures and renders more than one row
+
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_set_wrap(tb, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 8, 6));
+    try testing.expectEqual(@as(u16, 1), nonEmptyRows(t, 6)); // cleared: back to one row
+
+    try testing.expectEqual(PRISM_OK, generated.prism_textblock_set_wrap(tb, 7)); // any nonzero is on
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, tb, 8, 6));
+    try testing.expect(nonEmptyRows(t, 6) > 1);
+
+    const other = generated.prism_button_new(t, "B", 1).?;
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_textblock_set_wrap(other, 1));
+    try testing.expectEqual(PRISM_ERR_NULL, generated.prism_textblock_set_wrap(null, 1));
+}
+
+test "cabi: prism_richtext_set_wrap word-wraps across runs and re-measures" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const runs = [_]generated.PrismRichTextRun{
+        .{ .text_ptr = "aaa bbb ", .text_len = 8, .fg = 0, .bg = 0 },
+        .{ .text_ptr = "ccc ddd", .text_len = 7, .fg = 0, .bg = 0 },
+    };
+    const rt = generated.prism_richtext_new(t, &runs, runs.len).?;
+
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, rt, 8, 6));
+    try testing.expectEqual(@as(u16, 1), nonEmptyRows(t, 6));
+
+    try testing.expectEqual(PRISM_OK, generated.prism_richtext_set_wrap(rt, 1));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, rt, 8, 6));
+    try testing.expect(nonEmptyRows(t, 6) > 1);
+
+    try testing.expectEqual(PRISM_OK, generated.prism_richtext_set_wrap(rt, 0));
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout(t, rt, 8, 6));
+    try testing.expectEqual(@as(u16, 1), nonEmptyRows(t, 6));
+
+    const other = generated.prism_button_new(t, "B", 1).?;
+    try testing.expectEqual(PRISM_ERR_KIND, generated.prism_richtext_set_wrap(other, 1));
+    try testing.expectEqual(PRISM_ERR_NULL, generated.prism_richtext_set_wrap(null, 1));
+}

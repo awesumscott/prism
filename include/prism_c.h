@@ -277,7 +277,11 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 4u  /* major 4: (4, this bump, 01M8QSBE5) the pointer stream over the pixel seam
+#define PRISM_ABI_MINOR 5u  /* major 4: (5, this bump, 01M8SDEFG) word wrap -- prism_textblock_set_wrap and
+                                prism_richtext_set_wrap (uint8_t flag, 0 = one clipped row), through the
+                                controls' setWrap so measure invalidates. Two new symbols, nothing existing
+                                touched, so an ABI-4.4 caller links and runs unchanged.
+                                (4, 01M8QSBE5) the pointer stream over the pixel seam
                                 (c-abi.md §9d) -- prism_tree_pointer_event carries kind, button, a held-buttons
                                 mask and mods (the missed-up recovery a browser page has), prism_tree_pointer_wheel
                                 a wheel with its unit, prism_tree_release_input the release a host owes before
@@ -480,6 +484,7 @@ int32_t       prism_textblock_get_text(PrismControl* c, const uint8_t** out_ptr,
 int32_t       prism_textblock_bind_text(PrismControl* c, PrismSignal* str_sig);   /* PRISM_ERR_KIND if not a str signal; PRISM_ERR_FULL at PRISM_MAX_SUBS */
 int32_t       prism_textblock_unbind_text(PrismControl* c);
 int32_t       prism_textblock_set_fg(PrismControl* c, uint8_t color);
+int32_t       prism_textblock_set_wrap(PrismControl* c, uint8_t on);   /* 0 = one clipped row (default), nonzero = word-wrap to the arranged width; re-measures */
 
 
 PrismControl* prism_button_new(PrismTree* t, const uint8_t* ptr, size_t len);
@@ -610,6 +615,7 @@ PrismControl* prism_statusbar_new(PrismTree* t, const uint8_t* const* panes_ptrs
 PrismControl* prism_propertygrid_new(PrismTree* t, const PrismPropertyRow* rows, size_t rows_n);
 
 PrismControl* prism_richtext_new(PrismTree* t, const PrismRichTextRun* runs, size_t runs_n);
+int32_t prism_richtext_set_wrap(PrismControl* c, uint8_t v);
 
 PrismControl* prism_tabcontrol_new(PrismTree* t, const PrismTabPage* pages, size_t pages_n);
 int32_t prism_tabcontrol_set_selected(PrismControl* c, uint32_t v);

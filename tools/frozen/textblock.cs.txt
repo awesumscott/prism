@@ -16,3 +16,6 @@
     [LibraryImport(LibraryName)]
     public static partial int prism_textblock_set_fg(nint c, byte color);
 
+    [LibraryImport(LibraryName)]
+    public static partial int prism_textblock_set_wrap(nint c, byte on);
+
