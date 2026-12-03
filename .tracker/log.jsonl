@@ -526,3 +526,4 @@
 {"op":"setState","id":"01M8XMDMMPSBRQ20ZZGEATCZAF","state":"done","ts":1796327483743}
 {"op":"add","id":"01M8YQX27RAVZE8HD40BWBXQNF","title":"win32-drive: the GroupBox check fails loudly when its tab-body sample or its >=400x60 Button is missing, instead of skipping","body":"From review 7 (of b93a757): tools/win32_drive.zig:597-618 skips silently on `orelse break` or when no Button >=400x60 is found, so a gallery layout change would switch the check off unnoticed. Make both a counted FAIL (\"could not locate ...\"). Proof: shrink the gallery's GroupBox button below the threshold temporarily and see FAIL, not a pass. Needs an unlocked Windows desktop to run scripts/win32-drive.sh.","tags":["prism","win32"],"short":"01M8YQX27","ts":1796328032504}
 {"op":"in","task":"01M8YQX27RAVZE8HD40BWBXQNF","arc":"01M8QEP46JCWBG7KSKXTRAKPWA","seq":0,"ts":1796328032531}
+{"op":"setState","id":"01M8YQX27RAVZE8HD40BWBXQNF","state":"done","ts":1796328262432}
