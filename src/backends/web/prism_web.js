@@ -266,7 +266,7 @@ const ROLES = ["group", "region", "label", "button", "field", "toggle", "list", 
 const KINDS = {
   1: "label", 2: "button", 3: "checkbox", 4: "edit", 5: "progress", 6: "radio", 7: "combo", 8: "slider", 9: "group",
   10: "tab", 11: "listbox", 12: "statusbar", 13: "tree", 14: "table", 15: "scrollbar", 16: "numericupdown",
-  17: "textarea", 18: "context_menu", 19: "completion_list", 20: "tooltip",
+  17: "textarea", 18: "context_menu", 19: "completion_list", 20: "tooltip", 21: "scrollviewer",
 };
 
 /**
@@ -416,6 +416,7 @@ function domSpec(n, parentRole) {
     case "region":
       if (k === "progress") return div("progressbar");
       if (k === "tooltip") return div("tooltip");
+      if (k === "scrollviewer") return div("region"); // a focusable stop: a role and (below) a name, never a silent node
       return div(n.name ? "region" : null);
     case "label": return div(null);
     case "button": return div("button");
@@ -534,6 +535,7 @@ export function createMirror(env) {
       want["aria-disabled"] = "true";
     } else {
       if (n.name && !(n.role === "label" && leaf)) want["aria-label"] = n.name;
+      else if (n.kind === "scrollviewer") want["aria-label"] = "Scrollable area";
       if (n.state.disabled) want["aria-disabled"] = "true";
       if (spec.role === "checkbox" || spec.role === "radio") want["aria-checked"] = String(n.state.checked);
       if (SELECTABLE.has(spec.role)) want["aria-selected"] = String(n.state.selected);

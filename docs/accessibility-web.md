@@ -135,6 +135,7 @@ DOM focus follows it.**
 |---|---|
 | `group` | `role=group` when named, else a bare element |
 | `region` | `role=region` when named (ARIA requires the name), else bare; `progress` kind: `progressbar` with `aria-valuenow`; a tooltip entry: `tooltip` |
+| `region` of kind `scrollviewer` | `region` always, named `Scrollable area` when the control has no name: it is a ring member, so a focusable stop must not be a bare node |
 | `label` | a bare element whose text is the name |
 | `button` | `button` |
 | `toggle` | `checkbox`, or `radio` for the `radio` kind, with `aria-checked` |

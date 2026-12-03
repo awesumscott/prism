@@ -51,6 +51,7 @@ const kind_codes = [_]struct { WidgetKind, u8 }{
     .{ .radio, 6 },          .{ .combo, 7 },      .{ .slider, 8 },        .{ .group, 9 },            .{ .tab, 10 },
     .{ .listbox, 11 },       .{ .statusbar, 12 }, .{ .tree, 13 },         .{ .table, 14 },           .{ .scrollbar, 15 },
     .{ .numericupdown, 16 }, .{ .textarea, 17 },  .{ .context_menu, 18 }, .{ .completion_list, 19 }, .{ .tooltip, 20 },
+    .{ .scrollviewer, 21 },
 };
 
 pub fn kindCode(k: WidgetKind) u8 {
