@@ -577,10 +577,10 @@ test "cabi: BUG-1 -- an equal-LENGTH, different-content str signal set twice rea
     // (per the review) a spurious "equal" on some allocators leaves `sig.value` dangling forever with
     // the notify skipped. The fix bypasses `Signal.set`'s compare entirely once THIS export's own
     // (correct, pre-free) compare has already proven the bytes differ. NOTE: verified NOT to be one of
-    // this file's two revert-checks -- `std.testing.allocator` (measured on Zig 0.16's testing allocator, since replaced by `SafeAllocator`, which 0x55-fills freed bytes; NOT re-measured on 0.17) did not
-    // scribble freed content, so the freed slot still holds its untouched OLD bytes, which (by the
-    // pre-free guard already having proven old != new) can never coincidentally equal the new bytes;
-    // reverting to `sig.set(bytes)` here still passes under THIS allocator. Kept as a real regression
+    // this file's two revert-checks: the freed slot holds either its untouched OLD bytes (Zig 0.16's
+    // `DebugAllocator`) or 0x55 fill (0.17's `SafeAllocator`), and neither can equal the new bytes (the
+    // pre-free guard already proved old != new; "cd"/"ef" are not 0x55), so reverting to
+    // `sig.set(node.str_buf.items)` still passes (re-measured on 0.17.1: 15/15 with that revert). Kept as a real regression
     // test of the code path (it exercises the exact call this export makes), just not a discriminating
     // revert-check — see the two that ARE (R5, BUG-3) in this file's report.
     var tree = newTestTree();
