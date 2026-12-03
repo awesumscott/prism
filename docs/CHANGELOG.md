@@ -14,22 +14,26 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
   `copyForwards`/`copyBackwards` -> `@memmove`, `builtin.os`/`cpu`/`abi` -> `builtin.target.*`, `@intFromEnum`/`@enumFromInt` ->
   `@backingInt`/`@fromBackingInt` (generated C ABI sources and `prism_c.h` regenerated), `std.meta.fields` and friends -> `@typeInfo`
   `field_names`/`field_values`/`decl_names`, `std.builtin.OptimizeMode` -> `std.lang.Optimize`, array `**` -> `@splat` at 107 code sites,
-  and a whole-tree `zig fmt`.
-- **`build.zig` redesigned for the configurer/maker split.** Nothing reads a path at configure time any more: gen-cabi write/check take
-  their files through `addFileArg2`/`addDirectoryArg2`, check's scratch is `addOutputDirectoryArg2("cabi-check")` (fresh per run, cached on
-  the committed artifacts and the generator), `run-<example>` forwards args with `addPassthruArgs`, `web-test` takes the install dir and the
-  harness script as step arguments. The web-bench executables are named from `@tagName(std.lang.Optimize)`: `web_bench_fast_*` /
-  `web_bench_small_*`, and `tools/web-bench.mjs` follows.
-- **`scripts/gate.sh` host leg reads 0.17's summary** (01M8X7WWV). 0.17 prints "N/N tests passed" only when at least one test run was not
-  cached, so the leg takes exit 0 plus the step summary as the verdict and shows the count only when present.
-- **Adopted**: `@divCeil` at the six hand-written ceil-division sites (`UniformGrid.effectiveGrid`, `CellAdapter.init`, the pixel
-  band bounds, `PixelSession.snapToCells`). `Io.Threaded.global_single_threaded` was already in use (`terminal.zig`).
+  the deprecated aliases `std.ArrayListUnmanaged` -> `std.ArrayList` and `std.fs.path` -> `std.Io.Dir.path`, `-Doptimize=ReleaseSafe`
+  -> `-Doptimize=safe` in the C# binding's pack/validate scripts, and a whole-tree `zig fmt`.
+- **`build.zig` redesigned for the configurer/maker split.** No path is resolved at configure time: gen-cabi write/check take their files
+  through `addFileArg2`/`addDirectoryArg2`, `run-<example>` forwards args with `addPassthruArgs`, `web-test` takes the install dir and the
+  harness script as step arguments. `cabi-gen` writes the source tree in place (it also deletes stale `Generated/Controls` files, which
+  `UpdateSourceFiles` cannot) and always runs. `cabi-check` regenerates into `addOutputDirectoryArg2("cabi-check")` and is cached: a
+  directory arg is hashed by path only, so each `Generated/Controls` file is also a file input, listed at configure time under
+  `dependOnDirectoryMetadata`. A one-byte edit to any committed artifact, an extra Controls file or a template change fails it; it prints
+  nothing on success (0.17 reports a Run step's stderr as a diagnostic with a `failed command:` line). The web-bench executables are named
+  from `@tagName(std.lang.Optimize)`: `web_bench_fast_*` / `web_bench_small_*`, and `tools/web-bench.mjs` follows.
+- **`scripts/gate.sh` host leg runs `zig build test -Dtest-rerun`.** 0.17 caches a passed test run and counts only the runs it executed, so
+  a plain `zig build test` reports no count when cached and a partial one when partly cached (2063/2063 for a 2101-test suite).
+  `-Dtest-rerun` re-executes every test binary without recompiling, and the leg requires the full "N/N tests passed".
+- **Adopted**: `@divCeil` at the nine hand-written ceil divisions (`UniformGrid.effectiveGrid`, `CellAdapter.init`, `CellAdapter.flushRegion`,
+  `PixelSession.snapToCells`). `Io.Threaded.global_single_threaded` was already in use (`terminal.zig`).
 - **Kept, deprecated**: `addWin32ResourceFile` (`build.zig`, two call sites) is deprecated in 0.17.1 and moves to the
   `codeberg.org/ziglang/rc` package; that package has only a `main` line tracking Zig master (0.18-dev) and would be prism's first
   dependency, so the call stays for 0.17 pending an owner decision.
-- **Verified**: every gate leg PASS on 0.17.1 (host incl. cabi-check, windows cross, wasm32, web, web-test, cite); the host unit tests pass (2063/2063 on an uncached run)
-  the C# binding tests (89/89) and web-shot passed in 01M8X7WWV. A 0.17 `zig build test` prints a `failed command: ... gen-cabi check`
-  line after a passing `cabi-check` on an uncached run; the exit code is 0.
+- **Verified**: every gate leg PASS on 0.17.1 (host incl. cabi-check, windows cross, wasm32, web, web-test, cite); 2101/2101 host unit
+  tests, the same count as 0.16.0 on the pre-upgrade tree (both uncached); the C# binding tests (89/89) and web-shot pass.
 - **Known-regression watchlist exposure** (all open after 0.17.1): #36269 (SafeAllocator/SmpAllocator lock spin) reaches the tests
   through `std.testing.allocator`, now a `SafeAllocator`; no gate run has hung. #36375 (ReleaseFast vector-code performance, loop
   vectorisation disabled) reaches the software rasteriser and glyph blit paths; prism has no performance gate, so it is a watch item, not
