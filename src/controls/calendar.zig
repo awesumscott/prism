@@ -265,30 +265,26 @@ pub const Calendar = struct {
             KS.right => { // Right → next day
                 if (cur < max) {
                     self.setDay(cur + 1);
-                    return true;
                 }
-                return false;
+                return true; // at the month's edge: kept, nothing moves
             },
             KS.left => { // Left → prev day
                 if (cur > 1) {
                     self.setDay(cur - 1);
-                    return true;
                 }
-                return false;
+                return true; // at the month's edge: kept, nothing moves
             },
             KS.down => { // Down → next week
                 if (cur + 7 <= max) {
                     self.setDay(cur + 7);
-                    return true;
                 }
-                return false;
+                return true; // at the month's edge: kept, nothing moves
             },
             KS.up => { // Up → prev week
                 if (cur > 7) {
                     self.setDay(cur - 7);
-                    return true;
                 }
-                return false;
+                return true; // at the month's edge: kept, nothing moves
             },
             else => return false,
         }
@@ -357,7 +353,7 @@ test "Calendar: setDay clamps to daysInMonth; 0 is a valid no-selection value" {
     try testing.expectEqual(@as(u8, 15), cal.currentDay());
 }
 
-test "Calendar: arrow keys move selection; boundary returns false (no wrap)" {
+test "Calendar: arrow keys move selection; the month edge keeps the arrow (no wrap)" {
     var cal = Calendar.init(2026, 1); // January 2026 = 31 days
     cal.setDay(5);
     try testing.expect(cal.control.on_key.?(&cal.control, KS.right)); // Right → 6
@@ -370,9 +366,15 @@ test "Calendar: arrow keys move selection; boundary returns false (no wrap)" {
     try testing.expectEqual(@as(u8, 5), cal.currentDay());
     // boundary cases
     cal.setDay(1);
-    try testing.expect(!cal.control.on_key.?(&cal.control, KS.left)); // Left at day 1 = false
+    try testing.expect(cal.control.on_key.?(&cal.control, KS.left)); // Left at day 1: kept, no move
+    try testing.expectEqual(@as(u8, 1), cal.currentDay());
+    try testing.expect(cal.control.on_key.?(&cal.control, KS.up)); // Up from day 1 would leave the month
+    try testing.expectEqual(@as(u8, 1), cal.currentDay());
     cal.setDay(31);
-    try testing.expect(!cal.control.on_key.?(&cal.control, KS.right)); // Right at day 31 = false
+    try testing.expect(cal.control.on_key.?(&cal.control, KS.right)); // Right at day 31: kept, no move
+    try testing.expectEqual(@as(u8, 31), cal.currentDay());
+    try testing.expect(cal.control.on_key.?(&cal.control, KS.down)); // Down from day 31 would leave the month
+    try testing.expectEqual(@as(u8, 31), cal.currentDay());
     // other keys not consumed
     try testing.expect(!cal.control.on_key.?(&cal.control, 'x'));
 }
