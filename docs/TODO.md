@@ -4,7 +4,7 @@
 > mutate via `trk add`/`dep`/`in`/`edit`/`state` and regenerate.
 > Brief form: a title and a one-line summary per arc and task; read a body with `trk show <id>`.
 
-> Arc-less drift: 2 remaining task(s) belong to no arc (`trk list --no-arc`).
+> Arc-less drift: 6 remaining task(s) belong to no arc (`trk list --no-arc`).
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
@@ -22,8 +22,6 @@
 ## prism: upgrade the Zig pin from 0.16 to 0.17.1, so prism can depend on wgz (and share the ecosystem's toolchain)  (01M8R43NS)
 Why: ruled 2026-12-01 (01M8QSBZJ) that prism's desktop window host is a wgz shell, and wgz pins Zig 0.17.0 (`minimum_zig_version`), so…
 
-- [ ] `01M8X7WWJ` (seq 10) 0.17.1 pin + build system + parse-level removals: configure green, tree parses #zig-0.17
-  GOAL: on branch zig-0171, `zig build --help` is clean on 0.17.1 and no .zig file has a parse error.
 - [ ] `01M8X7WWM` (seq 30) std/language renames: src/backends #zig-0.17
   GOAL: src/backends uses only the 0.17 spellings (zero deprecated or removed names).
 - [ ] `01M8X7WWQ` (seq 31) std/language renames: src/ except backends and cabi (controls, semantic, render, core, input, text, scheduling, reactivity, gallery, prism.zig) #zig-0.17
@@ -61,4 +59,12 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
   01M8SCYGT added `wrap` to TextBlock and RichText (Zig only). Add `prism_textblock_set_wrap(PrismControl*, bool)` and…
 - [ ] `01M8WC0MF` gate: add a zig fmt --check leg #prism #gate
   1342074 (01M8WBF7Z) landed `const sash_plan =@import(...)` in src/backends/win32.zig and passed all six gate legs; review caught it by hand…
+- [ ] `01M8X8EN2` win32: SysTabControl32 paints over its page widgets — labels invisible until hovered, and hovering a tab overdraws the body #prism #win32
+  Seen in trk-gui (`~/dev/zig/trk/gui`, `--mode native`) on real Windows, 2026-12-03:
+- [ ] `01M8X8EN3` win32: tab pages sit flush against the SysTabControl32 frame (no TCM_ADJUSTRECT inset); DockPanel margins are unscaled in arrange #prism #win32
+  trk-gui's tab bodies (`--mode native`, real Windows 2026-12-03) touch the tab control's frame on the left/right/bottom. `realizeTabPages`…
+- [ ] `01M8X8EN4` win32: TableView's ListView selects a row only by clicking its first column — no LVS_EX_FULLROWSELECT #prism #win32
+  `.table` is created `LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS`, and no `LVM_SETEXTENDEDLISTVIEWSTYLE` is sent, so a click selects…
+- [ ] `01M8X8EN5` OS clipboard: no way for an app to put text on the system clipboard (win32 CF_UNICODETEXT, terminal OSC 52), and no Ctrl+C / context menu route from a native ListView to the app #prism #win32
+  trk-gui wants "copy this task's ID" from the list, to paste into Claude Code. prism has only TextInput's in-process clipboard slot ("no OS…
 
