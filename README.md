@@ -11,7 +11,9 @@ Design + rationale: Enix's `semantic-ui.md` + `docs/` (the projection + Views no
 `desktop-host.md` — designed, not built; `accessibility-web.md` — built, awaiting a screen-reader pass); backlog
 in `TODO.md`. A standalone library; Enix consumes it as a `build.zig.zon` dependency, the GUI +
 automation-tree foundation of its display server. Its gate is `scripts/gate.sh` (host tests, the
-x86_64-windows-gnu cross-build, the wasm32 library check, the browser host build).
+x86_64-windows-gnu cross-build, the wasm32 library check, the browser host build and its Node harness, the
+desktop host's wgz adapters when `../wgz` exists, prism fetched by URL and built as its consumers do, the doc
+cites, `zig fmt`).
 
 ## Source layout
 
