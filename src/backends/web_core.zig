@@ -150,7 +150,6 @@ pub const WebApp = struct {
             .mirror_on = cfg.mirror,
         };
         var sc = cfg.session;
-        sc.arrows_to_control = true; // Tab moves focus here; a range input from a reader arrives as arrow keys
         if (sc.quit_requested == null) sc.quit_requested = &self.quit;
         self.session = try PixelSession.init(alloc, root, sc);
         // The page reports the platform's own request (`contextmenu`): the secondary button makes none, so a

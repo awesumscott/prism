@@ -545,7 +545,7 @@ pub const Control = struct {
         /// control never measured returns the empty rect.
         text_caret: ?*const fn (*const Control) Rect = null,
         /// Whether this text control is MULTI-LINE right now (Enter inserts a line break and Up/Down move the caret
-        /// between lines). A host that offers arrow keys to the focused control first (`arrows_to_control`) keeps
+        /// between lines). The arrow rule (`FocusRing.handleArrow`) keeps
         /// Up/Down in such a field when it declines them at its first or last line, as a native multi-line field does,
         /// where a single-line one lets them move focus. Null reads as single-line; read live (TextInput's flag is set
         /// after init).

@@ -96,7 +96,7 @@ DOM focus follows it.**
    focus on its node (skipped when it already holds it, or took it from the previous step of the same generation: the first step's arrow retires the generation, and a second step before the next frame must not be refused as stale) and one translated arrow key, so the control's own key
    path moves the value: Right or Left, Up or Down for a vertical scroll bar (the stream names the axis;
    its value grows downward and it declines Left and Right, which would move focus), Home or End at an end. The browser
-   host offers an arrow key to the focused control before the ring does (`PixelSession.Config.arrows_to_control`); a text field that declines an arrow at its edge keeps it (Left and Right always, Up and Down too when the field is multi-line, `VTable.text_multiline`) instead of letting it move focus away.
+   host offers an arrow key to the focused control before the ring does (`FocusRing.handleArrow`); a text field that declines an arrow at its edge keeps it (Left and Right always, Up and Down too when the field is multi-line, `VTable.text_multiline`) instead of letting it move focus away.
    `set_value`, `scroll` and `text` have no assistive-technology event and are reached through focus and
    keys.
 

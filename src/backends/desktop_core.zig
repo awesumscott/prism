@@ -250,7 +250,6 @@ pub const DesktopApp = struct {
             .scale_bitmap = cfg.scale_bitmap,
         };
         var sc = cfg.session;
-        sc.arrows_to_control = true; // an arrow reaches the focused control first, as in the browser
         if (sc.quit_requested == null) sc.quit_requested = &self.closing;
         self.session = try PixelSession.init(alloc, root, sc);
         return self;
