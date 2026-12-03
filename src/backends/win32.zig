@@ -32,6 +32,7 @@ const coords = @import("win32_coords.zig");
 const tab_page = @import("win32_tabpage.zig");
 const wide_mod = @import("win32_wide.zig");
 const clip = @import("win32_clipboard.zig"); // CF_UNICODETEXT sizing + the call/ownership sequence: the platform-free half
+const ctxreq = @import("win32_context.zig"); // WM_CONTEXTMENU: origin, surface, ListView row and anchor: the platform-free half
 const keys = @import("win32_keys.zig"); // WM_KEYDOWN/UP -> `Key` edges: the platform-free half
 const ptr = @import("win32_pointer.zig"); // mouse messages -> `PointerInput`, the capture decision: the platform-free half
 const activation = @import("win32_activation.zig"); // what caps a control presents on user activation
@@ -2174,6 +2175,12 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         },
+        ctxreq.WM_CONTEXTMENU => {
+            // One message for the right button's release, Shift+F10 and the Menu key; a child's (a native ListView, a scroll host, an island)
+            // reaches here through its `DefWindowProc` with its own HWND in wParam. A request nothing took keeps the OS default.
+            if (windowFromHwnd(hwnd)) |w| if (w.onContextMenu(wparam, lparam)) return 0;
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
         WM_PRISM_OPEN_OS_MENU => {
             // §3a item 5: the reconcile marked an entry projected and POSTED this, so `TrackPopupMenuEx`
             // enters its own modal loop from the top of the pump — never nested inside the handler, tick
@@ -2284,7 +2291,7 @@ fn setStatusParts(hwnd: HWND, sb: *const prism.StatusBar, lx: prism.LayoutContex
 const OwnerDrawData = struct {
     control: *prism.Control,
     window: *Window,
-    router: prism.PointerRouter = .{},
+    router: prism.PointerRouter = .{ .synth_context = false }, // WM_CONTEXTMENU is the request (`onContextMenu`)
     track: ptr.Tracker = .{},
 };
 
@@ -2527,6 +2534,12 @@ fn scrollHostProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callcon
     // return ITS result: a veto, CDRF_* flags and a brush travel in it. The host's own frame-bar WM_HSCROLL/WM_VSCROLL (lParam 0) stay here.
     if (notify_fwd.forwardsToParent(msg, lparam)) return SendMessageW(GetParent(hwnd), msg, wparam, lparam);
     switch (msg) {
+        ctxreq.WM_CONTEXTMENU => {
+            // Measured on real Windows (verify): a WM_CONTEXTMENU sent to this class does NOT reach its parent through `DefWindowProc`, so a
+            // TableView's ListView inside a ScrollViewer would never be asked. Hand it up with its source HWND in wParam intact; the top level
+            // answers by that HWND (`onContextMenu`), an outer host forwards again.
+            return SendMessageW(GetParent(hwnd), msg, wparam, lparam);
+        },
         WM_HSCROLL, WM_VSCROLL => {
             const d = scrollHostDataFrom(hwnd) orelse return DefWindowProcW(hwnd, msg, wparam, lparam);
             const sv: *prism.ScrollViewer = @fieldParentPtr("control", d.control);
@@ -3213,7 +3226,7 @@ pub const Window = struct {
     key_edges: prism.KeyEdges = .{},
     /// The top-level tree's pointer router (hover, press, capture): fed from the window's mouse messages (`onPointer`), emptied
     /// on WM_KILLFOCUS. Each owner-draw island holds its own, in its own cell space (`OwnerDrawData.router`).
-    pointer: prism.PointerRouter = .{},
+    pointer: prism.PointerRouter = .{ .synth_context = false }, // the OS reports the request: WM_CONTEXTMENU (`onContextMenu`)
     /// `TrackMouseEvent(TME_LEAVE)` is armed for this window.
     track: ptr.Tracker = .{},
     /// A wheel is being handed between this window and a child HWND (an island forwarded to, or bubbling up from, a scroll host or
@@ -3434,7 +3447,7 @@ pub const Window = struct {
     /// route. Call once; resizing thereafter is handled by `relayout`.
     pub fn present(self: *Window, root: *prism.Control) !void {
         self.root = root;
-        self.pointer = .{}; // a replaced tree's controls are not ours to deliver a leave into
+        self.pointer = .{ .synth_context = false }; // a replaced tree's controls are not ours to deliver a leave into
         self.n_widgets = 0;
         self.prev_radio = false;
         _ = SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, @bitCast(@intFromPtr(self)));
@@ -4512,6 +4525,91 @@ pub const Window = struct {
         const wheel = in == .wheel;
         if (res.consumed or res.hover_changed or in == .up or in == .cancel) self.sync();
         return wheel and res.consumed;
+    }
+
+    /// One `WM_CONTEXTMENU` that reached the top level (`wparam` = the HWND it began at, `lparam` the screen point or -1 for the keyboard,
+    /// decided in `win32_context.zig`). A native TableView's ListView resolves the row (`LVM_SUBITEMHITTEST` at the point, the focused item
+    /// for the keyboard) and hands it to `TableView.requestContext` with the point in this window's client pixels (the layout space an
+    /// overlay push takes); the window and an island route a `context` input through their own router, the keyboard through the key path.
+    /// True = a control took it (swallow); false keeps the OS default (an EDIT's own menu).
+    fn onContextMenu(self: *Window, wparam: WPARAM, lparam: LPARAM) bool {
+        const root = self.root orelse return false;
+        const src_hwnd: HWND = @ptrFromInt(wparam);
+        var entry: ?WidgetEntry = null;
+        var src: ctxreq.Source = .other;
+        if (src_hwnd == self.hwnd) {
+            src = .window;
+        } else for (self.widgets[0..self.n_widgets]) |e| {
+            if (e.hwnd != src_hwnd and !(e.header_hwnd != null and e.header_hwnd == src_hwnd)) continue;
+            entry = e;
+            src = if (e.owner_draw) .island else if (e.kind == .table) .table else .other;
+            break;
+        }
+        const origin = ctxreq.originFromLParam(lparam);
+        switch (ctxreq.plan(src, origin)) {
+            .default => return false,
+            .table_at => |sp| {
+                const e = entry orelse return false;
+                const tv = prism.TableView.fromControl(e.control) orelse return false;
+                var in_list = POINT{ .x = sp.x, .y = sp.y };
+                _ = ScreenToClient(e.hwnd, &in_list);
+                var hit = ctxreq.HitTestInfo{ .x = in_list.x, .y = in_list.y };
+                _ = SendMessageW(e.hwnd, ctxreq.LVM_SUBITEMHITTEST, 0, @bitCast(@intFromPtr(&hit)));
+                var in_top = POINT{ .x = sp.x, .y = sp.y };
+                _ = ScreenToClient(self.hwnd, &in_top);
+                const row = if (ctxreq.rowFromItem(hit.item)) |r| prism.DisplayRow.at(r) else null;
+                const took = tv.requestContext(row, ctxreq.layoutCoord(in_top.x), ctxreq.layoutCoord(in_top.y));
+                if (took) self.sync();
+                return took;
+            },
+            .table_focused => {
+                const e = entry orelse return false;
+                const tv = prism.TableView.fromControl(e.control) orelse return false;
+                const item: i32 = @intCast(SendMessageW(e.hwnd, ctxreq.LVM_GETNEXTITEM, @as(WPARAM, @bitCast(@as(isize, -1))), ctxreq.LVNI_FOCUSED));
+                var rc: ?ctxreq.Rect = null;
+                if (item >= 0) {
+                    var r = RECT{ .left = ctxreq.LVIR_BOUNDS, .top = 0, .right = 0, .bottom = 0 };
+                    if (SendMessageW(e.hwnd, ctxreq.LVM_GETITEMRECT, @intCast(item), @bitCast(@intFromPtr(&r))) != 0)
+                        rc = .{ .left = r.left, .top = r.top, .right = r.right, .bottom = r.bottom };
+                }
+                const a = ctxreq.keyboardAnchor(rc);
+                var pt = POINT{ .x = a.x, .y = a.y };
+                _ = ClientToScreen(e.hwnd, &pt);
+                _ = ScreenToClient(self.hwnd, &pt);
+                const took = tv.requestContext(if (ctxreq.rowFromItem(item)) |r| prism.DisplayRow.at(r) else null, ctxreq.layoutCoord(pt.x), ctxreq.layoutCoord(pt.y));
+                if (took) self.sync();
+                return took;
+            },
+            .surface_key => {
+                const ring = self.focus_ring orelse return false;
+                _ = prism.routeLoopKey(self.overlay, null, ring, prism.KeySentinel.context, false);
+                self.afterKey();
+                return true;
+            },
+            .surface_at => |sp| {
+                var pt = POINT{ .x = sp.x, .y = sp.y };
+                _ = ScreenToClient(src_hwnd, &pt);
+                const sample = prism.PointerSample{ .x = pt.x, .y = pt.y, .mods = currentMods() };
+                if (src == .island) {
+                    const e = entry orelse return false;
+                    const d = e.od_data orelse return false;
+                    const font = odFontFor(dpiForWindow(src_hwnd));
+                    const grid = coords.islandGrid(islandClientSize(src_hwnd), font);
+                    if (grid.w == 0 or grid.h == 0) return false;
+                    const res = coords.routeIsland(d.control, grid, font, &d.router, self.focus_ring, .{ .context = sample });
+                    if (res.consumed) {
+                        _ = InvalidateRect(src_hwnd, null, 1);
+                        self.sync();
+                    }
+                    return res.consumed;
+                }
+                // A point in an island's slot is the island's, in cells: never hit-tested in the host tree.
+                if (coords.inIslandSlot(root, pt.x, pt.y)) return false;
+                const res = self.pointer.input(.{ .root = root, .ring = self.focus_ring }, .{ .context = sample });
+                if (res.consumed) self.sync();
+                return res.consumed;
+            },
+        }
     }
 
     /// One mouse message aimed at an owner-draw island's HWND, through the island's own router in island cells. Same contract as
@@ -6222,4 +6320,184 @@ test "TCM_ADJUSTRECT: a presented TabControl's strip and frame are the real tab'
     _ = GetWindowRect(tab_h, &tw);
     try testing.expect(lr.left - tw.left >= disp.left and lr.top - tw.top >= disp.top);
     try testing.expect(lr.right - tw.left <= disp.right and lr.bottom - tw.top <= disp.bottom);
+}
+
+// ── context requests (WM_CONTEXTMENU), 01M8XMBKEP: a real ListView, sent messages only (an interop-launched exe has no foreground) ──
+
+const LVM_GETSUBITEMRECT: UINT = LVM_FIRST + 56; // 0x1038 — RECT.left = LVIR_*, RECT.top = the subitem
+var g_ctx_calls: u32 = 0;
+var g_ctx_row: ?prism.DataRow = null;
+var g_ctx_x: u16 = 0;
+var g_ctx_y: u16 = 0;
+
+fn verifyOnContext(_: *prism.Control, row: ?prism.DataRow, x: u16, y: u16, _: ?*anyopaque) void {
+    g_ctx_calls += 1;
+    g_ctx_row = row;
+    g_ctx_x = x;
+    g_ctx_y = y;
+}
+
+const verify_ctx_rows = [_][]const []const u8{
+    &.{ "r0", "v0" }, &.{ "r1", "v1" }, &.{ "r2", "v2" }, &.{ "r3", "v3" },
+};
+const verify_ctx_cols = [_]prism.Column{ .{ .title = "A", .width = 10 }, .{ .title = "B", .width = 10 } };
+
+fn verifyListOf(w: *Window) HWND {
+    for (w.widgets[0..w.n_widgets]) |e| if (e.kind == .table) return e.hwnd;
+    return null;
+}
+
+fn verifyLParam(x: i32, y: i32) LPARAM {
+    const lx: usize = @as(u16, @bitCast(@as(i16, @intCast(x))));
+    const ly: usize = @as(u16, @bitCast(@as(i16, @intCast(y))));
+    return @bitCast(lx | (ly << 16));
+}
+
+test "WM_CONTEXTMENU: a native TableView reports the hit row and a client point (pointer), and the focused row at its bottom-left (keyboard)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tv = try prism.TableView.init(arena.allocator(), &verify_ctx_cols, &verify_ctx_rows);
+    tv.on_context = verifyOnContext;
+    var w = try Window.open("verify context", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    // The router never synthesizes on Win32: the OS reports the request.
+    try testing.expect(!w.pointer.synth_context);
+    try w.present(&tv.control);
+    try testing.expect(!w.pointer.synth_context); // `present` resets the router: it must keep synthesis off
+    const list = verifyListOf(&w);
+    try testing.expect(list != null);
+
+    // The constants are the real ones: a real ListView answers LVM_GETSUBITEMRECT for row 1's second column, and
+    // LVM_SUBITEMHITTEST at a point in it names row 1, subitem 1 (any column).
+    var sub = RECT{ .left = 0, .top = 1, .right = 0, .bottom = 0 };
+    try testing.expect(SendMessageW(list, LVM_GETSUBITEMRECT, 1, @bitCast(@intFromPtr(&sub))) != 0);
+    var pt = POINT{ .x = sub.left + 2, .y = sub.top + 2 };
+    var hit = ctxreq.HitTestInfo{ .x = pt.x, .y = pt.y };
+    _ = SendMessageW(list, ctxreq.LVM_SUBITEMHITTEST, 0, @bitCast(@intFromPtr(&hit)));
+    try testing.expectEqual(@as(i32, 1), hit.item);
+    try testing.expectEqual(@as(i32, 1), hit.sub_item);
+
+    // Pointer: sent to the top-level with the ListView as wParam and the SCREEN point of row 1's second column.
+    _ = ClientToScreen(list, &pt);
+    g_ctx_calls = 0;
+    const r1 = SendMessageW(w.hwnd, ctxreq.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(pt.x, pt.y));
+    try testing.expectEqual(@as(LRESULT, 0), r1);
+    try testing.expectEqual(@as(u32, 1), g_ctx_calls);
+    try testing.expectEqual(@as(?prism.DataRow, .at(1)), g_ctx_row);
+    var back = POINT{ .x = pt.x, .y = pt.y };
+    _ = ScreenToClient(w.hwnd, &back);
+    try testing.expectEqual(@as(u16, @intCast(back.x)), g_ctx_x);
+    try testing.expectEqual(@as(u16, @intCast(back.y)), g_ctx_y);
+    try testing.expectEqual(@as(usize, 1), tv.row_cursor.index()); // a right-clicked row is selected
+
+    // The same message sent to the ListView itself bubbles to the top-level through DefWindowProc and arrives once.
+    g_ctx_calls = 0;
+    _ = SendMessageW(list, ctxreq.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(pt.x, pt.y));
+    try testing.expectEqual(@as(u32, 1), g_ctx_calls);
+    try testing.expectEqual(@as(?prism.DataRow, .at(1)), g_ctx_row);
+
+    // Blank area below the rows: LVM_SUBITEMHITTEST answers -1 and the row is null; the cursor stays.
+    var rc: RECT = undefined;
+    _ = GetClientRect(list, &rc);
+    var blank = POINT{ .x = 4, .y = rc.bottom - 2 };
+    var bhit = ctxreq.HitTestInfo{ .x = blank.x, .y = blank.y };
+    _ = SendMessageW(list, ctxreq.LVM_SUBITEMHITTEST, 0, @bitCast(@intFromPtr(&bhit)));
+    try testing.expectEqual(@as(i32, -1), bhit.item);
+    _ = ClientToScreen(list, &blank);
+    g_ctx_calls = 0;
+    _ = SendMessageW(w.hwnd, ctxreq.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(blank.x, blank.y));
+    try testing.expectEqual(@as(u32, 1), g_ctx_calls);
+    try testing.expectEqual(@as(?prism.DataRow, null), g_ctx_row);
+    try testing.expectEqual(@as(usize, 1), tv.row_cursor.index());
+
+    // Keyboard: -1 after selecting row 2 reports row 2 at its bottom-left (client pixels of the top-level).
+    var st = LVITEMW{ .stateMask = LVIS_SELECTED | LVIS_FOCUSED, .state = LVIS_SELECTED | LVIS_FOCUSED };
+    _ = SendMessageW(list, LVM_SETITEMSTATE, 2, @bitCast(@intFromPtr(&st)));
+    try testing.expectEqual(@as(usize, 2), tv.row_cursor.index());
+    var item_rc = RECT{ .left = ctxreq.LVIR_BOUNDS, .top = 0, .right = 0, .bottom = 0 };
+    try testing.expect(SendMessageW(list, ctxreq.LVM_GETITEMRECT, 2, @bitCast(@intFromPtr(&item_rc))) != 0);
+    try testing.expectEqual(@as(LRESULT, 2), SendMessageW(list, ctxreq.LVM_GETNEXTITEM, @bitCast(@as(isize, -1)), ctxreq.LVNI_FOCUSED));
+    var bl = POINT{ .x = item_rc.left, .y = item_rc.bottom };
+    _ = ClientToScreen(list, &bl);
+    _ = ScreenToClient(w.hwnd, &bl);
+    g_ctx_calls = 0;
+    const key_lp: LPARAM = -1;
+    _ = SendMessageW(list, ctxreq.WM_CONTEXTMENU, @intFromPtr(list), key_lp);
+    try testing.expectEqual(@as(u32, 1), g_ctx_calls);
+    try testing.expectEqual(@as(?prism.DataRow, .at(2)), g_ctx_row);
+    try testing.expectEqual(@as(u16, @intCast(bl.x)), g_ctx_x);
+    try testing.expectEqual(@as(u16, @intCast(bl.y)), g_ctx_y);
+
+    // No hook: not taken, so the OS default continues.
+    tv.on_context = null;
+    g_ctx_calls = 0;
+    _ = SendMessageW(list, ctxreq.WM_CONTEXTMENU, @intFromPtr(list), key_lp);
+    try testing.expectEqual(@as(u32, 0), g_ctx_calls);
+}
+
+test "WM_CONTEXTMENU through PrismScrollHost: a TableView inside a ScrollViewer is asked from its ListView (the host forwards it; DefWindowProc did not)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tv = try prism.TableView.init(arena.allocator(), &verify_ctx_cols, &verify_ctx_rows);
+    tv.on_context = verifyOnContext;
+    var sv = prism.ScrollViewer.init(arena.allocator(), &tv.control);
+    var w = try Window.open("verify context scroll", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&sv.control);
+    const list = verifyListOf(&w);
+    try testing.expect(list != null);
+    // The ListView's parent really is the scroll host, not the top-level.
+    try testing.expect(GetParent(list) != w.hwnd);
+    var sub = RECT{ .left = ctxreq.LVIR_BOUNDS, .top = 0, .right = 0, .bottom = 0 };
+    try testing.expect(SendMessageW(list, ctxreq.LVM_GETITEMRECT, 3, @bitCast(@intFromPtr(&sub))) != 0);
+    var pt = POINT{ .x = sub.left + 2, .y = sub.top + 2 };
+    _ = ClientToScreen(list, &pt);
+    g_ctx_calls = 0;
+    _ = SendMessageW(w.hwnd, ctxreq.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(pt.x, pt.y));
+    try testing.expectEqual(@as(u32, 1), g_ctx_calls);
+    g_ctx_calls = 0;
+    _ = SendMessageW(GetParent(list), ctxreq.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(pt.x, pt.y));
+    try testing.expectEqual(@as(u32, 1), g_ctx_calls); // sent to the host itself, it hands the message up
+    g_ctx_calls = 0;
+    _ = SendMessageW(list, ctxreq.WM_CONTEXTMENU, @intFromPtr(list), verifyLParam(pt.x, pt.y));
+    try testing.expectEqual(@as(u32, 1), g_ctx_calls);
+    try testing.expectEqual(@as(?prism.DataRow, .at(3)), g_ctx_row);
+}
+
+var g_menu_key_hook_calls: u32 = 0;
+fn verifyMenuKeyHook(_: *prism.Control, req: prism.ContextRequest) bool {
+    g_menu_key_hook_calls += 1;
+    g_ctx_y = req.y;
+    return true;
+}
+
+test "the Menu key (VK_APPS) makes exactly ONE context request in the pixel window: the key-edge path takes none, WM_CONTEXTMENU is the request" {
+    var tb = prism.TextBlock.init("focus me");
+    tb.control.on_context_request = verifyMenuKeyHook;
+    const items = [_]*prism.Control{&tb.control};
+    var ring = prism.FocusRing.init(&items);
+    var w = try Window.open("verify menu key", 400, 300);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&tb.control);
+    w.setFocusRing(&ring);
+    g_menu_key_hook_calls = 0;
+    // The pump's key-edge step for the Menu key: scancode 0x5D, extended. Win32 maps it to `Key.context_menu`, but no control takes
+    // that edge as a key, so it is NOT consumed: the pump goes on to TranslateMessage/DispatchMessage and DefWindowProc turns the
+    // key into WM_CONTEXTMENU(-1). The edge path itself makes no request.
+    const vk_apps_lp: LPARAM = (0x5D << 16) | (1 << 24) | 1;
+    try testing.expect(!w.onKeyEdge(true, vk_apps_lp));
+    try testing.expect(!w.onKeyEdge(false, vk_apps_lp));
+    try testing.expectEqual(@as(u32, 0), g_menu_key_hook_calls);
+    // The OS's message for the key: one request.
+    _ = SendMessageW(w.hwnd, ctxreq.WM_CONTEXTMENU, @intFromPtr(w.hwnd), -1);
+    try testing.expectEqual(@as(u32, 1), g_menu_key_hook_calls);
 }

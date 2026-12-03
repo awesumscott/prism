@@ -846,8 +846,8 @@ reached from a menu row: "Context requests" below.
 ## Context requests: the secondary press and the Menu key
 
 `[candidate]` (01M8XBS4N) — promotes when a right-click and the Menu key each open a TableView row's menu in the
-terminal, the browser and on a real Windows session. Built so far (01M8XMBKD, 01M8XMBKDK, 01M8XMBKE: steps 1 to 3 of 7): items 1 and 2, `core.ContextRequest`,
-`Control.on_context_request`, `pointer.Kind.context`, `PointerInput.context` and the router's synthesis; item 3, `KeySentinel.context`, the `routeLoopKey` fall-through (the point is `x`, `y + h` of the focused control's shown rect) and the terminal decoders; item 4, TableView's `on_context`, `requestContext` and `onContextRequest` (cell and pixel looks); the rest follows the arc.
+terminal, the browser and on a real Windows session. Built so far (01M8XMBKD, 01M8XMBKDK, 01M8XMBKE, 01M8XMBKEP: steps 1 to 4 of 7): items 1 and 2, `core.ContextRequest`,
+`Control.on_context_request`, `pointer.Kind.context`, `PointerInput.context` and the router's synthesis; item 3, `KeySentinel.context`, the `routeLoopKey` fall-through (the point is `x`, `y + h` of the focused control's shown rect) and the terminal decoders; item 4, TableView's `on_context`, `requestContext` and `onContextRequest` (cell and pixel looks); item 5, the Win32 `WM_CONTEXTMENU` face (`win32_context.zig`, the scroll host's forward, synthesis off, the "Copy ID" table in `win32_checks_view`); the rest follows the arc.
 
 **Problem.** No projection tells a control that the user asked for its context menu. `PointerRouter` delivers a
 secondary press only to a per-instance `on_pointer_event`, which a TableView leaves to the program; the native
@@ -915,13 +915,16 @@ calling the program, which opens a menu by pushing it.**
    (the header or the blank area below the rows is a null row, cursor unmoved) and the request point; for the
    keyboard the cursor row, scrolled into view, and the bottom-left of its shown rect.
 
-5. **The native face.** `wndProc` handles `WM_CONTEXTMENU`, which reaches it through `DefWindowProc` from any
-   child, scroll host or island; no router on Win32 synthesizes. By `wParam`:
+5. **The native face.** `wndProc` handles `WM_CONTEXTMENU`, which reaches it from any child or island through
+   `DefWindowProc`, and from a ListView inside a ScrollViewer because `PrismScrollHost` forwards it (measured: sent to
+   that class, `DefWindowProc` does not hand it up); no router on Win32 synthesizes. By `wParam`:
    - a `.table` child: the row is `LVM_SUBITEMHITTEST` at the point (any column), or for -1 the focused item
      (`LVM_GETNEXTITEM`) with the bottom-left of its `LVM_GETITEMRECT`; the point is mapped to the top-level's
      client pixels and handed to `TableView.requestContext`. The backend runs no copy of the model step;
    - the window itself or an owner-draw island: a pointer origin is a `context` input to that surface's router in
-     its own space (`win32_coords.zig`); -1 is `routeKey(KeySentinel.context)`;
+     its own space (`win32_coords.zig`); -1 is `routeLoopKey(.., KeySentinel.context, ..)`. The Menu key makes ONE
+     request there: `VK_APPS` is `Key.context_menu` in the key-edge table, no control takes that edge, so the pump
+     dispatches it and the OS's `WM_CONTEXTMENU(-1)` is the request (the edge path makes none; a verify test counts);
    - anything else, or a request nothing took: `DefWindowProcW`, so an EDIT keeps the OS's own menu.
 
    The decisions (origin from `lParam`, row from the hit item and the focused item, anchor from an item rect) are

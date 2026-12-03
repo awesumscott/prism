@@ -91,7 +91,7 @@ const MenusPage = Page(&.{ 1, 1, 2, 1, 1, 1, 2, 1, 1, 1, 8, 1 });
 const BarsPage = Page(&.{ 1, 1, 2, 2, 1, 1, 1, 2, 2, 1, 1, 2, 4 });
 const SplitPage = Page(&.{ 1, 1, 9, 1, 9 });
 const ScrollPage = Page(&.{ 1, 1, 9, 1, 6, 1, 5 });
-const CursorPage = Page(&.{ 1, 1, 9, 2, 1, 1, 1, 6, 2 });
+const CursorPage = Page(&.{ 1, 1, 9, 2, 1, 1, 1, 6, 2, 1 });
 
 const HROW_MAX = 5;
 const HRow = struct {
@@ -212,6 +212,11 @@ pub const ChecksView = struct {
 
     // ── 15 cursors from code, lazy tree; 16 setItems / dblclick; 17 combo ──
     c_tbl: prism.TableView = undefined,
+    /// 20 row context menu: the "Copy ID" menu the table's `on_context` pushes, and the data row it was opened for.
+    ctx_menu: prism.ContextMenu = undefined,
+    ctx_items: [1]prism.ContextMenuItem = undefined,
+    ctx_row: ?prism.DataRow = null,
+    ctx_requests: u32 = 0,
     c_tv_roots: [5]prism.TreeNode = undefined,
     c_tv_groups: [4][12]prism.TreeNode = undefined,
     c_tv_placeholder: [1]prism.TreeNode = undefined,
@@ -511,6 +516,12 @@ pub const ChecksView = struct {
 
     fn initCursor(self: *ChecksView, alloc: std.mem.Allocator) !void {
         self.c_tbl = try prism.TableView.init(alloc, &table_cols, try rows(alloc, TABLE_ROWS, "row"));
+        self.c_tbl.control.ctx = self;
+        self.c_tbl.on_context = onTableContext;
+        self.ctx_items = .{.{ .menu_item = .{ .label = "Copy &ID", .action = copyId, .ctx = self } }};
+        self.ctx_menu = prism.ContextMenu.init(&self.ctx_items);
+        self.ctx_row = null;
+        self.ctx_requests = 0;
 
         // Tree: root 0 is LAZY (a placeholder child, filled by on_expand); roots 1..4 are expanded groups of 12.
         self.c_tv_placeholder = .{.{ .label = "(placeholder - expand fills me)" }};
@@ -553,6 +564,7 @@ pub const ChecksView = struct {
             self.text("[17] ComboBox (below): the dropdown must open and show its items, with AND without the manifest (see the no-manifest exe)."),
             &self.combo.control,
             self.row(&.{self.button("Swap items (List + ComboBox)", swapItems)}),
+            self.text("[20] Right-click a row of the table above (or select one and press the Menu key / Shift+F10): 'Copy ID' puts its id on the clipboard."),
         });
     }
 
@@ -723,6 +735,30 @@ pub const ChecksView = struct {
         self.w_c_tbl = self.c_tbl.row_cursor.index();
         self.logf("table cursor moved from code to row {d} (no echo expected)", .{self.w_c_tbl});
     }
+    /// The table's `on_context` (a right-click or the Menu key, native and cell/pixel alike): a row opens the "Copy ID" menu at the point;
+    /// the header or the blank area (a null row) opens none, and logs it.
+    fn onTableContext(_: *Control, hit: ?prism.DataRow, x: u16, y: u16, ctx: ?*anyopaque) void {
+        const self: *ChecksView = @ptrCast(@alignCast(ctx.?));
+        self.ctx_requests += 1;
+        const r = hit orelse {
+            self.logf("table context request #{d}: no row at ({d},{d}) - no menu", .{ self.ctx_requests, x, y });
+            return;
+        };
+        self.ctx_row = r;
+        self.logf("table context request #{d}: row {s} at ({d},{d}) - Copy ID menu pushed", .{ self.ctx_requests, self.c_tbl.rows[r.index()][0], x, y });
+        if (self.layer.contains(&self.ctx_menu.control)) self.ctx_menu.close();
+        self.ctx_menu.resetForOpen();
+        self.ctx_menu.open(&self.layer, &self.c_tbl.control, x, y, self.bounds()) catch |e| self.logf("table context menu: open failed ({s})", .{@errorName(e)});
+    }
+
+    /// The menu row: the id of the row the request was for goes to the OS clipboard.
+    fn copyId(ctx: ?*anyopaque) void {
+        const self: *ChecksView = @ptrCast(@alignCast(ctx.?));
+        const r = self.ctx_row orelse return;
+        const id = self.c_tbl.rows[r.index()][0];
+        self.logf("Copy ID: \"{s}\" -> clipboard {s}", .{ id, @tagName(prism.clipboard.setText(id)) });
+    }
+
     fn moveTree(self: *ChecksView) void {
         self.c_tv.setCursor(TREE_TARGET);
         self.w_c_tv = self.c_tv.cursor;
@@ -999,6 +1035,22 @@ test "cursor buttons move the table, tree and list from code without a user-move
     v.c_tbl.setRowCursor(.at(3));
     v.onTick(prism.Instant.fromMicros(2));
     try testing.expect(std.mem.find(u8, v.lastLog(), "table cursor now row 3 (user)") != null);
+}
+
+test "table context request: a row pushes the Copy ID menu at the point and logs; the menu row copies that row's id; a null row opens none" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const v = try newView(&arena);
+    try testing.expect(v.c_tbl.requestContext(.at(2), 7, 9));
+    try testing.expect(std.mem.find(u8, v.lastLog(), "table context request #1: row row-002 at (7,9)") != null);
+    try testing.expect(v.layer.contains(&v.ctx_menu.control));
+    try testing.expectEqual(@as(usize, 2), v.c_tbl.row_cursor.index()); // a right-clicked row is selected
+    v.ctx_items[0].menu_item.action.?(v.ctx_items[0].menu_item.ctx);
+    try testing.expect(std.mem.find(u8, v.lastLog(), "Copy ID: \"row-002\" -> clipboard") != null);
+    v.ctx_menu.close();
+    try testing.expect(v.c_tbl.requestContext(null, 1, 1)); // the header / blank area: reported, no menu
+    try testing.expect(std.mem.find(u8, v.lastLog(), "no row at (1,1)") != null);
+    try testing.expect(!v.layer.contains(&v.ctx_menu.control));
 }
 
 test "lazy tree node: expanding fills its placeholder with real children" {

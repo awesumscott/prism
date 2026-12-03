@@ -414,6 +414,14 @@ pub fn build(b: *std.Build) !void {
     });
     const win32_clipboard_unit = b.addTest(.{ .root_module = win32_clipboard_mod, .filters = test_filters });
     test_step.dependOn(testRun(b, win32_clipboard_unit, test_rerun));
+    // The win32 context request (`WM_CONTEXTMENU`): origin from lParam, the surface it is for, the ListView row and anchor (01M8XMBKEP).
+    const win32_context_mod = b.createModule(.{
+        .root_source_file = b.path("src/backends/win32_context.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const win32_context_unit = b.addTest(.{ .root_module = win32_context_mod, .filters = test_filters });
+    test_step.dependOn(testRun(b, win32_context_unit, test_rerun));
     // The native projection's overlay reconcile — its DECISION half (realization by kind, cascade-child
     // subsumption by lineage, which surfaces activate; rendering-projections.md §3a, 01M28MT3F). Same
     // extraction reason as win32_theme above, and the one §3a names explicitly: "Native has no

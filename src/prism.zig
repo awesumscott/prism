@@ -125,6 +125,7 @@ pub const LoopKey = render.LoopKey;
 pub const HostKeyHook = render.HostKeyHook;
 pub const LoopKeys = render.LoopKeys;
 pub const KeySentinel = core.KeySentinel; // the translated stream's arrow / Home / End / PgUp / PgDn codes: match these names, never the raw 0xF0xx
+pub const ContextRequest = core.ContextRequest; // the request a `Control.on_context_request` is offered (a point in layout space, its source, the pointer hit)
 
 // ── controls (leaves + panels/ + decorators/) ─────────────────────────────────────────────────────
 const controls = @import("controls/controls.zig");
