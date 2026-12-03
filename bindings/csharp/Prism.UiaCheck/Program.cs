@@ -102,6 +102,40 @@ static class UiaCheck
         catch (ArgumentException) { return false; }
     }
 
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct JobLimits // JOBOBJECT_EXTENDED_LIMIT_INFORMATION (x64)
+    {
+        public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+        public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes;
+        public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+    }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern IntPtr CreateJobObjectW(IntPtr attrs, IntPtr name);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern bool SetInformationJobObject(IntPtr job, int cls, ref JobLimits info, uint size);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern bool AssignProcessToJobObject(IntPtr job, IntPtr proc);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern IntPtr GetCurrentProcess();
+
+    // This process joins a kill-on-close job before it starts Edge, so Edge and every helper it spawns are in the job
+    // from their first instruction. The `finally` below ends Edge on every path this process controls; the job covers
+    // the ones it does not: killed from WSL (Ctrl-C, timeout, SIGKILL of the interop proxy) or crashed, the job's last
+    // handle closes with this process and Windows ends the whole Edge tree. The handle is never closed on purpose.
+    static bool JoinKillOnCloseJob()
+    {
+        var job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero);
+        if (job == IntPtr.Zero) return false;
+        var info = new JobLimits { LimitFlags = 0x2000 }; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        return SetInformationJobObject(job, 9, ref info, (uint)System.Runtime.InteropServices.Marshal.SizeOf<JobLimits>()) // JobObjectExtendedLimitInformation
+            && AssignProcessToJobObject(job, GetCurrentProcess());
+    }
+
     static int Main(string[] args)
     {
         if (Locked()) { Console.WriteLine("CANNOT RUN: the Windows session is locked (LockApp is in the foreground); Edge hides the page and exposes no web tree"); return 2; }
@@ -110,6 +144,7 @@ static class UiaCheck
         if (url is null) { Console.WriteLine("usage: prism-uia-check.exe <url> [--dump]"); return 2; }
         var edge = EdgePath();
         if (edge is null) { Console.WriteLine("CANNOT RUN: msedge.exe not found under Program Files"); return 2; }
+        if (!JoinKillOnCloseJob()) { Console.WriteLine("CANNOT RUN: could not join a kill-on-close job object, so an interrupted run would leave Edge behind"); return 2; }
         var profile = Path.Combine(Path.GetTempPath(), "prism-uia-" + Guid.NewGuid().ToString("N"));
         Process? proc = null;
         try
