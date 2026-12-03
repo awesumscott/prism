@@ -53,6 +53,25 @@ pub fn clipsSiblings(kind: WidgetKind) bool {
     };
 }
 
+/// `LVS_EX_FULLROWSELECT` (commctrl.h): a click on ANY column of a report-mode row selects it.
+pub const LVS_EX_FULLROWSELECT: u32 = 0x0000_0020;
+/// `LVS_EX_DOUBLEBUFFER` (commctrl.h): paint off-screen, against flicker on refresh.
+pub const LVS_EX_DOUBLEBUFFER: u32 = 0x0001_0000;
+
+/// The `LVS_EX_*` bits `Window.realize` sends with `LVM_SETEXTENDEDLISTVIEWSTYLE` right after creating a
+/// control of this kind; 0 means the kind is not a SysListView32 and nothing is sent. A `.table` is
+/// created `LVS_REPORT`, where without `LVS_EX_FULLROWSELECT` only a click on the first column's label
+/// selects: trk-gui's table selected only on its ID column (01M8X8EN4). The switch has NO `else`.
+pub fn listViewExStyles(kind: WidgetKind) u32 {
+    return switch (kind) {
+        .table => LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER,
+        .tab, .group, .tree, .listbox, .combo, .statusbar, .completion_list => 0,
+        .label, .button, .checkbox, .edit, .textarea, .progress, .radio, .slider, .scrollbar, .numericupdown => 0,
+        .scrollviewer, .rebar, .toolbar => 0,
+        .context_menu, .flyout_popup, .tooltip => 0,
+    };
+}
+
 /// The children `Window.realize` recurses into for `c` after handling `c` itself.
 pub fn childrenToRealize(c: *Control) []const *Control {
     if (c.vtable.widget) |widgetFn| {
@@ -78,6 +97,15 @@ test "clipsSiblings: exactly the kinds whose rect is overlapped by sibling widge
     inline for (@typeInfo(WidgetKind).@"enum".field_values) |v| {
         const k: WidgetKind = @fromBackingInt(@intCast(v));
         if (k != .tab and k != .group) try testing.expect(!clipsSiblings(k));
+    }
+}
+
+test "listViewExStyles: only a table gets full-row select + double buffer" {
+    try testing.expectEqual(@as(u32, 0x20 | 0x10000), listViewExStyles(.table));
+    try testing.expect(listViewExStyles(.table) & LVS_EX_FULLROWSELECT != 0);
+    inline for (@typeInfo(WidgetKind).@"enum".field_values) |v| {
+        const k: WidgetKind = @fromBackingInt(@intCast(v));
+        if (k != .table) try testing.expectEqual(@as(u32, 0), listViewExStyles(k));
     }
 }
 
