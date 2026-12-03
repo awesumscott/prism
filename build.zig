@@ -712,6 +712,25 @@ pub fn build(b: *std.Build) !void {
     const win32_verify_install = b.addInstallArtifact(win32_verify_test, .{
         .dest_dir = .{ .override = .{ .custom = "win32-verify" } },
     });
+    // ── win32-drive (tracker 01M8XMDMH): the out-of-process half of the real-Windows checklist ───────────
+    // A Windows exe, fixed to x86_64-windows-gnu, that starts the gallery exes (and trk-gui --mode native), drives them
+    // with SendMessage/PostMessage, reads the gallery's event log back, and saves a PrintWindow PNG per page.
+    // `zig build win32-drive` installs it to `<prefix>/win32-drive/`; `scripts/win32-drive.sh` builds the gallery exes
+    // and runs it through WSL interop. Not a gate leg: it needs a Windows desktop session.
+    const win32_drive_mod = b.createModule(.{
+        .root_source_file = b.path("tools/win32_drive.zig"),
+        .target = win32_verify_target,
+        .optimize = optimize,
+    });
+    win32_drive_mod.linkSystemLibrary("user32", .{});
+    win32_drive_mod.linkSystemLibrary("gdi32", .{});
+    win32_drive_mod.linkSystemLibrary("kernel32", .{});
+    const win32_drive_exe = b.addExecutable(.{ .name = "win32-drive", .root_module = win32_drive_mod });
+    const win32_drive_install = b.addInstallArtifact(win32_drive_exe, .{
+        .dest_dir = .{ .override = .{ .custom = "win32-drive" } },
+    });
+    b.step("win32-drive", "Cross-build tools/win32_drive.zig (the real-Windows driver; run it with scripts/win32-drive.sh)").dependOn(&win32_drive_install.step);
+
     // ── wasm32 library cross-build check ─────────────────────────────────────────────────────────────
     // Compiles the prism LIBRARY module (never the examples/backends: std.Io.Threaded, reached by their
     // default log/panic paths, does not build for wasm) for wasm32-freestanding, where pointers are 4
