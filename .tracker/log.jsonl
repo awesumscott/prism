@@ -470,3 +470,4 @@
 {"op":"in","task":"01M8Y11V05PC8TKFZATWEK65AT","arc":"01M8QEP46JCWBG7KSKXTRAKPWA","seq":0,"ts":1796304071689}
 {"op":"add","id":"01M8Y11V1QV4BTQ75VD9FG5RRV","title":"web mirror: the Viewer's fallback name 'Scrollable area' is English and page-chosen","body":"From 02b9a69, review 5. Make the fallback a page option (the env's labels) and name the demo's Viewer in web_demo; web-check ax-roles asserts the app's name.","tags":["prism","wasm","semantic"],"short":"01M8Y11V1","ts":1796304071735}
 {"op":"in","task":"01M8Y11V1QV4BTQ75VD9FG5RRV","arc":"01M8QEP46JCWBG7KSKXTRAKPWA","seq":0,"ts":1796304071744}
+{"op":"setState","id":"01M8Y11TZ8HGR65FQEX72XD949","state":"done","ts":1796304505586}
