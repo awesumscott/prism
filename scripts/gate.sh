@@ -15,8 +15,12 @@ pass=0
 
 "$ZIG" build test --summary all >"$LOGDIR/host.log" 2>&1
 rc=$?
-if [ "$rc" -eq 0 ] && grep -Eq '[0-9]+/[0-9]+ tests passed' "$LOGDIR/host.log"; then
-    echo "PASS gate host: $(grep -Eo '[0-9]+/[0-9]+ tests passed' "$LOGDIR/host.log" | tail -n 1) (zig build test, cabi-check included)"
+# 0.17 prints "N/N tests passed" in its summary line only when at least one test run was not cached; a fully cached
+# run prints just "Build Summary: S/S steps succeeded". Exit 0 is the verdict; a printed count must be nonzero and N/N.
+count=$(grep -Eo '[0-9]+/[0-9]+ tests passed' "$LOGDIR/host.log" | tail -n 1)
+if [ "$rc" -eq 0 ] && grep -Eq '^Build Summary: [0-9]+/[0-9]+ steps succeeded' "$LOGDIR/host.log" \
+    && { [ -z "$count" ] || { [ "${count%%/*}" = "$(echo "$count" | sed -E 's|[0-9]+/([0-9]+) .*|\1|')" ] && [ "${count%%/*}" -gt 0 ]; }; }; then
+    echo "PASS gate host: ${count:-all test runs cached (0.17 prints the test count only on an uncached run)} (zig build test, cabi-check included)"
     pass=$((pass + 1))
 else
     echo "FAIL gate host: zig build test exit $rc"
