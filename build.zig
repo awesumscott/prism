@@ -554,6 +554,17 @@ pub fn build(b: *std.Build) !void {
     const web_core_unit = b.addTest(.{ .root_module = web_core_mod, .filters = test_filters });
     test_step.dependOn(testRun(b, web_core_unit, test_rerun));
 
+    // The desktop host's core (`desktop_core.zig`): `DesktopApp` over a `PixelSession` behind a `Shell`, no
+    // dependency but `prism`, so it is tested here against a recording shell on every platform.
+    const desktop_core_mod = b.createModule(.{
+        .root_source_file = b.path("src/backends/desktop_core.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = prism }},
+    });
+    const desktop_core_unit = b.addTest(.{ .root_module = desktop_core_mod, .filters = test_filters });
+    test_step.dependOn(testRun(b, desktop_core_unit, test_rerun));
+
     // The C ABI's host-unit tests (cabi.zig calls its own `export fn`s directly as Zig functions over a
     // `std.testing.allocator`-backed tree — a leak fails the test).
     const cabi_unit = b.addTest(.{ .root_module = prism_c, .filters = test_filters });

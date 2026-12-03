@@ -119,6 +119,8 @@ pub const Key = enum(u8) {
     // the two international keys
     intl_backslash,
     intl_ro,
+    // the Menu key (the keyboard's context-menu request; the translated stream's `KeySentinel.context`)
+    context_menu,
 
     pub const count = @typeInfo(Key).@"enum".field_names.len;
 };

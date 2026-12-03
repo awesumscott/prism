@@ -1,6 +1,6 @@
 # prism desktop window host — a pixel window over a wgz shell
 
-`[candidate]` — promotes to `[built]` when `web_demo` runs in a desktop window on Windows through the wgz shell.
+`[candidate]` — promotes to `[built]` when `web_demo` runs in a desktop window on Windows through the wgz shell. The core (`backends/desktop_core.zig`, 01M8XMCPK) is built and host-tested; the shell is not.
 A Projection 2 pixel host over `PixelSession` (`rendering-projections.md` "Pixel hosts"), not native widgets
 (Projection 3, §3 there). The shell was ruled 2026-12-01 (01M8QSBZJ): wgz, the ecosystem's GPU and
 platform-window layer, and no per-OS window code in prism. Windows first; Linux and macOS follow wgz's windows.
@@ -178,7 +178,7 @@ called `runApp`.**
 **What each tier can prove.**
 - *Host tests, core against a recording fake `Shell`* (every platform, no dependency). A first frame presents
   the whole surface and an idle one presents nothing; an Image-only frame presents its damage rect; an owed
-  frame presents without a session frame. A key reaches `on_key_edge`. With a TextInput focused a text commit
+  frame presents the whole surface with no repaint, and a hidden window has no frames. A key reaches `on_key_edge`. With a TextInput focused a text commit
   inserts once and the same key's `down` is not translated; with a Button focused it is, from the reported
   character, and from the US legend when none is reported. `setTextInput` gets the caret rect while a text
   control is focused and null otherwise. A resize at scale 2000 doubles the cell size. A close request makes

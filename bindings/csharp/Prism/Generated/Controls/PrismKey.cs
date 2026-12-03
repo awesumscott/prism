@@ -106,6 +106,7 @@ public enum PrismKey : byte
     NumpadEqual = 99,
     IntlBackslash = 100,
     IntlRo = 101,
+    ContextMenu = 102,
 }
 
 /// <summary>GENERATED. A key transition.</summary>

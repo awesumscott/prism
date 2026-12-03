@@ -891,6 +891,7 @@ enum prism_key {
     PRISM_KEYCODE_NUMPAD_EQUAL = 99,
     PRISM_KEYCODE_INTL_BACKSLASH = 100,
     PRISM_KEYCODE_INTL_RO = 101,
+    PRISM_KEYCODE_CONTEXT_MENU = 102,
 };
 /* prism_tree_key_edge's `action`. */
 enum prism_key_action {

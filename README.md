@@ -46,6 +46,9 @@ backends/     terminal — the `prism_terminal` runtime (Terminal dispatcher + t
                 `semantic/mirror_sink.zig`'s `SemanticMirror` through `prism_web_mirror`/`_act`/`_a11y`),
                 `examples/web/index.html` the example page, `tools/web-harness.mjs` the Node harness
                 (`zig build web-test`)
+              desktop — `desktop_core.zig`, the desktop window host's core: `DesktopApp` over a `PixelSession`
+                behind a `Shell` (present, text input), host-tested with no dependency; the wgz shell is
+                not built yet (`docs/desktop-host.md`)
 cabi/         the C ABI (`prism_c` module → libprism_c.so / prism_c.dll, the `cabi` build step): every
                 function in `include/prism_c.h` — 56 controls in `spec.zig`'s table (TextBlock/Button/
                 Checkbox/StackPanel/Border frozen from slice 1, 31 more class-A generated, 7 class-C

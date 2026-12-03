@@ -127,6 +127,7 @@ const table = [_]Entry{
     .{ .sc = ext | 0x53, .key = .delete },
     .{ .sc = ext | 0x5B, .key = .meta_left },
     .{ .sc = ext | 0x5C, .key = .meta_right },
+    .{ .sc = ext | 0x5D, .key = .context_menu }, // VK_APPS
 };
 
 const lookup: [512]?Key = blk: {
