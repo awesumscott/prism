@@ -69,7 +69,11 @@ pub const PRISM_ABI_MAJOR: u32 = 4; // 01M28J533: `prism_tableview_new` gains a 
 // rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
 // `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
-pub const PRISM_ABI_MINOR: u32 = 8; // major 4, minor 8 (review of 01M8XMBKG): `prism_tree_set_context_synthesis(t, on)`,
+pub const PRISM_ABI_MINOR: u32 = 9; // major 4, minor 9 (01M8Y1HC6): a BEHAVIOR change, no new symbol -- `prism_tree_key` routes an
+// arrow through `FocusRing.handleArrow` (the control's `on_key` is the claim, a text caret keeps its edge, else the
+// ring moves; consumed 1 for each) and `prism_tree_run` passes `raw_arrows` to the loop ("an arrow never moves focus")
+// instead of a hook that offered the arrow to the control (c-abi.md §9; rendering-projections.md "Arrow keys").
+// (previous: major 4, minor 8 (review of 01M8XMBKG): `prism_tree_set_context_synthesis(t, on)`,
 // additive (c-abi.md §9h) -- the switch for the router's context synthesis, so a host that reports kind 5 and
 // forwards the secondary button makes one request per gesture. One new symbol, nothing existing touched.
 // (previous: major 4, minor 7 (01M8XMBKFP): the context request, additive (c-abi.md §9h) --
@@ -899,27 +903,6 @@ fn tickTrampoline(ctx: ?*anyopaque, _: prism.Tick) void {
     cb(tree.run_tick_user);
 }
 
-/// `terminal.RunOptions.on_key` hook installed by `prism_tree_run` for EVERY run (a cheap no-op unless
-/// `raw_arrows` is set): when the C caller asked for raw arrow routing (`PrismRunOptions.raw_arrows`),
-/// an arrow key goes to the currently-focused control's `on_key` directly instead of the terminal loop's
-/// default arrow→focus-move mapping (prism_c.h item 16 — the hosted terminal arm has no `raw_arrows`
-/// field of its own, so this rides the existing host-first key hook instead).
-fn rawArrowsOnKey(ctx: ?*anyopaque, key: u21) bool {
-    const tree: *Tree = @ptrCast(@alignCast(ctx.?));
-    if (!tree.raw_arrows) return false;
-    const et = prism.enix_term;
-    if (key == et.Key.up or key == et.Key.down or key == et.Key.left or key == et.Key.right) {
-        for (tree.focus_items) |c| {
-            if (c.focused) {
-                if (c.on_key) |h| return h(c, key);
-                return true; // no handler on the focused control ⇒ still suppress the default move
-            }
-        }
-        return true; // no focused control ⇒ still suppress the default move
-    }
-    return false;
-}
-
 // ── the C-layer Signal record (c-abi.md §6) ────────────────────────────────────────────────────────
 // The measured instantiation set (census 2026-09-05): str / u8 / u32 / f32. `bool` and `i32` were
 // dropped — no control in `src/controls` binds either. The u32 kind's Zig-side value type is `usize`
@@ -1009,7 +992,7 @@ pub const Tree = struct {
     /// `prism_tree_request_quit`'s flag, polled by the terminal loop each iteration and by the native
     /// arm's wrapped tick (run_app.zig).
     quit_requested: bool = false,
-    /// `PrismRunOptions.raw_arrows`, read by `rawArrowsOnKey`.
+    /// `PrismRunOptions.raw_arrows`, passed to `RunOptions.raw_arrows` by `prism_tree_run`.
     raw_arrows: bool = false,
     run_on_tick: ?PrismTickFn = null,
     run_tick_user: ?*anyopaque = null,
@@ -1644,6 +1627,14 @@ pub export fn prism_tree_key(t: ?*PrismTree, key: u32, out_consumed: ?*u8) callc
     // generation, so no bookkeeping is needed here.
     if (tree.overlay.routeKey(k)) |consumed| {
         out.* = @intFromBool(consumed);
+        return PRISM_OK;
+    }
+    // An arrow is the focused control's first, then the ring's (`FocusRing.handleArrow`): a claimed arrow, a
+    // text caret's edge and a ring move all answer 1; 0 only on an empty ring. `raw_arrows` is a RUN option
+    // (an arrow never moves focus): this headless call has no such mode and always applies the rule.
+    const is_arrow = k == prism.KeySentinel.up or k == prism.KeySentinel.down or k == prism.KeySentinel.left or k == prism.KeySentinel.right;
+    if (is_arrow) {
+        out.* = @intFromBool(tree.ring.handleArrow(k));
         return PRISM_OK;
     }
     // `KeySentinel.context` (0xF00E, the Menu key / Shift+F10): the ring first, as `routeLoopKey` does; declined,
@@ -2334,8 +2325,7 @@ pub export fn prism_tree_run(t: ?*PrismTree, root: ?*PrismControl, opts_ptr: ?*c
         .overlay = &tree.overlay,
         .on_tick = if (opts.on_tick != null) tickTrampoline else null,
         .tick_ctx = tree,
-        .on_key = rawArrowsOnKey,
-        .key_ctx = tree,
+        .raw_arrows = tree.raw_arrows, // an arrow never moves focus (terminal.RunOptions.raw_arrows)
         .quit_requested = &tree.quit_requested,
     }) catch |err| {
         // BUG-4 (cabi review 01M1SQ5S3P): every backend error used to collapse to PRISM_ERR_IO. A

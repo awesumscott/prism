@@ -185,6 +185,10 @@ public sealed class PrismTree : IDisposable
         }
     }
 
+    /// <summary>Route one translated key (c-abi.md §9). An arrow goes to the focused control first and what
+    /// it answers is the claim; a declined arrow is kept by a text control, else it moves focus. True for each
+    /// of those, false only on an empty ring (ABI 4.9; before it an arrow nobody took answered false and never
+    /// moved focus).</summary>
     public unsafe bool SendKey(uint key)
     {
         CheckThread(); // R1: disposal is checked INSIDE CheckThread now (01M1TAHM6C) -- no separate call needed
