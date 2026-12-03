@@ -151,9 +151,9 @@ DOM focus follows it.**
 No ARIA equivalent, and dropped: `hovered`; the `keys` bit of a layer beyond where focus sits; a tombstone's
 sealed-ness beyond `aria-disabled`.
 
-**Slider value text** `[designed; stream and page mapping built (steps 3-4), listener and `ax-values` built (steps 5-6); UIA probe and main run built (steps 1, 7)]` (tracker 01M8XV7SS). The page writes a Slider as a native range
-scaled 0..1000 with an `aria-valuetext` of "n%" it makes up from the normalized value, and `ax-values` saw both
-engines report the raw number.
+**Slider value text** `[built]` (tracker 01M8XV7SS). The page used to write a Slider as a native range
+scaled 0..1000 with an `aria-valuetext` of "n%" made up from the normalized value, and `ax-values` saw both
+engines report the raw number. It now writes the control's own units.
 
 *What was seen is the instruments.* Chromium serializes a range input's value and its `aria-valuetext` as two
 attributes (`kValue`, `kAriaValueText`); every platform mapping prefers the text for a range control
@@ -163,7 +163,7 @@ still had one attribute holding the text, which is why older write-ups show CDP 
 it on the implicit slider role since 63 (`LocalAccessible::Value` tries the attribute first), and Playwright's
 `ariaSnapshot` is not Firefox's tree. WebKit returns it as the value description of any range control, and iOS
 speaks that in place of the number. So on a native range the text is spoken, by source in all three engines; it
-was measured by build step 1 (`Prism.UiaCheck --probe` on `examples/web/range-probe.html`, Edge 158.0.4370.45 on Windows): UIA `Value` reads "low" for a range with `aria-valuetext="low"`, "3" for one without the attribute, and "low" for a `div role=slider` with it, `RangeValue` 3 for each, so Edge's UIA provider speaks the text where there is one, as the source says. Firefox is not installed on that machine and was not run.
+was measured (`Prism.UiaCheck --probe` on `examples/web/range-probe.html`, Edge 158.0.4370.45 on Windows): UIA `Value` reads "low" for a range with `aria-valuetext="low"`, "3" for one without the attribute, and "low" for a `div role=slider` with it, `RangeValue` 3 for each, so Edge's UIA provider speaks the text where there is one, as the source says. Firefox is not installed on that machine and was not run.
 ([`ax_node.cc`](https://github.com/chromium/chromium/blob/158.0.8127.0/ui/accessibility/ax_node.cc),
 [`ax_platform_node_win.cc`](https://github.com/chromium/chromium/blob/158.0.8127.0/ui/accessibility/platform/ax_platform_node_win.cc),
 [`inspector_type_builder_helper.cc`](https://github.com/chromium/chromium/blob/158.0.8127.0/third_party/blink/renderer/modules/accessibility/inspector_type_builder_helper.cc),
@@ -193,11 +193,11 @@ was measured by build step 1 (`Prism.UiaCheck --probe` on `examples/web/range-pr
 - **The text is always written** on a Slider (the typed value's text when there is one, else the number): without
   it TalkBack speaks a percentage of the range and iOS two decimals, and the readers disagree.
 
-*Expected, for `web_demo`'s "level" (0..100, step 5) at 80.* From source unless marked.
+*For `web_demo`'s "level" (0..100, step 5) at 80.* From source unless marked.
 
 | reader | spoken value | adjust |
 |---|---|---|
-| Windows UIA client in Edge (measured by the proof below) | `Value` "80", `RangeValue` 80 of 0..100 | `SetValue` as now |
+| Windows UIA client in Edge (measured by the proofs below) | `Value` "80", `RangeValue` 80 of 0..100 | `SetValue` as now |
 | NVDA, JAWS with Chrome or Edge (`accValue`) | "80" | arrow keys, the key path |
 | Narrator with Edge | "80" by either pattern | arrow keys |
 | NVDA with Firefox | "80" | arrow keys |
@@ -208,14 +208,14 @@ was measured by build step 1 (`Prism.UiaCheck --probe` on `examples/web/range-pr
 
 A scroll bar has no units of its own: it is 0..100 with the text "n%".
 
-*The stream, version 3.* `has_num` becomes `num_kind`: 0 none; 1 a fraction, `num` in 0..1 (scroll bar, progress
+*The stream, version 3* (`mirror_sink.zig`, `MIRROR_VERSION` in `prism_web.js`). `has_num` is `num_kind`: 0 none; 1 a fraction, `num` in 0..1 (scroll bar, progress
 bar); 2 ranged, `num` in the control's units (Slider, NumericUpDown). Three `f32` follow `num` in every `open`:
 `min`, `max`, `step`, zero unless ranged. `NativeWidget` carries them for both ranged kinds (`range_min`, `range_max`,
-`range_step`, renamed from `nud_*`; the Slider and NumericUpDown fill them) with `range_value`, the value
+`range_step`, formerly `nud_*`; the Slider and NumericUpDown fill them) with `range_value`, the value
 in those units; `value` stays normalized for a Slider, which the Win32 trackbar and agents read. A page built for
-version 2 reads nothing from a version 3 stream. The module ABI does not change.
+version 2 reads nothing from a version 3 stream, and the reverse. The module ABI does not change.
 
-*The page.* Numbers from the stream are `f32`; each is written as its shortest seven-digit decimal.
+*The page* (`rangeAttrs`). Numbers from the stream are `f32`; each is written as a seven-digit decimal.
 - Slider: `min` and `max` are the control's. `step` is a display grid, a hundredth of the control's step (never
   finer than a hundred-thousandth of the range; a thousandth of the range when the control's step is not
   positive): a pointer drag leaves the Slider between its steps, and a range input rounds its value to its grid, so
@@ -225,29 +225,29 @@ version 2 reads nothing from a version 3 stream. The module ABI does not change.
   is the typed value's text, else that same number.
 - Scroll bar: 0..100, step 1, the value the rounded percentage under the same end rule, text "n%".
 - Spin button: gains `aria-valuemin` and `aria-valuemax`.
-- The `input` listener compares against the element's own `min` and `max` where it has 0 and 1000. One change is
+- The `input` listener compares against the element's own `min` and `max`. One change is
   still one key: the control's key path owns the step.
-- The role mapping row is unchanged.
+- The role mapping row is unchanged: `slider` and `scrollbar` are a native range.
 
 *Proofs.*
 - Engine premise (`Prism.UiaCheck --probe`, a fixture page `examples/web/range-probe.html`: a range of 0..10 at 3
   with `aria-valuetext="low"`, one without the attribute, a `div role=slider` with it): UIA `Value` reads "low",
   "3" and "low", `RangeValue` 3 each. Sabotage: drop the attribute from the fixture. Run against Firefox too when it
-  is installed, reported and not required. This is the measurement the design did not have.
+  is installed, reported and not required (not installed on the Windows side; not run). Built: 9 ok, 0 failed.
 - Host: a `Slider.init(0, 10, 1, 5)` opens with `num_kind` 2, `num` 5, 0, 10, 1; a scroll bar with `num_kind` 1
-  and zeros; the header says 3. Sabotage: emit the normalized value.
+  and zeros; the header says 3. Built. Sabotage: emit the normalized value.
 - Harness, the mapping as a pure function: 0..100 step 5 at 64.93506 gives value and text "64.95" on step "0.05";
   at 99.99 gives "99.95"; a step of 0 gives a thousandth of the range; 0..1 step 0.05 at 0.4 gives "0.4".
-  Sabotage: drop the end rule; write the unrounded number as the text.
+  Built. Sabotage: drop the end rule; write the unrounded number as the text.
 - Harness (fake DOM, both wasm tags): the demo's range has `min` 0, `max` 100; an `input` at 100 from 0 is End
-  (module 100), at 0 is Home, at one grid above is one step (5). Sabotage: compare against 1000.
+  (module 100), at 0 is Home, at one grid above is one step (5). Built. Sabotage: compare against 1000.
 - Browser (`ax-values`): Chromium's tree gives the slider `valuemin` 0, `valuemax` 100 and a value equal to the
   status line's; in both engines the element's `value`, its `aria-valuetext` and the status line agree after a
-  pointer click at 65% and three arrows. Sabotage: the 0..1000 scale; the unrounded text. The mismatch note goes:
+  pointer click at 65% and three arrows. Sabotage: the 0..1000 scale; the unrounded text. Built; the mismatch note is gone:
   the DevTools `valuetext` and the ARIA snapshot are not asserted as text.
 - Windows UIA (`Prism.UiaCheck`): `RangeValue` is 0..100 and equals the status line's number; `Value` equals that
   number as text; `SetValue(100)` and `SetValue(0)` read back exactly, another value is one step. Sabotage: a
-  `max` of 1000; `aria-valuetext` "n%" (the old text) fails `Value`.
+  `max` of 1000; `aria-valuetext` "n%" (the old text) fails `Value`. Built: 20 ok, 0 failed.
 - Hands-on, seen or not seen: each row of the table above that is not the UIA client, and that no reader speaks
   the value twice.
 
@@ -322,7 +322,7 @@ through `activate_at` (a TreeView row) offers no verb, so a reader operates it b
 - Windows UI Automation (`bindings/csharp/win-uia-check.sh`, program `Prism.UiaCheck`; orchestrator-run, needs
   Windows with Edge and an unlocked desktop, run through WSL interop): headed Edge on `web_demo`, a UIA client reads
   the tree the way a screen reader does. `InvokePattern.Invoke` on the Pause button toggles the module's pause, twice;
-  the Slider's `RangeValuePattern` reads 0..1000, `SetValue(1000)` and `SetValue(0)` reach the module as End and Home
+  the Slider's `RangeValuePattern` reads 0..100 (the status line's number; `Value` is that number as text), `SetValue(100)` and `SetValue(0)` reach the module as End and Home
   and read back exactly, any other value is one step toward it; the table is a `GridPattern` of three rows whose
   `SelectionItemPattern.IsSelected` reads the module's selected row. **Answer to the first fallback: a `click` does reach
   a `pointer-events: none` element when it comes from the platform accessibility API** (Edge's UIA `Invoke` runs the
