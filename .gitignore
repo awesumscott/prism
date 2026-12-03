@@ -5,3 +5,5 @@ zig-out-pack/
 zig-pkg/
 zig-out/
 .session-rag.json
+# Python bytecode (tools/nvda/prismdrive.py is copied into NVDA as source; a compiled copy is never wanted here).
+__pycache__/
