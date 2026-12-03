@@ -203,6 +203,30 @@ public class PixelSeamTests
     // Still headless, and the blit is still the unobserved last mile: nothing below opens a window
     // either, so a real host's WM_MOUSEMOVE coordinates reaching PointerMove is reasoned, not seen.
 
+    /// <summary>Hover over Alpha, repaint, and report whether any pixel changed, at <paramref name="hoverMix"/>.</summary>
+    private static bool HoverRepaintDiffers(byte hoverMix)
+    {
+        var (tree, alpha, _) = BuildPixelTree();
+        using (tree)
+        {
+            tree.LayoutPixels(240, 160, new PixelOptions { Metrics = new PixelMetrics { HoverMix = hoverMix } });
+            uint[] before = tree.Pixels().AsSpan().ToArray();
+            var ra = alpha.Rect;
+            tree.PointerMove((ushort)(ra.X + ra.Width / 2), (ushort)(ra.Y + ra.Height / 2), out bool changed);
+            Assert.True(changed);
+            Assert.True(tree.FramePixels());
+            return !tree.Pixels().AsSpan().SequenceEqual(before);
+        }
+    }
+
+    [Fact]
+    public void PixelMetrics_HoverMix_reaches_the_paint_nonzero_tints_a_hovered_Button_and_0_repaints_the_same_pixels()
+    {
+        Assert.Equal((byte)64, new PixelMetrics().HoverMix);
+        Assert.True(HoverRepaintDiffers(64));
+        Assert.False(HoverRepaintDiffers(0));
+    }
+
     [Fact]
     public void Pointer_move_reports_a_transition_only_when_the_hovered_control_changes()
     {

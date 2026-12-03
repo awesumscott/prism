@@ -160,8 +160,10 @@ typedef struct prism_pixel_options {
     uint16_t scrollbar_thick;  /* scrollbar track width/height */
     uint8_t  bevel_depth;      /* a MODE (0 = solid edge, 1 = gradient), not a length -- never rescaled */
     uint8_t  hover_mix;        /* how far a hovered Button/Checkbox/RadioButton face mixes toward the `hover` role,
-                                  over 255; 0 = no hover face. Took the first pad byte (size unchanged; a zeroed
-                                  older caller gets 0 = the face it always had). The presets use 64. */
+                                  over 255; 0 = no hover face. Took the first pad byte at ABI minor 7 (size
+                                  unchanged; a zeroed older caller gets 0 = the face it always had, and an older
+                                  library ignores the byte, so a caller that needs the face checks the minor). The
+                                  presets use 64. */
     uint8_t  _pad2[2];
 } PrismPixelOptions;
 /* PrismPixelOptions.colors' index order -- core/theme.zig's ColorToken, which PixelTheme.color switches
@@ -297,7 +299,9 @@ uint32_t prism_abi_version(void);
                                 with prism_row_context_fn and PRISM_ROW_NONE (c-abi.md §9h). One new symbol; and two
                                 existing inputs became valid with no symbol of their own: prism_tree_pointer_event
                                 kind PRISM_POINTER_KIND_CONTEXT (5) and prism_tree_key's key 0xF00E (the Menu key and
-                                Shift+F10; enum prism_key's PRISM_KEYCODE_CONTEXT_MENU is the key-edge form). An ABI-4.6 caller links and runs unchanged.
+                                Shift+F10; enum prism_key's PRISM_KEYCODE_CONTEXT_MENU is the key-edge form). Also new at this minor
+                                with no symbol: PrismPixelOptions.hover_mix (01M8QEP4J), the first former _pad2
+                                byte, read with PRISM_PIXEL_OPT_METRICS. An ABI-4.6 caller links and runs unchanged.
                                 (6, 01M8X8EN5) the OS clipboard -- prism_clipboard_set_text(text, len),
                                 process-wide, valid while a loop runs (c-abi.md §9g). One new symbol, nothing existing
                                 touched, so an ABI-4.5 caller links and runs unchanged.

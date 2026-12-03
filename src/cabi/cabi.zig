@@ -75,7 +75,8 @@ pub const PRISM_ABI_MINOR: u32 = 8; // major 4, minor 8 (review of 01M8XMBKG): `
 // (previous: major 4, minor 7 (01M8XMBKFP): the context request, additive (c-abi.md §9h) --
 // `prism_tableview_on_context(c, fn)` with `prism_row_context_fn` and `PRISM_ROW_NONE`; and two existing inputs became
 // valid with no symbol of their own: `prism_tree_pointer_event` kind 5 (`context`, 01M8XMBKD) and key 0xF00E
-// (`Key.context_menu`, 01M8XMBKDK / 6f8c77c) through `prism_tree_key`.
+// (`Key.context_menu`, 01M8XMBKDK / 6f8c77c) through `prism_tree_key`. Also at this minor, with no symbol:
+// `PrismPixelOptions.hover_mix` (01M8QEP4J) in the first former `_pad2` byte; an older library ignores it.
 // (previous: major 4, minor 6 (01M8X8EN5): the OS clipboard, additive (c-abi.md §9g) --
 // `prism_clipboard_set_text(text, len)`: one new symbol, nothing existing touched.
 // (previous: major 4, minor 5 (01M8SDEFG): word wrap, additive (c-abi.md §9f) --
@@ -327,7 +328,8 @@ pub const PrismPixelOptions = extern struct {
     bevel_depth: u8 = 0,
     /// How far a hovered Button/Checkbox/RadioButton face mixes toward the `hover` role, over 255
     /// (`PixelMetrics.hover_mix`); 0 = no hover face. Takes the first `_pad2` byte, so the layout and size
-    /// are unchanged and a caller built before it existed (zeroed there) gets 0 = the face it always had.
+    /// are unchanged and a caller built before it existed (zeroed there) gets 0 = the face it always had. New at
+    /// ABI minor 7: an older library ignores the byte, so a caller that needs the face checks the minor.
     /// Only read with PRISM_PIXEL_OPT_METRICS; the presets carry prism's default (64).
     hover_mix: u8 = 0,
     _pad2: [2]u8 = .{ 0, 0 },

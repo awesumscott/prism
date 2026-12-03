@@ -732,7 +732,8 @@ projection (so an agent/AT reader and a C# `SemanticResult` see it), read by `To
 and read by the CELL render of `Button`. The pixel `paint` bodies of `Button` (and so TableView's cell
 buttons), `Checkbox` and `RadioButton` vary on it: the face's lit stop (the indicator fill for the two
 toggles) is mixed toward the theme's `hover` role by `PixelMetrics.hover_mix` (over 255; 64 in the presets;
-`PrismPixelOptions.hover_mix` with `PRISM_PIXEL_OPT_METRICS`, 0 = off), pressed winning over hovered and a
+`PrismPixelOptions.hover_mix` with `PRISM_PIXEL_OPT_METRICS`, 0 = off; the field is the first former `_pad2` byte,
+new at ABI minor 7, which an older library ignores), pressed winning over hovered and a
 disabled control showing none, so a hover transition's repaint (`painted = 1`) now changes pixels for those
 controls. Other pixel bodies (list/tree/table rows, thumbs, text fields, menu rows) still repaint
 identically (01M8QEP4J).
