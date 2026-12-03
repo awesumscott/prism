@@ -520,6 +520,33 @@ test "pumpInput: raw_arrows keeps a declined arrow from moving focus; without it
     try testing.expectEqual(@as(usize, 1), ring.idx);
 }
 
+test "pumpInput: ESC [ B on a focused List selects the next row and leaves focus on the List (01M8Y1HC4)" {
+    const rows = [_][]const u8{ "a", "b", "c" };
+    var fba_buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&fba_buf);
+    var b1 = prism.Button.init("1", &.{});
+    var list = try prism.List.init(fba.allocator(), &rows);
+    var b2 = prism.Button.init("2", &.{});
+    const kids = [_]*prism.Control{ &b1.control, &list.control, &b2.control };
+    var panel = prism.StackPanel.init(&kids);
+    var ring = prism.FocusRing.init(&kids);
+    var router: prism.PointerRouter = .{ .buttonless_motion = false };
+    var st: InputState = .{ .dec = .{} };
+    const h: InputHost = .{ .quit_keys = &.{}, .overlay = null, .hook = null, .ring = &ring, .router = &router, .root = &panel.control, .caps = .{} };
+    const down = bytesPlan("\x1b[B");
+    // Paired positive: the same bytes on a Button move the ring, so "focus stayed" is over a ring that can move.
+    _ = ring.focus(&b1.control);
+    var t0 = ScriptTerm{ .plan = &down };
+    _ = pumpInput(&t0, &st, h);
+    try testing.expect(ring.focused().? == &list.control);
+    // On the List they select the next row and focus stays.
+    list.setSelected(0, false);
+    var t = ScriptTerm{ .plan = &down };
+    _ = pumpInput(&t, &st, h);
+    try testing.expectEqual(@as(?usize, 1), list.selectedIndex());
+    try testing.expect(ring.focused().? == &list.control);
+}
+
 test "pumpInput: Shift-Tab (ESC [ Z) moves focus back through the ring (01M8SVY7H)" {
     var a = prism.Button.init("A", &.{});
     var b = prism.Button.init("B", &.{});

@@ -10,6 +10,8 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-03
 
+- **Arrows 4/8 (`01M8Y1HC4`).** A scripted `pumpInput` test: `ESC [ B` on a focused List selects the next row and
+  focus stays; the `raw_arrows` plumbing and its Button case landed with 5/8.
 - **Arrows 3/8 (`01M8Y1HC3`).** `PixelSession.Config.arrows_to_control` and its `web_core`/`desktop_core` setters
   are deleted: `PixelSession.key` goes through `routeLoopKey`, whose arrow arm is `FocusRing.handleArrow`, so the
   browser and desktop hosts behave as before (their arrow tests pass with only the field removed).
