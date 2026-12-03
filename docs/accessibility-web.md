@@ -198,7 +198,8 @@ was measured (`Prism.UiaCheck --probe` on `examples/web/range-probe.html`, Edge 
 | reader | spoken value | adjust |
 |---|---|---|
 | Windows UIA client in Edge (measured by the proofs below) | `Value` "80", `RangeValue` 80 of 0..100 | `SetValue` as now |
-| NVDA, JAWS with Chrome or Edge (`accValue`) | "80" | arrow keys, the key path |
+| NVDA with Edge (measured: `win-nvda-check.sh`, below) | "80 level slider" | arrow keys, the key path |
+| JAWS with Chrome or Edge (`accValue`) | "80" | arrow keys, the key path |
 | Narrator with Edge | "80" by either pattern | arrow keys |
 | NVDA with Firefox | "80" | arrow keys |
 | VoiceOver with Safari, macOS | "80" (value description) | VO increment: the input changes, one step |
@@ -275,7 +276,7 @@ here. Enix reads `SemanticWire`, unchanged.
 - **Pointer-taking mirror elements with events forwarded to the canvas** (Flutter's arrangement). It puts
   every pointer path through a second layer to serve an activation the `click` listener already serves. It
   is the fallback if a reader is found not to deliver `click` to a `pointer-events: none` element. Windows UIA in Edge
-  does deliver it (the UIA proofs above); NVDA and the mobile readers are still to be seen.
+  does deliver it (the UIA proofs above), and so does NVDA's default action through IAccessible2; the mobile readers are still to be seen.
 - **Automation ids as keys.** Absent on most nodes.
 - **Two focus authorities partitioned**, as §3 does for Win32. There the OS owns real widgets; here every
   element is the tree's own shadow.
@@ -334,8 +335,28 @@ through `activate_at` (a TreeView row) offers no verb, so a reader operates it b
   left a `listitem` (the two grid ones end in an exception after their failed row count, exit 2). The client passes `--force-renderer-accessibility`: launched through interop it did not reliably count
   as an assistive technology to Chromium. A locked Windows session hides the page and Edge exposes no web tree, so the
   program refuses to run then (exit 2).
+- NVDA (`bindings/csharp/win-nvda-check.sh`, plugin `tools/nvda/prismdrive.py`; orchestrator-run, needs Windows with
+  Edge and an unlocked desktop): a portable NVDA 2026.3.2 (downloaded, sha256-pinned, never installed, under
+  `%LOCALAPPDATA%\prism-nvda`) with the "No speech" synthesizer, on headed Edge showing `web_demo`. NVDA follows the
+  foreground and takes keys through a keyboard hook, so nothing here is a key: the plugin, inside NVDA, finds the
+  document by Edge's process, takes its browse-mode tree interceptor and calls the scripts a key calls (quick
+  navigation, activate, `IAccessibleValue::setCurrentValue` for the Slider), and records the speech sequences
+  NVDA hands its synthesizer (`speech.extensions.pre_speech`) while a command runs. **Measured, Edge in the
+  background:** a quick-nav to the Pause button speaks `Pause button`; the Slider speaks `0 level slider` and, after 16
+  one-step sets toward 80 (the mirror moves one step per set), `80 level slider`: own units, no percent sign, and
+  the status line reads `slider: 80`; the table speaks `table with 3 rows and 2 columns row 1 column 1 A-101` and its
+  rows `row 2 column 1 B-202`, `row 3 column 1 C-303`; NVDA's activate (the default action) on Pause toggles the module
+  (`paused: 0`, `1`, `0`, read from the status line in NVDA's buffer). Sabotaged, each red: the button role dropped
+  (Pause and the Slider no longer found as button and slider), the accessible names dropped, the Slider text as
+  "n%" (`0% level slider`), the table a `list`, a row a `listitem`, `act` skipped in the click listener. Findings that
+  shaped it: NVDA puts its in-process code into the browser only when the browser is the foreground window at least once while NVDA runs
+  (Edge takes it when it opens; the check hands it straight back, and all assertions run with Edge in the background); a
+  window the OS covers needs `--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows`
+  or Chromium hides the tab and serves no tree; a minimized window parks its document in a hidden window. Firefox is
+  not installed on this machine, so the NVDA with Firefox row is not checked. NVDA's own log is kept off (it can hold
+  whatever else is on screen) and the work directory is removed at the end.
 - Bench: `frame()` with the mirror on against off, the number in the changelog.
-- Hands-on, each recorded seen or not seen: NVDA with Firefox and Chrome, VoiceOver with Safari, TalkBack
+- Hands-on, each recorded seen or not seen: NVDA with Firefox (NVDA with Edge is the check above), VoiceOver with Safari, TalkBack
   and VoiceOver on a phone exploring by touch; whether transparent elements are announced; whether `click`
   reaches a `pointer-events: none` element through a screen reader other than Windows UIA's Invoke; the range
   input's increment.
