@@ -69,7 +69,10 @@ pub const PRISM_ABI_MAJOR: u32 = 4; // 01M28J533: `prism_tableview_new` gains a 
 // rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
 // `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
-pub const PRISM_ABI_MINOR: u32 = 7; // major 4, minor 7 (01M8XMBKFP): the context request, additive (c-abi.md §9h) --
+pub const PRISM_ABI_MINOR: u32 = 8; // major 4, minor 8 (review of 01M8XMBKG): `prism_tree_set_context_synthesis(t, on)`,
+// additive (c-abi.md §9h) -- the switch for the router's context synthesis, so a host that reports kind 5 and
+// forwards the secondary button makes one request per gesture. One new symbol, nothing existing touched.
+// (previous: major 4, minor 7 (01M8XMBKFP): the context request, additive (c-abi.md §9h) --
 // `prism_tableview_on_context(c, fn)` with `prism_row_context_fn` and `PRISM_ROW_NONE`; and two existing inputs became
 // valid with no symbol of their own: `prism_tree_pointer_event` kind 5 (`context`, 01M8XMBKD) and key 0xF00E
 // (`Key.context_menu`, 01M8XMBKDK / 6f8c77c) through `prism_tree_key`.
@@ -983,6 +986,10 @@ pub const Tree = struct {
     /// The control `hover_handle` was resolved for. A frame that ran a layout pass re-resolves the hover
     /// under a still pointer, so the handle is refreshed whenever the session's hover differs from this.
     hover_ctl: ?*prism.Control = null,
+    /// Whether the session's router makes the context request from the secondary button
+    /// (`PointerRouter.synth_context`), set by `prism_tree_set_context_synthesis` and carried into every
+    /// session `prism_tree_layout_px` creates. Default on: a host that forwards only the buttons gets the request.
+    synth_context: bool = true,
     /// Re-entry guard for `prism_tree_run` (`PRISM_ERR_STATE` on re-entry OR from a callback).
     running: bool = false,
     /// Depth counter incremented around every C callback invocation (the trampolines above);
@@ -1813,6 +1820,7 @@ pub export fn prism_tree_layout_px_opts(
     // Stage the new session BEFORE releasing the old one, so an OOM leaves the tree with the surface the
     // caller already holds a borrow on rather than a freed one (`replaceBuf`'s rule, §3).
     const sess = prism.PixelSession.init(tree.galloc, node.control(), pixelConfigOf(tree, opts, checked)) catch return PRISM_ERR_OOM;
+    sess.router.synth_context = tree.synth_context;
     sess.resize(w, h, opts.dpi) catch {
         sess.deinit();
         return PRISM_ERR_OOM;
@@ -2121,6 +2129,18 @@ pub export fn prism_tree_release_input(t: ?*PrismTree) callconv(.c) i32 {
     defer tree.in_callback -= 1;
     sess.releaseInput();
     syncHover(tree, sess);
+    return PRISM_OK;
+}
+
+/// Whether the pixel seam's router makes the context request from the secondary button (c-abi.md §9h, ABI minor 8):
+/// `on` nonzero (the default) makes one from an unconsumed secondary press released over what it hit; 0 makes none,
+/// for a host that reports its toolkit's own context gesture as `PRISM_POINTER_KIND_CONTEXT` and still forwards the
+/// secondary button's edges, so one gesture is one request. A tree setting: it holds across every later
+/// `prism_tree_layout_px`, and may be set before the first.
+pub export fn prism_tree_set_context_synthesis(t: ?*PrismTree, on: u8) callconv(.c) i32 {
+    const tree = treeOf(t) orelse return PRISM_ERR_NULL;
+    tree.synth_context = on != 0;
+    if (tree.px) |sess| sess.router.synth_context = tree.synth_context;
     return PRISM_OK;
 }
 

@@ -1205,12 +1205,17 @@ Two existing inputs became valid at this minor with no symbol of their own:
   requests. The session's router synthesizes by default: an unconsumed secondary `down` released over what it hit is
   one `context` at the release point. A host that forwards only the buttons sends no kind 5 and gets the request
   from the router. The native Win32 window and the browser host turn synthesis off (their platform reports it);
-  the terminal loop, the C ABI session and the desktop host leave it on. There is no C export for the switch, so
-  a C host that forwards kind 5 sends no secondary button edges for that gesture.
+  the terminal loop and the desktop host leave it on, and a C host chooses (below).
 - Key `0xF00E` through `prism_tree_key` (the translated Menu key and Shift+F10). The ring and the
   focused control's `on_key` see it first; declined, it is a keyboard request (`prism.keyboardContextRequest`)
   from the focused control outward, `hit` null, at the focused control's shown bottom-left, so a table's hook gets
   the cursor row's data row and a point just under that row.
+
+`PRISM_ABI_MINOR` 7 → 8, additive: `prism_tree_set_context_synthesis(t, on)` is that switch. `on` nonzero (the
+default) keeps the router's synthesis; 0 turns it off, for a host that sends kind 5 and still forwards the secondary
+button's edges (a WinForms host has `MouseDown`/`MouseUp` and `ContextMenu` events for one right-click), so one
+gesture is one request. It is a tree setting, held across every later `prism_tree_layout_px` and settable before the
+first, so a host sets it once. `PRISM_ERR_NULL` for a NULL tree. C#: `PrismTree.SetContextSynthesis(bool)`.
 
 C#: `TableView.Context` (`row` an `int?`, null for `PRISM_ROW_NONE`), beside `ContextMenu.Open(x, y)`;
 `Prism.Sample`'s row menu is a "Copy ID" row calling `PrismTree.SetClipboardText` (§9g). Pinned by `cabi_test.zig`

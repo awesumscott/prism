@@ -5173,6 +5173,35 @@ test "TableView context, a secondary press and release is ONE request at the rel
     try testing.expectEqual(@as(u32, 1), RowCtx.last_row); // unsorted: display row 1 is data row 1
 }
 
+test "prism_tree_set_context_synthesis(0): a host sending kind 5 and the secondary button gets ONE request a gesture, across a relayout" {
+    var tree = newTestTree();
+    defer tree.deinit();
+    const t = asTreePtr(&tree);
+    const h = (try tvNew(t, &.{})).?;
+    try testing.expectEqual(PRISM_OK, generated.prism_tableview_on_context(h, RowCtx.cb));
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_tree_set_context_synthesis(null, 0));
+    // Set before the first layout: the session it creates starts with synthesis off.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_context_synthesis(t, 0));
+    const BTN_SECONDARY: u8 = @backingInt(prism.MouseButton.secondary);
+    var flags: u32 = 0;
+    for (0..2) |_| {
+        try testing.expectEqual(PRISM_OK, cabi.prism_tree_layout_px(t, h, 120, 140, PRISM_THEME_NATIVE));
+        // One right-click as a WinForms host reports it: MouseDown, MouseUp, then its ContextMenu event as kind 5.
+        RowCtx.reset();
+        try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_DOWN, BTN_SECONDARY, 0x02, 10, 70, &flags));
+        try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_UP, BTN_SECONDARY, 0, 10, 70, &flags));
+        try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_CONTEXT, BTN_PRIMARY, 0, 10, 70, &flags));
+        try testing.expectEqual(@as(usize, 1), RowCtx.n);
+        try testing.expectEqual(@as(u32, 1), RowCtx.last_row);
+    }
+    // On again, on the live session: the buttons alone make the request.
+    try testing.expectEqual(PRISM_OK, cabi.prism_tree_set_context_synthesis(t, 1));
+    RowCtx.reset();
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_DOWN, BTN_SECONDARY, 0x02, 10, 70, &flags));
+    try testing.expectEqual(PRISM_OK, ctxPointer(t, PK_UP, BTN_SECONDARY, 0, 10, 70, &flags));
+    try testing.expectEqual(@as(usize, 1), RowCtx.n);
+}
+
 test "TableView context, key 0xF00E through prism_tree_key: the cursor's data row at its shown bottom-left" {
     var tree = newTestTree();
     defer tree.deinit();
@@ -5212,5 +5241,5 @@ test "prism_tableview_on_context: NULL handle, wrong kind, and the constants" {
     const other = generated.prism_textblock_new(t, "x", 1).?;
     try testing.expectEqual(cabi.PRISM_ERR_KIND, generated.prism_tableview_on_context(other, RowCtx.cb));
     try testing.expectEqual(@as(u32, 0xFFFF_FFFF), cabi.PRISM_ROW_NONE);
-    try testing.expectEqual(@as(u32, 7), cabi.PRISM_ABI_MINOR);
+    try testing.expect(cabi.PRISM_ABI_MINOR >= 7); // the hook arrived at minor 7
 }

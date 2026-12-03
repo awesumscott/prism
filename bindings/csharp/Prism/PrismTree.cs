@@ -453,6 +453,17 @@ public sealed class PrismTree : IDisposable
         _heldButtons = PrismButtons.None;
     }
 
+    /// <summary>Whether a secondary press released over what it hit makes the context request (c-abi.md §9h, ABI
+    /// 4.8). On by default, for a host that forwards only the buttons. A host that sends its toolkit's own context
+    /// event (WinForms' <c>ContextMenu</c> / WPF's <c>ContextMenuOpening</c>) as <see
+    /// cref="PrismPointerKind.Context"/> and still forwards the right button turns it off, so one right-click is one
+    /// request. Holds across every later LayoutPixels and may be set before the first.</summary>
+    public void SetContextSynthesis(bool on)
+    {
+        CheckThread();
+        PrismException.ThrowIfError(NativeMethods.prism_tree_set_context_synthesis(Handle, on ? (byte)1 : (byte)0));
+    }
+
     // ── overlay layer (01M1TT62Z) — float a control subtree ABOVE the main tree, hit-tested first ──
 
     /// <summary>Push <paramref name="control"/> onto the top of the overlay stack at absolute rect

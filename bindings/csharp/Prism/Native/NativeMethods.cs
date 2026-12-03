@@ -335,6 +335,11 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName)]
     public static partial int prism_tree_release_input(nint t);
 
+    /// <summary>prism_tree_set_context_synthesis (ABI 4.8) — whether the router makes the context request from the
+    /// secondary button (on nonzero, the default) or leaves it to PRISM_POINTER_KIND_CONTEXT (0).</summary>
+    [LibraryImport(LibraryName)]
+    public static partial int prism_tree_set_context_synthesis(nint t, byte on);
+
     /// <summary>prism_image_set_pixels — BORROWS `len` uint32 (0x00RRGGBB, row-major) until the next
     /// set/clear or the tree's destroy. PRISM_ERR_ARG for w or h zero, w * h &gt; len, or misalignment.</summary>
     [LibraryImport(LibraryName)]

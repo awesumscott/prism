@@ -233,6 +233,13 @@ int32_t prism_tree_pointer_wheel(PrismTree* t, int32_t x, int32_t y, int32_t dx,
  * when the window loses a capture it never reported. Idempotent. PRISM_ERR_STATE before
  * prism_tree_layout_px. */
 int32_t prism_tree_release_input(PrismTree* t);
+/* ABI minor 8: whether the router makes the context request from the secondary button. `on` nonzero (the
+ * default) turns an unconsumed secondary press released over what it hit into one request, for a host that
+ * forwards only the buttons; 0 makes none, for a host that sends its toolkit's own context gesture (a
+ * WM_CONTEXTMENU, a DOM contextmenu) as PRISM_POINTER_KIND_CONTEXT and still forwards the secondary button, so
+ * one gesture is one request. A tree setting: it holds across every later prism_tree_layout_px and may be set
+ * before the first. PRISM_ERR_NULL for a NULL tree. */
+int32_t prism_tree_set_context_synthesis(PrismTree* t, uint8_t on);
 
 #ifdef __cplusplus
 }

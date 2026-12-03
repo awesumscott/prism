@@ -846,7 +846,7 @@ reached from a menu row: "Context requests" below.
 
 ## Context requests: the secondary press and the Menu key
 
-`[candidate]` (01M8XBS4N) — all seven steps are built (01M8XMBKD, 01M8XMBKDK, 01M8XMBKE, 01M8XMBKEP, 01M8XMBKF, 01M8XMBKFP, 01M8XMBKG) and gated on a host; it promotes when a right-click and the Menu key each open a TableView row's menu in the terminal, the browser and on a real Windows session (the hands-on list, not yet recorded; the Win32 face is cross-built only). Built as designed apart from these recorded deviations: the Menu key makes one request on Win32 through `VK_APPS` as `Key.context_menu` (item 5); the browser sends the keyboard request from `keydown` and de-duplicates the DOM event (item 6); the C ABI has no export for the router's `synth_context`, so a C host forwarding kind 5 sends no secondary button edges (item 7, `c-abi.md` §9h). Where each item lives: 1 and 2 `core.ContextRequest`, `pointer.zig`; 3 `overlay.zig` `routeLoopKey` and `keyboardContextRequest`, the terminal decoders; 4 `table_view.zig`; 5 `win32_context.zig`; 6 `web_core.zig`, `prism_web.js`, web ABI 6; 7 `cabi.zig`, C# `TableView.Context`, ABI minor 7.
+`[candidate]` (01M8XBS4N) — all seven steps are built (01M8XMBKD, 01M8XMBKDK, 01M8XMBKE, 01M8XMBKEP, 01M8XMBKF, 01M8XMBKFP, 01M8XMBKG) and gated on a host; it promotes when a right-click and the Menu key each open a TableView row's menu in the terminal, the browser and on a real Windows session (the hands-on list, not yet recorded; the Win32 face is cross-built only). Built as designed apart from these recorded deviations: the Menu key makes one request on Win32 through `VK_APPS` as `Key.context_menu` (item 5); the browser sends the keyboard request from `keydown` and de-duplicates the DOM event (item 6); the C ABI's switch for the router's `synth_context` arrived a minor later than the rest of item 7 (`prism_tree_set_context_synthesis`, ABI minor 8, `c-abi.md` §9h). Where each item lives: 1 and 2 `core.ContextRequest`, `pointer.zig`; 3 `overlay.zig` `routeLoopKey` and `keyboardContextRequest`, the terminal decoders; 4 `table_view.zig`; 5 `win32_context.zig`; 6 `web_core.zig`, `prism_web.js`, web ABI 6; 7 `cabi.zig`, C# `TableView.Context` and `PrismTree.SetContextSynthesis`, ABI minors 7 and 8.
 
 **Problem.** No projection tells a control that the user asked for its context menu. `PointerRouter` delivers a
 secondary press only to a per-instance `on_pointer_event`, which a TableView leaves to the program; the native
@@ -948,8 +948,9 @@ calling the program, which opens a menu by pushing it.**
 7. **C ABI and C#.** `prism_tableview_on_context(c, fn)` with
    `prism_row_context_fn(control, row, x, y, user)`: `row` is the data row or `PRISM_ROW_NONE` (`UINT32_MAX`), and
    `x`, `y` go to `prism_contextmenu_open` as they are. `PRISM_POINTER_KIND_CONTEXT` is generated for a host that
-   forwards its toolkit's context event instead of the secondary button; a host that forwards the button sends
-   nothing more. `prism_tree_key` carries `0xF00E`. Minor 7, additive. C#: `TableView.Context`
+   forwards its toolkit's context event; a host that forwards the button sends nothing more, and one that
+   forwards both turns synthesis off with `prism_tree_set_context_synthesis(t, 0)` (minor 8). `prism_tree_key`
+   carries `0xF00E`. Minor 7, additive. C#: `TableView.Context`
    (`row` an `int?`), beside `ContextMenu.Open(x, y)`.
 
 8. **With the clipboard.** "Copy ID" is a menu row whose action calls `prism.clipboard.setText` with the row the

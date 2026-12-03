@@ -288,7 +288,12 @@ uint32_t prism_abi_version(void);
                                 depth) -- and TreeView's depth parse tightened to the strict §3a rule (a
                                 behavior change a caller could observe): one bump, both changes (01M28J4MT,
                                 01M28K41M). */
-#define PRISM_ABI_MINOR 7u  /* major 4: (7, this bump, 01M8XMBKFP) the context request -- prism_tableview_on_context(c, fn)
+#define PRISM_ABI_MINOR 8u  /* major 4: (8, this bump) prism_tree_set_context_synthesis(t, on) -- whether the
+                                pixel seam's router makes the context request from the secondary button (c-abi.md
+                                §9h), so a host that sends PRISM_POINTER_KIND_CONTEXT and the secondary button's
+                                edges makes one request per gesture. One new symbol, nothing existing touched, so an
+                                ABI-4.7 caller links and runs unchanged.
+                                (7, 01M8XMBKFP) the context request -- prism_tableview_on_context(c, fn)
                                 with prism_row_context_fn and PRISM_ROW_NONE (c-abi.md §9h). One new symbol; and two
                                 existing inputs became valid with no symbol of their own: prism_tree_pointer_event
                                 kind PRISM_POINTER_KIND_CONTEXT (5) and prism_tree_key's key 0xF00E (the Menu key and

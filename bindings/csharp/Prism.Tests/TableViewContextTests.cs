@@ -40,6 +40,31 @@ public class TableViewContextTests
     }
 
     [Fact]
+    public void SetContextSynthesis_false_makes_a_right_click_forwarded_with_its_Context_event_one_request()
+    {
+        using var tree = new PrismTree();
+        var table = NewTable(tree);
+        var rows = new List<int?>();
+        table.Context += (_, row, _, _) => rows.Add(row);
+
+        // Default: the router makes the request from the right button alone.
+        tree.LayoutPixels(120, 140, PrismTheme.Native);
+        tree.PointerEvent(PrismPointerKind.Down, 10, 70, PrismPointerButton.Secondary);
+        tree.PointerEvent(PrismPointerKind.Up, 10, 70, PrismPointerButton.Secondary);
+        Assert.Equal(new int?[] { 1 }, rows);
+
+        // A host that also forwards its toolkit's ContextMenu event: off, so one right-click is one request,
+        // and it holds across a relayout.
+        tree.SetContextSynthesis(false);
+        tree.LayoutPixels(120, 140, PrismTheme.Native);
+        rows.Clear();
+        tree.PointerEvent(PrismPointerKind.Down, 10, 70, PrismPointerButton.Secondary);
+        tree.PointerEvent(PrismPointerKind.Up, 10, 70, PrismPointerButton.Secondary);
+        tree.PointerEvent(PrismPointerKind.Context, 10, 70);
+        Assert.Equal(new int?[] { 1 }, rows);
+    }
+
+    [Fact]
     public void Context_from_the_Menu_key_reports_the_cursor_row_and_a_removed_handler_stops_taking_requests()
     {
         using var tree = new PrismTree();
