@@ -41,7 +41,8 @@ pub fn encodeCluster(bytes: []const u8) u8 {
     if (bytes.len == 0) return '?';
     const n = std.unicode.utf8ByteSequenceLength(bytes[0]) catch return '?';
     if (n > bytes.len) return '?';
-    const cp = std.unicode.utf8Decode(bytes[0..n]) catch return '?';
+    var it = (std.unicode.Utf8View.init(bytes[0..n]) catch return '?').iterator();
+    const cp = it.nextCodepoint() orelse return '?';
     return encode(cp);
 }
 
@@ -64,4 +65,11 @@ test "cp437: encodeCluster decodes the cluster's first code point" {
     try testing.expectEqual(@as(u8, 0xC4), encodeCluster("─"));
     try testing.expectEqual(@as(u8, 'x'), encodeCluster("x"));
     try testing.expectEqual(@as(u8, '?'), encodeCluster("")); // empty (e.g. a continuation cell)
+}
+
+test "cp437: encodeCluster maps an invalid UTF-8 sequence to '?' (an overlong 'A' is not 'A')" {
+    try testing.expectEqual(@as(u8, '?'), encodeCluster("\xc1\x81")); // overlong U+0041
+    try testing.expectEqual(@as(u8, '?'), encodeCluster("\xc3\x28")); // bad continuation
+    try testing.expectEqual(@as(u8, '?'), encodeCluster("\xed\xa0\x80")); // surrogate half
+    try testing.expectEqual(@as(u8, '?'), encodeCluster("\xe6\x97")); // cut short
 }

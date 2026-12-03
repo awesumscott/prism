@@ -182,7 +182,7 @@ pub const GlyphAtlas = struct {
         while (i < str.len) {
             const seq_len = std.unicode.utf8ByteSequenceLength(str[i]) catch 1;
             const end = @min(i + seq_len, str.len);
-            const cp = std.unicode.utf8Decode(str[i..end]) catch '?';
+            const cp = fb.decodeSeq(str[i..end]) orelse '?';
             if (prev_cp) |pc| total += self.kernAdjust(pc, cp);
             const entry = self.lookup(cp);
             total += entry.advance;
@@ -683,7 +683,7 @@ pub fn drawTextPixelAtlas(
         if (pen_x >= clip_x1) break;
         const seq_len = std.unicode.utf8ByteSequenceLength(str[i]) catch 1;
         const end = @min(i + seq_len, str.len);
-        const cp = std.unicode.utf8Decode(str[i..end]) catch '?';
+        const cp = fb.decodeSeq(str[i..end]) orelse '?';
         // Apply the baked kern adjustment BEFORE placing this glyph (0 for un-kerned atlases → the
         // pen lands identically to the pure-advance path). A negative kern can pull the pen back, but
         // never before the run's start `x` (saturating subtract keeps it in-bounds).
@@ -848,6 +848,15 @@ test "GlyphAtlas.measureText: unknown codepoint falls back to fallback advance" 
     try testing.expectEqual(@as(u16, 6), atlas.measureText("Z"));
     // Space: advance = space_advance = 4.
     try testing.expectEqual(@as(u16, 4), atlas.measureText(" "));
+}
+
+test "GlyphAtlas.measureText: an invalid sequence measures as '?', not as its decoded value" {
+    const atlas = &test_atlas;
+    // "\xc1\x81" is an overlong 'A' (advance 7): a lax decoder would measure 7; the strict one gives '?'.
+    try testing.expect(atlas.measureText("?") != atlas.measureText("A"));
+    try testing.expectEqual(atlas.measureText("?"), atlas.measureText("\xc1\x81"));
+    // The cut-short tail is one '?' too, after the valid 'i'.
+    try testing.expectEqual(atlas.measureText("i?"), atlas.measureText("i\xe6\x97"));
 }
 
 test "GlyphAtlas.measureText: empty string measures zero" {

@@ -158,7 +158,8 @@ pub const GraphemeIterator = struct {
         const b = self.text[at];
         const seq_len = std.unicode.utf8ByteSequenceLength(b) catch return .{ .cp = 0xFFFD, .len = 1 };
         if (at + seq_len > self.text.len) return .{ .cp = 0xFFFD, .len = 1 };
-        const cp = std.unicode.utf8Decode(self.text[at..][0..seq_len]) catch return .{ .cp = 0xFFFD, .len = 1 };
+        var it = (std.unicode.Utf8View.init(self.text[at..][0..seq_len]) catch return .{ .cp = 0xFFFD, .len = 1 }).iterator();
+        const cp = it.nextCodepoint() orelse return .{ .cp = 0xFFFD, .len = 1 };
         return .{ .cp = cp, .len = @intCast(seq_len) };
     }
 
@@ -1643,4 +1644,14 @@ test "UAX29 GB9c: consonant + virama alone (no following consonant) = one cluste
     const c = it.next().?;
     try testing.expectEqual(text.len, c.bytes.len);
     try testing.expect(it.next() == null);
+}
+
+test "GraphemeIterator: an overlong or malformed sequence is one byte per cluster, not its decoded value" {
+    var it = GraphemeIterator.init("\xc1\x81"); // overlong U+0041
+    try testing.expectEqual(@as(usize, 1), it.next().?.bytes.len);
+    try testing.expectEqual(@as(usize, 1), it.next().?.bytes.len); // the 0x81 byte: not a start byte
+    try testing.expect(it.next() == null);
+
+    var it2 = GraphemeIterator.init("\xed\xa0\x80"); // surrogate half
+    try testing.expectEqual(@as(usize, 1), it2.next().?.bytes.len);
 }

@@ -68,11 +68,18 @@ pub const default_palette = [8]u32{
     0x000000, 0xAA0000, 0x00AA00, 0xAA5500, 0x0000AA, 0xAA00AA, 0x00AAAA, 0xAAAAAA,
 };
 
+/// The code point of one complete UTF-8 sequence `seq` (non-empty); null if it is not exactly one valid
+/// code point (bad continuation, overlong, surrogate, too large, or a sequence cut short).
+pub fn decodeSeq(seq: []const u8) ?u21 {
+    var it = (std.unicode.Utf8View.init(seq) catch return null).iterator();
+    return it.nextCodepoint();
+}
+
 fn firstCp(bytes: []const u8) u21 {
     if (bytes.len == 0) return ' ';
     const n = std.unicode.utf8ByteSequenceLength(bytes[0]) catch return '?';
     if (n > bytes.len) return '?';
-    return std.unicode.utf8Decode(bytes[0..n]) catch '?';
+    return decodeSeq(bytes[0..n]) orelse '?';
 }
 
 /// Blit `surface` into `fb` using `font` and `palette`. Each cell becomes a `cell_w × cell_h` block at
@@ -565,6 +572,15 @@ test "present at scale 2: a glyph with INTERIOR structure replicates horizontall
             try testing.expectEqual(p1[(y / 2) * 8 + (x / 2)], p2[y * 16 + x]);
         }
     }
+}
+
+test "firstCp / decodeSeq: invalid UTF-8 is '?' (an overlong 'A' is not 'A')" {
+    try testing.expectEqual(@as(u21, '?'), firstCp("\xc1\x81"));
+    try testing.expectEqual(@as(u21, '?'), firstCp("\xed\xa0\x80"));
+    try testing.expectEqual(@as(u21, '?'), firstCp("\xe6\x97")); // cut short
+    try testing.expectEqual(@as(u21, 0x65E5), firstCp("日"));
+    try testing.expect(decodeSeq("\xc3\x28") == null);
+    try testing.expectEqual(@as(?u21, 'A'), decodeSeq("A"));
 }
 
 test "present: blits a cell's glyph into the framebuffer with fg/bg colours" {
