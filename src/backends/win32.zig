@@ -47,7 +47,7 @@ const edit_plan = @import("win32_edit.zig"); // native EDIT typing readback: ech
 const tree_plan = @import("win32_tree.zig"); // native TreeView expand routing, rebuild expansion/selection, echo suppression
 
 comptime {
-    if (builtin.os.tag != .windows) @compileError("prism_win32 is Windows-only (build it for a -windows target)");
+    if (builtin.target.os.tag != .windows) @compileError("prism_win32 is Windows-only (build it for a -windows target)");
 }
 
 // ── Win32 types (opaque handles + the int aliases; raw, to avoid std.os.windows churn) ──────────────
@@ -728,7 +728,7 @@ const PAINTSTRUCT = extern struct {
     rcPaint: RECT = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 },
     fRestore: BOOL = 0,
     fIncUpdate: BOOL = 0,
-    rgbReserved: [32]u8 = [_]u8{0} ** 32,
+    rgbReserved: [32]u8 = @splat(0),
 };
 extern "gdi32" fn CreateSolidBrush(DWORD) callconv(.winapi) HBRUSH;
 extern "gdi32" fn DeleteObject(HGDIOBJ) callconv(.winapi) BOOL;
@@ -873,7 +873,7 @@ const TBBUTTON = extern struct {
     idCommand: i32, // the WM_COMMAND id fired when the button is clicked
     fsState: u8 = TBSTATE_ENABLED, // button state (TBSTATE_ENABLED = clickable)
     fsStyle: u8 = BTNS_BUTTON, // button style (BTNS_BUTTON = push)
-    bReserved: [6]u8 = .{0} ** 6, // alignment padding — 6 bytes on x64 to align dwData to 8
+    bReserved: [6]u8 = @splat(0), // alignment padding — 6 bytes on x64 to align dwData to 8
     dwData: usize = 0, // app-defined data (unused here)
     iString: isize = -1, // string index / pointer (-1 = no text label via imagelist strings)
 };
@@ -1558,7 +1558,7 @@ const MenuLevel = struct { hmenu: HMENU, cm: *prism.ContextMenu };
 /// procedure DURING the blocking call — the reconcile has no other way to reach them.
 const OsMenuSession = struct {
     root: *prism.ContextMenu,
-    id_map: [MAX_CM_ITEMS]?IdEntry = [_]?IdEntry{null} ** MAX_CM_ITEMS,
+    id_map: [MAX_CM_ITEMS]?IdEntry = @splat(null),
     next_id: u16 = 1,
     n_popups: usize = 0,
     popups: [MAX_CM_POPUPS]PopupSite = undefined,
@@ -3678,7 +3678,7 @@ pub const Window = struct {
                     }
                     // Collect the toolbar HWNDs realized as rebar children and insert them as bands.
                     // We also build a parallel captions array from spec.items.
-                    var tb_hwnds: [8]HWND = [_]HWND{null} ** 8;
+                    var tb_hwnds: [8]HWND = @splat(null);
                     var n_bands: usize = 0;
                     for (self.widgets[n_before..self.n_widgets]) |we| {
                         // The rebar bar-entry itself has kind .rebar — skip toolbar button sub-entries

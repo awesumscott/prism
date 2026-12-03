@@ -88,7 +88,7 @@ extern "C" {
 #define PRISM_ERR_TOO_SMALL    -10   /* an output buffer was too small; *out_len holds the needed size */
 #define PRISM_ERR_IO           -11   /* a backend I/O failure (terminal raw mode, window open) */
 
-/* ── stable tags (match prism's wire numbering: wire_sink.zig verbId = @intFromEnum(Verb)) ─────── */
+/* ── stable tags (match prism's wire numbering: wire_sink.zig verbId = @backingInt(Verb)) ─────── */
 enum prism_verb { PRISM_VERB_INVOKE = 0, PRISM_VERB_TOGGLE = 1, PRISM_VERB_SET_VALUE = 2,
                   PRISM_VERB_FOCUS = 3, PRISM_VERB_SCROLL = 4, PRISM_VERB_TEXT = 5 };
 enum prism_role { PRISM_ROLE_GROUP = 0, PRISM_ROLE_REGION = 1, PRISM_ROLE_LABEL = 2, PRISM_ROLE_BUTTON = 3,

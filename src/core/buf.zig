@@ -17,7 +17,7 @@ pub fn FixedBuf(comptime cap: usize) type {
         /// Append the decimal form of `v` (best-effort; a formatting failure appends nothing).
         pub fn putNum(self: *Self, v: u16) void {
             var t: [6]u8 = undefined;
-            self.put(std.fmt.bufPrint(&t, "{d}", .{v}) catch return);
+            self.put(std.mem.print(&t, "{d}", .{v}) catch return);
         }
         pub fn slice(self: *const Self) []const u8 {
             return self.bytes[0..self.len];

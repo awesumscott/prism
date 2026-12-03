@@ -16,17 +16,13 @@ fn refAll(comptime T: type, comptime depth: usize) void {
 }
 
 fn declsOf(comptime T: type) []const []const u8 {
-    const ds = switch (@typeInfo(T)) {
-        .@"struct" => |i| i.decls,
-        .@"enum" => |i| i.decls,
-        .@"union" => |i| i.decls,
-        .@"opaque" => |i| i.decls,
+    return switch (@typeInfo(T)) {
+        .@"struct" => |i| i.decl_names,
+        .@"enum" => |i| i.decl_names,
+        .@"union" => |i| i.decl_names,
+        .@"opaque" => |i| i.decl_names,
         else => &.{},
     };
-    var names: [ds.len][]const u8 = undefined;
-    for (ds, 0..) |d, i| names[i] = d.name;
-    const out = names;
-    return &out;
 }
 
 comptime {

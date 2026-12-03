@@ -453,7 +453,7 @@ test "Image native paint: paintFn writes pixels (etched frame + marker visible i
     img.control.native_paint = true;
     img.control.rect = .{ .x = 0, .y = 0, .w = @intCast(PX_W), .h = @intCast(PX_H) };
 
-    var pixels = [_]Rgba{0} ** (PX_W * PX_H);
+    var pixels: [PX_W * PX_H]Rgba = @splat(0);
     var ps = PixelSurface{
         .pixels = &pixels,
         .width = PX_W,
@@ -477,7 +477,7 @@ test "Image native paint: no-alt marker path writes pixels (centered marker in e
     img.control.native_paint = true;
     img.control.rect = .{ .x = 0, .y = 0, .w = @intCast(PX_W), .h = @intCast(PX_H) };
 
-    var pixels = [_]Rgba{0} ** (PX_W * PX_H);
+    var pixels: [PX_W * PX_H]Rgba = @splat(0);
     var ps = PixelSurface{
         .pixels = &pixels,
         .width = PX_W,
@@ -502,7 +502,7 @@ test "Image native paint: a cell-only theme (pixel == null) does NOT engage (no 
 
     try testing.expect(!img.control.paintEngages(&cell_only_theme)); // guard: confirms no-engage
 
-    var pixels = [_]Rgba{0} ** (PX_W * PX_H);
+    var pixels: [PX_W * PX_H]Rgba = @splat(0);
     var ps = PixelSurface{
         .pixels = &pixels,
         .width = PX_W,
@@ -573,8 +573,8 @@ test "Image pixels: a source paints differently from none, and its centre is the
     img.control.native_paint = true;
     img.control.rect = .{ .x = 0, .y = 0, .w = 320, .h = 240 };
 
-    var with_buf = [_]Rgba{0} ** (320 * 240);
-    var without_buf = [_]Rgba{0} ** (320 * 240);
+    var with_buf: [320 * 240]Rgba = @splat(0);
+    var without_buf: [320 * 240]Rgba = @splat(0);
     var ps_without = testSurface(&without_buf, 320, 240);
     paintImage(&img, &ps_without, .{ .x = 0, .y = 0, .w = 320, .h = 240 });
 
@@ -592,7 +592,7 @@ test "Image pixels: an integer scale covers each source pixel with exactly its b
     img.control.native_paint = true;
     img.control.rect = .{ .x = 0, .y = 0, .w = 4, .h = 4 };
     img.bindPixels(2, 2, &src);
-    var buf = [_]Rgba{0} ** 16;
+    var buf: [16]Rgba = @splat(0);
     var ps = testSurface(&buf, 4, 4);
     paintImage(&img, &ps, .{ .x = 0, .y = 0, .w = 4, .h = 4 });
     var y: u32 = 0;
@@ -606,12 +606,12 @@ test "Image pixels: an integer scale covers each source pixel with exactly its b
 
 test "Image pixels: nothing is written outside the painter clip, something inside" {
     const canary: Rgba = 0x00FEDCBA;
-    const src = [_]u32{0x00112233} ** 16;
+    const src: [16]u32 = @splat(0x00112233);
     var img = Image.init("");
     img.control.native_paint = true;
     img.control.rect = .{ .x = 4, .y = 4, .w = 8, .h = 8 };
     img.bindPixels(4, 4, &src);
-    var buf = [_]Rgba{canary} ** 256;
+    var buf: [256]Rgba = @splat(canary);
     var ps = testSurface(&buf, 16, 16);
     const clip = PixelRect{ .x = 6, .y = 6, .w = 3, .h = 3 };
     paintImage(&img, &ps, clip);
@@ -629,8 +629,8 @@ test "Image pixels: nothing is written outside the painter clip, something insid
 }
 
 test "Image pixels: bindPixelSlice rejects a short buffer and keeps the previous source" {
-    var buf = [_]u32{0x00010203} ** 16;
-    var other = [_]u32{0x00FFFFFF} ** 4;
+    var buf: [16]u32 = @splat(0x00010203);
+    var other: [4]u32 = @splat(0x00FFFFFF);
     var img = Image.init("");
     try img.bindPixelSlice(2, 2, &other);
     try testing.expectError(error.BadGeometry, img.bindPixelSlice(4, 4, buf[0..15]));
@@ -645,7 +645,7 @@ test "Image pixels: bindPixelSlice rejects a short buffer and keeps the previous
 
 test "Image pixels: a new frame in the bound buffer shows only after invalidate(.visual)" {
     const Scheduler = @import("../scheduling/scheduling.zig").Scheduler;
-    var fb = [_]u32{0x00111111} ** 16;
+    var fb: [16]u32 = @splat(0x00111111);
     var img = Image.init("");
     img.control.native_paint = true;
     img.bindPixels(4, 4, &fb);
@@ -653,7 +653,7 @@ test "Image pixels: a new frame in the bound buffer shows only after invalidate(
     var sched = Scheduler.init(&img.control);
     sched.ctx = .{ .textWidthFn = core.layout.cell.textWidthFn, .line_height = 8, .pixel = &m };
     const area = Rect{ .x = 0, .y = 0, .w = 4, .h = 4 };
-    var buf = [_]Rgba{0} ** 16;
+    var buf: [16]Rgba = @splat(0);
     var ps = testSurface(&buf, 4, 4);
     const clip = PixelRect{ .x = 0, .y = 0, .w = 4, .h = 4 };
 
@@ -670,7 +670,7 @@ test "Image pixels: a new frame in the bound buffer shows only after invalidate(
 }
 
 test "Image pixels: measure under a pixel context is the source extent clamped to avail; cell ctx unchanged" {
-    var fb = [_]u32{0} ** 12;
+    var fb: [12]u32 = @splat(0);
     var img = Image.init("x");
     img.bindPixels(4, 3, &fb);
     const m = core.PixelMetrics{};
@@ -689,7 +689,7 @@ test "Image pixels: measure under a pixel context is the source extent clamped t
 }
 
 test "Image.sourcePoint: the blit centre is the source centre, the letterbox is null, a scale maps blocks back" {
-    var src5 = [_]u32{0} ** 25;
+    var src5: [25]u32 = @splat(0);
     var img = Image.init("");
     img.control.rect = .{ .x = 0, .y = 0, .w = 15, .h = 15 }; // 5x5 at scale 3 fills it
     try testing.expectEqual(@as(?Image.Point, null), img.sourcePoint(7, 7)); // no source bound
@@ -702,7 +702,7 @@ test "Image.sourcePoint: the blit centre is the source centre, the letterbox is 
     try testing.expectEqual(@as(?Image.Point, null), img.sourcePoint(-1, 7)); // a drag past the edge
 
     // 4x2 in 20x10: scale 5, 20x10 blit, no letterbox on y, none on x; make it letterboxed: 4x4 in 20x10.
-    var src44 = [_]u32{0} ** 16;
+    var src44: [16]u32 = @splat(0);
     var lb = Image.init("");
     lb.control.rect = .{ .x = 3, .y = 5, .w = 20, .h = 10 }; // arranged position is not the origin of local coordinates
     lb.bindPixels(4, 4, &src44); // scale 2 (10 / 4), an 8x8 blit centred: x from 6, y from 1
@@ -721,7 +721,7 @@ test "Image.sourcePoint agrees with where the blit paints each source pixel" {
     img.control.native_paint = true;
     img.control.rect = .{ .x = 0, .y = 0, .w = 7, .h = 5 }; // 2x2 at scale 2, centred: x from 1, y from 0 (5 - 4 = 1 / 2)
     img.bindPixels(2, 2, &src);
-    var buf = [_]Rgba{0} ** 35;
+    var buf: [35]Rgba = @splat(0);
     var ps = testSurface(&buf, 7, 5);
     paintImage(&img, &ps, .{ .x = 0, .y = 0, .w = 7, .h = 5 });
     var y: i32 = 0;
@@ -743,10 +743,10 @@ test "Image.renderSourceInto: the DIB the native island blits matches the pixel 
     img.control.native_paint = true;
     img.control.rect = .{ .x = 0, .y = 0, .w = 7, .h = 5 };
     img.bindPixels(2, 2, &src);
-    var buf = [_]Rgba{0} ** 35;
+    var buf: [35]Rgba = @splat(0);
     var ps = testSurface(&buf, 7, 5);
     paintImage(&img, &ps, .{ .x = 0, .y = 0, .w = 7, .h = 5 });
-    var out = [_]u32{0} ** 35;
+    var out: [35]u32 = @splat(0);
     try testing.expect(img.renderSourceInto(&out, 7, 5, 0x00FEDCBA));
     var inside: usize = 0;
     var y: u32 = 0;
@@ -765,7 +765,7 @@ test "Image.renderSourceInto: the DIB the native island blits matches the pixel 
 test "Image.renderSourceInto: a smaller area crops, and no source or a short buffer is refused untouched" {
     const src = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9 };
     var img = Image.init("");
-    var out = [_]u32{0xEE} ** 4;
+    var out: [4]u32 = @splat(0xEE);
     try testing.expect(!img.renderSourceInto(&out, 2, 2, 0)); // no source
     img.bindPixels(3, 3, &src);
     try testing.expect(!img.renderSourceInto(out[0..3], 2, 2, 0)); // short

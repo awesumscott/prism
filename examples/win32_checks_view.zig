@@ -25,7 +25,7 @@ const cap_held = [_]prism.Cap{GATED_CAP};
 
 /// Per-row fire counters (checklist 4: a chosen row fires ONCE). Index = `Row`.
 pub const Row = enum(u8) { leaf, gated, child1, child2 };
-const ROWS = @typeInfo(Row).@"enum".fields.len;
+const ROWS = @typeInfo(Row).@"enum".field_names.len;
 const row_names = [ROWS][]const u8{ "Leaf", "Gated (needs cap)", "Child 1", "Child 2" };
 
 const LogArea = prism.TextAreaTyped(48, 120);
@@ -145,7 +145,7 @@ pub const ChecksView = struct {
     sub_items: [2]prism.ContextMenuItem = undefined,
     row_tags: [ROWS]RowTag = undefined,
     /// How many times each row's action fired (the "fires once" proof).
-    fires: [ROWS]u32 = [_]u32{0} ** ROWS,
+    fires: [ROWS]u32 = @splat(0),
     cap_chk: prism.Checkbox = undefined,
     cap_granted: bool = false,
     menu_was_open: bool = false,
@@ -239,8 +239,8 @@ pub const ChecksView = struct {
     pub fn logf(self: *ChecksView, comptime fmt: []const u8, args: anytype) void {
         var buf: [112]u8 = undefined;
         self.log_n += 1;
-        const head = std.fmt.bufPrint(&buf, "{d:0>3} ", .{self.log_n}) catch unreachable;
-        const body = std.fmt.bufPrint(buf[head.len..], fmt, args) catch buf[head.len..];
+        const head = std.mem.print(&buf, "{d:0>3} ", .{self.log_n}) catch unreachable;
+        const body = std.mem.print(buf[head.len..], fmt, args) catch buf[head.len..];
         self.log_area.appendLine(buf[0 .. head.len + body.len]);
     }
 
@@ -286,15 +286,15 @@ pub const ChecksView = struct {
         const out = try alloc.alloc([]const []const u8, n);
         for (out, 0..) |*r, i| {
             const cells = try alloc.alloc([]const u8, 2);
-            cells[0] = try std.fmt.allocPrint(alloc, "{s}-{d:0>3}", .{ tag, i });
-            cells[1] = try std.fmt.allocPrint(alloc, "value {d}", .{i * 7});
+            cells[0] = try alloc.print("{s}-{d:0>3}", .{ tag, i });
+            cells[1] = try alloc.print("value {d}", .{i * 7});
             r.* = cells;
         }
         return out;
     }
 
     fn tagFor(self: *ChecksView, r: Row) *RowTag {
-        return &self.row_tags[@intFromEnum(r)];
+        return &self.row_tags[@backingInt(r)];
     }
 
     /// Build every page in place. `alloc` backs the List/TreeView/TableView/ScrollViewer internals (an
@@ -307,7 +307,7 @@ pub const ChecksView = struct {
         self.n_sep = 0;
         self.n_btn = 0;
         self.n_hrow = 0;
-        self.fires = [_]u32{0} ** ROWS;
+        self.fires = @splat(0);
         self.cap_granted = false;
         self.menu_was_open = false;
         self.close_armed = false;
@@ -346,7 +346,7 @@ pub const ChecksView = struct {
 
     fn initMenus(self: *ChecksView) !void {
         // The menu: leaf, cap-gated leaf, separator, branch with two children. Every action carries its row tag.
-        for (&self.row_tags, 0..) |*t, i| t.* = .{ .view = self, .row = @enumFromInt(i) };
+        for (&self.row_tags, 0..) |*t, i| t.* = .{ .view = self, .row = @fromBackingInt(@intCast(i)) };
         self.sub_items = .{
             .{ .menu_item = .{ .label = "Child &1", .action = menuFire, .ctx = self.tagFor(.child1) } },
             .{ .menu_item = .{ .label = "Child &2", .action = menuFire, .ctx = self.tagFor(.child2) } },
@@ -573,7 +573,7 @@ pub const ChecksView = struct {
     fn menuFire(ctx: ?*anyopaque) void {
         const tag: *RowTag = @ptrCast(@alignCast(ctx.?));
         const v = tag.view;
-        const i = @intFromEnum(tag.row);
+        const i = @backingInt(tag.row);
         v.fires[i] += 1;
         v.logf("menu: '{s}' fired (count {d})", .{ row_names[i], v.fires[i] });
     }
@@ -792,13 +792,13 @@ pub const ChecksView = struct {
 
         if (self.close_armed) {
             if (self.close_at) |at| {
-                if (@intFromEnum(now) >= @intFromEnum(at)) {
+                if (@backingInt(now) >= @backingInt(at)) {
                     self.close_armed = false;
                     self.close_at = null;
                     self.closeMenuFromCode();
                 }
             } else {
-                self.close_at = prism.Instant.fromMicros(@intFromEnum(now) + 3_000_000);
+                self.close_at = prism.Instant.fromMicros(@backingInt(now) + 3_000_000);
             }
         }
 
@@ -874,23 +874,23 @@ test "menu rows: a chosen row fires exactly once; the gated row is inert until t
     const v = try newView(&arena);
     v.menu.highlight = 0;
     try testing.expect(v.menu.activate(v.menu.invoke_caps));
-    try testing.expectEqual(@as(u32, 1), v.fires[@intFromEnum(Row.leaf)]);
-    try testing.expect(std.mem.indexOf(u8, v.lastLog(), "'Leaf' fired (count 1)") != null);
+    try testing.expectEqual(@as(u32, 1), v.fires[@backingInt(Row.leaf)]);
+    try testing.expect(std.mem.find(u8, v.lastLog(), "'Leaf' fired (count 1)") != null);
     v.menu.highlight = 1; // gated, cap not held
     try testing.expect(!v.menu.activate(v.menu.invoke_caps));
-    try testing.expectEqual(@as(u32, 0), v.fires[@intFromEnum(Row.gated)]);
+    try testing.expectEqual(@as(u32, 0), v.fires[@backingInt(Row.gated)]);
     // the checkbox grants the cap through its on_change (the real wire)
     v.cap_chk.set(true);
     try testing.expect(v.cap_granted);
     try testing.expect(v.menu.activate(v.menu.invoke_caps));
-    try testing.expectEqual(@as(u32, 1), v.fires[@intFromEnum(Row.gated)]);
+    try testing.expectEqual(@as(u32, 1), v.fires[@backingInt(Row.gated)]);
     v.cap_chk.set(false);
     try testing.expect(!v.menu.activate(v.menu.invoke_caps)); // revoked again
-    try testing.expectEqual(@as(u32, 1), v.fires[@intFromEnum(Row.gated)]);
+    try testing.expectEqual(@as(u32, 1), v.fires[@backingInt(Row.gated)]);
     // the branch children carry their own counters
     try testing.expectEqual(@as(usize, 2), v.menu_items[3].sub_items.len);
     v.menu_items[3].sub_items[1].menu_item.action.?(v.menu_items[3].sub_items[1].menu_item.ctx);
-    try testing.expectEqual(@as(u32, 1), v.fires[@intFromEnum(Row.child2)]);
+    try testing.expectEqual(@as(u32, 1), v.fires[@backingInt(Row.child2)]);
 }
 
 test "ChecksView: Open + close in 3 s opens the menu, then the tick hook closes it from code" {
@@ -910,7 +910,7 @@ test "ChecksView: Open + close in 3 s opens the menu, then the tick hook closes 
     try testing.expect(!v.close_armed);
     try testing.expectEqual(@as(u32, 1), v.code_closes);
     // the observed transition is logged on the same tick
-    try testing.expect(std.mem.indexOf(u8, v.lastLog(), "LEFT the layer") != null);
+    try testing.expect(std.mem.find(u8, v.lastLog(), "LEFT the layer") != null);
     // tickHook is the same path through the Window's (ctx, Tick) shape
     v.close_armed = true;
     v.close_at = prism.Instant.fromMicros(0);
@@ -927,7 +927,7 @@ test "popup: push opens it; leaving the layer is observed and logged" {
     v.onTick(prism.Instant.fromMicros(1));
     _ = v.layer.remove(&v.popup.control); // the backend's light-dismiss
     v.onTick(prism.Instant.fromMicros(2));
-    try testing.expect(std.mem.indexOf(u8, v.lastLog(), "popup LEFT the layer") != null);
+    try testing.expect(std.mem.find(u8, v.lastLog(), "popup LEFT the layer") != null);
 }
 
 test "repl: Tab opens the completion popup on the view's layer" {
@@ -962,11 +962,11 @@ test "masked input: typing counts on_change and logs the length only; toggle fli
     _ = v.mask_in.control.on_key.?(&v.mask_in.control, 'e');
     try testing.expectEqual(@as(u32, 2), v.mask_changes);
     try testing.expectEqual(@as(usize, 2), v.mask_len);
-    try testing.expect(std.mem.indexOf(u8, v.lastLog(), "length 2") != null);
-    try testing.expect(std.mem.indexOf(u8, v.lastLog(), "se") == null); // the secret is never logged
+    try testing.expect(std.mem.find(u8, v.lastLog(), "length 2") != null);
+    try testing.expect(std.mem.find(u8, v.lastLog(), "se") == null); // the secret is never logged
     try press(btnNamed(v, "Toggle mask"));
     try testing.expect(!v.mask_in.mask);
-    try testing.expect(std.mem.indexOf(u8, v.lastLog(), "mask: now off (text length 2)") != null);
+    try testing.expect(std.mem.find(u8, v.lastLog(), "mask: now off (text length 2)") != null);
     try press(btnNamed(v, "Toggle mask"));
     try testing.expect(v.mask_in.mask);
 }
@@ -998,7 +998,7 @@ test "cursor buttons move the table, tree and list from code without a user-move
     // a USER move (model changed behind the code's back) IS logged
     v.c_tbl.setRowCursor(.at(3));
     v.onTick(prism.Instant.fromMicros(2));
-    try testing.expect(std.mem.indexOf(u8, v.lastLog(), "table cursor now row 3 (user)") != null);
+    try testing.expect(std.mem.find(u8, v.lastLog(), "table cursor now row 3 (user)") != null);
 }
 
 test "lazy tree node: expanding fills its placeholder with real children" {
@@ -1034,7 +1034,7 @@ test "list confirm logs the row's text and counts" {
     const v = try newView(&arena);
     v.c_lst.setSelected(2, true);
     try testing.expectEqual(@as(u32, 1), v.confirms);
-    try testing.expect(std.mem.indexOf(u8, v.lastLog(), "'alpha-002'") != null);
+    try testing.expect(std.mem.find(u8, v.lastLog(), "'alpha-002'") != null);
 }
 
 test "scroll page controls reach the log" {
@@ -1052,7 +1052,7 @@ test "scroll page controls reach the log" {
     var seen = false;
     var i: usize = 0;
     while (i < v.log_area.num_lines) : (i += 1) {
-        if (std.mem.indexOf(u8, v.log_area.lineSlice(i), "table (in ScrollViewer) cursor now row 2") != null) seen = true;
+        if (std.mem.find(u8, v.log_area.lineSlice(i), "table (in ScrollViewer) cursor now row 2") != null) seen = true;
     }
     try testing.expect(seen);
 }

@@ -148,7 +148,7 @@ pub const DatePicker = struct {
         // Header row: "YYYY-MM-DD" in accent if focused, fg otherwise
         const hdr_col: Color = if (c.focused and s.host_focused) accent else base;
         var buf: [10]u8 = undefined;
-        const date_str = std.fmt.bufPrint(&buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{
+        const date_str = std.mem.print(&buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{
             self.calendar.year,
             self.calendar.month,
             self.calendar.currentDay(),
@@ -211,7 +211,7 @@ pub const DatePicker = struct {
         const txt_col: Color = if (c.focused and painter.ps.host_focused) theme.color(.accent) else base;
         const txt_rgba = painter.resolveColor(txt_col, false);
         var buf: [10]u8 = undefined;
-        const date_str = std.fmt.bufPrint(&buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{
+        const date_str = std.mem.print(&buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{
             self.calendar.year, self.calendar.month, self.calendar.currentDay(),
         }) catch "????-??-??";
         painter.drawText(r.x +| pad, r.y +| pad, date_str, txt_rgba, bg_rgba);

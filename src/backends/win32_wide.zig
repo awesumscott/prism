@@ -86,8 +86,8 @@ test "toWide: text longer than the buffer truncates at a code-point boundary, ne
 
 test "toWide: a 600-unit string into a 512 buffer keeps 511 units" {
     var buf: [512]u16 = undefined;
-    const long = "x" ** 600;
-    try testing.expectEqual(@as(usize, 511), (try toWide(&buf, long)).len);
+    const long: [600]u8 = @splat('x');
+    try testing.expectEqual(@as(usize, 511), (try toWide(&buf, &long)).len);
 }
 
 test "invalid UTF-8 is an error, including a sequence cut off at the end" {
@@ -104,8 +104,14 @@ test "Wide: fits on the stack, else allocates the whole text (no truncation)" {
     try testing.expect(short.heap == null);
     try testing.expectEqualSlices(u16, &.{ 'h', 'i' }, short.z);
 
-    const long = "日本" ** 300; // 600 units, past any stack buffer here
-    const w = try Wide.init(&stack, long, testing.allocator);
+    // "日本" x 300: 600 units, past any stack buffer here
+    const long = comptime blk: {
+        const unit = "日本";
+        var s: [300 * unit.len]u8 = undefined;
+        for (0..300) |i| s[i * unit.len ..][0..unit.len].* = unit.*;
+        break :blk s;
+    };
+    const w = try Wide.init(&stack, &long, testing.allocator);
     defer w.deinit(testing.allocator);
     try testing.expect(w.heap != null);
     try testing.expectEqual(@as(usize, 600), w.z.len);

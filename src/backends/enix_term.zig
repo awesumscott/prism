@@ -354,7 +354,7 @@ pub fn winMouseReport(st: *WinMouseState, m: WinMouse, out: *[win_mouse_report_m
 pub const win_mouse_report_max = 96;
 
 fn appendWinReport(out: *[win_mouse_report_max]u8, len: *usize, code: u32, col: i32, row: i32, final: u8) []const u8 {
-    const w = std.fmt.bufPrint(out[len.*..], "\x1b[<{d};{d};{d}{c}", .{ code, col, row, final }) catch return out[0..len.*];
+    const w = std.mem.print(out[len.*..], "\x1b[<{d};{d};{d}{c}", .{ code, col, row, final }) catch return out[0..len.*];
     len.* += w.len;
     return out[0..len.*];
 }
@@ -533,16 +533,16 @@ test "present: first frame clears + emits the full delta; second frame emits onl
     var force_full = true;
     present(io, root, &front, &back, &force_full);
     // The first present must clear the screen and then emit the changed cells.
-    try testing.expect(std.mem.indexOf(u8, cap.slice(), "\x1b[2J") != null);
-    try testing.expect(std.mem.indexOf(u8, cap.slice(), "h") != null);
-    try testing.expect(std.mem.indexOf(u8, cap.slice(), "i") != null);
+    try testing.expect(std.mem.find(u8, cap.slice(), "\x1b[2J") != null);
+    try testing.expect(std.mem.find(u8, cap.slice(), "h") != null);
+    try testing.expect(std.mem.find(u8, cap.slice(), "i") != null);
     try testing.expect(!force_full); // cleared after the first present
 
     // A second present with the SAME tree: identical frame ⇒ no clear, an empty delta (diff finds
     // nothing). Proves the in-place loop is a true diff, not a re-blit.
     cap.len = 0;
     present(io, root, &front, &back, &force_full);
-    try testing.expect(std.mem.indexOf(u8, cap.slice(), "\x1b[2J") == null);
+    try testing.expect(std.mem.find(u8, cap.slice(), "\x1b[2J") == null);
     try testing.expectEqual(@as(usize, 0), cap.slice().len);
 }
 

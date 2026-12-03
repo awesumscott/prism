@@ -149,9 +149,9 @@ pub const PixelTheme = struct {
 
 // ── PixelTheme field-list convergence guard ────────────────────────────────────────────────────
 // `PixelTheme`'s 8 role fields above hand-mirror `core.ColorToken`'s tag set (`Rgba`-valued here vs.
-// `Color`-valued on `core.Theme`) rather than being generated from it: Zig's `@Type` can build a
+// `Color`-valued on `core.Theme`) rather than being generated from it: Zig's `@Struct` can build a
 // struct's FIELD list from a comptime loop, but not attach the `color()`/`resolveCell()` methods
-// above to the result (declarations aren't part of `std.builtin.Type.Struct` — there is no comptime
+// above to the result (declarations are not among `@Struct`'s parameters — there is no comptime
 // way to hand a generated type its own methods), so a full derivation fights the same wall
 // `theme_bridge.zig`'s mirror hits for a different reason (Enix's `theming.md`
 // §"Convergence-Guarded Geometry"). This is exactly the fallback the audit anticipated: a comptime
@@ -163,19 +163,19 @@ pub const PixelTheme = struct {
 // actual field of that name, of the right value type. A role added to one side and not the other is
 // now a `@compileError` here, not a silent gap.
 comptime {
-    for (@typeInfo(core.ColorToken).@"enum".fields) |tok| {
-        if (!@hasField(PixelTheme, tok.name)) @compileError(
-            "core.ColorToken." ++ tok.name ++ " has no matching PixelTheme field — add `" ++
-                tok.name ++ ": Rgba` to PixelTheme (pixel_surface.zig)",
+    for (@typeInfo(core.ColorToken).@"enum".field_names) |tok_name| {
+        if (!@hasField(PixelTheme, tok_name)) @compileError(
+            "core.ColorToken." ++ tok_name ++ " has no matching PixelTheme field — add `" ++
+                tok_name ++ ": Rgba` to PixelTheme (pixel_surface.zig)",
         );
-        if (@FieldType(PixelTheme, tok.name) != Rgba) @compileError(
-            "PixelTheme." ++ tok.name ++ " must be Rgba (u32), like every other role field",
+        if (@FieldType(PixelTheme, tok_name) != Rgba) @compileError(
+            "PixelTheme." ++ tok_name ++ " must be Rgba (u32), like every other role field",
         );
-        if (!@hasField(core.Theme, tok.name)) @compileError(
-            "core.ColorToken." ++ tok.name ++ " has no matching core.Theme field — the cell-mode Theme is missing a role too",
+        if (!@hasField(core.Theme, tok_name)) @compileError(
+            "core.ColorToken." ++ tok_name ++ " has no matching core.Theme field — the cell-mode Theme is missing a role too",
         );
-        if (@FieldType(core.Theme, tok.name) != core.Color) @compileError(
-            "core.Theme." ++ tok.name ++ " must be Color, like every other role field",
+        if (@FieldType(core.Theme, tok_name) != core.Color) @compileError(
+            "core.Theme." ++ tok_name ++ " must be Color, like every other role field",
         );
     }
 }
@@ -204,9 +204,9 @@ pub fn pixelThemeFrom(t: *const core.Theme) PixelTheme {
     // a field of the right type on BOTH structs, so a role added to the vocabulary is carried here with
     // no edit, and one that is not is a compile error there rather than a silently unthemed color.
     var out: PixelTheme = default_pixel_theme;
-    inline for (@typeInfo(core.ColorToken).@"enum".fields) |tok| {
-        const is_bg = comptime std.mem.eql(u8, tok.name, "bg");
-        @field(out, tok.name) = default_palette[paletteIndex(@field(t, tok.name), is_bg)];
+    inline for (@typeInfo(core.ColorToken).@"enum".field_names) |tok_name| {
+        const is_bg = comptime std.mem.eql(u8, tok_name, "bg");
+        @field(out, tok_name) = default_palette[paletteIndex(@field(t, tok_name), is_bg)];
     }
     return out;
 }
@@ -862,7 +862,7 @@ pub const PixelPainter = struct {
     }
 
     /// Draw a UTF-8 string at `(x, y)`, right/bottom-clipped to the painter's clip rect (and surface).
-    pub fn drawText(self: *PixelPainter,x: u32, y: u32, str: []const u8, fg: Rgba, bg: Rgba) void {
+    pub fn drawText(self: *PixelPainter, x: u32, y: u32, str: []const u8, fg: Rgba, bg: Rgba) void {
         const clip_x1 = self.clip.x +| self.clip.w;
         const clip_y1 = self.clip.y +| self.clip.h;
         if (x < self.text_clip.x or y < self.text_clip.y) return;
@@ -1679,8 +1679,8 @@ pub const CellAdapter = struct {
         const cw = @as(u32, ps.metrics.font.cell_w);
         const ch = @as(u32, ps.metrics.line_height);
         // Ceiling division: a partial last cell still needs a cell slot.
-        const cols: u16 = @intCast(@min((ps.width + cw - 1) / cw, std.math.maxInt(u16)));
-        const rows: u16 = @intCast(@min((ps.height + ch - 1) / ch, std.math.maxInt(u16)));
+        const cols: u16 = @intCast(@min(@divCeil(ps.width, cw), std.math.maxInt(u16)));
+        const rows: u16 = @intCast(@min(@divCeil(ps.height, ch), std.math.maxInt(u16)));
         const s = try core.Surface.init(alloc, cols, rows);
         return .{ .ps = ps, .surface = s };
     }
@@ -1741,8 +1741,8 @@ pub const CellAdapter = struct {
         const reg_y1 = region.y +| region.h;
         const cx_lo: u16 = @intCast(@min(region.x / cw, std.math.maxInt(u16)));
         const cy_lo: u16 = @intCast(@min(@max(region.y / ch_px, band_cy_lo), std.math.maxInt(u16)));
-        const cx_hi: u16 = @intCast(@min((rx1 + cw - 1) / cw, self.surface.w));
-        const cy_hi: u16 = @intCast(@min((ry1 + ch_px - 1) / ch_px, band_cy_hi));
+        const cx_hi: u16 = @intCast(@min(@divCeil(rx1, cw), self.surface.w));
+        const cy_hi: u16 = @intCast(@min(@divCeil(ry1, ch_px), band_cy_hi));
         var cy: u16 = cy_lo;
         while (cy < cy_hi) : (cy += 1) {
             const py = @as(u32, cy) * ch_px; // absolute pixel row of this cell's top
@@ -1994,7 +1994,7 @@ test "blit: clips when source would extend past destination edge" {
 test "blit: out-of-bounds origin is a no-op" {
     var ps = try PixelSurface.init(testing.allocator, 4, 4);
     defer ps.deinit(testing.allocator);
-    const src = [_]u32{0xDEADBEEF} ** 4;
+    const src: [4]u32 = @splat(0xDEADBEEF);
     ps.blit(4, 0, &src, 1, 1, 1); // dx == width → skip
     ps.blit(0, 4, &src, 1, 1, 1); // dy == height → skip
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
@@ -4127,7 +4127,7 @@ test "paintControl: a paints_subtree container is a paint LEAF — its child's p
 
 test "PixelPainter.blitScaled: nearest blocks, cropped by dst, and a scrolled band shows the right source rows" {
     const src = [_]u32{ 1, 2, 3, 4 };
-    var buf = [_]Rgba{0} ** 16; // a 4-wide, 4-row band whose top is absolute row 10
+    var buf: [16]Rgba = @splat(0); // a 4-wide, 4-row band whose top is absolute row 10
     var ps = PixelSurface{
         .pixels = &buf,
         .width = 4,

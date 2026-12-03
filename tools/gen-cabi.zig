@@ -147,10 +147,10 @@ fn descFieldsEqual(a: []const spec.DescField, b: []const spec.DescField) bool {
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
 // ── tiny string-building helpers ──────────────────────────────────────────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
-const Buf = std.ArrayListUnmanaged(u8);
+const Buf = std.ArrayList(u8);
 
 fn w(alloc: std.mem.Allocator, buf: *Buf, comptime fmt: []const u8, args: anytype) !void {
-    const s = try std.fmt.allocPrint(alloc, fmt, args);
+    const s = try alloc.print(fmt, args);
     defer alloc.free(s);
     try buf.appendSlice(alloc, s);
 }
@@ -333,12 +333,12 @@ fn checkTemplatesDeclareNoDescs(alloc: std.mem.Allocator) !void {
                 .{ .file = ".ctrl.cs.txt", .text = frozenCtrlBody(s.name) },
             };
             for (descs[0..n]) |d| {
-                const zig_decl = try std.fmt.allocPrint(alloc, "Prism{s} = ", .{d.name});
+                const zig_decl = try alloc.print("Prism{s} = ", .{d.name});
                 defer alloc.free(zig_decl);
-                const struct_decl = try std.fmt.allocPrint(alloc, "struct Prism{s}", .{d.name});
+                const struct_decl = try alloc.print("struct Prism{s}", .{d.name});
                 defer alloc.free(struct_decl);
                 for (templates) |tpl| {
-                    if (std.mem.indexOf(u8, tpl.text, zig_decl) != null or declaresIdent(tpl.text, struct_decl)) {
+                    if (std.mem.find(u8, tpl.text, zig_decl) != null or declaresIdent(tpl.text, struct_decl)) {
                         std.debug.print("gen-cabi: tools/frozen/{s}{s} declares Prism{s} -- descriptor mirrors are generated from spec.zig; delete the template's copy\n", .{ s.name, tpl.file, d.name });
                         bad = true;
                     }
@@ -351,7 +351,7 @@ fn checkTemplatesDeclareNoDescs(alloc: std.mem.Allocator) !void {
 /// `needle` occurs in `text` as a whole identifier (not as a prefix of a longer one).
 fn declaresIdent(text: []const u8, needle: []const u8) bool {
     var from: usize = 0;
-    while (std.mem.indexOfPos(u8, text, from, needle)) |at| {
+    while (std.mem.findPos(u8, text, from, needle)) |at| {
         const end = at + needle.len;
         if (end >= text.len or !(std.ascii.isAlphanumeric(text[end]) or text[end] == '_')) return true;
         from = end;
@@ -452,7 +452,7 @@ fn countParamName(alloc: std.mem.Allocator, ctor: []const spec.CtorArg, name: []
         if (std.mem.eql(u8, a.name, name)) {
             return switch (a.kind) {
                 .children => try alloc.dupe(u8, "n"),
-                else => try std.fmt.allocPrint(alloc, "{s}_n", .{a.name}),
+                else => try alloc.print("{s}_n", .{a.name}),
             };
         }
     }
@@ -508,7 +508,7 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
         }
     }
     if (has_child_arg) {
-        try raw(alloc, buf, "    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;\n    defer _seen0.deinit(tree.galloc);\n");
+        try raw(alloc, buf, "    var _seen0: std.ArrayList(?*cabi.PrismControl) = .empty;\n    defer _seen0.deinit(tree.galloc);\n");
     }
     for (s.ctor) |a| {
         switch (a.kind) {
@@ -549,7 +549,7 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     }
 
     // Ctor-arg validation/prep, in declared order.
-    var ctor_call = std.ArrayListUnmanaged(u8).empty;
+    var ctor_call = std.ArrayList(u8).empty;
     defer ctor_call.deinit(alloc);
     var first = true;
     for (s.ctor) |a| {
@@ -671,7 +671,7 @@ fn emitZigCtor(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec) !void {
     }
 
     try raw(alloc, buf, "    const node = tree.arena.allocator().create(Node) catch { tree.last_error = cabi.PRISM_ERR_OOM; return null; };\n");
-    try w(alloc, buf, "    node.* = .{{ .kind = .{s}, .tree = tree, .body = .{{ .{s} = prism.{s}.{s}({s}) }} }};\n", .{ s.name, s.name, @typeName(s.Type)[std.mem.lastIndexOf(u8, @typeName(s.Type), ".").? + 1 ..], s.ctor_fn, ctor_call.items });
+    try w(alloc, buf, "    node.* = .{{ .kind = .{s}, .tree = tree, .body = .{{ .{s} = prism.{s}.{s}({s}) }} }};\n", .{ s.name, s.name, @typeName(s.Type)[std.mem.findLast(u8, @typeName(s.Type), ".").? + 1 ..], s.ctor_fn, ctor_call.items });
     var has_signal_arg = false;
     for (s.ctor) |a| {
         if (a.kind == .signal) has_signal_arg = true;
@@ -899,14 +899,14 @@ pub fn writeGeneratedZig(alloc: std.mem.Allocator) ![]u8 {
         \\    // it (PRISM_ERR_STATE) the way the doc requires.
         \\    cm_children: []?*Node = &.{},
         \\    cm_is_cascade_child: bool = false,
-        \\    str_buf: std.ArrayListUnmanaged(u8) = .empty,
-        \\    name_buf: std.ArrayListUnmanaged(u8) = .empty,
-        \\    id_buf: std.ArrayListUnmanaged(u8) = .empty,
-        \\    invoke_caps_buf: std.ArrayListUnmanaged(u16) = .empty,
+        \\    str_buf: std.ArrayList(u8) = .empty,
+        \\    name_buf: std.ArrayList(u8) = .empty,
+        \\    id_buf: std.ArrayList(u8) = .empty,
+        \\    invoke_caps_buf: std.ArrayList(u16) = .empty,
         \\    body: union(Kind) {
         \\
     );
-    inline for (specs) |s| try w(alloc, &buf, "        {s}: prism.{s},\n", .{ s.name, @typeName(s.Type)[std.mem.lastIndexOf(u8, @typeName(s.Type), ".").? + 1 ..] });
+    inline for (specs) |s| try w(alloc, &buf, "        {s}: prism.{s},\n", .{ s.name, @typeName(s.Type)[std.mem.findLast(u8, @typeName(s.Type), ".").? + 1 ..] });
     try raw(alloc, &buf,
         \\    },
         \\
@@ -1129,18 +1129,18 @@ fn emitHeaderKeys(alloc: std.mem.Allocator, buf: *Buf) !void {
         \\enum prism_key {
         \\
     );
-    inline for (@typeInfo(prism.Key).@"enum".fields) |f| {
-        try w(alloc, buf, "    PRISM_KEYCODE_{s} = {d},\n", .{ try upperSnake(alloc, f.name), f.value });
+    inline for (@typeInfo(prism.Key).@"enum".field_names, @typeInfo(prism.Key).@"enum".field_values) |fname, fvalue| {
+        try w(alloc, buf, "    PRISM_KEYCODE_{s} = {d},\n", .{ try upperSnake(alloc, fname), fvalue });
     }
     try raw(alloc, buf, "};\n/* prism_tree_key_edge's `action`. */\nenum prism_key_action {\n");
-    inline for (@typeInfo(prism.KeyAction).@"enum".fields) |f| {
-        try w(alloc, buf, "    PRISM_KEY_ACTION_{s} = {d},\n", .{ try upperSnake(alloc, f.name), f.value });
+    inline for (@typeInfo(prism.KeyAction).@"enum".field_names, @typeInfo(prism.KeyAction).@"enum".field_values) |fname, fvalue| {
+        try w(alloc, buf, "    PRISM_KEY_ACTION_{s} = {d},\n", .{ try upperSnake(alloc, fname), fvalue });
     }
     try raw(alloc, buf, "};\n/* prism_tree_key_edge's `mods`: a bit set; any other bit is PRISM_ERR_ARG. */\n");
     comptime var bit: u8 = 0;
-    inline for (@typeInfo(prism.Mods).@"struct".fields) |f| {
-        if (f.name[0] == '_') continue;
-        try w(alloc, buf, "#define PRISM_MOD_{s} 0x{X:0>2}u\n", .{ try upperSnake(alloc, f.name), @as(u8, 1) << bit });
+    inline for (@typeInfo(prism.Mods).@"struct".field_names) |fname| {
+        if (fname[0] == '_') continue;
+        try w(alloc, buf, "#define PRISM_MOD_{s} 0x{X:0>2}u\n", .{ try upperSnake(alloc, fname), @as(u8, 1) << bit });
         bit += 1;
     }
     try raw(alloc, buf, "\n");
@@ -1156,29 +1156,29 @@ fn emitHeaderPointer(alloc: std.mem.Allocator, buf: *Buf) !void {
         \\enum prism_pointer_kind {
         \\
     );
-    inline for (@typeInfo(prism.PointerKind).@"enum".fields) |f| {
-        try w(alloc, buf, "    PRISM_POINTER_KIND_{s} = {d},\n", .{ try upperSnake(alloc, f.name), f.value });
+    inline for (@typeInfo(prism.PointerKind).@"enum".field_names, @typeInfo(prism.PointerKind).@"enum".field_values) |fname, fvalue| {
+        try w(alloc, buf, "    PRISM_POINTER_KIND_{s} = {d},\n", .{ try upperSnake(alloc, fname), fvalue });
     }
     try raw(alloc, buf, "};\n/* prism_tree_pointer_event's `button`: the one a down or up is for. */\nenum prism_pointer_button {\n");
-    inline for (@typeInfo(prism.MouseButton).@"enum".fields) |f| {
-        try w(alloc, buf, "    PRISM_POINTER_BUTTON_{s} = {d},\n", .{ try upperSnake(alloc, f.name), f.value });
+    inline for (@typeInfo(prism.MouseButton).@"enum".field_names, @typeInfo(prism.MouseButton).@"enum".field_values) |fname, fvalue| {
+        try w(alloc, buf, "    PRISM_POINTER_BUTTON_{s} = {d},\n", .{ try upperSnake(alloc, fname), fvalue });
     }
     try raw(alloc, buf, "};\n/* prism_tree_pointer_wheel's `unit`. line and page deltas are in 120ths of a unit; pixel is surface pixels. */\nenum prism_wheel_unit {\n");
-    inline for (@typeInfo(prism.WheelUnit).@"enum".fields) |f| {
-        try w(alloc, buf, "    PRISM_WHEEL_UNIT_{s} = {d},\n", .{ try upperSnake(alloc, f.name), f.value });
+    inline for (@typeInfo(prism.WheelUnit).@"enum".field_names, @typeInfo(prism.WheelUnit).@"enum".field_values) |fname, fvalue| {
+        try w(alloc, buf, "    PRISM_WHEEL_UNIT_{s} = {d},\n", .{ try upperSnake(alloc, fname), fvalue });
     }
     try raw(alloc, buf, "};\n/* prism_tree_pointer_event's `buttons`: the mask held AFTER the event; any other bit is PRISM_ERR_ARG. */\n");
     comptime var bit: u8 = 0;
-    inline for (@typeInfo(prism.MouseButtons).@"struct".fields) |f| {
-        if (f.name[0] == '_') continue;
-        try w(alloc, buf, "#define PRISM_BUTTONS_{s} 0x{X:0>2}u\n", .{ try upperSnake(alloc, f.name), @as(u8, 1) << bit });
+    inline for (@typeInfo(prism.MouseButtons).@"struct".field_names) |fname| {
+        if (fname[0] == '_') continue;
+        try w(alloc, buf, "#define PRISM_BUTTONS_{s} 0x{X:0>2}u\n", .{ try upperSnake(alloc, fname), @as(u8, 1) << bit });
         bit += 1;
     }
     try raw(alloc, buf, "/* prism_tree_pointer_event's `*out_flags` bits. */\n");
     comptime var fbit: u5 = 0;
-    inline for (@typeInfo(prism.PointerFlags).@"struct".fields) |f| {
-        if (f.name[0] == '_') continue;
-        try w(alloc, buf, "#define PRISM_POINTER_{s} 0x{X:0>2}u\n", .{ try upperSnake(alloc, f.name), @as(u32, 1) << fbit });
+    inline for (@typeInfo(prism.PointerFlags).@"struct".field_names) |fname| {
+        if (fname[0] == '_') continue;
+        try w(alloc, buf, "#define PRISM_POINTER_{s} 0x{X:0>2}u\n", .{ try upperSnake(alloc, fname), @as(u32, 1) << fbit });
         fbit += 1;
     }
     try raw(alloc, buf, "\n");
@@ -1392,11 +1392,11 @@ comptime {
 
 fn csClassName(comptime T: type) []const u8 {
     const tn = @typeName(T);
-    return tn[std.mem.lastIndexOf(u8, tn, ".").? + 1 ..];
+    return tn[std.mem.findLast(u8, tn, ".").? + 1 ..];
 }
 
 fn csPascalFromSnake(alloc: std.mem.Allocator, s: []const u8) ![]u8 {
-    var out = std.ArrayListUnmanaged(u8).empty;
+    var out = std.ArrayList(u8).empty;
     var cap_next = true;
     for (s) |c| {
         if (c == '_') {
@@ -1558,7 +1558,7 @@ fn csCtorArgType(alloc: std.mem.Allocator, a: spec.CtorArg, is_last: bool) ![]co
         .child_opt => "Control?",
         .children => if (is_last) @as([]const u8, "params Control[]") else @as([]const u8, "Control[]"),
         .items_str => "string[]",
-        .items_struct => try std.fmt.allocPrint(alloc, "{s}[]", .{a.desc_name.?}),
+        .items_struct => try alloc.print("{s}[]", .{a.desc_name.?}),
         .items_track => "Track[]",
         .usize => "nuint",
         .signal => csSignalType(a.signal_kind.?),
@@ -1581,7 +1581,7 @@ fn emitCsCtorAndCreate(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
 
     var params = Buf.empty;
     defer params.deinit(alloc);
-    var arg_names = std.ArrayListUnmanaged([]const u8).empty;
+    var arg_names = std.ArrayList([]const u8).empty;
     defer arg_names.deinit(alloc);
     for (s.ctor, 0..) |a, i| {
         const camel = try csCamelFromSnake(alloc, a.name);
@@ -1608,7 +1608,7 @@ fn emitCsCtorAndCreate(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
     defer pre.deinit(alloc);
     var body = Buf.empty; // every other kind's prep, in ctor order
     defer body.deinit(alloc);
-    var fixed_clauses = std.ArrayListUnmanaged([]const u8).empty;
+    var fixed_clauses = std.ArrayList([]const u8).empty;
     defer fixed_clauses.deinit(alloc);
     var call_args = Buf.empty;
     defer call_args.deinit(alloc);
@@ -1627,14 +1627,14 @@ fn emitCsCtorAndCreate(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
             },
             .caps => {
                 try w(alloc, &body, "        ArgumentNullException.ThrowIfNull({s});\n", .{camel});
-                try fixed_clauses.append(alloc, try std.fmt.allocPrint(alloc, "        fixed (ushort* {s}Ptr = {s})\n", .{ camel, camel }));
+                try fixed_clauses.append(alloc, try alloc.print("        fixed (ushort* {s}Ptr = {s})\n", .{ camel, camel }));
                 try w(alloc, &call_args, "{s}Ptr, (nuint){s}.Length", .{ camel, camel });
             },
             .u8, .u16, .u32, .u32_as_usize, .f32 => try w(alloc, &call_args, "{s}", .{camel}),
             .u8_enum => try w(alloc, &call_args, "(byte){s}", .{camel}),
             .str => {
                 try w(alloc, &pre, "        var {s}Bytes = Encoding.UTF8.GetBytes({s});\n", .{ camel, camel });
-                try fixed_clauses.append(alloc, try std.fmt.allocPrint(alloc, "        fixed (byte* {s}Ptr = {s}Bytes)\n", .{ camel, camel }));
+                try fixed_clauses.append(alloc, try alloc.print("        fixed (byte* {s}Ptr = {s}Bytes)\n", .{ camel, camel }));
                 try w(alloc, &call_args, "{s}Ptr, (nuint){s}Bytes.Length", .{ camel, camel });
             },
             .child => {
@@ -1650,7 +1650,7 @@ fn emitCsCtorAndCreate(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
                     "        var {s}Handles = new nint[{s}.Length];\n        for (int i = 0; i < {s}.Length; i++)\n        {{\n            {s}Handles[i] = {s}[i].Handle;\n        }}\n",
                     .{ camel, camel, camel, camel, camel },
                 );
-                try fixed_clauses.append(alloc, try std.fmt.allocPrint(alloc, "        fixed (nint* {s}Ptr = {s}Handles)\n", .{ camel, camel }));
+                try fixed_clauses.append(alloc, try alloc.print("        fixed (nint* {s}Ptr = {s}Handles)\n", .{ camel, camel }));
                 try w(alloc, &call_args, "{s}Ptr, (nuint){s}Handles.Length", .{ camel, camel });
             },
             .items_str => {
@@ -1661,8 +1661,8 @@ fn emitCsCtorAndCreate(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
                     "        var {s}Ptrs = new byte*[{s}.Length];\n        var {s}Lens = new nuint[{s}.Length];\n        for (int i = 0; i < {s}.Length; i++)\n        {{\n            DescMarshal.PinUtf8({s}[i], handles, out {s}Ptrs[i], out {s}Lens[i]);\n        }}\n",
                     .{ camel, camel, camel, camel, camel, camel, camel, camel },
                 );
-                try fixed_clauses.append(alloc, try std.fmt.allocPrint(alloc, "        fixed (byte** {s}PtrsPtr = {s}Ptrs)\n", .{ camel, camel }));
-                try fixed_clauses.append(alloc, try std.fmt.allocPrint(alloc, "        fixed (nuint* {s}LensPtr = {s}Lens)\n", .{ camel, camel }));
+                try fixed_clauses.append(alloc, try alloc.print("        fixed (byte** {s}PtrsPtr = {s}Ptrs)\n", .{ camel, camel }));
+                try fixed_clauses.append(alloc, try alloc.print("        fixed (nuint* {s}LensPtr = {s}Lens)\n", .{ camel, camel }));
                 try w(alloc, &call_args, "{s}PtrsPtr, {s}LensPtr, (nuint){s}.Length", .{ camel, camel, camel });
             },
             .items_struct => {
@@ -1692,7 +1692,7 @@ fn emitCsCtorAndCreate(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
                     }
                 }
                 try raw(alloc, &body, "            };\n        }\n");
-                try fixed_clauses.append(alloc, try std.fmt.allocPrint(alloc, "        fixed (Prism{s}* {s}DescsPtr = {s}Descs)\n", .{ a.desc_name.?, camel, camel }));
+                try fixed_clauses.append(alloc, try alloc.print("        fixed (Prism{s}* {s}DescsPtr = {s}Descs)\n", .{ a.desc_name.?, camel, camel }));
                 try w(alloc, &call_args, "{s}DescsPtr, (nuint){s}.Length", .{ camel, camel });
             },
             .items_track => {
@@ -1703,7 +1703,7 @@ fn emitCsCtorAndCreate(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec,
                     "        var {s}Descs = new PrismGridTrack[{s}.Length];\n        for (int i = 0; i < {s}.Length; i++)\n        {{\n            {s}Descs[i] = {s}[i].ToNative();\n        }}\n",
                     .{ camel, camel, camel, camel, camel },
                 );
-                try fixed_clauses.append(alloc, try std.fmt.allocPrint(alloc, "        fixed (PrismGridTrack* {s}DescsPtr = {s}Descs)\n", .{ camel, camel }));
+                try fixed_clauses.append(alloc, try alloc.print("        fixed (PrismGridTrack* {s}DescsPtr = {s}Descs)\n", .{ camel, camel }));
                 try w(alloc, &call_args, "{s}DescsPtr, (nuint){s}.Length", .{ camel, camel });
             },
         }
@@ -1807,7 +1807,7 @@ fn emitCsBind(alloc: std.mem.Allocator, buf: *Buf, s: spec.ControlSpec, b: spec.
     const pascal = try csPascalFromSnake(alloc, b.suffix);
     const sig_ty = csSignalType(b.kind);
     const multi = s.binds.len > 1;
-    const field: []const u8 = if (multi) try std.fmt.allocPrint(alloc, "_bound{s}", .{pascal}) else "_bound";
+    const field: []const u8 = if (multi) try alloc.print("_bound{s}", .{pascal}) else "_bound";
     try w(alloc, buf,
         \\    public void Bind{s}({s} signal)
         \\    {{
@@ -1983,7 +1983,7 @@ fn writeCsControlFile(alloc: std.mem.Allocator, s: spec.ControlSpec) ![]u8 {
     for (s.binds) |b| {
         const pascal = try csPascalFromSnake(alloc, b.suffix);
         const multi = s.binds.len > 1;
-        const field: []const u8 = if (multi) try std.fmt.allocPrint(alloc, "_bound{s}", .{pascal}) else "_bound";
+        const field: []const u8 = if (multi) try alloc.print("_bound{s}", .{pascal}) else "_bound";
         try w(alloc, &buf, "    private {s}? {s};\n", .{ csSignalType(b.kind), field });
     }
     if (s.callbacks.len > 0) {
@@ -1994,8 +1994,8 @@ fn writeCsControlFile(alloc: std.mem.Allocator, s: spec.ControlSpec) ![]u8 {
     for (s.binds) |b| {
         const pascal = try csPascalFromSnake(alloc, b.suffix);
         const multi = s.binds.len > 1;
-        const field: []const u8 = if (multi) try std.fmt.allocPrint(alloc, "_bound{s}", .{pascal}) else "_bound";
-        const prop: []const u8 = if (multi) try std.fmt.allocPrint(alloc, "Bound{s}Signal", .{pascal}) else "BoundSignal";
+        const field: []const u8 = if (multi) try alloc.print("_bound{s}", .{pascal}) else "_bound";
+        const prop: []const u8 = if (multi) try alloc.print("Bound{s}Signal", .{pascal}) else "BoundSignal";
         try w(alloc, &buf, "    public {s}? {s} => {s};\n", .{ csSignalType(b.kind), prop, field });
     }
     if (s.binds.len > 0) try raw(alloc, &buf, "\n");
@@ -2051,18 +2051,18 @@ fn writeCsKeys(alloc: std.mem.Allocator) ![]u8 {
         \\{
         \\
     );
-    inline for (@typeInfo(prism.Key).@"enum".fields) |f| {
-        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, f.name), f.value });
+    inline for (@typeInfo(prism.Key).@"enum".field_names, @typeInfo(prism.Key).@"enum".field_values) |fname, fvalue| {
+        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, fname), fvalue });
     }
     try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. A key transition.</summary>\npublic enum PrismKeyAction : byte\n{\n");
-    inline for (@typeInfo(prism.KeyAction).@"enum".fields) |f| {
-        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, f.name), f.value });
+    inline for (@typeInfo(prism.KeyAction).@"enum".field_names, @typeInfo(prism.KeyAction).@"enum".field_values) |fname, fvalue| {
+        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, fname), fvalue });
     }
     try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. Modifier bits at a key edge.</summary>\n[Flags]\npublic enum PrismMods : byte\n{\n    None = 0,\n");
     comptime var bit: u8 = 0;
-    inline for (@typeInfo(prism.Mods).@"struct".fields) |f| {
-        if (f.name[0] == '_') continue;
-        try w(alloc, &buf, "    {s} = 0x{X:0>2},\n", .{ try csPascalFromSnake(alloc, f.name), @as(u8, 1) << bit });
+    inline for (@typeInfo(prism.Mods).@"struct".field_names) |fname| {
+        if (fname[0] == '_') continue;
+        try w(alloc, &buf, "    {s} = 0x{X:0>2},\n", .{ try csPascalFromSnake(alloc, fname), @as(u8, 1) << bit });
         bit += 1;
     }
     try raw(alloc, &buf, "}\n");
@@ -2082,29 +2082,29 @@ fn writeCsPointer(alloc: std.mem.Allocator) ![]u8 {
         \\{
         \\
     );
-    inline for (@typeInfo(prism.PointerKind).@"enum".fields) |f| {
-        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, f.name), f.value });
+    inline for (@typeInfo(prism.PointerKind).@"enum".field_names, @typeInfo(prism.PointerKind).@"enum".field_values) |fname, fvalue| {
+        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, fname), fvalue });
     }
     try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. The button a pointer down or up is for.</summary>\npublic enum PrismPointerButton : byte\n{\n");
-    inline for (@typeInfo(prism.MouseButton).@"enum".fields) |f| {
-        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, f.name), f.value });
+    inline for (@typeInfo(prism.MouseButton).@"enum".field_names, @typeInfo(prism.MouseButton).@"enum".field_values) |fname, fvalue| {
+        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, fname), fvalue });
     }
     try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. A wheel delta's unit: Line and Page are in 120ths of a unit, Pixel in surface pixels.</summary>\npublic enum PrismWheelUnit : byte\n{\n");
-    inline for (@typeInfo(prism.WheelUnit).@"enum".fields) |f| {
-        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, f.name), f.value });
+    inline for (@typeInfo(prism.WheelUnit).@"enum".field_names, @typeInfo(prism.WheelUnit).@"enum".field_values) |fname, fvalue| {
+        try w(alloc, &buf, "    {s} = {d},\n", .{ try csPascalFromSnake(alloc, fname), fvalue });
     }
     try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. The mouse buttons held.</summary>\n[Flags]\npublic enum PrismButtons : byte\n{\n    None = 0,\n");
     comptime var bit: u8 = 0;
-    inline for (@typeInfo(prism.MouseButtons).@"struct".fields) |f| {
-        if (f.name[0] == '_') continue;
-        try w(alloc, &buf, "    {s} = 0x{X:0>2},\n", .{ try csPascalFromSnake(alloc, f.name), @as(u8, 1) << bit });
+    inline for (@typeInfo(prism.MouseButtons).@"struct".field_names) |fname| {
+        if (fname[0] == '_') continue;
+        try w(alloc, &buf, "    {s} = 0x{X:0>2},\n", .{ try csPascalFromSnake(alloc, fname), @as(u8, 1) << bit });
         bit += 1;
     }
     try raw(alloc, &buf, "}\n\n/// <summary>GENERATED. What a pointer event answered.</summary>\n[Flags]\npublic enum PrismPointerFlags : uint\n{\n    None = 0,\n");
     comptime var fbit: u5 = 0;
-    inline for (@typeInfo(prism.PointerFlags).@"struct".fields) |f| {
-        if (f.name[0] == '_') continue;
-        try w(alloc, &buf, "    {s} = 0x{X:0>2},\n", .{ try csPascalFromSnake(alloc, f.name), @as(u32, 1) << fbit });
+    inline for (@typeInfo(prism.PointerFlags).@"struct".field_names) |fname| {
+        if (fname[0] == '_') continue;
+        try w(alloc, &buf, "    {s} = 0x{X:0>2},\n", .{ try csPascalFromSnake(alloc, fname), @as(u32, 1) << fbit });
         fbit += 1;
     }
     try raw(alloc, &buf, "}\n");
@@ -2112,11 +2112,11 @@ fn writeCsPointer(alloc: std.mem.Allocator) ![]u8 {
 }
 
 fn writeCsControlFiles(alloc: std.mem.Allocator) ![]ControlFile {
-    var out = std.ArrayListUnmanaged(ControlFile).empty;
+    var out = std.ArrayList(ControlFile).empty;
     inline for (specs) |s| {
         const content = try writeCsControlFile(alloc, s);
         const class_name = if (s.frozen) frozenClassName(s.name) else csClassName(s.Type);
-        const name = try std.fmt.allocPrint(alloc, "{s}.cs", .{class_name});
+        const name = try alloc.print("{s}.cs", .{class_name});
         try out.append(alloc, .{ .name = name, .content = content });
     }
     try out.append(alloc, .{ .name = "PrismKey.cs", .content = try writeCsKeys(alloc) });
@@ -2766,9 +2766,9 @@ pub fn writeGeneratedTestZig(alloc: std.mem.Allocator) ![]u8 {
 /// 2026-09-05: four cabi files red, and transitively the prove-teeth kernel-build harness). A parse
 /// error here is a generator bug (the text would not compile either), so it fails loud.
 fn formatZig(alloc: std.mem.Allocator, src: []const u8) ![]u8 {
-    const z = try alloc.dupeZ(u8, src);
+    const z = try alloc.dupeSentinel(u8, src, 0);
     defer alloc.free(z);
-    var ast = try std.zig.Ast.parse(alloc, z, .zig);
+    var ast = try std.zig.Ast.parse(alloc, z, .{ .mode = .zig });
     defer ast.deinit(alloc);
     if (ast.errors.len != 0) return error.GeneratedZigDoesNotParse;
     return ast.renderAlloc(alloc);
@@ -2836,7 +2836,7 @@ pub fn main(init: std.process.Init) !void {
         };
         try std.Io.Dir.cwd().createDirPath(io, cs_controls_dir);
         for (cs_control_files) |f| {
-            const p = try std.fs.path.join(alloc, &.{ cs_controls_dir, f.name });
+            const p = try std.Io.Dir.path.join(alloc, &.{ cs_controls_dir, f.name });
             try writeFile(io, p, f.content);
         }
         return;
@@ -2849,15 +2849,15 @@ pub fn main(init: std.process.Init) !void {
         const cs_controls_dir_real = args.next() orelse return error.MissingArg;
 
         try std.Io.Dir.cwd().createDirPath(io, tmp_dir);
-        const tmp_gen_zig = try std.fs.path.join(alloc, &.{ tmp_dir, "generated.zig" });
+        const tmp_gen_zig = try std.Io.Dir.path.join(alloc, &.{ tmp_dir, "generated.zig" });
         defer alloc.free(tmp_gen_zig);
-        const tmp_header = try std.fs.path.join(alloc, &.{ tmp_dir, "prism_c.h" });
+        const tmp_header = try std.Io.Dir.path.join(alloc, &.{ tmp_dir, "prism_c.h" });
         defer alloc.free(tmp_header);
-        const tmp_native_methods = try std.fs.path.join(alloc, &.{ tmp_dir, "NativeMethods.Generated.cs" });
+        const tmp_native_methods = try std.Io.Dir.path.join(alloc, &.{ tmp_dir, "NativeMethods.Generated.cs" });
         defer alloc.free(tmp_native_methods);
-        const tmp_gen_test_zig = try std.fs.path.join(alloc, &.{ tmp_dir, "generated_test.zig" });
+        const tmp_gen_test_zig = try std.Io.Dir.path.join(alloc, &.{ tmp_dir, "generated_test.zig" });
         defer alloc.free(tmp_gen_test_zig);
-        const tmp_controls_dir = try std.fs.path.join(alloc, &.{ tmp_dir, "Controls" });
+        const tmp_controls_dir = try std.Io.Dir.path.join(alloc, &.{ tmp_dir, "Controls" });
         defer alloc.free(tmp_controls_dir);
         try writeFile(io, tmp_gen_zig, gen_zig);
         try writeFile(io, tmp_header, header);
@@ -2865,7 +2865,7 @@ pub fn main(init: std.process.Init) !void {
         try writeFile(io, tmp_gen_test_zig, gen_test_zig);
         try std.Io.Dir.cwd().createDirPath(io, tmp_controls_dir);
         for (cs_control_files) |f| {
-            const p = try std.fs.path.join(alloc, &.{ tmp_controls_dir, f.name });
+            const p = try std.Io.Dir.path.join(alloc, &.{ tmp_controls_dir, f.name });
             try writeFile(io, p, f.content);
         }
 
@@ -2891,8 +2891,8 @@ pub fn main(init: std.process.Init) !void {
         // must carry no EXTRA file the fresh generation didn't produce (a control removed from spec.zig
         // whose stale wrapper nobody deleted).
         for (cs_control_files) |f| {
-            const real_p = try std.fs.path.join(alloc, &.{ cs_controls_dir_real, f.name });
-            const tmp_p = try std.fs.path.join(alloc, &.{ tmp_controls_dir, f.name });
+            const real_p = try std.Io.Dir.path.join(alloc, &.{ cs_controls_dir_real, f.name });
+            const tmp_p = try std.Io.Dir.path.join(alloc, &.{ tmp_controls_dir, f.name });
             if (try filesDiffer(io, tmp_p, real_p, alloc)) {
                 std.debug.print("cabi-check: DRIFT in {s}\n", .{real_p});
                 any_diff = true;
@@ -2927,7 +2927,7 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print("cabi-check: FAIL — committed artifacts differ from a fresh generation. Run `zig build cabi-gen` and commit the result.\n", .{});
             return error.CabiDrift;
         }
-        std.debug.print("cabi-check: PASS — committed artifacts match a fresh generation.\n", .{});
+        // Success is silent: a 0.17 build Run step reports any stderr as a diagnostic (a `failed command:` line).
         return;
     }
     std.debug.print("usage: gen-cabi write|check ...\n", .{});
@@ -2985,7 +2985,7 @@ test "emitZigCtor: mechanical .usize passes through as a bare size_t/usize param
     defer buf.deinit(alloc);
     try emitZigCtor(alloc, &buf, testing_only_synth.control_spec);
     const out = buf.items;
-    try std.testing.expect(std.mem.indexOf(u8, out, ", n: usize") != null);
+    try std.testing.expect(std.mem.find(u8, out, ", n: usize") != null);
 }
 
 test "emitZigCtor: mechanical .caps arena-dupes into an untyped CapSet literal (matches remotepane.zig.txt)" {
@@ -2994,10 +2994,10 @@ test "emitZigCtor: mechanical .caps arena-dupes into an untyped CapSet literal (
     defer buf.deinit(alloc);
     try emitZigCtor(alloc, &buf, testing_only_synth.control_spec);
     const out = buf.items;
-    try std.testing.expect(std.mem.indexOf(u8, out, ", caps_ptr: ?[*]const u16, caps_n: usize") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "caps_n > 0 and caps_ptr == null") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "cabi.sliceOfU16(caps_ptr, caps_n)") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, ".{ .held = caps_copy }") != null);
+    try std.testing.expect(std.mem.find(u8, out, ", caps_ptr: ?[*]const u16, caps_n: usize") != null);
+    try std.testing.expect(std.mem.find(u8, out, "caps_n > 0 and caps_ptr == null") != null);
+    try std.testing.expect(std.mem.find(u8, out, "cabi.sliceOfU16(caps_ptr, caps_n)") != null);
+    try std.testing.expect(std.mem.find(u8, out, ".{ .held = caps_copy }") != null);
 }
 
 test "emitZigCtor: mechanical .signal validates before construction, subscribes after, and rolls back on OOM" {
@@ -3006,25 +3006,25 @@ test "emitZigCtor: mechanical .signal validates before construction, subscribes 
     defer buf.deinit(alloc);
     try emitZigCtor(alloc, &buf, testing_only_synth.control_spec);
     const out = buf.items;
-    try std.testing.expect(std.mem.indexOf(u8, out, ", group_h: ?*cabi.PrismSignal") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "cabi.signalOf(group_h)") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "group_sn.kind != .u32") != null);
+    try std.testing.expect(std.mem.find(u8, out, ", group_h: ?*cabi.PrismSignal") != null);
+    try std.testing.expect(std.mem.find(u8, out, "cabi.signalOf(group_h)") != null);
+    try std.testing.expect(std.mem.find(u8, out, "group_sn.kind != .u32") != null);
     // Same-tree invariant (BUG-1, 01M1TAHM6C's ctor-time twin) — refusing this is what makes a
     // subscriber and its signal always share one tree's atomic wholesale free (spec.zig's ArgKind doc).
-    try std.testing.expect(std.mem.indexOf(u8, out, "group_sn.tree != tree") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "&group_sn.body.u32") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "group_sn.body.u32.trySubscribe(&b.control, .visual)") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "PRISM_ERR_FULL") != null);
+    try std.testing.expect(std.mem.find(u8, out, "group_sn.tree != tree") != null);
+    try std.testing.expect(std.mem.find(u8, out, "&group_sn.body.u32") != null);
+    try std.testing.expect(std.mem.find(u8, out, "group_sn.body.u32.trySubscribe(&b.control, .visual)") != null);
+    try std.testing.expect(std.mem.find(u8, out, "PRISM_ERR_FULL") != null);
     // The OOM-rollback unsubscribe (radiobutton.zig.txt's own shape) — a construction that ultimately
     // can't be tracked by the tree must not leave a live subscription to it.
-    try std.testing.expect(std.mem.indexOf(u8, out, "group_sn.body.u32.unsubscribe(&b.control)") != null);
+    try std.testing.expect(std.mem.find(u8, out, "group_sn.body.u32.unsubscribe(&b.control)") != null);
 
     // ORDER: validate (signalOf/kind/tree) before the Node exists, subscribe only after — reversing this
     // is exactly the bug the design note in spec.zig's ArgKind doc calls out (no stable `&control` exists
     // before construction).
-    const validate_at = std.mem.indexOf(u8, out, "cabi.signalOf(group_h)").?;
-    const ctor_at = std.mem.indexOf(u8, out, "node.* = .{").?;
-    const subscribe_at = std.mem.indexOf(u8, out, "trySubscribe(&b.control").?;
+    const validate_at = std.mem.find(u8, out, "cabi.signalOf(group_h)").?;
+    const ctor_at = std.mem.find(u8, out, "node.* = .{").?;
+    const subscribe_at = std.mem.find(u8, out, "trySubscribe(&b.control").?;
     try std.testing.expect(validate_at < ctor_at);
     try std.testing.expect(ctor_at < subscribe_at);
 }
@@ -3037,11 +3037,11 @@ test "emitZigCtor: the ctor-time subscribe narrows through bodyOf, never an unpr
     const out = buf.items;
     // POSITIVE: the just-written body is bound ONCE, as a proven pointer, and both the subscribe and its
     // OOM-rollback unsubscribe reach the control THROUGH that bind.
-    try std.testing.expect(std.mem.indexOf(u8, out, "const b = node.bodyOf(.synthsignal).?;") != null);
-    const write_at = std.mem.indexOf(u8, out, "node.* = .{").?;
-    const bind_at = std.mem.indexOf(u8, out, "const b = node.bodyOf(.synthsignal).?;").?;
-    const sub_at = std.mem.indexOf(u8, out, "trySubscribe(&b.control").?;
-    const unsub_at = std.mem.indexOf(u8, out, "unsubscribe(&b.control").?;
+    try std.testing.expect(std.mem.find(u8, out, "const b = node.bodyOf(.synthsignal).?;") != null);
+    const write_at = std.mem.find(u8, out, "node.* = .{").?;
+    const bind_at = std.mem.find(u8, out, "const b = node.bodyOf(.synthsignal).?;").?;
+    const sub_at = std.mem.find(u8, out, "trySubscribe(&b.control").?;
+    const unsub_at = std.mem.find(u8, out, "unsubscribe(&b.control").?;
     try std.testing.expect(write_at < bind_at); // `.?` is only sound AFTER the body is written
     try std.testing.expect(bind_at < sub_at);
     try std.testing.expect(sub_at < unsub_at);
@@ -3049,7 +3049,7 @@ test "emitZigCtor: the ctor-time subscribe narrows through bodyOf, never an unpr
     // regression to `&node.body.<k>.control` compiles, passes every other assertion here, and reads as an
     // ordinary refactor -- while costing a whole-union copy per touch in Debug (c-abi.md §2) and leaving
     // the generator as the last place in the C layer emitting the unproven form.
-    try std.testing.expect(std.mem.indexOf(u8, out, "node.body.synthsignal") == null);
+    try std.testing.expect(std.mem.find(u8, out, "node.body.synthsignal") == null);
 }
 
 test "emitZigCtor: a ctor with NO signal arg emits no body bind (an unused local would not compile)" {
@@ -3060,11 +3060,11 @@ test "emitZigCtor: a ctor with NO signal arg emits no body bind (an unused local
     const out = buf.items;
     // The INCLUDES half of the bind lives in the test above; this is its EXCLUDES half, and the two
     // together are what pin `has_signal_arg` to the right condition rather than to "always" or "never".
-    try std.testing.expect(std.mem.indexOf(u8, out, "node.bodyOf(") == null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "trySubscribe") == null);
+    try std.testing.expect(std.mem.find(u8, out, "node.bodyOf(") == null);
+    try std.testing.expect(std.mem.find(u8, out, "trySubscribe") == null);
     // ...and the no-signal spec still renders a real ctor, so an emitter that returned early would fail.
-    try std.testing.expect(std.mem.indexOf(u8, out, "pub export fn prism_synthplain_new") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "tree.node_list.append(tree.galloc, node)") != null);
+    try std.testing.expect(std.mem.find(u8, out, "pub export fn prism_synthplain_new") != null);
+    try std.testing.expect(std.mem.find(u8, out, "tree.node_list.append(tree.galloc, node)") != null);
 }
 
 test "emitHeaderProto: mechanical .usize/.signal/.caps render the matching C declaration" {
@@ -3073,9 +3073,9 @@ test "emitHeaderProto: mechanical .usize/.signal/.caps render the matching C dec
     defer buf.deinit(alloc);
     try emitHeaderProto(alloc, &buf, testing_only_synth.control_spec);
     const out = buf.items;
-    try std.testing.expect(std.mem.indexOf(u8, out, "size_t n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "PrismSignal* group") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "const uint16_t* caps, size_t caps_n") != null);
+    try std.testing.expect(std.mem.find(u8, out, "size_t n") != null);
+    try std.testing.expect(std.mem.find(u8, out, "PrismSignal* group") != null);
+    try std.testing.expect(std.mem.find(u8, out, "const uint16_t* caps, size_t caps_n") != null);
 }
 
 test "emitNativeMethodsDecl: mechanical .usize/.signal/.caps render the matching P/Invoke decl" {
@@ -3084,9 +3084,9 @@ test "emitNativeMethodsDecl: mechanical .usize/.signal/.caps render the matching
     defer buf.deinit(alloc);
     try emitNativeMethodsDecl(alloc, &buf, testing_only_synth.control_spec);
     const out = buf.items;
-    try std.testing.expect(std.mem.indexOf(u8, out, "nuint n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "nint group") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "ushort* caps, nuint capsN") != null);
+    try std.testing.expect(std.mem.find(u8, out, "nuint n") != null);
+    try std.testing.expect(std.mem.find(u8, out, "nint group") != null);
+    try std.testing.expect(std.mem.find(u8, out, "ushort* caps, nuint capsN") != null);
 }
 
 test "emitCsCtorAndCreate: mechanical .signal/.caps render a typed wrapper param + null/tree checks + pinning" {
@@ -3102,14 +3102,14 @@ test "emitCsCtorAndCreate: mechanical .signal/.caps render a typed wrapper param
     const out = buf.items;
     // .signal's wrapper-facing type comes from csSignalType(signal_kind) — the SAME family a `.binds`
     // entry's BindX uses, so a UInt32 signal ctor arg and a UInt32 bind share one wrapper type.
-    try std.testing.expect(std.mem.indexOf(u8, out, "UIntSignal group") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "ArgumentNullException.ThrowIfNull(group)") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "ReferenceEquals(group.Tree, tree)") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "group.Handle") != null);
+    try std.testing.expect(std.mem.find(u8, out, "UIntSignal group") != null);
+    try std.testing.expect(std.mem.find(u8, out, "ArgumentNullException.ThrowIfNull(group)") != null);
+    try std.testing.expect(std.mem.find(u8, out, "ReferenceEquals(group.Tree, tree)") != null);
+    try std.testing.expect(std.mem.find(u8, out, "group.Handle") != null);
     // .caps's wrapper-facing type is a managed array, pinned with `fixed` (remotepane.ctrl.cs.txt's shape).
-    try std.testing.expect(std.mem.indexOf(u8, out, "ushort[] caps") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "ArgumentNullException.ThrowIfNull(caps)") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "fixed (ushort* capsPtr = caps)") != null);
+    try std.testing.expect(std.mem.find(u8, out, "ushort[] caps") != null);
+    try std.testing.expect(std.mem.find(u8, out, "ArgumentNullException.ThrowIfNull(caps)") != null);
+    try std.testing.expect(std.mem.find(u8, out, "fixed (ushort* capsPtr = caps)") != null);
 }
 
 test "csCtorArgType: .usize/.signal/.caps have real (non-unreachable) C# wrapper types" {

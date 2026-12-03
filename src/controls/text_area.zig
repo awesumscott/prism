@@ -52,7 +52,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         /// Line storage: fixed array of fixed-capacity line buffers.
         lines: [max_lines][line_cap]u8 = undefined,
         /// Valid byte count for each line.
-        line_len: [max_lines]usize = [_]usize{0} ** max_lines,
+        line_len: [max_lines]usize = @splat(0),
         /// Number of active lines (≥ 1; starts at 1 with one empty line).
         num_lines: usize = 1,
         /// Caret row (0-based, < num_lines).
@@ -301,7 +301,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         /// Assigning the aggregate literal through the pointer makes `self.*` the result location, so
         /// nothing `Self`-sized is materialised on the stack at all; `init`'s by-value shape puts two
         /// copies in its own frame and a third in its caller's. Measured 2026-09-16 on `commlink`'s
-        /// `TextAreaTyped(200, 256)` (~155 KiB) in a `-Doptimize=Debug` build: `init` 310,340 B and its
+        /// `TextAreaTyped(200, 256)` (~155 KiB) in a `-Doptimize=debug` build: `init` 310,340 B and its
         /// caller `buildTree` 158,204 B, a 468 KiB chain against Enix's 256 KiB ring-3 stack ceiling
         /// (`STACK_MAX`, `wire/pm.zig`) — the process could not have started. `initInPlace` is 0 B.
         pub fn initInPlace(self: *Self) void {
@@ -316,7 +316,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
                 },
             };
             // zero-init the first line
-            self.lines[0] = [_]u8{0} ** line_cap;
+            self.lines[0] = @splat(0);
         }
 
         /// `Control.native_edit` adapter: the native multiline EDIT's user-typed text (CRLF or LF line
@@ -372,7 +372,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
             // shift tail right
             if (col < cur_len) {
                 const tail = cur_len - col;
-                std.mem.copyBackwards(u8, self.lines[row][col + encoded.len ..][0..tail], self.lines[row][col..][0..tail]);
+                @memmove(self.lines[row][col + encoded.len ..][0..tail], self.lines[row][col..][0..tail]);
             }
             @memcpy(self.lines[row][col..][0..encoded.len], encoded);
             self.line_len[row] += encoded.len;
@@ -410,7 +410,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
                 const seq_len = col - new_col;
                 const tail = self.line_len[row] - col;
                 if (tail > 0)
-                    std.mem.copyForwards(u8, self.lines[row][new_col..][0..tail], self.lines[row][col..][0..tail]);
+                    @memmove(self.lines[row][new_col..][0..tail], self.lines[row][col..][0..tail]);
                 self.line_len[row] -= seq_len;
                 self.caret_col = new_col;
             }

@@ -382,7 +382,7 @@ pub const GalleryScene = struct {
         self.acc_secs[0] = .{ .title = "Alpha", .content = &self.p5_acc_la.control };
         self.acc_secs[1] = .{ .title = "Beta", .content = &self.p5_acc_lb.control };
         self.p5_acc = prism.Accordion.init(&self.acc_secs, false);
-        // Fix up _accordion back-pointers: Zig 0.16 doesn't guarantee RLS for field assignment.
+        // Fix up _accordion back-pointers: result-location semantics are not guaranteed for field assignment.
         // sec._accordion inside init points to a stack local that is now stale. Repoint them.
         for (&self.acc_secs) |*sec| sec._accordion = &self.p5_acc;
 

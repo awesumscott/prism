@@ -161,7 +161,7 @@ test "WindowLeaf: arrange stores the rect the compositor blits into (paneRect)" 
 test "WindowLeaf: renders NOTHING on a cell surface (the compositor owns its pixels)" {
     var leaf = WindowLeaf.init(3, 1);
     leaf.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 10 });
-    var cells: [@as(usize, 20) * 10]core.Cell = [_]core.Cell{.{}} ** (@as(usize, 20) * 10);
+    var cells: [@as(usize, 20) * 10]core.Cell = @splat(.{});
     var surface = Surface{ .cells = &cells, .w = 20, .h = 10 };
     leaf.control.render(&surface); // must not crash; must paint no cells
     var x: u16 = 0;

@@ -83,7 +83,7 @@ pub const PixelSession = struct {
     base_theme: core.Theme,
     theme: core.Theme,
     ptheme: ps_mod.PixelTheme,
-    palette: [8]u32 = .{0} ** 8,
+    palette: [8]u32 = @splat(0),
     metrics: ps_mod.FontMetrics,
     atlas_ctx: ps_mod.AtlasContext = undefined,
     policy: ps_mod.BackendPolicy,
@@ -510,8 +510,8 @@ pub const PixelSession = struct {
         const c = self.cellSize();
         const x0 = @as(u32, r.x) / c.w * c.w;
         const y0 = @as(u32, r.y) / c.h * c.h;
-        const x1 = @min((@as(u32, r.x) + r.w + c.w - 1) / c.w * c.w, self.w);
-        const y1 = @min((@as(u32, r.y) + r.h + c.h - 1) / c.h * c.h, self.h);
+        const x1 = @min(@divCeil(@as(u32, r.x) + r.w, c.w) * c.w, self.w);
+        const y1 = @min(@divCeil(@as(u32, r.y) + r.h, c.h) * c.h, self.h);
         if (x0 >= x1 or y0 >= y1) return .{};
         return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
     }
@@ -1285,10 +1285,10 @@ test "damage: an Image-only invalidation repaints just the Image's cells and equ
 }
 
 const all_steps = [_]Step{
-    .hover_btn,   .hover_img,    .hover_leave,  .focus_btn2,   .blur_host,
-    .blur_host,   .label_longer, .image_frame,  .label_longer, .image_frame,
-    .popup_open,  .image_frame,  .popup_hover,  .hover_leave,  .image_frame,
-    .popup_close, .image_frame,  .hover_btn,    .popup_open,   .popup_close,
+    .hover_btn,   .hover_img,    .hover_leave, .focus_btn2,   .blur_host,
+    .blur_host,   .label_longer, .image_frame, .label_longer, .image_frame,
+    .popup_open,  .image_frame,  .popup_hover, .hover_leave,  .image_frame,
+    .popup_close, .image_frame,  .hover_btn,   .popup_open,   .popup_close,
 };
 
 test "damage: hover, focus, host focus, a label change and the overlay open and close never leave stale pixels" {
@@ -1301,8 +1301,8 @@ test "damage: an atlas run that starts before the clip falls back to a whole rep
         spacer: controls.Image = controls.Image.initSized("s", 4, 5),
         label: TextBlock = TextBlock.init("iWiW"),
         live: controls.Image = controls.Image.initSized("v", 40, 20),
-        pix_s: [4 * 5]u32 = .{0x00112233} ** 20,
-        pix_l: [40 * 20]u32 = .{0x00445566} ** 800,
+        pix_s: [4 * 5]u32 = @splat(0x00112233),
+        pix_l: [40 * 20]u32 = @splat(0x00445566),
         kids: [3]*Control = undefined,
         panel: StackPanel = undefined,
         sess: *PixelSession = undefined,

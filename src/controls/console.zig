@@ -72,7 +72,7 @@ pub fn ConsoleTyped(
         /// Fixed line buffers, indexed via `ringSlot(i)`.
         lines: [max_lines][line_cap]u8 = undefined,
         /// Valid byte length for each slot.
-        line_len: [max_lines]usize = [_]usize{0} ** max_lines,
+        line_len: [max_lines]usize = @splat(0),
         /// Total lines COMMITTED to the ring (monotonic).  The live count = min(committed, max_lines).
         /// Head (next write target) = committed % max_lines (wraps on overflow).
         committed: usize = 0,
@@ -128,7 +128,7 @@ pub fn ConsoleTyped(
                 },
             };
             // Zero the first slot so `append` sees a clean buffer.
-            self.lines[0] = [_]u8{0} ** line_cap;
+            self.lines[0] = @splat(0);
             return self;
         }
 
@@ -142,7 +142,7 @@ pub fn ConsoleTyped(
                 // If we are starting fresh on this slot (not mid-partial), zero it out.
                 // This is the correct moment to evict an old entry: only when we're about to write.
                 if (!self.partial) {
-                    self.lines[slot] = [_]u8{0} ** line_cap;
+                    self.lines[slot] = @splat(0);
                     self.line_len[slot] = 0;
                 }
                 const avail = line_cap -| self.line_len[slot];
@@ -205,7 +205,7 @@ pub fn ConsoleTyped(
             self.line_len[slot] -= carry;
             self.flushLine();
             const next = self.headSlot();
-            self.lines[next] = [_]u8{0} ** line_cap;
+            self.lines[next] = @splat(0);
             @memcpy(self.lines[next][0..carry], held[0..carry]);
             self.line_len[next] = carry;
             self.partial = true;
@@ -310,7 +310,7 @@ pub fn ConsoleTyped(
             const col = self.input_caret;
             if (col < self.input_len) {
                 const tail = self.input_len - col;
-                std.mem.copyBackwards(u8, self.input[col + encoded.len ..][0..tail], self.input[col..][0..tail]);
+                @memmove(self.input[col + encoded.len ..][0..tail], self.input[col..][0..tail]);
             }
             @memcpy(self.input[col..][0..encoded.len], encoded);
             self.input_len += encoded.len;
@@ -324,7 +324,7 @@ pub fn ConsoleTyped(
             const seq_len = self.input_caret - new_caret;
             const tail = self.input_len - self.input_caret;
             if (tail > 0) {
-                std.mem.copyForwards(u8, self.input[new_caret..][0..tail], self.input[self.input_caret..][0..tail]);
+                @memmove(self.input[new_caret..][0..tail], self.input[self.input_caret..][0..tail]);
             }
             self.input_len -= seq_len;
             self.input_caret = new_caret;
@@ -655,7 +655,7 @@ test "Console: ring wrap — many lines stabilise at max_lines" {
     var c = ConsoleTyped(4, 8, 8).init();
     for (0..10) |i| {
         var buf: [4]u8 = undefined;
-        const sl = std.fmt.bufPrint(&buf, "L{d}", .{i}) catch unreachable;
+        const sl = std.mem.print(&buf, "L{d}", .{i}) catch unreachable;
         c.appendLine(sl);
     }
     try testing.expectEqual(@as(usize, 4), c.lineCount());
@@ -993,7 +993,7 @@ test "Console native scroll: the painted top scrollback row follows scroll_up (m
     var c = ConsoleTyped(32, 32, 32).init();
     var buf: [8]u8 = undefined;
     for (0..10) |i| {
-        const sl = std.fmt.bufPrint(&buf, "line{d}", .{i}) catch unreachable;
+        const sl = std.mem.print(&buf, "line{d}", .{i}) catch unreachable;
         c.appendLine(sl);
     }
     c.control.native_paint = true;

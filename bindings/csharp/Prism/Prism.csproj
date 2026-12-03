@@ -245,11 +245,11 @@ public sealed class PrismAbiPackCheck : Task
     <ItemGroup>
       <PrismNative Include="$(PrismLinuxNative)">
         <Rid>linux-x64</Rid>
-        <HowToBuild>zig build cabi -Doptimize=ReleaseSafe --prefix zig-out-pack/linux-x64</HowToBuild>
+        <HowToBuild>zig build cabi -Doptimize=safe --prefix zig-out-pack/linux-x64</HowToBuild>
       </PrismNative>
       <PrismNative Include="$(PrismWindowsNative)">
         <Rid>win-x64</Rid>
-        <HowToBuild>zig build cabi -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe --prefix zig-out-pack/win-x64</HowToBuild>
+        <HowToBuild>zig build cabi -Dtarget=x86_64-windows-gnu -Doptimize=safe --prefix zig-out-pack/win-x64</HowToBuild>
       </PrismNative>
     </ItemGroup>
 

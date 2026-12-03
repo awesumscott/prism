@@ -16,7 +16,7 @@ const builtin = @import("builtin");
 const prism = @import("prism");
 const app_module = @import("prism_app");
 
-const is_wasm = builtin.cpu.arch.isWasm();
+const is_wasm = builtin.target.cpu.arch.isWasm();
 const web = if (is_wasm) @import("prism_web") else void;
 
 // A wasm program has no stderr: its log and panic go to the page.
@@ -36,7 +36,7 @@ const App = struct {
     held_buf: [96]u8 = undefined,
     pic: prism.Image,
     pixels: [img_w * img_h]u32 = undefined,
-    held: [prism.Key.count]bool = .{false} ** prism.Key.count,
+    held: [prism.Key.count]bool = @splat(false),
     held_n: u32 = 0,
     clicks: u32 = 0,
     slider: prism.Slider,
@@ -57,7 +57,7 @@ const row_n = 10;
 var app: *App = undefined;
 
 fn showHeld(a: *App) void {
-    const msg = std.fmt.bufPrint(&a.held_buf, "keys held: {d}  clicks: {d}  paused: {d}  slider: {d}  scroll: {d}", .{ a.held_n, a.clicks, @intFromBool(a.paused), a.slider_val, a.scroll_y }) catch "keys held";
+    const msg = std.mem.print(&a.held_buf, "keys held: {d}  clicks: {d}  paused: {d}  slider: {d}  scroll: {d}", .{ a.held_n, a.clicks, @intFromBool(a.paused), a.slider_val, a.scroll_y }) catch "keys held";
     a.held_sig.set(msg);
     a.held_text.control.name = msg; // the semantic face names the counters too, so a page-side reader sees them
 }
@@ -82,7 +82,7 @@ fn onPause(_: *prism.Control, ctx: ?*anyopaque) void {
 
 fn onEdge(_: *prism.Control, edge: prism.KeyEdge) bool {
     if (edge.key == .tab) return false; // Tab is focus movement: a control that takes every key must still let it pass
-    const i = @intFromEnum(edge.key);
+    const i = @backingInt(edge.key);
     switch (edge.action) {
         .down => if (!app.held[i]) {
             app.held[i] = true;
@@ -139,7 +139,7 @@ fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
     a.slider.on_change = onSlide;
     a.slider.control.ctx = a;
     for (&a.rows, 0..) |*r, i| {
-        const name = std.fmt.bufPrint(&a.row_names[i], "row {d}", .{i}) catch "row";
+        const name = std.mem.print(&a.row_names[i], "row {d}", .{i}) catch "row";
         r.* = prism.TextBlock.init(name);
         r.control.role = .label; // the semantic face names what a reader is to hear
         r.control.name = name;

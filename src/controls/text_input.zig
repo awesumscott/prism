@@ -122,7 +122,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
 
         /// The comptime star pool mask mode slices its display text from (a cluster is ≥ 1 byte, so
         /// cluster-count ≤ cap and any masked view fits). Immutable — no per-instance mask buffer.
-        const STARS = "*" ** cap;
+        const STARS: [cap]u8 = @splat('*');
 
         /// Grapheme-cluster count of `txt` — the masked display width (one `*` per cluster).
         fn clusterCount(txt: []const u8) usize {
@@ -279,7 +279,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
             if (self.len + encoded.len > cap) return;
             if (self.caret < self.len) {
                 const tail = self.len - self.caret;
-                std.mem.copyBackwards(u8, self.buf[self.caret + encoded.len ..][0..tail], self.buf[self.caret..][0..tail]);
+                @memmove(self.buf[self.caret + encoded.len ..][0..tail], self.buf[self.caret..][0..tail]);
             }
             @memcpy(self.buf[self.caret..][0..encoded.len], encoded);
             self.len += encoded.len;
@@ -293,7 +293,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
             const rng = self.selRange() orelse return;
             const tail = self.len - rng.hi;
             if (tail > 0)
-                std.mem.copyForwards(u8, self.buf[rng.lo..][0..tail], self.buf[rng.hi..][0..tail]);
+                @memmove(self.buf[rng.lo..][0..tail], self.buf[rng.hi..][0..tail]);
             self.len -= (rng.hi - rng.lo);
             self.caret = rng.lo;
             self.sel_anchor = null;
@@ -318,7 +318,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
             const seq_len = self.caret - pos;
             const tail = self.len - self.caret;
             if (tail > 0)
-                std.mem.copyForwards(u8, self.buf[pos..][0..tail], self.buf[self.caret..][0..tail]);
+                @memmove(self.buf[pos..][0..tail], self.buf[self.caret..][0..tail]);
             self.len -= seq_len;
             self.caret = pos;
             self.notifyChange();

@@ -62,7 +62,7 @@ pub const Surface = struct {
         @memset(&c.bytes, 0);
         @memcpy(c.bytes[0..c.len], glyph[0..c.len]);
         self.set(x, y, c); // set already applies origin_y translation + clip
-        if (width == 2) self.set(x + 1, y, .{ .bytes = [_]u8{0} ** MAX_CLUSTER_BYTES, .len = 0, .width = 0, .cont = true, .fg = fg, .bg = bg });
+        if (width == 2) self.set(x + 1, y, .{ .bytes = @splat(0), .len = 0, .width = 0, .cont = true, .fg = fg, .bg = bg });
     }
     /// Dump the surface row-by-row, bracketed so the laid-out width is visible (the verifiable demo
     /// output). Emits each cell's actual cluster bytes — a UTF-8 terminal renders wide glyphs at their

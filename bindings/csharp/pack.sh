@@ -24,14 +24,14 @@ if [ -f "${CACHE_DIR_SH}" ]; then
   export ZIG_LOCAL_CACHE_DIR
 fi
 
-# ReleaseSafe for both, and a per-RID --prefix kept OUT of the plain zig-out/ the dev loop (test.sh)
+# `safe` (-Doptimize=safe) for both, and a per-RID --prefix kept OUT of the plain zig-out/ the dev loop (test.sh)
 # owns: a package must never be able to ship the Debug .so a test run happened to leave there.
 # win-validate.sh makes the same call for the same reason -- this is what a consumer actually ships.
-echo "== building linux-x64 libprism_c.so (ReleaseSafe) =="
-(cd "${PRISM_DIR}" && zig build cabi -Doptimize=ReleaseSafe --prefix zig-out-pack/linux-x64)
+echo "== building linux-x64 libprism_c.so (safe) =="
+(cd "${PRISM_DIR}" && zig build cabi -Doptimize=safe --prefix zig-out-pack/linux-x64)
 
-echo "== cross-building win-x64 prism_c.dll (x86_64-windows-gnu, ReleaseSafe) =="
-(cd "${PRISM_DIR}" && zig build cabi -Dtarget=x86_64-windows-gnu -Doptimize=ReleaseSafe --prefix zig-out-pack/win-x64)
+echo "== cross-building win-x64 prism_c.dll (x86_64-windows-gnu, safe) =="
+(cd "${PRISM_DIR}" && zig build cabi -Dtarget=x86_64-windows-gnu -Doptimize=safe --prefix zig-out-pack/win-x64)
 
 echo "== dotnet pack -> ${OUT_DIR} =="
 rm -rf "${OUT_DIR}"

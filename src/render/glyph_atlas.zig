@@ -648,7 +648,7 @@ pub fn atlasMetrics(ctx: *const AtlasContext) FontMetrics {
 }
 
 fn dummyGlyph(_: u21) [16]u8 {
-    return [_]u8{0} ** 16;
+    return @splat(0);
 }
 
 // ── Direct draw path ────────────────────────────────────────────────────────────────────────────
@@ -720,7 +720,7 @@ pub fn drawTextPixelAtlas(
 const test_sheet_w: u16 = 24;
 const test_sheet_h: u16 = 6;
 const test_sheet = blk: {
-    var s = [_]u8{0} ** (test_sheet_w * test_sheet_h);
+    var s: [test_sheet_w * test_sheet_h]u8 = @splat(0);
     // 'i' at u=[0..5]: ink in cols [1..2], rows 0..4 (5 rows) — a vertical stroke
     s[0 * test_sheet_w + 1] = 255;
     s[1 * test_sheet_w + 1] = 255;
@@ -881,7 +881,7 @@ test "drawTextPixelAtlas: background is painted under the full advance region" {
     // So ink begins at pixel row 2. Row 0 is all bg.
     //
     // The full 4-pixel advance region gets bg-filled first; ink at (col 1, rows 2..6) gets fg.
-    var pixels = [_]u32{0xDEADBEEF} ** (4 * 8); // initialize to a sentinel to catch missed writes
+    var pixels: [4 * 8]u32 = @splat(0xDEADBEEF); // initialize to a sentinel to catch missed writes
     drawTextPixelAtlas(&pixels, 4, &test_atlas, 0, 0, 4, 8, "i", 0xFFFFFF, 0x000000);
 
     // Row 0: full bg (ink is below bearing offset).
@@ -908,7 +908,7 @@ test "drawTextPixelAtlas: 'iW' pen advances correctly — 'W' starts at col 4" {
     // 'W' should start at pen_x = 4. First row of 'W' = 6 ink pixels at cols [4..9].
     const W = 13;
     const H = 8;
-    var pixels = [_]u32{0} ** (W * H);
+    var pixels: [W * H]u32 = @splat(0);
     const fg: u32 = 0x00FF00; // green for easy spotting
     const bg: u32 = 0x000000;
     drawTextPixelAtlas(&pixels, W, &test_atlas, 0, 0, W, H, "iW", fg, bg);
@@ -930,7 +930,7 @@ test "drawTextPixelAtlas: clips at clip_x1 — glyphs past the clip are skipped"
     // 'W': pen_x=4, clip_x1=6 → avail_w=2. Background fills cols 4..5 for the draw height.
     //      'W' ink row 0 at y=2 (same bearing); ink at cols 4+0=4 (u=6, val=255): fg.
     const W_surf = 6;
-    var pixels = [_]u32{0xDEAD} ** (W_surf * 8); // sentinel — no write should leave this
+    var pixels: [W_surf * 8]u32 = @splat(0xDEAD); // sentinel — no write should leave this
     drawTextPixelAtlas(&pixels, W_surf, &test_atlas, 0, 0, W_surf, 8, "iW", 0xFFFFFF, 0x000000);
 
     // 'i' ink at (row=2, col=2) = fg (bearing_x=1, gx=1 in sheet → px = ink_dx + gx = 1+1 = 2).
@@ -1328,7 +1328,7 @@ test "searchEntries: binary search matches linear scan over a synthetic table (i
         .{ .codepoint = 'Z', .u_start = 2, .v_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 7 },
         .{ .codepoint = 'a', .u_start = 3, .v_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 8 },
     };
-    const sheet = [_]u8{255} ** 4;
+    const sheet: [4]u8 = @splat(255);
     const fallback = GlyphEntry{ .codepoint = 0xFFFD, .u_start = 0, .v_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 9 };
     const atlas = GlyphAtlas{
         .sheet = &sheet,
@@ -1422,7 +1422,7 @@ test "fromTtf multi-row: v_start is 0 for first-row glyphs, non-zero for second-
     // two glyphs' top rows).
     const sheet_w2: u16 = 8;
     const sheet_h2: u16 = 12;
-    var sheet2 = [_]u8{0} ** (@as(usize, sheet_w2) * @as(usize, sheet_h2));
+    var sheet2: [@as(usize, sheet_w2) * @as(usize, sheet_h2)]u8 = @splat(0);
     // 'A' first row: ink at (row=0, col=1) → sheet idx = 0 * 8 + 1 = 1
     sheet2[0 * sheet_w2 + 1] = 255;
     // 'B' first row in the sheet is at v_start=6: ink at (row=6, col=2) → sheet idx = 6*8+2 = 50
@@ -1446,7 +1446,7 @@ test "fromTtf multi-row: v_start is 0 for first-row glyphs, non-zero for second-
     // Draw 'A' at (0, 0) into a 5×8 pixel buffer. 'A' is in row 0 of the sheet (v_start=0).
     // bearing_y=6, line_height=8 → ink_dy = 0 + (8-6) = 2. 'A' ink at sheet row 0, col 1.
     // ink_dx = 0 + bearing_x(0) = 0. Pixel = (ink_dx + gx) = 0 + 1 = 1, row = ink_dy + 0 = 2.
-    var pix_a = [_]u32{0xDEAD} ** (5 * 8);
+    var pix_a: [5 * 8]u32 = @splat(0xDEAD);
     atlas2.drawGlyph(&pix_a, 5, 0, 0, 5, 8, 'A', 0xFFFFFF, 0x000000);
     // Ink at (col=1, row=2) must be fg=white.
     try testing.expectEqual(@as(u32, 0xFFFFFF), pix_a[2 * 5 + 1]);
@@ -1456,7 +1456,7 @@ test "fromTtf multi-row: v_start is 0 for first-row glyphs, non-zero for second-
     // Draw 'B' at (0, 0) into a 5×8 pixel buffer. 'B' is in row 1 of the sheet (v_start=6).
     // bearing_y=6, line_height=8 → ink_dy=2. 'B' ink at sheet row v_start+0=6, col u_start+2=2.
     // ink_dx = 0, pixel col = ink_dx + gx = 0+2 = 2, row = 2.
-    var pix_b = [_]u32{0xDEAD} ** (5 * 8);
+    var pix_b: [5 * 8]u32 = @splat(0xDEAD);
     atlas2.drawGlyph(&pix_b, 5, 0, 0, 5, 8, 'B', 0xFFFFFF, 0x000000);
     // Ink at (col=2, row=2) must be fg=white (reads from v_start=6 in the sheet).
     try testing.expectEqual(@as(u32, 0xFFFFFF), pix_b[2 * 5 + 2]);
@@ -1489,7 +1489,7 @@ test "drawGlyph multi-row: v_start offsets sheet index, OOB indices skipped" {
     // A 4×4 sheet with two 2×2 glyphs stacked vertically (row 0 and row 2).
     // Glyph 'X' at v_start=0, u_start=0: ink at sheet[0*4+0]=255, rest 0.
     // Glyph 'Y' at v_start=2, u_start=0: ink at sheet[2*4+0]=255, rest 0.
-    var sheet4 = [_]u8{0} ** 16; // 4×4
+    var sheet4: [16]u8 = @splat(0); // 4×4
     sheet4[0 * 4 + 0] = 255; // 'X' row 0 col 0
     sheet4[2 * 4 + 0] = 255; // 'Y' row 0 col 0 (at v_start=2 in sheet)
     const fb4 = GlyphEntry{ .codepoint = 0xFFFD, .u_start = 2, .v_start = 0, .width = 1, .height = 1, .bearing_x = 0, .bearing_y = 1, .advance = 2 };
@@ -1509,12 +1509,12 @@ test "drawGlyph multi-row: v_start offsets sheet index, OOB indices skipped" {
 
     // Draw 'X' at pixel (0,0), surface 3×4. bearing_y=2, line_height=4 → ink_dy = 0+(4-2) = 2.
     // 'X': v_start=0; sheet row = 0+gy, gx=0 → cov=255. Pixel col=0, row=2. fg=white.
-    var pixX = [_]u32{0x000000} ** (3 * 4);
+    var pixX: [3 * 4]u32 = @splat(0x000000);
     atlas4.drawGlyph(&pixX, 3, 0, 0, 3, 4, 'X', 0xFFFFFF, 0x000000);
     try testing.expectEqual(@as(u32, 0xFFFFFF), pixX[2 * 3 + 0]); // 'X' ink at row=2,col=0
 
     // Draw 'Y' at pixel (0,0). 'Y': v_start=2; sheet row = 2+gy, gx=0 → cov=255 at row 2, col 0.
-    var pixY = [_]u32{0x000000} ** (3 * 4);
+    var pixY: [3 * 4]u32 = @splat(0x000000);
     atlas4.drawGlyph(&pixY, 3, 0, 0, 3, 4, 'Y', 0xFFFFFF, 0x000000);
     try testing.expectEqual(@as(u32, 0xFFFFFF), pixY[2 * 3 + 0]); // 'Y' ink also at row=2,col=0
 

@@ -47,17 +47,17 @@ pub const UniformGrid = struct {
         if (n == 0) return .{ .rows = 1, .cols = 1 };
         if (self.rows != 0 and self.cols != 0) return .{ .rows = self.rows, .cols = self.cols };
         if (self.cols != 0) {
-            const r: u16 = @intCast((@as(u32, n) + self.cols - 1) / self.cols);
+            const r: u16 = @intCast(@divCeil(@as(u32, n), self.cols));
             return .{ .rows = if (r == 0) 1 else r, .cols = self.cols };
         }
         if (self.rows != 0) {
-            const c: u16 = @intCast((@as(u32, n) + self.rows - 1) / self.rows);
+            const c: u16 = @intCast(@divCeil(@as(u32, n), self.rows));
             return .{ .rows = self.rows, .cols = if (c == 0) 1 else c };
         }
         // Both zero: pick cols = ceil(sqrt(n)).
         var c: u16 = 1;
         while (@as(u32, c) * c < n) c +|= 1;
-        const r: u16 = @intCast((@as(u32, n) + c - 1) / c);
+        const r: u16 = @intCast(@divCeil(@as(u32, n), c));
         return .{ .rows = r, .cols = c };
     }
 

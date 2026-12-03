@@ -106,11 +106,11 @@ pub const Transition = struct {
 ///      (the loop should request another frame), `false` if nothing is animating (go dormant).
 ///   4. During paint: the control calls `clock.tFor(&control)` to read the current eased `t`.
 pub const FrameClock = struct {
-    slots: [MAX_TRANSITIONS]Transition = [_]Transition{.{
+    slots: [MAX_TRANSITIONS]Transition = @splat(.{
         .control = undefined,
         .duration_ticks = 1,
         .active = false,
-    }} ** MAX_TRANSITIONS,
+    }),
 
     pub fn init() FrameClock {
         return .{};

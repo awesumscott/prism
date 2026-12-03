@@ -160,7 +160,7 @@ test "a masked widget descriptor carries the secret only in native_text; text st
     ti.setText("hunter2");
     const w = ti.control.vtable.widget.?(&ti.control);
     try testing.expectEqualStrings("*******", w.text);
-    try testing.expect(std.mem.indexOf(u8, w.text, "hunter2") == null);
+    try testing.expect(std.mem.find(u8, w.text, "hunter2") == null);
     try testing.expectEqualStrings("hunter2", w.native_text);
     ti.mask = false;
     const plain = ti.control.vtable.widget.?(&ti.control);

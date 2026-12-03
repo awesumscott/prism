@@ -16,7 +16,7 @@
 /// copy (`cabi.copyToArena`'s doc).
 fn buildForest(tree: *cabi.Tree, descs: []const PrismTreeNodeDesc, start: *usize, depth: u8) std.mem.Allocator.Error![]prism.TreeNode {
     const a = tree.arena.allocator();
-    var list: std.ArrayListUnmanaged(prism.TreeNode) = .empty;
+    var list: std.ArrayList(prism.TreeNode) = .empty;
     while (start.* < descs.len and descs[start.*].depth == depth) {
         const d = descs[start.*];
         start.* += 1;

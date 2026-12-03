@@ -17,9 +17,9 @@ const core = @import("web_core.zig");
 const prism = @import("prism");
 
 comptime {
-    if (builtin.cpu.arch != .wasm32)
-        @compileError("prism_web is the wasm32 browser host; this target is " ++ @tagName(builtin.cpu.arch) ++ "-" ++ @tagName(builtin.os.tag));
-    if (builtin.os.tag == .wasi and builtin.wasi_exec_model != .reactor)
+    if (builtin.target.cpu.arch != .wasm32)
+        @compileError("prism_web is the wasm32 browser host; this target is " ++ @tagName(builtin.target.cpu.arch) ++ "-" ++ @tagName(builtin.target.os.tag));
+    if (builtin.target.os.tag == .wasi and builtin.wasi_exec_model != .reactor)
         @compileError("prism_web on wasm32-wasi needs the reactor exec model (exe.wasi_exec_model = .reactor): a command's _start exits the instance when main returns");
 }
 
@@ -47,7 +47,7 @@ pub fn isRunning() bool {
 
 /// Hand `msg` to the page's log.
 pub fn logSlice(level: Level, msg: []const u8) void {
-    log(msg.ptr, @intCast(msg.len), @intFromEnum(level));
+    log(msg.ptr, @intCast(msg.len), @backingInt(level));
 }
 
 fn sinkLog(_: ?*anyopaque, level: Level, msg: []const u8) void {
@@ -63,7 +63,7 @@ pub fn logFn(
 ) void {
     var buf: [512]u8 = undefined;
     const prefix = if (scope == .default) "" else @tagName(scope) ++ ": ";
-    const msg = std.fmt.bufPrint(&buf, prefix ++ format, args) catch buf[0..];
+    const msg = std.mem.print(&buf, prefix ++ format, args) catch buf[0..];
     logSlice(switch (level) {
         .err => .err,
         .warn => .warn,
@@ -83,7 +83,7 @@ pub const panic = std.debug.FullPanic(panicFn);
 // ── exports ─────────────────────────────────────────────────────────────────────────────────────
 
 /// Descriptor scratch for results wider than a scalar; one at a time, as exports never nest.
-var scratch: [4]u32 = .{0} ** 4;
+var scratch: [4]u32 = @splat(0);
 
 fn instance() ?*WebApp {
     return core.current();
@@ -159,7 +159,7 @@ export fn prism_web_key(key_ordinal: u32, action: u32, mods: u32) u32 {
 
 export fn prism_web_translated(scalar: u32) u32 {
     const a = instance() orelse return 0;
-    return @intFromEnum(a.translated(scalar));
+    return @backingInt(a.translated(scalar));
 }
 
 /// The address of the 4 KiB staging buffer `prism_web_text` reads.
@@ -225,7 +225,7 @@ export fn prism_web_mirror() u32 {
 /// 3 focus, 4 scroll, 5 text). -> 0 done, 1 stale generation, 2 unknown key, 3 refused, 4 mirror off.
 export fn prism_web_act(key: u32, verb: u32, generation: u32) u32 {
     const a = instance() orelse return 4;
-    return @intFromEnum(a.act(key, verb, generation));
+    return @backingInt(a.act(key, verb, generation));
 }
 
 /// Switch the mirror: nonzero on, 0 off. -> 1 when it is on afterwards.

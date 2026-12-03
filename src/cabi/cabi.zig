@@ -154,7 +154,7 @@ pub const PrismU8U8Fn = *const fn (?*PrismControl, u8, u8, ?*anyopaque) callconv
 /// New in ABI minor 2: the on_change shape for an enum-valued control (ColorPicker's `Color`) — the tag
 /// crosses as `uint8_t` like every enum off the boundary (c-abi.md §5), but UNLIKE an incoming ctor arg
 /// this direction needs no `checkedEnum` check: the value is a real Zig enum already (produced
-/// internally by the control), so the trampoline just `@intFromEnum`s it.
+/// internally by the control), so the trampoline just `@backingInt`s it.
 pub const PrismU8EnumFn = *const fn (?*PrismControl, u8, ?*anyopaque) callconv(.c) void;
 /// New in ABI minor 3 (01M1ST0DP): the on_change/on_submit shape for a str-VALUED hook (TextInput's
 /// on_change/on_submit, Console's on_submit) — `(control, ptr, len, user)`, the same never-NUL-terminated
@@ -220,14 +220,14 @@ comptime {
 }
 
 // ── verb/role/color/orientation/run-mode tag validation ────────────────────────────────────────────
-// A garbage tag off the boundary is a status code, never `@enumFromInt` (c-abi.md §5; the
+// A garbage tag off the boundary is a status code, never `@fromBackingInt` (c-abi.md §5; the
 // `wire_sink.zig` `checkedEnum` pattern). `prism.Verb`/`prism.Role`/`prism.Color`/`prism.Orientation`
 // already carry the SAME ordinals the header hand-declares, so one generic checked-conversion serves
 // every enum here — INCLUDING each new control's own `Orientation`-shaped enum (`generated.zig`'s
 // per-control ctors call this with their own type).
 pub fn checkedEnum(comptime E: type, v: anytype) ?E {
-    inline for (@typeInfo(E).@"enum".fields) |f| {
-        if (f.value == v) return @enumFromInt(v);
+    inline for (@typeInfo(E).@"enum".field_values) |fvalue| {
+        if (fvalue == v) return @fromBackingInt(@intCast(v));
     }
     return null;
 }
@@ -293,7 +293,7 @@ pub const PrismPixelOptions = extern struct {
     _pad1: u16 = 0,
     /// `PRISM_PIXEL_OPT_COLORS`: the eight role colors as `0x00RRGGBB`, in `core.ColorToken` order —
     /// bg, fg, accent, danger, hover, border, bevel_light, bevel_dark.
-    colors: [8]u32 = .{0} ** 8,
+    colors: [8]u32 = @splat(0),
     /// `PRISM_PIXEL_OPT_METRICS`: the `core.PixelMetrics` box model, in device pixels at the REFERENCE
     /// DPI (96) — `dpi` above rescales them, so a caller writes one set of numbers whatever the display.
     control_pad: u16 = 0,
@@ -321,10 +321,10 @@ comptime {
     // `colors` is indexed by `ColorToken`'s ordinal on both sides of the boundary. Driven by the enum
     // itself so a role added to the vocabulary fails HERE rather than silently reading a neighbour's
     // color — the same guard shape `pixel_surface.zig`'s `pixelThemeFrom` convergence block uses.
-    const toks = @typeInfo(prism.ColorToken).@"enum".fields;
-    if (toks.len != 8) @compileError("PrismPixelOptions.colors is 8 entries but core.ColorToken has a different count — grow the array, the header and PRISM_ABI_MAJOR together (an array size change is NOT additive)");
-    for (toks, 0..) |f, i| {
-        if (f.value != i) @compileError("core.ColorToken ordinals are no longer 0..7 in declaration order — PrismPixelOptions.colors indexes by them");
+    const tok_values = @typeInfo(prism.ColorToken).@"enum".field_values;
+    if (tok_values.len != 8) @compileError("PrismPixelOptions.colors is 8 entries but core.ColorToken has a different count — grow the array, the header and PRISM_ABI_MAJOR together (an array size change is NOT additive)");
+    for (tok_values, 0..) |value, i| {
+        if (value != i) @compileError("core.ColorToken ordinals are no longer 0..7 in declaration order — PrismPixelOptions.colors indexes by them");
     }
 }
 
@@ -386,8 +386,8 @@ pub fn copyToArena(tree: *Tree, bytes: []const u8) ![]const u8 {
 /// AFTER the copy is made — safe even when `items` ALIASES the buffer being replaced
 /// (`set_text(c, get_text(c))`; c-abi.md §3). A `clearRetainingCapacity` + `appendSlice` in place would
 /// self-alias against the exact same memory, which is UB for a strict memcpy.
-pub fn replaceBuf(comptime T: type, alloc: std.mem.Allocator, buf: *std.ArrayListUnmanaged(T), items: []const T) !void {
-    var new_buf: std.ArrayListUnmanaged(T) = .empty;
+pub fn replaceBuf(comptime T: type, alloc: std.mem.Allocator, buf: *std.ArrayList(T), items: []const T) !void {
+    var new_buf: std.ArrayList(T) = .empty;
     errdefer new_buf.deinit(alloc);
     try new_buf.appendSlice(alloc, items);
     var old_buf = buf.*;
@@ -424,7 +424,7 @@ pub fn copyStrArray(tree: *Tree, ptrs: ?[*]const ?[*]const u8, lens: ?[*]const u
 }
 
 /// Convert one Grid track descriptor (the `PrismGridTrack{kind,v}` wire pair) into a real `prism.Track`
-/// — `null` on an unrecognized `kind` tag (a garbage byte off the boundary, never `@enumFromInt`;
+/// — `null` on an unrecognized `kind` tag (a garbage byte off the boundary, never `@fromBackingInt`;
 /// c-abi.md §5). `kind`: 0 = `.fixed`, 1 = `.auto`, 2 = `.star`. `Track` is a tagged union, not a plain
 /// field-list struct, so it gets this hand conversion instead of `items_struct`'s generic per-field copy
 /// (`ArgKind.items_track`'s doc, spec.zig).
@@ -470,7 +470,7 @@ pub fn checkChildrenAll(tree: *Tree, children: []const ?*PrismControl) !void {
 /// child-bearing ctor arg in declared order — individual `.child`/`.child_opt` args, EVERY element of a
 /// `.children` array, and EVERY `.child` desc field of an `items_struct` array — so a duplicate anywhere
 /// in the whole ctor is caught here, before ANY of them commits `parented = true`.
-pub fn checkChildSeen(tree: *Tree, seen: *std.ArrayListUnmanaged(?*PrismControl), child_h: ?*PrismControl) !void {
+pub fn checkChildSeen(tree: *Tree, seen: *std.ArrayList(?*PrismControl), child_h: ?*PrismControl) !void {
     try checkChild(tree, child_h);
     for (seen.items) |s| {
         if (s == child_h) return error.Arg;
@@ -640,7 +640,7 @@ pub fn onU8EnumChangeTrampoline(_: *prism.Control, value: prism.Color, ctx: ?*an
     const cb = node.u8enum_cb orelse return;
     node.tree.in_callback += 1;
     defer node.tree.in_callback -= 1;
-    cb(@ptrCast(node), @intFromEnum(value), node.user);
+    cb(@ptrCast(node), @backingInt(value), node.user);
 }
 
 /// The str-valued trampoline for a control's PRIMARY str hook (TextInput's on_change, the only current
@@ -704,13 +704,13 @@ pub const StrSinkNode = struct {
     /// like a 0 return, per §4a "all or nothing".
     failed: bool = false,
     /// Every pushed string's bytes this generation, reused/grown across calls.
-    bytes: std.ArrayListUnmanaged(u8) = .empty,
+    bytes: std.ArrayList(u8) = .empty,
     /// (offset, len) into `bytes` for each pushed string, in push order.
-    spans: std.ArrayListUnmanaged([2]usize) = .empty,
+    spans: std.ArrayList([2]usize) = .empty,
     /// The `[]const u8` slices formed AFTER a successful commit (§4a: "formed after the callback commits
     /// — never while a push can still grow the byte buffer under earlier slices") — this is what a
     /// consumer (CompletionPopup.candidates) borrows until the next call reopens this sink.
-    items_buf: std.ArrayListUnmanaged([]const u8) = .empty,
+    items_buf: std.ArrayList([]const u8) = .empty,
 
     /// Reset for a fresh call (clears retained capacity — no reallocation on the common repeat-size case)
     /// and mark the sink open. The caller (a consumer's trampoline) has already checked `!open` first —
@@ -901,7 +901,7 @@ pub const SignalNode = struct {
     tree: *Tree,
     /// Growable general-allocator buffer backing a str signal's owned value (c-abi.md §3). Unused for
     /// u8/u32/f32 signals.
-    str_buf: std.ArrayListUnmanaged(u8) = .empty,
+    str_buf: std.ArrayList(u8) = .empty,
     body: union(SigKind) {
         str: prism.Signal([]const u8),
         u8: prism.Signal(u8),
@@ -920,8 +920,8 @@ pub const Tree = struct {
     arena: std.heap.ArenaAllocator,
     /// Every `Node`/`SignalNode` this tree has created, so `prism_tree_destroy` can free each one's
     /// general-allocator buffers (the record itself lives in the arena; its buffers do not).
-    node_list: std.ArrayListUnmanaged(*generated.Node) = .empty,
-    signal_list: std.ArrayListUnmanaged(*SignalNode) = .empty,
+    node_list: std.ArrayList(*generated.Node) = .empty,
+    signal_list: std.ArrayList(*SignalNode) = .empty,
     /// The headless cell Surface (c-abi.md §9) — allocated on first `prism_tree_layout`, reallocated
     /// on a size change. `gate`/`area` are set alongside it.
     surface: ?prism.Surface = null,
@@ -1353,7 +1353,7 @@ pub export fn prism_tag_new_closable(t: ?*PrismTree, ptr: ?[*]const u8, len: usi
     // now runs the same seeding step, and the addAction call right below still lands the close action
     // in slot 0 exactly as before.
     seedBuiltins(node);
-    _ = addAction(node, @intFromEnum(prism.Verb.invoke), cap, fn_);
+    _ = addAction(node, @backingInt(prism.Verb.invoke), cap, fn_);
     tree.node_list.append(tree.galloc, node) catch {
         tree.last_error = PRISM_ERR_OOM;
         return null;
@@ -1681,7 +1681,7 @@ comptime {
             "role_cell[i] must be the cell Color whose paletteIndex is i — the caller-palette remap depends on it",
         );
     }
-    if (@typeInfo(prism.ColorToken).@"enum".fields.len != role_cell.len) @compileError(
+    if (@typeInfo(prism.ColorToken).@"enum".field_names.len != role_cell.len) @compileError(
         "role_cell must have one entry per ColorToken",
     );
 }
@@ -1694,9 +1694,9 @@ fn pixelConfigOf(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) prism.P
     var cfg = prism.PixelSession.Config{ .theme = t, .overlay = &tree.overlay, .ring = &tree.ring, .dpi = o.dpi };
     if (o.flags & PRISM_PIXEL_OPT_COLORS != 0) {
         cfg.palette = o.colors; // the session keeps the eight values `PixelTheme.palette` points at
-        inline for (@typeInfo(prism.ColorToken).@"enum".fields, 0..) |f, i| {
-            @field(pt, f.name) = o.colors[i]; // the `.default` half + the surface clear
-            @field(t, f.name) = role_cell[i]; // the token -> palette-slot remap (see above)
+        inline for (@typeInfo(prism.ColorToken).@"enum".field_names, 0..) |name, i| {
+            @field(pt, name) = o.colors[i]; // the `.default` half + the surface clear
+            @field(t, name) = role_cell[i]; // the token -> palette-slot remap (see above)
         }
     }
     if (o.flags & PRISM_PIXEL_OPT_METRICS != 0) {
@@ -1741,7 +1741,7 @@ fn pxFrame(tree: *Tree, sess: *prism.PixelSession) prism.PixelSession.FrameResul
 /// Re-callable; a different size reallocates the buffer AND forces a full relayout + repaint, exactly as
 /// `prism_tree_layout` does for the cell seam (a per-subtree memo would otherwise leave the fresh buffer
 /// blank). `theme` is a `ThemeTag` wire value; an unknown one is `PRISM_ERR_ARG`, never an
-/// `@enumFromInt` (§5).
+/// `@fromBackingInt` (§5).
 ///
 /// Retained unchanged at ABI 4.2 and IMPLEMENTED as `prism_tree_layout_px_opts` with a default-filled
 /// options value — ONE implementation, so the preset form and the options form cannot drift into two

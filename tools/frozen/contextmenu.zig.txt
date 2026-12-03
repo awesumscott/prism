@@ -57,7 +57,7 @@ fn buildMenuLevel(
     attenuate: bool,
 ) (std.mem.Allocator.Error || error{Arg})![]prism.ContextMenuItem {
     const a = tree.arena.allocator();
-    var list: std.ArrayListUnmanaged(prism.ContextMenuItem) = .empty;
+    var list: std.ArrayList(prism.ContextMenuItem) = .empty;
     while (start.* < descs.len and descs[start.*].depth == depth) {
         const d = descs[start.*];
         const row_flat_index = start.*;

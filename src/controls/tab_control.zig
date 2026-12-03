@@ -85,7 +85,7 @@ pub const TabControl = struct {
     /// strip and the hit map cannot drift from each other or from the measured strip width. Tabs past
     /// MAX_TAB_TITLES have no span (they also have no semantic stub / native title). Zero = "never
     /// measured": paintFn falls back to its pad-based width and tabAt reports no hit.
-    tab_spans: [MAX_TAB_TITLES]u16 = [_]u16{0} ** MAX_TAB_TITLES,
+    tab_spans: [MAX_TAB_TITLES]u16 = @splat(0),
     // ── Semantic-face backing for the tab strip ────────────────────────────────────────────────────
     /// Per-tab semantic stub Controls: role=.button, name=title, state.selected=true for the active tab,
     /// actions=[{.scroll}] (switch to this tab). Populated / refreshed in `childrenFn` (via @constCast).
@@ -723,13 +723,13 @@ test "TabControl a11y: semantic projection emits tab titles + page content (reve
     semantic_tc.semanticView(&tc.control, .{ .host_focused = true, .overlay = null }, &v);
     const out = v.slice();
     // Both tab title stubs appear in the projection
-    try testing.expect(std.mem.indexOf(u8, out, "button \"Home\"") != null);
-    try testing.expect(std.mem.indexOf(u8, out, "button \"Settings\"") != null);
+    try testing.expect(std.mem.find(u8, out, "button \"Home\"") != null);
+    try testing.expect(std.mem.find(u8, out, "button \"Settings\"") != null);
     // The scroll verb appears for both (cap=PUBLIC, so visible even without caps)
     const scroll_count = blk: {
         var cnt: usize = 0;
         var pos: usize = 0;
-        while (std.mem.indexOf(u8, out[pos..], "{scroll}")) |off| {
+        while (std.mem.find(u8, out[pos..], "{scroll}")) |off| {
             cnt += 1;
             pos += off + 1;
         }

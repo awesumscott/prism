@@ -34,10 +34,10 @@ pub const Recipient = union(enum) {
 };
 
 pub const KeyEdges = struct {
-    held: [256]?Recipient = .{null} ** 256,
+    held: [256]?Recipient = @splat(null),
 
     fn slot(self: *KeyEdges, key: Key) *?Recipient {
-        return &self.held[@intFromEnum(key)];
+        return &self.held[@backingInt(key)];
     }
 
     /// Route one edge. Returns true when the edge was consumed (a `down`/`repeat` a recipient took, an
@@ -91,7 +91,7 @@ pub const KeyEdges = struct {
         for (&self.held, 0..) |*s, i| {
             const r = s.* orelse continue;
             s.* = null;
-            _ = r.deliver(.{ .key = @enumFromInt(i), .action = .up, .synthetic = true });
+            _ = r.deliver(.{ .key = @fromBackingInt(@intCast(i)), .action = .up, .synthetic = true });
         }
     }
 

@@ -47,10 +47,10 @@ pub const no_kind: u8 = 255;
 /// is `kind_other`. Fixed here so the page's table does not depend on the enum's declaration order.
 pub const kind_other: u8 = 0;
 const kind_codes = [_]struct { WidgetKind, u8 }{
-    .{ .label, 1 },        .{ .button, 2 },        .{ .checkbox, 3 },    .{ .edit, 4 },         .{ .progress, 5 },
-    .{ .radio, 6 },        .{ .combo, 7 },         .{ .slider, 8 },      .{ .group, 9 },        .{ .tab, 10 },
-    .{ .listbox, 11 },     .{ .statusbar, 12 },    .{ .tree, 13 },       .{ .table, 14 },       .{ .scrollbar, 15 },
-    .{ .numericupdown, 16 }, .{ .textarea, 17 },   .{ .context_menu, 18 }, .{ .completion_list, 19 }, .{ .tooltip, 20 },
+    .{ .label, 1 },          .{ .button, 2 },     .{ .checkbox, 3 },      .{ .edit, 4 },             .{ .progress, 5 },
+    .{ .radio, 6 },          .{ .combo, 7 },      .{ .slider, 8 },        .{ .group, 9 },            .{ .tab, 10 },
+    .{ .listbox, 11 },       .{ .statusbar, 12 }, .{ .tree, 13 },         .{ .table, 14 },           .{ .scrollbar, 15 },
+    .{ .numericupdown, 16 }, .{ .textarea, 17 },  .{ .context_menu, 18 }, .{ .completion_list, 19 }, .{ .tooltip, 20 },
 };
 
 pub fn kindCode(k: WidgetKind) u8 {
@@ -75,7 +75,7 @@ pub const flag_horizontal: u8 = 4;
 
 pub const SemanticMirror = struct {
     alloc: std.mem.Allocator,
-    bytes: std.ArrayListUnmanaged(u8) = .empty,
+    bytes: std.ArrayList(u8) = .empty,
     /// The focus ring's members (`FocusRing.items`): a node in it is flagged focusable.
     ring: []const *Control = &.{},
     /// What a control's cell rect is multiplied by to reach surface pixels (1, 1 in the native look).
@@ -100,7 +100,7 @@ pub const SemanticMirror = struct {
         self.nodes = 0;
         self.failed = false;
         self.cur = null;
-        self.put(&(.{0} ** header_len));
+        self.put(&@as([header_len]u8, @splat(0)));
     }
 
     /// Seal the stream under `generation`. False when the build ran out of memory.
@@ -183,9 +183,9 @@ pub const SemanticMirror = struct {
             return;
         };
         self.nodes += 1;
-        self.p8(@intFromEnum(Tag.open));
+        self.p8(@backingInt(Tag.open));
         self.p64(@intFromPtr(n));
-        self.p8(@intFromEnum(role));
+        self.p8(@backingInt(role));
         var kind: u8 = no_kind;
         var num: f32 = 0;
         var has_num: u8 = 0;
@@ -221,7 +221,7 @@ pub const SemanticMirror = struct {
         self.p8(fl);
         var verbs: u8 = 0;
         for (actions) |a| if (caps.has(a.cap)) {
-            verbs |= @as(u8, 1) << @intCast(@intFromEnum(a.verb));
+            verbs |= @as(u8, 1) << @intCast(@backingInt(a.verb));
         };
         self.p8(verbs);
         self.p8(has_num);
@@ -258,19 +258,19 @@ pub const SemanticMirror = struct {
             return;
         };
         self.nodes += 1;
-        self.p8(@intFromEnum(Tag.tomb));
+        self.p8(@backingInt(Tag.tomb));
         self.p64(@intFromPtr(n));
-        self.p8(@intFromEnum(role));
+        self.p8(@backingInt(role));
         self.prect(n);
         self.cur = null;
     }
 
     pub fn close(self: *SemanticMirror, _: Role) void {
-        self.p8(@intFromEnum(Tag.close));
+        self.p8(@backingInt(Tag.close));
     }
 
     pub fn layer(self: *SemanticMirror, keys: bool) void {
-        self.p8(@intFromEnum(Tag.layer));
+        self.p8(@backingInt(Tag.layer));
         self.p8(@intFromBool(keys));
     }
 };
@@ -301,7 +301,7 @@ pub const Open = struct {
     typed: Typed,
 
     pub fn has(self: Open, v: Verb) bool {
-        return self.verbs & (@as(u8, 1) << @intCast(@intFromEnum(v))) != 0;
+        return self.verbs & (@as(u8, 1) << @intCast(@backingInt(v))) != 0;
     }
 };
 
@@ -486,7 +486,7 @@ test "mirror: a tree of more than 64 nodes mirrors whole (the wire's 64-event ca
 }
 
 test "mirror: every wire kind code round-trips and is unique" {
-    var seen: [256]bool = .{false} ** 256;
+    var seen: [256]bool = @splat(false);
     inline for (kind_codes) |e| {
         try testing.expect(!seen[e[1]]);
         seen[e[1]] = true;

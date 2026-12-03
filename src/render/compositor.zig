@@ -129,9 +129,9 @@ test "diffToAnsi: emits only the changed cells; identical frames emit nothing" {
     try testing.expect(diffToAnsi(&a, &b, &out));
     try testing.expectEqual(@as(usize, 1), out.changed);
     // cursor move to row1/col3 (1-based), red foreground (SGR 31), the rune
-    try testing.expect(std.mem.indexOf(u8, out.slice(), ESC ++ "[1;3H") != null);
-    try testing.expect(std.mem.indexOf(u8, out.slice(), ESC ++ "[31m") != null);
-    try testing.expect(std.mem.indexOf(u8, out.slice(), "Z") != null);
+    try testing.expect(std.mem.find(u8, out.slice(), ESC ++ "[1;3H") != null);
+    try testing.expect(std.mem.find(u8, out.slice(), ESC ++ "[31m") != null);
+    try testing.expect(std.mem.find(u8, out.slice(), "Z") != null);
 }
 
 const Collect = struct {
@@ -167,6 +167,6 @@ test "diffPresent: a frame larger than AnsiBuf is emitted whole across several c
     try testing.expect(got.list.items.len > 8192);
     // Every cell's cursor-move + glyph is in the concatenated stream.
     try testing.expectEqual(@as(usize, W * H), std.mem.count(u8, got.list.items, "\u{2588}"));
-    try testing.expect(std.mem.indexOf(u8, got.list.items, ESC ++ "[30;120H") != null);
-    try testing.expect(std.mem.indexOf(u8, got.list.items, ESC ++ "[1;1H") != null);
+    try testing.expect(std.mem.find(u8, got.list.items, ESC ++ "[30;120H") != null);
+    try testing.expect(std.mem.find(u8, got.list.items, ESC ++ "[1;1H") != null);
 }

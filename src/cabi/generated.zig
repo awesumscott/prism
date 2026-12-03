@@ -192,10 +192,10 @@ pub const Node = struct {
     // it (PRISM_ERR_STATE) the way the doc requires.
     cm_children: []?*Node = &.{},
     cm_is_cascade_child: bool = false,
-    str_buf: std.ArrayListUnmanaged(u8) = .empty,
-    name_buf: std.ArrayListUnmanaged(u8) = .empty,
-    id_buf: std.ArrayListUnmanaged(u8) = .empty,
-    invoke_caps_buf: std.ArrayListUnmanaged(u16) = .empty,
+    str_buf: std.ArrayList(u8) = .empty,
+    name_buf: std.ArrayList(u8) = .empty,
+    id_buf: std.ArrayList(u8) = .empty,
+    invoke_caps_buf: std.ArrayList(u16) = .empty,
     body: union(Kind) {
         textblock: prism.TextBlock,
         button: prism.Button,
@@ -468,7 +468,7 @@ pub export fn prism_button_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usiz
 pub export fn prism_button_on_click(c: ?*cabi.PrismControl, fn_: ?cabi.PrismActionFn) callconv(.c) i32 {
     const node = cabi.nodeOf(c) orelse return cabi.PRISM_ERR_NULL;
     _ = node.bodyOf(.button) orelse return cabi.PRISM_ERR_KIND; // guard only: this fn touches the node, not the body
-    return cabi.addAction(node, @intFromEnum(prism.Verb.invoke), cabi.PRISM_CAP_PUBLIC, fn_);
+    return cabi.addAction(node, @backingInt(prism.Verb.invoke), cabi.PRISM_CAP_PUBLIC, fn_);
 }
 
 // ── Checkbox ────────────────────────────────────────────────────────────────────────────────────────
@@ -926,7 +926,7 @@ pub export fn prism_calendar_unbind_day(c: ?*cabi.PrismControl) callconv(.c) i32
 // ── groupbox ──
 pub export fn prism_groupbox_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    var _seen0: std.ArrayList(?*cabi.PrismControl) = .empty;
     defer _seen0.deinit(tree.galloc);
     cabi.checkChildSeen(tree, &_seen0, child_h) catch |err| {
         tree.last_error = switch (err) {
@@ -966,7 +966,7 @@ pub export fn prism_groupbox_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: us
 // ── mount ──
 pub export fn prism_mount_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    var _seen0: std.ArrayList(?*cabi.PrismControl) = .empty;
     defer _seen0.deinit(tree.galloc);
     if (child_h) |_ch| {
         cabi.checkChildSeen(tree, &_seen0, _ch) catch |err| {
@@ -1020,7 +1020,7 @@ pub export fn prism_mount_set_child(c: ?*cabi.PrismControl, v: ?*cabi.PrismContr
 // ── canvas ──
 pub export fn prism_canvas_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    var _seen0: std.ArrayList(?*cabi.PrismControl) = .empty;
     defer _seen0.deinit(tree.galloc);
     {
         const _cs0 = cabi.sliceOfControls(children, n);
@@ -1061,7 +1061,7 @@ pub export fn prism_canvas_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.P
 // ── splitview ──
 pub export fn prism_splitview_new(t: ?*cabi.PrismTree, first_h: ?*cabi.PrismControl, second_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    var _seen0: std.ArrayList(?*cabi.PrismControl) = .empty;
     defer _seen0.deinit(tree.galloc);
     cabi.checkChildSeen(tree, &_seen0, first_h) catch |err| {
         tree.last_error = switch (err) {
@@ -1371,7 +1371,7 @@ pub export fn prism_datepicker_new(t: ?*cabi.PrismTree, year: u16, month: u8, da
 // ── card ──
 pub export fn prism_card_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    var _seen0: std.ArrayList(?*cabi.PrismControl) = .empty;
     defer _seen0.deinit(tree.galloc);
     cabi.checkChildSeen(tree, &_seen0, child_h) catch |err| {
         tree.last_error = switch (err) {
@@ -1411,7 +1411,7 @@ pub export fn prism_card_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize,
 // ── expander ──
 pub export fn prism_expander_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: usize, content_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    var _seen0: std.ArrayList(?*cabi.PrismControl) = .empty;
     defer _seen0.deinit(tree.galloc);
     cabi.checkChildSeen(tree, &_seen0, content_h) catch |err| {
         tree.last_error = switch (err) {
@@ -1451,7 +1451,7 @@ pub export fn prism_expander_new(t: ?*cabi.PrismTree, ptr: ?[*]const u8, len: us
 // ── popup ──
 pub export fn prism_popup_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    var _seen0: std.ArrayList(?*cabi.PrismControl) = .empty;
     defer _seen0.deinit(tree.galloc);
     cabi.checkChildSeen(tree, &_seen0, child_h) catch |err| {
         tree.last_error = switch (err) {
@@ -1483,7 +1483,7 @@ pub export fn prism_popup_new(t: ?*cabi.PrismTree, child_h: ?*cabi.PrismControl)
 // ── dockpanel ──
 pub export fn prism_dockpanel_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    var _seen0: std.ArrayList(?*cabi.PrismControl) = .empty;
     defer _seen0.deinit(tree.galloc);
     {
         const _cs0 = cabi.sliceOfControls(children, n);
@@ -1524,7 +1524,7 @@ pub export fn prism_dockpanel_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cab
 // ── uniformgrid ──
 pub export fn prism_uniformgrid_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    var _seen0: std.ArrayList(?*cabi.PrismControl) = .empty;
     defer _seen0.deinit(tree.galloc);
     {
         const _cs0 = cabi.sliceOfControls(children, n);
@@ -1565,7 +1565,7 @@ pub export fn prism_uniformgrid_new(t: ?*cabi.PrismTree, children: ?[*]const ?*c
 // ── wrappanel ──
 pub export fn prism_wrappanel_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    var _seen0: std.ArrayList(?*cabi.PrismControl) = .empty;
     defer _seen0.deinit(tree.galloc);
     {
         const _cs0 = cabi.sliceOfControls(children, n);
@@ -1606,7 +1606,7 @@ pub export fn prism_wrappanel_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cab
 // ── rebar ──
 pub export fn prism_rebar_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    var _seen0: std.ArrayList(?*cabi.PrismControl) = .empty;
     defer _seen0.deinit(tree.galloc);
     {
         const _cs0 = cabi.sliceOfControls(children, n);
@@ -1647,7 +1647,7 @@ pub export fn prism_rebar_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.Pr
 // ── toolbar ──
 pub export fn prism_toolbar_new(t: ?*cabi.PrismTree, children: ?[*]const ?*cabi.PrismControl, n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    var _seen0: std.ArrayList(?*cabi.PrismControl) = .empty;
     defer _seen0.deinit(tree.galloc);
     {
         const _cs0 = cabi.sliceOfControls(children, n);
@@ -2082,7 +2082,7 @@ pub export fn prism_richtext_new(t: ?*cabi.PrismTree, runs_ptr: ?[*]const PrismR
 // ── tabcontrol ──
 pub export fn prism_tabcontrol_new(t: ?*cabi.PrismTree, pages_ptr: ?[*]const PrismTabPage, pages_n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    var _seen0: std.ArrayList(?*cabi.PrismControl) = .empty;
     defer _seen0.deinit(tree.galloc);
     if (pages_n > 0 and pages_ptr != null) {
         var _i0: usize = 0;
@@ -2177,7 +2177,7 @@ pub export fn prism_tabcontrol_unbind_selected(c: ?*cabi.PrismControl) callconv(
 // ── grid ──
 pub export fn prism_grid_new(t: ?*cabi.PrismTree, cols_ptr: ?[*]const PrismGridTrack, cols_n: usize, rows_ptr: ?[*]const PrismGridTrack, rows_n: usize, children: ?[*]const ?*cabi.PrismControl, n: usize, placement_ptr: ?[*]const PrismGridPos, placement_n: usize) callconv(.c) ?*cabi.PrismControl {
     const tree = cabi.treeOf(t) orelse return null;
-    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    var _seen0: std.ArrayList(?*cabi.PrismControl) = .empty;
     defer _seen0.deinit(tree.galloc);
     {
         const _cs0 = cabi.sliceOfControls(children, n);
@@ -2975,7 +2975,7 @@ pub export fn prism_accordion_new(t: ?*cabi.PrismTree, sections: ?[*]const Prism
     // alone doesn't catch that (neither occurrence is parented yet at PASS-0 time), so the commit loop
     // below used to strand the FIRST section's content parented forever when a SECOND section repeated
     // it (the same failure shape TabControl's mechanical items_struct pages had).
-    var _seen0: std.ArrayListUnmanaged(?*cabi.PrismControl) = .empty;
+    var _seen0: std.ArrayList(?*cabi.PrismControl) = .empty;
     defer _seen0.deinit(tree.galloc);
     var i: usize = 0;
     while (i < sections_n) : (i += 1) {
@@ -3062,7 +3062,7 @@ pub export fn prism_accordion_expanded(c: ?*cabi.PrismControl, index: u32, out_v
 /// copy (`cabi.copyToArena`'s doc).
 fn buildForest(tree: *cabi.Tree, descs: []const PrismTreeNodeDesc, start: *usize, depth: u8) std.mem.Allocator.Error![]prism.TreeNode {
     const a = tree.arena.allocator();
-    var list: std.ArrayListUnmanaged(prism.TreeNode) = .empty;
+    var list: std.ArrayList(prism.TreeNode) = .empty;
     while (start.* < descs.len and descs[start.*].depth == depth) {
         const d = descs[start.*];
         start.* += 1;
@@ -3581,7 +3581,7 @@ fn buildMenuLevel(
     attenuate: bool,
 ) (std.mem.Allocator.Error || error{Arg})![]prism.ContextMenuItem {
     const a = tree.arena.allocator();
-    var list: std.ArrayListUnmanaged(prism.ContextMenuItem) = .empty;
+    var list: std.ArrayList(prism.ContextMenuItem) = .empty;
     while (start.* < descs.len and descs[start.*].depth == depth) {
         const d = descs[start.*];
         const row_flat_index = start.*;
