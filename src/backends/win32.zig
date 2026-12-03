@@ -47,7 +47,7 @@ const edit_plan = @import("win32_edit.zig"); // native EDIT typing readback: ech
 const tree_plan = @import("win32_tree.zig"); // native TreeView expand routing, rebuild expansion/selection, echo suppression
 
 comptime {
-    if (builtin.os.tag != .windows) @compileError("prism_win32 is Windows-only (build it for a -windows target)");
+    if (builtin.target.os.tag != .windows) @compileError("prism_win32 is Windows-only (build it for a -windows target)");
 }
 
 // ── Win32 types (opaque handles + the int aliases; raw, to avoid std.os.windows churn) ──────────────

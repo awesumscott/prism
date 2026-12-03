@@ -165,7 +165,7 @@ pub const WebApp = struct {
     fn enter(self: *WebApp, what: []const u8) bool {
         if (self.busy) {
             var b: [96]u8 = undefined;
-            self.log(.warn, std.fmt.bufPrint(&b, "prism_web: {s} entered while another export is running; ignored", .{what}) catch "prism_web: re-entrant export ignored");
+            self.log(.warn, std.mem.print(&b, "prism_web: {s} entered while another export is running; ignored", .{what}) catch "prism_web: re-entrant export ignored");
             return false;
         }
         self.busy = true;
@@ -1281,8 +1281,8 @@ test "mirror: a node behind an unheld observe_cap contributes no byte of its nam
     defer a.deinit();
     try a.resize(160, 120, 1000);
     _ = a.frame(0);
-    try testing.expect(std.mem.indexOf(u8, a.mirror(), "visible-name") != null);
-    try testing.expect(std.mem.indexOf(u8, a.mirror(), "classified") == null);
+    try testing.expect(std.mem.find(u8, a.mirror(), "visible-name") != null);
+    try testing.expect(std.mem.find(u8, a.mirror(), "classified") == null);
     try testing.expect(mirrorNode(a.mirror(), @intFromPtr(&hidden.control)) == null);
 
     const held = [_]prism.Cap{secret};
@@ -1290,7 +1290,7 @@ test "mirror: a node behind an unheld observe_cap contributes no byte of its nam
     defer b.deinit();
     try b.resize(160, 120, 1000);
     _ = b.frame(0);
-    try testing.expect(std.mem.indexOf(u8, b.mirror(), "classified-name") != null);
+    try testing.expect(std.mem.find(u8, b.mirror(), "classified-name") != null);
 }
 
 test "mirror: off runs no projection walk and answers nothing; turning it on announces the stream at the next frame" {

@@ -8,7 +8,7 @@ const prism = @import("prism");
 const posix = std.posix;
 
 // `TIOCGWINSZ` is an `_IOR('t',104,winsize)` — same value across the BSDs/macOS, different on Linux.
-const TIOCGWINSZ: u32 = switch (builtin.os.tag) {
+const TIOCGWINSZ: u32 = switch (builtin.target.os.tag) {
     .linux => 0x5413,
     else => 0x40087468, // macOS + *BSD
 };
@@ -28,7 +28,7 @@ fn writeAll(fd: posix.fd_t, bytes: []const u8) void {
 /// `posix.getenv`); macOS/BSD have no `/proc` and their terminals are UTF-8 by convention, so assume
 /// so there. Precedence LC_ALL ▸ LC_CTYPE ▸ LANG; a set-but-non-UTF-8 (or unset) locale ⇒ ASCII.
 pub fn unicodeAvailable() bool {
-    if (builtin.os.tag != .linux) return true; // macOS/BSD terminals are UTF-8 by default
+    if (builtin.target.os.tag != .linux) return true; // macOS/BSD terminals are UTF-8 by default
     var buf: [16384]u8 = undefined;
     const fd = posix.openat(posix.AT.FDCWD, "/proc/self/environ", .{}, 0) catch return false;
     defer _ = posix.system.close(fd);

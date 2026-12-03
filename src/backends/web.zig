@@ -17,9 +17,9 @@ const core = @import("web_core.zig");
 const prism = @import("prism");
 
 comptime {
-    if (builtin.cpu.arch != .wasm32)
-        @compileError("prism_web is the wasm32 browser host; this target is " ++ @tagName(builtin.cpu.arch) ++ "-" ++ @tagName(builtin.os.tag));
-    if (builtin.os.tag == .wasi and builtin.wasi_exec_model != .reactor)
+    if (builtin.target.cpu.arch != .wasm32)
+        @compileError("prism_web is the wasm32 browser host; this target is " ++ @tagName(builtin.target.cpu.arch) ++ "-" ++ @tagName(builtin.target.os.tag));
+    if (builtin.target.os.tag == .wasi and builtin.wasi_exec_model != .reactor)
         @compileError("prism_web on wasm32-wasi needs the reactor exec model (exe.wasi_exec_model = .reactor): a command's _start exits the instance when main returns");
 }
 
@@ -63,7 +63,7 @@ pub fn logFn(
 ) void {
     var buf: [512]u8 = undefined;
     const prefix = if (scope == .default) "" else @tagName(scope) ++ ": ";
-    const msg = std.fmt.bufPrint(&buf, prefix ++ format, args) catch buf[0..];
+    const msg = std.mem.print(&buf, prefix ++ format, args) catch buf[0..];
     logSlice(switch (level) {
         .err => .err,
         .warn => .warn,

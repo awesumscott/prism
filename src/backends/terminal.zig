@@ -10,10 +10,10 @@ const std = @import("std");
 const builtin = @import("builtin");
 const prism = @import("prism");
 
-pub const Terminal = switch (builtin.os.tag) {
-    .wasi, .emscripten => @compileError("prism_terminal has no backend for " ++ @tagName(builtin.cpu.arch) ++ "-" ++ @tagName(builtin.os.tag) ++
+pub const Terminal = switch (builtin.target.os.tag) {
+    .wasi, .emscripten => @compileError("prism_terminal has no backend for " ++ @tagName(builtin.target.cpu.arch) ++ "-" ++ @tagName(builtin.target.os.tag) ++
         ": wasm has no host TTY (termios). Import the platform-free `prism` module instead and drive the Scheduler yourself (see examples/cell_gallery.zig)."),
-    .freestanding => if (builtin.cpu.arch.isWasm())
+    .freestanding => if (builtin.target.cpu.arch.isWasm())
         @compileError("prism_terminal has no backend for wasm32-freestanding: wasm has no host TTY. Import the platform-free `prism` module instead and drive the Scheduler yourself (see examples/cell_gallery.zig).")
     else
         @import("term_posix.zig").Terminal,
@@ -238,7 +238,7 @@ fn pumpInput(term: anytype, st: *InputState, h: InputHost) enum { more, quit } {
     };
     st.redo = null;
     // Quit keys are raw bytes at the top level only, never inside a sequence.
-    if (dec.state == .ground and std.mem.indexOfScalar(u8, h.quit_keys, k) != null) return .quit;
+    if (dec.state == .ground and std.mem.findScalar(u8, h.quit_keys, k) != null) return .quit;
     var res = dec.feed(k);
     while (true) {
         switch (res) {

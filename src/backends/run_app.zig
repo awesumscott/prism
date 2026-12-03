@@ -10,9 +10,9 @@
 //! backend-layer convenience, exactly like `terminal.run` — an app `@import("prism_app")` separately.
 //!
 //! Comptime-gating: each backend is reachable only on a target that supports it. `win32` is `@import`ed
-//! only when `builtin.os.tag == .windows` (it `@compileError`s elsewhere), so a Linux/macOS build never
+//! only when `builtin.target.os.tag == .windows` (it `@compileError`s elsewhere), so a Linux/macOS build never
 //! pulls the Windows-only module. The host TTY (`prism_terminal`, hence `std.posix`/`std.os.windows`) is
-//! available on the hosted OSes; it is `@import`ed only when `builtin.os.tag != .freestanding`, the same
+//! available on the hosted OSes; it is `@import`ed only when `builtin.target.os.tag != .freestanding`, the same
 //! shape as `win32`. On freestanding (Enix) the `terminal` mode instead drives `prism.enix_term` — the
 //! in-place diff-present TUI driver — through caller-supplied I/O (`Options.enix_terminal`): this file
 //! stays platform-free (no `ulib`, no syscalls), so the freestanding app supplies the write/readByte
@@ -40,23 +40,23 @@ const prism = @import("prism");
 // hits the same wall below). Importing it unconditionally would break every freestanding build, so gate
 // the `@import` itself, the same shape as `win32`. `void` on freestanding ⇒ the `.terminal` arm below
 // never references it there (it drives `prism.enix_term` instead — see the module doc comment).
-const terminal = if (builtin.os.tag == .freestanding or builtin.cpu.arch.isWasm()) void else @import("prism_terminal");
+const terminal = if (builtin.target.os.tag == .freestanding or builtin.target.cpu.arch.isWasm()) void else @import("prism_terminal");
 
 // The browser host: the wasm32 shell over the one registered `WebApp`. `void` everywhere else, so no other
 // target reaches the module (its body `@compileError`s off wasm32).
-const web = if (builtin.cpu.arch.isWasm()) @import("prism_web") else void;
+const web = if (builtin.target.cpu.arch.isWasm()) @import("prism_web") else void;
 
 // The win32 backend is Windows-only (its body `@compileError`s on any other target). Importing it
 // unconditionally would break every non-Windows build, so gate the `@import` itself on the target OS.
 // `void` on non-Windows ⇒ the `native` arm below is a stub there.
-const win32 = if (builtin.os.tag == .windows) @import("prism_win32") else void;
+const win32 = if (builtin.target.os.tag == .windows) @import("prism_win32") else void;
 
 /// The presentation projection to drive the one tree through. The *render* modes (`terminal`/`window`)
 /// rasterize the SAME cell `Surface` two ways; `native` delegates to the OS widgets; `semantic` is the
 /// cap-gated agent projection that rides alongside any of them (it's offered as a standalone mode here so
 /// a headless agent harness can pick it, but a real app typically exposes it over a channel).
 /// The mode a program gets when it names none: the target's interactive projection.
-pub const default_mode: Mode = if (builtin.cpu.arch.isWasm()) .window else .terminal;
+pub const default_mode: Mode = if (builtin.target.cpu.arch.isWasm()) .window else .terminal;
 
 /// The face the browser host paints with. The bitmap face is scaled by the device pixel ratio's integer
 /// part; a program with its own metrics or a baked atlas names it here.
@@ -265,9 +265,9 @@ pub fn runApp(buildTree: *const fn (std.mem.Allocator) anyerror!*prism.Control, 
     // it, is enough to fail the build). Every freestanding consumer builds its tree from static storage
     // and ignores this allocator (the `.terminal` arm below, the only mode wired for Enix today, never
     // allocates either), so a real value is unreachable — never dereferenced — there.
-    const alloc: std.mem.Allocator = if (builtin.cpu.arch.isWasm())
+    const alloc: std.mem.Allocator = if (builtin.target.cpu.arch.isWasm())
         std.heap.wasm_allocator
-    else if (builtin.os.tag == .freestanding)
+    else if (builtin.target.os.tag == .freestanding)
         .{ .ptr = undefined, .vtable = undefined }
     else
         std.heap.page_allocator;
@@ -295,9 +295,9 @@ pub fn runRoot(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !v
     // UNCHANGED from `runApp`'s old inline body — this is a pure extraction, not a behavior change.
     // The wasm arm comes first: wasm32-freestanding is also `os.tag == .freestanding`, and must not fall
     // into the Enix terminal arm.
-    if (builtin.cpu.arch.isWasm()) {
+    if (builtin.target.cpu.arch.isWasm()) {
         try runWeb(alloc, root, opts);
-    } else if (builtin.os.tag == .freestanding) {
+    } else if (builtin.target.os.tag == .freestanding) {
         switch (opts.mode) {
             .terminal => try runEnixTerminal(root, opts),
             else => return error.Unsupported, // hosted-only projections; no compositor-side runApp arm yet
@@ -333,7 +333,7 @@ pub fn runRoot(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !v
 fn runWeb(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !void {
     // wasm32-wasi has an argv; wasm32-freestanding has none. Gated at comptime so the freestanding build
     // never analyzes the args iterator.
-    const mode = if (builtin.os.tag == .wasi)
+    const mode = if (builtin.target.os.tag == .wasi)
         (if (opts.args) |a| (try modeFromArgs(alloc, a)) orelse opts.mode else opts.mode)
     else
         opts.mode;
@@ -688,7 +688,7 @@ fn writePpm(fb: prism.framebuffer.Framebuffer) void {
 /// `on_tick` hook wire through exactly as in `terminal` mode: keys route via the same `FocusRing`
 /// (typed input reaches cell-composite controls), the tick fires from the sync timer.
 fn runNative(root: *prism.Control, opts: Options) !void {
-    if (builtin.os.tag != .windows) {
+    if (builtin.target.os.tag != .windows) {
         // BUG-4 (cabi review 01M1SQ5S3P): this used to `std.debug.print` before returning — a stray
         // stderr write on a LIBRARY path (any `prism_c` caller on a non-Windows host hitting `native`
         // mode). `error.Unsupported` (→ PRISM_ERR_UNSUPPORTED at the C ABI) is already the diagnostic;
@@ -1095,7 +1095,7 @@ test "runEnixTerminal (fake Io, raw_arrows=false): a plain key + a byte-by-byte 
     try testing.expect(!a.control.focused);
     try testing.expectEqual(@as(u32, 1), route_key_hits);
     // The sink saw the first present's full-screen clear (force_full on frame 1).
-    try testing.expect(std.mem.indexOf(u8, io_state.sink(), "\x1b[2J") != null);
+    try testing.expect(std.mem.find(u8, io_state.sink(), "\x1b[2J") != null);
     try testing.expect(io_state.write_len > 0);
 }
 
@@ -1191,7 +1191,7 @@ test "runEnixTerminal (fake Io): a lone Escape at an exhausted script quits via 
     try testing.expectEqual(@as(u32, 1), iter_count);
     try testing.expectEqual(@as(u32, 2), io_state.write_calls); // NIT-1: force_full's clear + the delta
     try testing.expect(a.control.focused);
-    try testing.expect(std.mem.indexOf(u8, io_state.sink(), "\x1b[2J") != null);
+    try testing.expect(std.mem.find(u8, io_state.sink(), "\x1b[2J") != null);
 }
 
 test "runEnixTerminal (ScriptedIo): a lone Escape resolves via Decoder.flush on a genuine .idle, distinct from a .quit EOF" {
@@ -2156,8 +2156,8 @@ test "runEnixTerminal (mouse off): the enable bytes are never written, and a rep
             .force_full = &force_full,
         },
     });
-    try testing.expect(std.mem.indexOf(u8, io_state.sink(), "\x1b[?1002") == null);
-    try testing.expect(std.mem.indexOf(u8, io_state.sink(), "\x1b[?1006") == null);
+    try testing.expect(std.mem.find(u8, io_state.sink(), "\x1b[?1002") == null);
+    try testing.expect(std.mem.find(u8, io_state.sink(), "\x1b[?1006") == null);
     try testing.expectEqual(@as(u32, 0), route_key_hits); // no stray '6', '5', 'M' keys
 }
 
