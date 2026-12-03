@@ -18,6 +18,13 @@
 //            text insertion (Playwright keyboard.insertText).
 //   context  a right-click on the web_demo table, the Menu key and Shift+F10 each make exactly one context request;
 //            the event order each browser produces for the two keys (keydown, contextmenu, keyup) is printed.
+//   ax-roles, ax-values, ax-states, ax-menu   (Chromium: CDP Accessibility.getFullAXTree; Firefox: Playwright's ariaSnapshot,
+//            see "the browser's accessibility tree" below for what that is and is not; WebKit has neither: skipped)
+//            the engine's computed tree against docs/accessibility-web.md's role table: roles and accessible names of
+//            the demo's controls, the Slider as a range whose value follows the module, focus in the tree following
+//            Tab, the selected row, and the opened context menu (role menu, one menuitem, focus inside it, gone on
+//            Escape). A mismatch no engine honours (aria-valuetext on a range, aria-selected on a table row in
+//            Chromium) is printed as a note, not failed.
 // Usage: node scripts/web-check.cjs [chromium] [firefox] [webkit]     (default: every browser that launches)
 // Playwright: $PRISM_PLAYWRIGHT (a playwright-core package directory), else playwright-core resolvable from here,
 // else the checkout of wgz that prism's desktop host already needs ($WGZ, default ../wgz next to the repository):
@@ -308,6 +315,157 @@ check('context', 'a browser contextmenu event that follows the Menu key (after i
 		const s = await statusOf(page);
 		t.expect(s.ctx === base.ctx + 1, `${when}: ctx ${base.ctx} -> ${s.ctx}, wanted exactly one request`);
 	}
+});
+
+// ---- the browser's accessibility tree ------------------------------------------------------------------------------
+// Chromium: CDP Accessibility.getFullAXTree, the engine's own computed tree. Firefox: Playwright's Juggler carries no
+// accessibility domain (page.accessibility went with it), so the one thing Playwright offers there is
+// locator.ariaSnapshot({ mode: 'ai' }), which Playwright computes IN THE PAGE from the DOM by the ARIA and HTML-AAM name
+// and role rules, not Firefox's native tree: it shows what a conforming engine derives from the mirror, and says
+// nothing of Firefox's own platform mapping. Both are normalised to { role, name, value, valuemin, valuemax, valuetext,
+// st: Set of focused|selected|checked|disabled|expanded }. WebKit has neither and is skipped.
+async function axTree(t, page, ctx) {
+	if (t.browser === 'chromium') {
+		const cdp = await ctx.newCDPSession(page);
+		try {
+			await cdp.send('Accessibility.enable');
+			const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+			return nodes.filter((n) => !n.ignored && n.role && n.role.value !== 'InlineTextBox').map((n) => {
+				const p = {};
+				for (const q of n.properties ?? []) p[q.name] = q.value.value;
+				const st = new Set();
+				for (const s of ['focused', 'selected', 'checked', 'disabled', 'expanded']) if (p[s] === true || p[s] === 'true' || p[s] === 'mixed') st.add(s);
+				const role = n.role.value === 'StaticText' ? 'text' : n.role.value;
+				return { role, name: n.name?.value ?? '', value: n.value?.value === undefined ? null : String(n.value.value), valuemin: p.valuemin, valuemax: p.valuemax, valuetext: p.valuetext, st };
+			});
+		} finally { await cdp.detach().catch(() => {}); }
+	}
+	if (t.browser === 'firefox') {
+		const out = [];
+		const text = await page.locator('body').ariaSnapshot({ mode: 'ai' });
+		for (const line of text.split('\n')) {
+			const m = /^\s*- ([\w-]+)(?: "((?:[^"\\]|\\.)*)")?((?: \[[^\]]+\])*)(?::(?: (.*))?)?$/.exec(line);
+			if (!m) continue;
+			const attrs = [...m[3].matchAll(/\[([^\]=]+)(?:=[^\]]*)?\]/g)].map((a) => a[1]);
+			if (attrs.includes('aria-hidden')) continue; // the page's own hidden text element
+			let value = m[4] === undefined ? null : m[4];
+			if (value !== null && value.startsWith('"')) { try { value = JSON.parse(value); } catch { /* keep as is */ } }
+			const st = new Set();
+			for (const s of ['selected', 'checked', 'disabled', 'expanded']) if (attrs.includes(s)) st.add(s);
+			if (attrs.includes('active')) st.add('focused');
+			const name = m[2] ?? '';
+			out.push(m[1] === 'generic' && value !== null && !name
+				? { role: 'text', name: value, value: null, st }
+				: { role: m[1], name, value, st });
+		}
+		return out;
+	}
+	return null;
+}
+const axFind = (tree, role, name) => tree.filter((n) => n.role === role && (name === undefined || n.name === name));
+const axDesc = (n) => `${n.role} "${n.name}"${n.value !== null && n.value !== undefined ? ' =' + JSON.stringify(n.value) : ''}${n.st.size ? ' [' + [...n.st].join(',') + ']' : ''}`;
+// Poll for a tree satisfying `pred` (the mirror is applied on the next painted frame, the engine's tree a moment later).
+async function axUntil(t, page, ctx, pred, ms = 4000) {
+	let tree = null;
+	await until(async () => { tree = await axTree(t, page, ctx); return tree && pred(tree); }, ms);
+	return tree;
+}
+const axSkip = (t) => { if (t.browser === 'chromium' || t.browser === 'firefox') return false; t.note('no accessibility tree to read in ' + t.browser + ': skipped'); return true; };
+
+check('ax-roles', 'the computed tree carries each control with the role and accessible name the mirror promises, and not the canvas', async (t) => {
+	if (axSkip(t)) return;
+	const { page, ctx } = await t.open({ viewport: { width: 800, height: 600 } });
+	const tree = await axUntil(t, page, ctx, (tr) => axFind(tr, 'table').length === 1 && axFind(tr, 'row').length === 3);
+	const one = (role, name) => {
+		const f = axFind(tree, role, name);
+		t.expect(f.length === 1, `${role} "${name ?? ''}": ${f.length} in the tree, wanted 1\n     ${tree.map(axDesc).join('\n     ')}`);
+	};
+	one('group', 'prism web demo'); // the mirror's container, named by the page
+	one('textbox', 'your name');
+	one('button', 'Click me');
+	one('button', 'Pause');
+	one('region', 'a frame-rate picture');
+	one('slider', 'level');
+	one('table');
+	for (const r of ['A-101', 'B-202', 'C-303']) one('row', r);
+	t.expect(axFind(tree, 'textbox', 'ID').length === 3 && axFind(tree, 'textbox', 'Name').length === 3, 'the table cells are not three ID and three Name textboxes');
+	t.expect(tree.some((n) => n.role === 'text' && /^keys held: /.test(n.name)), 'the status line is not in the tree as text');
+	// the canvas is aria-hidden: nothing of the tree is its (a second "prism web demo" would be the canvas read through)
+	t.expect(!tree.some((n) => /^(canvas|image|img)$/.test(n.role)), 'the canvas is in the tree');
+	t.expect(tree.filter((n) => n.name === 'prism web demo' && n.role !== 'RootWebArea').length === 1, 'the canvas label is exposed beside the mirror\'s container');
+	t.note(`${tree.length} nodes; roles: ${[...new Set(tree.map((n) => n.role))].join(' ')}`);
+});
+
+check('ax-values', 'the Slider is a range in the tree and its value follows the module', async (t) => {
+	if (axSkip(t)) return;
+	const { page, ctx } = await t.open({ viewport: { width: 800, height: 600 } });
+	const sl = await rectOf(page, 'level');
+	await page.mouse.click(sl.x + sl.w * 0.65, sl.y + sl.h / 2); // a pointer click on the canvas's range: the module takes the value
+	for (let i = 0; i < 3; i++) { await page.keyboard.press('ArrowRight'); await sleep(120); }
+	const s = await statusWhere(page, (st) => st.slider > 0);
+	const tree = await axUntil(t, page, ctx, (tr) => axFind(tr, 'slider', 'level').length === 1 && axFind(tr, 'slider', 'level')[0].value !== '0');
+	const sd = axFind(tree, 'slider', 'level');
+	t.expect(sd.length === 1, `slider "level": ${sd.length} in the tree`);
+	// the mirror's range input is 0..1000 over the module's 0..100: value / 10 is the status line's number
+	const v = Number(sd[0].value);
+	t.expect(Math.abs(v / 10 - s.slider) <= 0.6, `the tree's slider value ${sd[0].value}, the module's ${s.slider} (wanted ${s.slider * 10} +-6 of 1000)`);
+	if (t.browser === 'chromium') {
+		t.expect(sd[0].valuemin === 0 && sd[0].valuemax === 1000, `range ${sd[0].valuemin}..${sd[0].valuemax}, wanted 0..1000`);
+		// the table's cells carry their text as their value
+		const cell = axFind(tree, 'textbox', 'Name').map((n) => n.value);
+		t.expect(cell.join() === 'alpha,beta,gamma', `Name cells hold ${cell.join()}`);
+	}
+	// KNOWN MISMATCH (product finding): the mirror writes aria-valuetext "n%", and neither engine's tree has it for a
+	// native range input: the value a reader speaks is the raw 0..1000 number. Recorded, not failed.
+	const dom = await page.evaluate(() => document.querySelector('input[type=range]').getAttribute('aria-valuetext'));
+	t.expect(/^\d+%$/.test(dom ?? ''), `the mirror's aria-valuetext is ${dom}, wanted "n%"`);
+	const heard = t.browser === 'chromium' ? sd[0].valuetext : sd[0].value;
+	if (String(heard) !== dom) t.note(`mismatch: the mirror sets aria-valuetext="${dom}" and the ${t.browser} tree reports "${heard}" (module value ${s.slider})`);
+});
+
+check('ax-states', 'focus follows Tab in the tree; the selected row is selected; no node claims a state the demo has none of', async (t) => {
+	if (axSkip(t)) return;
+	const { page, ctx } = await t.open({ viewport: { width: 800, height: 600 } });
+	const focusedOf = (tr) => tr.filter((n) => n.st.has('focused') && n.role !== 'RootWebArea');
+	await page.keyboard.press('Tab'); // the TextInput (the page's text element stands for it) ...
+	await sleep(200);
+	await page.keyboard.press('Tab'); // ... then the Button
+	let tree = await axUntil(t, page, ctx, (tr) => focusedOf(tr).some((n) => n.role === 'button'));
+	let f = focusedOf(tree);
+	t.expect(f.length === 1 && f[0].role === 'button' && f[0].name === 'Click me', `focused after two Tabs: ${f.map(axDesc).join('; ') || 'nothing'}`);
+	await page.keyboard.press('Tab');
+	tree = await axUntil(t, page, ctx, (tr) => focusedOf(tr).some((n) => n.name === 'Pause'));
+	f = focusedOf(tree);
+	t.expect(f.length === 1 && f[0].role === 'button' && f[0].name === 'Pause', `focused after three Tabs: ${f.map(axDesc).join('; ') || 'nothing'}`);
+	// selected: the table's current row. Chromium's tree drops aria-selected on a row of a role=table (ARIA 1.2 grants it to
+	// rows of a grid or treegrid only): recorded as a mismatch. Firefox's carries it.
+	const sel = tree.filter((n) => n.st.has('selected'));
+	if (t.browser === 'firefox') t.expect(sel.length === 1 && sel[0].role === 'row' && sel[0].name === 'A-101', `selected: ${sel.map(axDesc).join('; ') || 'nothing'}, wanted row A-101`);
+	else t.note(sel.length ? `selected: ${sel.map(axDesc).join('; ')}` : 'mismatch: the mirror sets aria-selected on row A-101 and the chromium tree reports no selected node');
+	const domSel = await page.evaluate(() => [...document.querySelectorAll('[aria-selected]')].map((e) => e.getAttribute('aria-label') + '=' + e.getAttribute('aria-selected')).join());
+	t.expect(domSel === 'A-101=true,B-202=false,C-303=false', `the mirror's aria-selected: ${domSel}`);
+	// the demo has no checkbox, disabled node or disclosure: none may claim those states
+	const other = tree.filter((n) => n.st.has('checked') || n.st.has('disabled') || n.st.has('expanded'));
+	t.expect(other.length === 0, `nodes claiming checked, disabled or expanded: ${other.map(axDesc).join('; ')}`);
+});
+
+check('ax-menu', 'the context menu is a menu of menuitems with focus inside it, and leaves the tree on Escape', async (t) => {
+	if (axSkip(t)) return;
+	const { page, ctx } = await t.open({ viewport: { width: 800, height: 600 } });
+	const tb = await page.evaluate(() => { const r = document.querySelector('[role=table]').getBoundingClientRect(); return { x: r.x, y: r.y }; });
+	t.expect(axFind(await axTree(t, page, ctx), 'menu').length === 0, 'a menu is in the tree before one is opened');
+	await page.mouse.click(tb.x + 30, tb.y + 40, { button: 'right' });
+	const tree = await axUntil(t, page, ctx, (tr) => axFind(tr, 'menuitem').length > 0 && tr.some((n) => n.st.has('focused') && n.role === 'menuitem'));
+	t.expect(axFind(tree, 'menu').length === 1, `menus in the tree: ${axFind(tree, 'menu').length}`);
+	const items = axFind(tree, 'menuitem');
+	t.expect(items.length === 1 && items[0].name === 'Copy ID', `menu items: ${items.map(axDesc).join('; ') || 'none'}, wanted "Copy ID"`);
+	const f = tree.filter((n) => n.st.has('focused') && n.role !== 'RootWebArea');
+	t.expect(f.length === 1 && f[0].role === 'menuitem', `focused in the tree: ${f.map(axDesc).join('; ') || 'nothing'}, wanted the menu item`);
+	const dom = await page.evaluate(() => { const a = document.activeElement; return a && a.getAttribute('role') + ':' + !!a.closest('[role=menu]'); });
+	t.expect(dom === 'menuitem:true', `document.activeElement is ${dom}, wanted the menuitem inside the menu`);
+	await page.keyboard.press('Escape');
+	const gone = await axUntil(t, page, ctx, (tr) => axFind(tr, 'menu').length === 0);
+	t.expect(axFind(gone, 'menu').length === 0 && axFind(gone, 'menuitem').length === 0, 'the menu is still in the tree after Escape');
 });
 
 // ---- runner --------------------------------------------------------------------------------------------------------
