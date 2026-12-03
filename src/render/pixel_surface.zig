@@ -1994,7 +1994,7 @@ test "blit: clips when source would extend past destination edge" {
 test "blit: out-of-bounds origin is a no-op" {
     var ps = try PixelSurface.init(testing.allocator, 4, 4);
     defer ps.deinit(testing.allocator);
-    const src = [_]u32{0xDEADBEEF} ** 4;
+    const src: [4]u32 = @splat(0xDEADBEEF);
     ps.blit(4, 0, &src, 1, 1, 1); // dx == width → skip
     ps.blit(0, 4, &src, 1, 1, 1); // dy == height → skip
     for (ps.pixels) |p| try testing.expectEqual(@as(Rgba, 0), p);
@@ -4127,7 +4127,7 @@ test "paintControl: a paints_subtree container is a paint LEAF — its child's p
 
 test "PixelPainter.blitScaled: nearest blocks, cropped by dst, and a scrolled band shows the right source rows" {
     const src = [_]u32{ 1, 2, 3, 4 };
-    var buf = [_]Rgba{0} ** 16; // a 4-wide, 4-row band whose top is absolute row 10
+    var buf: [16]Rgba = @splat(0); // a 4-wide, 4-row band whose top is absolute row 10
     var ps = PixelSurface{
         .pixels = &buf,
         .width = 4,

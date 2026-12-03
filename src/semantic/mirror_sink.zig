@@ -100,7 +100,7 @@ pub const SemanticMirror = struct {
         self.nodes = 0;
         self.failed = false;
         self.cur = null;
-        self.put(&(.{0} ** header_len));
+        self.put(&@as([header_len]u8, @splat(0)));
     }
 
     /// Seal the stream under `generation`. False when the build ran out of memory.
@@ -486,7 +486,7 @@ test "mirror: a tree of more than 64 nodes mirrors whole (the wire's 64-event ca
 }
 
 test "mirror: every wire kind code round-trips and is unique" {
-    var seen: [256]bool = .{false} ** 256;
+    var seen: [256]bool = @splat(false);
     inline for (kind_codes) |e| {
         try testing.expect(!seen[e[1]]);
         seen[e[1]] = true;

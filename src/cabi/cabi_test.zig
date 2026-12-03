@@ -880,7 +880,7 @@ test "cabi: textinput get_text/set_text round trip; over-capacity write is PRISM
     try testing.expectEqual(PRISM_OK, generated.prism_textinput_set_text(ti, "hello", 5));
     try testing.expectEqual(PRISM_OK, generated.prism_textinput_get_text(ti, &out_ptr, &out_len));
     try testing.expectEqualStrings("hello", out_ptr.?[0..out_len]);
-    const big: [300]u8 = [_]u8{'x'} ** 300;
+    const big: [300]u8 = @splat('x');
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textinput_set_text(ti, &big, 300));
 }
 
@@ -1065,7 +1065,7 @@ test "cabi: textarea set_text/get_text round trip across lines; an over-long lin
     try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
     try testing.expectEqualStrings("one\ntwo\nthree", out_ptr.?[0..out_len]);
 
-    const too_long: [200]u8 = [_]u8{'y'} ** 200;
+    const too_long: [200]u8 = @splat('y');
     try testing.expectEqual(PRISM_ERR_ARG, generated.prism_textarea_set_text(ta, &too_long, 200));
     try testing.expectEqual(PRISM_OK, generated.prism_textarea_get_text(ta, &out_ptr, &out_len));
     try testing.expectEqualStrings("one\ntwo\nthree", out_ptr.?[0..out_len]);
@@ -1720,7 +1720,7 @@ test "cabi: a Grid built via the C ABI renders the SAME rows as examples/app_tre
         .{ .kind = 0, .v = 9 }, // .fixed(9)
         .{ .kind = 2, .v = 1 }, // .star(1)
     };
-    const rows = [_]generated.PrismGridTrack{.{ .kind = 1, .v = 0 }} ** 6; // 6× .auto
+    const rows: [6]generated.PrismGridTrack = @splat(.{ .kind = 1, .v = 0 }); // 6× .auto
     const placement = [_]generated.PrismGridPos{
         .{ .row = 0, .col = 0 }, .{ .row = 0, .col = 1 },
         .{ .row = 1, .col = 0 }, .{ .row = 1, .col = 1 },
@@ -2940,9 +2940,9 @@ test "ContextMenu: a level whose semantic face would silently drop rows or label
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
     try testing.expect(generated.prism_contextmenu_new(t, &rows65, 64) != null); // exactly the cap: fine
     // Labels past the name arena (64 rows x 65 bytes > 4096) on one level.
-    const long = "x" ** 65;
+    const long: [65]u8 = @splat('x');
     var fat: [64]generated.PrismMenuItemDesc = undefined;
-    for (&fat) |*d| d.* = .{ .label_ptr = long, .label_len = long.len, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 };
+    for (&fat) |*d| d.* = .{ .label_ptr = &long, .label_len = long.len, .cap = 0, .id_ptr = null, .id_len = 0, .is_separator = 0, .depth = 0 };
     try testing.expect(generated.prism_contextmenu_new(t, &fat, fat.len) == null);
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_last_error(t));
     // A separator row costs nothing in the face: 64 rows + separators still fit.
@@ -4560,7 +4560,7 @@ test "image pixels: set_pixels paints the source colour at the blit centre; clea
     var img: ?*PrismControl = null;
     const t = try imageFixture(&tree, &img);
 
-    const src = [_]u32{0x00ABCDEF} ** 16;
+    const src: [16]u32 = @splat(0x00ABCDEF);
     try testing.expectEqual(PRISM_OK, cabi.prism_image_set_pixels(img, &src, src.len, 4, 4));
     try testing.expectEqual(@as(u32, 0x00ABCDEF), try imageCentre(t, img));
 
@@ -4574,10 +4574,10 @@ test "image pixels: bad arguments are refused and the previous source keeps show
     var img: ?*PrismControl = null;
     const t = try imageFixture(&tree, &img);
 
-    const src = [_]u32{0x00ABCDEF} ** 16;
+    const src: [16]u32 = @splat(0x00ABCDEF);
     try testing.expectEqual(PRISM_OK, cabi.prism_image_set_pixels(img, &src, src.len, 4, 4));
 
-    const other = [_]u32{0x00112233} ** 16;
+    const other: [16]u32 = @splat(0x00112233);
     // w * h larger than the stated length.
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_image_set_pixels(img, &other, 15, 4, 4));
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_image_set_pixels(img, &other, other.len, 0, 4));

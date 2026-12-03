@@ -65,7 +65,7 @@ const table = [_]Entry{
 };
 
 const lookup: [512]?Key = blk: {
-    var t: [512]?Key = .{null} ** 512;
+    var t: [512]?Key = @splat(null);
     for (table) |e| {
         if (t[e.sc] != null) @compileError("win32_keys: a scancode is listed twice");
         t[e.sc] = e.key;
@@ -173,7 +173,7 @@ test "keyFromScancode: an unassigned scancode, or the wrong extended flag, is nu
 }
 
 test "keyFromScancode: every Key is reachable from exactly one scancode" {
-    var seen = [_]u8{0} ** Key.count;
+    var seen: [Key.count]u8 = @splat(0);
     for (lookup) |k| if (k) |key| {
         seen[@intFromEnum(key)] += 1;
     };

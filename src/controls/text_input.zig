@@ -122,7 +122,7 @@ pub fn TextInputTyped(comptime cap: usize) type {
 
         /// The comptime star pool mask mode slices its display text from (a cluster is ≥ 1 byte, so
         /// cluster-count ≤ cap and any masked view fits). Immutable — no per-instance mask buffer.
-        const STARS = "*" ** cap;
+        const STARS: [cap]u8 = @splat('*');
 
         /// Grapheme-cluster count of `txt` — the masked display width (one `*` per cluster).
         fn clusterCount(txt: []const u8) usize {

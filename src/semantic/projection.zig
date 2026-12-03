@@ -64,7 +64,7 @@ fn projectForest(root: *const Control, overlay: ?*const OverlayLayer, caps: CapS
     const Gate = struct {
         inner: @TypeOf(visitor),
         anchors: [MAX_OVERLAYS]*const Control,
-        seen: [MAX_OVERLAYS]bool = [_]bool{false} ** MAX_OVERLAYS,
+        seen: [MAX_OVERLAYS]bool = @splat(false),
         n: usize,
         fn open(self: *@This(), node: *const Control) bool {
             for (self.anchors[0..self.n], 0..) |a, i| {

@@ -490,7 +490,7 @@ pub const ContextMenu = struct {
             children: [depth]ContextMenu = undefined,
             bufs: [depth][MAX_SUB_ITEMS]Item = undefined,
             /// `children[d]` currently open (as a child of level d) — so a reopen can close the old one.
-            open_at: [depth]bool = [_]bool{false} ** depth,
+            open_at: [depth]bool = @splat(false),
 
             pub fn hook(self: *Self) Submenu {
                 return .{ .ctx = self, .open = openFn };

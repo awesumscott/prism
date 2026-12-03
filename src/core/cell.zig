@@ -15,7 +15,7 @@ pub const MAX_CLUSTER_BYTES = 16;
 /// cell plus a `cont` cell to its right (which paints nothing and the diff skips). The default `.{}` is
 /// a single space, so `@memset(cells, .{})` clears to blanks.
 pub const Cell = struct {
-    bytes: [MAX_CLUSTER_BYTES]u8 = [_]u8{' '} ++ [_]u8{0} ** (MAX_CLUSTER_BYTES - 1),
+    bytes: [MAX_CLUSTER_BYTES]u8 = [_]u8{' '} ++ @as([MAX_CLUSTER_BYTES - 1]u8, @splat(0)),
     len: u8 = 1, // UTF-8 byte length of the cluster in `bytes` (0 for a continuation cell)
     width: u8 = 1, // display columns: 0 (continuation/combining) / 1 / 2
     cont: bool = false, // the right half of a wide cluster — owned by the cell to its left

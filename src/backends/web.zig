@@ -83,7 +83,7 @@ pub const panic = std.debug.FullPanic(panicFn);
 // ── exports ─────────────────────────────────────────────────────────────────────────────────────
 
 /// Descriptor scratch for results wider than a scalar; one at a time, as exports never nest.
-var scratch: [4]u32 = .{0} ** 4;
+var scratch: [4]u32 = @splat(0);
 
 fn instance() ?*WebApp {
     return core.current();

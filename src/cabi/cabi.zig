@@ -293,7 +293,7 @@ pub const PrismPixelOptions = extern struct {
     _pad1: u16 = 0,
     /// `PRISM_PIXEL_OPT_COLORS`: the eight role colors as `0x00RRGGBB`, in `core.ColorToken` order —
     /// bg, fg, accent, danger, hover, border, bevel_light, bevel_dark.
-    colors: [8]u32 = .{0} ** 8,
+    colors: [8]u32 = @splat(0),
     /// `PRISM_PIXEL_OPT_METRICS`: the `core.PixelMetrics` box model, in device pixels at the REFERENCE
     /// DPI (96) — `dpi` above rescales them, so a caller writes one set of numbers whatever the display.
     control_pad: u16 = 0,

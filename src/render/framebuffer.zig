@@ -85,7 +85,7 @@ pub fn present(surface: *const Surface, fb: Framebuffer, font: BitmapFont, palet
         var x: u16 = 0;
         while (x < surface.w) : (x += 1) {
             const cell = surface.at(x, y);
-            const rows = if (cell.cont) [_]u8{0} ** 16 else font.glyph(firstCp(cell.glyph()));
+            const rows: [16]u8 = if (cell.cont) @splat(0) else font.glyph(firstCp(cell.glyph()));
             const fg = palette[paletteIndex(cell.fg, false)];
             const bg = palette[paletteIndex(cell.bg, true)];
             const base_x = @as(u32, x) * font.cell_w;
@@ -165,7 +165,7 @@ pub fn blitBitmapGlyph(
 // is MSB-first (bit 7 = leftmost), so every byte is bit-reversed (done once, offline; the table below is
 // the post-reversal data). No letterform was invented — bit-reverse any row and you recover font8x8's.
 fn pad(rows: [8]u8) [16]u8 {
-    return rows ++ [_]u8{0} ** 8;
+    return rows ++ @as([8]u8, @splat(0));
 }
 
 /// font8x8_basic, bit-reversed to MSB-first, indexed by `cp - 0x20` (0x20 ' ' .. 0x7E '~').
@@ -418,7 +418,7 @@ fn glyph8x16(cp: u21) [16]u8 {
         '└' => return .{ 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F, 0, 0, 0, 0, 0, 0, 0, 0 },
         '┘' => return .{ 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0xF0, 0, 0, 0, 0, 0, 0, 0, 0 },
         // Block + shade glyphs (ProgressBar fill/track, generic fills) — full 16 rows.
-        '█' => return .{0xFF} ** 16, // U+2588 FULL BLOCK
+        '█' => return @splat(0xFF), // U+2588 FULL BLOCK
         '░' => return .{ 0x88, 0x00, 0x22, 0x00, 0x88, 0x00, 0x22, 0x00, 0x88, 0x00, 0x22, 0x00, 0x88, 0x00, 0x22, 0x00 }, // U+2591 LIGHT SHADE
         '▒' => return .{ 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 }, // U+2592 MEDIUM SHADE
         '▓' => return .{ 0x77, 0xFF, 0xDD, 0xFF, 0x77, 0xFF, 0xDD, 0xFF, 0x77, 0xFF, 0xDD, 0xFF, 0x77, 0xFF, 0xDD, 0xFF }, // U+2593 DARK SHADE
@@ -431,7 +431,7 @@ fn glyph8x16(cp: u21) [16]u8 {
     if (cp >= 0x20 and cp <= 0x7E) return ascii8x16[cp - 0x20];
     // NUL / control bytes paint blank; anything else gets a (taller) tofu box so a not-yet-fonted
     // codepoint is visibly distinct rather than silently invisible.
-    if (cp == 0 or cp < 0x20 or cp == 0x7f) return .{0} ** 16;
+    if (cp == 0 or cp < 0x20 or cp == 0x7f) return @splat(0);
     return .{ 0, 0xFF, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0xFF, 0, 0 }; // tofu
 }
 
@@ -518,7 +518,7 @@ test "present at scale 2: each source glyph pixel becomes a 2x2 block, and a 16p
     s.putCluster(0, 0, "\u{2500}", 1, .red, .default); // ─ : a solid line on one row, all 8 columns
 
     const two = font8x8.scaled(2);
-    var pixels = [_]u32{0} ** (16 * 16);
+    var pixels: [16 * 16]u32 = @splat(0);
     const fb = Framebuffer{ .pixels = &pixels, .width = 16, .height = 16, .pitch = 16 };
     present(&s, fb, two, &default_palette);
 
@@ -551,8 +551,8 @@ test "present at scale 2: a glyph with INTERIOR structure replicates horizontall
 
     const one = font8x8;
     const two = font8x8.scaled(2);
-    var p1 = [_]u32{0} ** (8 * 8);
-    var p2 = [_]u32{0} ** (16 * 16);
+    var p1: [8 * 8]u32 = @splat(0);
+    var p2: [16 * 16]u32 = @splat(0);
     present(&s, Framebuffer{ .pixels = &p1, .width = 8, .height = 8, .pitch = 8 }, one, &default_palette);
     present(&s, Framebuffer{ .pixels = &p2, .width = 16, .height = 16, .pitch = 16 }, two, &default_palette);
 
@@ -572,7 +572,7 @@ test "present: blits a cell's glyph into the framebuffer with fg/bg colours" {
     defer s.deinit(testing.allocator);
     s.putCluster(0, 0, "─", 1, .red, .default); // a horizontal line, red on default(black); cell 1 = blank
 
-    var pixels = [_]u32{0} ** (16 * 8); // 2 cells × 8px wide, 8px tall
+    var pixels: [16 * 8]u32 = @splat(0); // 2 cells × 8px wide, 8px tall
     const fb = Framebuffer{ .pixels = &pixels, .width = 16, .height = 8, .pitch = 16 };
     present(&s, fb, font8x8, &default_palette);
 
@@ -736,7 +736,7 @@ test "font8x16: present blits a glyph at the 16-tall cell pitch" {
     defer s.deinit(testing.allocator);
     s.putCluster(0, 0, "─", 1, .red, .default);
 
-    var pixels = [_]u32{0} ** (8 * 16);
+    var pixels: [8 * 16]u32 = @splat(0);
     const fb = Framebuffer{ .pixels = &pixels, .width = 8, .height = 16, .pitch = 8 };
     present(&s, fb, font8x16, &default_palette);
 

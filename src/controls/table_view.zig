@@ -1109,7 +1109,7 @@ test "TableView: DisplayRow → DataRow names ONE record on every path, under a 
 
     tbl.clickHeader(0); // ascending → display: alice, bob, charlie
     const want = [_][]const u8{ "alice", "bob", "charlie" };
-    var seen = [_]bool{false} ** rows.len;
+    var seen: [rows.len]bool = @splat(false);
     for (0..rows.len) |i| {
         const d = DisplayRow.at(i);
         const ri = tbl.sortedRow(d);

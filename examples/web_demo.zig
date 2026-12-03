@@ -36,7 +36,7 @@ const App = struct {
     held_buf: [96]u8 = undefined,
     pic: prism.Image,
     pixels: [img_w * img_h]u32 = undefined,
-    held: [prism.Key.count]bool = .{false} ** prism.Key.count,
+    held: [prism.Key.count]bool = @splat(false),
     held_n: u32 = 0,
     clicks: u32 = 0,
     slider: prism.Slider,

@@ -31,8 +31,8 @@ pub const Grid = struct {
     rows: []const Track,
     children: []const *Control,
     placement: []const GridPos, // placement[i] = the cell of children[i]
-    col_px: [MAX_GRID_TRACKS]u16 = [_]u16{0} ** MAX_GRID_TRACKS, // resolved track sizes (measure→arrange)
-    row_px: [MAX_GRID_TRACKS]u16 = [_]u16{0} ** MAX_GRID_TRACKS,
+    col_px: [MAX_GRID_TRACKS]u16 = @splat(0), // resolved track sizes (measure→arrange)
+    row_px: [MAX_GRID_TRACKS]u16 = @splat(0),
     /// Inter-column gap in abstract layout units (gap between adjacent columns, not before the first
     /// or after the last). Scaled by `LayoutContext.unit_w`. `null` (default) seeds from
     /// `theme.density.gap`. An explicit value (including 0) always wins.

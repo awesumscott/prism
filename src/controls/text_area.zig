@@ -52,7 +52,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
         /// Line storage: fixed array of fixed-capacity line buffers.
         lines: [max_lines][line_cap]u8 = undefined,
         /// Valid byte count for each line.
-        line_len: [max_lines]usize = [_]usize{0} ** max_lines,
+        line_len: [max_lines]usize = @splat(0),
         /// Number of active lines (≥ 1; starts at 1 with one empty line).
         num_lines: usize = 1,
         /// Caret row (0-based, < num_lines).
@@ -316,7 +316,7 @@ pub fn TextAreaTyped(comptime max_lines: usize, comptime line_cap: usize) type {
                 },
             };
             // zero-init the first line
-            self.lines[0] = [_]u8{0} ** line_cap;
+            self.lines[0] = @splat(0);
         }
 
         /// `Control.native_edit` adapter: the native multiline EDIT's user-typed text (CRLF or LF line

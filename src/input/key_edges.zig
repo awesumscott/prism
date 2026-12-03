@@ -34,7 +34,7 @@ pub const Recipient = union(enum) {
 };
 
 pub const KeyEdges = struct {
-    held: [256]?Recipient = .{null} ** 256,
+    held: [256]?Recipient = @splat(null),
 
     fn slot(self: *KeyEdges, key: Key) *?Recipient {
         return &self.held[@intFromEnum(key)];

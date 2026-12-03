@@ -145,7 +145,7 @@ pub const ChecksView = struct {
     sub_items: [2]prism.ContextMenuItem = undefined,
     row_tags: [ROWS]RowTag = undefined,
     /// How many times each row's action fired (the "fires once" proof).
-    fires: [ROWS]u32 = [_]u32{0} ** ROWS,
+    fires: [ROWS]u32 = @splat(0),
     cap_chk: prism.Checkbox = undefined,
     cap_granted: bool = false,
     menu_was_open: bool = false,
@@ -307,7 +307,7 @@ pub const ChecksView = struct {
         self.n_sep = 0;
         self.n_btn = 0;
         self.n_hrow = 0;
-        self.fires = [_]u32{0} ** ROWS;
+        self.fires = @splat(0);
         self.cap_granted = false;
         self.menu_was_open = false;
         self.close_armed = false;

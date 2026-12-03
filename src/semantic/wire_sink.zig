@@ -931,7 +931,7 @@ test "SemanticWire id gate: an oversize id is dropped whole (never truncated) an
 
     // A malformed stream CLAIMING an oversize id fails decode outright (fail-closed hostile bytes):
     // header + one event whose id_len says ID_MAX+1.
-    var crafted = [_]u8{0} ** 16;
+    var crafted: [16]u8 = @splat(0);
     crafted[0] = 0; // flags
     crafted[1] = SemanticWire.VERSION_BYTE; // a CURRENT stream — so the id bound, not the version, is what fails
     crafted[2] = @intFromEnum(EventKind.open);

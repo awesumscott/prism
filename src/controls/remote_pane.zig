@@ -47,15 +47,15 @@ const SemWireReader = semantic.SemWireReader;
 /// as WIN_SEM_INVOKE targets (S4), never a verb the projection hid.
 pub const ReconNode = struct {
     role: Role = .group,
-    name_buf: [NAME_CAP]u8 = [_]u8{0} ** NAME_CAP,
+    name_buf: [NAME_CAP]u8 = @splat(0),
     name_len: u8 = 0,
-    id_buf: [core.ID_MAX]u8 = [_]u8{0} ** core.ID_MAX,
+    id_buf: [core.ID_MAX]u8 = @splat(0),
     id_len: u8 = 0,
     /// The node's LIVE display value ("" = none) — a `TextInput`'s typed buffer, distinct from `name`
     /// (the static label, which an edit never changes). See `wire_sink.zig`'s `Event.value` doc: sourced
     /// from the producer's `Control.vtable.widget(node).text`, so a masked field's value is already
     /// starred here, never the secret.
-    value_buf: [VALUE_CAP]u8 = [_]u8{0} ** VALUE_CAP,
+    value_buf: [VALUE_CAP]u8 = @splat(0),
     value_len: u8 = 0,
     state: State = .{},
     depth: u8 = 0,
@@ -78,7 +78,7 @@ pub const ReconNode = struct {
     typed_day: u8 = 0,
     typed_index: u32 = 0,
     typed_count: u32 = 0,
-    typed_label_buf: [VALUE_CAP]u8 = [_]u8{0} ** VALUE_CAP,
+    typed_label_buf: [VALUE_CAP]u8 = @splat(0),
     typed_label_len: u8 = 0,
 
     pub const TypedTag = enum(u8) { none, date, index, text };
@@ -698,7 +698,7 @@ test "RemotePane: renders a serialized projection into its arranged sub-rect, cl
     try testing.expect(!pane.isTruncated()); // the fixture is small — a complete, non-truncated view
     pane.control.arrange(.{ .x = 10, .y = 2, .w = 30, .h = 20 }); // a sub-rectangle of a larger host surface
 
-    var cells: [@as(usize, 64) * 24]core.Cell = [_]core.Cell{.{}} ** (@as(usize, 64) * 24);
+    var cells: [@as(usize, 64) * 24]core.Cell = @splat(.{});
     var surface = Surface{ .cells = &cells, .w = 64, .h = 24 };
     pane.control.render(&surface);
 
@@ -735,7 +735,7 @@ test "RemotePane: a projection TALLER/WIDER than the rect is clipped at the bott
     }
     const tree = nodes[0..12];
 
-    var cells: [@as(usize, 64) * 24]core.Cell = [_]core.Cell{.{}} ** (@as(usize, 64) * 24);
+    var cells: [@as(usize, 64) * 24]core.Cell = @splat(.{});
     var surface = Surface{ .cells = &cells, .w = 64, .h = 24 };
     const rect = Rect{ .x = 5, .y = 5, .w = 12, .h = 4 }; // only 4 rows tall, 12 cols wide
     const drawn = renderInto(tree, &surface, rect, false);
@@ -771,7 +771,7 @@ test "RemotePane: the partial-view indicator draws below the last node when trun
         nodes[i].name_len = nm.len;
     }
     const tree = nodes[0..3];
-    var cells: [@as(usize, 64) * 24]core.Cell = [_]core.Cell{.{}} ** (@as(usize, 64) * 24);
+    var cells: [@as(usize, 64) * 24]core.Cell = @splat(.{});
 
     // (a) room below (rect 8 tall, 3 nodes): the indicator draws on row 3 (the 4th row), drawn == nodes + 1.
     {
@@ -783,7 +783,7 @@ test "RemotePane: the partial-view indicator draws below the last node when trun
     }
     // (b) not truncated: no indicator, drawn == node count.
     {
-        var c2: [@as(usize, 64) * 24]core.Cell = [_]core.Cell{.{}} ** (@as(usize, 64) * 24);
+        var c2: [@as(usize, 64) * 24]core.Cell = @splat(.{});
         var surface = Surface{ .cells = &c2, .w = 64, .h = 24 };
         const rect = Rect{ .x = 0, .y = 0, .w = 40, .h = 8 };
         const drawn = renderInto(tree, &surface, rect, false);
@@ -793,7 +793,7 @@ test "RemotePane: the partial-view indicator draws below the last node when trun
     // (c) the indicator obeys the SAME clip as a node row: a rect exactly as tall as the node count leaves no
     // row below, so the indicator is clipped away (drawn == rect.h, no marker) — the clip covers it.
     {
-        var c3: [@as(usize, 64) * 24]core.Cell = [_]core.Cell{.{}} ** (@as(usize, 64) * 24);
+        var c3: [@as(usize, 64) * 24]core.Cell = @splat(.{});
         var surface = Surface{ .cells = &c3, .w = 64, .h = 24 };
         const rect = Rect{ .x = 0, .y = 0, .w = 40, .h = 3 }; // exactly the 3 nodes — no room for the indicator
         const drawn = renderInto(tree, &surface, rect, true);
@@ -807,7 +807,7 @@ test "RemotePane: an EMPTY projection renders nothing (a blank pane, no crash)" 
     pane.setProjection(&.{}); // no bytes — a closed/silent remote window
     try testing.expectEqual(@as(usize, 0), pane.tree().len);
     pane.control.arrange(.{ .x = 0, .y = 0, .w = 20, .h = 10 });
-    var cells: [@as(usize, 20) * 10]core.Cell = [_]core.Cell{.{}} ** (@as(usize, 20) * 10);
+    var cells: [@as(usize, 20) * 10]core.Cell = @splat(.{});
     var surface = Surface{ .cells = &cells, .w = 20, .h = 10 };
     pane.control.render(&surface); // must not crash; paints nothing
     var x: u16 = 0;
@@ -826,7 +826,7 @@ test "RemotePane: a non-owner cap-set yields NO secret bytes in the rendered pan
     var pane = RemotePane.init(9, .{}); // a non-owner cap-set
     pane.setProjection(buf[0..n]);
     pane.control.arrange(.{ .x = 0, .y = 0, .w = 64, .h = 24 });
-    var cells: [@as(usize, 64) * 24]core.Cell = [_]core.Cell{.{}} ** (@as(usize, 64) * 24);
+    var cells: [@as(usize, 64) * 24]core.Cell = @splat(.{});
     var surface = Surface{ .cells = &cells, .w = 64, .h = 24 };
     pane.control.render(&surface);
     try testing.expect(surfaceHas(&surface, "Run")); // public content present
@@ -1053,7 +1053,7 @@ test "RemotePane: paintFn rasterizes the projection to pixels in native mode (S1
     pane.control.arrange(.{ .x = 0, .y = 0, .w = @intCast(PX_W), .h = @intCast(PX_H) });
 
     // Set up a PixelSurface and zero it (so non-zero pixels prove paint wrote something).
-    var pixels = [_]u32{0} ** (PX_W * PX_H);
+    var pixels: [PX_W * PX_H]u32 = @splat(0);
     var ps = psx.PixelSurface{
         .pixels = &pixels,
         .width = PX_W,
@@ -1082,7 +1082,7 @@ test "RemotePane: paintFn is a no-op in cell mode (cell-only theme → no pixel 
 
     pane.control.arrange(.{ .x = 0, .y = 0, .w = 160, .h = 64 });
 
-    var pixels = [_]u32{0} ** (160 * 64);
+    var pixels: [160 * 64]u32 = @splat(0);
     var ps = psx.PixelSurface{
         .pixels = &pixels,
         .width = 160,
@@ -1134,7 +1134,7 @@ test "RemotePane: paintFn renders a tombstone as non-blank pixels in native mode
     pane.control.native_paint = true;
     pane.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
 
-    var pixels = [_]u32{0} ** (PX_W * PX_H);
+    var pixels: [PX_W * PX_H]u32 = @splat(0);
     var ps = psx.PixelSurface{
         .pixels = &pixels,
         .width = PX_W,
@@ -1167,7 +1167,7 @@ test "RemotePane: paintFn cap-gate — owner view has MORE pixel content than pu
     pane_pub.setProjection(buf_pub[0..n_pub]);
     pane_pub.control.native_paint = true;
     pane_pub.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
-    var pixels_pub = [_]u32{0} ** (PX_W * PX_H);
+    var pixels_pub: [PX_W * PX_H]u32 = @splat(0);
     var ps_pub = psx.PixelSurface{
         .pixels = &pixels_pub,
         .width = PX_W,
@@ -1186,7 +1186,7 @@ test "RemotePane: paintFn cap-gate — owner view has MORE pixel content than pu
     pane_own.setProjection(buf_own[0..n_own]);
     pane_own.control.native_paint = true;
     pane_own.control.arrange(.{ .x = 0, .y = 0, .w = PX_W, .h = PX_H });
-    var pixels_own = [_]u32{0} ** (PX_W * PX_H);
+    var pixels_own: [PX_W * PX_H]u32 = @splat(0);
     var ps_own = psx.PixelSurface{
         .pixels = &pixels_own,
         .width = PX_W,
@@ -1293,7 +1293,7 @@ test "reconstruct: an open menu reconstructs as a keys LAYER after the base — 
     try testing.expectEqualStrings("Copy", semantic.resolveProjected(&panel.control, &layer, .{}, 4).?.name);
 
     // Rendered: one row per node (row i = ordinal i), the layer root marked floating.
-    var cells: [30 * 6]core.Cell = [_]core.Cell{.{}} ** (30 * 6);
+    var cells: [30 * 6]core.Cell = @splat(.{});
     var s = Surface{ .cells = &cells, .w = 30, .h = 6 };
     try testing.expectEqual(@as(u16, 5), renderToSurface(nodes[0..r.n], &s, r.truncated));
     try testing.expect(surfaceHas(&s, "^ list"));

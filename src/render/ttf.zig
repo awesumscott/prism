@@ -834,7 +834,7 @@ pub fn cellFont(font: TtfFont) BitmapFont {
 }
 
 fn cellGlyph(cp: u21) [16]u8 {
-    var rows = [_]u8{0} ** 16;
+    var rows: [16]u8 = @splat(0);
     const font = g_cell_font orelse return rows;
     const gid = font.glyphIndex(cp);
     // Rasterize at cell size with a fixed-buffer fallback allocator (page_allocator → host-only path; the

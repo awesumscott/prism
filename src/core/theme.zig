@@ -284,7 +284,7 @@ fn scaleLen(v: u16, dpi: u16) u16 {
 pub const FontRef = struct {
     /// Font face name as a bounded string. The pixel LayoutContext looks this up in the glyph atlas
     /// or TTF rasterizer. Empty string ⇒ the prism built-in Sans face (the safe default).
-    face: [32]u8 = [_]u8{0} ** 32,
+    face: [32]u8 = @splat(0),
     face_len: u8 = 0, // number of valid bytes in `face` (0 ⇒ built-in)
 
     /// Nominal size in pixels at the theme's reference DPI (typically 96). 0 ⇒ 14 px default.

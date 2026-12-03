@@ -82,7 +82,7 @@ pub fn ReplTyped(
         // ── history ring ─────────────────────────────────────────────────────────────────────────────
 
         hist: [hist_cap][hist_line_cap]u8 = undefined,
-        hist_len: [hist_cap]usize = [_]usize{0} ** hist_cap,
+        hist_len: [hist_cap]usize = @splat(0),
         /// Total entries ever pushed (monotonic).  Live count = min(hist_total, hist_cap).
         hist_total: usize = 0,
 
@@ -828,7 +828,7 @@ test "Repl popup seam: Tab with no candidates does not open popup" {
 // A candidate list one past CompletionPopup.MAX_SEM_ITEMS — static storage (the popup borrows
 // candidates as caller-owned, so this must outlive the callback, like `popup_test_candidates` above).
 // The count is what this test exercises, not the content, so every slot is the same literal.
-const too_many_candidates: [completion_popup_mod.MAX_SEM_ITEMS + 1][]const u8 = [_][]const u8{"c"} ** (completion_popup_mod.MAX_SEM_ITEMS + 1);
+const too_many_candidates: [completion_popup_mod.MAX_SEM_ITEMS + 1][]const u8 = @splat("c");
 
 fn tooManyCandidatesFn(_: *Control, prefix: []const u8, _: ?*anyopaque) ?[]const []const u8 {
     _ = prefix;
