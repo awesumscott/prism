@@ -34,8 +34,8 @@ no desktop one. On a hosted OS `Mode.window` rasterizes once and prints a summar
   (`SDL_EVENT_TEXT_INPUT`, `SDL_SetTextInputArea`); a software window surface presented by rects with
   optional vsync; pixel density and display scale; wheel and automatic mouse capture; X11 and Wayland from
   one binary. Its costs: a C dependency built from source (a Zig build port exists,
-  [castholm/SDL](https://github.com/castholm/SDL), whose head now requires Zig 0.17, so a 0.16 project pins
-  an older tag) or a system package (this box has only SDL2's runtime); libdecor wanted on GNOME; libc in
+  [castholm/SDL](https://github.com/castholm/SDL), whose head requires Zig 0.17, the line prism is on
+  now) or a system package (this box has only SDL2's runtime); libdecor wanted on GNOME; libc in
   whatever links it.
   ([license](https://www.libsdl.org/license.php),
   [zlib on the FSF list](https://www.gnu.org/licenses/license-list.html#ZLib),
@@ -47,7 +47,7 @@ no desktop one. On a hosted OS `Mode.window` rasterizes once and prints a summar
   terms keep it on Apple hardware (the SDL port refuses the cross-build for that reason).
 - What this box can observe: it is WSL2 with WSLg (a Wayland and an X socket) and has `Xvfb`. A real X
   server is available headless; a Mac is not.
-- No pure-Zig windowing library covers Wayland, X11 and AppKit with IME on Zig 0.16 (zin: X11, Win32,
+- No pure-Zig windowing library covers Wayland, X11 and AppKit with IME on Zig 0.17 (zin: X11, Win32,
   macOS, Zig 0.17, no Wayland; the others wrap C).
 
 **Chosen shape: a platform-free `DesktopApp` that owns the session and every decision, behind a narrow

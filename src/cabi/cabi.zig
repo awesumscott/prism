@@ -154,7 +154,7 @@ pub const PrismU8U8Fn = *const fn (?*PrismControl, u8, u8, ?*anyopaque) callconv
 /// New in ABI minor 2: the on_change shape for an enum-valued control (ColorPicker's `Color`) — the tag
 /// crosses as `uint8_t` like every enum off the boundary (c-abi.md §5), but UNLIKE an incoming ctor arg
 /// this direction needs no `checkedEnum` check: the value is a real Zig enum already (produced
-/// internally by the control), so the trampoline just `@intFromEnum`s it.
+/// internally by the control), so the trampoline just `@backingInt`s it.
 pub const PrismU8EnumFn = *const fn (?*PrismControl, u8, ?*anyopaque) callconv(.c) void;
 /// New in ABI minor 3 (01M1ST0DP): the on_change/on_submit shape for a str-VALUED hook (TextInput's
 /// on_change/on_submit, Console's on_submit) — `(control, ptr, len, user)`, the same never-NUL-terminated
@@ -220,7 +220,7 @@ comptime {
 }
 
 // ── verb/role/color/orientation/run-mode tag validation ────────────────────────────────────────────
-// A garbage tag off the boundary is a status code, never `@enumFromInt` (c-abi.md §5; the
+// A garbage tag off the boundary is a status code, never `@fromBackingInt` (c-abi.md §5; the
 // `wire_sink.zig` `checkedEnum` pattern). `prism.Verb`/`prism.Role`/`prism.Color`/`prism.Orientation`
 // already carry the SAME ordinals the header hand-declares, so one generic checked-conversion serves
 // every enum here — INCLUDING each new control's own `Orientation`-shaped enum (`generated.zig`'s
@@ -424,7 +424,7 @@ pub fn copyStrArray(tree: *Tree, ptrs: ?[*]const ?[*]const u8, lens: ?[*]const u
 }
 
 /// Convert one Grid track descriptor (the `PrismGridTrack{kind,v}` wire pair) into a real `prism.Track`
-/// — `null` on an unrecognized `kind` tag (a garbage byte off the boundary, never `@enumFromInt`;
+/// — `null` on an unrecognized `kind` tag (a garbage byte off the boundary, never `@fromBackingInt`;
 /// c-abi.md §5). `kind`: 0 = `.fixed`, 1 = `.auto`, 2 = `.star`. `Track` is a tagged union, not a plain
 /// field-list struct, so it gets this hand conversion instead of `items_struct`'s generic per-field copy
 /// (`ArgKind.items_track`'s doc, spec.zig).
@@ -1741,7 +1741,7 @@ fn pxFrame(tree: *Tree, sess: *prism.PixelSession) prism.PixelSession.FrameResul
 /// Re-callable; a different size reallocates the buffer AND forces a full relayout + repaint, exactly as
 /// `prism_tree_layout` does for the cell seam (a per-subtree memo would otherwise leave the fresh buffer
 /// blank). `theme` is a `ThemeTag` wire value; an unknown one is `PRISM_ERR_ARG`, never an
-/// `@enumFromInt` (§5).
+/// `@fromBackingInt` (§5).
 ///
 /// Retained unchanged at ABI 4.2 and IMPLEMENTED as `prism_tree_layout_px_opts` with a default-filled
 /// options value — ONE implementation, so the preset form and the options form cannot drift into two

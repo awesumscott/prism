@@ -272,7 +272,7 @@ the same registered callback.
 `bool` has no fixed ABI width across marshallers; `uint8_t` does. Verbs cross as `verbId` (the
 `wire_sink.zig` stable tag — the C ABI adopts the wire's numbering rather than inventing a third),
 caps as `uint16_t` (`Cap`), roles likewise. Every enum read off the boundary goes through a checked
-conversion; a garbage tag is a status code, never an `@enumFromInt`.
+conversion; a garbage tag is a status code, never an `@fromBackingInt`.
 
 ### 6. Signals: a fixed instantiation set, from a census
 

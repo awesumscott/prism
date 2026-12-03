@@ -16,7 +16,7 @@ const prism = @import("prism");
 const app_module = @import("prism_app");
 const tree = @import("app_tree.zig");
 
-// Zig 0.16 passes args/environ to `main` (capability-style) — take `Init.Minimal` and hand `init.args` to
+// Zig passes args/environ to `main` (capability-style) — take `Init.Minimal` and hand `init.args` to
 // `runApp`, which owns the `--mode` parse.
 pub fn main(init: std.process.Init.Minimal) !void {
     // A `--ppm` convenience flag flips the host window sink to a PPM dump (so `--mode window` is visibly

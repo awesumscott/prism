@@ -192,7 +192,7 @@ pub const Bind = struct {
 /// `prism_u8u8_fn`. `u8_enum`: one `uint8_t` tag carrying an enum's wire ordinal (e.g.
 /// `ColorPicker.on_change(Color)`) — wire typedef `prism_u8enum_fn`. Unlike a ctor's `u8_enum` (which
 /// checked-converts an INCOMING tag, since it could be garbage), the outgoing direction here needs no
-/// checked conversion — the value is a real Zig enum already, `@intFromEnum`'d at the trampoline.
+/// checked conversion — the value is a real Zig enum already, `@backingInt`'d at the trampoline.
 pub const CbKind = enum { bool_u8, u32, f32, u8_u8, u8_enum };
 pub const Callback = struct {
     /// `prism_<ctrl>_on_<suffix>`.

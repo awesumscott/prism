@@ -149,9 +149,9 @@ pub const PixelTheme = struct {
 
 // ── PixelTheme field-list convergence guard ────────────────────────────────────────────────────
 // `PixelTheme`'s 8 role fields above hand-mirror `core.ColorToken`'s tag set (`Rgba`-valued here vs.
-// `Color`-valued on `core.Theme`) rather than being generated from it: Zig's `@Type` can build a
+// `Color`-valued on `core.Theme`) rather than being generated from it: Zig's `@Struct` can build a
 // struct's FIELD list from a comptime loop, but not attach the `color()`/`resolveCell()` methods
-// above to the result (declarations aren't part of `std.builtin.Type.Struct` — there is no comptime
+// above to the result (declarations are not among `@Struct`'s parameters — there is no comptime
 // way to hand a generated type its own methods), so a full derivation fights the same wall
 // `theme_bridge.zig`'s mirror hits for a different reason (Enix's `theming.md`
 // §"Convergence-Guarded Geometry"). This is exactly the fallback the audit anticipated: a comptime

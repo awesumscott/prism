@@ -78,9 +78,9 @@ pub fn verbFromId(id: u8) ?Verb {
     return checkedEnum(Verb, id);
 }
 
-/// Convert an int to enum `E` only if it names a defined tag, else null (Zig 0.16 dropped
-/// `std.meta.intToEnum`). A reader validates every byte off the wire through this — a garbage tag
-/// never `@enumFromInt`s into illegal-behavior territory.
+/// Convert an int to enum `E` only if it names a defined tag, else null (`std.meta.intToEnum` is gone from
+/// the 0.16+ std). A reader validates every byte off the wire through this — a garbage tag
+/// never `@fromBackingInt`s into illegal-behavior territory.
 fn checkedEnum(comptime E: type, v: u8) ?E {
     inline for (@typeInfo(E).@"enum".field_values) |fv| {
         if (fv == v) return @fromBackingInt(@intCast(v));

@@ -8,6 +8,33 @@ Enix's `semantic-ui.md`. The Enix-side *adoption* of prism (DM4 M0: the `prismde
 `prismtui` user programs, the build wiring, the QEMU-TAP case) is Enix-repo work — recorded in
 the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
+## 2026-12-03
+- **Zig 0.16 -> 0.17.1** (01M8R43NS), so prism can depend on wgz and share the ecosystem's toolchain. `minimum_zig_version` is `0.17.1`
+  (0.17.0 had #37006). Source renames: `std.mem.indexOf*` -> `find*`, `fmt.allocPrint`/`bufPrint` -> `Allocator.print`/`mem.print`,
+  `copyForwards`/`copyBackwards` -> `@memmove`, `builtin.os`/`cpu`/`abi` -> `builtin.target.*`, `@intFromEnum`/`@enumFromInt` ->
+  `@backingInt`/`@fromBackingInt` (generated C ABI sources and `prism_c.h` regenerated), `std.meta.fields` and friends -> `@typeInfo`
+  `field_names`/`field_values`/`decl_names`, `std.builtin.OptimizeMode` -> `std.lang.Optimize`, array `**` -> `@splat` at 107 code sites,
+  and a whole-tree `zig fmt`.
+- **`build.zig` redesigned for the configurer/maker split.** Nothing reads a path at configure time any more: gen-cabi write/check take
+  their files through `addFileArg2`/`addDirectoryArg2`, check's scratch is `addOutputDirectoryArg2("cabi-check")` (fresh per run, cached on
+  the committed artifacts and the generator), `run-<example>` forwards args with `addPassthruArgs`, `web-test` takes the install dir and the
+  harness script as step arguments. The web-bench executables are named from `@tagName(std.lang.Optimize)`: `web_bench_fast_*` /
+  `web_bench_small_*`, and `tools/web-bench.mjs` follows.
+- **`scripts/gate.sh` host leg reads 0.17's summary** (01M8X7WWV). 0.17 prints "N/N tests passed" only when at least one test run was not
+  cached, so the leg takes exit 0 plus the step summary as the verdict and shows the count only when present.
+- **Adopted**: `@divCeil` at the six hand-written ceil-division sites (`UniformGrid.effectiveGrid`, `CellAdapter.init`, the pixel
+  band bounds, `PixelSession.snapToCells`). `Io.Threaded.global_single_threaded` was already in use (`terminal.zig`).
+- **Kept, deprecated**: `addWin32ResourceFile` (`build.zig`, two call sites) is deprecated in 0.17.1 and moves to the
+  `codeberg.org/ziglang/rc` package; that package has only a `main` line tracking Zig master (0.18-dev) and would be prism's first
+  dependency, so the call stays for 0.17 pending an owner decision.
+- **Verified**: every gate leg PASS on 0.17.1 (host incl. cabi-check, windows cross, wasm32, web, web-test, cite); the unit tests count
+  matches 0.16 (2101/2101); the C# binding tests and web-shot pass. A 0.17 `zig build test` prints a `failed command: ... gen-cabi check`
+  line after a passing `cabi-check` on an uncached run; the exit code is 0.
+- **Known-regression watchlist exposure** (all open after 0.17.1): #36269 (SafeAllocator/SmpAllocator lock spin) reaches the tests
+  through `std.testing.allocator`, now a `SafeAllocator`; no gate run has hung. #36375 (ReleaseFast vector-code performance, loop
+  vectorisation disabled) reaches the software rasteriser and glyph blit paths; prism has no performance gate, so it is a watch item, not
+  a measured change. #31421 (unused `std.Io` not optimised out) reaches the wasm bundle size; the web leg has no size bound to trip.
+
 ## 2026-12-02
 - **win32_gallery: five "W32 …" check pages + an on-screen event log walk the real-Windows checklist from one program** (01M8QEP4K). `examples/win32_checks_view.zig` (projection-agnostic, imports only `prism`, host-tested like `gallery_view.zig`) carries one labelled check per checklist item testable from prism: a Zig-host `ContextMenu.open` with a leaf, a cap-gated leaf (a checkbox swaps `menu.invoke_caps` at runtime), a separator and a branch, per-row fire counters in the log (1-5), "close the menu from code in 3 s" via the window's `on_tick` (5), a Popup on the overlay and a Repl with the completion-popup seam wired (6-8), StatusBar units/`.fit`/truncating panes (10), a horizontal and a stacked SplitView over native controls with `min_pane` (11), a masked TextInput + `setMask` toggle logging length only (12), a ScrollViewer holding TreeView/TableView/Slider/NumericUpDown/themed button (13), a List sharing a ScrollViewer and a lone List (14), cursor-from-code buttons, a no-selection List and a lazily filled TreeNode (15), `List.setItems`/`ComboBox.setItems` swap + confirm log (16), a ComboBox (17), TextInput/TextArea `on_change` counts (18). The tick hook also logs overlay open/close transitions and user-made cursor moves, so a light-dismiss or choice shows up. Items 9 and 19 are not in-program (the page says so). `GalleryScene` gains `addPage`/`pageCount`/`MAX_EXTRA_PAGES` (additive: `tab_pages`, `NUM_PAGES`, `pageFocusItems` unchanged; the 8 built-in pages are untouched) so the host appends pages to the one tab strip; `win32_gallery` mounts the log under the tabs in a stacked split. A second Windows executable, `prism-win32_gallery_nomanifest`, is the same program without the comctl32-v6 manifest (checklist 17). Host tests: 14 in the view module, 1 in the scene.
 - **win32: a runtime mask toggle draws the control's own glyph (v5 star / v6 bullet)** (01M8WC0MA). `sync` turned a mask on with a hardcoded `EM_SETPASSWORDCHAR '*'`, so under comctl32 v6 a field toggled off and on changed from the created-masked bullet (U+25CF) to a star. The glyph is now read, not assumed: `maskChar` probes once per process with a hidden `ES_PASSWORD` EDIT (`EM_GETPASSWORDCHAR`, then destroyed; only on the first toggle-on, since a field created unmasked has no char to read and the manifest is per process, so this is right with or without it). Decision in host-tested `win32_edit.defaultMaskChar` (probe reply, '*' only if the probe failed) and `passwordCharChange(has, want, mask_char)`.

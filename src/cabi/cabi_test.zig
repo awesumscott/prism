@@ -3657,7 +3657,7 @@ test "pixel seam: a host-owned surface receives the pixels prism drew" {
     try testing.expectEqual(pxBgOf(prism.theme.light), bright_corner);
     try testing.expect(dark_corner != bright_corner);
 
-    // An unknown theme tag is a status code, never an `@enumFromInt` (c-abi.md §5); so is a zero extent.
+    // An unknown theme tag is a status code, never an `@fromBackingInt` (c-abi.md §5); so is a zero extent.
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_layout_px(t, panel, 240, 120, 99));
     try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_tree_layout_px(t, panel, 0, 120, PRISM_THEME_NATIVE));
 }

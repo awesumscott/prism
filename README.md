@@ -185,7 +185,7 @@ Prefix builds with `ZIG_LOCAL_CACHE_DIR=$(sh ../../scripts/cache-dir.sh)` — th
 convention: one global cache shared by every tree, one local cache *per tree*, derived rather than
 typed (`01M0NF7JC`, `01M1WZ2SY`). Not `/tmp`: it is a 16 G tmpfs that concurrent build caches ENOSPC
 into a phantom SIGBUS.
-Needs Zig 0.16.
+Needs Zig 0.17.1 (`minimum_zig_version`; the build uses the 0.17 configurer/maker split, so earlier toolchains do not configure).
 
 ## License
 

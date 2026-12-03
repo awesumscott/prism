@@ -95,7 +95,7 @@ pub const Options = struct {
     /// there is no argv and `mode` is used verbatim.
     mode: Mode = default_mode,
     /// The process args to parse a `--mode {terminal,window,native,semantic}` flag from. Pass
-    /// `init.args` from a `main(init: std.process.Init.Minimal)` (Zig 0.16's capability-passed args). Null
+    /// `init.args` from a `main(init: std.process.Init.Minimal)` (the capability-passed args). Null
     /// ⇒ no flag parse, `mode` is used verbatim (a test or a fixed-projection / freestanding embed).
     /// Ignored on freestanding (the dispatch is comptime-split before the parse; `mode` is used verbatim
     /// there — same shape as `enix_terminal`'s hosted-side ignore).
