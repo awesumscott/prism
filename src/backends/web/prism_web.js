@@ -778,7 +778,9 @@ export function createMirror(env) {
     // The key that raises the value is the one the control's own axis takes: a vertical scroll bar's
     // value grows downward, and it declines Left and Right (which would move focus instead).
     const vertical = en.node.kind === "scrollbar" && !en.node.horizontal;
-    press(v >= 1000 ? "End" : v <= 0 ? "Home" : v > old ? (vertical ? "ArrowDown" : "ArrowRight") : vertical ? "ArrowUp" : "ArrowLeft");
+    const hi = Number(en.el.getAttribute("max")); // the element's own ends: a slider's units, a scroll bar's 0..100
+    const lo = Number(en.el.getAttribute("min"));
+    press(v >= hi ? "End" : v <= lo ? "Home" : v > old ? (vertical ? "ArrowDown" : "ArrowRight") : vertical ? "ArrowUp" : "ArrowLeft");
   });
 
   me.destroy = () => {

@@ -150,7 +150,7 @@ DOM focus follows it.**
 No ARIA equivalent, and dropped: `hovered`; the `keys` bit of a layer beyond where focus sits; a tombstone's
 sealed-ness beyond `aria-disabled`.
 
-**Slider value text** `[designed; stream and page mapping built (steps 3-4), listener and browser proofs not]` (tracker 01M8XV7SS). The page writes a Slider as a native range
+**Slider value text** `[designed; stream and page mapping built (steps 3-4), browser proofs not; listener built (step 5)]` (tracker 01M8XV7SS). The page writes a Slider as a native range
 scaled 0..1000 with an `aria-valuetext` of "n%" it makes up from the normalized value, and `ax-values` saw both
 engines report the raw number.
 

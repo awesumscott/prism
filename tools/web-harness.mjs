@@ -953,7 +953,7 @@ for (const tag of TAGS) {
     assert.ok(range, "the Slider is a native range input");
     assert.equal(range.attrs["aria-label"], "level");
     assert.equal(m.slider(), 0);
-    range.value = "300";
+    range.value = "0.05"; // one grid above the minimum
     range.fire("input");
     m.next();
     assert.equal(m.slider(), 5, "one arrow key, the control's own step");
@@ -966,15 +966,19 @@ for (const tag of TAGS) {
     range.fire("input");
     m.next();
     assert.equal(m.slider(), 0, "an input at the minimum is Home");
+    range.value = "100"; // the element's own max
+    range.fire("input");
+    m.next();
+    assert.equal(m.slider(), 100, "an input at the maximum is End");
   });
 
   await mirrorTest("mirror: an unfocused range stepped twice before a frame takes both steps (the second focus act is not refused as stale)", async (m) => {
     const range = findEl(m, (e) => e.tagName === "input" && e.attrs.type === "range");
     assert.equal(m.slider(), 0);
     assert.notEqual(m.doc.activeElement, range, "not the focused control yet");
-    range.value = "300";
+    range.value = "0.05";
     range.fire("input");
-    range.value = "600"; // a second step in the same generation: no frame has run between the two
+    range.value = "5.1"; // a second step in the same generation: no frame has run between the two
     range.fire("input");
     m.next();
     assert.equal(m.slider(), 10, "two arrow keys, one per step");
