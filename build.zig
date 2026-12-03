@@ -36,7 +36,7 @@ fn addManifest(owner: *std.Build, mod: *std.Build.Module) void {
     });
 }
 
-pub fn build(b: *std.Build) void {
+pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
@@ -195,9 +195,12 @@ pub fn build(b: *std.Build) void {
     const gen_test_zig_path = "src/cabi/generated_test.zig";
     const cs_controls_dir_path = "bindings/csharp/Prism/Generated/Controls";
 
-    // The five artifacts are source-tree paths the generator OVERWRITES, passed as make-phase path args (the maker
-    // renders them relative to the child's cwd). No output arg, so the step has side effects and always runs.
+    // The five artifacts are source-tree paths the generator OVERWRITES in place, passed as make-phase path args (the
+    // maker renders them relative to the child's cwd). In place rather than an output directory copied back by
+    // `UpdateSourceFiles`: `write` also deletes Generated/Controls files for controls removed from spec.zig, which a
+    // copy-to-source step cannot express. It always runs (side effects: it writes the source tree).
     const cabi_gen_run = b.addRunArtifact(gen_cabi_exe);
+    cabi_gen_run.has_side_effects = true;
     cabi_gen_run.addArg("write");
     cabi_gen_run.addFileArg2(b.path(gen_zig_path), .{});
     cabi_gen_run.addFileArg2(b.path(header_path), .{});
@@ -209,8 +212,11 @@ pub fn build(b: *std.Build) void {
     // `check` regenerates into a fresh build-system output directory (never /tmp — Enix's CLAUDE.md) and diffs
     // byte-for-byte against the five committed artifacts above (the 5th, Generated/Controls, is a whole DIRECTORY
     // diffed file-by-file, catching a missing OR an extra file too); fails the build on any drift (same shape as
-    // scenarios/generated.mk's own selftest in the Enix repo). The committed artifacts are file/directory INPUTS,
-    // so the step re-runs exactly when one of them or the generator changes.
+    // scenarios/generated.mk's own selftest in the Enix repo). It is cached: it re-runs exactly when the generator
+    // (spec.zig and the embedded templates are compiled into it) or a committed artifact changes. A directory arg is
+    // hashed by its path only, so each Generated/Controls file is also a file input, listed at configure time, and
+    // the configuration depends on that directory's listing (a file added or removed reconfigures). It prints
+    // nothing on success: a 0.17 Run step reports any stderr as a diagnostic, with the `failed command:` line.
     const cabi_check_run = b.addRunArtifact(gen_cabi_exe);
     cabi_check_run.addArg("check");
     _ = cabi_check_run.addOutputDirectoryArg2("cabi-check", .{});
@@ -219,6 +225,7 @@ pub fn build(b: *std.Build) void {
     cabi_check_run.addFileArg2(b.path(native_methods_path), .{});
     cabi_check_run.addFileArg2(b.path(gen_test_zig_path), .{});
     cabi_check_run.addDirectoryArg2(b.path(cs_controls_dir_path), .{});
+    try addDirectoryFileInputs(b, cabi_check_run, cs_controls_dir_path);
     const cabi_check_step = b.step("cabi-check", "Fail if generated.zig / prism_c.h / NativeMethods.Generated.cs / generated_test.zig / Generated/Controls/*.cs differ from a fresh `gen-cabi` run");
     cabi_check_step.dependOn(&cabi_check_run.step);
 
@@ -780,6 +787,28 @@ pub fn build(b: *std.Build) void {
         "build-win32-verify",
         "Cross-compile the win32 GUESS-LIST verify probe (x86_64-windows-gnu test binary) to zig-out/win32-verify/ — run the emitted exe on real Windows to see PASS/FAIL",
     ).dependOn(&win32_verify_install.step);
+}
+
+/// Every regular file directly in the build-root-relative directory `sub_path` becomes a file input of `run` (its
+/// contents hashed into the step's cache key), and the configuration depends on the directory's listing, so adding
+/// or removing a file there reconfigures and changes the input list.
+fn addDirectoryFileInputs(b: *std.Build, run: *std.Build.Step.Run, sub_path: []const u8) !void {
+    const io = b.graph.io;
+    b.dependOnDirectoryMetadata(b.path(sub_path));
+    var dir = try b.root.openDir(io, sub_path, .{ .iterate = true });
+    defer dir.close(io);
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        try names.append(b.graph.arena, b.graph.dupeString(entry.name));
+    }
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn lessThan(_: void, l: []const u8, r: []const u8) bool {
+            return std.mem.lessThan(u8, l, r);
+        }
+    }.lessThan);
+    for (names.items) |name| run.addFileInput(b.path(b.fmt("{s}/{s}", .{ sub_path, name })));
 }
 
 /// The `prism_canary` options every src/prism.zig-rooted module needs, disarmed (see `prism` above).

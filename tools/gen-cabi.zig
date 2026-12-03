@@ -2927,7 +2927,7 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print("cabi-check: FAIL — committed artifacts differ from a fresh generation. Run `zig build cabi-gen` and commit the result.\n", .{});
             return error.CabiDrift;
         }
-        std.debug.print("cabi-check: PASS — committed artifacts match a fresh generation.\n", .{});
+        // Success is silent: a 0.17 build Run step reports any stderr as a diagnostic (a `failed command:` line).
         return;
     }
     std.debug.print("usage: gen-cabi write|check ...\n", .{});
