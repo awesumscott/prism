@@ -9,7 +9,7 @@
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // From this directory: prism's parent, then wgz.
-        .wgz = .{ .path = "../../../wgz" },
+        .wgz = .{ .path = "../../../wgz", .lazy = true },
     },
     .paths = .{""},
 }
