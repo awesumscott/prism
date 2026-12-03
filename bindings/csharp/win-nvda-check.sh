@@ -77,10 +77,35 @@ fi
 echo "== zig build web =="
 (cd "${PRISM_DIR}" && zig build web)
 
-# ---- the sabotage, reverted on exit --------------------------------------------------------------------------------
+# ---- cleanup, armed before anything below changes a file or starts a process --------------------------------------
 JS="${PRISM_DIR}/src/backends/web/prism_web.js"
-JS_BACKUP="$(mktemp)"
-cp "${JS}" "${JS_BACKUP}"
+JS_BACKUP="" # set only once the copy is complete, so an early exit never copies a partial backup over the source
+SERVER_PID=""
+SERVER_LOG=""
+STARTED=0 # NVDA, Edge and the work directory: set when this run begins making them
+cleanup() {
+  set +e
+  if [ "${STARTED}" = 1 ]; then
+    printf 'quit\n' >>"${WORK}/cmd.txt"; sleep 1
+    ${PS} "${HELPER}" kill "${WORK_WIN}\\edge-profile" >/dev/null 2>&1
+    ${PS} "${HELPER}" dialogs >/dev/null 2>&1
+    sleep 2
+    rm -rf "${WORK}" 2>/dev/null || { sleep 3; rm -rf "${WORK}"; }
+  fi
+  [ -z "${SERVER_PID}" ] || kill "${SERVER_PID}" 2>/dev/null
+  [ -z "${SERVER_LOG}" ] || rm -f "${SERVER_LOG}"
+  if [ -n "${JS_BACKUP}" ]; then
+    if cp "${JS_BACKUP}" "${JS}"; then rm -f "${JS_BACKUP}"; else echo "could not restore ${JS}; the original is ${JS_BACKUP}"; fi
+  fi
+}
+trap cleanup EXIT
+
+# ---- the sabotage, reverted on exit --------------------------------------------------------------------------------
+if [ -n "${SABOTAGE}" ]; then
+  backup="$(mktemp)"
+  cp "${JS}" "${backup}"
+  JS_BACKUP="${backup}"
+fi
 sab() { # sab OLD NEW: replace one exact line fragment, or fail loudly if it moved
   grep -qF -- "$1" "${JS}" || { echo "sabotage target not found: $1"; exit 2; }
   OLD="$1" NEW="$2" python3 -c '
@@ -117,33 +142,25 @@ http.createServer((req, res) => {
 }).listen(Number(process.argv[2]), "0.0.0.0", () => console.log("listening"));
 ' "${PRISM_DIR}" "${PORT}" >"${SERVER_LOG}" 2>&1 &
 SERVER_PID=$!
-
-cleanup() {
-  set +e
-  if [ -d "${WORK}" ]; then printf 'quit\n' >>"${WORK}/cmd.txt"; sleep 1; fi
-  ${PS} "${HELPER}" kill "${WORK_WIN}\\edge-profile" >/dev/null 2>&1
-  ${PS} "${HELPER}" dialogs >/dev/null 2>&1
-  sleep 2
-  rm -rf "${WORK}" 2>/dev/null || { sleep 3; rm -rf "${WORK}"; }
-  kill ${SERVER_PID} 2>/dev/null
-  cp "${JS_BACKUP}" "${JS}"; rm -f "${JS_BACKUP}" "${SERVER_LOG}"
-}
-trap cleanup EXIT
 for _ in $(seq 50); do grep -q listening "${SERVER_LOG}" && break; sleep 0.1; done
 grep -q listening "${SERVER_LOG}" || { cat "${SERVER_LOG}"; echo "server did not start"; exit 2; }
 
 # ---- the driver: command lines to the plugin, speech lines back ---------------------------------------------------
+STARTED=1
 rm -rf "${WORK}"; mkdir -p "${WORK}"; : >"${WORK}/cmd.txt"; : >"${WORK}/speech.txt"; : >"${WORK}/events.txt"
 TAG=0
+ERRS=0 # "err" lines in events.txt as of the last answered sync
 send() { printf '%s\n' "$@" >>"${WORK}/cmd.txt"; }
-# sync: wait until the plugin has run everything sent so far; 0 if none of it failed
+# sync: wait until the plugin has run everything sent so far; 0 if none of it failed. The baseline is the count at the
+# previous answered sync, not at this call: the commands are sent before it and can fail before a count taken here.
 sync() {
   TAG=$((TAG + 1))
-  local before; before=$(grep -c '^err' "${WORK}/events.txt" 2>/dev/null || true)
   send "sync t${TAG}"
   for _ in $(seq 1200); do grep -qx "sync t${TAG}" "${WORK}/events.txt" 2>/dev/null && break; sleep 0.1; done
   grep -qx "sync t${TAG}" "${WORK}/events.txt" || { echo "NVDA did not answer"; return 2; }
-  [ "$(grep -c '^err' "${WORK}/events.txt" || true)" = "${before}" ]
+  local was="${ERRS}"
+  ERRS="$(grep -c '^err' "${WORK}/events.txt" || true)"
+  [ "${ERRS}" = "${was}" ]
 }
 fails=0; passes=0
 ok() { passes=$((passes + 1)); echo "ok   $1"; }
@@ -195,7 +212,7 @@ expect slider0 '^S 0 level slider$' 'the Slider at 0 is spoken "0 level slider" 
 send "setvalue 80 16" "sleep 1" "mark slider80" top "script nextSlider" "dump slider.txt"
 sync || bad "NVDA failed to set the Slider"
 expect slider80 '^S 80 level slider$' 'the Slider at 80 is spoken "80 level slider"'
-if seg slider80 | grep -q '%'; then bad 'the Slider text has no percent sign'; else ok 'the Slider text has no percent sign'; fi
+if seg slider80 | grep -q . && ! seg slider80 | grep -q '%'; then ok 'the Slider text has no percent sign'; else bad 'the Slider text has no percent sign (or nothing was spoken)'; fi
 grep -qE 'slider: 80( |$)' "${WORK}/slider.txt" && ok 'the module read 80 back (status line "slider: 80")' || bad 'the module read 80 back (status line "slider: 80")'
 
 echo "== table =="

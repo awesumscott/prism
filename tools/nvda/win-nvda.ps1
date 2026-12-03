@@ -28,7 +28,7 @@ switch ($Action) {
   "dialogs" {
     # Any dialog (#32770) owned by an NVDA of ours: a failure to report, and closed so none stays on the user's screen.
     Add-Type -Namespace P -Name W -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string t); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);'
-    $ids = @(Get-Process nvda -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    $ids = @(Get-Process nvda -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$root\portable\*" } | ForEach-Object { $_.Id })
     $h = [IntPtr]::Zero
     while (($h = [P.W]::FindWindowEx([IntPtr]::Zero, $h, "#32770", $null)) -ne [IntPtr]::Zero) {
       $owner = [uint32]0
