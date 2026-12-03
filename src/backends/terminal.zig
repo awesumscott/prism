@@ -52,13 +52,13 @@ pub const RunOptions = struct {
     /// this struct's own `q`/Ctrl-C default, unaffected.
     quit_keys: []const u8 = &.{ 'q', 3 },
     /// App key hook, tried for every decoded key (ground bytes AND resolved VT sequences) BEFORE the
-    /// loop's default routing (ring.handleKey / the arrows→focus-move mapping) — and after an open
+    /// loop's default routing (ring.handleKey / the arrow rule, `FocusRing.handleArrow`) — and after an open
     /// overlay's key owner, which gets keys exclusively while it floats (`prism.routeLoopKey`). Return
     /// true = consumed. This is how an app claims keys the defaults would mis-route for its shape —
     /// commlink (01KZZ6HWB): PgUp/PgDn page its read-only log (which is outside the focus ring, so
-    /// no default path can ever reach it), and Left/Right go to the focused input's CARET instead
-    /// of the focus-move default (a one-focusable chat has nothing to move focus to; arrows-edit
-    /// is the chat ruling, 2026-08-14). Null = the historical behavior, untouched.
+    /// no default path can ever reach it); its Left/Right-to-the-caret claim (the chat ruling, 2026-08-14)
+    /// predates the arrow rule, which now gives a focused text field its caret arrows by default.
+    /// Null = the default routing alone.
     on_key: ?*const fn (ctx: ?*anyopaque, key: u21) bool = null,
     key_ctx: ?*anyopaque = null,
     /// An arrow never moves focus: it goes to the focused control's `on_key` like any other key and a

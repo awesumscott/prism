@@ -318,7 +318,7 @@ pub const OverlayLayer = struct {
 pub const LoopKey = enum { handled, quit };
 
 /// An app's own key hook, offered a key after the overlay's key owner and before the focus ring (the
-/// terminal loop's `RunOptions.on_key`; the C ABI's `raw_arrows` rides it). True = consumed.
+/// terminal loop's `RunOptions.on_key`). True = consumed.
 pub const HostKeyHook = struct {
     f: *const fn (ctx: ?*anyopaque, key: u21) bool,
     ctx: ?*anyopaque = null,

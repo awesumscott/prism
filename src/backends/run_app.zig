@@ -188,13 +188,12 @@ pub const Options = struct {
     /// when `mode == .terminal` resolves on a freestanding target — `runApp` returns
     /// `error.MissingEnixTerminal` otherwise. Ignored on every hosted target.
     enix_terminal: ?EnixTerminal = null,
-    /// Freestanding-Enix `.terminal` mode only: the arrow-key routing opt-out, mirroring `window.zig`'s
-    /// `raw_arrows` (the windowed backend's own escape hatch from its default arrow→focus-move remap).
-    /// `false` (default, prismtui's shape): arrows always move the `FocusRing` — never reach a control's
-    /// `on_key`. `true`: arrows route to the FOCUSED control's `on_key` like any other key (Tab/Shift-Tab
-    /// still cycle focus explicitly), so a control that decodes the arrow sentinels itself — e.g.
-    /// `prism.Repl.onKey` intercepting 0xF002/0xF003 for command-history recall — gets to (prismsh-TUI,
-    /// 01M0TMZ71). Ignored on every hosted target and outside `.terminal` mode.
+    /// Freestanding-Enix `.terminal` mode only: `false` (default): an arrow is offered to the focused
+    /// control's `on_key` first and moves the `FocusRing` only on a decline (`FocusRing.handleArrow`).
+    /// `true`: an arrow never moves focus; it goes to the focused control's `on_key` like any other key
+    /// and a decline is dropped (Tab/Shift-Tab still cycle focus), for a program whose one control owns
+    /// the arrows (prismsh-TUI's Repl history recall, 01M0TMZ71). Ignored on every hosted target and
+    /// outside `.terminal` mode; the hosted twin is `raw_arrows`.
     enix_raw_arrows: bool = false,
     /// Hosted `.terminal` mode only: `terminal.RunOptions.raw_arrows` (an arrow never moves focus), the
     /// hosted twin of `enix_raw_arrows`; the C ABI's `PrismRunOptions.raw_arrows` rides it.
@@ -411,8 +410,8 @@ fn runWeb(alloc: std.mem.Allocator, root: *prism.Control, opts: Options) !void {
 
 /// The freestanding-Enix arm of `.terminal` mode — see `Options.enix_terminal`. Drives
 /// `prism.enix_term.presentDiff` (gated on a `prism.Scheduler`'s dirty check — RISK-1) in a loop
-/// matching `prismtui.zig`'s old hand-rolled `runInPlace`: arrows move focus via the shared
-/// `enix_term.Decoder`, everything else routes to the `FocusRing`, and an UNCONSUMED Escape returns
+/// matching `prismtui.zig`'s old hand-rolled `runInPlace`: keys decoded by the shared `enix_term.Decoder`
+/// route through `prism.routeLoopKey` (an arrow by `FocusRing.handleArrow`), and an UNCONSUMED Escape returns
 /// control to the caller (this dispatcher owns no ulib/syscall knowledge, so restoring the tty +
 /// exiting is the app's job, same as it always was). Quit is Escape-ONLY (not also `q`, as prismtui's
 /// original hand-rolled loop had it) — a text-input consumer (prismsh-TUI, 01M0TMZ71) needs the letter
@@ -544,14 +543,13 @@ const utf8_idle_flush: u32 = 8;
 
 /// Route one decoded key through `prism.routeLoopKey` — the ONE rule the hosted `terminal.zig` loop,
 /// this loop and `prism_tree_key` share, so the arms cannot drift: an open overlay's key owner first
-/// and exclusively, then (no app hook on this arm) arrows move focus and everything else (printables,
-/// Tab, Enter/Space) goes to the `FocusRing`. Returns `false` on an Escape nobody claimed, telling
+/// and exclusively, then (no app hook on this arm) an arrow by `FocusRing.handleArrow` (the focused control
+/// first, the ring on a decline) and everything else (printables, Tab, Enter/Space) to the `FocusRing`. Returns `false` on an Escape nobody claimed, telling
 /// `runEnixTerminal` to return (the caller quits) — Escape-only (see the module doc comment above
 /// `runEnixTerminal`): 'q' now routes to the focused control like any other printable.
 ///
-/// `raw_arrows` (see `Options.enix_raw_arrows`): when true, arrows skip the focus-move default and route
-/// to the focused control's `on_key` instead, exactly like any other key — the arrow-key twin of
-/// `window.zig`'s own `raw_arrows` opt-out.
+/// `raw_arrows` (see `Options.enix_raw_arrows`): when true, an arrow goes to the focused control's `on_key`
+/// like any other key and a decline is dropped: an arrow never moves focus.
 ///
 /// RISK-2: Escape is offered to the FocusRing/focused-control FIRST — never quits unconditionally. A
 /// control can have its own reason to consume Escape (e.g. `prism.Repl.onKey` dismissing an open
