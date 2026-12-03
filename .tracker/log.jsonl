@@ -391,3 +391,4 @@
 {"op":"in","task":"01M8XMES1BH8THPZ3KE6FSX7GX","arc":"01M8QEP48V7KEAGV5QFWPTXKW0","seq":0,"ts":1796290864178}
 {"op":"setState","id":"01M8QEP4KZ974Z1GKH5T3CNEH4","state":"done","ts":1796290864188}
 {"op":"appendBody","id":"01M8QEP4KZ974Z1GKH5T3CNEH4","text":"2026-12-03: closed in prism; the build is in and the tests go red under the tail-relative sabotage. The 1000HA re-check moved to Enix's tracker as 01M8XME9Y (pin bump past Enix's 0.17.1 upgrade, then metal-verify, with the hover-face look in the same session).","ts":1796290864198}
+{"op":"setState","id":"01M8XMBKD6D0KG1Q820Q0VBA6G","state":"done","ts":1796292200800}
