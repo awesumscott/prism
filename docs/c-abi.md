@@ -1191,14 +1191,30 @@ owns the clipboard. Pinned by `cabi_test.zig` (a fake host: each status, argumen
 ### 9h. The context request (01M8XMBKFP)
 
 `PRISM_ABI_MINOR` 6 → 7, additive: `prism_tableview_on_context(c, fn)` with `prism_row_context_fn(control, row, x, y,
-user)` and `PRISM_ROW_NONE` (`UINT32_MAX`). `row` is the data row (as `prism_cell_fn`'s) or `PRISM_ROW_NONE` for the
-header, the blank area below the rows or an empty table; the table has moved its row cursor to the row first. `x`, `y`
-are a point in the root's layout space, which `prism_contextmenu_open` takes unchanged. A NULL `fn` clears the hook, and
-with none set the request is not taken. Two existing inputs became valid at this minor with no symbol of their own:
-`prism_tree_pointer_event` kind 5 (`PRISM_POINTER_KIND_CONTEXT`, for a host that forwards its toolkit's context event
-instead of the secondary button; a host that forwards the button sends nothing more) and key `0xF00E` through
-`prism_tree_key` (declined by the ring, it is a keyboard request at the focused control's bottom-left). C#:
-`TableView.Context` (`row` an `int?`).
+user)` and `PRISM_ROW_NONE` (`UINT32_MAX`). `row` is the data row (as `prism_cell_fn`'s, never a display position) or
+`PRISM_ROW_NONE` for the header, the blank area below the rows or an empty table; the table has moved its row cursor
+to a row before the call. `x`, `y` are a point in the root's layout space, shown geometry applied, which
+`prism_contextmenu_open` takes unchanged: the callback opens the menu, the library never does. A NULL `fn` clears the
+hook, and with none set the request is not taken, so the platform keeps its default. The library hook is
+`cabi.tableContextTrampoline`, installed while a `fn` is set; it reads the node's `row_context_cb` slot at fire time,
+so re-registering needs no reinstall. It runs inside the `in_callback` bracket, so it cannot re-enter `destroy`/`run`.
+
+Two existing inputs became valid at this minor with no symbol of their own:
+- `prism_tree_pointer_event` kind 5 (`PRISM_POINTER_KIND_CONTEXT`), for a host whose toolkit reports the context
+  gesture itself (a WM_CONTEXTMENU, a DOM `contextmenu`). It must then turn synthesis off, or one gesture is two
+  requests. The session's router synthesizes by default: an unconsumed secondary `down` released over what it hit is
+  one `context` at the release point. A host that forwards only the buttons sends no kind 5 and gets the request
+  from the router. The native Win32 window and the browser host turn synthesis off (their platform reports it);
+  the terminal loop, the C ABI session and the desktop host leave it on. There is no C export for the switch, so
+  a C host that forwards kind 5 sends no secondary button edges for that gesture.
+- Key `0xF00E` through `prism_tree_key` (the translated Menu key and Shift+F10). The ring and the
+  focused control's `on_key` see it first; declined, it is a keyboard request (`prism.keyboardContextRequest`)
+  from the focused control outward, `hit` null, at the focused control's shown bottom-left, so a table's hook gets
+  the cursor row's data row and a point just under that row.
+
+C#: `TableView.Context` (`row` an `int?`, null for `PRISM_ROW_NONE`), beside `ContextMenu.Open(x, y)`;
+`Prism.Sample`'s row menu is a "Copy ID" row calling `PrismTree.SetClipboardText` (§9g). Pinned by `cabi_test.zig`
+and `Prism.Tests`.
 
 ## Rejected
 

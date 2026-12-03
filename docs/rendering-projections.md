@@ -464,9 +464,10 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      present all of it. A resize clears the canvas, and the first frame after it is a whole-surface damage.
      Whole-frame present was the first cut, on the reasoning that it fits 16.6 ms; the measurement above
      (paint dominates, conversion is 20-28%) overturned it. The page re-derives its view whenever
-     `memory.buffer` changes identity, because growing wasm memory detaches every view. The ABI version is 4
+     `memory.buffer` changes identity, because growing wasm memory detaches every view. The ABI version is 6
      (2 added `_damage`, which a page that presents the damage rect needs; 3 the pointer stream below; 4
-     the three mirror exports, which a page that mounts the mirror needs).
+     the three mirror exports, which a page that mounts the mirror needs; 5 the clipboard import; 6 the
+     `context` pointer kind and the translated `0xF00E`, "Context requests" below).
    - *Fonts are prism's.* The bitmap face at an integer scale, or an atlas baked from the embedded face
      or the program's own TTF. Never browser text: measure and draw must read the same metrics, and the
      buffer is the one thing presented. A script the surface's face lacks does not render, so a program
@@ -845,9 +846,7 @@ reached from a menu row: "Context requests" below.
 
 ## Context requests: the secondary press and the Menu key
 
-`[candidate]` (01M8XBS4N) — promotes when a right-click and the Menu key each open a TableView row's menu in the
-terminal, the browser and on a real Windows session. Built so far (01M8XMBKD, 01M8XMBKDK, 01M8XMBKE, 01M8XMBKEP, 01M8XMBKF, 01M8XMBKFP: steps 1 to 6 of 7): items 1 and 2, `core.ContextRequest`,
-`Control.on_context_request`, `pointer.Kind.context`, `PointerInput.context` and the router's synthesis; item 3, `KeySentinel.context`, the `routeLoopKey` fall-through (the point is `x`, `y + h` of the focused control's shown rect) and the terminal decoders; item 4, TableView's `on_context`, `requestContext` and `onContextRequest` (cell and pixel looks); item 5, the Win32 `WM_CONTEXTMENU` face (`win32_context.zig`, the scroll host's forward, synthesis off, the "Copy ID" table in `win32_checks_view`); item 6, the browser (web ABI 6; `web_demo` has a table with the hook and a "Copy ID" menu); item 7, `prism_tableview_on_context` and C# `TableView.Context` (ABI minor 7; `prism_tree_key` makes the keyboard request for `0xF00E`); the rest follows the arc.
+`[candidate]` (01M8XBS4N) — all seven steps are built (01M8XMBKD, 01M8XMBKDK, 01M8XMBKE, 01M8XMBKEP, 01M8XMBKF, 01M8XMBKFP, 01M8XMBKG) and gated on a host; it promotes when a right-click and the Menu key each open a TableView row's menu in the terminal, the browser and on a real Windows session (the hands-on list, not yet recorded; the Win32 face is cross-built only). Built as designed apart from these recorded deviations: the Menu key makes one request on Win32 through `VK_APPS` as `Key.context_menu` (item 5); the browser sends the keyboard request from `keydown` and de-duplicates the DOM event (item 6); the C ABI has no export for the router's `synth_context`, so a C host forwarding kind 5 sends no secondary button edges (item 7, `c-abi.md` §9h). Where each item lives: 1 and 2 `core.ContextRequest`, `pointer.zig`; 3 `overlay.zig` `routeLoopKey` and `keyboardContextRequest`, the terminal decoders; 4 `table_view.zig`; 5 `win32_context.zig`; 6 `web_core.zig`, `prism_web.js`, web ABI 6; 7 `cabi.zig`, C# `TableView.Context`, ABI minor 7.
 
 **Problem.** No projection tells a control that the user asked for its context menu. `PointerRouter` delivers a
 secondary press only to a per-instance `on_pointer_event`, which a TableView leaves to the program; the native

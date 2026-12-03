@@ -85,7 +85,9 @@ per-instance hooks on `Control`.**
    takes points already in the tree's unit, and is driven with the scene (`root`, `overlay`, `ring`, `caps`)
    per call. `PixelSession` composes it as it composes `KeyEdges`; so do the terminal loops, the Win32
    window and Enix's windowed presenter. Its input is
-   `PointerInput = move | down | up | wheel | leave | cancel`, each with position, buttons and mods;
+   `PointerInput = move | down | up | wheel | leave | cancel | context`, each with position, buttons and mods (`context` is the
+   platform's request for a context menu, or the router's own from an unconsumed secondary click; it reaches
+   `Control.on_context_request`, not `on_pointer_event`: rendering-projections.md "Context requests");
    `sample(pos, buttons, mods)` turns a button-mask sample into those, for hosts that deliver samples. It
    answers `{ hit, hover_changed, consumed, captured }`: `consumed` tells a host to suppress its platform
    default, `captured` to hold platform capture.
