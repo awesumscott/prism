@@ -11,7 +11,7 @@ import { WASI } from "node:wasi";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import {
-  instantiate, pumpFrame, translateKey, ABI_VERSION,
+  instantiate, pumpFrame, translateKey, ABI_VERSION, CLIPBOARD,
   FRAME, KEY, POINTER, POINTER_KIND, POINTER_BUTTON, BUTTONS, WHEEL_UNIT, KEY_ACTION, TRANSLATED, mount,
   VERB, ACT, createMirror, decodeMirror,
 } from "../src/backends/web/prism_web.js";
@@ -265,6 +265,40 @@ function stubModule(v) {
     ...section(7, [2, ...str("memory"), 0x02, 0, ...str("prism_web_abi"), 0x00, 0]),
     ...section(10, [1, 4, 0, 0x41, v, 0x0b]),
   ]);
+}
+
+/**
+ * A module with the one import `prism_web.clipboard` and exports `memory`, `prism_web_abi` (the current version) and
+ * `clip()`, which calls the import on `len` bytes at address 0 (len < 64) and returns its answer.
+ */
+function clipboardStub(len) {
+  const str = (s) => [s.length, ...Buffer.from(s)];
+  const section = (id, body) => [id, body.length, ...body];
+  return new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ...section(1, [2, 0x60, 0, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7f]),
+    ...section(2, [1, ...str("prism_web"), ...str("clipboard"), 0x00, 1]),
+    ...section(3, [2, 0, 0]),
+    ...section(5, [1, 0, 1]),
+    ...section(7, [3, ...str("memory"), 0x02, 0, ...str("prism_web_abi"), 0x00, 1, ...str("clip"), 0x00, 2]),
+    ...section(10, [2, 4, 0, 0x41, ABI_VERSION, 0x0b, 8, 0, 0x41, 0, 0x41, len, 0x10, 0, 0x0b]),
+  ]);
+}
+
+/** Run `fn` with `globalThis.navigator` replaced by `nav` (undefined = none), restoring the real one after. */
+async function withNavigator(nav, fn) {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { value: nav, configurable: true, writable: true });
+  try { return await fn(); } finally {
+    if (saved) Object.defineProperty(globalThis, "navigator", saved); else delete globalThis.navigator;
+  }
+}
+
+async function clipAnswer(text, opts = {}) {
+  const bytes = Buffer.from(text);
+  const app = await instantiate(clipboardStub(bytes.length), opts);
+  new Uint8Array(app.host.exports.memory.buffer).set(bytes, 0);
+  return app.host.exports.clip();
 }
 
 // ── the tests ──────────────────────────────────────────────────────────────────────────────────────
@@ -1180,11 +1214,33 @@ await test("mirror diff: a click is act(toggle) when the node offers it, else in
 });
 
 await test("ABI refusal: a module reporting version+1 is rejected; version itself is accepted", async () => {
-  assert.equal(ABI_VERSION, 4);
-  await assert.rejects(instantiate(stubModule(ABI_VERSION - 1)), /ABI version 3/, "a version-3 module (no mirror exports) is refused");
-  await assert.rejects(instantiate(stubModule(ABI_VERSION + 1)), /ABI version 5/);
+  assert.equal(ABI_VERSION, 5);
+  await assert.rejects(instantiate(stubModule(ABI_VERSION - 1)), /ABI version 4/, "a version-4 module (no clipboard import) is refused");
+  await assert.rejects(instantiate(stubModule(ABI_VERSION + 1)), /ABI version 6/);
   const ok = await instantiate(stubModule(ABI_VERSION));
   assert.ok(ok, "the matching version loads");
+});
+
+await test("clipboard import: the page's onclipboard gets the module's UTF-8 text; false is unsupported, a throw is failed", async () => {
+  const got = [];
+  assert.equal(await clipAnswer("ID ✓ 7", { onclipboard: (t) => { got.push(t); } }), CLIPBOARD.OK);
+  assert.deepEqual(got, ["ID ✓ 7"], "the bytes are decoded as UTF-8, not Latin-1");
+  assert.equal(await clipAnswer("x", { onclipboard: () => false }), CLIPBOARD.UNSUPPORTED);
+  assert.equal(await clipAnswer("x", { onclipboard: () => { throw new Error("denied"); } }), CLIPBOARD.FAILED);
+});
+
+await test("clipboard import: without an override it is navigator.clipboard.writeText, or unsupported where there is none", async () => {
+  const written = [];
+  const nav = { clipboard: { writeText: (t) => { written.push(t); return Promise.resolve(); } } };
+  assert.equal(await withNavigator(nav, () => clipAnswer("abc")), CLIPBOARD.OK);
+  assert.deepEqual(written, ["abc"]);
+  assert.equal(await withNavigator(undefined, () => clipAnswer("abc")), CLIPBOARD.UNSUPPORTED, "no navigator (Node, a worker without one)");
+  assert.equal(await withNavigator({}, () => clipAnswer("abc")), CLIPBOARD.UNSUPPORTED, "an insecure context has no navigator.clipboard");
+  const refusing = { clipboard: { writeText: () => Promise.reject(new Error("NotAllowedError")) } };
+  assert.equal(await withNavigator(refusing, () => clipAnswer("abc")), CLIPBOARD.OK, "issued: the refusal arrives later and is swallowed");
+  await new Promise((r) => setImmediate(r)); // an unhandled rejection would kill the process here
+  const throwing = { clipboard: { writeText: () => { throw new TypeError("sync"); } } };
+  assert.equal(await withNavigator(throwing, () => clipAnswer("abc")), CLIPBOARD.FAILED);
 });
 
 await test("instantiate rejects a module whose imports the caller left out (the wasi build without a WASI object)", async () => {

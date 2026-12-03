@@ -863,6 +863,43 @@ test "cabi: prism_tree_request_quit refuses PRISM_ERR_STATE when the tree isn't 
     try testing.expectEqual(PRISM_ERR_STATE, cabi.prism_tree_request_quit(t));
 }
 
+const ClipFake = struct {
+    answer: prism.clipboard.Result = .ok,
+    calls: u32 = 0,
+    got: [32]u8 = undefined,
+    got_len: usize = 0,
+    fn set(ctx: ?*anyopaque, utf8: []const u8) prism.clipboard.Result {
+        const self: *ClipFake = @ptrCast(@alignCast(ctx.?));
+        self.calls += 1;
+        self.got_len = @min(utf8.len, self.got.len);
+        @memcpy(self.got[0..self.got_len], utf8[0..self.got_len]);
+        return self.answer;
+    }
+};
+
+test "cabi: prism_clipboard_set_text maps the host's answer onto PRISM_OK / UNSUPPORTED / IO, and checks its arguments first" {
+    // No host installed: an explicit UNSUPPORTED, never OK.
+    try testing.expectEqual(cabi.PRISM_ERR_UNSUPPORTED, cabi.prism_clipboard_set_text("abc", 3));
+
+    var f = ClipFake{};
+    prism.clipboard.install(.{ .ctx = &f, .set = ClipFake.set });
+    defer prism.clipboard.uninstall(&f);
+    try testing.expectEqual(PRISM_OK, cabi.prism_clipboard_set_text("ID \xe2\x9c\x93", 6)); // "ID ✓"
+    try testing.expectEqualStrings("ID \xe2\x9c\x93", f.got[0..f.got_len]);
+    try testing.expectEqual(PRISM_OK, cabi.prism_clipboard_set_text(null, 0)); // NULL with 0: the empty string
+    try testing.expectEqual(@as(usize, 0), f.got_len);
+
+    const calls = f.calls;
+    try testing.expectEqual(PRISM_ERR_NULL, cabi.prism_clipboard_set_text(null, 3));
+    try testing.expectEqual(PRISM_ERR_ARG, cabi.prism_clipboard_set_text("a\xffb", 3)); // not UTF-8
+    try testing.expectEqual(calls, f.calls); // neither reached the host
+
+    f.answer = .failed;
+    try testing.expectEqual(cabi.PRISM_ERR_IO, cabi.prism_clipboard_set_text("abc", 3));
+    f.answer = .unsupported;
+    try testing.expectEqual(cabi.PRISM_ERR_UNSUPPORTED, cabi.prism_clipboard_set_text("abc", 3));
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════
 // ── class B hand adapters (01M1ST0DP): TextInput / TextArea / Console / Repl ─────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════

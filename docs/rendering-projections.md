@@ -481,7 +481,7 @@ calls it. The browser host is that session behind a dozen wasm exports.**
      through the element's `input` events and, for a composition, as the one string `compositionend`
      commits. Between `compositionstart` and `compositionend` the page forwards nothing, keys included.
      A consumed or translated key has its default prevented; any other keeps the browser's. The clipboard
-     chords map to the in-toolkit slot, as on every host. An arrow key is offered to the focused control
+     chords map to the in-toolkit slot, as on every host; the OS clipboard is a host service (`prism.clipboard`, below). An arrow key is offered to the focused control
      first (a Slider steps, a TextInput moves its caret) and moves the ring only when the control declines
      it (`PixelSession.Config.arrows_to_control`, on here, off in the terminal loops); a text control that
      declines Left or Right is at its edge, and the arrow stays in the field (Up and Down too for a multi-line one, `VTable.text_multiline`; a single-line field lets them move focus). Shift-Tab is the back-tab code. The canvas holds DOM focus whenever the focused
@@ -818,6 +818,30 @@ with `AtlasCache` memoizing one baked atlas per pixel size (LRU-bounded).
 (prismdemo/compositor) is separate tracker work; richer AA compositing, complex-script shaping, and bidi are
 the deeper convergence follow-ons (a codepoint-keyed atlas + baked pair-kern does not shape). The threading,
 the embedded asset, and kerned proportional advance are built (CHANGELOG 2026-07-03).
+
+## Host services: the OS clipboard
+
+`prism.clipboard.setText(utf8) -> ok | unsupported | failed` (`core/clipboard.zig`) is how a program puts text on
+the system clipboard. It is the one host service with no tree to hang on: a key, click or tick handler has the
+control it serves and nothing of its host, so the service is process-wide and the host that owns the loop installs
+what it can do while the loop runs (the shape `glyphs.setDetected` has). A host that installs nothing answers
+`.unsupported`, never a silent `.ok`; text that is not valid UTF-8 is `.failed` before any host sees it. Reading the
+clipboard is a paste, which each host already delivers as keys or text, so there is no `getText`.
+
+| host | how | `.ok` means |
+|---|---|---|
+| native (win32) | `CF_UNICODETEXT`: a `GlobalAlloc`'d NUL-terminated UTF-16 block, LF written as CRLF, `OpenClipboard` owned by the window (`win32_clipboard.zig`, installed by `pumpUntilClosed`) | the clipboard took the block |
+| hosted terminal | OSC 52, `ESC ] 52 ; c ; <base64> BEL` through the terminal's output (`clipboard.osc52`), at most 74994 bytes of text (xterm's 100000-byte payload cap; longer is `.failed`) | the bytes were written; a terminal that ignores OSC 52 drops them silently and the sequence cannot say so |
+| browser | the page's `prism_web.clipboard` import (ABI 5): `navigator.clipboard.writeText`, or the `onclipboard` hook; `unsupported` where the page has no async clipboard (an insecure context) | the write was issued; a browser grants it only inside a user gesture (a key or pointer handler) and a later refusal cannot come back |
+| Enix console, pixel desktop window, semantic, headless seams | none | n/a: `.unsupported` |
+
+Native lists: a focused SysListView32 receives its keys from the OS, not through the focus ring, so the pump offers
+an unmodified Ctrl+C to a focused `.table`'s `on_key` as ETX (3), the byte the terminal delivers for the chord, and
+swallows it when the handler takes it (`win32_keys.dispatchChildChord`). One `on_key` that copies the selected row
+serves both projections. A TableView row context menu ("Copy") needs a right-click route the toolkit does not have:
+neither projection carries a secondary press to a TableView (`on_pointer_event` is unset, the native `NM_RCLICK` is
+not handled) and a ContextMenu is opened by the app into the overlay layer, so the missing piece is a TableView
+`on_context(row, x, y)` hook in both projections. Not built.
 
 ## Known omissions (called out so they're not surprises)
 

@@ -22,7 +22,17 @@ const ps = prism.pixel_surface;
 /// `consumed` and `captured`; `wheel` is new.
 /// 4: the accessibility mirror (accessibility-web.md): `mirror`, `act` and `a11y` are new, and `frame`
 /// answers `semantic`. A page that mounts the mirror needs the three exports, the rule `damage` set for 2.
-pub const abi_version: u32 = 4;
+/// 5: the page supplies a third import, `clipboard` (`prism.clipboard.setText`); a page without it cannot instantiate the module.
+pub const abi_version: u32 = 5;
+
+/// The page's `clipboard` import answer as the service's result: 0 unsupported, 1 ok, anything else failed.
+pub fn clipboardResult(answer: u32) prism.clipboard.Result {
+    return switch (answer) {
+        0 => .unsupported,
+        1 => .ok,
+        else => .failed,
+    };
+}
 
 /// Bytes the page may stage for `text` (committed UTF-8).
 pub const text_cap = 4096;
@@ -1326,4 +1336,11 @@ test "translated: an arrow steps the focused Slider; one a Button declines still
     try testing.expectEqual(Translated.handled, app.translated(prism.KeySentinel.right));
     try testing.expect(ring.focused().? == &sl.control); // the Button declined: focus moved on (wrapped)
     try testing.expectEqual(@as(f32, 5), sl.value);
+}
+
+test "clipboardResult: the page's 0 is unsupported, 1 ok, and anything else (2, a stray value) failed" {
+    try std.testing.expectEqual(prism.clipboard.Result.unsupported, clipboardResult(0));
+    try std.testing.expectEqual(prism.clipboard.Result.ok, clipboardResult(1));
+    try std.testing.expectEqual(prism.clipboard.Result.failed, clipboardResult(2));
+    try std.testing.expectEqual(prism.clipboard.Result.failed, clipboardResult(0xFFFF_FFFF));
 }

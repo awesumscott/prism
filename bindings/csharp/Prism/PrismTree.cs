@@ -605,6 +605,27 @@ public sealed class PrismTree : IDisposable
         PrismException.ThrowIfError(NativeMethods.prism_tree_request_quit(Handle));
     }
 
+    /// <summary>Puts <paramref name="text"/> on the OS clipboard of the host running this tree's loop (Windows
+    /// CF_UNICODETEXT, the terminal's OSC 52, the browser's clipboard). Call it from a callback (a key, a click,
+    /// OnTick) fired during Run. Unsupported when no running host has a clipboard (not running, a headless seam, a
+    /// pixel host); Failed when the host has one and the write did not happen. A terminal that ignores OSC 52 still
+    /// reports Ok. (c-abi.md §9g)</summary>
+    public unsafe ClipboardResult SetClipboardText(string text)
+    {
+        CheckThread();
+        ArgumentNullException.ThrowIfNull(text);
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        int status;
+        fixed (byte* p = bytes)
+        {
+            status = NativeMethods.prism_clipboard_set_text(p, (nuint)bytes.Length);
+        }
+        if (status == 0) return ClipboardResult.Ok;
+        if (status == (int)PrismStatus.Unsupported) return ClipboardResult.Unsupported;
+        if (status == (int)PrismStatus.Io) return ClipboardResult.Failed;
+        throw new PrismException(status);
+    }
+
     /// <summary>Frees every control, signal, and buffer this tree owns. If prism_tree_run is on the
     /// stack or a callback is in flight, the native side REFUSES (PRISM_ERR_STATE) and frees nothing —
     /// this is surfaced as an InvalidOperationException rather than silently leaking or (worse) freeing

@@ -69,9 +69,11 @@ pub const PRISM_ABI_MAJOR: u32 = 4; // 01M28J533: `prism_tableview_new` gains a 
 // rule ("major bumps on an incompatible change; minor on an additive one" -- prism_c.h).
 // `include/prism_c.h` states these two numbers too; cabi_test.zig fails the build when they disagree
 // (01M28T85G BUG 8 — the header once said minor 0 while this said 1).
-pub const PRISM_ABI_MINOR: u32 = 5; // major 4, minor 5 (01M8SDEFG): word wrap, additive (c-abi.md §12) --
+pub const PRISM_ABI_MINOR: u32 = 6; // major 4, minor 6 (01M8X8EN5): the OS clipboard, additive (c-abi.md §9g) --
+// `prism_clipboard_set_text(text, len)`: one new symbol, nothing existing touched.
+// (previous: major 4, minor 5 (01M8SDEFG): word wrap, additive (c-abi.md §12) --
 // `prism_textblock_set_wrap` / `prism_richtext_set_wrap` (a `uint8_t` flag through the controls' `setWrap`, which
-// invalidates measure). Two new symbols, nothing existing touched.
+// invalidates measure). Two new symbols, nothing existing touched.)
 // (previous: major 4, minor 4 (01M8QSBE5): the pointer stream over the pixel seam, additive
 // (c-abi.md §9d) — `prism_tree_pointer_event` (kind, button, buttons mask, mods, caps; flags and hit out),
 // `prism_tree_pointer_wheel` and `prism_tree_release_input`; `enum prism_pointer_kind`/`prism_pointer_button`/
@@ -2302,6 +2304,22 @@ pub export fn prism_tree_request_quit(t: ?*PrismTree) callconv(.c) i32 {
     if (!tree.running) return PRISM_ERR_STATE;
     tree.quit_requested = true;
     return PRISM_OK;
+}
+
+/// Put UTF-8 `text` on the OS clipboard of the host that is running the loop (c-abi.md §9g): win32 `CF_UNICODETEXT`,
+/// the terminal's OSC 52, the browser's `navigator.clipboard`. Process-wide (no tree handle) and valid only while a
+/// loop is running, on the thread that entered `prism_tree_run`, so a key/click/tick callback is where it is called.
+/// `PRISM_ERR_UNSUPPORTED`: no running host has a clipboard (before `run`, after it, a headless seam, a pixel host);
+/// `PRISM_ERR_ARG`: not valid UTF-8; `PRISM_ERR_IO`: the host has one and the write did not happen; `PRISM_ERR_NULL`:
+/// `text` NULL with `len` > 0 (NULL with 0 is the empty string).
+pub export fn prism_clipboard_set_text(text: ?[*]const u8, len: usize) callconv(.c) i32 {
+    const s: []const u8 = if (text) |p| p[0..len] else if (len == 0) "" else return PRISM_ERR_NULL;
+    if (!std.unicode.utf8ValidateSlice(s)) return PRISM_ERR_ARG;
+    return switch (prism.clipboard.setText(s)) {
+        .ok => PRISM_OK,
+        .unsupported => PRISM_ERR_UNSUPPORTED,
+        .failed => PRISM_ERR_IO,
+    };
 }
 
 test {

@@ -31,6 +31,7 @@ const win32_statusbar = @import("win32_statusbar.zig");
 const coords = @import("win32_coords.zig");
 const tab_page = @import("win32_tabpage.zig");
 const wide_mod = @import("win32_wide.zig");
+const clip = @import("win32_clipboard.zig"); // CF_UNICODETEXT sizing + the call/ownership sequence: the platform-free half
 const keys = @import("win32_keys.zig"); // WM_KEYDOWN/UP -> `Key` edges: the platform-free half
 const ptr = @import("win32_pointer.zig"); // mouse messages -> `PointerInput`, the capture decision: the platform-free half
 const activation = @import("win32_activation.zig"); // what caps a control presents on user activation
@@ -183,6 +184,56 @@ extern "user32" fn DestroyWindow(HWND) callconv(.winapi) BOOL;
 // TrackPopupMenuEx: pops a menu at SCREEN (x, y); with TPM_RETURNCMD it blocks and returns the chosen command
 // id (no WM_COMMAND routing); `lptpm` is unused (null). Unverified on real Windows.
 extern "user32" fn TrackPopupMenuEx(HMENU, UINT, i32, i32, HWND, ?*anyopaque) callconv(.winapi) BOOL;
+// The clipboard (01M8X8EN5): `prism.clipboard.setText` -> CF_UNICODETEXT. Unverified on real Windows.
+extern "user32" fn OpenClipboard(HWND) callconv(.winapi) BOOL;
+extern "user32" fn CloseClipboard() callconv(.winapi) BOOL;
+extern "user32" fn EmptyClipboard() callconv(.winapi) BOOL;
+extern "user32" fn SetClipboardData(UINT, ?*anyopaque) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn GlobalAlloc(UINT, usize) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn GlobalLock(?*anyopaque) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn GlobalUnlock(?*anyopaque) callconv(.winapi) BOOL;
+extern "kernel32" fn GlobalFree(?*anyopaque) callconv(.winapi) ?*anyopaque;
+const CF_UNICODETEXT: UINT = 13;
+const GMEM_MOVEABLE: UINT = 0x0002;
+
+/// `win32_clipboard.setText`'s `Api` over the real calls. The window is the clipboard's owner: `OpenClipboard(NULL)`
+/// would make `SetClipboardData` fail after `EmptyClipboard`.
+const ClipboardApi = struct {
+    owner: HWND,
+    pub const Handle = *anyopaque;
+    pub fn open(self: *ClipboardApi) bool {
+        return OpenClipboard(self.owner) != 0;
+    }
+    pub fn close(_: *ClipboardApi) void {
+        _ = CloseClipboard();
+    }
+    pub fn alloc(_: *ClipboardApi, bytes: usize) ?Handle {
+        return GlobalAlloc(GMEM_MOVEABLE, bytes);
+    }
+    pub fn free(_: *ClipboardApi, h: Handle) void {
+        _ = GlobalFree(h);
+    }
+    pub fn lock(_: *ClipboardApi, h: Handle) ?*anyopaque {
+        return GlobalLock(h);
+    }
+    pub fn unlock(_: *ClipboardApi, h: Handle) void {
+        _ = GlobalUnlock(h);
+    }
+    pub fn empty(_: *ClipboardApi) bool {
+        return EmptyClipboard() != 0;
+    }
+    pub fn setData(_: *ClipboardApi, h: Handle) bool {
+        return SetClipboardData(CF_UNICODETEXT, h) != null;
+    }
+};
+
+/// The sink `pumpUntilClosed` installs into `prism.clipboard`; `ctx` is the `*Window`.
+fn clipboardSet(ctx: ?*anyopaque, utf8: []const u8) prism.clipboard.Result {
+    const w: *Window = @ptrCast(@alignCast(ctx.?));
+    var api = ClipboardApi{ .owner = w.hwnd };
+    return clip.setText(&api, utf8);
+}
+
 // EndMenu: ends the OS menu's modal loop from outside it — the native realization of a model-originated close
 // while `TrackPopupMenuEx` is up. Unverified on real Windows.
 // see: rendering-projections.md#3a-the-overlay-layer-under-the-native-projection
@@ -5543,7 +5594,26 @@ pub const Window = struct {
         }
     };
 
+    /// `keys.dispatchChildChord`'s context: Ctrl+C aimed at a focused native list reaches that list's control as ETX, the
+    /// byte the terminal delivers for it, so one `on_key` serves both projections.
+    const ChordPump = struct {
+        win: *Window,
+        msg_hwnd: HWND,
+
+        pub fn listKey(k: ChordPump, code: u21) bool {
+            const e = k.win.widgetByHwnd(k.msg_hwnd) orelse return false;
+            if (e.kind != .table) return false;
+            const h = e.control.on_key orelse return false;
+            if (!h(e.control, code)) return false;
+            k.win.sync(); // the handler may have changed the model (a status line, a toast)
+            return true;
+        }
+    };
+
     pub fn pumpUntilClosed(self: *Window) void {
+        // The OS clipboard for `prism.clipboard.setText`, for as long as this window pumps.
+        prism.clipboard.install(.{ .ctx = self, .set = clipboardSet });
+        defer prism.clipboard.uninstall(self);
         var msg: MSG = undefined;
         while (GetMessageW(&msg, null, 0, 0) > 0) {
             // No popup Escape/Enter intercepts here: the completion shell is non-activating and key-transparent (the model's key owner
@@ -5558,6 +5628,7 @@ pub const Window = struct {
             // pages ITSELF; only when focus is on neither (a prompt EDIT, a button) fall back to the first follow-tail textarea (the
             // one-log commlink shape); with two unfocused logs that is a first-match placeholder, see 01KZZK04P.
             if (keys.dispatch(KeyPump{ .win = self, .msg_hwnd = msg.hwnd }, msg.message, msg.wParam, msg.lParam, msg.hwnd == self.hwnd) == .swallow) continue;
+            if (keys.dispatchChildChord(ChordPump{ .win = self, .msg_hwnd = msg.hwnd }, msg.message, msg.wParam, currentMods()) == .swallow) continue;
             if (msg.message == WM_KEYDOWN and msg.wParam == VK_RETURN) {
                 // Enter on a focused native EDIT (the prompt-line contract): the OS owns the EDIT's live text (the model->HWND push is one-way),
                 // so read it BACK into the model (`Control.set_text`) and synthesize '\r' through the control's own `on_key`, the cell face's
