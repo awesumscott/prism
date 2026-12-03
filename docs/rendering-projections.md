@@ -846,8 +846,8 @@ reached from a menu row: "Context requests" below.
 ## Context requests: the secondary press and the Menu key
 
 `[candidate]` (01M8XBS4N) — promotes when a right-click and the Menu key each open a TableView row's menu in the
-terminal, the browser and on a real Windows session. Built so far (01M8XMBKD, 01M8XMBKDK, 01M8XMBKE: steps 1 to 3 of 7): items 1 and 2, `core.ContextRequest`,
-`Control.on_context_request`, `pointer.Kind.context`, `PointerInput.context` and the router's synthesis; item 3, `KeySentinel.context`, the `routeLoopKey` fall-through (the point is `x`, `y + h` of the focused control's shown rect) and the terminal decoders; item 4, TableView's `on_context`, `requestContext` and `onContextRequest` (cell and pixel looks); the rest follows the arc.
+terminal, the browser and on a real Windows session. Built so far (01M8XMBKD, 01M8XMBKDK, 01M8XMBKE, 01M8XMBKF: steps 1 to 3 and 5 of 7): items 1 and 2, `core.ContextRequest`,
+`Control.on_context_request`, `pointer.Kind.context`, `PointerInput.context` and the router's synthesis; item 3, `KeySentinel.context`, the `routeLoopKey` fall-through (the point is `x`, `y + h` of the focused control's shown rect) and the terminal decoders; item 4, TableView's `on_context`, `requestContext` and `onContextRequest` (cell and pixel looks); item 6, the browser (web ABI 6; `web_demo` has a table with the hook and a "Copy ID" menu); the rest follows the arc.
 
 **Problem.** No projection tells a control that the user asked for its context menu. `PointerRouter` delivers a
 secondary press only to a per-instance `on_pointer_event`, which a TableView leaves to the program; the native
@@ -929,11 +929,19 @@ calling the program, which opens a menu by pushing it.**
    program's push is realized by the overlay reconcile as `TrackPopupMenuEx` from its posted message, which is
    also what makes pushing from inside the `WM_CONTEXTMENU` handler safe.
 
-6. **Browser.** The page listens for `contextmenu` on the canvas and the mirror container. One from a pointer is
-   `prism_web_pointer` with kind `context`; one from the keyboard is `prism_web_translated(0xF00E)`, after an
-   `act` of `focus` when it came from a mirror element. The default is prevented only when the answer says a
-   control took it, so the browser's own menu stays wherever no control wants one. The session's router does not
-   synthesize. Web ABI 6.
+6. **Browser.** `[built]` (01M8XMBKF) The page listens for `contextmenu` on the canvas, the text element and the
+   mirror container. One from a pointer is `prism_web_pointer` with kind `context`; one from the keyboard is
+   `prism_web_translated(0xF00E)`, sent from the key's own `keydown` (`translateKey` maps `ContextMenu` and
+   Shift+F10 to it, plain F10 stays the browser's), not from the DOM event, because a browser's keyboard
+   `contextmenu` is not reliably told from a pointer's (it fires on keydown on macOS and Linux and after the
+   keyup on Windows). The page therefore remembers the press: a `contextmenu` within a second of a context key's
+   `keydown`, until a task after its `keyup` or any pointer press, makes no request and only has its default
+   prevented, and a held key's repeats ask for nothing, so one press is one request. A pointer one has its
+   default prevented only when the answer says a control took it, so the browser's own menu stays wherever no
+   control wants one (the translated key is prevented as every translated key is: the page cannot tell whether a
+   control took it). The session's router does not synthesize (`WebApp.init` turns `synth_context` off). A
+   `contextmenu` on a mirror element with no key before it (an assistive technology) is left to the browser; an
+   `act` of `focus` first is not built. Web ABI 6.
 
 7. **C ABI and C#.** `prism_tableview_on_context(c, fn)` with
    `prism_row_context_fn(control, row, x, y, user)`: `row` is the data row or `PRISM_ROW_NONE` (`UINT32_MAX`), and
@@ -994,9 +1002,11 @@ calling the program, which opens a menu by pushing it.**
   the screen point of row 1's second column reports row 1 and a client point inside it; with -1 after selecting
   row 2 it reports row 2 at its bottom-left; a real ListView answers `LVM_GETITEMRECT` and
   `LVM_SUBITEMHITTEST` with the constants the backend declares.
-- Harness (both wasm tags; `web_demo` gains a TableView with the hook): a `contextmenu` over the table calls
+- Harness (both wasm tags; `web_demo` gains a TableView with the hook) `[built]`: a `contextmenu` over the table calls
   `prism_web_pointer` with kind 5 and its default is prevented; over the Image it is not prevented; a keyboard
-  one arrives as `0xF00E`.
+  one arrives as `0xF00E`, once, with the browser's `contextmenu` that follows it (before or after the keyup)
+  making no second request; the secondary button alone makes none. Sabotage: synthesis left on, the dedupe
+  dropped, the default always prevented, Shift+F10 unmapped.
 - C ABI and C#: the callback gets the data row, `PRISM_ROW_NONE` on the header, and a point
   `prism_contextmenu_open` accepts; an unknown kind is still `PRISM_ERR_ARG`; the C# event fires once per
   request, and a menu row's handler that calls `SetClipboardText` answers `Unsupported` under the headless seam.

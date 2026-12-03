@@ -50,6 +50,7 @@ pub const CapSet = core.CapSet;
 pub const ID_MAX = core.ID_MAX; // max automation-id bytes (Control.id — the act-wire address)
 pub const Invalidation = core.Invalidation;
 pub const Control = core.Control;
+pub const ContextRequest = core.ContextRequest; // what `Control.on_context_request` receives: a root-space point, its source and the pointer's hit
 pub const ContentView = core.ContentView; // `VTable.content_view`: where a control shows its children (scroll offset + clip)
 pub const shownRect = core.shownRect; // where a control is SHOWN on the surface (null when scrolled/clipped out)
 pub const shownRectOf = core.shownRectOf; // the same for a rect in the control's own space (a caret)
