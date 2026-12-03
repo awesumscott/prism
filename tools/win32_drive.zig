@@ -704,6 +704,9 @@ fn item17(alloc: Allocator, p: *const Proc, win: HWND, tag: []const u8, dir: []c
         out("     {s} list rect ({d},{d})-({d},{d}) {d}x{d}; combo {d} wide; row height {d}\n", .{ tag, lr.left, lr.top, lr.right, lr.bottom, lw, lh, cw, item_h });
         check(item_h > 0 and lh >= @as(i32, @intCast(item_h)) * 4, "{s} item 17: the list is tall enough for its 4 rows ({d} >= 4 x {d})", .{ tag, lh, item_h });
         check(lw >= cw - @divTrunc(cw, 10), "{s} item 17: the list is as wide as the combo ({d} >= {d})", .{ tag, lw, cw });
+        // The list is visible (and has its final rect) from the first frame of its drop animation, before it has painted
+        // a row: a capture taken at once was one flat colour in 9 of 10 runs, none in 3 runs after this wait.
+        Sleep(600);
         _ = capturePng(alloc, l, outPath(alloc, dir, "{s}-17-dropdown-list.png", .{tag}));
     }
     _ = send(cb, CB_SHOWDROPDOWN, 0, 0);
