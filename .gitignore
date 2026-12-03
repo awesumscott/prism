@@ -1,5 +1,7 @@
 # `pack.sh` installs the per-RID natives it packages here (never into zig-out/, which the dev loop owns).
 zig-out-pack/
 .zig-cache/
+# Zig 0.17 fetches package dependencies (wgz's, under -Ddesktop=wgz) into the project here.
+zig-pkg/
 zig-out/
 .session-rag.json
