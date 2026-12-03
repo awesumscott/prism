@@ -226,8 +226,8 @@ comptime {
 // every enum here — INCLUDING each new control's own `Orientation`-shaped enum (`generated.zig`'s
 // per-control ctors call this with their own type).
 pub fn checkedEnum(comptime E: type, v: anytype) ?E {
-    inline for (@typeInfo(E).@"enum".fields) |f| {
-        if (f.value == v) return @fromBackingInt(@intCast(v));
+    inline for (@typeInfo(E).@"enum".field_values) |fvalue| {
+        if (fvalue == v) return @fromBackingInt(@intCast(v));
     }
     return null;
 }
@@ -321,10 +321,10 @@ comptime {
     // `colors` is indexed by `ColorToken`'s ordinal on both sides of the boundary. Driven by the enum
     // itself so a role added to the vocabulary fails HERE rather than silently reading a neighbour's
     // color — the same guard shape `pixel_surface.zig`'s `pixelThemeFrom` convergence block uses.
-    const toks = @typeInfo(prism.ColorToken).@"enum".fields;
-    if (toks.len != 8) @compileError("PrismPixelOptions.colors is 8 entries but core.ColorToken has a different count — grow the array, the header and PRISM_ABI_MAJOR together (an array size change is NOT additive)");
-    for (toks, 0..) |f, i| {
-        if (f.value != i) @compileError("core.ColorToken ordinals are no longer 0..7 in declaration order — PrismPixelOptions.colors indexes by them");
+    const tok_values = @typeInfo(prism.ColorToken).@"enum".field_values;
+    if (tok_values.len != 8) @compileError("PrismPixelOptions.colors is 8 entries but core.ColorToken has a different count — grow the array, the header and PRISM_ABI_MAJOR together (an array size change is NOT additive)");
+    for (tok_values, 0..) |value, i| {
+        if (value != i) @compileError("core.ColorToken ordinals are no longer 0..7 in declaration order — PrismPixelOptions.colors indexes by them");
     }
 }
 
@@ -1681,7 +1681,7 @@ comptime {
             "role_cell[i] must be the cell Color whose paletteIndex is i — the caller-palette remap depends on it",
         );
     }
-    if (@typeInfo(prism.ColorToken).@"enum".fields.len != role_cell.len) @compileError(
+    if (@typeInfo(prism.ColorToken).@"enum".field_names.len != role_cell.len) @compileError(
         "role_cell must have one entry per ColorToken",
     );
 }
@@ -1694,9 +1694,9 @@ fn pixelConfigOf(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) prism.P
     var cfg = prism.PixelSession.Config{ .theme = t, .overlay = &tree.overlay, .ring = &tree.ring, .dpi = o.dpi };
     if (o.flags & PRISM_PIXEL_OPT_COLORS != 0) {
         cfg.palette = o.colors; // the session keeps the eight values `PixelTheme.palette` points at
-        inline for (@typeInfo(prism.ColorToken).@"enum".fields, 0..) |f, i| {
-            @field(pt, f.name) = o.colors[i]; // the `.default` half + the surface clear
-            @field(t, f.name) = role_cell[i]; // the token -> palette-slot remap (see above)
+        inline for (@typeInfo(prism.ColorToken).@"enum".field_names, 0..) |name, i| {
+            @field(pt, name) = o.colors[i]; // the `.default` half + the surface clear
+            @field(t, name) = role_cell[i]; // the token -> palette-slot remap (see above)
         }
     }
     if (o.flags & PRISM_PIXEL_OPT_METRICS != 0) {
