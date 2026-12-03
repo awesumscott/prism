@@ -390,17 +390,21 @@ pub const List = struct {
         const sel_idx = self.selectedIndex();
         for (self.kids, 0..) |child, i| {
             if (sel_idx != null and i == sel_idx.?) {
-                // Render the selected row highlighted: draw it with accent color over its rect.
+                // The selected row inks the accent; when the list is FOCUSED the row is also an accent-filled
+                // band (bg ink over it), so a focused list reads differently from an unfocused one that
+                // still shows its selection (01M8Y11TZ).
                 child.render(s);
-                // Overpaint the row's cells with accent foreground (recolor in place).
                 const r = child.rect;
                 const accent = s.theme.color(.accent);
+                const has_focus = c.focused and s.host_focused;
+                const fg = if (has_focus) s.theme.color(.bg) else accent;
                 var col: u16 = r.x;
                 while (col < r.x +| r.w) : (col += 1) {
                     var row: u16 = r.y;
                     while (row < r.y +| r.h) : (row += 1) {
                         var cell = s.at(col, row);
-                        cell.fg = accent;
+                        cell.fg = fg;
+                        if (has_focus) cell.bg = accent;
                         s.set(col, row, cell);
                     }
                 }
@@ -439,6 +443,8 @@ pub const List = struct {
         const inner_right = inner.x +| inner.w;
         const inner_bottom = inner.y +| inner.h;
         const sel_idx = self.selectedIndex();
+        const has_focus = c.focused and painter.ps.host_focused;
+        const accent_ink = painter.ink(theme, .accent);
 
         // VIRTUALIZED: the visible window starts at `scroll_top` (cursor-follow keeps the selection inside
         // it — synced in arrange / setSelected). Display row `i` paints at `inner.y + (i - scroll_top)×lh`.
@@ -448,12 +454,15 @@ pub const List = struct {
             const ty = inner.y +| rel *| lh;
             if (ty +| lh > inner_bottom) break; // past the inner field
             const is_sel = sel_idx != null and i == sel_idx.?;
-            if (is_sel) {
-                // Accent-filled highlight row spanning the inner width.
+            if (is_sel and has_focus) {
+                // Focused: accent-filled highlight row spanning the inner width. Unfocused: accent ink only.
                 const hl = PixelRect{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh };
                 painter.fillRect(hl, accent_rgba);
             }
-            painter.rowText(x0, ty, self.items[i], is_sel, fg_rgba, bg_rgba, sel_text_rgba, accent_rgba);
+            if (is_sel and !has_focus)
+                painter.drawText(x0, ty, self.items[i], accent_ink, bg_rgba)
+            else
+                painter.rowText(x0, ty, self.items[i], is_sel, fg_rgba, bg_rgba, sel_text_rgba, accent_rgba);
         }
     }
 };
@@ -823,6 +832,7 @@ test "List native paint: a sunken frame + an accent-filled selection-highlight r
     const items = [_][]const u8{ "alpha", "beta", "gamma" };
     var list = try List.init(fba.allocator(), &items);
     list.setSelected(1, false); // select "beta" (row 1)
+    list.control.focused = true; // the accent FILL is the focused cue (01M8Y11TZ)
     list.control.native_paint = true;
     list.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
 
@@ -850,6 +860,78 @@ test "List native paint: a sunken frame + an accent-filled selection-highlight r
         }
     }
     try testing.expect(found); // the selection highlight is present on the selected row
+}
+
+fn focusPaint(buf: []u8, focused: bool) !PixelSurface {
+    var fba = std.heap.FixedBufferAllocator.init(buf);
+    const items = [_][]const u8{ "alpha", "beta", "gamma" };
+    var list = try List.init(fba.allocator(), &items);
+    list.setSelected(1, false);
+    list.control.focused = focused;
+    list.control.native_paint = true;
+    list.control.rect = .{ .x = 0, .y = 0, .w = 120, .h = 64 };
+    var ps = try PixelSurface.init(testing.allocator, 120, 64);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 120, .h = 64 });
+    list.control.paint(&painter, list.control.rect, &native_test_theme);
+    return ps;
+}
+
+test "List native paint: focus cue — focused vs unfocused differ on the selected row ONLY; an unfocused selection still shows (01M8Y11TZ)" {
+    var b1: [4096]u8 = undefined;
+    var b2: [4096]u8 = undefined;
+    var on = try focusPaint(&b1, true);
+    defer on.deinit(testing.allocator);
+    var off = try focusPaint(&b2, false);
+    defer off.deinit(testing.allocator);
+    const pad: u32 = 2 + 4;
+    const lh: u32 = 8;
+    const y0 = pad + lh; // row 1
+    const d = on.bandDiff(&off, y0, y0 + lh);
+    try testing.expect(d.inside > 0);
+    try testing.expectEqual(@as(usize, 0), d.outside);
+    try testing.expectEqual(rgbaOf(.yellow, true), on.get(100, y0 + 1)); // focused: accent fill past the text
+    try testing.expectEqual(rgbaOf(.black, true), off.get(100, y0 + 1)); // unfocused: no fill
+    var found_ink = false; // …but the selection still inks accent
+    var x: u32 = pad;
+    while (x < 110) : (x += 1) {
+        var y = y0;
+        while (y < y0 + lh) : (y += 1) {
+            if (off.get(x, y) == rgbaOf(.yellow, false)) found_ink = true;
+        }
+    }
+    try testing.expect(found_ink);
+}
+
+test "List cell render: focus cue — focused vs unfocused differ on the selected row ONLY; an unfocused selection still shows (01M8Y11TZ)" {
+    var buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    const items = [_][]const u8{ "AA", "BB", "CC" };
+    var list = try List.init(fba.allocator(), &items);
+    list.setSelected(1, false);
+    _ = list.control.measure(.{ .w = 10, .h = 3 }, core.layout.cell);
+    list.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 3 });
+    var on = try Surface.init(testing.allocator, 10, 3);
+    defer on.deinit(testing.allocator);
+    var off = try Surface.init(testing.allocator, 10, 3);
+    defer off.deinit(testing.allocator);
+    list.control.focused = true;
+    list.control.render(&on);
+    list.control.focused = false;
+    list.control.render(&off);
+    var y: u16 = 0;
+    while (y < 3) : (y += 1) {
+        var x: u16 = 0;
+        while (x < 10) : (x += 1) {
+            const same = std.meta.eql(on.at(x, y), off.at(x, y));
+            if (y == 1) {
+                if (x < 2) try testing.expect(!same); // the row's text cells (the band is the row's full width)
+            } else try testing.expect(same);
+        }
+    }
+    try testing.expectEqual(on.theme.color(.accent), on.at(0, 1).bg); // focused: accent fill, bg ink
+    try testing.expectEqual(on.theme.color(.bg), on.at(0, 1).fg);
+    try testing.expectEqual(off.theme.color(.accent), off.at(0, 1).fg); // unfocused: accent ink, no fill
+    try testing.expectEqual(core.Color.default, off.at(0, 1).bg);
 }
 
 test "List native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {

@@ -588,6 +588,24 @@ pub const PixelSurface = struct {
         return self.pixels[ty * self.pitch + x];
     }
 
+    /// Count the pixels where `self` and `other` differ, split by whether the row lies in `[y0, y1)` — the
+    /// focus-cue proofs' "differs on the cursor row and ONLY there" measure. Compares the overlapping extent.
+    pub fn bandDiff(self: *const PixelSurface, other: *const PixelSurface, y0: u32, y1: u32) struct { inside: usize, outside: usize } {
+        var inside: usize = 0;
+        var outside: usize = 0;
+        const w = @min(self.width, other.width);
+        const h = @min(self.height, other.height);
+        var y: u32 = 0;
+        while (y < h) : (y += 1) {
+            var x: u32 = 0;
+            while (x < w) : (x += 1) {
+                if (self.get(x, y) == other.get(x, y)) continue;
+                if (y >= y0 and y < y1) inside += 1 else outside += 1;
+            }
+        }
+        return .{ .inside = inside, .outside = outside };
+    }
+
     /// Fill the rectangle `r` (pixel coords, half-open) with `color`. Clips to surface bounds.
     /// Saturating arithmetic prevents wrap-around when `r.x + r.w` overflows u32. Respects `origin_y`:
     /// the rows are folded into the band `[origin_y, origin_y + height)` (a rect straddling the band edge

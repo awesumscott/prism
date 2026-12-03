@@ -18,3 +18,16 @@ pub fn drawText(s: *Surface, x0: u16, y: u16, end: u16, str: []const u8, fg: Col
     }
     return x;
 }
+
+/// Recolour the already-drawn cells of row `y`, columns `[x0, x1)`, to `fg` over `bg` — the cell look's
+/// row highlight (a focused cursor row: the theme's bg ink over an accent fill). Glyphs are kept; blank
+/// cells in the span take the fill too, so the band reads as one bar.
+pub fn tintSpan(s: *Surface, x0: u16, x1: u16, y: u16, fg: Color, bg: Color) void {
+    var x = x0;
+    while (x < x1) : (x += 1) {
+        var c = s.at(x, y);
+        c.fg = fg;
+        c.bg = bg;
+        s.set(x, y, c);
+    }
+}

@@ -514,7 +514,11 @@ pub const TreeView = struct {
         if (r.w == 0 or r.h == 0) return;
         const accent = s.theme.color(.accent);
         const fg = s.theme.color(.fg);
+        const bg = s.theme.color(.bg);
         const border = s.theme.color(.border);
+        // Focused: the cursor row is an accent-filled band; unfocused: accent ink only, so the selection
+        // stays visible but a focused tree reads differently (01M8Y11TZ).
+        const has_focus = c.focused and s.host_focused;
         const end = r.x +| r.w;
         const bottom = r.y +| r.h;
         // Virtualization: start OVERSCAN rows before scroll_top (clamped to 0) so we don't miss
@@ -541,6 +545,7 @@ pub const TreeView = struct {
             x = render.drawText(s, x, y, end, markerGlyph(branch, row.node.expanded), border);
             x = render.drawText(s, x, y, end, " ", label_col);
             _ = render.drawText(s, x, y, end, row.node.label, label_col);
+            if (sel and has_focus) render.tintSpan(s, r.x, end, y, bg, accent);
         }
     }
 
@@ -578,6 +583,8 @@ pub const TreeView = struct {
         const accent_fill = painter.resolveColor(theme.color(.accent), true);
         const sel_text_rgba = painter.resolveColor(theme.color(.bg), false);
         const border_rgba = painter.resolveColor(theme.color(.border), false);
+        const accent_ink = painter.resolveColor(theme.color(.accent), false);
+        const has_focus = c.focused and painter.ps.host_focused;
         const pad = @as(u32, bw) + @as(u32, m.control_pad);
         const lh = @as(u32, painter.ps.metrics.line_height);
         const x0 = r.x +| pad;
@@ -599,7 +606,8 @@ pub const TreeView = struct {
             const row_x = x0 +| depth *| indent_px;
 
             const is_cursor = (i == self.cursor);
-            if (is_cursor) {
+            const filled = is_cursor and has_focus; // the fill (and its inverted ink) is the FOCUSED cue
+            if (filled) {
                 // Accent selection-highlight spanning the inner width (the cursor row).
                 const hl = PixelRect{ .x = x0, .y = ty, .w = inner_right -| x0, .h = lh };
                 painter.fillRect(hl, accent_fill);
@@ -608,7 +616,7 @@ pub const TreeView = struct {
             // Indent-guide lines: a thin vertical rule at each ancestor indent column (the tree's
             // connecting guides). Drawn in the border token via strokeLine. Skipped on the highlighted
             // row (the accent fill already reads the row).
-            if (!is_cursor) {
+            if (!filled) {
                 var g: u32 = 0;
                 while (g < depth) : (g += 1) {
                     const gx = x0 +| g *| indent_px +| (indent_px / 2);
@@ -618,8 +626,8 @@ pub const TreeView = struct {
 
             // Branch marker: a `-` (expanded) or `+` (collapsed) drawn with strokeLine. Centered
             // vertically in the row; placed at the node's indent column.
-            const text_color = if (is_cursor) sel_text_rgba else fg_rgba;
-            const marker_color = if (is_cursor) sel_text_rgba else border_rgba;
+            const text_color = if (filled) sel_text_rgba else if (is_cursor) accent_ink else fg_rgba;
+            const marker_color = if (filled) sel_text_rgba else border_rgba;
             var label_x = row_x;
             if (row.node.isBranch()) {
                 const my = ty +| (lh -| marker) / 2;
@@ -638,7 +646,7 @@ pub const TreeView = struct {
 
             // The label text, clipped to the inner field width.
             if (label_x < inner_right) {
-                const row_bg = if (is_cursor) accent_fill else bg_rgba;
+                const row_bg = if (filled) accent_fill else bg_rgba;
                 painter.drawText(label_x, ty, row.node.label, text_color, row_bg);
             }
             row_idx += 1;
@@ -1270,6 +1278,7 @@ test "TreeView native paint: a sunken frame + a branch marker + the cursor selec
     var src_kids = [_]TreeNode{ .{ .label = "a" }, .{ .label = "b" } };
     var roots = [_]TreeNode{ .{ .label = "src", .children = &src_kids }, .{ .label = "docs" } };
     var tv = try TreeView.init(a, &roots);
+    tv.control.focused = true; // the accent FILL is the focused cue (01M8Y11TZ)
     tv.control.native_paint = true;
     tv.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 96 };
 
@@ -1300,6 +1309,74 @@ test "TreeView native paint: a sunken frame + a branch marker + the cursor selec
     // sibling — verify a branch marker stroke is present somewhere by re-painting with the cursor moved
     // off row 0, then scanning row 0's marker column for the border-token bar.
     _ = lh;
+}
+
+fn focusPaint(a: std.mem.Allocator, focused: bool) !PixelSurface {
+    var roots = [_]TreeNode{ .{ .label = "one" }, .{ .label = "two" }, .{ .label = "three" } };
+    var tv = try TreeView.init(a, &roots);
+    _ = tv.control.on_key.?(&tv.control, KS.down); // cursor → row 1
+    tv.control.focused = focused;
+    tv.control.native_paint = true;
+    tv.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 96 };
+    var ps = try PixelSurface.init(testing.allocator, 160, 96);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 96 });
+    tv.control.paint(&painter, tv.control.rect, &native_test_theme);
+    return ps;
+}
+
+test "TreeView native paint: focus cue — focused vs unfocused differ on the cursor row ONLY; an unfocused selection still shows (01M8Y11TZ)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var on = try focusPaint(arena.allocator(), true);
+    defer on.deinit(testing.allocator);
+    var off = try focusPaint(arena.allocator(), false);
+    defer off.deinit(testing.allocator);
+    const pad: u32 = 2 + 4;
+    const lh: u32 = 8;
+    const y0 = pad + lh; // row 1
+    const d = on.bandDiff(&off, y0, y0 + lh);
+    try testing.expect(d.inside > 0);
+    try testing.expectEqual(@as(usize, 0), d.outside);
+    try testing.expectEqual(rgbaOf(.yellow, true), on.get(140, y0 + 1)); // focused: accent fill past the text
+    try testing.expectEqual(rgbaOf(.black, true), off.get(140, y0 + 1)); // unfocused: no fill
+    var found_ink = false; // …but the cursor row still inks accent
+    var x: u32 = pad;
+    while (x < 150) : (x += 1) {
+        var y = y0;
+        while (y < y0 + lh) : (y += 1) {
+            if (off.get(x, y) == rgbaOf(.yellow, false)) found_ink = true;
+        }
+    }
+    try testing.expect(found_ink);
+}
+
+test "TreeView cell render: focus cue — focused vs unfocused differ on the cursor row ONLY; an unfocused selection still shows (01M8Y11TZ)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var roots = [_]TreeNode{ .{ .label = "one" }, .{ .label = "two" }, .{ .label = "three" } };
+    var tv = try TreeView.init(a, &roots);
+    _ = tv.control.on_key.?(&tv.control, KS.down); // cursor → row 1
+    tv.control.focused = true;
+    var on = try layoutAndRender(&tv, testing.allocator, 12, 3);
+    defer on.deinit(testing.allocator);
+    tv.control.focused = false;
+    var off = try layoutAndRender(&tv, testing.allocator, 12, 3);
+    defer off.deinit(testing.allocator);
+    var y: u16 = 0;
+    while (y < 3) : (y += 1) {
+        var x: u16 = 0;
+        while (x < 12) : (x += 1) {
+            const same = std.meta.eql(on.at(x, y), off.at(x, y));
+            if (y == 1) {
+                try testing.expect(!same);
+            } else try testing.expect(same);
+        }
+    }
+    try testing.expectEqual(on.theme.color(.accent), on.at(1, 1).bg); // focused: accent fill, bg ink
+    try testing.expectEqual(on.theme.color(.bg), on.at(1, 1).fg);
+    try testing.expectEqual(off.theme.color(.accent), off.at(1, 1).fg); // unfocused: accent ink, no fill
+    try testing.expectEqual(core.Color.default, off.at(1, 1).bg);
 }
 
 test "TreeView native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {

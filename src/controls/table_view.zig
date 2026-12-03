@@ -742,6 +742,11 @@ pub const TableView = struct {
         if (r.w == 0 or r.h == 0) return;
         const accent = s.theme.color(.accent);
         const fg = s.theme.color(.fg);
+        const bg = s.theme.color(.bg);
+        // The grid's focus cue: a FOCUSED table fills the cursor row with the accent (bg ink over it); an
+        // unfocused one keeps the selection visible as accent ink only (01M8Y11TZ). The conjunction, not the
+        // raw bit, so a backgrounded window drops the cue (focus-model.md).
+        const has_focus = c.focused and s.host_focused;
         const end = r.x +| r.w;
         const bottom = r.y +| r.h;
         // header row (accent) — always rendered regardless of scroll position.
@@ -789,6 +794,7 @@ pub const TableView = struct {
                 const cend = @min(end, cx +| col.width);
                 const text: []const u8 = if (ci < row.len) row[ci] else "";
                 _ = render.drawText(s, cx, y, cend, text, row_col);
+                if (sel and has_focus) render.tintSpan(s, cx, @min(end, cx +| col.width +| self.gutter), y, bg, accent);
             }
         }
     }
@@ -815,6 +821,9 @@ pub const TableView = struct {
         const accent_bg = painter.fill(theme, .accent);
         const accent_fg = painter.ink(theme, .accent);
         const sel_text = painter.ink(theme, .bg);
+        // Focused: the cursor row is an accent-filled band. Unfocused: the selection stays visible as accent
+        // ink over the plain bg, no fill (01M8Y11TZ).
+        const has_focus = c.focused and painter.ps.host_focused;
         const divider = painter.ink(theme, .border);
 
         const lh = @as(u32, painter.ps.metrics.line_height);
@@ -864,7 +873,7 @@ pub const TableView = struct {
             const ri = self.sortedRow(d);
             const row = self.rows[ri.index()];
             const is_sel = (d == self.row_cursor);
-            if (is_sel) {
+            if (is_sel and has_focus) {
                 const hl = PixelRect{ .x = x0, .y = ty, .w = inner_right -| x0, .h = row_h };
                 painter.fillRect(hl, accent_bg);
             }
@@ -892,7 +901,10 @@ pub const TableView = struct {
                 // 1px divider just before this column (skip the first).
                 if (ci > 0) painter.fillRect(.{ .x = cx -| 1, .y = ty, .w = 1, .h = row_h }, divider);
                 const text: []const u8 = if (ci < row.len) row[ci] else "";
-                painter.rowText(cx, ty +| tdy, text, is_sel, fg_rgba, bg_rgba, sel_text, accent_bg);
+                if (is_sel and !has_focus)
+                    painter.drawText(cx, ty +| tdy, text, accent_fg, bg_rgba)
+                else
+                    painter.rowText(cx, ty +| tdy, text, is_sel, fg_rgba, bg_rgba, sel_text, accent_bg);
             }
         }
     }
@@ -1294,6 +1306,42 @@ test "TableView: sort reorders display rows but caller's data slice is not mutat
     try testing.expectEqualStrings("c", tbl.rows[tbl.sortedRow(.at(2)).index()][0]);
 }
 
+test "TableView cell render: focus cue — focused vs unfocused differ on the cursor row ONLY; an unfocused selection still shows (01M8Y11TZ)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Size", .width = 5 } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "12" }, &.{ "beta", "34" }, &.{ "gamma", "56" } };
+    var tbl = try TableView.init(a, &cols, &rows);
+    _ = tbl.control.on_key.?(&tbl.control, KS.down); // cursor → data row 1 (screen y = 2)
+    _ = tbl.control.measure(.{ .w = 11, .h = 4 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 11, .h = 4 });
+    var on = try Surface.init(testing.allocator, 11, 4);
+    defer on.deinit(testing.allocator);
+    var off = try Surface.init(testing.allocator, 11, 4);
+    defer off.deinit(testing.allocator);
+    tbl.control.focused = true;
+    tbl.control.render(&on);
+    tbl.control.focused = false;
+    tbl.control.render(&off);
+    const theme = on.theme;
+    var y: u16 = 0;
+    while (y < 4) : (y += 1) {
+        var x: u16 = 0;
+        while (x < 11) : (x += 1) {
+            const same = std.meta.eql(on.at(x, y), off.at(x, y));
+            if (y == 2) {
+                try testing.expect(!same); // the cursor row differs…
+            } else try testing.expect(same); // …and only it
+        }
+    }
+    // Focused: accent fill with the bg ink over it. Unfocused: accent ink on the default bg — still selected.
+    try testing.expectEqual(theme.color(.accent), on.at(0, 2).bg);
+    try testing.expectEqual(theme.color(.bg), on.at(0, 2).fg);
+    try testing.expectEqual(theme.color(.accent), off.at(0, 2).fg);
+    try testing.expectEqual(core.Color.default, off.at(0, 2).bg);
+}
+
 test "TableView: clickHeader recomputes cell focus + row selected for the cursor's NEW data row" {
     // Regression from the 01M0DSSXS relocation: clickHeader rebuilds the sort permutation but (pre-fix)
     // never recomputes focus/selection, so a sort left both cues naming the PRE-sort data row until the
@@ -1601,6 +1649,7 @@ test "TableView native paint: a sunken grid frame + raised header + an accent se
     const rows = [_][]const []const u8{ &.{ "alpha", "12" }, &.{ "beta", "34" } };
     var tbl = try TableView.init(a, &cols, &rows);
     _ = tbl.control.on_key.?(&tbl.control, KS.down); // Down → row 1 selected (cursor)
+    tbl.control.focused = true; // the accent FILL is the focused cue (01M8Y11TZ)
     tbl.control.native_paint = true;
     tbl.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 96 };
 
@@ -1629,6 +1678,50 @@ test "TableView native paint: a sunken grid frame + raised header + an accent se
         }
     }
     try testing.expect(found); // the selection highlight is present on the cursor row
+}
+
+/// Paint a 3-row table (cursor on row 1) in the native look, focused or not, into a fresh surface.
+fn focusPaint(a: std.mem.Allocator, focused: bool) !PixelSurface {
+    const cols = [_]Column{ .{ .title = "Name", .width = 6 }, .{ .title = "Size", .width = 5 } };
+    const rows = [_][]const []const u8{ &.{ "alpha", "12" }, &.{ "beta", "34" }, &.{ "gamma", "56" } };
+    var tbl = try TableView.init(a, &cols, &rows);
+    _ = tbl.control.on_key.?(&tbl.control, KS.down); // cursor → row 1
+    tbl.control.focused = focused;
+    tbl.control.native_paint = true;
+    tbl.control.rect = .{ .x = 0, .y = 0, .w = 160, .h = 120 };
+    var ps = try PixelSurface.init(testing.allocator, 160, 120);
+    var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 160, .h = 120 });
+    tbl.control.paint(&painter, tbl.control.rect, &native_test_theme);
+    return ps;
+}
+
+fn bandHas(ps: *const PixelSurface, y0: u32, y1: u32, want: Rgba) bool {
+    var y = y0;
+    while (y < y1) : (y += 1) {
+        var x: u32 = 0;
+        while (x < ps.width) : (x += 1) if (ps.get(x, y) == want) return true;
+    }
+    return false;
+}
+
+test "TableView native paint: focus cue — focused vs unfocused differ on the cursor row ONLY; an unfocused selection still shows (01M8Y11TZ)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var on = try focusPaint(arena.allocator(), true);
+    defer on.deinit(testing.allocator);
+    var off = try focusPaint(arena.allocator(), false);
+    defer off.deinit(testing.allocator);
+    const pad: u32 = 2 + 4;
+    const row_h: u32 = 8 + 2 * pad;
+    const y0 = pad + 2 * row_h; // header row, data row 0, then the cursor row (data row 1)
+    const d = on.bandDiff(&off, y0, y0 + row_h);
+    try testing.expect(d.inside > 0); // the cue differs on the cursor row…
+    try testing.expectEqual(@as(usize, 0), d.outside); // …and nowhere else
+    // Focused: accent FILL on the cursor row. Unfocused: no fill, but the selection still reads as accent INK.
+    const probe_y = y0 + 1; // a blank stretch of the band, right of the last column's text
+    try testing.expectEqual(rgbaOf(.yellow, true), on.get(140, probe_y));
+    try testing.expectEqual(rgbaOf(.black, true), off.get(140, probe_y));
+    try testing.expect(bandHas(&off, y0, y0 + row_h, rgbaOf(.yellow, false))); // the cursor row's text still inks accent
 }
 
 test "TableView native paint: a cell-only theme (pixel == null) does NOT engage (no crash)" {
@@ -2157,6 +2250,7 @@ test "TableView native virt: cursor-follow scrolls the window; the cursor row pa
     }
     const cols = [_]Column{.{ .title = "Name", .width = 6 }};
     var tbl = try TableView.init(a, &cols, &row_ptrs);
+    tbl.control.focused = true; // the accent FILL is the focused cue (01M8Y11TZ)
     tbl.control.native_paint = true;
     _ = tbl.control.measure(.{ .w = 400, .h = 100 }, nativeCtx()); // 3 data rows visible
     tbl.control.arrange(.{ .x = 0, .y = 0, .w = 400, .h = 100 });

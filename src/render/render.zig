@@ -3,6 +3,7 @@
 //! present paths.
 
 pub const drawText = @import("draw.zig").drawText;
+pub const tintSpan = @import("draw.zig").tintSpan;
 
 const compositor = @import("compositor.zig");
 pub const AnsiBuf = compositor.AnsiBuf;
