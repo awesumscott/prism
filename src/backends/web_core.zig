@@ -23,7 +23,10 @@ const ps = prism.pixel_surface;
 /// 4: the accessibility mirror (accessibility-web.md): `mirror`, `act` and `a11y` are new, and `frame`
 /// answers `semantic`. A page that mounts the mirror needs the three exports, the rule `damage` set for 2.
 /// 5: the page supplies a third import, `clipboard` (`prism.clipboard.setText`); a page without it cannot instantiate the module.
-pub const abi_version: u32 = 5;
+/// 6: `pointer` takes kind 5, `context` (the page's `contextmenu` at its point; the session's router no longer
+/// makes a request from the secondary button, so the page's event is the one request), and `translated` takes
+/// `KeySentinel.context` (0xF00E, the Menu key and Shift+F10).
+pub const abi_version: u32 = 6;
 
 /// The page's `clipboard` import answer as the service's result: 0 unsupported, 1 ok, anything else failed.
 pub fn clipboardResult(answer: u32) prism.clipboard.Result {
@@ -150,6 +153,9 @@ pub const WebApp = struct {
         sc.arrows_to_control = true; // Tab moves focus here; a range input from a reader arrives as arrow keys
         if (sc.quit_requested == null) sc.quit_requested = &self.quit;
         self.session = try PixelSession.init(alloc, root, sc);
+        // The page reports the platform's own request (`contextmenu`): the secondary button makes none, so a
+        // gesture is one request (rendering-projections.md "Context requests", item 6).
+        self.session.router.synth_context = false;
         return self;
     }
 
@@ -268,7 +274,7 @@ pub const WebApp = struct {
         const r = self.session.pointerReported(kind, x, y, button, buttons, mods);
         // A move that only hovered, or a leave, runs no handler; a press, a release or a drag that a
         // control took may.
-        if (r.consumed or (r.hit != null and (kind == .down or kind == .up))) self.retire();
+        if (r.consumed or (r.hit != null and (kind == .down or kind == .up or kind == .context))) self.retire();
         return flagsOf(r);
     }
 
@@ -1327,4 +1333,42 @@ test "clipboardResult: the page's 0 is unsupported, 1 ok, and anything else (2, 
     try std.testing.expectEqual(prism.clipboard.Result.ok, clipboardResult(1));
     try std.testing.expectEqual(prism.clipboard.Result.failed, clipboardResult(2));
     try std.testing.expectEqual(prism.clipboard.Result.failed, clipboardResult(0xFFFF_FFFF));
+}
+
+var ctx_requests: u32 = 0;
+var ctx_last: prism.ContextRequest = undefined;
+
+fn ctxHook(_: *prism.Control, req: prism.ContextRequest) bool {
+    ctx_requests += 1;
+    ctx_last = req;
+    return true;
+}
+
+test "pointer: the browser's session makes no request from the secondary button; a context kind makes one at its point" {
+    var btn = prism.Button.init("go", &.{.{ .verb = .invoke, .handler = actHandler }});
+    btn.control.on_context_request = ctxHook;
+    var kids = [_]*prism.Control{&btn.control};
+    var root = prism.StackPanel.init(&kids);
+    var ring = prism.FocusRing.init(&kids);
+    const a = try WebApp.init(testing.allocator, &root.control, .{ .session = .{ .ring = &ring } });
+    defer a.deinit();
+    try a.resize(160, 120, 1000);
+    _ = a.frame(0);
+    try testing.expect(!a.session.router.synth_context);
+    const x = btn.control.rect.x + 2;
+    const y = btn.control.rect.y + 2;
+    ctx_requests = 0;
+    _ = a.pointer(.down, x, y, .secondary, .{ .secondary = true }, .{});
+    _ = a.pointer(.up, x, y, .secondary, .{}, .{});
+    try testing.expectEqual(@as(u32, 0), ctx_requests);
+    const r = a.pointer(.context, x, y, .primary, .{}, .{});
+    try testing.expect(r.consumed);
+    try testing.expectEqual(@as(u32, 1), ctx_requests);
+    try testing.expectEqual(prism.ContextRequest.Source.pointer, ctx_last.source);
+    try testing.expectEqual(@as(u16, @intCast(x)), ctx_last.x);
+    try testing.expectEqual(@as(u16, @intCast(y)), ctx_last.y);
+    // The Menu key (0xF00E) is a keyboard request on what has focus.
+    try testing.expectEqual(Translated.handled, a.translated(prism.KeySentinel.context));
+    try testing.expectEqual(@as(u32, 2), ctx_requests);
+    try testing.expectEqual(prism.ContextRequest.Source.keyboard, ctx_last.source);
 }

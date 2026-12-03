@@ -135,7 +135,8 @@ export fn prism_web_damage() u32 {
     return @intFromPtr(&scratch);
 }
 
-/// kind: 0 move, 1 down, 2 up, 3 leave, 4 cancel. x, y: signed surface pixels. button: 0 primary,
+/// kind: 0 move, 1 down, 2 up, 3 leave, 4 cancel, 5 context (the page's `contextmenu`, at its point; button and
+/// buttons are ignored). x, y: signed surface pixels. button: 0 primary,
 /// 1 secondary, 2 middle (the `down` or `up`'s). buttons: the held mask after the event, bit 0 primary,
 /// 1 secondary, 2 middle (the DOM's `buttons`). mods: as `prism_web_key`. An out-of-range kind or button
 /// reaches nothing and answers 0. -> PointerFlags: bit 0 hit, 1 hover_changed, 2 consumed, 3 captured.

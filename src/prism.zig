@@ -50,6 +50,7 @@ pub const CapSet = core.CapSet;
 pub const ID_MAX = core.ID_MAX; // max automation-id bytes (Control.id — the act-wire address)
 pub const Invalidation = core.Invalidation;
 pub const Control = core.Control;
+pub const ContextRequest = core.ContextRequest; // what `Control.on_context_request` receives: a root-space point, its source and the pointer's hit
 pub const ContentView = core.ContentView; // `VTable.content_view`: where a control shows its children (scroll offset + clip)
 pub const shownRect = core.shownRect; // where a control is SHOWN on the surface (null when scrolled/clipped out)
 pub const shownRectOf = core.shownRectOf; // the same for a rect in the control's own space (a caret)
@@ -125,7 +126,6 @@ pub const LoopKey = render.LoopKey;
 pub const HostKeyHook = render.HostKeyHook;
 pub const LoopKeys = render.LoopKeys;
 pub const KeySentinel = core.KeySentinel; // the translated stream's arrow / Home / End / PgUp / PgDn codes: match these names, never the raw 0xF0xx
-pub const ContextRequest = core.ContextRequest; // the request a `Control.on_context_request` is offered (a point in layout space, its source, the pointer hit)
 
 // ── controls (leaves + panels/ + decorators/) ─────────────────────────────────────────────────────
 const controls = @import("controls/controls.zig");

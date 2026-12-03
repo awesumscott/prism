@@ -3,7 +3,10 @@
 //! 160x120 buffer the tick repaints from the frame time. The image takes
 //! focus and a physical-key `on_key_edge`, so the count follows real key-downs and key-ups. Below the
 //! picture sit a Slider and a ScrollViewer over ten rows; their value and offset join the status line, so a
-//! page-side test reads a drag and a wheel back from the semantic bytes.
+//! page-side test reads a drag and a wheel back from the semantic bytes. A three-row TableView takes the
+//! context request (a right-click, the Menu key, Shift+F10) through `on_context`: it counts the requests and
+//! the row they named into the status line, and opens a ContextMenu whose "Copy ID" puts the row's id on the
+//! clipboard.
 //!
 //! Built for wasm32-freestanding and wasm32-wasi (reactor) by `zig build web` into `zig-out/web/`, where a
 //! page drives it through the `prism_web` exports. The same file runs unchanged on a hosted target:
@@ -47,17 +50,35 @@ const App = struct {
     row_stack: prism.StackPanel = undefined,
     viewer: prism.ScrollViewer = undefined,
     scroll_y: u32 = 0,
-    kids: [7]*prism.Control = undefined,
+    table: prism.TableView = undefined,
+    /// The context requests the table's hook has seen, and the data row the last one named (-1 = none).
+    ctx_n: u32 = 0,
+    ctx_row: i32 = -1,
+    kids: [8]*prism.Control = undefined,
     stack: prism.StackPanel = undefined,
-    focus: [6]*prism.Control = undefined,
+    focus: [7]*prism.Control = undefined,
 };
 
 const row_n = 10;
 
+const tbl_cols = [_]prism.Column{ .{ .title = "ID", .width = 7 }, .{ .title = "Name", .width = 8 } };
+const tbl_r0 = [_][]const u8{ "A-101", "alpha" };
+const tbl_r1 = [_][]const u8{ "B-202", "beta" };
+const tbl_r2 = [_][]const u8{ "C-303", "gamma" };
+const tbl_rows = [_][]const []const u8{ &tbl_r0, &tbl_r1, &tbl_r2 };
+
+/// The overlay the context menu is pushed into: static, because on wasm it outlives `runApp`.
+var layer: prism.OverlayLayer = .{};
+var menu: prism.ContextMenu = undefined;
+var menu_built = false;
+const menu_items = [_]prism.ContextMenuItem{
+    .{ .menu_item = .{ .label = "Copy &ID", .action = copyId } },
+};
+
 var app: *App = undefined;
 
 fn showHeld(a: *App) void {
-    const msg = std.mem.print(&a.held_buf, "keys held: {d}  clicks: {d}  paused: {d}  slider: {d}  scroll: {d}", .{ a.held_n, a.clicks, @intFromBool(a.paused), a.slider_val, a.scroll_y }) catch "keys held";
+    const msg = std.mem.print(&a.held_buf, "keys held: {d}  clicks: {d}  paused: {d}  slider: {d}  scroll: {d}  ctx: {d}  ctx_row: {d}", .{ a.held_n, a.clicks, @intFromBool(a.paused), a.slider_val, a.scroll_y, a.ctx_n, a.ctx_row }) catch "keys held";
     a.held_sig.set(msg);
     a.held_text.control.name = msg; // the semantic face names the counters too, so a page-side reader sees them
 }
@@ -78,6 +99,23 @@ fn onPause(_: *prism.Control, ctx: ?*anyopaque) void {
     const a: *App = @ptrCast(@alignCast(ctx.?));
     a.paused = !a.paused;
     showHeld(a);
+}
+
+fn copyId(_: ?*anyopaque) void {
+    if (app.ctx_row < 0) return;
+    _ = prism.clipboard.setText(tbl_rows[@intCast(app.ctx_row)][0]);
+}
+
+fn onContext(c: *prism.Control, row: ?prism.DataRow, x: u16, y: u16, ctx: ?*anyopaque) void {
+    const a: *App = @ptrCast(@alignCast(ctx.?));
+    a.ctx_n += 1;
+    a.ctx_row = if (row) |r| @intCast(r.index()) else -1;
+    showHeld(a);
+    if (row == null) return;
+    if (menu_built) menu.close();
+    menu_built = true;
+    menu = prism.ContextMenu.init(&menu_items);
+    menu.open(&layer, c, x, y, layer.bounds orelse .{ .w = 0xFFFF, .h = 0xFFFF }) catch {};
 }
 
 fn onEdge(_: *prism.Control, edge: prism.KeyEdge) bool {
@@ -148,6 +186,9 @@ fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
     a.row_stack = prism.StackPanel.init(&a.row_kids);
     a.viewer = prism.ScrollViewer.init(alloc, &a.row_stack.control);
     a.viewer.show_scrollbar = true;
+    a.table = try prism.TableView.init(alloc, &tbl_cols, &tbl_rows);
+    a.table.on_context = onContext;
+    a.table.control.ctx = a;
     a.btn.control.ctx = a;
     a.pause_btn.control.ctx = a;
     a.held_text.control.role = .label;
@@ -156,9 +197,9 @@ fn buildTree(alloc: std.mem.Allocator) anyerror!*prism.Control {
     paint(a, prism.Instant.fromMicros(0));
     a.pic.bindPixels(img_w, img_h, &a.pixels);
     a.pic.control.on_key_edge = onEdge;
-    a.kids = .{ &a.input.control, &a.btn.control, &a.pause_btn.control, &a.held_text.control, &a.pic.control, &a.slider.control, &a.viewer.control };
+    a.kids = .{ &a.input.control, &a.btn.control, &a.pause_btn.control, &a.held_text.control, &a.pic.control, &a.slider.control, &a.viewer.control, &a.table.control };
     a.stack = prism.StackPanel.init(&a.kids);
-    a.focus = .{ &a.input.control, &a.btn.control, &a.pause_btn.control, &a.pic.control, &a.slider.control, &a.viewer.control };
+    a.focus = .{ &a.input.control, &a.btn.control, &a.pause_btn.control, &a.pic.control, &a.slider.control, &a.viewer.control, &a.table.control };
     return &a.stack.control;
 }
 
@@ -172,6 +213,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         .width = 60,
         .height = 24,
         .focus_from = focusItems,
+        .overlay = &layer,
         .on_tick = onTick,
     });
 }

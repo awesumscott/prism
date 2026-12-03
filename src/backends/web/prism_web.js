@@ -5,7 +5,7 @@
 // ABI (src/backends/web.zig): scalars, plus descriptors of u32s in module memory valid until the next
 // export. Every view over module memory is re-derived on use, because growing memory detaches them all.
 
-export const ABI_VERSION = 5;
+export const ABI_VERSION = 6;
 
 /** What the `clipboard` import answers the module. */
 export const CLIPBOARD = Object.freeze({ UNSUPPORTED: 0, OK: 1, FAILED: 2 });
@@ -17,7 +17,7 @@ export const KEY = Object.freeze({ CONSUMED: 1, TRANSLATED: 2 });
 /** `pointer` result bits. */
 export const POINTER = Object.freeze({ HIT: 1, HOVER_CHANGED: 2, CONSUMED: 4, CAPTURED: 8 });
 /** CANCEL is a gesture taken away (`pointercancel`, `lostpointercapture`): the module releases what is held. */
-export const POINTER_KIND = Object.freeze({ MOVE: 0, DOWN: 1, UP: 2, LEAVE: 3, CANCEL: 4 });
+export const POINTER_KIND = Object.freeze({ MOVE: 0, DOWN: 1, UP: 2, LEAVE: 3, CANCEL: 4, CONTEXT: 5 });
 /** The module's button order (the DOM's `button` is 0 left, 1 middle, 2 right). */
 export const POINTER_BUTTON = Object.freeze({ PRIMARY: 0, SECONDARY: 1, MIDDLE: 2 });
 /** The held-button mask bits: the DOM's `buttons` values for the three the module knows. */
@@ -370,6 +370,8 @@ const NAMED_KEYS = {
   Home: 0xf006, End: 0xf007, PageUp: 0xf00c, PageDown: 0xf00d,
 };
 const SHIFTED_KEYS = { ArrowLeft: 0xf008, ArrowRight: 0xf009, Home: 0xf00a, End: 0xf00b };
+/** `KeySentinel.context`: "the context menu of what has focus" (the Menu key, Shift+F10). */
+export const CONTEXT_KEY = 0xf00e;
 
 /**
  * The translated scalar for a keydown-shaped `{ key, shiftKey, ctrlKey, altKey, metaKey }`, or 0 when the
@@ -380,6 +382,7 @@ export function translateKey(ev) {
   if (typeof key !== "string" || key === "") return 0;
   if (ev.shiftKey && key === "Tab") return 0x19; // the back-tab code `FocusRing.handleKey` takes
   if (ev.shiftKey && SHIFTED_KEYS[key]) return SHIFTED_KEYS[key];
+  if (key === "ContextMenu" || (key === "F10" && ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey)) return CONTEXT_KEY;
   if (NAMED_KEYS[key] !== undefined) return NAMED_KEYS[key];
   const cps = Array.from(key);
   if (cps.length !== 1) return 0;
@@ -827,6 +830,9 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
   let held = 0; // the BUTTONS mask this page has told the module is down
   let active = null; // the pointerId of the gesture in progress
   const primary = (e) => e.isPrimary !== false;
+  // The press of a context key (the Menu key, Shift+F10) whose `contextmenu` the page is still to see: that event
+  // is the same request, so it asks for nothing (a platform fires it on keydown or on keyup, after the handler).
+  let keyContext = null; // performance.now() of the last such keydown
   listen(canvas, "pointermove", (e) => {
     if (!primary(e)) return;
     const [x, y] = at(e);
@@ -846,6 +852,7 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
     if (!primary(e)) return;
     const button = domButton[e.button];
     if (button === undefined) return; // back, forward, eraser: nothing to route
+    keyContext = null; // a pointer press is not the key's
     e.preventDefault();
     focusHost();
     try { canvas.setPointerCapture(e.pointerId); } catch { /* a synthetic pointer */ }
@@ -867,6 +874,18 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
     active = null;
     held = 0;
     app.pointer(POINTER_KIND.CANCEL, 0, 0);
+  };
+  // The browser's own request for a context menu: after a secondary press or release, a touch long-press, or a
+  // context key. A pointer one is a `context` input at its point and its default is prevented only when a
+  // control took it, so the browser's menu stays wherever no control wants one; one that follows a context key
+  // is that key's request (see `keyContext`) and is only kept from opening the browser's menu.
+  const onContextMenu = (e) => {
+    if (keyContext !== null && performance.now() - keyContext < 1000) {
+      e.preventDefault();
+      return;
+    }
+    if (e.target !== canvas) return;
+    if (app.pointer(POINTER_KIND.CONTEXT, ...at(e), POINTER_BUTTON.SECONDARY, held, modsOf(e)) & POINTER.CONSUMED) e.preventDefault();
   };
   listen(canvas, "pointercancel", cancel);
   listen(canvas, "lostpointercapture", cancel);
@@ -984,6 +1003,8 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
   // With the element focused a printable press keeps its default (the element produces the text, which
   // arrives through `input`), and a press during a composition belongs to the IME.
   const onKey = (down) => (e) => {
+    if (!down && keyContext !== null && (e.code === "ContextMenu" || e.code === "F10")) setTimeout(() => { keyContext = null; }, 0);
+    if (down && translateKey(e) === CONTEXT_KEY) keyContext = performance.now();
     // A composition belongs to the IME, so its downs are skipped; its ups are still forwarded (they never
     // translate), else a key whose down was consumed before the composition would stay held.
     if (down && (e.isComposing || composing)) return;
@@ -998,12 +1019,17 @@ export function mount(canvas, app, { onlog = null, a11y = {} } = {}) {
       if (!scalar) return;
       if (e.currentTarget === ta && isPrintable(scalar)) return;
       e.preventDefault();
+      if (scalar === CONTEXT_KEY) {
+        if (!e.repeat) app.translated(scalar); // a held key's repeats ask for nothing
+        return;
+      }
       if (app.translated(scalar) === TRANSLATED.UNCLAIMED) release();
     }
   };
   for (const el of [canvas, ta, ...(mirror ? [mirror.root] : [])]) {
     listen(el, "keydown", onKey(true));
     listen(el, "keyup", onKey(false));
+    listen(el, "contextmenu", onContextMenu);
   }
 
   // Text: the element's committed input, and a finished composition's string, as scalars.

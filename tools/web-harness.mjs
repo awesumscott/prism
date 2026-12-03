@@ -203,9 +203,10 @@ function fakeDom(app, ctx) {
 }
 
 /** A mounted demo: boot + fake DOM + `mount`, one frame run, the canvas focused. */
-async function bootMounted(tag, mountOpts = {}) {
+async function bootMounted(tag, mountOpts = {}, height = 0) {
   const h = await boot(tag);
   const dom = fakeDom(h.app, h.ctx);
+  if (height) dom.canvas.height = height;
   const running = mount(dom.canvas, h.app, mountOpts);
   dom.canvas.focus();
   dom.step(1000);
@@ -229,9 +230,9 @@ function inputValue(app) {
 /** The demo's counters, read from the semantic bytes (its status line is a labelled node). */
 function counters(app) {
   const text = new TextDecoder("latin1").decode(app.semantic());
-  const m = /keys held: (\d+) {2}clicks: (\d+) {2}paused: (\d) {2}slider: (\d+) {2}scroll: (\d+)/.exec(text);
+  const m = /keys held: (\d+) {2}clicks: (\d+) {2}paused: (\d) {2}slider: (\d+) {2}scroll: (\d+) {2}ctx: (\d+) {2}ctx_row: (-?\d+)/.exec(text);
   assert.ok(m, "the status node is in the semantic bytes");
-  return { held: Number(m[1]), clicks: Number(m[2]), paused: Number(m[3]), slider: Number(m[4]), scroll: Number(m[5]) };
+  return { held: Number(m[1]), clicks: Number(m[2]), paused: Number(m[3]), slider: Number(m[4]), scroll: Number(m[5]), ctx: Number(m[6]), ctxRow: Number(m[7]) };
 }
 
 /** What the demo's tick paints at image pixel (x, y) for frame time `nowMs`. */
@@ -1044,6 +1045,104 @@ for (const tag of TAGS) {
     m.dom.restore();
   });
 
+  // The context request (rendering-projections.md "Context requests", item 6): the demo's table is below the fold of
+  // 320x240, so these run on a 320x520 surface (header 36 px, then rows 28 px from y 444).
+  const ctxRig = async () => {
+    const m = await bootMounted(tag, { a11y: "off" }, 520);
+    const sent = [];
+    const real = m.app.pointer.bind(m.app);
+    m.app.pointer = (kind, ...rest) => { if (kind === POINTER_KIND.CONTEXT) sent.push([kind, ...rest]); return real(kind, ...rest); };
+    const clip = [];
+    m.app.host.onclipboard = (t) => { clip.push(t); return true; };
+    const translated = [];
+    const realT = m.app.translated.bind(m.app);
+    m.app.translated = (sc) => { translated.push(sc); return realT(sc); };
+    const mods = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
+    const key = (type, props) => m.canvas.fire(type, { ...mods, ...props });
+    const ctxMenu = (x, y) => m.canvas.fire("contextmenu", { ...mods, clientX: x, clientY: y });
+    return { m, sent, clip, translated, key, ctxMenu, mods, done() { m.running.stop(); m.dom.restore(); } };
+  };
+
+  await T("contextmenu: over the table it is one kind-5 pointer input at its point, prevented, naming the data row; over the Image it is sent and left to the browser", async () => {
+    const r = await ctxRig();
+    try {
+      const ev = r.ctxMenu(40, 485); // row 1 (y 472..499)
+      assert.deepEqual(r.sent.map((c) => c.slice(0, 3)), [[POINTER_KIND.CONTEXT, 40, 485]]);
+      assert.equal(ev.defaultPrevented, true, "a control took it: the browser's menu is not shown");
+      assert.deepEqual([r.m.app.focusRect().y, counters(r.m.app).ctx, counters(r.m.app).ctxRow], [408, 1, 1], "the table took focus and the hook ran once for record 1");
+      const hdr = r.ctxMenu(40, 420); // the header: a request with no row
+      assert.equal(hdr.defaultPrevented, true);
+      assert.deepEqual([counters(r.m.app).ctx, counters(r.m.app).ctxRow], [2, -1]);
+      const img = r.ctxMenu(160, 160);
+      assert.equal(r.sent.length, 3, "the page still sends it");
+      assert.equal(img.defaultPrevented, false, "no control wants one here: the browser's menu stays");
+      assert.equal(counters(r.m.app).ctx, 2);
+    } finally { r.done(); }
+  });
+
+  await T("contextmenu: the secondary button alone makes no request (the router does not synthesize in a browser)", async () => {
+    const r = await ctxRig();
+    try {
+      const at = { ...r.mods, clientX: 40, clientY: 485, pointerId: 1, isPrimary: true };
+      r.m.canvas.fire("pointerdown", { ...at, button: 2, buttons: 2 });
+      r.m.canvas.fire("pointerup", { ...at, button: 2, buttons: 0 });
+      assert.equal(counters(r.m.app).ctx, 0, "down and up on the secondary button asked for nothing");
+      r.ctxMenu(40, 485);
+      assert.equal(counters(r.m.app).ctx, 1, "the page's contextmenu is the one request");
+    } finally { r.done(); }
+  });
+
+  await T("contextmenu: the Menu key and Shift+F10 reach KeySentinel.context once each; the browser's contextmenu that follows (before or after the keyup) is no second request", async () => {
+    const r = await ctxRig();
+    try {
+      r.m.tabTo(6); // input -> Button -> Pause -> Image -> Slider -> ScrollViewer -> the table
+      r.translated.length = 0;
+      assert.equal(r.m.app.focusRect().y, 408, "the table has focus");
+      const down = r.key("keydown", { code: "ContextMenu", key: "ContextMenu" });
+      assert.equal(down.defaultPrevented, true);
+      assert.deepEqual(r.translated, [0xf00e]);
+      assert.deepEqual([counters(r.m.app).ctx, counters(r.m.app).ctxRow], [1, 0], "the cursor's record");
+      // Linux and macOS fire it on keydown, Windows after the keyup: both orders are the same press.
+      assert.equal(r.ctxMenu(0, 0).defaultPrevented, true, "kept from opening the browser's menu");
+      r.key("keyup", { code: "ContextMenu", key: "ContextMenu" });
+      assert.equal(r.ctxMenu(0, 0).defaultPrevented, true);
+      assert.equal(r.sent.length, 0, "no pointer request for a keyboard press");
+      assert.equal(counters(r.m.app).ctx, 1, "exactly one request for the press");
+      // A held key repeats without asking again.
+      r.key("keydown", { code: "ContextMenu", key: "ContextMenu", repeat: true });
+      assert.equal(counters(r.m.app).ctx, 1);
+      // The press is over once its task has: a later right-click is a pointer request.
+      await new Promise((res) => setTimeout(res, 5));
+      r.ctxMenu(40, 485);
+      assert.deepEqual([r.sent.length, counters(r.m.app).ctx, counters(r.m.app).ctxRow], [1, 2, 1]);
+      // Shift+F10 is the same key (the right-click's menu is open and owns the keyboard: Escape closes it); plain F10 is not.
+      r.key("keydown", { code: "Escape", key: "Escape" });
+      r.key("keyup", { code: "Escape", key: "Escape" });
+      const f10 = r.key("keydown", { code: "F10", key: "F10", shiftKey: true });
+      assert.equal(f10.defaultPrevented, true);
+      assert.equal(counters(r.m.app).ctx, 3);
+      r.key("keyup", { code: "F10", key: "F10", shiftKey: true });
+      const plain = r.key("keydown", { code: "F10", key: "F10" });
+      assert.equal(plain.defaultPrevented, false);
+      assert.equal(counters(r.m.app).ctx, 3);
+    } finally { r.done(); }
+  });
+
+  await T("contextmenu: the menu the hook opens answers Enter on \"Copy ID\" with the row's id on the clipboard", async () => {
+    const r = await ctxRig();
+    try {
+      r.m.tabTo(6);
+      r.key("keydown", { code: "ArrowDown", key: "ArrowDown" });
+      r.key("keyup", { code: "ArrowDown", key: "ArrowDown" });
+      r.key("keydown", { code: "ContextMenu", key: "ContextMenu" });
+      r.key("keyup", { code: "ContextMenu", key: "ContextMenu" });
+      assert.equal(counters(r.m.app).ctxRow, 1);
+      r.m.dom.step(1032);
+      r.key("keydown", { code: "Enter", key: "Enter" });
+      assert.deepEqual(r.clip, ["B-202"]);
+    } finally { r.done(); }
+  });
+
   await T("no error was logged through the page's log import", async () => {
     const h = await boot(tag);
     h.app.resize(320, 240, 1000);
@@ -1214,9 +1313,9 @@ await test("mirror diff: a click is act(toggle) when the node offers it, else in
 });
 
 await test("ABI refusal: a module reporting version+1 is rejected; version itself is accepted", async () => {
-  assert.equal(ABI_VERSION, 5);
-  await assert.rejects(instantiate(stubModule(ABI_VERSION - 1)), /ABI version 4/, "a version-4 module (no clipboard import) is refused");
-  await assert.rejects(instantiate(stubModule(ABI_VERSION + 1)), /ABI version 6/);
+  assert.equal(ABI_VERSION, 6);
+  await assert.rejects(instantiate(stubModule(ABI_VERSION - 1)), /ABI version 5/, "a version-5 module (no context kind) is refused");
+  await assert.rejects(instantiate(stubModule(ABI_VERSION + 1)), /ABI version 7/);
   const ok = await instantiate(stubModule(ABI_VERSION));
   assert.ok(ok, "the matching version loads");
 });
