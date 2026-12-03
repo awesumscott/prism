@@ -158,6 +158,11 @@ pub const TableView = struct {
     win_hi: usize = 0,
     /// The wheel's remainder, in 120ths of a row.
     wheel_acc: pointer.WheelAccum = .{},
+    /// The program's context-request hook (a right-click or the Menu key on the table): `row` is the DATA row
+    /// asked about (null on the header, below the rows, or in an empty table), `x`, `y` a point in the root's
+    /// layout space that `ContextMenu.open` takes as it is, `ctx` is `control.ctx`. The program opens its menu
+    /// from here by pushing it. Unset, the request is not taken and continues outward.
+    on_context: ?*const fn (*Control, row: ?DataRow, x: u16, y: u16, ctx: ?*anyopaque) void = null,
 
     // `paints_subtree = true`: the native paintFn draws the WHOLE grid itself — header, every data row,
     // the selection highlight, and each control-column cell button (via the embedded Button's own paint).
@@ -184,7 +189,7 @@ pub const TableView = struct {
     pub fn init(alloc: std.mem.Allocator, columns: []const Column, rows: []const []const []const u8) !TableView {
         const built = try buildRows(alloc, columns, rows);
         var self = TableView{
-            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey, .on_wheel = onWheel },
+            .control = .{ .vtable = &vtable, .role = .list, .on_key = onKey, .on_wheel = onWheel, .on_context_request = onContextRequest },
             .columns = columns,
             .rows = rows,
             .alloc = alloc,
@@ -485,6 +490,58 @@ pub const TableView = struct {
         self.layoutRows(self.control.rect);
         self.control.invalidate(.visual);
         return true;
+    }
+
+    /// The ONE model step of a context request, for every projection: a right-clicked row is selected (as the OS
+    /// ListView selects it), then the program's hook gets the record shown there. `row` null leaves the cursor
+    /// alone and reports a null row. False, with nothing done, when no hook is set, so the request continues
+    /// outward and the platform keeps its default.
+    pub fn requestContext(self: *TableView, row: ?DisplayRow, x: u16, y: u16) bool {
+        const hook = self.on_context orelse return false;
+        var data: ?DataRow = null;
+        if (row) |d| if (d.index() < self.rows.len) {
+            if (d.index() != self.row_cursor.index()) self.moveRow(d);
+            data = self.sortedRow(d);
+        };
+        hook(&self.control, data, x, y, self.control.ctx);
+        return true;
+    }
+
+    /// The cell and pixel faces' `on_context_request`: a pointer request resolves the `RowItem` at or above
+    /// `hit` (the header and the blank area below the rows hit the table itself: a null row); the keyboard
+    /// asks about the cursor row, scrolled into view, anchored at the bottom-left of its shown rect.
+    fn onContextRequest(c: *Control, req: core.ContextRequest) bool {
+        const self: *TableView = @fieldParentPtr("control", c);
+        if (self.on_context == null) return false;
+        if (req.source == .keyboard) {
+            if (self.rows.len == 0) return self.requestContext(null, req.x, req.y);
+            self.scrollToCursor();
+            const ri = self.sortedRow(self.row_cursor);
+            if (core.shownRect(&self.items[ri.index()].control)) |r| {
+                const sat = std.math.maxInt(u16);
+                return self.requestContext(self.row_cursor, @intCast(@min(@as(i32, r.x), sat)), @intCast(@min(@as(i32, r.y) + r.h, sat)));
+            }
+            return self.requestContext(self.row_cursor, req.x, req.y);
+        }
+        var n: ?*Control = req.hit;
+        while (n) |k| : (n = k.parent) {
+            if (k == &self.control) break;
+            if (k.vtable != &RowItem.vtable) continue;
+            const item: *RowItem = @fieldParentPtr("control", k);
+            const base = @intFromPtr(self.items.ptr);
+            const at = @intFromPtr(item);
+            if (at < base or at >= base + self.items.len * @sizeOf(RowItem)) break;
+            return self.requestContext(self.displayRow(.at((at - base) / @sizeOf(RowItem))), req.x, req.y);
+        }
+        return self.requestContext(null, req.x, req.y);
+    }
+
+    /// The inverse of `sortedRow`: where the record `d` is shown.
+    fn displayRow(self: *const TableView, d: DataRow) DisplayRow {
+        if (self.perm) |p| {
+            for (p, 0..) |v, i| if (v == d) return .at(i);
+        }
+        return .at(d.index());
     }
 
     fn onKey(c: *Control, key: u21) bool {
@@ -2312,4 +2369,111 @@ test "TableView: a sort after scrolling leaves no stale rect on the rows the old
     try testing.expect(tbl.control.on_wheel.?(&tbl.control, .{ .dy = 360 }));
     try testing.expect(tbl.control.on_wheel.?(&tbl.control, .{ .dy = -360 }));
     try testing.expectEqual(@as(?*Control, &tbl.items[17].control), hit_test.hitTest(&tbl.control, 1, 3));
+}
+
+// ── context requests (01M8XMBKE) ────────────────────────────────────────────────────────────────
+const overlay_mod = @import("../render/overlay.zig");
+const FocusRing = @import("../input/focus.zig").FocusRing;
+
+var ctx_calls: u32 = 0;
+var ctx_row: ?DataRow = null;
+var ctx_x: u16 = 0;
+var ctx_y: u16 = 0;
+var ctx_tag: ?*anyopaque = null;
+fn ctxRecord(_: *Control, row: ?DataRow, x: u16, y: u16, tag: ?*anyopaque) void {
+    ctx_calls += 1;
+    ctx_row = row;
+    ctx_x = x;
+    ctx_y = y;
+    ctx_tag = tag;
+}
+
+const ctx_rows = [_][]const []const u8{ &.{"a"}, &.{"b"}, &.{"c"}, &.{"d"} };
+const ctx_cols = [_]Column{.{ .title = "Name", .width = 6 }};
+
+/// A right-click on display row 2 of a descending sort (data row 1), the header, below the rows, then the
+/// Menu key: the same proof in the cell look and the pixel look (the caller's coordinates are cells or pixels).
+fn contextProof(tbl: *TableView, final: Rect, x: i32, header_y: i32, row2_y: i32, below_y: i32, kb_x: u16, kb_y: u16) !void {
+    ctx_calls = 0;
+    var tag: u8 = 0;
+    tbl.control.ctx = &tag;
+    tbl.on_context = ctxRecord;
+    tbl.clickHeader(0);
+    tbl.clickHeader(0); // descending: display d, c, b, a
+    try testing.expectEqual(DataRow.at(1), tbl.sortedRow(.at(2)));
+    tbl.control.arrange(final); // the sort cleared the window; the next layout re-places the rows
+    var r = pointer.PointerRouter{ .synth_context = false };
+    const sc = pointer.Scene{ .root = &tbl.control };
+
+    const hit = r.input(sc, .{ .context = .{ .x = x, .y = row2_y } });
+    try testing.expect(hit.consumed);
+    try testing.expectEqual(@as(u32, 1), ctx_calls);
+    try testing.expectEqual(@as(?DataRow, DataRow.at(1)), ctx_row); // the record, not display index 2
+    try testing.expectEqual(DisplayRow.at(2), tbl.row_cursor); // the right-clicked row is selected
+    try testing.expectEqual(@as(u16, @intCast(x)), ctx_x);
+    try testing.expectEqual(@as(u16, @intCast(row2_y)), ctx_y);
+    try testing.expect(ctx_tag == @as(?*anyopaque, &tag));
+
+    // The header and the blank area below the rows: a null row, the cursor unmoved.
+    try testing.expect(r.input(sc, .{ .context = .{ .x = x, .y = header_y } }).consumed);
+    try testing.expectEqual(@as(u32, 2), ctx_calls);
+    try testing.expectEqual(@as(?DataRow, null), ctx_row);
+    try testing.expectEqual(DisplayRow.at(2), tbl.row_cursor);
+    try testing.expect(r.input(sc, .{ .context = .{ .x = x, .y = below_y } }).consumed);
+    try testing.expectEqual(@as(?DataRow, null), ctx_row);
+    try testing.expectEqual(DisplayRow.at(2), tbl.row_cursor);
+
+    // The Menu key: the cursor's record at that row's shown bottom-left.
+    tbl.moveRow(.at(1));
+    var members = [_]*Control{&tbl.control};
+    var ring = FocusRing.init(&members);
+    try testing.expectEqual(overlay_mod.LoopKey.handled, overlay_mod.routeLoopKey(null, null, &ring, KS.context, false));
+    try testing.expectEqual(@as(u32, 4), ctx_calls);
+    try testing.expectEqual(@as(?DataRow, DataRow.at(2)), ctx_row);
+    try testing.expectEqual(kb_x, ctx_x);
+    try testing.expectEqual(kb_y, ctx_y);
+
+    // No hook: not taken, the request continues outward, the cursor stays.
+    tbl.on_context = null;
+    tbl.moveRow(.at(0));
+    try testing.expect(!r.input(sc, .{ .context = .{ .x = x, .y = row2_y } }).consumed);
+    try testing.expect(!tbl.control.on_context_request.?(&tbl.control, .{ .x = 0, .y = 0, .source = .keyboard }));
+    try testing.expectEqual(DisplayRow.at(0), tbl.row_cursor);
+    try testing.expectEqual(@as(u32, 4), ctx_calls);
+}
+
+test "TableView context request, cell look: a right-click reports the data row under a sort and selects it; header null; the Menu key anchors on the cursor row" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tbl = try TableView.init(arena.allocator(), &ctx_cols, &ctx_rows);
+    _ = tbl.control.measure(.{ .w = 10, .h = 8 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 8 });
+    // header y 0, display rows at y 1..4, blank at 6; display row 1 shows at y 2, so its bottom-left is (0, 3).
+    try contextProof(&tbl, .{ .x = 0, .y = 0, .w = 10, .h = 8 }, 2, 0, 3, 6, 0, 3);
+}
+
+test "TableView context request, pixel look: the same proof at the native pixel rows" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tbl = try TableView.init(arena.allocator(), &ctx_cols, &ctx_rows);
+    _ = tbl.control.measure(.{ .w = 100, .h = 140 }, nativeCtx());
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 100, .h = 140 });
+    try testing.expectEqual(@as(u16, 20), tbl.nat_row_h);
+    // pad 6: header band y 6..26, display row n at 26 + 20n; the blank below the 4 rows starts at 106.
+    // Display row 1 shows at y 46..66, so its bottom-left is (0, 66).
+    try contextProof(&tbl, .{ .x = 0, .y = 0, .w = 100, .h = 140 }, 10, 10, 70, 120, 0, 66);
+}
+
+test "TableView context request: a Menu key on a wheeled-away cursor scrolls it into view first" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tbl = try TableView.init(arena.allocator(), &ctx_cols, &ctx_rows);
+    _ = tbl.control.measure(.{ .w = 10, .h = 3 }, core.layout.cell);
+    tbl.control.arrange(.{ .x = 0, .y = 0, .w = 10, .h = 3 }); // header + 2 rows
+    tbl.on_context = ctxRecord;
+    try testing.expect(tbl.control.on_wheel.?(&tbl.control, .{ .dy = 240 }));
+    try testing.expectEqual(DisplayRow.at(2), tbl.scroll_top); // cursor 0 is off screen
+    try testing.expect(tbl.control.on_context_request.?(&tbl.control, .{ .x = 0, .y = 3, .source = .keyboard }));
+    try testing.expectEqual(DisplayRow.at(0), tbl.scroll_top);
+    try testing.expectEqual(@as(u16, 2), ctx_y); // row 0 shows at y 1, its bottom edge is 2
 }
