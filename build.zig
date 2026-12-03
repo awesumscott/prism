@@ -388,6 +388,15 @@ pub fn build(b: *std.Build) !void {
     });
     const win32_coords_unit = b.addTest(.{ .root_module = win32_coords_mod, .filters = test_filters });
     test_step.dependOn(testRun(b, win32_coords_unit, test_rerun));
+    // Where a native tab control's page sits inside its frame, agreeing with TabControl's arrange (01M8X8EN3).
+    const win32_tabpage_mod = b.createModule(.{
+        .root_source_file = b.path("src/backends/win32_tabpage.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "prism", .module = prism }},
+    });
+    const win32_tabpage_unit = b.addTest(.{ .root_module = win32_tabpage_mod, .filters = test_filters });
+    test_step.dependOn(testRun(b, win32_tabpage_unit, test_rerun));
     // UTF-8 -> UTF-16 for the W APIs, sized before any write (01M8SDAEJ). Pure; same extraction reason.
     const win32_wide_mod = b.createModule(.{
         .root_source_file = b.path("src/backends/win32_wide.zig"),

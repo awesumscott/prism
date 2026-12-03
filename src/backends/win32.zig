@@ -29,6 +29,7 @@ const win32_statusbar = @import("win32_statusbar.zig");
 // The native projection's coordinate spaces (host px / island px / island cells) and the click and
 // owner-draw island layout math, typed per space (same extraction reason).
 const coords = @import("win32_coords.zig");
+const tab_page = @import("win32_tabpage.zig");
 const wide_mod = @import("win32_wide.zig");
 const keys = @import("win32_keys.zig"); // WM_KEYDOWN/UP -> `Key` edges: the platform-free half
 const ptr = @import("win32_pointer.zig"); // mouse messages -> `PointerInput`, the capture decision: the platform-free half
@@ -3789,12 +3790,13 @@ pub const Window = struct {
     /// `realize_tab_page = i`). After this, `onTabSelChange` shows/hides page widget groups instead of destroy+recreate.
     ///
     /// The body rect derives from the TabControl's arranged `c.rect` with `arrangeFn`'s geometry (`strip_h` rows for the
-    /// tab bar, `frame_pad` inset), without touching `selected`. `tc.strip_h` is `line_height + control_pad`
+    /// tab bar, `frame_pad` + `page_pad` inset, via `win32_tabpage.pageRect`), without touching `selected`. `tc.strip_h` is `line_height + control_pad`
     /// (tab_control.zig's `measureFn`): prism's OWN estimate of the real SysTabControl32 strip height, used only to size
     /// page HWNDs beneath the native strip (which Windows draws; `paintFn`'s bevel simulation never runs for a `.tab`).
     /// A bare `line_height` under-estimates the strip, and `control_pad` is the same Win9x chrome budget every bevel
-    /// control here adds. A live `TCM_ADJUSTRECT` query would be exact but make this the one control sized by query
-    /// rather than static `PixelMetrics` literals.
+    /// control here adds. `frame_pad` is the static stand-in for the `TCM_ADJUSTRECT` display-rect inset (a live query would be exact but
+    /// make this the one control sized by query rather than static `PixelMetrics` literals); `page_pad` is the theme's
+    /// breathing room inside it.
     fn realizeTabPages(self: *Window, c: *prism.Control) void {
         const tc: *prism.TabControl = @fieldParentPtr("control", c);
         const n = tc.pages.len;
@@ -3803,13 +3805,7 @@ pub const Window = struct {
         // spec.selected (filled by widgetFn which calls the internal selectedIndex including sig path).
         const sel = if (c.vtable.widget) |wfn| wfn(c).selected else 0;
         const r = c.rect;
-        const reserve_h = tc.strip_h +| tc.frame_pad;
-        const page_rect = prism.Rect{
-            .x = r.x,
-            .y = r.y +| tc.strip_h,
-            .w = if (r.w > tc.frame_pad) r.w - tc.frame_pad else 0,
-            .h = if (r.h > reserve_h) r.h - reserve_h else 0,
-        };
+        const page_rect = tab_page.pageRect(r, tc.strip_h, tc.frame_pad, tc.page_pad);
         const page_avail = prism.Size{ .w = page_rect.w, .h = page_rect.h };
         const lx = layoutPx(&self.measure_ctx, &self.pixel_metrics);
         // Realize every page, tagging entries with their page index.
