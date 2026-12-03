@@ -10,6 +10,10 @@ the Enix repository's `CHANGELOG.md` — and cross-noted here as entry (16).
 
 ## 2026-12-03
 
+- **win32 gallery Cntnrs page showed the Lists page through its GroupBox (`01M8XYSE8`).** Not overlapping rects: a group
+  box paints only frame and caption and the parent clips its rect, so the previous page's list rows stayed on screen
+  inside it. `onTabSelChange` now hides the old page and repaints the tab body before showing the new one; win32-drive
+  asserts each group box's inside corner is the tab body colour (red before, 156 pass after).
 - **Arrows 4/8 (`01M8Y1HC4`).** A scripted `pumpInput` test: `ESC [ B` on a focused List selects the next row and
   focus stays; the `raw_arrows` plumbing and its Button case landed with 5/8.
 - **Arrows 3/8 (`01M8Y1HC3`).** `PixelSession.Config.arrows_to_control` and its `web_core`/`desktop_core` setters

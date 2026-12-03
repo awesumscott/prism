@@ -594,6 +594,29 @@ fn checkPageLayout(tag: []const u8, page: []const u8, kids: []const Child, shot:
     const sh = shot orelse return;
     var org: POINT = .{ .x = 0, .y = 0 };
     _ = ClientToScreen(win, &org);
+    // A group box paints only its frame and caption; its interior shows whatever is already on screen. A page switch must leave
+    // the tab body there, not the pixels of the page that was hiding (01M8XYSE8): every group box's inside corner is the body colour.
+    var body: ?[3]u8 = null;
+    for (kids) |k| {
+        if (!isClass(k, "SysTabControl32")) continue;
+        const px = sh.at(org.x - sh.left + k.l + 10, org.y - sh.top + k.b - 10) orelse break;
+        body = px;
+    }
+    if (body) |want| {
+        var boxes: usize = 0;
+        var stale: usize = 0;
+        for (kids) |k| {
+            if (!k.top_level or !isClass(k, "Button") or k.b - k.t < 60 or k.r - k.l < 400) continue; // a group box, not a push button
+            boxes += 1;
+            const px = sh.at(org.x - sh.left + k.l + 4, org.y - sh.top + k.b - 4) orelse continue;
+            const d = @abs(@as(i32, px[0]) - want[0]) + @abs(@as(i32, px[1]) - want[1]) + @abs(@as(i32, px[2]) - want[2]);
+            if (d > 12) {
+                stale += 1;
+                out("     group box ({d},{d})-({d},{d}) corner is {d},{d},{d}, the tab body is {d},{d},{d}\n", .{ k.l, k.t, k.r, k.b, px[0], px[1], px[2], want[0], want[1], want[2] });
+            }
+        }
+        if (boxes > 0) check(stale == 0, "{s}: page '{s}': {d} of {d} group boxes show another page's pixels inside", .{ tag, page, stale, boxes });
+    }
     // The scene pages (Text, Values, Cntnrs ...) carry cell composites that are black by design; the rules live on Basic and the Win32 pages.
     if (!std.mem.eql(u8, page, "Basic") and !std.mem.startsWith(u8, page, "W32 ")) return;
     var rules: usize = 0;
