@@ -6596,6 +6596,53 @@ test "the Menu key (VK_APPS) makes exactly ONE context request in the pixel wind
     try testing.expectEqual(@as(u32, 1), g_menu_key_hook_calls);
 }
 
+const VIslandRowRect = struct {
+    var tv: *prism.TableView = undefined;
+    var out: ?prism.Rect = null;
+    fn read(_: void) void {
+        out = prism.shownRect(&tv.items[tv.sortedRow(tv.row_cursor).index()].control);
+    }
+};
+
+test "the Menu key on a TableView inside an owner-draw island: the request names the cursor row at its bottom-left in island cells" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tv = try prism.TableView.init(arena.allocator(), &verify_ctx_cols, &verify_ctx_rows);
+    tv.on_context = verifyOnContext;
+    var card = prism.Card.init("rows", &tv.control);
+    var header = prism.TextBlock.init("a header row that pushes the card's slot away from the origin");
+    var kids = [_]*prism.Control{ &header.control, &card.control };
+    var stack = prism.StackPanel.init(&kids);
+    var w = try Window.open("verify island menu key", 500, 400);
+    defer {
+        w.close();
+        w.deinit();
+    }
+    try w.present(&stack.control);
+    const isl = vOwnerDraw(&w) orelse return error.NoIsland;
+    try testing.expect(isl.control == &card.control); // the table is inside the island, not a ListView of its own
+    const ring_items = [_]*prism.Control{&tv.control};
+    var ring = prism.FocusRing.init(&ring_items);
+    w.setFocusRing(&ring);
+    tv.setRowCursor(.at(2));
+    w.sync();
+
+    g_ctx_calls = 0;
+    g_ctx_row = null;
+    // The OS's message for the Menu key, begun at the island's HWND.
+    _ = SendMessageW(w.hwnd, ctxreq.WM_CONTEXTMENU, @intFromPtr(isl.hwnd), -1);
+    // Where the cursor row sits in the island's own cells (what an overlay anchored on the table, `placeEntry`, reads), taken AFTER
+    // the request: entering the scope settles the subtree in cells, which would hide a request read in host pixels.
+    VIslandRowRect.tv = &tv;
+    VIslandRowRect.out = null;
+    coords.inIslandScope(&card.control, odFontFor(w.dpi), {}, VIslandRowRect.read);
+    const row_rect = VIslandRowRect.out orelse return error.RowNotShown;
+    try testing.expectEqual(@as(u32, 1), g_ctx_calls);
+    try testing.expectEqual(@as(?prism.DataRow, .at(2)), g_ctx_row);
+    try testing.expectEqual(@as(u16, @intCast(row_rect.x)), g_ctx_x);
+    try testing.expectEqual(@as(u16, @intCast(row_rect.y + row_rect.h)), g_ctx_y);
+}
+
 // ── in-process checklist (01M8XMD25): the real-Windows items of 01M8QEP4K that need no pointer and no foreground ──
 // An interop-launched exe never gets the foreground, so nothing below sends input: every drive is a sent or posted message
 // from the test thread, or from a helper thread for the OS menu's modal loop, and every observation is a message, a window

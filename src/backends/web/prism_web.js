@@ -519,8 +519,12 @@ export function createMirror(env) {
   let sx = 1;
   let sy = 1;
   let placed = "";
-  let focused = null; // the entry of the ring member the module says holds focus
+  let focused = null; // the entry of the node the module says holds focus
   let textNode = null; // the focused node that takes text, if any
+  // Whether `focused`/`textNode` came from a ring member. A ring member outranks any other focused node: a TableView's
+  // cursor cell carries `focused` whether or not the table holds focus. A node off the ring holds focus only when no
+  // ring member does (a menu row: with a menu open the keyboard is the overlay's and the ring's focus is not emitted).
+  let focusFromRing = false;
   const me = { root, syncing: false };
 
   const entryOf = (el) => {
@@ -548,7 +552,7 @@ export function createMirror(env) {
     const key = `${s.left}|${s.top}|${s.width}|${s.height}`;
     if (en.css !== key) {
       en.css = key;
-      Object.assign(en.el.style, s);
+      Object.assign(en.box.style, s);
     }
     return empty ? origin : { x: rect.x, y: rect.y };
   };
@@ -632,7 +636,10 @@ export function createMirror(env) {
     const items = [];
     for (const n of nodes) {
       const spec = domSpec(n, parentRole);
-      const sig = `${spec.tag}|${spec.role}|${spec.range}`;
+      // A row owns cells only (ARIA): any other child of a row (a control column's button) sits in a gridcell
+      // wrapper that carries the box, so the element keeps its own role, name and focus.
+      const cell = parentRole === "row" && spec.role !== "gridcell";
+      const sig = `${cell ? "cell|" : ""}${spec.tag}|${spec.role}|${spec.range}`; // ends in the range flag (the input and click listeners read it)
       let en = entries.get(n.key);
       let old = null;
       if (en && en.sig !== sig) { old = en; en = null; } // a role change is the one case that replaces an element
@@ -640,29 +647,43 @@ export function createMirror(env) {
         const el = document.createElement(spec.tag);
         Object.assign(el.style, STYLE_BASE);
         if (spec.range) el.style.opacity = "0.01";
-        en = { el, sig, node: n, attrs: {}, text: "", css: "", rangeValue: 0 };
+        let box = el; // what the parent holds and the rect is written to
+        if (cell) {
+          box = document.createElement("div");
+          Object.assign(box.style, STYLE_BASE);
+          box.setAttribute("role", "gridcell");
+          Object.assign(el.style, { left: "0px", top: "0px", width: "100%", height: "100%" });
+          box.appendChild(el);
+        }
+        en = { el, box, sig, node: n, attrs: {}, text: "", css: "", rangeValue: 0 };
         entries.set(n.key, en);
         byEl.set(el, en);
+        if (cell) byEl.set(box, en);
       }
       seen.add(n.key);
       items.push({ en, n, spec, old });
     }
     // What is no longer a child goes; what stays out of order moves; the longest run already in order stays.
-    const want = new Set(items.map((it) => it.en.el));
+    const want = new Set(items.map((it) => it.en.box));
     for (const c of [...parentEl.children]) if (!want.has(c)) c.remove();
     const at = new Map([...parentEl.children].map((c, i) => [c, i]));
-    const keep = stable(items.map((it) => (at.has(it.en.el) ? at.get(it.en.el) : -1)));
+    const keep = stable(items.map((it) => (at.has(it.en.box) ? at.get(it.en.box) : -1)));
     let ref = null;
     for (let i = items.length - 1; i >= 0; i -= 1) {
-      const el = items[i].en.el;
+      const el = items[i].en.box;
       if (!keep.has(i)) parentEl.insertBefore(el, ref);
       ref = el;
     }
     for (const { en, n, spec, old } of items) {
-      if (old) { old.el.remove(); byEl.delete(old.el); }
+      if (old) { old.box.remove(); byEl.delete(old.el); byEl.delete(old.box); }
       en.node = n;
       const org = write(en, n, spec, origin);
-      if (n.state.focused && !n.tomb) {
+      if (n.state.focused && !n.tomb && (n.ring || !focusFromRing)) {
+        if (n.ring && !focusFromRing) {
+          focusFromRing = true;
+          focused = null;
+          textNode = null;
+        }
         if (n.text) textNode = n;
         else focused = en;
       }
@@ -682,12 +703,14 @@ export function createMirror(env) {
       seen.clear();
       focused = null;
       textNode = null;
+      focusFromRing = false;
       place(root, m.roots, null, { x: 0, y: 0 });
       for (const [k, en] of entries) {
         if (seen.has(k)) continue;
         entries.delete(k);
         byEl.delete(en.el);
-        if (en.el.parentNode) en.el.remove();
+        byEl.delete(en.box);
+        if (en.box.parentNode) en.box.remove();
       }
       // A moved or replaced element loses focus in a browser: put it back where it was.
       const now = activeKey !== null ? entries.get(activeKey) : null;

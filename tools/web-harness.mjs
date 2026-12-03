@@ -1359,6 +1359,61 @@ await test("mirror diff: a click is act(toggle) when the node offers it, else in
   } finally { r.restore(); }
 });
 
+await test("mirror diff: a button cell of a grid row sits in a gridcell (a row owns cells only); it keeps its key, its click and its focus", async () => {
+  const r = diffRig();
+  try {
+    const grid = (name, focused) => [r.node(1, "list", "t", [
+      r.node(2, "listitem", "row 1", [
+        r.node(3, "field", "", [], { kind: "edit", value: "alpha" }),
+        r.node(4, "button", name, [], { verbs: 1 << VERB.INVOKE, rect: { x: 10, y: 0, w: 10, h: 5 }, state: { focused, disabled: false, checked: false, selected: false } }),
+      ]),
+    ], { kind: "table", ring: true })];
+    r.show(grid("Open", false));
+    const row = r.mirror.root.children[0].children[0];
+    assert.equal(row.attrs.role, "row");
+    assert.deepEqual(row.children.map((c) => c.attrs.role), ["gridcell", "gridcell"], "every child of a row is a cell");
+    const cell = row.children[1];
+    assert.equal(cell.children.length, 1);
+    const btn = cell.children[0];
+    assert.equal(btn.attrs.role, "button");
+    assert.equal(btn.attrs["aria-label"], "Open");
+    assert.equal(cell.style.left, "10px", "the cell carries the box");
+    btn.fire("click");
+    cell.fire("click");
+    assert.deepEqual(r.acts, [[4, VERB.INVOKE, 1], [4, VERB.INVOKE, 1]], "a click on the button or its cell invokes the node");
+    r.show(grid("Run", true));
+    assert.equal(row.children[1], cell, "the same cell element across syncs");
+    assert.equal(cell.children[0], btn, "the same button element");
+    assert.equal(btn.attrs["aria-label"], "Run");
+    assert.equal(r.mirror.focusTarget(), btn, "focus lands on the button, not its cell");
+    r.show([r.node(1, "list", "t", [r.node(2, "listitem", "row 1", [])], { kind: "table", ring: true })]);
+    assert.equal(cell.parentNode, null, "a vanished button takes its cell with it");
+  } finally { r.restore(); }
+});
+
+await test("mirror diff: DOM focus goes to the focused ring member over a later focused cell; with no ring member focused, a focused menu row takes it", async () => {
+  const r = diffRig();
+  try {
+    const focusedState = { focused: true, disabled: false, checked: false, selected: false };
+    // A TableView's cursor cell (a control-column button) carries `focused` whether or not the table holds focus.
+    const cell = r.node(12, "button", "Open", [], { state: focusedState });
+    r.show([r.node(1, "group", "g", [
+      r.node(2, "button", "Save", [], { ring: true, state: focusedState }),
+      r.node(10, "field", "", [r.node(11, "listitem", "row", [cell])], { kind: "table", ring: true }),
+    ])]);
+    const save = r.mirror.root.children[0].children[0];
+    assert.equal(r.mirror.focusTarget(), save, "the ring's focused member, not the table's cursor cell after it");
+    // A menu open: the keyboard belongs to the overlay, so only its row is focused (no ring member in it).
+    r.show([
+      r.node(1, "group", "g", [r.node(2, "button", "Save", [], { ring: true })]),
+      r.node(20, "group", "", [r.node(21, "menuitem", "Copy ID", [], { state: focusedState })], { layer: true }),
+    ]);
+    const row = r.mirror.root.children[1].children[0];
+    assert.equal(r.mirror.focusTarget(), row, "a focused menu row takes DOM focus");
+    assert.equal(row.attrs.tabindex, "-1");
+  } finally { r.restore(); }
+});
+
 await test("ABI refusal: a module reporting version+1 is rejected; version itself is accepted", async () => {
   assert.equal(ABI_VERSION, 6);
   await assert.rejects(instantiate(stubModule(ABI_VERSION - 1)), /ABI version 5/, "a version-5 module (no context kind) is refused");

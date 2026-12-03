@@ -144,6 +144,7 @@ DOM focus follows it.**
 | `listitem` | by its parent: `option`, `treeitem`, `row` (a `grid`'s) or `listitem`, with `aria-selected` where the role takes it |
 | `menuitem` | `menuitem` under a `menu`, else `button` |
 | a `field` of kind `edit` in a `row` | `gridcell`, named by the column, its text the cell's value (a table cell is read-only; ARIA wants a cell inside a row) |
+| any other child of a `row` (a control column's `button`) | its own element inside a `gridcell` wrapper that carries the box; the element keeps its role, name, click and focus |
 | `disabled`, `checked`, `selected` | `aria-disabled`, `aria-checked`, `aria-selected` |
 | typed value | `aria-valuetext` (a date as ISO 8601, an index as "n of m" with its label) |
 
@@ -328,7 +329,8 @@ through `activate_at` (a TreeView row) offers no verb, so a reader operates it b
   element's default action, a DOM `click`, with no pointer), so Flutter's pointer-taking elements are not needed for
   Windows UIA clients. Known mismatch, printed and not failed: `SelectionItemPattern.Select` on an unselected row
   also arrives as a `click` on the row element, and a table row offers no verb, so the module's selection does not
-  move (`activate_at` only; see "Not designed here"). Sabotage: skip `act` in the click listener, a range max of 100,
+  move (`activate_at` only; see "Not designed here"). Sabotage planned and NOT yet run (the Windows session was locked
+  for every attempt, so no assertion here has been seen red): skip `act` in the click listener, a range max of 100,
   End and Home dropped, the table left a `table`, `aria-selected` dropped, the status text emptied, a row left a
   `listitem`. The client passes `--force-renderer-accessibility`: launched through interop it did not reliably count
   as an assistive technology to Chromium. A locked Windows session hides the page and Edge exposes no web tree, so the

@@ -11,7 +11,7 @@
 //!
 //! Each comma-separated HEX chunk is written `--in-gap-ms` after the previous one (the first after `--in-delay-ms`),
 //! so a lone ESC can be told from the start of an escape sequence. Exit code: the child's, or 124 on timeout (the
-//! child is killed), or 125 when the runner itself failed. The child is also in a kill-on-close job object, so a
+//! child is killed), or 125 when the runner itself failed. The child starts suspended inside a kill-on-close job object, so a
 //! crashed runner leaves nothing behind.
 
 const std = @import("std");
@@ -61,6 +61,7 @@ const JOBOBJECT_EXTENDED_LIMIT_INFORMATION = extern struct {
 
 const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x00020016;
 const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x00080000;
+const CREATE_SUSPENDED: u32 = 0x00000004;
 const WAIT_OBJECT_0: u32 = 0;
 const STILL_ACTIVE: u32 = 259;
 
@@ -71,6 +72,7 @@ extern "kernel32" fn InitializeProcThreadAttributeList(?*anyopaque, u32, u32, *u
 extern "kernel32" fn UpdateProcThreadAttribute(*anyopaque, u32, usize, *anyopaque, usize, ?*anyopaque, ?*usize) callconv(.winapi) BOOL;
 extern "kernel32" fn CreateProcessW(?[*:0]const u16, ?[*:0]u16, ?*anyopaque, ?*anyopaque, BOOL, u32, ?*anyopaque, ?[*:0]const u16, *STARTUPINFOEXW, *PROCESS_INFORMATION) callconv(.winapi) BOOL;
 extern "kernel32" fn TerminateProcess(HANDLE, u32) callconv(.winapi) BOOL;
+extern "kernel32" fn ResumeThread(HANDLE) callconv(.winapi) u32;
 extern "kernel32" fn WaitForSingleObject(HANDLE, u32) callconv(.winapi) u32;
 extern "kernel32" fn GetExitCodeProcess(HANDLE, *u32) callconv(.winapi) BOOL;
 extern "kernel32" fn CloseHandle(HANDLE) callconv(.winapi) BOOL;
@@ -205,16 +207,19 @@ pub fn main(init: std.process.Init) !void {
     var si = STARTUPINFOEXW{ .lpAttributeList = attr_list };
     var pi = PROCESS_INFORMATION{};
     const cmd_w = try std.unicode.utf8ToUtf16LeAllocZ(alloc, cmd.items);
-    if (CreateProcessW(null, cmd_w.ptr, null, null, 0, EXTENDED_STARTUPINFO_PRESENT, null, null, &si, &pi) == 0) die("CreateProcessW failed for '{s}'", .{cmd.items});
-    _ = CloseHandle(pi.hThread.?);
+    // kill-on-close job: the child and anything it starts die with the runner, however the runner ends. The child is
+    // created suspended and joins the job before its first instruction, so nothing it starts can escape the job.
+    const job = CreateJobObjectW(null, null) orelse die("CreateJobObjectW failed", .{});
+    var info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION{ .limit_flags = 0x2000 }; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if (SetInformationJobObject(job, 9, &info, @sizeOf(@TypeOf(info))) == 0) die("SetInformationJobObject failed", .{}); // JobObjectExtendedLimitInformation
+    if (CreateProcessW(null, cmd_w.ptr, null, null, 0, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, null, null, &si, &pi) == 0) die("CreateProcessW failed for '{s}'", .{cmd.items});
     const proc = pi.hProcess.?;
-
-    // kill-on-close job: the child dies with the runner, however the runner ends
-    if (CreateJobObjectW(null, null)) |job| {
-        var info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION{ .limit_flags = 0x2000 }; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        _ = SetInformationJobObject(job, 9, &info, @sizeOf(@TypeOf(info))); // JobObjectExtendedLimitInformation
-        _ = AssignProcessToJobObject(job, proc);
+    if (AssignProcessToJobObject(job, proc) == 0) {
+        _ = TerminateProcess(proc, 125);
+        die("AssignProcessToJobObject failed", .{});
     }
+    _ = ResumeThread(pi.hThread.?);
+    _ = CloseHandle(pi.hThread.?);
 
     const start = GetTickCount64();
     var next_chunk: usize = 0;
@@ -239,9 +244,24 @@ pub fn main(init: std.process.Init) !void {
     var code: u32 = STILL_ACTIVE;
     _ = GetExitCodeProcess(proc, &code);
 
-    // the host flushes its last frame when the console closes, so close it, then drain until the pipe goes quiet
+    // The host flushes its last frame when the console closes. Before Windows 11 24H2, ClosePseudoConsole waits for the
+    // host to exit, and the host can be blocked writing into a full output pipe: close it on its own thread and keep
+    // draining here until it returns, then until the pipe goes quiet.
     bytes += drain(out_read.?, file);
-    ClosePseudoConsole(pc.?);
+    var closed = std.atomic.Value(bool).init(false);
+    const Closer = struct {
+        fn run(h: HANDLE, done: *std.atomic.Value(bool)) void {
+            ClosePseudoConsole(h);
+            done.store(true, .release);
+        }
+    };
+    if (std.Thread.spawn(.{}, Closer.run, .{ pc.?, &closed })) |t| {
+        while (!closed.load(.acquire)) {
+            bytes += drain(out_read.?, file);
+            Sleep(10);
+        }
+        t.join();
+    } else |_| ClosePseudoConsole(pc.?);
     var quiet: u32 = 0;
     while (quiet < 5) {
         const n = drain(out_read.?, file);
