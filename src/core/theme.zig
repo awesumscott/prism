@@ -233,6 +233,7 @@ pub const PixelMetrics = struct {
     button_pad_v: u16 = 4, // extra vertical padding inside a Button (px)
     checkbox_box_px: u16 = 13, // checkbox/radio indicator square side (px); Win9x literal at 96 dpi
     scrollbar_thick: u16 = 16, // scrollbar track width/height (px); Win9x literal
+    tab_page_pad: u16 = 4, // breathing room (px) between a native tab control's frame and its page content, per side
 
     // ── font reference ─────────────────────────────────────────────────────────────────────────
     font: FontRef = .{},
@@ -265,6 +266,7 @@ pub const PixelMetrics = struct {
         out.button_pad_v = scaleLen(self.button_pad_v, dpi);
         out.checkbox_box_px = scaleLen(self.checkbox_box_px, dpi);
         out.scrollbar_thick = scaleLen(self.scrollbar_thick, dpi);
+        out.tab_page_pad = scaleLen(self.tab_page_pad, dpi);
         out.font.size_px = scaleLen(self.font.size_px, dpi);
         return out;
     }

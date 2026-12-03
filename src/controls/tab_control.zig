@@ -71,10 +71,15 @@ pub const TabControl = struct {
     /// cannot disagree on where the strip ends.
     strip_h: u16 = 1,
     /// Bottom/side inset reserved for a native tab control's FRAME border so the page content sits inside
-    /// the frame, not lapping its bottom edge. Zero in the cell render (no frame); a few px in a pixel
+    /// the frame, not lapping its left/right/bottom edge. Zero in the cell render (no frame); a few px in a pixel
     /// projection. Resolved in measure from the layout context (like `strip_h`); read by `arrangeFn` AND
     /// `paintFn` (both via `pageRect`).
     frame_pad: u16 = 0,
+    /// Breathing room between the native frame and the page content, on all four sides of the page. The
+    /// theme's `PixelMetrics.tab_page_pad` under the same `unit_h > 1` gate as `frame_pad`, else 0, so the
+    /// cell projection (and Enix's native-look one) loses nothing per side. Resolved in measure; read by
+    /// `arrangeFn`, `paintFn` (via `pageRect`) and win32's `realizeTabPages` (`win32_tabpage.pageRect`).
+    page_pad: u16 = 0,
     /// Scratch the descriptor's `items` slice points at — the page titles, repacked from `pages` on each
     /// `widget()` read (the descriptor needs a contiguous `[]const []const u8`; `pages` is a `[]const Page`,
     /// so the titles aren't contiguous). The native backend reads this to `TCM_INSERTITEMW` each tab.
@@ -233,6 +238,7 @@ pub const TabControl = struct {
         // A native tab control draws a frame with a border; reserve a few px at the bottom (+ sides) so the
         // content sits inside it. Zero in the cell render (unit_h == 1 ⇒ no frame).
         self.frame_pad = if (ctx.unit_h > 1) 3 else 0;
+        self.page_pad = if (ctx.unit_h > 1) (if (ctx.pixel) |m| m.tab_page_pad else 0) else 0;
         // GEOMETRY REACH — the control's own MEASURED height (`reserve_h +| page_h` below) grows by
         // `control_pad` (via `strip_h`, above) under ANY pixel context, not just win32: Enix's own
         // native-look projection (`pixel_surface.layoutContextNative`, used by prism_windowed.zig /
@@ -249,9 +255,11 @@ pub const TabControl = struct {
             if (i < MAX_TAB_TITLES) self.tab_spans[i] = span;
             strip_w +|= span;
         }
-        const reserve_h = self.strip_h +| self.frame_pad;
+        const side = self.frame_pad +| self.page_pad; // left, right and bottom
+        const reserve_w = side +| side;
+        const reserve_h = self.strip_h +| self.page_pad +| side;
         const page_avail = Size{
-            .w = if (avail.w > self.frame_pad) avail.w - self.frame_pad else 0,
+            .w = if (avail.w > reserve_w) avail.w - reserve_w else 0,
             .h = if (avail.h > reserve_h) avail.h - reserve_h else 0,
         };
         var page_w: u16 = 0;
@@ -261,7 +269,7 @@ pub const TabControl = struct {
             page_w = d.w;
             page_h = d.h;
         }
-        return .{ .w = @max(strip_w, page_w +| self.frame_pad), .h = reserve_h +| page_h };
+        return .{ .w = @max(strip_w, page_w +| reserve_w), .h = reserve_h +| page_h };
     }
 
     /// Width one tab occupies in the strip: " title " (a space pad on each side), in the ctx unit.
@@ -283,18 +291,21 @@ pub const TabControl = struct {
     /// metrics instead of reading the stored value — two divergent sources of truth for the same rect).
     ///
     /// Everything below the tab strip (`self.strip_h`, set once at measure — never re-derived), inset by
-    /// `self.frame_pad` on the right/bottom. DECISION: `frame_pad` reserves room for a native tab frame's
+    /// `self.frame_pad` + `self.page_pad` on the left/right/bottom (and `page_pad` under the strip). DECISION: `frame_pad` reserves room for a native tab frame's
     /// OWN border/chrome outside prism's own draw output (`frame_pad`'s doc comment: content must not lap
     /// that frame's edge) — not a margin prism's own page panel should paint into. So the panel `paintFn`
     /// fills + bevels is exactly the page CONTENT'S rect, not the full area below the strip; the
     /// `frame_pad` band along the control's true bottom/right edge is left for that external chrome and
     /// is not drawn here in the pixel projection either.
-    fn pageRect(self: *const TabControl, outer: Rect) Rect {
-        const reserve_h = self.strip_h +| self.frame_pad;
+    pub fn pageRect(self: *const TabControl, outer: Rect) Rect {
+        // Mirrored by `win32_tabpage.pageRect` (realizeTabPages); the agreement test lives there.
+        const side = self.frame_pad +| self.page_pad;
+        const reserve_w = side +| side;
+        const reserve_h = self.strip_h +| self.page_pad +| side;
         return .{
-            .x = outer.x,
-            .y = outer.y +| self.strip_h,
-            .w = if (outer.w > self.frame_pad) outer.w - self.frame_pad else 0,
+            .x = outer.x +| side,
+            .y = outer.y +| self.strip_h +| self.page_pad,
+            .w = if (outer.w > reserve_w) outer.w - reserve_w else 0,
             .h = if (outer.h > reserve_h) outer.h - reserve_h else 0,
         };
     }
@@ -823,16 +834,21 @@ test "TabControl native paint: the painted page panel matches arrangeFn's page r
     _ = tc.control.measure(.{ .w = 50, .h = 50 }, nctx);
     try testing.expect(tc.frame_pad != 0); // sanity: the fixture is genuinely non-trivial
     tc.control.arrange(.{ .x = 0, .y = 0, .w = 50, .h = 50 });
-    // strip_h = line_height(8) + control_pad(4) = 12; frame_pad = 3 ⇒ arrangeFn's page rect is
-    // {y: 12, h: 35} (rows [12, 47)) — this IS the arranged-page-rect the task asks to pin.
-    try testing.expectEqual(@as(u16, 12), a.control.rect.y);
-    try testing.expectEqual(@as(u16, 35), a.control.rect.h);
+    // strip_h = line_height(8) + control_pad(4) = 12; frame_pad = 3, page_pad = 4 ⇒ side = 7, so
+    // arrangeFn's page rect is {x: 7, y: 16, w: 36, h: 27} (rows [16, 43)) — the arranged-page-rect to pin.
+    try testing.expectEqual(@as(u16, 7), a.control.rect.x);
+    try testing.expectEqual(@as(u16, 36), a.control.rect.w);
+    try testing.expectEqual(@as(u16, 16), a.control.rect.y);
+    try testing.expectEqual(@as(u16, 27), a.control.rect.h);
     var painter = PixelPainter.init(&ps, .{ .x = 0, .y = 0, .w = 50, .h = 50 });
     tc.control.paint(&painter, tc.control.rect, &native_test_theme);
-    // Positive: the page panel's own bottom bevel edge inks at row 46 — the arranged rect's LAST row
-    // (12 + 35 - 1) — proving paintFn's panel really does stop exactly where arrange's content rect
+    // Positive: the page panel's own bottom bevel edge inks at row 42 — the arranged rect's LAST row
+    // (16 + 27 - 1) — proving paintFn's panel really does stop exactly where arrange's content rect
     // stops (paired with the negative check below, not a negative-only assertion).
-    try testing.expect(ps.get(5, 46) != 0);
+    try testing.expect(ps.get(10, 42) != 0);
+    // …and its left edge inks at column 7, with the frame + pad band to its left (column 5) untouched.
+    try testing.expect(ps.get(7, 25) != 0);
+    try testing.expectEqual(@as(pixel_surface.Rgba, 0), ps.get(5, 25));
     // Negative + revert-sensitive: row 49 (the true bottom edge of the control, one past the
     // frame_pad band) must be UNPAINTED under the fix. The OLD paintFn (`.h = rect.h - strip_h`,
     // frame_pad omitted) painted its bevel's bottom edge exactly here instead — reverting to that

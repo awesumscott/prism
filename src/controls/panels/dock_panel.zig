@@ -29,6 +29,9 @@ pub const DockPanel = struct {
     child_attrs: []const DockChildAttrs = &.{},
     /// When true (default), the last child fills the remaining centre region regardless of its dock.
     last_child_fill: bool = true,
+    /// The layout unit scale resolved by the last `measureFn` (arrange has no `LayoutContext`); 1 until measured (cell).
+    unit_w: u16 = 1,
+    unit_h: u16 = 1,
 
     const vtable = Control.VTable{ .measure = measureFn, .arrange = arrangeFn, .render = renderFn, .children = childrenFn };
 
@@ -44,8 +47,16 @@ pub const DockPanel = struct {
         return panel_attrs.attrsAt(DockChildAttrs, self.child_attrs, i);
     }
 
+    /// Child `i`'s margin in the measure projection's units: the abstract-unit `Thickness` times the scale measure resolved.
+    fn scaledMargin(self: *const DockPanel, i: usize) Thickness {
+        const t = self.attrsAt(i).margin;
+        return .{ .left = t.left *| self.unit_w, .right = t.right *| self.unit_w, .top = t.top *| self.unit_h, .bottom = t.bottom *| self.unit_h };
+    }
+
     fn measureFn(c: *Control, avail: Size, ctx: core.LayoutContext) Size {
         const self: *DockPanel = @fieldParentPtr("control", c);
+        self.unit_w = ctx.unit_w;
+        self.unit_h = ctx.unit_h;
         // Track remaining space as we consume it for each docked child.
         var rem = avail;
         var acc_w: u16 = 0; // accumulated horizontal cost from left+right docks
@@ -54,9 +65,9 @@ pub const DockPanel = struct {
         var cross_h: u16 = 0; // max cross-extent from left/right-docked children
         const n = self.children.len;
         for (self.children, 0..) |child, i| {
-            const attrs = self.attrsAt(i);
-            const mw = attrs.margin.horiz() *| ctx.unit_w;
-            const mh = attrs.margin.vert() *| ctx.unit_h;
+            const m = self.scaledMargin(i);
+            const mw = m.horiz();
+            const mh = m.vert();
             const is_fill = self.last_child_fill and i == n - 1 and n > 0;
             const child_avail = Size{
                 .w = if (rem.w > mw) rem.w - mw else 0,
@@ -92,7 +103,8 @@ pub const DockPanel = struct {
 
     fn arrangeFn(c: *Control, final: Rect) void {
         const self: *DockPanel = @fieldParentPtr("control", c);
-        // NOTE: LayoutContext not threaded to Arrange. Units = measure-units for cell context.
+        // Arrange has no LayoutContext: the scale measureFn resolved (`unit_w`/`unit_h`, like Grid's resolved spacing)
+        // scales each margin here, so measure and arrange reserve the same extent in the cell AND pixel projections.
         var left: u16 = final.x;
         var top: u16 = final.y;
         var right: u16 = final.x +| final.w;
@@ -100,20 +112,20 @@ pub const DockPanel = struct {
 
         const n = self.children.len;
         for (self.children, 0..) |child, i| {
-            const attrs = self.attrsAt(i);
+            const m = self.scaledMargin(i);
             const is_fill = self.last_child_fill and i == n - 1 and n > 0;
             if (is_fill) {
-                const cw = if (right > left +| attrs.margin.left +| attrs.margin.right)
-                    right - left - attrs.margin.left - attrs.margin.right
+                const cw = if (right > left +| m.left +| m.right)
+                    right - left - m.left - m.right
                 else
                     0;
-                const ch = if (bottom > top +| attrs.margin.top +| attrs.margin.bottom)
-                    bottom - top - attrs.margin.top - attrs.margin.bottom
+                const ch = if (bottom > top +| m.top +| m.bottom)
+                    bottom - top - m.top - m.bottom
                 else
                     0;
                 child.arrange(.{
-                    .x = left +| attrs.margin.left,
-                    .y = top +| attrs.margin.top,
+                    .x = left +| m.left,
+                    .y = top +| m.top,
                     .w = cw,
                     .h = ch,
                 });
@@ -123,60 +135,60 @@ pub const DockPanel = struct {
                 .left => {
                     const avail_w = if (right > left) right - left else 0;
                     const avail_h = if (bottom > top) bottom - top else 0;
-                    const inner_w = if (avail_w > attrs.margin.horiz()) avail_w - attrs.margin.horiz() else 0;
-                    const inner_h = if (avail_h > attrs.margin.vert()) avail_h - attrs.margin.vert() else 0;
+                    const inner_w = if (avail_w > m.horiz()) avail_w - m.horiz() else 0;
+                    const inner_h = if (avail_h > m.vert()) avail_h - m.vert() else 0;
                     const cw = @min(child.desired.w, inner_w);
                     child.arrange(.{
-                        .x = left +| attrs.margin.left,
-                        .y = top +| attrs.margin.top,
+                        .x = left +| m.left,
+                        .y = top +| m.top,
                         .w = cw,
                         .h = inner_h,
                     });
-                    left +|= cw +| attrs.margin.horiz();
+                    left +|= cw +| m.horiz();
                 },
                 .right => {
                     const avail_w = if (right > left) right - left else 0;
                     const avail_h = if (bottom > top) bottom - top else 0;
-                    const inner_w = if (avail_w > attrs.margin.horiz()) avail_w - attrs.margin.horiz() else 0;
-                    const inner_h = if (avail_h > attrs.margin.vert()) avail_h - attrs.margin.vert() else 0;
+                    const inner_w = if (avail_w > m.horiz()) avail_w - m.horiz() else 0;
+                    const inner_h = if (avail_h > m.vert()) avail_h - m.vert() else 0;
                     const cw = @min(child.desired.w, inner_w);
-                    const cx = if (right > cw +| attrs.margin.right) right - cw - attrs.margin.right else left +| attrs.margin.left;
+                    const cx = if (right > cw +| m.right) right - cw - m.right else left +| m.left;
                     child.arrange(.{
                         .x = cx,
-                        .y = top +| attrs.margin.top,
+                        .y = top +| m.top,
                         .w = cw,
                         .h = inner_h,
                     });
-                    right = if (right > cw +| attrs.margin.horiz()) right - cw - attrs.margin.horiz() else left;
+                    right = if (right > cw +| m.horiz()) right - cw - m.horiz() else left;
                 },
                 .top => {
                     const avail_w = if (right > left) right - left else 0;
                     const avail_h = if (bottom > top) bottom - top else 0;
-                    const inner_w = if (avail_w > attrs.margin.horiz()) avail_w - attrs.margin.horiz() else 0;
-                    const inner_h = if (avail_h > attrs.margin.vert()) avail_h - attrs.margin.vert() else 0;
+                    const inner_w = if (avail_w > m.horiz()) avail_w - m.horiz() else 0;
+                    const inner_h = if (avail_h > m.vert()) avail_h - m.vert() else 0;
                     const ch = @min(child.desired.h, inner_h);
                     child.arrange(.{
-                        .x = left +| attrs.margin.left,
-                        .y = top +| attrs.margin.top,
+                        .x = left +| m.left,
+                        .y = top +| m.top,
                         .w = inner_w,
                         .h = ch,
                     });
-                    top +|= ch +| attrs.margin.vert();
+                    top +|= ch +| m.vert();
                 },
                 .bottom => {
                     const avail_w = if (right > left) right - left else 0;
                     const avail_h = if (bottom > top) bottom - top else 0;
-                    const inner_w = if (avail_w > attrs.margin.horiz()) avail_w - attrs.margin.horiz() else 0;
-                    const inner_h = if (avail_h > attrs.margin.vert()) avail_h - attrs.margin.vert() else 0;
+                    const inner_w = if (avail_w > m.horiz()) avail_w - m.horiz() else 0;
+                    const inner_h = if (avail_h > m.vert()) avail_h - m.vert() else 0;
                     const ch = @min(child.desired.h, inner_h);
-                    const cy = if (bottom > ch +| attrs.margin.bottom) bottom - ch - attrs.margin.bottom else top +| attrs.margin.top;
+                    const cy = if (bottom > ch +| m.bottom) bottom - ch - m.bottom else top +| m.top;
                     child.arrange(.{
-                        .x = left +| attrs.margin.left,
+                        .x = left +| m.left,
                         .y = cy,
                         .w = inner_w,
                         .h = ch,
                     });
-                    bottom = if (bottom > ch +| attrs.margin.vert()) bottom - ch - attrs.margin.vert() else top;
+                    bottom = if (bottom > ch +| m.vert()) bottom - ch - m.vert() else top;
                 },
             }
         }
@@ -372,4 +384,53 @@ test "DockPanel: the fill child never overlaps a bottom-docked child (progman's 
     try testing.expectEqual(sb.y, fb.y +| fb.h);
     // …and the bar reaches the panel's bottom edge (it is pinned there, not floating).
     try testing.expectEqual(@as(u16, H), sb.y +| sb.h);
+}
+
+// ── margins: measure and arrange agree on the extent a margin reserves, in both projections ──────────
+test "DockPanel: a docked child's margin reserves the same extent in measure and arrange (cell and pixel unit)" {
+    const units = [_][2]u16{ .{ 1, 1 }, .{ 8, 16 } }; // cell, and a pixel projection (unit_w, unit_h)
+    for (units) |u| {
+        var side = TextBlock.init("SS"); // docks left; desired w = 2 * glyph width, h = 1 line
+        var body = TextBlock.init("BODY"); // fill child
+        const docks = [_]Dock{.left};
+        const attrs = [_]DockChildAttrs{ .{ .margin = .{ .left = 1, .right = 2, .top = 1, .bottom = 3 } }, .{ .margin = .{ .left = 1, .top = 1 } } };
+        var dp = DockPanel.init(&.{ &side.control, &body.control });
+        dp.docks = &docks;
+        dp.child_attrs = &attrs;
+        var ctx = core.layout.cell;
+        ctx.unit_w = u[0];
+        ctx.unit_h = u[1];
+        const avail = Size{ .w = 40 * u[0], .h = 20 * u[1] };
+        const d = dp.control.measure(avail, ctx);
+        dp.control.arrange(.{ .x = 0, .y = 0, .w = d.w, .h = d.h });
+        // measure's per-child outer extent = desired + SCALED margin; the left child's outer width + the fill child's outer
+        // width must tile the panel's desired width exactly.
+        const sw = side.control.rect.w;
+        try testing.expectEqual(d.w, sw +| 3 * u[0] + body.control.rect.w +| 1 * u[0]);
+        // the left child starts at its scaled left margin, the fill child right after the left child's outer extent
+        try testing.expectEqual(1 * u[0], side.control.rect.x);
+        try testing.expectEqual(1 * u[1], side.control.rect.y);
+        try testing.expectEqual(sw +| 3 * u[0] + 1 * u[0], body.control.rect.x);
+        try testing.expectEqual(1 * u[1], body.control.rect.y);
+        // vertical: the left child's outer height (desired + 4 scaled rows) fits inside the panel's desired height
+        try testing.expect(side.control.rect.y +| side.control.rect.h +| 3 * u[1] <= d.h);
+    }
+}
+
+test "DockPanel: a bottom-docked child's scaled margin keeps it off the bottom edge by exactly margin.bottom * unit_h" {
+    var foot = TextBlock.init("F");
+    var body = TextBlock.init("B");
+    const docks = [_]Dock{.bottom};
+    const attrs = [_]DockChildAttrs{.{ .margin = .{ .bottom = 2 } }};
+    var dp = DockPanel.init(&.{ &foot.control, &body.control });
+    dp.docks = &docks;
+    dp.child_attrs = &attrs;
+    var ctx = core.layout.cell;
+    ctx.unit_w = 8;
+    ctx.unit_h = 16;
+    _ = dp.control.measure(.{ .w = 200, .h = 200 }, ctx);
+    dp.control.arrange(.{ .x = 0, .y = 0, .w = 200, .h = 200 });
+    try testing.expectEqual(@as(u16, 200 - 2 * 16), foot.control.rect.y +| foot.control.rect.h);
+    // the fill child ends where the footer's outer extent (incl. the scaled margin) begins
+    try testing.expectEqual(foot.control.rect.y, body.control.rect.y +| body.control.rect.h);
 }
