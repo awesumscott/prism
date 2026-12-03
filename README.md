@@ -186,6 +186,7 @@ zig build web-test       # Node harness (tools/web-harness.mjs) asserting on bot
                          #   in the browser: serve the repo root (python3 -m http.server) and open /examples/web/
 sh scripts/web-shot.sh   # after `zig build web`: headless Chromium screenshot check of that page (not a gate leg)
 sh scripts/win32-drive.sh   # from WSL: build the win32 gallery exes + tools/win32_drive.zig, drive them on the Windows desktop, save a PNG per page (not a gate leg)
+sh scripts/conpty-check.sh   # from WSL: run the C# sample's --mode terminal on a real Windows pseudo console (tools/conpty_run.zig), assert the VT stream and input (not a gate leg)
 node scripts/web-check.cjs   # after `zig build web`: Playwright input and display checks on Chromium, Firefox, WebKit (not a gate leg;
                          #   playwright-core from ../wgz's tools/browser-smoke, see the script's header)
 ```
