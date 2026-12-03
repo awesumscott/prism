@@ -65,7 +65,14 @@ pub const Slider = struct {
     fn widgetFn(c: *const Control) core.NativeWidget {
         const self: *const Slider = @fieldParentPtr("control", c);
         // NativeWidget.value = normalized [0,1] so an agent can read it without knowing min/max.
-        return .{ .kind = .slider, .value = self.normalizedValue() };
+        return .{
+            .kind = .slider,
+            .value = self.normalizedValue(),
+            .range_min = self.min,
+            .range_max = self.max,
+            .range_step = self.step,
+            .range_value = self.currentValue(),
+        };
     }
 
     /// Initialise with min, max, step, and initial value. `value` is clamped immediately.
@@ -327,6 +334,10 @@ test "Slider: maps to WidgetKind.slider, NativeWidget.value is normalized" {
     const wgt = sl.control.vtable.widget.?(&sl.control);
     try testing.expectEqual(core.WidgetKind.slider, wgt.kind);
     try testing.expectApproxEqAbs(@as(f32, 0.5), wgt.value, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0), wgt.range_min, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 10), wgt.range_max, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 1), wgt.range_step, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 5), wgt.range_value, 1e-5);
 }
 
 test "Slider: fromControl is vtable-guarded — a non-Slider control returns null (no mis-cast)" {

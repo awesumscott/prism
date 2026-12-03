@@ -106,8 +106,8 @@ pub const WidgetKind = enum {
     // the descriptor carries `value` (position in [0,1]), `thumb_ratio` ([0,1] page/content fraction),
     // and `horizontal` (false = vertical / SBS_VERT, true = horizontal / SBS_HORZ).
     numericupdown, // bounded numeric value with ± spinner (NumericUpDown → win32 msctls_updown32+EDIT buddy /
-    // GtkSpinButton); the descriptor carries `value` (current raw value), `nud_min`/`nud_max` (range bounds),
-    // and `nud_step`. Two HWNDs per control: a buddy EDIT (at the arranged rect) + the updown spinner
+    // GtkSpinButton); the descriptor carries `value` (current raw value), `range_min`/`range_max` (range bounds),
+    // and `range_step`. Two HWNDs per control: a buddy EDIT (at the arranged rect) + the updown spinner
     // (auto-positioned alongside the EDIT by UDM_SETBUDDY; stored as WidgetEntry.buddy_hwnd).
     toolbar, // horizontal button strip (ToolBar → win32 ToolbarWindow32 via TB_ADDBUTTONS; the descriptor
     // carries `items` (the button labels, one per child with a non-empty text); clicking a button id fires
@@ -233,11 +233,13 @@ pub const NativeWidget = struct {
     columns: []const ColumnDesc = &.{},
     /// A `.table` kind's data rows (row × cell-text). Empty for non-table kinds. Caller/arena-backed.
     table_rows: []const []const []const u8 = &.{},
-    /// Range bounds for a `.numericupdown` kind (raw f32, same units as `value`). 0 for other kinds.
-    nud_min: f32 = 0,
-    nud_max: f32 = 0,
-    /// Step delta per ± click for a `.numericupdown` kind. 0 for other kinds.
-    nud_step: f32 = 0,
+    /// Range bounds for a ranged kind (`.numericupdown`, `.slider`), in the control's own units. 0 for other kinds.
+    range_min: f32 = 0,
+    range_max: f32 = 0,
+    /// Step per ± click / key for a ranged kind. 0 for other kinds.
+    range_step: f32 = 0,
+    /// The current value of a ranged kind in `range_min..range_max` units (a Slider's `value` stays normalized). 0 otherwise.
+    range_value: f32 = 0,
     /// Optional prism `Theme` override for the native-widget draw path. When non-null, a native backend
     /// that supports owner-draw (win32 WM_DRAWITEM / BS_OWNERDRAW for buttons) paints the control using
     /// this theme's color tokens instead of the OS visual style, overriding system colors. `null` means

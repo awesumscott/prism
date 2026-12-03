@@ -2044,7 +2044,7 @@ fn wndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(.wina
                 }
                 if (nm.code == UDN_DELTAPOS) {
                     // Fires BEFORE the position changes (lParam -> NMUPDOWN); hwndFrom is the updown spinner (no control id), looked
-                    // up via buddy_hwnd. iDelta (+1/-1) is scaled by the control's nud_step and applied through setValue.
+                    // up via buddy_hwnd. iDelta (+1/-1) is scaled by the control's range_step and applied through setValue.
                     w.onNudDelta(nm.hwndFrom, lparam);
                     return 0; // return 0 to allow the position change (non-zero would reject it)
                 }
@@ -3707,8 +3707,8 @@ pub const Window = struct {
                 // the buddy EDIT via UDM_SETBUDDY (auto-positions the spinner, resizes both), and record
                 // both HWNDs in one WidgetEntry. All other kinds use the standard single-HWND push below.
                 if (spec.kind == .numericupdown) {
-                    const nud_range_lo: i32 = @intFromFloat(@round(spec.nud_min));
-                    const nud_range_hi: i32 = @intFromFloat(@round(spec.nud_max));
+                    const nud_range_lo: i32 = @intFromFloat(@round(spec.range_min));
+                    const nud_range_hi: i32 = @intFromFloat(@round(spec.range_max));
                     const nud_pos: i32 = @intFromFloat(@round(spec.value));
                     // The spinner has no control id (hMenu = null); WM_NOTIFY/UDN_DELTAPOS carries hwndFrom, resolved via
                     // widgetByBuddyHwnd. UDS_SETBUDDYINT formats the integer into the buddy EDIT on each step; UDS_ARROWKEYS
@@ -5032,7 +5032,7 @@ pub const Window = struct {
     }
 
     /// An updown spinner fired UDN_DELTAPOS (lParam → NMUPDOWN). Find the NumericUpDown entry whose
-    /// buddy_hwnd is `spinner`, then adjust the prism value by `iDelta * nud_step`. The updown's native
+    /// buddy_hwnd is `spinner`, then adjust the prism value by `iDelta * range_step`. The updown's native
     /// position is ALSO stepped by the OS (return 0 = allow it) so UDS_SETBUDDYINT writes the new integer
     /// into the EDIT; the sync tick then re-pushes via UDM_SETPOS32 to keep the native + model in sync.
     fn onNudDelta(self: *Window, spinner: HWND, lp: LPARAM) void {

@@ -209,8 +209,8 @@ A scroll bar has no units of its own: it is 0..100 with the text "n%".
 
 *The stream, version 3.* `has_num` becomes `num_kind`: 0 none; 1 a fraction, `num` in 0..1 (scroll bar, progress
 bar); 2 ranged, `num` in the control's units (Slider, NumericUpDown). Three `f32` follow `num` in every `open`:
-`min`, `max`, `step`, zero unless ranged. `NativeWidget` carries them for both ranged kinds (`nud_min`, `nud_max`,
-`nud_step` become `range_min`, `range_max`, `range_step`, and the Slider fills them) with `range_value`, the value
+`min`, `max`, `step`, zero unless ranged. `NativeWidget` carries them for both ranged kinds (`range_min`, `range_max`,
+`range_step`, renamed from `nud_*`; the Slider and NumericUpDown fill them) with `range_value`, the value
 in those units; `value` stays normalized for a Slider, which the Win32 trackbar and agents read. A page built for
 version 2 reads nothing from a version 3 stream. The module ABI does not change.
 
