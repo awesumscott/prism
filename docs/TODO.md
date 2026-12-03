@@ -4,7 +4,7 @@
 > mutate via `trk add`/`dep`/`in`/`edit`/`state` and regenerate.
 > Brief form: a title and a one-line summary per arc and task; read a body with `trk show <id>`.
 
-> Arc-less drift: 1 remaining task(s) belong to no arc (`trk list --no-arc`).
+> Arc-less drift: 0 remaining task(s) belong to no arc (`trk list --no-arc`).
 
 ## Arc: prism hosts, input and the browser host (moved from Enix arc 01KVKHBYS, Display / WM / prism)  (01M8QEP46)
 
@@ -18,6 +18,8 @@
   The hands-on list in desktop-host.md "What each tier can prove", each item recorded seen / not seen. Includes whether a preedit string is…
 - [ ] `01M8QSBED` prism web host: screen-reader validation of the accessibility mirror (NVDA, VoiceOver, TalkBack) — the hands-on list no harness reaches #prism #wasm #semantic #scott-testing
   The hands-on list at the end of accessibility-web.md, each item recorded seen / not seen (fits beside 01M8QEP4E). Two items decide a named…
+- [ ] `01M8XBS4N` TableView: secondary press (right-click / Menu key) reaches the app as on_context(row, x, y) in both projections, so a row context menu ("Copy ID") is possible #prism #win32
+  Split out of 01M8X8EN5 (OS clipboard, e198b3f), whose last wanted item was a right-click context menu on a TableView row. Not buildable…
 
 ## prism: upgrade the Zig pin from 0.16 to 0.17.1, so prism can depend on wgz (and share the ecosystem's toolchain)  (01M8R43NS)
 Why: ruled 2026-12-01 (01M8QSBZJ) that prism's desktop window host is a wgz shell, and wgz pins Zig 0.17.0 (`minimum_zig_version`), so…
@@ -42,9 +44,4 @@ ARC. The OS-hosted native-widget projection (USER32 + comctl32) — prism's Cont
 
 - [ ] `01M8QEP4K` prism win32: real-Windows validation session — the cross-build proves ABI/link only #prism #scott-testing #win32
   01KW1811F is BUILT and verified complete on main (host units + x86_64-windows-gnu cross-build both green, re-run 2026-07-29). What has…
-
-## Arc-less
-
-- [ ] `01M8X8EN5` OS clipboard: no way for an app to put text on the system clipboard (win32 CF_UNICODETEXT, terminal OSC 52), and no Ctrl+C / context menu route from a native ListView to the app #prism #win32
-  trk-gui wants "copy this task's ID" from the list, to paste into Claude Code. prism has only TextInput's in-process clipboard slot ("no OS…
 
