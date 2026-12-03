@@ -75,3 +75,9 @@ library itself.
 **Not verified here:** the win-x64 half of the package is inspected, never executed — no Windows runtime
 on this host. `win-validate.sh` runs the cross-built `prism_c.dll` under WSL, but against a
 self-contained publish, not through the package.
+
+`win-uia-check.sh` (program `Prism.UiaCheck`, a framework-dependent `net10.0-windows` publish that uses WPF's
+`System.Windows.Automation` and no prism code) is the other Windows-only tool, also out of `test.sh` and the gate: it
+serves `examples/web/` from WSL, starts headed Edge on it and drives the accessibility mirror through UI Automation
+(`accessibility-web.md`). It needs Windows with Edge, the .NET desktop runtime and an unlocked desktop; exit 0 held,
+1 an assertion failed, 2 could not run.

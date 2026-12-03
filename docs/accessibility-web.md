@@ -170,7 +170,8 @@ here. Enix reads `SemanticWire`, unchanged.
   focus mode.
 - **Pointer-taking mirror elements with events forwarded to the canvas** (Flutter's arrangement). It puts
   every pointer path through a second layer to serve an activation the `click` listener already serves. It
-  is the fallback if a reader is found not to deliver `click` to a `pointer-events: none` element.
+  is the fallback if a reader is found not to deliver `click` to a `pointer-events: none` element. Windows UIA in Edge
+  does deliver it (the UIA proofs above); NVDA and the mobile readers are still to be seen.
 - **Automation ids as keys.** Absent on most nodes.
 - **Two focus authorities partitioned**, as §3 does for Win32. There the OS owns real widgets; here every
   element is the tree's own shadow.
@@ -213,7 +214,23 @@ through `activate_at` (a TreeView row) offers no verb, so a reader operates it b
   range input (the tree speaks the raw 0..1000 value, not "n%"), The table is a `grid` because ARIA 1.2 allows `aria-selected` on
   a row only inside a `grid` or `treegrid`: Chromium dropped it on a `role=table` row and now reports the selected row. The demo has no checkbox, disabled node or disclosure, so
   `checked`, `disabled` and `expanded` are asserted absent and not yet present.
+- Windows UI Automation (`bindings/csharp/win-uia-check.sh`, program `Prism.UiaCheck`; orchestrator-run, needs
+  Windows with Edge and an unlocked desktop, run through WSL interop): headed Edge on `web_demo`, a UIA client reads
+  the tree the way a screen reader does. `InvokePattern.Invoke` on the Pause button toggles the module's pause, twice;
+  the Slider's `RangeValuePattern` reads 0..1000, `SetValue(1000)` and `SetValue(0)` reach the module as End and Home
+  and read back exactly, any other value is one step toward it; the table is a `GridPattern` of three rows whose
+  `SelectionItemPattern.IsSelected` reads the module's selected row. **Answer to the first fallback: a `click` does reach
+  a `pointer-events: none` element when it comes from the platform accessibility API** (Edge's UIA `Invoke` runs the
+  element's default action, a DOM `click`, with no pointer), so Flutter's pointer-taking elements are not needed for
+  Windows UIA clients. Known mismatch, printed and not failed: `SelectionItemPattern.Select` on an unselected row
+  also arrives as a `click` on the row element, and a table row offers no verb, so the module's selection does not
+  move (`activate_at` only; see "Not designed here"). Sabotage: skip `act` in the click listener, a range max of 100,
+  End and Home dropped, the table left a `table`, `aria-selected` dropped, the status text emptied, a row left a
+  `listitem`. The client passes `--force-renderer-accessibility`: launched through interop it did not reliably count
+  as an assistive technology to Chromium. A locked Windows session hides the page and Edge exposes no web tree, so the
+  program refuses to run then (exit 2).
 - Bench: `frame()` with the mirror on against off, the number in the changelog.
 - Hands-on, each recorded seen or not seen: NVDA with Firefox and Chrome, VoiceOver with Safari, TalkBack
   and VoiceOver on a phone exploring by touch; whether transparent elements are announced; whether `click`
-  reaches a `pointer-events: none` element; the range input's increment.
+  reaches a `pointer-events: none` element through a screen reader other than Windows UIA's Invoke; the range
+  input's increment.
