@@ -313,7 +313,12 @@ pub const PrismPixelOptions = extern struct {
     scrollbar_thick: u16 = 0,
     /// A MODE (0 = solid edge, 1 = gradient), not a length — carried through `scaledFor` unscaled.
     bevel_depth: u8 = 0,
-    _pad2: [3]u8 = .{ 0, 0, 0 },
+    /// How far a hovered Button/Checkbox/RadioButton face mixes toward the `hover` role, over 255
+    /// (`PixelMetrics.hover_mix`); 0 = no hover face. Takes the first `_pad2` byte, so the layout and size
+    /// are unchanged and a caller built before it existed (zeroed there) gets 0 = the face it always had.
+    /// Only read with PRISM_PIXEL_OPT_METRICS; the presets carry prism's default (64).
+    hover_mix: u8 = 0,
+    _pad2: [2]u8 = .{ 0, 0 },
 };
 comptime {
     // No pointer or usize field, so this is the size on EVERY target the library builds for, and the
@@ -1717,6 +1722,7 @@ fn pixelConfigOf(tree: *Tree, o: *const PrismPixelOptions, v: PixelTags) prism.P
             .button_pad_v = o.button_pad_v,
             .checkbox_box_px = o.checkbox_box_px,
             .scrollbar_thick = o.scrollbar_thick,
+            .hover_mix = o.hover_mix,
             // `font` (the FontRef face/size) is NOT crossed: this seam rasterizes with a built-in
             // bitmap face named by `PrismPixelOptions.font`, and a FontRef naming some other face
             // would be a request nothing here can honor. It keeps its default.

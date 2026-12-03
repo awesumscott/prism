@@ -248,6 +248,7 @@ public sealed class PrismTree : IDisposable
             o.ButtonPadH = m.ButtonPadH;
             o.ButtonPadV = m.ButtonPadV;
             o.CheckboxBoxPx = m.CheckboxBoxPx;
+            o.HoverMix = m.HoverMix;
             o.ScrollbarThick = m.ScrollbarThick;
         }
 
